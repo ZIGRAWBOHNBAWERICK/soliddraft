@@ -91,6 +91,14 @@ fn files(dir: &Path) -> Vec<String> {
     found
 }
 
+/// Flat surfaces 180 mm square, not a solid.
+fn skin() -> Vec<u8> {
+    let step = include_str!("data/surface-square.step");
+    let corners = [("0.,0.", "-90.,-90."), ("2.,0.", "90.,-90."), ("2.,3.", "90.,90."), ("0.,3.", "-90.,90.")];
+    let point = |at: &str| format!("CARTESIAN_POINT('',({at},0.))");
+    corners.iter().fold(step.to_owned(), |step, (from, to)| step.replacen(&point(from), &point(to), 1)).into_bytes()
+}
+
 /// Opens a file, which may take the place of an assembly already open: a STEP file is then
 /// the one without a file of its own.
 fn open(app: &mut ribbon::App, path: &Path) {
@@ -185,11 +193,79 @@ fn an_assembly_opens_unsaved_is_worked_on_and_gets_its_files_at_the_first_save()
     assert_eq!(doc(&app), None);
     assert!(!says(&app, NOTICE), "a file is told about once");
 
-    // A file that went missing is.
+    // It has never been saved, so another file takes its place only once that is answered, and so
+    // does closing the window.
+    let shut = |app: &mut ribbon::App| {
+        let input = app.input_mut();
+        input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().events.push(egui::ViewportEvent::Close);
+        app.run_steps(4);
+    };
+    let ask = |app: &mut ribbon::App| {
+        app.state_mut().state.push(AppAction::Open(Some(out.clone())));
+        app.run_steps(4);
+    };
+    for close in [&ask as &dyn Fn(&mut ribbon::App), &shut] {
+        close(&mut app);
+        assert!(says(&app, "It has not been saved yet"));
+        press(&mut app, "Cancel");
+        let assembly = &app.state().state.assembly;
+        assert!(assembly.opening.is_none() && assembly.session.is_some());
+        assert_eq!(doc(&app), None);
+    }
+    // A file that went missing is told about.
     std::fs::remove_file(dir.join("mine/stack.parts/Disc.dwprt")).unwrap();
-    open(&mut app, &out);
+    ask(&mut app);
+    case.frame(&mut app, "asked");
+    press(&mut app, "Discard");
+    ribbon::until(&mut app, "the saved one", |app| {
+        app.state().state.assembly.session.as_ref().is_some_and(|s| !s.doc.is_loading() && s.doc.path().is_some())
+    });
     ribbon::until(&mut app, "the notice", |app| says(app, "was not found"));
     case.frame(&mut app, "missing");
+}
+
+/// Someone else's part and a surface that goes right through it, and through an exact part: the
+/// surface has no corner near either.
+#[test]
+fn a_surface_through_a_part_is_a_clash_and_never_a_clean_check() {
+    let case = ribbon::case("step-surface-through");
+    let input = case.path("skin.stp");
+    let part = |name: &str, step: Vec<u8>| StepDefinition {
+        name: name.into(),
+        part_number: name.into(),
+        content: StepContent::Part { step, colour: None },
+    };
+    let at = |name: &str, definition: usize, x: f64, z: f64| StepComponent {
+        name: name.into(),
+        definition,
+        translation_mm: [x, 0.0, z],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+    };
+    let plate = step_of(ProfileKind::Rectangle { width: 20.0, height: 16.0 }, 12.0).into_bytes();
+    let placed =
+        vec![at("Disc", 0, 0.0, 0.0), at("Skin", 1, 7.0, 3.0), at("Block", 2, 50.0, 0.0), at("On", 1, 0.0, 12.0)];
+    let content = StepContent::Assembly(placed);
+    let definitions = vec![
+        part("Disc", loose_disc()),
+        part("Skin", skin()),
+        part("Block", plate),
+        StepDefinition { name: "Cut".into(), part_number: "C".into(), content },
+    ];
+    let step = kernel().write_step_structure(&StepStructure { root: 3, definitions, problems: Vec::new() }).unwrap();
+    std::fs::write(&input, step).unwrap();
+    let mut app = ribbon::app(ribbon::blank());
+    open(&mut app, &input);
+    case.frame(&mut app, "opened");
+    let report = call(&mut app, "assembly_check_interference", json!({}))["report"].take();
+    assert_eq!(report["skipped"], json!([]), "{report}");
+    let rows = report["results"].as_array().unwrap();
+    let row = |a: &str, b: &str| {
+        let named = |r: &Value, of: &str| ["a_label", "b_label"].iter().any(|l| r[l].as_str().unwrap().contains(of));
+        rows.iter().find(|r| named(r, a) && named(r, b)).unwrap_or_else(|| panic!("no {a} and {b}: {report}"))
+    };
+    assert_eq!(row("Disc", "Skin")["outcome"], "interferes", "{report}");
+    assert_ne!(row("Block", "Skin")["outcome"], "touching", "{report}");
+    eprintln!("{} / {}", row("Block", "Skin"), row("Block", "On"));
 }
 
 #[test]

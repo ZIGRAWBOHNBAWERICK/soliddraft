@@ -17,7 +17,7 @@ pub(crate) use panel::{mark, window};
 
 use crate::state::AppState;
 use measure::{PartReport, Steps};
-use soliddraft_assembly::OccurrencePath;
+use soliddraft_assembly::{ExactInput, KernelSource, OccurrencePath};
 use soliddraft_document::{ContentHash, DocumentId};
 use soliddraft_kernel_api::Interrupt;
 use soliddraft_model as model;
@@ -59,17 +59,16 @@ struct Piece {
     count: usize,
     /// The first of them.
     path: Option<OccurrencePath>,
-    source: Source,
+    /// What it is measured from, or why it cannot be.
+    source: Result<Source, String>,
 }
 
 enum Source {
     /// The open part.
     #[cfg(not(target_arch = "wasm32"))]
     Model(std::sync::Arc<model::Document>),
-    File {
-        bytes: Vec<u8>,
-        configuration: Option<soliddraft_document::ConfigurationId>,
-    },
+    /// A part of the assembly, with what the assembly's cuts take from it.
+    File(ExactInput),
 }
 
 /// A part that was measured, or why it was not.
@@ -110,8 +109,7 @@ impl Drop for Run {
 struct Browser {
     worker: crate::kernel_worker::OwnWorker,
     send: std::sync::mpsc::Sender<Answer>,
-    waiting: std::collections::VecDeque<Vec<u8>>,
-    configurations: std::collections::VecDeque<Option<soliddraft_document::ConfigurationId>>,
+    waiting: std::collections::VecDeque<Result<Source, String>>,
     last: Vec<u8>,
 }
 
@@ -156,22 +154,42 @@ impl State {
         })
     }
 
-    fn size(&self) -> Option<Result<measure::Size, String>> {
+    /// The volume and area of the parts whose size is known, with how many parts that leaves
+    /// out, or why none is.
+    fn size(&self) -> Option<Result<(measure::Size, usize), String>> {
         let measured = self.answer()?;
-        let mut sizes = Vec::new();
+        let (mut sizes, mut unknown) = (Vec::new(), None);
         for one in measured {
             match one.report.as_ref().map_err(Clone::clone).and_then(PartReport::size) {
                 Ok(size) => sizes.push(size.times(one.count)),
-                Err(why) => return Some(Err(if measured.len() > 1 { format!("{}: {why}", one.name) } else { why })),
+                Err(why) => {
+                    unknown.get_or_insert(if measured.len() > 1 { format!("{}: {why}", one.name) } else { why });
+                }
             }
         }
-        Some(Ok(measure::Size::total(sizes.into_iter())))
+        let left_out = measured.len() - sizes.len();
+        Some(match unknown.filter(|_| sizes.is_empty()) {
+            Some(why) => Err(why),
+            None => Ok((measure::Size::total(sizes.into_iter()), left_out)),
+        })
     }
 }
 
-/// Opens the window and measures what is on screen, or closes the window.
+/// Whether the window is on screen: one about the part goes with the part's tab, and one about
+/// the assembly with that.
+pub(crate) fn shown(state: &AppState) -> bool {
+    let assembly = state.assembly.is_active() && state.assembly.session.is_some();
+    let its_own = match state.precision.subject {
+        Some(Subject::Assembly { .. }) => assembly,
+        Some(Subject::Part { .. }) => !assembly,
+        None => false,
+    };
+    state.precision.open && its_own && !state.drawing.is_active()
+}
+
+/// Opens the window and measures what is on screen, or closes the window that is there.
 pub(crate) fn toggle(state: &mut AppState, ctx: &egui::Context) {
-    if state.precision.open {
+    if shown(state) {
         state.precision = State::default();
         return;
     }
@@ -197,11 +215,12 @@ fn pieces(state: &mut AppState) -> Result<Vec<Piece>, String> {
         #[cfg(not(target_arch = "wasm32"))]
         let source = Source::Model(std::sync::Arc::new(state.doc.model().fork()));
         #[cfg(target_arch = "wasm32")]
-        let source = Source::File {
+        let source = Source::File(ExactInput::File {
             bytes: state.doc.model().snapshot().encode().map_err(|error| error.to_string())?.1,
             configuration: None,
-        };
-        return Ok(vec![Piece { name: state.doc.name.clone(), count: 1, path: None, source }]);
+            cuts: Default::default(),
+        });
+        return Ok(vec![Piece { name: state.doc.name.clone(), count: 1, path: None, source: Ok(source) }]);
     }
     let s = state.assembly.session.as_mut().ok_or("No assembly is open.")?;
     s.doc.finish_loading();
@@ -210,8 +229,7 @@ fn pieces(state: &mut AppState) -> Result<Vec<Piece>, String> {
     let mut at = std::collections::HashMap::new();
     for row in table.subtree(soliddraft_assembly::OccurrenceIndex::ROOT) {
         let definition = table.definition(row);
-        let is_part = s.doc.store().get(definition).kind == soliddraft_document::DocKind::Part;
-        if !is_part || !table.flags(row).drawn_part() {
+        if !table.flags(row).drawn_part() {
             continue;
         }
         match at.get(&definition) {
@@ -228,32 +246,27 @@ fn pieces(state: &mut AppState) -> Result<Vec<Piece>, String> {
     if shown.is_empty() {
         return Err("No part is shown, so there is nothing to measure.".into());
     }
-    let mut pieces = Vec::new();
-    for (definition, count, path) in shown {
-        let name = s.doc.store().get(definition).label.clone();
-        let bytes = s.doc.definition_file(definition).map_err(|why| format!("{name}: {why}"))?;
-        let configuration = s.doc.reference(definition).and_then(|r| r.configuration.clone());
-        pieces.push(Piece { name, count, path: Some(path), source: Source::File { bytes, configuration } });
-    }
-    Ok(pieces)
+    let pieces = shown.into_iter().map(|(definition, count, path)| {
+        let of = s.doc.store().get(definition);
+        let source = match of.kind {
+            soliddraft_document::DocKind::Mesh => Err("It is a mesh, which has no exact shape to measure.".into()),
+            _ => s.doc.exact_file(definition).map(Source::File),
+        };
+        Piece { name: of.label.clone(), count, path: Some(path), source }
+    });
+    Ok(pieces.collect())
 }
 
-/// The part in a saved file, as `configuration` of it shows.
-fn read(
+/// Builds a part of an assembly as the assembly shows it, and measures it: on a thread of the
+/// desktop's, or on the browser's kernel worker.
+pub(crate) fn measure_input(
     kernel: &std::sync::Arc<dyn soliddraft_kernel_api::Kernel>,
-    bytes: &[u8],
-    configuration: Option<&soliddraft_document::ConfigurationId>,
-) -> Result<model::Document, String> {
-    soliddraft_assembly::KernelSource::new(kernel.clone()).exact(bytes, configuration)
-}
-
-/// Measures the part in a saved file: the browser's kernel worker's side of it.
-pub(crate) fn measure_file(
-    kernel: &std::sync::Arc<dyn soliddraft_kernel_api::Kernel>,
-    bytes: &[u8],
-    configuration: Option<&soliddraft_document::ConfigurationId>,
+    input: &ExactInput,
+    stop: &Interrupt,
 ) -> Result<PartReport, String> {
-    measure::part(&read(kernel, bytes, configuration)?, &Interrupt::new())
+    let part = stop.run(|| input.build(&KernelSource::new(kernel.clone())))?;
+    let part = part.lock().map_err(|_| STOPPED.to_owned())?;
+    measure::part(&part, stop)
 }
 
 /// Whether the steps are worth building a second way: only the open part's own.
@@ -271,10 +284,9 @@ fn begin(state: &AppState, pieces: Vec<Piece>, ctx: &egui::Context) -> Result<Ru
     let work = move || {
         for piece in pieces {
             let report = match &piece.source {
-                Source::Model(doc) => measure::part(doc, &stop),
-                Source::File { bytes, configuration } => {
-                    stop.run(|| read(&kernel, bytes, configuration.as_ref())).and_then(|doc| measure::part(&doc, &stop))
-                }
+                Ok(Source::Model(doc)) => measure::part(doc, &stop),
+                Ok(Source::File(input)) => measure_input(&kernel, input, &stop),
+                Err(why) => Err(why.clone()),
             };
             let steps = wants_steps(&listed, &report);
             // Nobody waits for a run that was cancelled.
@@ -282,7 +294,7 @@ fn begin(state: &AppState, pieces: Vec<Piece>, ctx: &egui::Context) -> Result<Ru
                 return;
             }
             repaint.request_repaint();
-            if steps && let Source::Model(doc) = &piece.source {
+            if steps && let Ok(Source::Model(doc)) = &piece.source {
                 let _ = send.send(Answer::Steps(stop.run(|| measure::steps(doc))));
                 repaint.request_repaint();
             }
@@ -299,14 +311,9 @@ fn begin(state: &AppState, pieces: Vec<Piece>, ctx: &egui::Context) -> Result<Ru
 fn begin(state: &AppState, pieces: Vec<Piece>, ctx: &egui::Context) -> Result<Run, String> {
     let (send, answers) = std::sync::mpsc::channel();
     let named = pieces.iter().map(|p| (p.name.clone(), p.count, p.path.clone())).collect();
-    let (mut waiting, mut configurations) = (std::collections::VecDeque::new(), std::collections::VecDeque::new());
-    for piece in pieces {
-        let Source::File { bytes, configuration } = piece.source;
-        waiting.push_back(bytes);
-        configurations.push_back(configuration);
-    }
+    let waiting = pieces.into_iter().map(|piece| piece.source).collect();
     let worker = crate::kernel_worker::OwnWorker::new(state.doc.kernel().clone())?;
-    let browser = Browser { worker, send, waiting, configurations, last: Vec::new() };
+    let browser = Browser { worker, send, waiting, last: Vec::new() };
     let mut run = Run { pieces: named, answers, on_steps: false, browser };
     run.browser.next(ctx)?;
     Ok(run)
@@ -316,9 +323,21 @@ fn begin(state: &AppState, pieces: Vec<Piece>, ctx: &egui::Context) -> Result<Ru
 impl Browser {
     /// Sends the next part, if one waits.
     fn next(&mut self, ctx: &egui::Context) -> Result<(), String> {
-        let Some(bytes) = self.waiting.pop_front() else { return Ok(()) };
-        let job = crate::kernel_worker::Job::Precision { configuration: self.configurations.pop_front().flatten() };
+        let Some(source) = self.waiting.pop_front() else { return Ok(()) };
         let send = self.send.clone();
+        let input = source.and_then(|Source::File(input)| match input {
+            ExactInput::File { bytes, configuration, cuts } => Ok((bytes, configuration, cuts)),
+            // Only a file is asked for.
+            ExactInput::Built(_) => Err(STOPPED.to_owned()),
+        });
+        let (bytes, configuration, cuts) = match input {
+            Ok(input) => input,
+            Err(why) => {
+                let _ = send.send(Answer::Part(Err(why)));
+                return Ok(());
+            }
+        };
+        let job = crate::kernel_worker::Job::Precision { configuration, cuts: cuts.to_vec() };
         self.last.clone_from(&bytes);
         self.worker.submit(bytes, &job, ctx, move |answer| {
             let _ = send.send(Answer::Part(answer.and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))));
@@ -361,7 +380,13 @@ pub(crate) fn poll(state: &mut State, ctx: &egui::Context) {
                 {
                     let sent = if steps { run.browser.steps(ctx) } else { run.browser.next(ctx) };
                     if let Err(why) = sent {
-                        state.message = Some(why);
+                        if steps {
+                            state.steps = Some(Err(why));
+                        } else {
+                            // Some of the parts are no answer for all of them.
+                            state.measured.clear();
+                            state.message = Some(why);
+                        }
                         done = true;
                     }
                 }
@@ -380,5 +405,124 @@ pub(crate) fn poll(state: &mut State, ctx: &egui::Context) {
         state.run = None;
     } else {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use crate::document::{Command, Document, ExtrudeParams, ProfileKind};
+    use glam::DVec3;
+    use soliddraft_assembly::{
+        AssemblyDocument, CutKind, CutScope, CutStart, LastHole, NewCut, OpenOptions, Placement,
+    };
+    use std::sync::Arc;
+
+    const PLATE_MM3: f64 = 16_000.0;
+
+    /// Two plates 40 x 40 x 10 mm, each its own file in `dir`, the first with a hole the assembly
+    /// drills in it, saved.
+    fn drilled(dir: &std::path::Path, options: OpenOptions) -> AssemblyDocument {
+        let root = dir.join("rig.dwasm");
+        let mut doc = AssemblyDocument::new_with("Rig", options);
+        doc.save(Some(&root)).unwrap();
+        let ids = ["plate", "cover"].map(|name| {
+            let mut part = Document::new(name, crate::startup::kernel());
+            let profile = ProfileKind::Rectangle { width: 40.0, height: 40.0 };
+            let params = ExtrudeParams { profile, depth: 10.0, ..Default::default() };
+            part.apply(Command::AddExtrude { params, via_assistant: false }).unwrap();
+            let file = dir.join(format!("{name}.dwprt"));
+            std::fs::write(&file, part.model().to_bytes().unwrap()).unwrap();
+            let of = soliddraft_document::identify_file(&file).unwrap();
+            let mut reference = soliddraft_document::DocRef::new(of.id, of.kind, "", of.revision);
+            reference.set_path(&root, &file);
+            let at = if name == "plate" { 0.0 } else { 100.0 };
+            doc.insert(reference, Placement::translation(DVec3::new(at, 0.0, 0.0))).unwrap()
+        });
+        doc.finish_loading();
+        let start = CutStart {
+            path: ids[0].into(),
+            point: [5.0, 5.0, 10.0],
+            normal: [0.0, 0.0, 1.0],
+            x_dir: [1.0, 0.0, 0.0],
+            face: None,
+        };
+        let kind = CutKind::HoleSeries {
+            size: "M6".into(),
+            fit: soliddraft_model::HoleFit::Normal,
+            last: LastHole::Tapped,
+            class: None,
+            depth: None,
+        };
+        let cut = NewCut { name: None, start, kind, parts: vec![ids[0].into()] };
+        doc.add_cut(cut, CutScope::AllConfigurations).unwrap();
+        doc.save(None).unwrap();
+        doc
+    }
+
+    #[test]
+    fn a_part_is_measured_with_the_holes_the_assembly_makes_and_one_that_is_gone_is_named() {
+        let dir = std::env::temp_dir().join(format!("soliddraft-precision-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut state = AppState::new(crate::startup::new_document());
+        let kernel = state.doc.kernel().clone();
+        let options = |revisions| OpenOptions {
+            display: Some(Arc::new(KernelSource::new(kernel.clone()))),
+            revisions,
+            ..OpenOptions::default()
+        };
+        let mut doc = drilled(&dir, options(Some(state.revisions.clone())));
+        let whole = doc
+            .mass_report(&KernelSource::new(kernel.clone()), &|k, b| k.mass_properties(b).map_err(|e| e.to_string()));
+        assert!(whole.volume_mm3 < 2.0 * PLATE_MM3 - 100.0, "the hole is drilled: {}", whole.volume_mm3);
+        let show = |state: &mut AppState, mut doc: AssemblyDocument| {
+            let scene = soliddraft_assembly::Scene::new(&mut doc);
+            crate::assembly::replace(state, doc, scene);
+        };
+        show(&mut state, doc);
+
+        let volume = |report: &PartReport| report.size().unwrap().volume;
+        let pieces = pieces(&mut state).unwrap();
+        assert_eq!(pieces.len(), 2);
+        let mut found = 0.0;
+        for piece in &pieces {
+            let Ok(Source::File(input)) = &piece.source else { panic!("{} has a file", piece.name) };
+            let here = measure_input(&kernel, input, &Interrupt::new()).unwrap();
+            found += volume(&here);
+            // The browser's worker is sent the same.
+            let ExactInput::File { bytes, configuration, cuts } = input else { panic!("a file") };
+            let job =
+                crate::kernel_worker::Job::Precision { configuration: configuration.clone(), cuts: cuts.to_vec() };
+            let job = serde_json::from_str(&serde_json::to_string(&job).unwrap()).unwrap();
+            let answer = crate::kernel_worker::Host::new(kernel.clone()).run(bytes, &job).unwrap();
+            let there: PartReport = serde_json::from_value(answer).unwrap();
+            assert_eq!(volume(&there), volume(&here));
+        }
+        assert!((found - whole.volume_mm3).abs() < 1e-6, "{found} against {}", whole.volume_mm3);
+
+        // A window left over from a part is not on screen, so the button measures the assembly.
+        let ctx = egui::Context::default();
+        let part = Subject::Part { document: state.doc.instance(), revision: 0, edits: 0 };
+        state.precision = State { open: true, subject: Some(part), ..State::default() };
+        assert!(!shown(&state));
+        toggle(&mut state, &ctx);
+        assert!(shown(&state) && state.precision.running());
+        toggle(&mut state, &ctx);
+        assert!(!state.precision.open);
+
+        // Opened elsewhere with one file gone, the other part is measured still.
+        std::fs::remove_file(dir.join("cover.dwprt")).unwrap();
+        let doc = AssemblyDocument::open(&dir.join("rig.dwasm"), options(None)).unwrap();
+        show(&mut state, doc);
+        toggle(&mut state, &ctx);
+        while state.precision.running() {
+            poll(&mut state.precision, &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let said = state.precision.headline().unwrap();
+        assert_eq!(said, "1 of 2 parts is exact. 1 part could not be measured.");
+        let (size, left_out) = state.precision.size().unwrap().unwrap();
+        assert!((size.volume - (whole.volume_mm3 - PLATE_MM3)).abs() < 1e-6 && left_out == 1, "{size:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -99,14 +99,25 @@ comparison is the same one.
 
 The distance is measured at points, not proven, so every result with such a part in it
 carries `about`, the panel says "about", and the exact queries are not asked: they could add
-nothing. A pair whose meshes come within what they may stray is then `touching`, "to within
-about" that distance, because nothing finer can be told apart. A clearance is met or not by the
-meshes' own distance.
+nothing. A clearance is met or not by the meshes' own distance. A part whose mesh could not be
+measured is left out by name, since nothing can be said of how near another part comes to it.
 
-A part that is surfaces encloses nothing, so no point is inside it. It interferes with a
-solid when a point of it lies in the solid, deeper than the meshes may stray; otherwise the
-two are clear or they meet. Drags and motions take parts that are not exact with the same
-meshes, and leave surfaces out.
+A pair whose meshes come within what they may stray, the margin, is `touching` only when a
+search shows that neither goes farther into the other than that
+(`crates/soliddraft-assembly/src/interference/about.rs`). What the search does not settle stays
+`touching_or_undecided`; nothing is said to touch by default. It depends on what is known of the
+two insides:
+
+| Parts | What is searched for |
+|---|---|
+| Two solids | A point of either that is deeper in the other than the margin, however thin its own solid is there (`depth::sunk`). |
+| Surfaces and a solid | A point of the surfaces that is deeper in the solid than the margin. Each triangle is divided until every piece is near one triangle of the solid, all outside, or holds such a point, so it does not matter where the corners are. |
+| Surfaces and surfaces | An edge of one that goes through the other from farther than the margin on one side to farther than that on the other, away from its rim. One that goes less far leaves the pair undecided. |
+
+A part that is surfaces encloses nothing, so no point is inside it. A part that should be a solid
+and whose mesh does not close has an unknown inside: it interferes where something goes through its
+faces, it is clear where nothing comes into its box, and else it is undecided. Drags and motions
+take parts that are not exact with the same meshes, and leave both kinds out.
 
 ## Parts that move
 

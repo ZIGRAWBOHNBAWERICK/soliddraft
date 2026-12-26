@@ -163,6 +163,17 @@ pub(super) struct Node {
     pub count: u32,
 }
 
+/// What is known of the inside of a mesh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Inside {
+    /// It closes around material.
+    Known,
+    /// It is surfaces, which enclose nothing.
+    Nothing,
+    /// It stands for a solid and does not close, so what is inside cannot be told.
+    Unknown,
+}
+
 /// A placed solid: its certified mesh in the root's frame.
 pub(crate) struct Solid {
     tris: Vec<[DVec3; 3]>,
@@ -185,8 +196,8 @@ pub(crate) struct Solid {
     order: Vec<u32>,
     /// The first triangle of each connected piece of the mesh, in triangle order.
     pieces: Vec<u32>,
-    /// It is surfaces that enclose nothing, so no point is inside it.
-    pub hollow: bool,
+    /// What is known of its inside.
+    pub inside: Inside,
 }
 
 /// What two solids' meshes say near each other.
@@ -222,7 +233,7 @@ impl Solid {
             rounding: ROUNDING * extent,
             nodes: Vec::new(),
             pieces: Vec::new(),
-            hollow: false,
+            inside: Inside::Known,
         };
         solid.pieces = pieces(&solid.tris);
         if !solid.tris.is_empty() {
@@ -240,16 +251,16 @@ impl Solid {
         Solid { fine, coarsest, ..self }
     }
 
-    /// This solid, or the surfaces that enclose nothing when it is `hollow`.
-    pub fn enclosing_nothing(self, hollow: bool) -> Solid {
-        Solid { hollow, ..self }
+    /// This mesh with what is known of its inside.
+    pub fn with_inside(self, inside: Inside) -> Solid {
+        Solid { inside, ..self }
     }
 
     /// This solid placed by `at`.
     pub fn placed(&self, at: &crate::placement::Placement) -> Solid {
         let tris = self.tris.iter().map(|t| t.map(|p| at.apply(p))).collect();
         let placed = Solid::new(tris, self.faces.clone(), self.chord).known_to(self.fine.clone());
-        Solid { hollow: self.hollow, ..placed }
+        Solid { inside: self.inside, ..placed }
     }
 
     /// How far triangle `i` may be from the face it stands for.
@@ -322,7 +333,7 @@ impl Solid {
     }
 
     /// The widest distance enclosure this mesh's queries keep without exact arithmetic.
-    fn tight(&self) -> f64 {
+    pub(super) fn tight(&self) -> f64 {
         TIGHT * self.rounding
     }
 
@@ -413,10 +424,13 @@ impl Solid {
     /// Whether `p` is inside the closed mesh, by the parity of crossings along a ray. Each
     /// crossing is decided exactly. A ray through an edge or a corner, along a triangle's
     /// plane, or from a point on a triangle says nothing and the next direction is tried;
-    /// `None` when every direction did.
+    /// `None` when every direction did, and for any point near a mesh whose inside is unknown.
     pub fn contains(&self, p: DVec3) -> Option<bool> {
-        if self.hollow || self.nodes.is_empty() || !self.bounds.holds(p) {
+        if self.inside == Inside::Nothing || self.nodes.is_empty() || !self.bounds.holds(p) {
             return Some(false);
+        }
+        if self.inside == Inside::Unknown {
+            return None;
         }
         // Fixed directions with no simple ratio between their components, so that axis
         // aligned meshes never hold them in a plane of their edges.
@@ -640,7 +654,7 @@ fn pieces(tris: &[[DVec3; 3]]) -> Vec<u32> {
 /// The edges of a set of triangles that only one of them has: the boundary of the
 /// region they cover. Shared vertices are placed by the same arithmetic, so they match
 /// bit for bit.
-fn boundary(tris: &[[DVec3; 3]]) -> Vec<[DVec3; 2]> {
+pub(super) fn boundary(tris: &[[DVec3; 3]]) -> Vec<[DVec3; 2]> {
     use std::collections::BTreeMap;
     /// An edge by its ends' bits, lower end first.
     type EdgeKey = ([u64; 3], [u64; 3]);

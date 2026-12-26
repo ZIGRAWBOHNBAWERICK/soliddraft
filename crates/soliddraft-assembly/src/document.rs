@@ -872,6 +872,17 @@ impl AssemblyDocument {
         *self.assembly.revision() != self.saved || self.assembly.settings != self.saved_settings
     }
 
+    /// True when closing it would lose something: edits since the last save or open, or an
+    /// assembly that has parts and has never had a file, as one a STEP file brought in.
+    pub fn is_unsaved(&self) -> bool {
+        self.is_dirty() || (self.path.is_none() && !self.assembly.components.is_empty())
+    }
+
+    /// Whether the assembly places the document `id`, at any depth.
+    pub fn places(&self, id: DocumentId) -> bool {
+        self.store.iter().any(|(_, d)| d.key.document == id)
+    }
+
     /// The display settings: a quality for every part, and components shown at their
     /// own. Saved in the file, outside the revision.
     pub fn settings(&self) -> &Settings {
@@ -2358,6 +2369,12 @@ impl AssemblyDocument {
         if let Some(e) = self.exact.get(&def) {
             return Ok(ExactInput::Built(e.clone()));
         }
+        self.exact_file(def)
+    }
+
+    /// [`AssemblyDocument::exact_input`] as the file and what the assembly's cuts add to it,
+    /// also when the part is built already: what a thread or a worker of its own can take.
+    pub fn exact_file(&self, def: DefinitionIndex) -> Result<ExactInput, String> {
         let d = self.store.get(def);
         if d.kind == DocKind::Mesh {
             return Err(format!("{} is a mesh reference body; it has no exact solid", d.label));

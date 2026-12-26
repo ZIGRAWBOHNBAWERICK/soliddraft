@@ -62,9 +62,10 @@ impl AssemblyState {
     }
 }
 
-/// The unsaved files, with their bytes.
-fn unsaved(state: &AppState) -> Vec<HeldMember> {
-    let held = state.assembly.held.iter().filter(|d| state.assembly.unsaved.contains(&d.id));
+/// The held files a save may have to write, with their bytes: those in no file yet, or `all` of
+/// them for a page, which cannot know what is beside the file it downloads.
+fn held_files(state: &AppState, all: bool) -> Vec<HeldMember> {
+    let held = state.assembly.held.iter().filter(|d| all || state.assembly.unsaved.contains(&d.id));
     held.filter_map(|d| {
         let name = d.path.as_ref()?.file_name()?.to_string_lossy().into_owned();
         Some(HeldMember { id: d.id, name, bytes: state.revisions.fetch(d.id, &d.revision).ok()? })
@@ -86,10 +87,11 @@ pub(crate) fn offered_name(doc: &AssemblyDocument) -> String {
 }
 
 /// Saves the open assembly to `path`, or to its own file, with the parts that are in no
-/// file yet in a new folder beside it. The browser downloads them all as one zip. Returns
-/// the assembly's file and how many others were written with it.
+/// file yet in a new folder beside it. The browser downloads it as one zip with every file it
+/// places that the page holds, each time it is saved. Returns the assembly's file and how many
+/// others were written with it.
 pub(crate) fn save(state: &mut AppState, path: Option<&Path>) -> Result<(PathBuf, usize), String> {
-    let held = unsaved(state);
+    let held = held_files(state, cfg!(target_arch = "wasm32"));
     let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
     let own = s.doc.path().map(Path::to_path_buf);
     let out = path.map(Path::to_path_buf).or(own).ok_or("the assembly has no file yet; choose where to save it")?;
@@ -182,9 +184,12 @@ pub(crate) fn open_zip(state: &mut AppState, name: &str, bytes: &[u8]) -> Result
     Ok(())
 }
 
-/// Whether the part in the part tab is one of the open assembly's that is in no file yet.
+/// Whether the part in the part tab is in no file yet and gets its file with the open assembly's.
+/// Once that assembly is closed the part is one of its own.
 pub(crate) fn open_part_is_unsaved(state: &AppState) -> bool {
-    state.doc.path.is_none() && state.assembly.unsaved.contains(&state.doc.model().id())
+    let id = state.doc.model().id();
+    let placed = state.assembly.session.as_ref().is_some_and(|s| s.doc.places(id));
+    state.doc.path.is_none() && state.assembly.unsaved.contains(&id) && placed
 }
 
 /// The name and bytes of a held part that is in no file yet.
@@ -247,5 +252,23 @@ mod tests {
         assert_eq!(doc.table().counts().parts, 4);
         let missing = doc.store().iter().any(|(_, d)| d.freshness == soliddraft_assembly::Freshness::Missing);
         assert!(!missing);
+        // The page's next save carries the parts again: nothing says the user has them elsewhere.
+        assert_eq!(doc.members_among(&held_files(&state, true)).len(), made.files.len());
+    }
+
+    #[test]
+    fn a_held_part_is_saved_with_its_assembly_only_while_that_is_open() {
+        let mut pin = crate::document::Document::new("Pin", crate::startup::kernel());
+        pin.apply(crate::document::Command::AddExtrude { params: Default::default(), via_assistant: false }).unwrap();
+        let file = ("Pin.dwprt".to_owned(), pin.model().to_bytes().unwrap());
+        let mut state = AppState::new(pin);
+        let session = super::super::new_session(&state, "Rig".into());
+        super::super::install(&mut state, session);
+        assert!(!state.assembly.session.as_ref().unwrap().doc.is_unsaved(), "nothing is in it yet");
+        hold_new(&mut state, std::slice::from_ref(&file));
+        super::super::insert_bytes(&mut state, vec![file]);
+        assert!(open_part_is_unsaved(&state));
+        state.assembly.session = None;
+        assert!(!open_part_is_unsaved(&state), "Save asks for the part's own file");
     }
 }

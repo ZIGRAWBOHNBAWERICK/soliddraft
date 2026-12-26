@@ -32,6 +32,20 @@ pub fn feedback_event(value: serde_json::Value) {
     }
 }
 
+/// Has the browser ask before the page closes or loads again while something would be `lost`.
+pub(crate) fn ask_before_leaving(lost: bool) {
+    thread_local! {
+        static ASKS: RefCell<Option<Closure<dyn FnMut(web_sys::Event)>>> = const { RefCell::new(None) };
+    }
+    ASKS.with_borrow_mut(|asks| {
+        if asks.is_some() == lost {
+            return;
+        }
+        *asks = lost.then(|| Closure::new(|event: web_sys::Event| event.prevent_default()));
+        window().set_onbeforeunload(asks.as_ref().map(|asks| asks.as_ref().unchecked_ref()));
+    });
+}
+
 /// Opens the page's feedback form, which the Help menu and the title bar offer.
 pub fn open_feedback() {
     if let Ok(event) = web_sys::CustomEvent::new("soliddraft-feedback-open")

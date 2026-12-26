@@ -3,8 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 use soliddraft_kernel_api::{
-    BodyAccuracy, BodyId, BodyKind, CurveKind, FaceAccuracy, Interrupt, Kernel, MassEstimate, MassProperties,
-    SurfaceKind, Topology,
+    BodyAccuracy, BodyId, BodyKind, CurveKind, FaceAccuracy, FaceId, Interrupt, Kernel, MassEstimate, MassProperties,
+    Mesh, SurfaceKind, TessellationParams, Topology, Vec3,
 };
 use soliddraft_model as model;
 use std::collections::{BTreeMap, HashMap};
@@ -60,13 +60,21 @@ pub(crate) struct Steps {
 }
 
 impl PartReport {
-    pub fn exact(&self) -> bool {
-        self.bodies.iter().all(|b| b.exact && !b.field && b.solid)
-    }
-
     /// The place it is off most.
     pub fn worst(&self) -> Option<&Place> {
         self.bodies.iter().filter_map(|b| b.places.first()).max_by(|a, b| a.mm.total_cmp(&b.mm))
+    }
+
+    /// How far its faces are apart at most, in the bodies that are not exact, or how far off its
+    /// fitted faces are, in those that are.
+    pub fn most_off(&self, fitted: bool) -> Option<f64> {
+        let bodies = self.bodies.iter().filter(|b| b.exact == fitted);
+        bodies.filter_map(|b| Some(b.places.first()?.mm)).max_by(f64::total_cmp)
+    }
+
+    /// Whether how well its faces meet was measured everywhere.
+    pub fn measured_whole(&self) -> bool {
+        self.bodies.iter().all(|b| b.exact || b.field || (b.unmeasured == 0 && !b.places.is_empty()))
     }
 
     /// The bound that holds for the whole part, when every body that is not exact has one.
@@ -148,7 +156,7 @@ fn body(doc: &model::Document, key: u32, id: BodyId, field: bool, interrupt: &In
     let (mut places, at_most_mm, unmeasured) = if field {
         (Vec::new(), None, 0)
     } else if exact {
-        (fitted(doc, &topology), None, 0)
+        (fitted(doc, kernel, id, &topology).map_err(said)?, None, 0)
     } else {
         gaps(doc, kernel, id, &topology, interrupt).map_err(said)?
     };
@@ -183,15 +191,36 @@ fn body(doc: &model::Document, key: u32, id: BodyId, field: bool, interrupt: &In
 }
 
 /// The faces of an exact body that stand for a shape no face can hold, with how far off.
-fn fitted(doc: &model::Document, topology: &Topology) -> Vec<Place> {
-    let faces = topology.faces.iter().filter_map(|f| match f.accuracy {
-        FaceAccuracy::Fitted { max_deviation_mm } => {
-            let name = doc.face_label(f.id).map_or_else(|| "A fitted face".into(), |l| l.text);
-            Some(Place { mm: max_deviation_mm, at: f.centroid.into(), name })
-        }
+fn fitted(
+    doc: &model::Document,
+    kernel: &dyn Kernel,
+    id: BodyId,
+    topology: &Topology,
+) -> Result<Vec<Place>, soliddraft_kernel_api::KernelError> {
+    let fitted = |f: &soliddraft_kernel_api::FaceInfo| match f.accuracy {
+        FaceAccuracy::Fitted { max_deviation_mm } => Some(max_deviation_mm),
         _ => None,
+    };
+    if topology.faces.iter().all(|f| fitted(f).is_none()) {
+        return Ok(Vec::new());
+    }
+    let mesh = kernel.tessellate(id, &TessellationParams::default())?;
+    let faces = topology.faces.iter().filter_map(|f| {
+        let name = doc.face_label(f.id).map_or_else(|| "A fitted face".into(), |l| l.text);
+        // Where on the face it is off most is not known, so a point of it stands for the face.
+        let at = on_face(&mesh, f.id, f.centroid).unwrap_or(f.centroid);
+        Some(Place { mm: fitted(f)?, at: at.into(), name })
     });
-    faces.collect()
+    Ok(faces.collect())
+}
+
+/// The point of face `id` near `centre`, which for a bent face is beside it: the middle of a
+/// round face is on its axis.
+fn on_face(mesh: &Mesh, id: FaceId, centre: Vec3) -> Option<Vec3> {
+    let corner = |i: u32| Vec3::from(mesh.positions[i as usize].map(f64::from));
+    let triangles = mesh.indices.as_chunks::<3>().0.iter().zip(&mesh.triangle_faces).filter(|(_, f)| **f == id);
+    let corners = triangles.flat_map(|(t, _)| t.map(corner));
+    corners.min_by(|a, b| a.distance(centre).total_cmp(&b.distance(centre)))
 }
 
 type Gaps = (Vec<Place>, Option<f64>, usize);
@@ -239,4 +268,25 @@ pub(crate) fn steps(doc: &model::Document) -> Result<Steps, String> {
     let confirmed = solid.iter().filter(both).count();
     let open = solid.iter().filter(|step| !both(step)).map(|step| step.step.clone()).collect();
     Ok(Steps { confirmed, solid: solid.len(), open })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::{Command, Document, ExtrudeParams, ProfileKind};
+
+    #[test]
+    fn the_place_of_a_round_face_is_on_it_and_not_on_its_axis() {
+        let mut doc = Document::new("Pin", crate::startup::kernel());
+        let params =
+            ExtrudeParams { profile: ProfileKind::Circle { diameter: 20.0 }, depth: 6.0, ..Default::default() };
+        doc.apply(Command::AddExtrude { params, via_assistant: false }).unwrap();
+        let (kernel, body) = (doc.kernel().clone(), doc.model().body().unwrap());
+        let topology = kernel.topology(body).unwrap();
+        let round = topology.faces.iter().find(|f| f.surface == SurfaceKind::Cylinder).unwrap();
+        assert!(round.centroid.x.hypot(round.centroid.y) < 1e-6);
+        let mesh = kernel.tessellate(body, &TessellationParams::default()).unwrap();
+        let at = on_face(&mesh, round.id, round.centroid).unwrap();
+        assert!((at.x.hypot(at.y) - 10.0).abs() < 1e-4, "{at:?}");
+    }
 }

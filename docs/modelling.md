@@ -59,7 +59,10 @@ with progress and Cancel, and answers in one sentence:
   **Show** brings it into view. It is measured, so it reads "about"; for a part built here the
   sentence adds the distance no edge exceeds, where one can be given.
 - Of an assembly, it says how many of the parts shown are exact and which is the least
-  precise. Each distinct part is measured once.
+  precise. Each distinct part is measured once, with the holes and cuts the assembly makes in
+  it. Parts that are surfaces, a part whose faces could not be measured everywhere, a lattice
+  and a part that could not be measured, as a mesh or one whose file is gone, are each counted
+  apart, and the volume says how many parts it leaves out.
 
 Volume and area follow, each with how sure it is. **Details** has the ten worst places, the
 kinds of faces, the mass where the density is known, each part of an assembly, and how many of

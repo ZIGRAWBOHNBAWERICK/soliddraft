@@ -2407,7 +2407,7 @@ fn registry() -> Vec<CommandSpec> {
             .run(|_| AppAction::Precision)
             .on(Inspect, "Check", Large)
             .on(Tab::AssemblyInspect, "Check", Large)
-            .lit(|s| s.precision.open)
+            .lit(crate::precision::shown)
             .when(|s| s.assembly.is_active() || s.doc.display_body().is_some())
             .app_only("Precision window"),
         cmd("section", "Section", Icon::Cad("section"), "Cut the view open on a plane")

@@ -12,12 +12,9 @@ use std::collections::HashMap;
 use glam::DVec3;
 use soliddraft_kernel_api::Mesh;
 
-use super::geometry::Solid;
+use super::depth::Look;
+use super::geometry::{Bounds, Inside, Solid};
 use super::{ClearanceOutcome, DistanceBounds, Outcome, PairResult, certified, mm};
-
-/// How far a mesh is taken to stray where it could not be measured, in millimetres: five
-/// times what the screen asks for.
-pub(super) const UNMEASURED_MM: f64 = 0.05;
 
 /// Whether the mesh closes: every side of a triangle is another's the other way round.
 pub(super) fn closes(mesh: &Mesh) -> bool {
@@ -41,49 +38,219 @@ pub(super) fn closes(mesh: &Mesh) -> bool {
     !sides.is_empty() && sides.values().all(|n| *n == 0)
 }
 
-/// A point of the surfaces `sheet` that is inside `solid`, deeper than the meshes may stray.
-fn pierced(sheet: &Solid, solid: &Solid) -> Option<DVec3> {
-    let reach = certified::add_up(sheet.slack(), solid.slack()) / solid.coarsest().max(f64::MIN_POSITIVE);
-    (0..sheet.count() as u32).find_map(|t| {
-        let [a, b, c] = sheet.triangle(t);
-        [(a + b + c) / 3.0, a, b, c]
-            .into_iter()
-            .find(|p| solid.contains(*p) == Some(true) && solid.is_clear_of(*p, reach))
-    })
+/// The most pieces surfaces are divided into for one pair.
+const PIECES: usize = 200_000;
+/// A piece shorter than this share of the margin is not divided: what is left is deeper than the
+/// margin by no more than that, if at all.
+const SMALL: f64 = 0.25;
+
+/// What two meshes that come within the margin of each other were found to be.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Met {
+    /// They go through each other here, farther than the margin.
+    Through(DVec3),
+    /// Nowhere farther than the margin.
+    Touch,
+    /// Neither was found.
+    Open,
+}
+
+/// How far the surfaces `sheet` go into `solid`. Every triangle is divided until each piece is
+/// settled, so the answer does not hang on where the triangles have their corners:
+///
+/// - all three corners within the margin of one triangle of the solid: so is the whole piece,
+///   since the distance from a triangle is convex;
+/// - farther than the margin from every triangle: the piece is all inside or all outside, and one
+///   corner says which;
+/// - else its middle may be a point inside, or it is divided.
+fn pierced(sheet: &Solid, solid: &Solid, margin: f64) -> Met {
+    let tight = sheet.tight().min(solid.tight());
+    let mut pieces: Vec<[DVec3; 3]> = Vec::new();
+    sheet.within(&solid.bounds, &mut |t| {
+        pieces.push(sheet.triangle(t));
+        true
+    });
+    let mut near = Vec::new();
+    let mut unsure = false;
+    for looked in 0.. {
+        let Some(piece) = pieces.pop() else { break };
+        if looked >= PIECES || (looked % 1024 == 0 && crate::timeline::interrupted()) {
+            return Met::Open;
+        }
+        near.clear();
+        solid.within(&Bounds::of(&piece).grown(margin), &mut |t| {
+            near.push(solid.triangle(t));
+            true
+        });
+        let within = |p: DVec3, t: &[DVec3; 3]| certified::point_triangle(p, t, tight, f64::INFINITY).hi <= margin;
+        if near.iter().any(|t| piece.iter().all(|p| within(*p, t))) {
+            continue;
+        }
+        if near.iter().all(|t| certified::triangles(&piece, t, tight, margin.next_up()).lo > margin) {
+            match solid.contains(piece[0]) {
+                Some(true) => return Met::Through(piece[0]),
+                Some(false) => {}
+                None => unsure = true,
+            }
+            continue;
+        }
+        let [a, b, c] = piece;
+        let middle = (a + b + c) / 3.0;
+        if solid.contains(middle) == Some(true) && solid.surface_distance(middle, 2.0 * margin) > margin {
+            return Met::Through(middle);
+        }
+        let sides = [a.distance(b), b.distance(c), c.distance(a)];
+        let longest = sides.into_iter().fold(0.0, f64::max);
+        if longest > SMALL * margin {
+            // Across its longest side, so a thin piece becomes a round one.
+            let [p, q, r] = match sides.map(|side| side == longest) {
+                [true, ..] => [a, b, c],
+                [_, true, _] => [b, c, a],
+                _ => [c, a, b],
+            };
+            let half = 0.5 * (p + q);
+            pieces.extend([[p, half, r], [half, q, r]]);
+        }
+    }
+    if unsure { Met::Open } else { Met::Touch }
+}
+
+/// Whether an edge of the surfaces `a` goes through the surfaces `b`, neither having a known
+/// inside: from farther than the margin on one side to farther than that on the other, away from
+/// where `b` ends. A crossing that is less than that is no more than a doubt.
+fn crossed(a: &Solid, b: &Solid, margin: f64) -> Met {
+    let mut rim: Option<Vec<[DVec3; 2]>> = None;
+    let clear = |p: DVec3| b.surface_distance(p, 2.0 * margin) > margin;
+    // An edge that meets another's edge is moved by far less than the margin, and asked again.
+    let moved = [DVec3::new(0.61, 0.34, 0.71), DVec3::new(-0.42, 0.70, -0.57)].map(|by| by * margin * 0.01);
+    let mut met = Met::Touch;
+    let mut edges = Vec::new();
+    a.within(&b.bounds, &mut |t| {
+        let [p, q, r] = a.triangle(t);
+        edges.extend([[p, q], [q, r], [r, p]]);
+        true
+    });
+    for (looked, [p, q]) in edges.into_iter().enumerate() {
+        if looked % 256 == 0 && crate::timeline::interrupted() {
+            return Met::Open;
+        }
+        let through = |by: DVec3| {
+            let (p, q) = (p + by, q + by);
+            let (mut hits, mut grazed) = (Vec::new(), false);
+            b.within(&Bounds::of(&[p, q]), &mut |t| {
+                let triangle = b.triangle(t);
+                match certified::crossing(p, q, &triangle) {
+                    certified::Crossing::Clean => hits.push(on_plane(p, q, &triangle)),
+                    certified::Crossing::Grazes => grazed = true,
+                    certified::Crossing::Miss => {}
+                }
+                true
+            });
+            (hits, grazed)
+        };
+        let (mut hits, grazed) = through(DVec3::ZERO);
+        if hits.is_empty() && !grazed {
+            continue;
+        }
+        let far = clear(p) && clear(q);
+        if far && grazed {
+            let clean: Vec<_> =
+                moved.iter().flat_map(|by| [through(*by), through(-*by)]).filter(|(_, grazed)| !grazed).collect();
+            // It only rests on the other when a hair's move parts them.
+            if clean.iter().any(|(hits, _)| hits.is_empty()) {
+                continue;
+            }
+            hits = clean.into_iter().next().map(|(hits, _)| hits).unwrap_or_default();
+        } else if hits.is_empty() {
+            continue;
+        }
+        let rim = rim.get_or_insert_with(|| {
+            let all: Vec<_> = (0..b.count() as u32).map(|t| b.triangle(t)).collect();
+            super::geometry::boundary(&all)
+        });
+        let inland = |p: DVec3| rim.iter().all(|[s, e]| certified::point_segment(p, *s, *e, b.tight()).lo > margin);
+        if far && hits.len() % 2 == 1 && hits.iter().all(|p| inland(*p)) {
+            return Met::Through(hits[0]);
+        }
+        met = Met::Open;
+    }
+    met
+}
+
+/// Where the line through `p` and `q`, which crosses the triangle, meets its plane.
+fn on_plane(p: DVec3, q: DVec3, t: &[DVec3; 3]) -> DVec3 {
+    let normal = (t[1] - t[0]).cross(t[2] - t[0]);
+    let (from, to) = ((p - t[0]).dot(normal), (q - t[0]).dot(normal));
+    p + (q - p) * (from / (from - to)).clamp(0.0, 1.0)
+}
+
+/// What two meshes are to each other that come within the margin.
+fn meet(a: &Solid, b: &Solid, margin: f64) -> Met {
+    use Inside::{Known, Unknown};
+    match (a.inside, b.inside) {
+        (Known, Known) => match super::depth::sunk(a, b, margin) {
+            Look::At(at, _) => Met::Through(at),
+            Look::Clear => Met::Touch,
+            Look::Open(_) => Met::Open,
+        },
+        (Known, other) | (other, Known) => {
+            let (sheet, solid) = if a.inside == Known { (b, a) } else { (a, b) };
+            match pierced(sheet, solid, margin) {
+                // What the solid may do inside a part that does not close is not known.
+                Met::Touch if other == Unknown => Met::Open,
+                met => met,
+            }
+        }
+        (one, other) => match crossed(a, b, margin) {
+            Met::Through(at) => Met::Through(at),
+            first => match crossed(b, a, margin) {
+                Met::Touch if first == Met::Open || one == Unknown || other == Unknown => Met::Open,
+                met => met,
+            },
+        },
+    }
 }
 
 /// Settles what [`super::compare`] left open of a pair with a part that is not exact, and
-/// says that all of it is about.
+/// says that all of it is about. Nothing is said to touch by default: what no search settled
+/// stays undecided.
 pub(super) fn settle(result: &mut PairResult, a: &Solid, b: &Solid, clearance: Option<f64>) {
     result.about = true;
     let margin = certified::add_up(a.slack(), b.slack());
-    let hollow = a.hollow || b.hollow;
     let names = format!("{} and {}", result.a_label, result.b_label);
-    if result.outcome == Outcome::TouchingOrUndecided {
-        let through = match (a.hollow, b.hollow) {
-            (true, false) => pierced(a, b),
-            (false, true) => pierced(b, a),
-            _ => None,
-        };
-        let lies_in = |s: &Solid, other: &Solid| {
-            s.pieces().iter().any(|t| other.contains(s.triangle(*t)[0]) == Some(true))
-                && super::geometry::apart(a, b, margin)
-        };
-        if let Some(point) = through {
-            result.outcome = Outcome::Interferes;
-            result.witness = Some(point.to_array());
-        } else if lies_in(a, b) || lies_in(b, a) {
-            result.outcome = Outcome::Interferes;
-        } else if result.distance.hi.is_some() {
-            result.outcome = Outcome::Touching;
-            result.why = if hollow {
-                format!(
-                    "{names} meet, to within about {}. One of them is surfaces, so no overlap can be measured.",
-                    mm(margin)
-                )
+    if result.outcome == Outcome::TouchingOrUndecided && result.distance.hi.is_some() {
+        let lies_in =
+            |s: &Solid, other: &Solid| s.pieces().iter().any(|t| other.contains(s.triangle(*t)[0]) == Some(true));
+        let surfaces = [a, b].iter().filter(|s| s.inside == Inside::Nothing).count();
+        if super::geometry::apart(a, b, margin) {
+            if lies_in(a, b) || lies_in(b, a) {
+                result.outcome = Outcome::Interferes;
+                result.why = format!("One of {names} lies inside the other.");
             } else {
-                format!("{names} touch, to within about {}.", mm(margin))
-            };
+                result.why = format!("Whether {names} overlap is not known: one may lie inside the other.");
+            }
+        } else {
+            match meet(a, b, margin) {
+                Met::Through(at) => {
+                    result.outcome = Outcome::Interferes;
+                    result.witness = Some(at.to_array());
+                    result.why = format!("{names} pass through each other.");
+                }
+                Met::Touch => {
+                    result.outcome = Outcome::Touching;
+                    let what = match surfaces {
+                        0 => "",
+                        1 => " One of them is surfaces, not a solid.",
+                        _ => " Both are surfaces, not solids.",
+                    };
+                    result.why = format!("{names} touch, to within about {}.{what}", mm(margin));
+                }
+                Met::Open => {
+                    let unknown = a.inside == Inside::Unknown || b.inside == Inside::Unknown;
+                    let what = if unknown { " The faces of one of them do not close." } else { "" };
+                    result.why = format!("{names} are too close to tell whether they touch or overlap.{what}");
+                }
+            }
         }
         if result.outcome == Outcome::Interferes {
             result.distance = DistanceBounds { lo: 0.0, hi: Some(0.0) };
@@ -92,10 +259,119 @@ pub(super) fn settle(result: &mut PairResult, a: &Solid, b: &Solid, clearance: O
     if let (Some(asked), Some(ClearanceOutcome::Undecided)) = (clearance, result.clearance) {
         // The meshes' own distance is the best there is.
         let Some(apart) = result.distance.hi.map(|hi| (hi - margin).max(0.0)) else { return };
-        let below = matches!(result.outcome, Outcome::Interferes | Outcome::Touching) || apart <= asked;
-        result.clearance = Some(if below { ClearanceOutcome::Below } else { ClearanceOutcome::Met });
+        result.clearance = match result.outcome {
+            Outcome::Interferes | Outcome::Touching => Some(ClearanceOutcome::Below),
+            _ if apart <= asked => Some(ClearanceOutcome::Below),
+            Outcome::Clear => Some(ClearanceOutcome::Met),
+            // One may lie inside the other.
+            Outcome::TouchingOrUndecided => return,
+        };
         if result.outcome == Outcome::Clear {
             result.distance = DistanceBounds { lo: apart, hi: Some(apart) };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::geometry::tests_support::{block, boxes};
+    use super::super::shared;
+    use super::*;
+
+    const CHORD: f64 = 0.01;
+
+    /// Flat surfaces `side` mm square around `centre`, in two triangles, turned by `turn`.
+    fn sheet(centre: [f64; 3], side: f64, turn: glam::DQuat) -> Solid {
+        let at = |x: f64, y: f64| turn * DVec3::new(x * side, y * side, 0.0) + DVec3::from_array(centre);
+        let [a, b, c, d] = [at(-0.5, -0.5), at(0.5, -0.5), at(0.5, 0.5), at(-0.5, 0.5)];
+        Solid::new(vec![[a, b, c], [a, c, d]], vec![0, 0], CHORD).with_inside(Inside::Nothing)
+    }
+
+    /// A block that lost the triangle `lost`.
+    fn torn(lo: [f64; 3], hi: [f64; 3], lost: usize) -> Solid {
+        let whole = block(lo, hi, CHORD);
+        let tris = (0..whole.count()).filter(|t| *t != lost).map(|t| whole.triangle(t as u32)).collect();
+        Solid::new(tris, vec![0; whole.count() - 1], CHORD).with_inside(Inside::Unknown)
+    }
+
+    fn check(a: &Solid, b: &Solid, clearance: Option<f64>) -> PairResult {
+        let both = [(a, b), (b, a)].map(|(a, b)| {
+            let mut result = super::super::compare(a, b, || shared(a, b), clearance).0;
+            settle(&mut result, a, b, clearance);
+            result
+        });
+        assert_eq!(both[0].outcome, both[1].outcome, "{both:#?}");
+        both[0].clone()
+    }
+
+    fn outcome(a: &Solid, b: &Solid) -> Outcome {
+        check(a, b, None).outcome
+    }
+
+    #[test]
+    fn surfaces_that_pass_through_a_solid_are_never_said_to_touch_it() {
+        let flat = glam::DQuat::IDENTITY;
+        let solid = block([-10.0, -8.0, 0.0], [10.0, 8.0, 12.0], CHORD);
+        // No corner or middle of its two triangles is in the block, wherever it is moved to.
+        for (x, y) in [(0.0, 0.0), (31.0, -17.0), (-55.0, 60.0), (80.0, 70.0)] {
+            let r = check(&sheet([x, y, 6.0], 180.0, flat), &solid, None);
+            assert_eq!(r.outcome, Outcome::Interferes, "{x} {y}: {r:#?}");
+            let z = r.witness.unwrap()[2];
+            assert!((z - 6.0).abs() < 1e-9, "{r:#?}");
+        }
+        // As thin as the margin tells, on its edge, and through a wall of it only.
+        let upright = glam::DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2);
+        assert_eq!(outcome(&sheet([0.0, 0.0, 11.9], 180.0, flat), &solid), Outcome::Interferes);
+        assert_eq!(outcome(&sheet([55.0, 7.9, 40.0], 100.0, upright), &solid), Outcome::Interferes);
+        let plate = boxes(&[([-90.0, -90.0, 0.0], [90.0, 90.0, 0.2])], CHORD);
+        assert_eq!(outcome(&sheet([3.0, 5.0, 50.0], 100.0, upright), &plate), Outcome::Interferes);
+        // On a face, a hair into it, and near it.
+        assert_eq!(outcome(&sheet([0.0, 0.0, 12.0], 30.0, flat), &solid), Outcome::Touching);
+        assert_eq!(outcome(&sheet([0.0, 0.0, 11.995], 30.0, flat), &solid), Outcome::Touching);
+        assert_eq!(outcome(&sheet([0.0, 0.0, 12.5], 180.0, flat), &solid), Outcome::Clear);
+        // All of it inside.
+        assert_eq!(outcome(&sheet([0.0, 0.0, 6.0], 4.0, flat), &solid), Outcome::Interferes);
+    }
+
+    #[test]
+    fn a_solid_too_thin_to_hold_a_ball_is_seen_to_pass_through_another() {
+        let solid = block([-10.0, -8.0, 0.0], [10.0, 8.0, 12.0], CHORD);
+        let foil = |z: f64| block([-90.0, -90.0, z], [90.0, 90.0, z + 0.015], CHORD);
+        assert_eq!(outcome(&foil(6.0), &solid), Outcome::Interferes);
+        assert_eq!(outcome(&foil(12.0), &solid), Outcome::Touching);
+        // Solids that touch at a face, an edge and a corner.
+        for at in [[10.0, -8.0, 0.0], [10.0, 8.0, 0.0], [10.0, 8.0, 12.0]] {
+            let other = block(at, at.map(|v| v + 9.0), CHORD);
+            assert_eq!(outcome(&other, &solid), Outcome::Touching, "{at:?}");
+        }
+    }
+
+    #[test]
+    fn surfaces_that_cross_surfaces_are_never_said_to_touch() {
+        let flat = glam::DQuat::IDENTITY;
+        let upright = glam::DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2);
+        let floor = sheet([0.0; 3], 100.0, flat);
+        assert_eq!(outcome(&sheet([0.0, 0.0, 0.0], 60.0, upright), &floor), Outcome::Interferes);
+        assert_eq!(outcome(&sheet([7.0, 3.0, 20.0], 60.0, upright), &floor), Outcome::Interferes);
+        // It stands on it, or lies on it.
+        assert_eq!(outcome(&sheet([7.0, 3.0, 30.0], 60.0, upright), &floor), Outcome::Touching);
+        assert_eq!(outcome(&sheet([7.0, 3.0, 0.0], 60.0, flat), &floor), Outcome::Touching);
+        // Less far through it than can be told.
+        assert_eq!(outcome(&sheet([7.0, 3.0, 29.99], 60.0, upright), &floor), Outcome::TouchingOrUndecided);
+    }
+
+    #[test]
+    fn a_part_that_does_not_close_is_undecided_unless_it_is_gone_through() {
+        let a = torn([0.0; 3], [20.0; 3], 0);
+        let solid = |at: [f64; 3], size: f64| block(at, at.map(|v| v + size), CHORD);
+        // Sunk into it, torn or whole.
+        assert_eq!(outcome(&a, &torn([15.0, 5.0, 5.0], [35.0, 15.0, 15.0], 0)), Outcome::Interferes);
+        assert_eq!(outcome(&a, &solid([15.0, 5.0, 5.0], 10.0)), Outcome::Interferes);
+        // Against it, and all inside it: which side of it is material is not known.
+        assert_eq!(outcome(&a, &solid([20.0, 5.0, 5.0], 10.0)), Outcome::TouchingOrUndecided);
+        let r = check(&a, &solid([8.0, 8.0, 8.0], 4.0), Some(1.0));
+        assert_eq!(r.outcome, Outcome::TouchingOrUndecided, "{r:#?}");
+        assert_eq!(r.clearance, Some(ClearanceOutcome::Undecided), "{r:#?}");
+        assert_eq!(outcome(&a, &solid([30.0, 5.0, 5.0], 10.0)), Outcome::Clear);
     }
 }

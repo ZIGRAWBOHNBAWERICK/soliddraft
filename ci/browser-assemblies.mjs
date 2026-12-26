@@ -6,9 +6,9 @@
 // assembly from the start page, inserts both parts with one upload and the tray again
 // with a second, and mates the second tray's underside onto the first tray's floor, picked
 // in the viewport from above and from below: the later feature on top, which needs each
-// tray's exact solid from the bytes the page holds. The visitor saves the assembly (a
-// download), loads the site again and opens the saved file with the two part files in
-// one upload: the same three components at the same placements, the mate kept, every
+// tray's exact solid from the bytes the page holds. The visitor saves the assembly (one
+// zip with its parts), loads the site again and opens the saved file with the two part files
+// in one upload: the same three components at the same placements, the mate kept, every
 // part found at the revision it pins. Last, the saved file opens alone: the parts still
 // show, from the copies the file keeps, and each says its file cannot be found.
 //
@@ -164,8 +164,7 @@ async function main() {
 
   // Save (a download), load the site afresh, open the file with its parts.
   step('save');
-  const saved = await v.download('save', () => v.key('s', 'KeyS', 83, 2, 's'));
-  check(saved.endsWith('.dwasm'), `the assembly saves as a .dwasm file, not ${saved}`);
+  const { file: saved } = await save(v, 'save', [tray, collar]);
   // Later downloads can take the same name, so the configurations and Mate Controller
   // sections get a copy.
   const trayAssembly = path.join(downloads, 'tray-assembly.dwasm');
@@ -275,7 +274,7 @@ async function universalJoint(v) {
   const driven = shown;
 
   step('save the joint and open it again with its parts');
-  const saved = await v.download('save joint', () => v.key('s', 'KeyS', 83, 2, 's'));
+  const { file: saved } = await save(v, 'save joint', [block, shaft]);
   await v.assembly('joint saved', s => !s.dirty);
   await v.load();
   await v.choose([saved, block, shaft], () => v.click(OPEN));
@@ -301,7 +300,7 @@ async function chosenAssembly(v, saved, files, placed) {
   await v.assembly('parent new', s => s.open && s.active && s.components.length === 0);
   await v.choose(child, () => v.command('Insert component'));
   await v.assembly('parent', s => loaded(s) && s.components.length === 1 && s.components.every(c => c.freshness !== 'unchecked'));
-  const made = await v.download('save parent', () => v.key('s', 'KeyS', 83, 2, 's'));
+  const { file: made } = await save(v, 'save parent', [child]);
   await v.assembly('parent saved', s => !s.dirty);
   const parent = path.join(downloads, 'parent.dwasm');
   fs.renameSync(made, parent);
@@ -466,7 +465,22 @@ async function guardedDrag(v) {
   return { shown, gap };
 }
 
-// Types `text` into the focused field, a key at a time.
+// Saves the open assembly. The page downloads one zip, whatever was saved before: the assembly at
+// the top and the files it places in a folder beside it. Returns the zip and the assembly's file
+// out of it.
+async function save(v, label, places) {
+  const zip = await v.download(label, () => v.key('s', 'KeyS', 83, 2, 's'));
+  check(zip.endsWith('.zip'), `${label}: the assembly downloads with its files as a zip, not ${path.basename(zip)}`);
+  const dir = fs.mkdtempSync(path.join(downloads, 'saved-'));
+  const entries = unzip(zip, dir);
+  const top = entries.filter(name => !name.includes('/'));
+  check(top.length === 1 && top[0].endsWith('.dwasm'), `${label}: at the top of the zip are ${top}`);
+  const beside = entries.filter(name => name.includes('/')).map(name => path.basename(name)).sort();
+  const wanted = places.map(file => path.basename(file)).sort();
+  check(JSON.stringify(beside) === JSON.stringify(wanted), `${label}: the zip holds ${beside}, not ${wanted}`);
+  return { zip, file: path.join(dir, top[0]) };
+}
+
 // Reads a zip whose entries are stored as they are, as Pack and Go and the exports write
 // them, into `dir`; answers the entries' names in file order.
 function unzip(file, dir) {
@@ -617,10 +631,12 @@ async function configuredExplode(v, saved, files, mated) {
   check(near(placements(shown), placements(mated)), 'the exploded view moved a placement');
 
   step('save, open again and switch back to Default');
-  const again = await v.download('save configured', () => v.key('s', 'KeyS', 83, 2, 's'));
+  const { zip: again } = await save(v, 'save configured', files);
   await v.load();
-  await v.choose([again, ...files], () => v.click(OPEN));
+  // The zip alone: this was a later save of an assembly that had its parts with it already.
+  await v.choose(again, () => v.click(OPEN));
   shown = await v.assembly('configured reopened', s => loaded(s) && s.components.length === 3 && s.components.every(c => c.freshness !== 'unchecked'));
+  check(shown.components.every(c => c.freshness === 'current' && !c.warning), `the zip does not hold every part: ${JSON.stringify(shown.components)}`);
   check(shown.active_configuration === 'Lifted' && shown.explode_steps >= 1, `reopened in ${shown.active_configuration} with ${shown.explode_steps} steps`);
   await v.command('Configurations');
   await v.assembly('configurations panel again', s => s.configure_open);
@@ -720,7 +736,7 @@ async function mateController(v, saved, files, mated) {
   shown = await v.assembly('animated', s => !s.controller.animating && Math.abs(height(s) - start) < 1e-9);
 
   step('save, open again and apply high');
-  const again = await v.download('save controller', () => v.key('s', 'KeyS', 83, 2, 's'));
+  const { file: again } = await save(v, 'save controller', files);
   await v.load();
   await v.choose([again, ...files], () => v.click(OPEN));
   shown = await v.assembly('controller reopened', s => loaded(s) && s.components.length === 3 && s.components.every(c => c.freshness !== 'unchecked'));

@@ -47,7 +47,7 @@ use crate::path::OccurrencePath;
 use crate::placement::Placement;
 use crate::store::LoadState;
 use exact::{ExactRelation, refine};
-use geometry::Solid;
+use geometry::{Inside, Solid};
 
 /// The chord bound asked of the kernel unless a request names another, in millimetres.
 pub const DEFAULT_CHORD_MM: f64 = 0.01;
@@ -419,8 +419,8 @@ pub(crate) struct LocalMesh {
     fine: Vec<f64>,
     /// The part is not exact: `chord` was measured, not proven.
     about: bool,
-    /// It is surfaces that enclose nothing.
-    hollow: bool,
+    /// What is known of its inside.
+    inside: Inside,
     /// The mesh with its hierarchy, in the part's frame. Derived.
     solid: OnceLock<Solid>,
 }
@@ -435,7 +435,7 @@ impl LocalMesh {
             let point = |i: u32| DVec3::from_array(self.positions[i as usize].map(f64::from));
             let tris = self.indices.as_chunks::<3>().0.iter().map(|t| t.map(point)).collect();
             let solid = Solid::new(tris, self.triangle_faces.clone(), self.chord).known_to(self.fine.clone());
-            solid.enclosing_nothing(self.hollow)
+            solid.with_inside(self.inside)
         })
     }
 }
@@ -622,7 +622,8 @@ impl AssemblyDocument {
                     let thin = result.witness.is_none() && !about;
                     result.depth_mm = self.measured((&a.0, &a.1), (&b.0, &b.1), thin, result.overlap_mm3.map(|v| v.hi));
                 }
-                if !(about && result.outcome == Outcome::Touching) {
+                // What a mesh alone could say of a pair has its own words, unless a depth says more.
+                if result.why.is_empty() || result.depth_mm.is_some() {
                     result.why = said::sentence(&result, request.clearance);
                 }
                 match result.outcome {
@@ -830,10 +831,21 @@ impl AssemblyDocument {
         let measured = if exact { None } else { kernel.measured_mesh(body, &params).map_err(refused)? };
         let about = measured.is_some();
         let (mesh, chord) = match measured {
-            Some(sampled) => (sampled.mesh, sampled.stray_mm.unwrap_or(chord.max(about::UNMEASURED_MM))),
+            Some(sampled) => {
+                // Without it nothing can be said of how near another part comes.
+                let stray = sampled.stray_mm.ok_or_else(|| {
+                    let why = "how close its picture is to its faces could not be measured, so it cannot be compared";
+                    (CheckCode::UnsupportedBody, format!("{name}: {why}"))
+                })?;
+                (sampled.mesh, stray)
+            }
             None => (kernel.tessellate(body, &params).map_err(refused)?, chord),
         };
-        let hollow = matches!(kernel.body_kind(body), Ok(BodyKind::Sheet)) || (about && !about::closes(&mesh));
+        let inside = match kernel.body_kind(body) {
+            Ok(BodyKind::Sheet) => Inside::Nothing,
+            _ if about && !about::closes(&mesh) => Inside::Unknown,
+            _ => Inside::Known,
+        };
         if mesh.unproved && !about {
             return Err((
                 CheckCode::UnsupportedBody,
@@ -881,7 +893,7 @@ impl AssemblyDocument {
             chord,
             fine,
             about,
-            hollow,
+            inside,
             solid: OnceLock::new(),
         });
         drop(part);
@@ -1034,9 +1046,9 @@ impl Placed {
         self.mesh.as_ref().is_some_and(|(_, mesh)| mesh.about)
     }
 
-    /// Whether it is surfaces that enclose nothing.
+    /// Whether no point is known to be inside it.
     fn hollow(&self) -> bool {
-        self.mesh.as_ref().is_some_and(|(_, mesh)| mesh.hollow)
+        self.mesh.as_ref().is_some_and(|(_, mesh)| mesh.inside != Inside::Known)
     }
 }
 
@@ -1110,7 +1122,7 @@ fn clear_by(a: &Solid, b: &Solid, clearance: Option<f64>) -> bool {
 
 /// A point two placed solids share where they are into each other ([`depth`]).
 fn shared(a: &Solid, b: &Solid) -> Option<DVec3> {
-    if a.hollow || b.hollow {
+    if a.inside != Inside::Known || b.inside != Inside::Known {
         return None;
     }
     depth::shared(a, b, sweep::Map::STAY, depth::Level::Clash)

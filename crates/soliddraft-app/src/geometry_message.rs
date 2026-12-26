@@ -226,8 +226,9 @@ fn plain_message(message: &str) -> &str {
         // Catallax built an approximate body but could not sample its surfaces.
         "The approximate surfaces of this shape could not be displayed. Try a different size or select \
          different edges."
-    } else if has_code(message, "measure")
-        || has_code(message, "iges")
+    } else if has_code(message, "measure") {
+        "There is nothing to measure here."
+    } else if has_code(message, "iges")
         || message.contains("distance.unsupported-envelope")
         || message.contains("distance.cylinder-domain")
         || message.contains("step.unsupported-geometry")
@@ -629,14 +630,16 @@ mod tests {
         }
         assert_eq!(for_user("The radius must be more than 0 mm"), "The radius must be more than 0 mm");
         // Texts the real-use pass saw in the Measure panel and the status bar.
-        for seen in [
-            "Hole1 · Hole 1 wall and Hole2 · Hole 1 wall could not be measured: parallel_face_to_face failed \
-             (status 0): measure.nonplanar-face: face #94 is not planar",
-            "Fillet1 · Edge 1 and Boss-Extrude2 · End cap could not be measured: unsupported: \
-             measure.unsupported-pair: minimum_distance is not supported between Edge(EdgeId(29)) and Face(FaceId(15))",
-            "Export: export_iges failed (status 0): iges.uncertified-model: the model lacks the \
-             exact-definition correspondence the writer needs",
-        ] {
+        assert_eq!(
+            for_user(
+                "Fillet1 · Edge 1 and Boss-Extrude2 · End cap could not be measured: unsupported: \
+                 measure.unsupported-pair: point_distance is not supported between Edge(EdgeId(29)) and Face(FaceId(15))"
+            ),
+            "There is nothing to measure here."
+        );
+        for seen in ["Export: export_iges failed (status 0): iges.uncertified-model: the model lacks the \
+             exact-definition correspondence the writer needs"]
+        {
             assert_eq!(for_user(seen), "Coming soon", "{seen}");
         }
         for unfinished in [

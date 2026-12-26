@@ -67,7 +67,7 @@ fn pick_measure_track_and_edit() {
     settle(&mut h);
     assert!(matches!(h.state().state.doc.selection, Some(Selection::Edge(_))), "{:?}", h.state().state.doc.selection);
     h.get_by_label("10 mm");
-    h.get_by_label("exact");
+    h.get_by_label("Length: 10 mm");
     h.get_by_label("Measurement check").focus();
     h.run_steps(2);
     h.get_by_label("Measurement check").type_text("< 12 mm");
@@ -138,17 +138,18 @@ fn hover_pick_pair_track_edit_and_reopen_in_window() {
     let m2 = window::screen_of(&h, Vec3::new(20.0, 0.0, 10.0));
     window::click_at(&mut h, m2);
     window::settle(&mut h);
-    h.get_by_label("26.93 mm");
+    h.get_by_label("26.926 mm");
     window::snapshot(&mut h, "pair-midpoints");
-    window::button(&mut h, "Minimum distance");
-    window::settle(&mut h);
-    h.get_by_label("10 mm");
-    // E1, away from its midpoint, replaces the second pick.
-    let e1 = window::screen_of(&h, Vec3::new(-10.0, 15.0, 10.0));
-    window::click_at(&mut h, e1);
-    window::settle(&mut h);
-    h.get_by_label("31.62 mm");
-    h.get_by_label("bounded");
+    // The whole edges, picked away from their midpoints.
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    for at in [Vec3::new(-10.0, -15.0, 0.0), Vec3::new(-10.0, 15.0, 10.0)] {
+        let at = window::screen_of(&h, at);
+        window::click_at(&mut h, at);
+        window::settle(&mut h);
+    }
+    h.get_by_label("31.623 mm");
+    h.get_by_label("Distance: 31.623 mm");
     for (field, text) in [("Tracked value name", "diagonal_gap"), ("Measurement check", "< 32 mm")] {
         h.get_by_label(field).focus();
         h.run_steps(2);
@@ -211,30 +212,18 @@ fn hover_pick_pair_track_edit_and_reopen_in_window() {
     assert!(window::shows(&h, midpoint), "the midpoint moved with the camera");
 }
 
-/// The real-use pass picked the walls of two holes. The panel printed the kernel query,
-/// its status and its error code, such as `parallel_face_to_face failed (status 0):
-/// measure.nonplanar-face: face #94 is not planar`. An unfinished pair says only Coming soon.
+/// The real-use pass picked the walls of two holes and read an internal code, then "Coming
+/// soon". They have a distance, a distance between centres and an angle.
 #[test]
-fn an_unfinished_pair_says_only_coming_soon() {
+fn two_hole_walls_answer_in_plain_words() {
     let _gpu = gpu_lock();
     use egui_kittest::kittest::{NodeT, by};
     use serde_json::json;
-    use soliddraft_app::{app_tools::AppTools, command_tools::find_entity, measure::hover::Pick};
+    use soliddraft_app::{app_tools::AppTools, command_tools::find_entity, measure::Pick};
     use soliddraft_assistant::{Caller, tools::call_checked};
 
-    // Every text on screen: egui gives a label's words as its value.
-    fn texts(h: &App<'_>) -> Vec<String> {
-        h.query_all(by())
-            .flat_map(|n| {
-                let node = n.accesskit_node();
-                [node.label(), node.value()]
-            })
-            .flatten()
-            .collect()
-    }
-
     let doc = Document::new("Two holes", Arc::new(soliddraft_kernel_catallax::CatallaxKernel::new()));
-    let Some(mut h) = window::window(doc, "measure-unfinished") else { return };
+    let Some(mut h) = window::window(doc, "measure-holes") else { return };
     let caller = Caller::Mcp { client: "test".into() };
     for (tool, arguments) in [
         (
@@ -251,24 +240,23 @@ fn an_unfinished_pair_says_only_coming_soon() {
     }
     window::button(&mut h, "Inspect tab");
     window::button(&mut h, "Measure");
-    let coming_soon = |h: &App<'_>| texts(h).iter().filter(|t| *t == "Coming soon").count();
-    let before = coming_soon(&h);
     for name in ["Hole1 · Hole 1 wall", "Hole2 · Hole 1 wall"] {
         let selection = find_entity(&h.state().state.doc, name).unwrap();
-        h.state_mut().state.measure.pick(Pick { selection, midpoint: false });
+        h.state_mut().state.measure.pick(Pick::part(selection), None);
     }
     window::settle(&mut h);
-    for quantity in ["Minimum distance", "Direction angle"] {
-        window::button(&mut h, quantity);
-        window::settle(&mut h);
-        window::snapshot(&mut h, &format!("unfinished-{}", quantity.to_lowercase().replace(' ', "-")));
-        let leaked: Vec<_> = texts(&h)
-            .into_iter()
-            .filter(|t| {
-                ["measure.", "(status", "FaceId", "face #", "_face"].iter().any(|internal| t.contains(internal))
-            })
-            .collect();
-        assert!(leaked.is_empty(), "{quantity}: the panel shows {leaked:?}");
-        assert_eq!(coming_soon(&h), before + 1, "{quantity}: the panel does not say Coming soon");
+    for line in ["Distance: 14 mm", "Centre to centre: 20 mm", "Angle: 0°"] {
+        h.get_by_label(line);
     }
+    // Every text on screen: egui gives a label's words as its value.
+    let leaked: Vec<_> = h
+        .query_all(by())
+        .flat_map(|n| {
+            let node = n.accesskit_node();
+            [node.label(), node.value()]
+        })
+        .flatten()
+        .filter(|t| ["measure.", "(status", "FaceId", "face #", "_face", "Coming soon"].iter().any(|w| t.contains(w)))
+        .collect();
+    assert!(leaked.is_empty(), "the window shows {leaked:?}");
 }

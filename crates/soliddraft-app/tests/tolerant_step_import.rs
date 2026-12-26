@@ -135,8 +135,12 @@ fn a_tolerant_part_is_measured_read_and_written_as_a_mesh() {
         assert_eq!(thickness["certainty"], "approximate", "{thickness}");
         assert!((thickness["distance_mm"].as_f64().unwrap() - 6.0).abs() < 1e-9, "{thickness}");
         let side = faces.iter().find(|f| f["normal"] == json!([1.0, 0.0, 0.0])).unwrap()["name"].clone();
-        let refused = tool(doc, "measure", json!({ "a": top, "b": side })).unwrap_err();
-        assert!(!refused.contains("Coming soon"), "two faces at an angle have no gap: {refused}");
+        // The two meet at an edge, and stand square to each other.
+        let meet = tool(doc, "measure", json!({ "a": top, "b": side })).unwrap();
+        assert!(meet["certainty"] == "approximate" && meet["distance_mm"].as_f64().unwrap() < 1e-9, "{meet}");
+        let square = json!({ "a": top, "b": side, "quantity": "direction_angle" });
+        let square = tool(doc, "measure", square).unwrap();
+        assert!((square["value"].as_f64().unwrap() - 90.0).abs() < 1e-6, "{square}");
         // Work Catallax cannot do on such a body yet says that and no more, and changes nothing.
         let mirror = json!({ "plane": "right", "keep_original": false });
         let refused = tool(doc, "mirror", mirror).unwrap_err();

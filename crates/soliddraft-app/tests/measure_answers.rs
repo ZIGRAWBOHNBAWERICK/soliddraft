@@ -1,0 +1,318 @@
+//! Measure answers any two things clicked, in a part, an assembly and a drawing: real pointer
+//! clicks through the id buffer and the sheet, read off the card beside the pointer.
+
+#[path = "support/measure_window.rs"]
+mod window;
+
+use egui::{Key, Modifiers, Pos2};
+use egui_kittest::kittest::Queryable;
+use glam::Vec3;
+use serde_json::{Value, json};
+use soliddraft_app::{
+    app_tools::AppTools,
+    assembly::AssemblyAction,
+    document::{Command, CutParams, Document, ExtrudeParams, PlaneKind, SketchPlane},
+    drawing::DrawingAction,
+    import::{Preview, Review, commit},
+    sketch::{EntityKind, P2, Sketch},
+    state::{AppAction, AppState},
+};
+use soliddraft_assembly::{ComponentId, OccurrencePath};
+use soliddraft_assistant::{Caller, tools::call_checked};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
+use window::App;
+
+// Each case owns the GPU contexts and the process-wide config override.
+static GPU: Mutex<()> = Mutex::new(());
+
+fn gpu_lock() -> MutexGuard<'static, ()> {
+    GPU.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+fn rectangle(a: P2, b: P2) -> Sketch {
+    let mut s = Sketch::new();
+    let corners = [a, P2::new(b.u, a.v), b, P2::new(a.u, b.v)];
+    for i in 0..4 {
+        s.add(EntityKind::Line { a: corners[i], b: corners[(i + 1) % 4] }, false);
+    }
+    s
+}
+
+/// A 60 x 40 x 20 block with a slot along x, 10 wide and 8 deep, that parts its top into two
+/// faces of one name, and a bore of radius 4 through its front half.
+fn slotted_block() -> Document {
+    let mut doc = Document::new("Slotted", Arc::new(soliddraft_kernel_catallax::CatallaxKernel::new()));
+    let sketch = |doc: &mut Document, plane, sketch| {
+        let plane = SketchPlane::Reference { plane, offset: 0.0 };
+        let id = doc.apply(Command::AddSketch { plane }).unwrap().unwrap();
+        doc.apply(Command::EditSketch { id, sketch }).unwrap();
+        id
+    };
+    let block = sketch(&mut doc, PlaneKind::Top, rectangle(P2::ZERO, P2::new(60.0, 40.0)));
+    let params = ExtrudeParams { sketch: Some(block), depth: 20.0, ..Default::default() };
+    doc.apply(Command::AddExtrude { params, via_assistant: false }).unwrap();
+    let cut = |doc: &mut Document, sketch| {
+        let params = CutParams {
+            sketch,
+            depth: 80.0,
+            through_all: true,
+            flip: true,
+            up_to: None,
+            draft: None,
+            choices: Default::default(),
+        };
+        doc.apply(Command::AddCut { params }).unwrap();
+    };
+    let slot = sketch(&mut doc, PlaneKind::Right, rectangle(P2::new(15.0, 12.0), P2::new(25.0, 30.0)));
+    cut(&mut doc, slot);
+    let mut circle = Sketch::new();
+    circle.add(EntityKind::Circle { c: P2::new(45.0, 7.0), r: 4.0 }, false);
+    let bore = sketch(&mut doc, PlaneKind::Top, circle);
+    cut(&mut doc, bore);
+    doc.selection = None;
+    doc
+}
+
+/// What the card says: the lines, then X, Y and Z when they show.
+fn answer(h: &App<'_>) -> String {
+    let m = &h.state().state.measure;
+    let answer = m.answer().unwrap_or_else(|| panic!("no answer: {}", m.bar()));
+    answer.text(m.shows_along())
+}
+
+fn part_click(h: &mut App<'_>, at: [f32; 3]) {
+    let pos = window::screen_of(h, Vec3::from(at));
+    window::click_at(h, pos);
+    h.run_steps(3);
+}
+
+fn button(h: &mut App<'_>, name: &str) {
+    h.get_all_by_role_and_label(egui::accesskit::Role::Button, name).next().unwrap().click();
+    h.run_steps(8);
+}
+
+#[test]
+fn any_two_things_of_a_part_answer_at_the_pointer() {
+    let _gpu = gpu_lock();
+    let Some(mut h) = window::window(slotted_block(), "answers-part") else { return };
+    window::button(&mut h, "Inspect tab");
+    window::button(&mut h, "Measure");
+    window::close_details(&mut h);
+    h.key_press(Key::Z);
+    window::settle(&mut h);
+    window::close_details(&mut h);
+
+    // One click on a face: its area. Two halves of one named cap, then the slot's floor: no
+    // face here needs a name of its own.
+    part_click(&mut h, [15.0, 7.0, 20.0]);
+    assert!(answer(&h).starts_with("Area: 849.73"), "{}", answer(&h));
+    h.get_by_label(answer(&h).trim_start_matches("Area: "));
+    part_click(&mut h, [15.0, 32.0, 20.0]);
+    assert_eq!(answer(&h), "Distance: 10 mm\nAngle: 0°", "X, Y and Z are off between faces");
+    part_click(&mut h, [15.0, 20.0, 12.0]);
+    assert_eq!(answer(&h), "Distance: 8 mm\nAngle: 0°", "a third pick replaces the second");
+    window::snapshot(&mut h, "answers-part-faces");
+
+    // The switch brings the steps along the axes, and the text goes to the clipboard.
+    h.get_by_label("X Y Z").click();
+    h.run_steps(3);
+    assert_eq!(answer(&h), "Distance: 8 mm\nAngle: 0°\nX: 0 mm\nY: 0 mm\nZ: 8 mm");
+    h.event(egui::Event::Copy);
+    h.step();
+    let copied = h.output().platform_output.commands.iter().any(
+        |c| matches!(c, egui::OutputCommand::CopyText(text) if text.contains("Distance: 8 mm") && text.contains("Z: 8 mm")),
+    );
+    assert!(copied, "Ctrl+C copies what is shown");
+
+    // Escape drops the answer, then closes Measure.
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().state.measure.open && h.state().state.measure.picks.is_empty());
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(!h.state().state.measure.open);
+    window::button(&mut h, "Measure");
+    window::close_details(&mut h);
+
+    // Corner to corner shows X, Y and Z unasked.
+    part_click(&mut h, [60.0, 0.0, 20.0]);
+    assert_eq!(answer(&h), "Point: 60, 0, 20 mm");
+    part_click(&mut h, [0.0, 0.0, 20.0]);
+    assert_eq!(answer(&h), "Distance: 60 mm\nX: 60 mm\nY: 0 mm\nZ: 0 mm");
+    h.key_press(Key::Escape);
+
+    // The bore's rim leads with its diameter, and reads its distance from the top front edge
+    // from its side and from its centre.
+    part_click(&mut h, [45.0, 11.0, 20.0]);
+    assert!(answer(&h).starts_with("Diameter: 8 mm\nRadius: 4 mm\nLength: 25.133 mm"), "{}", answer(&h));
+    part_click(&mut h, [20.0, 0.0, 20.0]);
+    assert!(answer(&h).starts_with("Distance: 3 mm\nFrom the centre: 7 mm"), "{}", answer(&h));
+    window::snapshot(&mut h, "answers-part-rim");
+}
+
+fn tool(state: &mut AppState, name: &str, arguments: Value) {
+    let out = call_checked(&mut AppTools { state }, name, arguments, &Caller::Mcp { client: "test".into() });
+    assert!(!out.is_error, "{name}: {}", out.content);
+}
+
+fn load(h: &mut App<'_>) {
+    let until = Instant::now() + window::HANG;
+    loop {
+        h.run_steps(4);
+        if !h.state().state.assembly.session.as_ref().expect("an open assembly").doc.is_loading() {
+            break;
+        }
+        assert!(Instant::now() < until, "the assembly did not load");
+    }
+    h.run_steps(12);
+}
+
+fn assembly_click(h: &mut App<'_>, at: [f32; 3]) {
+    let s = h.state().state.assembly.session.as_ref().unwrap();
+    let pos = s.viewport.camera.project(Vec3::from(at), s.viewport.rect).unwrap();
+    click(h, pos);
+}
+
+fn click(h: &mut App<'_>, pos: Pos2) {
+    h.hover_at(pos);
+    h.run_steps(6);
+    for pressed in [true, false] {
+        let button = egui::PointerButton::Primary;
+        h.event(egui::Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(2);
+    }
+    h.run_steps(4);
+}
+
+#[test]
+fn components_are_measured_where_they_stand_imported_ones_too() {
+    let _gpu = gpu_lock();
+    let Some(mut h) = window::window(soliddraft_app::startup::new_document(), "answers-assembly") else { return };
+    let dir = std::env::temp_dir().join(format!("soliddraft-measure-answers-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (a, b, c) = (dir.join("a.dwprt"), dir.join("b.dwprt"), dir.join("c.dwprt"));
+    // An imported block of 20 x 16 x 6 mm that is not exact.
+    let mut imported = Document::new("Bored", soliddraft_app::startup::kernel());
+    let source = include_bytes!("data/bored-block.step").to_vec();
+    let preview = Preview::from_bytes(&imported, "bored-block.step", source).unwrap();
+    commit(&mut imported, &preview, &Review::default()).unwrap();
+    std::fs::write(&c, imported.model().to_bytes().unwrap()).unwrap();
+    {
+        let st = &mut h.state_mut().state;
+        let part = |st: &mut AppState, file, width: f64, height: f64, depth: f64| {
+            let shape = json!({ "shape": "rectangle", "center": [0, 0, 0], "width": width, "height": height });
+            tool(st, "sketch", json!({ "plane": "top", "shapes": [shape] }));
+            tool(st, "extrude", json!({ "sketch": "Sketch1", "depth": depth, "flip": false }));
+            tool(st, "save", json!({ "path": file }));
+        };
+        part(st, &a, 40.0, 30.0, 10.0);
+        tool(st, "make_assembly", json!({}));
+        tool(st, "assembly_save", json!({ "path": dir.join("rig.dwasm") }));
+        tool(st, "new_part", json!({}));
+        part(st, &b, 20.0, 10.0, 6.0);
+        tool(st, "show_assembly", json!({}));
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        for (file, translation, rotation) in
+            [(&b, [60.0, 0.0, 30.0], [0.0, half, 0.0, half]), (&c, [-50.0, 0.0, 25.0], [0.0, 0.0, 0.0, 1.0])]
+        {
+            let placement = json!({ "translation": translation, "rotation": rotation });
+            tool(st, "insert_component", json!({ "paths": [file], "placement": placement }));
+        }
+        st.push(AppAction::Assembly(AssemblyAction::Show));
+    }
+    load(&mut h);
+    h.state_mut().state.push(AppAction::Assembly(AssemblyAction::ZoomFit));
+    h.run_steps(8);
+    window::button(&mut h, "Inspect tab");
+    button(&mut h, "Measure");
+    assert!(h.state().state.measure.open, "the assembly's own Measure button");
+
+    // The top of A at z = 10, and B turned a quarter about y: its base looks along -x at
+    // x = 60, and its lowest edge is at z = 20.
+    assembly_click(&mut h, [-12.0, 8.0, 10.0]);
+    assert_eq!(answer(&h), "Area: 1200 mm²");
+    assert!(h.state().state.assembly.session.as_ref().unwrap().selected.is_none(), "a pick selects no component");
+    let sides = |h: &mut App<'_>, at| {
+        assembly_click(h, at);
+        answer(h)
+    };
+    let front = sides(&mut h, [63.0, -5.0, 30.0]);
+    assert!(front.ends_with("Angle: 90°"), "{front}");
+    window::snapshot(&mut h, "answers-assembly");
+
+    // The imported block's top, 6 above its base at z = 25, says about.
+    let top = sides(&mut h, [-55.0, -4.0, 31.0]);
+    let distance = h.state().state.measure.answer().unwrap().lines[0].value.clone();
+    assert!(distance.starts_with("about "), "{top}");
+    // Its nearest corner is 20 to the side of A's edge and 21 above its top.
+    let expected = (20.0_f64 * 20.0 + 21.0 * 21.0).sqrt();
+    let shown: f64 = distance.trim_start_matches("about ").trim_end_matches(" mm").parse().unwrap();
+    assert!((shown - expected).abs() < 0.05, "{distance} is not {expected}");
+    let note = h.state().state.measure.answer().unwrap().note.clone().unwrap();
+    assert!(note.starts_with("About: within 0."), "{note}");
+
+    // A component that moves takes its answer along.
+    let path = OccurrencePath::from(ComponentId(4));
+    let picks = h.state().state.measure.picks.len();
+    assembly_click(&mut h, [63.0, -5.0, 30.0]);
+    assert!(h.state().state.assembly.session.as_ref().unwrap().doc.table().find(&path).is_some() && picks == 2);
+    let before = answer(&h);
+    let mut placement = h.state().state.assembly.session.as_ref().map(|s| {
+        let table = s.doc.table();
+        table.world(table.find(&path).unwrap())
+    });
+    placement.as_mut().unwrap().translation.z += 15.0;
+    h.state_mut().state.push(AppAction::Assembly(AssemblyAction::Place(path, placement.unwrap())));
+    h.run_steps(6);
+    assert_ne!(answer(&h), before, "the answer follows the part");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn lines_of_a_drawing_measure_at_the_models_size() {
+    let _gpu = gpu_lock();
+    let Some(mut h) = window::window(slotted_block(), "answers-drawing") else { return };
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::D);
+    h.run_steps(4);
+    h.state_mut().state.push(AppAction::Drawing(DrawingAction::CreateDrawing));
+    window::settle(&mut h);
+    h.state_mut().state.run_command(soliddraft_app::commands::get("drawing_measure").unwrap());
+    h.run_steps(4);
+    assert!(h.state().state.measure.open);
+    let view = |h: &App<'_>, name: &str| {
+        let s = h.state().state.drawing.session.as_ref().unwrap();
+        let sheet = s.sheet();
+        let named = |v: &&soliddraft_drawing::View| {
+            soliddraft_drawing::project::view_label_in(&s.doc.drawing, sheet, v) == name
+        };
+        sheet.views.iter().find(named).unwrap_or_else(|| panic!("no {name}")).id
+    };
+    let (top, front) = (view(&h, "Top view"), view(&h, "Front view"));
+    let sheet_click = |h: &mut App<'_>, view, p: [f64; 3]| {
+        let at = h.state().state.drawing.session.as_ref().unwrap().screen_of_model(view, p.into()).unwrap();
+        click(h, at);
+    };
+    // The block's front and back edges in the top view, 40 apart whatever the sheet's scale.
+    sheet_click(&mut h, top, [20.0, 0.0, 20.0]);
+    assert_eq!(answer(&h), "Length: 60 mm");
+    sheet_click(&mut h, top, [20.0, 40.0, 20.0]);
+    assert_eq!(answer(&h), "Distance: 40 mm\nAngle: 0°");
+    window::snapshot(&mut h, "answers-drawing");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    // The bore, and from it to the front edge.
+    sheet_click(&mut h, top, [49.0, 7.0, 20.0]);
+    assert!(answer(&h).starts_with("Diameter: 8 mm"), "{}", answer(&h));
+    sheet_click(&mut h, top, [20.0, 0.0, 20.0]);
+    assert_eq!(answer(&h), "Distance: 3 mm\nFrom the centre: 7 mm");
+    // A line of another view: the part knows the distance.
+    sheet_click(&mut h, front, [20.0, 0.0, 0.0]);
+    let across = answer(&h);
+    assert!(across.starts_with("Distance: "), "{across}");
+    assert!(h.state().state.measure.answer().unwrap().note.is_some(), "it says how it was measured");
+    h.key_press(Key::Escape);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(!h.state().state.measure.open);
+}

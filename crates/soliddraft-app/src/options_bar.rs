@@ -179,6 +179,7 @@ fn show(ui: &mut egui::Ui, state: &mut AppState) {
     follow_context(ui.ctx(), state);
     let mut sheet_anchor = ui.available_rect_before_wrap();
     if state.drawing.is_active()
+        && !state.measure.open
         && let Some(anchor) = crate::drawing::properties_drawing::sheet_bar(ui, state)
     {
         details_sheet(ui, state, anchor);

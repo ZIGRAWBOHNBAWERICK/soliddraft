@@ -126,7 +126,7 @@ fn replay_cannot_turn_a_numerical_body_exact_with_an_edge_edit() {
 }
 
 /// Only an imported body is written as a mesh and read: one built within a tolerance here
-/// refuses as before.
+/// refuses as before. It is measured like any other body, as an estimate.
 #[test]
 fn a_numerical_body_has_no_mesh_export_or_feature_reading() {
     let k = CatallaxKernel::with_numerical_stand_in(&[OpKind::Extrude]);
@@ -136,10 +136,12 @@ fn a_numerical_body_has_no_mesh_export_or_feature_reading() {
     assert!(k.print_mesh(body, &params).is_err());
     assert_eq!(k.sampled_mesh(body, &params), Ok(None));
     assert!(k.recognise(body).is_err());
-    assert!(k.edge_midpoint(body, topology.edges[0].id).is_err());
+    assert!(k.edge_midpoint(body, topology.edges[0].id).is_ok());
     let face = |z: Vec3| PairEndpoint::Face(topology.faces.iter().find(|f| f.normal == Some(z)).unwrap().id);
     let (top, bottom) = (face(Vec3::Z), face(-Vec3::Z));
-    assert!(k.measure_pair(body, top, bottom, PairQuantity::MinimumDistance).is_err());
+    let height = k.measure_pair(body, top, bottom, PairQuantity::MinimumDistance).unwrap();
+    assert_eq!(height.certainty, Certainty::Approximate);
+    assert!((height.value - 6.0).abs() < 1e-9 && height.lo < 6.0 && height.hi > 6.0, "{height:?}");
 }
 
 /// A hole is drilled in a numerical build by rebuilding its recipe, where Catallax has a

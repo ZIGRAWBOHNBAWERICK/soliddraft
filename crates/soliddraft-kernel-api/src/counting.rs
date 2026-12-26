@@ -695,6 +695,19 @@ impl Kernel for Counting {
         self.inner.edge_midpoint(body, edge)
     }
 
+    fn measured_shape(
+        &self,
+        body: BodyId,
+        entity: crate::MeasuredEntity,
+        fine: bool,
+    ) -> KernelResult<crate::MeasuredShape> {
+        self.inner.measured_shape(body, entity, fine)
+    }
+
+    fn exact_pair(&self, a: crate::PlacedEntity, b: crate::PlacedEntity) -> KernelResult<crate::ExactPair> {
+        self.inner.exact_pair(a, b)
+    }
+
     fn measure_pair(
         &self,
         body: BodyId,

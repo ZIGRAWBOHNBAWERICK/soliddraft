@@ -605,6 +605,33 @@ fn nearest(value: &catallax_numbers::Real) -> Result<f64, catallax_numbers::Refu
     }
 }
 
+/// A point, to a double's precision.
+pub(super) fn position(p: &catallax_shapes::Point3) -> Result<Vec3, catallax_numbers::Refusal> {
+    Ok(Vec3::new(nearest(&p.x)?, nearest(&p.y)?, nearest(&p.z)?))
+}
+
+/// What a face lies on, to a double's precision.
+pub(super) fn face_form(surface: &Surface) -> Result<Form, catallax_numbers::Refusal> {
+    let unit = |v: &catallax_shapes::Vector3| -> Result<Option<Vec3>, catallax_numbers::Refusal> {
+        Ok(Vec3::new(nearest(&v.x)?, nearest(&v.y)?, nearest(&v.z)?).normalized())
+    };
+    Ok(match surface {
+        Surface::Plane(p) => {
+            unit(&p.normal)?.zip(Some(position(&p.origin)?)).map(|(normal, point)| Form::Plane { point, normal })
+        }
+        Surface::Cylinder(c) => {
+            let (point, radius) = (position(&c.origin)?, nearest(&c.radius_sq)?.sqrt());
+            unit(&c.axis)?.map(|direction| Form::Cylinder { point, direction, radius })
+        }
+        Surface::Cone(c) => {
+            unit(&c.axis)?.zip(Some(position(&c.apex)?)).map(|(direction, apex)| Form::Cone { apex, direction })
+        }
+        Surface::Sphere(s) => Some(Form::Sphere { centre: position(&s.center)?, radius: nearest(&s.radius)? }),
+        _ => None,
+    }
+    .unwrap_or(Form::Other))
+}
+
 /// A plane's origin and normal, to a double's precision.
 fn plane_vectors(plane: &catallax_shapes::Plane) -> Result<(Vec3, Vec3), catallax_numbers::Refusal> {
     let (o, n) = (&plane.origin, &plane.normal);

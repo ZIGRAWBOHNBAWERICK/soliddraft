@@ -83,6 +83,18 @@ struct Operands {
     bounds: Result<Option<[queries::MaterialBounds; 2]>, Refusal>,
 }
 
+/// Two exact bodies in one model where they stand.
+pub(super) fn placed_bodies(
+    k: &CatallaxKernel,
+    a: PlacedBody,
+    b: PlacedBody,
+) -> KernelResult<(Model, [NativeBodyId; 2])> {
+    let Operands { mut model, bodies, .. } = operands(k, a.body, b.body)?;
+    let motions = [motion(a)?, motion(b)?];
+    let bodies = std::array::from_fn(|i| transformed_body(&mut model, bodies[i], &motions[i], Clone::clone));
+    Ok((model, bodies))
+}
+
 /// Both source chains already use unique operation ids in this kernel. Evaluate their
 /// union once so both handles belong to one model, retaining the longest common prefix.
 fn operands(k: &CatallaxKernel, a: BodyId, b: BodyId) -> KernelResult<Operands> {

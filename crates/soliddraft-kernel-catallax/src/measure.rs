@@ -1,8 +1,10 @@
-//! Entity and pair proofs without a mesh or a whole-body measurement.
+//! Entity and pair proofs, and the shapes pairs are read on where there is no proof.
 
-use catallax_measure::{Accuracy, EdgePairRequest, Enclosure, distance::PreparedFace};
+use catallax_measure::{Accuracy, EdgePairRequest, Enclosure, PairEntity, PairRequest, distance::PreparedFace};
+use catallax_mesh::MeshOptions;
 use catallax_numbers::Rational;
-use catallax_shapes::{Curve, distance::Options};
+use catallax_shapes::{Curve, Point3, distance::Options};
+use catallax_topology::Model;
 use soliddraft_kernel_api::*;
 
 use crate::{CatallaxKernel, Solid, numerical, query_error};
@@ -100,8 +102,13 @@ pub(super) fn edge_midpoint(k: &CatallaxKernel, body: BodyId, edge: EdgeId) -> K
     Ok(PointProof { coordinates: answer.value.each_ref().map(enclosure) })
 }
 
-/// One scalar between two entities of `body`: straight edges through the native edge
-/// pair query, parallel planar faces through the planar witness search.
+/// The width asked of an exact answer. A wider one is left to the samples.
+fn accuracy() -> Accuracy {
+    Accuracy { relative: Rational::parse("1e-12").unwrap(), absolute: Rational::parse("1e-12").unwrap() }
+}
+
+/// One scalar between two entities of `body`. A midpoint distance has its own request; the
+/// others come from the reading every pair has.
 pub(super) fn measure_pair(
     k: &CatallaxKernel,
     body: BodyId,
@@ -109,54 +116,298 @@ pub(super) fn measure_pair(
     b: PairEndpoint,
     quantity: PairQuantity,
 ) -> KernelResult<Measurement> {
-    use PairEndpoint::{Edge, EdgeMidpoint, Face};
-    let solid = k.solid(body)?;
-    let edges = |x, y| Ok::<_, KernelError>((native_edge(&solid, body, x)?, native_edge(&solid, body, y)?));
-    let request = match (quantity, a, b) {
-        (PairQuantity::MinimumDistance, Face(x), Face(y)) => return face_gap(&solid, body, x, y),
-        (PairQuantity::MinimumDistance, Edge(x), Edge(y)) => (EdgePairRequest::MinimumDistance, edges(x, y)?),
-        (PairQuantity::PointDistance, EdgeMidpoint(x), EdgeMidpoint(y)) => {
-            (EdgePairRequest::MidpointDistance, edges(x, y)?)
-        }
-        (PairQuantity::DirectionAngle, Edge(x), Edge(y)) => (EdgePairRequest::DirectionAngleDegrees, edges(x, y)?),
-        _ => {
-            return Err(refuse(
-                "measure.unsupported-pair",
-                format!("{} is not supported between {a:?} and {b:?}", quantity.name()),
-            ));
-        }
+    let whole = |end: PairEndpoint| match end {
+        PairEndpoint::Edge(edge) => Some(MeasuredEntity::Edge(edge)),
+        PairEndpoint::Face(face) => Some(MeasuredEntity::Face(face)),
+        PairEndpoint::EdgeMidpoint(_) => None,
     };
-    let (request, (x, y)) = request;
+    match (quantity, a, b, whole(a), whole(b)) {
+        (PairQuantity::PointDistance, PairEndpoint::EdgeMidpoint(x), PairEndpoint::EdgeMidpoint(y), ..) => {
+            midpoint_distance(k, body, x, y)
+        }
+        (PairQuantity::MinimumDistance | PairQuantity::DirectionAngle, _, _, Some(a), Some(b)) => {
+            let at = PlacedBody { body, translation: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0] };
+            let thing = |entity| MeasuredThing::of(k, PlacedEntity { at, entity });
+            let reading = read_things(&thing(a)?, &thing(b)?)
+                .ok_or_else(|| refuse("measure.no-shape", "one of the two has nothing to measure".into()))?;
+            if quantity == PairQuantity::MinimumDistance {
+                return Ok(reading.distance);
+            }
+            reading.angle.ok_or_else(|| refuse("measure.angle-domain", "one of the two has no direction".into()))
+        }
+        _ => Err(refuse(
+            "measure.unsupported-pair",
+            format!("{} is not supported between {a:?} and {b:?}", quantity.name()),
+        )),
+    }
+}
+
+fn midpoint_distance(k: &CatallaxKernel, body: BodyId, x: EdgeId, y: EdgeId) -> KernelResult<Measurement> {
+    if k.approximate(body)?.is_some() {
+        let at = |edge| k.edge_midpoint(body, edge).map(|p| Vec3::from(p.coordinates.map(|c| c.value)));
+        let value = at(x)?.distance(at(y)?);
+        return Ok(Measurement { value, lo: value, hi: value, certainty: Certainty::Approximate });
+    }
+    let solid = k.solid(body)?;
+    let (x, y) = (native_edge(&solid, body, x)?, native_edge(&solid, body, y)?);
     let model = &solid.app.checkpoint.built().model;
-    let answer =
-        numerical("edge_pair", |dec| catallax_measure::edge_pair(model, x, y, request, &Accuracy::default(), dec))
-            .map_err(|e| query_error("edge_pair", e))?;
+    let answer = numerical("edge_pair", |dec| {
+        catallax_measure::edge_pair(model, x, y, EdgePairRequest::MidpointDistance, &Accuracy::default(), dec)
+    })
+    .map_err(|e| query_error("edge_pair", e))?;
     if !answer.marks.is_empty() {
         return Err(incomplete("edge_pair", answer.marks));
     }
     Ok(enclosure(&answer.value))
 }
 
-/// The requested face-gap width in millimetres; the shared default is coarser.
-const FACE_GAP_WIDTH: (i64, i64) = (1, 100_000_000);
+/// An entity of a model, or a corner by its position.
+#[derive(Clone)]
+enum Native {
+    Entity(PairEntity),
+    Corner(Point3),
+}
 
-fn face_gap(solid: &Solid, body: BodyId, a: FaceId, b: FaceId) -> KernelResult<Measurement> {
-    let (x, y) = (native_face(solid, body, a)?, native_face(solid, body, b)?);
-    // The witness search classifies probes against the model, so it runs on a copy.
-    let mut model = solid.app.checkpoint.built().model.clone();
-    let options =
-        Options { width: Rational::from_ratio(FACE_GAP_WIDTH.0, FACE_GAP_WIDTH.1).unwrap(), ..Options::default() };
-    let bounds = numerical("parallel_face_to_face", |dec| {
-        let p = PreparedFace::new(&model, x, dec)?;
-        let q = PreparedFace::new(&model, y, dec)?;
-        p.parallel_face_to_face(&q, &mut model, &options, dec).map(catallax_numbers::Answer::exact)
-    })
-    .map_err(|e| query_error("parallel_face_to_face", e))?
-    .value;
-    match bounds.upper {
-        Some(hi) if bounds.converged => Ok(enclosure(&Enclosure { lo: bounds.lower, hi })),
-        upper => Err(incomplete("parallel_face_to_face", (bounds.lower, upper, bounds.converged))),
+/// The entity in `body` of `model`, a copy of the solid's own body. Copies keep the order of
+/// a body's faces, edges and corners, and each face its origins, which are compared here.
+fn native(
+    solid: &Solid,
+    id: BodyId,
+    entity: MeasuredEntity,
+    model: &Model,
+    body: catallax_topology::BodyId,
+) -> KernelResult<Native> {
+    let built = solid.app.checkpoint.built();
+    let (own, result) = (&built.model, built.result);
+    let changed = || refuse("measure.copy-order", format!("the copy of {id} is not in its order"));
+    let (faces, copies) = (own.faces_of_body(result), model.faces_of_body(body));
+    if faces.len() != copies.len()
+        || !faces.iter().zip(&copies).all(|(f, c)| own.face_origins(*f) == model.face_origins(*c))
+    {
+        return Err(changed());
     }
+    fn place<T: PartialEq + Copy>(of: &[T], wanted: T, copies: &[T]) -> Option<T> {
+        let at = of.iter().position(|x| *x == wanted).filter(|_| of.len() == copies.len())?;
+        copies.get(at).copied()
+    }
+    Ok(match entity {
+        MeasuredEntity::Face(face) => {
+            let face = native_face(solid, id, face)?;
+            Native::Entity(PairEntity::Face(place(&faces, face, &copies).ok_or_else(changed)?))
+        }
+        MeasuredEntity::Edge(edge) => {
+            let edge = native_edge(solid, id, edge)?;
+            let copy = place(&own.edges_of_body(result), edge, &model.edges_of_body(body));
+            Native::Entity(PairEntity::Edge(copy.ok_or_else(changed)?))
+        }
+        MeasuredEntity::Vertex(vertex) => {
+            let found = solid.ids.vertices.iter().find_map(|(n, v)| (*v == vertex).then_some(*n));
+            let vertex = found.ok_or_else(|| KernelError::InvalidInput(format!("{id} has no vertex {vertex}")))?;
+            let copy = place(&own.vertices_of_body(result), vertex, &model.vertices_of_body(body));
+            Native::Corner(model.geom().position(model.vertex(copy.ok_or_else(changed)?).point))
+        }
+    })
+}
+
+/// The exact answers between two things where their bodies stand.
+pub(super) fn exact_pair(k: &CatallaxKernel, a: PlacedEntity, b: PlacedEntity) -> KernelResult<ExactPair> {
+    let (first, second) = (k.solid(a.at.body)?, k.solid(b.at.body)?);
+    if k.field(a.at.body)?.is_some() || k.field(b.at.body)?.is_some() {
+        return Err(crate::approximate::not_yet());
+    }
+    let together = a.at.body == b.at.body && a.at.translation == b.at.translation && a.at.rotation == b.at.rotation;
+    let (mut model, bodies) = if together {
+        let built = first.app.checkpoint.built();
+        (built.model.clone(), [built.result; 2])
+    } else {
+        crate::body_relation::placed_bodies(k, a.at, b.at)?
+    };
+    let x = native(&first, a.at.body, a.entity, &model, bodies[0])?;
+    let y = native(&second, b.at.body, b.entity, &model, bodies[1])?;
+    let ask = |request| {
+        let (Native::Entity(x), Native::Entity(y)) = (&x, &y) else { return None };
+        let query = |dec: &mut _| catallax_measure::entity_pair(&model, *x, *y, request, &accuracy(), dec);
+        let answer = numerical("entity_pair", query).ok()?;
+        // A marked answer missed the accuracy asked for, or stands on a tolerance.
+        answer.marks.is_empty().then(|| enclosure(&answer.value))
+    };
+    let (centre, angle) = (ask(PairRequest::CentreDistance), ask(PairRequest::AngleDegrees));
+    let distance = ask(PairRequest::MinimumDistance).or_else(|| corner_distance(&mut model, &x, &y));
+    Ok(ExactPair { distance, may_cross: !together, centre, angle })
+}
+
+/// The distance from a corner to a corner or a face.
+fn corner_distance(model: &mut Model, x: &Native, y: &Native) -> Option<Measurement> {
+    match (x, y) {
+        (Native::Corner(p), Native::Corner(q)) => {
+            let square = p.minus(q).norm_squared();
+            let width = Rational::parse("1e-15").unwrap();
+            let run = |dec: &mut catallax_numbers::Decider| {
+                let root = match dec.rational_value(&square)? {
+                    Some(n) if n.is_zero() => return Ok(catallax_numbers::Answer::exact(Enclosure::exact(n))),
+                    _ => dec.enclose(&square.sqrt(), &width)?,
+                };
+                Ok(catallax_numbers::Answer::exact(Enclosure { lo: root.lo(), hi: root.hi() }))
+            };
+            numerical("corner_distance", run).ok().map(|answer| enclosure(&answer.value))
+        }
+        (Native::Corner(p), Native::Entity(PairEntity::Face(face)))
+        | (Native::Entity(PairEntity::Face(face)), Native::Corner(p)) => {
+            let options = Options { width: Rational::parse("1e-9").unwrap(), ..Options::default() };
+            let bounds = numerical("point_to_face", |dec| {
+                let face = PreparedFace::new(model, *face, dec)?;
+                face.point_to_face(model, p, &options, dec).map(catallax_numbers::Answer::exact)
+            })
+            .ok()?
+            .value;
+            let hi = bounds.upper.filter(|_| bounds.converged)?;
+            Some(enclosure(&Enclosure { lo: bounds.lower, hi }))
+        }
+        _ => None,
+    }
+}
+
+/// The chord of finer samples, and the triangles past which a body is not sampled that finely.
+const FINE_CHORD: (i64, i64) = (1, 1000);
+const FINE_TRIANGLES: usize = 20_000;
+/// How closely a circular edge is followed.
+const ARC_MM: f64 = 1e-5;
+
+/// A face, edge or corner of an exact body, on its certified mesh.
+pub(super) fn measured_shape(
+    k: &CatallaxKernel,
+    body: BodyId,
+    entity: MeasuredEntity,
+    fine: bool,
+) -> KernelResult<MeasuredShape> {
+    let solid = k.solid(body)?;
+    let model = &solid.app.checkpoint.built().model;
+    let edge = match entity {
+        MeasuredEntity::Vertex(vertex) => {
+            let found = solid.ids.vertices.iter().find_map(|(n, v)| (*v == vertex).then_some(*n));
+            let native = found.ok_or_else(|| KernelError::InvalidInput(format!("{body} has no vertex {vertex}")))?;
+            let p = model.geom().position(model.vertex(native).point);
+            return Ok(MeasuredShape::point(crate::convert::position(&p).map_err(|e| query_error("corner", e))?));
+        }
+        MeasuredEntity::Edge(edge) => {
+            if let Ok(curve) = k.edge_curve(body, edge)
+                && let Some(shape) = curve_shape(&curve)
+            {
+                return Ok(shape);
+            }
+            Some(native_edge(&solid, body, edge)?)
+        }
+        MeasuredEntity::Face(_) => None,
+    };
+    let mut options = MeshOptions::default();
+    if fine {
+        if solid.display(&options, "measured_shape")?.triangles.len() > FINE_TRIANGLES {
+            return Err(KernelError::Unsupported("finer samples of a body this large".into()));
+        }
+        options.chord_tolerance = Rational::from_ratio(FINE_CHORD.0, FINE_CHORD.1).unwrap();
+    }
+    let certified = solid.display(&options, "measured_shape");
+    let preview = match &certified {
+        Ok(_) => None,
+        // Certifying a mesh can take more than a query may spend. The one the screen draws
+        // serves, and claims no bound.
+        Err(refused) => Some((solid.preview(&options, "measured_shape")?, refused.clone())),
+    };
+    let chord = options.chord_tolerance.to_f64_nearest();
+    let run = |positions: &[[f64; 3]], vertices: &[usize]| -> Vec<[Vec3; 3]> {
+        MeasuredShape::segments(&vertices.iter().map(|v| Vec3::from(positions[*v])).collect::<Vec<_>>())
+    };
+    let shape = |samples: Vec<[Vec3; 3]>, within: f64, form| MeasuredShape {
+        samples,
+        within,
+        tolerance: 0.0,
+        proven: certified.is_ok(),
+        form,
+        near: None,
+    };
+    if let Some(edge) = edge {
+        let (samples, within) = match (&certified, &preview) {
+            (Ok(mesh), _) => {
+                let found = mesh.edges.iter().find(|e| e.edge == edge);
+                found.map(|e| (run(&mesh.positions, &e.vertices), e.max_chord_error.to_f64_nearest().next_up()))
+            }
+            (Err(_), Some((mesh, _))) => mesh.as_ref().as_ref().and_then(|mesh| {
+                Some((run(&mesh.positions, &mesh.edges.iter().find(|e| e.edge == edge)?.vertices), chord))
+            }),
+            _ => None,
+        }
+        .ok_or_else(|| refuse("measure.no-shape", "the edge is not drawn".into()))?;
+        return Ok(shape(samples, within, Form::Other));
+    }
+    let MeasuredEntity::Face(face) = entity else { unreachable!("edges and corners returned above") };
+    let native = native_face(&solid, body, face)?;
+    let corners = |positions: &[[f64; 3]], v: &[usize; 3]| v.map(|v| Vec3::from(positions[v]));
+    let (samples, within): (Vec<_>, f64) = match (&certified, &preview) {
+        (Ok(mesh), _) => {
+            let own = mesh.triangles.iter().filter(|t| t.face == native);
+            // A flat face is off only along its rim, so the rim's chords count too.
+            let rim: Vec<_> = model
+                .face(native)
+                .loops
+                .iter()
+                .filter_map(|l| match model.loop_(*l) {
+                    catallax_topology::Loop::Coedges(coedges) => Some(coedges),
+                    catallax_topology::Loop::Vertex(_) => None,
+                })
+                .flatten()
+                .map(|c| model.coedge(*c).edge)
+                .collect();
+            let chords = mesh.faces.iter().filter(|f| f.face == native).map(|f| &f.max_chord_error);
+            let chords = chords.chain(mesh.edges.iter().filter(|e| rim.contains(&e.edge)).map(|e| &e.max_chord_error));
+            let within = chords.max().map_or(chord, |e| e.to_f64_nearest().next_up());
+            (own.map(|t| corners(&mesh.positions, &t.vertices)).collect(), within)
+        }
+        (Err(_), Some((mesh, refused))) => {
+            let mesh = mesh.as_ref().as_ref().ok_or_else(|| refused.clone())?;
+            let own = mesh.triangles.iter().filter(|t| t.face == native);
+            (own.map(|t| corners(&mesh.positions, &t.vertices)).collect(), chord)
+        }
+        _ => unreachable!("a refused mesh has a preview or an error"),
+    };
+    if samples.is_empty() {
+        return Err(refuse("measure.no-shape", "the face is not drawn".into()));
+    }
+    let form = crate::convert::face_form(model.geom().surface(model.face(native).surface))
+        .map_err(|e| query_error("face_form", e))?;
+    Ok(shape(samples, within, form))
+}
+
+/// A line or circle followed closely; other curves are taken from the mesh.
+pub(super) fn curve_shape(curve: &drawing::Curve3) -> Option<MeasuredShape> {
+    let exact =
+        |samples, within, form| MeasuredShape { samples, within, tolerance: 0.0, proven: true, form, near: None };
+    let arc = |centre: Vec3, normal: Vec3, x: Vec3, radius: f64, from: f64, to: f64| {
+        let step = 2.0 * (1.0 - (ARC_MM / radius).min(0.5)).acos();
+        let count = ((to - from).to_radians() / step).ceil().clamp(4.0, 20_000.0);
+        let y = normal.cross(x);
+        let points: Vec<_> = (0..=count as u32)
+            .map(|i| {
+                let turn = (from + (to - from) * f64::from(i) / count).to_radians();
+                centre + (x * turn.cos() + y * turn.sin()) * radius
+            })
+            .collect();
+        let within = radius * (1.0 - ((to - from).to_radians() / count / 2.0).cos()) + radius * 1e-14;
+        exact(MeasuredShape::segments(&points), within, Form::Circle { centre, normal, radius })
+    };
+    Some(match curve {
+        drawing::Curve3::Line { a, b } => {
+            let direction = (*b - *a).normalized()?;
+            exact(MeasuredShape::segments(&[*a, *b]), 0.0, Form::Line { point: *a, direction })
+        }
+        drawing::Curve3::Arc { center, normal, x_axis, radius, start_deg, end_deg } => {
+            arc(*center, *normal, *x_axis, *radius, *start_deg, *end_deg)
+        }
+        drawing::Curve3::Circle { center, normal, radius } => {
+            let aside = if normal.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
+            arc(*center, *normal, normal.cross(aside).normalized()?, *radius, 0.0, 360.0)
+        }
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

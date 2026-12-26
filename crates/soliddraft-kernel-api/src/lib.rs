@@ -28,6 +28,7 @@ pub mod contract;
 pub mod counting;
 pub mod drawing;
 pub mod measure;
+mod pair_reading;
 pub mod pmi;
 pub mod recognition;
 mod step_structure;
@@ -36,6 +37,9 @@ pub use assembly_measure::{
     SupportBounds, SupportEntity, SupportSource,
 };
 pub use measure::{Certainty, Measurement, PairEndpoint, PairQuantity, PointProof};
+pub use pair_reading::{
+    ExactPair, Form, MeasuredEntity, MeasuredShape, MeasuredThing, PairReading, PlacedEntity, read_pair, read_things,
+};
 mod assembly_measure;
 mod assembly_view;
 mod body_relation;
@@ -2131,8 +2135,20 @@ pub trait Kernel: Send + Sync {
         Err(KernelError::Unsupported("exact edge midpoint".into()))
     }
 
-    /// Proven scalar between two entities of one body, in its part frame. A domain the
-    /// backend cannot prove is refused, never estimated.
+    /// A face, edge or corner as it is measured, in the body's own frame. `fine` asks for
+    /// samples about ten times closer, which the backend may refuse for a large body.
+    fn measured_shape(&self, _body: BodyId, _entity: MeasuredEntity, _fine: bool) -> KernelResult<MeasuredShape> {
+        Err(KernelError::Unsupported("measured shapes".into()))
+    }
+
+    /// The exact answers between two things where their bodies stand. A quantity the backend
+    /// cannot prove is left out, never estimated.
+    fn exact_pair(&self, _a: PlacedEntity, _b: PlacedEntity) -> KernelResult<ExactPair> {
+        Err(KernelError::Unsupported("exact pair measurement".into()))
+    }
+
+    /// One scalar between two entities of one body, in its part frame: proven where the
+    /// backend can, otherwise an estimate that says so and holds its error.
     fn measure_pair(
         &self,
         _body: BodyId,

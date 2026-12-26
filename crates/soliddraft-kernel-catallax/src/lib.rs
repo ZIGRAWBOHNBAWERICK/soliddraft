@@ -3529,7 +3529,7 @@ impl Kernel for CatallaxKernel {
     }
 
     fn edge_midpoint(&self, body: BodyId, edge: EdgeId) -> KernelResult<PointProof> {
-        self.observe("edge_midpoint", || match self.imported_approximate(body)? {
+        self.observe("edge_midpoint", || match self.approximate(body)? {
             Some(approximate) => approximate.edge_midpoint(body, edge),
             None => measure::edge_midpoint(self, body, edge),
         })
@@ -3542,20 +3542,19 @@ impl Kernel for CatallaxKernel {
         b: PairEndpoint,
         quantity: PairQuantity,
     ) -> KernelResult<Measurement> {
-        self.observe("measure_pair", || match self.imported_approximate(body)? {
-            Some(approximate) => approximate.measure_pair(body, a, b, quantity),
-            None => match measure::measure_pair(self, body, a, b, quantity) {
-                Err(KernelError::QueryFailed { message, .. })
-                    if ["measure.nonparallel-faces", "measure.angle-domain"]
-                        .iter()
-                        .any(|code| message.starts_with(code))
-                        && self.read_from_file(body)? =>
-                {
-                    approximate::measure_import_pair(self, body, a, b, quantity)
-                }
-                answer => answer,
-            },
+        self.observe("measure_pair", || measure::measure_pair(self, body, a, b, quantity))
+    }
+
+    fn measured_shape(&self, body: BodyId, entity: MeasuredEntity, fine: bool) -> KernelResult<MeasuredShape> {
+        self.observe("measured_shape", || match self.approximate(body)? {
+            Some(_) if fine => Err(KernelError::Unsupported("finer samples of an approximate body".into())),
+            Some(approximate) => approximate.measured_shape(body, entity),
+            None => measure::measured_shape(self, body, entity, fine),
         })
+    }
+
+    fn exact_pair(&self, a: PlacedEntity, b: PlacedEntity) -> KernelResult<ExactPair> {
+        self.observe("exact_pair", || measure::exact_pair(self, a, b))
     }
 
     fn face_support_plane(&self, body: BodyId, face: FaceId) -> KernelResult<ExactAxisPlane> {

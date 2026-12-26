@@ -122,7 +122,7 @@ fn path(curve: &Curve) -> Path {
     read().unwrap_or(Path::Other)
 }
 
-fn vec(p: &R3) -> Vec3 {
+pub(super) fn vec(p: &R3) -> Vec3 {
     Vec3::from(p.each_ref().map(Rational::to_f64_nearest))
 }
 
@@ -447,14 +447,6 @@ impl Reading {
             }
         }
         self.vertices.iter_mut().for_each(turn);
-    }
-
-    /// The planar support of a face: a point on it and its unit outward normal.
-    pub(super) fn plane(&self, key: &str) -> Option<(Vec3, Vec3)> {
-        let face = self.faces.iter().find(|face| face.key == key)?;
-        let Carrier::Plane { point, normal } = &face.carrier else { return None };
-        let normal = vec(normal).normalized()?;
-        Some((vec(point), if face.same_sense { normal } else { -normal }))
     }
 
     /// The body as a model whose near-equal carriers are equal, and its faces in order.

@@ -174,8 +174,10 @@ impl Approximate {
                 }
                 let straight = info.surface == SurfaceKind::Plane
                     && info.edges.iter().all(|e| topology.edge(*e).is_some_and(|e| e.curve == CurveKind::Line));
-                let reading = self.reading()?;
-                let carrier = reading.faces.iter().find(|f| Some(&f.key) == key).map(|f| &f.carrier);
+                // A body that has no such description still has its faces' own points.
+                let reading = self.reading().ok();
+                let read = reading.iter().flat_map(|reading| &reading.faces);
+                let carrier = read.into_iter().find(|f| Some(&f.key) == key).map(|f| &f.carrier);
                 let form = match carrier {
                     Some(Carrier::Plane { point, normal }) => reading::vec(normal)
                         .normalized()
@@ -191,6 +193,9 @@ impl Approximate {
                         .normalized()
                         .map(|direction| Form::Cone { apex: reading::vec(apex), direction }),
                     _ if info.surface == SurfaceKind::Sphere => sphere(&samples),
+                    _ if info.surface == SurfaceKind::Plane && info.normal.is_some() => {
+                        info.normal.map(|normal| Form::Plane { point: samples[0][0], normal })
+                    }
                     _ => {
                         let corners: Vec<_> = samples.iter().flatten().copied().collect();
                         let drawn = self.edges(&options)?;

@@ -7,12 +7,12 @@
 //! - End conditions: Blind, Through All, Up To Next, Up To Vertex, Up To Surface,
 //!   Offset From Surface, Flip direction, Head clearance, Near-side countersink.
 //! - Non-planar face refusal by name.
-//! - Coming-soon refusals by name (Tapered tap, Countersink slot, Under-head CSK, Far-side CSK).
+//! - Pipe taps and countersink slots.
 //! - Backward-compatible old-file reader for soliddraft-part/2 legacy holes.
 
 use std::sync::Arc;
 
-use soliddraft_kernel_api::{FaceId, HoleDepth, HoleTip, SurfaceKind, Vec3};
+use soliddraft_kernel_api::{FaceId, HoleDepth, HoleHead, HoleTip, SurfaceKind, Vec3};
 use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_model::file::{FORMAT, HOLE_WIZARD_FORMAT};
 use soliddraft_model::hole_wizard::{
@@ -381,7 +381,7 @@ fn end_conditions_up_to_surface_offset_up_to_vertex_up_to_next_and_near_side_csk
 }
 
 #[test]
-fn non_planar_face_and_coming_soon_options_refuse_by_name() {
+fn a_hole_on_a_curved_face_is_refused_by_name() {
     let mut d = doc();
     // Build a cylinder so we have a curved cylindrical face.
     let mut s = Sketch::new();
@@ -407,7 +407,6 @@ fn non_planar_face_and_coming_soon_options_refuse_by_name() {
     let topo = d.kernel().topology(d.body().unwrap()).unwrap();
     let cyl_face = topo.faces.iter().find(|f| f.surface == SurfaceKind::Cylinder).unwrap().id;
     let cyl_ref = d.face_ref(cyl_face).unwrap();
-    let top_ref = d.face_ref(face_facing(&d, Vec3::Z, 20.0)).unwrap();
 
     // Non-planar face refuses by name.
     let spec = HoleWizardSpec::new(HoleStandard::Iso, HoleType::Simple);
@@ -418,21 +417,51 @@ fn non_planar_face_and_coming_soon_options_refuse_by_name() {
         }
         other => panic!("expected Failed on non-planar face, got {other:?}"),
     }
+}
 
-    // Coming soon refusals by name.
-    let cases = [
-        (HoleWizardSpec::new(HoleStandard::AnsiInch, HoleType::TaperedTap), "Tapered (pipe) tap"),
-        (HoleWizardSpec::new(HoleStandard::Iso, HoleType::CountersinkSlot), "Countersink slot"),
-    ];
-    for (spec, expected_name) in cases {
-        let id = add(&mut d, FeatureKind::Hole(hole_from_spec(top_ref.clone(), None, vec![P2::ZERO], spec)));
-        match d.status(id) {
-            Some(FeatureStatus::Failed(msg)) => {
-                assert!(msg.contains(expected_name) && msg.contains("coming soon"), "{msg}");
-            }
-            other => panic!("expected coming-soon failure for {expected_name}, got {other:?}"),
-        }
+/// A pipe tap drills the straight hole its taper thread is tapped in, and a countersink slot
+/// takes a flat screw head along its run, whichever way it points.
+#[test]
+fn pipe_taps_and_countersink_slots_build_and_round_trip() {
+    let mut d = doc();
+    plate(&mut d, 100.0, 60.0, 12.0);
+    let top = d.face_ref(face_facing(&d, Vec3::Z, 12.0)).unwrap();
+    let whole = volume(&d);
+
+    let mut pipe = HoleWizardSpec::new(HoleStandard::AnsiInch, HoleType::TaperedTap);
+    pipe.size = "1/4 NPT".into();
+    pipe.options.cosmetic_thread = true;
+    add(&mut d, FeatureKind::Hole(hole_from_spec(top.clone(), None, vec![P2::new(-35.0, 0.0)], pipe)));
+    all_ok(&d);
+    let drilled = std::f64::consts::PI * (0.4375 * 25.4 / 2.0_f64).powi(2) * 12.0;
+    let after_pipe = volume(&d);
+    assert!((whole - after_pipe - drilled).abs() < 1e-2, "{} drilled, not {drilled}", whole - after_pipe);
+    let callout = d.pmi_rows().into_iter().find(|r| r.feature.is_some()).unwrap().callout();
+    assert_eq!(callout, "1/4-18 NPT THRU");
+
+    let mut left = after_pipe;
+    for (at, angle) in [(0.0, 0.0), (30.0, 35.0)] {
+        let mut slot = HoleWizardSpec::new(HoleStandard::Iso, HoleType::CountersinkSlot);
+        slot.size = "M6".into();
+        slot.slot_length = Some(12.0);
+        slot.slot_angle_deg = angle;
+        let values = slot.resolve_defaults();
+        let Some(HoleHead::Countersink { diameter: mouth, angle_deg }) = values.head else { panic!("a countersink") };
+        add(&mut d, FeatureKind::Hole(hole_from_spec(top.clone(), None, vec![P2::new(at, 0.0)], slot)));
+        all_ok(&d);
+        let area = |w: f64| 12.0 * w + std::f64::consts::PI * w * w / 4.0;
+        let (w, tan) = (values.diameter, (angle_deg / 2.0).to_radians().tan());
+        let seat = (mouth - w) / 2.0 / tan;
+        // The area is quadratic in the depth, so Simpson's rule is exact.
+        let cone = seat / 6.0 * (area(mouth) + 4.0 * area((mouth + w) / 2.0) + area(w));
+        let removed = cone + area(w) * (12.0 - seat);
+        let now = volume(&d);
+        assert!((left - now - removed).abs() < 1e-2, "at {angle}\u{b0}: {} removed, not {removed}", left - now);
+        left = now;
     }
+    let reopened = Document::from_bytes(&d.to_bytes().unwrap(), Arc::new(CatallaxKernel::new())).unwrap();
+    all_ok(&reopened);
+    assert!((volume(&reopened) - left).abs() < 1e-4);
 }
 
 #[test]
@@ -565,16 +594,16 @@ fn holes_end_on_a_curved_or_tilted_surface() {
     let reopened = Document::from_bytes(&d.to_bytes().unwrap(), Arc::new(CatallaxKernel::new())).unwrap();
     all_ok(&reopened);
     assert!((volume(&reopened) - volume(&d)).abs() < tol);
-    // Offset from a curved face, and a countersink up to one, are not built yet.
+    // Offset from a curved face, and a countersink up to one, are refused with what to do instead.
     d.execute(Command::DeleteFeature { id }).unwrap();
     let offset = HoleEndCondition::OffsetFromSurface { face: curved.clone(), offset: 2.0, reverse_offset: false };
     let id = add(&mut d, FeatureKind::Hole(simple_m6(top.clone(), P2::new(0.0, -20.0), offset)));
-    assert!(matches!(d.status(id), Some(FeatureStatus::Failed(m)) if m.contains("coming soon")));
+    assert!(matches!(d.status(id), Some(FeatureStatus::Failed(m)) if m.contains("end it on the face itself")));
     d.execute(Command::DeleteFeature { id }).unwrap();
     let mut csk = simple_m6(top, P2::new(0.0, -20.0), HoleEndCondition::UpToSurface { face: curved });
     csk.wizard.as_mut().unwrap().options.near_side_csk = Some(CountersinkOption { diameter: 9.0, angle_deg: 90.0 });
     let id = add(&mut d, FeatureKind::Hole(csk));
-    assert!(matches!(d.status(id), Some(FeatureStatus::Failed(m)) if m.contains("coming soon")));
+    assert!(matches!(d.status(id), Some(FeatureStatus::Failed(m)) if m.contains("give it a flat bottom or a depth")));
     assert!((volume(&d) - before).abs() < tol, "the refused holes leave the block");
 }
 

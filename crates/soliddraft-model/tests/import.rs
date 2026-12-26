@@ -100,7 +100,7 @@ impl Kernel for Importer {
 
     fn import_step(&self, tag: &OpTag, request: &ImportStepRequest<'_>) -> KernelResult<ImportStepResult> {
         if self.unsupported {
-            return Err(soliddraft_kernel_api::KernelError::Unsupported("import_step".into()));
+            return Err(soliddraft_kernel_api::KernelError::cannot("This file cannot be read here", "open another"));
         }
         self.seen.lock().unwrap().push(request.decisions.to_vec());
         let mut bodies = Vec::new();
@@ -228,7 +228,7 @@ fn without_a_backend_reader_the_import_fails_in_words_and_keeps_the_source() {
     let mut doc = Document::new("Part1", kernel);
     let id = add(&mut doc, FeatureKind::ImportStep(import())).unwrap();
     let message = failure(&doc, id);
-    assert_eq!(message, "Coming soon");
+    assert_eq!(message, "This file cannot be read here, so open another.");
     let Some(FeatureKind::ImportStep(kept)) = doc.feature(id).map(|f| f.kind.clone()) else { panic!() };
     assert_eq!(kept.source, STEP);
 }

@@ -1385,7 +1385,7 @@ impl RefusalCode {
 /// A refused mate command: what kind of refusal, what to tell the user, and what it
 /// involved. The accepted assembly is exactly as it was.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, thiserror::Error)]
-#[error("{}: {message}", code.as_str())]
+#[error("{message}")]
 pub struct MateRefusal {
     /// The kind of refusal.
     #[serde(rename = "refused")]

@@ -2341,15 +2341,11 @@ impl AssemblyDocument {
             Some(store) => {
                 let bytes = store.fetch(id, &r.pinned).map_err(|e| e.to_string())?;
                 if !load::matches_reference(&bytes, r) {
-                    return Err("the stored revision is not the referenced document".into());
+                    return Err("the stored version is not the part this assembly uses".into());
                 }
                 Ok(bytes)
             }
-            None => Err(format!(
-                "revision {} of {} is not available; Rebuild to use the current version",
-                r.pinned.short(),
-                label_of(r)
-            )),
+            None => Err(load::older_version(&label_of(r))),
         }
     }
 

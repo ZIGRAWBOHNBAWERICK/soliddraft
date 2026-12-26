@@ -3,28 +3,24 @@
 //! documents > Autosave and recovery.
 
 use super::{
-    AUTOSAVE, GRID_AND_PLANES, Hit, MOUSE, Message, ORBIT_ZOOM, Preferences, SHORTCUTS, Status, VIEW_KEYS, categories,
-    page, search,
+    AUTOSAVE, GRID_AND_PLANES, Hit, MOUSE, Message, ORBIT_ZOOM, Preferences, SHORTCUTS, VIEW_KEYS, categories, page,
+    search,
 };
 use crate::commands::{self, KeyChord, ShortcutPreset};
 use crate::icons::{self, Icon};
 use crate::navigation::view_keys::{self, RowState};
-use crate::navigation::{
-    Action, Binding, Capability, EventKind, LimitKind, Outcome, Pivot, ZoomAnchor, gather, presets,
-};
+use crate::navigation::{Action, Binding, Capability, EventKind, Outcome, ZoomAnchor, gather, presets};
 use crate::settings::GridStyle;
 use crate::theme;
 use egui::{Align2, CornerRadius, Rect, Sense, Stroke, StrokeKind, vec2};
 
 /// The Orbit and zoom page's controls, for search: id and label.
-pub(super) const ORBIT_ZOOM_CONTROLS: [(&str, &str); 9] = [
+pub(super) const ORBIT_ZOOM_CONTROLS: [(&str, &str); 7] = [
     ("orbit_sensitivity", "Orbit sensitivity"),
     ("pan_sensitivity", "Pan sensitivity"),
     ("wheel_speed", "Wheel speed"),
     ("wheel_direction", "Wheel direction: invert"),
     ("zoom_anchor", "Zoom toward the cursor or the centre"),
-    ("orbit_pivot", "Orbit pivot"),
-    ("orbit_mode", "Orbit mode: turntable or free trackball"),
     ("transition", "Transition duration"),
     ("reset_page", "Reset page"),
 ];
@@ -133,17 +129,11 @@ pub(super) fn show(p: &mut Preferences, ui: &mut egui::Ui) {
                 ui.set_width(nav_w - 16.0);
                 ui.set_height((body_h - 16.0).max(180.0));
                 ui.vertical(|ui| {
-                    let profile_h = 54.0;
-                    let nav_h = (body_h - 16.0 - profile_h).max(100.0);
                     egui::ScrollArea::vertical()
                         .id_salt("settings_categories")
-                        .max_height(nav_h)
+                        .max_height((body_h - 16.0).max(100.0))
                         .auto_shrink([false, false])
                         .show(ui, |ui| categories_list(p, ui));
-                    ui.add_space(4.0);
-                    theme::hline(ui);
-                    ui.add_space(4.0);
-                    profile_selector(ui);
                 });
             });
         });
@@ -167,13 +157,7 @@ pub(super) fn show(p: &mut Preferences, ui: &mut egui::Ui) {
                                 super::APPEARANCE => super::appearance::show(p, ui),
                                 super::GRAPHICS => super::graphics::show(p, ui),
                                 AUTOSAVE => autosave_page(p, ui),
-                                id => {
-                                    if let Some(c) = super::reserved_category(id) {
-                                        ui.heading(c.label);
-                                        ui.add_space(4.0);
-                                        ui.label("Coming soon");
-                                    }
-                                }
+                                _ => {}
                             }
                         } else {
                             results(p, ui);
@@ -231,91 +215,29 @@ fn nav_group_header(ui: &mut egui::Ui, label: &str) {
 }
 
 fn categories_list(p: &mut Preferences, ui: &mut egui::Ui) {
-    // 14.png grouped hierarchy: LOOK / WORK / INPUT / EXTEND while preserving every
-    // existing category & page label for navigation_preferences tests.
-    let groups: [(&str, &[&str]); 4] = [
+    let groups: [(&str, &[&str]); 3] = [
         ("INPUT", &["navigation", "interface"]),
         ("LOOK", &["viewport", "appearance_graphics"]),
-        ("WORK", &["general_documents", "selection_editing"]),
-        ("EXTEND", &["assistant"]),
+        ("WORK", &["general_documents"]),
     ];
     let all_cats = categories();
     for (group_name, cat_ids) in groups {
         nav_group_header(ui, group_name);
         for cat_id in cat_ids {
             let Some(c) = all_cats.iter().find(|x| x.id == *cat_id) else { continue };
-            match c.status {
-                Status::Available => {
-                    ui.label(egui::RichText::new(c.label).strong().size(11.5).color(theme::ink()));
-                    for page in super::available_pages().iter().filter(|x| x.category == c.id) {
-                        let selected = p.page == page.id && p.search.trim().is_empty();
-                        let btn =
-                            egui::Button::selectable(selected, page.title).min_size(vec2(ui.available_width(), 24.0));
-                        let entry = ui.add(btn);
-                        #[cfg(target_arch = "wasm32")]
-                        crate::web::show_control(format!("Preferences: {}", page.title), entry.rect);
-                        if entry.clicked() {
-                            p.open_page(page.id);
-                        }
-                    }
-                }
-                Status::Reserved => {
-                    let selected = p.page == c.id && p.search.trim().is_empty();
-                    let label = format!("{} · Coming soon", c.label);
-                    let btn = egui::Button::selectable(
-                        selected,
-                        egui::RichText::new(&label).color(if selected { theme::accent() } else { theme::muted() }),
-                    )
-                    .min_size(vec2(ui.available_width(), 24.0));
-                    if ui.add(btn).clicked() {
-                        p.open_page(c.id);
-                    }
+            ui.label(egui::RichText::new(c.label).strong().size(11.5).color(theme::ink()));
+            for page in super::available_pages().iter().filter(|x| x.category == c.id) {
+                let selected = p.page == page.id && p.search.trim().is_empty();
+                let btn = egui::Button::selectable(selected, page.title).min_size(vec2(ui.available_width(), 24.0));
+                let entry = ui.add(btn);
+                #[cfg(target_arch = "wasm32")]
+                crate::web::show_control(format!("Preferences: {}", page.title), entry.rect);
+                if entry.clicked() {
+                    p.open_page(page.id);
                 }
             }
         }
     }
-}
-
-fn profile_selector(ui: &mut egui::Ui) {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Profile: Default"));
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(theme::RADIUS),
-        if resp.hovered() { theme::hover() } else { theme::panel() },
-        Stroke::new(1.0, theme::line()),
-        StrokeKind::Inside,
-    );
-    ui.painter().text(
-        egui::pos2(rect.left() + 10.0, rect.top() + 11.0),
-        Align2::LEFT_CENTER,
-        "PROFILE",
-        egui::FontId::proportional(9.0),
-        theme::muted(),
-    );
-    ui.painter().text(
-        egui::pos2(rect.left() + 10.0, rect.bottom() - 12.0),
-        Align2::LEFT_CENTER,
-        "Default",
-        egui::FontId::proportional(12.0),
-        theme::ink(),
-    );
-    icons::paint(
-        ui.painter(),
-        Icon::ChevronDown,
-        Rect::from_center_size(egui::pos2(rect.right() - 14.0, rect.center().y), vec2(12.0, 12.0)),
-        theme::muted(),
-    );
-    egui::Popup::menu(&resp)
-        .align(egui::RectAlign::TOP_START)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            ui.set_min_width(180.0);
-            let _ = ui.selectable_label(true, "Default (active)");
-            ui.separator();
-            ui.add_enabled(false, egui::Button::new("Save profile as… · Coming soon"));
-            ui.add_enabled(false, egui::Button::new("Import profile… · Coming soon"));
-        });
 }
 
 fn results(p: &mut Preferences, ui: &mut egui::Ui) {
@@ -371,12 +293,10 @@ fn heading(ui: &mut egui::Ui, id: &str) {
     }
 }
 
-/// Why a row cannot work yet, when it cannot.
-fn missing(b: &Binding) -> Option<&'static str> {
-    match b.requires {
-        Capability::None => None,
-        _ => Some("Coming soon"),
-    }
+/// Whether a gesture does something here. One that needs a camera that rolls does not; the
+/// preset's notes say so.
+fn works(b: &Binding) -> bool {
+    b.requires == Capability::None
 }
 
 fn mouse_page(p: &mut Preferences, ui: &mut egui::Ui) {
@@ -413,17 +333,12 @@ fn mouse_page(p: &mut Preferences, ui: &mut egui::Ui) {
             let mut change = None;
             control(lit(p, "bindings"), ui, |ui| {
                 ui.label(egui::RichText::new("Mouse gestures").strong());
-                for b in preset.bindings.iter().filter(|b| b.event != EventKind::Key) {
+                for b in preset.bindings.iter().filter(|b| b.event != EventKind::Key && works(b)) {
                     let lit = p.highlight.as_deref() == Some(&format!("row.{}", b.id)[..]);
                     ui.horizontal_wrapped(|ui| {
-                        let text = if missing(b).is_some() {
-                            format!("{} · Coming soon", b.action.label())
-                        } else {
-                            format!("{}: {}", b.action.label(), b.text(p.mac))
-                        };
-                        let rich = egui::RichText::new(text);
+                        let rich = egui::RichText::new(format!("{}: {}", b.action.label(), b.text(p.mac)));
                         ui.label(if lit { rich.color(theme::accent()) } else { rich });
-                        let editable = missing(b).is_none() && !matches!(b.event, EventKind::Wheel | EventKind::Pinch);
+                        let editable = !matches!(b.event, EventKind::Wheel | EventKind::Pinch);
                         if editable && ui.small_button(format!("Change {}", b.id.replace('_', " "))).clicked() {
                             change = Some(b.id);
                         }
@@ -456,13 +371,7 @@ fn mouse_page(p: &mut Preferences, ui: &mut egui::Ui) {
             control(lit(p, "limitations"), ui, |ui| {
                 ui.label(egui::RichText::new("Limitations").strong());
                 for l in &preset.limitations {
-                    let text = match l.kind {
-                        LimitKind::NeedsCameraRoll
-                        | LimitKind::NeedsNumpadLocation
-                        | LimitKind::NeedsOrderedButtons => "Coming soon",
-                        _ => l.text,
-                    };
-                    ui.label(egui::RichText::new(text).color(theme::muted()));
+                    ui.label(egui::RichText::new(l.text).color(theme::muted()));
                 }
             });
             if control(lit(p, "reset_preset"), ui, |ui| ui.button("Reset preset")).clicked() {
@@ -474,11 +383,7 @@ fn mouse_page(p: &mut Preferences, ui: &mut egui::Ui) {
 }
 
 fn binding_text(keys: &view_keys::ViewKeys, b: &Binding, state: RowState, mac: bool) -> String {
-    if matches!(state, RowState::Unavailable(_)) {
-        format!("{} · Coming soon", b.action.label())
-    } else {
-        format!("{}: {}{}", b.action.label(), b.text(mac), state_text(keys, b, state))
-    }
+    format!("{}: {}{}", b.action.label(), b.text(mac), state_text(keys, b, state))
 }
 
 fn state_text(keys: &view_keys::ViewKeys, b: &Binding, state: RowState) -> String {
@@ -488,7 +393,7 @@ fn state_text(keys: &view_keys::ViewKeys, b: &Binding, state: RowState) -> Strin
         RowState::Duplicate(c) => format!(" - SolidDraft's {} already has it", label(c)),
         RowState::Supersedes(c) => format!(" - takes the key over from {}", label(c)),
         RowState::OutsideSketch => " - outside a sketch; in a sketch the key stays the sketch's".into(),
-        RowState::Unavailable(_) => " · Coming soon".into(),
+        RowState::Unavailable(_) => " - off: this keyboard's keypad cannot be told from its number row".into(),
         RowState::Blocked => {
             let owners: Vec<String> = keys
                 .conflicts
@@ -522,7 +427,7 @@ fn practice(p: &mut Preferences, ui: &mut egui::Ui) {
             }
             p.practice_label = match r.outcome {
                 Outcome::Action(a) => a.label().to_owned(),
-                Outcome::Unsupported(a) => format!("{} · Coming soon", a.label()),
+                Outcome::Unsupported(a) => format!("{} does nothing here", a.label()),
                 Outcome::None => continue,
             };
         }
@@ -607,23 +512,6 @@ fn orbit_zoom_page(p: &mut Preferences, ui: &mut egui::Ui) {
     if chosen != anchor {
         p.edit(|s| s.camera.zoom_anchor = chosen);
     }
-    control(lit(p, "orbit_pivot"), ui, |ui| {
-        ui.label("Orbit pivot");
-        ui.horizontal_wrapped(|ui| {
-            let _ = ui.radio(p.draft.camera.pivot == Pivot::Target, "View centre");
-            for label in ["Under the cursor", "Selection", "Origin"] {
-                ui.add_enabled(false, egui::RadioButton::new(false, label)).on_disabled_hover_text("Coming soon");
-                ui.label(egui::RichText::new("Coming soon").color(theme::muted()).small());
-            }
-        });
-    });
-    control(lit(p, "orbit_mode"), ui, |ui| {
-        ui.horizontal(|ui| {
-            let _ = ui.radio(true, "Turntable, upright");
-            ui.add_enabled(false, egui::RadioButton::new(false, "Free trackball"));
-            ui.label(egui::RichText::new("Coming soon").color(theme::muted()).small());
-        });
-    });
     slider(p, ui, "transition", "Transition duration (s)", 0.0..=1.0, |s| &mut s.camera.transition_seconds);
     ui.horizontal(|ui| {
         if control(lit(p, "reset_page"), ui, |ui| ui.button("Reset page")).clicked() {
@@ -868,13 +756,7 @@ fn view_keys_page(p: &mut Preferences, ui: &mut egui::Ui) {
         }
     });
     for l in &keys.profile.limitations {
-        let text = match l.kind {
-            LimitKind::NeedsCameraRoll | LimitKind::NeedsNumpadLocation | LimitKind::NeedsOrderedButtons => {
-                "Coming soon"
-            }
-            _ => l.text,
-        };
-        ui.label(egui::RichText::new(text).color(theme::muted()));
+        ui.label(egui::RichText::new(l.text).color(theme::muted()));
     }
     if control(lit(p, "reset_view_keys"), ui, |ui| ui.button("Reset view keys")).clicked() {
         p.reset_view_keys();
@@ -895,11 +777,7 @@ fn command_matches(p: &Preferences, c: &commands::CommandSpec, words: &[String])
     let id = c.id.to_lowercase();
     let doc = c.doc.to_lowercase();
     let scope = c.default_scope().label().to_lowercase();
-    let key = p
-        .shortcuts
-        .shortcut_text(c.id)
-        .unwrap_or_else(|| if c.is_working() { "None".to_owned() } else { "Coming soon".to_owned() })
-        .to_lowercase();
+    let key = p.shortcuts.shortcut_text(c.id).unwrap_or_else(|| "None".to_owned()).to_lowercase();
     words
         .iter()
         .all(|w| row_label.contains(w) || id.contains(w) || doc.contains(w) || scope.contains(w) || key.contains(w))
@@ -1006,16 +884,6 @@ fn shortcuts_page(p: &mut Preferences, ui: &mut egui::Ui) {
                         ui.label(c.label).on_hover_text(c.doc);
                         ui.label(egui::RichText::new("Automation only").color(theme::muted()));
                         ui.label("None");
-                        ui.end_row();
-                        continue;
-                    }
-                    if !c.is_working() {
-                        let text = format!("{} · Coming soon", c.label);
-                        let rich =
-                            egui::RichText::new(text).color(if row_lit { theme::accent() } else { theme::muted() });
-                        ui.label(rich);
-                        ui.label("");
-                        ui.label("");
                         ui.end_row();
                         continue;
                     }

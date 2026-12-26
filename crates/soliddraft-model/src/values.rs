@@ -1172,7 +1172,7 @@ impl Document {
                     self.kernel
                         .mass_properties(body)
                         .map(|properties| (key, properties))
-                        .map_err(|error| error.reason())
+                        .map_err(|error| error.to_string())
                 })
                 .collect::<Result<Vec<_>, _>>()
         })();

@@ -193,7 +193,7 @@ fn gather(doc: &mut AssemblyDocument, view: BomView) -> Result<Gathered, String>
     let exploded: HashMap<OccurrencePath, Placement> =
         if doc.assembly().explode.is_empty() { HashMap::new() } else { doc.exploded_worlds().into_iter().collect() };
     let occurrences = doc.placed_occurrences();
-    let path = doc.path().ok_or("save the assembly first: its drawing refers to its file")?;
+    let path = doc.path().ok_or("A drawing needs the assembly's file, so save the assembly first.")?;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let reference = DocRef::new(doc.id(), DocKind::Assembly, name, doc.revision());
     let bill = doc.bom(view);
@@ -461,7 +461,7 @@ fn prepare_update(state: &mut AppState) -> Result<Updating, String> {
         return Err("the open assembly is not the one this drawing shows; open it first".into());
     }
     if a.doc.is_dirty() {
-        return Err("save the assembly first: the drawing pins its saved revision".into());
+        return Err("The drawing shows the assembly as it was last saved, so save the assembly first.".into());
     }
     Ok(Updating { parts: gather(&mut a.doc, drawn_view(&drawing))?, drawing })
 }

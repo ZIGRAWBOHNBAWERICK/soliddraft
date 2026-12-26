@@ -288,9 +288,6 @@ fn show_type_tab_fields(ui: &mut egui::Ui, params: &mut HoleParams, note: &mut O
                     ui.spacing_mut().item_spacing.x = 4.0;
                     for &ty in row {
                         let selected = params.wizard.is_some() && current_type == ty;
-                        let soon = ty.coming_soon_reason().is_some();
-                        let label =
-                            if soon { format!("{}\n(soon)", ty.short_label()) } else { ty.short_label().to_owned() };
                         let fill = if selected { theme::accent_soft() } else { theme::field_bg() };
                         let stroke = if selected {
                             Stroke::new(1.5, theme::accent())
@@ -300,7 +297,7 @@ fn show_type_tab_fields(ui: &mut egui::Ui, params: &mut HoleParams, note: &mut O
                         let btn = ui
                             .add_sized(
                                 vec2(tile_w, 34.0),
-                                egui::Button::new(RichText::new(label).size(10.5).color(if selected {
+                                egui::Button::new(RichText::new(ty.short_label()).size(10.5).color(if selected {
                                     theme::accent()
                                 } else {
                                     theme::ink()
@@ -309,9 +306,11 @@ fn show_type_tab_fields(ui: &mut egui::Ui, params: &mut HoleParams, note: &mut O
                                 .stroke(stroke)
                                 .corner_radius(CornerRadius::same(4)),
                             )
-                            .on_hover_text(match ty.coming_soon_reason() {
-                                Some(reason) => format!("{}: {reason}", ty.label()),
-                                None => ty.label().to_owned(),
+                            .on_hover_text(match ty {
+                                HoleType::TaperedTap => {
+                                    "Tapered Tap: the straight hole drilled before a pipe thread is tapped".to_owned()
+                                }
+                                _ => ty.label().to_owned(),
                             });
                         btn.widget_info(|| {
                             egui::WidgetInfo::labeled(
@@ -330,10 +329,6 @@ fn show_type_tab_fields(ui: &mut egui::Ui, params: &mut HoleParams, note: &mut O
                     }
                 });
                 ui.add_space(2.0);
-            }
-
-            if let Some(reason) = params.wizard.as_ref().and_then(|w| w.hole_type.coming_soon_reason()) {
-                ui.label(RichText::new(reason).size(11.0).color(theme::warn()));
             }
 
             ui.add_space(4.0);

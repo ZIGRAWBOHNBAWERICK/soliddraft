@@ -251,7 +251,7 @@ impl Document {
             Entity::Face(face) => self.kernel.face_area(body, face),
             Entity::Pair(quantity, a, b) => self.kernel.measure_pair(body, a, b, quantity),
         }
-        .map_err(|e| format!("{} could not be measured: {}", source.label(), e.reason()))
+        .map_err(|e| format!("{} could not be measured: {}", source.label(), e))
     }
 
     /// The proven midpoint of one straight edge on the current part. A coordinate bundle

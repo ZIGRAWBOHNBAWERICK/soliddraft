@@ -511,7 +511,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 o.hidden = match value("--hidden")?.as_str() {
                     "removed" => HiddenLines::Removed,
                     "visible" => HiddenLines::Visible,
-                    other => return Err(format!("--hidden is removed or visible, not {other}")),
+                    "wireframe" => HiddenLines::Wireframe,
+                    other => return Err(format!("--hidden is removed, visible or wireframe, not {other}")),
                 }
             }
             "--title" => o.title = Some(value("--title")?),
@@ -1266,6 +1267,7 @@ fn apply_steps(drawing: &mut Drawing, part: &Part, steps: &[Step2]) -> Result<()
                 match (key.as_str(), value.as_str()) {
                     ("hidden", "removed") => display.hidden = HiddenLines::Removed,
                     ("hidden", "visible") => display.hidden = HiddenLines::Visible,
+                    ("hidden", "wireframe") => display.hidden = HiddenLines::Wireframe,
                     ("tangent", "removed") => display.tangent = TangentEdges::Removed,
                     ("tangent", "phantom") => display.tangent = TangentEdges::Phantom,
                     ("tangent", "visible") => display.tangent = TangentEdges::Visible,

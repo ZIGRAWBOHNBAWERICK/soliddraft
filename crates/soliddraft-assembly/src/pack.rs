@@ -211,9 +211,7 @@ impl PackSource for HeldFiles {
             .iter()
             .find(|(p, _, i)| p == path && i.id == id && i.kind == kind && &i.revision == revision)
             .map(|(_, bytes, _)| bytes.clone())
-            .ok_or_else(|| {
-                format!("{} at revision {} was not opened with the assembly", path.display(), revision.short())
-            })
+            .ok_or_else(|| format!("{} was opened in another version than this assembly uses", path.display()))
     }
 
     fn drawings(&self, _base: &Path) -> Vec<(PathBuf, Identity)> {

@@ -278,6 +278,28 @@ impl SolidDraftApp {
         acc
     }
 
+    /// Shows or hides one body. A display state keeps its own hidden bodies; without one the
+    /// body's own view choice decides. Show clears both: a body the base view hides stays
+    /// hidden under every display state until its own choice shows it again.
+    fn set_body_visible(&mut self, key: u32, show: bool) {
+        let shown = |doc: &crate::document::Document| crate::tree_visibility::body_shown_at(doc, key);
+        if let Some(mut display) = self.state.doc.display_state().cloned() {
+            let changed = if show { display.view.hidden.remove(&key) } else { display.view.hidden.insert(key) };
+            if changed {
+                let mut states = self.state.doc.display_states().clone();
+                let result = states.put(display).and_then(|_| self.state.doc.change_display_states(states));
+                if let Err(error) = result {
+                    self.state.note(error, NoteKind::Error);
+                }
+            }
+            if show && !shown(&self.state.doc) {
+                self.state.doc.set_view_choice(crate::document::ViewItem::Body(key), Some(true));
+            }
+        } else if shown(&self.state.doc) != show {
+            self.state.doc.set_view_choice(crate::document::ViewItem::Body(key), Some(show));
+        }
+    }
+
     pub(super) fn apply(&mut self, ctx: &egui::Context, action: AppAction) {
         match action {
             AppAction::Command(cmd) => {
@@ -846,35 +868,19 @@ impl SolidDraftApp {
             AppAction::SetPreset(p) => {
                 let viewport = self.state.active_viewport_mut();
                 // Realistic leaves edges off; switching to or from it moves the shaded
-                // modes along, and a wireframe stays a wireframe.
-                if p.shows_edges() != viewport.preset.shows_edges() && viewport.display != DisplayMode::Wireframe {
+                // modes along; a wireframe and hidden edges stay as they are.
+                if p.shows_edges() != viewport.preset.shows_edges()
+                    && !matches!(viewport.display, DisplayMode::Wireframe | DisplayMode::HiddenEdges)
+                {
                     viewport.display = if p.shows_edges() { DisplayMode::ShadedWithEdges } else { DisplayMode::Shaded };
                 }
                 viewport.preset = p;
             }
-            AppAction::SetBodyVisible(show) => {
-                // A display state keeps its own hidden bodies; without one the body's own view
-                // choice decides. Show clears both: a body the base view hides stays hidden
-                // under every display state until its own choice shows it again.
-                if let Some(mut display) = self.state.doc.display_state().cloned() {
-                    let key = self.state.doc.active_body;
-                    let changed = if show { display.view.hidden.remove(&key) } else { display.view.hidden.insert(key) };
-                    if changed {
-                        let mut states = self.state.doc.display_states().clone();
-                        let result = states.put(display).and_then(|_| self.state.doc.change_display_states(states));
-                        if let Err(error) = result {
-                            self.state.note(error, NoteKind::Error);
-                        }
-                    }
-                    let doc = &mut self.state.doc;
-                    if show && !crate::tree_visibility::body_shown(doc) {
-                        doc.set_view_choice(crate::document::ViewItem::Body(doc.active_body), Some(true));
-                    }
-                } else {
-                    let doc = &mut self.state.doc;
-                    if crate::tree_visibility::body_shown(doc) != show {
-                        doc.set_view_choice(crate::document::ViewItem::Body(doc.active_body), Some(show));
-                    }
+            AppAction::SetBodyVisible(show) => self.set_body_visible(self.state.doc.active_body, show),
+            AppAction::IsolateBody => {
+                let kept = self.state.doc.active_body;
+                for (key, _) in self.state.doc.display_bodies() {
+                    self.set_body_visible(key, key == kept);
                 }
             }
             AppAction::SetShown(item, show) => self.state.doc.set_view_choice(item, Some(show)),

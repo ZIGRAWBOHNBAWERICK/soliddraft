@@ -136,11 +136,11 @@ fn a_tolerant_part_is_measured_read_and_written_as_a_mesh() {
         assert!((thickness["distance_mm"].as_f64().unwrap() - 6.0).abs() < 1e-9, "{thickness}");
         let side = faces.iter().find(|f| f["normal"] == json!([1.0, 0.0, 0.0])).unwrap()["name"].clone();
         let refused = tool(doc, "measure", json!({ "a": top, "b": side })).unwrap_err();
-        assert!(!refused.contains("Coming soon"), "two faces at an angle have no gap: {refused}");
-        // Work Catallax cannot do on such a body yet says that and no more, and changes nothing.
+        assert!(!refused.contains("exact body"), "two faces at an angle have no gap: {refused}");
+        // A command that needs an exact body says so and what works instead, and changes nothing.
         let mirror = json!({ "plane": "right", "keep_original": false });
         let refused = tool(doc, "mirror", mirror).unwrap_err();
-        assert!(refused.ends_with("Coming soon") && doc.features.len() == 1, "{refused}");
+        assert!(refused.contains("drill it or edit its faces instead") && doc.features.len() == 1, "{refused}");
         for edge in summary["edges"].as_array().unwrap() {
             tool(doc, "measure_entity", json!({ "entity": edge["name"] })).unwrap();
         }
@@ -573,13 +573,14 @@ fn drill(doc: &mut Document) {
     tool(doc, "hole", json!({ "face": top["name"], "points": [[7.0, 5.0, 6.0]], "diameter": 2.0 })).unwrap();
 }
 
-/// A face edit after a hole waits, and says only that.
+/// A face edit after a hole says where it goes instead.
 #[test]
-fn a_face_edit_after_a_hole_says_coming_soon() {
+fn a_face_edit_after_a_hole_says_to_move_it() {
     let mut doc = bored_block(include_str!("data/bored-block.step"));
     drill(&mut doc);
     let features = doc.features.len();
-    assert_eq!(offset_side(&mut doc), Err("Coming soon".to_owned()));
+    let refused = offset_side(&mut doc).unwrap_err();
+    assert!(refused.contains("move the face edit above the hole"), "{refused}");
     assert_eq!(doc.features.len(), features);
 }
 
@@ -596,12 +597,12 @@ fn a_hole_keeps_the_tolerance_of_a_face_edited_import() {
 }
 
 #[test]
-fn a_tool_refusal_of_unfinished_work_says_only_coming_soon() {
+fn a_tool_refusal_says_which_format_to_use() {
     let mut state = soliddraft_app::state::AppState::new(bored_block(include_str!("data/bored-block.step")));
     let path = std::env::temp_dir().join(format!("soliddraft-tolerant-{}.igs", std::process::id()));
     let mut tools = soliddraft_app::app_tools::AppTools { state: &mut state };
     let out = tools.call("export_iges", json!({ "path": path }), &Caller::Mcp { client: "iges".into() });
-    assert_eq!((out.is_error, out.content.as_str()), (true, "Coming soon"));
+    assert!(out.is_error && out.content.contains("export it as STEP"), "{}", out.content);
 }
 
 /// SolidDraft 0.11.2 saved this part: a box beside a stepped block read from a closed shell,

@@ -11,12 +11,11 @@ use catallax_shapes::{RPoint3, RVector3};
 use serde_json::{Value, json};
 use soliddraft_kernel_api::*;
 
-use crate::{gap, native};
+use crate::native;
 
 const ENDPOINTS: &str = "Sweep needs two different finite endpoints";
 const REFUSAL: &str = "This sweep could not finish. Try a simpler profile or path";
-/// The path motions this build cannot follow yet.
-const UNFINISHED: &str = "This sweep path";
+const PATH_REFUSED: &str = "This profile cannot be swept along this path";
 
 fn invalid(message: &str) -> KernelError {
     KernelError::InvalidInput(message.into())
@@ -80,7 +79,9 @@ fn arc_end(start: &RPoint3, centre: &RPoint3, axis: &RVector3, turn: ArcTurn) ->
         return Err(invalid("An arc's axis must be square to the line from its centre to where it starts"));
     }
     let across = |sign: i64| -> KernelResult<RVector3> {
-        let length = sqrt(&axis.norm_squared()).ok_or_else(|| gap(UNFINISHED))?;
+        let length = sqrt(&axis.norm_squared()).ok_or_else(|| {
+            KernelError::cannot("This arc's axis does not give exact ends", "set the axis along X, Y or Z")
+        })?;
         Ok(axis.cross(&radius).scaled(&(Rational::from_i64(sign) / length)))
     };
     Ok(centre.plus(&match turn {
@@ -242,16 +243,24 @@ pub(super) fn check_turn(path: &Sweep, guide: Option<&Sweep>, twist_deg: f64) ->
         return Ok(());
     }
     if path.orientation == SweepOrientation::Screw {
-        return Err(gap("A guide or twist on a helix"));
+        return Err(KernelError::cannot(
+            "A helix cannot take a guide or a twist",
+            "remove them or sweep along one line, arc or spline",
+        ));
     }
     if path.segments.len() != 1 {
-        return Err(gap("A guide or twist along a path of several segments"));
+        return Err(KernelError::cannot(
+            "A guide or a twist works only on a path of one piece",
+            "use a single line, arc or spline",
+        ));
     }
     let Some(guide) = guide else { return Ok(()) };
     match guide.segments.as_slice() {
-        [PathSegment::Helix { .. }] => return Err(gap("A helix guide")),
+        [PathSegment::Helix { .. }] => {
+            return Err(KernelError::cannot("A helix cannot be a guide", "use a single line, arc or spline"));
+        }
         [_] => {}
-        _ => return Err(gap("A guide of several segments")),
+        _ => return Err(KernelError::cannot("A guide must be one piece", "use a single line, arc or spline")),
     }
     // The guide's own turn has no meaning: check its pieces as a path that keeps direction.
     path_step(&guide_tag("new"), &Sweep { orientation: SweepOrientation::Fixed, ..guide.clone() })?;
@@ -355,11 +364,13 @@ pub(super) fn build_fitted(
 
 pub(super) fn refusal(code: &str) -> KernelError {
     match code {
-        "features.unsupported-path"
-        | "sweep.spline-transport"
-        | "sweep.ellipse-profile"
-        | "features.bezier-profile"
-        | "shapes.rational-patch-unproven" => gap(UNFINISHED),
+        "sweep.ellipse-profile" | "features.bezier-profile" => KernelError::cannot(
+            "An ellipse or a spline in the profile cannot follow this path",
+            "draw the profile with lines and arcs",
+        ),
+        "features.unsupported-path" | "sweep.spline-transport" | "shapes.rational-patch-unproven" => {
+            KernelError::cannot(PATH_REFUSED, "try a path of lines and arcs or the other profile direction")
+        }
         "sweep.screw-section" => invalid("Draw the profile in a plane through the helix axis, clear of the axis"),
         "sweep.screw-turns-meet" => {
             invalid("The turns of this helix would meet. Use a larger rise per turn or a smaller profile")
@@ -404,7 +415,7 @@ mod tests {
         let axis = v(1, 1, 0);
         assert_eq!(arc_end(&start, &centre, &axis, ArcTurn::Half).unwrap(), p(-1, 1, 0));
         let refused = arc_end(&start, &centre, &axis, ArcTurn::Quarter).unwrap_err().to_string();
-        assert!(refused.contains("coming soon"), "{refused}");
+        assert!(refused.contains("set the axis along X, Y or Z"), "{refused}");
     }
 
     #[test]
@@ -444,7 +455,7 @@ mod tests {
     }
 
     #[test]
-    fn turns_the_kernel_cannot_follow_yet_are_coming_soon() {
+    fn turns_the_kernel_cannot_follow_say_what_to_use_instead() {
         let line = Sweep::line([0.0; 3], [0.0, 0.0, 10.0], "travel");
         let beside = Sweep::line([5.0, 0.0, 0.0], [0.0, 5.0, 10.0], "guide");
         assert!(check_turn(&line, None, 0.0).is_ok());
@@ -469,7 +480,7 @@ mod tests {
             [(&chain, None, 10.0), (&helix, None, 10.0), (&helix, Some(&beside), 0.0), (&line, Some(&long_guide), 0.0)]
         {
             let refused = check_turn(path, guide, twist).unwrap_err().to_string();
-            assert!(refused.ends_with("is coming soon."), "{refused}");
+            assert!(refused.contains("line, arc or spline."), "{refused}");
         }
         let on_path = Sweep::line([0.0; 3], [5.0, 0.0, 10.0], "guide");
         assert!(check_turn(&line, Some(&on_path), 0.0).unwrap_err().to_string().contains("away from the path"));

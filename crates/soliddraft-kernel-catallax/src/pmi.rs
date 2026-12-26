@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 
 use catallax_numbers::{Rational, Refusal};
 use catallax_step::pmi as cx;
+use soliddraft_kernel_api::pmi::KEEP_ON_DRAWING;
 use soliddraft_kernel_api::pmi::{
     Anchor, At, DatumRef, DatumTarget, Decimal, DimensioningStandard, FitClass, GdtCharacteristic, HoleHead,
     HoleHeadKind, HoleHeadNominals, HoleNominals, HoleThread, MaterialCondition, PartNotes, Pmi, PmiForStep, PmiItem,
@@ -485,7 +486,10 @@ fn file_items<F: Clone>(
         PmiKind::DatumTarget(value) => one(target(id, value)?),
         PmiKind::PositionControl(control) => {
             if control.frame.segments().any(|segment| segment.datums.iter().any(|d| d.letter.contains('-'))) {
-                return Err(KernelError::Unsupported("a position frame on a common datum".into()));
+                return Err(KernelError::cannot(
+                    "A common datum such as A-B cannot be written to a STEP file",
+                    KEEP_ON_DRAWING,
+                ));
             }
             one(position(id, control)?)
         }
@@ -497,7 +501,10 @@ fn file_items<F: Clone>(
         }
         PmiKind::Gdt { characteristic: which, tolerance, diameter, material, datums, features } => {
             if datums.iter().any(|datum| !datum.material.is_regardless() || datum.letter.contains('-')) {
-                return Err(KernelError::Unsupported("a datum reference at a material condition".into()));
+                return Err(KernelError::cannot(
+                    "A datum with a material condition or a common datum cannot be written to a STEP file",
+                    KEEP_ON_DRAWING,
+                ));
             }
             one(cx::ItemKind::Tolerance(cx::GeometricTolerance {
                 characteristic: characteristic(*which),
@@ -510,7 +517,10 @@ fn file_items<F: Clone>(
         }
         PmiKind::SurfaceFinish { text, process, method, lay, allowance, all_around, feature } => {
             if !method.is_empty() || lay.is_some() || !allowance.is_empty() || *all_around {
-                return Err(KernelError::Unsupported("a surface finish with a method, lay or allowance".into()));
+                return Err(KernelError::cannot(
+                    "A finish with a method, a lay or an allowance cannot be written to a STEP file",
+                    KEEP_ON_DRAWING,
+                ));
             }
             let (parameter, value) = roughness(text)
                 .ok_or_else(|| invalid(id, "the finish must read as a parameter and a value, such as Ra 1.6"))?;
@@ -692,6 +702,11 @@ fn from_catallax<F: Clone + PartialEq>(pmi: &cx::Pmi<F>) -> (Pmi<F>, Vec<String>
     (Pmi { items, part }, lost)
 }
 
+/// A body whose faces the STEP writer cannot attach information to.
+pub(super) fn no_information() -> KernelError {
+    KernelError::cannot("The STEP file of this body cannot hold tolerances and notes", KEEP_ON_DRAWING)
+}
+
 /// What a refusal of the PMI writer means to the app: information that does not fit
 /// the part is the caller's to correct, and a body the writer cannot name faces on is
 /// not supported yet.
@@ -700,7 +715,7 @@ pub(super) fn error(query: &str, refusal: Refusal) -> KernelError {
         "step.pmi-invalid" | "step.pmi-not-measurable" | "step.pmi-face-not-written" => {
             KernelError::InvalidInput(refusal.detail)
         }
-        "step.pmi-unsupported-body" => KernelError::Unsupported("export_step_with_pmi".into()),
+        "step.pmi-unsupported-body" => no_information(),
         _ => crate::query_error(query, refusal),
     }
 }

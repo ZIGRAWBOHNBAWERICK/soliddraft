@@ -665,6 +665,13 @@ fn fs_edge(in: LineOut) -> @location(0) vec4<f32> {
     return vec4<f32>(color * alpha, alpha);
 }
 
+// The edges behind the faces, in the edges' own colour and lighter.
+@fragment
+fn fs_edge_behind() -> @location(0) vec4<f32> {
+    let color = mix(srgb_to_linear(vec3<f32>(0.16, 0.19, 0.25)), globals.edge_color.rgb, globals.edge_color.a);
+    return vec4<f32>(color * 0.35, 0.35);
+}
+
 @fragment
 fn fs_hidden_edge() -> @location(0) vec4<f32> {
     let color = selection_color();

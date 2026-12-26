@@ -553,18 +553,24 @@ pub struct RepairNeeded {
     pub candidates: Vec<Candidate>,
 }
 
-/// Why an entity could not be given a persistent name.
+/// What an entity's handle, such as `face#12`, is to a person: a face.
+fn kind(handle: &str) -> &str {
+    handle.split('#').next().unwrap_or(handle)
+}
+
+/// Why an entity could not be given a persistent name. The words leave out the handle and
+/// what the name found; both are kept for whoever debugs it.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum NamingError {
     /// The entity is not in any body of the document's current rebuild.
-    #[error("{0} is not part of the model")]
+    #[error("This {} is no longer in the part, so pick it again.", kind(.0))]
     NotInModel(String),
     /// No feature defines a name for any origin the kernel reports on the entity.
-    #[error("{0} has no origin in the feature tree")]
+    #[error("This {} was made by no feature of the part, so pick another.", kind(.0))]
     NoOrigin(String),
     /// The name would match other entities too, for example a piece of a face that a
     /// later feature split.
-    #[error("{0} cannot be named uniquely: {1}")]
+    #[error("This {} cannot be told apart from another one beside it, so pick another.", kind(.0))]
     NotUnique(String, String),
 }
 

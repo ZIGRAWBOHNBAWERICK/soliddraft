@@ -858,8 +858,7 @@ impl AssemblyRenderer {
         if frame.display != super::render::DisplayMode::Shaded {
             self.part_lines.resize_with(self.standard.len(), PartLines::default);
             let draws = scene.draws(|d| self.standard.get(d.0 as usize).is_some_and(Option::is_some));
-            let contours = frame.display == super::render::DisplayMode::ShadedWithEdges;
-            uploaded += self.lines.prepare(device, &mut self.part_lines, &self.standard, draws, contours);
+            uploaded += self.lines.prepare(device, &mut self.part_lines, &self.standard, draws, frame.display);
             self.lines.set_camera(queue, input.view.as_dmat4(), frame.eye, origin);
         } else {
             self.lines.draws.clear();

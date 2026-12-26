@@ -140,11 +140,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
             let mut show_results = |ui: &mut egui::Ui| {
                 for (i, m) in results.iter().enumerate() {
                     let c = m.command;
-                    let label = if shortcut.is_some() && !c.is_working() {
-                        format!("{} (coming soon)", c.label)
-                    } else {
-                        c.label_in(state)
-                    };
+                    let label = c.label_in(state);
                     let button = egui::Button::selectable(i == palette.selected, &label)
                         .shortcut_text(state.shortcuts.shortcut_text(c.id).unwrap_or_default());
                     let enabled = c.is_enabled(state);

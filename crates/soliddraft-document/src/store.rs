@@ -24,7 +24,7 @@ use crate::id::DocumentId;
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     /// The store does not have this revision. The message says what to do instead.
-    #[error("{store} does not have revision {} of document {}: {advice}", revision.short(), id.short())]
+    #[error("This version of the file is not kept here. {advice}")]
     NotAvailable {
         /// The store's name.
         store: &'static str,
@@ -83,7 +83,7 @@ impl RevisionStore for CacheOnlyStore {
             store: "the cache-only store",
             id,
             revision: revision.clone(),
-            advice: "it keeps only revisions opened or saved in this session; Rebuild to use the current version",
+            advice: "Press Rebuild to use the file as it is now.",
         })
     }
 

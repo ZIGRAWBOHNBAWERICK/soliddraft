@@ -125,8 +125,8 @@ fn preferences_window_opens_with_search_and_categories() {
 }
 
 #[test]
-fn reserved_categories_are_not_finished_pages() {
-    let (_guard, _dir) = config_dir("reserved");
+fn every_category_in_the_list_has_a_page() {
+    let (_guard, _dir) = config_dir("categories");
     let ids: Vec<&str> = preferences::available_pages().iter().map(|p| p.id).collect();
     assert_eq!(
         ids,
@@ -141,23 +141,12 @@ fn reserved_categories_are_not_finished_pages() {
             "general_documents.autosave"
         ]
     );
-    let reserved = preferences::reserved_categories();
-    let labels: Vec<&str> = reserved.iter().map(|c| c.label).collect();
-    assert!(!labels.contains(&"General and documents"), "General and documents has its Autosave page");
-    for label in ["Selection and editing", "Assistant"] {
-        assert!(labels.contains(&label), "{label} is reserved: {labels:?}");
+    for category in preferences::categories() {
+        assert!(preferences::available_pages().iter().any(|p| p.category == category.id), "{}", category.label);
     }
-    assert!(preferences::reserved_categories().iter().all(|c| c.status == preferences::Status::Reserved));
     let mut w = window();
     w.run_steps(2);
     let saves_before = saves();
-    for category in reserved {
-        click(&mut w, &format!("{} · Coming soon", category.label));
-        assert_eq!(w.state().page, category.id);
-        assert!(w.query_by_label(category.label).is_some(), "the chosen category has a heading");
-        assert!(w.query_by_label("Coming soon").is_some());
-        assert!(w.query_by_label("Navigation preset").is_none());
-    }
     search_for(&mut w, "appearance");
     click(&mut w, "Appearance and graphics > Graphics");
     assert_eq!(w.state().page, preferences::GRAPHICS);
@@ -579,35 +568,19 @@ fn orbit_zoom_page_enabled_controls_change_camera() {
 }
 
 #[test]
-fn unsupported_camera_modes_are_not_presented_as_working() {
+fn a_gesture_that_does_nothing_here_is_left_out_and_explained() {
     let (_guard, _dir) = config_dir("unsupported");
     let mut w = window();
     w.run_steps(2);
     click(&mut w, "Orbit and zoom");
-    for label in ["Free trackball", "Under the cursor", "Selection", "Origin"] {
-        let node = w.get_by_role_and_label(Role::RadioButton, label);
-        assert!(node.accesskit_node().is_disabled(), "{label} is not offered as working");
-        node.click();
-        w.run_steps(2);
-        assert!(has(&w, "Coming soon"), "{label}");
-    }
-    assert_eq!(
-        settings::navigation(InstallKind::Existing).camera.pivot,
-        navigation::Pivot::Target,
-        "nothing else is saved"
-    );
-    let stored: navigation::CameraSettings =
-        serde_json::from_value(serde_json::json!({"pivot": "cursor"})).unwrap_or_default();
-    assert_eq!(stored.pivot, navigation::Pivot::Target, "an unsupported pivot cannot be stored as active");
+    assert!(w.query_by_label("Free trackball").is_none() && w.query_by_label("Under the cursor").is_none());
 
-    // Roll rows stay disabled and say Coming soon.
     click(&mut w, "Mouse");
     for preset in ["SOLIDWORKS", "Creo Parametric"] {
         w.get_by_role_and_label(Role::RadioButton, preset).click();
         w.run_steps(3);
-        let roll = text_of(&w, "Roll ·");
-        assert_eq!(roll, "Roll · Coming soon", "{preset}");
-        assert!(w.query_by_label("Change roll").is_none(), "{preset}: roll cannot be edited as if it worked");
+        assert!(w.query_by_label("Change roll").is_none(), "{preset}: roll is not offered");
+        assert!(has(&w, "Here the view stays upright, so it does nothing."), "{preset}");
     }
     let mut sw = Router::for_preset(navigation::preset("solidworks").unwrap().clone(), false);
     sw.handle(NavEvent::Modifiers(Modifiers::ALT));
@@ -644,8 +617,7 @@ fn view_keys_page_shows_profiles_and_conflicts() {
     assert!(has(&w, "None: this profile takes no command's key"));
     w.get_by_role_and_label(Role::RadioButton, "Blender").click();
     w.run_steps(3);
-    assert!(!has(&w, "needs the numeric keypad"));
-    assert!(has(&w, "Coming soon"));
+    assert!(has(&w, "this keyboard's keypad cannot be told from its number row"));
 }
 
 #[test]

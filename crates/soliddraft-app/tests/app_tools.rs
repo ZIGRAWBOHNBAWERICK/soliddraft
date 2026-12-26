@@ -86,11 +86,7 @@ impl Session {
         let out = call_checked(&mut AppTools { state: &mut self.state }, name, arguments.clone(), &caller);
         let after = depths(&self.state);
         self.ran.insert(name.to_owned());
-        if out.is_error {
-            assert!(row.catallax_wait().is_some(), "{name} {arguments}: {}", out.content);
-            assert_eq!(before, after, "{name} refused and still changed the undo stacks");
-            return Value::Null;
-        }
+        assert!(!out.is_error, "{name} {arguments}: {}", out.content);
         assert!(
             undoes_as_said(row.undo, before, after),
             "{name}: its row says {:?}, and the undo depths went from {before:?} to {after:?}",

@@ -590,13 +590,13 @@ fn a_sub_assembly_shown_from_another_revision_leaves_the_check_incomplete() {
     assert_eq!((report.parts.len(), report.pairs, report.clear), (2, 1, 1));
     assert_eq!(report.skipped.len(), 1, "{:?}", report.skipped);
     assert_eq!((report.skipped[0].path.clone(), report.skipped[0].code), (branch.clone(), CheckCode::ProofUnavailable));
-    assert!(report.skipped[0].message.contains("pinned revision"), "{}", report.skipped[0].message);
+    assert!(report.skipped[0].message.contains("saved with could not be read"), "{}", report.skipped[0].message);
     // Asked for by its own path, C is still left out, and S is named above it.
     let a = doc.assembly().components[0].id;
     let scope = CheckScope::Occurrences(vec![path(a), c_path.clone()]);
     let refused = doc.check_interference(&CheckRequest { scope, ..CheckRequest::default() }).unwrap_err();
     assert_eq!(refused.code, CheckCode::TooFewParts);
-    assert!(refused.message.contains("pinned revision"), "{}", refused.message);
+    assert!(refused.message.contains("saved with could not be read"), "{}", refused.message);
 
     // Update repins S at the new revision: C is clear of everything, and the check is complete.
     let report = doc.rebuild();

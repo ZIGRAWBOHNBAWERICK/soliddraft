@@ -84,7 +84,6 @@ fn rows(app: &App) -> Vec<String> {
 fn one_menu(app: &App) {
     assert!(app.query_all_by_label("Quick commands").next().is_none(), "no ring beside the menu");
     let painted = ribbon::painted(app);
-    assert!(!painted.iter().any(|text| text.text == "Coming soon"), "no Coming soon entries");
     for soon in ["Isolate", "Select loop"] {
         assert!(app.query_all_by_label(soon).next().is_none(), "{soon} is hidden until it works");
     }

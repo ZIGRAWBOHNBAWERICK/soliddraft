@@ -139,12 +139,11 @@ pub struct Preview {
 
 /// An import failure as the interface says it.
 fn plain(error: KernelError) -> String {
-    match error {
-        KernelError::Unsupported(_) => "Coming soon".into(),
-        KernelError::InvalidInput(message) => message,
-        other => other.to_string(),
-    }
+    crate::geometry_message::for_user(&error.to_string())
 }
+
+/// A gap in the file whose repair cannot be approved by hand.
+const NO_HAND_REPAIR: &str = "This gap cannot be closed here, so export the file again as one closed solid.";
 
 /// Repairs the kernel can certify after an explicit tolerance approval.
 fn approvable(proposal: &Proposal) -> bool {
@@ -787,7 +786,7 @@ fn answered(doc: &Document, preview: &Preview, review: &Review) -> Result<Import
             return Err(format!("{} is both accepted and declined", approved.id));
         }
         if !approvable(proposal) {
-            return Err("Coming soon".into());
+            return Err(NO_HAND_REPAIR.into());
         }
         if approver.is_empty() {
             return Err("an approved repair needs the name of who approved it".into());
@@ -1020,7 +1019,7 @@ fn proposal_group(ui: &mut egui::Ui, proposal: &Proposal, allowed: &mut BTreeMap
     });
     match (proposal.disposition, allowed.get_mut(&proposal.id)) {
         (Disposition::Ask, Some(_)) if !approvable(proposal) => {
-            ui.label("Coming soon");
+            ui.label(NO_HAND_REPAIR);
         }
         (Disposition::Ask, Some(value)) => {
             ui.horizontal(|ui| {

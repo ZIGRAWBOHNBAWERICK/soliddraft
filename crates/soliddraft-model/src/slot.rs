@@ -137,7 +137,10 @@ impl SlotFeature {
         };
         match self.section {
             SlotSection::Flat => None,
-            _ if self.ends == SlotEnds::Round => Some("Coming soon".into()),
+            _ if self.ends == SlotEnds::Round => Some(soliddraft_kernel_api::cannot(
+                "A slot with a shaped floor needs square ends",
+                "choose Square ends or a flat floor",
+            )),
             _ if depth.is_none() => Some("A slot with a shaped floor needs a depth.".into()),
             SlotSection::RoundedU { radius } => {
                 (!(positive(radius) && radius < self.width / 2.0 && depth.is_some_and(|depth| radius < depth)))

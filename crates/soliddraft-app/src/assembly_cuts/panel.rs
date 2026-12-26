@@ -321,7 +321,7 @@ fn destination(ui: &mut egui::Ui, draft: &mut Draft, doc: &mut AssemblyDocument)
     ui.label("Holes go in");
     if cfg!(target_arch = "wasm32") {
         ui.label("This assembly");
-        note(ui, "Writing them into the part files in the browser: Coming soon");
+        note(ui, "The browser has no part files to change, so use the desktop app to cut the holes in each part file.");
         return;
     }
     ui.radio_value(&mut draft.into_parts, false, "This assembly only");

@@ -797,6 +797,7 @@ pub struct ViewportRenderer {
     plane_pipeline: wgpu::RenderPipeline,
     xray_planes_pipeline: wgpu::RenderPipeline,
     hidden_edges_pipeline: wgpu::RenderPipeline,
+    edges_behind_pipeline: wgpu::RenderPipeline,
     markers_pipeline: wgpu::RenderPipeline,
     edge_pipeline: wgpu::RenderPipeline,
     silhouette_pipeline: wgpu::RenderPipeline,
@@ -1240,6 +1241,18 @@ impl ViewportRenderer {
             cull: None,
             depth: depth_compare(false, wgpu::CompareFunction::Less),
         });
+        let edges_behind_pipeline = pipeline(Desc {
+            label: "edges behind the faces",
+            layout: &scene_layout,
+            vs: "vs_edge",
+            fs: Some("fs_edge_behind"),
+            buffers: &lines,
+            format: Some(COLOR_FORMAT),
+            blend: premul,
+            samples,
+            cull: None,
+            depth: depth_compare(false, wgpu::CompareFunction::Less),
+        });
         let markers_pipeline = pipeline(Desc {
             label: "vertex markers",
             layout: &scene_layout,
@@ -1492,6 +1505,7 @@ impl ViewportRenderer {
             plane_pipeline,
             xray_planes_pipeline,
             hidden_edges_pipeline,
+            edges_behind_pipeline,
             markers_pipeline,
             edge_pipeline,
             silhouette_pipeline,
@@ -2319,6 +2333,10 @@ impl ViewportRenderer {
             {
                 pass.set_pipeline(&self.hidden_edges_pipeline);
                 draw_lines(&mut pass, &mut std::iter::once(body));
+            }
+            if self.display == DisplayMode::HiddenEdges {
+                pass.set_pipeline(&self.edges_behind_pipeline);
+                draw_lines(&mut pass, &mut shown.iter().copied());
             }
             if show_edges {
                 self.assembly.draw_edges(&mut pass, &self.globals_bind_group);

@@ -188,7 +188,7 @@ fn shifted(source: &[(Entity, bool)], distance: f64, closed: bool) -> Result<Vec
             // A spline's offset is a fitted spline within the sketch's fit tolerance.
             EntityKind::Spline { mode, ref points } => {
                 if closed {
-                    return refuse("an offset of a closed spline is coming soon");
+                    return refuse("A closed spline cannot be offset, so split it into open splines first.");
                 }
                 let points = crate::fit::offset(mode, points, d, crate::fit::FIT_TOLERANCE)
                     .map_err(|error| ToolError(error.reason().into()))?;

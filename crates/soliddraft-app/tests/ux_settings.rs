@@ -3,7 +3,6 @@
 #[path = "support/ui.rs"]
 mod ribbon;
 
-use egui::accesskit::Role;
 use egui::vec2;
 use egui_kittest::kittest::{NodeT, Queryable};
 use soliddraft_app::{command_line, commands, preferences, settings};
@@ -39,16 +38,6 @@ fn settings_command_opens_preferences_and_saves_navigation() {
         app.render().unwrap().save(std::path::Path::new(&proof).join("settings-desktop.png")).unwrap();
     }
 
-    app.get_by_label("Selection and editing · Coming soon").click();
-    app.run_steps(3);
-    assert_eq!(app.state().preferences.as_ref().unwrap().page, "selection_editing");
-    assert!(app.query_by_role_and_label(Role::Label, "Coming soon").is_some());
-    assert!(app.query_by_label("Navigation preset").is_none());
-    assert!(
-        !app.get_by_label("Search settings").accesskit_node().is_disabled(),
-        "search remains usable on unfinished pages"
-    );
-
     app.get_by_label("Close window").click();
     app.run_steps(3);
     assert!(app.state().preferences.is_none());
@@ -73,14 +62,13 @@ fn settings_command_opens_preferences_and_saves_navigation() {
     }
     app.get_by_label("Search settings").click();
     app.run_steps(2);
-    app.get_by_label("Search settings").type_text("assistant");
+    app.get_by_label("Search settings").type_text("graphics");
     app.run_steps(3);
-    app.get_by_label("Assistant settings · Coming soon").click();
+    app.get_by_label("Appearance and graphics > Graphics").click();
     app.run_steps(3);
-    assert_eq!(app.state().preferences.as_ref().unwrap().page, "assistant");
-    assert!(app.query_by_role_and_label(Role::Label, "Coming soon").is_some());
+    assert_eq!(app.state().preferences.as_ref().unwrap().page, "appearance_graphics.graphics");
     if let Some(proof) = std::env::var_os("SDC_SETTINGS_PROOF_DIR") {
-        app.render().unwrap().save(std::path::Path::new(&proof).join("settings-coming-soon.png")).unwrap();
+        app.render().unwrap().save(std::path::Path::new(&proof).join("settings-graphics.png")).unwrap();
     }
     app.render().expect("settings render in the real app");
     drop(app);

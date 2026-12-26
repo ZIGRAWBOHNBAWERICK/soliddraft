@@ -498,6 +498,9 @@ fn place_pending(
         }
         let id = pending.view.id;
         s.doc.remember(id, &pending.projected);
+        if matches!(pending.view.kind, ViewKind::Section { .. }) {
+            pending.view.display.cut_only = s.draft.cut_only;
+        }
         push(DrawingAction::Command(Command::PlaceView { sheet: pending.sheet, view: pending.view.clone() }));
         if let (ViewKind::Section { .. }, Some(hatch)) = (&pending.view.kind, s.draft.hatch.clone()) {
             let mut kind = pending.view.kind.clone();

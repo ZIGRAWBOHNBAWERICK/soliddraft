@@ -962,9 +962,12 @@ pub fn set_section(params: &mut EditorParams, group: &str, on: bool) {
     }
 }
 
+/// Why the Draft box is greyed while the extrusion goes both ways.
+const ONE_WAY_DRAFT: &str = "A draft works in one direction, so use a sharp taper or turn Direction 2 off.";
+
 /// The Draft option beside the other choices. A draft of a thin wall, or of both
-/// directions, is coming soon: the box is greyed and says why. A sharp taper works in
-/// both directions.
+/// directions, cannot be made: the box is greyed and says what to do instead. A sharp taper
+/// works in both directions.
 fn draft_with(
     ui: &mut egui::Ui,
     key: Key,
@@ -980,7 +983,7 @@ fn draft_with(
                         ui.checkbox(&mut false, "Draft");
                     })
                     .response
-                    .on_disabled_hover_text("A draft in both directions is coming soon");
+                    .on_disabled_hover_text(ONE_WAY_DRAFT);
                 } else {
                     draft_option(ui, key, draft);
                 }
@@ -994,9 +997,9 @@ fn draft_with(
         return;
     }
     let why = if choices.direction2.is_some() {
-        Some("A draft in both directions is coming soon")
+        Some(ONE_WAY_DRAFT)
     } else if choices.thin.is_some() {
-        Some("A draft on a thin feature is coming soon")
+        Some("A thin feature cannot take a draft, so turn one of them off.")
     } else {
         None
     };
@@ -1758,7 +1761,7 @@ pub(crate) fn render(
                     crate::number_field::NumberField::new(&mut p.twist_deg).speed(1.0).range(-3600.0..=3600.0),
                 );
             } else {
-                readout(ui, "Coming soon");
+                readout(ui, crate::sweep_panel::ONE_PIECE_PATH);
             }
         }
         (EditorParams::Sweep(p), Key::SweepGuide) => {

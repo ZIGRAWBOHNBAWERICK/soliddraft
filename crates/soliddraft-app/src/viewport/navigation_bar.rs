@@ -79,7 +79,7 @@ impl NavigationBar {
                         ui.spacing_mut().item_spacing = vec2(3.0, 0.0);
                         ui.horizontal(|ui| {
                             for (label, icon) in [("Orbit", Icon::Orbit), ("Pan", Icon::Pan), ("Zoom", Icon::Search)] {
-                                let response = button(ui, label, icon, false, true, true);
+                                let response = button(ui, label, icon, false, true);
                                 if response.dragged() {
                                     let delta = ui.input(|i| i.pointer.delta());
                                     match label {
@@ -90,12 +90,12 @@ impl NavigationBar {
                                     ui.ctx().request_repaint();
                                 }
                             }
-                            if button(ui, "Zoom to fit", Icon::Fit, false, false, true).clicked() {
+                            if button(ui, "Zoom to fit", Icon::Fit, false, false).clicked() {
                                 events.fit = true;
                             }
                             ui.separator();
                             let display_button = if compact {
-                                button(ui, "Display style", Icon::Display, false, false, true)
+                                button(ui, "Display style", Icon::Display, false, false)
                             } else {
                                 labeled_button(ui, "Display", "Display style", Icon::Display)
                             };
@@ -121,7 +121,7 @@ impl NavigationBar {
                                     }
                                 });
                             let scene_button = if compact {
-                                button(ui, "Scene", Icon::Material, false, false, true)
+                                button(ui, "Scene", Icon::Material, false, false)
                             } else {
                                 labeled_button(ui, backdrop_label, "Scene", Icon::Material)
                             };
@@ -131,12 +131,13 @@ impl NavigationBar {
                                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                                 .show(|ui| self.gallery(ui, active_scene, *references, events));
                             ui.separator();
-                            if button(ui, "Section view", Icon::Section, section_active, false, allow_dimensions)
-                                .clicked()
+                            // A section cuts the open part; an assembly has none.
+                            if allow_dimensions
+                                && button(ui, "Section view", Icon::Section, section_active, false).clicked()
                             {
                                 events.actions.push(AppAction::ToggleSection);
                             }
-                            if button(ui, "Origin axes", Icon::Origin, references.always_show_origin_axes, false, true)
+                            if button(ui, "Origin axes", Icon::Origin, references.always_show_origin_axes, false)
                                 .clicked()
                             {
                                 references.always_show_origin_axes = !references.always_show_origin_axes;
@@ -144,15 +145,9 @@ impl NavigationBar {
                                     self.error = Some(format!("Axes changed, but could not be saved: {error}"));
                                 }
                             }
-                            if button(
-                                ui,
-                                "All dimensions",
-                                Icon::SmartDim,
-                                sketch_dimensions.unwrap_or(*all_dimensions),
-                                false,
-                                allow_dimensions,
-                            )
-                            .clicked()
+                            let dimensions_shown = sketch_dimensions.unwrap_or(*all_dimensions);
+                            if allow_dimensions
+                                && button(ui, "All dimensions", Icon::SmartDim, dimensions_shown, false).clicked()
                             {
                                 if let Some(shown) = sketch_dimensions {
                                     events.actions.push(AppAction::SketchDimensions(!shown));
@@ -261,12 +256,13 @@ fn labeled_button(ui: &mut egui::Ui, caption: &str, accessible: &str, icon: Icon
 }
 
 /// Display style menu modeled on `captain-attachment.png`:
-/// Shaded with edges, Shaded, Wireframe, plus Coming soon slots for Hidden edges & Translucent.
+/// every display mode, with a tick at the current one.
 fn display_style_menu(ui: &mut egui::Ui, current: DisplayMode, events: &mut ViewportEvents) {
     let row_w = 258.0;
     ui.set_width(row_w);
     for (mode, icon) in [
         (DisplayMode::ShadedWithEdges, Icon::Display),
+        (DisplayMode::HiddenEdges, Icon::Wireframe),
         (DisplayMode::Shaded, Icon::Extrude),
         (DisplayMode::Wireframe, Icon::Wireframe),
     ] {
@@ -306,47 +302,13 @@ fn display_style_menu(ui: &mut egui::Ui, current: DisplayMode, events: &mut View
             ui.close();
         }
     }
-    coming_soon_display_row(ui, Icon::Wireframe, "Shaded with hidden edges");
-    ui.separator();
-    coming_soon_display_row(ui, Icon::Display, "Translucent");
 }
 
-fn coming_soon_display_row(ui: &mut egui::Ui, icon: Icon, label: &str) {
-    let (rect, resp) = ui.allocate_exact_size(vec2(258.0, 26.0), Sense::hover());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, false, label));
-    let muted = theme::muted().gamma_multiply(0.75);
-    icons::paint(
-        ui.painter(),
-        icon,
-        Rect::from_center_size(pos2(rect.left() + 15.0, rect.center().y), vec2(15.0, 15.0)),
-        muted,
-    );
-    ui.painter().text(pos2(rect.left() + 30.0, rect.center().y), Align2::LEFT_CENTER, label, theme::font(12.0), muted);
-    ui.painter().text(
-        pos2(rect.right() - 8.0, rect.center().y),
-        Align2::RIGHT_CENTER,
-        "Coming soon",
-        theme::font(10.5),
-        muted,
-    );
-    resp.on_hover_text(format!("{label}: coming soon"));
-}
-
-fn button(ui: &mut egui::Ui, label: &str, icon: Icon, active: bool, drag: bool, enabled: bool) -> egui::Response {
+fn button(ui: &mut egui::Ui, label: &str, icon: Icon, active: bool, drag: bool) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(vec2(30.0, 28.0), Sense::hover());
-    let response = ui.interact(
-        rect,
-        ui.id().with(label),
-        if !enabled {
-            Sense::hover()
-        } else if drag {
-            Sense::click_and_drag()
-        } else {
-            Sense::click()
-        },
-    );
-    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, active, label));
-    if enabled && (active || response.hovered() || response.has_focus()) {
+    let response = ui.interact(rect, ui.id().with(label), if drag { Sense::click_and_drag() } else { Sense::click() });
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, active, label));
+    if active || response.hovered() || response.has_focus() {
         ui.painter().rect_filled(
             rect,
             CornerRadius::same(6),
@@ -356,25 +318,8 @@ fn button(ui: &mut egui::Ui, label: &str, icon: Icon, active: bool, drag: bool, 
     if response.has_focus() {
         ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.5, theme::accent()), StrokeKind::Inside);
     }
-    icons::paint(
-        ui.painter(),
-        icon,
-        rect.shrink(6.0),
-        if !enabled {
-            theme::muted()
-        } else if active {
-            theme::accent()
-        } else {
-            theme::ink()
-        },
-    );
-    response.on_hover_text(if !enabled {
-        "Coming soon".to_owned()
-    } else if drag {
-        format!("{label}: drag to move the view")
-    } else {
-        label.to_owned()
-    })
+    icons::paint(ui.painter(), icon, rect.shrink(6.0), if active { theme::accent() } else { theme::ink() });
+    response.on_hover_text(if drag { format!("{label}: drag to move the view") } else { label.to_owned() })
 }
 
 fn thumbnail(ui: &mut egui::Ui, scene: Scene, selected: bool) -> egui::Response {

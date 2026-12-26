@@ -1,6 +1,6 @@
 //! D1 Clear Bench History pane: chronological feature list with working rollback
 //! playback controls (`|<`, `<`, `▶`/`⏸`, `>`, `>|`) and scrubber slider wired to
-//! `Command::Rollback`. For assemblies and drawings, shows a clear coming-soon state.
+//! `Command::Rollback`. Only a part has it (`left_bar::pane_offered`).
 
 use crate::document::{Command, FeatureKind, FeatureStatus, Selection};
 use crate::icons::{self, Icon};
@@ -54,9 +54,6 @@ fn feature_icon(kind: &FeatureKind) -> Icon {
 
 /// Compact badge text shown in the History pane header (e.g. `4/4`).
 pub fn badge(state: &AppState) -> String {
-    if state.assembly.is_active() || state.drawing.is_active() {
-        return "Soon".to_owned();
-    }
     let total = state.doc.features.len();
     let at = state.doc.rollback.unwrap_or(total).min(total);
     format!("{at}/{total}")
@@ -64,27 +61,6 @@ pub fn badge(state: &AppState) -> String {
 
 /// Renders the History pane body.
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
-    if state.assembly.is_active() || state.drawing.is_active() {
-        ui.add_space(10.0);
-        egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 6)).show(ui, |ui| {
-            ui.label(
-                egui::RichText::new("History steps: coming soon")
-                    .family(theme::semibold())
-                    .size(12.0)
-                    .color(theme::ink()),
-            );
-            ui.add_space(4.0);
-            ui.label(
-                egui::RichText::new(
-                    "Stepping through history works in a part. An assembly or a drawing has no steps yet.",
-                )
-                .size(11.5)
-                .color(theme::muted()),
-            );
-        });
-        return;
-    }
-
     let total = state.doc.features.len();
     let current = state.doc.rollback.unwrap_or(total).min(total);
     let can_edit = !state.in_sketch() && state.editor.is_none();

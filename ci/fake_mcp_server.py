@@ -103,7 +103,7 @@ for line in sys.stdin:
     elif name == "scenario_view":
         if mode in {"field-view", "wrong-view-error"}:
             reply(request, {"isError": True, "content": [{"type": "text", "text":
-                  "drawings of field parts are coming soon" if mode == "field-view" else "unrelated view error"}]})
+                  "a lattice or gyroid part has no drawing view" if mode == "field-view" else "unrelated view error"}]})
             continue
         write(directory, "view.json", {"backend": {"name": "catallax"}, "live_document": True, "method": "mesh",
               "request": sequence, "revision": revision})

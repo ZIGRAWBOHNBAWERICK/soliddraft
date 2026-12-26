@@ -104,9 +104,6 @@ fn find_and_dispatch(state: &mut AppState, pending: &mut BTreeSet<&str>) {
             return true;
         };
         let command = found.command;
-        if !command.is_working() {
-            return false;
-        }
         state.run_command(command);
         state.take_actions().is_empty()
     });

@@ -310,11 +310,13 @@ fn export_refuses_to_silently_drop_a_body() {
     let doc = pair();
     assert_eq!(
         doc.model().export(soliddraft_exchange::Format::Step).unwrap_err(),
-        "Several-body export is coming soon. Combine the bodies before exporting."
+        "Only one body can be exported at a time and this part has several, so \
+         combine them first or export IGES."
     );
     assert_eq!(
         doc.model().export_at(soliddraft_exchange::Format::Stl, Some(0.01)).unwrap_err(),
-        "Several-body export is coming soon. Combine the bodies before exporting."
+        "Only one body can be exported at a time and this part has several, so \
+         combine them first or export IGES."
     );
 }
 
@@ -362,10 +364,13 @@ fn assemblies_show_both_bodies_and_drawings_explain_their_limit() {
     let state = soliddraft_app::state::AppState::new(doc);
     let make = soliddraft_app::commands::get("make_drawing").unwrap();
     assert!(!make.is_enabled(&state));
-    assert_eq!(make.tip(&state), "Several-body drawings are coming soon. Combine the bodies first.");
+    assert_eq!(
+        make.tip(&state),
+        "Only one body can be drawn at a time and this part has several, so combine them first."
+    );
     assert_eq!(
         soliddraft_app::drawing::create_drawing(&state, &soliddraft_app::drawing::NewDrawing::new()).err().unwrap(),
-        "Several-body drawings are coming soon. Combine the bodies first."
+        "Only one body can be drawn at a time and this part has several, so combine them first."
     );
 }
 

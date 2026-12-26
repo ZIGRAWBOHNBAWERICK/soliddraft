@@ -211,16 +211,6 @@ impl HoleType {
     pub const fn uses_fit(self) -> bool {
         !self.is_tapped()
     }
-
-    /// Non-`None` when solid geometry construction requires a Catallax capability
-    /// not yet present in the pinned kernel.
-    pub const fn coming_soon_reason(self) -> Option<&'static str> {
-        match self {
-            Self::TaperedTap => Some("Tapered (pipe) tap geometry is coming soon."),
-            Self::CountersinkSlot => Some("Countersink slot geometry is coming soon."),
-            _ => None,
-        }
-    }
 }
 
 /// Clearance fit series.
@@ -744,15 +734,6 @@ impl HoleWizardSpec {
     /// Removes a callout tolerance entry.
     pub fn clear_tolerance(&mut self, param: CalloutParam) {
         self.tolerances.retain(|t| t.param != param);
-    }
-
-    /// Named coming-soon refusal when this spec requests geometry not yet supported by
-    /// the pinned Catallax kernel.
-    pub fn coming_soon_refusal(&self) -> Option<&'static str> {
-        if let Some(why) = self.hole_type.coming_soon_reason() {
-            return Some(why);
-        }
-        None
     }
 }
 

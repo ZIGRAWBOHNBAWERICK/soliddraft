@@ -179,11 +179,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         actions.push(InterferenceAction::Check);
     }
     if d.mode == Mode::HoleAlignment {
-        ui.label("Exact internal cylinder axes at pinned revisions. Checks parallel axes within the maximum deviation, not diameter or fit.");
+        ui.label("Compares the axes of holes that run the same way, within the maximum deviation. It does not compare diameters or fits.");
     } else {
-        ui.label(
-            egui::RichText::new("Exact geometry and mesh bounds at each part's pinned revision.").color(theme::muted()),
-        );
+        ui.label(egui::RichText::new("Compares the parts as this assembly shows them.").color(theme::muted()));
     }
     if let Some(e) = &d.error {
         ui.colored_label(theme::error(), e);

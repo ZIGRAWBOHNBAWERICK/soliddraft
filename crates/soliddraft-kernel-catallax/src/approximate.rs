@@ -71,10 +71,13 @@ pub(crate) fn feature_after() -> KernelError {
     KernelError::Unsupported(AFTER_APPROXIMATE_BODY.into())
 }
 
-/// What an imported body that is not exact cannot do yet: whatever Catallax has no
-/// construction for on such a body.
-pub(crate) fn not_yet() -> KernelError {
-    KernelError::Unsupported("Coming soon".into())
+/// What an imported body that is not exact cannot do: whatever Catallax has no construction
+/// for on such a body.
+pub(crate) fn needs_exact() -> KernelError {
+    KernelError::cannot(
+        "This command needs an exact body and this imported one is approximate",
+        "drill it or edit its faces instead",
+    )
 }
 
 fn entity_ids<'a, I: Copy>(
@@ -203,7 +206,7 @@ impl Approximate {
             },
             Geometry::Imported { opened, index } => match opened.body(*index) {
                 Some(catallax_import::tolerant::opened::BodyView::Numerical(body)) => Ok(body),
-                _ => Err(not_yet()),
+                _ => Err(needs_exact()),
             },
         }
     }
@@ -240,9 +243,12 @@ impl Approximate {
             Geometry::Direct(solid) => Ok(Arc::clone(solid)),
             Geometry::Imported { opened, index } => DirectSolid::from_opened(Arc::clone(opened), *index, dec)
                 .map(Arc::new)
-                .map_err(|_| crate::gap("Editing this imported solid")),
+                .map_err(|_| crate::import::fixed_faces()),
             // Faces of a drilled import are still imported faces; editing them waits.
-            Geometry::Numerical(_) if self.imported_solid() => Err(not_yet()),
+            Geometry::Numerical(_) if self.imported_solid() => Err(KernelError::cannot(
+                "The faces of an imported body cannot be edited after it is drilled",
+                "move the face edit above the hole in the history",
+            )),
             Geometry::Sheet(_) | Geometry::Numerical(_) => {
                 Err(KernelError::InvalidInput("Pick a face on an imported STEP body".into()))
             }
@@ -391,7 +397,7 @@ impl Approximate {
     /// Resolves a picked edge against the numerical definition, not against a
     /// replay of its exact ancestors.
     pub(crate) fn edge_ref(&self, body: BodyId, edge: EdgeId) -> KernelResult<catallax_recipe::EdgeRef> {
-        let Geometry::Numerical(outcome) = &self.geometry else { return Err(not_yet()) };
+        let Geometry::Numerical(outcome) = &self.geometry else { return Err(needs_exact()) };
         let definition = outcome.body().definition();
         let index = definition
             .edges

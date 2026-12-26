@@ -843,14 +843,18 @@ fn view_items(drawing: &Drawing, sheet: &Sheet, view: &View, ctx: &Context<'_>, 
     let shift = Affine::translate((view.position.u, view.position.v));
     let items = &mut list.items;
     views::hatch_items(drawing, view, ctx, items, &mut list.hatches);
+    let slice = view.display.cut_only && matches!(view.kind, ViewKind::Section { .. });
     for (i, c) in view.geometry.curves.iter().enumerate() {
+        if slice && c.kind != CurveKind::Section {
+            continue;
+        }
         let (role, width, dash) = if c.kind == CurveKind::BendUp {
             (Role::BendUp, lines.centre, Some(CENTRE_DASH.to_vec()))
         } else if c.kind == CurveKind::BendDown {
             (Role::BendDown, lines.centre, Some(PHANTOM_DASH.to_vec()))
         } else if c.uncertain {
             (Role::Visible, lines.thin, Some(vec![0.5, 1.0]))
-        } else if !c.visible {
+        } else if !c.visible && view.display.hidden != HiddenLines::Wireframe {
             if view.display.hidden == HiddenLines::Removed {
                 continue;
             }

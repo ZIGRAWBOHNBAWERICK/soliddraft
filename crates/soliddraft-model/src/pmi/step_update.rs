@@ -299,7 +299,7 @@ impl Document {
                 "{item} was not written into the imported file: {}. {INSTEAD}",
                 plain(&detail, in_file, &import.source)
             ),
-            KernelError::Unsupported(_) => format!("Updating an imported STEP file is coming soon. {INSTEAD}"),
+            KernelError::Unsupported(_) => format!("This imported STEP file cannot be changed in place. {INSTEAD}"),
             other => format!("{item} was not written into the imported file: {other}. {INSTEAD}"),
         };
         update.bytes = self

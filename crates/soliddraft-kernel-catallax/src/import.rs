@@ -60,7 +60,7 @@ fn step_refusal(error: catallax_import::ImportRefusal) -> KernelError {
             "The allowed movement must be at least the measured gap.".into()
         }
         InvalidDecision { detail, .. } if detail.contains("not supported") => {
-            return KernelError::Unsupported(format!("STEP import repair: {detail}"));
+            return KernelError::cannot("This gap cannot be closed by hand", "export the file again as one closed solid");
         }
         InvalidDecision { .. } => "The saved repair decision does not match this STEP file.".into(),
         ValidationFailed { detail, .. } if detail.contains("tenth") => {
@@ -157,6 +157,11 @@ pub(super) fn source_solid_names(
     Ok(bodies.iter().map(|body| format!("#{}", body.entity)).collect())
 }
 
+/// An imported solid whose faces cannot be edited one by one.
+pub(super) fn fixed_faces() -> KernelError {
+    KernelError::cannot("The faces of this imported body cannot be edited", "cut or add material with a sketch instead")
+}
+
 fn refusal(format: ImportFormat, error: catallax_import::ImportRefusal) -> KernelError {
     if format == ImportFormat::Step {
         return step_refusal(error);
@@ -168,13 +173,18 @@ fn refusal(format: ImportFormat, error: catallax_import::ImportRefusal) -> Kerne
             if type_name.contains("orthonormal") {
                 "This IGES file uses a transform that changes lengths or angles. It cannot be imported without changing the shape.".into()
             } else {
-                "Coming soon".into()
+                cannot(
+                    "This IGES file holds a kind of surface or curve that cannot be read",
+                    "export it as STEP from the program that made it",
+                )
             }
         }
         UnknownUnit { .. } => {
             "This IGES file's length units could not be read. Export it with millimetre, inch or metre units.".into()
         }
-        NotSolid { .. } => "Coming soon".into(),
+        NotSolid { .. } => {
+            cannot("This IGES file holds loose surfaces and no closed solid", "export it as a STEP solid")
+        }
         SelfIntersectionNotVerified { faces, .. } => {
             format!(
                 "SolidDraft could not tell whether this IGES solid crosses itself at faces {} and {}.",
@@ -220,7 +230,10 @@ pub(super) fn propose(
     if !matches!(proposals.format.as_str(), PROPOSALS_FORMAT | catallax_import::INCIDENCE_PROPOSALS_FORMAT) {
         return Err(match format {
             ImportFormat::Mesh => unreachable!(),
-            ImportFormat::Step => KernelError::Unsupported(format!("STEP import proposal format {}", proposals.format)),
+            ImportFormat::Step => KernelError::cannot(
+                "The repairs of this STEP file cannot be read by this version",
+                "export the file again as one closed solid",
+            ),
             ImportFormat::Iges => KernelError::InvalidInput(
                 "This IGES file needs a repair that cannot be reviewed yet. Try exporting it as a STEP solid.".into(),
             ),
@@ -246,7 +259,10 @@ fn require_repair_format(source: ImportFormat, format: &str) -> KernelResult<()>
             "This IGES file needs a repair record that cannot be replayed yet. Try exporting it as a STEP solid."
                 .into(),
         )),
-        _ => Err(KernelError::Unsupported(format!("STEP import repair format {format}"))),
+        _ => Err(KernelError::cannot(
+            "The repairs saved with this import cannot be read by this version",
+            "import the file again",
+        )),
     }
 }
 
@@ -314,7 +330,12 @@ pub(super) fn replace_file(request: &FileReplacementRequest<'_>) -> KernelResult
     match request.format {
         ImportFormat::Step => {}
         ImportFormat::Mesh => return replace_mesh(request),
-        ImportFormat::Iges => return Err(KernelError::Unsupported("import file replacement".into())),
+        ImportFormat::Iges => {
+            return Err(KernelError::cannot(
+                "An IGES file cannot be replaced in place",
+                "import the new file and delete the old import",
+            ));
+        }
     }
     use catallax_features::import_replace::{FileReplacementOutcome, StepFileReplacement, replace_step_file};
     use catallax_import::correspondence::{EntityKind, UnresolvedReason};
@@ -445,7 +466,7 @@ impl CatallaxKernel {
             let source = if stored.approximate.is_none() && stored.steps.len() == 1 {
                 let (_, step) = stored.steps.first_key_value().expect("one import step");
                 if step["op"] != "import_step" || step["decisions"].as_object().is_some_and(|o| !o.is_empty()) {
-                    return Err(crate::gap("Direct editing on this body"));
+                    return Err(fixed_faces());
                 }
                 turned = step["pose"] != json!({"rotation":["1","0","0","0"],"translation":["0","0","0"]});
                 let sha = step["file"]["sha256"].as_str().expect("an import records its source hash");
@@ -483,7 +504,7 @@ impl CatallaxKernel {
                 let there = crate::approximate::listed_faces(&opened, 0);
                 let here = built.model.faces_of_body(built.result);
                 if there.len() != here.len() {
-                    return Err(crate::gap("Editing this imported solid"));
+                    return Err(fixed_faces());
                 }
                 let faces: BTreeMap<String, FaceId> =
                     there.into_iter().zip(here).map(|(name, face)| (name, solid.ids.faces[&face])).collect();
@@ -500,8 +521,7 @@ impl CatallaxKernel {
             let (direct, previous) = if let Some(approx) = &approximate {
                 (approx.direct_input(&mut dec)?, approx.faces.clone())
             } else if let Some((opened, faces)) = &placed {
-                let direct = DirectSolid::from_opened(opened.clone(), 0, &mut dec)
-                    .map_err(|_| crate::gap("Editing this imported solid"))?;
+                let direct = DirectSolid::from_opened(opened.clone(), 0, &mut dec).map_err(|_| fixed_faces())?;
                 (Arc::new(direct), faces.clone())
             } else if let (Some(opened), Some((_, selected)), Some(solid)) = (&opened, &source, &exact) {
                 let bodies = opened.source().bodies();
@@ -512,8 +532,7 @@ impl CatallaxKernel {
                         |name| bodies.iter().position(|body| body.name() == name),
                     )
                     .ok_or_else(|| KernelError::InvalidInput("Choose one solid from the STEP file".into()))?;
-                let direct = DirectSolid::from_opened(opened.clone(), index, &mut dec)
-                    .map_err(|_| crate::gap("Editing this imported solid"))?;
+                let direct = DirectSolid::from_opened(opened.clone(), index, &mut dec).map_err(|_| fixed_faces())?;
                 let previous = solid
                     .ids
                     .face_origins

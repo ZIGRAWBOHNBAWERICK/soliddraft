@@ -389,7 +389,11 @@ impl Document {
                 .map_err(|e| e.to_string())?;
                 let mut left_out = on_body.left_out;
                 let stated = on_body.pmi.items.iter().take(on_body.items);
-                left_out.extend(stated.map(|item| (item.id.clone(), "Coming soon".to_owned())));
+                let why = soliddraft_kernel_api::cannot(
+                    "The STEP file of this body cannot hold tolerances and notes",
+                    soliddraft_kernel_api::pmi::KEEP_ON_DRAWING,
+                );
+                left_out.extend(stated.map(|item| (item.id.clone(), why.clone())));
                 out.pmi = Some(soliddraft_exchange::PmiExported { items: 0, left_out, views: Vec::new() });
                 Ok(out)
             }
@@ -406,7 +410,7 @@ impl Document {
     ) -> Result<soliddraft_exchange::Export, String> {
         let live = self.live_bodies();
         if live.len() > 1 && format != soliddraft_exchange::Format::Iges {
-            return Err("Several-body export is coming soon. Combine the bodies before exporting.".into());
+            return Err(crate::one_body("exported", "combine them first or export IGES"));
         }
         let mut tolerance = self.settings.export;
         if let Some(mm) = accuracy_mm {

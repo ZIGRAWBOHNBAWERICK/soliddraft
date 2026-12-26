@@ -599,9 +599,9 @@ impl AssemblyDocument {
             let cause = def.problem.as_ref().map(|p| format!(": {p}")).unwrap_or_default();
             match (&def.assembly, def.state) {
                 (None, _) => Some(format!("its structure could not be read, so its parts are not known{cause}")),
-                (Some(_), LoadState::Stale) => {
-                    Some(format!("its pinned revision could not be read, so where its parts sit is not known{cause}"))
-                }
+                (Some(_), LoadState::Stale) => Some(format!(
+                    "the version this assembly was saved with could not be read, so where its parts sit is not known{cause}"
+                )),
                 _ => None,
             }
         };

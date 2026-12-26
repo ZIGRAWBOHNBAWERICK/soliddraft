@@ -1389,10 +1389,12 @@ pub struct OpResult {
 pub const AFTER_APPROXIMATE_BODY: &str = "This body is approximate: an earlier feature built it within a tolerance, \
      and only a through hole can follow that feature so far. Add this feature before it in the history.";
 
-/// Unfinished work reads as that and no more, in every place that shows an error.
-fn refusal(kind: &str, why: &str) -> String {
-    let unfinished = why == "Coming soon" || why.ends_with(" is coming soon.");
-    if unfinished { why.to_owned() } else { format!("{kind}: {why}") }
+/// The sentence a user reads when something cannot be done: `what` cannot be done, and what
+/// to do `instead`, as in "A thin wall cannot follow a spline, so draw the path with lines and
+/// arcs." Every refusal of a shape, a size or a choice is written with this, so none can leave
+/// out either half.
+pub fn cannot(what: impl std::fmt::Display, instead: impl std::fmt::Display) -> String {
+    format!("{what}, so {instead}.")
 }
 
 /// Why a kernel call failed. A failed call never changes an existing body.
@@ -1422,7 +1424,7 @@ pub enum KernelError {
     #[error("bad profile: {0}")]
     Profile(#[from] ProfileError),
     /// An argument is out of range or does not fit the operation.
-    #[error("{}", refusal("invalid input", .0))]
+    #[error("{0}")]
     InvalidInput(String),
     /// The kernel reported a failure.
     #[error("{op} failed in the kernel (status {code}): {message}")]
@@ -1479,7 +1481,7 @@ pub enum KernelError {
         message: String,
     },
     /// The backend does not implement this operation or input.
-    #[error("{}", refusal("unsupported", .0))]
+    #[error("{0}")]
     Unsupported(String),
     /// The backend cannot run, for example because its kernel thread stopped.
     #[error("kernel unavailable: {0}")]
@@ -1487,12 +1489,14 @@ pub enum KernelError {
 }
 
 impl KernelError {
-    /// The reason in words: an unsupported request says why and no more.
-    pub fn reason(&self) -> String {
-        match self {
-            KernelError::Unsupported(why) => why.clone(),
-            other => other.to_string(),
-        }
+    /// A request the backend has no construction for, in the user's words: see [`cannot`].
+    pub fn cannot(what: impl std::fmt::Display, instead: impl std::fmt::Display) -> KernelError {
+        KernelError::Unsupported(cannot(what, instead))
+    }
+
+    /// An operation this backend does not offer at all.
+    fn not_offered(what: &str) -> KernelError {
+        KernelError::cannot(format!("{what} is not available here"), "use another command")
     }
 }
 
@@ -1506,17 +1510,17 @@ pub type KernelResult<T> = Result<T, KernelError>;
 pub trait Kernel: Send + Sync {
     /// Reads an open mesh or point cloud without turning it into a solid.
     fn scan_reference(&self, _source: &scan::ScanSource) -> KernelResult<scan::ScanReference> {
-        Err(KernelError::Unsupported("Coming soon".into()))
+        Err(KernelError::not_offered("Reading a scan"))
     }
 
     /// Fits supported analytic surfaces, retaining both sampled deviation maps.
     fn fit_scan(&self, _source: &scan::ScanSource) -> KernelResult<scan::FittedScan> {
-        Err(KernelError::Unsupported("Coming soon".into()))
+        Err(KernelError::not_offered("Fitting a scan"))
     }
 
     /// Rebuilds the exact saved recipe without fitting the source again.
     fn build_scan_fit(&self, _tag: &OpTag, _source: &scan::ScanSource, _fit: &scan::ScanFit) -> KernelResult<OpResult> {
-        Err(KernelError::Unsupported("Coming soon".into()))
+        Err(KernelError::not_offered("Fitting a scan"))
     }
 
     /// Compares two solids at their accepted assembly placements without changing either.
@@ -1542,7 +1546,7 @@ pub trait Kernel: Send + Sync {
     /// Signed distance along the sketch normal, with sharp side intersections.
     /// A positive angle in degrees narrows material away from the sketch.
     fn extrude_tapered(&self, _tag: &OpTag, _profile: BodyId, _distance: f64, _angle: f64) -> KernelResult<OpResult> {
-        Err(KernelError::Unsupported("Coming soon".into()))
+        Err(KernelError::not_offered("A tapered extrusion"))
     }
 
     /// Sweeps a profile body along a straight line into a solid.
@@ -1569,7 +1573,7 @@ pub trait Kernel: Send + Sync {
 
     /// Joins ordered profile bodies with exact ruled or smooth side faces.
     fn loft(&self, _tag: &OpTag, _profiles: &[BodyId], _shape: LoftShape) -> KernelResult<OpResult> {
-        Err(KernelError::Unsupported("Loft is coming soon.".into()))
+        Err(KernelError::not_offered("Loft"))
     }
 
     /// Builds a loft that follows guide paths between the sections.
@@ -1583,13 +1587,13 @@ pub trait Kernel: Send + Sync {
         if rails.is_empty() {
             self.loft(tag, profiles, shape)
         } else {
-            Err(KernelError::Unsupported("Coming soon".into()))
+            Err(KernelError::not_offered("A loft with guides"))
         }
     }
 
     /// Sweeps a closed profile along a path, including screw motion.
     fn sweep(&self, _tag: &OpTag, _profile: BodyId, _params: &Sweep) -> KernelResult<OpResult> {
-        Err(KernelError::Unsupported("Sweep is coming soon.".into()))
+        Err(KernelError::not_offered("Sweep"))
     }
 
     /// Sweeps a closed profile along `path` while a `guide` path turns it, or
@@ -1606,7 +1610,7 @@ pub trait Kernel: Send + Sync {
         if guide.is_none() && twist_deg == 0.0 {
             self.sweep(tag, profile, path)
         } else {
-            Err(KernelError::Unsupported("Coming soon".into()))
+            Err(KernelError::not_offered("A sweep with a guide or a twist"))
         }
     }
 
@@ -1628,7 +1632,7 @@ pub trait Kernel: Send + Sync {
         if style.is_circular() {
             self.fillet(tag, body, edges, radius)
         } else {
-            Err(KernelError::Unsupported("This fillet style is coming soon.".into()))
+            Err(KernelError::not_offered("This fillet style"))
         }
     }
 
@@ -1659,7 +1663,7 @@ pub trait Kernel: Send + Sync {
         _face: FaceId,
         _edit: FaceEdit,
     ) -> KernelResult<OpResult> {
-        Err(KernelError::Unsupported("Editing imported faces is coming soon.".into()))
+        Err(KernelError::not_offered("Editing an imported face"))
     }
 
     /// Hollows a solid to wall `thickness`, leaving `open_faces` open.
@@ -1688,12 +1692,12 @@ pub trait Kernel: Send + Sync {
     /// Nothing remains, so a success has no result body, and the part carries on without
     /// one. A refusal leaves `body` as it was.
     fn shell_all_faces(&self, _body: BodyId, _thickness: f64) -> KernelResult<()> {
-        Err(KernelError::Unsupported("Opening every face is coming soon.".into()))
+        Err(KernelError::not_offered("Opening every face"))
     }
 
     /// Edits the target, keeping any separate tool body available.
     fn edit_shape(&self, _tag: &OpTag, _body: BodyId, _edit: ShapeEdit<BodyId>) -> KernelResult<OpResult> {
-        Err(KernelError::Unsupported("Coming soon".into()))
+        Err(KernelError::not_offered("This edit"))
     }
 
     /// Lays the `profile` region onto `face` of `body` by arc length: a plane face, or a
@@ -1706,22 +1710,22 @@ pub trait Kernel: Send + Sync {
         _face: FaceId,
         _params: &Wrap,
     ) -> KernelResult<OpResult> {
-        Err(KernelError::Unsupported("Coming soon".into()))
+        Err(KernelError::not_offered("Wrap"))
     }
 
     /// A new sheet body of patches spanning `boundary`, a closed path of lines and arcs.
     fn fill(&self, _tag: &OpTag, _boundary: &Sweep) -> KernelResult<OpResult> {
-        Err(KernelError::Unsupported("Coming soon".into()))
+        Err(KernelError::not_offered("Fill"))
     }
 
     /// Offsets the body's boundary by a signed distance. Positive grows the body.
     fn offset(&self, _tag: &OpTag, _body: BodyId, _distance: f64) -> KernelResult<OpResult> {
-        Err(KernelError::Unsupported("Offset is coming soon.".into()))
+        Err(KernelError::not_offered("Offset"))
     }
 
     /// Makes a solid from the selected faces at a constant thickness.
     fn thicken(&self, _tag: &OpTag, _body: BodyId, _params: &Thicken) -> KernelResult<OpResult> {
-        Err(KernelError::Unsupported("Thicken is coming soon.".into()))
+        Err(KernelError::not_offered("Thicken"))
     }
 
     /// Makes a solid from selected faces at a constant or part-axis linear thickness.
@@ -1746,7 +1750,7 @@ pub trait Kernel: Send + Sync {
         _before: Option<BodyId>,
         _layout: &PatternLayout,
     ) -> KernelResult<OpResult> {
-        Err(KernelError::Unsupported("Feature patterns are coming soon.".into()))
+        Err(KernelError::not_offered("A feature pattern"))
     }
 
     /// Sweeps a profile along a straight line until it meets `target` as `limit` says,
@@ -1761,7 +1765,7 @@ pub trait Kernel: Send + Sync {
         limit: &ExtrudeLimit,
     ) -> KernelResult<OpResult> {
         let _ = (tag, profile, target, direction, limit);
-        Err(KernelError::Unsupported("extrude_to".into()))
+        Err(KernelError::not_offered("An extrusion up to a face"))
     }
 
     /// Sweeps a profile from where its lines along `direction` first cross `start`, a
@@ -1779,31 +1783,31 @@ pub trait Kernel: Send + Sync {
         distance: f64,
     ) -> KernelResult<OpResult> {
         let _ = (tag, profile, target, direction, start, distance);
-        Err(KernelError::Unsupported("extrude_from".into()))
+        Err(KernelError::not_offered("An extrusion from a face"))
     }
 
     /// Drills holes into a solid and returns the drilled solid.
     fn hole(&self, tag: &OpTag, body: BodyId, params: &Hole) -> KernelResult<OpResult> {
         let _ = (tag, body, params);
-        Err(KernelError::Unsupported("hole".into()))
+        Err(KernelError::not_offered("Hole"))
     }
 
     /// Copies a solid along a layout and unites the copies with it.
     fn pattern(&self, tag: &OpTag, body: BodyId, layout: &PatternLayout) -> KernelResult<OpResult> {
         let _ = (tag, body, layout);
-        Err(KernelError::Unsupported("pattern".into()))
+        Err(KernelError::not_offered("Pattern"))
     }
 
     /// Reflects a solid in a plane, keeping or dropping the original.
     fn mirror(&self, tag: &OpTag, body: BodyId, params: &Mirror) -> KernelResult<OpResult> {
         let _ = (tag, body, params);
-        Err(KernelError::Unsupported("mirror".into()))
+        Err(KernelError::not_offered("Mirror"))
     }
 
     /// Tilts faces of a solid away from a pull direction about a neutral plane.
     fn draft(&self, tag: &OpTag, body: BodyId, faces: &[FaceId], params: &Draft) -> KernelResult<OpResult> {
         let _ = (tag, body, faces, params);
-        Err(KernelError::Unsupported("draft".into()))
+        Err(KernelError::not_offered("Draft"))
     }
 
     /// Whether this body can be used as the source of a terminal field.
@@ -1816,14 +1820,14 @@ pub trait Kernel: Send + Sync {
     /// closedness, connectivity and the requested two-sided distance bound.
     fn lattice(&self, tag: &OpTag, body: BodyId, params: &Lattice) -> KernelResult<OpResult> {
         let _ = (tag, body, params);
-        Err(KernelError::Unsupported("lattice".into()))
+        Err(KernelError::not_offered("Lattice"))
     }
 
     /// Compiles a terminal gyroid and its unproved display. Labelled export certifies
     /// closedness, connectivity and the requested two-sided distance bound.
     fn gyroid(&self, tag: &OpTag, body: BodyId, params: &Gyroid) -> KernelResult<OpResult> {
         let _ = (tag, body, params);
-        Err(KernelError::Unsupported("gyroid".into()))
+        Err(KernelError::not_offered("Gyroid"))
     }
 
     /// Whether this kernel builds a terminal field driven by this kind of grade: `Ok`

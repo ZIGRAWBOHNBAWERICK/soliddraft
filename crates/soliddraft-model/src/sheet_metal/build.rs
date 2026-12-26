@@ -753,7 +753,10 @@ impl Document {
             [d.x, d.y, d.z].iter().all(|v| *v == 0.0 || v.abs() == 1.0)
         };
         if ![panel.along(out), panel.along(along), panel.normal].into_iter().all(square) {
-            return Err("Coming soon".into());
+            return Err(soliddraft_kernel_api::cannot(
+                "A flange needs an edge and a sheet that run along X, Y or Z",
+                "pick such an edge or redraw the sheet square to the axes",
+            ));
         }
         let place = |p: Vec3| {
             let p = panel.local(p);

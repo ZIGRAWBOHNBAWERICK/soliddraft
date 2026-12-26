@@ -128,10 +128,10 @@ impl Solid {
         let model = &self.app.checkpoint.built().model;
         let edge = model.edge(self.cat_edge(edge, body)?);
         let (Some(a), Some(b)) = (edge.start, edge.end) else {
-            return Err(crate::gap("Variable radius on a closed edge"));
+            return Err(KernelError::cannot("A closed edge cannot take a variable radius", "use one radius on it"));
         };
         if a == b {
-            return Err(crate::gap("Variable radius on a closed edge"));
+            return Err(KernelError::cannot("A closed edge cannot take a variable radius", "use one radius on it"));
         }
         let position = |v| model.geom().approx_point(model.vertex(v).point);
         let [a_pos, b_pos] = [position(a), position(b)];
@@ -468,7 +468,12 @@ pub(super) fn pattern_layout(layout: &PatternLayout) -> KernelResult<catallax_re
             catallax_recipe::PatternLayout::Linear { vector: vector(step, "pattern step")?, count }
         }
         // A whole body or a numerical body's tool has no grid copy of its own yet.
-        PatternLayout::Grid { .. } => return Err(crate::gap("A pattern in two directions of this body")),
+        PatternLayout::Grid { .. } => {
+            return Err(KernelError::cannot(
+                "This body cannot be patterned in two directions at once",
+                "pattern it in one direction, then pattern the result",
+            ));
+        }
         PatternLayout::Circular { axis_origin, axis_direction, count, angle_deg } => {
             catallax_recipe::PatternLayout::Circular {
                 axis: Axis {

@@ -1030,9 +1030,6 @@ impl HoleParams {
             wizard: self.wizard.clone(),
             stages: self.stages.clone(),
         };
-        if let Some(reason) = hole.wizard.as_ref().and_then(|w| w.coming_soon_refusal()) {
-            return Err(reason.to_owned());
-        }
         match hole.thread_problem() {
             Some(problem) => Err(problem),
             None => Ok(hole),
@@ -6081,13 +6078,9 @@ impl Document {
         let (profiles, _) = self.sketch_profiles(app_id(params.sketch))?;
         let k = self.kernel();
         let failure = |error: soliddraft_kernel_api::KernelError| match error {
-            soliddraft_kernel_api::KernelError::InvalidInput(message) => message,
+            soliddraft_kernel_api::KernelError::InvalidInput(message)
+            | soliddraft_kernel_api::KernelError::Unsupported(message) => message,
             soliddraft_kernel_api::KernelError::Profile(error) => error.to_string(),
-            soliddraft_kernel_api::KernelError::Unsupported(message)
-                if message == "Coming soon" || message.ends_with(" is coming soon.") =>
-            {
-                "Coming soon".into()
-            }
             _ => "This sweep could not finish. Try a simpler profile or path".into(),
         };
         let mut made = Vec::new();
@@ -7231,12 +7224,10 @@ fn unmeshable(message: &str) -> bool {
 /// The display mesh of a body that is only previewed: no picks, so nothing in it can be
 /// selected or confused with the document's own body.
 fn display_unavailable(reason: String) -> String {
-    let message =
-        reason.strip_prefix("invalid input: ").or_else(|| reason.strip_prefix("unsupported: ")).unwrap_or(&reason);
-    if message.starts_with("Spline display ") && message.contains("(SD-DISPLAY-") {
-        return message.to_owned();
+    if reason.starts_with("Spline display ") && reason.contains("(SD-DISPLAY-") {
+        return reason;
     }
-    format!("Display unavailable: {message}")
+    format!("Display unavailable: {reason}")
 }
 
 pub(crate) fn preview_mesh(

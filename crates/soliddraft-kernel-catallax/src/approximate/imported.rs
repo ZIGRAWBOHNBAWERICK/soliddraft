@@ -546,6 +546,11 @@ pub(crate) fn imported_tolerance(opened: &OpenedStep, index: usize) -> f64 {
     largest.max(0.0)
 }
 
+/// A face or an edge the display mesh has no piece for.
+fn undrawn() -> KernelError {
+    KernelError::cannot("A face of this imported body could not be drawn", "export the file again and import that")
+}
+
 fn checked_topology(
     this: &Approximate,
     model: &catallax_topology::Model,
@@ -561,7 +566,7 @@ fn checked_topology(
     for native in model.faces_of_body(body) {
         let key = &keys[&native];
         let id = this.faces[key];
-        let range = ranges.get(key.as_str()).ok_or_else(|| crate::gap("Display of an imported face"))?;
+        let range = ranges.get(key.as_str()).ok_or_else(|| undrawn())?;
         let triangles: Vec<_> = sample.triangles[(*range).clone()]
             .iter()
             .map(|triangle| triangle.vertices.map(|vertex| Vec3::from(sample.positions[vertex])))
@@ -607,7 +612,7 @@ fn checked_topology(
     let mut edges = Vec::new();
     for native in model.edges_of_body(body) {
         let key = entity_key(native.index());
-        let polyline = polylines.get(key.as_str()).ok_or_else(|| crate::gap("Display of a healed edge"))?;
+        let polyline = polylines.get(key.as_str()).ok_or_else(|| undrawn())?;
         let points: Vec<_> = polyline.vertices.iter().map(|vertex| Vec3::from(sample.positions[*vertex])).collect();
         let length = points.windows(2).map(|points| points[0].distance(points[1])).sum();
         let edge = model.edge(native);

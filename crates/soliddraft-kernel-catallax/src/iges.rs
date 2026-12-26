@@ -52,7 +52,9 @@ pub(super) fn export(kernel: &CatallaxKernel, bodies: &[BodyId], options: &IgesO
             &Default::default(),
             &[],
         )?;
-        let Outcome::Exact(combined) = outcome else { return Err(crate::approximate::not_yet()) };
+        let Outcome::Exact(combined) = outcome else {
+            return Err(KernelError::cannot("An approximate body cannot be written as IGES", "export it as STEP"));
+        };
         app = combined;
         built = app.checkpoint.built();
         native_bodies = results.iter().map(|name| built.bodies[&names[name]]).collect();

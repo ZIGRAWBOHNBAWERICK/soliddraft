@@ -213,9 +213,9 @@ fn hover_pick_pair_track_edit_and_reopen_in_window() {
 
 /// The real-use pass picked the walls of two holes. The panel printed the kernel query,
 /// its status and its error code, such as `parallel_face_to_face failed (status 0):
-/// measure.nonplanar-face: face #94 is not planar`. An unfinished pair says only Coming soon.
+/// measure.nonplanar-face: face #94 is not planar`. A pair that cannot be measured says what to pick instead.
 #[test]
-fn an_unfinished_pair_says_only_coming_soon() {
+fn a_pair_that_cannot_be_measured_says_what_to_pick() {
     let _gpu = gpu_lock();
     use egui_kittest::kittest::{NodeT, by};
     use serde_json::json;
@@ -251,8 +251,9 @@ fn an_unfinished_pair_says_only_coming_soon() {
     }
     window::button(&mut h, "Inspect tab");
     window::button(&mut h, "Measure");
-    let coming_soon = |h: &App<'_>| texts(h).iter().filter(|t| *t == "Coming soon").count();
-    let before = coming_soon(&h);
+    let refusals =
+        |h: &App<'_>| texts(h).iter().filter(|t| t.contains("cannot be measured from what is picked")).count();
+    let before = refusals(&h);
     for name in ["Hole1 · Hole 1 wall", "Hole2 · Hole 1 wall"] {
         let selection = find_entity(&h.state().state.doc, name).unwrap();
         h.state_mut().state.measure.pick(Pick { selection, midpoint: false });
@@ -269,6 +270,6 @@ fn an_unfinished_pair_says_only_coming_soon() {
             })
             .collect();
         assert!(leaked.is_empty(), "{quantity}: the panel shows {leaked:?}");
-        assert_eq!(coming_soon(&h), before + 1, "{quantity}: the panel does not say Coming soon");
+        assert_eq!(refusals(&h), before + 1, "{quantity}: the panel does not say what to pick");
     }
 }

@@ -207,16 +207,10 @@ impl DrawingDoc {
         } else if !view.accepts_revision(self.seen_digest.as_str())
             || !view.accepts_revision(self.drawing.model.pinned.as_str())
         {
-            Some("Rebuild to match the part revision")
+            Some("Rebuild to match the part")
         } else {
             None
         }
-    }
-
-    pub(super) fn view_revision(view: &View) -> String {
-        let digest = view.geometry.source_digest.as_str();
-        let digits = digest.split_once(':').map_or(digest, |(_, digits)| digits);
-        if digits.is_empty() { "unknown".into() } else { digits.chars().take(8).collect() }
     }
 
     /// Views that need a redraw.

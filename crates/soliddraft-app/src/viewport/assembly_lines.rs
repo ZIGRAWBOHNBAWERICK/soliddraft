@@ -5,6 +5,8 @@ use egui_wgpu::wgpu;
 use glam::{DMat4, DVec3};
 use soliddraft_assembly::{DisplayMesh, Draw, Instance};
 
+use super::render::DisplayMode;
+
 /// One end pair of a part's edge segment, four of them to the segment.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -51,6 +53,8 @@ impl PartLines {
 /// The pipelines and shared buffers of assembly lines.
 pub(super) struct Lines {
     edge: wgpu::RenderPipeline,
+    /// The edges behind the faces.
+    behind: wgpu::RenderPipeline,
     contour: wgpu::RenderPipeline,
     placed: wgpu::Buffer,
     group: wgpu::BindGroup,
@@ -61,6 +65,8 @@ pub(super) struct Lines {
     pub(super) draws: Vec<Draw>,
     /// Whether this frame draws apparent contours too.
     contours: bool,
+    /// Whether this frame draws the edges behind the faces too.
+    hidden: bool,
 }
 
 impl Lines {
@@ -108,7 +114,8 @@ impl Lines {
                 0 => Float32x3, 1 => Snorm8x4, 2 => Float32x3, 3 => Snorm8x4, 4 => Float32x3, 5 => Snorm8x4,
             ],
         };
-        let pipeline = |label, entry, vertices: wgpu::VertexBufferLayout<'_>| {
+        let pipeline = |label, entry, fragment, vertices: wgpu::VertexBufferLayout<'_>| {
+            let behind = fragment == "fs_edge_behind";
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&pipeline_layout),
@@ -121,16 +128,20 @@ impl Lines {
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: depth_format,
-                    depth_write_enabled: Some(true),
+                    depth_write_enabled: Some(!behind),
                     // Depth is reversed, as in the rest of the viewport: near is 1.
-                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                    depth_compare: Some(if behind {
+                        wgpu::CompareFunction::Less
+                    } else {
+                        wgpu::CompareFunction::GreaterEqual
+                    }),
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
                 multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
                 fragment: Some(wgpu::FragmentState {
                     module: scene,
-                    entry_point: Some("fs_placed_edge"),
+                    entry_point: Some(fragment),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: color_format,
@@ -142,8 +153,9 @@ impl Lines {
                 cache: None,
             })
         };
-        let edge = pipeline("assembly edges", "vs_placed_edge", segment);
-        let contour = pipeline("assembly contours", "vs_placed_silhouette", curved);
+        let edge = pipeline("assembly edges", "vs_placed_edge", "fs_placed_edge", segment.clone());
+        let behind = pipeline("assembly edges behind the faces", "vs_placed_edge", "fs_edge_behind", segment);
+        let contour = pipeline("assembly contours", "vs_placed_silhouette", "fs_placed_edge", curved);
         let placed = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("assembly lines"),
             size: std::mem::size_of::<Placed>() as u64,
@@ -155,7 +167,7 @@ impl Lines {
             layout: &layout,
             entries: &[wgpu::BindGroupEntry { binding: 1, resource: placed.as_entire_binding() }],
         });
-        Lines { edge, contour, placed, group, quads: None, draws: Vec::new(), contours: false }
+        Lines { edge, behind, contour, placed, group, quads: None, draws: Vec::new(), contours: false, hidden: false }
     }
 
     /// Sets the camera: `view` from the root's frame, `origin` the scene's.
@@ -172,8 +184,9 @@ impl Lines {
         parts: &mut [PartLines],
         meshes: &[Option<soliddraft_assembly::SharedMesh>],
         draws: Vec<Draw>,
-        contours: bool,
+        display: DisplayMode,
     ) -> u64 {
+        let contours = matches!(display, DisplayMode::ShadedWithEdges | DisplayMode::HiddenEdges);
         let mut uploaded = 0;
         let mut quads = 0;
         for draw in &draws {
@@ -210,6 +223,7 @@ impl Lines {
         }
         self.draws = draws;
         self.contours = contours;
+        self.hidden = display == DisplayMode::HiddenEdges;
         uploaded
     }
 
@@ -231,10 +245,9 @@ impl Lines {
         pass.set_bind_group(1, &self.group, &[]);
         pass.set_index_buffer(quads.slice(..), wgpu::IndexFormat::Uint32);
         pass.set_vertex_buffer(1, instances.slice(..));
-        for (pipeline, contours) in [(&self.edge, false), (&self.contour, true)] {
-            if contours && !self.contours {
-                break;
-            }
+        let behind = self.hidden.then_some((&self.behind, false));
+        let contours = self.contours.then_some((&self.contour, true));
+        for (pipeline, contours) in behind.into_iter().chain([(&self.edge, false)]).chain(contours) {
             pass.set_pipeline(pipeline);
             for draw in &self.draws {
                 let part = &parts[draw.definition.0 as usize];

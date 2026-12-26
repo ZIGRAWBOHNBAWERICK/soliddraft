@@ -302,14 +302,14 @@ fn iges_cases(dir: &Path) {
         let mut state = blank(&name);
         let candidate = call(&mut state, "preview_import", json!({"path":path,"format":"iges"}));
         if matches!(case, "3806" | "3845") && candidate.is_error {
-            assert!(candidate.content.contains("Coming soon"), "{case}: {}", candidate.content);
+            assert!(candidate.content.contains("as STEP"), "{case}: {}", candidate.content);
             continue;
         }
         assert!(!candidate.is_error, "{case}: {}", candidate.content);
         let preview: Value = serde_json::from_str(&candidate.content).unwrap();
         let imported = call(&mut state, "import_iges", json!({"path":path,"preview_token":preview["token"]}));
         if matches!(case, "3806" | "3845") {
-            assert!(imported.is_error && imported.content.contains("Coming soon"), "{case}: {}", imported.content);
+            assert!(imported.is_error && imported.content.contains("as STEP"), "{case}: {}", imported.content);
             continue;
         }
         assert!(!imported.is_error, "{case}: {}", imported.content);

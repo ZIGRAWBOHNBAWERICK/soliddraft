@@ -37,7 +37,7 @@ pub(super) fn export(
     let built = app.checkpoint.built();
     let mut fit = carrier_fit(built);
     if pmi.is_some() && has_ring_band(built) {
-        return Err(KernelError::Unsupported("export_step_with_pmi".into()));
+        return Err(crate::pmi::no_information());
     }
     let answer = numerical("export_step", |dec| {
         if let Some(pmi) = pmi {

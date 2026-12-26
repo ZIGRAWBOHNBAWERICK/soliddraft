@@ -1544,8 +1544,8 @@ fn banner(
     push: &mut impl FnMut(DrawingAction),
 ) {
     let part = &s.doc.drawing.meta.title;
-    let what = if r.change.is_empty() { String::new() } else { format!(": {}", r.change) };
-    let head = format!("{part} changed (rev {}{what})", r.to_revision.short());
+    let what = if r.change.is_empty() { String::new() } else { format!(" ({})", r.change) };
+    let head = format!("{part} changed{what}");
     let mut parts = vec![format!("{} view{} updated", r.views, if r.views == 1 { "" } else { "s" })];
     if !r.changed.is_empty() {
         parts.push(format!("{} value{} changed", r.changed.len(), if r.changed.len() == 1 { "" } else { "s" }));

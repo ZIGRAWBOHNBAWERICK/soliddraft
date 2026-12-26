@@ -306,7 +306,6 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
     let missing = session.missing().cloned();
     let model_id = model.id;
     let model_path = model.path.clone();
-    let pinned = model.pinned.short().to_owned();
     egui::Window::new(title)
         .collapsible(false)
         .resizable(false)
@@ -341,11 +340,11 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
                 ui.label(egui::RichText::new(problem_words(m)).size(11.5).color(theme::ink()));
                 let searched = match &drawing_dir {
                     Some(d) => format!(
-                        "Not found by id in {} or the search folders. The drawing keeps showing rev {pinned}.",
+                        "Not found by id in {} or the search folders. The drawing keeps what it shows.",
                         d.display()
                     ),
                     None => {
-                        format!("The drawing is not saved, so there is no folder to search. It keeps rev {pinned}.")
+                        "The drawing is not saved, so there is no folder to search. It keeps what it shows.".to_owned()
                     }
                 };
                 ui.label(egui::RichText::new(searched).size(11.0).color(theme::muted()));
@@ -483,11 +482,7 @@ fn candidate_card(
                     }
                 });
             });
-            ui.label(
-                egui::RichText::new(format!("{shown} · rev {}", c.identity.revision.short()))
-                    .size(11.0)
-                    .color(theme::muted()),
-            );
+            ui.label(egui::RichText::new(shown).size(11.0).color(theme::muted()));
         })
         .response
         .rect;
@@ -500,30 +495,29 @@ fn candidate_card(
 /// SolidWorks message bar for an out-of-date drawing, with Rebuild or Repair.
 pub fn bar(ui: &mut egui::Ui, s: &DrawingSession, rect: Rect, push: &mut impl FnMut(DrawingAction)) {
     let part = &s.doc.drawing.meta.title;
-    let pinned = s.doc.drawing.model.pinned.short();
     let (head, detail, colour, action) = match (s.link_state(), s.doc.rebuild_guidance()) {
         (LinkState::Missing, _) => (
             format!("{part} not found"),
-            format!("Not at {}, not found by id. The sheet shows rev {pinned}.", s.doc.drawing.model.path),
+            format!("It is not at {}, so the sheet keeps what it last showed.", s.doc.drawing.model.path),
             theme::error(),
             Some((DrawingAction::ShowRepair { replace: false }, "Repair…")),
         ),
         (_, Some(guidance)) => ("A view is excluded from updates".to_owned(), guidance.to_owned(), theme::warn(), None),
-        (LinkState::Newer { now }, _) => (
+        (LinkState::Newer { .. }, _) => (
             format!("Newer version of {part} available"),
-            format!("The sheet shows rev {pinned}; the part is at rev {} ({}).", now.short(), s.found_words()),
+            format!("The sheet shows the part as it was; the newer one is {}.", s.found_words()),
             theme::warn(),
             Some((DrawingAction::Rebuild, "Rebuild")),
         ),
         _ if s.doc.is_stale() => (
             format!("Newer version of {part} available"),
-            format!("The sheet shows rev {pinned}; the open part moved on."),
+            "The sheet shows the part as it was before its last changes.".to_owned(),
             theme::warn(),
             Some((DrawingAction::Rebuild, "Rebuild")),
         ),
         _ if !s.is_up_to_date() => (
             "The drawing needs a rebuild".to_owned(),
-            format!("Some saved views could not be updated to rev {pinned}."),
+            "Some views do not show the part as it is now.".to_owned(),
             theme::warn(),
             Some((DrawingAction::Rebuild, "Rebuild")),
         ),
@@ -600,8 +594,10 @@ pub fn panel(ui: &mut egui::Ui, s: &DrawingSession, part_open: bool, actions: &m
             LinkState::Unknown => ("Not resolved yet".to_owned(), theme::muted()),
             LinkState::Current if !s.is_up_to_date() => ("The drawing needs a rebuild".to_owned(), theme::warn()),
             LinkState::Current => ("Up to date".to_owned(), theme::ok()),
-            LinkState::Newer { now } => (format!("Newer version available · rev {}", now.short()), theme::warn()),
-            LinkState::Unverified => ("Not a SolidDraft document; no revision to compare".to_owned(), theme::muted()),
+            LinkState::Newer { .. } => ("Newer version available".to_owned(), theme::warn()),
+            LinkState::Unverified => {
+                ("Not a SolidDraft document, so changes in it do not show here".to_owned(), theme::muted())
+            }
             LinkState::Missing => ("Not found".to_owned(), theme::error()),
         };
         ui.label(egui::RichText::new(status).family(theme::semibold()).size(12.5).color(colour));
@@ -609,18 +605,6 @@ pub fn panel(ui: &mut egui::Ui, s: &DrawingSession, part_open: bool, actions: &m
         value_row(ui, "Part", &s.doc.drawing.meta.title);
         value_row(ui, "File", &model.path);
         value_row(ui, "Found", &s.found_words());
-        value_row(ui, "Pinned", &format!("rev {}", model.pinned.short()));
-        let current = match &state {
-            LinkState::Newer { now } => format!("rev {}", now.short()),
-            LinkState::Current => format!("rev {} (same)", model.pinned.short()),
-            _ => "unknown".to_owned(),
-        };
-        value_row(ui, "Current", &current);
-        if let Some(id) = model.id {
-            value_row(ui, "Id", &id.to_string());
-        } else {
-            value_row(ui, "Id", "unbound: bound at the next Rebuild or save");
-        }
         if let Some(t) = s.model_target()
             && let Some(p) = &t.new_path
         {

@@ -116,8 +116,6 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
                             let (model, detail) = reason.split_once(": ").unwrap_or(("Unconfirmed", reason));
                             let message = if detail.contains("compare.envelope-only") {
                                 "This field has no independent boundary construction.".to_owned()
-                            } else if detail.contains("unsupported") {
-                                "Coming soon".to_owned()
                             } else {
                                 crate::geometry_message::for_user(detail)
                             };

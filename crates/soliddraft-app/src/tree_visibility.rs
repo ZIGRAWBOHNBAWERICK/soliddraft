@@ -125,6 +125,14 @@ pub fn visible(state: &AppState) -> Visible {
     }
 }
 
+/// Whether the active body is the only one of several that shows.
+pub(crate) fn isolated(doc: &Document) -> bool {
+    let bodies = doc.display_bodies();
+    let shown =
+        |key: u32| body_shown_at(doc, key) && doc.display_state().is_none_or(|state| !state.view.hidden.contains(&key));
+    bodies.len() > 1 && bodies.iter().all(|(key, _)| shown(*key) == (*key == doc.active_body))
+}
+
 /// Whether some body of the part is hidden.
 pub(crate) fn any_body_hidden(doc: &Document) -> bool {
     let state = doc.display_state();

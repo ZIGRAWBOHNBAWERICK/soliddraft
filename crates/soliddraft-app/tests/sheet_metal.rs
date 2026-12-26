@@ -511,7 +511,7 @@ fn flanges_the_pattern_can_and_cannot_unfold() {
     let tilted = doc.edges.iter().filter(|e| (e.length - 80.0).abs() < 1e-6);
     let tilted = tilted.max_by(|a, b| a.midpoint.z.total_cmp(&b.midpoint.z)).unwrap().midpoint;
     let tilted = edge(&doc, tilted.to_array());
-    refused(&mut doc, "edge_flange", json!({"edge":tilted,"length":25}), "Coming soon");
+    refused(&mut doc, "edge_flange", json!({"edge":tilted,"length":25}), "pick such an edge");
 }
 
 /// A plate 2 thick from straight lines on the Top plane, with its bends at radius 2.

@@ -520,9 +520,12 @@ impl State {
         }
         let stored = self.get(body)?;
         if stored.approximate.is_some() {
-            return Err(approximate::not_yet());
+            return Err(approximate::needs_exact());
         }
-        stored.solid.clone().ok_or_else(|| gap("Profile sheet queries"))
+        stored
+            .solid
+            .clone()
+            .ok_or_else(|| KernelError::cannot("A sketch profile has no solid to work on", "pick a solid body"))
     }
 
     /// The solid for operations that require an exact input.
@@ -900,7 +903,7 @@ impl CatallaxKernel {
         }) || inputs.iter().any(|body| approximate_of(body).is_some_and(|a| !tolerant_edit || !a.numerical()))
         {
             let built = inputs.iter().chain(context).filter_map(approximate_of).any(|a| a.numerical());
-            return Err(if built { approximate::feature_after() } else { approximate::not_yet() });
+            return Err(if built { approximate::feature_after() } else { approximate::needs_exact() });
         }
         let approximate_parent = inputs.iter().find_map(|body| approximate_of(body).cloned());
         let mut steps = BTreeMap::new();
@@ -1033,10 +1036,12 @@ impl CatallaxKernel {
         source: &approximate::Approximate,
         params: &Hole,
     ) -> KernelResult<OpResult> {
-        let unfinished = approximate::not_yet;
         // A stage of a stepped hole starts on a face of an earlier body.
         if params.placements.iter().any(|p| p.on_face.is_some_and(|on| on.of.is_some_and(|of| of != body))) {
-            return Err(unfinished());
+            return Err(KernelError::cannot(
+                "The far end of a hole in this imported body cannot be stepped",
+                "step the near end only",
+            ));
         }
         let drilled = native::Drilled::Approximate(source);
         let native = native::hole(state.step(body)?, drilled, &BTreeMap::new(), body, params)?;
@@ -1068,7 +1073,10 @@ impl CatallaxKernel {
                 | "hole.numerical-frame"
                 | "hole.numerical-not-clear"
                 | "hole.numerical-oblique-face"
-                | "hole.numerical-crossings" => unfinished(),
+                | "hole.numerical-crossings" => KernelError::cannot(
+                    "This hole meets an edge or a curved face of the imported body",
+                    "move it onto a flat face, clear of the edges",
+                ),
                 _ => {
                     let refused = catallax_features::BuildError::Geometry { step: step.clone(), refusal };
                     build_error(OpKind::Hole, Error::Build(refused))
@@ -1230,12 +1238,12 @@ fn stopped_short(built: &catallax_features::Built, step: &str) -> Option<KernelE
     })
 }
 
+/// An extrusion that cannot start or end on the picked face: what, and what to do instead.
+const LIMIT_FACE: (&str, &str) =
+    ("The extrusion cannot start or end on that face", "pick a flat face or give it a depth");
+
 fn is_empty(app: &AppBody) -> bool {
     app.is_empty()
-}
-
-fn gap(what: &str) -> KernelError {
-    KernelError::Unsupported(format!("{what} is coming soon."))
 }
 
 /// Converts retained application definitions, preserving native steps and frames.
@@ -1732,16 +1740,21 @@ fn build_error(op: OpKind, error: Error) -> KernelError {
         return shape::fill_refusal(error.code());
     }
     if op == OpKind::ExtrudeFrom && error.code() == "boolean.classify-ambiguous" {
-        return KernelError::InvalidInput("Coming soon".into());
+        return KernelError::cannot(
+            "The extrusion cannot be joined to the part along its start face",
+            "move the sketch or pick another start face",
+        );
     }
     // A sharp taper is the draft arrangement of an extrusion's sides.
     if op == OpKind::Extrude && error.code().starts_with("draft.") {
-        let message = if error.code().starts_with("draft.unsupported") {
-            "Coming soon"
+        return if error.code().starts_with("draft.unsupported") {
+            KernelError::cannot("This outline cannot be tapered", "use a smaller angle or a simpler outline")
         } else {
-            "The sharp taper closes up or crosses itself before the end. Use a smaller angle or depth"
+            KernelError::cannot(
+                "The sharp taper closes up or crosses itself before the end",
+                "use a smaller angle or depth",
+            )
         };
-        return KernelError::InvalidInput(message.into());
     }
     if matches!(op, OpKind::ExtrudeTo | OpKind::ExtrudeFrom | OpKind::Extrude | OpKind::Shell)
         && matches!(
@@ -1754,7 +1767,15 @@ fn build_error(op: OpKind, error: Error) -> KernelError {
                 | "features.unsupported-taper"
         )
     {
-        return KernelError::InvalidInput("Coming soon".into());
+        return match (op, error.code()) {
+            (OpKind::Shell, _) => {
+                KernelError::cannot("This body cannot be hollowed", "try a thinner wall or open other faces")
+            }
+            (_, "features.unsupported-taper") => {
+                KernelError::cannot("This outline cannot be tapered", "use a smaller angle or a simpler outline")
+            }
+            _ => KernelError::cannot(LIMIT_FACE.0, LIMIT_FACE.1),
+        };
     }
     if op == OpKind::Sweep {
         return sweep::refusal(error.code());
@@ -1775,7 +1796,10 @@ fn build_error(op: OpKind, error: Error) -> KernelError {
     }
     let code = error.code();
     if matches!(error, Error::Conversion(catallax_app::soliddraft::ConversionError::NotYet { .. })) {
-        return gap(&format!("{op:?}"));
+        return KernelError::cannot(
+            "This feature cannot be built from these inputs",
+            "change its options or pick other faces",
+        );
     }
     KernelError::Failed { op, code: 0, message: format!("{code}: {error}") }
 }
@@ -2637,14 +2661,20 @@ impl Kernel for CatallaxKernel {
                             .map_or(message.as_str(), |(_, reason)| reason)
                             .contains("fillet.unsupported-corner") =>
                 {
-                    Err(gap("This corner on the selected edges"))
+                    Err(KernelError::cannot(
+                        "This fillet style cannot turn the corner where these edges meet",
+                        "use a round fillet or pick fewer edges",
+                    ))
                 }
                 Err(KernelError::Failed { message, .. })
                     if !style.is_circular()
                         && (message.contains("numerical continuation refused features.numerical-embedding")
                             || message.contains("numerical continuation refused fillet.unsupported-end")) =>
                 {
-                    Err(gap("This fillet style on the selected edges"))
+                    Err(KernelError::cannot(
+                        "This fillet style cannot be made on these edges",
+                        "use a round fillet or pick other edges",
+                    ))
                 }
                 result => result,
             }
@@ -3720,7 +3750,9 @@ impl Kernel for CatallaxKernel {
         self.observe("face_loops", || drawing_queries::face_drawing_loops(self.solid(body)?.as_ref(), body, face))
     }
     fn lines_and_arcs(&self, _: &drawing::Curve3, _: f64) -> KernelResult<Vec<drawing::Curve3>> {
-        self.observe("lines_and_arcs", || Err(gap("Curve approximation for drawings")))
+        self.observe("lines_and_arcs", || {
+            Err(KernelError::cannot("This curve cannot be written as lines and arcs", "export the sheet as PDF"))
+        })
     }
 
     fn export_iges(&self, bodies: &[BodyId], options: &IgesOptions) -> KernelResult<IgesExport> {
@@ -3767,7 +3799,7 @@ impl Kernel for CatallaxKernel {
         self.observe_export("export_step", || {
             // A body built within a tolerance has no exact faces to attach to yet.
             if self.approximate(body)?.is_some() {
-                return Err(KernelError::Unsupported("export_step_with_pmi".into()));
+                return Err(pmi::no_information());
             }
             let solid = self.solid(body)?;
             let (on_model, views) = pmi::on_model(&solid, body, pmi)?;

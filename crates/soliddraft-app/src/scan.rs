@@ -96,27 +96,22 @@ pub fn can_fit(state: &AppState) -> bool {
 pub fn review(state: &mut AppState, name: String, bytes: Vec<u8>) -> Result<(), String> {
     if !can_import(state) {
         return Err(if cfg!(target_arch = "wasm32") {
-            "Coming soon"
+            DESKTOP_ONLY
         } else {
             "Open a part with no active sketch or pending edit to import a scan."
         }
         .into());
     }
     let source = ScanSource { name, sha256: soliddraft_model::sha256_hex(&bytes), bytes };
-    let reference = Arc::new(state.doc.kernel().scan_reference(&source).map_err(plain)?);
+    let reference = Arc::new(state.doc.kernel().scan_reference(&source).map_err(|e| e.to_string())?);
     state.scan.review = Some(Review { source, reference, version: version(&state.doc) });
     state.scan.error = None;
     state.scan.open = true;
     Ok(())
 }
 
-fn plain(e: soliddraft_kernel_api::KernelError) -> String {
-    match e {
-        soliddraft_kernel_api::KernelError::InvalidInput(s) => s,
-        soliddraft_kernel_api::KernelError::Unsupported(_) => "Coming soon".into(),
-        other => other.to_string(),
-    }
-}
+/// What the browser says of scans.
+const DESKTOP_ONLY: &str = "The browser cannot fit a scan, so open this part in the desktop app.";
 
 pub fn start_fit(state: &mut AppState) {
     if !can_fit(state) {
@@ -129,12 +124,12 @@ pub fn start_fit(state: &mut AppState) {
     let (tx, result) = mpsc::channel();
     #[cfg(not(target_arch = "wasm32"))]
     std::thread::spawn(move || {
-        let _ = tx.send(kernel.fit_scan(&source).map_err(plain));
+        let _ = tx.send(kernel.fit_scan(&source).map_err(|e| e.to_string()));
     });
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (kernel, source);
-        let _ = tx.send(Err("Coming soon".into()));
+        let _ = tx.send(Err(DESKTOP_ONLY.into()));
     }
     state.scan.fitting = Some(Pending { feature, version: version(&state.doc), result });
     state.scan.fitted = None;
@@ -200,7 +195,7 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
                     }
                 } else {
                     ui.label("Fits block stock, bosses, bores and convex stock-edge rounds. At least 100 points; up to 1,000,000 points.");
-                    if cfg!(target_arch = "wasm32") { ui.label("Coming soon"); }
+                    if cfg!(target_arch = "wasm32") { ui.label(DESKTOP_ONLY); }
                     else { fit_now = ui.add_enabled(can_fit(state), egui::Button::new("Fit scan to part")).clicked(); }
                 }
             }

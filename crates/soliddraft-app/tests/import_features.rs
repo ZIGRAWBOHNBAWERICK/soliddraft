@@ -217,10 +217,10 @@ fn shell_hollows_an_imported_block_through_its_top() {
     part.reopen("Shell1");
 }
 
-/// What else a user can ask of an imported body either builds or reads Coming soon and
+/// What else a user can ask of an imported body either builds or says what to do instead, and
 /// leaves the part as it was. No answer names the import step or the kernel.
 #[test]
-fn other_features_on_an_imported_body_build_or_say_coming_soon() {
+fn other_features_on_an_imported_body_build_or_say_what_to_do() {
     let mut part = Part::imported("others");
     let right = part.face(RIGHT);
     let top = part.face(UP);
@@ -243,8 +243,7 @@ fn other_features_on_an_imported_body_build_or_say_coming_soon() {
                 for internal in ["import_step", "Catallax", "kernel", "stage", "phase"] {
                     assert!(!e.contains(internal), "{tool}: {e}");
                 }
-                // The interface shows any "... is coming soon." as Coming soon alone.
-                assert!(e.trim_end().ends_with("is coming soon."), "{tool}: {e}");
+                assert!(e.contains(", so "), "{tool}: {e}");
             }
         }
         assert_eq!(part.doc.undo_depth(), depth, "{tool} left the part changed");

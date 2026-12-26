@@ -1,8 +1,7 @@
 //! The Preferences window: a searchable list of categories on the left and the chosen
 //! page on the right. It fills Navigation > Mouse, Navigation > Orbit and zoom,
-//! Navigation > View keys, Viewport > Grid and planes, Interface > Shortcuts and General
-//! and documents > Autosave and recovery; the other categories are selectable and
-//! searchable, with a Coming soon page until their controls work.
+//! Navigation > View keys, Viewport > Grid and planes, Interface > Shortcuts, Appearance
+//! and graphics, and General and documents > Autosave and recovery.
 //!
 //! [`Preferences`] holds the window's state and a draft of the settings it edits. Every
 //! accepted change is handed back as a [`Change`]; the app saves it
@@ -70,44 +69,23 @@ pub fn page(id: &str) -> Option<&'static Page> {
     PAGES.iter().find(|p| p.id == id)
 }
 
-/// The category whose controls are not available yet.
-pub fn reserved_category(id: &str) -> Option<&'static Category> {
-    CATEGORIES.iter().find(|c| c.id == id && c.status == Status::Reserved)
-}
-
-/// Whether a category has pages yet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Status {
-    Available,
-    /// Its page shows Coming soon.
-    Reserved,
-}
-
-/// A category of the left list.
+/// A category of the left list. Each has pages: one without would be an empty card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Category {
     pub id: &'static str,
     pub label: &'static str,
-    pub status: Status,
 }
 
-const CATEGORIES: [Category; 7] = [
-    Category { id: "navigation", label: "Navigation", status: Status::Available },
-    Category { id: "viewport", label: "Viewport", status: Status::Available },
-    Category { id: "selection_editing", label: "Selection and editing", status: Status::Reserved },
-    Category { id: "interface", label: "Interface", status: Status::Available },
-    Category { id: "appearance_graphics", label: "Appearance and graphics", status: Status::Available },
-    Category { id: "general_documents", label: "General and documents", status: Status::Available },
-    Category { id: "assistant", label: "Assistant", status: Status::Reserved },
+const CATEGORIES: [Category; 5] = [
+    Category { id: "navigation", label: "Navigation" },
+    Category { id: "viewport", label: "Viewport" },
+    Category { id: "interface", label: "Interface" },
+    Category { id: "appearance_graphics", label: "Appearance and graphics" },
+    Category { id: "general_documents", label: "General and documents" },
 ];
 
 pub fn categories() -> &'static [Category] {
     &CATEGORIES
-}
-
-/// The categories kept for later pages.
-pub fn reserved_categories() -> Vec<&'static Category> {
-    CATEGORIES.iter().filter(|c| c.status == Status::Reserved).collect()
 }
 
 /// A search result: a page, and the control on it when the match was one.
@@ -124,9 +102,6 @@ pub struct Hit {
 fn index() -> Vec<Hit> {
     let hit = |page, control: Option<String>, label: String| Hit { page, control, label };
     let mut all: Vec<Hit> = PAGES.iter().map(|p| hit(p.id, None, p.path())).collect();
-    all.extend(
-        reserved_categories().into_iter().map(|c| hit(c.id, None, format!("{} settings · Coming soon", c.label))),
-    );
     for (control, label) in ui::ORBIT_ZOOM_CONTROLS {
         all.push(hit(ORBIT_ZOOM, Some(control.to_owned()), label.to_owned()));
     }
@@ -172,13 +147,11 @@ fn index() -> Vec<Hit> {
     for c in commands::all() {
         let label = if !c.in_app() {
             format!("{} · Automation only", c.label)
-        } else if c.is_working() {
+        } else {
             match c.shortcut_text() {
                 Some(k) => format!("{}: {k}", c.shortcut_row_label()),
                 None => c.shortcut_row_label(),
             }
-        } else {
-            format!("{} · Coming soon", c.label)
         };
         all.push(hit(SHORTCUTS, Some(format!("command.{}", c.id)), label));
     }
@@ -259,7 +232,7 @@ pub struct Preferences {
     view_target: Option<crate::graphics::ViewTarget>,
     view_preset: crate::viewport::look::Preset,
     camera_editable: bool,
-    spline_curves_unavailable: bool,
+    has_spline_faces: bool,
     /// The grid style as the window shows it.
     pub grid: GridStyle,
     /// The grid style was changed and not saved yet.
@@ -318,7 +291,7 @@ impl Preferences {
             view_target: Some(crate::graphics::ViewTarget::Part),
             view_preset: Default::default(),
             camera_editable: true,
-            spline_curves_unavailable: false,
+            has_spline_faces: false,
             grid,
             grid_pending: false,
             shortcuts: shortcuts.clone(),
@@ -490,8 +463,7 @@ impl Preferences {
     }
 
     pub fn open_page(&mut self, id: &str) {
-        let id = page(id).map(|p| p.id).or_else(|| reserved_category(id).map(|c| c.id));
-        if let Some(id) = id {
+        if let Some(id) = page(id).map(|p| p.id) {
             self.page = id;
             self.search.clear();
             self.highlight = None;
@@ -763,7 +735,7 @@ pub fn window(ctx: &egui::Context, prefs: &mut Option<Preferences>, state: &mut 
     p.initial_current_view.get_or_insert(p.current_view);
     p.view_target = state.current_view_target();
     p.camera_editable = state.assembly.is_active() || state.sketch.is_none();
-    p.spline_curves_unavailable = !state.assembly.is_active()
+    p.has_spline_faces = !state.assembly.is_active()
         && state.doc.faces.iter().any(|face| !crate::graphics::supports_curved_surfaces(face.surface));
     if !p.is_capturing_key()
         && p.capture.is_none()

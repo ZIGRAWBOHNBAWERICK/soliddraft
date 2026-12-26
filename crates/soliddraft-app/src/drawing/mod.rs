@@ -483,6 +483,8 @@ pub struct ToolDraft {
     pub horizontal: bool,
     /// Section: the hatch pattern the cut faces get; `None` for the library's first.
     pub hatch: Option<String>,
+    /// Whether the section being placed draws only the faces it cuts.
+    pub cut_only: bool,
     /// Section: a straight, offset or aligned cutting line.
     pub cut: CutMode,
     /// Detail: magnification relative to the parent.
@@ -521,6 +523,7 @@ impl Default for ToolDraft {
             flip: false,
             horizontal: false,
             hatch: None,
+            cut_only: false,
             cut: CutMode::Straight,
             factor: 2.0,
             profile: false,
@@ -1068,7 +1071,7 @@ pub(crate) fn part_title(name: &str) -> String {
 
 pub(crate) fn create_drawing_for_part(part_doc: &Document, new: &NewDrawing) -> Result<DrawingSession, String> {
     if part_doc.model().live_bodies().len() > 1 {
-        return Err("Several-body drawings are coming soon. Combine the bodies first.".into());
+        return Err(soliddraft_model::one_body("drawn", "combine them first"));
     }
     let ctx = PartContext::new(part_doc).ok_or("The part has no body yet; extrude something first")?;
     let template = library::template(&new.template);
@@ -1379,9 +1382,8 @@ pub(crate) fn update_views(state: &mut AppState) -> Result<String, String> {
     let mut text = format!("Rebuilt to {}", ctx.name);
     if let Some(r) = session.doc.last_update.clone() {
         text = format!(
-            "Rebuilt to {} rev {} · {} view{} · {} changed · {} dangling",
+            "Rebuilt to {} · {} view{} · {} changed · {} dangling",
             ctx.name,
-            r.to_revision.short(),
             r.views,
             if r.views == 1 { "" } else { "s" },
             r.changed.len(),
@@ -2392,7 +2394,6 @@ pub fn status(state: &AppState) -> Option<Status> {
     let s = state.drawing.session.as_ref()?;
     let sheet = s.sheet();
     let part = &s.doc.drawing.meta.title;
-    let rev = s.doc.drawing.model.pinned.short();
     let dangling = s.doc.dangling_count();
     let changed = s.doc.attention_count() - dangling;
     let refused: Vec<_> = s.doc.view_refusal_messages().collect();
@@ -2403,7 +2404,7 @@ pub fn status(state: &AppState) -> Option<Status> {
     } else if let Some(guidance) = s.doc.rebuild_guidance() {
         (guidance.to_owned(), theme::warn())
     } else if s.doc.is_stale() {
-        (format!("Newer version of {part} available · showing rev {rev} (Ctrl+B rebuilds)"), theme::warn())
+        (format!("Newer version of {part} available · Ctrl+B rebuilds"), theme::warn())
     } else if !s.is_up_to_date() {
         ("The drawing needs a rebuild".to_owned(), theme::warn())
     } else if dangling > 0 || changed > 0 {
@@ -2415,9 +2416,9 @@ pub fn status(state: &AppState) -> Option<Status> {
             parts.push(format!("{changed} changed"));
         }
         let color = if dangling > 0 { theme::error() } else { theme::warn() };
-        (format!("Updated to {part} rev {rev} · {}", parts.join(" · ")), color)
+        (format!("Updated to {part} · {}", parts.join(" · ")), color)
     } else {
-        (format!("Up to date with {part} rev {rev}"), theme::ok())
+        (format!("Up to date with {part}"), theme::ok())
     };
     let projection = match sheet.projection {
         Projection::FirstAngle => "first angle",
@@ -2434,7 +2435,7 @@ pub fn status(state: &AppState) -> Option<Status> {
     }
     details.push(format!("{:.1} ms", state.frame_ms));
     let message = s.message.as_ref().map(|(text, at)| StatusNote {
-        text: text.clone(),
+        text: crate::geometry_message::for_user(text),
         color: theme::muted(),
         fresh: at.elapsed() < MESSAGE_ON_BAR,
         report: false,

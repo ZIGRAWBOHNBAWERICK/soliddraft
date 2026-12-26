@@ -17,6 +17,9 @@
 
 use serde::{Deserialize, Serialize};
 
+/// What to do with an item a STEP file cannot hold.
+pub const KEEP_ON_DRAWING: &str = "show it on the drawing";
+
 /// A decimal number as people write it, such as `0.05`. Equal numbers are equal values:
 /// `0.10`, `+0.1` and `.1` all read as `0.1`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1705,17 +1708,23 @@ impl<F> PmiItem<F> {
             PmiKind::PositionControl(control)
                 if control.frame.segments().any(|segment| segment.datums.iter().any(|d| d.letter.contains('-'))) =>
             {
-                Some("Coming soon".to_owned())
+                Some(crate::cannot("A common datum such as A-B cannot be written to a STEP file", KEEP_ON_DRAWING))
             }
             PmiKind::Gdt { datums, .. }
                 if datums.iter().any(|datum| !datum.material.is_regardless() || datum.letter.contains('-')) =>
             {
-                Some("Coming soon".to_owned())
+                Some(crate::cannot(
+                    "A datum with a material condition or a common datum cannot be written to a STEP file",
+                    KEEP_ON_DRAWING,
+                ))
             }
             PmiKind::SurfaceFinish { method, lay, allowance, all_around, .. }
                 if !method.is_empty() || lay.is_some() || !allowance.is_empty() || *all_around =>
             {
-                Some("Coming soon".to_owned())
+                Some(crate::cannot(
+                    "A finish with a method, a lay or an allowance cannot be written to a STEP file",
+                    KEEP_ON_DRAWING,
+                ))
             }
             PmiKind::SurfaceFinish { text, .. } if roughness(text).is_none() => {
                 Some("The finish must read as a parameter and a value, such as Ra 1.6.".to_owned())

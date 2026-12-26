@@ -10,6 +10,46 @@
     "why": "Saved format_overrides key of the title block's checker field; the panel labels it Checker."
   },
   {
+    "file": "crates/soliddraft-app/src/kernel_worker.rs",
+    "text": "mass_properties: numbers.operation-budget: {} work units exhausted",
+    "why": "The code geometry_message turns into words; the panel never shows it."
+  },
+  {
+    "file": "crates/soliddraft-app/src/measure/mass.rs",
+    "text": "doc {:?} rev {} exact {}",
+    "why": "Key of a kept answer; never drawn."
+  },
+  {
+    "file": "crates/soliddraft-app/src/measure/mass.rs",
+    "text": "doc {:?} rev {} feature {} body {:?}",
+    "why": "Key of a kept answer; never drawn."
+  },
+  {
+    "file": "crates/soliddraft-app/src/measure/mass.rs",
+    "text": "mass_properties: numbers.operation-budget: {} work units exhausted",
+    "why": "The code geometry_message turns into words; the panel never shows it."
+  },
+  {
+    "file": "crates/soliddraft-app/src/script/functions.rs",
+    "text": "certif",
+    "why": "A word the script declarations leave out of command descriptions; never shown."
+  },
+  {
+    "file": "crates/soliddraft-app/src/script/functions.rs",
+    "text": "proof",
+    "why": "A word the script declarations leave out of command descriptions; never shown."
+  },
+  {
+    "file": "crates/soliddraft-app/src/script/functions.rs",
+    "text": "prove",
+    "why": "A word the script declarations leave out of command descriptions; never shown."
+  },
+  {
+    "file": "crates/soliddraft-app/src/script/functions.rs",
+    "text": "proven",
+    "why": "A word the script declarations leave out of command descriptions; never shown."
+  },
+  {
     "file": "crates/soliddraft-assembly/src/mates/mod.rs",
     "text": "uncertified",
     "why": "RefusalCode::as_str, a machine refusal code for MCP and logs; the mate panel shows a headline instead."
@@ -18,6 +58,16 @@
     "file": "crates/soliddraft-exchange/src/proof.rs",
     "text": "proof",
     "why": "Suffix of the report files older versions wrote; read only, so their exports still open. New reports are named .precision."
+  },
+  {
+    "file": "crates/soliddraft-kernel-api/src/drawing.rs",
+    "text": "soliddraft-view-digest/1 quantum {quantum:e}\\n",
+    "why": "First line of the hashed text of a view; never drawn."
+  },
+  {
+    "file": "crates/soliddraft-kernel-catallax/src/convert.rs",
+    "text": "curve_angle_deg: Catallax bounds facet normals (surface_angle_deg) and chords, not the turn along an edge",
+    "why": "A refused display setting that only the command line and tests can pass."
   },
   {
     "file": "crates/soliddraft-kernel-catallax/src/lib.rs",
@@ -48,25 +98,5 @@
     "file": "crates/soliddraft-model/src/pmi/inspection/as9102.rs",
     "text": "AS9102C Form 3 \\u{2014} Characteristic Accountability, Verification and Compatibility Evaluation",
     "why": "AS9102C Form 3 title, fixed by the standard, written into the exported inspection workbook."
-  },
-  {
-    "file": "crates/soliddraft-app/src/script/functions.rs",
-    "text": "certif",
-    "why": "A word the script declarations leave out of command descriptions; never shown."
-  },
-  {
-    "file": "crates/soliddraft-app/src/script/functions.rs",
-    "text": "proof",
-    "why": "A word the script declarations leave out of command descriptions; never shown."
-  },
-  {
-    "file": "crates/soliddraft-app/src/script/functions.rs",
-    "text": "prove",
-    "why": "A word the script declarations leave out of command descriptions; never shown."
-  },
-  {
-    "file": "crates/soliddraft-app/src/script/functions.rs",
-    "text": "proven",
-    "why": "A word the script declarations leave out of command descriptions; never shown."
   }
 ]

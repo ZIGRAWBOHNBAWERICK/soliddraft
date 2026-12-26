@@ -473,8 +473,6 @@ pub struct CommandSpec {
     pub hint: fn(&AppState) -> Option<String>,
 }
 
-const COMING_SOON: &str = "Coming soon";
-
 // Why commands run only in the app, for their rows.
 const CAMERA: &str = "It moves the viewport camera, which only the window has";
 const LOOK: &str = "It changes how the viewport draws the part, which only the window has";
@@ -624,9 +622,10 @@ impl CommandSpec {
         self
     }
 
-    /// Whether the app offers it as an action, ribbon tile or planned context command.
+    /// Whether the app offers it: everything it offers has an action, so nothing on screen
+    /// waits for work to come.
     pub fn in_app(&self) -> bool {
-        self.action.is_some() || !self.ribbon.is_empty() || self.in_menu
+        self.action.is_some()
     }
 
     /// Whether the app offers it in the current workspace and sketch mode.
@@ -639,19 +638,9 @@ impl CommandSpec {
         (self.label_now)(state).unwrap_or_else(|| self.label.to_owned())
     }
 
-    /// Commands whose geometry is waiting for Catallax, in roadmap section 6 order.
-    pub fn catallax_wait(&self) -> Option<&'static str> {
-        None
-    }
-
-    /// Whether the command works in the app now, rather than waiting as Coming soon.
-    pub fn is_working(&self) -> bool {
-        self.action.is_some() && self.catallax_wait().is_none()
-    }
-
     /// Whether the keyboard shortcut can be changed in Preferences.
     pub fn can_rebind(&self) -> bool {
-        self.id != "shortcut_menu" && self.in_app() && self.is_working()
+        self.id != "shortcut_menu" && self.in_app()
     }
 
     /// The scope an assigned shortcut uses for this command.
@@ -676,10 +665,7 @@ impl CommandSpec {
     /// The command's name on the Shortcuts page, with its scope when another command in
     /// the app shares its label.
     pub fn shortcut_row_label(&self) -> String {
-        let shared = all()
-            .iter()
-            .filter(|c| c.in_app() && c.id != self.id && c.label == self.label)
-            .any(|c| c.is_working() == self.is_working());
+        let shared = all().iter().any(|c| c.in_app() && c.id != self.id && c.label == self.label);
         if shared
             && (!matches!(self.workspace, Workspace::Part | Workspace::Model | Workspace::Both)
                 || self.default_scope() == Scope::Sketch)
@@ -691,10 +677,7 @@ impl CommandSpec {
     }
 
     pub fn is_enabled(&self, state: &AppState) -> bool {
-        self.catallax_wait().is_none()
-            && self.action.is_some()
-            && !(self.outside_sketch && state.in_sketch())
-            && (self.enabled)(state)
+        self.action.is_some() && !(self.outside_sketch && state.in_sketch()) && (self.enabled)(state)
     }
 
     /// The action to run now, or `None` when the command is disabled.
@@ -704,10 +687,7 @@ impl CommandSpec {
 
     /// What its hint says now, or why it is disabled.
     pub fn hint_now(&self, state: &AppState) -> Option<String> {
-        if self.action.is_none() {
-            return Some(COMING_SOON.to_owned());
-        }
-        self.catallax_wait().map(str::to_owned).or_else(|| (self.hint)(state))
+        (self.hint)(state)
     }
 
     /// The first shortcut, as hints show it.
@@ -1162,9 +1142,6 @@ impl Shortcuts {
     /// The shortcuts currently bound to command `id`.
     pub fn keys_of(&self, id: &str) -> Vec<Shortcut> {
         let Some(c) = get(id) else { return Vec::new() };
-        if !c.is_working() {
-            return Vec::new();
-        }
         if !c.can_rebind() {
             return self.preset.keys_of(id);
         }
@@ -1192,14 +1169,14 @@ impl Shortcuts {
 
     /// Other commands whose current shortcuts conflict with assigning `chord` to `id`.
     pub fn conflicts_for(&self, id: &str, chord: KeyChord) -> Vec<&'static CommandSpec> {
-        let Some(target) = get(id).filter(|c| c.in_app() && c.is_working()) else { return Vec::new() };
+        let Some(target) = get(id).filter(|c| c.in_app()) else { return Vec::new() };
         self.conflicts_for_key(target.id, chord.to_shortcut(target.default_scope(), target.id))
     }
 
     fn conflicts_for_key(&self, id: &str, candidate: Shortcut) -> Vec<&'static CommandSpec> {
         all()
             .iter()
-            .filter(|c| c.in_app() && c.is_working() && c.id != id)
+            .filter(|c| c.in_app() && c.id != id)
             .filter(|c| {
                 self.keys_of(c.id).iter().any(|k| k.same_chord(&candidate) && candidate.scope.conflicts_with(k.scope))
             })
@@ -2276,7 +2253,7 @@ fn registry() -> Vec<CommandSpec> {
         .run(|_| AppAction::Drawing(DrawingAction::MakeDrawing))
         .when(|s| has_body(s) && s.doc.model().live_bodies().len() == 1)
         .lit(|s| s.drawing.new.is_some())
-        .hint(|s| if s.doc.model().live_bodies().len() > 1 { Some("Several-body drawings are coming soon. Combine the bodies first.".into()) } else { (!has_body(s)).then(|| "Make drawing needs a body".into()) })
+        .hint(|s| if s.doc.model().live_bodies().len() > 1 { Some(soliddraft_model::one_body("drawn", "combine them first")) } else { (!has_body(s)).then(|| "Make drawing needs a body".into()) })
 .agents(
             Agents::Mcp,
             "With the template's default views (Front, Top, Left and Isometric) fitted to the sheet and centre marks \
@@ -2483,6 +2460,12 @@ fn registry() -> Vec<CommandSpec> {
             .run(|_| AppAction::SetDisplay(DisplayMode::Shaded))
             .lit(|s| s.active_viewport().display == DisplayMode::Shaded)
             .app_only(LOOK),
+        cmd("display_hidden_edges", "Hidden edges", Icon::Wireframe, "Shaded with edges, and the edges behind in a lighter line")
+            .model()
+            .in_menu()
+            .run(|_| AppAction::SetDisplay(DisplayMode::HiddenEdges))
+            .lit(|s| s.active_viewport().display == DisplayMode::HiddenEdges)
+            .app_only(LOOK),
         cmd("display_wireframe", "Wireframe", Icon::Wireframe, "Wireframe")
             .model()
             .on(Tab::AssemblyView, "Display", Small)
@@ -2623,7 +2606,7 @@ fn registry() -> Vec<CommandSpec> {
             .undo(Undo::Step),
         cmd("import_scan", "Import scan reference", Icon::Import, "Import an STL or OBJ scan as reference data in millimetres")
             .run(|_| AppAction::ImportScan(None)).outside_sketch()
-            .shown(crate::scan::part_active).when(crate::scan::can_import)
+            .shown(|s| crate::scan::part_active(s) && !cfg!(target_arch = "wasm32")).when(crate::scan::can_import)
             .app_only("It opens the file picker and scan review in the window before acceptance")
             .undo(Undo::Step),
         cmd("fit_scan", "Fit scan to part", Icon::Import, "Fit a scan and review both sampled deviation maps")
@@ -2803,9 +2786,6 @@ fn registry() -> Vec<CommandSpec> {
             .when(|s| menu_relation(s, "Fix").is_some())
             .hint(|s| menu_relation(s, "Fix").is_none().then(|| "Select one point or entity other than the origin; an existing relation is already applied".into()))
             .app_only(SKETCHER),
-        cmd("select_other", "Select other", Icon::Views, COMING_SOON).in_menu().outside_sketch(),
-        cmd("select_tangent_chain", "Select tangent chain", Icon::Views, COMING_SOON).in_menu().outside_sketch(),
-        cmd("select_loop", "Select loop", Icon::Views, COMING_SOON).in_menu().outside_sketch(),
         cmd("convert_entities", "Use in a sketch", Icon::Sketch, "On a flat face, sketch on it with its edges projected. Otherwise choose a plane, then pick what to project")
             .in_menu()
             .outside_sketch()
@@ -2814,7 +2794,20 @@ fn registry() -> Vec<CommandSpec> {
                 matches!(s.doc.selection, Some(crate::document::Selection::Face(_) | crate::document::Selection::Edge(_)))
             })
             .app_only(PICKED_SKETCH),
-        cmd("isolate", "Isolate", Icon::Fit, COMING_SOON).in_menu().outside_sketch(),
+        cmd("isolate", "Isolate", Icon::Fit, "Show only this body and hide the others")
+            .label_now(|s| crate::tree_visibility::isolated(&s.doc).then(|| "Show all bodies".into()))
+            .in_menu()
+            .outside_sketch()
+            .run(|s| {
+                if crate::tree_visibility::isolated(&s.doc) {
+                    AppAction::ShowAllBodies
+                } else {
+                    AppAction::IsolateBody
+                }
+            })
+            .shown(|s| s.doc.display_bodies().len() > 1)
+            .when(|s| s.doc.display_bodies().len() > 1)
+            .app_only(LOOK),
         cmd("appearance", "Appearance", Icon::Display, "Set colour and transparency for the part, body or face")
             .in_menu()
             .outside_sketch()
@@ -3606,13 +3599,12 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
+    /// A tile or a menu entry with nothing behind it is not offered at all.
     #[test]
-    fn unfinished_commands_stay_visible_disabled_and_say_only_coming_soon() {
+    fn everything_the_window_offers_has_an_action() {
         let state = AppState::new(crate::startup::demo_document());
-        for command in all().iter().filter(|c| c.in_app() && (c.action.is_none() || c.catallax_wait().is_some())) {
-            assert!(!command.is_enabled(&state), "{}", command.id);
-            assert!(command.action_now(&state).is_none(), "{}", command.id);
-            assert_eq!(command.tip(&state), "Coming soon", "{}", command.id);
+        for command in all().iter().filter(|c| !c.ribbon.is_empty() || c.in_menu) {
+            assert!(command.action.is_some(), "{}", command.id);
         }
         for id in ["sweep", "loft"] {
             let command = get(id).unwrap();
@@ -3626,7 +3618,6 @@ mod tests {
         let state = AppState::new(crate::startup::demo_document());
         for id in ["fillet", "chamfer", "hole", "linear_pattern", "circular_pattern", "mirror", "draft"] {
             let command = get(id).unwrap();
-            assert!(command.catallax_wait().is_none(), "{id}");
             assert!(command.is_enabled(&state), "{id}: {}", command.tip(&state));
             assert!(command.agents == Agents::Verb, "{id} is an agent verb");
         }
@@ -3915,7 +3906,7 @@ mod tests {
     #[test]
     fn working_commands_have_unique_shortcut_row_labels() {
         let mut seen = HashSet::new();
-        for c in all().iter().filter(|c| c.in_app() && c.is_working()) {
+        for c in all().iter().filter(|c| c.in_app()) {
             let label = c.shortcut_row_label();
             assert!(seen.insert(label.clone()), "duplicate shortcut row label {label} on {}", c.id);
         }

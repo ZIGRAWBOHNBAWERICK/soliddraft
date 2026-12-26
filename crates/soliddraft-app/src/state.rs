@@ -112,6 +112,8 @@ pub enum AppAction {
     SetPreset(Preset),
     SetScene(crate::viewport::scenes::Scene),
     SetBodyVisible(bool),
+    /// Shows only the active body, or every body again when only it shows.
+    IsolateBody,
     /// Shows or hides a plane or a sketch, as its eye in the tree does.
     SetShown(crate::document::ViewItem, bool),
     ShowAllBodies,

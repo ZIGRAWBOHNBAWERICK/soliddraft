@@ -219,7 +219,7 @@ fn every_cardinal_turn_builds_from_a_saved_turn() {
 }
 
 #[test]
-fn unfinished_motions_say_only_that_they_are_coming_soon() {
+fn motions_that_cannot_be_swept_say_what_to_try() {
     let k = CatallaxKernel::new();
     let sheet = off_path(&k);
     let axis = [-1.0, 0.0, 0.0];
@@ -237,7 +237,7 @@ fn unfinished_motions_say_only_that_they_are_coming_soon() {
         following(vec![arc("a", [0.0, 5.0, 0.0], [-1.0, 0.0, 1.0], ArcTurn::Quarter)]),
     ] {
         let refused = k.sweep(&OpTag::new("later"), sheet, &path).unwrap_err().to_string();
-        assert!(refused.contains("This sweep path is coming soon."), "{path:?}: {refused}");
+        assert!(refused.contains("so try a path of lines and arcs"), "{path:?}: {refused}");
     }
 }
 

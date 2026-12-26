@@ -10,8 +10,14 @@ use soliddraft_kernel_api::*;
 
 use crate::{CatallaxKernel, RequestPolicy, Solid, Stored, approximate::Approximate, native};
 
-fn unavailable() -> KernelError {
-    KernelError::InvalidInput("Coming soon".into())
+/// A face the kernel cannot tell apart from its neighbours, which came from one face.
+fn face_in_pieces() -> KernelError {
+    KernelError::cannot("This face is one of several pieces of a cut face", "pick a face that is in one piece")
+}
+
+/// A surface body whose sheet cannot be offset or extended.
+fn fixed_sheet() -> KernelError {
+    KernelError::cannot("This surface cannot be offset or extended", "pick an untrimmed surface with four sides")
 }
 
 pub(super) fn refusal(code: &str) -> KernelError {
@@ -31,7 +37,7 @@ pub(super) fn refusal(code: &str) -> KernelError {
         "features.sheet-arc-in-plane" => {
             "An arc whose plane holds the direction sweeps no sheet. Choose another direction"
         }
-        _ => return unavailable(),
+        _ => return KernelError::cannot("This edit cannot be made on this body", "try smaller values or another body"),
     };
     KernelError::InvalidInput(reason.into())
 }
@@ -45,7 +51,12 @@ pub(super) fn wrap_refusal(code: &str) -> KernelError {
         "wrap.overlap" => "The sketch reaches all the way round. Make it shorter round the axis",
         "wrap.outside-face" => "The wrapped sketch runs off the face. Move it onto the face",
         "wrap.unsupported-outline" => "Wrap a region and its holes, with no region inside a hole",
-        _ => return unavailable(),
+        _ => {
+            return KernelError::cannot(
+                "This sketch cannot be wrapped onto this face",
+                "try a simpler sketch or another face",
+            );
+        }
     };
     KernelError::InvalidInput(reason.into())
 }
@@ -58,7 +69,7 @@ pub(super) fn fill_refusal(code: &str) -> KernelError {
         "fill.unsupported-boundary" => FILL_FACE,
         "fill.face" => "Pick one face of the body to fill",
         "shapes.rational-patch-unproven" => "This boundary cannot be filled without folding. Move its corners apart",
-        _ => return unavailable(),
+        _ => return KernelError::cannot("This boundary cannot be filled", "use four straight or arc edges"),
     };
     KernelError::InvalidInput(reason.into())
 }
@@ -84,7 +95,7 @@ pub(super) fn wrap(
     let solid = state.feature_solid(target)?;
     // Catallax wraps onto the one face a pattern of origins matches.
     let catallax_recipe::FaceRef { face: Some(face), near: None, .. } = solid.face_ref(face, target)? else {
-        return Err(unavailable());
+        return Err(face_in_pieces());
     };
     let native = Operation::Wrap {
         profile: state.step(profile)?,
@@ -263,7 +274,7 @@ pub(super) fn apply(
             let solid = state.feature_solid(target)?;
             // Catallax fills the one face a pattern of origins matches.
             let catallax_recipe::FaceRef { face: Some(face), near: None, .. } = solid.face_ref(face, target)? else {
-                return Err(unavailable());
+                return Err(face_in_pieces());
             };
             Operation::Fill { boundary: None, body: Some(body), face: Some(face) }
         }
@@ -287,21 +298,21 @@ fn imported_sheet(solid: &Solid, dec: &mut Decider) -> KernelResult<SplineSurfac
     let built = solid.app.checkpoint.built();
     let model = &built.model;
     let faces = model.faces_of_body(built.result);
-    let [face] = faces.as_slice() else { return Err(unavailable()) };
+    let [face] = faces.as_slice() else { return Err(fixed_sheet()) };
     // This checks all four complete boundary rows. Never replace a trimmed face
     // by its larger carrier or turn a solid into one of its boundary sheets.
     let patch = catallax_topology::RationalPatchFace::of_chart_face(model, *face, dec)
-        .map_err(|_| unavailable())?
-        .ok_or_else(unavailable)?;
+        .map_err(|_| fixed_sheet())?
+        .ok_or_else(fixed_sheet)?;
     let carrier = patch.support().carrier();
     let controls = carrier
         .controls()
         .iter()
         .map(|p| Some([p.x.as_rational()?, p.y.as_rational()?, p.z.as_rational()?]))
         .collect::<Option<Vec<_>>>()
-        .ok_or_else(unavailable)?;
+        .ok_or_else(fixed_sheet)?;
     let weights =
-        carrier.weights().iter().map(|w| w.as_rational()).collect::<Option<Vec<_>>>().ok_or_else(unavailable)?;
+        carrier.weights().iter().map(|w| w.as_rational()).collect::<Option<Vec<_>>>().ok_or_else(fixed_sheet)?;
     let source = RationalSplineSurface::new(
         carrier.degrees(),
         carrier.knots().map(<[_]>::to_vec),
@@ -310,8 +321,8 @@ fn imported_sheet(solid: &Solid, dec: &mut Decider) -> KernelResult<SplineSurfac
         weights,
         dec,
     )
-    .map_err(|_| unavailable())?;
-    SplineSurfaceBody::new("Surface", source, Default::default(), dec).map_err(|_| unavailable())
+    .map_err(|_| fixed_sheet())?;
+    SplineSurfaceBody::new("Surface", source, Default::default(), dec).map_err(|_| fixed_sheet())
 }
 
 fn change(sheet: &SplineSurfaceBody, edit: SheetEdit, dec: &mut Decider) -> KernelResult<SplineSurfaceBody> {
@@ -323,14 +334,14 @@ fn change(sheet: &SplineSurfaceBody, edit: SheetEdit, dec: &mut Decider) -> Kern
             if (low..=high).contains(&target.value()) {
                 return Err(KernelError::InvalidInput(format!("Choose a boundary below {low} or above {high}")));
             }
-            sheet.extend(axis, target.value().clone(), dec).map_err(|_| unavailable())
+            sheet.extend(axis, target.value().clone(), dec).map_err(|_| fixed_sheet())
         }
         SheetEdit::Offset(distance) => {
             let distance = native::number(distance, "Distance")?;
             let options = sheet.body().options();
             let certified = certified_offset(sheet.surface(), distance.value().clone(), &options.tolerance_mm, dec)
-                .map_err(|_| unavailable())?;
-            SplineSurfaceBody::new("Offset", certified.net().clone(), options.clone(), dec).map_err(|_| unavailable())
+                .map_err(|_| fixed_sheet())?;
+            SplineSurfaceBody::new("Offset", certified.net().clone(), options.clone(), dec).map_err(|_| fixed_sheet())
         }
     }
 }
@@ -353,12 +364,12 @@ pub(super) fn sheet(kernel: &CatallaxKernel, tag: &OpTag, target: BodyId, edit: 
             imported = imported_sheet(solid, &mut dec)?;
             &imported
         } else {
-            previous.as_ref().and_then(|body| body.sheet()).ok_or_else(unavailable)?
+            previous.as_ref().and_then(|body| body.sheet()).ok_or_else(fixed_sheet)?
         };
         change(source, edit, &mut dec)
     });
     if work.exhausted_here() {
-        return Err(unavailable());
+        return Err(fixed_sheet());
     }
     let mut state = kernel.state()?;
     let seq = state.id();

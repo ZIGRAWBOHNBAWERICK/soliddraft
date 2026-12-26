@@ -1,14 +1,71 @@
 //! Geometry refusals in the interface. Diagnostics retain the original reason.
 
-/// What the user reads for a kernel or backend `message`: plain words, never a code, and
-/// never proof wording such as "certified" or "proved", which kernel text can carry.
+use soliddraft_kernel_api::cannot;
+
+/// What the user reads for a kernel or backend `message`: plain words, never a code or an
+/// id, and never proof wording such as "certified" or "proved", which kernel text can carry.
+/// Every message on screen goes through here, so a reason nobody has worded yet still reads as
+/// one.
 pub fn for_user(message: &str) -> String {
     let plain = translate(message);
-    if says_proof(&plain) { UNAVAILABLE.into() } else { plain }
+    if says_proof(&plain) || shows_code(&plain) { UNAVAILABLE.into() } else { plain }
 }
 
 /// The line for a refusal with no plainer words of its own.
-const UNAVAILABLE: &str = "This operation is unavailable for the selected shape.";
+const UNAVAILABLE: &str = "This cannot be done with the selected shape, so try other faces, edges or sizes.";
+
+/// Whether `text` shows a kernel code such as `boolean.classify-ambiguous` or an entity id such
+/// as `face#1674`. A file name such as `top-plate.step` is neither.
+fn shows_code(text: &str) -> bool {
+    text.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | ':' | ';' | '"')).any(|word| {
+        let word = word.trim_end_matches('.');
+        let id = word.split_once('#').is_some_and(|(kind, number)| {
+            ["face", "edge", "vertex", "body"].contains(&kind) && number.bytes().all(|b| b.is_ascii_digit())
+        });
+        let code = word.split_once('.').is_some_and(|(family, code)| {
+            KERNEL_FAMILIES.contains(&family)
+                && code.contains('-')
+                && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+        });
+        id || code
+    })
+}
+
+/// The first words of the kernel's codes.
+const KERNEL_FAMILIES: [&str; 32] = [
+    "app",
+    "application",
+    "blend",
+    "boolean",
+    "chamfer",
+    "compare",
+    "deform",
+    "direct",
+    "distance",
+    "draft",
+    "extrude",
+    "features",
+    "field",
+    "fillet",
+    "gyroid",
+    "hole",
+    "iges",
+    "import",
+    "intersect",
+    "lattice",
+    "loft",
+    "measure",
+    "mesh",
+    "numbers",
+    "offset",
+    "pattern",
+    "print",
+    "recipe",
+    "shapes",
+    "step",
+    "sweep",
+    "topology",
+];
 
 /// Whether `text` uses proof, check or certification wording.
 fn says_proof(text: &str) -> bool {
@@ -83,7 +140,7 @@ fn translate(message: &str) -> String {
             return "No chamfer at these proportions fits this corner. Change the ratio of the setbacks.".into();
         }
         if message.contains("not supported at any size") {
-            return "Coming soon".into();
+            return cannot("These edges cannot be chamfered together", "chamfer fewer edges at a time");
         }
         return "This chamfer cannot be made on the selected edges. Try smaller setbacks or different edges.".into();
     }
@@ -107,8 +164,7 @@ fn translate(message: &str) -> String {
 fn direct_face(message: &str) -> &'static str {
     let says = |codes: &[&str]| codes.iter().any(|code| message.contains(code));
     if says(&["direct.support-family"]) {
-        // Moving, offsetting or turning this kind of face is unfinished work.
-        "Coming soon"
+        "This kind of face cannot be moved, offset or turned, so pick a flat or a round face."
     } else if says(&["direct.no-change"]) {
         "This edit leaves the face where it is. Enter a change or choose a different replacement."
     } else if says(&["direct.turn-axis"]) {
@@ -175,9 +231,6 @@ pub(crate) fn suggested_fillet_radius(message: &str, requested: f64) -> Option<f
 fn plain_message(message: &str) -> &str {
     if message.contains(soliddraft_kernel_api::AFTER_APPROXIMATE_BODY) {
         soliddraft_kernel_api::AFTER_APPROXIMATE_BODY
-    } else if message.trim_end().ends_with("is coming soon.") || message.trim_end().ends_with("Coming soon") {
-        // Unfinished work says only Coming soon, not which part of it is unfinished.
-        "Coming soon"
     } else if message.contains(soliddraft_model::AT_LIMIT_FACE) || message.contains(soliddraft_model::AT_START_FACE) {
         // The sweep reached the face; only joining it to the body there, or cutting it away,
         // failed.
@@ -227,14 +280,18 @@ fn plain_message(message: &str) -> &str {
         "The approximate surfaces of this shape could not be displayed. Try a different size or select \
          different edges."
     } else if has_code(message, "measure")
-        || has_code(message, "iges")
         || message.contains("distance.unsupported-envelope")
         || message.contains("distance.cylinder-domain")
-        || message.contains("step.unsupported-geometry")
-        || message.contains("numbers.geometric-gap-unproven")
+    {
+        "This cannot be measured from what is picked, so pick flat faces, straight edges or points instead."
+    } else if has_code(message, "iges") {
+        "This part cannot be written as IGES, so export it as STEP."
+    } else if message.contains("step.unsupported-geometry")
         || (message.contains("export_step") && message.contains("unsupported"))
     {
-        "Coming soon"
+        "This shape cannot be written as STEP, so export STL or remove the feature that shapes it."
+    } else if message.contains("numbers.geometric-gap-unproven") {
+        "The faces of this shape do not close, so try a slightly different size."
     } else if message.contains("fillet failed") && message.contains("intersect.") {
         // The kernel could not cut the rounded face where it meets the faces around it.
         "The fillet could not be trimmed where it meets the faces around it. Try a different radius or select \
@@ -255,7 +312,7 @@ fn plain_message(message: &str) -> &str {
     } else if message.contains("features.unsupported-curved-limit")
         || message.contains("features.unsupported-limit-surface")
     {
-        "Coming soon"
+        "The extrusion cannot start or end on that face, so pick a flat face or give it a depth."
     } else if message.contains("Catallax")
         || message.contains("kernel")
         || message.contains("intersect.")
@@ -325,7 +382,7 @@ mod tests {
     fn proof_wording_from_the_kernel_is_never_shown() {
         for raw in ["the offset surface is not proved disjoint", "no certified bound for this face", "unverified trim"]
         {
-            assert_eq!(for_user(raw), "This operation is unavailable for the selected shape.", "{raw}");
+            assert_eq!(for_user(raw), super::UNAVAILABLE, "{raw}");
         }
     }
 
@@ -336,8 +393,8 @@ mod tests {
         for (code, says) in [
             ("features.limit-missed: the selected start face does not cover the profile", "Keep the sketch inside"),
             ("features.limit-parallel: direction lies in the limiting plane", "never reaches it"),
-            ("Catallax refused features.unsupported-curved-limit: torus start", "Coming soon"),
-            ("kernel: features.unsupported-limit-surface: curved wall", "Coming soon"),
+            ("Catallax refused features.unsupported-curved-limit: torus start", "pick a flat face"),
+            ("kernel: features.unsupported-limit-surface: curved wall", "pick a flat face"),
             (
                 "union failed: intersect.unsupported-pair: Bezier extrusion spline with Bezier extrusion spline; \
                  along the start face",
@@ -538,7 +595,7 @@ mod tests {
         }
         assert_eq!(
             for_user("chamfer failed in the kernel (status 0): intersect.unsupported-pair: no coverage"),
-            "This operation is unavailable for the selected shape."
+            super::UNAVAILABLE
         );
     }
 
@@ -629,26 +686,35 @@ mod tests {
         }
         assert_eq!(for_user("The radius must be more than 0 mm"), "The radius must be more than 0 mm");
         // Texts the real-use pass saw in the Measure panel and the status bar.
-        for seen in [
-            "Hole1 · Hole 1 wall and Hole2 · Hole 1 wall could not be measured: parallel_face_to_face failed \
+        for (seen, says) in [
+            (
+                "Hole1 · Hole 1 wall and Hole2 · Hole 1 wall could not be measured: parallel_face_to_face failed \
              (status 0): measure.nonplanar-face: face #94 is not planar",
-            "Fillet1 · Edge 1 and Boss-Extrude2 · End cap could not be measured: unsupported: \
+                "cannot be measured",
+            ),
+            (
+                "Fillet1 · Edge 1 and Boss-Extrude2 · End cap could not be measured: unsupported: \
              measure.unsupported-pair: minimum_distance is not supported between Edge(EdgeId(29)) and Face(FaceId(15))",
-            "Export: export_iges failed (status 0): iges.uncertified-model: the model lacks the \
+                "cannot be measured",
+            ),
+            (
+                "Export: export_iges failed (status 0): iges.uncertified-model: the model lacks the \
              exact-definition correspondence the writer needs",
+                "export it as STEP",
+            ),
         ] {
-            assert_eq!(for_user(seen), "Coming soon", "{seen}");
+            assert!(for_user(seen).contains(says), "{seen}: {}", for_user(seen));
         }
-        for unfinished in [
-            "This sweep path is coming soon.",
-            "Building on an imported body is coming soon.",
-            "unsupported: Coming soon",
-            "Import1 · Face 1 and Import1 · Face 2 could not be measured: unsupported: Coming soon",
-        ] {
-            assert_eq!(for_user(unfinished), "Coming soon");
+        // A code or an id no words cover yet still reads as a refusal.
+        for raw in ["face#1674 cannot be named uniquely: two pieces", "loft: boolean.new-reason", "edge#9 is lost"] {
+            assert_eq!(for_user(raw), super::UNAVAILABLE, "{raw}");
         }
-        // A feature after an approximate body says why, never Coming soon.
-        let after = format!("Fillet2: unsupported: {}", soliddraft_kernel_api::AFTER_APPROXIMATE_BODY);
+        // The user's own names are left alone.
+        for own in ["Opened base-plate.step", "Saved print.v2-final", "Part #12 was moved", "step_plate: saved"] {
+            assert_eq!(for_user(own), own);
+        }
+        // A feature after an approximate body says why.
+        let after = format!("Fillet2: {}", soliddraft_kernel_api::AFTER_APPROXIMATE_BODY);
         assert_eq!(for_user(&after), soliddraft_kernel_api::AFTER_APPROXIMATE_BODY);
         let file = "cannot read /parts/measure.step: No such file or directory (os error 2)";
         assert_eq!(for_user(file), file);

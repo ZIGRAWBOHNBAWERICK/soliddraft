@@ -494,7 +494,13 @@ pub(crate) fn grade_options(
     if let Some(refusal) = &choices.refusal
         && !matches!(grade.kind(), GradeKind::Constant | GradeKind::Linear)
     {
-        hint(ui, &format!("The kernel does not build this grade yet: {refusal}"));
+        hint(
+            ui,
+            &format!(
+                "This grade cannot be built, so choose Constant or Linear: {}",
+                crate::geometry_message::for_user(refusal)
+            ),
+        );
     }
 }
 

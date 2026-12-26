@@ -250,8 +250,6 @@ fn refusal_message(error: &str) -> String {
         "SolidDraft could not orient the print surface outward.".into()
     } else if error.contains("field.print-disconnected") {
         "The print output has disconnected pieces. Edit the part before exporting.".into()
-    } else if error.contains("unsupported") {
-        "Coming soon".into()
     } else {
         crate::geometry_message::for_user(error)
     }

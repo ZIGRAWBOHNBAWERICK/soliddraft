@@ -1300,9 +1300,7 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
     assert_eq!(first("check model", part), "check_model");
     let check = commands::get("check").unwrap();
     let state = AppState::new(ribbon::blank());
-    assert!(check.is_working());
     assert!(matches!(check.action_now(&state), Some(AppAction::CheckPart)), "Check runs independent construction");
-    assert_ne!(check.tip(&state), "Coming soon");
     assert!(commands::get("check_model").unwrap().action.is_some());
 
     // What left the part's ribbon can still be found where it works.

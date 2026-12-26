@@ -202,7 +202,7 @@ pub fn new_drawing(ui: &mut egui::Ui, state: &mut AppState) {
                 actions.push(DrawingAction::CreateDrawing);
             }
             ui.add_space(4.0);
-            hint(ui, "Makes a drawing document that references this part by id and recipe digest, places the ticked views at the sheet scale and opens it as a tab beside the part.");
+            hint(ui, "Makes a drawing that follows this part, places the ticked views at the sheet scale and opens it as a tab beside the part.");
         });
     });
     for a in actions {
@@ -479,9 +479,8 @@ fn view_panel(
     egui::ScrollArea::vertical().id_salt("view_pm").auto_shrink([false, false]).show(ui, |ui| {
         egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
             theme::section_label(ui, "Reference");
-            let state_text = if update_reason.is_some() { "needs redraw" } else { "up to date" };
-            let revision = super::document::DrawingDoc::view_revision(&v);
-            value_row(ui, "Model", &format!("{part} (rev {revision}, {state_text})"));
+            let state_text = if update_reason.is_some() { "needs a redraw" } else { "up to date" };
+            value_row(ui, "Model", &format!("{part} ({state_text})"));
             if let Some(reason) = update_reason.filter(|reason| *reason != soliddraft_drawing::export::INCLUDE_FOR_REDRAW) {
                 hint(ui, reason);
             }
@@ -544,20 +543,28 @@ fn view_panel(
             });
             section_gap(ui);
             theme::section_label(ui, "Display style");
-            let hidden_removed = v.display.hidden == HiddenLines::Removed;
-            if choice(ui, hidden_removed, "Hidden lines removed", None) && !hidden_removed {
-                actions.push(DrawingAction::Command(Command::SetViewDisplay {
-                    view: id,
-                    display: soliddraft_drawing::ViewDisplay { hidden: HiddenLines::Removed, ..v.display },
-                }));
+            for (hidden, label) in [
+                (HiddenLines::Removed, "Hidden lines removed"),
+                (HiddenLines::Visible, "Hidden lines visible"),
+                (HiddenLines::Wireframe, "Wireframe"),
+            ] {
+                let on = v.display.hidden == hidden;
+                if choice(ui, on, label, None) && !on {
+                    actions.push(DrawingAction::Command(Command::SetViewDisplay {
+                        view: id,
+                        display: soliddraft_drawing::ViewDisplay { hidden, ..v.display },
+                    }));
+                }
             }
-            if choice(ui, !hidden_removed, "Hidden lines visible", None) && hidden_removed {
-                actions.push(DrawingAction::Command(Command::SetViewDisplay {
-                    view: id,
-                    display: soliddraft_drawing::ViewDisplay { hidden: HiddenLines::Visible, ..v.display },
-                }));
+            if matches!(v.kind, soliddraft_drawing::ViewKind::Section { .. }) {
+                let mut cut_only = v.display.cut_only;
+                if ui.checkbox(&mut cut_only, "Cut faces only").changed() {
+                    actions.push(DrawingAction::Command(Command::SetViewDisplay {
+                        view: id,
+                        display: soliddraft_drawing::ViewDisplay { cut_only, ..v.display },
+                    }));
+                }
             }
-            choice(ui, false, "Wireframe", Some("Coming soon"));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.add_sized(

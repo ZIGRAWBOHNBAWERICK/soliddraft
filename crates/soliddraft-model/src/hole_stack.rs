@@ -270,7 +270,10 @@ impl HoleStack {
                     ));
                 }
                 if matches!(stage, StageShape::Cone { .. }) && matches!(next, Some(StageShape::Cone { .. })) {
-                    return Some("Coming soon".into());
+                    return Some(soliddraft_kernel_api::cannot(
+                        "Two countersinks cannot sit one inside the other",
+                        "put a counterbore between them",
+                    ));
                 }
             }
         }

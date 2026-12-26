@@ -1137,7 +1137,7 @@ def run(args):
                 if step.get("view") == "unavailable":
                     checks.append({"check": "field drawing unavailable", "response": viewed,
                                    "pass": bool(viewed.get("isError")) and
-                                   "drawings of field parts are coming soon" in json.dumps(viewed)})
+                                   "a lattice or gyroid part has no drawing view" in json.dumps(viewed)})
                 else:
                     checks.append({"check": "live hidden-line view", "response": viewed,
                                    "pass": not viewed.get("isError")})

@@ -1,8 +1,28 @@
 //! A zip archive of files stored without compression, for exports that are several
 //! files and download in the browser as one.
 
+/// The longest archive these headers can describe: its offsets and sizes are 32 bits.
+pub const LARGEST: u64 = u32::MAX as u64;
+
+/// How much a file of `size` bytes called `name` adds to an archive.
+pub fn entry(name: &str, size: u64) -> u64 {
+    // Its local header and its entry in the directory, each with the name.
+    30 + 46 + 2 * name.len() as u64 + size
+}
+
+/// Refuses what would be written wrong: more files than 16 bits count, or more bytes than 32
+/// bits reach.
+fn holds(files: usize, length: u64) -> Result<(), String> {
+    if files > usize::from(u16::MAX) || length > LARGEST {
+        return Err("this is more than one zip file holds: at most 65,535 files and 4 GB".into());
+    }
+    Ok(())
+}
+
 /// The archive of `files`, each a name and its bytes, stored as they are.
-pub fn stored(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+pub fn stored(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
+    let length = files.iter().map(|(name, bytes)| entry(name, bytes.len() as u64)).sum::<u64>() + 22;
+    holds(files.len(), length)?;
     let mut out = Vec::new();
     let mut directory = Vec::new();
     for (name, bytes) in files {
@@ -49,7 +69,7 @@ pub fn stored(files: &[(String, Vec<u8>)]) -> Vec<u8> {
     out.extend_from_slice(&(directory.len() as u32).to_le_bytes());
     out.extend_from_slice(&start.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
-    out
+    Ok(out)
 }
 
 /// The CRC-32 a zip entry carries (the reflected IEEE polynomial).
@@ -73,6 +93,15 @@ mod tests {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
     }
 
+    /// Past what its headers say, an archive would read as whole and hold something else.
+    #[test]
+    fn an_archive_it_cannot_describe_is_refused() {
+        let many = vec![(String::new(), Vec::new()); 65_536];
+        assert!(stored(&many).unwrap_err().contains("more than one zip file holds"));
+        assert!(holds(65_535, LARGEST).is_ok());
+        assert!(holds(1, LARGEST + 1).is_err());
+    }
+
     /// The archive opens with the `unzip` its readers have: the names and bytes come back.
     #[test]
     fn an_export_and_its_proof_make_one_archive() {
@@ -81,8 +110,11 @@ mod tests {
             ("Part1.step.precision.json".to_owned(), b"{}\n".to_vec()),
             ("Part1.step.precision.txt".to_owned(), b"exact\n".to_vec()),
         ];
-        let archive = stored(&files);
+        let archive = stored(&files).unwrap();
         assert_eq!(&archive[..4], b"PK\x03\x04");
+        // What the limit counts is what is written.
+        let counted = files.iter().map(|(name, bytes)| entry(name, bytes.len() as u64)).sum::<u64>() + 22;
+        assert_eq!(archive.len() as u64, counted);
         let dir = std::env::temp_dir().join(format!("soliddraft-zip-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("Part1.zip");

@@ -280,6 +280,10 @@ fn bar(ui: &mut Ui, rect: Rect, s: &AssemblySession, d: &mut Draft, solved: &Mot
     if tool(&mut right, Icon::Close, "Close Motion", false).clicked() {
         asks.push(Ask::Toggle);
     }
+    // Only a timeline with something on it has a motion to make a clip of.
+    if timeline.length() > 0.0 && tool(&mut right, Icon::Save, "Export a motion clip", false).clicked() {
+        asks.push(Ask::ExportClip);
+    }
     progress(&mut right, d, timeline, solved, asks);
     let room = right.min_rect().left() - 8.0;
 

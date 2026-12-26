@@ -51,6 +51,7 @@ pub const FILE_MENU_COMMANDS: &[&str] = &[
     "assembly_export_glb",
     "assembly_export_urdf",
     "assembly_export_usd",
+    "export_render",
     "drawing_export_svg",
     "drawing_export_pdf",
     "drawing_export_dxf",
@@ -719,12 +720,17 @@ fn file_menu_button(ui: &mut egui::Ui, st: &mut AppState) {
         theme::muted(),
     );
 
+    // The menu stays under its button however long it is, and scrolls in a lower window: a
+    // popup taller than the room below it would be moved up over the button.
+    let room = resp.ctx.content_rect().bottom() - resp.rect.bottom() - 16.0;
     egui::Popup::menu(&resp)
         .align(RectAlign::BOTTOM_START)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            ui.set_min_width(248.0);
-            file_menu_contents(ui, st);
+            egui::ScrollArea::vertical().max_height(room).show(ui, |ui| {
+                ui.set_min_width(248.0);
+                file_menu_contents(ui, st);
+            });
         });
 }
 
@@ -814,12 +820,14 @@ fn file_menu_contents(ui: &mut egui::Ui, st: &mut AppState) {
         menu_command(ui, st, "assembly_export_glb", "Export for Blender…");
         menu_command(ui, st, "assembly_export_urdf", "Export URDF…");
         menu_command(ui, st, "assembly_export_usd", "Export USD…");
+        menu_command(ui, st, "export_render", "Export picture or video…");
     } else {
         menu_command(ui, st, "export_step", "Export STEP AP242…");
         menu_command(ui, st, "export_stl", "Export STL…");
         menu_command(ui, st, "export_3mf", "Export 3MF…");
         menu_command(ui, st, "export_iges", "Export IGES 5.3…");
         menu_command(ui, st, "export_obj", "Export OBJ…");
+        menu_command(ui, st, "export_render", "Export picture or video…");
         if crate::sheet_metal::tools::is_sheet_metal(&st.doc) {
             menu_command(ui, st, "export_flat_dxf", "Export flat pattern DXF…");
         }

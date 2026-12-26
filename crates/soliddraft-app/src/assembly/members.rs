@@ -232,9 +232,9 @@ mod tests {
 
         let mut state = AppState::new(crate::startup::new_document());
         assert!(open_zip(&mut state, "notes.zip", b"not a zip").unwrap_err().starts_with("notes.zip"));
-        let none = crate::zip::stored(&[("readme.txt".to_owned(), b"hello".to_vec())]);
+        let none = crate::zip::stored(&[("readme.txt".to_owned(), b"hello".to_vec())]).unwrap();
         assert!(open_zip(&mut state, "none.zip", &none).unwrap_err().contains("holds no SolidDraft assembly"));
-        open_zip(&mut state, "rig.zip", &crate::zip::stored(&files)).unwrap();
+        open_zip(&mut state, "rig.zip", &crate::zip::stored(&files).unwrap()).unwrap();
         assert!(state.assembly.choice.is_none(), "it does not ask which assembly opens");
         let (_, opening) = state.assembly.opening.take().unwrap();
         let (mut doc, _) = loop {

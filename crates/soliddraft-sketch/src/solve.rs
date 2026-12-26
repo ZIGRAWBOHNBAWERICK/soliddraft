@@ -10,7 +10,7 @@ use crate::{
 use ezpz::datatypes::inputs::{DatumCircle, DatumCircularArc, DatumDistance, DatumLineSegment, DatumPoint};
 use ezpz::datatypes::{Angle, AngleKind};
 use ezpz::{CircleSide, Config, Constraint, ConstraintRequest, LineSide};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::{Add, Sub};
 
 mod ellipse;
@@ -27,6 +27,7 @@ pub struct Drag {
     pub to: P2,
 }
 
+#[derive(Default)]
 struct Vars {
     ids: ezpz::IdGenerator,
     points: HashMap<PointRef, DatumPoint>,
@@ -151,8 +152,17 @@ fn solve_inner(sketch: &mut Sketch, drag: Option<Drag>, analyse: bool, anchors: 
         sketch.free.clear();
         return;
     }
-    let mut vars =
-        Vars { ids: ezpz::IdGenerator::default(), points: HashMap::new(), radii: HashMap::new(), guesses: Vec::new() };
+    let mut vars = Vars::default();
+    // An entity that no relation, link or drag names is free, and no solve can move it. It is
+    // left out, so that a solve and the search for what is free cost as much as what is tied
+    // together: an outline of a thousand curves with no relations costs next to nothing.
+    let tied: HashSet<EntityId> = std::iter::once(ORIGIN)
+        .chain(sketch.constraints.iter().flat_map(|c| c.entities()))
+        .chain(sketch.links.iter().flat_map(|l| l.entities.iter().copied()))
+        .chain(drag.map(|d| d.point.entity))
+        .collect();
+    // Where the entities left out are still read, so that a bad one is still refused.
+    let mut loose = Vars::default();
     let mut datums: HashMap<EntityId, Datum> = HashMap::new();
     let mut splines = HashMap::new();
     let mut attachments = Vec::new();
@@ -169,9 +179,12 @@ fn solve_inner(sketch: &mut Sketch, drag: Option<Drag>, analyse: bool, anchors: 
     };
 
     for e in &sketch.entities {
+        let named = tied.contains(&e.id);
+        let vars = if named { &mut vars } else { &mut loose };
+        let before = requests.len();
         let d = match e.kind {
             EntityKind::Spline { .. } => {
-                let Some((datum, internal)) = spline::datum(&mut vars, e) else {
+                let Some((datum, internal)) = spline::datum(vars, e) else {
                     sketch.status = SolveStatus::Failed("A spline needs at least two finite points".into());
                     return;
                 };
@@ -183,7 +196,7 @@ fn solve_inner(sketch: &mut Sketch, drag: Option<Drag>, analyse: bool, anchors: 
                 Datum::Spline { start, end, last: e.point_count() - 1 }
             }
             EntityKind::Ellipse { .. } | EntityKind::EllipticArc { .. } => {
-                let (datum, internal) = ellipse::datum(&mut vars, e);
+                let (datum, internal) = ellipse::datum(vars, e);
                 for req in internal {
                     push(ConstraintRequest::highest_priority(req), None, &mut requests, &mut owners);
                 }
@@ -232,6 +245,10 @@ fn solve_inner(sketch: &mut Sketch, drag: Option<Drag>, analyse: bool, anchors: 
             }
         };
         datums.insert(e.id, d);
+        if !named {
+            requests.truncate(before);
+            owners.truncate(before);
+        }
     }
     // The origin never moves.
     if let Some(Datum::Point(o)) = datums.get(&ORIGIN) {
@@ -653,6 +670,7 @@ fn solve_inner(sketch: &mut Sketch, drag: Option<Drag>, analyse: bool, anchors: 
                 free.push(*e);
             }
         }
+        free.extend(sketch.entities.iter().map(|e| e.id).filter(|id| !tied.contains(id)));
         free.sort_unstable();
         free.dedup();
         sketch.free = free;

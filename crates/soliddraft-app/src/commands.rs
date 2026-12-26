@@ -1702,7 +1702,7 @@ fn registry() -> Vec<CommandSpec> {
             .lit(|s| tool_is(s, Tool::Rectangle))
             .app_only(SKETCHER),
         cmd("sketch_centre_rectangle", "Centre rectangle", Icon::Cad("rect"), "Centre and corner")
-            .on(Sketch, "Draw", Often)
+            .on(Sketch, "Draw", Sometimes)
             .run(|_| AppAction::SketchTool(Tool::CentreRectangle))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::CentreRectangle))
@@ -1733,7 +1733,7 @@ fn registry() -> Vec<CommandSpec> {
             .lit(|s| tool_is(s, Tool::Arc))
             .app_only(SKETCHER),
         cmd("sketch_three_point_arc", "Three-point arc", Icon::Cad("arc"), "Arc: start, end, then a point on the sweep")
-            .on(Sketch, "Draw", Often)
+            .on(Sketch, "Draw", Sometimes)
             .run(|_| AppAction::SketchTool(Tool::ThreePointArc))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::ThreePointArc))

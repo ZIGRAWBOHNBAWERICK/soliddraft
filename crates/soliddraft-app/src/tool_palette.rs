@@ -288,6 +288,11 @@ fn is_for_one_kind_of_part(group: &str) -> bool {
     group == "Sheet metal"
 }
 
+/// Whether a group's commands switch how things show, and so stay on while other tools work.
+fn holds_switches(group: &str) -> bool {
+    matches!(group, "Display" | "Projection" | "Scene" | "Panels" | "Sheet")
+}
+
 /// The width of the card that stands for a whole group and carries its name.
 fn menu_width(ui: &egui::Ui, group: &str) -> f32 {
     let galley = ui.painter().layout_no_wrap(group.to_owned(), theme::font_medium(11.0), Color32::PLACEHOLDER);
@@ -352,8 +357,9 @@ fn more_card(
     let galley = ui.painter().layout_no_wrap(caption.to_owned(), theme::font_medium(11.0), ink);
     let width = (galley.size().x + 12.0).max(MORE - GAP);
     let (rect, response) = ui.allocate_exact_size(vec2(width, 48.0), Sense::click());
-    let tools = || groups.iter().flat_map(|(_, tools)| tools);
-    let active = tools().any(|c| (c.active)(state));
+    // It lights up for the tool in hand, not for a switch of the view that happens to be on.
+    let tools = |group: &&(&str, Vec<&'static CommandSpec>)| !holds_switches(group.0);
+    let active = groups.iter().filter(tools).flat_map(|(_, tools)| tools).any(|c| (c.active)(state));
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, active, name));
     let open = egui::Popup::is_id_open(ui.ctx(), response.id.with("popup"));
     let (fill, stroke) = if active {
@@ -377,7 +383,8 @@ fn more_card(
         galley,
         ink,
     );
-    let response = response.on_hover_text(format!("{name} ({})", tools().count()));
+    let response =
+        response.on_hover_text(format!("{name} ({})", groups.iter().map(|(_, tools)| tools.len()).sum::<usize>()));
     let below = ui.ctx().content_rect().bottom() - rect.bottom() - 40.0;
     let columns = menu_columns(groups, (below / MENU_ROW) as usize);
     egui::Popup::menu(&response)

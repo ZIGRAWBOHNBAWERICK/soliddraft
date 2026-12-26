@@ -7,7 +7,8 @@
 // job for the same slot replaces one that has not started: the worker answers the
 // replaced job { id, superseded: true }.
 // A job that traps the module ends the worker. It answers { id, fatal } first, and the
-// page starts a new worker for its next job.
+// page starts a new worker for its next job. A worker that cannot load the page's module
+// posts { unloaded } and ends.
 
 let glue = null;
 let offerBuilds = true;
@@ -20,23 +21,34 @@ function trace(job, stage) {
   if (job.trace) self.postMessage({ trace: { stage, id: job.id, at: Date.now() } });
 }
 
+// Says why the worker cannot go on, and ends it.
+function quit(why) {
+  dead = true;
+  self.postMessage(why);
+  self.close();
+}
+
 self.onmessage = async (event) => {
   const message = event.data;
   if (message.init) {
+    let module;
     try {
-      const module = await import(message.init.glue);
-      await module.default({ module_or_path: message.init.module });
-      offerBuilds = message.init.handOver;
-      glue = module;
-      self.postMessage({ ready: true });
+      module = await import(message.init.glue);
     } catch (error) {
-      dead = true;
       // The glue's address holds a hash of its bytes, so the worker runs the page's own
-      // build or none: a page left open over an update may find the file gone.
-      self.postMessage({ fatal: `the page's module did not load. Reload the page: ${error}` });
-      self.close();
+      // build or none: a page left open over an update finds the file gone.
+      quit({ unloaded: String(error) });
       return;
     }
+    try {
+      await module.default({ module_or_path: message.init.module });
+    } catch (error) {
+      quit({ fatal: String(error) });
+      return;
+    }
+    offerBuilds = message.init.handOver;
+    glue = module;
+    self.postMessage({ ready: true });
     schedule();
     return;
   }

@@ -6,8 +6,9 @@
 // page asks, the worker rebuilds the part on its own kernel and answers, and no task on
 // the page's thread runs long meanwhile. Each measurement ends when the Details panel
 // draws the worker's volume, read from the rows it drew (`shown_details`), since the
-// canvas has no text. A worker that fails reports its reason, the page keeps its part,
-// and the next request starts a new worker. An answer that arrives after its part was
+// canvas has no text. A worker that fails leaves the page its part, and the next request
+// starts a new worker. The user reads plain words, under a dimension (`shown_notes`) and
+// in the feature's Error row, and the reason goes to the console. An answer that arrives after its part was
 // replaced is not shown, and a measured block's volume is not shown for an identical
 // block in another new part, whose kernel gives it the same body id.
 //
@@ -51,6 +52,13 @@ await page.eval(() => {
   window.kernelAnswers = [];
   window.holdKernelJob = false;
   window.releaseKernelJob = null;
+  window.trapKernelJob = false;
+  window.consoleErrors = [];
+  const error = console.error.bind(console);
+  console.error = (...args) => {
+    window.consoleErrors.push(args.join(' '));
+    error(...args);
+  };
   const Original = window.Worker;
   window.Worker = class extends Original {
     constructor(...args) {
@@ -66,6 +74,13 @@ await page.eval(() => {
     }
 
     postMessage(message, ...options) {
+      // A job without its part traps the worker's module, as a fault in the kernel does.
+      if (window.trapKernelJob && message.id !== undefined) {
+        window.trapKernelJob = false;
+        this.dispatchEvent(new MessageEvent('message', { data: { panic: 'panicked at a test' } }));
+        super.postMessage({ ...message, part: null });
+        return;
+      }
       if (window.holdKernelJob && message.id !== undefined) {
         window.holdKernelJob = false;
         window.releaseKernelJob = () => super.postMessage(message, ...options);
@@ -92,7 +107,8 @@ await page.eval(() => {
 const click = ([x, y]) => page.eval(`sdClick(${x}, ${y})`);
 async function answered(count, what) {
   for (let i = 0; i < 600; i++) {
-    const answers = await page.eval(() => window.kernelAnswers.filter(answer => 'answer' in answer || 'fatal' in answer));
+    const answers = await page.eval(() => window.kernelAnswers
+      .filter(answer => 'answer' in answer || 'fatal' in answer || 'unloaded' in answer));
     if (answers.length >= count) return answers[count - 1];
     await page.wait(100);
   }
@@ -218,7 +234,7 @@ await page.eval(() => {
   return true;
 });
 const fatal = await answered(2, 'the failed worker');
-check(fatal.fatal?.includes('Reload the page'), `The worker did not report the missing module: ${JSON.stringify(fatal)}`);
+check('unloaded' in fatal, `The worker did not report the missing module: ${JSON.stringify(fatal)}`);
 check(await page.eval(() => document.getElementById('status').classList.contains('hidden')), 'The page stopped with its worker');
 const flanged = await measure(ROW.second, 'Boss-Extrude2', 3, 'The plate and flange, after the worker stopped');
 check(await page.eval(() => window.kernelWorkers.length) === 2, 'The next request did not start a new kernel worker');
@@ -295,4 +311,62 @@ check(first === 48000, `The 60 x 40 x 20 mm block measured ${first} mm³`);
 await newPart('A second new part');
 await page.wait(1500);
 await block('A second new part with the same body ids');
+
+// What the user reads when the worker fails: under the dimension, and in the Error row.
+const notes = () => page.eval(() => JSON.parse(window.wasmBindings.shown_notes()));
+async function reads(what, expected, read) {
+  let now = null;
+  for (let i = 0; i < 300; i++) {
+    await nudge();
+    now = await read();
+    if (now === expected) return;
+    await page.wait(100);
+  }
+  const errors = await page.eval(() => window.consoleErrors);
+  throw new Error(`${what}: the user reads ${JSON.stringify(now)}, not ${JSON.stringify(expected)}. Console: ${JSON.stringify(errors)}`);
+}
+const logged = async (reason, what) => {
+  const errors = await page.eval(() => window.consoleErrors);
+  check(errors.some(line => line.includes(reason)), `${what}: the console does not give the reason: ${JSON.stringify(errors)}`);
+};
+const note = expected => async () => (await notes()).find(line => line === expected) || (await notes()).join(' | ');
+
+await select(ROW.first, 'Boss-Extrude1', 'The block, to measure in a worker that traps');
+await page.eval(() => { window.trapKernelJob = true; return true; });
+await click(MASS);
+await openDetails('Boss-Extrude1', 'Mass props in a worker that traps');
+const STOPPED = 'The operation stopped unexpectedly. Try again.';
+await reads('Mass props in a worker that traps', STOPPED, note(STOPPED));
+await logged('panicked at a test', 'The trapped worker');
+
+// A page left open over an update: the module a new worker imports is gone.
+await page.eval(() => {
+  const link = [...document.querySelectorAll('link[rel=modulepreload]')]
+    .find(link => link.href.endsWith('.js') && !link.href.includes('/snippets/'));
+  link.href = new URL('soliddraft-web-removed.js', document.baseURI).href;
+  return true;
+});
+const UPDATED = 'SolidDraft was updated. Reload the page.';
+await click(MASS);
+await reads('Mass props after an update', UPDATED, note(UPDATED));
+await logged('soliddraft-web-removed.js', 'The missing module');
+
+// The edit builds in a worker too. Its row says the same.
+const depth = await page.eval(() => JSON.parse(window.wasmBindings.shown_controls())['Dimension value'] || { x: null });
+check(depth.x !== null, 'Details draws no Depth field');
+const textFocused = () => page.eval(() =>
+  document.activeElement instanceof HTMLInputElement && document.activeElement.type === 'text');
+for (let attempt = 0; attempt < 3 && !(await textFocused()); attempt++) {
+  await click([Math.round(depth.x), Math.round(depth.y)]);
+  for (let i = 0; i < 30 && !(await textFocused()); i++) await page.wait(100);
+}
+check(await textFocused(), 'Depth did not take the keyboard');
+await page.press('Control+a');
+await page.type('30');
+await page.press('Enter');
+await reads('The edit row after an update', UPDATED, async () => (await details()).Error ?? null);
+await reads('The line under the edited dimension', UPDATED, note(UPDATED));
+const words = JSON.stringify([await details(), await notes()]);
+check(!/kernel|worker|module|TypeError|http/i.test(words), `The user reads internal words: ${words}`);
+check(await page.eval(() => document.getElementById('status').classList.contains('hidden')), 'The page stopped with its worker');
 console.log('Kernel worker check passed');

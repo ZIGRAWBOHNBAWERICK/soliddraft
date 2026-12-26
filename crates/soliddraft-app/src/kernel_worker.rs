@@ -9,9 +9,10 @@
 //!
 //! The interface stays the owner of its part. A job's answer is accepted only for the
 //! document and revision that asked for it; the caller keeps that check. A newer job of
-//! the same kind replaces one that has not started. A worker that traps answers the job
-//! it was running with the reason, and the next job starts a new worker, so a failure
-//! never takes the part on screen with it.
+//! the same kind replaces one that has not started. A worker that fails ends the jobs that
+//! wait for it, and the next job starts a new worker, so a failure never takes the part on
+//! screen with it. The user reads one of [`UPDATED`], [`STOPPED`] and [`NOT_STARTED`];
+//! the reason goes to the browser's console.
 //!
 //! [`Host`] is the worker's half. It is plain Rust, so native tests run it directly.
 
@@ -19,6 +20,20 @@ use serde::{Deserialize, Serialize};
 use soliddraft_kernel_api::Kernel;
 use soliddraft_model as model;
 use std::sync::Arc;
+
+/// What the user reads when the worker cannot load the page's module: a page left open
+/// over an update finds its build gone.
+pub const UPDATED: &str = "SolidDraft was updated. Reload the page.";
+
+/// What the user reads when the worker fails at a job: a panic, a trap or spent memory.
+pub const STOPPED: &str = "The operation stopped unexpectedly. Try again.";
+
+/// What the user reads when the page cannot start a worker.
+pub const NOT_STARTED: &str = "The operation could not start. Reload the page and try again.";
+
+/// Marks a job's error as the worker's own failure rather than a refusal of the job, so
+/// the page shows [`STOPPED`] in its place and logs what follows.
+const OWN_FAILURE: &str = "worker failure: ";
 
 /// One request to the kernel worker. The part travels beside it as saved bytes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -280,7 +295,7 @@ impl Host {
         if self.part.as_ref().is_none_or(|(bytes, _)| bytes.as_slice() != part) {
             let previous = self.part.take().map(|(_, doc)| doc);
             let doc = model::Document::from_bytes_with_input(part, self.kernel.clone(), previous.as_ref(), |_| {})
-                .map_err(|error| format!("The kernel worker could not read the part: {error}"))?;
+                .map_err(|error| format!("{OWN_FAILURE}could not read the part: {error}"))?;
             self.part = Some((part.to_vec(), doc));
         }
         Ok(&self.part.as_ref().expect("the part was just opened").1)
@@ -331,13 +346,16 @@ pub use browser::{
 
 #[cfg(target_arch = "wasm32")]
 mod browser {
-    use super::{Host, Job};
+    use super::{Host, Job, NOT_STARTED, OWN_FAILURE, STOPPED, UPDATED};
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::rc::Rc;
     use std::sync::Arc;
     use wasm_bindgen::JsCast;
     use wasm_bindgen::prelude::*;
+
+    /// Takes what a motion check has found so far, before its answer.
+    type Told = Box<dyn FnMut(&[u8])>;
 
     /// What a job's answer is handed to on the interface thread.
     type Answered = Box<dyn FnOnce(Result<serde_json::Value, String>)>;
@@ -380,7 +398,7 @@ mod browser {
         /// What runs when a job hands its rebuilt part over before its answer.
         early: HashMap<u64, Box<dyn FnMut()>>,
         /// Who takes what a motion check has found so far.
-        told: HashMap<u64, Box<dyn FnMut(&[u8])>>,
+        told: HashMap<u64, Told>,
         /// The running script's own time so far in milliseconds, and since when it runs;
         /// none while one of its commands does. Both are by the worker's clock.
         script: (f64, Option<f64>),
@@ -424,12 +442,16 @@ mod browser {
             }
         }
 
-        fn stop(&mut self, reason: &str) {
+        /// Ends every waiting job with `said`. The reason goes to the browser's console.
+        fn stop(&mut self, said: &str, reason: &str) {
+            if !self.stopped {
+                log::error!("the kernel worker stopped: {reason}");
+            }
             self.stopped = true;
             self.early.clear();
             self.told.clear();
             for (_, (answered, ctx, _, _, _)) in self.waiting.drain() {
-                answered(Err(format!("The kernel worker stopped: {reason}. Try again.")));
+                answered(Err(said.into()));
                 ctx.request_repaint();
             }
         }
@@ -450,13 +472,13 @@ mod browser {
 
     impl Client {
         fn start(hand_over: bool) -> Result<Self, String> {
-            let glue = glue_url().ok_or("The kernel worker could not find the application module")?;
+            let glue = glue_url().ok_or_else(|| failure(NOT_STARTED, "the page names no application module"))?;
             let script = wasm_bindgen::link_to!(module = "/src/kernel_worker.js");
             let options = web_sys::WorkerOptions::new();
             options.set_type(web_sys::WorkerType::Module);
             options.set_name("soliddraft-kernel");
             let worker = web_sys::Worker::new_with_options(&script, &options)
-                .map_err(|error| format!("The kernel worker could not start: {error:?}"))?;
+                .map_err(|error| failure(NOT_STARTED, format_args!("{error:?}")))?;
             let session = SESSIONS.with(|sessions| sessions.replace(sessions.get() + 1));
             let shared = Rc::new(RefCell::new(Shared { session, ..Shared::default() }));
             let on_message = shared.clone();
@@ -466,7 +488,7 @@ mod browser {
             let on_error = shared.clone();
             let error = Closure::<dyn FnMut(web_sys::ErrorEvent)>::new(move |event: web_sys::ErrorEvent| {
                 event.prevent_default();
-                on_error.borrow_mut().stop(&event.message());
+                on_error.borrow_mut().stop(STOPPED, &event.message());
             });
             worker.set_onmessage(Some(message.as_ref().unchecked_ref()));
             worker.set_onerror(Some(error.as_ref().unchecked_ref()));
@@ -478,9 +500,7 @@ mod browser {
             set(&init, "handOver", &hand_over.into());
             let message_init = js_sys::Object::new();
             set(&message_init, "init", &init);
-            worker
-                .post_message(&message_init)
-                .map_err(|error| format!("The kernel worker could not start: {error:?}"))?;
+            worker.post_message(&message_init).map_err(|error| failure(NOT_STARTED, format_args!("{error:?}")))?;
             Ok(Self { worker, shared, _message: message, _error: error })
         }
     }
@@ -514,7 +534,7 @@ mod browser {
             part: Vec<u8>,
             job: &Job,
             ctx: &egui::Context,
-            told: Option<Box<dyn FnMut(&[u8])>>,
+            told: Option<Told>,
             answered: impl FnOnce(Result<serde_json::Value, String>) + 'static,
         ) -> Result<(), String> {
             let id = NEXT.with(|next| next.replace(next.get() + 1));
@@ -554,7 +574,7 @@ mod browser {
             task: soliddraft_assembly::MotionTask,
             wanted: &soliddraft_kernel_api::Interrupt,
         ) -> soliddraft_assembly::MotionReply {
-            const STOPPED: &str = "The motion check stopped. Try again.";
+            const MOTION_STOPPED: &str = "The motion check stopped. Try again.";
             let (send, reply) = std::sync::mpsc::channel();
             let slot = task.slot();
             let ended = MOTIONS.with_borrow_mut(|motions| motions.remove(slot));
@@ -576,9 +596,8 @@ mod browser {
                     }
                 });
                 worker.submit_told(bytes, &Job::Motion { task, kept }, &self.ctx, Some(told), move |answer| {
-                    let own =
-                        |error: String| if error.starts_with("The kernel worker") { STOPPED.into() } else { error };
-                    let read = |answer| serde_json::from_value(answer).map_err(|_| STOPPED.to_owned());
+                    let own = |error: String| if error == STOPPED { MOTION_STOPPED.into() } else { error };
+                    let read = |answer| serde_json::from_value(answer).map_err(|error| failure(MOTION_STOPPED, error));
                     let _ = answered.send(answer.map_err(own).and_then(read));
                     drop(stopper);
                 })?;
@@ -611,9 +630,11 @@ mod browser {
             return;
         }
         let Some(id) = get(data, "id").as_f64().map(|id| id as u64) else {
-            if let Some(fatal) = get(data, "fatal").as_string() {
+            if let Some(reason) = get(data, "unloaded").as_string() {
+                shared.stop(UPDATED, &reason);
+            } else if let Some(fatal) = get(data, "fatal").as_string() {
                 let reason = shared.panic.take().unwrap_or(fatal);
-                shared.stop(&reason);
+                shared.stop(STOPPED, &reason);
             }
             return;
         };
@@ -642,16 +663,25 @@ mod browser {
             shared.answer(id, decode(&answer), &hand_over);
         } else if let Some(fatal) = get(data, "fatal").as_string() {
             let reason = shared.panic.take().unwrap_or(fatal);
-            shared.answer(id, Err(format!("The kernel worker stopped: {reason}. Try again.")), &[]);
-            shared.stop(&reason);
+            shared.answer(id, Err(STOPPED.into()), &[]);
+            shared.stop(STOPPED, &reason);
         }
+    }
+
+    /// Logs why the worker failed, and gives what the user reads instead.
+    fn failure(said: &str, reason: impl std::fmt::Display) -> String {
+        log::error!("the kernel worker failed: {reason}");
+        said.into()
     }
 
     fn decode(answer: &str) -> Result<serde_json::Value, String> {
         let mut answer: serde_json::Value = serde_json::from_str(answer)
-            .map_err(|error| format!("The kernel worker's answer is unreadable: {error}"))?;
+            .map_err(|error| failure(STOPPED, format_args!("unreadable answer: {error}")))?;
         match answer.get_mut("err").map(serde_json::Value::take) {
-            Some(serde_json::Value::String(error)) => Err(error),
+            Some(serde_json::Value::String(error)) => Err(match error.strip_prefix(OWN_FAILURE) {
+                Some(reason) => failure(STOPPED, reason),
+                None => error,
+            }),
             _ => Ok(answer.get_mut("ok").map(serde_json::Value::take).unwrap_or_default()),
         }
     }
@@ -715,7 +745,7 @@ mod browser {
         }
         worker
             .post_message_with_transfer(&message, &js_sys::Array::of1(&bytes.buffer()))
-            .map_err(|error| format!("The kernel worker did not take the job: {error:?}"))
+            .map_err(|error| failure(STOPPED, format_args!("it did not take the job: {error:?}")))
     }
 
     /// Stops the worker's jobs that nobody wants any more, such as a cancelled edit's
@@ -873,7 +903,8 @@ mod browser {
                 let _ = scope.post_message_with_transfer(&message, &js_sys::Array::of1(&bytes.buffer()));
             }
         };
-        let result = serde_json::from_str::<Job>(header).map_err(|error| error.to_string()).and_then(|job| {
+        let job = serde_json::from_str::<Job>(header).map_err(|error| format!("{OWN_FAILURE}unreadable job: {error}"));
+        let result = job.and_then(|job| {
             HOST.with_borrow_mut(|host| {
                 host.get_or_insert_with(|| {
                     report_panics();
@@ -1298,6 +1329,20 @@ mod tests {
         assert!(report.stopped && report.error.is_none(), "{report:?}");
         // The drag stops where the motion clashes: it is 400 a second.
         assert!((stopped.translation.z - 400.0 * (1.0 - clash.first)).abs() < 0.05, "{stopped:?} against {clash:?}");
+    }
+
+    /// What the user reads when the worker fails reaches the screen as written, and a part
+    /// the worker cannot read is its failure, not a refusal of the job.
+    #[test]
+    fn worker_failures_are_told_in_plain_words() {
+        for said in [UPDATED, STOPPED, NOT_STARTED] {
+            assert_eq!(crate::geometry_message::for_user(said), said);
+            assert!(!said.contains("kernel") && !said.contains("worker"), "{said}");
+        }
+        let job = Job::MassProperties { feature: model::FeatureId(1) };
+        let mut host = Host::new(Arc::new(soliddraft_kernel_catallax::CatallaxKernel::new()));
+        let failed = host.run(b"not a part", &job).unwrap_err();
+        assert!(failed.starts_with(OWN_FAILURE), "{failed}");
     }
 
     #[test]

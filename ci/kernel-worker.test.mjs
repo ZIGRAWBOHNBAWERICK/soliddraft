@@ -4,7 +4,7 @@
 // relays a checked build's early hand-over before the answer, answers every job with its
 // id and builds, and answers a replaced job as superseded.
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -70,4 +70,19 @@ test('worker messages reach their handlers with their job ids', async () => {
   assert.deepEqual(sent.slice(1).map((message) => message.id).sort(), [10, 9].sort());
   assert.ok(sent.slice(1).every((message) => !('early' in message)), 'only a checked build hands over early');
   assert.deepEqual(globalThis.runs.map((run) => [run.job, run.id]).sort(), [['build', 9], ['part_proof', 10]].sort());
+});
+
+test('a worker whose module is gone says it did not load, and ends', async () => {
+  const sent = [];
+  globalThis.self = { postMessage: (message) => sent.push(message), close: () => sent.push({ closed: true }) };
+  // A copy of its own: the worker keeps its state, and Node loads one file only once.
+  const base = mkdtempSync(join(tmpdir(), 'kernel-worker-gone-'));
+  const copy = join(base, 'worker.mjs');
+  copyFileSync(WORKER, copy);
+  await import(pathToFileURL(copy).href);
+  const gone = pathToFileURL(join(base, 'page.js')).href;
+  self.onmessage({ data: { init: { glue: gone, module: {}, handOver: false } } });
+  await settle(sent, 2);
+  assert.ok(sent[0].unloaded.includes('page.js'), JSON.stringify(sent[0]));
+  assert.deepEqual(sent[1], { closed: true });
 });

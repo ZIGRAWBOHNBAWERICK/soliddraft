@@ -452,7 +452,7 @@ impl SolidDraftApp {
                     failed => {
                         let error = match failed {
                             Ok(Err(error)) => error,
-                            _ => "The kernel worker stopped.".into(),
+                            _ => crate::kernel_worker::STOPPED.into(),
                         };
                         change.failed = true;
                         self.state.note(format!("Curved surfaces could not be updated: {error}"), NoteKind::Error);

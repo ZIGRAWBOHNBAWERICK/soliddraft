@@ -121,7 +121,7 @@ for (let tooth = 0; tooth < teeth; tooth++) {
   const f = frame(pieces[own.i]!, own.s, land);
   // A point of the tooth: across it, and down from the land.
   const spot = (across: number, down: number) => plus(plus(f.point, f.along, across), f.in, down);
-  const pair = [-1, 1].map((way, half) => {
+  const pair = [-1, 1].map((way, side) => {
     const flankAt = (down: number) => spot(way * (half - down * t), down);
     // Down the flank, and straight out of the tooth from it.
     const rise: Point = [f.in[0] * c - way * f.along[0] * c * t, f.in[1] * c - way * f.along[1] * c * t];
@@ -184,7 +184,7 @@ for (let tooth = 0; tooth < teeth; tooth++) {
     const flankEnd = plus(tipCentre, out, round);
     const tipStart = plus(tipCentre, f.in, round);
     [arc(met.centre, met.point, leaves), straight(leaves, flankEnd), arc(tipCentre, flankEnd, tipStart)].forEach((kind, i) =>
-      named(tooth, 1 + 3 * half + i, kind),
+      named(tooth, 1 + 3 * side + i, kind),
     );
     return { piece, point: met.point, tip: tipStart };
   });

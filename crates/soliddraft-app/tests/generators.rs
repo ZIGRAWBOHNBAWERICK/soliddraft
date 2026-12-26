@@ -624,15 +624,15 @@ fn mated_and_resized(id: &str, before: Sizes, face: &str, name: &str, to: f64) -
 #[test]
 fn a_mate_stays_on_its_face_when_a_size_changes() {
     let cases: [(&str, Sizes, &str, &str, f64); 9] = [
-        ("bolt", &[], "Shank · Side of circle 1", "diameter", 10.0),
-        ("nut", &[], "Nut thread · Wall", "diameter", 10.0),
-        ("washer", &[], "Washer · Side of circle 2", "diameter", 12.0),
+        ("bolt", &[], "Shank · Wall of circle 1", "diameter", 10.0),
+        ("nut", &[], "Hole1 · Hole 1 wall", "diameter", 10.0),
+        ("washer", &[], "Washer · Wall of circle 2", "diameter", 12.0),
         ("bearing", &[], "Inner ring · Side of line 7", "bore", 25.0),
-        ("gear", &[], "Gear · Side of circle 1", "teeth", 24.0),
-        ("spline_shaft", &[], "Splines · Side of arc 104", "bore", 32.0),
-        ("spline_hub", &[], "Hub · Side of circle 1", "bore", 32.0),
-        ("pulley", &[("teeth", 10.0), ("bore", 4.0)], "Pulley · Side of circle 1", "teeth", 11.0),
-        ("belt", &[], "Belt · Side of arc 1", "first", 24.0),
+        ("gear", &[], "Gear · Wall of circle 1", "teeth", 24.0),
+        ("spline_shaft", &[], "Splines · Wall of arc 104", "bore", 32.0),
+        ("spline_hub", &[], "Hub · Wall of circle 1", "bore", 32.0),
+        ("pulley", &[("teeth", 10.0), ("bore", 4.0)], "Pulley · Wall of circle 1", "teeth", 11.0),
+        ("belt", &[], "Belt · Wall of arc 1", "first", 24.0),
     ];
     for (id, before, face, name, to) in cases {
         let (mated, after) = mated_and_resized(id, before, face, name, to);
@@ -644,7 +644,7 @@ fn a_mate_stays_on_its_face_when_a_size_changes() {
         }
     }
     // A face that is gone is asked for again: a hub of six splines has no eighth.
-    let (mated, after) = mated_and_resized("spline_hub", &[("bore", 32.0)], "Hub · Side of arc 804", "bore", 26.0);
+    let (mated, after) = mated_and_resized("spline_hub", &[("bore", 32.0)], "Hub · Wall of arc 804", "bore", 26.0);
     assert_eq!(mated["mates"][0]["status"], json!("ok"), "{}", mated["mates"]);
     assert_ne!(after["mates"][0]["status"], json!("ok"), "{}", after["mates"]);
 }

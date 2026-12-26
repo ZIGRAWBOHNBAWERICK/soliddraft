@@ -136,7 +136,20 @@ fn a_numerical_body_has_no_mesh_export_or_feature_reading() {
     assert!(k.print_mesh(body, &params).is_err());
     assert_eq!(k.sampled_mesh(body, &params), Ok(None));
     assert!(k.recognise(body).is_err());
-    assert!(k.edge_midpoint(body, topology.edges[0].id).is_ok());
+    // The middle of an edge is as uncertain as the body, and so is what is measured from it.
+    let middle = k.edge_midpoint(body, topology.edges[0].id).unwrap();
+    for c in middle.coordinates {
+        assert_eq!(c.certainty, Certainty::Approximate);
+        assert!((c.hi - c.value - 0.01).abs() < 1e-9 && (c.value - c.lo - 0.01).abs() < 1e-9, "{c:?}");
+    }
+    let edges: Vec<_> = topology.edges.iter().filter(|e| e.curve == CurveKind::Line).collect();
+    let between = |x: EdgeId, y: EdgeId| {
+        k.measure_pair(body, PairEndpoint::EdgeMidpoint(x), PairEndpoint::EdgeMidpoint(y), PairQuantity::PointDistance)
+    };
+    let gap = between(edges[0].id, edges[1].id).unwrap();
+    assert_eq!(gap.certainty, Certainty::Approximate);
+    let truth = edges[0].midpoint.distance(edges[1].midpoint);
+    assert!((gap.value - truth).abs() < 1e-9 && gap.hi - gap.value >= 0.02, "{gap:?} is not {truth}");
     let face = |z: Vec3| PairEndpoint::Face(topology.faces.iter().find(|f| f.normal == Some(z)).unwrap().id);
     let (top, bottom) = (face(Vec3::Z), face(-Vec3::Z));
     let height = k.measure_pair(body, top, bottom, PairQuantity::MinimumDistance).unwrap();

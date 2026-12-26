@@ -90,3 +90,39 @@ fn crossing_parts_are_never_a_false_exact_distance() {
     let r = read(&k, (at(pin, [0.0; 3], STILL), side), (at(pin, [8.0, 0.0, 0.0], STILL), side));
     is(r.distance, 0.0);
 }
+
+/// Mates and composed turns leave a quaternion a rounding step off. The kernel's centre query
+/// then answers the gap between two endless lines, which is nothing; the shafts are 20 apart.
+#[test]
+fn shafts_a_rounding_step_off_parallel_keep_their_centre_distance() {
+    let k = CatallaxKernel::new();
+    let (pin, side) = shaft(&k);
+    for turn in [STILL, [1e-16, 0.0, 0.0, 1.0], [0.0, 1e-16, 0.0, 1.0], [0.0, 3e-9, 0.0, 1.0]] {
+        let r = read(&k, (at(pin, [0.0; 3], STILL), side), (at(pin, [20.0, 0.0, 0.0], turn), side));
+        let centre = r.centre.unwrap();
+        assert!((centre.value - 20.0).abs() < 1e-6, "{turn:?}: {centre:?} is not 20");
+        assert!((r.distance.value - 12.0).abs() < 1e-6, "{turn:?}: {:?} is not 12", r.distance);
+    }
+}
+
+/// Two parts of 100 sides each. Asking the kernel about both means a model that holds both,
+/// which takes seconds. Their shapes alone settle the pair, so the window never asks.
+#[test]
+fn the_shapes_of_flat_faces_settle_a_pair_without_the_kernel() {
+    let k = CatallaxKernel::new();
+    let prism = |radius: f64, name: &str| {
+        let at = |i: u32| {
+            let turn = f64::from(i % 100) / 100.0 * std::f64::consts::TAU;
+            Point2::new(radius * turn.cos(), radius * turn.sin())
+        };
+        let sides = (0..100).map(|i| Segment::Line { from: at(i), to: at(i + 1) }).collect();
+        let profile = Profile { plane: Plane::XY, outer: Loop(sides), holes: Vec::new() };
+        let sketch = k.create_body_from_profile(&OpTag::new(format!("{name}_sketch")), &profile).unwrap();
+        k.extrude(&OpTag::new(name), sketch.body, &Extrude { distance: 10.0, direction: None }).unwrap().body
+    };
+    let (a, b) = (prism(20.0, "a"), prism(15.0, "b"));
+    let shape = |body, entity, z: f64| k.measured_shape(body, entity, false).unwrap().placed(STILL, [0.0, 0.0, z]);
+    let r = read_pair(&shape(a, flat(&k, a, Vec3::Z), 0.0), &shape(b, flat(&k, b, -Vec3::Z), 17.0), None).unwrap();
+    is(r.distance, 7.0);
+    assert!(!r.is_open(), "{r:?}");
+}

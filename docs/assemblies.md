@@ -1251,8 +1251,8 @@ A view, a list of results and a written file each show documents as they were at
   banner then says what was done, with **Undo update**. An undone update is not made again,
   and what was behind when it was opened waits for the button. **Update after a part changes**
   in the property panel, with nothing selected, turns this off for assemblies.
-- **Files.** A STEP, .glb, robot, parts list or sheet file written while its document is
-  behind is named in the banner. Update brings the document along and writes the file again.
+- **Files.** A STEP, .glb, robot, parts list or sheet file, a picture or a video written while its
+  document is behind is named in the banner. Update brings the document along and writes the file again.
   An update made by itself leaves the file, and the banner goes on naming it.
 
 Saving writes a copy for every definition a live occurrence shows: carried over from the

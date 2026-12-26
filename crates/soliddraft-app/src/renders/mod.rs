@@ -231,12 +231,14 @@ fn job(state: &mut AppState, shot: &Shot, path: &Path) -> Result<Job, String> {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn export(state: &mut AppState, shot: &Shot, path: &Path) -> Result<Exported, String> {
     let mut job = job(state, shot, path)?;
+    writing(state, shot, path);
     let bytes = loop {
         if let Some(bytes) = job.step()? {
             break bytes;
         }
     };
     crate::platform::write_file(path, &bytes)?;
+    crate::behind::wrote(state, path);
     Ok(Exported { path: path.to_owned(), pictures: job.pictures() })
 }
 
@@ -247,9 +249,32 @@ pub fn begin(state: &mut AppState, shot: &Shot, path: PathBuf) -> Result<(), Str
     }
     let ctx = state.script.ctx.clone();
     let work = Work::start(&ctx, job(state, shot, &path)?)?;
+    writing(state, shot, &path);
     state.renders.running = Some(Running { path, done: 0.0, work });
     ctx.request_repaint();
     Ok(())
+}
+
+/// Tells the banners that `path` will show the open document as it is on screen now. Taken again,
+/// it is from the same camera.
+fn writing(state: &mut AppState, shot: &Shot, path: &Path) {
+    use crate::behind::{Again, Shown};
+    let assembly = state.assembly.session.as_ref().filter(|_| state.assembly.is_active());
+    let shown = if assembly.is_some() { Shown::Assembly } else { Shown::Part };
+    let timeline_moves_it = shot.kind == Kind::Clip && assembly.is_some_and(|s| !s.doc.timeline().camera.is_empty());
+    let mut again = shot.clone();
+    if shot.view.is_none() && shot.time.is_none() && !timeline_moves_it {
+        let mut camera = assembly.map_or(&state.viewport, |s| &s.viewport).camera.clone();
+        camera.tick(10.0);
+        again.view = Some(View {
+            target: camera.target.as_dvec3().to_array(),
+            distance: camera.distance.into(),
+            yaw: f64::from(camera.yaw).to_degrees(),
+            pitch: f64::from(camera.pitch).to_degrees().clamp(-90.0, 90.0),
+            orthographic: camera.orthographic,
+        });
+    }
+    crate::behind::writing(state, shown, path, Again::Picture(again));
 }
 
 /// Whether an export is under way.
@@ -273,7 +298,10 @@ pub fn poll(state: &mut AppState) {
     };
     let name = file_name(&running.path);
     match made.and_then(|bytes| crate::platform::write_file(&running.path, &bytes)) {
-        Ok(()) => state.note(format!("Wrote {name}"), NoteKind::Ok),
+        Ok(()) => {
+            state.note(format!("Wrote {name}"), NoteKind::Ok);
+            crate::behind::wrote(state, &running.path);
+        }
         Err(why) => state.note(crate::geometry_message::for_user(&why), NoteKind::Error),
     }
 }

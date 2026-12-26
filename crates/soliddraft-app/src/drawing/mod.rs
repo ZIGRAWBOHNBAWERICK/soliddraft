@@ -2189,7 +2189,7 @@ fn export_sheet(state: &mut AppState, format: export::Format, path: Option<PathB
             };
             s.say(format!("Exported {}{approximate}", path.display()));
             state.note(format!("Exported {}", path.display()), NoteKind::Ok);
-            crate::behind::wrote(state);
+            crate::behind::wrote(state, &path);
         }
         Err(e) => {
             s.say(e.clone());

@@ -88,7 +88,7 @@ enum Saved {
         source: PathBuf,
         result: Result<(PathBuf, Box<StepDocuments>), String>,
     },
-    Exported(Result<StepWritten, String>),
+    Exported(PathBuf, Result<StepWritten, String>),
     /// A scene file's assembly and its import record.
     Scene(Result<(PathBuf, serde_json::Value), String>),
 }
@@ -190,7 +190,7 @@ pub(crate) fn saving_window(ctx: &egui::Context, state: &mut AppState) {
             state.push(crate::state::AppAction::Assembly(crate::assembly::AssemblyAction::Open(path)));
         }
         Ok(Saved::Imported { result: Err(e), .. }) => state.note(e, NoteKind::Error),
-        Ok(Saved::Exported(result)) => export_note(state, result),
+        Ok(Saved::Exported(path, result)) => export_note(state, &path, result),
         Ok(Saved::Scene(Ok((path, record)))) => {
             state.assembly.opened_note = Some(crate::scene_import::note(&record));
             state.push(crate::state::AppAction::Assembly(crate::assembly::AssemblyAction::Open(path)));
@@ -453,7 +453,7 @@ pub(crate) fn export_to(state: &mut AppState, path: PathBuf) -> Result<(), Strin
     {
         crate::behind::writing(state, crate::behind::Shown::Assembly, &path, crate::behind::Again::Step);
         let result = export(state, &path);
-        export_note(state, result);
+        export_note(state, &path, result);
     }
     Ok(())
 }
@@ -469,22 +469,23 @@ fn start_export(ctx: &egui::Context, state: &mut AppState, path: PathBuf) {
         let written = plan.write(&KernelSource::new(kernel), &|done, total, next| {
             job.say(if next.is_empty() { "Writing the file".into() } else { progress(done, total, next) })
         });
-        Saved::Exported(written.and_then(|written| {
+        let written = written.and_then(|written| {
             if !job.commit() {
                 return Err("The export was cancelled".into());
             }
             deliver(written, &path)
-        }))
+        });
+        Saved::Exported(path, written)
     });
 }
 
 /// Says on the status line what an export came to.
-pub(crate) fn export_note(state: &mut AppState, result: Result<StepWritten, String>) {
+pub(crate) fn export_note(state: &mut AppState, path: &Path, result: Result<StepWritten, String>) {
     match result {
         Ok(written) => {
             let kind = if written.notes.is_empty() { NoteKind::Ok } else { NoteKind::Info };
             state.note(exported(&written), kind);
-            crate::behind::wrote(state);
+            crate::behind::wrote(state, path);
         }
         Err(e) => state.note(format!("Export: {e}"), NoteKind::Error),
     }
@@ -559,7 +560,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
             ended.send(job.commit()).unwrap();
-            Saved::Exported(Err("held".into()))
+            Saved::Exported(PathBuf::new(), Err("held".into()))
         });
         app.run_steps(2);
         app.get_by_role_and_label(Role::Button, "Cancel").click();

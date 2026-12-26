@@ -92,7 +92,7 @@ pub(crate) fn export_to(state: &mut AppState, path: &Path) {
             }
             let plain = a.checks.is_empty() && a.notes.is_empty();
             state.note(said, if plain { NoteKind::Ok } else { NoteKind::Info });
-            crate::behind::wrote(state);
+            crate::behind::wrote(state, path);
         }
         Err(e) => state.note(e, NoteKind::Error),
     }

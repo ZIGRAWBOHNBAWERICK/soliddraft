@@ -70,10 +70,10 @@ pub struct State {
     /// documents changes.
     refused: Option<(Shown, Basis, String)>,
     updated: Option<Updated>,
-    /// The files written from an older state, and the one being written, with what it has the
+    /// The files written from an older state, and those being written, each with what it has the
     /// old shape of if it has.
     written: Vec<Written>,
-    writing: Option<(PathBuf, Option<Written>)>,
+    writing: Vec<(PathBuf, Option<Written>)>,
     /// The drawing waits for its assembly to open.
     waiting: Option<Instant>,
     /// The part edited since the assembly last looked at it.
@@ -123,13 +123,14 @@ struct Written {
 }
 
 /// How a file is written again.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum Again {
     Step,
     Glb,
     Robot,
     Bill(BomView),
     Sheet(soliddraft_drawing::export::Format),
+    Picture(crate::renders::Shot),
 }
 
 /// The names as a sentence has them.
@@ -255,14 +256,14 @@ pub fn notice(state: &AppState, shown: Shown) -> Option<Notice> {
         }
     }
     // The assembly's own rule has the files already, before what lies inside it.
-    let files = || written(state, shown).filter(|_| shown == Shown::Drawing);
+    let files = || written(state, shown).filter(|_| matches!(shown, Shown::Drawing | Shown::Part));
     notice.or_else(files).or_else(|| updated(state, shown))
 }
 
 fn part(state: &AppState) -> Option<Notice> {
     let said = state.doc.view_notice()?;
     let (head, detail) = said.split_once(". ").unwrap_or((said.trim_end_matches('.'), ""));
-    let mut notice = behind(Shown::Part, head.to_owned(), detail.to_owned());
+    let mut notice = behind(Shown::Part, head.to_owned(), detail.to_owned() + &so_do_files(state, Shown::Part));
     notice.settling = state.doc.proof_pending();
     // The first that failed is what the others wait for.
     let to_put_right = state.doc.features.iter().find_map(|f| match f.status {
@@ -675,25 +676,27 @@ pub(crate) fn writing(state: &mut AppState, shown: Shown, path: &Path, again: Ag
     let of = match state.drawing.session.as_ref().filter(|_| shown == Shown::Drawing) {
         _ if !own.is_empty() => Some(listed(&own)),
         Some(s) if !s.is_up_to_date() => Some(s.doc.drawing.meta.title.clone()),
+        _ if shown == Shown::Part && state.doc.view_notice().is_some() => Some(state.doc.name.clone()),
         _ => None,
     };
     let old = of.map(|of| Written { shown, path: path.to_owned(), of, again });
-    state.behind.writing = Some((path.to_owned(), old));
+    state.behind.writing.retain(|(at, _)| at != path);
+    state.behind.writing.push((path.to_owned(), old));
 }
 
 /// Called once that file is there.
-pub(crate) fn wrote(state: &mut AppState) {
+pub(crate) fn wrote(state: &mut AppState, path: &Path) {
     let behind = &mut state.behind;
-    if let Some((path, old)) = behind.writing.take() {
+    if let Some(i) = behind.writing.iter().position(|(at, _)| at == path) {
         behind.written.retain(|w| w.path != path);
-        behind.written.extend(old);
+        behind.written.extend(behind.writing.swap_remove(i).1);
     }
 }
 
 /// Writes the file again, now or beside the window. One that has to wait stays in the banner.
 fn write_again(state: &mut AppState, w: Written) {
     let path = w.path.clone();
-    let begun = match w.again {
+    let begun = match &w.again {
         Again::Step => crate::step_assembly::export_to(state, path),
         Again::Glb => crate::assembly_files::blender::begin(state, path, Default::default()),
         Again::Robot => {
@@ -701,13 +704,14 @@ fn write_again(state: &mut AppState, w: Written) {
             Ok(())
         }
         Again::Bill(view) => {
-            crate::assembly_report::export_to(state, &path, view);
+            crate::assembly_report::export_to(state, &path, *view);
             Ok(())
         }
         Again::Sheet(format) => {
-            state.push(AppAction::Drawing(DrawingAction::Export { format, path: Some(path) }));
+            state.push(AppAction::Drawing(DrawingAction::Export { format: *format, path: Some(path) }));
             Ok(())
         }
+        Again::Picture(shot) => crate::renders::begin(state, shot, path),
     };
     if let Err(why) = begun {
         state.behind.written.push(w);

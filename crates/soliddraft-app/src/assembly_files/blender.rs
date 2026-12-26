@@ -252,7 +252,7 @@ fn ended(state: &mut AppState, job: &Job, done: Result<(Glb, String), (String, N
         Err((why, kind)) => (why.clone(), *kind),
     };
     if done.is_ok() {
-        crate::behind::wrote(state);
+        crate::behind::wrote(state, &job.path);
     }
     state.note(said.clone(), kind);
     if let Some(card) = &job.asked.card {

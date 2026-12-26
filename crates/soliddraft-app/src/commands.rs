@@ -1381,6 +1381,10 @@ fn word_score(c: &CommandSpec, word: &str) -> Option<u32> {
     if label == word {
         return Some(100);
     }
+    // The name it has on the command line, whatever its label reads now.
+    if c.id == word {
+        return Some(90);
+    }
     if label.starts_with(word) {
         return Some(80);
     }

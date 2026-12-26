@@ -143,6 +143,7 @@ fn closed_mesh_review_accepts_displays_saves_reopens_and_exports_an_exact_solid(
     app.run_steps(4);
     app.get_by_role_and_label(egui::accesskit::Role::Button, "Accept").click();
     app.run_steps(8);
+    ribbon::render_steps::settle_display(&mut app);
     let doc = &app.state().state.doc;
     assert_eq!(doc.features[0].status, FeatureStatus::Ok);
     let body = doc.display_body().unwrap();

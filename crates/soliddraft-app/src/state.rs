@@ -1577,6 +1577,8 @@ pub struct AppState {
     /// Cancel is asked.
     pub closing: Option<crate::top_bar::Closing>,
     actions: Vec<AppAction>,
+    /// The recent-files writes this session started are on disk when it is gone.
+    _finish_recent: crate::file::FinishRecent,
 }
 
 impl AppState {
@@ -1811,6 +1813,7 @@ impl AppState {
             open_in_new_tab: false,
             closing: None,
             actions: Vec::new(),
+            _finish_recent: crate::file::FinishRecent,
         }
     }
 

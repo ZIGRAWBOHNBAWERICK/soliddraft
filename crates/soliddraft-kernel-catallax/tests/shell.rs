@@ -103,7 +103,7 @@ fn analytic_tray_has_inward_walls_edits_and_exports_without_changing_blank() {
         assert_eq!(walls.len(), 5, "four inner walls and an inner floor");
         let result = k.topology(tray.body).unwrap();
         for wall in walls {
-            let FaceRole::Offset { face } = wall.role else { unreachable!() };
+            let FaceRole::Offset { face, .. } = wall.role else { unreachable!() };
             let source = topology.face(face).unwrap();
             let inner = result.face(wall.face).unwrap();
             assert_eq!(inner.normal, source.normal.map(|n| -n), "inner wall must face the cavity");
@@ -213,7 +213,7 @@ fn bored_tray_edits_preserve_inner_walls_and_export() {
             .record
             .face_roles
             .iter()
-            .filter_map(|face| if let FaceRole::Offset { face } = face.role { Some(face) } else { None })
+            .filter_map(|face| if let FaceRole::Offset { face, .. } = face.role { Some(face) } else { None })
             .collect();
         assert_eq!(inner.len(), 6, "floor, four walls and expanded bore wall");
         if let Some(before) = &names {

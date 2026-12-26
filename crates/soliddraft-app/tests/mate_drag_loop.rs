@@ -75,6 +75,7 @@ fn drag_and_hinge_limit_application_loops() {
             }
             history.push(output);
         }
+        drop(state);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
@@ -155,6 +156,7 @@ fn collision_and_dynamic_clearance_application_loops() {
         assert!(!error, "{result}");
         let doc = &state.assembly.session.as_ref().unwrap().doc;
         assert_eq!(doc.assembly().component(soliddraft_assembly::ComponentId(4)).unwrap().placement.translation.z, z);
+        drop(state);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

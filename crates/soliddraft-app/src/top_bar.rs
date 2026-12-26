@@ -48,6 +48,7 @@ pub const FILE_MENU_COMMANDS: &[&str] = &[
     "export_flat_dxf",
     "assembly_robot_export",
     "assembly_export_step",
+    "assembly_export_glb",
     "assembly_export_urdf",
     "assembly_export_usd",
     "export_render",
@@ -816,6 +817,7 @@ fn file_menu_contents(ui: &mut egui::Ui, st: &mut AppState) {
     } else if st.assembly.is_active() {
         menu_command(ui, st, "assembly_robot_export", "Robot export…");
         menu_command(ui, st, "assembly_export_step", "Export STEP AP242…");
+        menu_command(ui, st, "assembly_export_glb", "Export for Blender…");
         menu_command(ui, st, "assembly_export_urdf", "Export URDF…");
         menu_command(ui, st, "assembly_export_usd", "Export USD…");
         menu_command(ui, st, "export_render", "Export picture or video…");

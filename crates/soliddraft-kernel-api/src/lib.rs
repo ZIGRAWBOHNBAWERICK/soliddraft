@@ -2313,9 +2313,16 @@ pub trait Kernel: Send + Sync {
         self.source_solids(format, source)
     }
 
-    /// Matches every import of one STEP file to a replacement file by complete face
-    /// definitions, so a changed file whose entity numbers alone moved keeps its solids and
-    /// faces. It builds nothing into the part.
+    /// Reads the file of an import that is about to be built, as the import will, and keeps the
+    /// read for it. A build may do less work than the first import of the file could, so the
+    /// caller asks for this before the build's allowance starts.
+    fn read_import(&self, format: ImportFormat, request: &ImportStepRequest<'_>) -> KernelResult<()> {
+        self.source_solids(format, request.source).map(drop)
+    }
+
+    /// Matches every import of one file to a replacement file by complete face definitions, so a
+    /// changed file whose entity numbers alone moved keeps its solids and faces, and a mesh whose
+    /// triangles come in another order its faces. It builds nothing into the part.
     fn replace_import_file(&self, request: &FileReplacementRequest<'_>) -> KernelResult<FileReplacement> {
         let _ = request;
         Err(KernelError::Unsupported("import file replacement".into()))

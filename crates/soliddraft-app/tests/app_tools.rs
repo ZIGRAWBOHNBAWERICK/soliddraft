@@ -875,7 +875,18 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     assert_eq!(seen["camera"]["yaw"], -15.0);
     let camera = &s.state.assembly.session.as_ref().unwrap().viewport.camera;
     assert!((camera.yaw.to_degrees() + 15.0).abs() < 1e-3 && camera.distance == 600.0);
+    // The file for Blender says the same whether a view of the timeline is on screen or not.
+    let shown_file = s.path("shown.glb");
+    s.call("assembly_export_glb", json!({ "path": shown_file }));
     s.call("assembly_timeline", json!({ "action": "end_view" }));
+    let written = s.call("assembly_export_glb", json!({ "path": s.path("rig.glb") }));
+    assert_eq!((written["seconds"].as_f64(), written["camera"].as_str()), (Some(3.0), Some("Camera")), "{written}");
+    let said = written["done"].as_str().unwrap();
+    assert!(said.starts_with("Set the camera and length in Blender."), "{said}");
+    assert!(said.contains("set the end frame to 72 (3 s at 24 frames a second)"), "{said}");
+    assert!(said.contains("View > Cameras > Set Active Object as Camera"), "{said}");
+    let read = |path: &serde_json::Value| std::fs::read(path.as_str().unwrap()).unwrap();
+    assert_eq!(read(&s.path("rig.glb")), read(&shown_file));
     s.call("assembly_delete_explode_step", json!({ "step": step }));
     s.call("assembly_auto_explode", json!({ "distance": 20 }));
     s.call("undo", json!({}));
@@ -1919,42 +1930,41 @@ fn the_live_link_shows_a_simulators_pose_and_leaves_the_assembly_alone() {
     let address = s.state.live_link.as_ref().unwrap().address();
     assert!(address.ip().is_loopback());
 
+    // The simulator sends a line only when the test hands it one, so what the test sees
+    // between two lines is what the first of them left.
+    let (say, said) = channel::<Value>();
     let (told, heard) = channel::<Value>();
-    let (go, gone) = channel::<()>();
     let simulator = std::thread::spawn(move || {
         let stream = TcpStream::connect(address).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let mut writer = stream;
-        let mut ask = |line: Value| {
+        for line in said {
             writeln!(writer, "{line}").unwrap();
             let mut answer = String::new();
             reader.read_line(&mut answer).unwrap();
-            serde_json::from_str::<Value>(&answer).unwrap()
-        };
-        let robot = ask(json!({ "op": "robot" }));
-        let id = robot["joints"].as_array().unwrap().iter().find(|j| j["motion"] == "turning").unwrap()["id"].clone();
-        let id = id.as_str().unwrap().to_owned();
-        told.send(robot).unwrap();
-        told.send(ask(json!({ "op": "move", "joints": { "joint:99~100": 1.0 } }))).unwrap();
-        told.send(ask(json!({ "op": "move", "joints": { id: 1.0 } }))).unwrap();
-        gone.recv().unwrap();
-    });
-    let next = |s: &mut Session| loop {
-        s.state.service_live_link();
-        if let Ok(answer) = heard.recv_timeout(Duration::from_millis(5)) {
-            break answer;
+            told.send(serde_json::from_str::<Value>(&answer).unwrap()).unwrap();
         }
-        assert!(!simulator.is_finished(), "the simulator stopped");
+    });
+    let ask = |s: &mut Session, line: Value| {
+        say.send(line).unwrap();
+        loop {
+            s.state.service_live_link();
+            if let Ok(answer) = heard.recv_timeout(Duration::from_millis(5)) {
+                break answer;
+            }
+            assert!(!simulator.is_finished(), "the simulator stopped");
+        }
     };
-    let robot = next(&mut s);
+    let robot = ask(&mut s, json!({ "op": "robot" }));
     assert_eq!(robot["links"].as_array().unwrap().len(), 3, "{robot}");
     let joint = robot["joints"].as_array().unwrap().iter().find(|j| j["motion"] == "turning").unwrap().clone();
     assert_eq!(joint["position"], json!([0.0]), "{robot}");
-    let refused = next(&mut s);
+    let id = joint["id"].as_str().unwrap().to_owned();
+    let refused = ask(&mut s, json!({ "op": "move", "joints": { "joint:99~100": 1.0 } }));
     assert!(refused["error"].as_str().unwrap().contains("no joint"), "{refused}");
     assert_eq!(places(&s), rest);
-    let moved = next(&mut s);
+    let moved = ask(&mut s, json!({ "op": "move", "joints": { id: 1.0 } }));
     // The link has turned one radian from where the assembly has it.
     let child = joint["child"].as_str().unwrap();
     let link = robot["links"].as_array().unwrap().iter().find(|l| l["id"] == child).unwrap();
@@ -1968,7 +1978,8 @@ fn the_live_link_shows_a_simulators_pose_and_leaves_the_assembly_alone() {
     assert_eq!(written(&mut s), as_built);
     assert_ne!(places(&s), rest, "the pose is still shown");
 
-    go.send(()).unwrap();
+    // Hanging up.
+    drop(say);
     simulator.join().unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while places(&s) != rest {

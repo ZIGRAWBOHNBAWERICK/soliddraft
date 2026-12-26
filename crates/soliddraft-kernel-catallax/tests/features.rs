@@ -78,7 +78,7 @@ fn patterns_and_mirrors_copy_the_body_with_copy_roles() {
     let row = row.unwrap();
     assert!((volume(&k, row.body) - 3000.0).abs() < 1e-6);
     for o in &row.record.face_roles {
-        let FaceRole::Copy { instance, face } = o.role else { panic!("{:?}", o.role) };
+        let FaceRole::Copy { instance, face, .. } = o.role else { panic!("{:?}", o.role) };
         assert!((1..3).contains(&instance) && faces.contains(&face));
     }
     assert_eq!(row.record.face_roles.len(), 12);

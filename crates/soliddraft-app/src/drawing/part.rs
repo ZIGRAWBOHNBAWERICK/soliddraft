@@ -525,6 +525,7 @@ mod hole_callout_tests {
             label: "Top".into(),
             generator: Generator::EndCap,
             ordinal: 0,
+            of: Default::default(),
             fingerprint: FaceFingerprint {
                 surface: SurfaceKind::Plane,
                 normal: Some(Vec3::Z),

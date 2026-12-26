@@ -162,6 +162,7 @@ fn check_fillet_display(source: &str, rail: soliddraft_kernel_api::Vec3, refusal
     let out = call_checked(&mut AppTools { state: &mut state }, "export_step", json!({"path":path}), &caller);
     assert!(!out.is_error, "independent exact STEP: {}", out.content);
     assert!(std::fs::metadata(path).unwrap().len() > 0);
+    drop(state);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

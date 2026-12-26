@@ -2207,6 +2207,12 @@ impl AssemblyDocument {
 
     // ----- exact work -----
 
+    /// The file a definition shows, at the pinned revision.
+    pub fn definition_file(&self, def: DefinitionIndex) -> Result<Vec<u8>, String> {
+        let r = self.refs.get(&def).ok_or("the definition has no reference")?;
+        self.revision_bytes(r)
+    }
+
     /// The mesh reference file a definition shows, at the pinned revision: what an export
     /// reads for the materials and textures the display copy does not carry.
     pub fn mesh_reference(&self, def: DefinitionIndex) -> Result<MeshDocument, String> {

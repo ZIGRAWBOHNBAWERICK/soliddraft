@@ -24,6 +24,10 @@ on:
         description: Also run the Windows tests and packages, which release branches always run
         type: boolean
         default: false
+      macos_tests:
+        description: 'Run only these macOS tests: "package", or "package test-target test-target ..."'
+        type: string
+        default: ''
 
 env:
   CARGO_TERM_COLOR: always
@@ -37,9 +41,11 @@ permissions:
   contents: read
 
 # Superseded main and feature runs cancel. Release branch runs retain their
-# exact-commit evidence even while development continues.
+# exact-commit evidence even while development continues. The nightly run has a
+# group of its own: it is main's daily macOS run, and a run of it takes longer than
+# the time between two pushes, so in the pushes' group it rarely finished.
 concurrency:
-  group: ${{ github.workflow }}-${{ startsWith(github.ref, 'refs/heads/release/') && github.run_id || github.head_ref || github.ref }}${{ inputs.benchmark_boat && '-boat-benchmark' || '' }}${{ inputs.benchmark_linux_only && '-linux-benchmark' || '' }}
+  group: ${{ github.workflow }}-${{ startsWith(github.ref, 'refs/heads/release/') && github.run_id || github.head_ref || github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}${{ inputs.benchmark_boat && '-boat-benchmark' || '' }}${{ inputs.benchmark_linux_only && '-linux-benchmark' || '' }}${{ inputs.macos_tests && '-macos-tests' || '' }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/heads/release/') }}
 
 # Health records expire after 15 minutes. Archive consumers stay on GitHub.
@@ -77,6 +83,7 @@ jobs:
           WINDOWS: ${{ inputs.windows_catch_up }}
           BENCHMARK_LINUX_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.benchmark_linux_only }}
           REFRESH_CATALLAX_VIEWS: ${{ github.event_name == 'workflow_dispatch' && inputs.refresh_catallax_views }}
+          MACOS_TESTS: ${{ inputs.macos_tests }}
         run: |
           mkdir -p "$RUNNER_TEMP/check-selection"
           if [[ "$REFRESH_CATALLAX_VIEWS" != true ]]; then
@@ -90,6 +97,14 @@ jobs:
                   json.dump(result, selection)
           else:
               result = json.load(open(sys.argv[1]))
+          if os.environ.get("MACOS_TESTS"):
+              if os.environ["REFRESH_CATALLAX_VIEWS"] == "true" or os.environ.get("BENCHMARK_LINUX_ONLY") == "true":
+                  sys.exit("Named macOS tests cannot be combined with another kind of manual run")
+              package, *targets = os.environ["MACOS_TESTS"].split()
+              result = {"selected": ["test-macos"], "reasons": {"test-macos": ["manual run of named macOS tests"]},
+                        "work": {"packages": [package], "test_targets": sorted(set(targets)) or None, "scenarios": None}}
+              with open(sys.argv[1], "w") as selection:
+                  json.dump(result, selection)
           if os.environ.get("BENCHMARK_LINUX_ONLY") == "true":
               if os.environ["REFRESH_CATALLAX_VIEWS"] == "true" or os.environ["WINDOWS"] == "true":
                   sys.exit("Linux benchmarking cannot be combined with baseline refresh or Windows catch-up")
@@ -423,6 +438,24 @@ jobs:
           mkdir -p "$out"
           SOLIDDRAFT_PMI_PROOF_DIR="$out" cargo test --locked -p soliddraft-app --test pmi_3d_pdf
           python3 ci/check-pdf3d.py "$out/p1-bracket-3d.pdf" ci/fixtures/pmi/p1-bracket-3d-pdf.json
+      # The files an assembly exports for Blender are opened in the Khronos glTF validator and
+      # in Blender without a window, both pinned by ci/check-blender.py. Blender has to show
+      # every part where place_at has it, by its name and in its colour, with the camera.
+      - uses: ./.github/actions/download
+        with:
+          set: blender-5.2
+      - uses: ./.github/actions/download
+        with:
+          set: gltf-validator
+      - name: Export assemblies for Blender and open them in the Khronos validator and Blender
+        run: |
+          out="$RUNNER_TEMP/bracket-export/blender"
+          tools="$(mktemp -d "$RUNNER_TEMP/blender-tools.XXXXXX")"
+          trap 'rm -rf -- "$tools"' EXIT
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libsm6 libxfixes3 libxi6 libxkbcommon0 libxrender1 libxxf86vm1
+          SOLIDDRAFT_BLENDER_PROOF_DIR="$out" cargo test --locked -p soliddraft-scene --test animation
+          python3 ci/check-blender.py "$tools" "$out"
       # xmllint validates the QIF file against the pinned QIF 3.0 schema, and a script with
       # no QIF library reads each requirement back against the inspection CSV.
       - name: Export the P1 bracket's inspection requirements as QIF and validate them against the QIF 3.0 schema
@@ -885,7 +918,11 @@ jobs:
         with:
           shared-key: wasm-dev
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The function names are over a third of each debug module and no browser check reads
+      # them. Both builds below set the same value, so the second reuses the first's work.
       - run: cargo build -p soliddraft-web --target wasm32-unknown-unknown --locked
+        env:
+          CARGO_PROFILE_DEV_STRIP: symbols
       - name: Install trunk
         uses: ./.github/actions/pinned-tool
         with:
@@ -896,9 +933,19 @@ jobs:
       - uses: ./.github/actions/pinned-tool
         with:
           tool: wasm-opt
+      # Trunk processes the page's module and the worker's at the same time. wasm-bindgen holds
+      # a whole module in memory, up to 10 GB for a debug one, and the runner has 16 GB, so the
+      # two take turns. Trunk uses the wasm-bindgen it finds on PATH.
       - name: Package the browser application
         working-directory: crates/soliddraft-web
-        run: trunk build --locked --dist ../../target/web-dist
+        env:
+          CARGO_PROFILE_DEV_STRIP: symbols
+        run: |
+          turns="$RUNNER_TEMP/wasm-bindgen-turns"
+          mkdir -p "$turns"
+          printf '#!/bin/sh\nexec flock %q %q "$@"\n' "$turns/lock" "$(command -v wasm-bindgen)" > "$turns/wasm-bindgen"
+          chmod +x "$turns/wasm-bindgen"
+          PATH="$turns:$PATH" trunk build --locked --dist ../../target/web-dist
       - uses: actions/upload-artifact@v4
         with:
           name: web-application
@@ -1675,7 +1722,7 @@ jobs:
       windows: ${{ contains(fromJSON(needs.select.outputs.selected), 'package-windows') }}
 
   gate:
-    name: ${{ github.event_name == 'workflow_dispatch' && inputs.refresh_catallax_views && 'Baseline refresh gate' || github.event_name == 'workflow_dispatch' && inputs.benchmark_linux_only && 'Linux benchmark gate' || 'Merge gate' }}
+    name: ${{ github.event_name == 'workflow_dispatch' && inputs.refresh_catallax_views && 'Baseline refresh gate' || github.event_name == 'workflow_dispatch' && inputs.benchmark_linux_only && 'Linux benchmark gate' || github.event_name == 'workflow_dispatch' && inputs.macos_tests && 'Named macOS tests gate' || 'Merge gate' }}
     if: always()
     needs: [select, lint, kernel, step-opencascade, step-nist, build-linux, partition-linux, test-linux, build-macos, test-macos, test-windows, web, msrv, interactive-linux, interactive-macos, application-loop, packaging]
     runs-on: ubuntu-latest

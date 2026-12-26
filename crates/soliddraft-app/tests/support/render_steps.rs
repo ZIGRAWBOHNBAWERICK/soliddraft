@@ -60,6 +60,23 @@ pub fn rendered<'a, R>(app: &mut App<'a>, scope: impl FnOnce(&mut App<'a>) -> R)
     result
 }
 
+/// Steps until the viewport shows the display it ends on. Where the window draws with a
+/// hardware GPU, as on a Mac and not on the software adapters of Linux CI, a new body is
+/// first shown by the GPU mesher, with no CPU triangles, and its checked mesh replaces it a
+/// moment later. A test that reads the mesh, or picks and then acts on the pick, would
+/// race that swap. A preview whose checked mesh was refused stays, and nothing is pending.
+pub fn settle_display(app: &mut App<'_>) {
+    let start = Instant::now();
+    let waiting = |app: &App<'_>| {
+        let doc = &app.state().state.doc;
+        doc.display_quality().pending() && doc.meshes.values().any(|mesh| mesh.is_gpu_preview())
+    };
+    while waiting(app) {
+        assert!(start.elapsed() < HANG_GUARD, "the checked mesh never replaced the GPU preview");
+        app.step();
+    }
+}
+
 /// One step of the UI and one draw of what it painted.
 pub fn gpu_step(app: &mut App<'_>) {
     rendered(app, |app| app.step());
@@ -92,6 +109,7 @@ fn pick_is_current(app: &App<'_>, point: Pos2, floor: u64) -> bool {
 /// Only for a viewport that reads ids. A sketch issues none, and a control over the view
 /// takes the pointer from it, so either would wait out the guard.
 pub fn await_pick(app: &mut App<'_>, point: Pos2) -> usize {
+    settle_display(app);
     rendered(app, |app| {
         app.hover_at(point);
         app.step();

@@ -18,7 +18,7 @@ use soliddraft_document::{ContentHash, DocumentId, Resolution, Resolver, Target,
 use std::path::{Path, PathBuf};
 
 /// What the link was resolved from. The link is refreshed when any of it changed.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 struct LinkKey {
     part: DocumentId,
     mesh_version: u64,

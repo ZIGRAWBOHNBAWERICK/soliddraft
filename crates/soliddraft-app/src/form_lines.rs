@@ -264,11 +264,21 @@ fn mirror_axis(what: &str) -> Value {
 
 /// The shared form of a whole cage.
 fn cage_param() -> Value {
-    json!({
-        "type": "object",
-        "additionalProperties": true,
-        "description": "A whole cage, as part.feature answers one: form, points, point_ids, faces, face_ids, next_id and mirror. Faces are four positions in points, counter-clockwise seen from outside.",
-    })
+    let plane = object(&[
+        ("axis", mirror_axis("The axis the plane is square to")),
+        ("points", pairs("Positions in points of each point and its image")),
+    ]);
+    let mut cage = object(&[
+        ("form", integer("1")),
+        ("points", array(array(string("A decimal number, mm"), "x, y and z"), "The points")),
+        ("point_ids", ids("The lasting number of each point")),
+        ("faces", array(ids("Four positions in points"), "Faces, counter-clockwise seen from outside")),
+        ("face_ids", ids("The lasting number of each face")),
+        ("next_id", integer("The next unused number")),
+        ("mirror", optional(array(plane, "The mirrors kept"))),
+    ]);
+    cage["description"] = "A whole cage, as part.feature answers one".into();
+    cage
 }
 
 /// The `form` verb's parameters.

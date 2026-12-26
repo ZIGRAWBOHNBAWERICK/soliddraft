@@ -703,6 +703,21 @@ fn before_distance_verbs(id: &str, current: &mut Value) {
     }
 }
 
+// The freeform verbs add two lines to the proposal schema.
+fn before_form_verbs(id: &str, current: &mut Value) {
+    if id != "propose" {
+        return;
+    }
+    let variants = current
+        .pointer_mut("/tool/input/properties/commands/items/anyOf")
+        .and_then(Value::as_array_mut)
+        .expect("proposal variants");
+    for (op, required) in [("form", json!(["op"])), ("edit_form", json!(["op", "feature"]))] {
+        let index = variants.iter().position(|v| v["properties"]["op"]["const"] == op).expect(op);
+        assert_eq!(variants.remove(index)["required"], required, "{op}");
+    }
+}
+
 fn before_feature_pattern_source(id: &str, current: &mut Value) {
     fn remove_source(schema: &mut Value) {
         assert_eq!(schema["properties"].as_object_mut().unwrap().remove("source"), Some(json!({"type":"string"})));
@@ -1108,6 +1123,7 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
         before_ridealong_inputs(id, &mut current);
         before_wall_thickness(id, &mut current);
         before_distance_verbs(id, &mut current);
+        before_form_verbs(id, &mut current);
         before_feature_pattern_source(id, &mut current);
         before_draft_pull(id, &mut current);
         before_hole_thread(id, &mut current);

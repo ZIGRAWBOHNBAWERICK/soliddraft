@@ -147,15 +147,15 @@ pub enum HoleType {
 }
 
 impl HoleType {
-    /// Every hole type in UI grid order.
-    pub const ALL: [Self; 8] = [
+    /// Every hole type offered, in UI grid order. A countersink slot is not: no slot can be
+    /// cut with tapered walls at an angle to the axes, and a file that asks for one says so.
+    pub const ALL: [Self; 7] = [
         Self::Counterbore,
         Self::Countersink,
         Self::Simple,
         Self::StraightTap,
         Self::TaperedTap,
         Self::CounterboreSlot,
-        Self::CountersinkSlot,
         Self::Slot,
     ];
 

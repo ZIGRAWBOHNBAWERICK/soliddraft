@@ -7,12 +7,12 @@
 //! - End conditions: Blind, Through All, Up To Next, Up To Vertex, Up To Surface,
 //!   Offset From Surface, Flip direction, Head clearance, Near-side countersink.
 //! - Non-planar face refusal by name.
-//! - Pipe taps and countersink slots.
+//! - Pipe taps, and the refusal of a countersink on a slot.
 //! - Backward-compatible old-file reader for soliddraft-part/2 legacy holes.
 
 use std::sync::Arc;
 
-use soliddraft_kernel_api::{FaceId, HoleDepth, HoleHead, HoleTip, SurfaceKind, Vec3};
+use soliddraft_kernel_api::{FaceId, HoleDepth, HoleTip, SurfaceKind, Vec3};
 use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_model::file::{FORMAT, HOLE_WIZARD_FORMAT};
 use soliddraft_model::hole_wizard::{
@@ -419,10 +419,10 @@ fn a_hole_on_a_curved_face_is_refused_by_name() {
     }
 }
 
-/// A pipe tap drills the straight hole its taper thread is tapped in, and a countersink slot
-/// takes a flat screw head along its run, whichever way it points.
+/// A pipe tap drills the straight hole its taper thread is tapped in. A slot with a
+/// countersink says what to use instead and leaves the part as it was.
 #[test]
-fn pipe_taps_and_countersink_slots_build_and_round_trip() {
+fn pipe_taps_build_and_slot_countersinks_are_refused() {
     let mut d = doc();
     plate(&mut d, 100.0, 60.0, 12.0);
     let top = d.face_ref(face_facing(&d, Vec3::Z, 12.0)).unwrap();
@@ -434,34 +434,26 @@ fn pipe_taps_and_countersink_slots_build_and_round_trip() {
     add(&mut d, FeatureKind::Hole(hole_from_spec(top.clone(), None, vec![P2::new(-35.0, 0.0)], pipe)));
     all_ok(&d);
     let drilled = std::f64::consts::PI * (0.4375 * 25.4 / 2.0_f64).powi(2) * 12.0;
-    let after_pipe = volume(&d);
-    assert!((whole - after_pipe - drilled).abs() < 1e-2, "{} drilled, not {drilled}", whole - after_pipe);
+    let left = volume(&d);
+    assert!((whole - left - drilled).abs() < 1e-2, "{} drilled, not {drilled}", whole - left);
     let callout = d.pmi_rows().into_iter().find(|r| r.feature.is_some()).unwrap().callout();
     assert_eq!(callout, "1/4-18 NPT THRU");
-
-    let mut left = after_pipe;
-    for (at, angle) in [(0.0, 0.0), (30.0, 35.0)] {
-        let mut slot = HoleWizardSpec::new(HoleStandard::Iso, HoleType::CountersinkSlot);
-        slot.size = "M6".into();
-        slot.slot_length = Some(12.0);
-        slot.slot_angle_deg = angle;
-        let values = slot.resolve_defaults();
-        let Some(HoleHead::Countersink { diameter: mouth, angle_deg }) = values.head else { panic!("a countersink") };
-        add(&mut d, FeatureKind::Hole(hole_from_spec(top.clone(), None, vec![P2::new(at, 0.0)], slot)));
-        all_ok(&d);
-        let area = |w: f64| 12.0 * w + std::f64::consts::PI * w * w / 4.0;
-        let (w, tan) = (values.diameter, (angle_deg / 2.0).to_radians().tan());
-        let seat = (mouth - w) / 2.0 / tan;
-        // The area is quadratic in the depth, so Simpson's rule is exact.
-        let cone = seat / 6.0 * (area(mouth) + 4.0 * area((mouth + w) / 2.0) + area(w));
-        let removed = cone + area(w) * (12.0 - seat);
-        let now = volume(&d);
-        assert!((left - now - removed).abs() < 1e-2, "at {angle}\u{b0}: {} removed, not {removed}", left - now);
-        left = now;
-    }
     let reopened = Document::from_bytes(&d.to_bytes().unwrap(), Arc::new(CatallaxKernel::new())).unwrap();
     all_ok(&reopened);
     assert!((volume(&reopened) - left).abs() < 1e-4);
+
+    let mut near = HoleWizardSpec::new(HoleStandard::Iso, HoleType::Slot);
+    near.options.near_side_csk = Some(CountersinkOption { diameter: 12.0, angle_deg: 90.0 });
+    for slot in [HoleWizardSpec::new(HoleStandard::Iso, HoleType::CountersinkSlot), near] {
+        let id = add(&mut d, FeatureKind::Hole(hole_from_spec(top.clone(), None, vec![P2::ZERO], slot)));
+        assert!(
+            matches!(d.status(id), Some(FeatureStatus::Failed(m)) if m.contains("use a counterbore slot")),
+            "{:?}",
+            d.status(id)
+        );
+        assert!((volume(&d) - left).abs() < 1e-4, "the refused slot leaves the part");
+        d.execute(Command::DeleteFeature { id }).unwrap();
+    }
 }
 
 #[test]

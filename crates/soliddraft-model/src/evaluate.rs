@@ -1995,17 +1995,20 @@ impl Document {
                     (0.0, true)
                 }
             };
-            if let Some(HoleHead::Countersink { diameter, angle_deg }) = effective_head
-                && cone_depth(diameter - h.diameter, angle_deg) >= through_depth
-            {
-                return Built::failed(
-                    current,
-                    cannot(
-                        "The countersink is deeper than the slot",
-                        "make the slot deeper or the countersink smaller",
-                    ),
-                );
-            }
+            let cbore = match effective_head {
+                Some(HoleHead::Counterbore { diameter, depth }) => Some((diameter, depth)),
+                // Left out, the slot would look finished without it.
+                Some(HoleHead::Countersink { .. }) => {
+                    return Built::failed(
+                        current,
+                        cannot(
+                            "A slot cannot take a countersink",
+                            "use a counterbore slot or turn the countersink off",
+                        ),
+                    );
+                }
+                None => None,
+            };
             return self.build_slot_cuts(
                 f,
                 body,
@@ -2019,7 +2022,7 @@ impl Document {
                 wizard.slot_angle_deg,
                 through_depth,
                 up_to_next,
-                effective_head,
+                cbore,
             );
         }
 
@@ -2439,17 +2442,17 @@ impl Document {
         points: &[soliddraft_sketch::P2],
         width: f64,
         length: f64,
-        slot_angle_deg: f64,
+        angle_deg: f64,
         depth: f64,
         up_to_next: bool,
-        head: Option<HoleHead>,
+        cbore: Option<(f64, f64)>,
     ) -> Built {
         let mut mine: Option<BodyId> = None;
         let run = (|| -> KernelResult<BodyId> {
             let k = &self.kernel;
             let mut body = target;
             for (i, pt) in points.iter().enumerate() {
-                let profile = stadium_profile(plane, pt.u, pt.v, width, length, slot_angle_deg);
+                let profile = stadium_profile(plane, pt.u, pt.v, width, length, angle_deg);
                 let tag = |step: &str| OpTag::new(format!("{}.slot{i}.{step}", f.id));
                 let tool = if up_to_next {
                     let sheet = k.create_body_from_profile(&tag("profile"), &profile)?;
@@ -2474,28 +2477,8 @@ impl Document {
                 }
                 body = next;
 
-                if let Some(HoleHead::Countersink { diameter: mouth, angle_deg }) = head {
-                    // The cone goes on past the slot's wall, narrower than the slot and short
-                    // of its floor, so that it crosses the wall instead of ending on it.
-                    let seat = cone_depth(mouth - width, angle_deg);
-                    let depth = seat + (0.5 * (depth - seat)).min(cone_depth(0.5 * width, angle_deg));
-                    let profile = stadium_profile(plane, pt.u, pt.v, mouth, length, slot_angle_deg);
-                    let tag = |step: &str| OpTag::new(format!("{}.slot{i}.csk.{step}", f.id));
-                    let sheet = k.create_body_from_profile(&tag("profile"), &profile)?;
-                    let way = if flip { depth } else { -depth };
-                    let tool = k.extrude_tapered(&tag("sweep"), sheet.body, way, angle_deg / 2.0);
-                    let _ = k.release(sheet.body);
-                    let tool = tool?;
-                    let cut = k.boolean(&tag("cut"), BooleanOp::Subtract, body, tool.body);
-                    let _ = k.release(tool.body);
-                    let next = cut?.body;
-                    if let Some(prev) = mine.replace(next) {
-                        let _ = k.release(prev);
-                    }
-                    body = next;
-                }
-                if let Some(HoleHead::Counterbore { diameter: cb_width, depth: cb_depth }) = head {
-                    let cb_profile = stadium_profile(plane, pt.u, pt.v, cb_width, length, slot_angle_deg);
+                if let Some((cb_width, cb_depth)) = cbore {
+                    let cb_profile = stadium_profile(plane, pt.u, pt.v, cb_width, length, angle_deg);
                     let cb_tag = |step: &str| OpTag::new(format!("{}.slot{i}.cb.{step}", f.id));
                     let cb_tool = if !flip {
                         let support = FaceSupport { body: target, face: face_id, offset: 0.0 };
@@ -3504,11 +3487,6 @@ fn through_reach(bbox: &Aabb, origin: Vec3, dir: Vec3) -> f64 {
         })
         .fold(f64::NEG_INFINITY, f64::max);
     if reach <= 1e-9 { 0.0 } else { reach + 1.0 + 0.01 * bbox.diagonal() }
-}
-
-/// How deep a cone of the included angle `angle_deg` goes while it narrows by `by`.
-fn cone_depth(by: f64, angle_deg: f64) -> f64 {
-    by / 2.0 / (angle_deg / 2.0).to_radians().tan()
 }
 
 /// Exact stadium (oblong slot) closed CCW profile centred at `(cu, cv)` on `plane`,

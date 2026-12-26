@@ -131,7 +131,7 @@ fn a_part_says_what_to_do_and_offers_only_what_works() {
             let shown = |app: &App| {
                 let doc = &app.state().state.doc;
                 let kept = |key: u32| doc.view_choice(soliddraft_app::document::ViewItem::Body(key)) != Some(false);
-                doc.display_bodies().into_iter().map(|(key, _)| kept(key)).collect::<Vec<_>>()
+                doc.model().live_bodies().into_iter().map(|(key, _)| kept(key)).collect::<Vec<_>>()
             };
             for (entry, after) in [("Isolate", vec![false, true]), ("Show all bodies", vec![true, true])] {
                 ribbon::render_steps::await_pick(app, post);

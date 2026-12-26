@@ -252,8 +252,8 @@ fn a_line_traced_round_the_part_closes_where_it_began() {
         assert_eq!(s.drawn().count() - before, corners.len(), "{:?}", s.entities);
         assert_eq!(s.status, SolveStatus::FullyDefined);
     };
-    // The block's top, whose corner on the origin ends a chain as the origin always did.
-    trace(&mut app, &[(0.0, 0.0), (50.0, 0.0), (40.0, 30.0), (0.0, 30.0)], 15.0);
+    // The block's top, turning at its corner on the origin.
+    trace(&mut app, &[(40.0, 30.0), (0.0, 30.0), (0.0, 0.0), (50.0, 0.0)], 15.0);
     assert_eq!(session(&app).sketch.regions().unwrap().len(), 1);
     act(&mut app, AppAction::ExitSketch);
     // The wide plate below it, from a plane over both.

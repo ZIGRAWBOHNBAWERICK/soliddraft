@@ -1205,9 +1205,16 @@ fn draw_click(
                     apply_snaps(&mut s.sketch, PointRef::new(id, 1), &snaps, Some(id));
                     solve::solve(&mut s.sketch, None, analyse);
                     commit(s, actions);
-                    // It ends on a point of the drawing. A corner of the part is one to turn at.
-                    let own = |x: &Snap| matches!(x, Snap::Point(r) if !s.sketch.is_attachment(r.entity));
-                    let closed = snaps.iter().any(own);
+                    // It ends on a point of the drawing. The origin and a corner of the part are
+                    // places to turn at, until something drawn has a point there.
+                    let sketch = &s.sketch;
+                    let own = |r: PointRef| {
+                        let at = sketch.point(r);
+                        sketch.drawn().filter(|e| e.id != id).any(|e| {
+                            e.id == r.entity || at.is_some_and(|at| e.points().iter().any(|p| p.dist(at) < 1e-6))
+                        })
+                    };
+                    let closed = snaps.iter().any(|x| matches!(x, Snap::Point(r) if own(*r)));
                     if closed {
                         s.chain_from = None;
                     } else {

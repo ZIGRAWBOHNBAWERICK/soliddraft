@@ -6,6 +6,11 @@
 //! readers: refuse a file that has a required section they do not know (they would
 //! damage it), and drop optional sections they do not know (caches) without a word.
 //!
+//! Every release has kept that rule, but the first ones answer a format newer than theirs with
+//! a list of the numbers they read. So a file of a format they do not read also has a required
+//! section named after its format, with nothing in it ([`Manifest::marked`]): each release that
+//! does not read the format says that the file needs a newer SolidDraft.
+//!
 //! Files written before the envelope have no manifest. [`identify`] still gives them an
 //! identity, derived from their content (see [`DocumentId::legacy`]).
 
@@ -121,9 +126,22 @@ impl Manifest {
         }
     }
 
-    /// Checks that this version can read the file: the envelope's major version, the
-    /// kind, and that every required section is one of `known`.
-    pub fn check(&self, kind: DocKind, known: &[&str]) -> Result<(), EnvelopeError> {
+    /// The manifest with the section that names its format, when its format is one the first
+    /// releases do not read, and without one that names another.
+    pub fn marked(mut self) -> Manifest {
+        let (kind, format) = (self.kind, self.format.clone());
+        let marks = kind.marks(&format);
+        self.sections.retain(|s| kind.version_of(&s.name).is_none() || (marks && s.name == format));
+        if marks && self.sections.iter().all(|s| s.name != format) {
+            self.sections.push(Section::required(&format));
+        }
+        self
+    }
+
+    /// Checks that this version can read the file: the envelope's major version, the kind, a
+    /// format no newer than `newest`, and that every required section is one of `known` or
+    /// names such a format.
+    pub fn check(&self, kind: DocKind, newest: u32, known: &[&str]) -> Result<(), EnvelopeError> {
         if format_major(&self.envelope, "soliddraft-document") != Some(1) {
             return Err(EnvelopeError::Unsupported(format!(
                 "the file's envelope is {}, this version reads {ENVELOPE}",
@@ -133,7 +151,13 @@ impl Manifest {
         if self.kind != kind {
             return Err(EnvelopeError::Unsupported(format!("the file is a {}, not a {kind}", self.kind)));
         }
-        if let Some(s) = self.sections.iter().find(|s| s.required && !known.contains(&s.name.as_str())) {
+        let required = || self.sections.iter().filter(|s| s.required);
+        let newer = |tag: &str| kind.version_of(tag).is_some_and(|version| version > newest);
+        if newer(&self.format) || required().any(|s| newer(&s.name)) {
+            return Err(EnvelopeError::Unsupported("the file needs a newer SolidDraft".into()));
+        }
+        let unknown = |s: &&Section| !known.contains(&s.name.as_str()) && kind.version_of(&s.name).is_none();
+        if let Some(s) = required().find(unknown) {
             return Err(EnvelopeError::Unsupported(format!(
                 "the file needs a newer SolidDraft: it has a required section {} this version does not know",
                 s.name
@@ -178,8 +202,9 @@ impl<'a> Entry<'a> {
 
 /// A document file's bytes: the manifest first, then `entries` in order. Entries carry
 /// a fixed timestamp, so the same content always gives the same bytes. Every entry must
-/// belong to a section the manifest lists.
+/// belong to a section the manifest lists. The manifest is written [marked](Manifest::marked).
 pub fn write_package(manifest: &Manifest, entries: &[Entry<'_>]) -> Result<Vec<u8>, EnvelopeError> {
+    let manifest = &manifest.clone().marked();
     if let Some(e) = entries.iter().find(|e| !manifest.sections.iter().any(|s| s.holds(&e.name))) {
         return Err(EnvelopeError::Unsupported(format!("entry {} is in no section of the manifest", e.name)));
     }
@@ -371,17 +396,46 @@ mod tests {
     #[test]
     fn unknown_required_sections_refuse_and_unknown_optional_ones_do_not() {
         let mut m = manifest();
-        assert!(m.check(DocKind::Part, &["part.json"]).is_ok());
+        assert!(m.check(DocKind::Part, 2, &["part.json"]).is_ok());
         m.sections.push(Section::optional("cache/shiny/"));
-        assert!(m.check(DocKind::Part, &["part.json"]).is_ok());
+        assert!(m.check(DocKind::Part, 2, &["part.json"]).is_ok());
         m.sections.push(Section::required("mates.json"));
-        let err = m.check(DocKind::Part, &["part.json"]).unwrap_err();
+        let err = m.check(DocKind::Part, 2, &["part.json"]).unwrap_err();
         assert!(err.to_string().contains("mates.json"), "{err}");
-        assert!(manifest().check(DocKind::Drawing, &["part.json"]).is_err(), "wrong kind");
+        assert!(manifest().check(DocKind::Drawing, 4, &["part.json"]).is_err(), "wrong kind");
         let mut newer = manifest();
         let major = format_major(ENVELOPE, "soliddraft-document").unwrap();
         newer.envelope = format!("soliddraft-document/{}", major + 1);
-        assert!(newer.check(DocKind::Part, &["part.json"]).is_err(), "newer envelope");
+        assert!(newer.check(DocKind::Part, 2, &["part.json"]).is_err(), "newer envelope");
+    }
+
+    /// What every release does with a required section it does not know, whatever its format is.
+    #[test]
+    fn a_format_the_first_releases_do_not_read_is_a_section_they_do_not_know() {
+        let kinds = [(DocKind::Part, 11), (DocKind::Assembly, 2), (DocKind::Drawing, 3), (DocKind::Mesh, 1)];
+        for (kind, read) in kinds {
+            let entry = kind.truth_entry();
+            let written = |version: u32| {
+                let mut m = Manifest::new(DocumentId::new(), kind, ContentHash::of_bytes(b"x"));
+                m.format = format!("{}/{version}", kind.format().split('/').next().unwrap());
+                m.sections = vec![Section::required(entry)];
+                let bytes = write_package(&m, &[Entry::new(entry, b"{}".as_slice())]).unwrap();
+                Package::from_bytes(&bytes).unwrap().manifest().unwrap().clone()
+            };
+            let names = |m: &Manifest| m.sections.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+            assert_eq!(names(&written(read)), [entry], "{kind}: the same bytes as ever");
+            let new = written(read + 1);
+            assert_eq!(names(&new), [entry, new.format.as_str()], "{kind}");
+            assert!(new.sections[1].required);
+            assert_eq!(new.clone().marked(), new);
+            assert!(new.check(kind, read + 1, &[entry]).is_ok(), "{kind}: a release that reads it");
+            for section in [true, false] {
+                let mut m = new.clone();
+                m.sections.truncate(if section { 2 } else { 1 });
+                let err = m.check(kind, read, &[entry]).unwrap_err().to_string();
+                assert_eq!(err, "the file needs a newer SolidDraft");
+            }
+        }
     }
 
     #[test]

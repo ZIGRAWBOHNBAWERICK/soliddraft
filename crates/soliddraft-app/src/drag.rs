@@ -57,6 +57,8 @@ impl Dimension {
             | FeatureKind::Extrude(_)
             | FeatureKind::Cut(_)
             | FeatureKind::ReferencePlane(_)
+            | FeatureKind::Parting(_)
+            | FeatureKind::Plastic(_)
             | FeatureKind::Sketch(_)
             | FeatureKind::Hole(_)
             | FeatureKind::Thread(_)
@@ -122,7 +124,9 @@ pub fn edit_command(id: FeatureId, kind: FeatureKind) -> Option<Command> {
         FeatureKind::Cut(params) => Command::EditCut { id, params },
         FeatureKind::Fillet(params) => Command::EditFillet { id, params },
         FeatureKind::Chamfer(params) => Command::EditChamfer { id, params },
-        kind @ (FeatureKind::Hole(_)
+        kind @ (FeatureKind::Parting(_)
+        | FeatureKind::Plastic(_)
+        | FeatureKind::Hole(_)
         | FeatureKind::Thread(_)
         | FeatureKind::Pattern(_)
         | FeatureKind::Mirror(_)

@@ -76,6 +76,26 @@ pub enum Role {
     BendDown,
 }
 
+/// The colour of the sheet itself.
+pub const PAPER: [u8; 3] = [255, 255, 255];
+
+impl Role {
+    /// The colour of this role on the paper, as RGB. The canvas, the SVG and PDF writers
+    /// and the thumbnail all read it here, so a sheet looks the same wherever it is
+    /// shown. It follows the paper and knows nothing of the application's theme.
+    pub fn ink(self) -> [u8; 3] {
+        match self {
+            // An annotation that lost a reference.
+            Role::Error => [200, 30, 30],
+            // The canvas's own marks, which no file carries: the ground of a changed
+            // value and the hatch over an out-of-date view.
+            Role::Changed => [0xff, 0xf1, 0xc2],
+            Role::Stale => [0x9a, 0x44, 0x00],
+            _ => [0, 0, 0],
+        }
+    }
+}
+
 /// What an item belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Owner {

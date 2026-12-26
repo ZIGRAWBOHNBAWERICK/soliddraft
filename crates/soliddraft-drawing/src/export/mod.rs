@@ -170,14 +170,6 @@ pub const LAYERS: [&str; 12] = [
     "TEXT",
 ];
 
-/// RGB of a role on paper: red for annotations that lost a reference, black otherwise.
-pub fn colour(role: Role) -> [u8; 3] {
-    match role {
-        Role::Error => [200, 30, 30],
-        _ => [0, 0, 0],
-    }
-}
-
 /// Where a text's baseline starts and its font size: the item's position moved by its
 /// alignment along and across the rotated baseline.
 pub fn baseline(t: &TextItem) -> (Point2, f64) {

@@ -158,7 +158,9 @@ pub fn apply(state: &mut AppState, action: FilesAction) {
         // The desktop's dispatch writes on a thread of its own instead.
         FilesAction::ExportStep => {
             let Some(path) = crate::step_assembly::export_path(state) else { return };
-            crate::step_assembly::export_to(state, path);
+            if let Err(why) = crate::step_assembly::export_to(state, path) {
+                state.note(why, NoteKind::Error);
+            }
         }
     }
 }

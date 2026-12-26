@@ -440,9 +440,12 @@ pub(crate) fn export_in_window(ctx: &egui::Context, state: &mut AppState) {
 }
 
 /// Writes the open assembly to `path` as File > Export STEP does, once the user has named it.
-pub(crate) fn export_to(state: &mut AppState, path: PathBuf) {
+pub(crate) fn export_to(state: &mut AppState, path: PathBuf) -> Result<(), String> {
     #[cfg(not(target_arch = "wasm32"))]
-    if !busy(state) {
+    {
+        if state.step_saving.is_some() {
+            return Err("Wait for the STEP file being written, or cancel it".into());
+        }
         let ctx = state.script.ctx.clone();
         start_export(&ctx, state, path);
     }
@@ -452,6 +455,7 @@ pub(crate) fn export_to(state: &mut AppState, path: PathBuf) {
         let result = export(state, &path);
         export_note(state, result);
     }
+    Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]

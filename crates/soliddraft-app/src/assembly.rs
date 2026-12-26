@@ -1129,7 +1129,10 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
                 show_tab(dock);
             }
         }
-        AssemblyAction::Update => crate::behind::bring(state, Shown::Assembly),
+        AssemblyAction::Update => {
+            let done = crate::behind::update_assembly(state, None);
+            crate::behind::brought(state, Shown::Assembly, done);
+        }
         AssemblyAction::SetAutoUpdate(on) => {
             state.assembly.auto_update = Some(on);
             let mut documents = crate::settings::documents();
@@ -1538,20 +1541,21 @@ fn sub_files(
 }
 
 /// The file of the sub-assembly at `path`, to open it. The browser has none.
-pub(crate) fn file_of(state: &AppState, path: &OccurrencePath) -> Option<PathBuf> {
+pub(crate) fn file_of(state: &AppState, path: &OccurrencePath) -> Result<PathBuf, String> {
+    const GONE: &str = "The sub-assembly is no longer there";
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (state, path);
-        None
+        Err(GONE.replace("is no longer there", "cannot be opened from here. Open its file, update it and save it."))
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let table = state.assembly.session.as_ref()?.doc.table();
-        let mut subs = vec![table.find(path)?];
+        let table = state.assembly.session.as_ref().ok_or(GONE)?.doc.table();
+        let mut subs = vec![table.find(path).ok_or(GONE)?];
         while let Some(parent) = table.parent(subs[0]).filter(|p| *p != OccurrenceIndex::ROOT) {
             subs.insert(0, parent);
         }
-        sub_files(state, &subs).ok()?.pop().map(|(file, _)| file)
+        sub_files(state, &subs)?.pop().map(|(file, _)| file).ok_or_else(|| GONE.into())
     }
 }
 

@@ -1241,8 +1241,8 @@ A view, a list of results and a written file each show documents as they were at
   drawing's sheet, flat patterns included; over a part whose last change is not in the view;
   above results in their panel; and in the robot export, part check and print check windows.
 - **A refusal** replaces the banner's second line, where the button is, until one of the
-  documents changes. A part inside a sub-assembly has **Open** in place of Update, as the
-  sub-assembly must be updated and saved first.
+  documents changes. A part that changed inside a sub-assembly has **Open** in place of
+  Update, as the sub-assembly takes it in first and is saved.
 - **By itself.** An open assembly takes in an edit of the open part once the part is saved.
   A drawing of an assembly follows the open assembly by the drawing's own Auto update. Both
   happen when the view is on screen and the last update or load took under a second. The

@@ -210,6 +210,8 @@ pub enum AppAction {
     Drawing(crate::drawing::DrawingAction),
     /// Brings what is shown up to date with the documents it is made from.
     BringUpToDate(crate::behind::Shown),
+    /// Opens the sub-assembly that holds a changed part, for its own update.
+    OpenSubassembly(crate::behind::Shown, soliddraft_assembly::OccurrencePath),
     /// Undoes the update a banner tells of.
     UndoUpdate(crate::behind::Shown),
     /// Closes the banner's message over what is shown.

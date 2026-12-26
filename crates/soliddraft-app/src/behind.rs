@@ -70,9 +70,10 @@ pub struct State {
     /// documents changes.
     refused: Option<(Shown, Basis, String)>,
     updated: Option<Updated>,
-    /// A file written from an older state, and one being written.
-    written: Option<Written>,
-    writing: Option<Written>,
+    /// The files written from an older state, and the one being written, with what it has the
+    /// old shape of if it has.
+    written: Vec<Written>,
+    writing: Option<(PathBuf, Option<Written>)>,
     /// The drawing waits for its assembly to open.
     waiting: Option<Instant>,
     /// The part edited since the assembly last looked at it.
@@ -129,13 +130,13 @@ pub(crate) enum Again {
     Sheet(soliddraft_drawing::export::Format),
 }
 
-/// The names as a sentence has them, and the verb that goes with them.
-fn listed(names: &[String]) -> (String, &'static str) {
+/// The names as a sentence has them.
+fn listed(names: &[String]) -> String {
     match names {
-        [] => (String::new(), "has"),
-        [one] => (one.clone(), "has"),
-        [a, b] => (format!("{a} and {b}"), "have"),
-        [a, rest @ ..] => (format!("{a} and {} other parts", rest.len()), "have"),
+        [] => String::new(),
+        [one] => one.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [a, rest @ ..] => format!("{a} and {} others", rest.len()),
     }
 }
 
@@ -147,6 +148,30 @@ struct Moved {
     /// One inside a sub-assembly, with that sub-assembly: its own Update takes it in, and then
     /// this assembly's takes in the sub-assembly.
     inside: Option<(String, OccurrencePath)>,
+}
+
+impl Moved {
+    /// What changed of those the assembly places itself. `shows` is what has it as it was, up to
+    /// the verb: "The assembly shows".
+    fn own(&self, shown: Shown, shows: &str) -> Option<Notice> {
+        let (have, them) = match self.own.len() {
+            0 => return None,
+            1 => ("has", "it as it was"),
+            _ => ("have", "them as they were"),
+        };
+        Some(behind(shown, format!("{} {have} changed", listed(&self.own)), format!("{shows} {them}.")))
+    }
+
+    /// What changed inside a sub-assembly: that is opened first, for its own update.
+    fn inside(&self, s: &AssemblySession, shown: Shown, shows: &str) -> Option<Notice> {
+        let (name, holder) = self.inside.as_ref()?;
+        let within = s.doc.table().find(holder).map(|r| s.doc.store().get(s.doc.table().definition(r)));
+        let within = within.map_or("a sub-assembly", |d| d.label.as_str());
+        let detail = format!("{shows} it as it was. It is in {within}: open that, update it and save it.");
+        let mut notice = behind(shown, format!("{name} has changed"), detail);
+        notice.buttons = vec![("Open", AppAction::OpenSubassembly(shown, holder.clone()))];
+        Some(notice)
+    }
 }
 
 fn moved(s: &AssemblySession) -> Moved {
@@ -219,7 +244,9 @@ pub fn notice(state: &AppState, shown: Shown) -> Option<Notice> {
             }
         }
     }
-    notice.or_else(|| written(state, shown)).or_else(|| updated(state, shown))
+    // The assembly's own rule has the files already, before what lies inside it.
+    let files = || written(state, shown).filter(|_| shown == Shown::Drawing);
+    notice.or_else(files).or_else(|| updated(state, shown))
 }
 
 fn part(state: &AppState) -> Option<Notice> {
@@ -244,28 +271,14 @@ fn part(state: &AppState) -> Option<Notice> {
 }
 
 fn assembly(state: &AppState) -> Option<Notice> {
+    const SHOWS: &str = "The assembly shows";
     let s = state.assembly.session.as_ref()?;
     let moved = moved(s);
-    let file = state.behind.written.as_ref().filter(|w| w.shown == Shown::Assembly).map(|w| file_name(&w.path));
-    if !moved.own.is_empty() {
-        let (names, have) = listed(&moved.own);
-        let them = if moved.own.len() == 1 { "it as it was" } else { "them as they were" };
-        let detail = match file {
-            Some(file) => format!("The assembly shows {them}, and so does {file}."),
-            None => format!("The assembly shows {them}."),
-        };
-        return Some(behind(Shown::Assembly, format!("{names} {have} changed"), detail));
+    let mut notice = moved.own(Shown::Assembly, SHOWS);
+    if let Some(notice) = &mut notice {
+        notice.detail.push_str(&so_do_files(state, Shown::Assembly));
     }
-    let (name, holder) = moved.inside?;
-    let within = s.doc.table().find(&holder).map(|r| s.doc.store().get(s.doc.table().definition(r)).label.clone());
-    let within = within.unwrap_or_default();
-    let detail = format!("It is in {within}. Open {within}, update it and save it, then come back.");
-    let mut notice = behind(Shown::Assembly, format!("{name} has changed"), detail);
-    notice.buttons = match crate::assembly::file_of(state, &holder) {
-        Some(path) => vec![("Open", AppAction::Assembly(AssemblyAction::Open(path)))],
-        None => Vec::new(),
-    };
-    Some(notice)
+    notice.or_else(|| written(state, Shown::Assembly)).or_else(|| moved.inside(s, Shown::Assembly, SHOWS))
 }
 
 fn drawing(state: &AppState) -> Option<Notice> {
@@ -283,13 +296,12 @@ fn drawing(state: &AppState) -> Option<Notice> {
         notice.buttons.clear();
         return Some(notice);
     }
-    let moved = if draws_open_assembly(state) { moved_in(state).own } else { Vec::new() };
+    let shows = format!("The drawing and {part} show");
+    let drawn = state.assembly.session.as_ref().filter(|_| draws_open_assembly(state));
+    let moved = drawn.map(moved).unwrap_or_default();
     let old = s.doc.is_stale() || matches!(s.link_state(), LinkState::Newer { .. });
-    let mut notice = if !moved.is_empty() {
-        let (names, have) = listed(&moved);
-        let them = if moved.len() == 1 { "it as it was" } else { "them as they were" };
-        let detail = format!("The drawing and {part} show {them}.");
-        behind(Shown::Drawing, format!("{names} {have} changed"), detail)
+    let mut notice = if let Some(own) = moved.own(Shown::Drawing, &shows) {
+        own
     } else if old {
         behind(Shown::Drawing, format!("{part} has changed"), "The drawing shows it as it was.".into())
     } else if let Some(did) = drawing_updated(state) {
@@ -297,12 +309,10 @@ fn drawing(state: &AppState) -> Option<Notice> {
     } else if !s.is_up_to_date() {
         behind(Shown::Drawing, "The drawing is out of date".into(), "Some of its views could not be updated.".into())
     } else {
-        return None;
+        return drawn.and_then(|s| moved.inside(s, Shown::Drawing, &shows));
     };
     notice.settling = state.doc.proof_pending() && crate::drawing::part_is_model(state);
-    if let Some(w) = state.behind.written.as_ref().filter(|w| w.shown == Shown::Drawing) {
-        notice.detail.push_str(&format!(" So does {}.", file_name(&w.path)));
-    }
+    notice.detail.push_str(&so_do_files(state, Shown::Drawing));
     Some(notice)
 }
 
@@ -367,28 +377,40 @@ fn results(state: &AppState, shown: Shown) -> Option<Notice> {
         // The bill is read again whenever the assembly changes.
         _ => Some(false),
     }?;
-    let moved = moved(s).own;
-    let these = if shown == Shown::Bill { "This list is" } else { "These results are" };
-    if !moved.is_empty() {
-        let (names, have) = listed(&moved);
-        let them = if moved.len() == 1 { "it as it was" } else { "them as they were" };
-        return Some(behind(shown, format!("{names} {have} changed"), format!("{these} of {them}.")));
-    }
-    old.then(|| {
+    let moved = moved(s);
+    let these = if shown == Shown::Bill { "This list is of" } else { "These results are of" };
+    let changed = || {
         let what = if shown == Shown::Motion { "motion" } else { "assembly" };
-        behind(shown, format!("The {what} has changed"), format!("{these} of it as it was."))
-    })
+        old.then(|| behind(shown, format!("The {what} has changed"), format!("{these} it as it was.")))
+    };
+    moved.own(shown, these).or_else(changed).or_else(|| moved.inside(s, shown, these))
 }
 
 fn file_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// A file that still has the old shape once its document has the new one.
+/// The files written from `shown` that have an older shape, as a sentence has them.
+fn old_files(state: &AppState, shown: Shown) -> Vec<String> {
+    state.behind.written.iter().filter(|w| w.shown == shown).map(|w| file_name(&w.path)).collect()
+}
+
+fn so_do_files(state: &AppState, shown: Shown) -> String {
+    let files = old_files(state, shown);
+    match files.len() {
+        0 => String::new(),
+        1 => format!(" So does {}.", files[0]),
+        _ => format!(" So do {}.", listed(&files)),
+    }
+}
+
+/// Files that still have the old shape once their document has the new one.
 fn written(state: &AppState, shown: Shown) -> Option<Notice> {
-    let w = state.behind.written.as_ref().filter(|w| w.shown == shown)?;
-    let head = format!("{} has {} as it was", file_name(&w.path), w.of);
-    let mut notice = behind(shown, head, "Update writes the file again.".into());
+    let of = &state.behind.written.iter().find(|w| w.shown == shown)?.of;
+    let files = old_files(state, shown);
+    let (have, again) = if files.len() == 1 { ("has", "the file") } else { ("have", "the files") };
+    let head = format!("{} {have} {of} as it was", listed(&files));
+    let mut notice = behind(shown, head, format!("Update writes {again} again."));
     notice.close = Some(AppAction::CloseNotice(shown));
     Some(notice)
 }
@@ -463,7 +485,7 @@ pub fn undo_update(state: &mut AppState, shown: Shown) {
 pub fn close(state: &mut AppState, shown: Shown) {
     let behind = &mut state.behind;
     behind.updated.take_if(|u| u.shown == shown);
-    behind.written.take_if(|w| w.shown == shown);
+    behind.written.retain(|w| w.shown != shown);
 }
 
 /// Brings `shown` up to date, with everything it is made from: what the banner's button does,
@@ -479,7 +501,7 @@ pub fn bring(state: &mut AppState, shown: Shown) {
 
 /// [`bring`]'s steps. `false` when the last goes on beside the window and calls [`brought`].
 fn through(state: &mut AppState, shown: Shown) -> Result<bool, String> {
-    if shown == Shown::Assembly || (shown.is_of_assembly(state) && !moved_in(state).own.is_empty()) {
+    if shown.is_of_assembly(state) && !moved_in(state).own.is_empty() {
         update_assembly(state, None)?;
     }
     let ctx = state.script.ctx.clone();
@@ -521,8 +543,24 @@ pub(crate) fn brought(state: &mut AppState, shown: Shown, done: Result<(), Strin
         return state.note(why, NoteKind::Error);
     }
     state.behind.refused = None;
-    if let Some(w) = state.behind.written.take_if(|w| w.shown == shown) {
-        write_again(state, w);
+    let (again, rest) = std::mem::take(&mut state.behind.written).into_iter().partition(|w| w.shown == shown);
+    state.behind.written = rest;
+    for file in again {
+        write_again(state, file);
+    }
+}
+
+/// Opens the sub-assembly at `path` for its own update.
+pub fn open_subassembly(state: &mut AppState, shown: Shown, path: &OccurrencePath) {
+    // It opens in place of the assembly.
+    let open = state.assembly.session.as_ref().filter(|s| s.doc.is_dirty()).map(|s| s.doc.assembly().name.clone());
+    let file = match open {
+        Some(name) => Err(format!("Save {name} first: the sub-assembly opens in its place")),
+        None => crate::assembly::file_of(state, path),
+    };
+    match file {
+        Ok(file) => state.push(AppAction::Open(Some(file))),
+        Err(why) => brought(state, shown, Err(why)),
     }
 }
 
@@ -533,8 +571,8 @@ pub(crate) fn update_assembly(state: &mut AppState, only: Option<&[DocumentId]>)
             let changed = |s: &&soliddraft_assembly::SourceReport| s.status == soliddraft_assembly::RefChange::Updated;
             let names: Vec<String> = report.sources.iter().filter(changed).map(|s| s.label.clone()).collect();
             let head = match listed(&names) {
-                (names, _) if !names.is_empty() => format!("Updated to the changed {names}"),
-                _ => "Everything is up to date".to_owned(),
+                names if names.is_empty() => "Everything is up to date".to_owned(),
+                names => format!("Updated to the changed {names}"),
             };
             state.note(crate::assembly::with_notes(head.clone(), &report.notes), NoteKind::Ok);
             state.behind.updated = (!names.is_empty()).then(|| Updated {
@@ -569,37 +607,45 @@ pub(crate) fn drew(state: &mut AppState, detail: String) {
 pub(crate) fn writing(state: &mut AppState, shown: Shown, path: &Path, again: Again) {
     let own = if shown.is_of_assembly(state) { moved_in(state).own } else { Vec::new() };
     let of = match state.drawing.session.as_ref().filter(|_| shown == Shown::Drawing) {
-        _ if !own.is_empty() => Some(listed(&own).0),
+        _ if !own.is_empty() => Some(listed(&own)),
         Some(s) if !s.is_up_to_date() => Some(s.doc.drawing.meta.title.clone()),
         _ => None,
     };
-    state.behind.writing = of.map(|of| Written { shown, path: path.to_owned(), of, again });
+    let old = of.map(|of| Written { shown, path: path.to_owned(), of, again });
+    state.behind.writing = Some((path.to_owned(), old));
 }
 
 /// Called once that file is there.
 pub(crate) fn wrote(state: &mut AppState) {
-    if let Some(w) = state.behind.writing.take() {
-        state.behind.written = Some(w);
-    } else {
-        // The file named before may be the one just written afresh; either way it is said no more.
-        state.behind.written = None;
+    let behind = &mut state.behind;
+    if let Some((path, old)) = behind.writing.take() {
+        behind.written.retain(|w| w.path != path);
+        behind.written.extend(old);
     }
 }
 
+/// Writes the file again, now or beside the window. One that has to wait stays in the banner.
 fn write_again(state: &mut AppState, w: Written) {
-    let path = w.path;
-    match w.again {
+    let path = w.path.clone();
+    let begun = match w.again {
         Again::Step => crate::step_assembly::export_to(state, path),
-        Again::Glb => {
-            if let Err(why) = crate::assembly_files::blender::begin(state, path, Default::default()) {
-                state.note(why, NoteKind::Error);
-            }
+        Again::Glb => crate::assembly_files::blender::begin(state, path, Default::default()),
+        Again::Robot => {
+            crate::assembly_files::robot::export_to(state, &path);
+            Ok(())
         }
-        Again::Robot => crate::assembly_files::robot::export_to(state, &path),
-        Again::Bill(view) => crate::assembly_report::export_to(state, &path, view),
+        Again::Bill(view) => {
+            crate::assembly_report::export_to(state, &path, view);
+            Ok(())
+        }
         Again::Sheet(format) => {
             state.push(AppAction::Drawing(DrawingAction::Export { format, path: Some(path) }));
+            Ok(())
         }
+    };
+    if let Err(why) = begun {
+        state.behind.written.push(w);
+        state.note(why, NoteKind::Error);
     }
 }
 
@@ -737,7 +783,7 @@ mod tests {
         crate::assembly_files::robot::export_to(&mut state, &robot);
         let old = std::fs::metadata(&robot).unwrap().modified().unwrap();
         let said = |state: &AppState| notice(state, Shown::Assembly).map(|n| n.text()).unwrap_or_default();
-        assert_eq!(said(&state), "block has changed. The assembly shows it as it was, and so does rig.urdf.");
+        assert_eq!(said(&state), "block has changed. The assembly shows it as it was. So does rig.urdf.");
 
         // Updated another way, the file is still the old one.
         update_assembly(&mut state, None).unwrap();

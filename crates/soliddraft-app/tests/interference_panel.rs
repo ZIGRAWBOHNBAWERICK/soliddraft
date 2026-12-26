@@ -11,8 +11,10 @@ use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::assembly::{AssemblyAction, AssemblySession};
 use soliddraft_app::interference::Mode;
 use soliddraft_app::state::{AppAction, AppState};
+use soliddraft_assembly::{MotionAnswer, MotionHost, MotionReply, MotionTask};
 use soliddraft_assistant::Caller;
 use soliddraft_assistant::tools::call_checked;
+use soliddraft_kernel_api::Interrupt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -223,6 +225,41 @@ fn check_interference_and_clearance_from_the_panel() {
     }
     settle(&mut h);
     assert!(has(&h, "The assembly changed since this check"), "{:?}", texts(&h));
+
+    // A long check leaves the window free: it says how far it is, and Cancel stops it.
+    let long = std::sync::Arc::new(Long::default());
+    {
+        let state = &mut h.state_mut().state.assembly;
+        state.session.as_mut().unwrap().doc.set_motion_host(long.clone());
+        state.interference.mode = Mode::Interference;
+    }
+    button(&mut h, "Check");
+    h.run_steps(4);
+    let (send, wanted) = long.0.lock().unwrap().pop().expect("the check began");
+    let progress = json!({ "checking": { "stage": "comparing", "done": 4, "of": 66 } });
+    send.send(Ok(serde_json::from_value(progress).unwrap())).unwrap();
+    h.run_steps(4);
+    assert!(has(&h, "Comparing pair 5 of 66"), "{:?}", texts(&h));
+    snapshot(&mut h, "4-progress");
+    assert!(!wanted.stopped());
+    button(&mut h, "Cancel check");
+    h.run_steps(4);
+    assert!(wanted.stopped() && !session(&h).doc.check_pending());
+    assert!(!has(&h, "Comparing pair"), "{:?}", texts(&h));
+}
+
+type Began = (std::sync::mpsc::Sender<Result<MotionAnswer, String>>, Interrupt);
+
+/// Runs no check: the test says what it tells.
+#[derive(Default)]
+struct Long(std::sync::Mutex<Vec<Began>>);
+
+impl MotionHost for Long {
+    fn start(&self, _: std::sync::Arc<Vec<u8>>, _: MotionTask, wanted: &Interrupt) -> MotionReply {
+        let (send, reply) = std::sync::mpsc::channel();
+        self.0.lock().unwrap().push((send, wanted.clone()));
+        reply
+    }
 }
 
 #[test]

@@ -129,9 +129,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             }
         });
         if let Some(crate::state::EditorParams::Form(form)) = state.editor.as_mut().map(|e| &mut e.params) {
-            egui::ScrollArea::vertical().id_salt("freeform panel").auto_shrink([false, false]).show(ui, |ui| {
-                crate::form::panel(ui, form, &**state.doc.kernel());
-            });
+            let above = ui.cursor().top() - drawn.top();
+            let area = egui::ScrollArea::vertical().id_salt("freeform panel").auto_shrink([false, false]);
+            let shown = area.show(ui, |ui| crate::form::panel(ui, form, &**state.doc.kernel()));
+            let needed = above + shown.content_size.y + 16.0;
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(NEEDED), needed));
             return;
         }
         let above = ui.cursor().top() - drawn.top();

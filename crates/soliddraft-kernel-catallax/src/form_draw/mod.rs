@@ -5,4 +5,4 @@ mod faces;
 mod refine;
 
 pub use cage::{CageFault, CageMirror, FormCage};
-pub use faces::FormLayout;
+pub use faces::{FormFace, FormLayout};

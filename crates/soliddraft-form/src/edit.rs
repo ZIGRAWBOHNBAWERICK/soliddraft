@@ -255,8 +255,8 @@ impl Cage {
             let cross = [k[1] * v[2] - k[2] * v[1], k[2] * v[0] - k[0] * v[2], k[0] * v[1] - k[1] * v[0]];
             let (sin, cos) = angle.sin_cos();
             let mut new = point;
-            for i in 0..3 {
-                new[i] = Num::round(middle[i] + v[i] * cos + cross[i] * sin + k[i] * dot * (1.0 - cos))?;
+            for (i, value) in new.iter_mut().enumerate() {
+                *value = Num::round(middle[i] + v[i] * cos + cross[i] * sin + k[i] * dot * (1.0 - cos))?;
             }
             Some(new)
         })

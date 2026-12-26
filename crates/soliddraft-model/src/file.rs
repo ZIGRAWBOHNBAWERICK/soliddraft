@@ -160,8 +160,8 @@ pub const PLASTIC_FORMAT: &str = "soliddraft-part/21";
 const PLASTIC_VERSION: u32 = 21;
 /// Parts with a freeform solid require this version, which also reads everything before it.
 /// An older reader does not know a cage.
-pub const FORM_FORMAT: &str = "soliddraft-part/22";
-const FORM_VERSION: u32 = 22;
+pub const FORM_FORMAT: &str = "soliddraft-part/23";
+const FORM_VERSION: u32 = 23;
 /// Development builds wrote extrusion options, the first part options or Hole Wizard
 /// features under this tag. All still open: each is read by what it holds.
 const EARLY_OPTIONS_FORMAT: &str = "soliddraft-part/4";
@@ -361,9 +361,9 @@ impl Document {
         let holds = |needs: fn(&[Feature]) -> bool| {
             needs(&self.features) || unsaid_edits.iter().any(|edit| needs(&edit.before.features))
         };
-        let format = if holds(uses_forms) {
-            FORM_FORMAT
-        } else if holds(crate::sketch_links::needs_format) {
+        let forms = holds(uses_forms);
+        // What the features need, apart from the two newest formats, which are asked below.
+        let older = if holds(crate::sketch_links::needs_format) {
             PART_RELATIONS_FORMAT
         } else if holds(uses_thread_marks) {
             THREAD_MARK_FORMAT
@@ -400,7 +400,7 @@ impl Document {
             FORMAT
         };
         let mut recipe = Recipe {
-            format: format.into(),
+            format: String::new(),
             name: self.name.clone(),
             units: Units::Mm,
             features: self.features.clone(),
@@ -421,10 +421,16 @@ impl Document {
             script: self.filed_script(),
             unsaid_edits,
         };
-        // A freeform shape already asks for a later format, which reads the plastic tools too.
-        if recipe.format != FORM_FORMAT && recipe.names_plastic() {
-            recipe.format = PLASTIC_FORMAT.into();
+        // The one place the tag is chosen: the newest format any of the content needs, newest
+        // first. A newer format reads everything an older one holds.
+        recipe.format = if forms {
+            FORM_FORMAT
+        } else if recipe.names_plastic() {
+            PLASTIC_FORMAT
+        } else {
+            older
         }
+        .into();
         recipe
     }
 

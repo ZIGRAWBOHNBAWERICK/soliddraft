@@ -110,6 +110,12 @@ fn a_script_makes_a_ring_and_sets_its_size() {
     assert!(matches!(doc.features[0].kind, FeatureKind::Form(_)), "{report}");
     let bounds = doc.kernel().topology(doc.display_body().unwrap()).unwrap().bbox;
     assert!((bounds.max.z - bounds.min.z - 16.0).abs() < 1e-6, "{bounds:?}");
+
+    // A tool whose names came with an older format leaves the part at the freeform one.
+    call(&mut doc, "parting_plane", json!({}));
+    assert_eq!(doc.model().truth()["format"], soliddraft_model::file::FORM_FORMAT);
+    let bytes = doc.model().to_bytes().unwrap();
+    soliddraft_model::Document::from_bytes(&bytes, soliddraft_app::startup::kernel()).unwrap();
 }
 
 /// The six planned parts' cages, which the cage lane's tests keep, build, save and reopen.

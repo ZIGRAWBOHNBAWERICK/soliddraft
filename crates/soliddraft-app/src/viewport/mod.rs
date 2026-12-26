@@ -611,7 +611,8 @@ impl ViewportState {
             }
             None => (doc.mesh_version, shown),
         };
-        input.display = doc.display_state().map_or(self.display, |state| state.mode);
+        let display = doc.display_state().map_or(self.display, |state| state.mode);
+        input.display = display;
         input.hover_id = hover_id;
         input.selected_id = selected_id;
         input.selected_feature = selected_feature;
@@ -676,6 +677,11 @@ impl ViewportState {
             if self.router.dragging() {
                 session.selection_box = None;
             }
+            session.part.shown = crate::sketcher::part::Shown {
+                part: visible.body,
+                hidden: hidden.iter().chain(&visible.hidden_bodies).copied().collect(),
+                through: self.section_active || display == DisplayMode::Wireframe,
+            };
             let spacing = Spacing::for_scale(self.camera.mm_per_point(rect.height()), &self.grid_style);
             events.actions = crate::sketcher::run(
                 ui,
@@ -808,6 +814,7 @@ impl ViewportState {
         self.paint_view_cube(ui, rect, &mut events);
         // An open sketch has its own status line; the model hint would be wrong there.
         self.paint_pills(ui, rect, hover_label.or((!sketching).then_some(MODEL_HINT)), display);
+        paint_view_notice(ui, rect, doc);
         let measurement = if self.graphics.quick_measurement && !sketching && !self.section_active {
             self.hover.and_then(|picked| pick_filter.selection(pick::selection(doc, picked))).and_then(|selection| {
                 match selection {
@@ -1623,6 +1630,39 @@ impl ViewportState {
         painter.rect(r, CornerRadius::same(99), theme::hud_bg(), Stroke::new(1.0, theme::line()), StrokeKind::Inside);
         painter.galley(r.center() - galley.size() / 2.0, galley, color);
     }
+}
+
+/// How long a build may take before the view says it still shows the part before the change.
+const NOTICE_DELAY: f64 = 0.7;
+
+/// Says at the top of the view that it does not show the part as the tree has it, and why.
+fn paint_view_notice(ui: &mut egui::Ui, rect: Rect, doc: &Document) {
+    let id = ui.id().with("view notice");
+    let Some(text) = doc.view_notice() else {
+        ui.data_mut(|d| d.remove::<f64>(id));
+        return;
+    };
+    if doc.proof_pending() {
+        let now = ui.input(|i| i.time);
+        let since = ui.data_mut(|d| *d.get_temp_mut_or(id, now));
+        if now - since < NOTICE_DELAY {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(NOTICE_DELAY - (now - since)));
+            return;
+        }
+    }
+    let painter = ui.painter().with_clip_rect(rect);
+    let room = (rect.width() - 260.0).max(180.0);
+    let galley = painter.layout(text.clone(), theme::font_semibold(12.0), theme::ink(), room);
+    let icon = 22.0;
+    let size = galley.size() + vec2(24.0 + icon, 14.0);
+    let r = Rect::from_min_size(pos2(rect.center().x - size.x / 2.0, rect.top() + 12.0), size);
+    let line = Stroke::new(1.0, theme::warn().gamma_multiply(0.5));
+    painter.rect(r, CornerRadius::same(8), theme::warn_soft(), line, StrokeKind::Inside);
+    let mark = Rect::from_center_size(pos2(r.left() + 19.0, r.center().y), vec2(14.0, 14.0));
+    crate::icons::paint(&painter, crate::icons::Icon::Warning, mark, theme::warn());
+    painter.galley(pos2(r.left() + 12.0 + icon, r.center().y - galley.size().y / 2.0), galley, theme::ink());
+    let response = ui.interact(r, id, Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &text));
 }
 
 /// What the right-hand pill says in a part with nothing under the pointer.

@@ -255,7 +255,7 @@ fn the_agreed_housing_follows_its_draft_and_wall_and_passes_the_check() {
     let kernel = || Arc::new(CatallaxKernel::new());
     let refused = Document::from_part_json(&json.replace(PLASTIC_FORMAT, "soliddraft-part/19"), kernel());
     let refused = refused.err().unwrap().to_string();
-    assert!(refused.contains("require soliddraft-part/20"), "{refused}");
+    assert!(refused.contains("require soliddraft-part/21"), "{refused}");
     let again = Document::from_bytes(&doc.to_bytes().unwrap(), kernel()).unwrap();
     assert_eq!(again.part_json(), json);
     assert_volume(&again, housing_volume(1.0, 1.2));

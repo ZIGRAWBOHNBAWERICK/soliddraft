@@ -796,6 +796,17 @@ impl Document {
         self.built_index(id).and_then(|i| self.built[i].sketch.as_ref())
     }
 
+    /// A sketch as it lies on the part now: what follows the part, and what hangs on that, are
+    /// where the last rebuild placed them, which the saved definition does not say. Whatever
+    /// builds from a sketch's curves or points reads this.
+    pub(crate) fn placed_sketch(&self, id: FeatureId) -> Option<&Sketch> {
+        let linked = self.built_sketch(id).and_then(|built| built.linked.as_ref());
+        linked.or_else(|| match &self.feature(id)?.kind {
+            FeatureKind::Sketch(s) => Some(&s.sketch),
+            _ => None,
+        })
+    }
+
     /// The names a feature defined for the faces it generated in the last rebuild.
     pub fn generated_faces(&self, id: FeatureId) -> &[NamedFace] {
         self.built_index(id).map(|i| self.built[i].names.as_slice()).unwrap_or(&[])
@@ -1018,9 +1029,7 @@ impl Document {
         for f in &around {
             faces.push(self.face_ref(*f)?);
         }
-        let others =
-            t.vertices.iter().filter(|v| v.id != vertex && around.iter().all(|f| vertex_faces(&t, v.id).contains(f)));
-        if others.count() > 0 {
+        if vertices_on(&t, &around).any(|v| v != vertex) {
             return Err(NamingError::NotUnique(vertex.to_string(), "another vertex touches the same faces".into()));
         }
         let label = faces.iter().map(|f| f.label.clone()).collect::<Vec<_>>().join(" ∩ ");
@@ -1036,15 +1045,7 @@ impl Document {
         for f in &r.faces {
             faces.push(self.resolve_face(f, body)?);
         }
-        let found: Vec<VertexId> = t
-            .vertices
-            .iter()
-            .filter(|v| {
-                let around = vertex_faces(&t, v.id);
-                faces.iter().all(|f| around.contains(f))
-            })
-            .map(|v| v.id)
-            .collect();
+        let found: Vec<VertexId> = vertices_on(&t, &faces).collect();
         let (reason, what) = match found[..] {
             [one] => return Ok(one),
             [] => (RepairReason::Missing, "no vertex"),
@@ -1266,22 +1267,17 @@ impl Document {
     /// The sketch an extrusion sweeps (a sketch feature's, or its built-in shape's), or
     /// a sketch feature's own.
     fn profile_sketch(&self, id: FeatureId) -> Option<Sketch> {
-        match &self.feature(id)?.kind {
-            FeatureKind::Sketch(s) => Some(s.sketch.clone()),
+        let sketch = match &self.feature(id)?.kind {
+            FeatureKind::Sketch(_) => id,
             FeatureKind::Sweep(crate::SweepFeature { sketch, .. })
-            | FeatureKind::Revolve(crate::RevolveFeature { sketch, .. }) => match &self.feature(*sketch)?.kind {
-                FeatureKind::Sketch(s) => Some(s.sketch.clone()),
-                _ => None,
-            },
+            | FeatureKind::Revolve(crate::RevolveFeature { sketch, .. }) => *sketch,
             FeatureKind::Extrude(e) => match &e.profile {
-                ProfileSource::Sketch { feature } => match &self.feature(*feature)?.kind {
-                    FeatureKind::Sketch(s) => Some(s.sketch.clone()),
-                    _ => None,
-                },
-                ProfileSource::Shape { shape, .. } => shape.sketch().ok(),
+                ProfileSource::Sketch { feature } => *feature,
+                ProfileSource::Shape { shape, .. } => return shape.sketch().ok(),
             },
-            _ => None,
-        }
+            _ => return None,
+        };
+        self.placed_sketch(sketch).cloned()
     }
 }
 
@@ -1299,6 +1295,24 @@ fn kind_of(generator: &Generator) -> Generator {
         Generator::Imported { .. } | Generator::Other => Generator::Other,
         generator => generator.clone(),
     }
+}
+
+/// The vertices that touch every one of `faces`, in the body's order.
+fn vertices_on(t: &Topology, faces: &[FaceId]) -> impl Iterator<Item = VertexId> {
+    // One pass over the edges: asking each vertex for its faces would read every edge for
+    // every vertex.
+    let mut touched: HashMap<VertexId, Vec<bool>> = HashMap::new();
+    for e in &t.edges {
+        for (i, _) in faces.iter().enumerate().filter(|(_, f)| e.faces.contains(f)) {
+            for v in &e.vertices {
+                touched.entry(*v).or_insert_with(|| vec![false; faces.len()])[i] = true;
+            }
+        }
+    }
+    t.vertices
+        .iter()
+        .map(|v| v.id)
+        .filter(move |v| faces.is_empty() || touched.get(v).is_some_and(|on| on.iter().all(|on| *on)))
 }
 
 /// The faces that meet at a vertex, in the order its edges list them, each once.

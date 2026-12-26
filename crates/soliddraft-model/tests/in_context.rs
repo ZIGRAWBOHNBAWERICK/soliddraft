@@ -220,6 +220,7 @@ fn a_curve_of_another_part_is_kept_followed_lost_and_delinked() {
         kind: ModelLinkKind::Edge,
         reference: "the rim's name on the base".into(),
         label: "base<1> · Rim".into(),
+        attachment: false,
         context: Some(Box::new(rim(3.0, 5.0))),
         missing: None,
     });
@@ -327,6 +328,7 @@ fn linked_circle(d: &mut Document) -> (FeatureId, EntityId) {
         kind: ModelLinkKind::Edge,
         reference: "the rim".into(),
         label: "base<1> · Rim".into(),
+        attachment: false,
         context: Some(Box::new(rim(3.0, 5.0))),
         missing: None,
     });

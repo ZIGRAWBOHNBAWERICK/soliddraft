@@ -94,7 +94,7 @@ fn glyphs_do_not_offer_point_on_snaps_and_baseline_constraints_remain_available(
     let id = sketch.add(EntityKind::Text { text: SketchText::default() }, false);
     let at = sketch.entity(id).unwrap().polylines(16)[0][1];
     let (_, snaps) =
-        inference::infer(&sketch, at, None, InferenceOptions::uniform(1.0, SnapFilter::On), |a, b| a.dist(b));
+        inference::infer(&sketch, &[], at, None, InferenceOptions::uniform(1.0, SnapFilter::On), |a, b| a.dist(b));
     assert!(snaps.is_empty());
     sketch.constrain(ConstraintKind::Coincident { a: PointRef::new(id, 0), b: PointRef::ORIGIN });
     solve::solve(&mut sketch, None, true);

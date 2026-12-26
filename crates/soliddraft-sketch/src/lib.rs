@@ -1032,9 +1032,12 @@ impl Sketch {
         self.reconcile_patterns();
     }
 
-    /// Entities other than the origin.
+    /// Entities other than the origin and the edges and corners of the part that only
+    /// relations name.
     pub fn drawn(&self) -> impl Iterator<Item = &Entity> {
-        self.entities.iter().filter(|e| e.id != ORIGIN)
+        let attached: Vec<EntityId> =
+            self.links.iter().filter(|l| l.attachment).flat_map(|l| l.entities.iter().copied()).collect();
+        self.entities.iter().filter(move |e| e.id != ORIGIN && !attached.contains(&e.id))
     }
 
     /// True when nothing but the origin is in the sketch.

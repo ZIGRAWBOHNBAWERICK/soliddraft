@@ -586,9 +586,11 @@ fn solve_inner(sketch: &mut Sketch, drag: Option<Drag>, analyse: bool, anchors: 
         return;
     }
     let at = |id: ezpz::Id| values.get(id as usize).copied();
+    let linked: Vec<EntityId> = sketch.links.iter().flat_map(|l| l.entities.iter().copied()).collect();
     for e in &mut sketch.entities {
-        // The origin stays exactly where it is rather than within the tolerance.
-        if e.id == ORIGIN {
+        // The origin and what follows the part stay exactly where they are rather than
+        // within the tolerance.
+        if e.id == ORIGIN || linked.contains(&e.id) {
             continue;
         }
         for i in 0..e.point_count() {

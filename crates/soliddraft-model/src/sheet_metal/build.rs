@@ -485,7 +485,7 @@ impl Document {
                     self.flat_base(f, b, &regions[0], sk.plane)
                 }
             }
-            _ => match (self.chain_sketch(b.sketch), b.width) {
+            _ => match (self.placed_sketch(b.sketch), b.width) {
                 (None, _) => Err("The base flange's sketch is missing.".into()),
                 (_, None) => Err("An open base flange needs a width.".into()),
                 (Some(sketch), Some(width)) => self.bent_base(f, b, sketch, sk.plane, width),
@@ -656,7 +656,7 @@ impl Document {
         let radius = base.sheet.radius;
         let mut bends = Vec::new();
         if self.makes_strip(base.sketch) == Some(true)
-            && let Some(sketch) = self.chain_sketch(base.sketch)
+            && let Some(sketch) = self.placed_sketch(base.sketch)
             && let Ok((_, corners)) = open_chain(sketch)
         {
             let along: Vec<P2> = corners.windows(2).map(|w| (w[1] - w[0]).normalized()).collect();
@@ -673,14 +673,6 @@ impl Document {
             }
         }
         shapes
-    }
-
-    /// The lines an open base flange follows, as drawn or as its links place them.
-    fn chain_sketch(&self, sketch: FeatureId) -> Option<&Sketch> {
-        self.built_sketch(sketch)?.linked.as_ref().or_else(|| match self.feature(sketch).map(|s| &s.kind) {
-            Some(FeatureKind::Sketch(s)) => Some(&s.sketch),
-            _ => None,
-        })
     }
 
     pub(crate) fn build_edge_flange(&self, f: &Feature, e: &EdgeFlangeFeature, current: Option<BodyId>) -> Built {

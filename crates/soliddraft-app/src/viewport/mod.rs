@@ -603,7 +603,8 @@ impl ViewportState {
         input.controls.supersample = self.supersample(ui, rect, ppp);
         input.threads = if self.graphics.cosmetic_threads { self.thread_marks(doc, &shown) } else { None };
         input.meshes = (doc.mesh_version, shown);
-        input.display = doc.display_state().map_or(self.display, |state| state.mode);
+        let display = doc.display_state().map_or(self.display, |state| state.mode);
+        input.display = display;
         input.hover_id = hover_id;
         input.selected_id = selected_id;
         input.selected_feature = selected_feature;
@@ -668,6 +669,11 @@ impl ViewportState {
             if self.router.dragging() {
                 session.selection_box = None;
             }
+            session.part.shown = crate::sketcher::part::Shown {
+                part: visible.body,
+                hidden: hidden.iter().chain(&visible.hidden_bodies).copied().collect(),
+                through: self.section_active || display == DisplayMode::Wireframe,
+            };
             let spacing = Spacing::for_scale(self.camera.mm_per_point(rect.height()), &self.grid_style);
             events.actions = crate::sketcher::run(
                 ui,

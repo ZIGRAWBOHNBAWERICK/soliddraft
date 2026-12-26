@@ -381,8 +381,8 @@ fn the_least_used_tools_fold_first_on_every_tab_at_every_width() {
         app.run_steps(12);
         assert!(app.state().state.drawing.is_active());
     };
-    let opens: [(&str, &dyn Fn(&mut App)); 4] =
-        [("part", &part), ("sketch", &start_sketch), ("assembly", &assembly), ("drawing", &drawing)];
+    type Open<'a> = (&'a str, &'a dyn Fn(&mut App));
+    let opens: [Open; 4] = [("part", &part), ("sketch", &start_sketch), ("assembly", &assembly), ("drawing", &drawing)];
     for (name, open) in opens {
         let mut app = ribbon::app(ribbon::plate());
         open(&mut app);

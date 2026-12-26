@@ -420,7 +420,7 @@ impl AssemblyDocument {
             });
             match found {
                 Ok(mesh) => parts.push(Part { mover: self.mover(&path), path, label, mesh }),
-                Err((code, message)) => skipped.push(SkippedPart { path, label, code, message }),
+                Err((code, message)) => skipped.push(SkippedPart { path, label, code, message, assembly: false }),
             }
         }
         Ok((parts, skipped))

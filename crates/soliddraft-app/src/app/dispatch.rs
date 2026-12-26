@@ -433,7 +433,6 @@ impl SolidDraftApp {
                     Ok(l) => self.state.note(format!("Undid {l}"), NoteKind::Info),
                     Err(e) => self.state.note(e, NoteKind::Error),
                 }
-                crate::picks::release(&mut self.state);
                 self.sync_sketch_session();
             }
             AppAction::Redo => {
@@ -451,7 +450,6 @@ impl SolidDraftApp {
                     Ok(l) => self.state.note(format!("Redid {l}"), NoteKind::Info),
                     Err(e) => self.state.note(e, NoteKind::Error),
                 }
-                crate::picks::release(&mut self.state);
                 self.sync_sketch_session();
             }
             AppAction::StartSketch => {
@@ -964,7 +962,11 @@ impl SolidDraftApp {
                 self.close_editor();
                 self.state.apply_proposal(&id);
             }
-            AppAction::UndoProposal(id) => self.state.undo_proposal(&id),
+            AppAction::UndoProposal(id) => {
+                self.close_editor();
+                self.state.undo_proposal(&id);
+                self.sync_sketch_session();
+            }
             AppAction::DiscardProposal(id) => self.state.discard_proposal(&id),
             AppAction::FocusChat => self.state.command_line.open_session(),
             AppAction::ToggleSession => self.state.command_line.toggle_session(),

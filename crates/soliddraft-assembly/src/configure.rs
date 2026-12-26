@@ -603,22 +603,57 @@ impl AssemblyDocument {
         self.place_rows(&moved);
     }
 
-    /// Where `row` is placed under its parent. The table has where it is shown, which the
-    /// exploded view and [`Self::show_pose`] move; whatever reads a placement to keep it or
-    /// write it reads it here. A drag's preview counts, as it does in the table.
+    /// Where `row` is placed under its parent in the accepted assembly. The table has where it is
+    /// shown, which the exploded view, [`Self::show_pose`], a drag and a mate that is not accepted
+    /// move; whatever keeps, writes, checks or lists a placement reads it here or in
+    /// [`Self::placed_world`].
     pub fn placed_local(&self, row: OccurrenceIndex) -> Placement {
-        let moved = self.explode_moved.iter().find(|(r, _)| *r == row);
-        moved.map_or_else(|| self.table.local(row), |(_, local)| *local)
+        let shown = self.shown_moves().find(|(path, _)| self.table.find(path) == Some(row));
+        let moved = || self.explode_moved.iter().find(|(r, _)| *r == row).map(|(_, local)| *local);
+        shown.map(|(_, local)| *local).or_else(moved).unwrap_or_else(|| self.table.local(row))
+    }
+
+    /// Where the accepted assembly has `row` in the root's frame.
+    pub fn placed_world(&self, row: OccurrenceIndex) -> Placement {
+        if !self.shown_elsewhere() {
+            return self.table.world(row);
+        }
+        let local = self.placed_local(row);
+        self.table.parent(row).map_or(local, |parent| self.placed_world(parent).compose(&local))
+    }
+
+    /// The box round `row` where the accepted assembly has it.
+    pub fn placed_bounds(&self, row: OccurrenceIndex) -> Aabb {
+        if !self.shown_elsewhere() {
+            return self.table.bounds(row);
+        }
+        let worlds = self.accepted_worlds();
+        let parts = self.table.subtree(row).into_iter().filter(|r| self.table.flags(*r).drawn_part());
+        let boxes = parts.filter_map(|r| {
+            let mesh = self.store.get(self.table.definition(r)).mesh.as_ref()?;
+            Some(mesh.bounds().placed(&worlds[r.0 as usize]))
+        });
+        boxes.fold(Aabb::EMPTY, |all, b| all.union(&b))
+    }
+
+    /// What a drag or a mate that is not accepted moved, and where it was.
+    fn shown_moves(&self) -> impl Iterator<Item = &(OccurrencePath, Placement)> {
+        let drag = self.drag.iter().flat_map(|d| &d.shown);
+        drag.chain(self.preview.iter().flat_map(|p| &p.shown))
+    }
+
+    /// Whether the view has something elsewhere than the accepted assembly does.
+    fn shown_elsewhere(&self) -> bool {
+        !self.explode_moved.is_empty() || self.shown_moves().next().is_some()
     }
 
     /// World placements in occurrence-table order, including the root, without viewport previews.
     pub fn accepted_worlds(&self) -> Cow<'_, [Placement]> {
-        let drag = self.drag.as_ref().map_or(&[][..], |d| d.shown.as_slice());
-        if self.explode_moved.is_empty() && drag.is_empty() {
+        if !self.shown_elsewhere() {
             return Cow::Borrowed(self.table.worlds());
         }
         let mut locals: HashMap<_, _> = self.explode_moved.iter().copied().collect();
-        locals.extend(drag.iter().filter_map(|(path, pose)| Some((self.table.find(path)?, *pose))));
+        locals.extend(self.shown_moves().filter_map(|(path, pose)| Some((self.table.find(path)?, *pose))));
         let mut worlds: Vec<Placement> = Vec::with_capacity(self.table.len());
         for row in (0..self.table.len() as u32).map(OccurrenceIndex) {
             let local = locals.get(&row).copied().unwrap_or_else(|| self.table.local(row));

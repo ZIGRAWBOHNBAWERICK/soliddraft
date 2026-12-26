@@ -35,10 +35,10 @@ pub(crate) fn summary(state: &mut AppState) -> Option<Value> {
         let table = s.doc.table();
         let def = s.doc.store().get(table.definition(row));
         let reference = s.doc.reference(table.definition(row));
-        // An exploded view or a simulator's pose moves only what is shown. A drag preview
-        // shows its pose here.
+        // An exploded view, a simulator's pose, a drag and a mate that is not accepted move only
+        // what is shown.
         let placement = s.doc.placed_local(row);
-        let bounds = table.bounds(row);
+        let bounds = s.doc.placed_bounds(row);
         let (status, now) = freshness(def);
         json!({
             "path": table.path(row),
@@ -133,7 +133,7 @@ fn occurrences(s: &mut AssemblySession) -> Value {
         let def = s.doc.store().get(table.definition(row));
         let reference = s.doc.reference(table.definition(row));
         let parent = table.parent(row).map(|p| table.path(p)).unwrap_or_default();
-        let (local, world, bounds) = (table.local(row), table.world(row), table.bounds(row));
+        let (local, world, bounds) = (s.doc.placed_local(row), s.doc.placed_world(row), s.doc.placed_bounds(row));
         let mates = participation.get(&path).cloned().unwrap_or_default();
         let kind = if flags.has(Flags::ASSEMBLY) {
             "assembly"
@@ -188,7 +188,7 @@ fn accepted_state(s: &AssemblySession) -> Value {
             let key = &s.doc.store().get(table.definition(r)).key;
             json!({
                 "path": table.path(r), "document": key.document, "revision": key.revision,
-                "local": table.local(r), "world": table.world(r),
+                "local": s.doc.placed_local(r), "world": s.doc.placed_world(r),
             })
         })
         .collect();

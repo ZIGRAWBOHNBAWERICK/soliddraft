@@ -79,10 +79,7 @@ fn sweep_commands_edit_undo_reopen_and_export_the_saved_path() {
 
 #[test]
 fn sweep_ribbon_opens_property_page_commits_and_edits() {
-    use egui_kittest::{
-        Harness,
-        kittest::{NodeT, Queryable},
-    };
+    use egui_kittest::{Harness, kittest::Queryable};
     // The case holds the GPU lock and points settings at its own folder, so a test running
     // beside this one never swaps the folder under it.
     let _case = ribbon::case("sweep-property-page");
@@ -601,7 +598,7 @@ fn spline_controls_build_through_the_registry_in_edit_suite() {
 
 #[test]
 fn pinned_sweep_hides_during_sketch_and_returns_in_edit_suite() {
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use egui_kittest::kittest::Queryable;
     use soliddraft_app::command_line::BarSettings;
     let case = ribbon::case("pinned-sweep-sketch");
     let pins = BarSettings { tools: vec!["sweep".into(), "zoom_fit".into()], ..Default::default() };

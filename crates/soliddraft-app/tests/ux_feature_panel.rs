@@ -530,12 +530,6 @@ fn assert_asks_for_edges(app: &App, what: &str) {
     assert!(!shows(app, "select at least one edge"), "{what}: no error text is shown");
 }
 
-/// How many tree nodes have `text` as their label or value.
-fn nodes_reading(app: &App, text: &str) -> usize {
-    app.query_all(By::new().predicate(|n| n.label().as_deref() == Some(text) || n.value().as_deref() == Some(text)))
-        .count()
-}
-
 /// A circular fillet keeps the basic form and does not show unfinished options as warnings.
 #[test]
 fn the_circular_fillet_form_keeps_the_radius_control() {

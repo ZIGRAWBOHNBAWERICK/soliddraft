@@ -183,6 +183,12 @@ impl SolidDraftApp {
         state.appearance = std::sync::Arc::new(appearance);
         state.saved_appearance = state.appearance.clone();
         state.viewport.appearance = state.appearance.clone();
+        state.renders.gpu = cc.wgpu_render_state.as_ref().map(|rs| crate::renders::Gpu {
+            device: rs.device.clone(),
+            queue: rs.queue.clone(),
+            tier: graphics_device.tier,
+            samples: graphics_device.active_samples,
+        });
         state.graphics_device = graphics_device;
         state.graphics = graphics;
         #[cfg(not(target_arch = "wasm32"))]

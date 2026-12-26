@@ -1,8 +1,20 @@
 //! Analytic snap previews and the relations retained by a placement.
+//!
+//! Snaps come from two sources with one set of rules: what the sketch draws, and the edges
+//! and corners of the part it is drawn on, projected onto its plane. The caller brings the
+//! second as entities with ids from [`PART`] up. When a placement lands, it puts the ones its
+//! snaps name into the sketch ([`Sketch::attach`]) and renames the snaps to them.
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Align, ConstraintKind, EntityId, EntityKind, P2, PointRef, Sketch, tools};
+use crate::{Align, ConstraintKind, Entity, EntityId, EntityKind, P2, PointRef, Sketch, tools};
+
+/// Ids from here up stand for edges and corners of the part that the sketch does not hold.
+pub const PART: EntityId = 1 << 31;
+
+/// How much closer, as a share of the reach, a later candidate must be to beat an earlier
+/// one: things in the same place are ranked by their order, not by round-off.
+const TIE: f64 = 1e-3;
 
 /// A snap class, optionally used for a single placement.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +98,42 @@ pub enum Snap {
     Tangent(EntityId),
 }
 
+impl Snap {
+    /// The entities the snap names.
+    pub fn entities(&self) -> Vec<EntityId> {
+        match *self {
+            Snap::Point(p) => vec![p.entity],
+            Snap::Intersection(a, b) => vec![a, b],
+            Snap::Midpoint(e) | Snap::On(e) | Snap::Parallel(e) | Snap::Perpendicular(e) | Snap::Tangent(e) => vec![e],
+            Snap::Horizontal | Snap::Vertical => Vec::new(),
+        }
+    }
+
+    /// The snap on other entities.
+    pub fn renamed(&self, name: impl Fn(EntityId) -> EntityId) -> Snap {
+        match *self {
+            Snap::Point(p) => Snap::Point(PointRef::new(name(p.entity), p.index)),
+            Snap::Midpoint(e) => Snap::Midpoint(name(e)),
+            Snap::On(e) => Snap::On(name(e)),
+            Snap::Intersection(a, b) => Snap::Intersection(name(a), name(b)),
+            Snap::Parallel(e) => Snap::Parallel(name(e)),
+            Snap::Perpendicular(e) => Snap::Perpendicular(name(e)),
+            Snap::Tangent(e) => Snap::Tangent(name(e)),
+            Snap::Horizontal => Snap::Horizontal,
+            Snap::Vertical => Snap::Vertical,
+        }
+    }
+}
+
+/// The points of an edge or corner of the part that snaps take: a corner, and the centre of
+/// a round edge. An edge's ends are corners of their own, which name themselves.
+fn part_points(e: &Entity) -> std::ops::Range<usize> {
+    match e.kind {
+        EntityKind::Line { .. } | EntityKind::Spline { .. } | EntityKind::Text { .. } => 0..0,
+        _ => 0..1,
+    }
+}
+
 /// Distances use the caller's metric, pixels for the viewport or mm headlessly.
 #[derive(Clone, Copy, Debug)]
 pub struct InferenceOptions {
@@ -118,9 +166,12 @@ impl InferenceOptions {
 }
 
 /// Pick the nearest candidate within each priority class, without mutating the sketch.
-/// Curves stay bounded for crossings, curve snaps and arc tangency contacts.
+/// Curves stay bounded for crossings, curve snaps and arc tangency contacts. `part` holds
+/// the edges and corners of the part to snap to, those to prefer first; at the same place
+/// the sketch's own geometry wins.
 pub fn infer(
     sketch: &Sketch,
+    part: &[Entity],
     raw: P2,
     previous: Option<P2>,
     options: InferenceOptions,
@@ -131,11 +182,13 @@ pub fn infer(
     }
     if matches!(options.filter, SnapFilter::All | SnapFilter::Point) {
         let mut point: Option<(f64, PointRef, P2)> = None;
-        for e in &sketch.entities {
-            for i in 0..e.point_count() {
+        let own = sketch.entities.iter().filter(|e| !sketch.is_attachment(e.id)).map(|e| (e, 0..e.point_count()));
+        for (e, points) in own.chain(part.iter().map(|e| (e, part_points(e)))) {
+            for i in points {
                 let Some(p) = e.point(i) else { continue };
                 let d = distance(raw, p);
-                if d.is_finite() && d <= options.point_reach && point.is_none_or(|(old, _, _)| d < old) {
+                let tie = if e.id < PART { 0.0 } else { TIE * options.point_reach };
+                if d.is_finite() && d <= options.point_reach && point.is_none_or(|(old, _, _)| d + tie < old) {
                     point = Some((d, PointRef::new(e.id, i), p));
                 }
             }
@@ -153,12 +206,17 @@ pub fn infer(
             return;
         }
         let d = distance(raw, at);
-        if d.is_finite() && d <= reach && best.as_ref().is_none_or(|(rank, old, _, _)| (priority, d) < (*rank, *old)) {
+        let tie = if snap.entities().iter().any(|id| *id >= PART) { TIE * reach } else { 0.0 };
+        if d.is_finite()
+            && d <= reach
+            && best.as_ref().is_none_or(|(rank, old, _, _)| (priority, d + tie) < (*rank, *old))
+        {
             best = Some((priority, d, at, snap));
         }
     };
     let curves: Vec<_> = sketch
         .drawn()
+        .chain(part)
         .filter(|e| !e.is_point() && !matches!(e.kind, EntityKind::Text { .. }) && tools::valid(&e.kind))
         .collect();
     if matches!(options.filter, SnapFilter::All | SnapFilter::Intersection) {

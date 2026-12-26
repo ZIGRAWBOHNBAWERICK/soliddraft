@@ -9,8 +9,13 @@
 //! A link can also follow an edge or outline of another component of an assembly, or an
 //! axis of the assembly itself. The part has no assembly of its own, so such a link keeps
 //! the curves it last read ([`LinkContext`]) and projects those on every rebuild.
+//!
+//! A link can also be there for relations alone ([`ModelLink::attachment`]): drawing onto an
+//! edge or a corner of the part keeps that edge or corner as something relations and
+//! dimensions name, as the origin is. It is no part of the drawing: [`Sketch::drawn`] leaves
+//! it out, and it goes with the last relation that names it.
 
-use crate::{EntityId, EntityKind, Sketch, SolveStatus};
+use crate::{Constraint, Entity, EntityId, EntityKind, Sketch, SolveStatus};
 use serde::{Deserialize, Serialize};
 use soliddraft_kernel_api::{Vec3, drawing::Curve3};
 
@@ -22,6 +27,8 @@ pub enum ModelLinkKind {
     Edge,
     /// The outline of one curved face, seen along the sketch's normal.
     Silhouette,
+    /// One corner of the part.
+    Corner,
     /// An axis or the origin of the assembly the part was edited in.
     Datum,
 }
@@ -71,6 +78,9 @@ pub struct ModelLink {
     /// What the source was called when the link was made, for messages.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub label: String,
+    /// The entities are there for relations and dimensions to name, not as drawn geometry.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub attachment: bool,
     /// The assembly the source is in, when it is not this part's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<Box<LinkContext>>,
@@ -89,6 +99,50 @@ impl Sketch {
     /// True when `id` follows the part.
     pub fn is_linked(&self, id: EntityId) -> bool {
         self.link_of(id).is_some()
+    }
+
+    /// Whether `id` is an edge or a corner of the part that only relations name.
+    pub fn is_attachment(&self, id: EntityId) -> bool {
+        self.link_of(id).is_some_and(|l| l.attachment)
+    }
+
+    /// The edges and corners of the part that only relations name.
+    pub fn attachments(&self) -> impl Iterator<Item = &Entity> {
+        self.links.iter().filter(|l| l.attachment).flat_map(|l| &l.entities).filter_map(|id| self.entity(*id))
+    }
+
+    /// The entity that stands for `link`'s source, lying at `kind`: the one the sketch has
+    /// already, projected or attached, or a new attachment.
+    pub fn attach(&mut self, kind: EntityKind, link: ModelLink) -> EntityId {
+        let same = |l: &&ModelLink| l.context.is_none() && l.kind == link.kind && l.reference == link.reference;
+        if let Some(id) = self.links.iter().find(same).and_then(|l| l.entities.first()) {
+            return *id;
+        }
+        let id = self.add(kind, true);
+        self.links.push(ModelLink { entities: vec![id], attachment: true, ..link });
+        id
+    }
+
+    /// Lets go of the edges and corners of the part that no relation or dimension names.
+    pub fn drop_unused_attachments(&mut self) {
+        if !self.links.iter().any(|l| l.attachment) {
+            return;
+        }
+        let named: Vec<EntityId> = self.constraints.iter().flat_map(Constraint::entities).collect();
+        let unused: Vec<EntityId> = self.attachments().map(|e| e.id).filter(|id| !named.contains(id)).collect();
+        self.entities.retain(|e| !unused.contains(&e.id));
+        for link in &mut self.links {
+            link.entities.retain(|id| !unused.contains(id));
+        }
+        self.links.retain(|l| !l.entities.is_empty());
+    }
+
+    /// Whether a relation or dimension names an edge or corner the part no longer has. It
+    /// holds to where that last was.
+    pub fn lost_its_source(&self, c: &Constraint) -> bool {
+        self.links.iter().any(|l| l.missing.is_some()) && {
+            c.entities().iter().any(|id| self.link_of(*id).is_some_and(|l| l.missing.is_some()))
+        }
     }
 
     /// Makes `id` ordinary geometry where it lies now. A link left with no entities goes.
@@ -162,7 +216,7 @@ fn within(a: &EntityKind, b: &EntityKind) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EntityKind, P2};
+    use crate::{ConstraintKind, EntityKind, P2, PointRef};
 
     #[test]
     fn deleting_a_linked_entity_drops_an_emptied_link() {
@@ -174,6 +228,7 @@ mod tests {
             kind: ModelLinkKind::Silhouette,
             reference: serde_json::Value::Null,
             label: String::new(),
+            attachment: false,
             context: None,
             missing: None,
         });
@@ -181,5 +236,33 @@ mod tests {
         assert_eq!(s.links[0].entities, [b]);
         s.unlink(b);
         assert!(s.links.is_empty() && !s.is_linked(b));
+    }
+
+    #[test]
+    fn an_edge_kept_for_relations_is_not_drawn_and_goes_with_the_last_of_them() {
+        let mut s = Sketch::new();
+        let line = s.add(EntityKind::Line { a: P2::new(1.0, 2.0), b: P2::new(5.0, 9.0) }, false);
+        let source = |name: &str| ModelLink {
+            entities: Vec::new(),
+            kind: ModelLinkKind::Edge,
+            reference: name.into(),
+            label: String::new(),
+            attachment: false,
+            context: None,
+            missing: None,
+        };
+        let at = EntityKind::Line { a: P2::ZERO, b: P2::new(0.0, 10.0) };
+        let edge = s.attach(at.clone(), source("left"));
+        assert_eq!(s.attach(at.clone(), source("left")), edge, "one entity for one edge");
+        let other = s.attach(at, source("right"));
+        let on = s.constrain(ConstraintKind::PointOn { point: PointRef::new(line, 0), entity: edge });
+        s.drop_unused_attachments();
+        assert!(s.entity(other).is_none() && s.is_attachment(edge));
+        assert_eq!(s.drawn().map(|e| e.id).collect::<Vec<_>>(), [line], "the edge is not part of the drawing");
+        crate::solve::solve(&mut s, None, true);
+        assert!(s.point(PointRef::new(line, 0)).unwrap().u.abs() < 1e-9, "the line's end is on the edge");
+        s.remove_constraint(on);
+        s.drop_unused_attachments();
+        assert!(s.links.is_empty() && s.entity(edge).is_none());
     }
 }

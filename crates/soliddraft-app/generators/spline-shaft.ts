@@ -25,6 +25,8 @@ const major = series === 1 ? light : medium;
 const by = (across: number, ranges: [number, number][]) => ranges.find(([upTo]) => across <= upTo)![1];
 
 // The middle of each tolerance of ISO 286: the bore f7, the outside a11 and the splines d10.
+// f7, the upper deviation of d and the IT grades agree in the tables of RoyMech, Machining
+// Charts and cncvia. The upper deviation of a is from RoyMech alone, in its a12 column.
 const d = bore - by(bore, [[30, 0.0305], [50, 0.0375], [80, 0.045]]);
 const D = major - by(major, [[30, 0.365], [40, 0.39], [50, 0.4], [65, 0.435], [80, 0.455]]);
 const w = key - by(key, [[6, 0.054], [10, 0.069], [18, 0.085]]);

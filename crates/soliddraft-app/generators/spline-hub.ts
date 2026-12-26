@@ -25,7 +25,8 @@ const major = series === 1 ? light : medium;
 // What a table by ranges gives for a dimension: each range is said by its upper end.
 const by = (across: number, ranges: [number, number][]) => ranges.find(([upTo]) => across <= upTo)![1];
 
-// The middle of each tolerance of ISO 286: the bore H7, the outside H10 and the slots H9.
+// The middle of each tolerance of ISO 286: the bore H7, the outside H10 and the slots H9. H7
+// and H9 agree in the tables of Machining Charts and cncvia, H10 in those of cncvia and RoyMech.
 const d = bore + by(bore, [[30, 0.0105], [50, 0.0125], [80, 0.015]]);
 const D = major + by(major, [[30, 0.042], [50, 0.05], [80, 0.06]]);
 const w = key + by(key, [[6, 0.015], [10, 0.018], [18, 0.0215]]);

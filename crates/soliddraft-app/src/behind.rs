@@ -454,7 +454,12 @@ fn updated(state: &AppState, shown: Shown) -> Option<Notice> {
 pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState, shown: Shown, view: egui::Rect) {
     seen(state, shown);
     // Clear of the view cube in a corner of a 3D view, and of the line that heads a sheet.
-    let (down, aside) = if shown == Shown::Drawing { (38.0, 20.0) } else { (12.0, 116.0) };
+    // A part's view runs under the bar above it.
+    let (down, aside) = match shown {
+        Shown::Drawing => (38.0, 20.0),
+        Shown::Part => (state.viewport.top_inset + 12.0, 116.0),
+        _ => (12.0, 116.0),
+    };
     if let Some(action) = banner::over(ui, view, down, aside, notice(state, shown).as_ref()) {
         state.push(action);
     }
@@ -629,13 +634,30 @@ pub(crate) fn update_assembly(state: &mut AppState, only: Option<&[DocumentId]>)
         }
         Err(report) => {
             // The mates' own words, without the code that names their refusal to a program.
-            let why = report.mate_refusal.as_ref().map(|r| r.message.clone()).or(report.refusal).unwrap_or_default();
+            let why = match &report.mate_refusal {
+                Some(r) => r.message.clone(),
+                None => to_put_right(state).or(report.refusal).unwrap_or_default(),
+            };
             if let Some(r) = report.mate_refusal.filter(|r| !r.mates.is_empty() || !r.free.is_empty()) {
                 state.assembly.mate.conflict = Some(r);
             }
             Err(why)
         }
     }
+}
+
+/// What stops the assembly from taking the open part in, when that is a feature that failed.
+fn to_put_right(state: &AppState) -> Option<String> {
+    let part = state.doc.model().id();
+    let taken = |s: &AssemblySession| {
+        let newer = |d: &soliddraft_assembly::Definition| matches!(d.freshness, Freshness::NewerAvailable { .. });
+        s.doc.store().iter().any(|(_, d)| d.key.document == part && newer(d))
+    };
+    state.assembly.session.as_ref().filter(|s| taken(s))?;
+    let failed =
+        |f: &&crate::document::Feature| matches!(f.status, FeatureStatus::NeedsRepair(_) | FeatureStatus::Error(_));
+    let feature = state.doc.features.iter().find(failed)?;
+    Some(format!("{} in {} failed. Put it right first.", feature.name, state.doc.name))
 }
 
 /// Says over the drawing that it was brought to its assembly.

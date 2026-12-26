@@ -2777,7 +2777,7 @@ impl AssemblyDocument {
                         }
                         let key = (definition.key.document, definition.key.revision.clone());
                         if !showable(definition) && !unshown_before.contains(&key) {
-                            problems.push(format!("{} cannot be shown as it is now", definition.label));
+                            problems.push(format!("{} could not be built as it is now", definition.label));
                         }
                     }
                     let mut changes =

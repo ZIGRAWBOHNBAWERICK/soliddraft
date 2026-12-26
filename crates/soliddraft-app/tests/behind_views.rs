@@ -151,7 +151,11 @@ fn every_view_of_a_changed_part_says_so_and_one_click_brings_it_along() {
     let update = app.get_by_role_and_label(Role::Label, "block has changed. The assembly shows it as it was.").rect();
     ribbon::click_button(&mut app, "Update", update);
     settle(&mut app);
-    assert!(text(&app, Shown::Assembly).contains("Not updated: "), "{}", text(&app, Shown::Assembly));
+    assert!(
+        text(&app, Shown::Assembly).contains("Not updated: Fillet1 in block failed."),
+        "{}",
+        text(&app, Shown::Assembly)
+    );
     assert_eq!(height(&app), 10.0);
     case.frame(&mut app, "refused");
 }

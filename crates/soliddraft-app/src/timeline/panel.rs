@@ -903,8 +903,9 @@ fn clashes(ui: &mut Ui, rect: Rect, s: &AssemblySession, d: &Draft, looking: Opt
             say(ui, "The motion has changed since. Look again.".into(), theme::warn());
         }
         let all = &found.clashes;
-        if all.clashes.is_empty() {
-            say(ui, "No clashes.".into(), theme::ink());
+        let said = crate::interference::verdict::of_motion(all);
+        if all.clashes.is_empty() || !all.skipped.is_empty() {
+            say(ui, format!("{}.", said.text), said.colour());
         }
         for (i, clash) in all.clashes.iter().enumerate() {
             let when = format!("{} to {}", seconds(clash.first).trim_end_matches(" s"), seconds(clash.last));
@@ -918,7 +919,7 @@ fn clashes(ui: &mut Ui, rect: Rect, s: &AssemblySession, d: &Draft, looking: Opt
         }
         if !all.skipped.is_empty() {
             let names: Vec<&str> = all.skipped.iter().map(|part| part.label.as_str()).collect();
-            say(ui, format!("Left out, as they have no solid shape: {}", names.join(", ")), theme::muted());
+            say(ui, format!("Left out, as they have no solid shape: {}", names.join(", ")), theme::warn());
         }
         say(ui, crate::interference::motion::limit(), theme::muted());
     });

@@ -1266,7 +1266,8 @@ mod tests {
     /// what the desktop finds.
     #[test]
     fn parts_compared_by_the_worker_are_as_the_desktop_compares_them() {
-        use soliddraft_assembly::{AssemblyCheck, CheckRequest, HoleAlignmentRequest};
+        use soliddraft_assembly::{AssemblyCheck, AssemblyChecked, CheckRequest, HoleAlignmentRequest};
+        let same = soliddraft_document::DocumentId::new();
         let checked = |host: bool| {
             let (mut doc, _) = crate::interference::motion::tests::driven_blocks();
             if host {
@@ -1286,7 +1287,12 @@ mod tests {
                 doc.begin_check(check).unwrap();
                 loop {
                     if let Some(found) = doc.poll_check() {
-                        break found.unwrap();
+                        let mut found = found.unwrap().0;
+                        // Each call has blocks of its own.
+                        if let AssemblyChecked::Interference(Ok(report)) = &mut found {
+                            report.parts.iter_mut().for_each(|part| part.document = same);
+                        }
+                        break found;
                     }
                     assert!(std::time::Instant::now() < until, "the check never ended");
                     std::thread::sleep(std::time::Duration::from_millis(2));

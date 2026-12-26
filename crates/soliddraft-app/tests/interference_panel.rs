@@ -154,7 +154,7 @@ fn check_interference_and_clearance_from_the_panel() {
     );
     assert!(has(&h, "3 pairs: 1 interfering, 1 touching, 0 undecided, 1 clear"), "{:?}", texts(&h));
     assert!(has(&h, "a<2> and b<4> touch and do not overlap."), "{:?}", texts(&h));
-    assert!(has(&h, "a<2> and b<5> overlap: they share 100 mm³, 1 mm thick at its thickest."), "{:?}", texts(&h));
+    assert!(has(&h, "a<2> and b<5> overlap: they share 100 mm³, about 1 mm thick at its thickest."), "{:?}", texts(&h));
     snapshot(&mut h, "1-interference");
 
     // The tools give the same report.

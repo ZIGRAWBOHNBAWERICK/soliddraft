@@ -176,7 +176,7 @@ mod tests {
         start(&mut state, Asker::Client, AssemblyCheck::Holes(HoleAlignmentRequest::default())).unwrap();
         assert!(state.assembly.checks.shown());
         let said = wait(&mut state, Asker::Assistant);
-        assert!(!said.is_error && said.content.contains("\"pairs\":1"), "{said:?}");
+        assert!(!said.is_error && said.content.contains("\"pairs\": 1"), "{said:?}");
         assert!(state.assembly.interference.report.is_some());
         let said = wait(&mut state, Asker::Client);
         assert!(!said.is_error && said.content.contains("hole_alignment"), "{said:?}");

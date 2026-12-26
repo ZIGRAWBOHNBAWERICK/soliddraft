@@ -220,6 +220,7 @@ pub(crate) fn frame(state: &mut AppState) {
         leave(state);
         return;
     }
+    sketch_on_face(state, &path);
     let assembly = &mut state.assembly;
     let (Some(s), Some(ic)) = (assembly.session.as_ref(), assembly.in_context.as_mut()) else { return };
     if s.doc.is_loading() {
@@ -230,6 +231,25 @@ pub(crate) fn frame(state: &mut AppState) {
         ic.context = Some(context_mesh(&s.doc, &ic.path));
         ic.built = Some(key);
         ic.picked = None;
+    }
+}
+
+/// Starts the sketch asked for on a face of the part at `path`, once the part is built.
+fn sketch_on_face(state: &mut AppState, path: &OccurrencePath) {
+    if state.doc.proof_pending() || state.sketch.is_some() {
+        return;
+    }
+    let Some((_, face)) = state.assembly.sketch_on.take_if(|(asked, _)| asked == path) else { return };
+    let model = state.doc.model();
+    // Read from the part's own surface: the view's triangles only suggested that it is flat.
+    let found = face_in_part(model, &face, None).and_then(|_| {
+        let (_, faces, _) = find_face(model, &face, None, PLANE)?;
+        let id = faces.first().ok_or("the face is not on its body")?;
+        model.plane_ref(*id).map_err(|e| e.to_string())
+    });
+    match found {
+        Ok(face) => state.push(AppAction::StartSketchOn(SketchPlane::Face { face })),
+        Err(why) => state.note(format!("Pick the face again: {why}"), NoteKind::Info),
     }
 }
 

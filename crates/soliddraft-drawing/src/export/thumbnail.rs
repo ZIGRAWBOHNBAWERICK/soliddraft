@@ -5,7 +5,7 @@ use kurbo::PathEl;
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Stroke, StrokeDash, Transform};
 
 use crate::DrawingError;
-use crate::display::{DisplayList, Item};
+use crate::display::{DisplayList, Item, PAPER};
 
 /// The sheet drawn `width_px` pixels wide on white, as PNG bytes.
 pub fn png(list: &DisplayList, width_px: u32) -> Result<Vec<u8>, DrawingError> {
@@ -13,13 +13,14 @@ pub fn png(list: &DisplayList, width_px: u32) -> Result<Vec<u8>, DrawingError> {
     let k = f64::from(width_px) / w;
     let height_px = (h * k).round().max(1.0) as u32;
     let mut pixmap = Pixmap::new(width_px.max(1), height_px).ok_or(DrawingError::Io("thumbnail size".into()))?;
-    pixmap.fill(Color::WHITE);
+    let [r, g, b] = PAPER;
+    pixmap.fill(Color::from_rgba8(r, g, b, 255));
     // Millimetres, Y up, to pixels, Y down.
     let to_px = Transform::from_row(k as f32, 0.0, 0.0, -k as f32, 0.0, height_px as f32);
     for item in list.sheet_items() {
         let Item::Path(p) = item else { continue };
         let Some(path) = skia_path(&p.path) else { continue };
-        let [r, g, b] = super::colour(p.role);
+        let [r, g, b] = p.role.ink();
         let mut paint = Paint::default();
         paint.set_color_rgba8(r, g, b, 255);
         paint.anti_alias = true;

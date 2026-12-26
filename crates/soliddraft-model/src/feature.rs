@@ -147,6 +147,16 @@ pub enum FeatureKind {
     BaseFlange(crate::sheet_metal::BaseFlangeFeature),
     /// Folds a flange from a straight edge of the sheet.
     EdgeFlange(crate::sheet_metal::EdgeFlangeFeature),
+    /// The parting plane of a moulded part, with its draft and wall.
+    Parting(crate::plastic::PartingFeature),
+    /// A thin drafted wall that stiffens the part.
+    Rib(crate::plastic::RibFeature),
+    /// Drafted posts, each with or without a screw hole.
+    Boss(crate::plastic::BossFeature),
+    /// A drafted edge that locates another part, or the groove for one.
+    Lip(crate::plastic::LipFeature),
+    /// Snap hooks, or the windows they catch in.
+    Snap(crate::plastic::SnapFeature),
     /// Repeats a feature or copies the body along a line or around an axis.
     Pattern(PatternFeature),
     /// Reflects the part's body in a plane.
@@ -194,6 +204,13 @@ impl FeatureKind {
             FeatureKind::Slot(_) => "Slot",
             FeatureKind::BaseFlange(_) => "Base-Flange",
             FeatureKind::EdgeFlange(_) => "Edge-Flange",
+            FeatureKind::Parting(_) => "Parting-Plane",
+            FeatureKind::Rib(_) => "Rib",
+            FeatureKind::Boss(_) => "Boss",
+            FeatureKind::Lip(lip) if lip.groove => "Groove",
+            FeatureKind::Lip(_) => "Lip",
+            FeatureKind::Snap(snap) if snap.window => "Snap-Window",
+            FeatureKind::Snap(_) => "Snap-Hook",
             FeatureKind::Pattern(p) => match p.layout {
                 PatternSpec::Linear { .. } => "LPattern",
                 PatternSpec::Circular { .. } => "CirPattern",
@@ -222,6 +239,20 @@ impl FeatureKind {
     pub(crate) fn same_stage(&self, other: &FeatureKind) -> bool {
         !(self.is_terminal_field() || other.is_terminal_field())
             || std::mem::discriminant(self) == std::mem::discriminant(other)
+    }
+
+    /// What a plane that others can lie on is taken from, or `None` for every other feature.
+    pub fn plane_source(&self) -> Option<&SketchPlane> {
+        match self {
+            FeatureKind::ReferencePlane(source)
+            | FeatureKind::Parting(crate::plastic::PartingFeature { plane: source, .. }) => Some(source),
+            _ => None,
+        }
+    }
+
+    /// Whether it is a plane that others can lie on. It never changes a body.
+    pub fn is_plane(&self) -> bool {
+        self.plane_source().is_some()
     }
 
     /// Whether this feature has local geometry that can be repeated on the current body.

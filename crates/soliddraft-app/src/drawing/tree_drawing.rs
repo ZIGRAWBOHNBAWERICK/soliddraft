@@ -13,7 +13,7 @@ use soliddraft_drawing::display::annotation_name;
 use soliddraft_drawing::display::scale_text;
 use soliddraft_drawing::project::view_label_in;
 use soliddraft_drawing::project::{effective_scale, view_scale};
-use soliddraft_drawing::{AnnotationKind, AnnotationState, Command, Projection, ViewId, ViewKind, ViewScale};
+use soliddraft_drawing::{AnnotationKind, AnnotationState, Projection, ViewId, ViewKind, ViewScale};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Dot {
@@ -121,7 +121,7 @@ fn view_dot<'a>(
 
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let Some(s) = state.drawing.session.as_mut() else { return };
-    let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+    let (head, header) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
     let title = if s.doc.dirty { format!("{} •", s.title()) } else { s.title() };
     let dangling = s.doc.dangling_count();
     let changed = s.doc.attention_count() - dangling;
@@ -154,6 +154,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
 
     let mut actions: Vec<DrawingAction> = Vec::new();
     let selection = s.selection;
+    let mut right_clicked = None;
     egui::ScrollArea::vertical().id_salt("drawing_tree").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(4.0);
         let doc_name = s.title();
@@ -373,32 +374,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 if r.double_clicked() {
                     actions.push(DrawingAction::SetTool(DrawingTool::PlaceView(PlaceKind::Projected { parent: id })));
                 }
-                let id_copy = id;
-                let excluded = v.excluded_from_update;
-                let aligned = v.alignment.is_some();
-                menu::context(&r, &name, |ui| {
-                    if Row::new(Icon::Views, "Projected view from here").show(ui) {
-                        actions.push(DrawingAction::SetTool(DrawingTool::PlaceView(PlaceKind::Projected {
-                            parent: id_copy,
-                        })));
-                    }
-                    if aligned && Row::new(Icon::Construction, "Break alignment").show(ui) {
-                        actions.push(DrawingAction::Command(soliddraft_drawing::Command::BreakAlignment {
-                            view: id_copy,
-                        }));
-                    }
-                    if Row::new(Icon::Redo, "Update automatically").selected(!excluded).show(ui) {
-                        actions.push(DrawingAction::Command(Command::SetViewExcluded {
-                            view: id_copy,
-                            excluded: !excluded,
-                        }));
-                    }
-                    menu::line(ui);
-                    if Row::new(Icon::Trash, "Delete view").danger(true).show(ui) {
-                        actions.push(DrawingAction::Select(Some(DrawingSel::View(id_copy))));
-                        actions.push(DrawingAction::DeleteSelection);
-                    }
-                });
+                if r.secondary_clicked() {
+                    right_clicked = Some((si, DrawingSel::View(id), r.interact_pointer_pos()));
+                }
                 if open && depth == 2 {
                     let reference = format!("{model} rev {}", super::document::DrawingDoc::view_revision(v));
                     let tip = update_reason.unwrap_or("The part revision this view shows");
@@ -488,13 +466,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     if r.clicked() {
                         actions.push(DrawingAction::Select(Some(DrawingSel::Annotation(a.id))));
                     }
-                    let id = a.id;
-                    menu::context(&r, &name, |ui| {
-                        if Row::new(Icon::Trash, "Delete").danger(true).show(ui) {
-                            actions.push(DrawingAction::Select(Some(DrawingSel::Annotation(id))));
-                            actions.push(DrawingAction::DeleteSelection);
-                        }
-                    });
+                    if r.secondary_clicked() {
+                        right_clicked = Some((si, DrawingSel::Annotation(a.id), r.interact_pointer_pos()));
+                    }
                 }
             }
             use soliddraft_drawing::TableKind;
@@ -527,6 +501,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     actions.push(DrawingAction::SetSheet(si));
                     actions.push(DrawingAction::Select(Some(DrawingSel::HoleTable(i))));
                 }
+                if r.secondary_clicked() {
+                    right_clicked = Some((si, DrawingSel::HoleTable(i), r.interact_pointer_pos()));
+                }
             }
             let revisions = sheet.revision_table().map(|t| t.revisions.len());
             let rev_sub = match revisions {
@@ -555,9 +532,21 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         ui.add_space(8.0);
         let _ = Color32::WHITE;
     });
+    let at = right_clicked.and_then(|(sheet, selection, at)| {
+        // The menu acts on the sheet in front.
+        if sheet != s.sheet {
+            s.show_sheet(sheet);
+        }
+        s.selection = Some(selection);
+        s.note_edit = None;
+        at
+    });
+    let target = super::menu_target(s);
     for a in actions {
         state.push(AppAction::Drawing(a));
     }
+    // One menu for every row, kept by the header, which is always there.
+    crate::context_menu::show_at(state, &header, target, None, at, false);
 }
 
 #[cfg(test)]

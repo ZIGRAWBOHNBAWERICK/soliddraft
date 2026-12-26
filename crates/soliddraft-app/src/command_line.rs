@@ -717,6 +717,11 @@ fn status_row(ui: &mut egui::Ui, status: &Status, messages: &std::collections::V
 
 /// Everything the status has to say, one line each, then the messages before the last one.
 fn status_details(ui: &mut egui::Ui, status: &Status, messages: &std::collections::VecDeque<Shown>) {
+    // A menu justifies its rows, which would stretch the words of a wrapped message.
+    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| status_lines(ui, status, messages));
+}
+
+fn status_lines(ui: &mut egui::Ui, status: &Status, messages: &std::collections::VecDeque<Shown>) {
     ui.set_width(340.0);
     let row = |ui: &mut egui::Ui, text: &str, color: Color32| {
         ui.add(egui::Label::new(egui::RichText::new(text).size(11.5).color(color)).wrap());

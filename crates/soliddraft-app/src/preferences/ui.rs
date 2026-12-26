@@ -276,19 +276,7 @@ pub(super) fn control<R>(lit: bool, ui: &mut egui::Ui, add: impl FnOnce(&mut egu
 
 fn heading(ui: &mut egui::Ui, id: &str) {
     if let Some(p) = page(id) {
-        ui.horizontal(|ui| {
-            ui.heading(p.path());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                egui::Frame::new()
-                    .fill(theme::chip())
-                    .stroke(Stroke::new(1.0, theme::line()))
-                    .corner_radius(CornerRadius::same(theme::radii().pill))
-                    .inner_margin(egui::Margin::symmetric(8, 2))
-                    .show(ui, |ui| {
-                        ui.label(egui::RichText::new("In profile").size(10.5).color(theme::muted()));
-                    });
-            });
-        });
+        ui.heading(p.path());
         ui.add_space(4.0);
     }
 }

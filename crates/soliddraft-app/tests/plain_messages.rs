@@ -14,6 +14,7 @@ use egui_kittest::kittest::{NodeT, Queryable, by};
 use ribbon::App;
 use serde_json::{Value, json};
 use soliddraft_app::app_tools::AppTools;
+use soliddraft_app::assembly::AssemblyAction;
 use soliddraft_app::document::{Command, Document, ExtrudeParams, ProfileKind};
 use soliddraft_app::drawing::{DrawingAction, DrawingSel};
 use soliddraft_app::state::AppAction;
@@ -53,7 +54,10 @@ fn tool(app: &mut App, name: &str, input: Value) -> Value {
 }
 
 fn click(app: &mut App, label: &str) {
-    let rect = app.query_all_by_label(label).last().unwrap_or_else(|| panic!("no {label}")).rect();
+    let node = app.query_all_by_label(label).last().unwrap_or_else(|| panic!("no {label}"));
+    node.scroll_to_me();
+    app.run_steps(16);
+    let rect = app.query_all_by_label(label).last().unwrap().rect();
     ribbon::click_at(app, rect.center());
     settle(app);
 }
@@ -179,8 +183,13 @@ fn an_assembly_has_no_empty_panes_and_shows_its_hidden_edges() {
             tool(app, "assembly_save", json!({ "path": dir.join("rig.dwasm") }));
             let placement = json!({ "translation": [0, 0, 60], "rotation": [0, 0, 0, 1] });
             tool(app, "insert_component", json!({ "paths": [dir.join("plate.dwprt")], "placement": placement }));
-            tool(app, "show_assembly", json!({}));
-            ribbon::run_command(app, "zoom_fit");
+            for action in [AssemblyAction::Show, AssemblyAction::ZoomFit] {
+                app.state_mut().state.push(AppAction::Assembly(action));
+            }
+            app.run_steps(8);
+            while app.state().state.assembly.session.as_ref().unwrap().doc.is_loading() {
+                app.run_steps(4);
+            }
             settle(app);
             for part_only in ["History", "Section view", "All dimensions"] {
                 assert!(app.query_all_by_label(part_only).next().is_none(), "{part_only} belongs to a part");
@@ -230,6 +239,8 @@ fn a_drawing_view_can_be_wire_or_cut_faces_only() {
                 list.items.iter().filter(owned).count()
             };
             app.state_mut().state.push(AppAction::Drawing(DrawingAction::Select(Some(DrawingSel::View(id)))));
+            settle(app);
+            ribbon::show_pane(app, soliddraft_app::panels::Pane::Props);
             settle(app);
             plain(app, "the section's panel");
             let whole = ink(app);

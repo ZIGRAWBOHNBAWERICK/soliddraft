@@ -677,7 +677,7 @@ fn the_robot_window_keeps_a_typed_value_and_switches_the_live_link() {
     h.run_steps(4);
     let address = h.state().state.live_link.as_ref().expect("the link is on").address();
     assert!(h.query_by_label_contains(&address.to_string()).is_some(), "the address is not shown");
-    h.get_by_label("friction of pin_4").scroll_to_me();
+    h.get_by_label("friction of pin_2").scroll_to_me();
     h.run_steps(8);
     save_frame(&mut h, "robot-window");
 

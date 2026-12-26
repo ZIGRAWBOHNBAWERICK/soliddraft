@@ -512,6 +512,22 @@ impl AssemblyDocument {
         doc
     }
 
+    /// A document built beside this one, a copy of it or a candidate for it. Where it
+    /// stands for this document's own file it is called what this one is called.
+    fn beside(
+        &self,
+        path: Option<PathBuf>,
+        id: DocumentId,
+        truth: Assembly,
+        packages: Vec<AssemblyPackage>,
+    ) -> AssemblyDocument {
+        let called =
+            if id == self.id && path == self.path { self.called.clone() } else { path.as_deref().map(stem_of) };
+        let mut doc = Self::from_parts(path, id, truth, packages, self.options.clone());
+        doc.called = called;
+        doc
+    }
+
     fn from_parts(
         path: Option<PathBuf>,
         id: DocumentId,
@@ -2517,13 +2533,7 @@ impl AssemblyDocument {
     }
 
     pub(crate) fn drag_snapshot(&self) -> AssemblyDocument {
-        let mut doc = Self::from_parts(
-            self.path.clone(),
-            self.id,
-            self.assembly.clone(),
-            self.packages.clone(),
-            self.options.clone(),
-        );
+        let mut doc = self.beside(self.path.clone(), self.id, self.assembly.clone(), self.packages.clone());
         doc.store = self.store.clone();
         doc.table = self.table.clone();
         doc.root = self.root;
@@ -2564,7 +2574,7 @@ impl AssemblyDocument {
     ) -> Result<AssemblyDocument, LoadError> {
         let mut packages = extra;
         packages.extend(self.packages.iter().cloned());
-        let mut candidate = AssemblyDocument::from_parts(path, id, truth, packages.clone(), self.options.clone());
+        let mut candidate = self.beside(path, id, truth, packages.clone());
         // Meshes already loaded are kept for the definitions the candidate still shows.
         candidate.store = self.store.clone();
         candidate.cut_shapes = self.cut_shapes.clone();
@@ -2780,13 +2790,7 @@ impl AssemblyDocument {
             None => HashSet::new(),
         };
         if problems.is_empty() {
-            let mut candidate = AssemblyDocument::from_parts(
-                self.path.clone(),
-                self.id,
-                proposed,
-                self.packages.clone(),
-                self.options.clone(),
-            );
+            let mut candidate = self.beside(self.path.clone(), self.id, proposed, self.packages.clone());
             candidate.store = self.store.clone();
             candidate.cut_revisions = self.cut_revisions.clone();
             candidate.cut_effects = self.cut_effects.clone();

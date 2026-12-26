@@ -270,8 +270,6 @@ fn corner_distance(model: &mut Model, x: &Native, y: &Native) -> Option<Measurem
 /// The chord of finer samples, and the triangles past which a body is not sampled that finely.
 const FINE_CHORD: (i64, i64) = (1, 1000);
 const FINE_TRIANGLES: usize = 20_000;
-/// How closely a circular edge is followed.
-const ARC_MM: f64 = 1e-5;
 
 /// A face, edge or corner of an exact body, on its certified mesh.
 pub(super) fn measured_shape(
@@ -378,33 +376,15 @@ pub(super) fn measured_shape(
 }
 
 /// A line or circle followed closely; other curves are taken from the mesh.
-pub(super) fn curve_shape(curve: &drawing::Curve3) -> Option<MeasuredShape> {
-    let exact =
-        |samples, within, form| MeasuredShape { samples, within, tolerance: 0.0, proven: true, form, near: None };
-    let arc = |centre: Vec3, normal: Vec3, x: Vec3, radius: f64, from: f64, to: f64| {
-        let step = 2.0 * (1.0 - (ARC_MM / radius).min(0.5)).acos();
-        let count = ((to - from).to_radians() / step).ceil().clamp(4.0, 20_000.0);
-        let y = normal.cross(x);
-        let points: Vec<_> = (0..=count as u32)
-            .map(|i| {
-                let turn = (from + (to - from) * f64::from(i) / count).to_radians();
-                centre + (x * turn.cos() + y * turn.sin()) * radius
-            })
-            .collect();
-        let within = radius * (1.0 - ((to - from).to_radians() / count / 2.0).cos()) + radius * 1e-14;
-        exact(MeasuredShape::segments(&points), within, Form::Circle { centre, normal, radius })
-    };
+fn curve_shape(curve: &drawing::Curve3) -> Option<MeasuredShape> {
     Some(match curve {
-        drawing::Curve3::Line { a, b } => {
-            let direction = (*b - *a).normalized()?;
-            exact(MeasuredShape::segments(&[*a, *b]), 0.0, Form::Line { point: *a, direction })
-        }
+        drawing::Curve3::Line { a, b } => MeasuredShape::line(*a, *b)?,
         drawing::Curve3::Arc { center, normal, x_axis, radius, start_deg, end_deg } => {
-            arc(*center, *normal, *x_axis, *radius, *start_deg, *end_deg)
+            MeasuredShape::arc(*center, *normal, *x_axis, *radius, *start_deg, *end_deg)
         }
         drawing::Curve3::Circle { center, normal, radius } => {
             let aside = if normal.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
-            arc(*center, *normal, normal.cross(aside).normalized()?, *radius, 0.0, 360.0)
+            MeasuredShape::arc(*center, *normal, normal.cross(aside).normalized()?, *radius, 0.0, 360.0)
         }
         _ => return None,
     })

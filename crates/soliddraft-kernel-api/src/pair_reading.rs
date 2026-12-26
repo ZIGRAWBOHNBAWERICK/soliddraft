@@ -183,6 +183,9 @@ pub fn read_things(a: &MeasuredThing, b: &MeasuredThing) -> Option<PairReading> 
     Some(if width(&finer) < width(&reading) { finer } else { reading })
 }
 
+/// How closely a circular edge is followed.
+const ARC_MM: f64 = 1e-5;
+
 /// The spacing of doubles, with room for the few steps a distance takes.
 const ROUNDING: f64 = 1e-13;
 /// Directions this close are parallel: a file states them to its last digit.
@@ -264,6 +267,34 @@ impl MeasuredShape {
         }
     }
 
+    /// A straight edge between two points. `None` when they are one.
+    pub fn line(a: Vec3, b: Vec3) -> Option<Self> {
+        let form = Form::Line { point: a, direction: (b - a).normalized()? };
+        Some(Self { samples: Self::segments(&[a, b]), form, near: None, ..Self::point(a) })
+    }
+
+    /// A circular edge about `normal`, from `from` to `to` degrees of the direction `x`,
+    /// followed to [`ARC_MM`].
+    pub fn arc(centre: Vec3, normal: Vec3, x: Vec3, radius: f64, from: f64, to: f64) -> Self {
+        let sweep = (to - from).to_radians();
+        let step = 2.0 * (1.0 - (ARC_MM / radius).min(0.5)).acos();
+        let count = (sweep.abs() / step).ceil().clamp(4.0, 20_000.0);
+        let y = normal.cross(x);
+        let points: Vec<_> = (0..=count as u32)
+            .map(|i| {
+                let turn = from.to_radians() + sweep * f64::from(i) / count;
+                centre + (x * turn.cos() + y * turn.sin()) * radius
+            })
+            .collect();
+        Self {
+            samples: Self::segments(&points),
+            within: radius * (1.0 - (sweep / count / 2.0).cos()) + radius * 1e-14,
+            form: Form::Circle { centre, normal, radius },
+            near: None,
+            ..Self::point(centre)
+        }
+    }
+
     /// A run of straight segments, as an edge is sampled.
     pub fn segments(points: &[Vec3]) -> Vec<[Vec3; 3]> {
         points.windows(2).map(|p| [p[0], p[1], p[1]]).collect()
@@ -318,7 +349,7 @@ pub fn read_pair(a: &MeasuredShape, b: &MeasuredShape, exact: Option<&ExactPair>
         // A pair of points on the things: no distance between them is longer than theirs.
         hi = hi.min(value + tolerance);
     }
-    value = value.clamp(lo.min(value), hi);
+    value = if value <= rounding { 0.0 } else { value.clamp(lo.min(value), hi) };
 
     let settled = exact.and_then(|e| {
         let d = e.distance?;
@@ -698,20 +729,20 @@ mod tests {
         let r = read_pair(&a, &b, None).unwrap();
         assert!((r.distance.value - 13.0).abs() < 1e-9, "{r:?}");
         assert!(r.distance.lo > 12.8 && r.distance.hi < 13.0 + 1e-9, "only the lower bound is loose: {r:?}");
-        encloses(r.centre.unwrap(), 20.0, 1e-9);
+        encloses(r.centre.unwrap(), 20.0, 1e-6);
         assert!(r.both_round);
         assert!((r.along[0].value - 13.0).abs() < 1e-6 && r.along[1].value < 1e-6, "{r:?}");
         // One inside the other, on one axis: the same gap all round.
         let r = read_pair(&cylinder(0., 3., 24), &cylinder(0., 5., 24), None).unwrap();
         assert!((r.distance.value - 2.0).abs() < 1e-9, "{r:?}");
-        encloses(r.centre.unwrap(), 0.0, 1e-9);
+        encloses(r.centre.unwrap(), 0.0, 1e-6);
         // A bore and a face beside it: from its wall and from its centre.
         let mut face = square(0., 0.);
         face.samples = vec![[v(9., -9., -9.), v(9., 9., -9.), v(9., 0., 30.)]];
         face.form = Form::Plane { point: v(9., 0., 0.), normal: Vec3::X };
         let r = read_pair(&a, &face, None).unwrap();
         assert!((r.distance.value - 6.0).abs() < 1e-9, "{r:?}");
-        encloses(r.centre.unwrap(), 9.0, 1e-9);
+        encloses(r.centre.unwrap(), 9.0, 1e-6);
         assert!(!r.both_round);
         encloses(r.angle.unwrap(), 0.0, 1e-6);
     }

@@ -434,7 +434,8 @@ fn parts_the_exact_solids_settle_are_not_searched() {
         let (depth, boxes) = asked(false);
         let into = outcome == Outcome::Interferes;
         assert_eq!((depth.is_some(), boxes > 0), (into, into), "{kinds:?} at {at:?}: {depth:?}, {boxes} boxes");
-        eprintln!("LABT {kinds:?} {at:?} {depth:?} {boxes}");
+        // One search to show where, and one for all the looks at how deep.
+        assert!(boxes <= 2 * super::depth::STANDING, "{kinds:?} at {at:?}: {boxes} boxes");
     }
 }
 

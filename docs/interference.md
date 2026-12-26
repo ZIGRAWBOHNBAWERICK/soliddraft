@@ -156,9 +156,9 @@ the parts share, at least and at most. It is the same measure, taken on 0.001 mm
 overlap where the parts have few enough triangles. A ball is no wider than the exact overlap's volume
 allows, and none narrower than the meshes leave open is looked for, as it would say nothing of the
 parts. So a turned shaft in its hole, whose exact overlap is only what rounding the turn leaves, has its
-depth from the volume at once. All the looks for one depth take no more boxes than one search. Where the exact overlap is not known either, a thin
-one stays undecided. A caller that shows only whether parts overlap, as a robot export does, asks for
-the outcome alone (`outcome_only`), and no depth is measured.
+depth from the volume at once. All the looks for one depth take no more boxes than one search. Where the
+exact overlap is not known either, a thin one stays undecided. A caller that shows only whether parts
+overlap, as a robot export does, asks for the outcome alone (`outcome_only`), and no depth is measured.
 
 ## Exact touching from mates
 

@@ -9,7 +9,7 @@ use crate::viewport::ViewportEvents;
 use egui::{Pos2, Rect};
 use glam::DVec3;
 use soliddraft_assembly::{DisplayMesh, OccurrenceIndex, OccurrencePath};
-use soliddraft_kernel_api::{Aabb, BodyId, Kernel, MeasuredEntity, MeasuredShape, Vec3, VertexId, read_pair};
+use soliddraft_kernel_api::{Aabb, BodyId, Kernel, MeasuredEntity, MeasuredShape, Vec3, VertexId};
 use std::sync::Arc;
 
 /// How close the pointer must be to an edge and to a corner, in points.
@@ -88,13 +88,20 @@ fn own_entity(kernel: &dyn Kernel, body: BodyId, spot: Spot, samples: &[[Vec3; 3
     near.sort_by(|a, b| a.0.total_cmp(&b.0));
     let step = (samples.len() / 12).max(1);
     let probes: Vec<_> = samples.iter().step_by(step).flat_map(|t| [t[0], t[1]]).collect();
-    let miss = |entity| {
-        let shape = kernel.measured_shape(body, entity, false).ok()?;
-        let far = |p: &Vec3| read_pair(&MeasuredShape::point(*p), &shape, None).map(|r| r.distance.value);
-        probes.iter().map(far).try_fold(0.0_f64, |worst, d| Some(worst.max(d?)))
-    };
-    let candidates = near.into_iter().take(4).filter_map(|(apart, entity)| Some((apart, miss(entity)?, entity)));
-    let best = candidates.min_by(|a, b| (a.0 + a.1).total_cmp(&(b.0 + b.1)))?;
+    let mut best: Option<(f64, f64, MeasuredEntity)> = None;
+    for (apart, entity) in near.into_iter().take(4) {
+        // The rest lie farther off than the best is in all.
+        if best.is_some_and(|(sum, ..)| sum <= apart) {
+            break;
+        }
+        let Some(miss) = kernel.measured_shape(body, entity, false).ok().and_then(|s| s.farthest(&probes)) else {
+            continue;
+        };
+        if best.is_none_or(|(sum, ..)| apart + miss < sum) {
+            best = Some((apart + miss, miss, entity));
+        }
+    }
+    let best = best?;
     (best.1 <= SAME_MM).then_some(best.2)
 }
 
@@ -155,10 +162,14 @@ fn aim(s: &AssemblySession, row: OccurrenceIndex, face: Option<u32>, pos: Pos2, 
         let hits = own.iter().filter_map(|t| meets(from, along, t.map(|p| DVec3::new(p.x, p.y, p.z))));
         hits.min_by(f64::total_cmp)
     });
-    // Only what is not behind the face under the pointer can be meant. An edge of that face
-    // may lie a little deeper than the point beside it.
-    let slack = f64::from(camera.mm_per_point(rect.height())) * f64::from(CORNER_REACH) * 2.0 + 1e-3;
-    let seen = |p: DVec3| hit.is_none_or(|t| (p - from).dot(along) <= t + slack);
+    // Only what the part itself does not hide can be meant. The faces an edge lies on may
+    // cover it by less than a point, where they are drawn a little off it.
+    let cover = f64::from(camera.mm_per_point(rect.height())) + 1e-3;
+    let seen = |p: DVec3| {
+        let back = if camera.orthographic { -along } else { (from - p).normalize_or(-along) };
+        let covers = |t: &[u32; 3]| meets(p, back, t.map(|i| wide(mesh.positions[i as usize])));
+        !mesh.indices.as_chunks::<3>().0.iter().any(|t| covers(t).is_some_and(|t| t > cover))
+    };
     let project = |p: DVec3| camera.project((at.rotation * p + at.translation).as_vec3(), rect);
     let mut edge: Option<(f32, u32, DVec3)> = None;
     let mut corner: Option<(f32, DVec3)> = None;

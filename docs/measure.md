@@ -23,7 +23,7 @@ A pick is the face, edge or corner on screen. It needs no lasting name, so a fac
 One method reads every pair (`crates/soliddraft-kernel-api/src/pair_reading.rs`):
 
 1. The kernel's exact answer, where it has one: planes, cylinders, cones, spheres, tori, lines, circles and corners, trimmed as they are.
-2. Otherwise the distance between the two display meshes, sharpened onto the planes, cylinders, spheres, lines and circles they lie on. Its error is the meshes' proven distance from the faces, or an import's own tolerance.
+2. Otherwise the distance between the two display meshes, sharpened onto the planes, cylinders, spheres, lines and circles they lie on. Its error is the meshes' proven distance from the faces, or an import's own tolerance. An import that writes a cylinder, circle or line as a spline is read as what its points lie on.
 
 A number that may be off by more than 0.0005 mm, or that comes from a body that is not exact, says "about", and the card says within how much. The meshes also check the exact answer. It counts only when it lies between the bounds they give, and between two parts only when they show the two faces apart: the exact query lists the points where two surfaces are nearest, and a crossing is not one of them.
 

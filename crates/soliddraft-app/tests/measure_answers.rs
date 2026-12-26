@@ -244,6 +244,8 @@ fn components_are_measured_where_they_stand_imported_ones_too() {
     };
     let front = sides(&mut h, [63.0, -5.0, 30.0]);
     assert!(front.ends_with("Angle: 90°"), "{front}");
+    let bar = h.get_by_label(&h.state().state.measure.bar()).rect();
+    assert!(bar.bottom() <= h.state().state.assembly.session.as_ref().unwrap().viewport.rect.top(), "{bar:?}");
     window::snapshot(&mut h, "answers-assembly");
 
     // The imported block's top, 6 above its base at z = 25, says about.

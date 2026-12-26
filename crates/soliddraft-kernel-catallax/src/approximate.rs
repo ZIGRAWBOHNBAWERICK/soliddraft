@@ -56,6 +56,7 @@ pub(crate) struct Approximate {
     // Only answers are kept. A refusal may be the caller's allowance running out, and the
     // next caller, with a fresh one, must get the answer and not that refusal again.
     topology: OnceLock<Topology>,
+    reading: OnceLock<Arc<reading::Reading>>,
     // A measurement's refusal is kept too, when the caller had the whole allowance: the
     // next would be refused the same, after the same work.
     mass: OnceLock<KernelResult<Arc<cover::Measured>>>,
@@ -164,6 +165,7 @@ impl Approximate {
             face_origins,
             samples: crate::MeshCache::new(),
             topology: OnceLock::new(),
+            reading: OnceLock::new(),
             mass: OnceLock::new(),
         }
     }
@@ -184,6 +186,7 @@ impl Approximate {
             face_origins: BTreeMap::new(),
             samples: crate::MeshCache::new(),
             topology: OnceLock::new(),
+            reading: OnceLock::new(),
             mass: OnceLock::new(),
         }
     }
@@ -293,6 +296,7 @@ impl Approximate {
             face_origins,
             samples: crate::MeshCache::new(),
             topology: OnceLock::new(),
+            reading: OnceLock::new(),
             mass: OnceLock::new(),
         }
     }

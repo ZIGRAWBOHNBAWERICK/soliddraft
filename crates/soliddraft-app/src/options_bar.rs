@@ -233,16 +233,21 @@ fn show(ui: &mut egui::Ui, state: &mut AppState) {
     }
     if state.assembly.is_active() || state.drawing.is_active() || state.drawing.new.is_some() {
         let name = if state.assembly.is_active() { "Assembly options" } else { "Drawing options" };
-        let response = ui.button(name);
+        let response = ui
+            .horizontal(|ui| {
+                let response = ui.button(name);
+                if state.measure.open {
+                    ui.separator();
+                    ui.label(egui::RichText::new("Measure").family(theme::medium()).color(theme::accent()));
+                    ui.add(egui::Label::new(egui::RichText::new(state.measure.bar()).color(theme::ink())).truncate());
+                }
+                response
+            })
+            .inner;
         #[cfg(target_arch = "wasm32")]
         crate::web::show_control(name, response.rect);
         if response.clicked() {
             state.options_details = !state.options_details;
-        }
-        if state.measure.open {
-            ui.separator();
-            ui.label(egui::RichText::new("Measure").family(theme::medium()).color(theme::accent()));
-            ui.add(egui::Label::new(egui::RichText::new(state.measure.bar()).color(theme::ink())).truncate());
         }
         details_sheet(ui, state, response.rect);
         return;

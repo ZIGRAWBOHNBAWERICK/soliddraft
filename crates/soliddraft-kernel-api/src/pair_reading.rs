@@ -211,7 +211,7 @@ impl Form {
     }
 
     /// The nearest point of the form to `p`.
-    fn nearest(self, p: Vec3) -> Option<Vec3> {
+    pub fn nearest(self, p: Vec3) -> Option<Vec3> {
         Some(match self {
             Form::Plane { point, normal } => p - normal * (p - point).dot(normal),
             Form::Line { point, direction } => point + direction * (p - point).dot(direction),
@@ -318,6 +318,13 @@ impl MeasuredShape {
             near: self.near.map(at),
             ..*self
         }
+    }
+
+    /// How far the farthest of `points` is from the samples. `None` when there are none.
+    pub fn farthest(&self, points: &[Vec3]) -> Option<f64> {
+        let tree = Tree::new(&self.samples)?;
+        let far = |p: &Vec3| Some(Tree::new(&[[*p; 3]])?.nearest(&tree).0);
+        points.iter().map(far).try_fold(0.0_f64, |worst, d| Some(worst.max(d?)))
     }
 
     /// The largest coordinate, which sets how finely doubles tell points apart.

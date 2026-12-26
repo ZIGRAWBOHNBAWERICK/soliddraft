@@ -244,7 +244,9 @@ fn corner_distance(model: &mut Model, x: &Native, y: &Native) -> Option<Measurem
             let width = Rational::parse("1e-15").unwrap();
             let run = |dec: &mut catallax_numbers::Decider| {
                 let root = match dec.rational_value(&square)? {
-                    Some(n) if n.is_zero() => return Ok(catallax_numbers::Answer::exact(Enclosure::exact(n))),
+                    Some(n) if n.is_zero() => {
+                        return Ok(catallax_numbers::Answer::exact(Enclosure { lo: n.clone(), hi: n }));
+                    }
                     _ => dec.enclose(&square.sqrt(), &width)?,
                 };
                 Ok(catallax_numbers::Answer::exact(Enclosure { lo: root.lo(), hi: root.hi() }))

@@ -233,6 +233,7 @@ fn check_interference_and_clearance_from_the_panel() {
         state.session.as_mut().unwrap().doc.set_motion_host(long.clone());
         state.interference.mode = Mode::Interference;
     }
+    h.run_steps(3);
     button(&mut h, "Check");
     h.run_steps(4);
     let (send, wanted) = long.0.lock().unwrap().pop().expect("the check began");

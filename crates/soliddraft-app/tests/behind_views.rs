@@ -7,7 +7,7 @@ use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
 use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::assembly::AssemblyAction;
-use soliddraft_app::assembly_report::{Report, ReportAction};
+use soliddraft_app::assembly_report::ReportAction;
 use soliddraft_app::behind::banner::{Notice, Tone};
 use soliddraft_app::behind::{Shown, notice};
 use soliddraft_app::interference::InterferenceAction;
@@ -133,7 +133,8 @@ fn every_view_of_a_changed_part_says_so_and_one_click_brings_it_along() {
 
     // A part that cannot be built cannot be taken in, and the banner says so where it is.
     act(&mut app, AssemblyAction::ShowPart);
-    push(&mut app, AppAction::Command(broken_fillet(&app)));
+    let broken = AppAction::Command(broken_fillet(&app));
+    push(&mut app, broken);
     act(&mut app, AssemblyAction::Show);
     let update = app.get_by_role_and_label(Role::Label, "block has changed. The assembly shows it as it was.").rect();
     ribbon::click_button(&mut app, "Update", update);

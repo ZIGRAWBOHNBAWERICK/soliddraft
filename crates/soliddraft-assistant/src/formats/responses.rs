@@ -1,9 +1,7 @@
 //! OpenAI's Responses, which its newest models need to use tools. Nothing is stored on the
 //! service: each request carries the whole conversation, with the model's thinking encrypted.
 
-use super::{
-    Api, NO_PICTURE, OpenCall, StreamReader, close_call, keep, kept, only_kept, parse, result_parts, stream_error,
-};
+use super::{Api, OpenCall, StreamReader, close_call, keep, kept, only_kept, parse, result_parts, stream_error};
 use crate::service::Model;
 use crate::wire::{ChatRequest, ProviderResponse, Role, StreamError, StreamEvent, block_type, text_block};
 use serde_json::{Value, json};
@@ -33,11 +31,10 @@ pub(super) fn body(model: &Model, request: &ChatRequest) -> Value {
                 ("tool_result", _) => {
                     let (text, picture) = result_parts(block);
                     let output = match picture {
-                        Some(png) if model.images => json!([
+                        Some(png) => json!([
                             { "type": "input_text", "text": text },
                             { "type": "input_image", "image_url": format!("data:image/png;base64,{png}") },
                         ]),
-                        Some(_) => json!(format!("{text}\n{NO_PICTURE}")),
                         None => json!(text),
                     };
                     input.push(

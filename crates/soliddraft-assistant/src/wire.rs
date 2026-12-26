@@ -143,9 +143,6 @@ pub fn request_body(kind: ProviderKind, model: &Model, req: &ChatRequest) -> Val
     if model.effort {
         body["output_config"] = json!({ "effort": req.effort });
     }
-    if falls_back(kind, model) {
-        body["fallbacks"] = json!("default");
-    }
     if kind == ProviderKind::OpenRouter {
         // OpenRouter asks for summarized thinking unless told otherwise; the Anthropic API's
         // default for these models is omitted. Ask for omitted so both send the same stream.
@@ -160,12 +157,12 @@ pub fn request_body(kind: ProviderKind, model: &Model, req: &ChatRequest) -> Val
 }
 
 /// Whether the API may answer a refused request with another model. That exists on the
-/// Anthropic API itself, for the Claude 5 models, and not behind a proxy.
-pub(crate) fn falls_back(kind: ProviderKind, model: &Model) -> bool {
+/// Anthropic API itself, for the Claude 5 models, and not behind a proxy at `address`.
+pub(crate) fn falls_back(kind: ProviderKind, model: &Model, address: &str) -> bool {
     kind == ProviderKind::Anthropic
         && model.claude_generation().is_some_and(|n| n >= 5)
         && !model.id.contains("haiku")
-        && kind.base(model.api, false, "").starts_with(crate::service::ANTHROPIC)
+        && kind.base(model.api, false, address).starts_with(crate::service::ANTHROPIC)
 }
 
 /// Token counts from a response.
@@ -567,7 +564,8 @@ mod tests {
         assert_eq!(b["tools"][0]["strict"], true);
         assert_eq!(b["tools"][0]["eager_input_streaming"], true);
         assert_eq!(b["system"][0]["cache_control"]["type"], "ephemeral");
-        assert_eq!(b["fallbacks"], "default");
         assert_eq!(b["stream"], true);
+        assert!(falls_back(ProviderKind::Anthropic, &model, ""));
+        assert!(!falls_back(ProviderKind::Anthropic, &model, "https://proxy.example"));
     }
 }

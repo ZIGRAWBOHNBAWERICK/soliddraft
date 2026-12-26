@@ -27,16 +27,6 @@ unzip -q "$scratch/soliddraft-$version-web.zip" -d "$scratch/web"
 )
 payload=$root/site/app/dist/pages
 headers=$payload/_headers
-# Allow WebAssembly compilation and the blob-backed kernel worker only in /app/. The app also
-# sends a visitor's requests straight to the AI service they connect, which may be at any
-# address or on their own computer.
-app_csp=$(sed -n "/^  Content-Security-Policy: /{
-  s/script-src /script-src 'wasm-unsafe-eval' /
-  s/connect-src 'self'/connect-src 'self' https: http:\/\/localhost:* http:\/\/127.0.0.1:*/
-  p
-}" "$headers")
-[[ $app_csp == *wasm-unsafe-eval* && $app_csp == *'http://localhost:*'* ]]
-printf '\n/app/*\n  ! Content-Security-Policy\n%s\n' "${app_csp%;}; worker-src 'self' blob:" >> "$headers"
 # Pages caps each stored asset at 25 MiB and recompresses .wasm responses.
 # Serve oversized modules as gzip files, split into parts below the limit when the
 # compressed module is still larger, and stream-decode them in the Trunk glue.
@@ -97,6 +87,9 @@ writeFileSync(html, index.replace(/<link\b[^>]+>/g, (link) => {
 JS
   rm "$wasm"
 done < <(find "$payload/app" -type f -name '*.wasm' -size "+${limit}c" -print0)
+# The app's page is as it will be served, so its own policy can name the scripts in it.
+app_policy=$(node "$root/packaging/app-csp.mjs" "$headers" "$payload/app/index.html")
+printf '%s\n' "$app_policy" >> "$headers"
 
 (
   cd "$scratch"

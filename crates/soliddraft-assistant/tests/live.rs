@@ -17,6 +17,7 @@ fn again(half: &str, told: Option<&str>) {
     for kind in ProviderKind::ALL {
         child.env(kind.key_var(), "a-made-up-key");
     }
+    child.env("OPENAI_BASE_URL", "http://127.0.0.1:9/v1");
     if let Some(told) = told {
         child.env(live::TESTS_VAR, told);
     }
@@ -31,21 +32,32 @@ fn a_test_sees_no_key_and_reaches_no_service_unless_told_to() {
         Ok("untold") => {
             assert!(!live::allowed());
             for kind in ProviderKind::ALL {
-                assert!(key::find(kind).is_none(), "{kind}: a key in the environment");
+                assert!(key::find(kind, true).is_none(), "{kind}: a key in the environment");
             }
             assert!(matches!(choice::choose(&AssistantSettings::default()), Err(NoProvider::NoKey)));
             assert!(key::keep(ProviderKind::OpenAi, &made_up).is_err(), "nothing is written to the keychain");
             // The name does not exist, so an attempt would fail with other words.
             let refused = http::finish(http::open(&HttpRequest::get("https://service.invalid/models".into())));
-            assert_eq!(refused.err().unwrap(), "this process may not reach a service");
+            assert_eq!(refused.err().unwrap().to_string(), "this process may not reach a service");
             // A stand-in on this computer is reached: here, one that has just closed.
             let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
             let tried = http::finish(http::open(&HttpRequest::get(format!("http://{gone}/models"))));
-            assert_ne!(tried.err().unwrap(), "this process may not reach a service");
+            assert_ne!(tried.err().unwrap().to_string(), "this process may not reach a service");
         }
         Ok("told") => {
-            let (_, source) = key::find(ProviderKind::OpenAi).unwrap();
-            assert_eq!(source, KeySource::Environment(ProviderKind::OpenAi));
+            let mut settings = AssistantSettings::default();
+            let used = |settings: &AssistantSettings| {
+                let access = settings.access(ProviderKind::OpenAi).unwrap();
+                (access.key.unwrap().expose().to_owned(), access.source, access.address)
+            };
+            let given = KeySource::Environment(ProviderKind::OpenAi);
+            assert_eq!(used(&settings), ("a-made-up-key".into(), given, "http://127.0.0.1:9/v1".into()));
+            // A key given in the app is used in place of the environment's, and goes to the
+            // service itself and not where the environment sends its own key.
+            settings.own.insert(ProviderKind::OpenAi);
+            assert!(settings.access(ProviderKind::OpenAi).is_none());
+            key::accept(ProviderKind::OpenAi, &made_up);
+            assert_eq!(used(&settings), ("another-made-up-key".into(), KeySource::Session, String::new()));
         }
         _ => {
             again("untold", None);

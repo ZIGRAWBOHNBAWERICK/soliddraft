@@ -230,9 +230,9 @@ impl Provider for RelayProvider {
 
     fn start(self: Arc<Self>, request: ChatRequest, delivery: Delivery) {
         wasm_bindgen_futures::spawn_local(async move {
-            let Delivery { mut on_event, on_done } = delivery;
-            let result = relay(&request, &mut *on_event).await;
-            on_done(result);
+            let Delivery { mut on_event, on_done, stop } = delivery;
+            let result = stop.or(relay(&request, &mut *on_event)).await;
+            on_done(result.unwrap_or(Err(ProviderError::Cancelled)));
             repaint();
         });
     }
@@ -243,15 +243,15 @@ async fn relay(
     on_event: &mut dyn FnMut(StreamEvent) -> bool,
 ) -> Result<ProviderResponse, ProviderError> {
     let body = serde_json::to_string(request).map_err(|e| ProviderError::Protocol(e.to_string()))?;
-    let request = HttpRequest::post("api/assistant".into(), body);
-    let mut response = http::open(&request).await.map_err(ProviderError::Network)?;
+    let request = HttpRequest::to_own_site("api/assistant".into(), body);
+    let mut response = http::open(&request).await?;
     if response.status != 200 {
         let status = response.status;
         let message = response.text().await.unwrap_or_default();
         return Err(ProviderError::Api { status, kind: "relay_error".into(), message });
     }
     let mut lines = LineReader::default();
-    while let Some(bytes) = response.chunk().await.map_err(ProviderError::Network)? {
+    while let Some(bytes) = response.chunk().await? {
         for line in lines.push(&bytes) {
             match line? {
                 RelayLine::Event(e) => {

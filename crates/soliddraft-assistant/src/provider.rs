@@ -10,12 +10,18 @@ use crate::http::{self, HttpRequest, Response};
 use crate::key::ApiKey;
 use crate::service::{Model, ProviderKind};
 use crate::sse::SseReader;
+use crate::stop::Stop;
+use crate::tools::{ToolSpec, schema};
 use crate::wire::{ChatRequest, FALLBACK_BETA};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 pub use crate::wire::{ProviderResponse, StreamEvent};
+
+/// The kind of an error answer that gave no code.
+pub(crate) const NO_CODE: &str = "http_error";
 
 /// Why a request failed.
 #[derive(Clone, Debug, thiserror::Error, Serialize, Deserialize)]
@@ -34,6 +40,12 @@ pub enum ProviderError {
     /// The request did not reach the API, or the connection broke.
     #[error("network error: {0}")]
     Network(String),
+    /// The other side did not prove who it is.
+    #[error("no safe connection: {0}")]
+    Untrusted(String),
+    /// The request was not sent. The words say why, for the person.
+    #[error("{0}")]
+    Unsent(String),
     /// The stream did not follow the protocol.
     #[error("unexpected response: {0}")]
     Protocol(String),
@@ -42,19 +54,20 @@ pub enum ProviderError {
     Cancelled,
 }
 
+impl From<http::Failure> for ProviderError {
+    fn from(failure: http::Failure) -> Self {
+        match failure {
+            http::Failure::Unreachable(why) => ProviderError::Network(why),
+            http::Failure::Untrusted(why) => ProviderError::Untrusted(why),
+            http::Failure::Unsent(why) => ProviderError::Unsent(why),
+        }
+    }
+}
+
 impl ProviderError {
     /// Whether trying again later may succeed.
     pub fn retryable(&self) -> bool {
-        match self {
-            ProviderError::Api { status, kind, .. } => {
-                !crate::trouble::is_out_of_credit(self)
-                    && (matches!(status, 408 | 409 | 429 | 500..=599)
-                        || kind == "overloaded_error"
-                        || kind == "api_error")
-            }
-            ProviderError::Network(_) => true,
-            _ => false,
-        }
+        matches!(self, ProviderError::Network(_)) || crate::trouble::passes(self)
     }
 
     /// Reads an error answer. The services word these differently, and some send a page.
@@ -67,7 +80,7 @@ impl ProviderError {
         let page = text.trim_start().starts_with('<');
         ProviderError::Api {
             status,
-            kind: first(&["code", "type", "status"]).unwrap_or_else(|| "http_error".into()),
+            kind: first(&["code", "type", "status"]).unwrap_or_else(|| NO_CODE.into()),
             message: message.unwrap_or(if page { String::new() } else { text }),
         }
     }
@@ -79,6 +92,8 @@ pub struct Delivery {
     pub on_event: Box<dyn FnMut(StreamEvent) -> bool + Send>,
     /// Gets the result, once, at the end.
     pub on_done: Box<dyn FnOnce(Result<ProviderResponse, ProviderError>) + Send>,
+    /// Ends the request at once, also while the model says nothing or the service is asked again.
+    pub stop: Stop,
 }
 
 /// A model provider.
@@ -108,10 +123,14 @@ pub trait Provider: Send + Sync + 'static {
     /// threads, so there it runs in place, and a provider that has to wait on the network
     /// overrides this to stream without blocking.
     fn start(self: Arc<Self>, request: ChatRequest, delivery: Delivery) {
-        http::run(move || async move {
-            let Delivery { mut on_event, on_done } = delivery;
-            on_done(self.send(&request, &mut *on_event));
-        });
+        let work = move || {
+            let Delivery { mut on_event, on_done, stop } = delivery;
+            on_done(self.send(&request, &mut |event| !stop.stopped() && on_event(event)));
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        http::aside(work);
+        #[cfg(target_arch = "wasm32")]
+        http::run(move || async move { work() });
     }
 }
 
@@ -131,7 +150,7 @@ pub async fn read_stream(
                 }
             }
             Ok(None) => return reading.end(on_event),
-            Err(e) => return Err((ProviderError::Network(e), reading.reader.has_content())),
+            Err(e) => return Err((e.into(), reading.reader.has_content())),
         }
     }
 }
@@ -224,7 +243,8 @@ pub struct HttpProvider {
 }
 
 impl HttpProvider {
-    /// `model` on `kind` with `key`. `address` is where [`ProviderKind::Other`] answers.
+    /// `model` on `kind` with `key`. `address` is where [`ProviderKind::Other`] answers, or an
+    /// address to use in place of the service's own.
     /// `SOLIDDRAFT_RECORD_DIR` saves every raw stream there on the desktop, for new test
     /// fixtures.
     pub fn new(kind: ProviderKind, key: Option<ApiKey>, model: Model, address: &str) -> Self {
@@ -234,10 +254,14 @@ impl HttpProvider {
     fn request(&self, chat: &ChatRequest) -> HttpRequest {
         let api = self.model.api;
         let base = self.kind.base(api, self.model.is_go(), &self.address);
-        let body = api.body(self.kind, &self.model, chat);
+        let mut body = api.body(self.kind, &self.model, chat);
+        let falls_back = crate::wire::falls_back(self.kind, &self.model, &self.address);
+        if falls_back {
+            body["fallbacks"] = json!("default");
+        }
         let mut request = HttpRequest::post(format!("{base}{}", api.path()), body.to_string());
         self.kind.sign(&mut request, self.key.as_ref());
-        if crate::wire::falls_back(self.kind, &self.model) {
+        if falls_back {
             request.headers.push(("anthropic-beta", FALLBACK_BETA.into()));
         }
         if self.kind == ProviderKind::OpenCode {
@@ -249,8 +273,8 @@ impl HttpProvider {
         request
     }
 
-    async fn open(&self, chat: &ChatRequest) -> Result<Response, ProviderError> {
-        let response = http::open(&self.request(chat)).await.map_err(ProviderError::Network)?;
+    async fn open(&self, request: &HttpRequest) -> Result<Response, ProviderError> {
+        let response = http::open(request).await?;
         match response.status {
             200 => Ok(response),
             status => Err(ProviderError::read(status, response.text().await.unwrap_or_default())),
@@ -262,11 +286,11 @@ impl HttpProvider {
         chat: &ChatRequest,
         on_event: &mut dyn FnMut(StreamEvent) -> bool,
     ) -> Result<ProviderResponse, (ProviderError, bool)> {
-        let mut response = self.open(chat).await.map_err(|e| (e, false))?;
+        let mut response = self.open(&self.request(chat)).await.map_err(|e| (e, false))?;
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(dir) = crate::environment::var_os("SOLIDDRAFT_RECORD_DIR") {
             let mut raw = Vec::new();
-            while let Some(bytes) = response.chunk().await.map_err(|e| (ProviderError::Network(e), false))? {
+            while let Some(bytes) = response.chunk().await.map_err(|e| (ProviderError::from(e), false))? {
                 raw.extend(bytes);
             }
             let name = format!("{}.sse", crate::key::fresh_id());
@@ -302,18 +326,26 @@ impl HttpProvider {
     }
 
     /// Asks the model something small and stops as soon as it starts to answer. This finds
-    /// what a list cannot: an account without credit, or a model the account may not use.
+    /// what a list cannot: an account without credit, a model the account may not use, or one
+    /// that cannot use tools, which every real request brings.
     pub(crate) async fn try_out(&self) -> Result<(), ProviderError> {
         let chat = ChatRequest {
             system: "Answer with the word OK.".into(),
-            tools: Vec::new(),
+            tools: vec![ToolSpec {
+                name: "note".into(),
+                description: "Does nothing. There is no need to use it.".into(),
+                input_schema: schema::object(&[("text", schema::string("Any text"))]),
+            }],
             messages: vec![crate::wire::Message::user_text(&["Are you there?"])],
             effort: crate::wire::Effort::Low,
             max_tokens: 1024,
         };
-        let mut response = self.open(&chat).await?;
+        let mut request = self.request(&chat);
+        // A model on the person's own computer may have to load first.
+        request.limit = Duration::from_secs(120);
+        let mut response = self.open(&request).await?;
         let (mut sse, mut reader) = (SseReader::default(), self.model.api.reader());
-        while let Some(bytes) = response.chunk().await.map_err(ProviderError::Network)? {
+        while let Some(bytes) = response.chunk().await? {
             if let Some(event) = sse.push(&bytes).into_iter().next() {
                 return match reader.feed(&event.event, &event.data) {
                     Ok(_) => Ok(()),
@@ -354,8 +386,9 @@ impl Provider for HttpProvider {
 
     fn start(self: Arc<Self>, request: ChatRequest, delivery: Delivery) {
         http::run(move || async move {
-            let Delivery { mut on_event, on_done } = delivery;
-            on_done(self.exchange(&request, &mut *on_event).await);
+            let Delivery { mut on_event, on_done, stop } = delivery;
+            let answer = stop.or(self.exchange(&request, &mut *on_event)).await;
+            on_done(answer.unwrap_or(Err(ProviderError::Cancelled)));
         });
     }
 }

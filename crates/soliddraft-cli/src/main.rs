@@ -111,7 +111,7 @@ part    Opens SolidDraft part files, rebuilds them on the Catallax kernel and re
           --json    print one JSON report per file, one per line
 
 mcp     Serves a part's command layer to an MCP client such as Claude Code, on
-        stdin and stdout (the default) or at http://127.0.0.1:PORT/mcp.
+        stdin and stdout (the default) or on 127.0.0.1:PORT, at the address it prints.
         `soliddraft mcp --help` lists the options and the tools.
 
 commands
@@ -586,7 +586,7 @@ fn mcp(args: &[String]) -> ExitCode {
             }
         },
         Some(port) => {
-            let (server, calls) = match HttpServer::start(port, None) {
+            let (server, calls) = match HttpServer::start(port, &soliddraft_app::ai::agents::token(), None) {
                 Ok(s) => s,
                 Err(e) => {
                     eprintln!("mcp: cannot listen on 127.0.0.1:{port}: {e}");
@@ -609,6 +609,16 @@ fn mcp(args: &[String]) -> ExitCode {
         journal.close();
     }
     result
+}
+
+/// Notes whether the key kept here is the one to use for a service, or the environment's.
+fn decide(kind: soliddraft_assistant::ProviderKind, here: bool) {
+    let mut settings = soliddraft_app::settings::assistant();
+    let changed = if here { settings.own.insert(kind) } else { settings.own.remove(&kind) };
+    settings.keyless &= kind != soliddraft_assistant::ProviderKind::Other;
+    if changed && let Err(why) = soliddraft_app::settings::save_assistant(&settings) {
+        eprintln!("key: the choice was not saved: {why}");
+    }
 }
 
 fn key(args: &[String]) -> ExitCode {
@@ -638,6 +648,8 @@ fn key(args: &[String]) -> ExitCode {
             };
             match key::keep(kind, &k) {
                 Ok(()) => {
+                    // The key given is the one used, also when the environment holds another.
+                    decide(kind, true);
                     println!(
                         "stored the {kind} key in the OS keychain ({} / {})",
                         key::KEYCHAIN_SERVICE,
@@ -652,15 +664,16 @@ fn key(args: &[String]) -> ExitCode {
             }
         }
         Some("status") => {
+            let settings = soliddraft_app::settings::assistant();
             for kind in ProviderKind::ALL {
-                match key::find(kind) {
-                    Some((_, source)) => println!("{kind}: {}", source.describe()),
+                match settings.access(kind) {
+                    Some(access) => println!("{kind}: {}", access.source.describe()),
                     None => {
                         println!("{kind}: no key: set {} or run `soliddraft key set {}`", kind.key_var(), kind.id())
                     }
                 }
             }
-            match choice::choose(&soliddraft_app::settings::assistant()) {
+            match choice::choose(&settings) {
                 Ok(c) => println!("the assistant uses {} with {}", c.kind, c.model.id),
                 Err(why) => println!("{why}"),
             }
@@ -673,6 +686,7 @@ fn key(args: &[String]) -> ExitCode {
             };
             match key::forget(kind) {
                 Ok(()) => {
+                    decide(kind, false);
                     println!("removed the {kind} keychain entry");
                     ExitCode::SUCCESS
                 }

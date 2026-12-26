@@ -2,7 +2,10 @@
 //! and which of them is here now.
 
 use crate::state::AppState;
+use std::path::Path;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU16, Ordering};
+use std::time::Duration;
 
 /// Where the open app answers agents, unless a port was asked for.
 pub const PORT: u16 = 47811;
@@ -18,13 +21,20 @@ pub struct Agent {
     pub how: &'static str,
     /// How the names it gives itself start.
     says: &'static [&'static str],
-    text: fn() -> String,
+    text: fn() -> Copied,
+}
+
+/// What an agent is told.
+enum Copied {
+    /// A line to run once.
+    Line(String),
+    /// An entry for the agent's own file of servers.
+    Entry(serde_json::Value),
 }
 
 static ASKED: AtomicU16 = AtomicU16::new(PORT);
 
-/// Answers agents at another port, for tests that share a machine.
-#[doc(hidden)]
+/// Says where the app answers agents, so what the page copies leads there.
 pub fn use_port(port: u16) {
     ASKED.store(port, Ordering::Relaxed);
 }
@@ -34,12 +44,52 @@ fn port() -> u16 {
 }
 
 fn address() -> String {
-    format!("http://127.0.0.1:{}/mcp", port())
+    soliddraft_assistant::mcp::address(port(), &token())
 }
 
-fn servers(entry: serde_json::Value) -> String {
-    let all = serde_json::json!({ "mcpServers": { "soliddraft": entry } });
-    serde_json::to_string_pretty(&all).unwrap_or_default()
+/// The end of the address an agent is given, which no other program on the computer knows. It
+/// is made once for each installation. A process that is not the person's own app gets one
+/// that lasts as long as it runs.
+pub fn token() -> String {
+    static TOKEN: OnceLock<String> = OnceLock::new();
+    let kept = || {
+        if !soliddraft_assistant::live::allowed() {
+            return new_token();
+        }
+        let folder = crate::file::config_dir().ok_or_else(|| std::io::Error::other("no settings folder"));
+        folder.and_then(|folder| kept_token(&folder)).unwrap_or_else(|why| {
+            log::warn!("the agents' key lasts until the app closes: {why}");
+            new_token()
+        })
+    };
+    TOKEN.get_or_init(kept).clone()
+}
+
+fn new_token() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+/// The token kept in `folder`, in a file that only this person's account may read.
+fn kept_token(folder: &Path) -> std::io::Result<String> {
+    use std::io::Write;
+    let file = folder.join("agent-key");
+    let good = |text: &str| text.len() == 32 && text.bytes().all(|b| b.is_ascii_hexdigit());
+    if let Ok(text) = std::fs::read_to_string(&file)
+        && good(text.trim())
+    {
+        return Ok(text.trim().to_owned());
+    }
+    std::fs::create_dir_all(folder)?;
+    let token = new_token();
+    // Written whole beside it first, so another window never reads half of one.
+    let whole = folder.join(format!("agent-key-{}", &token[..8]));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(&whole)?.write_all(token.as_bytes())?;
+    std::fs::rename(&whole, &file)?;
+    Ok(token)
 }
 
 /// The agents the page lists.
@@ -48,38 +98,44 @@ pub const AGENTS: [Agent; 6] = [
         name: "Claude Code",
         how: "Run it once in a terminal",
         says: &["claude-code"],
-        text: || format!("claude mcp add --scope user --transport http soliddraft {}", address()),
+        text: || Copied::Line(format!("claude mcp add --scope user --transport http soliddraft {}", address())),
     },
     Agent {
         name: "Codex",
         how: "Run it once in a terminal",
         says: &["codex"],
-        text: || format!("codex mcp add soliddraft --url {}", address()),
+        text: || Copied::Line(format!("codex mcp add soliddraft --url {}", address())),
     },
     Agent {
         name: "Gemini CLI",
         how: "Run it once in a terminal",
         says: &["gemini"],
-        text: || format!("gemini mcp add --scope user --transport http soliddraft {}", address()),
+        text: || Copied::Line(format!("gemini mcp add --scope user --transport http soliddraft {}", address())),
     },
     Agent {
         name: "OpenCode",
         how: "Run it once in a terminal",
         says: &["opencode"],
-        text: || format!("opencode mcp add soliddraft --global --url {}", address()),
+        text: || Copied::Line(format!("opencode mcp add soliddraft --global --url {}", address())),
     },
     Agent {
         name: "Cursor",
-        how: "Paste it in the file .cursor/mcp.json in your home folder",
+        how: "In .cursor/mcp.json in your home folder, paste it inside \"mcpServers\". Put a comma between servers",
         says: &["cursor"],
-        text: || servers(serde_json::json!({ "url": address() })),
+        text: || Copied::Entry(serde_json::json!({ "url": address() })),
     },
     // Claude Desktop starts its servers itself, so the app doubles as one that passes on.
     Agent {
         name: "Claude Desktop",
-        how: "Paste it in Settings, Developer, Edit Config, then restart Claude",
+        how: "In Settings, Developer, Edit Config, paste it inside \"mcpServers\". Put a comma between servers",
         says: &["claude"],
-        text: || servers(serde_json::json!({ "command": program(), "args": [LINK_FLAG] })),
+        text: || {
+            let mut args = vec![LINK_FLAG.to_owned()];
+            if port() != PORT {
+                args.extend([LINKED.to_owned(), port().to_string()]);
+            }
+            Copied::Entry(serde_json::json!({ "command": program(), "args": args }))
+        },
     },
 ];
 
@@ -95,10 +151,25 @@ fn program() -> String {
 }
 
 impl Agent {
-    /// What the button copies.
+    /// What the button copies: a line to run, or the entry to add to the servers a file has.
     pub fn text(&self) -> String {
-        (self.text)()
+        match (self.text)() {
+            Copied::Line(line) => line,
+            Copied::Entry(entry) => format!("\"soliddraft\": {}", pretty(&entry)),
+        }
     }
+
+    /// The whole file, for someone who has no servers in it yet.
+    pub fn whole_file(&self) -> Option<String> {
+        match (self.text)() {
+            Copied::Line(_) => None,
+            Copied::Entry(entry) => Some(pretty(&serde_json::json!({ "mcpServers": { "soliddraft": entry } }))),
+        }
+    }
+}
+
+fn pretty(value: &serde_json::Value) -> String {
+    serde_json::to_string_pretty(value).unwrap_or_default()
 }
 
 /// How an agent on the page stands.
@@ -108,6 +179,8 @@ pub enum Light {
     On,
     /// It was here, this many minutes ago.
     Left(u64),
+    /// It came, but its address lacks the token, as one copied from an earlier version does.
+    TurnedAway,
 }
 
 /// The agents that have used the app since it opened: the page's own, then the names of any
@@ -116,11 +189,13 @@ pub enum Light {
 pub struct Lights {
     pub agents: [Light; AGENTS.len()],
     pub others: Vec<String>,
+    /// Others that came without the token.
+    pub turned_away: Vec<String>,
 }
 
 impl Default for Lights {
     fn default() -> Self {
-        Self { agents: [Light::Off; AGENTS.len()], others: Vec::new() }
+        Self { agents: [Light::Off; AGENTS.len()], others: Vec::new(), turned_away: Vec::new() }
     }
 }
 
@@ -128,11 +203,14 @@ impl AppState {
     /// Which agents are here.
     pub fn agent_lights(&self) -> Lights {
         let mut lights = Lights::default();
-        let clients = self.chat.mcp.as_ref().map(|m| m.server.clients()).unwrap_or_default();
-        for client in clients {
-            let name = client.name.to_lowercase();
+        let Some(server) = self.chat.mcp.as_ref().map(|m| &m.server) else { return lights };
+        let listed = |name: &str| {
+            let name = name.to_lowercase();
+            AGENTS.iter().position(|a| a.says.iter().any(|s| name.starts_with(s)))
+        };
+        for client in server.clients() {
             let here = client.is_here();
-            match AGENTS.iter().position(|a| a.says.iter().any(|s| name.starts_with(s))) {
+            match listed(&client.name) {
                 // The clients come with the last heard from first.
                 Some(at) if lights.agents[at] == Light::Off => {
                     let minutes = client.last.elapsed().as_secs() / 60;
@@ -140,6 +218,14 @@ impl AppState {
                 }
                 None if here && !lights.others.contains(&client.name) => lights.others.push(client.name),
                 _ => {}
+            }
+        }
+        for (name, at) in server.turned_away() {
+            match listed(&name) {
+                _ if at.elapsed() > Duration::from_secs(10 * 60) => {}
+                Some(at) if lights.agents[at] == Light::On => {}
+                Some(at) => lights.agents[at] = Light::TurnedAway,
+                None => lights.turned_away.push(name),
             }
         }
         lights
@@ -177,8 +263,52 @@ pub fn link_when_asked() {
     }
     use soliddraft_assistant::mcp::{Link, McpSession, serve_stdio};
     let name = std::env::args().nth(2).unwrap_or_else(|| LINKED.to_owned());
+    if let Some(port) = std::env::args().nth(3).and_then(|port| port.parse().ok()) {
+        use_port(port);
+    }
     let tools = crate::command_tools::tool_specs(crate::command_tools::Surface::Mcp);
     let mut session = McpSession::new("soliddraft", env!("CARGO_PKG_VERSION"), crate::command_tools::MCP_INSTRUCTIONS);
     let ended = serve_stdio(&mut session, &mut Link::new(&address(), &name, tools));
     std::process::exit(i32::from(ended.is_err()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_token_is_made_once_and_only_this_account_reads_it() {
+        let folder = std::env::temp_dir().join(format!("soliddraft-agent-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let token = kept_token(&folder).unwrap();
+        assert_eq!(kept_token(&folder).unwrap(), token, "it is the same the next time");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(folder.join("agent-key")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1, "nothing else is left there");
+        // A file that is not a token is replaced.
+        std::fs::write(folder.join("agent-key"), "").unwrap();
+        let again = kept_token(&folder).unwrap();
+        assert!(again.len() == 32 && again != token);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_file_with_other_servers_gets_an_entry_and_not_a_whole_file() {
+        for agent in &AGENTS {
+            let Some(whole) = agent.whole_file() else {
+                assert!(agent.text().contains(&token()) && !agent.text().contains('\n'), "{}", agent.name);
+                continue;
+            };
+            // The entry beside another server, as a person puts it there.
+            let mine = format!("{{\"mcpServers\": {{\"other\": {{\"url\": \"x\"}}, {}}}}}", agent.text());
+            let mine: serde_json::Value = serde_json::from_str(&mine).unwrap();
+            let whole: serde_json::Value = serde_json::from_str(&whole).unwrap();
+            assert_eq!(mine["mcpServers"]["soliddraft"], whole["mcpServers"]["soliddraft"], "{}", agent.name);
+            assert_eq!(mine["mcpServers"]["other"]["url"], "x");
+        }
+    }
 }

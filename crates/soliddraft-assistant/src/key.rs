@@ -98,9 +98,11 @@ pub trait Vault: Send + Sync {
     fn forget(&self, kind: ProviderKind) -> Result<(), String>;
 }
 
-/// Keys the device would not keep.
+/// Keys accepted since the app opened that the device does not have, or not yet.
 static SESSION: LazyLock<Memory> = LazyLock::new(Memory::default);
 static VAULT: Mutex<Option<Arc<dyn Vault>>> = Mutex::new(None);
+/// Held while the device's keys change, so a key forgotten meanwhile does not come back.
+static CHANGING: Mutex<()> = Mutex::new(());
 
 /// Reads and keeps keys only in `vault`, for tests: neither the device's keys nor the
 /// environment's are seen. `None` goes back.
@@ -120,12 +122,12 @@ fn vault() -> Arc<dyn Vault> {
     })
 }
 
-/// Finds a service's key: the environment first, then the device. A keychain that cannot
-/// be reached (no Secret Service, locked) counts as no key; the reason is logged without the key.
-/// A process that is not [`live`](crate::live) sees neither.
-pub fn find(kind: ProviderKind) -> Option<(ApiKey, KeySource)> {
+/// Finds a service's key: with `environment`, the environment's first, then the device's. A
+/// keychain that cannot be reached (no Secret Service, locked) counts as no key; the reason is
+/// logged without the key. A process that is not [`live`](crate::live) sees neither.
+pub fn find(kind: ProviderKind, environment: bool) -> Option<(ApiKey, KeySource)> {
     let person = crate::live::allowed() && VAULT.lock().unwrap_or_else(|e| e.into_inner()).is_none();
-    if let Some(key) = std::env::var(kind.key_var()).ok().filter(|_| person).and_then(ApiKey::new) {
+    if let Some(key) = std::env::var(kind.key_var()).ok().filter(|_| environment && person).and_then(ApiKey::new) {
         return Some((key, KeySource::Environment(kind)));
     }
     if let Ok(Some(key)) = SESSION.read(kind) {
@@ -140,17 +142,40 @@ pub fn find(kind: ProviderKind) -> Option<(ApiKey, KeySource)> {
     }
 }
 
-/// Keeps a service's key on this device. When the device refuses, the key still works until
-/// the app closes, and the error says why.
-pub fn keep(kind: ProviderKind, key: &ApiKey) -> Result<(), String> {
-    let kept = vault().keep(kind, key);
-    let _ = if kept.is_ok() { SESSION.forget(kind) } else { SESSION.keep(kind, key) };
+/// Uses a service's key from now on. [`settle`] then moves it to the device, which can take as
+/// long as a person takes to unlock the keychain.
+pub fn accept(kind: ProviderKind, key: &ApiKey) {
+    let _ = SESSION.keep(kind, key);
+}
+
+/// Keeps an accepted key on this device, unless it was forgotten meanwhile. When the device
+/// refuses, the key still works until the app closes, and the error says why.
+pub fn settle(kind: ProviderKind) -> Result<(), String> {
+    let _one = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(Some(key)) = SESSION.read(kind) else { return Ok(()) };
+    let kept = vault().keep(kind, &key);
+    if kept.is_ok() {
+        let mut waiting = SESSION.0.lock().unwrap_or_else(|e| e.into_inner());
+        if waiting.get(&kind) == Some(&key) {
+            waiting.remove(&kind);
+        }
+    } else {
+        // An older key must not come back in this one's place when the app opens again.
+        let _ = vault().forget(kind);
+    }
     kept
+}
+
+/// Uses a service's key and keeps it on this device.
+pub fn keep(kind: ProviderKind, key: &ApiKey) -> Result<(), String> {
+    accept(kind, key);
+    settle(kind)
 }
 
 /// Forgets a service's key.
 pub fn forget(kind: ProviderKind) -> Result<(), String> {
     let _ = SESSION.forget(kind);
+    let _one = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
     vault().forget(kind)
 }
 
@@ -159,6 +184,19 @@ pub(crate) fn fresh_id() -> String {
     use std::hash::{BuildHasher, Hasher};
     let half = || std::collections::hash_map::RandomState::new().build_hasher().finish();
     format!("{:016x}{:016x}", half(), half())
+}
+
+/// An id for a tool call, which no other call has: nine letters and digits, which every
+/// service takes.
+pub(crate) fn call_id() -> String {
+    const LETTERS: &[u8; 62] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let mut n = u64::from_str_radix(&fresh_id()[..16], 16).unwrap_or_default();
+    let mut letter = || {
+        let at = (n % 62) as usize;
+        n /= 62;
+        char::from(LETTERS[at])
+    };
+    (0..9).map(|_| letter()).collect()
 }
 
 /// Keys in memory: a stand-in for a device in tests.

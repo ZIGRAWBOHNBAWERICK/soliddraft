@@ -5,9 +5,7 @@
 //! come whole or in pieces, with or without an id or a place, and the stream may end with
 //! `[DONE]` or just end.
 
-use super::{
-    Api, NO_PICTURE, OpenCall, StreamReader, close_call, keep, kept, only_kept, parse, result_parts, stream_error,
-};
+use super::{Api, OpenCall, StreamReader, close_call, keep, kept, only_kept, parse, result_parts, stream_error};
 use crate::service::Model;
 use crate::wire::{ChatRequest, ProviderResponse, Role, StreamError, StreamEvent, block_type, text_block};
 use serde_json::{Value, json};
@@ -19,8 +17,18 @@ pub(super) fn body(model: &Model, request: &ChatRequest) -> Value {
     let mut messages = vec![json!({ "role": "system", "content": request.system })];
     for message in &request.messages {
         match message.role {
-            Role::User => user(model, &message.content, &mut messages),
-            Role::Assistant => messages.push(assistant(&message.content)),
+            Role::User => user(&message.content, &mut messages),
+            Role::Assistant => messages.extend(assistant(&message.content)),
+        }
+    }
+    // Plain text goes as a string, which every one of these services takes.
+    for message in &mut messages {
+        let words = message["content"].as_array().and_then(|parts| {
+            let words: Option<Vec<&str>> = parts.iter().map(|p| p["text"].as_str()).collect();
+            Some(words?.join("\n\n"))
+        });
+        if let Some(words) = words {
+            message["content"] = json!(words);
         }
     }
     let tools: Vec<Value> = request
@@ -47,20 +55,14 @@ pub(super) fn body(model: &Model, request: &ChatRequest) -> Value {
     body
 }
 
-fn user(model: &Model, content: &[Value], messages: &mut Vec<Value>) {
+fn user(content: &[Value], messages: &mut Vec<Value>) {
     let mut said = Vec::new();
     for block in content {
         if block_type(block) == "tool_result" {
-            let (mut text, picture) = result_parts(block);
-            match picture {
-                Some(png) if model.images => {
-                    said.push(
-                        json!({ "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{png}") } }),
-                    );
-                }
-                Some(_) => text = format!("{text}\n{NO_PICTURE}"),
-                None => {}
-            }
+            let (text, picture) = result_parts(block);
+            said.extend(picture.map(
+                |png| json!({ "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{png}") } }),
+            ));
             messages.push(json!({ "role": "tool", "tool_call_id": block["tool_use_id"], "content": text }));
         } else if let Some(text) = block["text"].as_str() {
             said.push(json!({ "type": "text", "text": text }));
@@ -69,13 +71,20 @@ fn user(model: &Model, content: &[Value], messages: &mut Vec<Value>) {
     if said.is_empty() {
         return;
     }
-    // Plain text goes as a string, which every one of these services takes.
-    let words: Option<Vec<&str>> = said.iter().map(|p| p["text"].as_str()).collect();
-    let content = words.map_or_else(|| json!(said), |words| json!(words.join("\n\n")));
-    messages.push(json!({ "role": "user", "content": content }));
+    // Some models want the two sides to take turns, so what follows a reply that was left out
+    // joins what the person said before it.
+    if let Some(last) = messages.last_mut().filter(|m| m["role"] == "user")
+        && let Some(parts) = last["content"].as_array_mut()
+    {
+        parts.extend(said);
+        return;
+    }
+    messages.push(json!({ "role": "user", "content": said }));
 }
 
-fn assistant(content: &[Value]) -> Value {
+/// The model's reply. One that was only thinking said nothing, and these services refuse a
+/// reply without words or calls, so it is left out.
+fn assistant(content: &[Value]) -> Option<Value> {
     let mut message = json!({ "role": "assistant", "content": null });
     let text: String = content.iter().filter(|b| block_type(b) == "text").filter_map(|b| b["text"].as_str()).collect();
     if !text.is_empty() {
@@ -92,6 +101,9 @@ fn assistant(content: &[Value]) -> Value {
             call
         })
         .collect();
+    if calls.is_empty() && text.is_empty() {
+        return None;
+    }
     if !calls.is_empty() {
         message["tool_calls"] = json!(calls);
     }
@@ -100,7 +112,7 @@ fn assistant(content: &[Value]) -> Value {
             message[field] = thinking.clone();
         }
     }
-    message
+    Some(message)
 }
 
 #[derive(Default)]
@@ -130,7 +142,8 @@ impl Reader {
             return Some((at, false));
         }
         let name = name?;
-        let id = id.map_or_else(|| format!("call_{}", self.calls.len()), str::to_owned);
+        // A program that gives no id gets one no other call in the conversation has.
+        let id = id.map_or_else(crate::key::call_id, str::to_owned);
         let mut block = json!({ "type": "tool_use", "id": id, "name": name, "input": {} });
         // Gemini behind this format puts its signature here, and wants it back.
         if let Some(extra) = piece.get("extra_content") {

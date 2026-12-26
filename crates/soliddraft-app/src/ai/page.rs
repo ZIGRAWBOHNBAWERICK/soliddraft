@@ -107,7 +107,7 @@ pub(crate) fn show(p: &mut Preferences, ui: &mut Ui) {
     muted(
         ui,
         if cfg!(target_arch = "wasm32") {
-            "Your keys stay in this browser. Each goes straight to its own service, never to this site's server."
+            "Each key goes straight to its own service, never to this site's server."
         } else {
             "Your keys stay in this computer's keychain. Each goes only to its own service."
         },
@@ -298,14 +298,18 @@ fn service_card(ui: &mut Ui, page: &mut Page, kind: ProviderKind, lit: bool, act
                     use_button(ui, kind, chosen, acts);
                     model_picker(ui, page, kind, &card, acts);
                 } else if !shut {
-                    let label = if open { "Cancel" } else { "Connect" };
+                    let checking = card.standing == Standing::Checking;
+                    let label = if open || checking { "Cancel" } else { "Connect" };
                     let button = ui.add(Button::new(label).min_size(vec2(76.0, 26.0)));
                     button.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{label} {kind}"))
                     });
                     drawn(format!("{label} {kind}"), &button);
                     if button.clicked() {
-                        page.open = (!open).then_some(kind);
+                        if checking {
+                            acts.push(Act::Cancel(kind));
+                        }
+                        page.open = (!open && !checking).then_some(kind);
                         page.key.clear();
                         page.address.clear();
                         page.focus = true;
@@ -331,6 +335,10 @@ fn service_card(ui: &mut Ui, page: &mut Page, kind: ProviderKind, lit: bool, act
                 }
             });
         }
+        if let Some(said) = card.warning {
+            ui.add_space(5.0);
+            ui.horizontal(|ui| trouble(ui, said));
+        }
     });
     if lit {
         shown.response.scroll_to_me(Some(Align::Center));
@@ -339,7 +347,8 @@ fn service_card(ui: &mut Ui, page: &mut Page, kind: ProviderKind, lit: bool, act
 
 fn connected(source: KeySource, tail: &str) -> String {
     match source {
-        KeySource::Environment(kind) => format!("Connected · key from {}", kind.key_var()),
+        KeySource::Environment(kind) if tail.is_empty() => format!("Connected · key from {}", kind.key_var()),
+        KeySource::Environment(kind) => format!("Connected at {tail} · key from {}", kind.key_var()),
         KeySource::NotNeeded => "Connected · no key needed".into(),
         KeySource::Session => format!("Connected until you close it · key {tail}"),
         KeySource::Device => format!("Connected · key {tail}"),
@@ -414,6 +423,12 @@ fn connect_form(ui: &mut Ui, page: &mut Page, kind: ProviderKind, card: &Card, a
             go |= button.clicked();
         }
     });
+    if cfg!(target_arch = "wasm32") {
+        muted(
+            ui,
+            "This browser keeps the key, unencrypted, until you disconnect. Don't connect on a computer you share.",
+        );
+    }
     if go && !checking {
         acts.push(Act::Connect { kind, key: ApiKey::new(page.key.clone()), address: page.address.clone() });
     }
@@ -560,6 +575,11 @@ fn agents(ui: &mut Ui, page: &mut Page, lit: bool, acts: &mut Vec<Act>) {
         if let Some(said) = &page.agents_trouble {
             ui.horizontal(|ui| trouble(ui, said));
         }
+        if page.agents && !page.lights.turned_away.is_empty() {
+            let who = page.lights.turned_away.join(", ");
+            let said = format!("{who} came without SolidDraft's key. Give it the address from a line below.");
+            ui.horizontal(|ui| trouble(ui, &said));
+        }
         let now = ui.input(|i| i.time);
         for (agent, light) in AGENTS.iter().zip(page.lights.agents) {
             ui.add_space(4.0);
@@ -568,7 +588,12 @@ fn agents(ui: &mut Ui, page: &mut Page, lit: bool, acts: &mut Vec<Act>) {
             ui.horizontal(|ui| {
                 ui.set_min_height(26.0);
                 let light = if page.agents { light } else { Light::Off };
-                dot(ui, if light == Light::On { theme::ok() } else { theme::line_strong() });
+                let color = match light {
+                    Light::On => theme::ok(),
+                    Light::TurnedAway => theme::warn(),
+                    Light::Off | Light::Left(_) => theme::line_strong(),
+                };
+                dot(ui, color);
                 column(ui, 116.0, RichText::new(agent.name).font(theme::font_medium(13.0)));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let copied = page.copied.is_some_and(|(name, at)| name == agent.name && now - at < 2.0);
@@ -577,8 +602,18 @@ fn agents(ui: &mut Ui, page: &mut Page, lit: bool, acts: &mut Vec<Act>) {
                         let says = if copied { "Copied" } else { "Copy" };
                         egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{says} for {}", agent.name))
                     });
-                    if copy.clicked() {
-                        ui.ctx().copy_text(agent.text());
+                    let mut take = copy.clicked().then(|| agent.text());
+                    if let Some(whole) = agent.whole_file() {
+                        let file = ui.add(Button::new("Copy new file").min_size(vec2(0.0, 26.0)));
+                        file.widget_info(|| {
+                            let says = format!("Copy a new file for {}", agent.name);
+                            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, says)
+                        });
+                        take = take.or_else(|| file.clicked().then(|| whole.clone()));
+                        file.on_hover_text(format!("For a file with no servers in it yet:\n{whole}"));
+                    }
+                    if let Some(text) = take {
+                        ui.ctx().copy_text(text);
                         page.copied = Some((agent.name, now));
                         if !page.agents {
                             acts.push(Act::Agents(true));
@@ -592,6 +627,7 @@ fn agents(ui: &mut Ui, page: &mut Page, lit: bool, acts: &mut Vec<Act>) {
                         Light::On => muted(ui, "Connected"),
                         Light::Left(1) => muted(ui, "Was here a minute ago"),
                         Light::Left(minutes) => muted(ui, &format!("Was here {minutes} minutes ago")),
+                        Light::TurnedAway => muted(ui, "Came without SolidDraft's key. Copy its line again"),
                         Light::Off => muted(ui, agent.how),
                     });
                 });

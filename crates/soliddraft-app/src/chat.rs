@@ -77,6 +77,8 @@ pub struct ChatState {
     /// the next one.
     pub ended_cards: Vec<String>,
     pub link: Link,
+    /// The conversation while no service is connected, for the next one to go on with.
+    resting: Option<Box<Conversation>>,
     /// The service that answers, when it is one the person connected.
     service: Option<ProviderKind>,
     pub mcp: Option<McpEndpoint>,
@@ -331,6 +333,7 @@ impl ChatState {
             book: ProposalBook::default(),
             ended_cards: Vec::new(),
             link,
+            resting: None,
             service: None,
             mcp: None,
             streaming: None,
@@ -339,17 +342,30 @@ impl ChatState {
     }
 
     /// Moves to the connection in `fresh`, keeping the messages, the proposals and the MCP
-    /// endpoint. The conversation goes on: another service or model reads what was said.
+    /// endpoint. The conversation goes on: another service or model reads what was said, also
+    /// when none was connected for a while.
     pub fn relink(&mut self, fresh: ChatState) {
         self.end_stream();
         let ChatState { link, service, mut messages, .. } = fresh;
-        let before = std::mem::replace(&mut self.link, link);
+        let now = |link: &Link| match link {
+            Link::Connected(c) => Some((c.provider_name(), c.model())),
+            Link::Offline(_) => None,
+        };
+        let same = now(&self.link).is_some_and(|old| now(&link) == Some(old));
+        if let Link::Connected(old) = std::mem::replace(&mut self.link, link) {
+            self.resting = Some(old);
+        }
         self.service = service;
-        if let (Link::Connected(old), Link::Connected(new)) = (before, &mut self.link) {
+        if let Link::Connected(new) = &mut self.link
+            && let Some(old) = self.resting.take()
+        {
             new.go_on_from(*old);
         }
         if let Some(waker) = self.waker.clone() {
             self.set_waker(waker);
+        }
+        if same {
+            return;
         }
         let note = match &self.link {
             Link::Connected(c) => format!("Now using {} · {}.", c.provider_name(), c.model()),
@@ -634,6 +650,7 @@ impl AppState {
     pub fn start_mcp(&mut self, port: u16, waker: Option<Arc<dyn Fn() + Send + Sync>>) -> Result<String, String> {
         let endpoint = McpEndpoint::start(port, waker)?;
         let url = endpoint.server.url();
+        crate::ai::agents::use_port(endpoint.server.addr().port());
         self.chat.mcp = Some(endpoint);
         Ok(url)
     }

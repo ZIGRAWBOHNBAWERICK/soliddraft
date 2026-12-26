@@ -293,7 +293,7 @@ fn assistant(shared: &Shared, mut request: Request) {
     std::thread::Builder::new()
         .name("assistant-relay".into())
         .spawn(move || {
-            relay::serve(provider.as_ref(), &chat, &mut |line| send_line(&tx, line));
+            relay::serve(provider, chat, &mut |line| send_line(&tx, line));
         })
         .expect("spawn the assistant relay");
     let response = Response::new(

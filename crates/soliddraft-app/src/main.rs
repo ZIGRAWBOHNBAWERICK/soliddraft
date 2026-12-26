@@ -36,8 +36,8 @@ fn main() {}
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     soliddraft_app::script::serve_when_asked();
-    soliddraft_app::ai::agents::link_when_asked();
     soliddraft_assistant::live::allow();
+    soliddraft_app::ai::agents::link_when_asked();
     env_logger::init();
     soliddraft_app::startup::load_reference_files();
     let args: Vec<String> = std::env::args().skip(1).collect();

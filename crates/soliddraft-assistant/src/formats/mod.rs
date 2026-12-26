@@ -11,9 +11,10 @@ mod interactions;
 mod responses;
 
 use crate::service::{Model, ProviderKind};
-use crate::wire::{Accumulator, ChatRequest, ProviderResponse, StreamError, StreamEvent, block_type};
+use crate::wire::{Accumulator, ChatRequest, Message, ProviderResponse, StreamError, StreamEvent, block_type};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::{HashMap, VecDeque};
 
 /// How a service is spoken to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +53,13 @@ impl Api {
 
     /// The body of a streamed request.
     pub fn body(self, kind: ProviderKind, model: &Model, request: &ChatRequest) -> Value {
+        let told;
+        let request = if model.images {
+            request
+        } else {
+            told = without_pictures(request);
+            &told
+        };
         match self {
             Api::Messages => crate::wire::request_body(kind, model, request),
             Api::Responses => responses::body(model, request),
@@ -107,17 +115,50 @@ fn only_kept(api: Api, item: Value) -> Value {
 }
 
 /// The conversation without what only the model that wrote it can read, for another model to
-/// go on from: the words, the tool calls and their results stay.
-pub fn for_another_model(messages: &mut Vec<crate::wire::Message>) {
+/// go on from: the words, the tool calls and their results stay. Each service has its own rule
+/// for a call's id, and some give the same one twice, so every call gets a new one.
+pub fn for_another_model(messages: &mut Vec<Message>) {
+    // The calls that wait for their result, by the id they had.
+    let mut waiting: HashMap<String, VecDeque<String>> = HashMap::new();
     for message in messages.iter_mut() {
-        message.content.retain(|b| matches!(block_type(b), "text" | "tool_use" | "tool_result"));
+        message.content.retain(|b| match block_type(b) {
+            // Claude refuses words that are only space.
+            "text" => b["text"].as_str().is_some_and(|text| !text.trim().is_empty()),
+            kind => matches!(kind, "tool_use" | "tool_result"),
+        });
         for block in &mut message.content {
             if let Some(fields) = block.as_object_mut() {
                 fields.remove(KEPT);
             }
+            let had = |field: &str| block[field].as_str().unwrap_or_default().to_owned();
+            match block_type(block) {
+                "tool_use" => {
+                    let new = crate::key::call_id();
+                    waiting.entry(had("id")).or_default().push_back(new.clone());
+                    block["id"] = json!(new);
+                }
+                "tool_result" => {
+                    let new = waiting.get_mut(&had("tool_use_id")).and_then(VecDeque::pop_front);
+                    block["tool_use_id"] = json!(new.unwrap_or_else(crate::key::call_id));
+                }
+                _ => {}
+            }
         }
     }
     messages.retain(|m| !m.content.is_empty());
+}
+
+/// The request for a model that cannot be shown pictures, with a word where each one was.
+fn without_pictures(request: &ChatRequest) -> ChatRequest {
+    let mut request = request.clone();
+    for block in request.messages.iter_mut().flat_map(|m| &mut m.content) {
+        if block_type(block) == "tool_result"
+            && let (text, Some(_)) = result_parts(block)
+        {
+            block["content"] = json!(format!("{text}\n{NO_PICTURE}"));
+        }
+    }
+    request
 }
 
 /// A tool result's text and its picture.

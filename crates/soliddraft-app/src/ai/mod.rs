@@ -12,15 +12,20 @@ pub mod picker;
 
 use crate::chat::ChatState;
 use crate::state::{AppState, NoteKind};
+use soliddraft_assistant::choice::Access;
 use soliddraft_assistant::connect::{self, Found};
 use soliddraft_assistant::key::{self, ApiKey, KeySource};
 /// For the web app's start, which does not know the assistant's own crate.
 pub use soliddraft_assistant::live::allow as allow_services;
-use soliddraft_assistant::service::tidy_address;
+use soliddraft_assistant::service::{Place, host, in_the_open, tidy_address};
+use soliddraft_assistant::stop::Stop;
 use soliddraft_assistant::{AssistantSettings, Model, ProviderKind, http};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
+/// Wakes the interface from another thread.
+type Wake = Option<Arc<dyn Fn() + Send + Sync>>;
 
 /// Something to do about the AI, from the page or the picker.
 #[derive(Clone, Debug, PartialEq)]
@@ -32,6 +37,8 @@ pub enum Act {
         key: Option<ApiKey>,
         address: String,
     },
+    /// Stop trying a key. It is not kept.
+    Cancel(ProviderKind),
     /// Ask a connected service again, its model included.
     Check(ProviderKind),
     /// Read a connected service's models.
@@ -62,8 +69,11 @@ pub enum Standing {
 /// One service, as the page shows it.
 #[derive(Clone, Debug, Default)]
 pub struct Card {
-    /// Where its key comes from and the key's last characters, when it is connected.
+    /// Where its key comes from, when it is connected, with the key's last characters or, for a
+    /// key from the environment, the address it goes to in place of the service's own.
     pub access: Option<(KeySource, String)>,
+    /// What to know about its address.
+    pub warning: Option<&'static str>,
     pub standing: Standing,
     /// The models its key opens, once the service has been asked.
     pub models: Arc<[Model]>,
@@ -86,12 +96,23 @@ enum Why {
     Look,
 }
 
-/// What a service said, on its way to the interface.
+/// What a service said, on its way to the interface. A key it was tried with comes along: it is
+/// used, and kept, only once the interface takes it.
 struct Reply {
     found: Result<Found, String>,
-    /// What to save when it is good: the address and whether the device kept the key.
-    connecting: Option<(String, Result<(), String>)>,
+    why: Why,
+    key: Option<ApiKey>,
 }
+
+/// A service that has been asked and has not answered.
+struct Asking {
+    kind: ProviderKind,
+    reply: Receiver<Reply>,
+    stop: Stop,
+}
+
+/// Said on the card of a service on the network that takes its key unencrypted.
+const NEAR: &str = "This address isn't encrypted, so others on your network could read the key.";
 
 /// The AI a site lends its visitors.
 fn site() -> Option<(String, String)> {
@@ -111,7 +132,11 @@ pub struct Ai {
     /// Why agents can't connect although they may.
     pub agents_trouble: Option<String>,
     in_use: Option<ProviderKind>,
-    replies: Vec<(ProviderKind, Receiver<Reply>)>,
+    asking: Vec<Asking>,
+    /// Keys on their way to the device, and what it says.
+    keeping: Vec<(ProviderKind, Receiver<Result<(), String>>)>,
+    /// The assistant takes up what a list said about its model once it has answered.
+    refresh: bool,
     looked: bool,
 }
 
@@ -126,8 +151,21 @@ impl Ai {
         self.looked = true;
         for kind in ProviderKind::ALL {
             let access = self.settings.access(kind);
+            let keeping = self.keeping.iter().any(|(k, _)| *k == kind);
             let card = self.cards.entry(kind).or_default();
-            card.access = access.map(|a| (a.source, a.key.map(|k| k.masked()).unwrap_or_default()));
+            card.warning = None;
+            card.access = access.map(|Access { key, source, address }| {
+                if key.is_some() && in_the_open(&address) == Some(Place::Near) {
+                    card.warning = Some(NEAR);
+                }
+                let tail = key.map(|k| k.masked()).unwrap_or_default();
+                match source {
+                    KeySource::Environment(_) => (source, host(&address)),
+                    // It is on its way there.
+                    KeySource::Session if keeping => (KeySource::Device, tail),
+                    _ => (source, tail),
+                }
+            });
         }
         self.in_use = self.choose();
     }
@@ -159,33 +197,48 @@ impl Ai {
     }
 
     /// Asks a connected service.
-    fn ask_again(&mut self, kind: ProviderKind, why: Why, wake: Option<Arc<dyn Fn() + Send + Sync>>) {
+    fn ask_again(&mut self, kind: ProviderKind, why: Why, wake: Wake) {
         if let Some(access) = self.settings.access(kind) {
-            let address = self.settings.address.clone();
-            self.ask(kind, access.key, address, why, wake);
+            self.ask(kind, access.key, access.address, why, wake);
         }
     }
 
-    fn ask(
-        &mut self,
-        kind: ProviderKind,
-        key: Option<ApiKey>,
-        address: String,
-        why: Why,
-        wake: Option<Arc<dyn Fn() + Send + Sync>>,
-    ) {
+    fn ask(&mut self, kind: ProviderKind, key: Option<ApiKey>, address: String, why: Why, wake: Wake) {
         let wanted = self.settings.models.get(&kind).cloned();
-        let (tx, rx) = channel();
-        self.replies.retain(|(k, _)| *k != kind);
-        self.replies.push((kind, rx));
+        let (tx, reply) = channel();
+        let stop = Stop::default();
+        self.stop_asking(kind);
+        self.asking.push(Asking { kind, reply, stop: stop.clone() });
         self.card(kind).standing = Standing::Checking;
         http::run(move || async move {
-            let found = connect::connect(kind, key.clone(), &address, wanted, why != Why::Look).await;
-            let connecting = (why == Why::Connect && found.is_ok()).then(|| {
-                let kept = key.map_or(Ok(()), |key| key::keep(kind, &key));
-                (address, kept)
-            });
-            let _ = tx.send(Reply { found, connecting });
+            let asked = connect::connect(kind, key.clone(), &address, wanted, why != Why::Look);
+            let Some(found) = stop.or(asked).await else { return };
+            let _ = tx.send(Reply { found, why, key });
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+    }
+
+    /// Stops asking a service. What it would have said is not heard.
+    fn stop_asking(&mut self, kind: ProviderKind) {
+        self.asking.retain(|asking| {
+            if asking.kind == kind {
+                asking.stop.stop();
+            }
+            asking.kind != kind
+        });
+    }
+
+    /// Uses an accepted key from now on, and keeps it on the device beside the interface, since
+    /// a keychain may ask the person to unlock it first.
+    fn keep(&mut self, kind: ProviderKind, key: &ApiKey, wake: Wake) {
+        key::accept(kind, key);
+        let (tx, kept) = channel();
+        self.keeping.retain(|(k, _)| *k != kind);
+        self.keeping.push((kind, kept));
+        http::run(move || async move {
+            let _ = tx.send(key::settle(kind));
             if let Some(wake) = wake {
                 wake();
             }
@@ -199,29 +252,34 @@ impl AppState {
         let wake = self.chat.waker();
         match act {
             Act::Connect { kind, key, address } => {
-                let address = tidy_address(&address);
+                // A key pasted on a service's own card goes to that service.
+                let other = kind == ProviderKind::Other;
+                let address = if other { tidy_address(&address) } else { String::new() };
                 let odd = key.as_ref().and_then(|k| connect::at_a_glance(kind, k.expose()));
-                let odd = odd.or_else(|| {
-                    (kind == ProviderKind::Other && address.is_empty()).then(|| "Type the address first.".to_owned())
-                });
+                let odd = odd.or_else(|| (other && address.is_empty()).then(|| "Type the address first.".to_owned()));
+                let odd = odd.or_else(|| key.as_ref().and_then(|_| connect::unsafe_address(&address)));
                 match odd {
                     Some(said) => self.ai.card(kind).standing = Standing::Trouble(said),
                     None => self.ai.ask(kind, key, address, Why::Connect, wake),
                 }
+            }
+            Act::Cancel(kind) => {
+                self.ai.stop_asking(kind);
+                self.ai.card(kind).standing = Standing::Quiet;
             }
             Act::Check(kind) => self.ai.ask_again(kind, Why::Check, wake),
             Act::Look(kind) => self.ai.ask_again(kind, Why::Look, wake),
             Act::Disconnect(kind) => self.ai_disconnect(kind),
             Act::Use(kind) => {
                 self.ai.settings.provider = Some(kind);
-                self.ai_changed();
+                self.ai_changed(kind, self.ai.in_use);
             }
             Act::Model(kind, mut model) => {
                 model.created = 0;
                 self.ai.settings.models.insert(kind, model);
                 self.ai.settings.provider = Some(kind);
                 self.ai.card(kind).standing = Standing::Quiet;
-                self.ai_changed();
+                self.ai_changed(kind, self.ai.in_use);
             }
             Act::Agents(on) => {
                 self.ai.settings.agents = on;
@@ -233,14 +291,17 @@ impl AppState {
     }
 
     fn ai_disconnect(&mut self, kind: ProviderKind) {
-        self.ai.replies.retain(|(k, _)| *k != kind);
+        let before = self.ai.in_use;
+        self.ai.stop_asking(kind);
+        self.ai.keeping.retain(|(k, _)| *k != kind);
         let forgotten = key::forget(kind);
         let settings = &mut self.ai.settings;
         // A key the environment gives can't be deleted from here; the service is left out.
-        settings.off.insert(kind);
+        settings.own.insert(kind);
         settings.models.remove(&kind);
         if kind == ProviderKind::Other {
             settings.address.clear();
+            settings.keyless = false;
         }
         if settings.provider == Some(kind) {
             settings.provider = None;
@@ -251,7 +312,7 @@ impl AppState {
             let said = format!("This device didn't delete the key: {why}");
             self.ai.card(kind).standing = Standing::Trouble(said);
         }
-        self.ai_changed();
+        self.ai_changed(kind, before);
     }
 
     fn save_ai(&mut self) {
@@ -260,12 +321,21 @@ impl AppState {
         }
     }
 
-    /// Saves the choice and lets the assistant go on with it.
-    fn ai_changed(&mut self) {
+    /// Saves what the person changed about `kind`, and lets the assistant go on with it.
+    /// `before` was in use until then. A change to another service disturbs nothing.
+    fn ai_changed(&mut self, kind: ProviderKind, before: Option<ProviderKind>) {
         self.save_ai();
+        self.ai.in_use = self.ai.choose();
+        if self.ai.in_use == before && before != Some(kind) {
+            return;
+        }
         // An answer still on its way was for the old one.
         self.stop_chat();
-        self.ai.in_use = self.ai.choose();
+        self.relink_ai();
+    }
+
+    fn relink_ai(&mut self) {
+        self.ai.refresh = false;
         let fresh = ChatState::from_settings(&self.ai.settings);
         self.chat.relink(fresh);
     }
@@ -283,20 +353,42 @@ impl AppState {
 
     /// Takes what the services said since the last frame.
     pub fn poll_ai(&mut self) {
-        let mut arrived = Vec::new();
-        self.ai.replies.retain(|(kind, rx)| match rx.try_recv() {
+        let mut said = Vec::new();
+        self.ai.asking.retain(|asking| match asking.reply.try_recv() {
             Ok(reply) => {
-                arrived.push((*kind, reply));
+                said.push((asking.kind, reply));
                 false
             }
             Err(e) => e == TryRecvError::Empty,
         });
-        for (kind, reply) in arrived {
+        for (kind, reply) in said {
             self.ai_reply(kind, reply);
+        }
+        let mut settled = Vec::new();
+        self.ai.keeping.retain(|(kind, kept)| match kept.try_recv() {
+            Ok(kept) => {
+                settled.push((*kind, kept));
+                false
+            }
+            Err(e) => e == TryRecvError::Empty,
+        });
+        for (kind, kept) in settled {
+            self.ai.look();
+            // Whatever is wrong with the account matters more.
+            if let Err(why) = kept
+                && self.ai.card(kind).standing == Standing::Quiet
+            {
+                let until = if cfg!(target_arch = "wasm32") { "you close this page" } else { "you close SolidDraft" };
+                let said = format!("Connected until {until}. This device didn't keep the key: {why}.");
+                self.ai.card(kind).standing = Standing::Trouble(said);
+            }
+        }
+        if self.ai.refresh && !self.chat.busy() {
+            self.relink_ai();
         }
     }
 
-    fn ai_reply(&mut self, kind: ProviderKind, Reply { found, connecting }: Reply) {
+    fn ai_reply(&mut self, kind: ProviderKind, Reply { found, why, key }: Reply) {
         let found = match found {
             Ok(found) => found,
             Err(said) => {
@@ -304,7 +396,7 @@ impl AppState {
                 return;
             }
         };
-        let mut said = found.trouble;
+        let in_use = self.ai.in_use;
         let settings = &mut self.ai.settings;
         let before = settings.clone();
         if let Some(mut model) = found.model {
@@ -312,27 +404,37 @@ impl AppState {
             // The list says what the model takes, which an id alone does not.
             settings.models.insert(kind, model);
         }
-        if let Some((address, kept)) = connecting {
-            settings.off.remove(&kind);
+        if why == Why::Connect {
+            // From now on the key that was just tried is the one used, whatever others there are.
+            settings.own.insert(kind);
             if kind == ProviderKind::Other {
-                settings.address = address;
+                settings.address = found.address;
+                settings.keyless = key.is_none();
             }
-            if let Err(why) = kept {
-                let until = if cfg!(target_arch = "wasm32") { "you close this page" } else { "you close SolidDraft" };
-                said =
-                    said.or_else(|| Some(format!("Connected until {until}. This device didn't keep the key: {why}.")));
+            // The first service connected is the one in use; another waits to be chosen. A
+            // site's own AI is in use only until then, unless the person chose it.
+            let used = in_use.filter(|k| *k != ProviderKind::Site || settings.provider == Some(*k));
+            if settings.provider.is_none() || used.is_none() {
+                settings.provider = Some(used.unwrap_or(kind));
             }
-            // The first service connected is the one in use; another waits to be chosen.
-            if settings.provider.is_none() || settings.provider == Some(kind) {
-                settings.provider = Some(kind);
+            if let Some(key) = &key {
+                let wake = self.chat.waker();
+                self.ai.keep(kind, key, wake);
             }
         }
         self.ai.card(kind).models = found.models.into();
-        self.ai.card(kind).standing = said.map_or(Standing::Quiet, Standing::Trouble);
+        self.ai.card(kind).standing = found.trouble.map_or(Standing::Quiet, Standing::Trouble);
         self.ai.look();
-        if self.ai.settings != before || !self.chat.connected_to(kind) && self.ai.in_use() == Some(kind) {
-            self.ai_changed();
+        if why == Why::Connect {
+            self.ai_changed(kind, in_use);
+            return;
         }
+        if self.ai.settings != before {
+            self.save_ai();
+        }
+        // Nobody asked for a change, so an answer that is running ends first.
+        let model = self.ai.settings.models.get(&kind) != before.models.get(&kind);
+        self.ai.refresh |= self.ai.in_use == Some(kind) && self.chat.connected_to(kind) && model;
     }
 
     /// Whether the services' keys have been read, for the panel's picker.

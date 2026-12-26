@@ -8,7 +8,9 @@ use soliddraft_assistant::tools::schema::{integer, object};
 use soliddraft_assistant::*;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 /// A request as it arrived: its first line and headers, lower-cased, and its body.
 type Seen = Arc<Mutex<Vec<(String, Value)>>>;
@@ -283,9 +285,10 @@ fn connecting_says_what_a_key_opens_or_what_is_wrong() {
     let zen = ask(ProviderKind::OpenCode, "zen", None).unwrap();
     assert_eq!(zen.models.len(), 1);
     service::send_to(None);
-    // The test asks for little, and never tells the service what the person is making.
+    // The test asks for little, and never tells the service what the person is making. One tool
+    // goes along, as in every real request.
     let asked: Vec<Value> = seen.lock().unwrap().iter().map(|(_, b)| b.clone()).filter(|b| !b.is_null()).collect();
-    assert!(asked.iter().all(|b| b.get("tools").is_none()), "{asked:?}");
+    assert!(asked.iter().all(|b| b["tools"].as_array().is_some_and(|t| t.len() == 1)), "{asked:?}");
     let nothing =
         http::finish(connect::connect(ProviderKind::Other, None, "http://127.0.0.1:9/v1", None, true)).unwrap_err();
     assert!(nothing.contains("Nothing answers at http://127.0.0.1:9/v1"), "{nothing}");
@@ -294,4 +297,246 @@ fn connecting_says_what_a_key_opens_or_what_is_wrong() {
     );
     assert!(connect::at_a_glance(ProviderKind::Anthropic, "sk-ant-oat01-x").unwrap().contains("API key instead"));
     assert_eq!(connect::at_a_glance(ProviderKind::Anthropic, "sk-ant-api03-x"), None);
+}
+
+/// A key goes only where nobody on the way can read it.
+#[test]
+fn a_key_does_not_cross_the_internet_unencrypted() {
+    let address = "http://llm.example.com/v1";
+    let said = http::finish(connect::connect(ProviderKind::Other, ApiKey::new("k"), address, None, true)).unwrap_err();
+    assert!(said.contains("https://"), "{said}");
+    // Settings written by hand get no further.
+    let mut request = http::HttpRequest::get(format!("{address}/models"));
+    request.key = ApiKey::new("k").map(|key| ("authorization", "Bearer ", key));
+    assert!(matches!(http::finish(http::open(&request)), Err(http::Failure::Unsent(why)) if why == said));
+}
+
+/// An address is taken as people type it, and one where something else answers is named.
+#[test]
+fn an_address_is_found_or_named_as_wrong() {
+    let ask = |address: &str, wanted| http::finish(connect::connect(ProviderKind::Other, None, address, wanted, true));
+    let missing = || (404, "404 page not found".to_owned());
+    let (url, _) = stand_in(move |head, _| match head {
+        _ if head.starts_with("get /v1/models ") => (200, json!({"data": [{"id": "qwen"}]}).to_string()),
+        _ if head.starts_with("post /v1/chat/completions ") => (200, recorded("chat-local-done")),
+        _ => missing(),
+    });
+    let found = ask(&url, None).unwrap();
+    assert_eq!((found.address, found.trouble), (format!("{url}/v1"), None));
+    assert_eq!(found.model.unwrap().id, "qwen");
+
+    let (url, _) = stand_in(move |_, _| missing());
+    let said = ask(&format!("{url}/v1"), None).unwrap_err();
+    assert!(said.contains("isn't an AI service"), "{said}");
+    let (url, _) = stand_in(|_, _| (200, "<html>welcome</html>".into()));
+    assert!(ask(&url, None).unwrap_err().contains("isn't an AI service"));
+
+    // A service without a list is known by the path that answers, and asks for a name.
+    let (url, _) = stand_in(move |head, body| match head {
+        _ if !head.starts_with("post /api/chat/completions ") => missing(),
+        _ if body["model"] == "llama" => (200, recorded("chat-local-done")),
+        _ => (400, json!({"error": {"message": "model is required"}}).to_string()),
+    });
+    let address = format!("{url}/api");
+    let found = ask(&address, None).unwrap();
+    assert_eq!(found.address, address);
+    assert!(found.trouble.unwrap().contains("Type the name"));
+    let named = ask(&address, Some(Model::known(ProviderKind::Other, "llama"))).unwrap();
+    assert_eq!((named.model.unwrap().id.as_str(), named.trouble), ("llama", None));
+}
+
+#[test]
+fn a_model_that_cannot_use_tools_is_named_when_it_connects() {
+    let (url, _) = stand_in(|head, body| match head {
+        _ if head.starts_with("get") => (200, json!({"data": [{"id": "gemma:2b"}]}).to_string()),
+        _ if body.get("tools").is_some() => {
+            let said = "registry.ollama.ai/library/gemma:2b does not support tools";
+            (400, json!({"error": {"message": said, "type": "invalid_request_error"}}).to_string())
+        }
+        _ => (200, recorded("chat-local-done")),
+    });
+    let found = http::finish(connect::connect(ProviderKind::Other, None, &url, None, true)).unwrap();
+    assert!(found.trouble.unwrap().contains("can't use tools"));
+}
+
+/// A picture goes only to a model that sees, whatever its format.
+#[test]
+fn a_picture_becomes_words_for_a_model_that_cannot_see() {
+    let result = json!({"type": "tool_result", "tool_use_id": "a", "content": [
+        {"type": "text", "text": "drawn"},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "UE5H"}},
+    ]});
+    let call = json!({"type": "tool_use", "id": "a", "name": "draw", "input": {}});
+    let chat = wire::ChatRequest {
+        system: "s".into(),
+        tools: Vec::new(),
+        messages: vec![
+            Message::user_text(&["draw it"]),
+            Message { role: Role::Assistant, content: vec![call] },
+            Message { role: Role::User, content: vec![result] },
+        ],
+        effort: wire::Effort::Medium,
+        max_tokens: 1000,
+    };
+    for (kind, api) in [
+        (ProviderKind::OpenRouter, Api::Messages),
+        (ProviderKind::OpenAi, Api::Responses),
+        (ProviderKind::Gemini, Api::Interactions),
+        (ProviderKind::OpenCode, Api::Chat),
+    ] {
+        for images in [true, false] {
+            let model = Model { images, api, ..Model::known(kind, "some/model") };
+            let body = api.body(kind, &model, &chat).to_string();
+            assert!(body.contains("drawn"), "{body}");
+            assert_eq!(body.contains("UE5H"), images, "{kind}: {body}");
+            assert_eq!(body.contains("cannot be shown"), !images, "{kind}: {body}");
+        }
+    }
+}
+
+/// Every service has its own rule for a call's id, and Claude refuses words that are only
+/// space. A conversation that began elsewhere keeps to the strictest of them.
+#[test]
+fn a_call_made_elsewhere_gets_an_id_every_service_takes() {
+    let _alone = alone();
+    let (url, seen) = stand_in(|head, body| {
+        let answered = if body.to_string().contains("total") { "done" } else { "tool" };
+        (200, recorded(&format!("{}-{answered}", if head.contains("/opencode/") { "chat" } else { "messages" })))
+    });
+    service::send_to(Some(url));
+    let on = |kind: ProviderKind| Arc::new(HttpProvider::new(kind, ApiKey::new("k"), kind.default_model(), ""));
+    let mut host = Counter(Vec::new());
+    let mut talk = Conversation::new(on(ProviderKind::OpenCode), host.tools(), ConversationConfig::new("You count."));
+    talk.send("add two", None).unwrap();
+    talk.wait(&mut host);
+    let first = talk.history()[1].content.iter().find_map(|b| b["id"].as_str()).unwrap().to_owned();
+    assert!(first.contains(':'), "the service gave an id that Claude refuses: {first}");
+    let mut next = Conversation::new(on(ProviderKind::Anthropic), host.tools(), ConversationConfig::new("You count."));
+    next.go_on_from(talk);
+    next.send("and again?", None).unwrap();
+    next.wait(&mut host);
+    service::send_to(None);
+    let (_, last) = seen.lock().unwrap().last().unwrap().clone();
+    let blocks = |kind: &str, field: &str| -> Vec<String> {
+        let messages = last["messages"].as_array().unwrap().iter();
+        let blocks = messages.flat_map(|m| m["content"].as_array().unwrap()).filter(|b| b["type"] == kind);
+        blocks.map(|b| b[field].as_str().unwrap().to_owned()).collect()
+    };
+    let calls = blocks("tool_use", "id");
+    assert_eq!((calls.len(), &calls), (1, &blocks("tool_result", "tool_use_id")));
+    assert!(calls[0].chars().all(|c| c.is_ascii_alphanumeric()), "{calls:?}");
+
+    // The same id in every reply, two of them in one, and words that are only space.
+    let call = |id: &str| json!({"type": "tool_use", "id": id, "name": "add", "input": {}});
+    let result = |id: &str, said: &str| json!({"type": "tool_result", "tool_use_id": id, "content": said});
+    let mut history = vec![
+        Message::user_text(&["go"]),
+        Message { role: Role::Assistant, content: vec![wire::text_block("\n\n"), call("call_0"), call("call_0")] },
+        Message { role: Role::User, content: vec![result("call_0", "first"), result("call_0", "second")] },
+        Message { role: Role::Assistant, content: vec![call("call_0")] },
+        Message { role: Role::User, content: vec![result("call_0", "third")] },
+        Message { role: Role::Assistant, content: vec![wire::text_block(" ")] },
+    ];
+    soliddraft_assistant::formats::for_another_model(&mut history);
+    let ids = |at: usize, field: &str| -> Vec<Value> { history[at].content.iter().map(|b| b[field].clone()).collect() };
+    assert_eq!((history.len(), history[1].content.len()), (5, 2), "the empty words are gone");
+    assert_eq!(ids(1, "id"), ids(2, "tool_use_id"));
+    assert_eq!(ids(3, "id"), ids(4, "tool_use_id"));
+    let mut all: Vec<String> = [ids(1, "id"), ids(3, "id")].concat().iter().map(Value::to_string).collect();
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!(all.len(), 3, "no two calls share an id");
+}
+
+/// A program that gives its calls no id gets a new one for each, reply after reply.
+#[test]
+fn calls_without_an_id_never_share_one() {
+    let call = json!({"choices": [{"delta": {"tool_calls": [{"function": {"name": "add", "arguments": "{}"}}]}, "finish_reason": "tool_calls"}]});
+    let id = || {
+        let read = read_recorded(Api::Chat, format!("data: {call}\n\n").as_bytes(), &mut |_| true).unwrap();
+        read.content[0]["id"].as_str().unwrap().to_owned()
+    };
+    assert_ne!(id(), id());
+}
+
+/// A reply that was only thinking said nothing, so it is not sent back as an empty one.
+#[test]
+fn a_reply_of_only_thinking_is_not_sent_back_empty() {
+    let _alone = alone();
+    let thought = json!({"choices": [{"delta": {"reasoning_content": "Hm."}, "finish_reason": "stop"}]});
+    let (url, seen) = stand_in(move |_, body| {
+        let again = body.to_string().contains("well?");
+        (200, if again { recorded("chat-done") } else { format!("data: {thought}\n\ndata: [DONE]\n\n") })
+    });
+    service::send_to(Some(url));
+    let kind = ProviderKind::OpenCode;
+    let provider = Arc::new(HttpProvider::new(kind, ApiKey::new("k"), kind.default_model(), ""));
+    let mut host = Counter(Vec::new());
+    let mut talk = Conversation::new(provider, host.tools(), ConversationConfig::new("You count."));
+    talk.send("add two", None).unwrap();
+    talk.wait(&mut host);
+    talk.send("well?", None).unwrap();
+    talk.wait(&mut host);
+    service::send_to(None);
+    let (_, last) = seen.lock().unwrap().last().unwrap().clone();
+    let messages = last["messages"].as_array().unwrap();
+    let roles: Vec<&str> = messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["system", "user"], "the two sides still take turns");
+    assert_eq!(messages[1]["content"], "add two\n\nwell?");
+}
+
+/// Stopping ends the request itself: while the model thinks and nothing arrives, and while the
+/// app waits to ask again.
+#[test]
+fn stopping_ends_the_request_wherever_it_is() {
+    let _alone = alone();
+    let within = |what: &str, done: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < end, "never: {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    // Says it has begun, then thinks without a word until the app hangs up.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (began, ended) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (begins, ends) = (began.clone(), ended.clone());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut bytes = [0; 4096];
+            let _ = stream.read(&mut bytes);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n: thinking\n\n");
+            begins.fetch_add(1, Ordering::SeqCst);
+            while stream.read(&mut bytes).is_ok_and(|n| n > 0) {}
+            ends.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    service::send_to(Some(url));
+    let start = |kind: ProviderKind| {
+        let provider = Arc::new(HttpProvider::new(kind, ApiKey::new("k"), kind.default_model(), ""));
+        let mut talk = Conversation::new(provider, Vec::new(), ConversationConfig::new("You count."));
+        talk.send("add two", None).unwrap();
+        talk
+    };
+    let kinds = [ProviderKind::Anthropic, ProviderKind::OpenAi, ProviderKind::Gemini, ProviderKind::OpenCode];
+    for (at, kind) in kinds.into_iter().enumerate() {
+        let mut talk = start(kind);
+        within("it begins", &|| began.load(Ordering::SeqCst) > at);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(talk.cancel());
+        within("the app hangs up", &|| ended.load(Ordering::SeqCst) > at);
+    }
+
+    let (url, seen) = stand_in(|_, _| (529, r#"{"error":{"type":"overloaded_error","message":"Overloaded"}}"#.into()));
+    service::send_to(Some(url));
+    let mut talk = start(ProviderKind::Anthropic);
+    within("the first try", &|| !seen.lock().unwrap().is_empty());
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(talk.cancel());
+    // The next try would come two seconds after the first.
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(seen.lock().unwrap().len(), 1, "a stopped request is not sent again");
+    service::send_to(None);
 }

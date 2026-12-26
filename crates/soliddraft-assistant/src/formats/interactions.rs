@@ -1,9 +1,7 @@
 //! Gemini's Interactions, which Google recommends for new work. Nothing is stored on the
 //! service: each request carries every step so far, the model's own exactly as they came.
 
-use super::{
-    Api, NO_PICTURE, OpenCall, StreamReader, close_call, keep, kept, only_kept, parse, result_parts, stream_error,
-};
+use super::{Api, OpenCall, StreamReader, close_call, keep, kept, only_kept, parse, result_parts, stream_error};
 use crate::service::Model;
 use crate::wire::{ChatRequest, ProviderResponse, Role, StreamError, StreamEvent, block_type, text_block};
 use serde_json::{Value, json};
@@ -35,10 +33,7 @@ pub(super) fn body(model: &Model, request: &ChatRequest) -> Value {
                 ("tool_result", _) => {
                     let (text, picture) = result_parts(block);
                     let mut result = vec![json!({ "type": "text", "text": text })];
-                    result.extend(picture.map(|png| match model.images {
-                        true => json!({ "type": "image", "mime_type": "image/png", "data": png }),
-                        false => json!({ "type": "text", "text": NO_PICTURE }),
-                    }));
+                    result.extend(picture.map(|png| json!({ "type": "image", "mime_type": "image/png", "data": png })));
                     let id = &block["tool_use_id"];
                     let name = names.iter().rfind(|(i, _)| *i == id).map(|(_, n)| (*n).clone());
                     input.push(json!({ "type": "function_result", "name": name, "call_id": id, "result": result }));

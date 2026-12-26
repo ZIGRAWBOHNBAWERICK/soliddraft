@@ -6,6 +6,7 @@ use crate::http::HttpRequest;
 use crate::key::ApiKey;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Mutex;
 
 /// The services the assistant can talk to.
@@ -153,18 +154,29 @@ impl ProviderKind {
         }
     }
 
-    /// The address before the format's path, for one format.
+    /// The address the environment gives for a service in place of its own. It goes only with
+    /// the key the environment gives: a key typed on the service's card goes to the service.
+    pub(crate) fn environment_address(self) -> String {
+        let var = match self {
+            ProviderKind::Anthropic => "ANTHROPIC_BASE_URL",
+            ProviderKind::OpenAi => "OPENAI_BASE_URL",
+            ProviderKind::OpenRouter => "OPENROUTER_BASE_URL",
+            _ => return String::new(),
+        };
+        std::env::var(var).unwrap_or_default().trim().to_owned()
+    }
+
+    /// The address before the format's path, for one format. `address` is where
+    /// [`ProviderKind::Other`] answers, or stands in for the service's own when it is not empty.
     pub(crate) fn base(self, api: Api, go: bool, address: &str) -> String {
         if let Some(base) = SENT_TO.lock().unwrap_or_else(|e| e.into_inner()).as_deref() {
             return format!("{base}/{}", self.id());
         }
-        let from = |var: &str, usual: &str| {
-            let set = std::env::var(var).ok().filter(|u| !u.trim().is_empty());
-            set.unwrap_or_else(|| usual.to_owned()).trim_end_matches('/').to_owned()
-        };
+        let address = address.trim().trim_end_matches('/');
+        let or = |usual: &str| if address.is_empty() { usual.to_owned() } else { address.to_owned() };
         match self {
-            ProviderKind::Anthropic => from("ANTHROPIC_BASE_URL", ANTHROPIC) + "/v1",
-            ProviderKind::OpenAi => from("OPENAI_BASE_URL", "https://api.openai.com/v1"),
+            ProviderKind::Anthropic => or(ANTHROPIC) + "/v1",
+            ProviderKind::OpenAi => or("https://api.openai.com/v1"),
             ProviderKind::Gemini => "https://generativelanguage.googleapis.com/v1beta".into(),
             ProviderKind::OpenCode => {
                 let family = match api {
@@ -174,8 +186,8 @@ impl ProviderKind {
                 };
                 format!("https://opencode.ai/inference/{}{family}", if go { "go/" } else { "" })
             }
-            ProviderKind::OpenRouter => from("OPENROUTER_BASE_URL", "https://openrouter.ai/api") + "/v1",
-            ProviderKind::Other => address.trim().trim_end_matches('/').to_owned(),
+            ProviderKind::OpenRouter => or("https://openrouter.ai/api") + "/v1",
+            ProviderKind::Other => address.to_owned(),
             ProviderKind::Site => String::new(),
         }
     }
@@ -220,10 +232,10 @@ impl ProviderKind {
 
     /// The free request that says whether a key is good, for a service whose model list
     /// does not. For OpenCode it says whether the key has the Go plan.
-    pub(crate) fn key_request(self, key: &ApiKey) -> Option<HttpRequest> {
+    pub(crate) fn key_request(self, key: &ApiKey, address: &str) -> Option<HttpRequest> {
         let sent = SENT_TO.lock().unwrap_or_else(|e| e.into_inner()).is_some();
         let url = match self {
-            ProviderKind::OpenRouter => self.base(Api::Chat, false, "") + "/key",
+            ProviderKind::OpenRouter => self.base(Api::Chat, false, address) + "/key",
             ProviderKind::OpenCode if sent => self.base(Api::Chat, false, "") + "/usage",
             ProviderKind::OpenCode => "https://opencode.ai/inference/go/v1/usage".into(),
             _ => return None,
@@ -439,11 +451,69 @@ impl Model {
     }
 }
 
+/// Where an address is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// On this computer.
+    Here,
+    /// On the network this computer is in.
+    Near,
+    /// Anywhere else.
+    Internet,
+}
+
+/// The host an address names, as a browser reads it: what goes before an `@` is a login, and
+/// a backslash ends the host as a slash does.
+pub fn host(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let rest = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
+    let rest = rest.rsplit('@').next().unwrap_or_default();
+    let six = rest.strip_prefix('[').and_then(|r| r.split_once(']')).map(|(host, _)| host);
+    six.unwrap_or_else(|| rest.split(':').next().unwrap_or_default()).to_ascii_lowercase()
+}
+
+/// Where an address is. One that only looks near counts as the internet.
+pub fn place(url: &str) -> Place {
+    let host = host(url);
+    let four = |ip: Ipv4Addr| match ip.octets() {
+        [127, ..] | [0, 0, 0, 0] => Place::Here,
+        // The last is the range private networks between offices use.
+        [10, ..] | [192, 168, ..] | [169, 254, ..] | [172, 16..=31, ..] | [100, 64..=127, ..] => Place::Near,
+        _ => Place::Internet,
+    };
+    match host.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => return four(ip),
+        Ok(IpAddr::V6(ip)) => {
+            return match (ip.to_ipv4_mapped(), ip.segments()[0]) {
+                (Some(ip), _) => four(ip),
+                _ if ip.is_loopback() => Place::Here,
+                (_, 0xfc00..=0xfdff | 0xfe80..=0xfebf) => Place::Near,
+                _ => Place::Internet,
+            };
+        }
+        Err(_) => {}
+    }
+    let name = host.trim_end_matches('.');
+    if name == "localhost" || name.ends_with(".localhost") {
+        return Place::Here;
+    }
+    let plain = name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    // A number with no dots is an address written another way.
+    let word = !name.contains('.') && name.contains(|c: char| c.is_ascii_alphabetic()) && !name.starts_with("0x");
+    let ends = [".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain"];
+    if plain && (word || ends.iter().any(|end| name.ends_with(end))) { Place::Near } else { Place::Internet }
+}
+
 /// Whether an address is on this computer.
 pub fn is_local(url: &str) -> bool {
-    let host = url.split_once("://").map_or(url, |(_, rest)| rest).split(['/', '?']).next().unwrap_or_default();
-    let host = host.rsplit_once(':').filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit())).map_or(host, |(h, _)| h);
-    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+    place(url) == Place::Here
+}
+
+/// Where an address is when what goes there could be read on the way, because the address is
+/// not encrypted and not on this computer.
+pub fn in_the_open(url: &str) -> Option<Place> {
+    let encrypted = url.get(..8).is_some_and(|start| start.eq_ignore_ascii_case("https://"));
+    Some(place(url)).filter(|place| !encrypted && *place != Place::Here)
 }
 
 /// An address as a person types it, ready for use: with `http://` for this computer or
@@ -547,6 +617,31 @@ mod tests {
         assert_eq!(tidy_address("llm.example.com/v1/chat/completions"), "https://llm.example.com/v1");
         assert_eq!(tidy_address("http://10.0.0.5:8000/v1"), "http://10.0.0.5:8000/v1");
         assert!(is_local("http://127.0.0.1:1234/v1") && !is_local("https://localhost.evil.example/v1"));
+    }
+
+    #[test]
+    fn an_address_that_could_be_read_on_the_way_is_known() {
+        for (url, open) in [
+            ("https://llm.example.com/v1", None),
+            ("HTTPS://llm.example.com/v1", None),
+            ("http://localhost:11434/v1", None),
+            ("http://[::1]:1234/v1", None),
+            ("http://127.8.0.1/v1", None),
+            ("http://192.168.1.20:8000/v1", Some(Place::Near)),
+            ("http://[fd00::12]:8000/v1", Some(Place::Near)),
+            ("http://nas:8000/v1", Some(Place::Near)),
+            ("http://models.lan/v1", Some(Place::Near)),
+            ("http://llm.example.com/v1", Some(Place::Internet)),
+            ("HTTP://8.8.8.8/v1", Some(Place::Internet)),
+            ("http://134744072/v1", Some(Place::Internet)),
+            ("http://0x08080808/v1", Some(Place::Internet)),
+            ("http://[2606:4700::1111]/v1", Some(Place::Internet)),
+            ("http://localhost@evil.example/v1", Some(Place::Internet)),
+            ("http://evil.example\\@localhost/v1", Some(Place::Internet)),
+            ("http://evil%2eexample/v1", Some(Place::Internet)),
+        ] {
+            assert_eq!(in_the_open(url), open, "{url}");
+        }
     }
 
     #[test]

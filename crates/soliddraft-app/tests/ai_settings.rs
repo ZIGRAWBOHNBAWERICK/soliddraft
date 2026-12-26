@@ -11,7 +11,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use ribbon::App;
 use serde_json::{Value, json};
-use soliddraft_app::ai::agents;
+use soliddraft_app::ai::{Act, agents};
 use soliddraft_app::app::{Automation, SolidDraftApp};
 use soliddraft_app::{preferences, settings, theme};
 use soliddraft_assistant::mcp::HttpClient;
@@ -36,6 +36,13 @@ fn answer(head: &str, body: &Value) -> (u16, String) {
             401,
             json!({"error": {"code": "invalid_api_key", "type": "authentication_error", "message": "no"}}).to_string(),
         );
+    }
+    // One that takes its time, so there is time to change one's mind.
+    let said = body.to_string();
+    if head.contains("slow") {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+    } else if said.contains("slowly") && !said.contains("remember") {
+        std::thread::sleep(std::time::Duration::from_secs(4));
     }
     let done = |name: &str| (200, stream(name));
     match () {
@@ -83,39 +90,43 @@ fn answer(head: &str, body: &Value) -> (u16, String) {
     }
 }
 
+/// The first line of each request, and its body.
+type Seen = Arc<Mutex<Vec<(String, Value)>>>;
+
 /// Stands in for every service at one address.
-fn services() -> (String, Arc<Mutex<Vec<String>>>) {
+fn services() -> (String, Seen) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen = Seen::default();
     let kept = seen.clone();
     std::thread::spawn(move || {
         for connection in listener.incoming() {
-            let mut connection: TcpStream = connection.unwrap();
-            let mut reader = BufReader::new(connection.try_clone().unwrap());
-            let mut head = String::new();
-            loop {
-                let mut line = String::new();
-                if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
-                    break;
-                }
-                head.push_str(&line);
-            }
-            let low = head.to_lowercase();
-            let length =
-                low.lines().find_map(|l| l.strip_prefix("content-length:")).map_or(0, |v| v.trim().parse().unwrap());
-            let mut body = vec![0; length];
-            let _ = reader.read_exact(&mut body);
-            let (status, text) = answer(&low, &serde_json::from_slice(&body).unwrap_or_default());
-            kept.lock().unwrap().push(head.lines().next().unwrap_or_default().to_owned());
-            let _ = write!(
-                connection,
-                "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
-                text.len()
-            );
+            let (connection, kept) = (connection.unwrap(), kept.clone());
+            std::thread::spawn(move || serve(connection, &kept));
         }
     });
     (url, seen)
+}
+
+fn serve(mut connection: TcpStream, seen: &Seen) {
+    let mut reader = BufReader::new(connection.try_clone().unwrap());
+    let mut head = String::new();
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+            break;
+        }
+        head.push_str(&line);
+    }
+    let low = head.to_lowercase();
+    let length = low.lines().find_map(|l| l.strip_prefix("content-length:")).map_or(0, |v| v.trim().parse().unwrap());
+    let mut body = vec![0; length];
+    let _ = reader.read_exact(&mut body);
+    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+    seen.lock().unwrap().push((head.lines().next().unwrap_or_default().to_owned(), body.clone()));
+    let (status, text) = answer(&low, &body);
+    let _ =
+        write!(connection, "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}", text.len());
 }
 
 fn launch(width: f32, mode: theme::Mode) -> App {
@@ -188,12 +199,12 @@ fn an_ai_is_connected_switched_and_disconnected_in_the_window() {
         // A port of this run's own, since the machine may run others.
         agents::use_port(TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port());
         let mut app = launch(width, mode);
-        connect_and_use(&mut app, look);
+        connect_and_use(&mut app, look, &seen);
         let saved = std::fs::read_to_string(dir.join("settings.json")).unwrap();
         for secret in [CLAUDE_KEY, GEMINI_KEY] {
             assert!(!saved.contains(secret) && !saved.contains(&secret[secret.len() - 6..]), "no key in the settings");
         }
-        assert!(seen.lock().unwrap().iter().all(|line| !line.contains("good-key")), "no key in an address");
+        assert!(seen.lock().unwrap().iter().all(|(line, _)| !line.contains("good-key")), "no key in an address");
         drop(app);
         service::send_to(None);
         key::use_vault(None);
@@ -201,7 +212,7 @@ fn an_ai_is_connected_switched_and_disconnected_in_the_window() {
     }
 }
 
-fn connect_and_use(app: &mut App, look: &str) {
+fn connect_and_use(app: &mut App, look: &str, seen: &Seen) {
     // Asking with nothing connected leads to the page.
     ribbon::type_command(app, "ai");
     app.run_steps(8);
@@ -219,7 +230,7 @@ fn connect_and_use(app: &mut App, look: &str) {
     paste(app, "sk-ant-api03-this-is-the-wrong-one");
     wait(app, "the wrong key is refused", |app| shows(app, "Claude doesn't know this key"));
     picture(app, &format!("{look}-2-wrong-key"));
-    assert!(key::find(ProviderKind::Anthropic).is_none(), "a key that doesn't work is not kept");
+    assert!(key::find(ProviderKind::Anthropic, true).is_none(), "a key that doesn't work is not kept");
 
     // Pasting a good one is all it takes.
     let field = app.get_by_label("Claude key").rect().center();
@@ -234,7 +245,19 @@ fn connect_and_use(app: &mut App, look: &str) {
     click(app, "Connect ChatGPT");
     paste(app, CLAUDE_KEY);
     wait(app, "the mix-up is named", |app| shows(app, "This looks like a key for Claude"));
+    // Cancelling while a good key is tried leaves the service unconnected and the key unkept.
+    let field = app.get_by_label("ChatGPT key").rect().center();
+    ribbon::click_at(app, field);
+    app.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    paste(app, "sk-proj-a-slow-good-key-0000");
+    let asked = |seen: &Seen| seen.lock().unwrap().iter().any(|(line, _)| line.contains("/openai/"));
+    wait(app, "ChatGPT is asked", |_| asked(seen));
     click(app, "Cancel ChatGPT");
+    std::thread::sleep(std::time::Duration::from_millis(1700));
+    app.run_steps(8);
+    assert!(app.query_by_label("Connect ChatGPT").is_some() && !shows(app, "0000"));
+    assert!(key::find(ProviderKind::OpenAi, true).is_none(), "a key whose trial was cancelled is not kept");
+    assert!(seen.lock().unwrap().iter().all(|(line, _)| !line.starts_with("POST /openai/")), "the trial ended");
     click(app, "Connect Gemini");
     picture(app, &format!("{look}-3-paste-here"));
     paste(app, GEMINI_KEY);
@@ -256,7 +279,7 @@ fn connect_and_use(app: &mut App, look: &str) {
     picture(app, &format!("{look}-4-several-connected"));
     click(app, "Disconnect OpenRouter");
     assert!(app.query_by_label("Connect OpenRouter").is_some());
-    assert!(key::find(ProviderKind::OpenRouter).is_none(), "the key is forgotten");
+    assert!(key::find(ProviderKind::OpenRouter, true).is_none(), "the key is forgotten");
 
     // The model list.
     click(app, "Claude model: Claude Opus 5.6");
@@ -283,6 +306,12 @@ fn connect_and_use(app: &mut App, look: &str) {
             .starts_with("claude mcp add --scope user --transport http soliddraft http://127.0.0.1:")
     );
     assert!(settings::assistant().agents, "the choice is kept");
+    // One that lacks the key at the end of its address, as a line from before would.
+    let port = app.state().state.chat.mcp.as_ref().unwrap().server.addr().port();
+    assert!(agents::AGENTS[0].text().ends_with(&format!(":{port}/mcp/{}", agents::token())));
+    let old = format!("http://127.0.0.1:{port}/mcp");
+    assert!(HttpClient::connect(&old, "cursor-vscode").is_err());
+    wait(app, "its light says so", |app| shows(app, "Came without SolidDraft's key"));
     let address = app.state().state.chat.mcp.as_ref().expect("agents are let in").server.url();
     let agent = std::thread::spawn(move || HttpClient::connect(&address, "claude-code").map(|(client, _)| client));
     wait(app, "the light turns on", |app| shows(app, "Claude Code is connected"));
@@ -321,4 +350,37 @@ fn connect_and_use(app: &mut App, look: &str) {
     assert_eq!(ask(app, "and with this one?"), "Done: 2.");
     picture(app, &format!("{look}-8-panel-answer"));
     assert_eq!(settings::assistant().provider, Some(ProviderKind::Gemini));
+
+    // Opening the page reads the lists. An answer that is running goes on, whatever they say.
+    {
+        let state = &mut app.state_mut().state;
+        state.ai.cards.clear();
+        state.ai.settings.models.get_mut(&ProviderKind::Gemini).unwrap().effort = false;
+    }
+    app.get_by_label("Command line").type_text("answer slowly");
+    app.run_steps(2);
+    app.key_press(Key::Enter);
+    app.run_steps(4);
+    app.state_mut().state.ai(Act::Open);
+    wait(app, "the lists arrive", |app| {
+        app.state().state.ai.cards.get(&ProviderKind::Gemini).is_some_and(|c| !c.models.is_empty())
+    });
+    assert!(app.state().state.chat.busy(), "the answer is still on its way");
+    wait(app, "the answer", |app| !app.state().state.chat.busy());
+    let messages = &app.state().state.chat.messages;
+    assert_eq!(messages.last().unwrap().text, "Done: 2.");
+    assert!(messages.iter().all(|m| m.text != "Stopped."));
+
+    // Everything disconnected and one connected again: the conversation goes on.
+    for name in ["Claude", "Gemini", "Other"] {
+        click(app, &format!("Disconnect {name}"));
+    }
+    assert!(app.state().state.ai.in_use().is_none());
+    click(app, "Connect Claude");
+    paste(app, CLAUDE_KEY);
+    wait(app, "Claude connects again", |app| shows(app, "Connected · key ••••7Qx2"));
+    click(app, "Close window");
+    assert_eq!(ask(app, "do you remember?"), "Done: 2.");
+    let last = seen.lock().unwrap().last().unwrap().1.to_string();
+    assert!(last.contains("do you remember?") && last.contains("how many?"), "{last}");
 }

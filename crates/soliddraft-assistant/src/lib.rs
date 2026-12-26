@@ -5,7 +5,8 @@
 //!   [`MockProvider`] replays recorded streams.
 //! - [`formats`]: the request and stream formats the services speak, each to and from the one
 //!   shape a conversation is kept in.
-//! - [`http`]: the requests, from a thread on the desktop and with `fetch` in the browser.
+//! - [`http`]: the requests, from a thread on the desktop and with `fetch` in the browser;
+//!   [`stop`] ends one wherever it is.
 //! - [`connect`]: tries a key and reads what it opens; [`trouble`] says what went wrong.
 //! - [`choice`]: which service, key and model to use, from the settings, the environment
 //!   and the keys present.
@@ -33,6 +34,7 @@ pub mod provider;
 pub mod relay;
 pub mod service;
 pub mod sse;
+pub mod stop;
 pub mod tools;
 pub mod trouble;
 pub mod wire;

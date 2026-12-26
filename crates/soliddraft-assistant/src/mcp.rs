@@ -217,9 +217,12 @@ impl HttpCall {
     }
 }
 
-/// A Streamable HTTP endpoint at `http://127.0.0.1:<port>/mcp`.
+/// A Streamable HTTP endpoint at `http://127.0.0.1:<port>/mcp/<token>`. Every program and
+/// every account on the computer can reach a port, so only one that was given the token may use
+/// it: at the end of the address, or as an `Authorization: Bearer` header.
 pub struct HttpServer {
     addr: SocketAddr,
+    token: Arc<str>,
     stop: Arc<AtomicBool>,
     clients: Arc<Clients>,
 }
@@ -245,7 +248,11 @@ impl Client {
 /// Who has connected, by the session id each was given. The id starts with the client's own
 /// name, so a client that stays open while the app restarts is known again.
 #[derive(Default)]
-struct Clients(Mutex<HashMap<String, Client>>);
+struct Clients {
+    here: Mutex<HashMap<String, Client>>,
+    /// The names of those that came without the token, and when they last did.
+    turned_away: Mutex<HashMap<String, Instant>>,
+}
 
 /// The header that carries a session id.
 const SESSION: &str = "mcp-session-id";
@@ -254,19 +261,23 @@ const MAX_CLIENTS: usize = 64;
 
 impl Clients {
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Client>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.here.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// A new client's session id.
     fn welcome(&self, name: &str) -> String {
-        let plain: String = name
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
-            .take(40)
-            .collect();
-        let id = format!("{plain}.{}", crate::key::fresh_id());
+        let id = format!("{}.{}", plain(name), crate::key::fresh_id());
         self.heard(&id);
         id
+    }
+
+    /// Notes that a client came without the token.
+    fn turn_away(&self, name: &str) {
+        let mut away = self.turned_away.lock().unwrap_or_else(|e| e.into_inner());
+        let name = plain(name);
+        if away.len() < MAX_CLIENTS || away.contains_key(&name) {
+            away.insert(name, Instant::now());
+        }
     }
 
     /// Notes that a client is there, and gives its name.
@@ -297,16 +308,28 @@ impl Clients {
     }
 }
 
+/// A name a client gave, in the letters a header can carry.
+fn plain(name: &str) -> String {
+    let plain = |c: char| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' };
+    name.chars().map(plain).take(40).collect()
+}
+
 impl HttpServer {
-    /// Listens on `127.0.0.1:port` (0 picks a free port). Calls arrive on the returned
-    /// channel; `waker` runs after each one so an idle interface wakes to answer it.
-    pub fn start(port: u16, waker: Option<Arc<dyn Fn() + Send + Sync>>) -> std::io::Result<(Self, Receiver<HttpCall>)> {
+    /// Listens on `127.0.0.1:port` (0 picks a free port) for clients that have `token`. Calls
+    /// arrive on the returned channel; `waker` runs after each one so an idle interface wakes
+    /// to answer it.
+    pub fn start(
+        port: u16,
+        token: &str,
+        waker: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> std::io::Result<(Self, Receiver<HttpCall>)> {
+        let token: Arc<str> = token.into();
         let listener = TcpListener::bind(("127.0.0.1", port))?;
         let addr = listener.local_addr()?;
         let stop = Arc::new(AtomicBool::new(false));
         let clients = Arc::new(Clients::default());
         let (tx, rx) = channel();
-        let (stopping, known) = (stop.clone(), clients.clone());
+        let (stopping, known, secret) = (stop.clone(), clients.clone(), token.clone());
         std::thread::Builder::new().name("mcp-http".into()).spawn(move || {
             for stream in listener.incoming() {
                 if stopping.load(Ordering::SeqCst) {
@@ -315,7 +338,7 @@ impl HttpServer {
                 let Ok(stream) = stream else { continue };
                 let tx = tx.clone();
                 let waker = waker.clone();
-                let at = At { stop: stopping.clone(), clients: known.clone() };
+                let at = At { stop: stopping.clone(), clients: known.clone(), token: secret.clone() };
                 let _ = std::thread::Builder::new().name("mcp-conn".into()).spawn(move || {
                     if let Err(e) = connection(stream, &tx, waker.as_deref(), &at) {
                         log::debug!("mcp connection closed: {e}");
@@ -323,7 +346,7 @@ impl HttpServer {
                 });
             }
         })?;
-        Ok((Self { addr, stop, clients }, rx))
+        Ok((Self { addr, token, stop, clients }, rx))
     }
 
     /// Everyone who has connected since the server started, the last heard from first.
@@ -333,16 +356,36 @@ impl HttpServer {
         clients
     }
 
+    /// The clients that came without the token since the server started, and when they last did.
+    pub fn turned_away(&self) -> Vec<(String, Instant)> {
+        let away = self.clients.turned_away.lock().unwrap_or_else(|e| e.into_inner());
+        away.iter().map(|(name, at)| (name.clone(), *at)).collect()
+    }
+
     /// The bound address.
     pub fn addr(&self) -> SocketAddr {
         self.addr
     }
 
-    /// The endpoint URL to give a client.
+    /// The endpoint URL to give a client, with the token.
     pub fn url(&self) -> String {
-        format!("http://{}/mcp", self.addr)
+        address(self.addr.port(), &self.token)
     }
 }
+
+/// The address of a server on this computer, with its token.
+pub fn address(port: u16, token: &str) -> String {
+    format!("http://127.0.0.1:{port}/mcp/{token}")
+}
+
+/// Whether two secrets are the same, in a time that does not tell how much of them is.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |different, (a, b)| different | (a ^ b)) == 0
+}
+
+/// The message to a client without the token.
+const NO_TOKEN: &str = "SolidDraft did not let this program in: its address lacks the key at the end. Copy the line for \
+                        this agent again from Preferences, AI, and add it in place of the old one.";
 
 impl Drop for HttpServer {
     fn drop(&mut self) {
@@ -389,6 +432,7 @@ fn head_line(reader: &mut impl BufRead) -> std::io::Result<Head> {
 struct At {
     stop: Arc<AtomicBool>,
     clients: Arc<Clients>,
+    token: Arc<str>,
 }
 
 /// Holds a client's event stream open until it goes. The app has nothing to say on it; a
@@ -449,6 +493,7 @@ fn connection(
         let mut length = 0usize;
         let mut origin = None;
         let mut session: Option<String> = None;
+        let mut bearer = None;
         let mut close = false;
         for headers in 0.. {
             let line = match head_line(&mut reader)? {
@@ -470,6 +515,7 @@ fn connection(
                     "content-length" => length = v.parse().unwrap_or(0),
                     "origin" => origin = Some(v.to_owned()),
                     SESSION => session = Some(v.to_owned()),
+                    "authorization" => bearer = v.split_once(' ').map(|(_, token)| token.trim().to_owned()),
                     "connection" => close = v.eq_ignore_ascii_case("close"),
                     _ => {}
                 }
@@ -480,11 +526,25 @@ fn connection(
         }
         let mut body = vec![0; length];
         reader.read_exact(&mut body)?;
+        let asked = path.split('?').next().unwrap_or_default();
+        let in_path = asked.strip_prefix("/mcp/").filter(|token| !token.is_empty());
+        let given = in_path.or(bearer.as_deref()).unwrap_or_default();
         // Browsers send Origin; only pages served from this machine may talk to the app.
         if origin.as_deref().is_some_and(|o| !local_origin(o)) {
             respond(&mut writer, 403, None, close)?;
-        } else if path.split('?').next() != Some("/mcp") {
+        } else if in_path.is_none() && !matches!(asked, "/mcp" | "/mcp/") {
             respond(&mut writer, 404, None, close)?;
+        } else if !same(given, &at.token) {
+            let message: Value = serde_json::from_slice(&body).unwrap_or_default();
+            let before = session.as_deref().and_then(|id| id.rsplit_once('.')).map(|(name, _)| name);
+            let name = message["params"]["clientInfo"]["name"].as_str().or(before).filter(|n| !n.is_empty());
+            at.clients.turn_away(name.unwrap_or("agent"));
+            if let Some(w) = waker {
+                w();
+            }
+            // Not 401: a client would then look for a page to sign in on.
+            let id = message.get("id").cloned().unwrap_or_default();
+            respond(&mut writer, 403, Some(&error_reply(id, -32001, NO_TOKEN)), close)?;
         } else if let ("GET", Some(session)) = (method.as_str(), &session) {
             return hold_stream(&mut writer, session, at, waker);
         } else if let ("DELETE", Some(session)) = (method.as_str(), &session) {
@@ -823,8 +883,9 @@ mod tests {
 
     #[test]
     fn http_round_trip_through_the_channel() {
-        let (server, rx) = HttpServer::start(0, None).unwrap();
+        let (server, rx) = HttpServer::start(0, "a-token", None).unwrap();
         let url = server.url();
+        assert!(url.ends_with("/mcp/a-token"), "{url}");
         let worker = std::thread::spawn(move || {
             let mut host = Echo { callers: vec![] };
             let mut session = McpSession::new("soliddraft", "0.1.0", "CAD");
@@ -854,7 +915,7 @@ mod tests {
         };
         let (addr, session) = (server.addr(), client.session.borrow().clone().unwrap());
         let mut stream = TcpStream::connect(addr).unwrap();
-        write!(stream, "GET /mcp HTTP/1.1\r\nHost: localhost\r\nMcp-Session-Id: {session}\r\n\r\n").unwrap();
+        write!(stream, "GET /mcp/a-token HTTP/1.1\r\nHost: localhost\r\nMcp-Session-Id: {session}\r\n\r\n").unwrap();
         assert!(settled(1), "{:?}", server.clients());
         drop(stream);
         assert!(settled(0), "{:?}", server.clients());
@@ -879,5 +940,40 @@ mod tests {
                 && local_origin("http://127.0.0.1")
                 && !local_origin("http://localhost.evil.example")
         );
+    }
+
+    /// Any program on the computer can find the port. Without the token it is told so, whatever
+    /// it asks, and nothing it sends reaches the app.
+    #[test]
+    fn a_client_without_the_token_gets_nowhere() {
+        let (server, calls) = HttpServer::start(0, "a-token", None).unwrap();
+        let at = format!("http://{}", server.addr());
+        let http = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
+        let hello =
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"cursor-vscode"}}});
+        for path in ["/mcp", "/mcp/", "/mcp/another-one", "/mcp/a-toke", "/mcp?token=a-token"] {
+            let answer = http.post(format!("{at}{path}")).body(hello.to_string()).send().unwrap();
+            assert_eq!(answer.status().as_u16(), 403, "{path}");
+            assert!(answer.text().unwrap().contains("Copy the line"), "{path}");
+        }
+        let call = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo"}});
+        for request in [
+            http.post(format!("{at}/mcp")).body(call.to_string()).header("authorization", "Bearer wrong"),
+            http.post(format!("{at}/mcp")).body(call.to_string()).header(SESSION, "claude-code.1234"),
+            http.get(format!("{at}/mcp")).header(SESSION, "claude-code.1234"),
+            http.delete(format!("{at}/mcp")).header(SESSION, "claude-code.1234"),
+        ] {
+            assert_eq!(request.send().unwrap().status().as_u16(), 403);
+        }
+        assert!(calls.try_recv().is_err() && server.clients().is_empty());
+        let mut away: Vec<String> = server.turned_away().into_iter().map(|(name, _)| name).collect();
+        away.sort_unstable();
+        assert_eq!(away, ["agent", "claude-code", "cursor-vscode"]);
+
+        // The token may also come as a header, for a client that keeps secrets out of addresses.
+        let asked = http.post(format!("{at}/mcp")).body(call.to_string()).header("authorization", "Bearer a-token");
+        let answered = std::thread::spawn(move || asked.send().unwrap().status().as_u16());
+        calls.recv_timeout(Duration::from_secs(10)).unwrap().respond(None);
+        assert_eq!(answered.join().unwrap(), 202);
     }
 }

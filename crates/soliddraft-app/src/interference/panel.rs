@@ -111,6 +111,7 @@ fn check(state: &mut AppState) -> Result<(), String> {
             AssemblyCheck::Holes(HoleAlignmentRequest { scope, include_hidden, max_deviation_mm })
         }
     };
+    state.assembly.interference.error = None;
     super::beside::start(state, Asker::Panel, check)
 }
 
@@ -153,7 +154,7 @@ fn progress(at: Option<CheckProgress>) -> (String, f32) {
 fn colour(outcome: Outcome, clearance: Option<ClearanceOutcome>) -> egui::Color32 {
     match (clearance, outcome) {
         (_, Outcome::Interferes) | (Some(ClearanceOutcome::Below), _) => theme::error(),
-        (Some(ClearanceOutcome::Met), _) | (None, Outcome::Clear) => theme::ok(),
+        (Some(ClearanceOutcome::Met), _) | (None, Outcome::Clear | Outcome::Touching) => theme::ok(),
         _ => theme::warn(),
     }
 }

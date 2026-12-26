@@ -7,7 +7,7 @@ use crate::{AssemblyDocument, ComponentId, EditError, OccurrencePath, Placement}
 #[derive(Clone)]
 pub(crate) struct Drag {
     /// What was taken hold of.
-    held: OccurrencePath,
+    pub(crate) held: OccurrencePath,
     /// What moves: `held`, or the rigid sub-assembly it is in.
     pub(crate) path: OccurrencePath,
     pub(crate) base: Assembly,
@@ -76,21 +76,21 @@ impl AssemblyDocument {
     }
 
     /// The frame drag targets are in, the mover's parent's at the start, and that parent's
-    /// frame now: the drag may have moved it.
-    fn drag_frames(&self) -> Result<[Placement; 2], MateRefusal> {
+    /// frame in `candidate`: the drag may have moved it.
+    fn drag_frames(&self, candidate: &Assembly) -> Result<[Placement; 2], MateRefusal> {
         let d = self.drag.as_ref().ok_or_else(|| MateRefusal::invalid("no component drag is active"))?;
         let frame = |truth: &Assembly| {
             let at = Scope::new(truth, &self.table, &self.store).frame(&d.path);
             at.ok_or_else(|| MateRefusal::invalid(format!("no occurrence at {}", d.path)))
         };
-        Ok([frame(&d.base)?, frame(&d.candidate)?])
+        Ok([frame(&d.base)?, frame(candidate)?])
     }
 
-    /// Where the drag's mover is now, as a drag target says it.
-    pub(crate) fn drag_position(&self) -> Result<Placement, MateRefusal> {
-        let [start, now] = self.drag_frames()?;
+    /// Where `candidate` has the drag's mover, as a drag target says it.
+    pub(crate) fn drag_position(&self, candidate: &Assembly) -> Result<Placement, MateRefusal> {
+        let [start, now] = self.drag_frames(candidate)?;
         let d = self.drag.as_ref().expect("checked");
-        let local = Scope::new(&d.candidate, &self.table, &self.store).local(&d.path);
+        let local = Scope::new(candidate, &self.table, &self.store).local(&d.path);
         let local = local.ok_or_else(|| MateRefusal::invalid(format!("no occurrence at {}", d.path)))?;
         Ok(if start == now { local } else { start.inverse().compose(&now.compose(&local)) })
     }
@@ -102,14 +102,23 @@ impl AssemblyDocument {
         if self.motion.is_some() {
             return self.queue_motion(target);
         }
-        self.preview_carrying(target, &[])
+        let drag = self.drag.as_ref().ok_or_else(|| MateRefusal::invalid("no component drag is active"))?;
+        let before = drag.candidate.clone();
+        let candidate = self.drag_solved(&before, target, &[])?;
+        self.show_drag_candidate(candidate);
+        Ok(())
     }
 
-    /// A drag preview, for `target` in the mover's parent's frame as it was at the start, in
-    /// which the root components `carried` move by the dragged root
-    /// component's translation as well, as wishes the mates still correct: what Physical
-    /// Dynamics pushes.
-    pub(crate) fn preview_carrying(&mut self, target: Placement, carried: &[ComponentId]) -> Result<(), MateRefusal> {
+    /// Where the drag goes from `before` for `target`, in the mover's parent's frame as it was
+    /// at the start. The root components `carried` move by the dragged root component's
+    /// translation as well, as wishes the mates still correct: what Physical Dynamics pushes.
+    /// Shows nothing.
+    pub(crate) fn drag_solved(
+        &mut self,
+        before: &Assembly,
+        target: Placement,
+        carried: &[ComponentId],
+    ) -> Result<Assembly, MateRefusal> {
         if !target.translation.is_finite()
             || !target.rotation.is_finite()
             || (target.rotation.length_squared() - 1.0).abs() > 1e-8
@@ -124,11 +133,10 @@ impl AssemblyDocument {
             return Err(MateRefusal::invalid("the assembly changed during the drag; cancel and start again"));
         }
         let path = drag.path.clone();
-        let mut candidate = drag.candidate.clone();
-        let before = drag.candidate.clone();
+        let mut candidate = before.clone();
         let previous = Scope::new(&candidate, &self.table, &self.store).world(&path);
         let previous = previous.ok_or_else(|| MateRefusal::invalid(format!("no occurrence at {path}")))?;
-        let [start, now] = self.drag_frames()?;
+        let [start, now] = self.drag_frames(before)?;
         let wish = start.compose(&target);
         let target = if start == now { target } else { now.inverse().compose(&wish) };
         let shift = wish.translation - previous.translation;
@@ -146,14 +154,13 @@ impl AssemblyDocument {
             }
             Err(p) => candidate.override_mut(&p).placement = Some(target),
         }
-        let solved = self.solve_drag_truth(&before, &candidate, &path, previous)?;
+        let solved = self.solve_drag_truth(before, &candidate, &path, previous)?;
         let kept = bodies::locals(&Scope::new(&candidate, &self.table, &self.store), &solved.placements);
         bodies::keep(&mut candidate, kept);
         candidate.heading = solved.heading;
         self.refresh_mechanical(&mut candidate, None)?;
         self.verify_problem(self.gather(&Scope::new(&candidate, &self.table, &self.store))?)?;
-        self.show_drag_candidate(candidate);
-        Ok(())
+        Ok(candidate)
     }
 
     pub(crate) fn show_drag_candidate(&mut self, candidate: Assembly) {

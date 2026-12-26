@@ -109,8 +109,8 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
                   them, delete_cut, suppress_cut and write_holes act on cut_id; give their fields in cut. A new hole \
                   series needs into: assembly leaves part files as they are, parts writes and saves them, so ask the \
                   user which. timeline drives mate values over time, plays the explode steps and moves the camera \
-                  beside them, and answers where every part and the camera are at a time; give its fields in \
-                  timeline. model_summary lists the patterns, cuts and configurations. One undo step.",
+                  beside them, answers where every part and the camera are at a time, and lists what clashes, where an \
+                  overlap less than 0.05 mm thick may be left out; give its fields in timeline. model_summary lists the patterns, cuts and configurations. One undo step.",
                 super::tools::parts_params,
             )
             .undo(Undo::Step),

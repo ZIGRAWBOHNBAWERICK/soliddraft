@@ -16,7 +16,7 @@ use soliddraft_app::app::Tab;
 use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::assembly::{self, AssemblyAction};
 use soliddraft_app::document::Document;
-use soliddraft_app::generators::{self, Step, sizes};
+use soliddraft_app::generators::{self, sizes};
 use soliddraft_app::script;
 use soliddraft_app::state::AppState;
 use soliddraft_assembly::Placement;
@@ -99,19 +99,10 @@ fn screw(d: f64, flats: f64, height: f64, length: f64) -> f64 {
     12.0 * twelfth + PI * d * d / 4.0 * length
 }
 
-/// The part's STEP file. Where the form says that waits, the export is refused and the answer is
-/// empty.
+/// The part's STEP file.
 fn exported(state: &mut AppState, id: &str, values: Sizes) -> String {
-    let generator = generators::get(id).unwrap();
     let path = std::env::temp_dir().join(format!("soliddraft-{id}-{}-{values:?}.step", std::process::id()));
-    let out = tried(state, "export_step", json!({ "path": path }));
-    if matches!(generator.step, Step::Waits) {
-        // The engine does not write a gear's spline walls yet.
-        let why = out.expect_err(&format!("{id} {values:?} saves as STEP now: the form's note can go"));
-        assert!(why.contains("step.unsupported-geometry"), "{id} {values:?}: {why}");
-        return String::new();
-    }
-    out.unwrap_or_else(|error| panic!("{id} {values:?}: {error}"));
+    tried(state, "export_step", json!({ "path": path })).unwrap_or_else(|error| panic!("{id} {values:?}: {error}"));
     let step = std::fs::read_to_string(&path).unwrap();
     assert!(step.contains("MANIFOLD_SOLID_BREP"), "{id} {values:?}");
     std::fs::remove_file(&path).unwrap();

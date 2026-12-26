@@ -115,10 +115,6 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut AppState) {
                 ui.end_row();
             }
         });
-        // Said before the part is made, so that nobody finds out when they export it.
-        if let Some(note) = panel.generator.step_note() {
-            ui.label(RichText::new(note).color(crate::theme::muted()));
-        }
         if let Some(why) = &panel.failed {
             ui.label(RichText::new(why).color(ui.visuals().error_fg_color));
         }

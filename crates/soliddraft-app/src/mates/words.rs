@@ -7,7 +7,8 @@ pub(crate) fn reached(doc: &AssemblyDocument) -> Option<String> {
     let names = |paths: &[OccurrencePath]| -> Vec<String> {
         paths.iter().filter_map(|p| doc.table().find(p)).map(|row| doc.label(row)).collect()
     };
-    let (cleared, stuck) = (names(&doc.reach().cleared), names(&doc.reach().stuck));
+    let reach = doc.reach();
+    let (cleared, stuck, buried) = (names(&reach.cleared), names(&reach.stuck), names(&reach.buried));
     let mut said = Vec::new();
     if !cleared.is_empty() {
         let was = if cleared.len() == 1 { "was" } else { "were" };
@@ -16,6 +17,10 @@ pub(crate) fn reached(doc: &AssemblyDocument) -> Option<String> {
     if !stuck.is_empty() {
         let is = if stuck.len() == 1 { "is" } else { "are" };
         said.push(format!("{} {is} inside another part, and the mates leave no way out.", list(&stuck)));
+    }
+    if !buried.is_empty() {
+        let is = if buried.len() == 1 { "is" } else { "are" };
+        said.push(format!("{} {is} now inside another part or hidden by others.", list(&buried)));
     }
     (!said.is_empty()).then(|| said.join(" "))
 }

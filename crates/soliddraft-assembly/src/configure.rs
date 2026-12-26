@@ -12,7 +12,7 @@ use crate::configuration::{ExplodeStep, Shows};
 use crate::cuts::files::FileChange;
 use crate::document::{AssemblyDocument, Configured, EditError, Edited};
 use crate::mates::MateId;
-use crate::mesh::SharedMesh;
+use crate::mesh::{MeshBounds, SharedMesh};
 use crate::occurrence::{Flags, OccurrenceIndex, label_of};
 use crate::part_ops::Recheck;
 use crate::path::{ComponentId, OccurrencePath, Step};
@@ -620,6 +620,12 @@ impl AssemblyDocument {
         }
         let local = self.placed_local(row);
         self.table.parent(row).map_or(local, |parent| self.placed_world(parent).compose(&local))
+    }
+
+    /// Where a check has `row`: as accepted, or during a drag where it is dragged to, since a check
+    /// asked for then is about the drag.
+    pub(crate) fn checked_world(&self, row: OccurrenceIndex) -> Placement {
+        if self.drag.is_some() { self.table.world(row) } else { self.placed_world(row) }
     }
 
     /// The box round `row` where the accepted assembly has it.

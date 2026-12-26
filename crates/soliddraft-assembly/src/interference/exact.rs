@@ -45,7 +45,7 @@ impl AssemblyDocument {
         let few = |p: &Placed| p.deep().is_some_and(|s| s.count() <= THIN_TRIANGLES);
         let mut finer = |(entry, placed): (&Entry, &Placed)| {
             let mesh = self.certified_mesh(&placed.source, THIN_CHORD_MM).ok()??;
-            Some(mesh.solid().placed(&self.placed_world(entry.row)))
+            Some(mesh.solid().placed(&self.checked_world(entry.row)))
         };
         let fine = if thin && few(a.1) && few(b.1) { finer(a).zip(finer(b)) } else { None };
         match &fine {
@@ -74,7 +74,7 @@ impl AssemblyDocument {
                 }
                 // The boxes its usual mesh gives its bodies, which say which of them can meet.
                 let mesh = self.certified_mesh(source, DEFAULT_CHORD_MM).ok().flatten();
-                let at = self.placed_world(entry.row);
+                let at = self.checked_world(entry.row);
                 let placed = bodies.into_iter().map(|body| PlacedMaterial {
                     body: PlacedBody { body, translation: at.translation.to_array(), rotation: at.rotation.to_array() },
                     within: mesh.as_ref().and_then(|mesh| mesh.body_box(body, &at)),

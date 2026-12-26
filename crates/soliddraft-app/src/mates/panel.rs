@@ -761,12 +761,12 @@ pub fn apply(state: &mut AppState, action: MateAction) {
             let (name, expression) =
                 (state.assembly.mate.value_name.clone(), state.assembly.mate.value_expression.clone());
             let Some(s) = state.assembly.session.as_mut() else { return };
-            let done = s.doc.set_value(name.trim(), &expression);
+            let done = s.doc.in_window(|doc| doc.set_value(name.trim(), &expression));
             report(state, done, "Value set");
         }
         MateAction::Drive(mate, expression) => {
             let Some(s) = state.assembly.session.as_mut() else { return };
-            let done = s.doc.drive_mate(&mate, &expression, true);
+            let done = s.doc.in_window(|doc| doc.drive_mate(&mate, &expression, true));
             report(state, done, "Mate driven");
         }
         MateAction::Delete(mate) => {
@@ -776,7 +776,7 @@ pub fn apply(state: &mut AppState, action: MateAction) {
         }
         MateAction::Flip(mate, to) => {
             let Some(s) = state.assembly.session.as_mut() else { return };
-            let done = s.doc.edit_mates(&[(mate, MateEdit::Alignment(to))]);
+            let done = s.doc.in_window(|doc| doc.edit_mates(&[(mate, MateEdit::Alignment(to))]));
             report(state, done, "Mate flipped");
         }
         MateAction::Dismiss => state.assembly.mate.conflict = None,
@@ -803,7 +803,7 @@ pub fn apply(state: &mut AppState, action: MateAction) {
                 draft.error = Some("Each value is a number: millimetres, degrees or percent".into());
                 return;
             };
-            let done = s.doc.apply_controller_values(&values);
+            let done = s.doc.in_window(|doc| doc.apply_controller_values(&values));
             if done.is_ok() {
                 s.animation = None;
                 draft.clear_controller_values();
@@ -818,7 +818,7 @@ pub fn apply(state: &mut AppState, action: MateAction) {
         }
         MateAction::ControllerApply(name) => {
             let Some(s) = state.assembly.session.as_mut() else { return };
-            let done = s.doc.apply_controller_position(&name);
+            let done = s.doc.in_window(|doc| doc.apply_controller_position(&name));
             if done.is_ok() {
                 s.animation = None;
                 state.assembly.mate.clear_controller_values();

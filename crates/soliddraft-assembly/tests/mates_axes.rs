@@ -646,7 +646,7 @@ fn every_mate_edit_keeps_parts_where_they_can_be_taken_hold_of() {
     let b = r.b;
     r.doc.move_to(&[(b.into(), Placement::translation(DVec3::new(-22.0, 0.0, 3.0)))]).unwrap();
     let (side, own) = (on_side(&r), picked(b, r.pb.plane([1.0, 0.0, 0.0])));
-    r.doc.mate_distance("D", &side, &own, "-30 mm", Alignment::Aligned, false).unwrap();
+    r.doc.in_window(|d| d.mate_distance("D", &side, &own, "-30 mm", Alignment::Aligned, false)).unwrap();
     assert_eq!(r.doc.reach().cleared, [b.into()]);
     let clear = |p: Placement| p.translation.z >= 10.0 || p.translation.z <= -4.0 || p.translation.y.abs() >= 18.0;
     assert!(clear(r.placement(b)), "{:?}", r.placement(b));
@@ -659,7 +659,14 @@ fn every_mate_edit_keeps_parts_where_they_can_be_taken_hold_of() {
     let under = picked(b, r.pb.plane([0.0, 0.0, -1.0]));
     r.doc.mate_distance("H", &top, &under, "2 mm", Alignment::Opposed, false).unwrap();
     assert_eq!(r.placement(b).translation.z, 12.0);
-    r.doc.edit_mates(&[("H".into(), MateEdit::Distance("-7 mm".into()))]).unwrap();
+    let sink = [("H".into(), MateEdit::Distance("-7 mm".into()))];
+    // A tool's command stays as it asked, and says what it did.
+    let at = r.placement(b);
+    r.doc.edit_mates(&sink).unwrap();
+    assert_eq!((r.doc.reach().buried.as_slice(), r.doc.reach().cleared.len()), (&[b.into()][..], 0));
+    assert_eq!(r.placement(b).translation, DVec3::new(at.translation.x, at.translation.y, 3.0));
+    assert!(r.doc.undo());
+    r.doc.in_window(|d| d.edit_mates(&sink)).unwrap();
     assert_eq!((r.doc.reach().cleared.len(), r.placement(b).translation.z), (1, 3.0));
     assert!(clear(r.placement(b)), "{:?}", r.placement(b));
 
@@ -669,7 +676,7 @@ fn every_mate_edit_keeps_parts_where_they_can_be_taken_hold_of() {
     r.doc.delete_mate("D").unwrap();
     r.doc.delete_mate("H").unwrap();
     r.doc.move_to(&[(b.into(), Placement::translation(DVec3::new(60.0, 0.0, 0.0)))]).unwrap();
-    r.doc.mate_coincident("P", &corner, &own, Alignment::Aligned, false).unwrap();
+    r.doc.in_window(|d| d.mate_coincident("P", &corner, &own, Alignment::Aligned, false)).unwrap();
     close(r.placement(b).translation, [-17.0, -12.0, 0.0]);
     assert_eq!((r.doc.reach().stuck.clone(), r.doc.reach().cleared.len()), (vec![b.into()], 0));
 }

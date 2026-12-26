@@ -14,6 +14,8 @@ use crate::chat::ChatState;
 use crate::state::{AppState, NoteKind};
 use soliddraft_assistant::connect::{self, Found};
 use soliddraft_assistant::key::{self, ApiKey, KeySource};
+/// For the web app's start, which does not know the assistant's own crate.
+pub use soliddraft_assistant::live::allow as allow_services;
 use soliddraft_assistant::service::tidy_address;
 use soliddraft_assistant::{AssistantSettings, Model, ProviderKind, http};
 use std::collections::BTreeMap;
@@ -108,9 +110,6 @@ pub struct Ai {
     pub site: Option<(String, String)>,
     /// Why agents can't connect although they may.
     pub agents_trouble: Option<String>,
-    /// Asks no service anything until a person connects one: `--no-assistant`, and tests,
-    /// which must not spend a key they find on the machine.
-    pub quiet: bool,
     in_use: Option<ProviderKind>,
     replies: Vec<(ProviderKind, Receiver<Reply>)>,
     looked: bool,
@@ -274,9 +273,6 @@ impl AppState {
     /// Asks every connected service what its key opens, when the page opens.
     pub fn ai_opened(&mut self) {
         self.ai.look();
-        if self.ai.quiet {
-            return;
-        }
         for kind in self.ai.connected() {
             if self.ai.cards[&kind].models.is_empty() && self.ai.cards[&kind].standing != Standing::Checking {
                 let wake = self.chat.waker();

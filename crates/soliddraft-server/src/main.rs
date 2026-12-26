@@ -17,6 +17,7 @@ everything else works. SOLIDDRAFT_COMMIT names the commit the build was made fro
 GET /version reports.";
 
 fn main() {
+    soliddraft_assistant::live::allow();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let mut listen = "127.0.0.1:8766".to_owned();
     let mut web_dir = PathBuf::from("web");

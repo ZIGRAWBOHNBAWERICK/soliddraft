@@ -112,7 +112,7 @@ pub fn use_vault(vault: Option<Arc<dyn Vault>>) {
 fn vault() -> Arc<dyn Vault> {
     let set = VAULT.lock().unwrap_or_else(|e| e.into_inner()).clone();
     set.unwrap_or_else(|| {
-        if crate::environment::var(NO_KEYCHAIN_VAR).is_some_and(|v| v == "1") {
+        if !crate::live::allowed() || crate::environment::var(NO_KEYCHAIN_VAR).is_some_and(|v| v == "1") {
             Arc::new(NoVault)
         } else {
             Arc::new(Device)
@@ -122,9 +122,10 @@ fn vault() -> Arc<dyn Vault> {
 
 /// Finds a service's key: the environment first, then the device. A keychain that cannot
 /// be reached (no Secret Service, locked) counts as no key; the reason is logged without the key.
+/// A process that is not [`live`](crate::live) sees neither.
 pub fn find(kind: ProviderKind) -> Option<(ApiKey, KeySource)> {
-    let own = VAULT.lock().unwrap_or_else(|e| e.into_inner()).is_some();
-    if let Some(key) = std::env::var(kind.key_var()).ok().filter(|_| !own).and_then(ApiKey::new) {
+    let person = crate::live::allowed() && VAULT.lock().unwrap_or_else(|e| e.into_inner()).is_none();
+    if let Some(key) = std::env::var(kind.key_var()).ok().filter(|_| person).and_then(ApiKey::new) {
         return Some((key, KeySource::Environment(kind)));
     }
     if let Ok(Some(key)) = SESSION.read(kind) {

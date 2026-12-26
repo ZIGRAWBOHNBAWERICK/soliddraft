@@ -119,7 +119,7 @@ fn services() -> (String, Arc<Mutex<Vec<String>>>) {
 }
 
 fn launch(width: f32, mode: theme::Mode) -> App {
-    let automation = Automation { theme: Some(mode), connect_assistant: true, ..Automation::default() };
+    let automation = Automation { theme: Some(mode), ..Automation::default() };
     let mut app = Harness::builder()
         .with_size(vec2(width, 900.0))
         .with_pixels_per_point(1.0)

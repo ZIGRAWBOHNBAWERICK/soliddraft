@@ -186,7 +186,10 @@ fn dispatch(args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("script") => script::run(&args[1..]),
-        Some("key") => key(&args[1..]),
+        Some("key") => {
+            soliddraft_assistant::live::allow();
+            key(&args[1..])
+        }
         Some("draw") if args[1..].iter().any(|a| a == "-h" || a == "--help") => {
             print!("{}", draw::USAGE);
             ExitCode::SUCCESS

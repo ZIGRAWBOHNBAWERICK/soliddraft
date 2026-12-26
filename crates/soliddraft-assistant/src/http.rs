@@ -107,6 +107,7 @@ mod desktop {
 
     /// Sends a request and returns once the answer starts.
     pub async fn open(request: &HttpRequest) -> Result<Response, String> {
+        crate::live::check(&request.url)?;
         use reqwest::header::{HeaderName, HeaderValue};
         let method = if request.method == "POST" { reqwest::Method::POST } else { reqwest::Method::GET };
         let mut builder = client(crate::service::is_local(&request.url))?.request(method, &request.url);
@@ -190,6 +191,7 @@ mod page {
 
     /// Sends a request and returns once the answer starts.
     pub async fn open(request: &HttpRequest) -> Result<Response, String> {
+        crate::live::check(&request.url)?;
         let abort = web_sys::AbortController::new().map_err(js)?;
         let headers = web_sys::Headers::new().map_err(js)?;
         for (name, value) in &request.headers {

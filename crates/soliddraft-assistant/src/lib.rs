@@ -15,6 +15,7 @@
 //! - [`mcp`]: the same tools served over the Model Context Protocol, on stdio or HTTP.
 //! - [`relay`]: a provider on a server, for a site that lends its visitors its own key.
 //! - [`key`]: each service's API key, from the environment or this device, never logged.
+//! - [`live`]: whether this process may use those keys and reach the services; tests may not.
 //!
 //! The crate knows nothing about documents or kernels. The app implements [`ToolHost`] over its
 //! command layer, so the assistant, an MCP client and the ribbon all run the same commands.
@@ -26,6 +27,7 @@ pub mod environment;
 pub mod formats;
 pub mod http;
 pub mod key;
+pub mod live;
 pub mod mcp;
 pub mod provider;
 pub mod relay;

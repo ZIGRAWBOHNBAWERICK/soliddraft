@@ -175,7 +175,7 @@ pub(super) fn read(
             let n = into_own.inverse().rotate(DVec3::new(n.x, n.y, n.z));
             outline(&part, name, c.find.as_ref(), Vec3::new(n.x, n.y, n.z))?
         }
-        ModelLinkKind::Datum => return Err("a part has no such geometry".into()),
+        ModelLinkKind::Datum | ModelLinkKind::Corner => return Err("a part has no such geometry".into()),
     };
     let place = rigid(&into_own);
     now.curves = curves.iter().map(|c| place.curve(c)).collect();
@@ -435,6 +435,7 @@ fn link(state: &mut AppState, path: &OccurrencePath, found: Vec<Pick>) -> Result
             kind: source.kind,
             reference: source.name.into(),
             label: source.label,
+            attachment: false,
             context: Some(Box::new(context)),
             missing: None,
         };
@@ -757,6 +758,7 @@ mod tests {
             kind,
             reference: name.into(),
             label: String::new(),
+            attachment: false,
             context: Some(Box::new(LinkContext {
                 assembly: assembly.clone(),
                 assembly_name: String::new(),
@@ -894,6 +896,7 @@ mod tests {
             kind: ModelLinkKind::Edge,
             reference: pick.name.into(),
             label: pick.label,
+            attachment: false,
             context: Some(Box::new(LinkContext {
                 assembly: doc.id().to_string(),
                 assembly_name: String::new(),

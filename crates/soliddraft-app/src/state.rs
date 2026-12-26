@@ -1148,6 +1148,10 @@ pub struct SketchSession {
     pub modify: ModifyInputs,
     /// Axis used to mirror newly drawn geometry in this session.
     pub dynamic_mirror: Option<EntityId>,
+    /// The build of the part this sketch was last taken from.
+    pub taken_from: u64,
+    /// The part under the sketch, to snap to.
+    pub part: crate::sketcher::part::PartGeometry,
     /// Reflected geometry from the current drawing placement, without a document edit.
     pub dynamic_preview: Vec<(EntityKind, bool)>,
     /// What the active Modify tool would do now, redrawn every frame.
@@ -1235,6 +1239,8 @@ impl SketchSession {
             reference_dimensions: false,
             modify: ModifyInputs::default(),
             dynamic_mirror: None,
+            taken_from: 0,
+            part: Default::default(),
             dynamic_preview: Vec::new(),
             preview: None,
             then_feature: None,
@@ -1263,6 +1269,7 @@ impl SketchSession {
         self.link_values = None;
         self.quick_snap = None;
         self.snaps.clear();
+        self.part.hover.clear();
         self.cancel_trim();
         let bounds = if self.tool.bounded_trim() && tool.bounded_trim() {
             std::mem::take(&mut self.trim_bounds)
@@ -1310,6 +1317,16 @@ impl SketchSession {
             || !self.pending.is_empty()
             || self.dim_first.is_some()
             || self.selection_box.is_some()
+    }
+
+    /// Whether nothing is half done that taking the sketch from the part again would drop.
+    pub fn at_rest(&self) -> bool {
+        self.drag.is_none()
+            && self.trim_drag.is_none()
+            && self.corner_first.is_none()
+            && self.pending.is_empty()
+            && self.dim_first.is_none()
+            && self.dim_edit.is_none()
     }
 
     pub fn say(&mut self, text: impl Into<String>) {

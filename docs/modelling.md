@@ -816,11 +816,23 @@ part, including features that are suppressed or below the rollback bar.
 | `soliddraft-part/17` | Every part with an imported body or a fitted scan. What a reader made of the file, and the names of the file's faces by their numbers in it, are in `readings.json` and not in the feature ([opening a saved import](exchange.md#opening-a-saved-import)). |
 | `soliddraft-part/18` | An import that puts its solid somewhere other than where its file has it, by an exact turn and move (`pose`), as [Convert to solid](assemblies.md#convert-to-solid) makes of a mesh turned in its file. |
 | `soliddraft-part/19` | Threads on shafts and revolved cuts. A part without either keeps the format it had. |
+| `soliddraft-part/20` | Sketch relations to edges and corners of the part ([below](#sketch-relations-to-the-part)). A part without one keeps the format it had. |
 
 A sketch's projected curves are saved where the last build placed them, so a curve whose
 source is lost opens where it was last shown. Files from before that hold them where they
 were linked. Such a file opens as it always did and is not changed by opening it; the first
 command writes the curves where they are shown.
+
+### Sketch relations to the part
+
+A relation or dimension of a sketch can name an edge or a corner of the part. The sketch then
+holds that edge or corner as an entity with a link to its source, as Convert entities makes,
+marked `attachment`: relations name it, and it is no part of the drawing, its profile or its
+extent. An edge is named by the two faces it separates and a corner by the faces that meet
+there. Every rebuild finds the source again in the body before the sketch, projects it and
+solves the sketch against it, so what is joined to it has its coordinates to the last digit.
+The entity leaves with the last relation that names it. When the source is gone the entity
+stays where it last was, and the sketch builds and reports it.
 
 From format 5 onward, a file whose payload requires a newer version is refused.
 Graded walls in files tagged /1 through /4 still open and resave as format 8, including

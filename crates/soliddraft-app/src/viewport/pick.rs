@@ -154,6 +154,24 @@ fn ray_face(mesh: &DisplayMesh, pick: u32, origin: Vec3, dir: Vec3) -> Option<(f
     best
 }
 
+/// The triangles of `mesh` that come within `reach` of a ray.
+pub fn along_ray(mesh: &DisplayMesh, origin: Vec3, dir: Vec3, reach: f32) -> impl Iterator<Item = [Vec3; 3]> {
+    mesh.indices.as_chunks::<3>().0.iter().map(|tri| tri.map(|i| mesh.positions[i as usize])).filter(
+        move |[a, b, c]| {
+            let middle = (*a + *b + *c) / 3.0;
+            let size = [a, b, c].into_iter().map(|p| p.distance_squared(middle)).fold(0.0, f32::max).sqrt();
+            let from = middle - origin;
+            let off = from - dir * from.dot(dir);
+            off.length_squared() <= (size + reach) * (size + reach)
+        },
+    )
+}
+
+/// Whether one of `triangles` lies on the ray closer than `depth`.
+pub fn blocked(triangles: &[[Vec3; 3]], origin: Vec3, dir: Vec3, depth: f32) -> bool {
+    triangles.iter().any(|[a, b, c]| ray_triangle(origin, dir, *a, *b, *c).is_some_and(|t| t < depth))
+}
+
 /// Möller–Trumbore, both-sided.
 fn ray_triangle(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
     let e1 = b - a;

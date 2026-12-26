@@ -44,7 +44,9 @@ Do not show implementation details or ticket numbers there.
 
 ## Options and forms
 
-The options bar follows the active tool, selection or feature editor. With nothing
+The options bar follows the active tool, selection or feature editor. For a selection it
+shows the numbers that make it, each in a field: typing over one changes the part as its
+row in Values does, a formula included. What can only be read, such as an area, has no box. With nothing
 selected, it holds pick filters and view controls. Display style belongs on the
 viewport navigation bar.
 
@@ -227,8 +229,8 @@ model and persistent-reference rules.
 ## Right-click and history
 
 Every right-click menu in the app is the one component in `menu.rs`: the part's menus,
-the part header, the assembly and drawing trees, the configuration and sheet tabs and
-the command bar's chips. It is a single narrow list on the active theme's popup ground,
+the assembly's and the drawing's, in the view and in the tree alike, the part header, the
+configuration and sheet tabs and the command bar's chips. It is a single narrow list on the active theme's popup ground,
 light or dark, with these parts from top to bottom:
 
 - the name of the thing clicked, in small quiet text;
@@ -252,7 +254,21 @@ commands.
 | Empty space | Start sketch, which asks for its plane |
 | Sketch geometry | Smart Dimension |
 | Empty space in a sketch | Close sketch |
-| Assembly component | Open part |
+| Flat face of a part in an assembly | Start sketch, which edits the part in place and opens the sketch on that face |
+| Rest of a part in an assembly, or its row | Edit part |
+| Empty space in an assembly, or the assembly's row | Insert part |
+| Mate | Flip direction |
+| View on a drawing sheet | Projected view |
+| Empty paper | Smart Dimension |
+
+A right-click selects what is under it, and the menu acts on the selection. A right-click
+on one of several chosen parts keeps them all, and the menu is then for all of them. A
+thing has the same menu in the view and in the tree; only the view knows which face was
+met. About ten rows come before a "More" row. With a drawing tool in hand, a right-click on
+the sheet puts the tool down first, as it does in a sketch.
+
+Empty space also offers Mouse buttons, with the program they follow now (Fusion,
+SolidWorks, Onshape and others) at its right. It opens Preferences on that choice.
 
 A plane has the same menu in the viewport and in the tree: Start sketch, Normal to,
 Offset plane and Show or Hide, and for a plane feature also its edit, rename, suppress,
@@ -261,7 +277,7 @@ viewport the model under the pointer comes first. An origin plane takes the clic
 on it, and a plane feature on its outline, or anywhere on it once selected. An outline
 wins over the selected plane under it.
 
-Shift and a right-click open the ring of up to eight commands around the cursor instead,
+In a part and a sketch, Shift and a right-click open the ring of up to eight commands around the cursor instead,
 a marking menu for those who know it, on the same ground and colours. The menu and the
 ring stay inside the window near an edge.
 

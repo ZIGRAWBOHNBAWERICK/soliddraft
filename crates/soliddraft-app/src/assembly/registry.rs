@@ -8,6 +8,8 @@ use soliddraft_assistant::tools::schema::{array, boolean, non_empty_array, numbe
 const ASSEMBLY: &str = "It works on the assembly open in the window; soliddraft asm makes, places and saves assembly \
                         files without it";
 
+const VISIBLE: &str = "It changes what the window shows of the assembly";
+
 fn insert_params() -> Vec<(&'static str, Value)> {
     let placement = object(&[
         ("translation", optional(array(number("mm"), "[x, y, z] in millimetres"))),
@@ -112,6 +114,50 @@ pub(super) fn registry() -> Vec<CommandSpec> {
         .run(|_| AppAction::Assembly(AssemblyAction::EditPartInContext(None)))
         .when(|s| s.assembly.session.as_ref().is_some_and(|s| s.selected.is_some()))
         .app_only("It opens the part for editing inside the assembly's window; agents edit the part file itself"),
+        cmd("assembly_sketch", "Start sketch", Icon::Sketch, "Sketch on the flat face clicked last, with its part edited in place")
+            .assembly()
+            .run(|_| AppAction::Assembly(AssemblyAction::Sketch))
+            .when(|s| crate::assembly::flat_face(s).is_some())
+            .hint(|_| Some("Click a flat face of a part first".to_owned()))
+            .app_only("It opens the sketcher on the face clicked in the view; agents sketch in the part file itself"),
+        cmd("assembly_open_part", "Open part", Icon::Open, "Open the selected component's part on its own")
+            .assembly()
+            .run(|s| {
+                let path = crate::assembly::aimed(s).cloned().expect("enabled with a selected part");
+                AppAction::OpenComponentPart(path)
+            })
+            .when(|s| crate::assembly::aimed_kind(s) == Some(soliddraft_document::DocKind::Part))
+            .hint(|s| crate::assembly::aimed(s).is_none().then(|| "Select a part".to_owned()))
+            .app_only("It shows the part's tab; agents open the part file itself"),
+        cmd("assembly_move", "Move", Icon::Pan, "Type where the selected component is and how it is turned")
+            .assembly()
+            .run(|_| AppAction::Assembly(AssemblyAction::Move))
+            .when(crate::assembly::moves)
+            .hint(|s| {
+                let why = if crate::assembly::aimed(s).is_none() { "Select a part" } else { "It is fixed. Choose Float first" };
+                (!crate::assembly::moves(s)).then(|| why.to_owned())
+            })
+            .app_only("It opens the placement fields; assembly_drag moves a component without them"),
+        cmd("assembly_hide", "Hide", Icon::Eye, "Hide the selected components, or show them again")
+            .assembly()
+            .label_now(|s| crate::assembly::all_hidden(s).then(|| "Show".to_owned()))
+            .run(|s| AppAction::Assembly(AssemblyAction::HideChosen(!crate::assembly::all_hidden(s))))
+            .when(|s| crate::assembly::aimed(s).is_some())
+            .hint(|s| crate::assembly::aimed(s).is_none().then(|| "Select a part".to_owned()))
+            .app_only(VISIBLE)
+            .undo(Undo::Step),
+        cmd("assembly_isolate", "Isolate", Icon::Fit, "Hide everything but the selected components")
+            .assembly()
+            .run(|_| AppAction::Assembly(AssemblyAction::Isolate))
+            .when(|s| crate::assembly::aimed(s).is_some())
+            .hint(|s| crate::assembly::aimed(s).is_none().then(|| "Select a part".to_owned()))
+            .app_only(VISIBLE)
+            .undo(Undo::Step),
+        cmd("assembly_show_all", "Show all parts", Icon::Eye, "Show every hidden component again")
+            .assembly()
+            .run(|_| AppAction::Assembly(AssemblyAction::ShowAll))
+            .app_only(VISIBLE)
+            .undo(Undo::Step),
         cmd("assembly_delete_component", "Delete component", Icon::Close, "Delete the selected components")
             .assembly()
             .key(Scope::Assembly, Modifiers::NONE, Key::Delete)

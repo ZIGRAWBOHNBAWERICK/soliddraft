@@ -1,8 +1,7 @@
 //! Context for the active tool and selection in the Edit Suite frame.
 
 use crate::commands;
-use crate::dimension_edit::FeatureField;
-use crate::document::{FeatureId, FeatureStatus, Selection, fmt_mm};
+use crate::document::{FeatureId, FeatureStatus, Selection};
 use crate::icons::{self, Icon};
 use crate::state::{AppAction, AppState};
 use crate::theme;
@@ -330,7 +329,7 @@ fn selection_options(ui: &mut egui::Ui, state: &mut AppState, selection: Selecti
             value_label(ui, label, value);
         }
     }
-    let features: Vec<_> = if matches!(selection, Selection::Body | Selection::Face(_) | Selection::Edge(_)) {
+    let mut features: Vec<_> = if matches!(selection, Selection::Body | Selection::Face(_) | Selection::Edge(_)) {
         let contributing = state.doc.body_features();
         let end = state.doc.rollback.unwrap_or(state.doc.features.len()).min(state.doc.features.len());
         state.doc.features[..end]
@@ -341,63 +340,38 @@ fn selection_options(ui: &mut egui::Ui, state: &mut AppState, selection: Selecti
     } else {
         info.feature.into_iter().collect()
     };
+    // What made the face or edge comes first: it is what the click was on.
+    features.sort_by_key(|id| Some(*id) != info.feature);
     for id in features {
-        feature_dimensions(
-            ui,
-            state,
-            id,
-            matches!(selection, Selection::Body | Selection::Face(_) | Selection::Edge(_)),
-        );
+        feature_values(ui, state, id, matches!(selection, Selection::Body | Selection::Face(_) | Selection::Edge(_)));
     }
 }
 
+/// A fact that is read, not typed: it has no box, so it does not look like a field.
 fn value_label(ui: &mut egui::Ui, label: &str, value: &str) {
-    egui::Frame::new()
-        .fill(theme::panel())
-        .inner_margin(egui::Margin::symmetric(8, 4))
-        .corner_radius(theme::RADIUS)
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(label).color(theme::muted()));
-                ui.label(egui::RichText::new(value).font(theme::font_medium(12.0)));
-            });
+    egui::Frame::new().inner_margin(egui::Margin::symmetric(4, 4)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(label).color(theme::muted()));
+            ui.label(egui::RichText::new(value).font(theme::font_medium(12.0)));
         });
+    });
 }
 
-fn feature_dimensions(ui: &mut egui::Ui, state: &AppState, id: FeatureId, named: bool) {
-    let Some(feature) = state.doc.feature(id) else { return };
+/// The numbers that make the feature, each a field to type over, and in words what has no
+/// number, such as an end through everything.
+fn feature_values(ui: &mut egui::Ui, state: &mut AppState, id: FeatureId, named: bool) {
+    let Some(name) = state.doc.feature(id).map(|feature| feature.name.clone()) else { return };
     let Some(info) = state.doc.describe(Selection::Feature(id)) else { return };
-    let mut values = Vec::new();
-    for field in [FeatureField::Width, FeatureField::Height, FeatureField::Diameter] {
-        if let Some(value) = field.get(&feature.kind) {
-            values.push((field.label().to_owned(), format!("{} mm", fmt_mm(value))));
-        }
-    }
-    values.extend(info.details.into_iter().filter(|(label, _)| {
-        matches!(
-            label.as_str(),
-            "Depth"
-                | "Angle"
-                | "End"
-                | "Radius"
-                | "Distance"
-                | "Diameter"
-                | "Wall thickness"
-                | "Offset"
-                | "Layout"
-                | "Head"
-        )
-    }));
-    if let Some(sketch) = feature.sketch() {
-        for constraint in &sketch.sketch.constraints {
-            if let Some(value) = constraint.display_value(&sketch.sketch) {
-                let unit = if constraint.name() == "Angle" { "°" } else { " mm" };
-                values.push((constraint.name().into(), format!("{}{unit}", fmt_mm(value))));
-            }
-        }
-    }
-    for (label, value) in values {
-        let label = if named { format!("{} · {label}", feature.name) } else { label };
+    let numbers = crate::values_tab::value_labels(state, id);
+    let told = |label: &str| match label {
+        "End" | "Head" => true,
+        "Depth" | "Angle" | "Radius" | "Distance" | "Diameter" | "Offset" => !numbers.iter().any(|n| n == label),
+        "Wall thickness" | "Layout" => numbers.is_empty(),
+        _ => false,
+    };
+    crate::values_tab::shown_values(ui, state, id, named);
+    for (label, value) in info.details.into_iter().filter(|(label, _)| told(label)) {
+        let label = if named { format!("{name} · {label}") } else { label };
         value_label(ui, &label, &value);
     }
 }

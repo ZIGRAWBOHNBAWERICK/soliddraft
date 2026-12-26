@@ -43,7 +43,7 @@ fn settings_command_opens_preferences_and_saves_navigation() {
     app.run_steps(3);
     assert_eq!(app.state().preferences.as_ref().unwrap().page, "selection_editing");
     assert!(app.query_by_role_and_label(Role::Label, "Coming soon").is_some());
-    assert!(app.query_by_label("Navigation preset").is_none());
+    assert!(app.query_by_label("Mouse buttons as in").is_none());
     assert!(
         !app.get_by_label("Search settings").accesskit_node().is_disabled(),
         "search remains usable on unfinished pages"

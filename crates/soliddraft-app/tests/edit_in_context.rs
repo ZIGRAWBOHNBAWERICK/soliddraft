@@ -1,4 +1,4 @@
-//! Editing a part in context, as a user does it in the window: Edit part in context from
+//! Editing a part in context, as a user does it in the window: Edit part from the menu of
 //! the assembly tree opens the plate where the assembly places it, the base dimmed around
 //! it; a click on the base's top face picks it, a sketch drawn there and a peg extruded
 //! from it follow the base; Save writes the part and the assembly; Exit returns to the
@@ -244,7 +244,7 @@ fn a_part_edited_in_its_assembly_takes_and_follows_a_face_of_another_component()
     });
     let plate_label = plate_label.unwrap();
     right_click(&mut harness, &plate_label);
-    harness.get_by_label("Edit part in context").click();
+    harness.get_by_label("Right-click menu").get_by_label("Edit part").click();
     until(&mut harness, "the dimmed assembly", |st| {
         soliddraft_app::in_context::shown(st)["context"].as_u64().is_some_and(|n| n > 0)
     });

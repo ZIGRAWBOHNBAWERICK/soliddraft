@@ -587,10 +587,9 @@ fn the_window_builds_an_assembly_from_dropped_parts() {
         });
         harness.run_steps(2);
     }
-    assert!(harness.query_by_label("Configuration: Default").is_some());
-    assert!(harness.query_by_label("Display state: Default").is_some());
-    assert!(harness.query_by_label("Edit part in context").is_some());
-    harness.get_by_label("Open part").click();
+    let menu = harness.get_by_label("Right-click menu");
+    assert!(menu.query_by_label("Edit part").is_some());
+    menu.get_by_label("Open part").click();
     harness.run_steps(8);
     assert!(!harness.state().state.assembly.is_active());
     assert_eq!(harness.state().state.doc.path.as_deref(), Some(pin.as_path()));

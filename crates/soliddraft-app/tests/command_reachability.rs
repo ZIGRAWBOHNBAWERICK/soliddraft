@@ -247,6 +247,23 @@ fn file_contexts(dir: &std::path::Path, pending: &mut BTreeSet<&str>) {
     find_and_dispatch(&mut state, pending);
     tool(&mut state, "make_assembly", json!({}));
     find_and_dispatch(&mut state, pending);
+    // A part of the assembly, floating, with each face a click in the view can meet.
+    let session = state.assembly.session.as_mut().unwrap();
+    session.doc.finish_loading();
+    let row = session.components()[0];
+    let path = session.doc.table().path(row);
+    let component = path.steps()[0].component;
+    session.doc.set_fixed(&[component], false).unwrap();
+    let mesh = session.doc.store().get(session.doc.table().definition(row)).mesh.clone().expect("the part's mesh");
+    session.selected = Some(path.clone());
+    for face in &mesh.faces {
+        let picked = soliddraft_assembly::Selection { path: path.clone(), face: Some(face.name.clone()) };
+        state.assembly.session.as_mut().unwrap().picked = Some(picked);
+        find_and_dispatch(&mut state, pending);
+    }
+    let session = state.assembly.session.as_mut().unwrap();
+    (session.selected, session.picked) = (None, None);
+    session.doc.set_fixed(&[component], true).unwrap();
     // Playing works in the open Motion panel.
     state.assembly.timeline.open = true;
     find_and_dispatch(&mut state, pending);

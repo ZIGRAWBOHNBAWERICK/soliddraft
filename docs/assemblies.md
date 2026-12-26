@@ -1039,7 +1039,7 @@ its call when it may apply its own proposals. The tests are `crates/soliddraft-a
 
 The code is `crates/soliddraft-assembly/src/part_ops/`. Each operation is one undo step
 and acts on the assembly's own components; a pattern's copy stands for its seed. In the
-app they are on the Assembly ribbon, a component's right-click menu in the tree and the
+app they are on the Assembly ribbon, a component's right-click menu and the
 command line, and `soliddraft asm` has them too. The assistant has one tool for them,
 `assembly_parts`, whose `action` is `replace`, `mirror`, `pattern` or `delete_pattern`, and
 also converts meshes (`to_solid`) and chooses configurations (`component_configuration`, `add_configuration`,
@@ -1511,7 +1511,15 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
   exploded view or the assembled positions.
 - **Mass props** (Inspect tab) and **Bill of materials** open their
   [reports](#mass-properties) in the property area; the bill has **Export CSV**.
-- **Delete component** on a component's menu in the tree, or the Delete key, removes the
+- **Right-click** a part in the view or its row in the tree for one menu: Start sketch on
+  the flat face under the pointer, Edit part, Open part, Mate, Move, Fix or Float, Hide,
+  Isolate, Colour, Replace, more under More part actions, and Delete. Mate starts with the
+  face clicked. Move opens the placement fields with the keyboard in the first. Isolate
+  hides everything else and is one undo step; **Show all parts**, on the menu of empty
+  space, brings back all that is hidden. The menu acts on every chosen part when the click
+  is on one of them. A right-click in the view takes the part itself, also inside a
+  sub-assembly, and offers to select the sub-assembly.
+- **Delete** on that menu, or the Delete key, removes the
   assembly's own components as one undo step.
 - **Make drawing** makes a drawing of the saved assembly with the chosen
   [bill of materials](#bill-of-materials) and balloons and opens it; Rebuild in the drawing, and its BOM and Balloon tiles, bring it to the assembly.
@@ -1529,8 +1537,7 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
 
 ### Editing a part in context
 
-**Edit part** on the Assembly ribbon, or **Edit part in context** on a component's menu
-in the tree, opens the component's part for editing where the assembly places it
+**Edit part** on the Assembly ribbon or on a component's right-click menu opens the component's part for editing where the assembly places it
 (`crates/soliddraft-app/src/in_context.rs`). The part's own tab comes to the front with
 the part's tree, ribbon and undo, and a bar over the view names the part and the assembly.
 The other components show dimmed around the part, in the part's frame; they are never

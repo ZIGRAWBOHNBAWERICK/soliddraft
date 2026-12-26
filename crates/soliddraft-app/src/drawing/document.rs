@@ -182,7 +182,7 @@ impl DrawingDoc {
         Some(project::view_label_in(&self.drawing, sheet, sheet.view(id)?))
     }
 
-    pub(super) fn rebuild_guidance(&self) -> Option<&'static str> {
+    pub(crate) fn rebuild_guidance(&self) -> Option<&'static str> {
         self.drawing
             .sheets
             .iter()

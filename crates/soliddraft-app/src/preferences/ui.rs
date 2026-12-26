@@ -31,7 +31,7 @@ pub(super) const ORBIT_ZOOM_CONTROLS: [(&str, &str); 9] = [
 
 /// The Mouse page's controls, for search.
 pub(super) const MOUSE_CONTROLS: [(&str, &str); 5] = [
-    ("preset", "Navigation preset"),
+    ("preset", "Mouse buttons as in"),
     ("bindings", "Mouse bindings: orbit, pan, zoom, fit, normal to"),
     ("practice", "Practice area"),
     ("reset_preset", "Reset preset"),
@@ -384,7 +384,7 @@ fn mouse_page(p: &mut Preferences, ui: &mut egui::Ui) {
     let active = p.draft.active_preset().id;
     let mut chosen = None;
     control(lit(p, "preset"), ui, |ui| {
-        ui.label("Navigation preset");
+        ui.label("Mouse buttons as in");
         ui.horizontal_wrapped(|ui| {
             for preset in presets() {
                 let lit = p.highlight.as_deref() == Some(&format!("preset.{}", preset.id)[..]);

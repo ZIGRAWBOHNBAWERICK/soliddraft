@@ -19,7 +19,7 @@ and mates are [mates.md](mates.md)'s.
 | Dragging a part of it | Moves the whole sub-assembly | Moves the part as its mates allow |
 | A mate to a part of it | Places the whole sub-assembly | Places the part |
 
-Right-click a sub-assembly in the assembly tree and choose Make flexible or Make rigid; the
+Right-click a sub-assembly in the assembly tree and choose Make flexible or Make rigid. The
 command palette has the same command for the selected one. A flexible one says so in its tree
 row. Over MCP it is `assembly_set_flexible {path, flexible}`, and `model_summary` gives each
 sub-assembly's `flexible` under `occurrences`. Switching is one undo step, and is refused,
@@ -149,7 +149,7 @@ needs a new name.
 ## In the window
 
 In the assembly tree a click chooses one part and a Ctrl-click (Cmd on a Mac) adds another
-or takes it away, in order. Form subassembly… in a row's context menu opens a panel with
+or takes it away, in order. Form subassembly…, under More part actions on their right-click menu, opens a panel with
 the chosen parts, the first giving the frame, and a field for the new file, relative to the
 assembly's folder unless absolute. Apply runs the same command as the tool; a refusal stays
 in the panel. The panel belongs to the assembly it was opened on: opening or making another

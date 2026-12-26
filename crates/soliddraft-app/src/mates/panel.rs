@@ -496,6 +496,11 @@ pub fn apply(state: &mut AppState, action: MateAction) {
             if state.assembly.mate.open {
                 state.assembly.interference.open = false;
                 state.assembly.configure.open = false;
+                // A face clicked before Mate is its first pick.
+                let empty = state.assembly.mate.slots().iter().all(|slot| slot.is_none());
+                if let Some((path, face)) = crate::assembly::clicked_face(state).filter(|_| empty) {
+                    pick(state, &path, &face);
+                }
             }
         }
         MateAction::Pick(path, name) => pick(state, &path, &name),

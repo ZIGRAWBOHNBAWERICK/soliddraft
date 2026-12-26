@@ -180,6 +180,7 @@ fn secondary_pick_targets_the_face_edge_feature_body_and_empty_space() {
                 "Origin planes",
                 "Origin axes",
                 "Show all dimensions",
+                "Mouse buttons…",
             ]
         );
         case.frame(app, "empty");
@@ -521,9 +522,9 @@ fn the_colour_panel_stays_while_its_picker_is_dragged() {
         let name = session.doc.label(session.components()[0]);
         let row = tree_row(app, &name);
         right_click(app, row, false);
-        open_beside(app, "Component appearance");
+        open_beside(app, "Colour");
         let apply = app.get_by_label("Apply colour").rect().center();
-        let parent = app.get_by_label(MENU).get_by_label("Hide component").rect().center();
+        let parent = app.get_by_label(MENU).get_by_label("Hide").rect().center();
         case.frame(app, "picker");
 
         let press = |app: &mut App, pos: Pos2, pressed: bool| {
@@ -551,8 +552,8 @@ fn the_colour_panel_stays_while_its_picker_is_dragged() {
 
         // Without a drag, resting on another row still shuts the panel.
         right_click(app, row, false);
-        open_beside(app, "Component appearance");
-        app.hover_at(app.get_by_label(MENU).get_by_label("Hide component").rect().center() + vec2(-4.0, 0.0));
+        open_beside(app, "Colour");
+        app.hover_at(app.get_by_label(MENU).get_by_label("Hide").rect().center() + vec2(-4.0, 0.0));
         app.run_steps(8);
         assert!(app.query_by_label("Apply colour").is_none());
     });
@@ -601,5 +602,198 @@ fn the_arrow_keys_go_into_a_submenu_and_back() {
         press(app, Key::ArrowDown);
         press(app, Key::Enter);
         assert!(app.state().state.rename.is_some(), "Rename was chosen with the keyboard");
+    });
+}
+
+/// An assembly of `part` twice, the second 75 mm along x and free to move, in front.
+fn pair(app: &mut App, part: std::path::PathBuf) {
+    // The view's meshes go to the renderer with the frame that takes them.
+    render_steps::set_eager(app, true);
+    app.state_mut().state.push(AppAction::Assembly(AssemblyAction::New));
+    app.run_steps(4);
+    app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Insert(Some(vec![part.clone(), part]))));
+    ribbon::until(app, "the parts to load", |app| {
+        let session = app.state().state.assembly.session.as_ref();
+        session.is_some_and(|s| !s.doc.is_loading() && s.components().len() == 2)
+    });
+    let second = component(app, 1).0;
+    let aside = soliddraft_assembly::Placement::translation(glam::DVec3::new(75.0, 0.0, 0.0));
+    app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Place(second, aside)));
+    app.run_steps(4);
+    app.state_mut().state.push(AppAction::Assembly(AssemblyAction::ZoomFit));
+    app.run_steps(40);
+}
+
+fn session(app: &App) -> &soliddraft_app::assembly::AssemblySession {
+    app.state().state.assembly.session.as_ref().unwrap()
+}
+
+fn component(app: &App, at: usize) -> (soliddraft_assembly::OccurrencePath, String) {
+    let s = session(app);
+    let row = s.components()[at];
+    (s.doc.table().path(row), s.doc.label(row))
+}
+
+/// A right-click in the assembly's view, once the id buffer has answered under the pointer.
+fn right_click_part(app: &mut App, world: Vec3) {
+    let view = &session(app).viewport;
+    let at = view.camera.project(world, view.rect).unwrap();
+    app.hover_at(at);
+    app.run_steps(12);
+    right_click(app, at, false);
+    app.run_steps(6);
+}
+
+/// The view and the tree offer the same for a part; a flat face adds the sketch, which opens
+/// on that face with the part edited in place.
+#[test]
+fn a_part_in_an_assembly_has_one_menu_and_sketches_on_the_face_clicked() {
+    let case = ribbon::case("context-assembly");
+    let part = case.path("block.dwprt");
+    soliddraft_app::file::save(&mut ribbon::plate(), &part).unwrap();
+    let mut app = ribbon::app(ribbon::blank());
+    case.run(&mut app, |app| {
+        pair(app, part);
+        let (second, name) = component(app, 1);
+        let of_part = [
+            "Edit part",
+            "Open part",
+            "Mate",
+            "Move",
+            "Fix",
+            "Hide",
+            "Isolate",
+            "Colour",
+            "Replace…",
+            "More part actions",
+            "Delete",
+        ];
+        let row = tree_row(app, &name);
+        right_click(app, row, false);
+        assert_eq!(rows(app), of_part);
+        case.frame(app, "tree");
+        dismiss(app);
+
+        let top = Vec3::new(75.0, 5.0, 20.0);
+        right_click_part(app, top);
+        assert_eq!(session(app).selected.as_ref(), Some(&second), "the part under the pointer is selected");
+        assert_eq!(rows(app)[0], "Start sketch");
+        assert_eq!(rows(app)[1..], of_part);
+        case.frame(app, "face");
+
+        choose(app, "Isolate");
+        assert_eq!(session(app).doc.hidden(), [component(app, 0).0]);
+        case.frame(app, "isolated");
+        let corner = session(app).viewport.rect.left_bottom() + vec2(60.0, -60.0);
+        app.hover_at(corner);
+        app.run_steps(12);
+        right_click(app, corner, false);
+        app.run_steps(6);
+        assert_eq!(session(app).selected, None, "empty space lets go of the part");
+        assert_eq!(
+            rows(app),
+            ["Insert part…", "Zoom to fit", "View", "Display style", "Scene", "Show all parts", "Mouse buttons…"]
+        );
+        case.frame(app, "empty");
+        choose(app, "Show all parts");
+        assert!(session(app).doc.hidden().is_empty());
+
+        // The first part went in fixed: it says why it does not move.
+        let row = tree_row(app, &component(app, 0).1);
+        right_click(app, row, false);
+        let held = app.get_by_label(MENU).get_by_label("Move").accesskit_node().is_disabled();
+        assert!(held, "a fixed part does not move");
+        assert_eq!(rows(app)[4], "Float");
+        dismiss(app);
+        right_click_part(app, top);
+        choose(app, "Move");
+        app.run_steps(8);
+        assert!(app.get_by_label("Placement X").is_focused(), "the first field takes the keyboard");
+        case.frame(app, "move");
+        app.key_press(Key::Escape);
+        app.run_steps(4);
+        ribbon::close_options(app);
+
+        right_click_part(app, top);
+        choose(app, "Start sketch");
+        ribbon::until(app, "the sketch on the face", |app| app.state().state.sketch.is_some());
+        let state = &app.state().state;
+        assert_eq!(state.assembly.in_context.as_ref().map(|c| c.path.clone()), Some(second));
+        let sketch = state.sketch.as_ref().unwrap();
+        assert_eq!((sketch.plane.origin.z, sketch.plane.normal.z), (20.0, 1.0), "on the face clicked");
+        app.run_steps(30);
+        case.frame(app, "sketch");
+    });
+}
+
+/// A right-click on the sheet opens the menu of the view or the paper under it.
+#[test]
+fn the_sheet_has_the_menus_of_its_tree() {
+    use soliddraft_app::drawing::{DrawingAction, DrawingSel, DrawingTool};
+    let case = ribbon::case("context-sheet");
+    let part = case.path("block.dwprt");
+    let mut doc = ribbon::plate();
+    soliddraft_app::file::save(&mut doc, &part).unwrap();
+    let mut app = ribbon::app(doc);
+    case.run(&mut app, |app| {
+        for action in [DrawingAction::MakeDrawing, DrawingAction::CreateDrawing] {
+            app.state_mut().state.push(AppAction::Drawing(action));
+            app.run_steps(20);
+        }
+        let (view, paper) = {
+            let s = app.state().state.drawing.session.as_ref().unwrap();
+            let to_screen = |u, v| s.camera.to_screen(s.canvas_rect, soliddraft_kernel_api::Point2::new(u, v));
+            let v = &s.sheet().views[0];
+            let edge = soliddraft_drawing::project::view_bounds(v);
+            (to_screen(edge[0], v.position.v), to_screen(8.0, 8.0))
+        };
+        right_click(app, view, false);
+        let selection = app.state().state.drawing.session.as_ref().unwrap().selection;
+        assert!(matches!(selection, Some(DrawingSel::View(_))), "{selection:?}");
+        assert_eq!(rows(app)[0], "Projected view");
+        assert_eq!(rows(app).last().unwrap(), "Delete");
+        case.frame(app, "view");
+        choose(app, "Projected view");
+        assert!(matches!(app.state().state.drawing.session.as_ref().unwrap().tool, DrawingTool::PlaceView(_)));
+        right_click(app, paper, false);
+        assert!(app.query_all_by_label(MENU).next().is_none(), "the first right-click puts the tool down");
+        assert_eq!(app.state().state.drawing.session.as_ref().unwrap().tool, DrawingTool::Select);
+        right_click(app, paper, false);
+        assert_eq!(rows(app)[..2], ["Smart Dimension", "Note"]);
+        case.frame(app, "paper");
+        dismiss(app);
+    });
+}
+
+/// A number over the view is a field: it takes a number or a formula, and Escape leaves it.
+#[test]
+fn a_value_over_the_view_can_be_typed_over() {
+    let case = ribbon::case("context-values");
+    let mut app = ribbon::app(ribbon::plate());
+    case.run(&mut app, |app| {
+        let id = app.state().state.doc.features[0].id;
+        app.state_mut().state.push(AppAction::Select(Some(Selection::Feature(id))));
+        app.run_steps(8);
+        let depth = |app: &App| app.state().state.doc.model().values_table().groups[0].rows[2].values[0];
+        assert_eq!(depth(app), Some(20.0));
+        let write = |app: &mut App, text: &str, end: Key| {
+            let field = app.get_by_role_and_label(egui::accesskit::Role::TextInput, "Depth").rect().center();
+            ribbon::click_at(app, field);
+            app.event(egui::Event::Text(text.to_owned()));
+            app.run_steps(3);
+            case.frame(app, &format!("typing-{}", text.len()));
+            app.key_press(end);
+            app.run_steps(10);
+        };
+        write(app, "35", Key::Enter);
+        assert_eq!(depth(app), Some(35.0), "the number typed replaces the one shown");
+        write(app, "12", Key::Escape);
+        assert_eq!(depth(app), Some(35.0), "Escape leaves the part as it was");
+        assert_eq!(app.state().state.doc.selection, Some(Selection::Feature(id)), "and the feature selected");
+        write(app, "=20+5", Key::Enter);
+        assert_eq!(depth(app), Some(25.0));
+        app.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        app.run_steps(10);
+        assert_eq!(depth(app), Some(35.0), "each value is one undo step");
     });
 }

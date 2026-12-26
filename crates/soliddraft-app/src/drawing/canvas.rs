@@ -636,9 +636,31 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     #[cfg(target_arch = "wasm32")]
     crate::web::show_drawing(s);
 
+    let mut at = None;
+    if resp.secondary_clicked() && s.tool != DrawingTool::Select {
+        // As in a sketch, the first right-click puts the tool down.
+        s.set_tool(DrawingTool::Select);
+    } else if resp.secondary_clicked() {
+        at = resp.interact_pointer_pos();
+        s.selection = hit.and_then(|h| selection_of(s, h.owner));
+        s.note_edit = None;
+    }
+    let target = super::menu_target(s);
     for a in actions {
         state.push(a);
     }
+    crate::context_menu::show_at(state, &resp, target, None, at, false);
+}
+
+/// What a click on `owner` selects.
+fn selection_of(s: &DrawingSession, owner: Owner) -> Option<DrawingSel> {
+    Some(match owner {
+        Owner::Annotation(id) | Owner::AnnotationEnd(id, _) => DrawingSel::Annotation(id),
+        Owner::Curve(v, _) | Owner::View(v) => DrawingSel::View(v),
+        Owner::Sheet => DrawingSel::Format,
+        Owner::Table(i) if is_hole_table(s, i) => DrawingSel::HoleTable(i),
+        Owner::Table(_) => DrawingSel::Revisions,
+    })
 }
 
 /// Paints a view that is not on the sheet yet, in the accent colour: its line work, its
@@ -830,14 +852,7 @@ fn select_tool(
         return;
     }
     if resp.clicked_by(egui::PointerButton::Primary) && !shift {
-        let sel = match hit.map(|h| h.owner) {
-            Some(Owner::Annotation(id)) | Some(Owner::AnnotationEnd(id, _)) => Some(DrawingSel::Annotation(id)),
-            Some(Owner::Curve(v, _)) | Some(Owner::View(v)) => Some(DrawingSel::View(v)),
-            Some(Owner::Sheet) => Some(DrawingSel::Format),
-            Some(Owner::Table(i)) if is_hole_table(s, i) => Some(DrawingSel::HoleTable(i)),
-            Some(Owner::Table(_)) => Some(DrawingSel::Revisions),
-            None => None,
-        };
+        let sel = hit.and_then(|h| selection_of(s, h.owner));
         s.drag = None;
         push(DrawingAction::Select(sel));
     }

@@ -2584,6 +2584,10 @@ fn registry() -> Vec<CommandSpec> {
             .both()
             .run(|_| AppAction::ShowPreferences)
             .app_only("It opens the Preferences window"),
+        cmd("mouse_buttons", "Mouse buttons", Icon::Gear, "Choose which program's mouse buttons to use: Fusion, SolidWorks, Onshape and others")
+            .both()
+            .run(|_| AppAction::ShowMouseButtons)
+            .app_only("It opens the Preferences window"),
         // Files.
         cmd("new_part", "New part", Icon::Glyph("new"), "Start a new, empty part")
             .key(Scope::Part, ctrl, Key::N)

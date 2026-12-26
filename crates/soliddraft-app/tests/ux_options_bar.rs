@@ -202,7 +202,7 @@ fn picked_geometry_shows_dimensions_and_starts_rounding_with_the_pick() {
         settle(app);
         assert!(matches!(app.state().state.doc.selection, Some(Selection::Face(_))));
         let feature = app.state().state.doc.features[0].name.clone();
-        for expected in [format!("{feature} · Width"), "60 mm".into(), format!("{feature} · Height"), "40 mm".into(), format!("{feature} · Depth"), "20 mm".into(), "Area".into()] {
+        for expected in [format!("{feature} · Width"), "60".into(), format!("{feature} · Height"), "40".into(), format!("{feature} · Depth"), "20".into(), "Area".into()] {
             text(app, &expected);
         }
         assert!(ribbon::buttons_in(app, bar(app)).iter().all(|(name, _)| name != "Wireframe"));
@@ -231,7 +231,7 @@ fn picked_geometry_shows_dimensions_and_starts_rounding_with_the_pick() {
 
         app.state_mut().state.doc.selection = Some(Selection::Body);
         settle(app);
-        for expected in ["Solid body", "60 mm", "40 mm", "20 mm"] {
+        for expected in ["Solid body", "60", "40", "20"] {
             text(app, expected);
         }
         case.frame(app, "body");

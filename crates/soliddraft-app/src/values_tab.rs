@@ -16,6 +16,8 @@ use soliddraft_model::configs::{DEFAULT_ROW, Edit, ValueRow, ValuesTable};
 pub enum Field {
     /// A global's or a parameter's cell in a column.
     Cell(String, usize),
+    /// The same cell shown over the view for what is selected.
+    Shown(String, usize),
     /// A global's or a parameter's name.
     Name(String),
     /// A text property's cell in a column.
@@ -297,6 +299,9 @@ fn field_response(
     if !frame {
         edit = edit.frame(egui::Frame::NONE);
     }
+    if matches!(key, Field::Shown(..)) {
+        edit = edit.vertical_align(egui::Align::Center).font(theme::font_medium(12.0));
+    }
     if error.is_some() {
         edit = edit.text_color(theme::error());
     }
@@ -325,14 +330,14 @@ fn field_response(
         tab.editing = None;
     }
     let escaped = tab.escaped.as_ref() == Some(&key);
-    let formula_field = matches!(key, Field::Cell(..) | Field::NewGlobalFormula);
+    let formula_field = matches!(key, Field::Cell(..) | Field::Shown(..) | Field::NewGlobalFormula);
     if formula_field && !escaped && response.has_focus() {
         remember_formula(tab, &key, &text);
     }
     if response.changed() {
         tab.drafts.insert(key.clone(), text.clone());
     }
-    if matches!(key, Field::Cell(..) | Field::NewGlobalFormula)
+    if formula_field
         && (response.has_focus() || response.lost_focus())
         && text.starts_with('=')
         && let Some(completed) = complete(ui, &response, &text, &tab.completions)
@@ -589,6 +594,91 @@ fn section(ui: &mut egui::Ui, toggled: &mut BTreeSet<String>, s: Section<'_>) ->
         return !open;
     }
     open
+}
+
+/// The numbers that make `feature`, each in a field that takes a number or a formula as its
+/// row in the table does, for the bar over the view.
+pub fn shown_values(ui: &mut egui::Ui, state: &mut AppState, feature: crate::document::FeatureId, named: bool) {
+    let table = table(state);
+    let feature = crate::document::model_id(feature);
+    let Some(group) = table.groups.iter().find(|group| group.feature == feature) else { return };
+    let column = table.active;
+    let mut actions = Vec::new();
+    for row in &group.rows {
+        let Some(value) = row.values[column] else { continue };
+        let words = in_words(&row.label);
+        let title = if named { format!("{} · {words}", group.name) } else { words };
+        let key = Field::Shown(row.name.clone(), column);
+        // A formula shows itself while it is typed over, and its number the rest of the time.
+        let formula = row.cells[column].as_deref().map(shown).filter(|text| text.starts_with('='));
+        let editing = state.values.editing.as_ref() == Some(&key) || state.values.drafts.contains_key(&key);
+        let current = formula.clone().filter(|_| editing).unwrap_or_else(|| general(value, 10));
+        let error = state.values.error(&key).map(str::to_owned);
+        let edge = if error.is_some() { theme::error() } else { theme::line() };
+        let chip = egui::Frame::new()
+            .fill(theme::field_bg())
+            .stroke(egui::Stroke::new(1.0, edge))
+            .inner_margin(egui::Margin::symmetric(8, 3))
+            .corner_radius(theme::RADIUS)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    ui.label(RichText::new(&title).color(theme::muted()));
+                    let font = theme::font_medium(12.0);
+                    let wide = ui.painter().layout_no_wrap(current.clone(), font, theme::ink()).size().x;
+                    let width = (wide + 8.0).clamp(24.0, 160.0);
+                    let text = Text { current: &current, hint: "", label: &title };
+                    let (typed, field) = field_response(ui, &mut state.values, key.clone(), text, width, false);
+                    // Typing replaces the number, as at a dimension on the part.
+                    if field.gained_focus()
+                        && let Some(mut edit) = egui::text_edit::TextEditState::load(ui.ctx(), field.id)
+                    {
+                        let all = egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(0),
+                            egui::text::CCursor::new(current.chars().count()),
+                        );
+                        edit.cursor.set_char_range(Some(all));
+                        edit.store(ui.ctx(), field.id);
+                    }
+                    if let Some(text) = typed {
+                        actions.push(ValuesAction::Commit(key.clone(), text));
+                    }
+                    let unit = if row.unit == "deg" { "°" } else { row.unit.as_str() };
+                    if !unit.is_empty() {
+                        ui.label(RichText::new(unit).color(theme::muted()));
+                    }
+                    field
+                })
+                .inner
+            });
+        let tip = error.or(formula).unwrap_or_else(|| "Type a number or a formula, then Enter".to_owned());
+        chip.inner.on_hover_text(tip);
+    }
+    for action in actions {
+        state.push(AppAction::Values(action));
+    }
+}
+
+/// The labels of the numbers that make `feature`.
+pub fn value_labels(state: &mut AppState, feature: crate::document::FeatureId) -> Vec<String> {
+    let feature = crate::document::model_id(feature);
+    let table = table(state);
+    let group = table.groups.into_iter().find(|group| group.feature == feature);
+    group.into_iter().flat_map(|group| group.rows).map(|row| row.label).collect()
+}
+
+/// A parameter's label as two or three words: "OtherDistance" is "Other distance".
+fn in_words(label: &str) -> String {
+    let mut words = String::new();
+    for (i, c) in label.chars().enumerate() {
+        if i > 0 && c.is_uppercase() {
+            words.push(' ');
+            words.extend(c.to_lowercase());
+        } else {
+            words.push(c);
+        }
+    }
+    words
 }
 
 /// Mounts the panel in the part dock and opens its full-window view on request.
@@ -1093,7 +1183,7 @@ fn run(state: &mut AppState, key: Field, command: Command) -> bool {
         }
         Err(e) => {
             let e = cause(&e, &columns);
-            if matches!(&key, Field::Cell(..) | Field::NewGlobalFormula) {
+            if matches!(&key, Field::Cell(..) | Field::Shown(..) | Field::NewGlobalFormula) {
                 state.values.formula_errors.insert(key.clone(), soliddraft_model::formula_error_code(e));
             }
             state.values.errors.insert(key.clone(), plain(e));
@@ -1242,7 +1332,7 @@ pub fn apply(state: &mut AppState, action: ValuesAction) {
 fn commit(state: &mut AppState, key: Field, text: String) {
     let columns = table(state).columns;
     match key.clone() {
-        Field::Cell(name, c) => {
+        Field::Cell(name, c) | Field::Shown(name, c) => {
             let configuration = columns.get(c).cloned().unwrap_or_else(|| DEFAULT_ROW.to_owned());
             run(state, key, Command::SetValueCell { configuration, name, expression: formula(&text) });
         }

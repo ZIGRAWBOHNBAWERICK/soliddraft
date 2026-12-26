@@ -103,6 +103,8 @@ pub struct ViewportEvents {
     pub hover_texel: Option<[u32; 2]>,
     /// For an assembly: a primary click happened, with the texel under the cursor.
     pub clicked_texel: Option<Option<[u32; 2]>>,
+    /// For an assembly: the texel under a secondary click, when `context_position` is set.
+    pub context_texel: Option<[u32; 2]>,
 }
 
 /// The sides of a plane's outline in the view.
@@ -476,20 +478,7 @@ impl ViewportState {
         let scene = ReferenceScene::new(&visible, sketching, doc.bounds(), &self.camera);
 
         let pick_view = self.pick_view(rect, ppp);
-        if !menu_ready || sketching || response.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.context_pick = None;
-        }
-        if menu_ready
-            && !sketching
-            && response.secondary_clicked()
-            && let Some(at) = response.interact_pointer_pos()
-        {
-            let ring = ui.input(|i| i.modifiers.shift);
-            self.context_pick = Some(ContextPick { at, ring, rect, view: pick_view, revision: pick_revision });
-        }
-        self.context_pick = self
-            .context_pick
-            .filter(|pick| pick.rect == rect && pick.view == pick_view && pick.revision == pick_revision);
+        self.take_context_click(ui, &response, menu_ready && !sketching, pick_view, pick_revision);
 
         // Hover pick from the last id-buffer readback. The readback lags one
         // frame, so keep repainting briefly while the pointer rests on the view.
@@ -830,6 +819,31 @@ impl ViewportState {
         events
     }
 
+    /// Keeps a secondary click until the id buffer of the view it was made in answers for its
+    /// pixel. Another click, Escape or a view that changes meanwhile drops it.
+    fn take_context_click(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        ready: bool,
+        view: PickView,
+        revision: Option<render::PickRevision>,
+    ) {
+        let rect = self.rect;
+        if !ready || response.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.context_pick = None;
+        }
+        if ready
+            && response.secondary_clicked()
+            && let Some(at) = response.interact_pointer_pos()
+        {
+            let ring = ui.input(|i| i.modifiers.shift);
+            self.context_pick = Some(ContextPick { at, ring, rect, view, revision });
+        }
+        self.context_pick =
+            self.context_pick.filter(|pick| pick.rect == rect && pick.view == view && pick.revision == revision);
+    }
+
     /// Shows an assembly with the part's camera controls, heads-up toolbar and view cube:
     /// `frame`'s scene in place of the part's meshes, with the camera filled in here. The
     /// events carry the id-buffer texels under the cursor for `Scene::decode`.
@@ -847,9 +861,11 @@ impl ViewportState {
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Assembly viewport"));
         let ppp = ui.ctx().pixels_per_point();
         events.fit = self.navigate(ui, &response, rect, false, nav);
+        let pick_view = self.pick_view(rect, ppp);
+        self.take_context_click(ui, &response, self.context_menus, pick_view, None);
         let hover_pos = if response.hovered() && !response.dragged() { response.hover_pos() } else { None };
-        let cursor_px = hover_pos
-            .map(|p| [((p.x - rect.left()) * ppp).max(0.0) as u32, ((p.y - rect.top()) * ppp).max(0.0) as u32]);
+        let pixel = |p: Pos2| [((p.x - rect.left()) * ppp).max(0.0) as u32, ((p.y - rect.top()) * ppp).max(0.0) as u32];
+        let cursor_px = self.context_pick.map(|pick| pick.at).or(hover_pos).map(pixel);
         self.picking = cursor_px.is_some();
         self.hover = None;
         self.hover_point = None;
@@ -859,6 +875,19 @@ impl ViewportState {
         }
         if response.clicked_by(egui::PointerButton::Primary) {
             events.clicked_texel = Some(events.hover_texel);
+        }
+        if let Some(pick) = self.context_pick {
+            let sample = self.pick.lock().unwrap();
+            let px = pixel(pick.at);
+            if planes::sample_is_current(&sample, pick.revision, pick.view, px) {
+                events.context_texel = sample.texel(px[0], px[1]).filter(|t| t[0] != 0);
+                events.context_position = Some(pick.at);
+                events.context_ring = pick.ring;
+                self.context_pick = None;
+            }
+        }
+        if self.context_menus {
+            events.context_response = Some(response.clone());
         }
         let aspect = rect.width() / rect.height().max(1.0);
         frame.view_proj = (self.camera.projection(aspect) * self.camera.view()).as_dmat4();

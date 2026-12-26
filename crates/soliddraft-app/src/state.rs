@@ -192,6 +192,8 @@ pub enum AppAction {
     /// Show or hide the side area.
     TogglePanel(crate::panels::Side),
     ShowPreferences,
+    /// Preferences, on the page that says what the mouse buttons do.
+    ShowMouseButtons,
     ShowShortcuts,
     /// Opens the command palette, or closes it when it is open.
     TogglePalette,

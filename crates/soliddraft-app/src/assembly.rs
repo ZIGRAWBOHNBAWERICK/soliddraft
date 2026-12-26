@@ -8,7 +8,13 @@
 //! `ribbon.rs`, the tree and property tabs and the bottom status, one `AppAction::Assembly`
 //! variant and one `AssemblyState` field in `state.rs`.
 
+mod aimed;
 pub(crate) mod tools;
+
+pub(crate) use aimed::{
+    aimed, aimed_at, aimed_kind, aims_at_mesh, all_hidden, clicked_face, colour_panel, configuration_panel,
+    configurations, flat_face, moves,
+};
 
 use crate::app::Tab;
 use crate::command_line::{Status, StatusNote};
@@ -66,6 +72,10 @@ pub enum AssemblyAction {
     ShowPart,
     /// Opens a component's part for editing in place: the given one, or the selected one.
     EditPartInContext(Option<OccurrencePath>),
+    /// Edits the part in place and starts a sketch on the flat face the last click met.
+    Sketch,
+    /// Shows the selected component's placement, ready for typing.
+    Move,
     /// Ends editing a part in context and shows the assembly.
     ExitInContext,
     Update,
@@ -76,6 +86,12 @@ pub enum AssemblyAction {
     SetColour(OccurrencePath, Option<soliddraft_materials::Appearance>),
     /// Hides or shows a component.
     SetHidden(OccurrencePath, bool),
+    /// Hides or shows the chosen components.
+    HideChosen(bool),
+    /// Hides everything but the chosen components.
+    Isolate,
+    /// Shows every hidden component.
+    ShowAll,
     /// Fixes or floats a component, or the chosen ones when none is named.
     SetFixed(Option<OccurrencePath>, bool),
     /// Shows a component in one of its part's or sub-assembly's configurations.
@@ -176,6 +192,9 @@ pub struct AssemblyState {
     pub context_waiting: Vec<soliddraft_model::FeatureId>,
     /// A component whose part is opening to be edited in context, in the browser.
     pub entering: Option<OccurrencePath>,
+    /// The flat face of that part, by its lasting name, that a sketch starts on once the
+    /// part is open.
+    pub sketch_on: Option<(OccurrencePath, String)>,
     /// What the last update of the in-context references found, said at the next frame.
     pub context_note: Option<(String, NoteKind)>,
 }
@@ -205,8 +224,12 @@ pub struct AssemblySession {
     /// What the last click in the viewport named: the occurrence and the face's persistent
     /// name, whatever it selected.
     pub picked: Option<soliddraft_assembly::Selection>,
+    /// The configurations the right-clicked component can show.
+    choices: Option<(soliddraft_assembly::ComponentId, Arc<soliddraft_assembly::ShownConfiguration>)>,
     /// The placement fields of the selection as typed.
     pub draft: Option<PlacementDraft>,
+    /// The first placement field takes the keyboard when it next shows.
+    type_placement: bool,
     /// Sub-assemblies open in the tree.
     pub expanded: HashSet<OccurrencePath>,
     /// What the scene shows as selected and hovered, by path: an undo or another edit
@@ -316,6 +339,8 @@ impl AssemblySession {
             selected: None,
             chosen: Vec::new(),
             picked: None,
+            choices: None,
+            type_placement: false,
             draft: None,
             expanded: HashSet::new(),
             shown: (None, None),
@@ -1041,6 +1066,43 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
                 state.note(error.to_string(), crate::state::NoteKind::Error);
             }
         }
+        AssemblyAction::HideChosen(hidden) => {
+            let paths = picked(state);
+            if let Some(s) = state.assembly.session.as_mut()
+                && let Err(error) = s.doc.set_hidden(&paths, hidden)
+            {
+                state.note(error.to_string(), NoteKind::Error);
+            }
+        }
+        AssemblyAction::Isolate => {
+            let paths = picked(state);
+            let Some(s) = state.assembly.session.as_mut() else { return };
+            match s.doc.isolate(&paths) {
+                Ok(()) => state.note("Everything else is hidden · Show all parts brings it back", NoteKind::Info),
+                Err(error) => state.note(error.to_string(), NoteKind::Error),
+            }
+        }
+        AssemblyAction::ShowAll => {
+            let Some(s) = state.assembly.session.as_mut() else { return };
+            let hidden = s.doc.hidden();
+            if let Err(error) = s.doc.set_hidden(&hidden, false) {
+                state.note(error.to_string(), NoteKind::Error);
+            } else if hidden.is_empty() {
+                state.note("Every part is shown already", NoteKind::Info);
+            }
+        }
+        AssemblyAction::Move => {
+            let a = &mut state.assembly;
+            // The panels that take the placement fields' room.
+            (a.mate.open, a.form.open, a.interference.open, a.configure.open) = (false, false, false, false);
+            (a.report.open, a.part_ops.open, a.cuts.open) = (None, None, None);
+            if let Some(s) = a.session.as_mut() {
+                s.type_placement = true;
+            }
+            if !state.pane_shown(crate::panels::Pane::Props) {
+                state.options_details = true;
+            }
+        }
         AssemblyAction::SetConfiguration(component, name) => {
             if let Some(s) = state.assembly.session.as_mut() {
                 match s.doc.set_configuration(component, Some(&name)) {
@@ -1071,7 +1133,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
             }
         }
         // The window opens the part first (see app::dispatch), then starts the editing.
-        AssemblyAction::EditPartInContext(_) => {}
+        AssemblyAction::EditPartInContext(_) | AssemblyAction::Sketch => {}
         AssemblyAction::ExitInContext => {
             if let Some(path) = crate::in_context::leave(state) {
                 let newer = state.assembly.session.as_ref().and_then(|s| {
@@ -1579,6 +1641,10 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
     let frame = s.frame(&ctx, state.graphics_device.display_budget);
     let hover_label = s.shown.1.as_ref().and_then(|p| s.doc.table().find(p)).map(|r| s.doc.label(r));
     let empty = s.components().is_empty();
+    let picking =
+        state.assembly.cuts.open.is_some() || state.assembly.part_ops.open == Some(crate::part_ops::Operation::Mirror);
+    // While a click picks for a panel, a right-click must not change what the panel is for.
+    s.viewport.context_menus = !picking;
     let events = s.viewport.show_assembly(ui, frame, hover_label.as_deref(), nav);
     #[cfg(target_arch = "wasm32")]
     crate::web::show_assembly_view(&s.viewport.camera, s.viewport.rect);
@@ -1641,6 +1707,16 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
             actions.push(AppAction::Assembly(AssemblyAction::Select(top)));
         }
     }
+    if events.context_position.is_some() {
+        let met = events.context_texel.and_then(|t| s.scene.lock().expect("the scene lock").decode(t));
+        let met = met.map(|met| s.doc.selection(&met));
+        s.aim(met);
+        state.assembly.timeline.selected = None;
+    }
+    let target = match s.selected {
+        Some(_) => crate::context_menu::Target::Component,
+        None => crate::context_menu::Target::Assembly,
+    };
     crate::part_ops::preview::paint(ui, &mut state.assembly.part_ops, s, rect);
     if let Some(v) = events.set_view {
         s.viewport.camera.set_view(v);
@@ -1656,6 +1732,9 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
     }
     for a in actions {
         state.push(a);
+    }
+    if let Some(response) = &events.context_response {
+        crate::context_menu::show_at(state, response, target, None, events.context_position, events.context_ring);
     }
     let dropping = ctx.input(|i| !i.raw.hovered_files.is_empty());
     if empty || dropping {
@@ -1684,7 +1763,7 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
 /// show its own.
 pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
     let Some(s) = state.assembly.session.as_mut() else { return };
-    let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+    let (head, header) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
     ui.painter().text(
         pos2(head.left() + 12.0, head.center().y),
         Align2::LEFT_CENTER,
@@ -1713,6 +1792,7 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
     ui.painter().hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, theme::line()));
     let mut actions = Vec::new();
     let mut error = None;
+    let mut right_clicked = None;
     egui::ScrollArea::vertical().id_salt("assembly_tree").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(4.0);
         let selected = s.selected_row();
@@ -1720,6 +1800,9 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
         let r = row(ui, RowSpec { icon: Icon::Tree, name: &root, selected: selected.is_none(), ..RowSpec::plain() });
         if r.clicked() {
             actions.push(AppAction::Assembly(AssemblyAction::Select(None)));
+        }
+        if r.secondary_clicked() {
+            right_clicked = Some((None, r.interact_pointer_pos()));
         }
         let components = s.components();
         egui::CollapsingHeader::new(format!("Components ({})", components.len())).default_open(true).show(ui, |ui| {
@@ -1776,6 +1859,8 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                 if !sub && resp.double_clicked() {
                     actions.push(AppAction::OpenComponentPart(path.clone()));
                 } else if resp.clicked() {
+                    // A row names the part, not a face of it.
+                    s.picked = None;
                     if sub
                         && resp
                             .interact_pointer_pos()
@@ -1790,73 +1875,9 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                         actions.push(AppAction::Assembly(AssemblyAction::Select(Some(path.clone()))));
                     }
                 }
-                menu::context(&resp, &name, |ui| {
-                    let mut facts = None;
-                    let mesh = s.doc.store().get(table.definition(r)).kind == DocKind::Mesh;
-                    if mesh || (sub && holds_mesh(&s.doc, r)) {
-                        let row = Row::new(Icon::Cad("srf_boundary"), "Convert to solid…");
-                        if (if mesh { row.lead() } else { row }).show(ui) {
-                            let convert = crate::part_ops::PartOpsAction::ToSolid(path.clone());
-                            actions.push(AppAction::Assembly(AssemblyAction::Select(Some(path.clone()))));
-                            actions.push(AppAction::Assembly(AssemblyAction::PartOps(convert)));
-                        }
-                        menu::line(ui);
-                    }
-                    if !sub && !mesh {
-                        let config = configuration.as_ref().map_or("Default", |shown| shown.name.as_str());
-                        let display = s
-                            .doc
-                            .reference(table.definition(r))
-                            .and_then(|reference| reference.display_state.as_ref())
-                            .map_or("Default", |id| id.0.as_str());
-                        if Row::new(Icon::Open, "Open part").lead().show(ui) {
-                            actions.push(AppAction::OpenComponentPart(path.clone()));
-                        }
-                        menu::line(ui);
-                        if Row::new(Icon::Pencil, "Edit part in context").show(ui) {
-                            actions.push(AppAction::Assembly(AssemblyAction::EditPartInContext(Some(path.clone()))));
-                        }
-                        facts = Some((config, display));
-                    }
-                    let hidden = flags.has(Flags::HIDDEN_SELF);
-                    let (icon, words) =
-                        if hidden { (Icon::Eye, "Show component") } else { (Icon::EyeOff, "Hide component") };
-                    if Row::new(icon, words).show(ui) {
-                        actions.push(AppAction::Assembly(AssemblyAction::SetHidden(path.clone(), !hidden)));
-                    }
-                    component_appearance(ui, s, r, &path, &mut actions);
-                    if fixable(&path) {
-                        let fixed = s.doc.is_fixed(&path);
-                        if Row::new(Icon::Origin, fix_label(fixed)).show(ui) {
-                            actions.push(AppAction::Assembly(AssemblyAction::SetFixed(Some(path.clone()), !fixed)));
-                        }
-                    }
-                    if let (Some(component), Some(shown)) = (root_component(&path), &configuration) {
-                        Row::new(Icon::Config, "Configuration").panel(ui, |ui| {
-                            for name in &shown.choices {
-                                let icon = if *name == shown.name { Icon::Check } else { Icon::Config };
-                                if Row::new(icon, name).show(ui) {
-                                    let action = AssemblyAction::SetConfiguration(component, name.clone());
-                                    actions.push(AppAction::Assembly(action));
-                                }
-                            }
-                        });
-                    }
-                    menu::line(ui);
-                    part_operations(ui, s, &path, &mut actions);
-                    crate::subassembly::panel::context_menu(ui, s, &path, &mut actions);
-                    if path.steps().len() == 1 && path.steps()[0].member.is_none() {
-                        menu::line(ui);
-                        if Row::new(Icon::Close, "Delete component").danger(true).show(ui) {
-                            actions.push(AppAction::Assembly(AssemblyAction::Delete(Some(path.clone()))));
-                        }
-                    }
-                    if let Some((config, display)) = facts {
-                        menu::line(ui);
-                        menu::fact(ui, "Configuration", config);
-                        menu::fact(ui, "Display state", display);
-                    }
-                });
+                if resp.secondary_clicked() {
+                    right_clicked = Some((Some(path.clone()), resp.interact_pointer_pos()));
+                }
                 if open {
                     let children: Vec<OccurrenceIndex> =
                         table.children(r).filter(|c| !table.flags(*c).has(Flags::REMOVED)).collect();
@@ -1869,12 +1890,15 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
             for entry in &assembly.mates {
                 match entry.known() {
                     Some(mate) if assembly.unresolved_mates.contains(&mate.id()) => {
-                        ui.colored_label(theme::warn(), format!("{} · needs fixing", mate.name())).on_hover_text(
+                        let text = egui::RichText::new(format!("{} · needs fixing", mate.name())).color(theme::warn());
+                        let resp = ui.add(egui::Label::new(text).sense(Sense::click())).on_hover_text(
                             "A replaced part has no such face or edge. Delete the mate and make it again.",
                         );
+                        mate_menu(&resp, mate, &mut actions);
                     }
                     Some(mate) => {
-                        ui.label(mate.name());
+                        let resp = ui.add(egui::Label::new(mate.name()).sense(Sense::click()));
+                        mate_menu(&resp, mate, &mut actions);
                     }
                     None => {
                         ui.label("Unsupported mate");
@@ -1909,12 +1933,44 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
         error = crate::display_states::show_assembly(ui, s).err();
         assembly_appearances(ui, s, &mut actions);
     });
+    let at = right_clicked.and_then(|(path, at)| {
+        s.aim(path.map(|path| soliddraft_assembly::Selection { path, face: None }));
+        at
+    });
+    let target = match s.selected {
+        Some(_) => crate::context_menu::Target::Component,
+        None => crate::context_menu::Target::Assembly,
+    };
+    if at.is_some() {
+        state.assembly.timeline.selected = None;
+    }
+    // One menu for every row, kept by the header, which is always there.
+    crate::context_menu::show_at(state, &header, target, None, at, false);
     if let Some(error) = error {
         state.note(error, crate::state::NoteKind::Error);
     }
     for a in actions {
         state.push(a);
     }
+}
+
+/// What a right-click on a mate's row offers.
+fn mate_menu(resp: &egui::Response, mate: &soliddraft_assembly::Mate, actions: &mut Vec<AppAction>) {
+    use crate::mates::MateAction;
+    use soliddraft_assembly::Alignment;
+    let mut ask = |action| actions.push(AppAction::Assembly(AssemblyAction::Mate(action)));
+    menu::context(resp, mate.name(), |ui| {
+        if let Some(now) = mate.alignment() {
+            let other = if now == Alignment::Aligned { Alignment::Opposed } else { Alignment::Aligned };
+            if Row::new(Icon::Mirror, "Flip direction").lead().show(ui) {
+                ask(MateAction::Flip(mate.name().to_owned(), other));
+            }
+            menu::line(ui);
+        }
+        if Row::new(Icon::Trash, "Delete mate").danger(true).show(ui) {
+            ask(MateAction::Delete(mate.name().to_owned()));
+        }
+    });
 }
 
 pub(crate) enum ComponentPart {
@@ -2015,91 +2071,13 @@ fn cut_rows(ui: &mut egui::Ui, doc: &AssemblyDocument, actions: &mut Vec<AppActi
     }
 }
 
-/// Replace, mirror and pattern on a component's right-click menu; a pattern's copy also
-/// offers its pattern.
 /// The root component at `path`, when it is one and not a pattern's copy or a part
 /// inside a sub-assembly: what has a configuration of its own to choose.
-/// Whether a mesh of an imported scene is placed somewhere under `row`.
-fn holds_mesh(doc: &AssemblyDocument, row: OccurrenceIndex) -> bool {
-    let table = doc.table();
-    let live = |r: &OccurrenceIndex| !table.flags(*r).has(Flags::REMOVED);
-    table.subtree(row).iter().filter(|r| live(r)).any(|r| doc.store().get(table.definition(*r)).kind == DocKind::Mesh)
-}
-
 fn root_component(path: &OccurrencePath) -> Option<soliddraft_assembly::ComponentId> {
     match path.steps() {
         [step] if step.member.is_none() => Some(step.component),
         _ => None,
     }
-}
-
-fn part_operations(ui: &mut egui::Ui, session: &AssemblySession, path: &OccurrencePath, actions: &mut Vec<AppAction>) {
-    use crate::part_ops::{Operation, PartOpsAction};
-    let [step] = path.steps() else { return };
-    let mut ask = |action| actions.push(AppAction::Assembly(AssemblyAction::PartOps(action)));
-    // The menu's row becomes the chosen one first, unless it is among those chosen.
-    let chosen = session.chosen.contains(path);
-    let mut open = None;
-    for (icon, words, operation) in [
-        (Icon::Open, "Replace part…", Operation::Replace),
-        (Icon::Mirror, "Mirror…", Operation::Mirror),
-        (Icon::Extrude, "Pattern…", Operation::Pattern),
-    ] {
-        if Row::new(icon, words).show(ui) {
-            open = Some(operation);
-        }
-    }
-    if let Some((pattern, _)) = step.member
-        && Row::new(Icon::Pencil, "Edit pattern").show(ui)
-    {
-        ask(PartOpsAction::Open(Operation::EditPattern(pattern)));
-    }
-    if let Some(operation) = open {
-        if !chosen {
-            actions.push(AppAction::Assembly(AssemblyAction::Select(Some(path.clone()))));
-        }
-        actions.push(AppAction::Assembly(AssemblyAction::PartOps(PartOpsAction::Open(operation))));
-    }
-    menu::line(ui);
-}
-
-fn component_appearance(
-    ui: &mut egui::Ui,
-    session: &AssemblySession,
-    row: OccurrenceIndex,
-    path: &OccurrencePath,
-    actions: &mut Vec<AppAction>,
-) {
-    use soliddraft_materials::{Appearance, Srgb};
-    Row::new(Icon::Display, "Component appearance").panel(ui, |ui| {
-        let assembly = session.doc.assembly();
-        let existing = if let Some(display) = assembly.viewport_state() {
-            display.view.appearances.iter().any(|(p, _)| p == path)
-        } else {
-            assembly.appearances.iter().any(|a| &a.path == path && a.scope == soliddraft_document::ConfigScope::All)
-        };
-        let shown = session.doc.table().colour(row).cloned().unwrap_or_else(Appearance::default_part);
-        let id = ui.id().with(path);
-        let c = shown.base_color;
-        let mut rgb = ui.data_mut(|d| d.get_temp::<[u8; 3]>(id).unwrap_or([c.r, c.g, c.b]));
-        // The picker itself: a button that opens it would close the menu it stands in.
-        let mut ink = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
-        ui.spacing_mut().slider_width = 200.0;
-        if egui::color_picker::color_picker_color32(ui, &mut ink, egui::color_picker::Alpha::Opaque) {
-            rgb = [ink.r(), ink.g(), ink.b()];
-        }
-        ui.data_mut(|d| d.insert_temp(id, rgb));
-        menu::line(ui);
-        let colour = Srgb::new(rgb[0], rgb[1], rgb[2]);
-        if Row::new(Icon::Check, "Apply colour").show(ui) {
-            let appearance = crate::properties::painted(&shown, colour, 1.0);
-            actions.push(AppAction::Assembly(AssemblyAction::SetColour(path.clone(), Some(appearance))));
-        }
-        if existing && Row::new(Icon::Close, "Remove colour").show(ui) {
-            ui.data_mut(|d| d.remove::<[u8; 3]>(id));
-            actions.push(AppAction::Assembly(AssemblyAction::SetColour(path.clone(), None)));
-        }
-    });
 }
 
 fn assembly_appearances(ui: &mut egui::Ui, session: &AssemblySession, actions: &mut Vec<AppAction>) {
@@ -2396,6 +2374,7 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
         let grid = egui::Grid::new("assembly_placement").num_columns(2).spacing([10.0, 6.0]);
         // A part fixed inside a subassembly is open to a drag, which takes the subassembly.
         let held = s.doc.is_fixed(&s.doc.mover(&draft.path));
+        let mut take_keyboard = std::mem::take(&mut s.type_placement) && !held;
         ui.add_enabled_ui(!held, |ui| {
             grid.show(ui, |ui| {
                 let rows = ["X", "Y", "Z"].into_iter().zip(draft.translation.iter_mut()).map(|(a, v)| (a, v, "mm"));
@@ -2407,6 +2386,9 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
                         .max_decimals(4)
                         .suffix(format!(" {unit}"));
                     let resp = ui.add(field);
+                    if std::mem::take(&mut take_keyboard) {
+                        resp.request_focus();
+                    }
                     resp.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::WidgetType::DragValue, !held, format!("Placement {label}"))
                     });

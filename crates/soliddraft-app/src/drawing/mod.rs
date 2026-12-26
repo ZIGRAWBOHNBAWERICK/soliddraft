@@ -965,6 +965,8 @@ pub enum DrawingAction {
         end: usize,
     },
     DeleteSelection,
+    /// Puts the keyboard in a note's text.
+    EditNote(AnnotationId),
     ToggleAutomaticUpdate,
     AcceptChange(AnnotationId),
     SetSheet(usize),
@@ -1536,6 +1538,39 @@ fn show_markup(s: &mut DrawingSession) {
     s.selection = Some(DrawingSel::Review);
 }
 
+/// Which right-click menu the selection has, on the sheet and in the tree alike.
+pub(crate) fn menu_target(s: &DrawingSession) -> crate::context_menu::Target {
+    use crate::context_menu::Target;
+    match s.selection {
+        Some(DrawingSel::View(_)) => Target::SheetView,
+        Some(DrawingSel::Annotation(_)) => Target::SheetNote,
+        Some(DrawingSel::HoleTable(_)) => Target::SheetTable,
+        _ => Target::Sheet,
+    }
+}
+
+/// The name of what that menu is for.
+pub(crate) fn aimed_at(state: &AppState) -> String {
+    let Some(s) = state.drawing.session.as_ref() else { return String::new() };
+    let drawing = &s.doc.drawing;
+    let named = match s.selection {
+        Some(DrawingSel::View(id)) => {
+            s.sheet().view(id).map(|v| soliddraft_drawing::project::view_label_in(drawing, s.sheet(), v))
+        }
+        Some(DrawingSel::Annotation(id)) => {
+            drawing.annotation(id).zip(drawing.sheet_of_annotation(id)).map(|(annotation, sheet)| {
+                soliddraft_drawing::display::annotation_name(annotation, document::DrawingDoc::style(sheet))
+            })
+        }
+        Some(DrawingSel::HoleTable(i)) => s.sheet().tables.get(i).map(|table| {
+            let bends = table.kind == soliddraft_drawing::TableKind::Bend;
+            if bends { "Bend table" } else { "Hole table" }.to_owned()
+        }),
+        _ => None,
+    };
+    named.unwrap_or_else(|| s.sheet().name.replace("Sheet", "Sheet "))
+}
+
 /// Opens the drawing's part in the part tab when that tab holds nothing unsaved.
 fn open_model(state: &mut AppState) {
     match model_to_open(state) {
@@ -1788,6 +1823,16 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
                     && let Some(AnnotationKind::Note { text, .. }) = s.doc.drawing.annotation(id).map(|a| &a.body)
                 {
                     s.note_edit = Some(NoteEdit { annotation: id, text: text.clone(), focus: false });
+                }
+            }
+        }
+        DrawingAction::EditNote(id) => {
+            let Some(s) = state.drawing.session.as_mut() else { return };
+            if let Some(AnnotationKind::Note { text, .. }) = s.doc.drawing.annotation(id).map(|a| &a.body) {
+                s.selection = Some(DrawingSel::Annotation(id));
+                s.note_edit = Some(NoteEdit { annotation: id, text: text.clone(), focus: true });
+                if !state.pane_shown(crate::panels::Pane::Props) {
+                    state.options_details = true;
                 }
             }
         }

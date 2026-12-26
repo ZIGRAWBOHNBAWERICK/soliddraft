@@ -22,18 +22,17 @@ fn cuts(doc: &soliddraft_assembly::AssemblyDocument) -> Vec<Value> {
         .collect()
 }
 
-/// Where `row` is under its parent and in the root, and its box. An exploded view, a simulator's
-/// pose and a mate that is not accepted move only what is shown. A tool that drags follows the
-/// drag here.
-fn listed(
+/// Where the view has `row` under its parent and in the root, and its box: exploded, posed or
+/// dragged as it is. A mate that is shown and not accepted has moved nothing here.
+fn lies_at(
     s: &AssemblySession,
     row: OccurrenceIndex,
 ) -> (soliddraft_assembly::Placement, soliddraft_assembly::Placement, soliddraft_assembly::Aabb) {
     let (doc, table) = (&s.doc, s.doc.table());
-    if doc.dragging() {
-        return (table.local(row), table.world(row), table.bounds(row));
+    if doc.previewed() {
+        return (doc.placed_local(row), doc.placed_world(row), doc.placed_bounds(row));
     }
-    (doc.placed_local(row), doc.placed_world(row), doc.placed_bounds(row))
+    (table.local(row), table.world(row), table.bounds(row))
 }
 
 pub(crate) fn summary(state: &mut AppState) -> Option<Value> {
@@ -49,7 +48,10 @@ pub(crate) fn summary(state: &mut AppState) -> Option<Value> {
         let table = s.doc.table();
         let def = s.doc.store().get(table.definition(row));
         let reference = s.doc.reference(table.definition(row));
-        let (placement, _, bounds) = listed(s, row);
+        let (shown, _, bounds) = lies_at(s, row);
+        // An exploded view or a simulator's pose moves only what is shown. A drag preview
+        // shows its pose here.
+        let placement = if s.doc.dragging() { shown } else { s.doc.placed_local(row) };
         let (status, now) = freshness(def);
         json!({
             "path": table.path(row),
@@ -144,7 +146,7 @@ fn occurrences(s: &mut AssemblySession) -> Value {
         let def = s.doc.store().get(table.definition(row));
         let reference = s.doc.reference(table.definition(row));
         let parent = table.parent(row).map(|p| table.path(p)).unwrap_or_default();
-        let (local, world, bounds) = listed(s, row);
+        let (local, world, bounds) = lies_at(s, row);
         let mates = participation.get(&path).cloned().unwrap_or_default();
         let kind = if flags.has(Flags::ASSEMBLY) {
             "assembly"
@@ -199,7 +201,7 @@ fn accepted_state(s: &AssemblySession) -> Value {
             let key = &s.doc.store().get(table.definition(r)).key;
             json!({
                 "path": table.path(r), "document": key.document, "revision": key.revision,
-                "local": s.doc.placed_local(r), "world": s.doc.placed_world(r),
+                "local": lies_at(s, r).0, "world": lies_at(s, r).1,
             })
         })
         .collect();

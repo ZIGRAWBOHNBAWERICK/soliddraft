@@ -811,9 +811,10 @@ OK and Clear put the settings back, so none reaches the next mate.
 
 Until OK the assembly is as it was. `AssemblyDocument::placed_local`, `placed_world`,
 `placed_bounds` and `accepted_worlds` give the accepted placements whatever the view shows: a mate
-before OK, a drag, a simulator's pose or the exploded view. Everything that writes, checks or lists
-the assembly reads them. The occurrence table has what is shown. Only a tool that asks for a check or
-a list during its own drag gets the drag's placements.
+before OK, a drag, a simulator's pose or the exploded view. Everything that writes or checks the
+assembly reads them, and a check asked for during a drag is about the drag. The occurrence table has
+what is shown. `model_summary` lists the occurrences as shown, exploded or dragged, but never with a
+mate that is not accepted.
 
 A mate can put a part inside another one. `mates/reach.rs` compares each part that an edit of the
 mates moves with how it lay before, for a new mate, another value, a flip and the Mate Controller.

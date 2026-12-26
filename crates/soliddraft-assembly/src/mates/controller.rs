@@ -76,6 +76,19 @@ fn value_of(truth: &Assembly, mate: &Mate) -> Result<f64, MateRefusal> {
     }
 }
 
+/// A mate the Mate Controller and the timeline can drive ([`AssemblyDocument::drivable_mates`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrivableMate {
+    /// The mate.
+    pub id: MateId,
+    /// Its name.
+    pub name: String,
+    /// The value it holds now.
+    pub value: f64,
+    /// What comes after the number: " mm", "°" or "%".
+    pub unit: &'static str,
+}
+
 /// Signed degrees within half a turn that point where `degrees` does.
 fn wrapped(degrees: f64) -> f64 {
     if degrees.abs() <= 180.0 { degrees } else { (degrees + 180.0).rem_euclid(360.0) - 180.0 }
@@ -166,6 +179,24 @@ impl AssemblyDocument {
     /// The Mate Controller, when the assembly has one.
     pub fn mate_controller(&self) -> Option<&MotionTrack> {
         self.assembly().timeline.motion.as_ref()
+    }
+
+    /// The mates that can be driven, in order: those with a distance, an angle or a percentage of
+    /// their own, which no value of the assembly drives.
+    pub fn drivable_mates(&self) -> Vec<DrivableMate> {
+        let truth = self.assembly();
+        let mates = truth.mates.iter().filter_map(MateEntry::known);
+        mates
+            .filter_map(|mate| {
+                let unit = match driven(mate)? {
+                    Driven::Length => " mm",
+                    Driven::Degrees => "°",
+                    Driven::Percent => "%",
+                };
+                let value = value_of(truth, mate).ok()?;
+                Some(DrivableMate { id: mate.id(), name: mate.name().to_owned(), value, unit })
+            })
+            .collect()
     }
 
     /// The names of the mates the controller drives, in order.

@@ -104,9 +104,14 @@ pub struct Scene {
     hovered: Option<OccurrenceIndex>,
     hovered_path: Option<OccurrencePath>,
     contact_faces: Vec<(OccurrenceIndex, u32)>,
+    /// Parts shown in one colour over their own, such as two that clash.
+    marked: Vec<OccurrenceIndex>,
+    mark: [u8; 3],
 }
 
 const NO_SLOT: u32 = u32::MAX;
+/// The finish of a marked part: matte, so its colour is what is seen.
+const MARK_FINISH: u32 = 0x9900;
 
 impl Scene {
     /// The scene for an open assembly as it is now. Takes the document's pending
@@ -185,7 +190,12 @@ impl Scene {
         if self.hovered.is_some_and(|h| h == r || is_under(table, r, h)) {
             flags |= Instance::HOVERED;
         }
-        if let Some(a) = table.colour(r) {
+        if self.marked.contains(&r) {
+            let [red, green, blue] = self.mark;
+            flags |= Instance::COLOURED;
+            i.colour = u32::from_le_bytes([red, green, blue, u8::MAX]);
+            i.finish = MARK_FINISH;
+        } else if let Some(a) = table.colour(r) {
             flags |= Instance::COLOURED;
             let c = a.base_color;
             i.colour = u32::from_le_bytes([c.r, c.g, c.b, (a.opacity.clamp(0.0, 1.0) * 255.0).round() as u8]);
@@ -216,6 +226,7 @@ impl Scene {
             self.hovered_path = self.hovered_path.take().filter(|p| table.find(p).is_some());
             self.hovered = self.hovered_path.as_ref().and_then(|p| table.find(p));
             self.contact_faces.clear();
+            self.marked.clear();
             self.rebuild(table, doc.store());
             return;
         }
@@ -274,6 +285,24 @@ impl Scene {
         for (row, _) in old.iter().chain(faces) {
             self.refresh_flags(table, *row);
         }
+    }
+
+    /// Shows the parts `parts` in `colour` over whatever they have, and no others. No appearance
+    /// is edited.
+    pub fn set_marked(&mut self, table: &OccurrenceTable, parts: &[OccurrenceIndex], colour: [u8; 3]) {
+        if self.marked == parts && (self.mark == colour || parts.is_empty()) {
+            return;
+        }
+        let old = std::mem::replace(&mut self.marked, parts.to_vec());
+        self.mark = colour;
+        for row in old.iter().chain(parts) {
+            self.refresh(table, *row);
+        }
+    }
+
+    /// The parts [`Self::set_marked`] shows in a colour.
+    pub fn marked(&self) -> &[OccurrenceIndex] {
+        &self.marked
     }
 
     fn refresh_flags(&mut self, table: &OccurrenceTable, r: OccurrenceIndex) {

@@ -45,6 +45,12 @@ fn request(input: &Value, clearance: Option<f64>) -> Result<CheckRequest, String
 
 /// Runs the check tools. `None` hands the call on.
 pub(crate) fn run(state: &mut AppState, name: &str, input: &Value) -> Option<Result<Value, String>> {
+    if super::motion::asks(name, input) {
+        return Some((|| {
+            let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
+            Ok(super::motion::said(&s.doc.motion_clashes().map_err(refused)?))
+        })());
+    }
     if name == "assembly_check_hole_alignment" {
         return Some((|| {
             let scope = request(input, None)?;

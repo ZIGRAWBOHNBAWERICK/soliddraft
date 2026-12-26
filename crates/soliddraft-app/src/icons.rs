@@ -142,6 +142,16 @@ pub enum Icon {
     Copy,
     /// A plane and its parallel copy.
     OffsetPlane,
+    /// The Motion panel: keys on two lines of time.
+    Motion,
+    Play,
+    Pause,
+    /// Back to the start.
+    ToStart,
+    /// Round again at the end.
+    Repeat,
+    /// A key on a timeline, to add one.
+    AddKey,
     /// A CAD drawing of the catalogue, by its key, in its own colours.
     Cad(&'static str),
     /// A line glyph of the catalogue, by its key, in the colour it is painted with.
@@ -261,6 +271,11 @@ impl Grid {
         painter.add(egui::Shape::closed_line(pts.iter().map(|(x, y)| self.p(*x, *y)).collect(), self.stroke));
     }
 
+    fn filled(&self, painter: &Painter, pts: &[(f32, f32)]) {
+        let points = pts.iter().map(|(x, y)| self.p(*x, *y)).collect();
+        painter.add(egui::Shape::convex_polygon(points, self.stroke.color, Stroke::NONE));
+    }
+
     fn circle(&self, painter: &Painter, cx: f32, cy: f32, r: f32) {
         painter.circle_stroke(self.p(cx, cy), self.len(r), self.stroke);
     }
@@ -328,6 +343,31 @@ fn paint_drawn(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
             g.arrow_head(p, (14.0, 11.0), vec2(1.0, 0.0), 2.4);
             g.line(p, &[(2.0, 4.0), (2.0, 13.0)]);
             g.line(p, &[(14.0, 4.0), (14.0, 13.0)]);
+        }
+        Icon::Motion => {
+            for (y, x) in [(5.0, 5.5), (11.0, 10.5)] {
+                g.line(p, &[(1.5, y), (x - 2.5, y)]);
+                g.line(p, &[(x + 2.5, y), (14.5, y)]);
+                g.closed(p, &[(x - 2.5, y), (x, y - 2.5), (x + 2.5, y), (x, y + 2.5)]);
+            }
+        }
+        Icon::Play => g.filled(p, &[(4.5, 2.5), (13.0, 8.0), (4.5, 13.5)]),
+        Icon::Pause => {
+            g.filled(p, &[(4.0, 3.0), (6.8, 3.0), (6.8, 13.0), (4.0, 13.0)]);
+            g.filled(p, &[(9.2, 3.0), (12.0, 3.0), (12.0, 13.0), (9.2, 13.0)]);
+        }
+        Icon::ToStart => {
+            g.filled(p, &[(12.5, 3.0), (12.5, 13.0), (5.5, 8.0)]);
+            g.line(p, &[(4.0, 3.0), (4.0, 13.0)]);
+        }
+        Icon::Repeat => {
+            g.arc(p, 8.0, 8.0, 5.2, -60.0, 210.0);
+            g.arrow_head(p, (10.6, 3.5), vec2(-1.0, -0.4), 3.0);
+        }
+        Icon::AddKey => {
+            g.closed(p, &[(1.5, 9.5), (6.0, 5.0), (10.5, 9.5), (6.0, 14.0)]);
+            g.line(p, &[(12.5, 1.5), (12.5, 6.5)]);
+            g.line(p, &[(10.0, 4.0), (15.0, 4.0)]);
         }
         Icon::Tolerance => {
             g.closed(p, &[(2.0, 5.0), (14.0, 5.0), (14.0, 11.0), (2.0, 11.0)]);

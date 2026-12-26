@@ -235,15 +235,14 @@ pub(crate) fn update(state: &mut AppState, dragging: bool) {
             Err(why) => failed = Some(why),
         }
     }
-    let m = &mut state.measure;
-    m.held = picks
+    state.measure.held = picks
         .iter()
         .zip(&versions)
         .zip(&things)
         .map(|((pick, version), thing)| Held { pick: pick.clone(), version: *version, thing: thing.clone() })
         .collect();
-    m.read = Some(read);
-    m.answer = Some(match (failed, &things[..]) {
+    state.measure.read = Some(read);
+    let answer = match (failed, &things[..]) {
         (Some(why), _) => Err(why),
         (None, [one]) => Ok(answer::single(one, stands[0])),
         (None, [a, b]) if drawing => sheet::pair(state, a, b),
@@ -251,7 +250,8 @@ pub(crate) fn update(state: &mut AppState, dragging: bool) {
             answer::pair((a, stands[0]), (b, stands[1]), !dragging, false).ok_or("There is nothing to measure".into())
         }
         _ => Err("There is nothing to measure".into()),
-    });
+    };
+    state.measure.answer = Some(answer);
 }
 
 /// What the picture a pick was made on is known by: another shape has another version.

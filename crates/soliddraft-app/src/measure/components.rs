@@ -1,7 +1,7 @@
 //! Measuring in an assembly: which face, edge or corner of a component is under the pointer,
 //! and the same thing on the part's own body, where it stands.
 
-use super::session::{Pick, Spot, State};
+use super::session::{Pick, Spot};
 use super::thing::{Stand, Thing, drawn_shape};
 use crate::assembly::AssemblySession;
 use crate::state::AppState;
@@ -241,6 +241,5 @@ mod tests {
         assert_eq!(meets(DVec3::new(1.0, 1.0, 5.0), -DVec3::Z, t), Some(5.0));
         assert_eq!(meets(DVec3::new(3.0, 3.0, 5.0), -DVec3::Z, t), None);
         assert_eq!(meets(DVec3::new(1.0, 1.0, 5.0), DVec3::Z, t), None);
-        let _ = State::default();
     }
 }

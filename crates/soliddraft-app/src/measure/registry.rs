@@ -1,7 +1,8 @@
 //! Measure commands owned by V2. Measure itself sits with the part's Inspect commands; an
 //! assembly and a drawing have their own button for the same tool.
 
-use crate::commands::{Agents, CommandSpec, DrawingTab, Size, Tab, Undo};
+use crate::commands::{Agents, CommandSpec, Size, Tab, Undo};
+use crate::drawing::DrawingTab;
 use crate::icons::Icon;
 use crate::state::{AppAction, AppState};
 

@@ -499,7 +499,8 @@ impl TabViewer for Panels<'_> {
                 st.viewport.context_menus = true;
                 let overlay = Overlay {
                     pick_filter,
-                    dimensions_on_geometry: true,
+                    // Measure's own answer stands beside what was clicked.
+                    dimensions_on_geometry: !st.measure.open,
                     ghost,
                     preview,
                     context: crate::in_context::mesh(st),

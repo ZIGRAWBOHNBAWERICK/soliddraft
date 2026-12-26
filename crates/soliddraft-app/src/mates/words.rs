@@ -2,20 +2,22 @@
 
 use soliddraft_assembly::{MateRefusal, RefusalCode};
 
-/// `refusal` of the mate that would be called `name`.
-pub(crate) fn refused(refusal: &MateRefusal, name: &str) -> String {
+/// `refusal` of the mate that would be called `name`, of a type that `flips` or not.
+pub(crate) fn refused(refusal: &MateRefusal, name: &str, flips: bool) -> String {
     use RefusalCode as C;
+    let flip = |then: &str| if flips { format!("Flip it, {then}") } else { sentence(then.trim_start_matches("or ")) };
     let others: Vec<&str> = refusal.mates.iter().map(String::as_str).filter(|m| *m != name).collect();
     match refusal.code {
         C::OverConstrained | C::Uncertified if !others.is_empty() => {
             let (those, them) = if others.len() == 1 { ("holds", "it") } else { ("hold", "one of them") };
             format!(
-                "This does not fit: {} already {those} these parts another way. Flip it, pick another face, or change {them}.",
-                list(&others)
+                "This does not fit: {} already {those} these parts another way. {}",
+                list(&others),
+                flip(&format!("pick another face, or change {them}."))
             )
         }
         C::OverConstrained | C::Uncertified | C::UncertainRank | C::UnsupportedMotion | C::TooLarge => {
-            "These two cannot be brought together this way. Flip it, or choose another type.".into()
+            format!("These two cannot be brought together this way. {}", flip("or choose another type."))
         }
         C::UnsupportedPlacement => {
             "One of these parts stands at an angle this type cannot hold yet. Choose another type.".into()

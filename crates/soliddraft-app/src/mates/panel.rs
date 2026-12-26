@@ -466,8 +466,10 @@ pub(crate) fn report(state: &mut AppState, done: Result<(), MateRefusal>, said: 
             state.note(said.to_owned(), NoteKind::Ok);
         }
         Err(r) => {
-            let name = state.assembly.mate.tried.as_ref().map_or("", |t| &t.name);
-            let why = words::refused(&r, name);
+            let d = &state.assembly.mate;
+            let flips = d.family.has_alignment();
+            let name = d.tried.as_ref().map_or("", |t| &t.name);
+            let why = words::refused(&r, name, flips);
             state.assembly.mate.error = Some(why.clone());
             state.note(why, NoteKind::Error);
             state.assembly.mate.conflict = (!r.mates.is_empty() || !r.free.is_empty()).then_some(r);
@@ -550,7 +552,7 @@ fn work_out(state: &mut AppState, named: bool) {
     let Some(asks) = asks else { return };
     let refused = s.doc.preview(|doc| make(doc, d, &name)).err();
     if let Some(r) = &refused {
-        d.error = Some(words::refused(r, &name));
+        d.error = Some(words::refused(r, &name, d.family.has_alignment()));
         d.conflict = (!r.mates.is_empty() || !r.free.is_empty()).then(|| r.clone());
     } else {
         (d.error, d.conflict) = (None, None);
@@ -913,13 +915,14 @@ fn pick_list(ui: &mut egui::Ui, state: &AppState, actions: &mut Vec<MateAction>)
         let count = ui.button(format!("{held} of {} picked", wanted.max(held)));
         return count.on_hover_text(draft.missing().unwrap_or("Every pick is made")).clicked();
     }
+    ui.spacing_mut().item_spacing.x = 4.0;
     let room = ui.available_width();
     for (i, pick) in draft.picks().enumerate() {
         let part = s.doc.table().find(&pick.path).map_or_else(String::new, |row| s.doc.label(row));
         let full = format!("{part}: {}", pick.label);
         let words = if room > 260.0 { format!("{part} {}", pick.words()) } else { pick.words().to_owned() };
         ui.allocate_ui_with_layout(
-            egui::vec2((room - 8.0) * 0.5 - 22.0, 24.0),
+            egui::vec2(room * 0.5 - 30.0, 24.0),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| ui.add(egui::Label::new(words).truncate()).on_hover_text(full),
         );

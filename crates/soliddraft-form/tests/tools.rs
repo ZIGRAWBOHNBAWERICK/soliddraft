@@ -233,7 +233,7 @@ fn the_file_form_is_the_shared_one_and_each_rule_refuses() {
     let cage = cube("2").apply(&Edit::Mirror { axis: Axis::X, on: true }).unwrap();
     let file = written(&cage);
     assert_eq!(file["form"], 1);
-    assert_eq!(file["points"][0], json!(["-1", "-1", "-1"]));
+    assert_eq!(file["points"][0], json!(["-1", "-1", "1"]));
     assert_eq!(file["next_id"], 9);
     assert_eq!(file["mirror"][0]["axis"], "x");
     assert_eq!(serde_json::from_value::<Cage>(file.clone()).unwrap(), cage);

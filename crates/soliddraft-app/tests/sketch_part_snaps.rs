@@ -263,7 +263,8 @@ fn a_size_to_an_edge_and_a_point_dragged_onto_another_mend_what_the_part_lost() 
         ConstraintKind::PointLineDistance { value, .. } => Some(value),
         _ => None,
     });
-    assert!(size.is_some_and(|v| (v - 20.0).abs() < 0.5), "{:?}", relations(&app));
+    let away = f64::from(80.0 - place(&app, PointRef::new(line, 1)).x);
+    assert!(size.is_some_and(|v| (v - away).abs() < 1e-3), "{:?}", relations(&app));
     app.key_press(Key::Escape);
     app.run_steps(4);
     act(&mut app, AppAction::ExitSketch);

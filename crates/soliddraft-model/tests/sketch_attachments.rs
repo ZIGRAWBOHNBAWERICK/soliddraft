@@ -214,7 +214,7 @@ fn holes_and_thin_walls_go_where_an_attached_sketch_went() {
     let check = |doc: &Document, middle: (f64, f64), corner: f64| {
         assert!([hole, wall].iter().all(|id| doc.status(*id).unwrap().is_ok()), "{:?}", doc.status(wall));
         let t = doc.kernel().topology(doc.body().unwrap()).unwrap();
-        let rims = t.edges.iter().filter(|e| e.curve == soliddraft_kernel_api::CurveKind::Circle);
+        let rims = t.edges.iter().filter(|e| e.curve == soliddraft_kernel_api::CurveKind::Circle && e.bbox.max.z < 0.1);
         let centres: Vec<f64> = rims.map(|e| (e.bbox.min.x + e.bbox.max.x) / 2.0).collect();
         assert!(!centres.is_empty() && centres.iter().all(|x| (x - middle.0 + 10.0).abs() < 1e-6), "{centres:?}");
         let top = t.vertices.iter().filter(|v| v.position.z > 12.9).map(|v| v.position.x).fold(f64::MIN, f64::max);

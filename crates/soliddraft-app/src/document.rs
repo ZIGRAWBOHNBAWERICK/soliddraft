@@ -4566,6 +4566,16 @@ impl Document {
             usize::MAX
         };
         self.rollback = (active < m.features().len()).then_some(active);
+        // Whether a sketch has changed since the last build, so that its placed curves are
+        // those of another definition, as they are for a moment after an undo.
+        let changed = |f: &model::Feature| {
+            m.is_dirty()
+                && self
+                    .last_proved
+                    .as_ref()
+                    .and_then(|proved| proved.model.features().iter().find(|before| before.id == f.id))
+                    .is_none_or(|before| before.kind != f.kind)
+        };
         let names: HashMap<model::FeatureId, String> = m.features().iter().map(|f| (f.id, f.name.clone())).collect();
         self.features = m
             .features()
@@ -4582,7 +4592,8 @@ impl Document {
                     {
                         // A sketch shows its projected curves where the last rebuild put them.
                         (FeatureKind::Sketch(s), Some(linked)) => {
-                            FeatureKind::Sketch(SketchFeature { plane: s.plane, sketch: linked.clone() })
+                            let sketch = if changed(f) { as_defined(s.sketch, linked) } else { linked.clone() };
+                            FeatureKind::Sketch(SketchFeature { plane: s.plane, sketch })
                         }
                         (kind, _) => kind,
                     },
@@ -7057,6 +7068,18 @@ fn refusal(model: &model::Document, id: model::FeatureId) -> Option<String> {
         model::FeatureStatus::Blocked(input) => Some(format!("{} needs repair first", name(*input))),
         _ => None,
     }
+}
+
+/// A sketch that follows the part, until a build has placed it: solved from its own definition,
+/// which holds what it follows where that was last. `placed` is its last build, of another
+/// definition, and still says which of its sources the part has lost.
+fn as_defined(mut sketch: sketch::Sketch, placed: &sketch::Sketch) -> sketch::Sketch {
+    for link in &mut sketch.links {
+        let same = placed.links.iter().find(|l| l.kind == link.kind && l.reference == link.reference);
+        link.missing = same.and_then(|l| l.missing.clone());
+    }
+    sketch::solve::solve(&mut sketch, None, true);
+    sketch
 }
 
 fn view_status(

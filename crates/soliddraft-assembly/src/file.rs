@@ -78,7 +78,7 @@ pub enum FileError {
     #[error("{0}")]
     Invalid(#[from] Invalid),
     /// The format tag is not one this version reads.
-    #[error("the file {}, this version reads soliddraft-assembly/1 through /8, /10 and /11", found_tag(.found))]
+    #[error("the file {}, this version reads soliddraft-assembly/1 through /8 and /10 through /12", found_tag(.found))]
     Format {
         /// The tag in the file.
         found: String,
@@ -299,7 +299,7 @@ impl Assembly {
             m.sections.push(Section::optional(REFS));
         }
         m.references = self.sources.iter().map(|s| s.document.clone()).collect();
-        m
+        m.marked()
     }
 
     /// The assembly file's bytes, with `copies` in its cache.
@@ -511,7 +511,7 @@ impl AssemblyPackage {
             .manifest()
             .cloned()
             .ok_or_else(|| EnvelopeError::Unsupported("not a SolidDraft assembly: no manifest".into()))?;
-        manifest.check(DocKind::Assembly, &[ASSEMBLY, PLACEMENTS])?;
+        manifest.check(DocKind::Assembly, crate::schema::NEWEST_FORMAT, &[ASSEMBLY, PLACEMENTS])?;
         let json = package.read(ASSEMBLY)?.ok_or_else(|| EnvelopeError::Unsupported("no assembly.json".into()))?;
         let bulk = package
             .read(PLACEMENTS)

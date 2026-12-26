@@ -154,7 +154,7 @@ fn every_category_in_the_list_has_a_page() {
     assert!(w.query_by_label("Graphics preset").is_some());
     click(&mut w, "Mouse");
     assert_eq!(w.state().page, preferences::MOUSE);
-    assert!(w.query_by_label("Navigation preset").is_some());
+    assert!(w.query_by_label("Mouse buttons as in").is_some());
     assert_eq!(saves(), saves_before, "and writes nothing");
     for absent in ["Selection profile", "Ribbon", "Units", "Provider"] {
         assert!(!has(&w, absent), "no {absent} control from a reserved page");

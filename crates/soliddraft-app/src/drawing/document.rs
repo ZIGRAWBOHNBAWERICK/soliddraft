@@ -139,6 +139,11 @@ impl DrawingDoc {
         self.stack.depth()
     }
 
+    /// See [`UndoStack::steps_back`].
+    pub fn steps_back(&self) -> u64 {
+        self.stack.steps_back()
+    }
+
     pub fn redo_label(&self) -> Option<&str> {
         self.stack.redo_name()
     }
@@ -182,7 +187,7 @@ impl DrawingDoc {
         Some(project::view_label_in(&self.drawing, sheet, sheet.view(id)?))
     }
 
-    pub(super) fn rebuild_guidance(&self) -> Option<&'static str> {
+    pub(crate) fn rebuild_guidance(&self) -> Option<&'static str> {
         self.drawing
             .sheets
             .iter()

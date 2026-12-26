@@ -829,10 +829,16 @@ A relation or dimension of a sketch can name an edge or a corner of the part. Th
 holds that edge or corner as an entity with a link to its source, as Convert entities makes,
 marked `attachment`: relations name it, and it is no part of the drawing, its profile or its
 extent. An edge is named by the two faces it separates and a corner by the faces that meet
-there. Every rebuild finds the source again in the body before the sketch, projects it and
+there, whole or split, so a cut that splits a face loses none of its corners. Where the same
+faces meet at several corners, as at the two ends of a round cut across an edge, the name also
+holds the faces each one's edges run to (`piece`), and only a corner that nothing tells apart
+is looked for where it was. Every rebuild finds the source again in the body before the sketch, projects it and
 solves the sketch against it, so what is joined to it has its coordinates to the last digit.
 The entity leaves with the last relation that names it. When the source is gone the entity
 stays where it last was, and the sketch builds and reports it.
+
+A size between things of the part alone, or of the part and the origin, is saved as a reference
+dimension: the part sets it, so it is measured and follows the part.
 
 From format 5 onward, a file whose payload requires a newer version is refused.
 Graded walls in files tagged /1 through /4 still open and resave as format 8, including

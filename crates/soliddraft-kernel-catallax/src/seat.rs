@@ -141,11 +141,6 @@ impl Turn {
         let [w, x, y, z] = self.0.clone();
         Rotation::from_quaternion(w, x, y, z).map_err(refused)
     }
-
-    fn turned(&self, v: &RVector3) -> KernelResult<RVector3> {
-        let turned = self.rotation()?.apply(&v.to_real());
-        turned.as_rational().ok_or_else(|| KernelError::InvalidInput("A placement must be a rotation".into()))
-    }
 }
 
 fn exact(n: f64) -> KernelResult<Rational> {
@@ -156,16 +151,60 @@ fn refused(r: Refusal) -> KernelError {
     KernelError::QueryFailed { query: "body_relation".into(), code: 0, message: format!("{}: {}", r.code, r.detail) }
 }
 
-/// Whether two directions are one line, turned by no more than the allowance.
-fn along(a: &RVector3, b: &RVector3) -> bool {
-    length(&a.cross(b)) <= 4.0 * ALLOWED * length(a) * length(b)
+/// A direction, with its unit vector in binary64: of many pairs few are one line, and that says so.
+struct Line {
+    exact: RVector3,
+    unit: [f64; 3],
+}
+
+impl Line {
+    fn of(exact: RVector3) -> Line {
+        let size = length(&exact);
+        let unit = [&exact.x, &exact.y, &exact.z].map(|v| v.to_f64_nearest() / size);
+        Line { exact, unit }
+    }
+
+    /// Whether the two are one line, turned by no more than the allowance.
+    fn along(&self, other: &Line) -> bool {
+        let ([a, b, c], [d, e, f]) = (self.unit, other.unit);
+        let cross = [b * f - c * e, c * d - a * f, a * e - b * d];
+        cross.iter().all(|v| v.abs() < 1e-7)
+            && length(&self.exact.cross(&other.exact)) <= 4.0 * ALLOWED * length(&self.exact) * length(&other.exact)
+    }
+}
+
+/// The directions of the faces, turned.
+struct Lines {
+    flats: Vec<Line>,
+    /// None for a ball.
+    rounds: Vec<Option<Line>>,
+}
+
+impl Lines {
+    fn of(seats: &Seats, turn: &Rotation) -> KernelResult<Lines> {
+        let turned = |v: &RVector3| turned(turn, v).map(Line::of);
+        Ok(Lines {
+            flats: seats.flats.iter().map(|flat| turned(&flat.normal)).collect::<KernelResult<_>>()?,
+            rounds: seats
+                .rounds
+                .iter()
+                .map(|r| r.axis.as_ref().map(turned).transpose())
+                .collect::<KernelResult<_>>()?,
+        })
+    }
+}
+
+/// A rational vector turned by a rational turn.
+fn turned(turn: &Rotation, v: &RVector3) -> KernelResult<RVector3> {
+    let turned = turn.apply(&v.to_real());
+    turned.as_rational().ok_or_else(|| KernelError::InvalidInput("A placement must be a rotation".into()))
 }
 
 /// The turn nearest `turn` that takes `from` exactly onto the line of `to`: the shortest way from one
 /// to the other, after a turn about `from` in plain numbers. Where the two lengths have no rational
 /// ratio, neither has the turn.
 fn onto(turn: &Turn, from: &RVector3, to: &RVector3, dec: &mut Decider) -> KernelResult<Rotation> {
-    let aimed = turn.turned(from)?;
+    let aimed = turned(&turn.rotation()?, from)?;
     let to = if aimed.dot(to) < Rational::zero() { to.scaled(&Rational::from_i64(-1)) } else { to.clone() };
     // Half way between them, from the same start: |from||to| + from.to, from x to.
     let lengths = Real::from(&from.norm_squared() * &to.norm_squared()).sqrt();
@@ -245,42 +284,41 @@ pub(super) fn seated(
     let first = Turn::of(a.rotation)?;
     let turn = first.back().after(&Turn::of(b.rotation)?).plain();
     let way = |i: usize| Ok::<_, KernelError>(exact(b.translation[i])? - exact(a.translation[i])?);
-    let way = first.back().turned(&RVector3::new(way(0)?, way(1)?, way(2)?))?;
+    let way = turned(&first.back().rotation()?, &RVector3::new(way(0)?, way(1)?, way(2)?))?;
     let [on, by] = bodies.map(|body| Seats::of(model, body));
     let extent = [on.extent(), by.extent(), length(&way)].into_iter().fold(1.0, f64::max);
     let allowed = ALLOWED * extent;
     let way = RVector3::new(plain(&way.x, allowed), plain(&way.y, allowed), plain(&way.z, allowed));
 
-    // The planes and the lines that are one, as near as the placement says.
-    let near = 8.0 * allowed;
-    let mut lie: Vec<(RVector3, RVector3)> = Vec::new();
-    for p in &on.flats {
-        for q in &by.flats {
-            let normal = turn.turned(&q.normal)?;
-            if along(&p.normal, &normal) {
-                // A point of the second plane, against the first.
-                let foot = normal.scaled(&(&q.offset / &q.normal.norm_squared())).plus(&way);
-                let off = (&foot.dot(&p.normal) - &p.offset).to_f64_nearest().abs();
-                if off <= near * length(&p.normal) {
-                    lie.push((q.normal.clone(), p.normal.clone()));
-                }
-            }
-        }
-    }
-    for p in &on.rounds {
-        for q in &by.rounds {
-            if let (Some(on), Some(by)) = (&p.axis, &q.axis)
-                && along(on, &turn.turned(by)?)
-            {
-                let off = turn.turned(&at(&q.point))?.plus(&way).minus(&at(&p.point));
-                if length(&off.cross(on)) <= near * length(on) {
-                    lie.push((by.clone(), on.clone()));
-                }
-            }
-        }
-    }
     let mut rotation = turn.rotation()?;
-    let square = |rotation: &Rotation, (from, to): &(RVector3, RVector3)| {
+    let (here, there) = (Lines::of(&on, &Rotation::identity())?, Lines::of(&by, &rotation)?);
+    let near = 8.0 * allowed;
+
+    // The planes and the lines that are one, as near as the placement says.
+    let mut lie: Vec<(&RVector3, &RVector3)> = Vec::new();
+    for (p, to) in on.flats.iter().zip(&here.flats) {
+        for (q, from) in by.flats.iter().zip(&there.flats).filter(|(_, from)| to.along(from)) {
+            // A point of the second plane, against the first.
+            let foot = from.exact.scaled(&(&q.offset / &q.normal.norm_squared())).plus(&way);
+            let off = (&foot.dot(&p.normal) - &p.offset).to_f64_nearest().abs();
+            if off <= near * length(&p.normal) {
+                lie.push((&q.normal, &p.normal));
+            }
+        }
+    }
+    for (p, to) in on.rounds.iter().zip(&here.rounds) {
+        for (q, from) in by.rounds.iter().zip(&there.rounds) {
+            if let (Some(axis), Some(other), Some(to), Some(from)) = (&p.axis, &q.axis, to, from)
+                && to.along(from)
+            {
+                let off = turned(&rotation, &at(&q.point))?.plus(&way).minus(&at(&p.point));
+                if length(&off.cross(axis)) <= near * length(axis) {
+                    lie.push((other, axis));
+                }
+            }
+        }
+    }
+    let square = |rotation: &Rotation, (from, to): &(&RVector3, &RVector3)| {
         let cross = rotation.apply(&from.to_real()).cross(&to.to_real());
         cross.as_rational().is_some_and(|cross| cross.is_zero())
     };
@@ -298,19 +336,22 @@ pub(super) fn seated(
         Ok([&cross.x, &cross.y, &cross.z].into_iter().all(|v| same(v, dec)))
     };
     let origin = |p: &RPoint3| rotation.apply_real(&at(p).to_real());
-    for p in &on.flats {
-        for q in &by.flats {
-            if along(&p.normal, &turn.turned(&q.normal)?) && parallel(&q.normal, &p.normal, dec)? {
+    for (p, to) in on.flats.iter().zip(&here.flats) {
+        for (q, from) in by.flats.iter().zip(&there.flats) {
+            if to.along(from) && parallel(&q.normal, &p.normal, dec)? {
                 let foot = q.normal.scaled(&(&q.offset / &q.normal.norm_squared()));
                 let foot = rotation.apply_real(&foot.to_real());
                 shift.hold(&p.normal, &(&Real::from(p.offset.clone()) - &foot.dot(&p.normal.to_real())));
             }
         }
     }
-    for p in &on.rounds {
-        for q in &by.rounds {
-            let (to, from) = (at(&p.point).to_real(), origin(&q.point));
-            let off = to.minus(&from);
+    for (p, to) in on.rounds.iter().zip(&here.rounds) {
+        for (q, from) in by.rounds.iter().zip(&there.rounds) {
+            let one_line = to.as_ref().zip(from.as_ref()).is_some_and(|(to, from)| to.along(from));
+            if !(one_line || p.held && q.held) {
+                continue;
+            }
+            let off = at(&p.point).to_real().minus(&origin(&q.point));
             let gap = off.minus(&shift.by);
             let units = [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map(|u| {
                 let [x, y, z] = u.map(Rational::from_i64);
@@ -319,9 +360,8 @@ pub(super) fn seated(
             let far = gap.norm_squared().to_f64().max(0.0).sqrt();
             if p.held && q.held && far <= near {
                 units.iter().for_each(|u| shift.hold(u, &off.dot(&u.to_real())));
-            } else if let (Some(axis), Some(by)) = (&p.axis, &q.axis)
-                && along(axis, &turn.turned(by)?)
-                && parallel(by, axis, dec)?
+            } else if let (true, Some(axis), Some(other)) = (one_line, &p.axis, &q.axis)
+                && parallel(other, axis, dec)?
             {
                 // Square to the axis they are one line; along it they may be anywhere.
                 for u in units.iter().map(|u| u.cross(axis)).filter(|u| !u.is_zero()) {

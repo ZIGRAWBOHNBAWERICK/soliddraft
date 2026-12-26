@@ -292,7 +292,7 @@ normals. Without an offset, the tool starts on that face; no epsilon moves it ou
 The kernel's coplanar Boolean rules decide the shared face. Boundary-limited extrusions
 and sketches on separate reference-plane features still use the world-space frame path.
 
-A hole's faces are named by the hole's place in the point list and the part of the hole: entry, counterbore wall and floor, countersink, wall, floor or tip. A stage's faces add the stage: `Hole 1 stage 2 wall`, `Hole 1 far countersink`. A slot's faces are named by the part of the slot they are: floor, left and right wall, left and right round, start end and far end. Left is on the left of the run seen from the side the slot is cut from. A pattern's or mirror's copy faces are named by the copy number and ranked by the names of the faces they copy, so editing the spacing, the count or an earlier feature keeps them. A grid's copy in row `j` is `Copy i,j`; the first row keeps the plain number. A drafted face keeps the name of the face it tilts. An extrusion up to a boundary starts on its sketch face like every other extrusion.
+A hole's faces are named by the hole's place in the point list and the part of the hole: entry, counterbore wall and floor, countersink, wall, floor or tip. A stage's faces add the stage: `Hole 1 stage 2 wall`, `Hole 1 far countersink`. A slot's faces are named by the part of the slot they are: floor, left and right wall, left and right round, start end and far end. Left is on the left of the run seen from the side the slot is cut from. A pattern's or mirror's copy faces are named by the copy number and ranked by the names of the faces they copy, so editing the spacing, the count or an earlier feature keeps them. A face merged from several has all of their names, and so do its copies and its shell or offset wall. Parts saved before these names were kept refer to such a face by its number alone. The first edit after opening gives those references the names, so a face that is removed later is asked for again and its reference moves to no other. A part with configurations keeps the numbers, since each configuration counts its faces its own way, and so do features that are not built, mates and drawings. A grid's copy in row `j` is `Copy i,j`; the first row keeps the plain number. A drafted face keeps the name of the face it tilts. An extrusion up to a boundary starts on its sketch face like every other extrusion.
 
 ### Hole stages
 
@@ -700,6 +700,20 @@ generated it, the generator (start cap, end cap, the side swept from sketch enti
 the blend of the feature's edge 2) and an ordinal among that feature's faces with the
 same generator, ranked by the sketch region that made them. An edge is named by the two
 faces it separates.
+
+A copy in a pattern or a mirror, and a wall, round, corner or rim of a shell, an offset or a
+thickened face, is named by the face or faces it was made from (`of`), each by its own name. So
+the name holds whatever other faces the body gains or loses. It has an ordinal too, for its
+label. References saved before `of` was kept (26 December 2026) have only the ordinal, which
+goes by the order of all those names. Those builds had one name for all the faces of an imported
+mesh. So `derived.rs` gives every face they told apart the number they gave it, keeps the number
+their one name had, which finds every face it found, and numbers the faces of the mesh after
+them. `saved_names.rs` opens parts of 0.11.2 and of the formats 17 and 18 and compares every name
+those builds gave. An ordinal alone can still come to mean another face when the body is
+edited. When the face the reference was taken from is where it was, under another number, the
+reference does not resolve and that face is the candidate. A colour that is lost this way is said
+when the part opens. The copies of one feature's faces, rather than of a body, have only the
+ordinal.
 
 The origin is the identity. Catallax records on every face the operations that made it
 and the part each one played (its role), and keeps them through later operations: every

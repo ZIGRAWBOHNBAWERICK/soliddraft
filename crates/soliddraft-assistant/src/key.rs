@@ -102,7 +102,8 @@ pub trait Vault: Send + Sync {
 static SESSION: LazyLock<Memory> = LazyLock::new(Memory::default);
 static VAULT: Mutex<Option<Arc<dyn Vault>>> = Mutex::new(None);
 
-/// Keeps keys in `vault` instead of on the device, for tests. `None` goes back.
+/// Reads and keeps keys only in `vault`, for tests: neither the device's keys nor the
+/// environment's are seen. `None` goes back.
 pub fn use_vault(vault: Option<Arc<dyn Vault>>) {
     SESSION.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
     *VAULT.lock().unwrap_or_else(|e| e.into_inner()) = vault;
@@ -122,7 +123,8 @@ fn vault() -> Arc<dyn Vault> {
 /// Finds a service's key: the environment first, then the device. A keychain that cannot
 /// be reached (no Secret Service, locked) counts as no key; the reason is logged without the key.
 pub fn find(kind: ProviderKind) -> Option<(ApiKey, KeySource)> {
-    if let Some(key) = std::env::var(kind.key_var()).ok().and_then(ApiKey::new) {
+    let own = VAULT.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+    if let Some(key) = std::env::var(kind.key_var()).ok().filter(|_| !own).and_then(ApiKey::new) {
         return Some((key, KeySource::Environment(kind)));
     }
     if let Ok(Some(key)) = SESSION.read(kind) {

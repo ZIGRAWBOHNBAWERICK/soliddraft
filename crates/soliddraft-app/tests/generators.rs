@@ -619,10 +619,10 @@ fn a_mate_stays_on_its_face_when_a_size_changes() {
         ("nut", &[], "Hole1 · Hole 1 wall", "diameter", 10.0),
         ("washer", &[], "Washer · Wall of circle 2", "diameter", 12.0),
         ("gear", &[], "Gear · Wall of circle 1", "teeth", 24.0),
-        ("spline_shaft", &[], "Splines · Wall of arc 104", "bore", 32.0),
+        ("spline_shaft", &[], "Splines · Side of arc 104", "bore", 32.0),
         ("spline_hub", &[], "Hub · Wall of circle 1", "bore", 32.0),
         ("pulley", &[("teeth", 10.0), ("bore", 4.0)], "Pulley · Wall of circle 1", "teeth", 11.0),
-        ("belt", &[], "Belt · Wall of arc 1", "first", 24.0),
+        ("belt", &[], "Belt · Side of arc 1", "first", 24.0),
     ];
     for (id, before, face, name, to) in cases {
         let (mated, after) = mated_and_resized(id, before, face, name, to);
@@ -648,7 +648,7 @@ fn a_mate_stays_on_its_face_when_a_size_changes() {
     tool(&mut state, "set_value", json!({ "name": "bore", "expression": "25" }));
     close(bore(&state), 2.0 * PI * 12.5 * 13.0, "the bore of a 6205");
     // A face that is gone is asked for again: a hub of six splines has no eighth.
-    let (mated, after) = mated_and_resized("spline_hub", &[("bore", 32.0)], "Hub · Wall of arc 804", "bore", 26.0);
+    let (mated, after) = mated_and_resized("spline_hub", &[("bore", 32.0)], "Hub · Side of arc 804", "bore", 26.0);
     assert_eq!(mated["mates"][0]["status"], json!("ok"), "{}", mated["mates"]);
     assert_ne!(after["mates"][0]["status"], json!("ok"), "{}", after["mates"]);
 }

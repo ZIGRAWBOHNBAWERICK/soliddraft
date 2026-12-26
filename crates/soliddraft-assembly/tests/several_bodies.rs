@@ -1,0 +1,239 @@
+//! Parts of several bodies in an assembly: mates on a face of any of them, which hold when a size
+//! changes, and the checks, which take the bodies of one part together and never compare them with
+//! each other. A ball bearing is one such part (`generators.rs` in the app); these are others.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use glam::DVec3;
+use soliddraft_assembly::{
+    Alignment, AssemblyDocument, CheckRequest, ClearanceOutcome, ComponentId, EndpointSelector, FaceSelector,
+    GeneratorChoice, HoleAlignmentRequest, KernelSource, OccurrencePath, OpenOptions, Outcome, Placement,
+};
+use soliddraft_document::{CacheOnlyStore, DocRef, identify_file};
+use soliddraft_kernel_api::{CurveKind, Kernel};
+use soliddraft_kernel_catallax::CatallaxKernel;
+use soliddraft_model::sketch::{P2, Sketch, solve::solve};
+use soliddraft_model::{
+    Command, DatumPlane, Document, EndCondition, ExtrudeFeature, ExtrudeOp, FeatureKind, ProfileSource, SketchFeature,
+    SketchPlane,
+};
+
+fn kernel() -> Arc<dyn Kernel> {
+    Arc::new(CatallaxKernel::new())
+}
+
+/// A block of its own body: its middle and size in plan, where it starts and how high it is, and
+/// the diameter of a hole through its middle.
+struct Block {
+    x: f64,
+    size: [f64; 2],
+    from: f64,
+    height: f64,
+    hole: f64,
+}
+
+fn block(x: f64, size: [f64; 2], from: f64, height: f64) -> Block {
+    Block { x, size, from, height, hole: 0.0 }
+}
+
+fn part(path: &Path, blocks: &[Block]) {
+    let mut doc = Document::new("Part", kernel());
+    for (body, b) in (0u32..).zip(blocks) {
+        let mut sketch = Sketch::new();
+        sketch.rectangle(P2::new(b.x, 0.0), b.size[0], b.size[1]).unwrap();
+        if b.hole > 0.0 {
+            sketch.circle_at(P2::new(b.x, 0.0), b.hole).unwrap();
+        }
+        solve(&mut sketch, None, true);
+        let plane = SketchPlane::Datum { datum: DatumPlane::Top, offset: b.from };
+        let mut add = |kind| {
+            let command = Command::AddFeatureInBody { body, kind, position: None, via_assistant: false };
+            doc.execute(command).unwrap().created.unwrap()
+        };
+        let feature = add(FeatureKind::Sketch(SketchFeature { plane, sketch }));
+        add(FeatureKind::Extrude(ExtrudeFeature {
+            profile: ProfileSource::Sketch { feature },
+            operation: ExtrudeOp::Boss,
+            end: EndCondition::Blind { depth: b.height },
+            reverse: false,
+            options: Default::default(),
+        }));
+    }
+    assert_eq!(doc.live_bodies().len(), blocks.len());
+    doc.save(path).unwrap();
+}
+
+struct Rig {
+    dir: PathBuf,
+    doc: AssemblyDocument,
+    ids: Vec<ComponentId>,
+}
+
+/// Parts of these blocks, each this far along X; the first held on the origin.
+fn rig(name: &str, parts: &[(&[Block], f64)]) -> Rig {
+    let dir = std::env::temp_dir().join(format!("soliddraft-several-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("rig.dwasm");
+    let options = OpenOptions {
+        display: Some(Arc::new(KernelSource::new(kernel()))),
+        revisions: Some(Arc::new(CacheOnlyStore::new())),
+        check_freshness: true,
+        ..OpenOptions::default()
+    };
+    let mut doc = AssemblyDocument::new_with("Rig", options);
+    doc.save(Some(&file)).unwrap();
+    let mut ids = Vec::new();
+    for (i, (blocks, x)) in parts.iter().enumerate() {
+        let to = dir.join(format!("p{i}.dwprt"));
+        part(&to, blocks);
+        let known = identify_file(&to).unwrap();
+        let mut reference = DocRef::new(known.id, known.kind, "", known.revision);
+        reference.set_path(&file, &to);
+        ids.push(doc.insert(reference, Placement::translation(DVec3::new(*x, 0.0, 0.0))).unwrap());
+    }
+    doc.finish_loading();
+    doc.mate_origin("O", ids[0], true, false).unwrap();
+    doc.save(None).unwrap();
+    Rig { dir, doc, ids }
+}
+
+impl Rig {
+    fn open(&self, i: usize) -> Document {
+        Document::open(self.dir.join(format!("p{i}.dwprt")), kernel()).unwrap()
+    }
+
+    fn end(&self, i: usize, face: FaceSelector) -> EndpointSelector {
+        EndpointSelector { path: self.ids[i].into(), face }
+    }
+
+    fn cap(&self, i: usize, extrusion: u32, generator: GeneratorChoice) -> EndpointSelector {
+        let feature = format!("Boss-Extrude{extrusion}");
+        self.end(i, FaceSelector::Generator { feature, generator, normal: None })
+    }
+
+    fn at(&self, i: usize) -> DVec3 {
+        self.doc.assembly().component(self.ids[i]).unwrap().placement.translation
+    }
+
+    fn done(self) {
+        std::fs::remove_dir_all(self.dir).unwrap();
+    }
+}
+
+#[test]
+fn a_mate_holds_a_face_of_the_second_body_when_its_size_changes() {
+    let frame = [block(0.0, [40.0, 30.0], 0.0, 10.0), Block { hole: 4.0, ..block(40.0, [12.0, 12.0], 0.0, 20.0) }];
+    let cap = [Block { hole: 4.0, ..block(0.0, [8.0, 8.0], 0.0, 3.0) }];
+    let mut r = rig("mates", &[(&frame, 0.0), (&cap, 70.0)]);
+
+    // Every face, edge and corner is found again by its name, in the body it is on.
+    let own = r.open(0);
+    for (_, body) in own.live_bodies() {
+        let topology = own.kernel().topology(body).unwrap();
+        for face in &topology.faces {
+            assert_eq!(own.find_face(&own.face_ref(face.id).unwrap()).unwrap(), (body, face.id));
+        }
+        for edge in topology.edges.iter().filter(|e| e.curve == CurveKind::Line) {
+            assert_eq!(own.find_edge(&own.edge_ref(edge.id).unwrap()).unwrap(), (body, edge.id));
+        }
+        for corner in topology.vertices.iter().filter(|v| v.position.y.abs() > 5.0) {
+            assert_eq!(own.find_vertex(&own.vertex_ref(corner.id).unwrap()).unwrap(), (body, corner.id));
+        }
+    }
+    // The rim of the second body's hole, which a screw would be mated to.
+    let rim = |part: &Document| {
+        let (_, body) = *part.live_bodies().last().unwrap();
+        let edges = part.kernel().topology(body).unwrap().edges;
+        let rim = edges.iter().find(|e| e.curve == CurveKind::Circle).unwrap();
+        FaceSelector::PickedEdge(part.edge_ref(rim.id).unwrap())
+    };
+    let ends = [r.end(0, rim(&own)), r.end(1, rim(&r.open(1)))];
+    r.doc.mate_concentric("Axis", &ends[0], &ends[1], Alignment::Aligned, false, false).unwrap();
+    let (top, bottom) = (r.cap(0, 2, GeneratorChoice::EndCap), r.cap(1, 1, GeneratorChoice::StartCap));
+    r.doc.mate_coincident("Seat", &top, &bottom, Alignment::Opposed, false).unwrap();
+    assert!(r.at(1).distance(DVec3::new(40.0, 0.0, 20.0)) < 1e-9, "{}", r.at(1));
+
+    // Both bodies' holes are looked at.
+    let holes = r.doc.check_hole_alignment(&HoleAlignmentRequest::default()).unwrap();
+    assert_eq!((holes.complete, holes.holes.len(), holes.aligned), (true, 2, 1), "{holes:#?}");
+
+    // The second body grows and the first gets lower: the cap stays on the second.
+    let mut part = own;
+    for (name, depth) in [("Boss-Extrude1", 7.0), ("Boss-Extrude2", 26.0)] {
+        let feature = part.features().iter().find(|f| f.name == name).unwrap().clone();
+        let FeatureKind::Extrude(mut extrude) = feature.kind else { panic!("an extrusion") };
+        extrude.end = EndCondition::Blind { depth };
+        part.execute(Command::EditFeature { id: feature.id, kind: FeatureKind::Extrude(extrude) }).unwrap();
+    }
+    part.save(r.dir.join("p0.dwprt")).unwrap();
+    let report = r.doc.rebuild();
+    assert!(report.refusal.is_none(), "{:?}", report.refusal);
+    assert!(r.at(1).distance(DVec3::new(40.0, 0.0, 26.0)) < 1e-9, "{}", r.at(1));
+
+    // What is mirrored or patterned turns about the middle of all the bodies.
+    let middle = r.doc.component_middle(r.ids[0]).unwrap();
+    assert!(middle.distance(DVec3::new(13.0, 0.0, 13.0)) < 1e-9, "{middle}");
+    r.done();
+}
+
+/// Two bodies that share the space from x 5 to 10, and small blocks in the one, in both, in the
+/// other, half out of it and away from both.
+#[test]
+fn a_clash_check_takes_the_bodies_of_a_part_together() {
+    let both = [block(0.0, [20.0, 20.0], 0.0, 10.0), block(15.0, [20.0, 20.0], 0.0, 10.0)];
+    let small = [block(0.0, [4.0, 4.0], 3.0, 4.0)];
+    let places = [-5.0, 7.5, 18.0, 25.0, 32.0, 47.0];
+    let mut parts: Vec<(&[Block], f64)> = vec![(&both, 0.0)];
+    parts.extend(places.map(|x| (small.as_slice(), x)));
+    let mut r = rig("clash", &parts);
+    let paths: Vec<OccurrencePath> = r.ids.iter().map(|id| (*id).into()).collect();
+
+    let report = r.doc.check_interference(&CheckRequest::default()).unwrap();
+    // Seven parts: no pair is a part with itself, though its two bodies share space.
+    assert_eq!((report.parts.len(), report.pairs, report.complete), (7, 21, true), "{report:#?}");
+    assert_eq!((report.interferes, report.clear), (4, 17), "{report:#?}");
+    for (i, shared) in [(1, 64.0), (2, 64.0), (3, 64.0), (4, 32.0)] {
+        let found = report.results.iter().find(|p| p.b == paths[i]).unwrap_or_else(|| panic!("{i}: {report:#?}"));
+        assert_eq!((&found.a, found.outcome), (&paths[0], Outcome::Interferes), "{found:#?}");
+        let depth = found.depth_mm.unwrap();
+        let wide = if i == 4 { 2.0 } else { 4.0 };
+        assert!(depth.lo <= wide && depth.hi.unwrap() >= wide - 1e-9 && depth.lo > 0.9 * wide, "{i}: {depth:?}");
+        let volume = found.overlap_mm3.unwrap();
+        assert!(volume.lo <= shared + 1e-9 && volume.hi >= shared - 1e-9, "{i}: {volume:?}");
+        // Where one body alone has it all, the volume is known.
+        assert!(i == 2 || volume.hi - volume.lo < 1e-6, "{i}: {volume:?}");
+    }
+
+    // The nearest body says how far: the fifth is 5 from the second body and 20 from the first.
+    let request = CheckRequest { clearance: Some(6.0), ..CheckRequest::default() };
+    let report = r.doc.check_interference(&request).unwrap();
+    let found = report.results.iter().find(|p| p.a == paths[0] && p.b == paths[5]).unwrap();
+    assert_eq!((found.outcome, found.clearance), (Outcome::Clear, Some(ClearanceOutcome::Below)), "{found:#?}");
+    assert!((found.distance.lo - 5.0).abs() < 0.05 && (found.distance.hi.unwrap() - 5.0).abs() < 0.05, "{found:#?}");
+    assert!(!report.results.iter().any(|p| p.a == paths[0] && p.b == paths[6]), "20 away: {report:#?}");
+    r.done();
+}
+
+/// A slider that rides on one body of its rail runs into the stop, which is another, and back.
+#[test]
+fn a_motion_runs_into_the_second_body() {
+    let rail = [block(50.0, [200.0, 30.0], -5.0, 5.0), block(110.0, [10.0, 30.0], -5.0, 15.0)];
+    let slider = [block(0.0, [20.0, 20.0], 0.0, 6.0)];
+    let mut r = rig("motion", &[(&rail, 0.0), (&slider, 0.0)]);
+    let plane = |r: &Rig, i: usize, name: &str| r.end(i, FaceSelector::Plane(name.into()));
+    for name in ["Front plane", "Top plane"] {
+        let (a, b) = (plane(&r, 0, name), plane(&r, 1, name));
+        r.doc.mate_coincident(name, &a, &b, Alignment::Aligned, false).unwrap();
+    }
+    let (a, b) = (plane(&r, 0, "Right plane"), plane(&r, 1, "Right plane"));
+    r.doc.mate_distance("Slide", &a, &b, "0 mm", Alignment::Aligned, false).unwrap();
+    r.doc.set_motion_keys("Slide", &[(0.0, 0.0), (1.0, 100.0), (2.0, 0.0)]).unwrap();
+    let found = r.doc.motion_clashes().unwrap();
+    assert!(found.skipped.is_empty(), "{found:#?}");
+    let [clash] = &found.clashes[..] else { panic!("one clash: {found:#?}") };
+    // The stop's face is at 105 and the slider's front 10 ahead of its middle.
+    assert!((clash.first - 0.95).abs() < 5e-3 && (clash.last - 1.05).abs() < 5e-3, "{clash:#?}");
+    r.done();
+}

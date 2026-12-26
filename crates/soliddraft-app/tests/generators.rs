@@ -614,7 +614,7 @@ fn mated_and_resized(id: &str, before: Sizes, face: &str, name: &str, to: f64) -
 /// was put: here each part stays on the pin.
 #[test]
 fn a_mate_stays_on_its_face_when_a_size_changes() {
-    let cases: [(&str, Sizes, &str, &str, f64); 8] = [
+    let cases: [(&str, Sizes, &str, &str, f64); 9] = [
         ("bolt", &[], "Shank · Wall of circle 1", "diameter", 10.0),
         ("nut", &[], "Hole1 · Hole 1 wall", "diameter", 10.0),
         ("washer", &[], "Washer · Wall of circle 2", "diameter", 12.0),
@@ -623,6 +623,7 @@ fn a_mate_stays_on_its_face_when_a_size_changes() {
         ("spline_hub", &[], "Hub · Wall of circle 1", "bore", 32.0),
         ("pulley", &[("teeth", 10.0), ("bore", 4.0)], "Pulley · Wall of circle 1", "teeth", 11.0),
         ("belt", &[], "Belt · Side of arc 1", "first", 24.0),
+        ("bearing", &[], "Inner ring · Side of line 7", "bore", 25.0),
     ];
     for (id, before, face, name, to) in cases {
         let (mated, after) = mated_and_resized(id, before, face, name, to);
@@ -634,25 +635,92 @@ fn a_mate_stays_on_its_face_when_a_size_changes() {
             assert!(off(0) < 1e-6 && off(1) < 1e-6, "{id} {when}: {at}");
         }
     }
-    // A mate needs a part of one body, so the bearing's bore is only followed by its name: at bore
-    // 25 it is a cylinder of radius 12.5 and 13 between the corners.
-    let (mut state, _) = made("bearing", &[]);
-    let bore = |state: &AppState| -> f64 {
-        let bodies = state.doc.model().live_bodies();
-        let faces = bodies.iter().flat_map(|(_, body)| state.doc.kernel().topology(*body).unwrap().faces);
-        let named = |face: &soliddraft_kernel_api::FaceInfo| {
-            state.doc.model().face_label(face.id).is_some_and(|label| label.text == "Inner ring · Side of line 7")
-        };
-        faces.filter(named).map(|face| face.area).sum()
-    };
-    close(bore(&state), 2.0 * PI * 10.0 * 12.0, "the bore of a 6204");
-    tool(&mut state, "set_value", json!({ "name": "bore", "expression": "25" }));
-    close(bore(&state), 2.0 * PI * 12.5 * 13.0, "the bore of a 6205");
     // A face that is gone is asked for again: a hub of six splines has no eighth.
     let (mated, after) = mated_and_resized("spline_hub", &[("bore", 32.0)], "Hub · Side of arc 804", "bore", 26.0);
     assert_eq!(mated["mates"][0]["status"], json!("ok"), "{}", mated["mates"]);
     let why = after.unwrap_err();
     assert!(why.contains("Side of arc 804") && why.contains("no longer makes"), "{why}");
+}
+
+/// A 6204 on a shaft of 20 and in a housing of 47, mated by its bore, its outside and its side, and
+/// then made a 6205: the parts stay on one axis, the bigger bearing runs into the housing and stands
+/// off the shaft, and through it all it is one part, of eleven bodies, to every list and check.
+#[test]
+fn a_bearing_is_mated_checked_listed_and_drawn_as_one_part() {
+    let folder = std::env::temp_dir().join(format!("soliddraft-bearing-seat-{}", std::process::id()));
+    let round = |shapes: &str, depth: f64| {
+        format!(
+            "version(1);\npart.sketch({{ plane: \"top\", shapes: [{shapes}] }});\npart.extrude({{ sketch: \"previous\", depth: {depth}, flip: false }});"
+        )
+    };
+    let circle = |across: f64| format!("{{ shape: \"circle\", center: [0, 0], diameter: {across} }}");
+    let parts = [
+        ("shaft", "shaft", round(&circle(20.0), 40.0)),
+        ("housing", "housing", round(&format!("{}, {}", circle(70.0), circle(47.0)), 14.0)),
+        ("bearing", "bearing", sized("bearing", &[])),
+    ];
+    let (mut state, paths) = assembled(&folder, &parts);
+    let mut dock = egui_dock::DockState::new(vec![Tab::Viewport]);
+    assembly::apply(&mut state, &mut dock, AssemblyAction::SetFixed(Some(paths[0].clone()), true));
+    let face = |part: usize, name: &str| json!({ "component": paths[part].to_string(), "face": name });
+    let made = |part: usize, by: &str| json!({ "component": paths[part].to_string(), "feature": "Boss-Extrude1", "generator": by });
+    let bearing = |ring: &str, line: u32| face(2, &format!("{ring} ring · Side of line {line}"));
+    for (tool_name, name, a, b) in [
+        ("assembly_mate_concentric", "Bore", made(0, "side"), bearing("Inner", 7)),
+        ("assembly_mate_coincident", "Side", made(0, "start_cap"), bearing("Inner", 1)),
+        ("assembly_mate_concentric", "Outside", face(1, "Boss-Extrude1 · Wall of circle 2"), bearing("Outer", 7)),
+        ("assembly_mate_coincident", "Shoulder", made(1, "start_cap"), bearing("Outer", 1)),
+    ] {
+        let input = json!({ "name": name, "a": a, "b": b, "alignment": "aligned" });
+        tool(&mut state, tool_name, input);
+    }
+    let seated = |state: &mut AppState, when: &str| {
+        let seen = tool(state, "show_assembly", json!({}));
+        let seen = if seen["assembly"].is_null() { &seen } else { &seen["assembly"] };
+        for mate in seen["mates"].as_array().unwrap() {
+            assert_eq!(mate["status"], json!("ok"), "{when}: {mate}");
+        }
+        for part in seen["components"].as_array().unwrap() {
+            for at in part["translation"].as_array().unwrap() {
+                assert!(at.as_f64().unwrap().abs() < 1e-6, "{when}: {part}");
+            }
+        }
+        // One line for the bearing, with its number and size, and one each for the others.
+        let bill = tool(state, "assembly_bom", json!({}));
+        let lines = bill["lines"].as_array().unwrap_or_else(|| panic!("{bill}"));
+        assert_eq!(lines.len(), 3, "{when}: {bill}");
+        assert!(lines.iter().all(|line| line["quantity"] == json!(1)), "{when}: {bill}");
+        tool(state, "assembly_check_interference", json!({}))["report"].clone()
+    };
+    let pair = |report: &Value, a: usize, b: usize| {
+        let (a, b) = (json!(paths[a].to_string()), json!(paths[b].to_string()));
+        let found = report["results"].as_array().unwrap().iter().find(|p| p["a"] == a && p["b"] == b);
+        found.map_or(json!("clear"), |p| p["outcome"].clone())
+    };
+    // It fills the housing and the shaft fills it: they touch and none is into another.
+    let report = seated(&mut state, "6204");
+    assert_eq!((&report["pairs"], &report["complete"]), (&json!(3), &json!(true)), "{report}");
+    assert_eq!((&report["interferes"], &pair(&report, 0, 1)), (&json!(0), &json!("clear")), "{report}");
+    assert_eq!((pair(&report, 0, 2), pair(&report, 1, 2)), (json!("touching"), json!("touching")), "{report}");
+
+    assembly::apply(&mut state, &mut dock, AssemblyAction::Save(None));
+    let drawn = tool(&mut state, "assembly_make_drawing", json!({ "views": ["top"] }));
+    let sheet = &drawn["drawing"]["sheets"][0];
+    assert_eq!(sheet["tables"][0]["bom"].as_array().unwrap().len(), 3, "{}", sheet["tables"]);
+    let balloons = sheet["annotations"].as_array().unwrap().iter().filter(|a| a.to_string().contains("occurrence"));
+    assert_eq!(balloons.count(), 3, "{}", sheet["annotations"]);
+    tool(&mut state, "drawing_close", json!({}));
+
+    let file = folder.join("bearing.dwprt");
+    tool(&mut state, "open", json!({ "path": file }));
+    tool(&mut state, "set_value", json!({ "name": "bore", "expression": "25" }));
+    tool(&mut state, "save", json!({ "path": file }));
+    state.assembly.active = true;
+    tool(&mut state, "assembly_update", json!({}));
+    let report = seated(&mut state, "6205");
+    assert_eq!((&report["pairs"], &report["complete"]), (&json!(3), &json!(true)), "{report}");
+    assert_eq!((pair(&report, 0, 2), pair(&report, 1, 2)), (json!("clear"), json!("interferes")), "{report}");
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 /// Puts each part at its angle about Z and its place along X, and says which pairs clash.

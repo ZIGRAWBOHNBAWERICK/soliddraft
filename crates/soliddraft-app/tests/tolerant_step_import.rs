@@ -559,6 +559,26 @@ fn a_healed_import_is_measured_and_read() {
     }
 }
 
+/// A straight edge its file writes as a spline is the line its control points lie on.
+#[test]
+fn a_straight_spline_edge_of_an_import_has_a_direction() {
+    let line = "#35=LINE('',#34,#33);";
+    let spline = "#35=B_SPLINE_CURVE_WITH_KNOTS('',1,(#34,#9001),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,16.),.UNSPECIFIED.);\n\
+                  #9001=CARTESIAN_POINT('',(-10.,-8.,0.));";
+    let source = include_str!("data/bored-block.step");
+    assert!(source.contains(line));
+    let doc = bored_block(&source.replace(line, spline));
+    let (kernel, body) = (doc.kernel(), doc.display_body().unwrap());
+    let edges = kernel.topology(body).unwrap().edges;
+    let along = |x: f64| edges.iter().find(|e| e.midpoint.distance(Vec3::new(x, 0.0, 0.0)) < 1e-3).unwrap();
+    assert_eq!(along(-10.0).curve, soliddraft_kernel_api::CurveKind::Spline);
+    let pair = [along(-10.0).id, along(10.0).id].map(PairEndpoint::Edge);
+    let read = |quantity| kernel.measure_pair(body, pair[0], pair[1], quantity).unwrap();
+    assert!(read(PairQuantity::DirectionAngle).value < 1e-9);
+    let gap = read(PairQuantity::MinimumDistance);
+    assert!((gap.value - 20.0).abs() < 1e-9 && gap.hi - gap.lo < 0.02, "{gap:?}");
+}
+
 /// Moves the side facing +x out by 1 mm.
 fn offset_side(doc: &mut Document) -> Result<(), String> {
     let body = doc.display_body().unwrap();

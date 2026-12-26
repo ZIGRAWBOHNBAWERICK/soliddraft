@@ -112,6 +112,13 @@ impl Approximate {
         }
     }
 
+    /// The control points of an edge its file writes as a spline.
+    fn spline_controls(&self, edge: EdgeId) -> Option<Vec<Vec3>> {
+        let Geometry::Imported { opened, index } = &self.geometry else { return None };
+        let key = self.edges.iter().find_map(|(key, id)| (*id == edge).then_some(key))?;
+        imported::spline_controls(opened, *index, key)
+    }
+
     pub(crate) fn measured_shape(&self, body: BodyId, entity: MeasuredEntity) -> KernelResult<MeasuredShape> {
         let options = catallax_mesh::MeshOptions::default();
         let topology = self.topology()?;
@@ -135,7 +142,13 @@ impl Approximate {
             MeasuredEntity::Edge(edge) => {
                 let info = topology.edge(edge).ok_or(KernelError::UnknownEdge { body, edge })?;
                 let ends: Vec<_> = info.vertices.iter().filter_map(corner).collect();
-                if let (CurveKind::Line, [a, b]) = (info.curve, &ends[..])
+                // A spline whose control points lie on a line is that line.
+                let line = info.curve == CurveKind::Line
+                    || self
+                        .spline_controls(edge)
+                        .and_then(|points| curve_through(&points))
+                        .is_some_and(|form| matches!(form, Form::Line { .. }));
+                if let (true, [a, b]) = (line, &ends[..])
                     && let Some(direction) = (*b - *a).normalized()
                 {
                     let form = Form::Line { point: *a, direction };

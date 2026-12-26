@@ -227,6 +227,15 @@ pub(crate) fn model_surfaces(
     Ok(surfaces)
 }
 
+/// The control points of a tolerant body's edge that its file writes as a spline.
+pub(super) fn spline_controls(opened: &OpenedStep, index: usize, key: &str) -> Option<Vec<Vec3>> {
+    let Some(BodyView::Tolerant { import, body }) = opened.body(index) else { return None };
+    let edge = import.bodies()[body].definition().edges().iter().find(|edge| edge.name == key)?;
+    let catallax_import::Curve::BSpline(spline) = &edge.curve else { return None };
+    let point = |p: &[Rational; 3]| Vec3::from(p.each_ref().map(Rational::to_f64_nearest));
+    Some(spline.geometry.controls().iter().map(point).collect())
+}
+
 /// Whether the body is a checked model of healed geometry.
 pub(super) fn healed(opened: &OpenedStep, index: usize) -> bool {
     matches!(opened.body(index), Some(BodyView::Certified { .. }))

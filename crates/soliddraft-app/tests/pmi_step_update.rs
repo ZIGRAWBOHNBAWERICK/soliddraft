@@ -312,8 +312,9 @@ fn the_bracket_keeps_its_views_through_step_and_updates_its_imported_file() {
     assert!(reason.contains("Boss finish is not in the imported file"), "{reason}");
     call(&mut reopened, "undo", json!({}));
 
-    // A sketch leaves the body as the file has it. A cut does not: the file's geometry
-    // is no longer the part's.
+    // A sketch and a parting plane leave the body as the file has it. A cut does not: the
+    // file's geometry is no longer the part's.
+    call(&mut reopened, "parting_plane", json!({}));
     call(
         &mut reopened,
         "sketch",

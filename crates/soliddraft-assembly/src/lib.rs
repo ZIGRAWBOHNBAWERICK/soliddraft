@@ -105,7 +105,7 @@ pub use mates::{
     WidthInput, controller_values,
 };
 pub use mates::{Kinematics, Motion, Relative, SlideCoupling, Stop, mate_axis};
-pub use mates::{PairMate, PickKind, Reference, mates_for, nearest_alignment};
+pub use mates::{PairMate, PickKind, Reach, Reference, flips, mates_for, nearest_alignment};
 pub use mesh::{DisplayMesh, MeshBounds, MeshFace, SharedMesh};
 pub use occurrence::{Counts, Flags, OccurrenceIndex, OccurrenceTable};
 pub use pack::{

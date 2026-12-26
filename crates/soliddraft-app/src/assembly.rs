@@ -1663,9 +1663,10 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
         }
         if mate_open {
             let found = on(s, texel, ctx.input(|i| i.pointer.interact_pos()));
+            let hit = !found.is_empty();
             let offered: Vec<_> =
                 found.into_iter().filter_map(|u| crate::mates::pick::named(s, &state.doc, u)).collect();
-            if !offered.is_empty() {
+            if hit {
                 actions.push(AppAction::Assembly(AssemblyAction::Mate(crate::mates::MateAction::Take(offered))));
             }
         }

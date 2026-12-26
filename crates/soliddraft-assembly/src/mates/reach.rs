@@ -3,9 +3,10 @@
 //! A mate says where a part's faces go and nothing about the rest of it, so the nearest answer
 //! can put a cover inside the block it was meant to close. Real parts never fill the same
 //! space, and a part can be taken hold of only when a straight line runs from somewhere on it
-//! to the outside without meeting another part. A part that a mate moves into another one, or
-//! behind others from every side, is therefore moved on along what the mates leave free, by
-//! the least that clears it. A part the mates place fully stays where they say.
+//! to the outside without meeting another part. Every edit of the mates compares each part it
+//! moves before and after. One that comes to lie deeper in another part than it did, or behind
+//! others from every side, is moved on along what the mates leave free, by the least that clears
+//! it. Where they leave it no way out it stays where they say, and [`Reach`] tells of both.
 
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
@@ -31,6 +32,35 @@ const SPOTS: usize = 128;
 /// How deep one part goes into another before the two are said to fill the same space, in
 /// millimetres, over what flat triangles are out by on their curved faces.
 const INTO: f64 = 0.05;
+
+/// How much more of a part has to lie in others than before to be deeper in them.
+const DEEPER: f64 = 0.1;
+
+/// What became of the parts the last edit of the mates would have left where nobody could take
+/// hold of them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Reach {
+    /// Moved on, clear of the others.
+    pub cleared: Vec<OccurrencePath>,
+    /// Left inside or behind others: the mates leave them no way out.
+    pub stuck: Vec<OccurrencePath>,
+}
+
+/// How a part lies among the others.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Buried {
+    /// The share of it, or of another part in it, that fills space both do.
+    inside: f64,
+    /// It shows from no side.
+    hidden: bool,
+}
+
+impl Buried {
+    fn deeper_than(self, before: Buried) -> bool {
+        let entered = self.inside > 0.0 && (before.inside == 0.0 || self.inside > before.inside + DEEPER);
+        entered || (self.hidden && !before.hidden)
+    }
+}
 
 /// A part as a candidate places it.
 struct Placed {
@@ -81,14 +111,22 @@ impl Placed {
         })
     }
 
-    /// Whether some of it lies deeper in `other` than flat triangles can be out by.
-    fn enters(&self, other: &Placed) -> bool {
+    /// The share of it that lies deeper in `other` than flat triangles can be out by.
+    fn enters(&self, other: &Placed) -> f64 {
         let deep = INTO + self.solid().chord + other.solid().chord;
         let back = other.at.inverse();
-        self.spots().filter(|(at, _)| other.bounds.contains(*at)).any(|(at, _)| {
+        let (mut all, mut within) = (0.0, 0.0);
+        for (at, _) in self.spots() {
+            all += 1.0;
             let p = back.apply(at);
-            other.solid().contains(p) == Some(true) && other.solid().surface_distance(p, deep) >= deep
-        })
+            if other.bounds.contains(at)
+                && other.solid().contains(p) == Some(true)
+                && other.solid().surface_distance(p, deep) >= deep
+            {
+                within += 1.0;
+            }
+        }
+        if all > 0.0 { within / all } else { 0.0 }
     }
 
     /// Its mesh to measure in, in the part's frame, and how far that is from its true surface.
@@ -112,18 +150,19 @@ fn ways_round() -> impl Iterator<Item = DVec3> {
     all.filter_map(DVec3::try_normalize)
 }
 
-/// Whether `own` fills space that is another part's, or shows from no side.
-fn lost(own: &[&Placed], others: &[&Placed]) -> bool {
+/// How `own` lies among `others`.
+fn buried(own: &[&Placed], others: &[&Placed]) -> Buried {
     let round = own.iter().fold(Aabb::EMPTY, |b, p| b.union(&p.bounds));
     let near: Vec<&Placed> = others.iter().copied().filter(|o| o.bounds.intersects(&round)).collect();
     if near.is_empty() {
-        return false;
+        return Buried::default();
     }
-    let inside = |part: &Placed| near.iter().any(|o| part.enters(o) || o.enters(part));
+    let shares = own.iter().flat_map(|part| near.iter().map(move |o| part.enters(o).max(o.enters(part))));
+    let inside = shares.fold(0.0, f64::max);
     let hidden = |from: DVec3, way: DVec3| others.iter().any(|o| o.blocks(from, way));
     let shows =
         |(at, out): (DVec3, DVec3)| std::iter::once(out).chain(ways_round()).any(|way| !hidden(at - out * UNDER, way));
-    own.iter().any(|part| inside(part)) || !own.iter().any(|part| part.spots().any(shows))
+    Buried { inside, hidden: !own.iter().any(|part| part.spots().any(shows)) }
 }
 
 /// How far `b` reaches along `way`.
@@ -164,48 +203,62 @@ impl AssemblyDocument {
             .collect()
     }
 
-    /// Whether what moves with `mover` is lost among the rest of `parts`.
-    fn loses(&self, parts: &[Placed], mover: &OccurrencePath) -> bool {
+    /// How what moves with `mover` lies among the rest of `parts`.
+    fn lies_among(&self, parts: &[Placed], mover: &OccurrencePath) -> Buried {
         let (own, others): (Vec<_>, Vec<_>) = parts.iter().partition(|p| self.table.path(p.row).starts_with(mover));
-        !own.is_empty() && lost(&own, &others)
+        if own.is_empty() { Buried::default() } else { buried(&own, &others) }
     }
 
-    /// `candidate` with each part that its new mate loses brought out again, where the mates
-    /// leave it a way.
-    pub(super) fn within_reach(&mut self, candidate: Assembly) -> Assembly {
+    /// What the last edit of the mates did to keep parts where they can be taken hold of. A mate
+    /// that is shown counts.
+    pub fn reach(&self) -> &Reach {
+        &self.reach
+    }
+
+    /// `candidate`, an edit of the mates that is solved, with each part it buries brought out
+    /// again where the mates leave it a way.
+    pub(super) fn within_reach(&mut self, candidate: Assembly) -> (Assembly, Reach) {
         let parts = self.placed_parts(&candidate);
         let scope = Scope::new(&candidate, &self.table, &self.store);
-        let moved = parts.iter().filter(|p| p.at != self.table.world(p.row));
+        let accepted = self.accepted_worlds();
+        let moved = parts.iter().filter(|p| p.at != accepted[p.row.0 as usize]);
         let movers: BTreeSet<OccurrencePath> = moved.map(|p| scope.mover(&self.table.path(p.row))).collect();
+        let mut reach = Reach::default();
         if movers.is_empty() {
-            return candidate;
+            return (candidate, reach);
         }
         let mut before = None;
-        let mut out = candidate;
+        let (mut out, mut parts) = (candidate, parts);
         for mover in movers {
-            let parts = self.placed_parts(&out);
-            if !self.loses(&parts, &mover) {
+            let now = self.lies_among(&parts, &mover);
+            if now == Buried::default() {
                 continue;
             }
-            // One that was there already was put there.
+            // How it lay before is how it was put there.
             let before = before.get_or_insert_with(|| self.placed_parts(&self.assembly));
-            if self.loses(before, &mover) {
+            let was = self.lies_among(before, &mover);
+            if !now.deeper_than(was) {
                 continue;
             }
-            if let Some(clear) = self.brought_out(&out, &parts, &mover) {
-                out = clear;
+            match self.brought_out(&out, &parts, &mover, was) {
+                Some(clear) => {
+                    out = clear;
+                    parts = self.placed_parts(&out);
+                    reach.cleared.push(mover);
+                }
+                None => reach.stuck.push(mover),
             }
         }
-        out
+        (out, reach)
     }
 
-    /// The ways a part might slide under the mates `candidate` adds: along what they read and
-    /// square to it. The solver says which it may.
-    fn slides(&self, candidate: &Assembly) -> Vec<DVec3> {
+    /// The ways what moves with `mover` might slide under the mates that hold it: along what they
+    /// read and square to it. The solver says which it may.
+    fn slides(&self, candidate: &Assembly, mover: &OccurrencePath) -> Vec<DVec3> {
         let scope = Scope::new(candidate, &self.table, &self.store);
-        let new = candidate.known_mates().filter(|m| !self.assembly.known_mates().any(|old| old.id() == m.id()));
+        let own = candidate.known_mates().filter(|m| m.ends().iter().any(|e| scope.mover(e.path) == *mover));
         let mut ways: Vec<DVec3> = Vec::new();
-        for read in new.flat_map(|m| directions(m, |path| scope.world(path))).chain([DVec3::Z]) {
+        for read in own.flat_map(|m| directions(m, |path| scope.world(path))).chain([DVec3::Z]) {
             let across = [DVec3::X, DVec3::Y, DVec3::Z].into_iter().min_by(|a, b| {
                 let along = |v: &DVec3| v.dot(read).abs();
                 along(a).total_cmp(&along(b))
@@ -222,10 +275,16 @@ impl AssemblyDocument {
 
     /// `from` with what moves with `mover` slid the shortest free way out of the parts that
     /// hide it.
-    fn brought_out(&mut self, from: &Assembly, parts: &[Placed], mover: &OccurrencePath) -> Option<Assembly> {
+    fn brought_out(
+        &mut self,
+        from: &Assembly,
+        parts: &[Placed],
+        mover: &OccurrencePath,
+        was: Buried,
+    ) -> Option<Assembly> {
         let (own, others): (Vec<_>, Vec<_>) = parts.iter().partition(|p| self.table.path(p.row).starts_with(mover));
         let round = own.iter().fold(Aabb::EMPTY, |b, p| b.union(&p.bounds));
-        let ways = self.slides(from).into_iter();
+        let ways = self.slides(from, mover).into_iter();
         let mut ways: Vec<(f64, DVec3)> = ways.filter_map(|w| Some((way_out(round, &others, w)?, w))).collect();
         ways.sort_by(|a, b| a.0.total_cmp(&b.0));
         let (frame, at) = {
@@ -247,7 +306,7 @@ impl AssemblyDocument {
             wish.heading = solved.heading;
             let there = Scope::new(&wish, &self.table, &self.store).world(mover)?;
             let went = there.translation.distance(target.translation) < 1e-6;
-            (went && !self.loses(&self.placed_parts(&wish), mover)).then_some(wish)
+            (went && !self.lies_among(&self.placed_parts(&wish), mover).deeper_than(was)).then_some(wish)
         })
     }
 }

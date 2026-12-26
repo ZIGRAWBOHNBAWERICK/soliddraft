@@ -418,9 +418,20 @@ pub struct Reference {
     pub direction: Option<DVec3>,
     /// A point on it, in the assembly.
     pub at: DVec3,
+    /// A flat face of a part, with its material behind it. A reference plane has none.
+    pub face: bool,
+    /// Whether a round face looks away from its centre, as a shaft's does and a bore's does not.
+    pub outward: Option<bool>,
 }
 
 impl Reference {
+    /// It as `plane` mirrors it.
+    pub fn mirrored(&self, plane: &Reference) -> Reference {
+        let Some(n) = plane.direction else { return *self };
+        let across = |v: DVec3| v - n * (2.0 * v.dot(n));
+        Reference { direction: self.direction.map(across), at: plane.at + across(self.at - plane.at), ..*self }
+    }
+
     /// How far apart the two are now, as a Distance between them measures it: from a flat face
     /// along its normal, or straight between two lines or points. Nothing when they do not lie
     /// so that they have one distance.
@@ -448,11 +459,55 @@ impl Reference {
     }
 }
 
+/// Whether `mate` between these two has two answers, the one the other turned over, or on the
+/// other side: whether the mate reads which way both of them point. A corner points no way, and
+/// a line in a flat face lies in it either way round.
+pub fn flips(mate: PairMate, a: PickKind, b: PickKind) -> bool {
+    use PickKind::{Circle, Plane, Point, Sphere};
+    let flat = [a, b].into_iter().filter(|k| *k == Plane).count();
+    let points = |k: PickKind| !matches!(k, Point | Sphere);
+    match mate {
+        PairMate::Tangent => true,
+        PairMate::Perpendicular => false,
+        _ => points(a) && points(b) && (flat != 1 || a == Circle || b == Circle),
+    }
+}
+
+impl Mate {
+    /// Whether turning its alignment over gives another answer.
+    pub fn flips(&self) -> bool {
+        let (mate, a, b, itself) = match self {
+            Mate::Coincident { a, b, picked, .. } => (PairMate::Coincident, a, b, *picked),
+            Mate::Distance { a, b, picked, .. } => (PairMate::Distance, a, b, *picked),
+            Mate::LimitDistance { a, b, picked, .. } => (PairMate::LimitDistance, a, b, *picked),
+            _ => return self.alignment().is_some(),
+        };
+        // Without its own plane a round edge is a line.
+        let kind = |end| match kind_of(end) {
+            PickKind::Circle if !itself => PickKind::Line,
+            kind => kind,
+        };
+        flips(mate, kind(a), kind(b))
+    }
+}
+
 /// The alignment that turns a part least from where it is. Where neither turns it less the two
-/// faces meet, as two parts put together do.
+/// faces meet, as two parts put together do. What touches a face lies on the outside of it, and
+/// what touches a reference plane stays on the side it is on.
 pub fn nearest_alignment(mate: PairMate, a: &Reference, b: &Reference) -> Alignment {
+    if mate == PairMate::Tangent {
+        let (plane, round) = if a.kind == PickKind::Plane { (a, b) } else { (b, a) };
+        let behind = plane.direction.is_some_and(|n| (round.at - plane.at).dot(n) < -1e-9);
+        // A shaft opposed to the plane is in front of it, and so is a bore aligned with it.
+        let front = if round.outward == Some(false) { Alignment::Aligned } else { Alignment::Opposed };
+        return match (plane.kind == PickKind::Plane && !plane.face, behind, front) {
+            (true, false, front) => front,
+            (true, true, Alignment::Opposed) => Alignment::Aligned,
+            _ => Alignment::Opposed,
+        };
+    }
     match (a.direction, b.direction) {
-        (Some(p), Some(q)) if mate != PairMate::Tangent && p.dot(q) > 1e-6 => Alignment::Aligned,
+        (Some(p), Some(q)) if p.dot(q) > 1e-6 => Alignment::Aligned,
         _ => Alignment::Opposed,
     }
 }
@@ -508,7 +563,16 @@ impl AssemblyDocument {
             Some(at) => world.apply(at),
             None => self.face_plane(selector)?.0,
         };
-        Ok(Reference { kind, direction: direction.map(|d| world.rotate(d)), at })
+        let outward = match &end.support {
+            Some(StoredSupport::Axis { outward, .. } | StoredSupport::Point { outward, .. }) => *outward,
+            Some(StoredSupport::Enclosed { support }) => match support.as_ref() {
+                EnclosedSupport::Axis { outward, .. } | EnclosedSupport::Point { outward, .. } => *outward,
+                EnclosedSupport::Plane { .. } => None,
+            },
+            _ => None,
+        };
+        let face = kind == PickKind::Plane && matches!(end.entity, Entity::Face(_));
+        Ok(Reference { kind, direction: direction.map(|d| world.rotate(d)), at, face, outward })
     }
 }
 
@@ -578,6 +642,8 @@ mod tests {
             kind,
             direction: d.map(DVec3::from_array),
             at: DVec3::from_array(at),
+            face: true,
+            outward: None,
         };
         let top = r(Plane, Some([0.0, 0.0, 1.0]), [0.0, 0.0, 10.0]);
         let under = r(Plane, Some([0.0, 0.0, -1.0]), [5.0, 5.0, 25.0]);
@@ -591,7 +657,13 @@ mod tests {
 
     #[test]
     fn the_alignment_is_the_nearest_turn_and_faces_meet_when_neither_is_nearer() {
-        let r = |kind, d: [f64; 3]| Reference { kind, direction: Some(DVec3::from_array(d)), at: DVec3::ZERO };
+        let r = |kind, d: [f64; 3]| Reference {
+            kind,
+            direction: Some(DVec3::from_array(d)),
+            at: DVec3::ZERO,
+            face: true,
+            outward: Some(true),
+        };
         let up = r(Plane, [0.0, 0.0, 1.0]);
         let near = |b| nearest_alignment(PairMate::Coincident, &up, &b);
         assert_eq!(near(r(Plane, [0.0, 0.6, 0.8])), Alignment::Aligned);
@@ -600,5 +672,56 @@ mod tests {
         let shaft = r(Cylinder, [0.0, 0.0, 1.0]);
         assert_eq!(nearest_alignment(PairMate::Tangent, &up, &shaft), Alignment::Opposed);
         assert_eq!(nearest_alignment(PairMate::Concentric, &shaft, &shaft), Alignment::Aligned);
+
+        // Below a face it is laid on the face; below a reference plane it stays below.
+        let below = Reference { at: -DVec3::Z, ..shaft };
+        let datum = Reference { face: false, ..up };
+        let touch = |plane: &Reference, round: &Reference| {
+            let way = nearest_alignment(PairMate::Tangent, plane, round);
+            assert_eq!(way, nearest_alignment(PairMate::Tangent, round, plane));
+            way
+        };
+        assert_eq!(touch(&up, &below), Alignment::Opposed);
+        assert_eq!((touch(&datum, &shaft), touch(&datum, &below)), (Alignment::Opposed, Alignment::Aligned));
+        let bore = |r: Reference| Reference { outward: Some(false), ..r };
+        assert_eq!(touch(&datum, &bore(shaft)), Alignment::Aligned);
+        assert_eq!(touch(&datum, &bore(below)), Alignment::Opposed);
+
+        // Two faces that are mirror images already are aligned across the plane between them.
+        let right = Reference { at: DVec3::X * 5.0, ..r(Plane, [1.0, 0.0, 0.0]) };
+        let left = Reference { at: DVec3::X * -5.0, ..r(Plane, [-1.0, 0.0, 0.0]) };
+        let middle = Reference { face: false, ..r(Plane, [1.0, 0.0, 0.0]) };
+        assert_eq!(right.mirrored(&middle), left);
+        assert_eq!(nearest_alignment(PairMate::Coincident, &right.mirrored(&middle), &left), Alignment::Aligned);
+    }
+
+    /// Flip is for two that both point somewhere the mate reads.
+    #[test]
+    fn a_mate_flips_only_where_it_has_two_answers() {
+        let has = |mate, a, b| {
+            assert_eq!(flips(mate, a, b), flips(mate, b, a));
+            flips(mate, a, b)
+        };
+        use PairMate::*;
+        for (mate, a, b) in [
+            (Coincident, Plane, Plane),
+            (Coincident, Plane, Circle),
+            (Distance, Plane, Circle),
+            (Concentric, Circle, Cylinder),
+            (Coincident, Line, Line),
+            (Tangent, Plane, Sphere),
+        ] {
+            assert!(has(mate, a, b), "{mate:?} of {a:?} and {b:?}");
+        }
+        for (mate, a, b) in [
+            (Coincident, Plane, Point),
+            (Coincident, Plane, Line),
+            (Distance, Plane, Cylinder),
+            (Concentric, Point, Circle),
+            (Coincident, Point, Point),
+            (Perpendicular, Plane, Plane),
+        ] {
+            assert!(!has(mate, a, b), "{mate:?} of {a:?} and {b:?}");
+        }
     }
 }

@@ -366,6 +366,8 @@ pub struct AssemblyDocument {
     pub(crate) preview: Option<crate::mates::drag::Preview>,
     /// The next mate command is shown and not accepted.
     pub(crate) previewing: bool,
+    /// What the last edit of the mates did with the parts it would have buried.
+    pub(crate) reach: crate::mates::Reach,
     /// True while the exploded view is shown.
     pub(crate) exploded: bool,
     /// True while a simulator's pose is shown ([`AssemblyDocument::show_pose`]).
@@ -552,6 +554,7 @@ impl AssemblyDocument {
             drag: None,
             preview: None,
             previewing: false,
+            reach: Default::default(),
             exploded: false,
             explode_moved: Vec::new(),
             posed: false,

@@ -1,6 +1,43 @@
 //! Why a mate is refused, for the person making it: what is in the way and what to do.
 
-use soliddraft_assembly::{MateRefusal, RefusalCode};
+use soliddraft_assembly::{AssemblyDocument, MateRefusal, OccurrencePath, RefusalCode};
+
+/// What became of the parts the last edit of the mates would have buried in others.
+pub(crate) fn reached(doc: &AssemblyDocument) -> Option<String> {
+    let names = |paths: &[OccurrencePath]| -> Vec<String> {
+        paths.iter().filter_map(|p| doc.table().find(p)).map(|row| doc.label(row)).collect()
+    };
+    let (cleared, stuck) = (names(&doc.reach().cleared), names(&doc.reach().stuck));
+    let mut said = Vec::new();
+    if !cleared.is_empty() {
+        let was = if cleared.len() == 1 { "was" } else { "were" };
+        said.push(format!("{} {was} moved clear of the parts around.", list(&cleared)));
+    }
+    if !stuck.is_empty() {
+        let is = if stuck.len() == 1 { "is" } else { "are" };
+        said.push(format!("{} {is} inside another part, and the mates leave no way out.", list(&stuck)));
+    }
+    (!said.is_empty()).then(|| said.join(" "))
+}
+
+/// `refusal` of a change to mates that are there already, such as another value or a flip.
+pub(crate) fn unchanged(refusal: &MateRefusal) -> String {
+    use RefusalCode as C;
+    match refusal.code {
+        C::OverConstrained | C::Uncertified | C::UncertainRank | C::UnsupportedMotion | C::TooLarge => {
+            match &refusal.mates[..] {
+                [] => "The mates cannot all hold with this change, so nothing changed.".into(),
+                [one] => format!("{one} cannot hold with this change, so nothing changed."),
+                many => format!("{} cannot all hold with this change, so nothing changed.", list(many)),
+            }
+        }
+        C::UnsupportedPlacement => "One of these parts stands at an angle this mate cannot hold yet.".into(),
+        C::DanglingReference | C::NoSuchFace | C::AmbiguousReference => {
+            "A mate has lost its face, so the mates cannot be worked out. Give it another face or delete it.".into()
+        }
+        _ => refused(refusal, refusal.mates.first().map_or("", String::as_str), false),
+    }
+}
 
 /// `refusal` of the mate that would be called `name`, of a type that `flips` or not.
 pub(crate) fn refused(refusal: &MateRefusal, name: &str, flips: bool) -> String {
@@ -44,8 +81,9 @@ pub(crate) fn unusable(refusal: Option<&MateRefusal>) -> String {
 }
 
 /// "A", "A and B" or "A, B and C".
-fn list(names: &[&str]) -> String {
-    match names {
+fn list<S: AsRef<str>>(names: &[S]) -> String {
+    let names: Vec<&str> = names.iter().map(AsRef::as_ref).collect();
+    match &names[..] {
         [] => String::new(),
         [one] => (*one).to_owned(),
         [first @ .., last] => format!("{} and {last}", first.join(", ")),

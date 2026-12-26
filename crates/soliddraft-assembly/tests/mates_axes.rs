@@ -636,6 +636,85 @@ fn a_part_a_mate_would_sink_into_another_is_brought_out() {
     close(r.placement(b).translation, [10.0, 5.0, 2.0]);
 }
 
+/// Where a part ends up hidden or inside another is compared with where it was, for a mate that
+/// is there already as for a new one, and what was done about it is told.
+#[test]
+fn every_mate_edit_keeps_parts_where_they_can_be_taken_hold_of() {
+    let small = |path: &Path| new_block(path, 6.0, 6.0, 4.0);
+    // It laps the block by a millimetre before the mate would put it right inside.
+    let mut r = rig("lapping", new_block_with_bore, small);
+    let b = r.b;
+    r.doc.move_to(&[(b.into(), Placement::translation(DVec3::new(-22.0, 0.0, 3.0)))]).unwrap();
+    let (side, own) = (on_side(&r), picked(b, r.pb.plane([1.0, 0.0, 0.0])));
+    r.doc.mate_distance("D", &side, &own, "-30 mm", Alignment::Aligned, false).unwrap();
+    assert_eq!(r.doc.reach().cleared, [b.into()]);
+    let clear = |p: Placement| p.translation.z >= 10.0 || p.translation.z <= -4.0 || p.translation.y.abs() >= 18.0;
+    assert!(clear(r.placement(b)), "{:?}", r.placement(b));
+
+    // A mate that is there already, given a value that would bury the part again.
+    r.doc.edit_mates(&[("D".into(), MateEdit::Distance("0 mm".into()))]).unwrap();
+    r.doc.move_to(&[(b.into(), Placement::translation(DVec3::new(17.0, 0.0, 12.0)))]).unwrap();
+    assert!(r.doc.reach().cleared.is_empty());
+    let top = picked(r.a, r.pa.plane([0.0, 0.0, 1.0]));
+    let under = picked(b, r.pb.plane([0.0, 0.0, -1.0]));
+    r.doc.mate_distance("H", &top, &under, "2 mm", Alignment::Opposed, false).unwrap();
+    assert_eq!(r.placement(b).translation.z, 12.0);
+    r.doc.edit_mates(&[("H".into(), MateEdit::Distance("-7 mm".into()))]).unwrap();
+    assert_eq!((r.doc.reach().cleared.len(), r.placement(b).translation.z), (1, 3.0));
+    assert!(clear(r.placement(b)), "{:?}", r.placement(b));
+
+    // Where the mates leave it no way out it stays, and that is told.
+    let (corner, own) =
+        (picked_vertex(r.a, r.pa.vertex([-20.0, -15.0, 0.0])), picked_vertex(b, r.pb.vertex([-3.0, -3.0, 0.0])));
+    r.doc.delete_mate("D").unwrap();
+    r.doc.delete_mate("H").unwrap();
+    r.doc.move_to(&[(b.into(), Placement::translation(DVec3::new(60.0, 0.0, 0.0)))]).unwrap();
+    r.doc.mate_coincident("P", &corner, &own, Alignment::Aligned, false).unwrap();
+    close(r.placement(b).translation, [-17.0, -12.0, 0.0]);
+    assert_eq!((r.doc.reach().stuck.clone(), r.doc.reach().cleared.len()), (vec![b.into()], 0));
+}
+
+/// While a mate is shown and not accepted, everything that writes, checks or lists the assembly
+/// has the parts where they are accepted.
+#[test]
+fn a_shown_mate_is_in_no_file_check_or_list() {
+    let mut r = shaft_rig("shown-nowhere");
+    let (bore, shaft, b) = (r.bore(), r.shaft(), r.b);
+    let source = KernelSource::new(kernel());
+    let told = |doc: &mut AssemblyDocument| {
+        let step = String::from_utf8(soliddraft_assembly::write_step(doc, &source).unwrap().bytes).unwrap();
+        let step: Vec<String> = step.lines().filter(|l| !l.starts_with("FILE_NAME")).map(str::to_owned).collect();
+        let clash = doc.check_interference(&Default::default()).unwrap();
+        let rows: Vec<_> = (1..doc.table().len() as u32).map(soliddraft_assembly::OccurrenceIndex).collect();
+        let placed: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                let bounds = doc.placed_bounds(*row);
+                (doc.placed_local(*row), doc.placed_world(*row), bounds.min, bounds.max)
+            })
+            .collect();
+        (step, format!("{:?}", clash.results), placed)
+    };
+    let before = told(&mut r.doc);
+    r.doc.preview(|d| d.mate_concentric("C", &bore, &shaft, Alignment::Aligned, false, false)).unwrap();
+    let row = r.doc.table().find(&b.into()).unwrap();
+    assert_ne!(r.doc.table().local(row), r.doc.placed_local(row), "the view has it elsewhere");
+    assert_eq!(told(&mut r.doc), before);
+    r.doc.accept_preview().unwrap();
+    assert_ne!(told(&mut r.doc).0, before.0);
+}
+
+/// Two parts that are fixed cannot be brought together, and that is what is said.
+#[test]
+fn a_mate_between_two_fixed_parts_says_they_are_fixed() {
+    let mut r = shaft_rig("fixed");
+    r.doc.set_fixed(&[r.a, r.b], true).unwrap();
+    let (bore, shaft) = (r.bore(), r.shaft());
+    let refused = r.doc.mate_concentric("C", &bore, &shaft, Alignment::Aligned, false, false).unwrap_err();
+    assert_eq!(refused.code, RefusalCode::BothFixed);
+    assert!(refused.message.contains("both fixed"), "{refused}");
+}
+
 /// A round edge put on a flat face lies in it all round, and a distance from one is measured
 /// to the edge's own plane, whichever was picked first. SolidWorks lists Coincident for a
 /// circular edge and a plane, and reads it so.

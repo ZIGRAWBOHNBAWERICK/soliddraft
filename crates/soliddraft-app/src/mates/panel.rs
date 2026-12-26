@@ -14,7 +14,7 @@ use crate::state::{AppState, NoteKind};
 use crate::theme;
 use soliddraft_assembly::{
     Alignment, AssemblyDocument, ComponentId, EndpointSelector, MateEdit, MateId, MateRefusal, OccurrencePath,
-    PairMate, Reference, RefusalCode, SlotInput, WidthInput, mates_for, nearest_alignment,
+    PairMate, Reference, RefusalCode, SlotInput, WidthInput, flips, mates_for, nearest_alignment,
 };
 use soliddraft_model::DatumPlane;
 use std::collections::BTreeMap;
@@ -186,6 +186,8 @@ pub struct Draft {
     pub family: Family,
     /// The user chose the type; otherwise the picks do.
     pub by_hand: bool,
+    /// The user typed the distance; otherwise it is what the picks are apart.
+    typed: bool,
     /// What the view shows of this mate before OK, or why it cannot.
     tried: Option<Tried>,
     pub joint_a: String,
@@ -248,6 +250,7 @@ impl Default for Draft {
             d: None,
             family: Family::Coincident,
             by_hand: false,
+            typed: false,
             tried: None,
             joint_a: String::new(),
             joint_b: String::new(),
@@ -305,20 +308,33 @@ impl Draft {
         [&self.a, &self.b, &self.c, &self.d].into_iter().flatten()
     }
 
-    /// Lets go of every pick, and of the type that was chosen for them.
+    /// Lets go of every pick, and of the type and settings that were chosen for them. What the
+    /// panel holds for the whole assembly stays.
     pub(crate) fn release_picks(&mut self) {
-        self.slots().into_iter().for_each(|s| *s = None);
-        self.by_hand = false;
-        self.family = Family::Coincident;
-        (self.error, self.conflict) = (None, None);
+        let old = std::mem::take(self);
+        *self = Draft {
+            open: old.open,
+            tried: old.tried,
+            value_name: old.value_name,
+            value_expression: old.value_expression,
+            controller_mates: old.controller_mates,
+            position: old.position,
+            controller_values: old.controller_values,
+            ..Draft::default()
+        };
+    }
+
+    /// How many picks the type reads.
+    fn wanted(&self) -> usize {
+        // A path can also be told which way its part faces along it.
+        if self.family == Family::Path { 4 } else { self.family.picks() }
     }
 
     /// Takes `pick`. What is held already is let go of again; another face of a part that has
     /// one takes its place, since a mate is between two parts; and with every place taken the
     /// last one changes.
     fn hold(&mut self, pick: MatePick) {
-        // A path can also be told which way its part faces along it.
-        let wanted = if self.family == Family::Path { 4 } else { self.family.picks() };
+        let wanted = self.wanted();
         let mut held: Vec<MatePick> = self.slots().into_iter().filter_map(Option::take).collect();
         let same = |p: &MatePick| p.path == pick.path && p.face == pick.face;
         if let Some(i) = held.iter().position(same) {
@@ -362,16 +378,33 @@ impl Draft {
         self.alignment = match (self.family, c) {
             // A tab's first face turns to the groove's first.
             (Family::Width, Some(tab)) => nearest(&a, &tab),
+            // The second is held to the first's mirror image, not to the first.
+            (Family::Symmetric, Some(plane)) => nearest(&a.mirrored(&plane), &b),
             _ => nearest(&a, &b),
         };
         if let (Family::Hinge, Some(c), Some(d)) = (self.family, c, d) {
             self.plane_alignment = nearest(&c, &d);
         }
-        // A distance starts as it is, so choosing it moves nothing.
+        // A distance starts as it is, so choosing it moves nothing. One that was typed stays.
         if self.family == Family::Distance
+            && !self.typed
             && let Some(now) = a.apart(&b)
         {
             self.distance = format!("{} mm", crate::document::fmt_mm(now));
+        }
+    }
+
+    /// Whether the mate has another answer, the part turned the other way round.
+    fn flips(&self) -> bool {
+        if !self.family.has_alignment() || self.missing().is_some() {
+            return false;
+        }
+        let (Some(a), Some(b)) = (&self.a, &self.b) else { return false };
+        let (Some(a), Some(b)) = (a.reference, b.reference) else { return false };
+        match mates_for(a.kind, b.kind).into_iter().find(|m| Family::of(*m) == self.family) {
+            Some(mate) => flips(mate, a.kind, b.kind),
+            None if self.family == Family::Symmetric => a.direction.is_some() && b.direction.is_some(),
+            None => true,
         }
     }
 
@@ -463,30 +496,40 @@ pub(crate) fn report(state: &mut AppState, done: Result<(), MateRefusal>, said: 
         Ok(()) => {
             state.assembly.mate.error = None;
             state.assembly.mate.conflict = None;
-            state.note(said.to_owned(), NoteKind::Ok);
+            let reached = state.assembly.session.as_ref().and_then(|s| words::reached(&s.doc));
+            state.note(reached.map_or_else(|| said.to_owned(), |r| format!("{said}. {r}")), NoteKind::Ok);
         }
         Err(r) => {
-            let d = &state.assembly.mate;
-            let flips = d.family.has_alignment();
-            let name = d.tried.as_ref().map_or("", |t| &t.name);
-            let why = words::refused(&r, name, flips);
-            state.assembly.mate.error = Some(why.clone());
-            state.note(why, NoteKind::Error);
-            state.assembly.mate.conflict = (!r.mates.is_empty() || !r.free.is_empty()).then_some(r);
+            let why = words::unchanged(&r);
+            refuse(state, r, why);
         }
     }
+}
+
+/// Says `why` a command was refused, and lists the mates it names.
+fn refuse(state: &mut AppState, r: MateRefusal, why: String) {
+    state.assembly.mate.error = Some(why.clone());
+    state.note(why, NoteKind::Error);
+    state.assembly.mate.conflict = (!r.mates.is_empty() || !r.free.is_empty()).then_some(r);
 }
 
 fn pick(state: &mut AppState, path: OccurrencePath, name: &str) {
-    match MatePick::face(path, name) {
-        Some(pick) => take(state, vec![pick]),
-        None => state.assembly.mate.error = Some("This face has no lasting name, so no mate can follow it.".into()),
-    }
+    take(state, MatePick::face(path, name).into_iter().collect());
 }
 
-/// Holds the first of `offered` that a mate can use.
+/// Holds the first of `offered` that a mate can use. Nothing is offered for a click on what no
+/// mate could find again.
 fn take(state: &mut AppState, offered: Vec<MatePick>) {
     let Some(s) = state.assembly.session.as_mut() else { return };
+    if offered.is_empty() {
+        state.assembly.mate.error =
+            Some("This face could not be found again after a change to its part, so it cannot be mated.".into());
+        return;
+    }
+    // What is held may have moved since it was picked.
+    for held in state.assembly.mate.slots().into_iter().flatten() {
+        held.reference = s.doc.pick_reference(&held.selector()).ok().or(held.reference);
+    }
     let mut refused = None;
     let found = offered.into_iter().find_map(|mut pick| match s.doc.pick_reference(&pick.selector()) {
         Ok(reference) => {
@@ -546,16 +589,18 @@ fn work_out(state: &mut AppState, named: bool) {
     if s.doc.previewed() {
         s.doc.cancel_drag();
     }
-    if d.tried.take().is_some_and(|t| t.refused.is_some()) {
+    if d.tried.take().is_some() {
         (d.error, d.conflict) = (None, None);
     }
     let Some(asks) = asks else { return };
     let refused = s.doc.preview(|doc| make(doc, d, &name)).err();
     if let Some(r) = &refused {
-        d.error = Some(words::refused(r, &name, d.family.has_alignment()));
+        d.error = Some(words::refused(r, &name, d.flips()));
         d.conflict = (!r.mates.is_empty() || !r.free.is_empty()).then(|| r.clone());
     } else {
-        (d.error, d.conflict) = (None, None);
+        // A part that ends up where it cannot be taken hold of is said before OK.
+        let stuck = !s.doc.reach().stuck.is_empty();
+        (d.error, d.conflict) = (words::reached(&s.doc).filter(|_| stuck), None);
     }
     d.tried = Some(Tried { asks, name, refused });
 }
@@ -667,14 +712,17 @@ fn add(state: &mut AppState) {
     let Some(tried) = &state.assembly.mate.tried else { return };
     let (name, refused) = (tried.name.clone(), tried.refused.clone());
     let Some(s) = state.assembly.session.as_mut() else { return };
-    let done = refused.map_or_else(|| s.doc.accept_preview(), Err);
-    let kept = done.is_ok();
-    report(state, done, &format!("{name} added"));
-    if kept {
-        let d = &mut state.assembly.mate;
-        d.release_picks();
-        d.tried = None;
-        d.name.clear();
+    match refused.map_or_else(|| s.doc.accept_preview(), Err) {
+        Ok(()) => {
+            report(state, Ok(()), &format!("{name} added"));
+            let d = &mut state.assembly.mate;
+            d.release_picks();
+            d.tried = None;
+        }
+        Err(r) => {
+            let why = words::refused(&r, &name, state.assembly.mate.flips());
+            refuse(state, r, why);
+        }
     }
 }
 
@@ -812,6 +860,7 @@ fn headline(r: &MateRefusal) -> &'static str {
         C::UnsupportedPlacement => "A part is turned off the quarter turns",
         C::UnsupportedPlane | C::NotParallel => "This mate does not support this face",
         C::UnsupportedReference => "This mate does not support this axis, point, profile or slot",
+        C::BothFixed => "These parts are all fixed",
         _ => "Refused",
     }
 }
@@ -846,9 +895,21 @@ fn labelled(ui: &mut egui::Ui, value: &mut String, hint: &str, name: &'static st
 fn choose_family(draft: &mut Draft, family: Family) {
     draft.family = family;
     draft.by_hand = true;
-    // A groove's two faces are on one part, so picks on two parts are no start for it.
-    if family == Family::Width && draft.a.as_ref().zip(draft.b.as_ref()).is_some_and(|(a, b)| a.path != b.path) {
-        draft.b = None;
+    (draft.typed, draft.distance) = (false, "0 mm".into());
+    // Only what the type reads stays held: a mate of two picks is between two parts, and a
+    // groove's two faces are on one.
+    let wanted = draft.wanted();
+    let mut held: Vec<MatePick> = draft.slots().into_iter().filter_map(Option::take).collect();
+    let first = held.first().map(|p| p.path.clone());
+    let mut at = 0;
+    held.retain(|p| {
+        at += 1;
+        let same = first.as_ref() == Some(&p.path);
+        at == 1 || !((wanted == 2 && same) || (family == Family::Width && at == 2 && !same))
+    });
+    held.truncate(wanted);
+    for (slot, pick) in draft.slots().into_iter().zip(held) {
+        *slot = Some(pick);
     }
     draft.follow_picks();
     if family == Family::Angle {
@@ -953,7 +1014,7 @@ pub fn show_suite(ui: &mut egui::Ui, state: &mut AppState) {
     }
     let draft = &state.assembly.mate;
     // What is picked stays in sight: it takes what room the others leave, down to its bare words.
-    let flips = draft.family.has_alignment() && draft.missing().is_none();
+    let flips = draft.flips();
     let valued = matches!(draft.family, Family::Distance | Family::ProfileCenter | Family::Angle);
     let others = 190.0 + if flips { 70.0 } else { 0.0 } + if valued { 158.0 } else { 0.0 };
     let picks = (ui.available_width() - 408.0 - others).clamp(170.0, 380.0);
@@ -1008,6 +1069,7 @@ pub fn show_suite(ui: &mut egui::Ui, state: &mut AppState) {
                     #[cfg(target_arch = "wasm32")]
                     crate::web::show_control("Mate value", response.rect);
                     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Mate value"));
+                    draft.typed |= response.changed();
                     // Enter in the field is Enter in the form.
                     entered |= response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 }
@@ -1418,7 +1480,8 @@ fn conflicts(ui: &mut egui::Ui, c: &MateRefusal, mates: &serde_json::Value, acti
             if own && ui.button(format!("Delete {name}")).clicked() {
                 actions.push(MateAction::Delete(name.clone()));
             }
-            let flip = match row.and_then(|m| m["alignment"].as_str()) {
+            let flips = row.is_some_and(|m| m["flips"] != false);
+            let flip = match row.filter(|_| flips).and_then(|m| m["alignment"].as_str()) {
                 Some("aligned") => Some(Alignment::Opposed),
                 Some("opposed") => Some(Alignment::Aligned),
                 _ => None,

@@ -44,7 +44,7 @@ impl AssemblyDocument {
         let few = |p: &Placed| p.deep().is_some_and(|s| s.count() <= THIN_TRIANGLES);
         let mut finer = |(entry, placed): (&Entry, &Placed)| {
             let mesh = self.certified_mesh(&placed.source, THIN_CHORD_MM).ok()??;
-            Some(mesh.solid().placed(&self.table.world(entry.row)))
+            Some(mesh.solid().placed(&self.placed_world(entry.row)))
         };
         let fine = if thin && few(a.1) && few(b.1) { finer(a).zip(finer(b)) } else { None };
         match &fine {
@@ -68,7 +68,7 @@ impl AssemblyDocument {
                 let body = part.body().ok_or_else(|| unavailable(KernelError::Unavailable(String::new())))?;
                 let kernel = part.kernel().clone();
                 drop(part);
-                let at = self.table.world(entry.row);
+                let at = self.placed_world(entry.row);
                 Ok::<_, BodyQueryRefusal>((
                     kernel,
                     PlacedBody { body, translation: at.translation.to_array(), rotation: at.rotation.to_array() },

@@ -142,7 +142,10 @@ pub(in crate::mates) fn native_constraint(
     {
         return Err(MateRefusal {
             mates: vec![mate.clone()],
-            ..MateRefusal::new(RefusalCode::InvalidValue, "point-point and axis-axis distances are nonnegative")
+            ..MateRefusal::new(
+                RefusalCode::InvalidValue,
+                "a distance between two points or two centre lines cannot be less than zero",
+            )
         });
     }
     if let Rule::Tangent { sign } = rule
@@ -158,7 +161,7 @@ pub(in crate::mates) fn native_constraint(
                     mates: vec![mate.clone()],
                     ..MateRefusal::new(
                         RefusalCode::UnsupportedReference,
-                        "internal Tangent requires radii known to differ; use Concentric for equal radii",
+                        "both faces are the same size, so one fits the other all round; use Concentric",
                     )
                 });
             }
@@ -172,7 +175,7 @@ pub(in crate::mates) fn native_constraint(
                     mates: vec![mate.clone()],
                     ..MateRefusal::new(
                         RefusalCode::InvalidValue,
-                        "signed angular limits must be ordered within [-180,180]",
+                        "an angle is from -180 to 180 degrees, and the least is not more than the greatest",
                     )
                 });
             }
@@ -184,7 +187,7 @@ pub(in crate::mates) fn native_constraint(
             {
                 return Err(MateRefusal::new(
                     RefusalCode::InvalidValue,
-                    "hinge stops must be ordered within [-180,180]",
+                    "a stop is from -180 to 180 degrees, and the least is not more than the greatest",
                 ));
             }
             true
@@ -195,7 +198,7 @@ pub(in crate::mates) fn native_constraint(
                     mates: vec![mate.clone()],
                     ..MateRefusal::new(
                         RefusalCode::UnsupportedReference,
-                        "Width between nonparallel faces supports Centered for now",
+                        "the faces of this groove or tab are not parallel, so the tab can only be centred",
                     )
                 });
             }
@@ -217,7 +220,15 @@ pub(in crate::mates) fn native_constraint(
         _ => true,
     };
     if !fits {
-        return Err(crate::mates::fit::refusal(&mate, rule));
+        // The kinds are right, so what is wrong is which parts they are on.
+        let on = match rule {
+            Rule::Width { .. } => "the groove's two faces are on one part and the tab's two on another",
+            _ => "it is between two different parts",
+        };
+        return Err(MateRefusal {
+            mates: vec![mate.clone()],
+            ..MateRefusal::new(RefusalCode::UnsupportedReference, format!("{mate}: {on}"))
+        });
     }
     Ok(vec![Constraint::Motion { mate, relation: Box::new(Relation::Native { reads, rule: Box::new(rule.clone()) }) }])
 }

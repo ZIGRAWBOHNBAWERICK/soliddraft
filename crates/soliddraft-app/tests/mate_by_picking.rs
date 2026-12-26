@@ -316,6 +316,56 @@ fn the_picks_offer_what_fits_and_cancel_puts_everything_back() {
     b.frame("6-round-edge-on-a-face");
     b.button("Cancel");
     assert_eq!(b.accepted(), start);
+
+    // The rim of the bore, picked from above, on the cover's top: the cover stays level.
+    b.button("Mate");
+    b.pick([0.0, -10.0, 50.0]);
+    b.pick([75.0, -12.0, 8.0]);
+    assert_eq!((b.kinds(), b.mate().family), (vec![PickKind::Circle, PickKind::Plane], Family::Coincident));
+    assert!(b.session().doc.previewed(), "{:?}", b.mate().error);
+    let level = (cover(&b) * glam::DVec3::Z).z;
+    assert!((level.abs() - 1.0).abs() < 1e-12, "the cover is not tipped: {:?}", cover(&b));
+    b.frame("7-bore-rim-on-a-face");
+    b.button("Cancel");
+    assert_eq!(b.accepted(), start);
+}
+
+/// Settings of one mate do not reach the next, a typed distance stays when a pick changes, Flip
+/// is there only where it does something, and a type keeps the picks it can read.
+#[test]
+fn each_mate_starts_afresh_and_keeps_what_was_typed() {
+    let mut b = bench("mate-by-picking-settings", vec2(1280.0, 720.0), theme::Mode::Light);
+    let has_flip = |b: &Bench| b.app.query_by_role_and_label(egui::accesskit::Role::Button, "Flip").is_some();
+    b.button("Mate");
+    b.pick([0.0, -10.0, 50.0]);
+    b.pick([90.0, -5.0, 8.0]);
+    assert!(has_flip(&b));
+    b.app.state_mut().state.assembly.mate.lock_rotation = true;
+    b.app.run_steps(4);
+    b.button("OK");
+    assert!(b.kinds().is_empty() && !b.mate().lock_rotation && b.mate().distance == "0 mm");
+    b.button("Cancel");
+    b.app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Undo));
+    b.app.run_steps(12);
+
+    // A corner points no way, so there is nothing to flip.
+    b.button("Mate");
+    b.pick([-15.0, -12.0, 50.0]);
+    b.pick([60.0, -20.0, 8.0]);
+    assert_eq!(b.kinds(), [PickKind::Plane, PickKind::Point]);
+    assert!(!has_flip(&b));
+    // A distance that is typed is not measured over when the second pick changes.
+    let list = b.app.get_by_value("Coincident").rect().center();
+    b.press(list);
+    b.button("Distance");
+    let value = b.app.get_by_label("Mate value").rect().center();
+    b.press(value);
+    b.app.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    b.app.get_by_label("Mate value").type_text("12 mm");
+    b.app.run_steps(6);
+    b.pick([75.0, -12.0, 8.0]);
+    assert_eq!((b.kinds(), b.mate().distance.as_str()), (vec![PickKind::Plane; 2], "12 mm"));
+    b.button("Cancel");
 }
 
 /// A pair that cannot be solved is said before OK, in plain words, and changes nothing.

@@ -16,6 +16,7 @@ use crate::document::{AssemblyDocument, EditError, Edited, key_of};
 use crate::mates::bodies::{End, Gathered, Problem, Rule, Scope, Ties, same};
 use crate::mates::fit::{self, Form};
 use crate::mates::motion::{self, DistanceEntity, Groups, Heading, Mated, Relation, Went};
+use crate::mates::reach::Reach;
 use crate::mates::reference::{Shape, ShapeKind};
 use crate::mates::solver::{
     self, Along, Body, Constraint, FreeMotion, LocalAxis, LocalPlane, LocalPoint, LocalSlot, Mirrored, Slide,
@@ -660,7 +661,8 @@ impl AssemblyDocument {
         let out = edit(self, &mut candidate)?;
         self.check_apart(&candidate)?;
         let accepted = self.assembly.clone();
-        let solved = self.solve_change(&accepted, &candidate)?;
+        self.reach = Default::default();
+        let solved = self.solve_change(&accepted, &candidate).map_err(|r| self.both_fixed(&candidate).unwrap_or(r))?;
         if strict && solved.status.remaining_dof > 0 {
             let free: Vec<String> = solved.status.free.iter().map(solver::describe).collect();
             return Err(MateRefusal {
@@ -682,6 +684,10 @@ impl AssemblyDocument {
         let kept = crate::mates::bodies::locals(&Scope::new(&candidate, &self.table, &self.store), &solved.placements);
         crate::mates::bodies::keep(&mut candidate, kept);
         candidate.heading = solved.heading;
+        let mut reach = Reach::default();
+        if (&candidate.mates, &candidate.values) != (&accepted.mates, &accepted.values) {
+            (candidate, reach) = self.within_reach(candidate);
+        }
         self.refresh_mechanical(&mut candidate, None)?;
         let mut status = solved.status;
         if !status.bounded.is_empty() {
@@ -693,7 +699,27 @@ impl AssemblyDocument {
         } else if candidate != self.assembly && !self.publish(label, candidate)? {
             self.solver_status = Some(status);
         }
+        self.reach = reach;
         Ok(out)
+    }
+
+    /// The refusal of a mate `truth` adds or changes between parts that are all fixed: neither
+    /// can move, whatever else is chosen.
+    fn both_fixed(&self, truth: &Assembly) -> Option<MateRefusal> {
+        let scope = Scope::new(truth, &self.table, &self.store);
+        let mut new = truth.known_mates().filter(|m| !self.assembly.known_mates().any(|old| old == *m));
+        new.find_map(|mate| {
+            let movers: BTreeSet<OccurrencePath> = mate.ends().iter().map(|e| scope.mover(e.path)).collect();
+            if movers.len() < 2 || !movers.iter().all(|m| scope.fixed(m)) {
+                return None;
+            }
+            let names: Vec<String> = movers.iter().map(|m| scope.name_of(m)).collect();
+            let message = match &names[..] {
+                [a, b] => format!("{a} and {b} are both fixed, so neither can move; float one of them first"),
+                all => format!("{} are all fixed, so none can move; float one of them first", all.join(", ")),
+            };
+            Some(named(MateRefusal::new(RefusalCode::BothFixed, message), mate.name()))
+        })
     }
 
     /// Refuses a mate `truth` adds between parts of one rigid sub-assembly: nothing in it
@@ -1447,7 +1473,9 @@ impl AssemblyDocument {
             };
             let axes = axis(&a) && axis(&b);
             if lock_rotation && !axes {
-                return Err(MateRefusal::invalid("Lock rotation holds the turn between two axes"));
+                return Err(MateRefusal::invalid(
+                    "Lock rotation takes two round faces or straight edges, not a ball or a corner",
+                ));
             }
             let id = MateId(truth.take_id());
             let alignment = axes.then_some(alignment);
@@ -2927,7 +2955,7 @@ fn constraint(mate: String, reads: Vec<Read>, rule: &Rule) -> Result<Vec<Constra
                     if *d < 0.0 {
                         return Err(named(
                             RefusalCode::InvalidValue,
-                            "a point-point or axis-axis distance is nonnegative",
+                            "a distance between two points or two centre lines cannot be less than zero",
                         ));
                     }
                     let end = |l| match l {
@@ -2997,7 +3025,9 @@ fn constraint(mate: String, reads: Vec<Read>, rule: &Rule) -> Result<Vec<Constra
             };
             if let Some(turn) = lock {
                 if !matches!(out[0], Constraint::Axes { .. }) {
-                    return Err(MateRefusal::invalid(format!("{mate}: Lock rotation holds the turn between two axes")));
+                    return Err(MateRefusal::invalid(format!(
+                        "{mate}: Lock rotation takes two round faces or straight edges, not a ball or a corner"
+                    )));
                 }
                 out.push(Constraint::Turn { mate, a, b, relative: turn.rotation()? });
             }
@@ -3036,9 +3066,8 @@ fn constraint(mate: String, reads: Vec<Read>, rule: &Rule) -> Result<Vec<Constra
             let Some(Radius { value, outward: Some(outward) }) = second.radius else {
                 return Err(unfit());
             };
-            let r = value.map_err(|squared| {
-                unsupported(&format!("its radius is not rational: the radius squared is {}", solver::text(&squared)))
-            })?;
+            let r =
+                value.map_err(|_| unsupported("the size of this round face is not known well enough to touch it"))?;
             // The axis or centre sits one radius in front of the plane, or behind it: in
             // front when a shaft's outward side meets the plane's opposed, or a bore's
             // aligned.
@@ -3301,7 +3330,7 @@ mod tests {
         let reads = vec![plane([0, 0, 1], 10), shaft(q(2, 1), Some(true))];
         let refused = constraint("T".into(), reads, &Rule::Tangent { sign: -1 }).unwrap_err();
         assert_eq!((refused.code, refused.mates.clone()), (RefusalCode::UnsupportedReference, vec!["T".to_owned()]));
-        assert!(refused.message.contains("radius squared is 2"), "{}", refused.message);
+        assert!(refused.message.contains("size of this round face"), "{}", refused.message);
         let reads = vec![plane([0, 0, 1], 10), shaft(q(16, 1), None)];
         let refused = constraint("T".into(), reads, &Rule::Tangent { sign: -1 }).unwrap_err();
         assert_eq!(refused.code, RefusalCode::UnsupportedReference);

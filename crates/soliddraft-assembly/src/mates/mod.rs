@@ -50,8 +50,9 @@ use crate::placement::Placement;
 
 pub use command::{MateEdit, PathOptions, PlaneMeasurement, ProofIdentity, SlotInput, WidthInput};
 pub use controller::{ControllerPosition, controller_values};
-pub use fit::{PairMate, PickKind, Reference, mates_for, nearest_alignment};
+pub use fit::{PairMate, PickKind, Reference, flips, mates_for, nearest_alignment};
 pub use motion::BoundedProof;
+pub use reach::Reach;
 pub use reference::{EndpointSelector, FaceSelector, GeneratorChoice, PlaneProof, SupportProof};
 pub use solver::{FreeMotion, SolverState, SolverStatus};
 
@@ -1369,6 +1370,8 @@ pub enum RefusalCode {
     Invalid,
     /// More components tied together than this solver takes.
     TooLarge,
+    /// Every part the mate is between is fixed, so none can move.
+    BothFixed,
 }
 
 impl RefusalCode {
@@ -1397,6 +1400,7 @@ impl RefusalCode {
             RefusalCode::InvalidValue => "invalid_value",
             RefusalCode::Invalid => "invalid",
             RefusalCode::TooLarge => "too_large",
+            RefusalCode::BothFixed => "both_fixed",
         }
     }
 }

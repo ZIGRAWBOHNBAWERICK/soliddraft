@@ -105,7 +105,7 @@ for a curved face.
 
 For nonparallel Width, Centered aligns the selected pairs' bisector planes and puts them on
 one plane. The other modes return `unsupported_reference` with the message
-"Width between nonparallel faces supports Centered for now". Free, angular Dimension and
+"the faces of this groove or tab are not parallel, so the tab can only be centred". Free, angular Dimension and
 Percent for nonparallel selections are follow-up work. Parallel Width keeps Free, Centered,
 Dimension and Percent unchanged for its existing rational local supports. Width selected
 from enclosed native supports currently accepts Centered only, including parallel pairs.
@@ -775,6 +775,7 @@ the redo stack. Refusals are JSON: `refused` holds the code, with `message`, `ma
 | `already_driven` | A second driver, without `replace` |
 | `unit_mismatch`, `value_cycle`, `invalid_value` | The expression cannot be used, a percentage is outside 0 to 100, a coupler's ratio is not positive, or a limit's least distance passes its greatest |
 | `too_large` | Turns that take too long to decide |
+| `both_fixed` | Every part the mate is between is fixed, so none can move |
 | `invalid` | A request that names nothing usable, such as a distance edit of a mate without one, or Lock rotation on a polygon's Profile Center |
 
 ## The Mate panel
@@ -803,12 +804,22 @@ that OK stands for on a copy of the truth and draws the parts where it puts them
 `accept_preview` publishes that copy as one undo step. Every other edit, Cancel and Escape put
 the accepted placements back exactly. A pair that cannot be solved says why at once and draws
 nothing. The alignment starts as the one that turns the part least, and as faces meeting where
-neither turns it less; Flip changes it. A Distance starts at what it is now.
+neither turns it less; Symmetric compares with the mirror image, and a Tangent to a reference plane
+keeps the part on its side. Flip is there where the mate reads which way both picks point, so not
+for a corner, nor for a line in a plane. A Distance starts at what it is now, unless one was typed.
+OK and Clear put the settings back, so none reaches the next mate.
 
-A mate can put a part inside another one. `mates/reach.rs` looks at each part a preview moves:
-when it newly lies deeper in another part than its display mesh can be out by, or no straight line
-runs from it to the outside, it slides along what the mates leave free by the least that clears the
-other parts' boxes. A part that the mates place fully stays. The MCP tools do not do this.
+Until OK the assembly is as it was. `AssemblyDocument::placed_local`, `placed_world`,
+`placed_bounds` and `accepted_worlds` give the accepted placements whatever the view shows: a mate
+before OK, a drag, a simulator's pose or the exploded view. Everything that writes, checks or lists
+the assembly reads them. The occurrence table has what is shown.
+
+A mate can put a part inside another one. `mates/reach.rs` compares each part that an edit of the
+mates moves with how it lay before, for a new mate, another value, a flip and the Mate Controller, in
+the window and through the tools. When it comes to lie deeper in another part than its display mesh
+can be out by, or no straight line runs from it to the outside, it slides along what the mates leave
+free by the least that clears the other parts' boxes. Where they leave it no way out it stays. The
+window says what moved and what is left inside, and a tool's answer has it as `note`.
 
 Universal Joint takes the input shaft, then the output shaft. Slot takes a wall or round end of the
 slot, then the pin. Path takes the flat face whose outline is the path, then a ball or a corner,
@@ -821,7 +832,7 @@ rotation box. A coupler's reference components are named through the MCP tools.
 
 The Conflicts list shows the last refusal that named mates or freedoms, from a mate command or
 from Update. It says what kind of refusal it was, lists each named mate with its family, and
-offers Delete for it and Flip when it has an alignment. A refusal that left freedom lists the
+offers Delete for it and Flip when that gives another answer. A refusal that left freedom lists the
 free motions. The list reads only what the refusal already carries; it solves nothing of its
 own. A success clears it.
 

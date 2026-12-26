@@ -46,11 +46,8 @@ impl AssemblyDocument {
         self.preview.is_some()
     }
 
-    /// Shows `candidate`, which a command under [`Self::preview`] solved. A part the change
-    /// would sink into another one is moved on along what the mates leave free, to where it can
-    /// be seen and taken hold of.
+    /// Shows `candidate`, which a command under [`Self::preview`] solved.
     pub(crate) fn show_preview(&mut self, label: &str, candidate: Assembly, status: SolverStatus) {
-        let candidate = self.within_reach(candidate);
         let mut shown = Vec::new();
         self.show_candidate(&self.assembly.clone(), &candidate, &mut shown);
         self.preview = Some(Preview { label: label.to_owned(), base: self.assembly.clone(), candidate, status, shown });

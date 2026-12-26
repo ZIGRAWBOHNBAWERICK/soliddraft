@@ -5594,7 +5594,8 @@ mod tests {
         assert_eq!(tools.doc.undo_depth(), depth + 1, "one undo step");
         assert!(tools.doc.features.iter().rev().take(2).all(|f| f.via_assistant));
         let log = tools.doc.command_log().join("\n");
-        assert!(log.contains("prompt \"add holes\"") && log.contains("model claude-opus-5-5"), "{log}");
+        let model = format!("model {}", soliddraft_assistant::DEFAULT_MODEL);
+        assert!(log.contains("prompt \"add holes\"") && log.contains(&model), "{log}");
         tools.book.undo(tools.doc, "P1").unwrap();
         assert_eq!(tools.doc.features.len(), before);
         assert_eq!(tools.book.status(tools.doc, "P1"), Some(ProposalStatus::Undone));

@@ -527,6 +527,7 @@ impl Document {
                 }
                 FeatureKind::Lattice(l) => self.build_lattice(f, l, current),
                 FeatureKind::Gyroid(g) => self.build_gyroid(f, g, current),
+                FeatureKind::Form(form) => self.build_form(f, form, current),
             });
         };
         let work_used = if let Some(source) = source {

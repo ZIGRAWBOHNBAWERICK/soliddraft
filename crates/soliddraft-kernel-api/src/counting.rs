@@ -240,6 +240,16 @@ impl Kernel for Counting {
         self.inner.create_body_from_profile(tag, profile)
     }
 
+    fn create_profile_on_face(
+        &self,
+        tag: &OpTag,
+        profile: &Profile,
+        support: crate::FaceSupport,
+    ) -> KernelResult<OpResult> {
+        self.op(tag);
+        self.inner.create_profile_on_face(tag, profile, support)
+    }
+
     fn extrude_tapered(&self, tag: &OpTag, profile: BodyId, distance: f64, angle: f64) -> KernelResult<OpResult> {
         self.op(tag);
         self.inner.extrude_tapered(tag, profile, distance, angle)
@@ -678,6 +688,23 @@ impl Kernel for Counting {
 
     fn face_carriers(&self, body: BodyId) -> KernelResult<Vec<FaceCarrier>> {
         self.inner.face_carriers(body)
+    }
+
+    fn face_slopes(&self, body: BodyId, pull: Vec3) -> KernelResult<Vec<crate::slopes::FaceSlope>> {
+        self.inner.face_slopes(body, pull)
+    }
+
+    fn create_profile_moved(&self, tag: &OpTag, profile: &Profile, to: &crate::ProfilePlace) -> KernelResult<OpResult> {
+        self.op(tag);
+        self.inner.create_profile_moved(tag, profile, to)
+    }
+
+    fn pieces(&self, body: BodyId) -> KernelResult<usize> {
+        self.inner.pieces(body)
+    }
+
+    fn piece_spans(&self, body: BodyId, direction: Vec3) -> KernelResult<Vec<(f64, f64)>> {
+        self.inner.piece_spans(body, direction)
     }
 
     fn measured_topology(&self, body: BodyId) -> KernelResult<Topology> {

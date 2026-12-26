@@ -65,6 +65,12 @@ Every document file is a zip whose first entry is `manifest.json`:
   reader refuses a file with a required section it does not know, because it would damage
   it. It drops optional sections it does not know, such as a newer build's caches. The
   writer refuses to write an entry that no section covers.
+- A file of a format that v0.11.2 does not read (parts after `/11`, assemblies after `/2`,
+  drawings after `/3`, meshes after `/1`) also has a required section named after its format,
+  such as `soliddraft-part/20`, with no entry in it. v0.11.2 and earlier answer a newer format
+  with a list of the numbers they read, but they check sections first, so they say that the
+  file needs a newer SolidDraft. The writer adds the section for every kind of document
+  (`Manifest::marked`), so a new format number needs nothing more.
 - `references` copies the references the truth holds, so an index can answer "where used"
   from manifests alone.
 

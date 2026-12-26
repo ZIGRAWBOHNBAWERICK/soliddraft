@@ -1,9 +1,7 @@
 //! Body operations and their starting selections.
 
 use super::SolidDraftApp;
-use crate::document::{
-    ChamferParams, DraftParams, FeatureId, FeatureKind, FeatureStatus, FilletParams, Reference, Selection,
-};
+use crate::document::{ChamferParams, DraftParams, FeatureId, FeatureStatus, FilletParams, Reference, Selection};
 use crate::state::{EditorParams, NoteKind};
 use soliddraft_model::sketch::P2;
 
@@ -30,6 +28,8 @@ pub enum BodyAction {
     StartThicken,
     StartEdgeFlange,
     StartThread,
+    StartParting,
+    StartPlastic(crate::plastic::PlasticKind),
     StartLattice,
     StartGyroid,
     StartRepair(FeatureId),
@@ -90,12 +90,7 @@ impl SolidDraftApp {
             }
             BodyAction::StartReferencePlane => {
                 let source = match self.state.doc.selection {
-                    Some(Selection::Feature(id))
-                        if matches!(
-                            self.state.doc.feature(id).map(|f| &f.kind),
-                            Some(FeatureKind::ReferencePlane(_))
-                        ) =>
-                    {
+                    Some(Selection::Feature(id)) if self.state.doc.feature(id).is_some_and(|f| f.kind.is_plane()) => {
                         soliddraft_model::SketchPlane::Feature {
                             feature: soliddraft_model::FeatureId(id as u32),
                             offset: 10.0,
@@ -128,7 +123,7 @@ impl SolidDraftApp {
                     }
                 };
                 if let Some(Selection::Feature(id)) = self.state.doc.selection
-                    && matches!(self.state.doc.feature(id).map(|f| &f.kind), Some(FeatureKind::ReferencePlane(_)))
+                    && self.state.doc.feature(id).is_some_and(|f| f.kind.is_plane())
                 {
                     plane = soliddraft_model::PlaneRef::Feature { feature: soliddraft_model::FeatureId(id as u32) };
                 }
@@ -217,6 +212,39 @@ impl SolidDraftApp {
                 };
                 let form = crate::shaft_thread::ThreadForm::new(&self.state.doc, edge);
                 self.open_editor(None, EditorParams::Thread(form));
+                self.state.doc.selection = None;
+            }
+            BodyAction::StartParting => {
+                let source = match self.state.doc.selection {
+                    Some(Selection::Feature(id)) if self.state.doc.feature(id).is_some_and(|f| f.kind.is_plane()) => {
+                        let feature = soliddraft_model::FeatureId(id as u32);
+                        soliddraft_model::SketchPlane::Feature { feature, offset: 0.0 }
+                    }
+                    Some(Selection::Face(face)) => match self.state.doc.face_ref(face) {
+                        Some(face) => soliddraft_model::SketchPlane::FaceOffset { face, offset: 0.0 },
+                        None => {
+                            self.state.note("Choose a planar face or reference plane", NoteKind::Info);
+                            return;
+                        }
+                    },
+                    Some(Selection::Reference(Reference::Plane(plane))) => {
+                        soliddraft_model::SketchPlane::Datum { datum: plane.to_model(), offset: 0.0 }
+                    }
+                    _ => soliddraft_model::SketchPlane::Datum { datum: soliddraft_model::DatumPlane::Top, offset: 0.0 },
+                };
+                let parting = soliddraft_model::plastic::PartingFeature::on(source);
+                self.open_editor(None, EditorParams::Parting(parting));
+                self.state.doc.selection = None;
+            }
+            BodyAction::StartPlastic(kind) => {
+                let Some(mut form) = crate::plastic::form::PlasticForm::new(&self.state.doc, kind) else {
+                    self.state.note("Add a parting plane first", NoteKind::Info);
+                    return;
+                };
+                if let Some(Selection::Face(face)) = self.state.doc.selection {
+                    form.pick(&self.state.doc, face, None);
+                }
+                self.open_editor(None, EditorParams::Plastic(Box::new(form)));
                 self.state.doc.selection = None;
             }
             BodyAction::StartShell => {

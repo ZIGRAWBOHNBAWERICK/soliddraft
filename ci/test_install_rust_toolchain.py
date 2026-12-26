@@ -1,5 +1,6 @@
 """Reuse, progress and retry behavior for the Rust toolchain installer."""
 import hashlib
+import importlib.util
 import json
 import os
 import pathlib
@@ -11,6 +12,10 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 INSTALLER = ROOT / "ci/install-rust-toolchain.py"
+sys.path.insert(0, str(ROOT / "ci"))
+SPEC = importlib.util.spec_from_file_location("install_rust_toolchain", INSTALLER)
+installer_module = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(installer_module)
 
 
 class RustToolchainInstall(unittest.TestCase):
@@ -37,6 +42,8 @@ if args[:2] == ['toolchain', 'list'] and not %r:
     print('stable-x86_64-unknown-linux-gnu (default)')
 if args[:2] == ['component', 'list']:
     print('clippy-x86_64-unknown-linux-gnu (installed)')
+if args[:1] == ['run']:
+    print('rustc 999.0.0')
 """ % (sys.executable, bootstrap)
                 installer = INSTALLER
                 if bootstrap:
@@ -137,35 +144,63 @@ sys.exit(0)
         self.assertEqual(result.stdout.count("timed out after 1s without progress"), 2)
         self.assertIn("Lint toolchain setup: Rust toolchain install failed after 2 attempts", result.stderr)
 
-    def test_installed_toolchain_is_reused_without_installing(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = pathlib.Path(directory)
-            calls = root / "calls"
-            fake_rustup = root / "rustup"
-            fake_rustup.write_text("""#!/usr/bin/env python3
+    def test_an_installed_toolchain_is_reused_only_when_new_enough(self):
+        major, minor, patch = installer_module.required_rust()
+        older, equal = f"{major}.{minor - 1}.9", f"{major}.{minor}.{patch}"
+        newer = f"{major}.{minor + 1}.0"
+        cases = [("stable", None, True), ("stable", older, True), ("stable", equal, False),
+                 ("stable", newer, False),
+                 # The minimum-version job asks for a numbered toolchain and must get that one.
+                 ("1.88", "1.88.0", False)]
+        for channel, installed, installs in cases:
+            with self.subTest(channel=channel, installed=installed), \
+                    tempfile.TemporaryDirectory() as directory:
+                root = pathlib.Path(directory)
+                calls = root / "calls"
+                state = root / "version"
+                if installed:
+                    state.write_text(installed)
+                fake_rustup = root / "rustup"
+                fake_rustup.write_text("""#!/usr/bin/env python3
 import pathlib, sys
 args = sys.argv[1:]
+state = pathlib.Path(%r)
 with pathlib.Path(%r).open('a') as output: output.write(' '.join(args) + '\\n')
-if args[:2] == ['toolchain', 'list']:
-    print('stable-x86_64-unknown-linux-gnu (default)')
+if args[:2] == ['toolchain', 'list'] and state.exists():
+    print(%r + '-x86_64-unknown-linux-gnu (default)')
 elif args[:2] == ['component', 'list']:
     print('rustfmt-x86_64-unknown-linux-gnu (installed)')
-elif args[:2] == ['target', 'list']:
-    pass
-""" % str(calls))
-            fake_rustup.chmod(0o755)
-            result = subprocess.run(
-                [sys.executable, str(INSTALLER), "stable", "rustfmt", "",
-                 "Lint toolchain setup"],
-                env=dict(os.environ, PATH=f"{root}:{os.environ['PATH']}"),
-                capture_output=True, text=True, timeout=5,
-            )
-            rustup_calls = calls.read_text()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("reusing installed Rust toolchain stable", result.stdout)
-        self.assertNotIn("toolchain install", rustup_calls)
-        self.assertIn("default stable", rustup_calls)
+elif args[:1] == ['run']:
+    print('rustc ' + state.read_text() + ' (0000000 2026-01-01)')
+elif args[:2] == ['toolchain', 'install']:
+    state.write_text(%r)
+""" % (str(state), str(calls), channel, newer))
+                fake_rustup.chmod(0o755)
+                result = subprocess.run(
+                    [sys.executable, str(INSTALLER), channel, "rustfmt", "",
+                     "Lint toolchain setup"],
+                    env=dict(os.environ, PATH=f"{root}:{os.environ['PATH']}",
+                             RUSTUP_HOME=str(root / "rustup-home")),
+                    capture_output=True, text=True, timeout=5,
+                )
+                rustup_calls = calls.read_text()
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(f"toolchain install {channel} " in rustup_calls, installs)
+                self.assertEqual("reusing installed Rust toolchain" in result.stdout, not installs)
+                self.assertEqual("updating it" in result.stdout, installed == older)
+                self.assertIn(f"default {channel}", rustup_calls)
 
+    def test_the_required_rust_is_what_the_lockfile_needs(self):
+        metadata = json.loads(subprocess.run(
+            ["cargo", "metadata", "--format-version", "1", "--locked", "--all-features"],
+            cwd=ROOT, check=True, stdout=subprocess.PIPE, timeout=600,
+        ).stdout)
+        needed = max((installer_module.version(package["rust_version"]), package["name"])
+                     for package in metadata["packages"] if package["rust_version"])
+        self.assertEqual(
+            installer_module.required_rust(), needed[0],
+            f"{needed[1]} in Cargo.lock needs Rust {'.'.join(map(str, needed[0]))}; declare that "
+            "rust-version in the manifest of the workspace crate that depends on it")
 
 if __name__ == "__main__":
     unittest.main()

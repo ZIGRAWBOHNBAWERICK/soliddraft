@@ -43,6 +43,9 @@ pub(crate) fn follow(state: &mut AppState) {
 
 fn release(state: &mut AppState) {
     let assembly = &mut state.assembly;
+    if let Some(s) = assembly.session.as_mut() {
+        s.release_face();
+    }
     assembly.mate.release_picks();
     if let Some(session) = assembly.session.as_mut() {
         assembly.part_ops.release_picks(session);

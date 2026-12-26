@@ -1,0 +1,188 @@
+name: Lane check
+
+# A branch tests what it changed, on GitHub. Started by hand only; docs/ci.md has the command.
+on:
+  workflow_dispatch:
+    inputs:
+      packages:
+        description: 'Clippy these packages, all targets, warnings denied: "package package ..."'
+        type: string
+        default: ''
+      tests:
+        description: cargo test arguments, one run per line
+        type: string
+        default: ''
+      web:
+        description: Build the web app and keep it as the web-application artifact
+        type: boolean
+        default: false
+      gpu:
+        description: Give the tests a software Vulkan adapter
+        type: boolean
+        default: false
+
+# As in hosted.yml: the Rust cache keys include every CARGO_ and RUST variable.
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lane-${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/tags/')) && github.run_id || github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/release/') && !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  check:
+    name: Clippy and tests
+    if: inputs.packages != '' || inputs.tests != '' || !inputs.web
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          channel: stable
+          components: clippy
+      # Lane runs only read the caches that hosted.yml saves on main. This one is its lint's.
+      - uses: Swatinem/rust-cache@v2
+        if: inputs.packages != ''
+        with:
+          shared-key: native-dev
+          save-if: false
+      # hosted.yml's Linux test build sets these, so they come before its cache is looked up.
+      - if: inputs.tests != ''
+        run: |
+          echo 'CARGO_PROFILE_TEST_OPT_LEVEL=2' >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/target" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+        if: inputs.tests != ''
+        with:
+          shared-key: native-test-opt2
+          save-if: false
+      - uses: ./.github/actions/compile-cache
+        if: inputs.tests != ''
+      - name: Install the software Vulkan adapter
+        if: inputs.gpu
+        run: |
+          printf 'http://archive.ubuntu.com/ubuntu\n' | sudo tee /etc/apt/apt-mirrors.txt
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 install -y --no-install-recommends mesa-vulkan-drivers
+          mkdir -p "$RUNNER_TEMP/soliddraft-runtime"
+          chmod 700 "$RUNNER_TEMP/soliddraft-runtime"
+          # Only Mesa's software driver, for the Vulkan loader crash hosted.yml describes.
+          {
+            echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/soliddraft-runtime"
+            echo 'WGPU_BACKEND=vulkan'
+            echo 'VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json'
+            echo 'VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json'
+            echo 'SOLIDDRAFT_REQUIRE_GPU=1'
+          } >> "$GITHUB_ENV"
+      # The inputs reach the script as environment values and cargo as argument lists, never a shell.
+      - name: Run clippy and the tests
+        shell: python
+        env:
+          PACKAGES: ${{ inputs.packages }}
+          TESTS: ${{ inputs.tests }}
+        run: |
+          import os
+          import re
+          import shlex
+          import subprocess
+          import sys
+
+          packages = os.environ["PACKAGES"].split()
+          lines = [line for line in os.environ["TESTS"].splitlines() if line.strip()]
+          for name in packages:
+              if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", name):
+                  sys.exit(f"Not a package name: {name!r}")
+          if not packages and not lines:
+              sys.exit("Nothing to do: give packages, tests or web")
+
+          commands = []
+          if packages:
+              # As hosted.yml lints: no test optimization level and no compiler cache.
+              plain = {k: v for k, v in os.environ.items()
+                       if k not in ("CARGO_PROFILE_TEST_OPT_LEVEL", "RUSTC_WRAPPER")}
+              selected = [part for name in packages for part in ("-p", name)]
+              commands.append((["cargo", "clippy", "--locked", *selected, "--all-targets",
+                                "--all-features", "--", "-D", "warnings"], plain))
+          for line in lines:
+              args = shlex.split(line)
+              end = args.index("--") if "--" in args else len(args)
+              if "--no-fail-fast" not in args[:end]:
+                  args.insert(end, "--no-fail-fast")
+              commands.append((["cargo", "test", *args], os.environ))
+
+          report, failed = [], False
+          for command, environment in commands:
+              print("$", shlex.join(command), flush=True)
+              process = subprocess.Popen(command, env=environment, stdout=subprocess.PIPE,
+                                         stderr=subprocess.STDOUT, text=True, errors="replace")
+              binary, listing, problems = "", False, []
+              for line in process.stdout:
+                  print(line, end="", flush=True)
+                  text = re.sub(r"\x1b\[[0-9;]*m", "", line.rstrip())
+                  started = (re.match(r"\s*Running .*\((?:.*/)?([^/]+)-[0-9a-f]{16}\)$", text)
+                             or re.match(r"\s*Doc-tests (\S+)", text))
+                  if started:
+                      binary = started[1]
+                  # libtest names the failing tests, indented, right under "failures:".
+                  if listing and text.startswith("    "):
+                      problems.append(f"{binary}: {text.strip()}")
+                      continue
+                  listing = text == "failures:"
+                  # A build error or a crashed test binary prints no such list.
+                  if text.startswith(("error: could not compile", "error: test failed")):
+                      problems.append(text)
+              code = process.wait()
+              failed = failed or code != 0
+              report.append(f"{'passed' if code == 0 else f'FAILED (exit {code})'}: {shlex.join(command)}")
+              report.extend(f"    {problem}" for problem in problems)
+
+          print("\n".join(["", "Lane check", *report]), flush=True)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write("\n".join(["## Lane check", "", "~~~text", *report, "~~~", ""]))
+          sys.exit(int(failed))
+
+  web:
+    name: Web build (wasm32)
+    if: inputs.web
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          channel: stable
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: wasm-dev
+          save-if: false
+      - uses: ./.github/actions/pinned-tool
+        with:
+          tool: trunk
+      - uses: ./.github/actions/pinned-tool
+        with:
+          tool: wasm-bindgen
+      - uses: ./.github/actions/pinned-tool
+        with:
+          tool: wasm-opt
+      - name: Build the web app
+        working-directory: crates/soliddraft-web
+        env:
+          CARGO_PROFILE_DEV_STRIP: symbols
+        run: trunk build --locked --dist ../../target/web-dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-application
+          path: target/web-dist
+          if-no-files-found: error

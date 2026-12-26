@@ -465,14 +465,14 @@
       "exports": [
         {
           "format": "step",
-          "max_work": 10000000,
+          "max_work": 5000000,
           "refused": "numbers.operation-budget",
           "sentinel": "previous accepted STEP",
           "attempt": "budget"
         },
         {
           "format": "stl",
-          "max_work": 10000000,
+          "max_work": 5000000,
           "refused": "numbers.operation-budget",
           "sentinel": "previous accepted STL",
           "attempt": "budget"
@@ -543,14 +543,14 @@
       "exports": [
         {
           "format": "step",
-          "max_work": 10000000,
+          "max_work": 5000000,
           "refused": "numbers.operation-budget",
           "sentinel": "previous accepted STEP",
           "attempt": "budget"
         },
         {
           "format": "stl",
-          "max_work": 10000000,
+          "max_work": 5000000,
           "refused": "numbers.operation-budget",
           "sentinel": "previous accepted STL",
           "attempt": "budget"
@@ -653,14 +653,14 @@
       "exports": [
         {
           "format": "step",
-          "max_work": 10000000,
+          "max_work": 5000000,
           "refused": "numbers.operation-budget",
           "sentinel": "previous accepted STEP",
           "attempt": "budget"
         },
         {
           "format": "stl",
-          "max_work": 10000000,
+          "max_work": 5000000,
           "refused": "numbers.operation-budget",
           "sentinel": "previous accepted STL",
           "attempt": "budget"

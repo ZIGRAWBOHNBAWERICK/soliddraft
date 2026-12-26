@@ -570,9 +570,12 @@ impl FormEditor {
         true
     }
 
-    /// Whether the user has changed anything.
-    pub(crate) fn changed(&self) -> bool {
-        !self.undo.is_empty()
+    pub(crate) fn can_undo(&self) -> bool {
+        !self.undo.is_empty() || self.drag.is_some()
+    }
+
+    pub(crate) fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
     }
 }
 

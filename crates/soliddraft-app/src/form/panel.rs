@@ -64,7 +64,7 @@ pub(crate) fn show(ui: &mut Ui, form: &mut FormEditor, kernel: &dyn Kernel) {
     heading(ui, "Overall size");
     for (k, axis) in AXES.into_iter().enumerate() {
         let letter = &axis_of(axis).label()[..1];
-        if let Some(size) = length(ui, letter, &format!("Overall size {letter}"), &mut form.size[k])
+        if let Some(size) = length(ui, letter, &format!("Overall size {letter}"), form.size[k])
             && let Some(body) = form.body()
         {
             let mut to = [None; 3];
@@ -87,8 +87,8 @@ fn start_shape(ui: &mut Ui, form: &mut FormEditor, start: Start, kernel: &dyn Ke
             wanted = Start::RING;
         }
     });
-    let mut typed = |ui: &mut Ui, name: &str, value: &mut f64| {
-        if let Some(size) = length(ui, name, name, value) {
+    let typed = |ui: &mut Ui, name: &str, value: &mut f64| {
+        if let Some(size) = length(ui, name, name, *value) {
             *value = size;
         }
     };
@@ -117,8 +117,7 @@ fn place(ui: &mut Ui, form: &mut FormEditor, id: u32) {
     let Some(at) = form.cage.point_index(id).map(|p| form.cage.points()[p]) else { return };
     for (k, axis) in AXES.into_iter().enumerate() {
         let letter = &axis_of(axis).label()[..1];
-        let mut value = at[k].to_f64();
-        if let Some(value) = length(ui, letter, &format!("Point {letter}"), &mut value)
+        if let Some(value) = length(ui, letter, &format!("Point {letter}"), at[k].to_f64())
             && let Ok(value) = number(value)
         {
             let mut to = at;
@@ -136,9 +135,8 @@ fn heading(ui: &mut Ui, title: &str) {
 
 /// A row with a name and a length. What it returns was typed or dragged to; it counts once the
 /// field lets go of it.
-fn length(ui: &mut Ui, name: &str, label: &str, value: &mut f64) -> Option<f64> {
+fn length(ui: &mut Ui, name: &str, label: &str, before: f64) -> Option<f64> {
     row(ui, name, |ui| {
-        let before = *value;
         // The value being typed or dragged to outlives the frame, and the shape's own does not.
         let key = ui.id().with(("form length", label));
         let mut typed = ui.data(|d| d.get_temp(key)).unwrap_or(before);

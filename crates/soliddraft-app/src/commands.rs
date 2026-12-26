@@ -1423,6 +1423,12 @@ pub(crate) fn undo_labels(s: &AppState) -> (Option<String>, Option<String>) {
         let undo = if drag.extend.is_some() { k.sketch != drag.before } else { !drag.checkpoints.is_empty() };
         return (undo.then(|| "trim".to_owned()), None);
     }
+    if !s.drawing.is_active()
+        && let Some(EditorParams::Form(form)) = s.editor.as_ref().map(|e| &e.params)
+    {
+        let shape = |has: bool| has.then(|| "change to the shape".to_owned());
+        return (shape(form.can_undo()), shape(form.can_redo()));
+    }
     match session(s).filter(|_| s.drawing.is_active()) {
         Some(d) => (d.doc.undo_label().map(str::to_owned), d.doc.redo_label().map(str::to_owned)),
         None => (s.doc.undo_label().map(str::to_owned), s.doc.redo_label().map(str::to_owned)),

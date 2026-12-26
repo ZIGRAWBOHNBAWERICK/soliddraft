@@ -274,6 +274,11 @@ impl Draft {
     fn slots(&mut self) -> [&mut Option<PickedFace>; 4] {
         [&mut self.a, &mut self.b, &mut self.c, &mut self.d]
     }
+
+    /// Lets go of the picked faces, so the next mate starts with none.
+    pub(crate) fn release_picks(&mut self) {
+        self.slots().into_iter().for_each(|slot| *slot = None);
+    }
 }
 
 /// What the panel asks for.
@@ -493,6 +498,8 @@ pub fn apply(state: &mut AppState, action: MateAction) {
     match action {
         MateAction::Toggle => {
             state.assembly.mate.open = !state.assembly.mate.open;
+            state.assembly.mate.release_picks();
+            state.assembly.mate.error = None;
             if state.assembly.mate.open {
                 state.assembly.interference.open = false;
                 state.assembly.configure.open = false;
@@ -504,8 +511,16 @@ pub fn apply(state: &mut AppState, action: MateAction) {
             }
         }
         MateAction::Pick(path, name) => pick(state, &path, &name),
-        MateAction::Clear => state.assembly.mate.slots().into_iter().for_each(|s| *s = None),
-        MateAction::Add => add(state),
+        MateAction::Clear => state.assembly.mate.release_picks(),
+        MateAction::Add => {
+            state.assembly.mate.error = None;
+            add(state);
+            // A refused mate keeps its picks, to be put right.
+            if state.assembly.mate.error.is_none() {
+                state.assembly.mate.release_picks();
+                state.assembly.mate.name.clear();
+            }
+        }
         MateAction::AddOrigin(component) => {
             let name = next_name(&state.assembly, "Origin");
             let Some(s) = state.assembly.session.as_mut() else { return };

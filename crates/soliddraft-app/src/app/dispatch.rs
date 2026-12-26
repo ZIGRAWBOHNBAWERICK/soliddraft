@@ -83,8 +83,8 @@ impl SolidDraftApp {
     }
 
     /// Whether an action reads the part's exact geometry: checks, exports, sections,
-    /// measurements, a sketch on a face, and any command built on the page rather than
-    /// in the kernel worker.
+    /// measurements, an open sketch, which snaps to the part's edges, and any command built on
+    /// the page rather than in the kernel worker.
     #[cfg(target_arch = "wasm32")]
     fn needs_exact(&self, action: &AppAction) -> bool {
         match action {
@@ -96,7 +96,12 @@ impl SolidDraftApp {
             | AppAction::MeasureEntity
             | AppAction::Editor(EditorAction::ApplySuggestedFilletRadius(_))
             | AppAction::ShowManufacturingInformation => true,
-            AppAction::StartSketchOn(SketchPlane::Face { .. }) => true,
+            AppAction::StartSketch
+            | AppAction::StartSketchOn(_)
+            | AppAction::EditSketch(_)
+            | AppAction::UseInSketch
+            | AppAction::Hole(HoleAction::OpenPositionSketch) => true,
+            AppAction::SketchTool(_) => !self.state.in_sketch(),
             AppAction::Command(command) => !self.state.doc.edits_scalar(command),
             _ => false,
         }
@@ -280,7 +285,11 @@ impl SolidDraftApp {
 
     pub(super) fn apply(&mut self, ctx: &egui::Context, action: AppAction) {
         match action {
-            AppAction::Command(cmd) => {
+            AppAction::Command(mut cmd) => {
+                // An edge a tool picked and then did not use stays out of the part.
+                if let Command::EditSketch { sketch, .. } = &mut cmd {
+                    sketch.drop_unused_attachments();
+                }
                 if let Command::EditSketch { id, sketch } = &cmd
                     && *id == crate::hole_wizard_panel::INLINE_POSITION_SKETCH_ID
                 {
@@ -424,6 +433,7 @@ impl SolidDraftApp {
                     Ok(l) => self.state.note(format!("Undid {l}"), NoteKind::Info),
                     Err(e) => self.state.note(e, NoteKind::Error),
                 }
+                crate::picks::release(&mut self.state);
                 self.sync_sketch_session();
             }
             AppAction::Redo => {
@@ -441,6 +451,7 @@ impl SolidDraftApp {
                     Ok(l) => self.state.note(format!("Redid {l}"), NoteKind::Info),
                     Err(e) => self.state.note(e, NoteKind::Error),
                 }
+                crate::picks::release(&mut self.state);
                 self.sync_sketch_session();
             }
             AppAction::StartSketch => {
@@ -578,7 +589,10 @@ impl SolidDraftApp {
             },
             AppAction::Dimension(action) => self.state.dimension(action),
             AppAction::Select(sel) => self.select(ctx, sel),
-            AppAction::MeasureEntity => self.state.measure.open = !self.state.measure.open,
+            AppAction::MeasureEntity => {
+                self.state.measure.open = !self.state.measure.open;
+                self.state.measure.release_picks();
+            }
             AppAction::ShowManufacturingInformation => {
                 self.state.show_pane(crate::panels::Pane::Pmi);
                 self.state.pmi.open = crate::pmi::panel::pane_open(&self.state);

@@ -387,6 +387,47 @@ the reason in `stops`. `begin_clashes` and `poll_clashes` do the same on a threa
 The assistant reaches it through `assembly_parts`, whose action `timeline` takes the same
 fields in `timeline`.
 
+## Export for Blender
+
+File > Export for Blender and `assembly_export_glb {path}` write one `.glb` file
+(`crates/soliddraft-scene/src/animation.rs`). The browser downloads it. The assistant
+reaches it through `assembly_parts`, action `export_glb` with `path`. It holds:
+
+- **Parts.** One node per shown part and per sub-assembly, named as the tree names them.
+  Parts in sub-assemblies that are named alike each take their sub-assembly's name in front
+  (`Far/Pin`, `Near/Pin`). A name past the 63 bytes Blender keeps gives up the path in front
+  of it first and never the instance number. Hidden and suppressed parts are left out, and the
+  reply names how many hidden ones.
+- **Meshes and colours.** The display meshes in metres, with the colour the assembly gives an
+  occurrence, else each face's own. The points and triangles of a definition are written
+  once, however often it is placed or in how many colours.
+- **Motion.** One animation of what the timeline does, from `place_at`: 30 keys a second, a
+  key wherever a track turns a corner, and more wherever a straight line between two keys
+  would miss by more than 0.05 mm, as with a part that turns nearly half round in a
+  thirtieth of a second. A corner or the end that falls just after a thirtieth takes that
+  key's place. A key the others reproduce within 0.0005 mm is left out, and a part that never
+  moves further than that has none.
+- **Camera.** A camera where the timeline's camera track has the viewer, with the window's
+  field of view and its projection, the width of a view without perspective for a 16:9
+  picture. When such a view's zoom changes, the camera is a 2° lens standing far off, which
+  shows the same height at what it looks at: Blender 5.2 reads an animated orthographic size
+  at half.
+- **What is left out.** The reply names the parts that are see-through in their own files,
+  which are written solid as the window draws them, and those whose textures are not written.
+
+Z up becomes glTF's Y up at the one root node, so Blender shows the assembly's own
+coordinates, in metres.
+
+Blender plays the motion as soon as the file is imported. It does not take the camera or the
+length from the file: select the imported camera and choose View > Cameras > Set Active
+Object as Camera, and set the end frame to the length times the scene's frames a second. The
+reply to an export starts by saying so and gives the numbers.
+
+A time at which the mates let the motion go no further refuses the export, with that time.
+
+CI writes five assemblies and opens them in the Khronos glTF validator and in Blender
+without a window (`ci/check-blender.py`, both pinned in `ci/downloads.json`).
+
 ## Pack and Go
 
 Pack and Go copies an assembly and every document it references, at any depth, into a new
@@ -961,7 +1002,7 @@ The code is `crates/soliddraft-assembly/src/solids/` and `crates/soliddraft-app/
 |---|---|
 | Fit | `Kernel::solid_from_mesh` replaces triangles by planes, cylinders, cones, spheres and tori within a distance. An area none of them fits keeps flat facets. |
 | Part file | The part imports the file that gives, as File > Import does, so its readings are kept with it ([documents.md](documents.md)) and it reopens whatever a later version makes of the file. A solid that is not exact opens within a tolerance like any STEP body. Separate solids in one mesh are bodies of one part. |
-| Colours | A mesh of one colour gives its part that colour. In a mesh of several, the kernel says which triangles each face replaced, and the face takes the colour that covers most of their area. The report counts the faces that had more than one. The faces of a part with flat faces only have no lasting names yet, so they take neither colours nor a sketch, a hole or a fillet; the report says so. Images stay with the mesh. |
+| Colours | A mesh of one colour gives its part that colour. In a mesh of several, the kernel says which triangles each face replaced, and the face takes the colour that covers most of their area. Fitted faces and flat ones take theirs the same way. The report counts the faces that had more than one. Images stay with the mesh. |
 | Place | Each component keeps its id, name, flags and colour, and places the part where the mesh was. |
 
 **Distance.** Without `within` the distance is read from the mesh: at least 0.05 mm, and as
@@ -973,12 +1014,12 @@ distance found.
 
 **Frames.** The part has the mesh's frame, so every record of its place holds as it is, also in
 an assembly that is not open. The kernel fits a part that is turned in its file square to its own
-faces; the part's import feature turns it back, exactly, by its `pose` (`soliddraft-part/18`).
-An import that opens within a tolerance cannot turn its solid yet. Such a part stays square to its
-faces, and the turn goes into the component's placement in every configuration and override, and
-into a Lock's relative place. An Origin mate, and a coupler or gear that measures from the part,
-mean the old frame: they are marked to be fixed. Records in assemblies that are not open cannot be
-reached, so the answer says to check them.
+faces; the part's import feature turns it back, exactly, by its `pose` (`soliddraft-part/18`). A
+solid that opens within a tolerance is read once, in that pose, so its display, mass, measurements,
+direct edits and exports have it too.
+
+**Faces.** Every face has a lasting name, so it takes a sketch, a hole, a fillet or a mate like the
+face of any imported part.
 
 **Files.** The part files go beside the mesh files, which stay. A mesh inside a sub-assembly is
 replaced in that sub-assembly's file, so every placement of it shows the part, and each assembly

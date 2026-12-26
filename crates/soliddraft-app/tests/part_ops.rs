@@ -400,5 +400,18 @@ fn the_assistants_change_waits_on_a_card_and_is_one_step() {
     // It rises 30 a second and has 1 to go.
     assert!((clash["first"].as_f64().unwrap() - 1.0 / 30.0).abs() < 2e-4, "{found}");
     assert_eq!((clash["last"].as_f64(), found["complete"].as_bool()), (Some(0.1), Some(true)), "{found}");
+
+    // The export for Blender writes a file, so it waits on a card too.
+    let file = dir.join("pegs.glb");
+    ask(&mut state, &provider, "assembly_parts", json!({ "action": "export_glb", "path": file }));
+    let card = state.chat.book.proposals.last().expect("a card").clone();
+    assert!(card.pending() && !file.exists(), "nothing is written until it is applied");
+    assert_eq!(card.summary, format!("Export {} for Blender", file.display()));
+    // Applied by the assistant under auto-apply, it runs beside the window and then answers.
+    state.chat.book.auto_apply = true;
+    ask(&mut state, &provider, "apply", json!({ "proposal_id": card.id }));
+    assert!(std::fs::read(&file).unwrap().starts_with(b"glTF"));
+    let applied = state.chat.book.get(&card.id).unwrap();
+    assert!(matches!(applied.status, ProposalStatus::Applied { .. }), "{:?}", applied.status);
     let _ = std::fs::remove_dir_all(dir);
 }

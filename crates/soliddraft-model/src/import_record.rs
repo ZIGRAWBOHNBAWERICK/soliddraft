@@ -30,8 +30,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use soliddraft_kernel_api::scan::ScanDeviation;
 use soliddraft_kernel_api::{
-    Approval, BodyId, BodyKind, EarlierFace, EarlierNumbering, FaceInfo, FaceRole, ImportRoute, Kernel, RepairRecord,
-    SurfaceKind, TessellationParams, Topology,
+    Approval, BodyId, BodyKind, EarlierFace, EarlierNumbering, FaceInfo, FaceRole, ImportFormat, ImportRoute, Kernel,
+    RepairRecord, SurfaceKind, TessellationParams, Topology,
 };
 
 use crate::feature::{Feature, FeatureId, FeatureKind, ImportStepFeature, InheritedName};
@@ -58,6 +58,11 @@ impl Reading {
     /// their own way, so the version alone does not say so.
     fn same_reader(&self, other: &Reading) -> bool {
         self.reader.is_some() && self.reader == other.reader && self.route == other.route
+    }
+
+    /// Whether the body was known exactly.
+    pub(crate) fn exact(&self) -> bool {
+        self.measured.is_some_and(|measured| measured.tolerance_mm.is_none())
     }
 
     /// The size measured of this body, when `now` is the same one read again.
@@ -447,7 +452,9 @@ impl Readings {
                 }
             }
             earlier.reader = reader.map(str::to_owned);
-            record.faces.earlier = Some(earlier);
+            // The faces of a mesh had no names of their own then.
+            let mesh = matches!(&f.kind, FeatureKind::ImportStep(import) if import.format == ImportFormat::Mesh);
+            record.faces.earlier = (!mesh).then_some(earlier);
             readings.0.insert((f.id, file.definition), Arc::new(record));
         }
         Ok(readings)
@@ -908,6 +915,7 @@ mod tests {
             feature: FeatureId(1),
             generator: FileFaces::of(&feature().kind).unwrap().own,
             ordinal,
+            of: Default::default(),
             fingerprint: crate::FaceFingerprint {
                 surface: SurfaceKind::Plane,
                 normal: Some(Vec3::Z),
@@ -921,16 +929,8 @@ mod tests {
     /// The ordinals `readings` gives the faces a reader shows, by number.
     fn ordinals(readings: &mut Readings, numbers: &[&str], refs: &[FaceRef]) -> Vec<u32> {
         let topology = stack(numbers);
-        let mut names: Vec<NamedFace> = topology
-            .faces
-            .iter()
-            .map(|face| NamedFace {
-                origin: face.origins[0].clone(),
-                generator: Generator::Other,
-                ordinal: 0,
-                stated: None,
-            })
-            .collect();
+        let mut names: Vec<NamedFace> =
+            topology.faces.iter().map(|face| NamedFace::new(face.origins[0].clone(), Generator::Other, 0)).collect();
         readings.settle(&feature(), None, &mut names, "two", || Some(topology), || refs.to_vec());
         names.iter().map(|name| name.ordinal).collect()
     }
@@ -953,12 +953,7 @@ mod tests {
             topology.faces[0].surface = SurfaceKind::Cylinder;
             // An elliptic wall, which has no name of its own.
             topology.faces[1].surface = SurfaceKind::Other;
-            let name = |face: &FaceInfo| NamedFace {
-                origin: face.origins[0].clone(),
-                generator: Generator::Other,
-                ordinal: 0,
-                stated: None,
-            };
+            let name = |face: &FaceInfo| NamedFace::new(face.origins[0].clone(), Generator::Other, 0);
             let mut names: Vec<NamedFace> = topology.faces.iter().map(name).collect();
             let reading = Some(read(reader, measured(1000.0, 10.0, 0.01)));
             let imported = Imported { record: record(), reading, earlier: Vec::new(), tolerance_mm: None };

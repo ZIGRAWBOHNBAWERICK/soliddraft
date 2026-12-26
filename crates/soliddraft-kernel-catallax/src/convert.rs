@@ -1,6 +1,6 @@
 //! Conversion of Catallax names, exact definitions and certified display data.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::AppBody;
 use catallax_recipe::{Origin, Role};
@@ -28,7 +28,7 @@ pub(super) struct Ids {
     pub face_origins: BTreeMap<FaceId, Vec<soliddraft_kernel_api::Origin>>,
     /// Each Catallax origin with its interface origin, kept for later bodies: a blend's
     /// edge is gone once the fillet has built, but its faces keep the name.
-    named: Vec<(Origin, soliddraft_kernel_api::Origin)>,
+    named: HashMap<Origin, soliddraft_kernel_api::Origin>,
     edge_names: BTreeMap<EdgeId, String>,
     edge_origins: BTreeMap<EdgeId, [soliddraft_kernel_api::Origin; 2]>,
     vertex_names: BTreeMap<VertexId, String>,
@@ -206,7 +206,7 @@ impl Ids {
             source,
             origins: BTreeMap::new(),
             face_origins: BTreeMap::new(),
-            named: Vec::new(),
+            named: HashMap::new(),
             edge_names: BTreeMap::new(),
             edge_origins: BTreeMap::new(),
             vertex_names: BTreeMap::new(),
@@ -221,9 +221,7 @@ impl Ids {
                 let Some(n) = named_origin_for_edges(o, parents, tags, selected_edges) else {
                     continue;
                 };
-                if !ids.named.iter().any(|(c, _)| c == o) {
-                    ids.named.push((o.clone(), n.clone()));
-                }
+                ids.named.entry(o.clone()).or_insert_with(|| n.clone());
                 named.push(n);
             }
             named.sort();
@@ -259,7 +257,7 @@ impl Ids {
     /// the names of the faces they keep from here, so they carry the new keys too.
     pub fn rename_imported(&mut self, keys: &BTreeMap<String, String>) {
         let origins = self.face_origins.values_mut().flatten();
-        let origins = origins.chain(self.named.iter_mut().map(|(_, named)| named));
+        let origins = origins.chain(self.named.values_mut());
         for origin in origins.chain(self.edge_origins.values_mut().flatten()) {
             if let FaceRole::Imported { key } = &mut origin.role
                 && let Some(source) = keys.get(key)
@@ -398,8 +396,7 @@ impl Ids {
                                     .strip_prefix(step)
                                     .is_some_and(|suffix| suffix.starts_with("_copy")))
                     })
-                    .filter_map(|origin| self.named.iter().find(|(source, _)| source == origin))
-                    .map(|(_, origin)| origin.role.clone())
+                    .filter_map(|origin| Some(self.named.get(origin)?.role.clone()))
                     .collect();
                 if roles.is_empty() {
                     roles.push(FaceRole::Other);
@@ -481,16 +478,12 @@ pub(super) fn named_origin_for_edges(
             role: FaceRole::FeatureCopy { instance, source: crate::feature_pattern::source_key(&original, tags)? },
         });
     }
-    parents
-        .iter()
-        .find_map(|parent| parent.named.iter().find_map(|(source, named)| (source == origin).then_some(named)))
-        .cloned()
-        .or_else(|| {
-            Some(soliddraft_kernel_api::Origin {
-                tag: tags.get(origin.step.as_str())?.clone(),
-                role: face_role(&origin.role, parents, selected_edges)?,
-            })
+    parents.iter().find_map(|parent| parent.named.get(origin)).cloned().or_else(|| {
+        Some(soliddraft_kernel_api::Origin {
+            tag: tags.get(origin.step.as_str())?.clone(),
+            role: face_role(&origin.role, parents, selected_edges)?,
         })
+    })
 }
 
 /// The interface's role for a Catallax role, when the interface has one.
@@ -552,18 +545,27 @@ fn face_role(role: &Role, parents: &[&Ids], selected_edges: &[EdgeId]) -> Option
             (candidates.len() == 1).then(|| FaceRole::Rim { edge: *candidates.first().unwrap() })
         }
         Role::RoundCorner { vertex } => parent_vertex(vertex, parents).map(|vertex| FaceRole::ShellCorner { vertex }),
-        Role::Inner { of } | Role::Offset { of } => parents
-            .iter()
-            .find_map(|p| p.origins.iter().find_map(|(id, os)| os.contains(of).then_some(*id)))
-            .map(|face| FaceRole::Offset { face }),
-        Role::Copy { instance, of } => parents
-            .iter()
-            .find_map(|p| p.origins.iter().find_map(|(id, os)| os.contains(of).then_some(*id)))
-            .map(|face| FaceRole::Copy { instance: *instance, face }),
+        Role::Inner { of } | Role::Offset { of } => {
+            parent_face(of, parents).map(|(face, origin)| FaceRole::Offset { face, origin })
+        }
+        Role::Copy { instance, of } => {
+            parent_face(of, parents).map(|(face, origin)| FaceRole::Copy { instance: *instance, face, origin })
+        }
         Role::Imported { key } => Some(FaceRole::Imported { key: key.clone() }),
         Role::Cut => Some(FaceRole::Cut),
         _ => None,
     }
+}
+
+/// The first input face with this origin, and the origin's place among those the interface gives
+/// that face. One the interface has no name for comes after them.
+fn parent_face(of: &Origin, parents: &[&Ids]) -> Option<(FaceId, u32)> {
+    parents.iter().find_map(|parent| {
+        let (face, _) = parent.origins.iter().find(|(_, origins)| origins.contains(of))?;
+        let named = &parent.face_origins[face];
+        let place = parent.named.get(of).and_then(|of| named.iter().position(|origin| origin == of));
+        Some((*face, place.unwrap_or(named.len()) as u32))
+    })
 }
 
 /// The input vertex a Catallax vertex name stands for.

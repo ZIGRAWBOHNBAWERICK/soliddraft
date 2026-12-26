@@ -80,6 +80,7 @@ fn a_blend_reference_taken_on_the_fitted_patches_follows_the_blend_to_the_contac
         feature: fillet,
         generator: blend_name,
         ordinal: 0,
+        of: Default::default(),
         fingerprint: FaceFingerprint::of(&torus),
         label: "Fillet1 · Blend of edge 1".into(),
     };

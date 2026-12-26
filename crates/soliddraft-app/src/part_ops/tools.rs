@@ -84,7 +84,7 @@ pub(crate) fn pattern_params() -> Vec<(&'static str, Value)> {
     ]
 }
 
-const ACTIONS: [&str; 10] = [
+const ACTIONS: [&str; 11] = [
     "replace",
     "mirror",
     "pattern",
@@ -95,6 +95,7 @@ const ACTIONS: [&str; 10] = [
     "component_configuration",
     "add_configuration",
     "activate_configuration",
+    "export_glb",
 ];
 
 /// The one tool the assistant has for these, which keeps it within the number of tools a
@@ -107,6 +108,7 @@ pub(crate) fn parts_params() -> Vec<(&'static str, Value)> {
         ("action", one_of(&actions, "What to do. Give only that action's fields")),
         ("paths", optional(array(string("A component's path, such as \"4\""), "The components; one for replace"))),
         ("with", optional(string("Replace: the part or assembly file that takes its place"))),
+        ("path", optional(string("export_glb: the .glb file to write, for Blender, with what the timeline does"))),
         (
             "every_copy",
             optional(boolean(
@@ -451,6 +453,11 @@ fn execute(state: &mut AppState, name: &str, input: &Value) -> Result<Value, Str
         return done;
     }
     let input = &input;
+    if name == "assembly_export_glb"
+        && let Some(done) = crate::assembly_files::tools::run(state, &name, input)
+    {
+        return done;
+    }
     if let Some(done) = crate::configurations::tools::run(state, &name, input) {
         return done;
     }
@@ -609,6 +616,10 @@ fn card(state: &mut AppState, name: &str, input: &Value) -> Result<Card, String>
             let rows = pattern_rows(state, &pattern.seeds, &pattern.rule, &pattern.skipped);
             Ok((format!("Delete pattern {id} and its copies"), rows))
         }
+        "assembly_export_glb" => {
+            let file = input["path"].as_str().ok_or("export_glb names the file in path")?;
+            Ok((format!("Export {file} for Blender"), Vec::new()))
+        }
         "assembly_replace" => {
             let input: ReplaceInput = read(input)?;
             let cs = components(&[input.path])?;
@@ -698,7 +709,14 @@ pub(crate) fn propose(
 /// Starts a change that can take minutes behind the window's own progress and Cancel, for a user
 /// who is there to see it. `None` for the others.
 fn in_window(state: &mut AppState, call: &ProposedCall, asked: AskedBy) -> Option<Result<(), String>> {
-    let (_, input) = unfolded(&call.tool, &call.input).ok().filter(|(one, _)| one == "assembly_to_solid")?;
+    let (one, input) = unfolded(&call.tool, &call.input).ok()?;
+    if one == "assembly_export_glb" {
+        let path = input["path"].as_str().ok_or_else(|| "export_glb names the file in path".to_owned());
+        return Some(path.and_then(|path| crate::assembly_files::blender::begin(state, path.into(), asked)));
+    }
+    if one != "assembly_to_solid" {
+        return None;
+    }
     let input = read(&input).and_then(|input: SolidInput| Ok((input.wanted()?, input.within)));
     Some(input.and_then(|(wanted, within)| crate::to_solid::begin(state, &wanted, within, asked)))
 }

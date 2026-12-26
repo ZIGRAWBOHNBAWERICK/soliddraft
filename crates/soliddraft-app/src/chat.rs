@@ -318,8 +318,10 @@ impl ToolHost for AssistantTools<'_> {
         crate::script::job::poll(self.state);
         crate::to_solid::poll(self.state);
         crate::interference::motion::poll(self.state);
+        crate::assembly_files::blender::poll(self.state);
         let assembly = &mut self.state.assembly;
         let made = self.state.script.answer.take().or_else(|| assembly.solids.answer.take());
+        let made = made.or_else(|| assembly.blender.answer.take());
         made.or_else(|| assembly.clashes.take(Asker::Assistant))
     }
 }
@@ -511,6 +513,7 @@ impl AppState {
             crate::script::job::stop_for_assistant(self);
             crate::to_solid::stop_for_assistant(self);
             crate::interference::motion::stop(self, Asker::Assistant);
+            crate::assembly_files::blender::stop_for_assistant(self);
             self.chat.end_stream();
             self.chat.messages.push(ChatMessage::new(Role::System, "Stopped."));
         }

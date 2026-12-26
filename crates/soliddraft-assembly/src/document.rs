@@ -2216,6 +2216,12 @@ impl AssemblyDocument {
 
     // ----- exact work -----
 
+    /// The file a definition shows, at the pinned revision.
+    pub fn definition_file(&self, def: DefinitionIndex) -> Result<Vec<u8>, String> {
+        let r = self.refs.get(&def).ok_or("the definition has no reference")?;
+        self.revision_bytes(r)
+    }
+
     /// The mesh reference file a definition shows, at the pinned revision: what an export
     /// reads for the materials and textures the display copy does not carry.
     pub fn mesh_reference(&self, def: DefinitionIndex) -> Result<MeshDocument, String> {
@@ -2501,6 +2507,21 @@ impl AssemblyDocument {
         doc.cut_effects = self.cut_effects.clone();
         doc.drag = self.drag.clone();
         doc
+    }
+
+    /// A copy to play the timeline on beside this document, on another thread or a slice at a
+    /// time: the same truth and structure, everything loaded and nothing shown posed or
+    /// exploded. What [`Self::place_at`] answers on it is what it answers here, and this one
+    /// may be edited meanwhile.
+    pub fn playing_copy(&mut self) -> AssemblyDocument {
+        self.finish_loading();
+        let mut copy = self.drag_snapshot();
+        copy.drag = None;
+        copy.explode_moved = self.explode_moved.clone();
+        copy.exploded = self.exploded;
+        copy.posed = self.posed;
+        copy.collapse();
+        copy
     }
 
     /// A candidate of this document with `truth` in its place, at `path` under `id`, its

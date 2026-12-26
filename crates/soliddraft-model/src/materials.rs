@@ -13,7 +13,7 @@ use soliddraft_materials::{Appearance, AppearanceId, Mass, Material, MaterialId,
 
 use crate::document::Document;
 use crate::feature::FeatureId;
-use crate::reference::{self, Candidate, FaceRef, RepairReason, View};
+use crate::reference::{self, Candidate, FaceRef, Generator, RepairReason, SourceFaces, View};
 
 /// Where an appearance is applied.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -62,6 +62,75 @@ impl AppearanceTarget {
         }
     }
 }
+
+/// What [`AppearanceTarget::same_place`] compares, so that a place is looked up among thousands.
+#[derive(PartialEq, Eq, Hash)]
+enum Place<'a> {
+    Part,
+    Body(u32),
+    Feature(FeatureId),
+    /// A face told by its number alone.
+    Bare(FeatureId, &'a Generator, u32),
+    /// The number of a face told by its sources.
+    Numbered(FeatureId, &'a Generator, u32),
+    Sources(FeatureId, &'a Generator, &'a SourceFaces),
+}
+
+impl<'a> Place<'a> {
+    /// What a target is known by, or with `seeking`, what the ones at its place are.
+    fn of(target: &'a AppearanceTarget, seeking: bool) -> impl Iterator<Item = Place<'a>> {
+        let (first, second) = match target {
+            AppearanceTarget::Part => (Place::Part, None),
+            AppearanceTarget::Body { body } => (Place::Body(*body), None),
+            AppearanceTarget::Feature { feature } => (Place::Feature(*feature), None),
+            AppearanceTarget::Face { face: FaceRef { feature, generator, ordinal, of, .. } } => {
+                let bare = Place::Bare(*feature, generator, *ordinal);
+                let numbered = Place::Numbered(*feature, generator, *ordinal);
+                match (of.is_empty(), seeking) {
+                    (true, false) => (bare, None),
+                    (true, true) => (bare, Some(numbered)),
+                    (false, false) => (Place::Sources(*feature, generator, of), Some(numbered)),
+                    (false, true) => (Place::Sources(*feature, generator, of), Some(bare)),
+                }
+            }
+        };
+        std::iter::once(first).chain(second)
+    }
+}
+
+/// The places in a list of targets, by [`AppearanceTarget::same_place`].
+#[derive(Default)]
+struct Placed<'a>(HashMap<Place<'a>, Vec<usize>>);
+
+impl<'a> Placed<'a> {
+    fn add(&mut self, target: &'a AppearanceTarget, at: usize) {
+        Place::of(target, false).for_each(|place| self.0.entry(place).or_default().push(at));
+    }
+
+    /// Those at the same place as `target`, in the order they were added.
+    fn at(&self, target: &AppearanceTarget) -> Vec<usize> {
+        let mut found: Vec<usize> =
+            Place::of(target, true).filter_map(|place| self.0.get(&place)).flatten().copied().collect();
+        found.sort_unstable();
+        found
+    }
+
+    /// Takes those at the same place as `target` that `which` picks.
+    fn take(&mut self, target: &'a AppearanceTarget, which: impl Fn(usize) -> bool) -> Vec<usize> {
+        let taken: Vec<usize> = self.at(target).into_iter().filter(|at| which(*at)).collect();
+        if !taken.is_empty() {
+            Place::of(target, true).for_each(|place| {
+                if let Some(list) = self.0.get_mut(&place) {
+                    list.retain(|at| !which(*at))
+                }
+            });
+        }
+        taken
+    }
+}
+
+/// An appearance put somewhere or, with `None`, taken away.
+pub(crate) type Colour<'a> = (&'a AppearanceTarget, Option<&'a Appearance>, &'a ConfigScope);
 
 /// An appearance applied somewhere in the part, in some configurations.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -138,18 +207,35 @@ impl PartMaterials {
             && self.display_states.is_empty()
     }
 
-    /// Applies an appearance at a place in these configurations, replacing the one
-    /// there, or removes it with `None`, and drops the copies nothing uses any more.
-    pub(crate) fn assign(&mut self, target: &AppearanceTarget, appearance: Option<&Appearance>, scope: &ConfigScope) {
-        self.appearances.retain(|a| !(a.target.same_place(target) && a.scope == *scope));
-        if let Some(a) = appearance {
-            self.appearances.push(AppearanceAssignment {
-                target: target.clone(),
-                appearance: a.id.clone(),
-                scope: scope.clone(),
-            });
-            self.snapshots.put_appearance(a.clone());
+    /// Applies appearances one after another, each at a place in some configurations, replacing
+    /// the one there, or removes it with `None`, and drops the copies nothing uses any more. With
+    /// `everywhere` each replaces those at its place in any configuration.
+    pub(crate) fn assign(&mut self, colours: &[Colour], everywhere: bool) {
+        let before = std::mem::take(&mut self.appearances);
+        let scope = |at: usize| before.get(at).map_or_else(|| colours[at - before.len()].2, |a| &a.scope);
+        let mut kept: Vec<bool> = vec![true; before.len()];
+        let mut placed = Placed::default();
+        before.iter().enumerate().for_each(|(at, a)| placed.add(&a.target, at));
+        for (at, (target, appearance, own)) in (before.len()..).zip(colours) {
+            for replaced in placed.take(target, |other| everywhere || scope(other) == *own) {
+                kept[replaced] = false;
+            }
+            kept.push(appearance.is_some());
+            if appearance.is_some() {
+                placed.add(target, at);
+            }
         }
+        drop(placed);
+        let (old, new) = kept.split_at(before.len());
+        let old: Vec<bool> = old.to_vec();
+        let new = colours.iter().zip(new).filter(|(_, kept)| **kept).filter_map(|((target, appearance, scope), _)| {
+            let appearance = appearance.as_ref()?.id.clone();
+            Some(AppearanceAssignment { target: (*target).clone(), appearance, scope: (*scope).clone() })
+        });
+        let new: Vec<_> = new.collect();
+        let stay = before.into_iter().zip(old).filter_map(|(assignment, kept)| kept.then_some(assignment));
+        self.appearances = stay.chain(new).collect();
+        self.snapshots.put_appearances(colours.iter().filter_map(|(_, appearance, _)| *appearance));
         self.prune();
     }
 
@@ -165,13 +251,15 @@ impl PartMaterials {
     pub(crate) fn check(&self) -> Result<(), String> {
         self.display_states.check()?;
         for state in self.display_states.states() {
+            let mut placed = Placed::default();
             for (i, (target, appearance)) in state.view.appearances.iter().enumerate() {
                 if let Some(problem) = appearance.problems().first() {
                     return Err(problem.to_string());
                 }
-                if state.view.appearances[..i].iter().any(|(other, _)| target.same_place(other)) {
+                if !placed.at(target).is_empty() {
                     return Err(format!("Duplicate appearance target in {}", state.name));
                 }
+                placed.add(target, i);
             }
         }
         for m in &self.material {
@@ -252,14 +340,20 @@ fn part_appearance_in(m: &PartMaterials, configuration: Option<&ConfigurationId>
         .unwrap_or_else(Appearance::default_part)
 }
 
-fn appearance_slot(table: &mut AppearanceTable, appearance: &Appearance) -> u32 {
-    if let Some(slot) = table.appearances.iter().position(|a| a == appearance) {
-        return slot as u32;
+/// Where an appearance is in the table, which gets it when it is new. `slots` are the table's own
+/// by id: every face of a scan can have a colour of its own.
+fn appearance_slot(table: &mut AppearanceTable, slots: &mut Slots, appearance: &Appearance) -> u32 {
+    let slots = slots.entry(appearance.id.clone()).or_default();
+    if let Some(slot) = slots.iter().find(|slot| table.appearances[**slot as usize] == *appearance) {
+        return *slot;
     }
     let slot = table.appearances.len() as u32;
     table.appearances.push(appearance.clone());
+    slots.push(slot);
     slot
 }
+
+type Slots = HashMap<AppearanceId, Vec<u32>>;
 
 /// Why a part has no mass to show.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
@@ -321,7 +415,7 @@ impl Document {
             m.display_states.put(active).expect("the loaded display state is valid");
             m = Self::overlay_display(&m, configuration).into_owned();
         } else {
-            m.assign(target, appearance, &ConfigScope::All);
+            m.assign(&[(target, appearance, &ConfigScope::All)], false);
         }
         self.appearance_table_in(&m, configuration)
     }
@@ -338,10 +432,10 @@ impl Document {
             return std::borrow::Cow::Borrowed(base);
         };
         let mut resolved = base.clone();
-        for (target, appearance) in &state.view.appearances {
-            resolved.appearances.retain(|a| !a.target.same_place(target));
-            resolved.assign(target, Some(appearance), &ConfigScope::All);
-        }
+        let shown = state.view.appearances.iter();
+        let shown: Vec<Colour> =
+            shown.map(|(target, appearance)| (target, Some(appearance), &ConfigScope::All)).collect();
+        resolved.assign(&shown, true);
         std::borrow::Cow::Owned(resolved)
     }
 
@@ -352,16 +446,21 @@ impl Document {
             bodies: HashMap::new(),
             lost: Vec::new(),
         };
+        let mut slots = Slots::from([(table.appearances[0].id.clone(), vec![0])]);
         // The assignment that holds at each place, most specific place last so it wins.
         let mut chosen: Vec<(usize, &AppearanceAssignment)> = Vec::new();
+        let mut placed = Placed::default();
         for (i, a) in m.appearances.iter().enumerate() {
             if a.target == AppearanceTarget::Part || !scope::applies(&a.scope, configuration) {
                 continue;
             }
-            match chosen.iter_mut().find(|(_, c)| c.target.same_place(&a.target)) {
+            match placed.at(&a.target).first().map(|at| &mut chosen[*at]) {
                 Some(slot) if scope::rank(&a.scope) >= scope::rank(&slot.1.scope) => *slot = (i, a),
                 Some(_) => {}
-                None => chosen.push((i, a)),
+                None => {
+                    placed.add(&a.target, chosen.len());
+                    chosen.push((i, a));
+                }
             }
         }
         chosen.sort_by_key(|(i, a)| (a.target.level(), *i));
@@ -379,12 +478,17 @@ impl Document {
             for (key, topology) in &topologies {
                 let Some(material) = material_in(m, Some(*key), configuration) else { continue };
                 let appearance = material.default_appearance.as_ref().and_then(|id| m.snapshots.appearance(id));
-                let slot = appearance_slot(&mut table, &appearance.cloned().unwrap_or_else(Appearance::default_part));
+                let slot = appearance_slot(
+                    &mut table,
+                    &mut slots,
+                    &appearance.cloned().unwrap_or_else(Appearance::default_part),
+                );
                 table.bodies.insert(*key, slot);
                 table.faces.extend(topology.faces.iter().map(|face| (face.id, slot)));
             }
         }
         let names = self.name_map();
+        let views: Vec<View> = topologies.iter().map(|(_, topology)| View::new(topology)).collect();
         for (_, a) in chosen {
             let Some(appearance) = m.snapshots.appearance(&a.appearance) else { continue };
             let faces = match &a.target {
@@ -399,7 +503,7 @@ impl Document {
                         });
                         continue;
                     };
-                    let slot = appearance_slot(&mut table, appearance);
+                    let slot = appearance_slot(&mut table, &mut slots, appearance);
                     table.bodies.insert(*body, slot);
                     table.faces.extend(topology.faces.iter().map(|face| (face.id, slot)));
                     continue;
@@ -414,16 +518,13 @@ impl Document {
                         });
                         continue;
                     }
-                    topologies
-                        .iter()
-                        .flat_map(|(_, topology)| reference::faces_of_feature(*feature, &View { topology }, &names))
-                        .collect()
+                    views.iter().flat_map(|view| reference::faces_of_feature(*feature, view, &names)).collect()
                 }
                 AppearanceTarget::Face { face } => {
                     let mut faces = Vec::new();
                     let mut failure = None;
-                    for (_, topology) in &topologies {
-                        match reference::resolve_faces(face, &View { topology }, &names) {
+                    for view in &views {
+                        match reference::resolve_faces(face, view, &names) {
                             Ok(found) => faces.extend(found),
                             Err(error)
                                 if failure.as_ref().is_none_or(|old: &reference::Unresolved| {
@@ -454,7 +555,7 @@ impl Document {
                     faces
                 }
             };
-            let slot = appearance_slot(&mut table, appearance);
+            let slot = appearance_slot(&mut table, &mut slots, appearance);
             table.faces.extend(faces.into_iter().map(|face| (face, slot)));
         }
         table

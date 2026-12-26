@@ -203,7 +203,7 @@ struct Solid {
     rendering: MeshCache<catallax_numbers::OperationResult<catallax_mesh::DisplayMesh>>,
     area_prefix: Weak<Solid>,
     areas: face_areas::Areas,
-    topology: OnceLock<KernelResult<Topology>>,
+    topology: OnceLock<KernelResult<Arc<Topology>>>,
     measured: OnceLock<KernelResult<Topology>>,
     mass: OnceLock<KernelResult<MassProperties>>,
     /// The work proving them may take before they are measured on the faces instead.
@@ -827,7 +827,7 @@ impl CatallaxKernel {
         if let Some(handed) = handed {
             let (faces, edges, vertices) = ids.by_index();
             if let Some(renamed) = handed.renamed(&faces, &edges, &vertices) {
-                let _ = topology.set(Ok(renamed));
+                let _ = topology.set(Ok(Arc::new(renamed)));
             }
             handed_previews = handed.renamed_previews(&faces, &edges).unwrap_or_default();
             handed_refused = handed.refused.iter().cloned().collect();
@@ -2134,7 +2134,7 @@ impl Kernel for CatallaxKernel {
                 handover::HandedTopology {
                     previews,
                     refused,
-                    topology: topology.clone(),
+                    topology: Topology::clone(topology),
                     faces: pairs(faces.into_iter().map(|(index, id)| (index, id.raw())).collect()),
                     edges: pairs(edges.into_iter().map(|(index, id)| (index, id.raw())).collect()),
                     vertices: pairs(vertices.into_iter().map(|(index, id)| (index, id.raw())).collect()),
@@ -3412,10 +3412,14 @@ impl Kernel for CatallaxKernel {
     }
 
     fn topology(&self, body: BodyId) -> KernelResult<Topology> {
+        self.shared_topology(body).map(Arc::unwrap_or_clone)
+    }
+
+    fn shared_topology(&self, body: BodyId) -> KernelResult<Arc<Topology>> {
         let reuse = !request::active() && self.diagnostics.as_ref().is_none_or(diagnostics::Diagnostics::uncapped);
         self.observe("topology", || {
             if let Some(field) = self.field(body)? {
-                return Ok(field.topology());
+                return Ok(Arc::new(field.topology()));
             }
             if let Some(approximate) = self.approximate(body)? {
                 return approximate.topology();
@@ -3440,6 +3444,7 @@ impl Kernel for CatallaxKernel {
                     .get_or_init(|| {
                         let areas = reuse.then(|| self.recent_areas.query(&solid));
                         convert::rendering_topology(&solid.app, &solid.ids, &mesh.geometry, areas.as_ref())
+                            .map(Arc::new)
                     })
                     .clone();
             }
@@ -3455,7 +3460,7 @@ impl Kernel for CatallaxKernel {
                         .topology
                         .get_or_init(|| {
                             let areas = reuse.then(|| self.recent_areas.query(&solid));
-                            convert::rendering_topology(&solid.app, &solid.ids, mesh, areas.as_ref())
+                            convert::rendering_topology(&solid.app, &solid.ids, mesh, areas.as_ref()).map(Arc::new)
                         })
                         .clone();
                 }
@@ -3465,7 +3470,7 @@ impl Kernel for CatallaxKernel {
                 .topology
                 .get_or_init(|| {
                     let areas = reuse.then(|| self.recent_areas.query(&solid));
-                    convert::topology(&solid.app, &solid.ids, &mesh, false, areas.as_ref())
+                    convert::topology(&solid.app, &solid.ids, &mesh, false, areas.as_ref()).map(Arc::new)
                 })
                 .clone()
         })
@@ -3488,7 +3493,7 @@ impl Kernel for CatallaxKernel {
         self.observe("measured_topology", || {
             // An approximate body's measures are estimates on its display either way.
             if let Some(approximate) = self.approximate(body)? {
-                return approximate.topology();
+                return approximate.topology().map(Arc::unwrap_or_clone);
             }
             let solid = self.solid(body)?;
             if let Some(value) = solid.measured.get() {

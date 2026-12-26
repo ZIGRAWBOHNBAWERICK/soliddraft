@@ -1,7 +1,7 @@
 //! The part document: features in tree order, rebuilt through the kernel trait.
 
-use std::cell::OnceCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cell::LazyCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
@@ -771,11 +771,11 @@ impl Document {
 
     /// The names a feature defined for the faces it generated in the last rebuild.
     pub fn generated_faces(&self, id: FeatureId) -> &[NamedFace] {
-        self.built_index(id).map(|i| self.built[i].names.as_slice()).unwrap_or(&[])
+        self.built_index(id).map(|i| &*self.built[i].names).unwrap_or(&[])
     }
 
     pub(crate) fn name_map(&self) -> NameMap<'_> {
-        self.features.iter().zip(&self.built).map(|(f, b)| (f.id, b.names.as_slice())).collect()
+        self.features.iter().zip(&self.built).map(|(f, b)| (f.id, &b.names)).collect()
     }
 
     /// The bodies of the last rebuild, latest first, without repeats.
@@ -791,12 +791,12 @@ impl Document {
         out
     }
 
-    pub(crate) fn view_of(&self, body: BodyId) -> KernelResult<Topology> {
-        self.kernel.topology(body)
+    pub(crate) fn view_of(&self, body: BodyId) -> KernelResult<Arc<Topology>> {
+        self.kernel.shared_topology(body)
     }
 
     /// The latest body of the rebuild that contains a face or edge.
-    fn body_with(&self, has: impl Fn(&Topology) -> bool) -> Option<Topology> {
+    fn body_with(&self, has: impl Fn(&Topology) -> bool) -> Option<Arc<Topology>> {
         self.bodies().into_iter().filter_map(|b| self.view_of(b).ok()).find(|t| has(t))
     }
 
@@ -804,7 +804,7 @@ impl Document {
     /// in the final body or in the body after any feature.
     pub fn face_ref(&self, face: FaceId) -> Result<FaceRef, NamingError> {
         let t = self.body_with(|t| t.face(face).is_some()).ok_or(NamingError::NotInModel(face.to_string()))?;
-        let mut r = reference::name_face(face, &View { topology: &t }, &self.name_map())?;
+        let mut r = reference::name_face(face, &View::new(&t), &self.name_map())?;
         r.label = self.face_label(face).map(|l| l.text).unwrap_or_default();
         Ok(r)
     }
@@ -815,14 +815,14 @@ impl Document {
     /// whole face.
     pub fn face_pieces_ref(&self, face: FaceId) -> Result<FaceRef, NamingError> {
         let t = self.body_with(|t| t.face(face).is_some()).ok_or(NamingError::NotInModel(face.to_string()))?;
-        let mut r = reference::name_pieces(face, &View { topology: &t }, &self.name_map())?;
+        let mut r = reference::name_pieces(face, &View::new(&t), &self.name_map())?;
         r.label = self.face_label(face).map(|l| l.text).unwrap_or_default();
         Ok(r)
     }
 
     /// [`face_ref`](Self::face_ref) for every face of a body, in the order of its `topology`.
     pub fn body_face_refs(&self, topology: &Topology) -> Vec<Result<FaceRef, NamingError>> {
-        let (view, names) = (View { topology }, self.name_map());
+        let (view, names) = (View::new(topology), self.name_map());
         let labels = self.labels_in(topology).into_iter().map(|(_, label)| label.map(|l| l.text).unwrap_or_default());
         let faces = topology.faces.iter().zip(labels);
         faces.map(|(face, label)| Ok(FaceRef { label, ..reference::name_face(face.id, &view, &names)? })).collect()
@@ -857,15 +857,13 @@ impl Document {
     /// `r` with the faces its face was made from, when it finds one by its number alone, as a
     /// part saved by an earlier build has it.
     pub fn settled_face_ref(&self, r: &FaceRef) -> FaceRef {
-        self.settled(r, &self.name_map(), &OnceCell::new()).unwrap_or_else(|| r.clone())
+        let live = LazyCell::new(|| self.live_topologies());
+        let views = LazyCell::new(|| live.iter().map(|topology| View::new(topology)).collect::<Vec<_>>());
+        settled(r, &self.name_map(), || &views).unwrap_or_else(|| r.clone())
     }
 
-    /// `bodies` keeps the bodies looked through, for the next reference.
-    fn settled(&self, r: &FaceRef, names: &reference::NameMap, bodies: &OnceCell<Vec<Topology>>) -> Option<FaceRef> {
-        let of = reference::sources_by_number(r, names)?;
-        let live = || self.live_bodies().into_iter().filter_map(|(_, body)| self.kernel.topology(body).ok()).collect();
-        let found = |topology: &Topology| reference::resolve_faces(r, &View { topology }, names).is_ok();
-        bodies.get_or_init(live).iter().any(found).then(|| FaceRef { of, ..r.clone() })
+    fn live_topologies(&self) -> Vec<Arc<Topology>> {
+        self.live_bodies().into_iter().filter_map(|(_, body)| self.view_of(body).ok()).collect()
     }
 
     /// Gives every reference that finds its face by number the faces that one was made from. A
@@ -890,8 +888,9 @@ impl Document {
                 features.push((i, kind));
             }
         }
-        let bodies = OnceCell::new();
-        let found = |r: &FaceRef| self.settled(r, &names, &bodies);
+        let live = LazyCell::new(|| self.live_topologies());
+        let views = LazyCell::new(|| live.iter().map(|topology| View::new(topology)).collect::<Vec<_>>());
+        let found = |r: &FaceRef| settled(r, &names, || &views);
         let mut appearances = self.materials.appearances.clone();
         reference::change_face_refs(&mut appearances, found);
         let mut states = self.materials.display_states.clone();
@@ -914,7 +913,7 @@ impl Document {
     /// of the face's origin lies in the same plane.
     pub fn plane_ref(&self, face: FaceId) -> Result<FaceRef, NamingError> {
         let t = self.body_with(|t| t.face(face).is_some()).ok_or(NamingError::NotInModel(face.to_string()))?;
-        let mut r = reference::name_plane(face, &View { topology: &t }, &self.name_map())?;
+        let mut r = reference::name_plane(face, &View::new(&t), &self.name_map())?;
         r.label = self.face_label(face).map(|l| l.text).unwrap_or_default();
         Ok(r)
     }
@@ -923,7 +922,7 @@ impl Document {
     /// names the two faces it separates: "Base · End cap ∩ Flange · End cap".
     pub fn edge_ref(&self, edge: EdgeId) -> Result<EdgeRef, NamingError> {
         let t = self.body_with(|t| t.edge(edge).is_some()).ok_or(NamingError::NotInModel(edge.to_string()))?;
-        let mut r = reference::name_edge(edge, &View { topology: &t }, &self.name_map())?;
+        let mut r = reference::name_edge(edge, &View::new(&t), &self.name_map())?;
         let faces = &t.edge(edge).expect("named edges are in the topology").faces;
         let labels: Vec<String> =
             faces.iter().map(|f| self.face_label(*f).map(|l| l.text).unwrap_or_else(|| f.to_string())).collect();
@@ -936,7 +935,7 @@ impl Document {
         // every piece has its own label.
         if r.piece.is_some() {
             let info = t.edge(edge).expect("named edges are in the topology");
-            let ends: Vec<String> = reference::end_faces(info, &View { topology: &t })
+            let ends: Vec<String> = reference::end_faces(info, &View::new(&t))
                 .into_iter()
                 .map(|f| self.face_label(f).map(|l| l.text).unwrap_or_else(|| f.to_string()))
                 .collect();
@@ -955,14 +954,14 @@ impl Document {
             return Ok(face);
         }
         let t = self.view_of(body).map_err(|e| kernel_repair(ReferenceSlot::SketchPlane, e))?;
-        reference::resolve_face(r, &View { topology: &t }, &self.name_map())
+        reference::resolve_face(r, &View::new(&t), &self.name_map())
             .map_err(|u| u.into_repair(ReferenceSlot::SketchPlane))
     }
 
     /// Finds every face a reference names in a body, each piece of a split face included.
     pub fn resolve_face_pieces(&self, r: &FaceRef, body: BodyId) -> Result<Vec<FaceId>, RepairNeeded> {
         let t = self.view_of(body).map_err(|e| kernel_repair(ReferenceSlot::SketchPlane, e))?;
-        reference::resolve_faces(r, &View { topology: &t }, &self.name_map())
+        reference::resolve_faces(r, &View::new(&t), &self.name_map())
             .map_err(|u| u.into_repair(ReferenceSlot::SketchPlane))
     }
 
@@ -971,7 +970,7 @@ impl Document {
     /// any of them gives the same plane.
     pub fn resolve_plane_face(&self, r: &FaceRef, body: BodyId) -> Result<FaceId, RepairNeeded> {
         let t = self.view_of(body).map_err(|e| kernel_repair(ReferenceSlot::SketchPlane, e))?;
-        reference::resolve_plane(r, &View { topology: &t }, &self.name_map())
+        reference::resolve_plane(r, &View::new(&t), &self.name_map())
             .map_err(|u| u.into_repair(ReferenceSlot::SketchPlane))
     }
 
@@ -979,7 +978,7 @@ impl Document {
     pub fn resolve_edge(&self, r: &EdgeRef, body: BodyId) -> Result<EdgeId, RepairNeeded> {
         let slot = ReferenceSlot::Edge { index: 0 };
         let t = self.view_of(body).map_err(|e| kernel_repair(slot, e))?;
-        reference::resolve_edge(r, &View { topology: &t }, &self.name_map()).map_err(|u| u.into_repair(slot))
+        reference::resolve_edge(r, &View::new(&t), &self.name_map()).map_err(|u| u.into_repair(slot))
     }
 
     /// A persistent name for a vertex of the part: the faces that meet there. Refused
@@ -991,7 +990,7 @@ impl Document {
         for f in &around {
             faces.push(self.face_ref(*f)?);
         }
-        if vertices_on(&t, &around).any(|v| v != vertex) {
+        if vertices_on(&t, &around).iter().any(|v| *v != vertex) {
             return Err(NamingError::NotUnique(vertex.to_string(), "another vertex touches the same faces".into()));
         }
         let label = faces.iter().map(|f| f.label.clone()).collect::<Vec<_>>().join(" ∩ ");
@@ -1007,7 +1006,7 @@ impl Document {
         for f in &r.faces {
             faces.push(self.resolve_face(f, body)?);
         }
-        let found: Vec<VertexId> = vertices_on(&t, &faces).collect();
+        let found = vertices_on(&t, &faces);
         let (reason, what) = match found[..] {
             [one] => return Ok(one),
             [] => (RepairReason::Missing, "no vertex"),
@@ -1140,16 +1139,9 @@ impl Document {
     /// The labels of a body's faces, in one pass: an imported mesh can have a hundred thousand.
     fn labels_in(&self, t: &Topology) -> Vec<(FaceId, Option<FaceLabel>)> {
         let names = self.name_map();
-        let makers = reference::makers(&names);
-        let mut alike: HashMap<(FeatureId, Generator, bool), usize> = HashMap::new();
-        let mut label = |origins: &[Origin]| {
-            let made = origins.iter().filter_map(|origin| makers.get(origin));
-            let first = |(feature, place, name): &&(FeatureId, usize, &NamedFace)| (!name.kept(), *feature, *place);
-            let (feature, _, name) = made.min_by_key(first)?;
-            let count = alike
-                .entry((*feature, kind_of(&name.generator), !name.kept()))
-                .or_insert_with(|| self.alike(*feature, &name.generator, name.ordinal));
-            self.numbered_label(*feature, name.generator.clone(), name.ordinal, *count)
+        let label = |origins: &[Origin]| {
+            let (feature, _, name) = names.maker(origins)?;
+            self.name_label(feature, name.generator.clone(), name.ordinal)
         };
         t.faces.iter().map(|f| (f.id, label(&f.origins))).collect()
     }
@@ -1157,16 +1149,25 @@ impl Document {
     /// The feature whose operation created each edge of a body, in topology order,
     /// following split edges back to the edge they came from.
     pub fn edge_features(&self, body: BodyId) -> Vec<(EdgeId, Option<FeatureId>)> {
-        let (Ok(t), Ok(h)) = (self.kernel.topology(body), self.kernel.history(body)) else { return Vec::new() };
+        let (Ok(t), Ok(h)) = (self.kernel.shared_topology(body), self.kernel.history(body)) else { return Vec::new() };
+        // What each operation made of the edges, latest first: the ones it created, and what each
+        // piece of a split one was.
+        let made = h.iter().rev().map(|r| {
+            let created: HashSet<EdgeId> = r.edges.created.iter().copied().collect();
+            let mut whole: HashMap<EdgeId, EdgeId> = HashMap::new();
+            for split in &r.edges.split {
+                split.into.iter().for_each(|piece| _ = whole.entry(*piece).or_insert(split.from));
+            }
+            (feature_of_tag(r.tag.as_str()), created, whole)
+        });
+        let made: Vec<_> = made.collect();
         let creator = |edge: EdgeId| {
             let mut x = edge;
-            for r in h.iter().rev() {
-                if r.edges.created.contains(&x) {
-                    return feature_of_tag(r.tag.as_str());
+            for (feature, created, whole) in &made {
+                if created.contains(&x) {
+                    return *feature;
                 }
-                if let Some(s) = r.edges.split.iter().find(|s| s.into.contains(&x)) {
-                    x = s.from;
-                }
+                x = whole.get(&x).copied().unwrap_or(x);
             }
             None
         };
@@ -1174,37 +1175,14 @@ impl Document {
     }
 
     fn label_in(&self, face: FaceId, t: &Topology) -> Option<FaceLabel> {
-        let (feature, generator, ordinal) = reference::origin_label(face, &View { topology: t }, &self.name_map())?;
+        let (feature, generator, ordinal) = reference::origin_label(face, &View::new(t), &self.name_map())?;
         self.name_label(feature, generator, ordinal)
     }
 
     /// The name of a face for people from its persistent name, whether or not the face
     /// is in a body now: "Import1 · Face 3".
     pub fn name_label(&self, feature: FeatureId, generator: Generator, ordinal: u32) -> Option<FaceLabel> {
-        let count = self.alike(feature, &generator, ordinal);
-        self.numbered_label(feature, generator, ordinal, count)
-    }
-
-    /// How many of a feature's faces are numbered together with number `ordinal` of those
-    /// `generator` made: a lone one shows no number. A face that had a name in earlier builds
-    /// counts the names they gave, so it is called what it was.
-    fn alike(&self, feature: FeatureId, generator: &Generator, ordinal: u32) -> usize {
-        let kind = kind_of(generator);
-        let made: Vec<&NamedFace> =
-            self.generated_faces(feature).iter().filter(|n| kind_of(&n.generator) == kind).collect();
-        if made.iter().any(|n| !n.kept() && n.ordinal == ordinal && n.generator == *generator) {
-            return made.len();
-        }
-        made.iter().filter_map(|n| Some((&n.generator, n.earlier()?))).collect::<HashSet<_>>().len()
-    }
-
-    fn numbered_label(
-        &self,
-        feature: FeatureId,
-        generator: Generator,
-        ordinal: u32,
-        count: usize,
-    ) -> Option<FaceLabel> {
+        let count = self.built_index(feature).map_or(0, |i| self.built[i].names.alike(&generator, ordinal));
         let f = self.feature(feature)?;
         let what = match &generator {
             Generator::Side { entity, path } => {
@@ -1251,30 +1229,19 @@ pub fn feature_of_tag(tag: &str) -> Option<FeatureId> {
     id.parse().ok().map(FeatureId)
 }
 
-/// What faces are numbered by: an import's are numbered together, whichever file first named them.
-fn kind_of(generator: &Generator) -> Generator {
-    match generator {
-        Generator::Imported { .. } | Generator::Other => Generator::Other,
-        generator => generator.clone(),
-    }
+/// `r` with the sources of the face it finds by number, when it finds that in one of `views`.
+fn settled<'v>(r: &FaceRef, names: &NameMap, views: impl FnOnce() -> &'v Vec<View<'v>>) -> Option<FaceRef> {
+    let of = reference::sources_by_number(r, names)?;
+    let found = |view: &View| reference::resolve_faces(r, view, names).is_ok();
+    views().iter().any(found).then(|| FaceRef { of, ..r.clone() })
 }
 
-/// The vertices that touch every one of `faces`, in the body's order.
-fn vertices_on(t: &Topology, faces: &[FaceId]) -> impl Iterator<Item = VertexId> {
-    // One pass over the edges: asking each vertex for its faces would read every edge for
-    // every vertex.
-    let mut touched: HashMap<VertexId, Vec<bool>> = HashMap::new();
-    for e in &t.edges {
-        for (i, _) in faces.iter().enumerate().filter(|(_, f)| e.faces.contains(f)) {
-            for v in &e.vertices {
-                touched.entry(*v).or_insert_with(|| vec![false; faces.len()])[i] = true;
-            }
-        }
-    }
-    t.vertices
-        .iter()
-        .map(|v| v.id)
-        .filter(move |v| faces.is_empty() || touched.get(v).is_some_and(|on| on.iter().all(|on| *on)))
+/// The vertices that touch every one of `faces`.
+fn vertices_on(t: &Topology, faces: &[FaceId]) -> Vec<VertexId> {
+    let on = |face: &FaceId| t.edges_on(*face).flat_map(|(_, edge)| edge.vertices.iter().copied()).collect();
+    let common = |a: BTreeSet<VertexId>, b: BTreeSet<VertexId>| a.intersection(&b).copied().collect();
+    let touched = faces.iter().map(on).reduce(common);
+    touched.map_or_else(|| t.vertices.iter().map(|v| v.id).collect(), Vec::from_iter)
 }
 
 /// The faces that meet at a vertex, in the order its edges list them, each once.

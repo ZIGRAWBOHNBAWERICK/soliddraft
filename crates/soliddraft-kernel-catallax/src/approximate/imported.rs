@@ -290,13 +290,14 @@ pub(super) fn topology(this: &Approximate, opened: &Arc<OpenedStep>, index: usiz
     let polylines: BTreeMap<_, _> = sample.edges.iter().map(|edge| (edge.edge.as_str(), edge)).collect();
     let mut adjacency: BTreeMap<usize, Vec<FaceId>> = BTreeMap::new();
     let mut faces = Vec::new();
+    let drawn = super::drawn(&sample);
     for face in definition.shells().iter().flat_map(|shell| &shell.faces) {
         let id = this.faces[&face.name];
-        let triangles: Vec<_> = sample
-            .faces
-            .iter()
-            .filter(|f| f.face == face.name)
-            .flat_map(|f| sample.triangles[f.triangles.clone()].iter())
+        let triangles: Vec<_> = drawn
+            .get(face.name.as_str())
+            .into_iter()
+            .flatten()
+            .flat_map(|range| sample.triangles[range.clone()].iter())
             .map(|triangle| triangle.vertices.map(point))
             .collect();
         let (area, mut centroid) = area_centroid(&triangles);
@@ -391,6 +392,7 @@ pub(super) fn topology(this: &Approximate, opened: &Arc<OpenedStep>, index: usiz
                 .collect(),
         });
     }
+    let mut ending = convert::ending_at(&edges);
     let vertices: Vec<_> = definition
         .vertices()
         .iter()
@@ -400,7 +402,7 @@ pub(super) fn topology(this: &Approximate, opened: &Arc<OpenedStep>, index: usiz
             VertexInfo {
                 id,
                 position: Vec3::from(vertex.source.point.each_ref().map(|v| v.to_f64_nearest())),
-                edges: edges.iter().filter(|edge| edge.vertices.contains(&id)).map(|edge| edge.id).collect(),
+                edges: ending.remove(&id).unwrap_or_default(),
             }
         })
         .collect();
@@ -412,6 +414,7 @@ pub(super) fn topology(this: &Approximate, opened: &Arc<OpenedStep>, index: usiz
         vertices,
         bbox: bounds(sample.positions.iter().copied().map(Vec3::from), chord),
         display_chord_height: Some(chord),
+        index: Default::default(),
     })
 }
 
@@ -635,6 +638,7 @@ fn checked_topology(
                 .collect(),
         });
     }
+    let mut ending = convert::ending_at(&edges);
     let vertices: Vec<_> = model
         .vertices_of_body(body)
         .into_iter()
@@ -643,7 +647,7 @@ fn checked_topology(
             VertexInfo {
                 id,
                 position: model.geom().approx_point(model.vertex(native).point).into(),
-                edges: edges.iter().filter(|edge| edge.vertices.contains(&id)).map(|edge| edge.id).collect(),
+                edges: ending.remove(&id).unwrap_or_default(),
             }
         })
         .collect();
@@ -655,6 +659,7 @@ fn checked_topology(
         vertices,
         bbox: bounds(sample.positions.iter().copied().map(Vec3::from), chord),
         display_chord_height: Some(chord),
+        index: Default::default(),
     })
 }
 

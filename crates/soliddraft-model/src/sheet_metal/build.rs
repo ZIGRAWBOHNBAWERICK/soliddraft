@@ -432,7 +432,7 @@ impl Document {
         // What is missing is bounded by the faces that whatever took it left behind.
         let gap =
             self.kernel.boolean(&OpTag::new(format!("{}.strip.gap", f.id)), BooleanOp::Subtract, tool, body)?.body;
-        let topology = self.kernel.topology(gap);
+        let topology = self.kernel.shared_topology(gap);
         let _ = self.kernel.release(gap);
         let topology = topology?;
         let origins = || topology.faces.iter().flat_map(|face| &face.origins);
@@ -896,7 +896,8 @@ impl Document {
             let flat = pair(SheetPart::InsideFace, SheetPart::OutsideFace);
             let joined = k.boolean(&OpTag::new(format!("{}.join", f.id)), BooleanOp::Union, target, tool.body)?;
             made.push(joined.body);
-            if pieces(&self.view_of(joined.body)?) > pieces(&topology) {
+            let whole = self.view_of(joined.body)?;
+            if pieces(&whole) > pieces(&topology) {
                 return Ok(Err(CUTS_APART));
             }
             made.pop();

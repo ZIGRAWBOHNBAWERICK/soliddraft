@@ -153,6 +153,46 @@ fn the_most_specific_appearance_wins() {
     assert_eq!(d.undo_label().unwrap(), "remove appearance from Boss-Extrude1 · End cap");
 }
 
+/// Appearances put on in one command come to what they come to one after another: later ones
+/// replace earlier ones at their place and in their configurations, and one undo takes all off.
+#[test]
+fn appearances_in_one_command_are_those_put_on_one_by_one() {
+    let mut d = doc();
+    let e = block(&mut d);
+    let topology = d.kernel().topology(d.body().unwrap()).unwrap();
+    let mut places = vec![AppearanceTarget::Part, AppearanceTarget::Body { body: 0 }];
+    places.push(AppearanceTarget::Feature { feature: e });
+    places.extend(topology.faces.iter().map(|f| AppearanceTarget::Face { face: d.face_ref(f.id).unwrap() }));
+    let scopes = [ConfigScope::All, ConfigScope::Only(vec![ConfigurationId("small".into())])];
+    let commands: Vec<Command> = (0..60usize)
+        .map(|i| {
+            let id = format!("c{}", i * 5 % 7);
+            let colour = Appearance::new(id.clone(), id, Srgb::new(i as u8, 0, 0));
+            Command::SetAppearance {
+                target: places[i * 7 % places.len()].clone(),
+                appearance: (i % 4 != 3).then_some(colour),
+                scope: scopes[i % 3 / 2].clone(),
+            }
+        })
+        .collect();
+    let mut one_by_one = d.fork();
+    commands.iter().for_each(|command| drop(one_by_one.execute(command.clone()).unwrap()));
+    let before = d.materials().clone();
+    let (first, last) = commands.split_at(20);
+    d.execute(Command::Batch { label: "First".into(), commands: first.to_vec() }).unwrap();
+    let between = d.materials().clone();
+    d.execute(Command::Batch { label: "Colours".into(), commands: last.to_vec() }).unwrap();
+    assert!(d.materials().appearances.len() > 6);
+    assert_eq!(d.materials(), one_by_one.materials());
+    d.undo().unwrap();
+    assert_eq!(*d.materials(), between);
+    d.undo().unwrap();
+    assert_eq!(*d.materials(), before);
+    d.redo().unwrap();
+    d.redo().unwrap();
+    assert_eq!(d.materials(), one_by_one.materials());
+}
+
 #[test]
 fn a_preview_shows_an_appearance_without_applying_it() {
     let catalog = Catalog::built_in();

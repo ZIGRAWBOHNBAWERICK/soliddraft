@@ -5,9 +5,21 @@ use serde::{Deserialize, Serialize};
 macro_rules! opaque_id {
     ($(#[$doc:meta])* $name:ident, $prefix:literal) => {
         $(#[$doc])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[derive(Clone, Copy, Debug, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[cfg_attr(not(feature = "comparisons"), derive(PartialEq))]
+        #[cfg_attr(
+            feature = "comparisons",
+            allow(clippy::derived_hash_with_manual_eq, reason = "it is the derived one, counted")
+        )]
         #[serde(transparent)]
         pub struct $name(u64);
+
+        #[cfg(feature = "comparisons")]
+        impl PartialEq for $name {
+            fn eq(&self, other: &Self) -> bool {
+                crate::comparisons::note(self.0 == other.0)
+            }
+        }
 
         impl $name {
             /// Wraps a backend's raw value. Only backends create ids; callers treat them

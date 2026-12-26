@@ -40,7 +40,8 @@ fn ends(topology: &Topology, body: BodyId, edge: EdgeId) -> KernelResult<[Vec3; 
 impl Approximate {
     /// The middle of a straight edge.
     pub(crate) fn edge_midpoint(&self, body: BodyId, edge: EdgeId) -> KernelResult<PointProof> {
-        let [a, b] = ends(&self.topology()?, body, edge)?;
+        let topology = self.topology()?;
+        let [a, b] = ends(&topology, body, edge)?;
         let middle = (a + b) * 0.5;
         Ok(PointProof { coordinates: [middle.x, middle.y, middle.z].map(estimate) })
     }

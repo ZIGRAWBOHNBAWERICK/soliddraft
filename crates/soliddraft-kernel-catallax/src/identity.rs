@@ -29,6 +29,14 @@ type CatFace = catallax_topology::FaceId;
 type CatEdge = catallax_topology::EdgeId;
 type CatVertex = catallax_topology::VertexId;
 
+/// An exact key, and what any key equal to it shares. That tells most keys apart, so an entity's
+/// own is found among a body's without comparing it with each of them.
+pub(super) trait Told {
+    type By: std::hash::Hash;
+    fn by(&self) -> Self::By;
+    fn same(&self, other: &Self) -> bool;
+}
+
 /// The keys of every named entity of a build.
 pub(super) struct Keys {
     pub faces: BTreeMap<CatFace, FaceKey>,
@@ -106,7 +114,7 @@ impl VertexKey {
         Self(model.geom().position(model.vertex(vertex).point))
     }
 
-    pub fn same(&self, other: &Self) -> bool {
+    fn same_place(&self, other: &Self) -> bool {
         let (a, b) = (point(&self.0), point(&other.0));
         exact(
             &self.0,
@@ -128,7 +136,7 @@ impl EdgeKey {
     }
 
     fn same(&self, other: &Self) -> bool {
-        same_curve(&self.curve, &other.curve) && same_multiset(&self.ends, &other.ends, VertexKey::same)
+        same_curve(&self.curve, &other.curve) && same_multiset(&self.ends, &other.ends, VertexKey::same_place)
     }
 }
 
@@ -136,7 +144,7 @@ impl Bound {
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Edge(a), Self::Edge(b)) => a.same(b),
-            (Self::Vertex(a), Self::Vertex(b)) => a.same(b),
+            (Self::Vertex(a), Self::Vertex(b)) => a.same_place(b),
             _ => false,
         }
     }
@@ -146,8 +154,16 @@ impl FaceKey {
     fn new(support: Surface, sense: Sense, boundary: Vec<Bound>, origins: &impl Debug) -> Self {
         Self { support, sense, boundary, origins: format!("{origins:?}") }
     }
+}
 
-    pub fn same(&self, other: &Self) -> bool {
+impl Told for FaceKey {
+    type By = String;
+
+    fn by(&self) -> String {
+        self.origins.clone()
+    }
+
+    fn same(&self, other: &Self) -> bool {
         self.origins == other.origins
             && self.sense == other.sense
             && same_surface(&self.support, &other.support)
@@ -159,9 +175,30 @@ impl NamedEdgeKey {
     fn new(edge: EdgeKey, name: &impl Debug) -> Self {
         Self { edge, name: format!("{name:?}") }
     }
+}
 
-    pub fn same(&self, other: &Self) -> bool {
+impl Told for NamedEdgeKey {
+    type By = String;
+
+    fn by(&self) -> String {
+        self.name.clone()
+    }
+
+    fn same(&self, other: &Self) -> bool {
         self.name == other.name && self.edge.same(&other.edge)
+    }
+}
+
+impl Told for VertexKey {
+    /// The nearest doubles of its rational coordinates. One that is not rational tells nothing.
+    type By = [Option<u64>; 3];
+
+    fn by(&self) -> Self::By {
+        point(&self.0).map(|value| value.rational_ref().map(|exact| exact.to_f64_nearest().to_bits()))
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        self.same_place(other)
     }
 }
 

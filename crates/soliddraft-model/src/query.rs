@@ -100,7 +100,7 @@ impl Document {
         let mut found = Vec::new();
         for (_, body) in self.live_bodies() {
             let Ok(topology) = self.view_of(body) else { continue };
-            let made = query.feature.map(|f| reference::faces_of_feature(f, &View { topology: &topology }, &names));
+            let made = query.feature.map(|f| reference::faces_of_feature(f, &View::new(&topology), &names));
             for face in &topology.faces {
                 let faces = |side: Side| face.normal.is_some_and(|n| n.dot(side.direction()) > 1.0 - 1e-9);
                 if made.as_ref().is_none_or(|made| made.contains(&face.id))
@@ -119,7 +119,7 @@ impl Document {
         self.live_bodies().into_iter().find_map(|(_, body)| {
             let topology = self.view_of(body).ok()?;
             let info = topology.edge(edge)?;
-            Some((info.faces.to_vec(), reference::end_faces(info, &View { topology: &topology })))
+            Some((info.faces.to_vec(), reference::end_faces(info, &View::new(&topology))))
         })
     }
 
@@ -129,7 +129,7 @@ impl Document {
         let mut found = Vec::new();
         for (_, body) in self.live_bodies() {
             let Ok(topology) = self.view_of(body) else { continue };
-            let made = query.feature.map(|f| reference::faces_of_feature(f, &View { topology: &topology }, &names));
+            let made = query.feature.map(|f| reference::faces_of_feature(f, &View::new(&topology), &names));
             // A round wall can come in halves: two faces of one origin, with a seam between.
             // Two flat faces of one origin are pieces of a divided face, and the edge between
             // them is one the part really has.

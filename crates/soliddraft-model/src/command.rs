@@ -11,7 +11,7 @@ use soliddraft_sketch::{ConstraintId, SolveStatus};
 
 use crate::document::Document;
 use crate::feature::{DatumPlane, Feature, FeatureId, FeatureKind, PatternSpec};
-use crate::materials::{AppearanceTarget, MaterialAssignment, PartMaterials};
+use crate::materials::{AppearanceTarget, Colour, MaterialAssignment, PartMaterials};
 use crate::sketch_links::LinkedState;
 
 /// A change to a document.
@@ -740,6 +740,28 @@ impl Document {
         Applied { inverse: Command::RestoreMaterials { state: Box::new(old) }, redo, created: None, label }
     }
 
+    /// Puts appearances on the part, all of them or none. Returns its materials as they were.
+    fn set_appearances(&mut self, colours: &[Colour], restoring_history: bool) -> Result<PartMaterials, CommandError> {
+        for (target, appearance, _) in colours {
+            if let AppearanceTarget::Feature { feature } = target {
+                self.index(*feature)?;
+            }
+            if let AppearanceTarget::Body { body } = target
+                && appearance.is_some()
+                && !restoring_history
+                && !self.live_bodies().iter().any(|(key, _)| key == body)
+            {
+                return Err(CommandError::Invalid(format!("Body {} is absent from this configuration", body + 1)));
+            }
+            if let Some(a) = appearance {
+                check_entry(a.problems())?;
+            }
+        }
+        let old = self.materials.clone();
+        self.materials.assign(colours, false);
+        Ok(old)
+    }
+
     /// What a command that changed only the manufacturing information did: its inverse
     /// puts the old state back.
     fn pmi_changed(&self, old: crate::pmi::PartPmi, redo: Command, label: String) -> Applied {
@@ -1394,20 +1416,7 @@ impl Document {
                 self.set_material_assignment(Some(body), material, default_appearance, scope)
             }
             Command::SetAppearance { target, appearance, scope } => {
-                if let AppearanceTarget::Feature { feature } = &target {
-                    self.index(*feature)?;
-                }
-                if let AppearanceTarget::Body { body } = &target
-                    && appearance.is_some()
-                    && !restoring_history
-                    && !self.live_bodies().iter().any(|(key, _)| key == body)
-                {
-                    return Err(CommandError::Invalid(format!("Body {} is absent from this configuration", body + 1)));
-                }
-                if let Some(a) = &appearance {
-                    check_entry(a.problems())?;
-                }
-                let old = self.materials.clone();
+                let old = self.set_appearances(&[(&target, appearance.as_ref(), &scope)], restoring_history)?;
                 let place = match &target {
                     AppearanceTarget::Part => "the part".to_owned(),
                     AppearanceTarget::Body { body } => format!("Body {}", body + 1),
@@ -1421,7 +1430,6 @@ impl Document {
                     Some(a) => format!("set appearance {} on {place}", a.name),
                     None => format!("remove appearance from {place}"),
                 };
-                self.materials.assign(&target, appearance.as_ref(), &scope);
                 Ok(self.materials_changed(old, Command::SetAppearance { target, appearance, scope }, label))
             }
             Command::SetDisplayStates { states } => {
@@ -1589,26 +1597,43 @@ impl Document {
             }
             Command::Batch { label, commands } => {
                 let dirty = self.dirty;
-                let mut done: Vec<Applied> = Vec::new();
-                for c in commands {
-                    match self.apply(c, restoring_history) {
-                        Ok(a) => done.push(a),
+                let mut created = None;
+                let (mut inverses, mut redone): (Vec<Command>, Vec<Command>) = (Vec::new(), Vec::new());
+                let mut commands = commands.into_iter().peekable();
+                while let Some(first) = commands.next() {
+                    // A mesh can have a colour for each of its faces. They are one change with one
+                    // way back, not each a change to all of those before it.
+                    let mut run = vec![first];
+                    if colour(&run[0]).is_some() {
+                        run.extend(std::iter::from_fn(|| commands.next_if(|next| colour(next).is_some())));
+                    }
+                    let applied = if run.len() > 1 {
+                        let colours: Vec<_> = run.iter().filter_map(colour).collect();
+                        self.set_appearances(&colours, restoring_history)
+                            .map(|old| (Command::RestoreMaterials { state: Box::new(old) }, run))
+                    } else {
+                        self.apply(run.remove(0), restoring_history).map(|applied| {
+                            created = applied.created.or(created);
+                            (applied.inverse, vec![applied.redo])
+                        })
+                    };
+                    match applied {
+                        Ok((inverse, redo)) => {
+                            inverses.push(inverse);
+                            redone.extend(redo);
+                        }
                         Err(e) => {
-                            for a in done.into_iter().rev() {
-                                self.apply(a.inverse, true).expect("the inverse of an applied command applies");
+                            for inverse in inverses.into_iter().rev() {
+                                self.apply(inverse, true).expect("the inverse of an applied command applies");
                             }
                             self.dirty = dirty;
                             return Err(e);
                         }
                     }
                 }
-                let created = done.iter().rev().find_map(|a| a.created);
-                let redo =
-                    Command::Batch { label: label.clone(), commands: done.iter().map(|a| a.redo.clone()).collect() };
-                let inverse = Command::Batch {
-                    label: label.clone(),
-                    commands: done.into_iter().rev().map(|a| a.inverse).collect(),
-                };
+                inverses.reverse();
+                let redo = Command::Batch { label: label.clone(), commands: redone };
+                let inverse = Command::Batch { label: label.clone(), commands: inverses };
                 Ok(Applied { inverse, redo, created, label })
             }
         }
@@ -1619,6 +1644,14 @@ impl Document {
 /// Every number a field grade is built from is finite.
 fn finite(grade: &crate::FieldGrade) -> bool {
     grade.values().iter().all(|v| v.is_finite())
+}
+
+/// The appearance a command puts somewhere, for one that does only that.
+fn colour(command: &Command) -> Option<Colour<'_>> {
+    match command {
+        Command::SetAppearance { target, appearance, scope } => Some((target, appearance.as_ref(), scope)),
+        _ => None,
+    }
 }
 
 fn check_entry(problems: Vec<soliddraft_materials::Problem>) -> Result<(), CommandError> {

@@ -273,15 +273,21 @@ impl OpenParts {
     }
 }
 
-/// The name of the part's file, which leaves out the size a standard part's name has.
 /// True for a part nothing was ever done with.
 fn untouched(doc: &Document) -> bool {
     doc.path.is_none() && !doc.dirty && doc.features.is_empty()
 }
 
+/// The name of the part's file, which leaves out the size a standard part's name has. A
+/// part with no file yet is called by its whole name.
 fn part_tab_title(doc: &Document) -> String {
-    let extension = doc.path.as_deref().and_then(|path| path.extension()).and_then(|e| e.to_str());
-    format!("{}.{}", doc.file_name(), extension.unwrap_or(file::EXTENSION))
+    match &doc.path {
+        Some(path) => {
+            let extension = path.extension().and_then(|e| e.to_str()).unwrap_or(file::EXTENSION);
+            format!("{}.{extension}", doc.file_name())
+        }
+        None => format!("{}.{}", doc.name, file::EXTENSION),
+    }
 }
 
 /// Renders the D1 Clear Bench 36px top bar.

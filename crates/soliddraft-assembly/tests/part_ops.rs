@@ -1147,3 +1147,57 @@ fn collision_choices_follow_patterns_and_replacements() {
     assert_eq!(doc.collision_shape(&path(s)), None);
     assert_eq!(doc.collision_shape(&copy(1)), None);
 }
+
+fn labels(doc: &AssemblyDocument) -> Vec<String> {
+    doc.table().children(OccurrenceIndex::ROOT).map(|row| doc.label(row)).collect()
+}
+
+/// Names follow the files: copies count for each part, the assembly takes its file's name,
+/// a copy a browser numbered keeps the name it was saved under, and Replace takes the new
+/// part's name unless the old one was typed. Mates hold ids through all of it.
+#[test]
+fn names_follow_the_files_and_copies_count_for_each_part() {
+    let dir = folder("names");
+    let (block_file, pin) = (dir.join("block.dwprt"), dir.join("pin.dwprt"));
+    block(&block_file, 40.0, 30.0, 10.0);
+    cylinder(&pin, 8.0, 20.0);
+    // A browser's second download of a part saved as "block".
+    let second = dir.join("block (13).dwprt");
+    let mut saved = Document::from_bytes(&std::fs::read(&block_file).unwrap(), kernel()).unwrap();
+    let extras = soliddraft_model::file::Extras { saved_as: Some("block"), ..Default::default() };
+    std::fs::write(&second, saved.to_bytes_with(&extras).unwrap()).unwrap();
+    saved.new_identity();
+
+    let root = dir.join("bench.dwasm");
+    let mut doc = AssemblyDocument::new_with("Assembly1", options());
+    assert_eq!(doc.name(), "Assembly1");
+    doc.save(Some(&root)).unwrap();
+    assert_eq!((doc.name(), doc.label(OccurrenceIndex::ROOT)), ("bench", "bench".to_owned()));
+
+    let first = doc.insert(reference(&root, &block_file), Placement::IDENTITY).unwrap();
+    let a = doc.insert(reference(&root, &pin), at(0.0, 0.0, 30.0)).unwrap();
+    let b = doc.insert(reference(&root, &pin), at(20.0, 0.0, 30.0)).unwrap();
+    let c = doc.insert(reference(&root, &pin), at(40.0, 0.0, 30.0)).unwrap();
+    assert_eq!(labels(&doc), ["block<1>", "pin<1>", "pin<2>", "pin<3>"]);
+    doc.mate_coincident(
+        "seat",
+        &face(first, GeneratorChoice::EndCap, None),
+        &face(b, GeneratorChoice::StartCap, None),
+        Alignment::Opposed,
+        false,
+    )
+    .unwrap();
+
+    doc.delete(&[a]).unwrap();
+    assert_eq!(labels(&doc), ["block<1>", "pin<1>", "pin<2>"]);
+    assert!(doc.undo());
+    assert_eq!(labels(&doc), ["block<1>", "pin<1>", "pin<2>", "pin<3>"]);
+
+    // A name somebody gave stays; one that only numbered the old part goes with it.
+    doc.rename(b, Some("Left pin".into())).unwrap();
+    doc.rename(c, Some("pin_3".into())).unwrap();
+    doc.replace(b, reference(&root, &second), true).unwrap();
+    doc.finish_loading();
+    assert_eq!(labels(&doc), ["block<1>", "block<2>", "Left pin", "block<3>"]);
+    let _ = std::fs::remove_dir_all(dir);
+}

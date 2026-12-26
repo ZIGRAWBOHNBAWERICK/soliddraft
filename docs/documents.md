@@ -29,6 +29,31 @@ Files with `draftwell-document`, `draftwell-part`, `draftwell-assembly` or
 and keeps the document id and revision. Document settings also accept the earlier
 `draftwell-settings/1` tag.
 
+## Names
+
+A document is called by the name of its file. Tabs, trees, drawing title blocks, bills of
+materials, exports, Pack and Go and the assistant's part list all read that one name, on the
+desktop and in the browser.
+
+- A save writes the name it used into the manifest's `called`, with the size a standard part
+  states (`{ "name": "Plain washer", "size": "M8" }`). While the file keeps that name, the
+  part is called by both: "Plain washer M8".
+- A number in brackets after that name is not part of it. A browser that saves the same file
+  twice writes "Bracket (2).dwprt", and the part is still "Bracket". Saving it again where it
+  is keeps the name; a file the user names "Bracket (2)" is called that.
+- A file under any other name is called by that name. Files written before `called` existed
+  are called by their file names.
+- A document that has no file yet keeps the name it was made with, such as "Part1" or
+  "Assembly1". A drawing with no file is called as its model's file, which is the name the
+  save dialog proposes.
+- An instance in an assembly is called by its document's name and its number among the
+  components of that name, "bolt<2>", worked out when shown. A name the user gives an
+  instance is stored and never replaced, except that Replace drops a name that was only the
+  old part's name with a number, as an imported file writes it.
+- Mates, explode steps, motion, in-context references, simulator values and drawing
+  balloons hold ids and occurrence paths, never names.
+- A drawing's title block reads its model's name until the user types a title over it.
+
 ## Damaged and newer files
 
 A file that is truncated, is not an archive, has an entry that does not parse or is missing one is refused with an error that says the file is damaged. A file from a newer SolidDraft (a newer envelope, a format major version this build does not read, a required section it does not know) or of another kind is refused with an error that says so. A truth entry with no format tag says that it has none. Nothing that refuses a file writes to it, replaces it or leaves a stray file beside it; the tests are in `crates/soliddraft-cli/tests/damaged_files.rs` (see [ci.md](ci.md)).
@@ -44,6 +69,7 @@ Every document file is a zip whose first entry is `manifest.json`:
   "kind": "part",
   "format": "soliddraft-part/2",
   "writer": "soliddraft 0.1.0",
+  "called": { "name": "Bracket" },
   "kernel": "smlib c9c5979",
   "semantic_hash": "blake3:...",
   "geometry_hash": "blake3:...",
@@ -60,6 +86,8 @@ Every document file is a zip whose first entry is `manifest.json`:
   and not the part's name.
 - `format` is the truth entry's format. Its major version is the number after the slash. A
   reader refuses a major version it does not know.
+- `called` is what the document is called (see [Names](#names)). It is outside both hashes,
+  and a reader that does not know it drops it.
 - `kernel` names the backend whose results the caches hold. Opening never depends on it.
 - `sections` lists every entry, or every entry under a folder when the name ends in `/`. A
   reader refuses a file with a required section it does not know, because it would damage

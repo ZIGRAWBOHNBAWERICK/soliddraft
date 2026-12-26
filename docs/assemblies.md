@@ -1053,8 +1053,9 @@ what the card shows, Apply refuses it.
 ### Replace
 
 A component takes another part or sub-assembly file, alone or together with every
-component placing the same file. It keeps its place, name and colour, and pattern copies
-follow their seeds. Each mate on it is matched against the new file by the same persistent
+component placing the same file. It keeps its place and colour and takes the new part's name;
+a name the user gave it stays (see [Names](documents.md#names)). Pattern copies follow their
+seeds. Each mate on it is matched against the new file by the same persistent
 face, edge or vertex name. A mate that finds it stays and is solved again; one that does
 not goes to `unresolved_mates`, shows as "needs fixing" in the tree and is named in the
 result. Nothing is dropped. Delete it and make it again to fix it, or replace with a file

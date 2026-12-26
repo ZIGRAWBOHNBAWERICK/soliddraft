@@ -101,7 +101,8 @@ impl Cage {
                 let Some(&first) = run.first() else { continue };
                 let new = cage.points.len() as u32;
                 cage.points.push(moved(self.points[point as usize], offsets[&first])?);
-                cage.point_ids.push(cage.take_id());
+                let id = cage.take_id();
+                cage.point_ids.push(id);
                 copies.push((point, first));
                 for &face in run {
                     copy.insert((point, face), new);

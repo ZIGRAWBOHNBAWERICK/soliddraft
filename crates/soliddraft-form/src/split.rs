@@ -75,7 +75,8 @@ impl Cage {
                     } else {
                         let new = cage.points.len() as u32;
                         cage.points.push(self.shared_point(&key)?);
-                        cage.point_ids.push(cage.take_id());
+                        let id = cage.take_id();
+                        cage.point_ids.push(id);
                         made.insert(key.clone(), new);
                         order.push(key);
                         new

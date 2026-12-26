@@ -37,6 +37,8 @@ fn feature_icon(kind: &FeatureKind) -> Icon {
         FeatureKind::Mirror(_) => Icon::Mirror,
         FeatureKind::Slot(_) => Icon::Slot,
         FeatureKind::ReferencePlane(_) => Icon::Plane,
+        FeatureKind::Parting(_) => Icon::PartingPlane,
+        FeatureKind::Plastic(part) => part.kind().icon(),
         FeatureKind::Draft(_) => Icon::Draft,
         FeatureKind::DirectFace(_) => Icon::Plane,
         FeatureKind::Shell(_) => Icon::Shell,

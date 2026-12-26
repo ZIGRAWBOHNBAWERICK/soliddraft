@@ -312,6 +312,14 @@ fn a_display_state_with_hidden_edges_takes_a_format_of_its_own() {
     let older = doc.part_json().replace(HIDDEN_EDGES_FORMAT, PART_RELATIONS_FORMAT);
     let refused = Document::from_part_json(&older, kernel()).unwrap_err();
     assert!(refused.to_string().contains(HIDDEN_EDGES_FORMAT), "{refused}");
+
+    // A plastic part tool needs an older format than that, so it takes nothing back.
+    let on_top = soliddraft_model::SketchPlane::Datum { datum: soliddraft_model::DatumPlane::Top, offset: 0.0 };
+    let kind = FeatureKind::Parting(soliddraft_model::plastic::PartingFeature::on(on_top));
+    doc.execute(Command::AddFeature { kind, name: None, position: None, via_assistant: false }).unwrap();
+    assert_eq!(doc.truth()["format"], HIDDEN_EDGES_FORMAT);
+    let back = Document::from_bytes(&doc.to_bytes().unwrap(), kernel()).unwrap();
+    assert_eq!(back.part_json(), doc.part_json());
 }
 
 #[test]

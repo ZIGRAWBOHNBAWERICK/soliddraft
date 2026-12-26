@@ -14,7 +14,8 @@
 //!   fillet setback fits and faces replaced onto a plane, `/10` for wraps and fills,
 //!   `/11` for offset paths, `/13` for sheet metal, `/15` for a part that keeps its script,
 //!   `/16` for references to other parts of an assembly, `/17` for bodies read from a
-//!   file, `/18` for one its import turns or moves, or `/19` for threads on shafts and turned cuts), the part's name and units, every feature in tree order with its parameters, sketch
+//!   file, `/18` for one its import turns or moves, `/19` for threads on shafts and turned cuts, or
+//!   `/20` for a parting plane and the features built from it), the part's name and units, every feature in tree order with its parameters, sketch
 //!   and persistent
 //!   references, the rollback bar and the next free feature id, and when it has them
 //!   the part's text properties and its material and appearance assignments with copies
@@ -152,10 +153,15 @@ const THREAD_MARK_VERSION: u32 = 19;
 /// lines of the sketch, and does not know a corner.
 pub const PART_RELATIONS_FORMAT: &str = "soliddraft-part/20";
 const PART_RELATIONS_VERSION: u32 = 20;
+/// Parts that name anything of the plastic part tools, or a number that came with them such
+/// as a driven taper, require this version, which also reads everything before it. An older
+/// reader knows none of those names.
+pub const PLASTIC_FORMAT: &str = "soliddraft-part/21";
+const PLASTIC_VERSION: u32 = 21;
 /// Parts with a display state that draws hidden edges require this version, which also reads
 /// everything before it. An older reader does not know that way of drawing.
-pub const HIDDEN_EDGES_FORMAT: &str = "soliddraft-part/21";
-const HIDDEN_EDGES_VERSION: u32 = 21;
+pub const HIDDEN_EDGES_FORMAT: &str = "soliddraft-part/22";
+const HIDDEN_EDGES_VERSION: u32 = 22;
 /// Development builds wrote extrusion options, the first part options or Hole Wizard
 /// features under this tag. All still open: each is read by what it holds.
 const EARLY_OPTIONS_FORMAT: &str = "soliddraft-part/4";
@@ -188,7 +194,7 @@ pub enum FileError {
     Json(#[from] serde_json::Error),
     /// The format tag is not one this version reads.
     #[error(
-        "the file {}, this version reads {HIDDEN_EDGES_FORMAT}, {PART_RELATIONS_FORMAT}, {THREAD_MARK_FORMAT}, {IMPORT_POSE_FORMAT}, {READINGS_FORMAT}, {IN_CONTEXT_FORMAT}, {SCRIPT_FORMAT}, {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
+        "the file {}, this version reads {HIDDEN_EDGES_FORMAT}, {PLASTIC_FORMAT}, {PART_RELATIONS_FORMAT}, {THREAD_MARK_FORMAT}, {IMPORT_POSE_FORMAT}, {READINGS_FORMAT}, {IN_CONTEXT_FORMAT}, {SCRIPT_FORMAT}, {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
         found_tag(.found)
     )]
     Format {
@@ -265,6 +271,39 @@ struct Recipe {
     /// The edits that script does not say yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     unsaid_edits: Vec<crate::script::UnsaidEdit>,
+}
+
+impl Recipe {
+    /// Whether anything in it, wherever it stands, has a name an earlier version does not
+    /// know: a feature, a face of one, a number a formula drives, or a script's command.
+    fn names_plastic(&self) -> bool {
+        fn named(value: &Value) -> bool {
+            match value {
+                Value::Object(held) => held.iter().any(|(key, value)| match value {
+                    Value::String(word) => crate::plastic::is_new_name(key, word),
+                    other => named(other),
+                }),
+                Value::Array(held) => held.iter().any(named),
+                _ => false,
+            }
+        }
+        fn read(part: &impl Serialize) -> bool {
+            serde_json::to_value(part).is_ok_and(|value| named(&value))
+        }
+        // An import and a scan hold a whole file and name nothing.
+        let holds_file =
+            |f: &Feature| matches!(f.kind, crate::FeatureKind::ImportStep(_) | crate::FeatureKind::Scan(_));
+        self.features.iter().filter(|f| !holds_file(f)).any(read)
+            || read(&self.values)
+            || read(&self.configurations)
+            || read(&self.pmi)
+            || read(&self.material)
+            || read(&self.appearances)
+            || read(&self.display_states)
+            || read(&self.opposite_of)
+            || read(&self.script)
+            || read(&self.unsaid_edits)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -360,7 +399,7 @@ impl Document {
         } else {
             FORMAT
         };
-        Recipe {
+        let mut recipe = Recipe {
             format: format.into(),
             name: self.name.clone(),
             units: Units::Mm,
@@ -381,7 +420,11 @@ impl Document {
             opposite_of: self.opposite_of.clone(),
             script: self.filed_script(),
             unsaid_edits,
+        };
+        if recipe.format != HIDDEN_EDGES_FORMAT && recipe.names_plastic() {
+            recipe.format = PLASTIC_FORMAT.into();
         }
+        recipe
     }
 
     /// The part's `part.json`: features, parameters and references, no kernel state.
@@ -710,6 +753,7 @@ impl Document {
                 return Err(FileError::Invalid(format!("{} holds a file that does not match its sha256", f.id)));
             }
         }
+        let names_plastic = recipe.names_plastic();
         let mut materials = PartMaterials {
             material: recipe.material,
             appearances: recipe.appearances,
@@ -769,6 +813,11 @@ impl Document {
         if version < PART_RELATIONS_VERSION && crate::sketch_links::needs_format(&recipe.features) {
             return Err(FileError::Invalid(format!(
                 "sketch relations to the part require {PART_RELATIONS_FORMAT} or later"
+            )));
+        }
+        if version < PLASTIC_VERSION && names_plastic {
+            return Err(FileError::Invalid(format!(
+                "parting planes, what stands on them and driven tapers require {PLASTIC_FORMAT} or later"
             )));
         }
         if version < HIDDEN_EDGES_VERSION && materials.display_states.draws_hidden_edges() {

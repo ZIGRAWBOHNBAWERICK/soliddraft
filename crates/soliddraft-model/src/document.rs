@@ -21,7 +21,8 @@ use crate::file::saved_view::SavedView;
 use crate::materials::PartMaterials;
 use crate::rebuild::BuildCache;
 use crate::reference::{
-    self, EdgeRef, FaceRef, Generator, NameMap, NamedFace, NamingError, ReferenceSlot, RepairNeeded, VertexRef, View,
+    self, EdgeRef, FaceRef, Generator, NameMap, NamedFace, NamingError, ReferenceSlot, RepairNeeded, RepairReason,
+    VertexRef, View,
 };
 use crate::view::{ViewItem, Visibility};
 
@@ -1075,7 +1076,7 @@ impl Document {
             let names = self.name_map();
             bodies.retain(|body| {
                 let carriers = self.unmeshed_faces(*body);
-                carriers.is_none_or(|carriers| faces.iter().all(|r| reference::carried(r, &carriers, &names)))
+                carriers.is_none_or(|carriers| faces.iter().any(|r| reference::carried(r, &carriers, &names)))
             });
             if bodies.is_empty() {
                 bodies.push(first);

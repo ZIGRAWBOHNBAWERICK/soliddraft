@@ -479,3 +479,40 @@ fn a_display_state_saves_occurrence_colours_and_visibility_without_changing_geom
     back.move_to(&[(left, Placement::translation(DVec3::splat(10.0)))]).unwrap();
     assert_ne!(back.assembly().geometry_hash(), original);
 }
+
+/// Isolating a part inside a sub-assembly shows that part alone, whatever was hidden before,
+/// as one undo step, with a display state chosen or without.
+#[test]
+fn isolating_a_nested_part_hides_everything_beside_it_at_every_level() {
+    use soliddraft_document::display_state::{DisplayMode, DisplayScope, DisplayState};
+
+    let plate: OccurrencePath = "23/2".parse().unwrap();
+    for display_state in [false, true] {
+        let mut doc = sample();
+        if display_state {
+            let state = DisplayState::new("Inspection".into(), DisplayScope::All, DisplayMode::Shaded);
+            let id = state.id.clone();
+            let mut states = doc.assembly().viewport_states.clone();
+            states.put(state).unwrap();
+            states.select(None, Some(id)).unwrap();
+            doc.change_viewport_states(states).unwrap();
+        }
+        let before: OccurrencePath = "23".parse().unwrap();
+        doc.set_hidden(std::slice::from_ref(&before), true).unwrap();
+        doc.isolate(std::slice::from_ref(&plate)).unwrap();
+        let mut scene = Scene::new(&mut doc);
+        scene.update(&mut doc);
+        let shown: Vec<String> = scene
+            .instances()
+            .iter()
+            .filter(|i| i.flags & Instance::HIDDEN == 0)
+            .map(|i| doc.table().path(soliddraft_assembly::OccurrenceIndex(i.row)).to_string())
+            .collect();
+        assert_eq!(shown, ["23/2"]);
+        assert!(doc.undo());
+        assert_eq!(doc.hidden(), [before], "one step back is as it was");
+        let hidden = doc.hidden();
+        doc.set_hidden(&hidden, false).unwrap();
+        assert!(doc.hidden().is_empty());
+    }
+}

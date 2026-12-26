@@ -19,7 +19,7 @@ const USAGE: &str =
   --screenshot PATH save the window to a PNG after a few frames and exit (use --stay to keep running)
   --size WxH        window size in logical pixels (default 1440x900)
   --no-vsync        present immediately instead of waiting for the display
-  --mcp [PORT]      serve the open part to MCP clients at http://127.0.0.1:PORT/mcp (default 47811)
+  --mcp [PORT]      serve the open part to MCP clients on 127.0.0.1:PORT (default 47811), at the address it prints
   --no-assistant    do not connect the assistant, even when an API key is available
   --preset NAME     start in the Fast, Studio or Realistic look instead of the one in the settings
   --theme NAME      start light or dark instead of the appearance in the settings

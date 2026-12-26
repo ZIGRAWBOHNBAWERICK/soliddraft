@@ -9,7 +9,7 @@ The assistant connects SolidDraft to a model, and SolidDraft serves the same com
 - `service`: the services a person can connect: names, addresses, key pages, model lists and good first choices (see [Services](#services)).
 - `provider`: the app-owned `Provider` trait. `HttpProvider` talks to any service in the format its model takes. `MockProvider` plays back scripted or recorded streams through the same reader.
 - `formats`: the four request and stream formats, each written from and read into the one shape a conversation is kept in.
-- `http`: the requests, from a thread on the desktop and with `fetch` in the browser. The code above it is the same on both.
+- `http` and `stop`: the requests, from a thread on the desktop and with `fetch` in the browser. The code above them is the same on both. Stop drops the request where it is, which closes its connection: while the model thinks, between two tries, or while a key is being checked.
 - `connect` and `trouble`: try a key, read what it opens, and say what is wrong in plain words.
 - `choice`: which service, key and model to use, from the settings, the environment and the keys present.
 - `conversation`: the agent loop. It sends the user's text, streams the reply, runs each tool call against a `ToolHost`, and loops until the model stops calling tools. Each request starts with `Provider::start`, which runs it on a worker thread on the desktop; the app polls once per frame and runs tool calls on the interface thread, where the document lives.
@@ -82,7 +82,7 @@ This is the request to Claude. [Services](#services) says how the others differ.
 - Every tool has `strict: true` and a schema in the strict subset: `additionalProperties: false` on every object, and no `minimum`, `maxLength` or similar keywords, which the API rejects. Bounds such as "radius greater than 0" are checked by the app and stated in the parameter descriptions. No length or coordinate in a command may exceed `MAX_LENGTH_MM` (100,000 mm): the kernel meshes every result, and its time and memory grow with the size of the shape, so a larger size is refused by name before it reaches the kernel. The server says so in its instructions.
 - No `tool_choice`. Forced tool use returns a 400 on this model; the system prompt steers the model to `propose`.
 - `eager_input_streaming: true` on every tool, so long proposals stream. The server then no longer checks the input, so the app parses each tool input strictly and validates it against the schema before running anything. Input that is not valid JSON goes back to the model as an `INVALID_JSON` error result.
-- `fallbacks: "default"` with the beta header `server-side-fallback-2026-07-01`, so a safety refusal is retried on another model by the API instead of failing the chat. The app sends it only to `api.anthropic.com`, not to proxies set through `ANTHROPIC_BASE_URL`.
+- `fallbacks: "default"` with the beta header `server-side-fallback-2026-07-01`, so a safety refusal is retried on another model by the API instead of failing the chat. The app sends it only to `api.anthropic.com`, not to a proxy set through `ANTHROPIC_BASE_URL`.
 - Prompt caching: a breakpoint on the system prompt caches the tool list and the system prompt together (tools render first), and the top-level automatic breakpoint caches the conversation so far. The part summary goes into each user message, after the cached prefix, as a `<model_summary>` block.
 - `max_tokens` is 64,000, since thinking counts toward it.
 
@@ -103,11 +103,15 @@ Preferences, AI has a card for each service. Connect opens the card, a button op
 | OpenRouter | Messages | `GET /v1/models`, those with tools | `GET /v1/key` |
 | Other | Chat completions | `GET /models`, or a name typed by hand | The list, when there is one |
 
-A key that passes is then tried on the model with one small question that carries nothing of the part, and the app stops listening as soon as the answer starts. That finds what a list cannot, such as an account without credit. The key is still kept in that case, and the card says what to do. A key that is refused is not kept.
+A key that passes is then tried on the model with one small question that carries nothing of the part, and the app stops listening as soon as the answer starts. One harmless tool goes along, as every real request has tools. That finds what a list cannot, such as an account without credit or a model that cannot use tools. The key is still kept in that case, and the card says what to do. A key that is refused is not kept, and neither is one whose check was cancelled.
+
+An address for Other may lack the `/v1` at its end: the app looks there too and keeps the address that answers. When something answers that is not an AI service, the card says so. A key is not sent to an internet address that starts with `http://`. On the local network it is, and the card warns that others there could read it.
+
+What went wrong is decided by the service's error code, then by the HTTP status. The words of the message count only where neither says it (`trouble.rs`): a rate limit often mentions billing.
 
 The first model is the newest one of a family that suits the work (`first_choices` in `service.rs`): Claude Opus, GPT Astra, Gemini Helium, Kimi on Go. A model chosen by hand stays chosen while the service lists it. The first service connected is the one in use; a later one waits until it is chosen.
 
-Changing the service or the model keeps the conversation. The words, the tool calls and their results go to the new model. Sealed thinking and signatures, which only the old model can read, stay behind.
+Changing the service or the model keeps the conversation. The words, the tool calls and their results go to the new model. Sealed thinking and signatures, which only the old model can read, stay behind. Each call gets a new id of nine letters and digits, since every service has its own rule for them. The conversation also waits while no service is connected. A change to a service that is not in use leaves a running answer alone.
 
 API keys only. Signing in with a Claude or ChatGPT plan is not offered, since their terms do not let other apps do that.
 
@@ -120,17 +124,17 @@ A conversation is kept as Messages content blocks. Each format in `formats` writ
 - **Interactions** (Gemini): what Google recommends for new work. `store: false`; every step goes back as it came, with its signature.
 - **Chat completions** (Other, most of OpenCode): what hosted services and local programs have in common. The reader takes a tool call whole or in pieces, with or without an id, and a stream that ends without `[DONE]`. A model's `reasoning_content` goes back with its tool call.
 
-A tool's picture goes to a model that can see. Another model is told there was one.
+A tool's picture goes to a model that can see. Another model is told there was one, in every format. A reply that was only thinking is not sent back to a chat-completions service, which would refuse it as empty.
 
 OpenCode asks each client to give its own name and to mark a conversation's requests, so the desktop sends `User-Agent: SolidDraft/<version>` and `x-opencode-session`.
 
 ### In the browser
 
-The page sends each request straight from the visitor's browser to the service, with the visitor's key. The key is in the browser's storage for the site (`soliddraft-<service>-api-key`) and never goes to the site's own server. Any script that runs on the site could read it. Disconnect deletes it.
+The page sends each request straight from the visitor's browser to the service, with the visitor's key. The key is in the browser's storage for the site (`soliddraft-<service>-api-key`), unencrypted, and never goes to the site's own server. The card says so. Any script that runs on the site could read it, so the public site lets the app's page run only its own scripts (`packaging/app-csp.mjs`). Disconnect deletes it.
 
 Claude, ChatGPT, Gemini and OpenRouter answer web pages. OpenCode does not: it answers no preflight on its model addresses (checked on 26 December 2026), so its card says to use the desktop app. An address on the visitor's own computer works when the program allows web pages: LM Studio has a switch for it and Ollama has `OLLAMA_ORIGINS`.
 
-A site that lends its own AI shows as "This site's AI", and answers visitors who have connected nothing.
+A site that lends its own AI shows as "This site's AI", and answers visitors who have connected nothing. Requests to it carry the visitor's login on the site; requests to a service never do.
 
 ### Which one is used
 
@@ -138,7 +142,9 @@ A site that lends its own AI shows as "This site's AI", and answers visitors who
 
 ## API keys
 
-The app reads a key from the service's variable (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENCODE_API_KEY`, `OPENROUTER_API_KEY` or `SOLIDDRAFT_OTHER_API_KEY`), then from the OS keychain (Secret Service on Linux, Keychain on macOS, Credential Manager on Windows) under service `soliddraft`, user `<service>-api-key`. When the keychain refuses a key, the key works until the app closes and the card says so. Disconnect deletes the keychain entry, and leaves out a key the environment gives.
+The key accepted on a card is the key that is used, until the person disconnects. It is kept in the OS keychain (Secret Service on Linux, Keychain on macOS, Credential Manager on Windows) under service `soliddraft`, user `<service>-api-key`. When the keychain refuses a key, the key works until the app closes and the card says so. Disconnect deletes the keychain entry.
+
+A service the person has neither connected nor disconnected in the app takes its key from the environment: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENCODE_API_KEY` or `OPENROUTER_API_KEY`. `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` and `OPENROUTER_BASE_URL` say where that key goes, and the card names the address. They never change where a key given in the app goes. `assistant.own` in `settings.json` lists the services decided in the app, and `assistant.keyless` says that Other was connected without a key and gets none. `SOLIDDRAFT_OTHER_API_KEY` counts only for an address written into `settings.json` by hand.
 
 Existing Draftwell settings still work. When a SolidDraft config file is absent, the app
 reads its counterpart in the old `draftwell` config directory. New settings go into
@@ -159,28 +165,32 @@ printf %s "$KEY" | soliddraft key set gemini
 soliddraft key status
 ```
 
-`soliddraft key status` says where each key comes from and which service and model the assistant uses, without printing a key. `soliddraft key delete gemini` removes an entry.
+`soliddraft key set` counts as given in the app, so that key is used in place of one in the environment. `soliddraft key status` says where each key comes from and which service and model the assistant uses, without printing a key. `soliddraft key delete gemini` removes the entry, and a key in the environment counts again.
 
 A key goes only to its own service, and a reply that points elsewhere is not followed. It never appears in logs: its type prints as `<redacted>`, and the request header is marked sensitive. The page shows its last four characters. An error that repeats the key is shown without it. `--no-assistant` keeps the assistant off even when a key exists.
 
 ## MCP
 
-"Let agents use the open app" in Preferences, AI serves MCP at `http://127.0.0.1:47811/mcp` while the app is open, and is remembered. Copy beside an agent copies what to tell it and turns this on. `--mcp [PORT]` does the same for one run. The server is on loopback only and rejects requests whose `Origin` is not local, so a web page cannot drive the app.
+"Let agents use the open app" in Preferences, AI serves MCP at `http://127.0.0.1:47811/mcp/<key>` while the app is open, and is remembered. Copy beside an agent copies what to tell it and turns this on. `--mcp [PORT]` does the same for one run, and what Copy gives then leads to that port.
+
+The server is on loopback only, which every program and every account on the computer can reach. So the address ends in a key that is made once for each installation and checked on every request. It is in `agent-key` in the settings folder, which only the person's own account may read; a client may also send it as `Authorization: Bearer <key>`. An agent that comes without it gets a 403 that says what to do, and its light says so for ten minutes. Requests whose `Origin` is not local are refused as well.
 
 | Agent | What Copy gives |
 | --- | --- |
-| Claude Code | `claude mcp add --scope user --transport http soliddraft http://127.0.0.1:47811/mcp` |
-| Codex | `codex mcp add soliddraft --url http://127.0.0.1:47811/mcp` |
-| Gemini CLI | `gemini mcp add --scope user --transport http soliddraft http://127.0.0.1:47811/mcp` |
-| OpenCode | `opencode mcp add soliddraft --global --url http://127.0.0.1:47811/mcp` |
-| Cursor | An `mcpServers` entry with the `url`, for `~/.cursor/mcp.json` |
-| Claude Desktop | An `mcpServers` entry that starts `soliddraft-app --agent-link`, for its own config file |
+| Claude Code | `claude mcp add --scope user --transport http soliddraft http://127.0.0.1:47811/mcp/<key>` |
+| Codex | `codex mcp add soliddraft --url http://127.0.0.1:47811/mcp/<key>` |
+| Gemini CLI | `gemini mcp add --scope user --transport http soliddraft http://127.0.0.1:47811/mcp/<key>` |
+| OpenCode | `opencode mcp add soliddraft --global --url http://127.0.0.1:47811/mcp/<key>` |
+| Cursor | The entry to add inside `mcpServers` in `~/.cursor/mcp.json`, with the `url` |
+| Claude Desktop | The entry to add inside `mcpServers` in its own config file, which starts `soliddraft-app --agent-link` |
 
-Claude Desktop starts its servers itself, and adds an address only when it can reach it from the internet. `soliddraft-app --agent-link` is therefore a server on stdio that lists the tools and passes each call to the open app. It opens no window, and says to open SolidDraft when the app is not there.
+"Copy new file" beside the last two gives the whole file, for one that has no servers yet.
+
+Claude Desktop starts its servers itself, and adds an address only when it can reach it from the internet. `soliddraft-app --agent-link` is therefore a server on stdio that lists the tools and passes each call to the open app. It reads the key from the settings folder, opens no window, and says to open SolidDraft when the app is not there.
 
 The server gives each client a session id at `initialize`. A client that holds its event stream open, or was heard from within a minute, is connected, and its light is on. The id starts with the client's name, so a client that stays open while the app restarts is known again.
 
-The headless command line serves a new part over stdio, or over HTTP with `--http PORT`:
+The headless command line serves a new part over stdio, or over HTTP with `--http PORT`, at the address it prints with a key made for that run:
 
 ```sh
 claude mcp add soliddraft -- soliddraft mcp --demo
@@ -194,6 +204,6 @@ gives the full digest when there is exactly one, or `null` otherwise.
 
 ## Tests
 
-The assistant tests run without a network or a key. `crates/soliddraft-assistant/tests/services.rs` runs a tool turn on every service against a stand-in, with one recorded stream per format in `tests/streams` written from each service's documentation. `crates/soliddraft-app/tests/ai_settings.rs` connects, switches and disconnects services in the real window, and turns an agent's light on. `MockProvider` encodes scripted replies as real event streams, with empty thinking blocks and signatures as `claude-opus-5-5` sends them, and reads them back through the same parser as the real provider. The assistant exit test, `crates/soliddraft-app/tests/assistant_exit_test.rs`, builds the sample bracket without its fillet, hole pattern and slot, then runs the three example exchanges from text: "Add a fillet to the inside corner, R8", "Add four 9 mm holes on a 90 x 44 pattern" and "Cut a 40 x 12 slot through the flange". Each proposal is previewed, applied (the test checks the volume each one adds or removes, and the command log) and undone. An MCP client then makes the same three changes over HTTP and undoes them. `crates/soliddraft-cli/tests/mcp_stdio.rs` drives the command line over stdio, and the interface test in `exit_test.rs` clicks a proposal card through Preview, Apply and Undo.
+The assistant tests run without a network or a key. `crates/soliddraft-assistant/tests/services.rs` runs a tool turn on every service against a stand-in, with one recorded stream per format in `tests/streams` written from each service's documentation. `crates/soliddraft-app/tests/ai_settings.rs` connects, switches and disconnects services in the real window, and turns an agent's light on. `ci/browser-ai.mjs` does the same in Chromium, with the page served under its own script policy and from a site behind a login. `MockProvider` encodes scripted replies as real event streams, with empty thinking blocks and signatures as `claude-opus-5-5` sends them, and reads them back through the same parser as the real provider. The assistant exit test, `crates/soliddraft-app/tests/assistant_exit_test.rs`, builds the sample bracket without its fillet, hole pattern and slot, then runs the three example exchanges from text: "Add a fillet to the inside corner, R8", "Add four 9 mm holes on a 90 x 44 pattern" and "Cut a 40 x 12 slot through the flange". Each proposal is previewed, applied (the test checks the volume each one adds or removes, and the command log) and undone. An MCP client then makes the same three changes over HTTP and undoes them. `crates/soliddraft-cli/tests/mcp_stdio.rs` drives the command line over stdio, and the interface test in `exit_test.rs` clicks a proposal card through Preview, Apply and Undo.
 
 No test sees a key from the environment or the keychain, and the assistant's requests stay on this computer. `crates/soliddraft-assistant/src/live.rs` holds that one switch: it is off until a program's own start turns it on, and `tests/live.rs` checks it. With `SOLIDDRAFT_REAL_MODEL_TEST=1` the exit test also runs against a real model, on the service the app would choose, and spends that key's credit; name that test when you set it. `SOLIDDRAFT_RECORD_DIR=dir` saves every real stream to `dir` as a new fixture.

@@ -9,14 +9,21 @@
 // answers, and the key goes only to its own service: never to the site, and not into the
 // settings.
 //
+// The page is served as it will be: with the policy packaging/app-csp.mjs makes for it, which
+// lets no other script run beside the keys, and from a site that wants a login. The last part
+// uses the AI such a site lends its visitors.
+//
 // Run Chrome on WebGL: a headless screenshot cannot read a WebGPU canvas. CHROME_ARGS adds
 // arguments, THEME=dark starts dark, and SIZE=1280x800 changes the page's size.
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import { CanvasBrowser } from './canvas-browser.mjs';
 import { stopChrome } from './chrome.mjs';
 
@@ -68,11 +75,39 @@ const services = https.createServer({
 await new Promise(resolve => services.listen(0, '127.0.0.1', resolve));
 const port = services.address().port;
 
+// The site: the files at URL, behind a login, with the app's own policy.
+const root = fileURLToPath(new URL('..', import.meta.url));
+const indexFile = path.join(temp, 'index.html');
+fs.writeFileSync(indexFile, await (await fetch(url)).text());
+const block = execFileSync('node', [path.join(root, 'packaging/app-csp.mjs'), path.join(root, 'site/app/public/_headers'), indexFile], { encoding: 'utf8' });
+const policy = block.match(/Content-Security-Policy: (.+)$/m)[1];
+let lends = false;
+const asked = [];
+const site = http.createServer(async (request, response) => {
+  const say = (status, text) => { response.writeHead(status, { 'content-type': 'application/json' }); response.end(text); };
+  const known = /\blogin=yes\b/.test(request.headers.cookie || '');
+  if (request.url.startsWith('/api/')) {
+    if (!lends) return say(404, 'not found');
+    if (request.url === '/api/info') return known ? say(200, JSON.stringify({ assistant: { on: true, provider: 'House', model: 'house-1' } })) : say(401, 'log in');
+    asked.push({ url: request.url, known });
+    if (!known) return say(401, 'log in');
+    const usage = { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+    const done = { id: 'm', model: 'house-1', content: [{ type: 'text', text: 'From the house.' }], stop_reason: 'end_turn', stop_details: null, usage, invalid_inputs: [] };
+    return say(200, [{ event: { text_delta: 'From the house.' } }, { done }].map(line => JSON.stringify(line)).join('\n') + '\n');
+  }
+  const file = await fetch(new URL(request.url, url));
+  const headers = { 'content-type': file.headers.get('content-type') || 'application/octet-stream', 'content-security-policy': policy };
+  if (request.url.split('?')[0] === '/') headers['set-cookie'] = 'login=yes; HttpOnly; SameSite=Strict; Path=/';
+  response.writeHead(file.status, headers);
+  Readable.fromWeb(file.body).pipe(response);
+});
+await new Promise(resolve => site.listen(0, '127.0.0.1', resolve));
+
 const profile = path.join(temp, 'profile');
 const names = ['api.anthropic.com', 'generativelanguage.googleapis.com', 'api.openai.com', 'openrouter.ai', 'opencode.ai'];
 const extra = (process.env.CHROME_ARGS || '').split(/\s+/).filter(Boolean);
 const browser = new CanvasBrowser({
-  chrome, profile, size: { width, height }, url, out, downloads: temp,
+  chrome, profile, size: { width, height }, url: `http://127.0.0.1:${site.address().port}/`, out, downloads: temp,
   extra: [...extra, '--ignore-certificate-errors', `--host-resolver-rules=${names.map(n => `MAP ${n}:443 127.0.0.1:${port}`).join(',')}`],
 });
 let page;
@@ -88,6 +123,7 @@ try {
 } finally {
   await stopChrome(browser.process, async () => browser.send('Browser.close'));
   services.close();
+  site.close();
   fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
 
@@ -185,4 +221,20 @@ async function main() {
     if (request.key.includes('m4Rk')) check(request.host === 'generativelanguage.googleapis.com', `Gemini's key went to ${request.host}`);
   }
   check(seen.some(r => r.method === 'OPTIONS'), 'the browser asked each service first');
+
+  // A visitor with no key of their own uses the site's AI, with their login there.
+  lends = true;
+  await page.eval('localStorage.clear()');
+  await page.load();
+  await page.key('F9', 'F9', 120, 8);
+  await until("the panel with the site's AI", async () => (await controls())['AI in use']);
+  await page.type('who are you?');
+  await page.key('Enter', 'Enter', 13, 0, '\r');
+  await until("the site's AI to be asked", async () => asked.length > 0);
+  check(asked[0].known, 'the question reached the site without the visitor\'s login');
+  await page.settle(1500);
+  await page.shot('8-the-site-s-own');
+
+  const refused = browser.events.filter(e => e.method === 'Log.entryAdded' && /Content Security Policy/i.test(e.params.entry.text));
+  check(!refused.length, `the page's policy refused something it needs: ${refused[0]?.params.entry.text}`);
 }

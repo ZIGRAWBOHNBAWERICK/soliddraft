@@ -42,9 +42,9 @@ Feedback is saved privately in our Cloudflare inbox and GitHub issue tracker; op
 | `GET /version` | The running build's commit and crate version. The commit comes from `SOLIDDRAFT_COMMIT`, or is `null` when unset. |
 | `POST /api/assistant` | Runs one chat request and streams the reply as JSON lines. |
 
-The environment selects the provider, model and key as it does for the desktop app. Set `SOLIDDRAFT_NO_KEYCHAIN=1` on a server. Without a key, visitors connect their own AI.
+The site lends its visitors an AI when `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY` is set. Any other service is lent only when `SOLIDDRAFT_PROVIDER` names it, so a key that is on the server for something else does not put an AI on the site. `SOLIDDRAFT_MODEL` picks the model. Set `SOLIDDRAFT_NO_KEYCHAIN=1` on a server. Without a key, visitors connect their own AI. When a visitor leaves, their request to the model stops within seconds.
 
-Anyone who can reach the server can use the site's AI and spend the configured key. Bind to localhost for local use. Put authentication and TLS in front of a remotely accessible server before configuring a provider key.
+Anyone who can reach the server can use the site's AI and spend the configured key. Bind to localhost for local use. Put authentication and TLS in front of a remotely accessible server before configuring a provider key. The app sends its requests to the site with the visitor's login.
 
 ## Building and running locally
 
@@ -60,7 +60,7 @@ Open <http://127.0.0.1:8766/>. The kernel runs locally in the browser, including
 
 Hosted CI builds the browser module. The Docker image builds the Rust server and uses trunk for the browser application. See [continuous integration](ci.md) for the native and browser checks.
 
-The [release workflow](RELEASING.md) also produces a static browser zip and a GitHub Pages payload. Pages deployment remains off until the owner approves it. Static hosting runs the kernel locally without the relay; it does not need the Rust server or a public self-hosted service. A site with a content security policy has to let `/app/` connect to the AI services, as `ci/deploy-pages.sh` does.
+The [release workflow](RELEASING.md) also produces a static browser zip and a GitHub Pages payload. Pages deployment remains off until the owner approves it. Static hosting runs the kernel locally without the relay; it does not need the Rust server or a public self-hosted service. A site with a content security policy has to let `/app/` connect to the AI services. `packaging/app-csp.mjs` makes that policy from the site's own: it names the page's scripts by their hash, so no other script can run beside the keys a visitor keeps there. `ci/deploy-pages.sh` uses it.
 
 ## Release deployments
 

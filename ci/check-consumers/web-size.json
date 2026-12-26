@@ -1,0 +1,11 @@
+{
+  "files": {
+    "ci/check-web-size.py": [
+      "web",
+      "lint"
+    ],
+    "ci/test_web_size.py": [
+      "lint"
+    ]
+  }
+}

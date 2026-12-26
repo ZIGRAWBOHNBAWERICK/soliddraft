@@ -1132,10 +1132,7 @@ impl Default for ExtrudeDraft {
 
 /// True for a feature that makes or changes a solid: not a sketch or a reference plane.
 fn makes_solid(kind: &model::FeatureKind) -> bool {
-    !matches!(
-        kind,
-        model::FeatureKind::Sketch(_) | model::FeatureKind::ReferencePlane(_) | model::FeatureKind::Parting(_)
-    )
+    !matches!(kind, model::FeatureKind::Sketch(_)) && !kind.is_plane()
 }
 
 /// A plane's label for people.
@@ -4219,7 +4216,7 @@ impl Document {
                 edits
             }
             Command::EditFeature { id, kind } => {
-                if matches!(kind, FeatureKind::ReferencePlane(_) | FeatureKind::Parting(_)) {
+                if kind.is_plane() {
                     let target = self.index_of(id).ok_or("no such reference plane")?;
                     let reads = kind.to_model().dependencies();
                     if reads.iter().any(|id| self.model.index_of(*id).is_some_and(|i| i >= target)) {

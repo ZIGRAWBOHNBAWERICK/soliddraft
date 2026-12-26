@@ -2414,7 +2414,8 @@ fn registry() -> Vec<CommandSpec> {
                 Agents::Mcp,
                 "Needs a `parting_plane`, whose normal is the pull. Lists every face that leans from it by less than \
                  the angle, and the catches of snap hooks, which need a slide or a window in the mould. A face at the \
-                 angle passes. Changes nothing, and does not look for places the mould cannot reach.",
+                 angle passes. Changes nothing. It does not check which way a face leans, nor look for places the \
+                 mould cannot reach.",
                 crate::plastic::registry::check_params,
             ),
         // View.

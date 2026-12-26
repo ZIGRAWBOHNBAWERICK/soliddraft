@@ -147,8 +147,9 @@ const IMPORT_POSE_VERSION: u32 = 18;
 /// add what the other takes away.
 pub const THREAD_MARK_FORMAT: &str = "soliddraft-part/19";
 const THREAD_MARK_VERSION: u32 = 19;
-/// Parts with a parting plane, a rib, a boss, a lip or a snap hook require this version,
-/// which also reads everything before it. An older reader knows none of them.
+/// Parts that name anything of the plastic part tools, or a number that came with them such
+/// as a driven taper, require this version, which also reads everything before it. An older
+/// reader knows none of those names.
 pub const PLASTIC_FORMAT: &str = "soliddraft-part/20";
 const PLASTIC_VERSION: u32 = 20;
 /// Development builds wrote extrusion options, the first part options or Hole Wizard
@@ -262,6 +263,39 @@ struct Recipe {
     unsaid_edits: Vec<crate::script::UnsaidEdit>,
 }
 
+impl Recipe {
+    /// Whether anything in it, wherever it stands, has a name an earlier version does not
+    /// know: a feature, a face of one, a number a formula drives, or a script's command.
+    fn names_plastic(&self) -> bool {
+        fn named(value: &Value) -> bool {
+            match value {
+                Value::Object(held) => held.iter().any(|(key, value)| match value {
+                    Value::String(word) => crate::plastic::is_new_name(key, word),
+                    other => named(other),
+                }),
+                Value::Array(held) => held.iter().any(named),
+                _ => false,
+            }
+        }
+        fn read(part: &impl Serialize) -> bool {
+            serde_json::to_value(part).is_ok_and(|value| named(&value))
+        }
+        // An import and a scan hold a whole file and name nothing.
+        let holds_file =
+            |f: &Feature| matches!(f.kind, crate::FeatureKind::ImportStep(_) | crate::FeatureKind::Scan(_));
+        self.features.iter().filter(|f| !holds_file(f)).any(read)
+            || read(&self.values)
+            || read(&self.configurations)
+            || read(&self.pmi)
+            || read(&self.material)
+            || read(&self.appearances)
+            || read(&self.display_states)
+            || read(&self.opposite_of)
+            || read(&self.script)
+            || read(&self.unsaid_edits)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Units {
@@ -317,13 +351,7 @@ impl Document {
         let holds = |needs: fn(&[Feature]) -> bool| {
             needs(&self.features) || unsaid_edits.iter().any(|edit| needs(&edit.before.features))
         };
-        let plastic_faces_named = self
-            .stored_face_refs()
-            .iter()
-            .any(|(_, r)| matches!(r.generator, crate::reference::Generator::Plastic { .. }));
-        let format = if holds(uses_plastic) || plastic_faces_named {
-            PLASTIC_FORMAT
-        } else if holds(uses_thread_marks) {
+        let format = if holds(uses_thread_marks) {
             THREAD_MARK_FORMAT
         } else if holds(uses_import_poses) {
             IMPORT_POSE_FORMAT
@@ -357,7 +385,7 @@ impl Document {
         } else {
             FORMAT
         };
-        Recipe {
+        let mut recipe = Recipe {
             format: format.into(),
             name: self.name.clone(),
             units: Units::Mm,
@@ -378,7 +406,11 @@ impl Document {
             opposite_of: self.opposite_of.clone(),
             script: self.filed_script(),
             unsaid_edits,
+        };
+        if recipe.names_plastic() {
+            recipe.format = PLASTIC_FORMAT.into();
         }
+        recipe
     }
 
     /// The part's `part.json`: features, parameters and references, no kernel state.
@@ -707,6 +739,7 @@ impl Document {
                 return Err(FileError::Invalid(format!("{} holds a file that does not match its sha256", f.id)));
             }
         }
+        let names_plastic = recipe.names_plastic();
         let mut materials = PartMaterials {
             material: recipe.material,
             appearances: recipe.appearances,
@@ -763,9 +796,9 @@ impl Document {
                 "threads on shafts and turned cuts require {THREAD_MARK_FORMAT} or later"
             )));
         }
-        if version < PLASTIC_VERSION && uses_plastic(&recipe.features) {
+        if version < PLASTIC_VERSION && names_plastic {
             return Err(FileError::Invalid(format!(
-                "parting planes, ribs, bosses, lips and snap hooks require {PLASTIC_FORMAT} or later"
+                "parting planes, what stands on them and driven tapers require {PLASTIC_FORMAT} or later"
             )));
         }
         if version < SCRIPT_VERSION && recipe.script.is_some() {
@@ -912,12 +945,6 @@ fn uses_thread_marks(features: &[Feature]) -> bool {
         crate::FeatureKind::Revolve(revolve) => !revolve.operation.is_boss(),
         _ => false,
     })
-}
-
-/// Whether any feature is one of the plastic part tools'.
-fn uses_plastic(features: &[Feature]) -> bool {
-    use crate::FeatureKind::{Boss, Lip, Parting, Rib, Snap};
-    features.iter().any(|f| matches!(f.kind, Parting(_) | Rib(_) | Boss(_) | Lip(_) | Snap(_)))
 }
 
 fn uses_sheet_metal(features: &[Feature]) -> bool {

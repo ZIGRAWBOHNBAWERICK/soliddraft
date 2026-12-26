@@ -241,6 +241,20 @@ impl FeatureKind {
             || std::mem::discriminant(self) == std::mem::discriminant(other)
     }
 
+    /// What a plane that others can lie on is taken from, or `None` for every other feature.
+    pub fn plane_source(&self) -> Option<&SketchPlane> {
+        match self {
+            FeatureKind::ReferencePlane(source)
+            | FeatureKind::Parting(crate::plastic::PartingFeature { plane: source, .. }) => Some(source),
+            _ => None,
+        }
+    }
+
+    /// Whether it is a plane that others can lie on. It never changes a body.
+    pub fn is_plane(&self) -> bool {
+        self.plane_source().is_some()
+    }
+
     /// Whether this feature has local geometry that can be repeated on the current body.
     pub fn can_pattern_feature(&self) -> bool {
         matches!(

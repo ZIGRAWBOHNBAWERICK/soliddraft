@@ -41,7 +41,7 @@ const ON: &str = "Where it stands: a flat face's name, square to the pull, or `p
                   away from there. An edit may leave it out";
 
 fn flip() -> (&'static str, Value) {
-    ("flip", optional(boolean("With `parting`: true rises against the plane's normal")))
+    ("flip", optional(boolean("On the parting plane: true rises against the plane's normal, false along it")))
 }
 
 fn drafts() -> [(&'static str, Value); 2] {
@@ -99,6 +99,7 @@ fn lip_params() -> Vec<(&'static str, Value)> {
                  inside the other part's wall",
             )),
         ),
+        ("wall_inset", optional(boolean("true goes back to the inset the wall and the clearance give"))),
         ("clearance", optional(number("Gap to the other part, mm; 0.1 when left out"))),
         ("groove", optional(boolean("true cuts the groove for a lip of these sizes"))),
     ]);
@@ -219,7 +220,8 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         row(
             PlasticKind::Lip,
             "Add a raised edge that locates another part, or its groove",
-            "It needs a `parting_plane`. It follows the face's outline inside, with sharp corners where the outline has them.",
+            "It needs a `parting_plane`. It follows the face's outline inside, with sharp corners where the outline has them, and \
+             goes round the holes in its way.",
             lip_params,
         ),
         row(

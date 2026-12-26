@@ -111,9 +111,9 @@ pub struct StandsLine {
     /// A face's name, or `parting`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<String>,
-    /// Rise the other way from the parting plane.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub flip: bool,
+    /// Rise the other way from the parting plane, or the plane's own way again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flip: Option<bool>,
     /// Its own draft.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft: Option<f64>,
@@ -144,10 +144,21 @@ impl StandsLine {
                 }
             }
         };
+        let kept = saved.as_ref().and_then(|(_, saved)| saved.start());
         let start = match self.start.as_deref().map(str::trim) {
-            None => None,
-            Some(name) if name.eq_ignore_ascii_case(PARTING) => Some(PlasticStart::Parting { flip: self.flip }),
+            None => kept.cloned(),
+            Some(name) if name.eq_ignore_ascii_case(PARTING) => match kept {
+                Some(PlasticStart::Parting { flip }) => Some(PlasticStart::Parting { flip: *flip }),
+                _ => Some(PlasticStart::Parting { flip: false }),
+            },
             Some(name) => Some(PlasticStart::Face { face: flat_face(doc, name)? }),
+        };
+        let start = match (start, self.flip) {
+            (Some(PlasticStart::Parting { .. }), Some(flip)) => Some(PlasticStart::Parting { flip }),
+            (_, Some(_)) => {
+                return Err(format!("`flip` is for what stands on the parting plane; set `start` to `{PARTING}`"));
+            }
+            (start, None) => start,
         };
         let draft = match (&saved, self.draft, self.part_draft) {
             (_, Some(_), true) => return Err("Give a `draft` or go back to the part's, not both".into()),
@@ -200,9 +211,9 @@ impl Stands {
         })
     }
 
-    /// The start asked for, the saved one, or a complaint.
-    fn start(&self, saved: Option<&PlasticStart>) -> Result<PlasticStart, String> {
-        self.start.clone().or_else(|| saved.cloned()).ok_or_else(|| {
+    /// The start asked for or the saved one, or a complaint.
+    fn start(&self) -> Result<PlasticStart, String> {
+        self.start.clone().ok_or_else(|| {
             format!("Say where it stands with `start`: a flat face's name, or `{PARTING}` for the parting plane")
         })
     }
@@ -245,7 +256,7 @@ impl RibLine {
             Some(Plastic::Rib(rib)) => Some(rib.clone()),
             _ => None,
         };
-        let start = stands.start(saved.as_ref().map(|r| &r.start))?;
+        let start = stands.start()?;
         let end = |given: Option<OnPlane>, kept: Option<P2>, name: &str| match given {
             Some(p) => point(doc, &start, p, name),
             None => needed(kept, name),
@@ -304,7 +315,7 @@ impl BossLine {
             Some(Plastic::Boss(boss)) => Some(boss.clone()),
             _ => None,
         };
-        let start = stands.start(saved.as_ref().map(|b| &b.start))?;
+        let start = stands.start()?;
         let points = match &self.points {
             Some(points) => points
                 .iter()
@@ -356,6 +367,9 @@ pub struct LipLine {
     pub height: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inset: Option<f64>,
+    /// Goes back to the inset the wall and the clearance give.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub wall_inset: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clearance: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -377,7 +391,11 @@ impl LipLine {
         let lip = LipFeature {
             parting: stands.parting,
             face,
-            inset: self.inset.or(saved.as_ref().and_then(|l| l.inset)),
+            inset: match (self.inset, self.wall_inset) {
+                (Some(_), true) => return Err("Give an `inset` or go back to the wall's, not both".into()),
+                (inset, false) => inset.or(saved.as_ref().and_then(|l| l.inset)),
+                (None, true) => None,
+            },
             width: needed(self.width.or(saved.as_ref().map(|l| l.width)), "width")?,
             height: needed(self.height.or(saved.as_ref().map(|l| l.height)), "height")?,
             clearance: self.clearance.or(saved.as_ref().map(|l| l.clearance)).unwrap_or(START_CLEARANCE),
@@ -393,6 +411,9 @@ impl LipLine {
             [(self.width, "wide"), (self.height, "high"), (self.inset, "in"), (self.clearance, "clearance")]
         {
             said.extend(value.map(|v| format!("{} mm {what}", fmt_mm(v))));
+        }
+        if self.wall_inset {
+            said.push("the wall's inset".into());
         }
         if self.groove == Some(true) {
             said.push("as a groove".into());
@@ -440,7 +461,7 @@ impl SnapLine {
             Some(Plastic::Snap(snap)) => Some(snap.clone()),
             _ => None,
         };
-        let start = stands.start(saved.as_ref().map(|s| &s.start))?;
+        let start = stands.start()?;
         let places = match &self.places {
             Some(places) => places
                 .iter()
@@ -616,6 +637,7 @@ pub(crate) fn draft_check(doc: &Document, angle: Option<f64>) -> Result<Value, S
         "angle": check.angle,
         "pull": [check.pull.x, check.pull.y, check.pull.z],
         "summary": check.summary(),
+        "not_checked": soliddraft_model::plastic::NOT_CHECKED,
         "sloped_faces": check.sloped().count(),
         "passed": passed,
         "listed": check.listed().map(row).collect::<Vec<_>>(),

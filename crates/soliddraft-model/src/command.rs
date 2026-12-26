@@ -460,10 +460,11 @@ impl Document {
                 return Err(CommandError::Invalid(format!("another plane is already named {name}")));
             }
         }
-        if self.features.iter().any(|f| {
-            matches!(f.kind, FeatureKind::ReferencePlane(_) | FeatureKind::Parting(_))
-                && f.name.trim().to_ascii_lowercase().trim_end_matches(" plane") == key
-        }) {
+        if self
+            .features
+            .iter()
+            .any(|f| f.kind.is_plane() && f.name.trim().to_ascii_lowercase().trim_end_matches(" plane") == key)
+        {
             return Err(CommandError::Invalid(format!("another plane is already named {name}")));
         }
         let old = self.datum_name(datum).to_owned();
@@ -1288,7 +1289,7 @@ impl Document {
                     return Err(CommandError::Invalid("a feature name cannot be empty".into()));
                 }
                 let i = self.index(id)?;
-                if matches!(self.features[i].kind, FeatureKind::ReferencePlane(_) | FeatureKind::Parting(_)) {
+                if self.features[i].kind.is_plane() {
                     let key = name.trim().to_ascii_lowercase();
                     let key = key.trim_end_matches(" plane");
                     if [DatumPlane::Top, DatumPlane::Front, DatumPlane::Right].into_iter().any(|d| {

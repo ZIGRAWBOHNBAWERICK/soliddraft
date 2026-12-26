@@ -500,6 +500,28 @@ impl Curve3 {
         }
     }
 
+    /// The least and greatest value `f` takes along the curve, at a turning point between
+    /// its ends as well. Points where `f` gives no number are left out; `None` when none does.
+    pub fn range(&self, f: impl Fn(Vec3) -> f64) -> Option<(f64, f64)> {
+        let samples: Vec<(f64, f64)> = self.sample_params(0.0).into_iter().map(|(t, p)| (t, f(p))).collect();
+        let least = |sign: f64| {
+            let value = |i: usize| sign * samples[i].1;
+            let mut found = f64::INFINITY;
+            for i in 0..samples.len() {
+                found = found.min(value(i));
+                let (before, after) = (i.saturating_sub(1), (i + 1).min(samples.len() - 1));
+                if value(i) <= value(before) && value(i) <= value(after) {
+                    let g = |t: f64| sign * f(self.point_at(t));
+                    found = found.min(turning(&g, samples[before].0, samples[i].0));
+                    found = found.min(turning(&g, samples[i].0, samples[after].0));
+                }
+            }
+            found
+        };
+        let (low, high) = (least(1.0), -least(-1.0));
+        (low <= high).then_some((low, high))
+    }
+
     /// The part of the curve between parameters `t0` and `t1` in [0, 1], `t0 < t1`, as
     /// [`point_at`](Self::point_at) measures them. Exact for every kind: a spline is cut
     /// by knot insertion.
@@ -700,6 +722,29 @@ fn circle_point(center: Vec3, normal: Vec3, x_axis: Vec3, radius: f64, angle: f6
 /// It is `Z x n` normalised, or `X` when `n` is along Z.
 pub fn perpendicular(n: Vec3) -> Vec3 {
     Vec3::Z.cross(n).normalized().unwrap_or(Vec3::X)
+}
+
+/// The least value of `g` between `a` and `b`, where it falls and then rises, by golden
+/// sections.
+fn turning(g: &impl Fn(f64) -> f64, mut a: f64, mut b: f64) -> f64 {
+    const SHARE: f64 = 0.618_033_988_749_894_9;
+    let (mut c, mut d) = (b - SHARE * (b - a), a + SHARE * (b - a));
+    let (mut at_c, mut at_d) = (g(c), g(d));
+    let mut least = at_c.min(at_d);
+    // Fifty sections leave a width of 1e-10 of the span, and the value is flat there.
+    for _ in 0..50 {
+        if at_c <= at_d {
+            (b, d, at_d) = (d, c, at_c);
+            c = b - SHARE * (b - a);
+            at_c = g(c);
+        } else {
+            (a, c, at_c) = (c, d, at_d);
+            d = a + SHARE * (b - a);
+            at_d = g(d);
+        }
+        least = least.min(at_c).min(at_d);
+    }
+    least
 }
 
 fn arc_segments(radius: f64, sweep_deg: f64, chord_tol: f64) -> usize {
@@ -1089,6 +1134,28 @@ mod tests {
         assert!(spans[0].end().distance(Vec3::new(0.0, 2.0, 0.0)) < 1e-12);
         assert!(spans.iter().all(|s| matches!(s.simplified(1e-9), Curve3::Arc { .. })), "{spans:?}");
         assert_eq!(quarter_arc().spans(), vec![quarter_arc()]);
+    }
+
+    #[test]
+    fn a_range_finds_the_turning_points() {
+        // An arc whose highest point lies between two samples and short of both ends.
+        let arc = Curve3::Arc {
+            center: Vec3::new(1.0, 2.0, 0.0),
+            normal: Vec3::Z,
+            x_axis: Vec3::X,
+            radius: 3.0,
+            start_deg: 10.0,
+            end_deg: 161.0,
+        };
+        let (low, high) = arc.range(|p| p.y).unwrap();
+        assert!((high - 5.0).abs() < 1e-12 && (low - arc.start().y).abs() < 1e-12, "{low} {high}");
+        // A circle turned off its first point turns there too.
+        let circle = Curve3::Circle { center: Vec3::ZERO, normal: Vec3::Z, radius: 2.0 };
+        let tilted = Vec3::new(0.6, 0.8, 0.0);
+        let (low, high) = circle.range(|p| p.dot(tilted)).unwrap();
+        assert!((high - 2.0).abs() < 1e-12 && (low + 2.0).abs() < 1e-12, "{low} {high}");
+        assert_eq!(circle.range(|_| f64::NAN), None);
+        assert_eq!(Curve3::Line { a: Vec3::ZERO, b: Vec3::X }.range(|p| p.x), Some((0.0, 1.0)));
     }
 
     #[test]

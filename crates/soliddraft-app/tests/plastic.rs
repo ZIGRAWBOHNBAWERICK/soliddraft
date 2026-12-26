@@ -81,6 +81,8 @@ fn the_agreed_housing_is_scripted_checked_and_changed() {
     assert_eq!((&check["sloped_faces"], &check["passed"], &check["listed"]), (&json!(26), &json!(26), &json!([])));
     let check = tool(&mut state, "draft_check", json!({ "angle": 1.5 }));
     assert_eq!(check["listed"].as_array().unwrap().len(), 26, "{check}");
+    assert!(check["summary"].as_str().unwrap().contains("It does not tell which way they lean"), "{check}");
+    assert!(check["not_checked"].as_str().unwrap().contains("not which way"), "{check}");
     let part = tool(&mut state, "measure_entity", json!({ "entity": "part", "quantity": "draft" }));
     assert_eq!(part["passed"], 26);
     let boss = tool(&mut state, "measure_entity", json!({ "entity": "Boss1 · Wall", "quantity": "draft" }));
@@ -177,6 +179,53 @@ fn a_lid_is_made_by_commands_and_written_as_a_script() {
     assert!((volume(&again) - made).abs() < 1e-6);
     let same = again.model().features().iter().zip(&kinds).all(|(a, b)| (&a.name, &a.kind) == (&b.name, &b.kind));
     assert!(same, "{source}");
+}
+
+#[test]
+fn an_edit_turns_a_feature_round_and_takes_a_size_back() {
+    let mut state = state();
+    tool(&mut state, "parting_plane", json!({}));
+    let shape = json!({ "shape": "rectangle", "center": [0, 0, 0], "width": 40, "height": 40 });
+    tool(&mut state, "sketch", json!({ "plane": "Parting-Plane1", "shapes": [shape] }));
+    tool(&mut state, "extrude", json!({ "sketch": "Sketch1", "depth": 10, "flip": true }));
+    tool(&mut state, "boss", json!({ "start": "parting", "points": [[0, 0]], "diameter": 6, "height": 8 }));
+    let (block, post) = (16_000.0, cone(6.0, 8.0, 1.0));
+    assert_volume(&state.doc, block + post);
+
+    // Turned round it lies in the block. Naming the plane again leaves it as it is.
+    for (input, wanted) in [
+        (json!({ "flip": true }), block),
+        (json!({ "start": "parting" }), block),
+        (json!({ "height": 8 }), block),
+        (json!({ "flip": false }), block + post),
+        (json!({ "start": "parting", "flip": true }), block),
+        (json!({ "flip": false }), block + post),
+    ] {
+        let mut line = json!({ "feature": "Boss1" });
+        line.as_object_mut().unwrap().extend(input.as_object().unwrap().clone());
+        tool(&mut state, "boss", line);
+        assert_volume(&state.doc, wanted);
+    }
+    let top = "Boss-Extrude1 · Start cap";
+    let why = tried(&mut state, "boss", json!({ "feature": "Boss1", "start": top, "flip": true })).unwrap_err();
+    assert!(why.contains("on the parting plane"), "{why}");
+    let line = json!({ "start": top, "from": [-12, 5], "to": [12, 5], "height": 4 });
+    tool(&mut state, "rib", line);
+    let why = tried(&mut state, "rib", json!({ "feature": "Rib1", "flip": true })).unwrap_err();
+    assert!(why.contains("on the parting plane"), "{why}");
+
+    // A lip's own inset, and back to the wall's.
+    tool(&mut state, "lip", json!({ "start": top, "width": 1, "height": 1, "inset": 4 }));
+    let own = volume(&state.doc);
+    assert_eq!(tool(&mut state, "feature", json!({ "name": "Lip1" }))["inset"], 4.0);
+    let both = json!({ "feature": "Lip1", "inset": 4, "wall_inset": true });
+    assert!(tried(&mut state, "lip", both).unwrap_err().contains("not both"));
+    tool(&mut state, "lip", json!({ "feature": "Lip1", "wall_inset": true }));
+    assert!(tool(&mut state, "feature", json!({ "name": "Lip1" }))["inset"].is_null());
+    assert!(volume(&state.doc) > own, "a ring further out is longer");
+
+    let copies = json!({ "direction": [1, 0, 0], "spacing": 5, "count": 2, "source": "Boss1" });
+    assert!(tried(&mut state, "linear_pattern", copies).unwrap_err().ends_with(": Coming soon"));
 }
 
 fn press(app: &mut App, command: &str) {

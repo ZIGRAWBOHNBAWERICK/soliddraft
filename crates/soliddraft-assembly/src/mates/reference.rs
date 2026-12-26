@@ -560,10 +560,7 @@ impl AssemblyDocument {
             let datum = [DatumPlane::Top, DatumPlane::Front, DatumPlane::Right]
                 .into_iter()
                 .filter(|d| part.datum_name(*d).eq_ignore_ascii_case(name) || d.label().eq_ignore_ascii_case(name));
-            let features = part
-                .features()
-                .iter()
-                .filter(|f| matches!(f.kind, FeatureKind::ReferencePlane(_)) && f.name.eq_ignore_ascii_case(name));
+            let features = part.features().iter().filter(|f| f.kind.is_plane() && f.name.eq_ignore_ascii_case(name));
             let mut found: Vec<PartPlane> = datum.map(|datum| PartPlane::Datum { datum }).collect();
             for f in features {
                 let plane = PartPlane::Feature { feature: f.id, normal: [0; 3] };
@@ -840,9 +837,14 @@ fn reference_plane_proof(
 fn feature_plane(part: &PartDocument, id: FeatureId, depth: usize) -> Result<([i8; 3], BigRational), MateRefusal> {
     let gone = |message: String| MateRefusal::new(RefusalCode::DanglingReference, message);
     let feature = part.feature(id).ok_or_else(|| gone(format!("reference plane feature {id} is gone")))?;
-    let FeatureKind::ReferencePlane(source) = &feature.kind else {
+    let Some(source) = feature.kind.plane_source() else {
         return Err(gone(format!("feature {id}, {}, is not a reference plane", feature.name)));
     };
+    if let FeatureKind::Parting(parting) = &feature.kind
+        && (parting.tilt_x_deg != 0.0 || parting.tilt_y_deg != 0.0)
+    {
+        return Err(MateRefusal::new(RefusalCode::UnsupportedPlane, "Coming soon".to_owned()));
+    }
     if feature.suppressed || part.reference_plane(id).is_none() {
         return Err(gone(format!("reference plane {} is not built", feature.name)));
     }

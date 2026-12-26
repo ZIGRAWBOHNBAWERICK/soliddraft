@@ -154,6 +154,33 @@ impl Plane {
         Plane { origin, ..self }
     }
 
+    /// The turn onto the plane's axes as a quaternion `[w, x, y, z]` whose largest part is 1
+    /// and whose others are rounded to twelve decimals, within 1e-12 of the axes.
+    pub fn turn(&self) -> [f64; 4] {
+        let (x, y, z) = (self.x_dir, self.y_dir(), self.normal);
+        // Each row is the quaternion times four of its parts in turn.
+        let rows = [
+            [1.0 + x.x + y.y + z.z, y.z - z.y, z.x - x.z, x.y - y.x],
+            [y.z - z.y, 1.0 + x.x - y.y - z.z, x.y + y.x, z.x + x.z],
+            [z.x - x.z, x.y + y.x, 1.0 - x.x + y.y - z.z, y.z + z.y],
+            [x.y - y.x, z.x + x.z, y.z + z.y, 1.0 - x.x - y.y + z.z],
+        ];
+        let largest = (0..4).max_by(|&a, &b| rows[a][a].total_cmp(&rows[b][b])).expect("four rows");
+        let row = rows[largest];
+        std::array::from_fn(|i| if i == largest { 1.0 } else { (row[i] / row[largest] * 1e12).round() / 1e12 })
+    }
+
+    /// The plane turned by less than 1e-12 onto the axes [`turn`](Self::turn) gives. Everything
+    /// drawn on such a plane has short exact numbers, and an exact backend works with them
+    /// several times faster than with a frame of any sixteen digits.
+    pub fn settled(self) -> Plane {
+        let [w, a, b, c] = self.turn();
+        let over = 1.0 / (w * w + a * a + b * b + c * c);
+        let x = Vec3::new(w * w + a * a - b * b - c * c, 2.0 * (a * b + w * c), 2.0 * (a * c - w * b));
+        let z = Vec3::new(2.0 * (a * c + w * b), 2.0 * (b * c - w * a), w * w - a * a - b * b + c * c);
+        Plane { origin: self.origin, x_dir: x * over, normal: z * over }
+    }
+
     /// The plane's V axis, `normal x x_dir`.
     pub fn y_dir(&self) -> Vec3 {
         self.normal.cross(self.x_dir)

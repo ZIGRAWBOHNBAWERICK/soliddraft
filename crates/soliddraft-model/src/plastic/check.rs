@@ -1,9 +1,9 @@
 //! The draft check: which faces of the part leave the mould along the pull.
 //!
 //! The pull is the parting plane's normal. Every face is asked how far its own surface leans
-//! from it, and passes when it leans by the set angle all over. Which way it leans does not
-//! matter to that: the walls of a cavity leave one half of the mould and the outside the
-//! other.
+//! from it, and passes when it leans by the set angle all over. It does not ask which way: the
+//! walls of a cavity leave one half of the mould and the outside the other, and telling a
+//! wrong lean from a right one takes knowing which half reaches each face. The answer says so.
 //!
 //! The slope says nothing of what stands in a face's way. The catch of a snap hook is square
 //! to the pull and still cannot leave the mould, since it looks back at the part it stands on,
@@ -29,6 +29,10 @@ pub const AT_ANGLE: f64 = 1e-5;
 const AT_ANGLE_ESTIMATED: f64 = 0.01;
 /// A face square to the pull, in degrees from it.
 const SQUARE: f64 = 90.0 - 1e-6;
+/// What the check leaves out, for people.
+pub const NOT_CHECKED: &str = "It reads how far each face leans, not which way, so a wall that narrows toward the wrong \
+                               half passes. It does not look for places the mould cannot reach.";
+
 /// What the check says of one face.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -99,6 +103,7 @@ impl DraftCheck {
             1 => text.push_str(" 1 snap hook catch needs a slide or a window in the mould."),
             n => text.push_str(&format!(" {n} snap hook catches need a slide or a window in the mould.")),
         }
+        text.push_str(" It does not tell which way they lean.");
         text
     }
 }

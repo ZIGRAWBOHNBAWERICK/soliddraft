@@ -17,7 +17,8 @@ use soliddraft_model::sketch::{EntityKind, P2, Sketch};
 use soliddraft_model::values::Input;
 use soliddraft_model::{
     Command, DatumPlane, Document, EndCondition, ExtrudeFeature, ExtrudeOp, ExtrudeOptions, FaceRef, FeatureId,
-    FeatureKind, FeatureStatus, MirrorFeature, PlaneRef, ProfileSource, SketchFeature, SketchPlane,
+    FeatureKind, FeatureStatus, MirrorFeature, PartScript, PlaneRef, ProfileSource, ScriptCall, SketchFeature,
+    SketchPlane,
 };
 
 fn tan(deg: f64) -> f64 {
@@ -400,4 +401,520 @@ fn a_round_housing_on_a_tilted_parting_plane_builds_the_same_way() {
     });
     let FeatureStatus::Failed(why) = doc.status(bosses).unwrap() else { panic!("{:?}", doc.status(bosses)) };
     assert!(why.contains("closes the boss"), "{why}");
+}
+
+/// Adds a feature and answers how much material it added, or why it was refused.
+fn try_add(doc: &mut Document, kind: FeatureKind) -> Result<f64, String> {
+    let before = volume(doc);
+    let add = Command::AddFeature { kind, name: None, position: None, via_assistant: false };
+    let id = doc.execute(add).unwrap().created.unwrap();
+    match doc.status(id).cloned() {
+        Some(FeatureStatus::Ok) => Ok(volume(doc) - before),
+        Some(FeatureStatus::Failed(why)) => {
+            doc.undo().unwrap();
+            Err(why)
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Adds a feature that must leave the part in one piece and add this much material.
+#[track_caller]
+fn adds(doc: &mut Document, kind: FeatureKind, expected: f64) {
+    let whole = volume(doc);
+    let added = try_add(doc, kind).unwrap_or_else(|why| panic!("{why}"));
+    assert!((added - expected).abs() <= 1e-8 * whole, "added {added}, not {expected}");
+    assert_eq!(doc.kernel().pieces(doc.body().unwrap()).unwrap(), 1);
+}
+
+#[track_caller]
+fn refuses(doc: &mut Document, kind: FeatureKind, why: &str) {
+    let said = try_add(doc, kind).expect_err("it was built");
+    assert!(said.contains(why), "{said}");
+}
+
+/// The integral of a smooth `f` from 0 to `h`.
+fn summed(h: f64, f: impl Fn(f64) -> f64) -> f64 {
+    let n = 200;
+    let step = h / f64::from(n);
+    (0..n).map(|i| integral(step, |z| f(f64::from(i) * step + z))).sum()
+}
+
+fn rib(parting: FeatureId, start: &PlasticStart, line: [(f64, f64); 2], height: f64) -> FeatureKind {
+    let [from, to] = line.map(|(u, v)| P2::new(u, v));
+    FeatureKind::Rib(RibFeature {
+        parting,
+        start: start.clone(),
+        from,
+        to,
+        height,
+        thickness: RibThickness::Length { thickness: 1.2 },
+        ends: RibEnds::IntoWalls,
+        draft_deg: None,
+    })
+}
+
+fn boss(
+    parting: FeatureId,
+    start: &PlasticStart,
+    points: &[(f64, f64)],
+    (diameter, height): (f64, f64),
+    hole: Option<(f64, f64)>,
+) -> FeatureKind {
+    FeatureKind::Boss(BossFeature {
+        parting,
+        start: start.clone(),
+        points: points.iter().map(|(u, v)| P2::new(*u, *v)).collect(),
+        diameter,
+        height,
+        hole: hole.map(|(diameter, depth)| BossHole { diameter, depth }),
+        draft_deg: None,
+    })
+}
+
+fn lip(parting: FeatureId, face: FaceRef, inset: Option<f64>, groove: bool) -> FeatureKind {
+    FeatureKind::Lip(LipFeature {
+        parting,
+        face,
+        inset,
+        width: 1.0,
+        height: 1.5,
+        clearance: 0.1,
+        groove,
+        draft_deg: None,
+    })
+}
+
+/// The part of a disc of radius `r` further than `c` from its middle.
+fn cap(r: f64, c: f64) -> f64 {
+    if c >= r { 0.0 } else { r * r * (c / r).acos() - c * (r * r - c * c).sqrt() }
+}
+
+/// A strip of width `w` along the middle of a disc of radius `r`.
+fn strip(r: f64, w: f64) -> f64 {
+    PI * r * r - 2.0 * cap(r, w / 2.0)
+}
+
+/// A flat plate on its face at the parting plane, below it, with a hole through it for each
+/// circle given.
+fn plate(draw: impl FnOnce(&mut Sketch), thick: f64, holes: &[(f64, f64, f64)]) -> (Document, FeatureId, FaceRef) {
+    let (mut doc, parting) = part("Plate", on_top(1.0, 2.0));
+    let draw = |s: &mut Sketch| {
+        draw(s);
+        for (u, v, d) in holes {
+            s.circle_at(P2::new(*u, *v), *d).unwrap();
+        }
+    };
+    wall(&mut doc, parting, thick, (ExtrudeOp::Boss, true), draw);
+    let top = face(&doc, Vec3::Z, 0.0);
+    (doc, parting, top)
+}
+
+#[test]
+fn a_rib_runs_from_its_drawn_ends_out_into_the_walls() {
+    let t = tan(1.0);
+    let wide = |h: f64| 1.2 - 2.0 * t * h;
+    // Between the walls of the housing along and across, at a height above the floor.
+    let (long, short) = (|h: f64| 96.0 - 2.0 * t * (23.0 - h), |h: f64| 56.0 - 2.0 * t * (23.0 - h));
+    let floor = |doc: &Document| PlasticStart::Face { face: face(doc, -Vec3::Z, -23.0) };
+
+    // Across a rib that stands already: through its middle and beside it, lower, as high and
+    // higher. The crossing is counted once.
+    for (line, height) in [
+        ([(-30.0, 0.0), (30.0, 0.0)], 10.0),
+        ([(-30.0, 0.0), (30.0, 0.0)], 12.0),
+        ([(-30.0, 0.0), (30.0, 0.0)], 14.0),
+        ([(25.0, 7.0), (-30.0, 7.0)], 12.0),
+        ([(-40.0, -9.0), (-3.0, -9.0)], 12.0),
+    ] {
+        let (mut doc, parting) = housing();
+        let floor = floor(&doc);
+        adds(&mut doc, rib(parting, &floor, [(0.0, -20.0), (0.0, 20.0)], 12.0), summed(12.0, |h| wide(h) * short(h)));
+        let crossing = summed(12f64.min(height), |h| wide(h).powi(2));
+        // The last one ends in front of the first rib, which is the first wall it meets.
+        let expected = if line[1].0 == -3.0 {
+            summed(height, |h| wide(h) * (long(h) - wide(h)) / 2.0)
+        } else {
+            summed(height, |h| wide(h) * long(h)) - crossing
+        };
+        adds(&mut doc, rib(parting, &floor, line, height), expected);
+    }
+
+    // From inside a boss to the wall beside it, and through a boss from wall to wall.
+    let (mut doc, parting) = housing();
+    let stand = floor(&doc);
+    adds(&mut doc, boss(parting, &stand, &[(40.0, 20.0), (10.0, 0.0)], (6.0, 15.0), None), 2.0 * cone(3.0, 15.0, t));
+    let disc = |h: f64| strip(3.0 - t * h, wide(h));
+    let gusset = summed(10.0, |h| wide(h) * (long(h) / 2.0 - 40.0) - disc(h) / 2.0);
+    adds(&mut doc, rib(parting, &stand, [(40.0, 20.0), (44.0, 20.0)], 10.0), gusset);
+    let through = summed(12.0, |h| wide(h) * long(h) - disc(h));
+    adds(&mut doc, rib(parting, &stand, [(-30.0, 0.0), (30.0, 0.0)], 12.0), through);
+
+    // Drawn out through a wall, it goes as far as it is drawn and to the wall at its other end.
+    let (mut doc, parting) = housing();
+    let stand = floor(&doc);
+    let out = summed(12.0, |h| wide(h) * (short(h) + (100.0 - t * h) - (30.0 - t * (23.0 - h))));
+    adds(&mut doc, rib(parting, &stand, [(0.0, -20.0), (0.0, 100.0)], 12.0), out);
+
+    // Walls that take in only the lower part of an end say so. A lower rib reaches them.
+    let (mut doc, parting) = part("Tray", on_top(1.0, 2.0));
+    wall(&mut doc, parting, 10.0, (ExtrudeOp::Boss, false), rounded(100.0, 60.0, 6.0));
+    wall(&mut doc, parting, 8.0, (ExtrudeOp::Cut, false), rounded(96.0, 56.0, 4.0));
+    let stand = PlasticStart::Face { face: face(&doc, -Vec3::Z, -8.0) };
+    let line = [(20.0, -20.0), (20.0, 20.0)];
+    refuses(&mut doc, rib(parting, &stand, line, 9.0), "only a part of the rib's end");
+    adds(&mut doc, rib(parting, &stand, line, 7.0), summed(7.0, |h| wide(h) * (56.0 - 2.0 * t * (8.0 - h))));
+
+    // One that stands on nothing is not left in the air.
+    let air = PlasticStart::Parting { flip: false };
+    let mut free = rib(parting, &air, [(-20.0, -20.0), (-20.0, 20.0)], 5.0);
+    let FeatureKind::Rib(drawn) = &mut free else { panic!("a rib") };
+    drawn.ends = RibEnds::AsDrawn;
+    refuses(&mut doc, free, "stand apart");
+}
+
+#[test]
+fn a_boss_keeps_its_hole_open_whatever_it_stands_on() {
+    let t = tan(1.0);
+    let wide = |h: f64| 1.2 - 2.0 * t * h;
+    // On a rib, with a hole inside the boss and one on into the floor.
+    for depth in [12.0, 16.0] {
+        let (mut doc, parting) = housing();
+        let floor = PlasticStart::Face { face: face(&doc, -Vec3::Z, -23.0) };
+        add(&mut doc, rib(parting, &floor, [(-30.0, 0.0), (30.0, 0.0)], 12.0));
+        let post = cone(3.0, 15.0, t) - summed(12.0, |h| strip(3.0 - t * h, wide(h)));
+        let kind = boss(parting, &floor, &[(10.0, 0.0)], (6.0, 15.0), Some((2.5, depth)));
+        adds(&mut doc, kind, post - cone(1.25, depth, t));
+    }
+
+    // Two that overlap, in one feature.
+    let (mut doc, parting) = housing();
+    let floor = PlasticStart::Face { face: face(&doc, -Vec3::Z, -23.0) };
+    let shared = summed(15.0, |h| 2.0 * cap(3.0 - t * h, 2.0));
+    let pair = 2.0 * (cone(3.0, 15.0, t) - cone(1.25, 12.0, t)) - shared;
+    let kind = boss(parting, &floor, &[(-2.0, 0.0), (2.0, 0.0)], (6.0, 15.0), Some((2.5, 12.0)));
+    adds(&mut doc, kind, pair);
+
+    // Partly in a wall, with its hole clear of the wall. Nearer, the wall stands over the hole.
+    let inside = summed(15.0, |h| {
+        let r = 2.5 - t * h;
+        PI * r * r - cap(r, 2.0 - t * (23.0 - h))
+    });
+    let kind = boss(parting, &floor, &[(30.0, 26.0)], (5.0, 15.0), Some((2.5, 12.0)));
+    adds(&mut doc, kind, inside - cone(1.25, 12.0, t));
+    let kind = boss(parting, &floor, &[(-30.0, 27.0)], (5.0, 15.0), Some((2.5, 12.0)));
+    refuses(&mut doc, kind, "stands over the boss's hole");
+
+    // Under a rib higher than the boss no screw reaches the hole.
+    add(&mut doc, rib(parting, &floor, [(-30.0, -10.0), (30.0, -10.0)], 14.0));
+    let kind = boss(parting, &floor, &[(10.0, -10.0)], (6.0, 10.0), Some((2.5, 8.0)));
+    refuses(&mut doc, kind, "stands over the boss's hole");
+}
+
+#[test]
+fn a_hook_keeps_its_catch_at_every_draft_it_allows() {
+    let size = |width, thickness, length, catch, lead_deg| SnapFeature {
+        parting: FeatureId(1),
+        start: PlasticStart::Parting { flip: false },
+        places: vec![SnapPlace { point: P2::new(7.3, 4.1), angle_deg: 90.0 }],
+        width,
+        thickness,
+        length,
+        catch,
+        lead_deg,
+        clearance: 0.1,
+        window: false,
+        draft_deg: None,
+    };
+    for hook in [
+        size(6.0, 1.2, 8.0, 0.6, 30.0),
+        size(3.0, 2.0, 12.0, 1.5, 45.0),
+        size(10.0, 1.5, 5.0, 0.3, 15.0),
+        size(1.5, 3.0, 6.0, 2.0, 60.0),
+    ] {
+        // The most draft it takes, to a thousandth of a degree.
+        let (mut fits, mut closes) = (0.0, 40.0);
+        while closes - fits > 1e-3 {
+            let middle = (fits + closes) / 2.0;
+            if hook.draft_fits(middle).is_none() { fits = middle } else { closes = middle }
+        }
+        let most = (fits * 1000.0_f64).floor() / 1000.0;
+        assert!(most > 1.0, "{hook:?}");
+        for draft in [0.0, 1.0, (most / 2.0 * 1000.0).round() / 1000.0, most] {
+            let (mut doc, parting, top) = plate(rounded(100.0, 60.0, 6.0), 2.0, &[]);
+            let (t, close) = (tan(draft), tan(hook.lead_deg) - tan(draft));
+            let across = |z: f64| hook.width - 2.0 * t * z;
+            let beam = integral(hook.length + hook.head(draft), |z| (hook.thickness - 2.0 * t * z) * across(z));
+            let catch = integral(hook.catch / close, |z| (hook.catch - close * z) * across(hook.length + z));
+            let start = PlasticStart::Face { face: top };
+            let kind = SnapFeature { parting, start, draft_deg: Some(draft), ..hook.clone() };
+            adds(&mut doc, FeatureKind::Snap(kind), beam + catch);
+        }
+    }
+}
+
+#[test]
+fn what_does_not_meet_the_part_is_refused() {
+    let (mut doc, parting) = housing();
+    let t = tan(1.0);
+    let floor = PlasticStart::Face { face: face(&doc, -Vec3::Z, -23.0) };
+    let hook = |start: &PlasticStart, at: (f64, f64), window: bool| {
+        let FeatureKind::Snap(mut snap) = hooks(parting, start.clone(), window) else { panic!("hooks") };
+        snap.places = vec![SnapPlace { point: P2::new(at.0, at.1), angle_deg: 90.0 }];
+        FeatureKind::Snap(snap)
+    };
+    refuses(&mut doc, boss(parting, &floor, &[(70.0, 0.0)], (6.0, 15.0), None), "stand apart");
+    refuses(&mut doc, hook(&floor, (70.0, 0.0), false), "stand apart");
+    let open = PlasticStart::Parting { flip: false };
+    refuses(&mut doc, hook(&open, (0.0, 0.0), true), "takes nothing away");
+    refuses(&mut doc, hook(&open, (0.0, 25.8), true), "does not go through the wall");
+    // The opening, narrowing upward from 0.1 under the catch to 0.1 over the lead-in's end.
+    let opening = |wall: f64| -wall * integral(0.6 / tan(30.0) + 0.2, |z| 2.0 * (3.1 - t * z));
+    adds(&mut doc, hook(&open, (0.0, 27.3), true), opening(2.0));
+
+    // A foot partly over an edge is a choice, as long as the part stays in one piece.
+    let (mut slab, on, top) = plate(rounded(100.0, 60.0, 6.0), 2.0, &[]);
+    let foot = PlasticStart::Face { face: top };
+    adds(&mut slab, boss(on, &foot, &[(50.0, 0.0)], (6.0, 8.0), None), cone(3.0, 8.0, t));
+
+    // A wall thicker than the part's, which the window does not get through.
+    let (mut thick, parting) = part("Thick", on_top(1.0, 2.0));
+    wall(&mut thick, parting, 25.0, (ExtrudeOp::Boss, false), rounded(100.0, 60.0, 6.0));
+    wall(&mut thick, parting, 20.0, (ExtrudeOp::Cut, false), rounded(90.0, 50.0, 2.0));
+    let FeatureKind::Snap(mut snap) = hooks(parting, open.clone(), true) else { panic!("hooks") };
+    snap.places = vec![SnapPlace { point: P2::new(0.0, 24.3), angle_deg: 90.0 }];
+    refuses(&mut thick, FeatureKind::Snap(snap.clone()), "does not go through the wall");
+    set_parting(&mut thick, |p| p.wall = 5.0);
+    adds(&mut thick, FeatureKind::Snap(snap), opening(5.0));
+}
+
+#[test]
+fn a_lip_and_its_groove_keep_to_their_face_and_go_round_its_holes() {
+    let t = tan(1.0);
+    // What is left of the outline moved in by `b`.
+    let whole = |b: f64| (100.0 - 2.0 * b) * (60.0 - 2.0 * b) - (4.0 - PI) * (6.0 - b).powi(2);
+    let lip_of = |area: &dyn Fn(f64) -> f64, near: f64| summed(1.5, |z| area(near + t * z) - area(near + 1.0 - t * z));
+    let groove_of =
+        |area: &dyn Fn(f64) -> f64, near: f64| -summed(1.6, |z| area(near - 0.1 + t * z) - area(near + 1.1 - t * z));
+
+    // On the 2 mm rim of the housing the default inset lies over the opening.
+    let (mut doc, parting) = housing();
+    let rim = face(&doc, -Vec3::Z, 0.0);
+    for groove in [false, true] {
+        refuses(&mut doc, lip(parting, rim.clone(), None, groove), "does not fit inside this face");
+    }
+    adds(&mut doc, lip(parting, rim.clone(), Some(0.5), false), lip_of(&whole, 0.5));
+    doc.undo().unwrap();
+    adds(&mut doc, lip(parting, rim, Some(0.5), true), groove_of(&whole, 0.5));
+
+    // Past a hole in its way, which stays clear by as much as the edge does. A hole beside its
+    // way changes nothing.
+    let past_hole = |b: f64| {
+        let (r, c) = (2.0 + b, 5.0 - b);
+        whole(b) - (PI * r * r - cap(r, c))
+    };
+    for (hole, area) in [((0.0, 25.0, 4.0), &past_hole as &dyn Fn(f64) -> f64), ((0.0, 0.0, 20.0), &whole)] {
+        for groove in [false, true] {
+            let (mut doc, parting, top) = plate(rounded(100.0, 60.0, 6.0), 4.0, &[hole]);
+            let expected = if groove { groove_of(area, 2.1) } else { lip_of(area, 2.1) };
+            adds(&mut doc, lip(parting, top, None, groove), expected);
+        }
+    }
+
+    // On a ring: wide enough, and too narrow.
+    let ring = |b: f64| PI * (30.0 - b).powi(2);
+    let (mut doc, parting, top) = plate(round(60.0), 4.0, &[(0.0, 0.0, 40.0)]);
+    adds(&mut doc, lip(parting, top, None, false), lip_of(&ring, 2.1));
+    for bore in [54.0, 58.0] {
+        let (mut doc, parting, top) = plate(round(60.0), 4.0, &[(0.0, 0.0, bore)]);
+        for groove in [false, true] {
+            refuses(&mut doc, lip(parting, top.clone(), None, groove), "does not fit inside this face");
+        }
+    }
+
+    // Two pads on a neck narrower than two insets.
+    let pads = |s: &mut Sketch| {
+        let corners = [(-20.0, -10.0), (-5.0, -10.0), (-5.0, -3.0), (5.0, -3.0), (5.0, -10.0), (20.0, -10.0)];
+        let back = corners.iter().rev().map(|(u, v)| (*u, -*v));
+        let corners: Vec<P2> = corners.iter().copied().chain(back).map(|(u, v)| P2::new(u, v)).collect();
+        for i in 0..corners.len() {
+            s.add(EntityKind::Line { a: corners[i], b: corners[(i + 1) % corners.len()] }, false);
+        }
+    };
+    let (mut doc, parting, top) = plate(pads, 2.0, &[]);
+    for inset in [None, Some(2.5), Some(3.5)] {
+        refuses(&mut doc, lip(parting, top.clone(), inset, false), "does not fit inside this face");
+    }
+
+    // A groove as deep as the plate would cut it in two.
+    let (mut thin, parting, top) = plate(rounded(100.0, 60.0, 6.0), 1.5, &[]);
+    refuses(&mut thin, lip(parting, top, None, true), "cut the part in two");
+}
+
+#[test]
+fn a_file_with_any_name_of_the_plastic_tools_says_so() {
+    let kernel = || Arc::new(CatallaxKernel::new());
+    let mut doc = Document::new("Tapered", kernel());
+    let plane = SketchPlane::Datum { datum: DatumPlane::Top, offset: 0.0 };
+    let mut sketch = Sketch::new();
+    rounded(20.0, 10.0, 2.0)(&mut sketch);
+    let profile = add(&mut doc, FeatureKind::Sketch(SketchFeature { plane, sketch }));
+    let options = ExtrudeOptions { taper: Some(1.0), ..Default::default() };
+    let extrude = add(
+        &mut doc,
+        FeatureKind::Extrude(ExtrudeFeature {
+            profile: ProfileSource::Sketch { feature: profile },
+            operation: ExtrudeOp::Boss,
+            end: EndCondition::Blind { depth: 5.0 },
+            reverse: false,
+            options,
+        }),
+    );
+    let new = |doc: &Document| doc.part_json().contains(PLASTIC_FORMAT);
+    assert!(!new(&doc), "a taper by itself is as old as tapers");
+
+    // A formula that drives the taper, and one that only reads it.
+    let input = Input::Parameter { feature: extrude, parameter: Parameter::Taper };
+    doc.execute(Command::Drive { input, expression: "=2+1".into() }).unwrap();
+    assert!(new(&doc));
+    let json = doc.part_json();
+    let earlier = json.replace(PLASTIC_FORMAT, "soliddraft-part/19");
+    let refused = Document::from_part_json(&earlier, kernel()).err().unwrap().to_string();
+    assert!(refused.contains("require soliddraft-part/20"), "{refused}");
+    assert_eq!(Document::from_part_json(&json, kernel()).unwrap().part_json(), json);
+    doc.undo().unwrap();
+    assert!(!new(&doc));
+    let taper = format!("{}.Taper", doc.feature(extrude).unwrap().name.replace('-', ""));
+    doc.execute(Command::SetValue { name: "Slope".into(), expression: format!("={taper}*2") }).unwrap();
+    assert!(new(&doc), "a value reads it");
+    doc.undo().unwrap();
+
+    // A script that ran one of the commands, whatever is left of what it made.
+    let call = |op: &str, input: serde_json::Value| ScriptCall {
+        op: op.into(),
+        input,
+        call: None,
+        made: Vec::new(),
+        changed: None,
+        named: Vec::new(),
+    };
+    let scripted = |calls: Vec<ScriptCall>| {
+        let mut doc = Document::from_part_json(&doc.part_json(), kernel()).unwrap();
+        doc.execute(Command::SetScript { script: Some(PartScript::new("", "part", calls)) }).unwrap();
+        doc
+    };
+    assert!(!new(&scripted(vec![call("extrude", serde_json::json!({ "depth": 5 }))])));
+    for op in soliddraft_model::plastic::COMMANDS {
+        assert!(new(&scripted(vec![call(op, serde_json::json!({}))])), "{op}");
+    }
+    assert!(new(&scripted(vec![call("drive", serde_json::json!({ "parameter": "taper" }))])));
+
+    // Every name the tools gave to features and faces.
+    let (housing, parting) = {
+        let (mut doc, parting) = housing();
+        furnish(&mut doc, parting);
+        (doc, parting)
+    };
+    for feature in housing.features() {
+        let tag = serde_json::to_value(&feature.kind).unwrap()["type"].clone();
+        let own = matches!(feature.kind, FeatureKind::Parting(_) | FeatureKind::Rib(_) | FeatureKind::Boss(_));
+        assert_eq!(["parting", "rib", "boss", "lip", "snap"].contains(&tag.as_str().unwrap()), own, "{tag}");
+    }
+    let lip = lip(parting, face(&housing, -Vec3::Z, 0.0), None, false);
+    let snap = hooks(parting, PlasticStart::Parting { flip: false }, false);
+    let tags = [lip, snap].map(|kind| serde_json::to_value(&kind).unwrap()["type"].clone());
+    assert_eq!(tags, [serde_json::json!("lip"), serde_json::json!("snap")]);
+}
+
+#[test]
+fn the_least_lean_of_a_curved_wall_is_found_between_the_corners_of_its_display() {
+    // A cone that leans 5° from its axis, and a pull 4° or so from that axis, turned so that
+    // the least lean falls between the display's corners.
+    let mut doc = Document::new("Cone", Arc::new(CatallaxKernel::new()));
+    let plane = SketchPlane::Datum { datum: DatumPlane::Top, offset: 0.0 };
+    let mut sketch = Sketch::new();
+    round(20.0)(&mut sketch);
+    let profile = add(&mut doc, FeatureKind::Sketch(SketchFeature { plane: plane.clone(), sketch }));
+    add(
+        &mut doc,
+        FeatureKind::Extrude(ExtrudeFeature {
+            profile: ProfileSource::Sketch { feature: profile },
+            operation: ExtrudeOp::Boss,
+            end: EndCondition::Blind { depth: 10.0 },
+            reverse: false,
+            options: ExtrudeOptions { taper: Some(5.0), ..Default::default() },
+        }),
+    );
+    let tilts = [(2.3, 3.1), (-3.7, 1.3), (0.4, -3.9)];
+    add(&mut doc, FeatureKind::Parting(PartingFeature::on(plane)));
+    for (x, y) in tilts {
+        set_parting(&mut doc, |p| (p.tilt_x_deg, p.tilt_y_deg) = (x, y));
+        let between = (x.to_radians().cos() * y.to_radians().cos()).acos().to_degrees();
+        let least = 5.0 - between;
+        let check = doc.check_draft(Some(least + 2e-5)).unwrap();
+        let wall = check.faces.iter().find(|f| f.angle < 45.0).unwrap();
+        assert!((wall.angle - least).abs() < 1e-9 && !wall.estimated, "{wall:?}, not {least}");
+        assert_eq!(wall.verdict, Verdict::TooSteep);
+        assert_eq!(doc.check_draft(Some(least)).unwrap().listed().count(), 0);
+        assert!(check.summary().ends_with("It does not tell which way they lean."), "{}", check.summary());
+    }
+}
+
+#[test]
+fn a_rectangular_housing_and_its_lid_build_at_any_tilt() {
+    // Tilted both ways, the sketch frame of a face is turned against the parting plane's by an
+    // angle no two decimals share, and so is everything placed in it.
+    let t = tan(1.0);
+    for (x, y, offset) in [(12.0, -7.0, 0.0), (-31.0, 44.0, 3.7)] {
+        let tilted = |wall: f64| PartingFeature {
+            tilt_x_deg: x,
+            tilt_y_deg: y,
+            plane: SketchPlane::Datum { datum: DatumPlane::Top, offset },
+            ..on_top(1.0, wall)
+        };
+        let whole = |b: f64| (100.0 - 2.0 * b) * (60.0 - 2.0 * b) - (4.0 - PI) * (6.0 - b).powi(2);
+        let face_of = |doc: &Document, parting: FeatureId, sense: f64, up: f64| {
+            let pull = doc.reference_plane(parting).unwrap();
+            let normal = pull.normal * sense;
+            face(doc, normal, (pull.origin + pull.normal * up).dot(normal))
+        };
+        // Places on the parting plane, as the sketch frame of the face has them.
+        let placed = |doc: &Document, parting: FeatureId, face: &FaceRef, (u, v): (f64, f64)| {
+            let pull = doc.reference_plane(parting).unwrap();
+            let own = doc.plane_of(&PlaneRef::Face { face: face.clone() }, doc.body().unwrap()).unwrap();
+            let p = pull.to_world(soliddraft_kernel_api::Point2::new(u, v)) - own.origin;
+            (p.dot(own.x_dir), p.dot(own.y_dir()))
+        };
+
+        let (mut lid, parting) = part("Lid", tilted(2.0));
+        wall(&mut lid, parting, 2.0, (ExtrudeOp::Boss, true), rounded(100.0, 60.0, 6.0));
+        let inner = face_of(&lid, parting, 1.0, 0.0);
+        let ring = summed(1.5, |z| whole(2.1 + t * z) - whole(3.1 - t * z));
+        adds(&mut lid, lip(parting, inner.clone(), None, false), ring);
+        lid.undo().unwrap();
+        let start = PlasticStart::Face { face: inner.clone() };
+        let at = placed(&lid, parting, &inner, (5.0, 10.0));
+        // Concentric with a corner of the lid.
+        let corner = placed(&lid, parting, &inner, (44.0, 24.0));
+        let posts = 2.0 * (cone(3.0, 8.0, t) - cone(1.25, 6.0, t));
+        adds(&mut lid, boss(parting, &start, &[at, corner], (6.0, 8.0), Some((2.5, 6.0))), posts);
+
+        let (mut doc, parting) = part("Housing", tilted(2.0));
+        wall(&mut doc, parting, 25.0, (ExtrudeOp::Boss, false), rounded(100.0, 60.0, 6.0));
+        wall(&mut doc, parting, 23.0, (ExtrudeOp::Cut, false), rounded(96.0, 56.0, 4.0));
+        let floor = face_of(&doc, parting, -1.0, 23.0);
+        let line = [(0.0, -20.0), (0.0, 20.0)].map(|p| placed(&doc, parting, &floor, p));
+        let wide = |h: f64| 1.2 - 2.0 * t * h;
+        let across = summed(12.0, |h| wide(h) * (56.0 - 2.0 * t * (23.0 - h)));
+        adds(&mut doc, rib(parting, &PlasticStart::Face { face: floor.clone() }, line, 12.0), across);
+        // One that slants, beside it.
+        let (from, to) = ((10.0, -20.0), (22.0, 20.0));
+        let slope = ((to.0 - from.0) as f64).hypot(to.1 - from.1) / (to.1 - from.1);
+        let line = [from, to].map(|p| placed(&doc, parting, &floor, p));
+        let slanted = summed(12.0, |h| slope * wide(h) * (56.0 - 2.0 * t * (23.0 - h)));
+        adds(&mut doc, rib(parting, &PlasticStart::Face { face: floor }, line, 12.0), slanted);
+        let rim = face_of(&doc, parting, -1.0, 0.0);
+        let groove = -summed(1.6, |z| whole(0.4 + t * z) - whole(1.6 - t * z));
+        adds(&mut doc, lip(parting, rim, Some(0.5), true), groove);
+    }
 }

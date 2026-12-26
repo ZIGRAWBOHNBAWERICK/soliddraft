@@ -685,6 +685,19 @@ impl Kernel for Counting {
         self.inner.face_slopes(body, pull)
     }
 
+    fn create_profile_moved(&self, tag: &OpTag, profile: &Profile, to: &crate::ProfilePlace) -> KernelResult<OpResult> {
+        self.op(tag);
+        self.inner.create_profile_moved(tag, profile, to)
+    }
+
+    fn pieces(&self, body: BodyId) -> KernelResult<usize> {
+        self.inner.pieces(body)
+    }
+
+    fn piece_spans(&self, body: BodyId, direction: Vec3) -> KernelResult<Vec<(f64, f64)>> {
+        self.inner.piece_spans(body, direction)
+    }
+
     fn measured_topology(&self, body: BodyId) -> KernelResult<Topology> {
         self.inner.measured_topology(body)
     }

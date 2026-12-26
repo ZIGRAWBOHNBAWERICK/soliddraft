@@ -468,10 +468,14 @@ angle to the pull says Coming soon.
 
 | Feature | Sizes |
 |---|---|
-| Rib | A centre line, a height, and a thickness at the foot: 60% of the wall, another share, or its own millimetres. It runs on into the first wall each way, or stops as drawn. |
-| Boss | Centres, a diameter at the foot and a height, with or without a hole. The hole's diameter is at the boss's top, and it can go deeper than the boss. |
-| Lip | A width and a height. It follows the outline of the face it stands on, inside it by the wall and the clearance, or by an inset of its own. As a groove it is cut, wider and deeper by the clearance. Outlines of lines and circular arcs only. |
+| Rib | A centre line, a height, and a thickness at the foot: 60% of the wall, another share, or its own millimetres. Each end runs on from where it is drawn into the first wall that takes in all of it, and stops as drawn where nothing is in the way. A wall that takes in only a part of the end is refused with the reason. |
+| Boss | Centres, a diameter at the foot and a height, with or without a hole. The hole's diameter is at the boss's top, and it can go deeper than the boss. It is cut through whatever the boss stands on or in. |
+| Lip | A width and a height. It follows the outline of the face it stands on, inside it by the wall and the clearance, or by an inset of its own. As a groove it is cut, wider and deeper by the clearance. It goes round the holes in its way at the same distance as from the outline. Outlines of lines and circular arcs only. |
 | Snap hook | Places with the way each catch points, a width, a thickness, a length to the catch, how far the catch stands out, and the slope that bends the hook on the way in. As windows it cuts the openings for those hooks through the other part's wall. |
+
+Each of them stays one piece with the part. One that would stand apart, a cut that takes
+nothing away or parts the body, and a window that does not go through the wall are refused with
+the reason. A foot may lie partly over an edge.
 
 A size is measured where the feature starts. Each feature takes the part's draft unless it
 sets its own, so one edit of the parting plane changes them all. An extrusion's taper is a
@@ -491,7 +495,9 @@ from the pull by less than the part's draft, or than another angle you type. A f
 angle passes. The angle is read from each face's own surface; a spline face or an
 approximate body is read from its display and says "about". The catches of snap hooks are
 always listed, since the mould needs a slide or a window to form one, in mirrored and
-patterned copies too. The check does not look for other places the mould cannot reach. Over
+patterned copies too. The check reads how far a face leans and not which way, so a wall that
+narrows toward the wrong half passes. Nor does it look for other places the mould cannot
+reach. The answer says so. Over
 MCP and in scripts it is `draft_check`. The assistant asks `measure_entity` for `draft` of
 `part` or of one face.
 
@@ -865,7 +871,7 @@ part, including features that are suppressed or below the rollback bar.
 | `soliddraft-part/17` | Every part with an imported body or a fitted scan. What a reader made of the file, and the names of the file's faces by their numbers in it, are in `readings.json` and not in the feature ([opening a saved import](exchange.md#opening-a-saved-import)). |
 | `soliddraft-part/18` | An import that puts its solid somewhere other than where its file has it, by an exact turn and move (`pose`), as [Convert to solid](assemblies.md#convert-to-solid) makes of a mesh turned in its file. |
 | `soliddraft-part/19` | Threads on shafts and revolved cuts. A part without either keeps the format it had. |
-| `soliddraft-part/20` | A parting plane, ribs, bosses, lips and snap hooks. A part without any keeps the format it had. |
+| `soliddraft-part/20` | A parting plane, ribs, bosses, lips and snap hooks, a formula that drives or reads an extrusion's taper, and a script that ran one of the plastic part commands. A part without any keeps the format it had. |
 
 A sketch's projected curves are saved where the last build placed them, so a curve whose
 source is lost opens where it was last shown. Files from before that hold them where they

@@ -122,6 +122,18 @@ pub(super) fn resolve(sketch: &mut Sketch) {
             fixed[r] = Some(value);
         }
     }
+    // What follows the part stays where the part put it, and what is joined to it takes that
+    // place to the last digit, not the solver's reading of it.
+    for id in sketch.links.iter().flat_map(|l| &l.entities) {
+        let Some(e) = sketch.entity(*id) else { continue };
+        for p in 0..e.point_count() {
+            let i = index[&PointRef::new(*id, p)];
+            for axis in 0..2 {
+                let r = root(&mut parent, i + axis);
+                fixed[r].get_or_insert(values[i + axis]);
+            }
+        }
+    }
     for e in &mut sketch.entities {
         for p in 0..e.point_count() {
             let i = index[&PointRef::new(e.id, p)];

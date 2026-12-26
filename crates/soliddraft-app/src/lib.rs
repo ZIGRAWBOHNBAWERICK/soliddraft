@@ -67,6 +67,7 @@ pub mod options_bar;
 pub mod palette;
 pub mod panels;
 pub mod part_check;
+pub(crate) mod picks;
 pub(crate) mod picks_table;
 pub mod platform;
 pub mod pmi;

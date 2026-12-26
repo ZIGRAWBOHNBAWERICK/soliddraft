@@ -30,7 +30,11 @@ fn kernel() -> Arc<dyn Kernel> {
 }
 
 fn weigh<R>(f: impl FnOnce(&Weigh) -> R) -> R {
-    let source = KernelSource::new(kernel());
+    weigh_on(kernel(), f)
+}
+
+fn weigh_on<R>(kernel: Arc<dyn Kernel>, f: impl FnOnce(&Weigh) -> R) -> R {
+    let source = KernelSource::new(kernel);
     f(&Weigh { source: &source, measure: &|k, b| k.mass_properties(b).map_err(|e| e.to_string()) })
 }
 
@@ -492,7 +496,8 @@ fn an_export_does_not_measure_the_overlaps_it_names() {
     doc.finish_loading();
     let certified = || counting.take_routes().into_iter().filter(|(_, route)| *route == MeshRoute::Certified).count();
     let export = |doc: &mut AssemblyDocument| {
-        let a = weigh(|w| export::articulate(doc, w)).unwrap();
+        // The check meshes the parts the export has built to weigh them, on the export's kernel.
+        let a = weigh_on(counting.clone(), |w| export::articulate(doc, w)).unwrap();
         let overlaps = a.checks.iter().filter(|c| c.text.contains("overlap at the start")).count();
         assert_eq!(overlaps, 1, "{:?}", a.checks);
     };

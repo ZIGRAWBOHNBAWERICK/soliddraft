@@ -1,5 +1,7 @@
 //! Refine mesh results through the pinned exact solids, never their display copies.
 
+use std::sync::{Arc, Mutex};
+
 use soliddraft_kernel_api::{BodyQueryRefusal, BodyRelation, KernelError, PlacedBody};
 
 use super::{
@@ -53,137 +55,147 @@ impl AssemblyDocument {
         }
     }
 
-    pub(super) fn exact_pair(
+    /// What the exact solids of a pair say of each other.
+    pub(super) fn exact_relation(
         &mut self,
-        result: &mut PairResult,
         a: (&Entry, &DocRef),
         b: (&Entry, &DocRef),
         clearance: Option<f64>,
-    ) {
-        let queried = || -> Result<_, BodyQueryRefusal> {
-            let mut part = |(entry, source): (&Entry, &DocRef)| {
-                let document =
-                    self.proof_part(source).map_err(|_| unavailable(KernelError::Unavailable(String::new())))?;
-                let part = document.lock().expect("the part lock");
-                let body = part.body().ok_or_else(|| unavailable(KernelError::Unavailable(String::new())))?;
-                let kernel = part.kernel().clone();
-                drop(part);
-                let at = self.table.world(entry.row);
-                Ok::<_, BodyQueryRefusal>((
-                    kernel,
-                    PlacedBody { body, translation: at.translation.to_array(), rotation: at.rotation.to_array() },
-                    document,
-                ))
-            };
-            let (ka, pa, ra) = part(a)?;
-            let (kb, pb, rb) = part(b)?;
-            if !std::sync::Arc::ptr_eq(&ka, &kb) {
-                return Err(unavailable(KernelError::Unavailable(String::new())));
-            }
-            let relation = ka.body_relation(pa, pb, clearance).map_err(unavailable)?;
-            Ok((relation, ra, rb))
-        }();
-        let (relation, a, b) = match queried {
-            Ok(answer) => answer,
-            Err(r) => {
-                result.exact_refused.push(r);
-                describe_undecided_clearance(result);
-                return;
-            }
+    ) -> Result<ExactRelation, BodyQueryRefusal> {
+        let mut part = |(entry, source): (&Entry, &DocRef)| {
+            let document = self.proof_part(source).map_err(|_| unavailable(KernelError::Unavailable(String::new())))?;
+            let part = document.lock().expect("the part lock");
+            let body = part.body().ok_or_else(|| unavailable(KernelError::Unavailable(String::new())))?;
+            let kernel = part.kernel().clone();
+            drop(part);
+            let at = self.table.world(entry.row);
+            Ok::<_, BodyQueryRefusal>((
+                kernel,
+                PlacedBody { body, translation: at.translation.to_array(), rotation: at.rotation.to_array() },
+                document,
+            ))
         };
-        let BodyRelation { overlap, contact, gap } = relation;
-        let positive = match overlap {
-            Ok(v) => {
-                result.overlap_mm3 = Some(v.volume);
-                if v.positive.is_none() {
-                    result.exact_refused.push(BodyQueryRefusal {
-                        query: "Overlap volume".into(),
-                        code: "body-relation.overlap-undecided".into(),
-                        message: "Overlap was not determined. The volume range includes both zero and positive values."
-                            .into(),
-                    });
-                }
-                v.positive
-            }
-            Err(r) => {
-                result.exact_refused.push(r);
-                None
-            }
-        };
-        let has_contact = match contact {
-            Ok(faces) => {
-                let labels = |doc: &soliddraft_model::Document, faces: Vec<_>| {
-                    faces
-                        .into_iter()
-                        .map(|f| doc.face_label(f).map(|l| l.text).unwrap_or_else(|| "Face".into()))
-                        .collect()
-                };
-                let a = labels(&a.lock().expect("the part lock"), faces.first);
-                let b = labels(&b.lock().expect("the part lock"), faces.second);
-                let contact = ExactContactFaces { a, b };
-                let found = !contact.a.is_empty() || !contact.b.is_empty();
-                result.contact_faces = Some(contact);
-                found
-            }
-            Err(r) => {
-                result.exact_refused.push(r);
-                false
-            }
-        };
-        // Material that both share is an overlap, however thin: a press fit is one.
-        if positive == Some(true) {
-            result.outcome = Outcome::Interferes;
-            result.distance = DistanceBounds { lo: 0.0, hi: Some(0.0) };
-            result.clearance = clearance.map(|_| ClearanceOutcome::Below);
-            result.why = "The exact solids share a positive volume of material.".into();
-        } else if positive == Some(false) {
-            result.witness = None;
-            if has_contact {
-                result.outcome = Outcome::Touching;
-                result.why = "The exact solids touch at shared faces and have no overlap volume.".into();
-            } else {
-                if result.outcome != Outcome::Clear {
-                    result.outcome = Outcome::TouchingOrUndecided;
-                }
-                result.why = "The exact solids have no overlap volume.".into();
-            }
+        let (ka, pa, ra) = part(a)?;
+        let (kb, pb, rb) = part(b)?;
+        if !Arc::ptr_eq(&ka, &kb) {
+            return Err(unavailable(KernelError::Unavailable(String::new())));
         }
-        match gap {
-            Some(Ok(gap)) => {
-                // A boundary distance alone cannot distinguish containment from separation.
-                if positive == Some(false) || (result.outcome == Outcome::Clear && gap.distance.lo > 0.0) {
-                    result.distance = DistanceBounds { lo: gap.distance.lo, hi: Some(gap.distance.hi) };
-                    if gap.zero {
-                        result.outcome = Outcome::Touching;
-                        result.why = "The exact solids touch and have no overlap volume.".into();
-                    } else if gap.distance.lo > 0.0 {
-                        result.outcome = Outcome::Clear;
-                        result.why = "The exact solids are separated by a gap.".into();
-                    }
-                    result.clearance = clearance.map(|_| match gap.exceeds_clearance {
-                        Some(true) => ClearanceOutcome::Met,
-                        Some(false) => ClearanceOutcome::Below,
-                        None => ClearanceOutcome::Undecided,
-                    });
-                } else if gap.zero && result.outcome != Outcome::Clear {
-                    result.distance = DistanceBounds { lo: 0.0, hi: Some(0.0) };
-                    result.clearance = clearance.map(|_| ClearanceOutcome::Below);
-                }
-                if let Some(refusal) = gap.clearance_refusal {
-                    result.exact_refused.push(refusal);
-                } else if clearance.is_some() && result.clearance == Some(ClearanceOutcome::Undecided) {
-                    result.exact_refused.push(BodyQueryRefusal {
-                        query: "Clearance".into(),
-                        code: "body-relation.clearance-undecided".into(),
-                        message:
-                            "The clearance was not determined. The distance range crosses the requested clearance."
-                                .into(),
-                    });
-                }
-            }
-            Some(Err(r)) => result.exact_refused.push(r),
-            None => {}
-        }
-        describe_undecided_clearance(result);
+        let relation = ka.body_relation(pa, pb, clearance).map_err(unavailable)?;
+        Ok(ExactRelation { relation, parts: [ra, rb] })
     }
+}
+
+/// What the exact solids of a pair say of each other, and the parts it was asked of.
+pub(super) struct ExactRelation {
+    relation: BodyRelation,
+    parts: [Arc<Mutex<soliddraft_model::Document>>; 2],
+}
+
+impl ExactRelation {
+    /// Whether the parts share material, once that is settled.
+    pub(super) fn overlaps(&self) -> Option<bool> {
+        self.relation.overlap.as_ref().ok()?.positive
+    }
+}
+
+/// Settles in `result` what the exact solids say of its pair.
+pub(super) fn refine(result: &mut PairResult, said: Result<ExactRelation, BodyQueryRefusal>, clearance: Option<f64>) {
+    let ExactRelation { relation, parts: [a, b] } = match said {
+        Ok(answer) => answer,
+        Err(r) => {
+            result.exact_refused.push(r);
+            describe_undecided_clearance(result);
+            return;
+        }
+    };
+    let BodyRelation { overlap, contact, gap } = relation;
+    let positive = match overlap {
+        Ok(v) => {
+            result.overlap_mm3 = Some(v.volume);
+            if v.positive.is_none() {
+                result.exact_refused.push(BodyQueryRefusal {
+                    query: "Overlap volume".into(),
+                    code: "body-relation.overlap-undecided".into(),
+                    message: "Overlap was not determined. The volume range includes both zero and positive values."
+                        .into(),
+                });
+            }
+            v.positive
+        }
+        Err(r) => {
+            result.exact_refused.push(r);
+            None
+        }
+    };
+    let has_contact = match contact {
+        Ok(faces) => {
+            let labels = |doc: &soliddraft_model::Document, faces: Vec<_>| {
+                faces.into_iter().map(|f| doc.face_label(f).map(|l| l.text).unwrap_or_else(|| "Face".into())).collect()
+            };
+            let a = labels(&a.lock().expect("the part lock"), faces.first);
+            let b = labels(&b.lock().expect("the part lock"), faces.second);
+            let contact = ExactContactFaces { a, b };
+            let found = !contact.a.is_empty() || !contact.b.is_empty();
+            result.contact_faces = Some(contact);
+            found
+        }
+        Err(r) => {
+            result.exact_refused.push(r);
+            false
+        }
+    };
+    // Material that both share is an overlap, however thin: a press fit is one.
+    if positive == Some(true) {
+        result.outcome = Outcome::Interferes;
+        result.distance = DistanceBounds { lo: 0.0, hi: Some(0.0) };
+        result.clearance = clearance.map(|_| ClearanceOutcome::Below);
+        result.why = "The exact solids share a positive volume of material.".into();
+    } else if positive == Some(false) {
+        result.witness = None;
+        if has_contact {
+            result.outcome = Outcome::Touching;
+            result.why = "The exact solids touch at shared faces and have no overlap volume.".into();
+        } else {
+            if result.outcome != Outcome::Clear {
+                result.outcome = Outcome::TouchingOrUndecided;
+            }
+            result.why = "The exact solids have no overlap volume.".into();
+        }
+    }
+    match gap {
+        Some(Ok(gap)) => {
+            // A boundary distance alone cannot distinguish containment from separation.
+            if positive == Some(false) || (result.outcome == Outcome::Clear && gap.distance.lo > 0.0) {
+                result.distance = DistanceBounds { lo: gap.distance.lo, hi: Some(gap.distance.hi) };
+                if gap.zero {
+                    result.outcome = Outcome::Touching;
+                    result.why = "The exact solids touch and have no overlap volume.".into();
+                } else if gap.distance.lo > 0.0 {
+                    result.outcome = Outcome::Clear;
+                    result.why = "The exact solids are separated by a gap.".into();
+                }
+                result.clearance = clearance.map(|_| match gap.exceeds_clearance {
+                    Some(true) => ClearanceOutcome::Met,
+                    Some(false) => ClearanceOutcome::Below,
+                    None => ClearanceOutcome::Undecided,
+                });
+            } else if gap.zero && result.outcome != Outcome::Clear {
+                result.distance = DistanceBounds { lo: 0.0, hi: Some(0.0) };
+                result.clearance = clearance.map(|_| ClearanceOutcome::Below);
+            }
+            if let Some(refusal) = gap.clearance_refusal {
+                result.exact_refused.push(refusal);
+            } else if clearance.is_some() && result.clearance == Some(ClearanceOutcome::Undecided) {
+                result.exact_refused.push(BodyQueryRefusal {
+                    query: "Clearance".into(),
+                    code: "body-relation.clearance-undecided".into(),
+                    message: "The clearance was not determined. The distance range crosses the requested clearance."
+                        .into(),
+                });
+            }
+        }
+        Some(Err(r)) => result.exact_refused.push(r),
+        None => {}
+    }
+    describe_undecided_clearance(result);
 }

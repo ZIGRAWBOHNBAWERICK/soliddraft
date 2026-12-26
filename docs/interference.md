@@ -9,7 +9,9 @@ the commands and the Interference panel are in `crates/soliddraft-app/src/interf
 
 The check combines certified meshes with exact body queries on the pinned part revisions.
 The report tier is `exact_and_certified_mesh`. Mesh bounds settle pairs already proved
-apart. Exact queries refine the remaining pairs and undecided clearances.
+apart. Exact queries refine the remaining pairs and undecided clearances. The meshes are
+searched for a shared point only where the exact solids leave the overlap open, or to show
+where and how deep an overlap they found is.
 
 | Check | What a pair can be |
 |---|---|
@@ -152,7 +154,8 @@ nothing, the pair interferes, however thin that is: a press fit of 0.02 mm, or a
 Every pair that interferes has its `depth_mm`, the width of the largest ball that fits in what
 the parts share, at least and at most. It is the same measure, taken on 0.001 mm meshes for a thin
 overlap where the parts have few enough triangles. Where the exact overlap is not known either, a thin
-one stays undecided.
+one stays undecided. A caller that shows only whether parts overlap, as a robot export does, asks for
+the outcome alone (`outcome_only`), and no depth is measured.
 
 ## Exact touching from mates
 

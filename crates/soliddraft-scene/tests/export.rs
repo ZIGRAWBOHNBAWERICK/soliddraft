@@ -7,11 +7,12 @@ use std::sync::Arc;
 
 use glam::{DQuat, DVec3};
 use soliddraft_assembly::{
-    Alignment, AssemblyDocument, ComponentId, EndpointSelector, FaceSelector, GeneratorChoice, KernelSource,
-    OccurrencePath, OpenOptions, Placement, Step,
+    Alignment, AssemblyDocument, CheckRequest, ComponentId, EndpointSelector, FaceSelector, GeneratorChoice,
+    KernelSource, OccurrencePath, OpenOptions, Placement, Step,
 };
 use soliddraft_document::{CacheOnlyStore, DocRef, identify_file};
 use soliddraft_kernel_api::Kernel;
+use soliddraft_kernel_api::counting::{Counting, MeshRoute};
 use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_model::sketch::{P2, Sketch, solve::solve};
 use soliddraft_model::{
@@ -470,6 +471,39 @@ fn lock_holds_an_existing_hinge_fixed_in_both_exports() {
         // Locked parts are one link, held to base_link.
         assert_eq!(kinds, [JointKind::Fixed], "{extension}");
     }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// An export asks whether parts overlap where they start and shows no more of it, so it does not
+/// have them meshed finely to measure how deep they are into each other, as a check does.
+#[test]
+fn an_export_does_not_measure_the_overlaps_it_names() {
+    let dir = folder("pressed");
+    let (shaft, file) = (dir.join("shaft.dwprt"), dir.join("pressed.dwasm"));
+    part(&shaft, true);
+    let counting = Arc::new(Counting::new(kernel()));
+    let display = Some(Arc::new(KernelSource::new(counting.clone())));
+    let mut doc = AssemblyDocument::new_with("Pressed", OpenOptions { display, ..options() });
+    doc.save(Some(&file)).unwrap();
+    // The upper one is 0.005 mm into the lower.
+    for z in [0.0, 9.995] {
+        doc.insert(reference(&file, &shaft), Placement::translation(DVec3::Z * z)).unwrap();
+    }
+    doc.finish_loading();
+    let certified = || counting.take_routes().into_iter().filter(|(_, route)| *route == MeshRoute::Certified).count();
+    let export = |doc: &mut AssemblyDocument| {
+        let a = weigh(|w| export::articulate(doc, w)).unwrap();
+        let overlaps = a.checks.iter().filter(|c| c.text.contains("overlap at the start")).count();
+        assert_eq!(overlaps, 1, "{:?}", a.checks);
+    };
+    certified();
+    export(&mut doc);
+    assert_eq!(certified(), 1, "the one part is meshed once to see what is near it");
+    export(&mut doc);
+    assert_eq!(certified(), 0, "nothing is meshed again");
+    let report = doc.check_interference(&CheckRequest::default()).unwrap();
+    assert!(report.results[0].depth_mm.is_some(), "{report:?}");
+    assert_eq!(certified(), 1, "a check measures the overlap on a finer mesh");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

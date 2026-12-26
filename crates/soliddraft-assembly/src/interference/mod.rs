@@ -40,6 +40,7 @@ use crate::occurrence::{Flags, OccurrenceIndex};
 use crate::path::OccurrencePath;
 use crate::placement::Placement;
 use crate::store::LoadState;
+use exact::{ExactRelation, refine};
 use geometry::Solid;
 
 /// The chord bound asked of the kernel unless a request names another, in millimetres.
@@ -71,11 +72,20 @@ pub struct CheckRequest {
     pub include_hidden: bool,
     /// The chord bound asked of the kernel, in millimetres.
     pub chord: f64,
+    /// Whether only each pair's outcome is wanted. Where parts are into each other, and how deep,
+    /// is then not looked for, nor which faces a mate holds together.
+    pub outcome_only: bool,
 }
 
 impl Default for CheckRequest {
     fn default() -> CheckRequest {
-        CheckRequest { scope: CheckScope::Assembly, clearance: None, include_hidden: false, chord: DEFAULT_CHORD_MM }
+        CheckRequest {
+            scope: CheckScope::Assembly,
+            clearance: None,
+            include_hidden: false,
+            chord: DEFAULT_CHORD_MM,
+            outcome_only: false,
+        }
     }
 }
 
@@ -456,7 +466,7 @@ impl AssemblyDocument {
                 }
             }
         }
-        let contacts = self.contacts();
+        let contacts = if request.outcome_only { Vec::new() } else { self.contacts() };
         let mut results = Vec::new();
         let (mut clear, mut interferes, mut touching, mut open) = (0, 0, 0, 0);
         let (mut below, mut met, mut undecided) = (0, 0, 0);
@@ -475,10 +485,21 @@ impl AssemblyDocument {
                     met += usize::from(request.clearance.is_some());
                     continue;
                 }
+                let mut exact = None;
                 let (mut result, near) = mesh_pair.map_or_else(
                     || (undecided_pair(request.clearance), Vec::new()),
                     |((x, _), (y, _))| {
-                        let deep = a.1.deep().zip(b.1.deep()).and_then(|(a, b)| shared(a, b));
+                        // The exact solids are asked first: when they settle whether the parts share
+                        // material, the meshes only have to show where.
+                        let deep = || {
+                            let sources = ((&a.0, &a.1.source), (&b.0, &b.1.source));
+                            let said = exact.insert(self.exact_relation(sources.0, sources.1, request.clearance));
+                            match said.as_ref().ok().and_then(ExactRelation::overlaps) {
+                                Some(false) => None,
+                                Some(true) if request.outcome_only => None,
+                                _ => a.1.deep().zip(b.1.deep()).and_then(|(a, b)| shared(a, b)),
+                            }
+                        };
                         compare(x, y, deep, request.clearance)
                     },
                 );
@@ -509,9 +530,12 @@ impl AssemblyDocument {
                     result.why = "The parts' material bounds do not yet settle this comparison.".into();
                 }
                 if result.outcome != Outcome::Clear || result.clearance == Some(ClearanceOutcome::Undecided) {
-                    self.exact_pair(&mut result, (&a.0, &a.1.source), (&b.0, &b.1.source), request.clearance);
+                    let said = exact.unwrap_or_else(|| {
+                        self.exact_relation((&a.0, &a.1.source), (&b.0, &b.1.source), request.clearance)
+                    });
+                    refine(&mut result, said, request.clearance);
                 }
-                if result.outcome == Outcome::Interferes {
+                if result.outcome == Outcome::Interferes && !request.outcome_only {
                     let thin = result.witness.is_none();
                     result.depth_mm = self.measured((&a.0, &a.1), (&b.0, &b.1), thin);
                     if let Some(depth) = result.depth_mm {
@@ -989,10 +1013,15 @@ fn shared(a: &Solid, b: &Solid) -> Option<DVec3> {
     depth::shared(a, b, sweep::Map::STAY, depth::Level::Clash)
 }
 
-/// What two placed solids are proven to be, `deep` being what [`shared`] says of them, and the
-/// triangle pairs within the clearance and margin, nearest first, for naming faces. The paths and
-/// labels are the caller's.
-fn compare(a: &Solid, b: &Solid, deep: Option<DVec3>, clearance: Option<f64>) -> (PairResult, Vec<(u32, u32)>) {
+/// What two placed solids are proven to be, and the triangle pairs within the clearance and
+/// margin, nearest first, for naming faces. `deep` says what [`shared`] does of them, and is asked
+/// only when the meshes do not show them apart. The paths and labels are the caller's.
+fn compare(
+    a: &Solid,
+    b: &Solid,
+    deep: impl FnOnce() -> Option<DVec3>,
+    clearance: Option<f64>,
+) -> (PairResult, Vec<(u32, u32)>) {
     let margin = certified::add_up(a.slack(), b.slack());
     let cutoff = margin + clearance.unwrap_or(0.0);
     let gap = a.bounds.distance(&b.bounds);
@@ -1018,7 +1047,26 @@ fn compare(a: &Solid, b: &Solid, deep: Option<DVec3>, clearance: Option<f64>) ->
     let lower = near.lower;
     // The parts are at most this far apart.
     let hi = certified::add_up(d, margin);
-    if let Some(y) = deep {
+    // Where the two meshes' surfaces do not meet, each connected piece of either surface lies
+    // wholly inside the other mesh or wholly outside it, and the meshes overlap only where a
+    // piece of one lies inside the other. One point per piece settles it, every piece of both:
+    // a patterned part's mesh has one piece per copy.
+    let inside = |s: &Solid, other: &Solid| -> Vec<Option<bool>> {
+        s.pieces().iter().map(|t| other.contains(s.triangle(*t)[0])).collect()
+    };
+    let found = (lower > margin).then(|| [inside(a, b), inside(b, a)].concat());
+    if found.as_ref().is_some_and(|found| found.iter().all(|c| *c == Some(false))) {
+        let lo = certified::sub_down(lower, margin);
+        result.outcome = Outcome::Clear;
+        result.distance = DistanceBounds { lo, hi: Some(hi) };
+        result.why = format!(
+            "The parts are {} to {} apart: their meshes are {} apart, and each mesh is within {} of its part.",
+            mm(lo),
+            mm(hi),
+            span(lower, d),
+            mm(a.slack().max(b.slack()))
+        );
+    } else if let Some(y) = deep() {
         result.outcome = Outcome::Interferes;
         result.distance = DistanceBounds { lo: 0.0, hi: Some(0.0) };
         result.witness = Some(y.to_array());
@@ -1026,36 +1074,15 @@ fn compare(a: &Solid, b: &Solid, deep: Option<DVec3>, clearance: Option<f64>) ->
             "The point {} is inside both parts: inside both meshes and farther from each than its bound.",
             point_text(y.to_array())
         );
-    } else if lower > margin {
-        // The two meshes' surfaces do not meet, so each connected piece of either surface
-        // lies wholly inside the other mesh or wholly outside it, and the meshes overlap
-        // only where a piece of one lies inside the other. One point per piece settles it,
-        // every piece of both: a patterned part's mesh has one piece per copy.
-        let inside = |s: &Solid, other: &Solid| -> Vec<Option<bool>> {
-            s.pieces().iter().map(|t| other.contains(s.triangle(*t)[0])).collect()
-        };
-        let found = [inside(a, b), inside(b, a)].concat();
-        if found.iter().all(|c| *c == Some(false)) {
-            let lo = certified::sub_down(lower, margin);
-            result.outcome = Outcome::Clear;
-            result.distance = DistanceBounds { lo, hi: Some(hi) };
-            result.why = format!(
-                "The parts are {} to {} apart: their meshes are {} apart, and each mesh is within {} of its part.",
-                mm(lo),
-                mm(hi),
-                span(lower, d),
-                mm(a.slack().max(b.slack()))
-            );
+    } else if let Some(found) = found {
+        result.distance = DistanceBounds { lo: 0.0, hi: Some(hi) };
+        result.why = if found.contains(&Some(true)) {
+            "A piece of one part's mesh lies inside the other's, and it is too thin to be sure of."
         } else {
-            result.distance = DistanceBounds { lo: 0.0, hi: Some(hi) };
-            result.why = if found.contains(&Some(true)) {
-                "A piece of one part's mesh lies inside the other's, and it is too thin to be sure of."
-            } else {
-                "Whether a piece of one part's mesh lies inside the other's is unsettled: every containment \
-                 ray grazed a triangle."
-            }
-            .into();
+            "Whether a piece of one part's mesh lies inside the other's is unsettled: every containment \
+             ray grazed a triangle."
         }
+        .into();
     } else {
         result.distance = DistanceBounds { lo: 0.0, hi: Some(hi) };
         result.why = format!(
@@ -1088,7 +1115,7 @@ mod tests {
 
     /// The full comparison, which the quick one must agree with.
     fn compare(a: &Solid, b: &Solid, clearance: Option<f64>) -> PairResult {
-        let full = super::compare(a, b, shared(a, b), clearance).0;
+        let full = super::compare(a, b, || shared(a, b), clearance).0;
         let clear = full.outcome == Outcome::Clear && full.clearance.is_none_or(|c| c == ClearanceOutcome::Met);
         assert_eq!(clear_by(a, b, clearance), clear, "{full:#?}");
         full

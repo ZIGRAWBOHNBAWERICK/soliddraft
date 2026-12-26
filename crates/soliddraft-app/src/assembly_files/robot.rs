@@ -71,7 +71,13 @@ pub(crate) fn export_to_file(state: &mut AppState, format: Format) {
     let name = format!("{}.{ext}", s.doc.assembly().name);
     let title = format!("Export {}", format.words());
     let Some(path) = crate::platform::save_path(&title, format.words(), ext, &name) else { return };
-    match write(state, &path) {
+    export_to(state, &path);
+}
+
+/// Writes the open assembly to `path`, in the format its ending names, and says what came of it.
+pub(crate) fn export_to(state: &mut AppState, path: &Path) {
+    crate::behind::writing(state, crate::behind::Shown::Assembly, path, crate::behind::Again::Robot);
+    match write(state, path) {
         Ok((a, files)) => {
             let moving = a.joints.iter().chain(&a.loops).filter(|j| j.kind != soliddraft_scene::JointKind::Fixed);
             let mut said = format!(
@@ -86,6 +92,7 @@ pub(crate) fn export_to_file(state: &mut AppState, format: Format) {
             }
             let plain = a.checks.is_empty() && a.notes.is_empty();
             state.note(said, if plain { NoteKind::Ok } else { NoteKind::Info });
+            crate::behind::wrote(state);
         }
         Err(e) => state.note(e, NoteKind::Error),
     }
@@ -310,6 +317,8 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut AppState) {
     }
     let mut open = true;
     let mut asks = Vec::new();
+    let behind = crate::behind::notice(state, crate::behind::Shown::Assembly);
+    let mut update = None;
     let window = egui::Window::new("Robot export")
         .open(&mut open)
         .collapsible(false)
@@ -317,6 +326,7 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut AppState) {
         .pivot(egui::Align2::CENTER_CENTER)
         .default_pos(ctx.content_rect().center());
     window.show(ctx, |ui| {
+        update = crate::behind::banner::inline(ui, behind.as_ref());
         ui.horizontal(|ui| {
             ui.label("Format");
             for format in Format::ALL {
@@ -357,6 +367,9 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut AppState) {
             }
         }
     });
+    if let Some(update) = update {
+        state.push(update);
+    }
     for ask in asks {
         match ask {
             Ask::Shape(path, shape) => choose(state, &path, shape),

@@ -439,9 +439,25 @@ pub(crate) fn export_in_window(ctx: &egui::Context, state: &mut AppState) {
     }
 }
 
+/// Writes the open assembly to `path` as File > Export STEP does, once the user has named it.
+pub(crate) fn export_to(state: &mut AppState, path: PathBuf) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if !busy(state) {
+        let ctx = state.script.ctx.clone();
+        start_export(&ctx, state, path);
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::behind::writing(state, crate::behind::Shown::Assembly, &path, crate::behind::Again::Step);
+        let result = export(state, &path);
+        export_note(state, result);
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn start_export(ctx: &egui::Context, state: &mut AppState, path: PathBuf) {
     let kernel = state.doc.kernel().clone();
+    crate::behind::writing(state, crate::behind::Shown::Assembly, &path, crate::behind::Again::Step);
     let Some(s) = state.assembly.session.as_mut() else { return };
     let plan = StepPlan::read(&mut s.doc);
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -464,6 +480,7 @@ pub(crate) fn export_note(state: &mut AppState, result: Result<StepWritten, Stri
         Ok(written) => {
             let kind = if written.notes.is_empty() { NoteKind::Ok } else { NoteKind::Info };
             state.note(exported(&written), kind);
+            crate::behind::wrote(state);
         }
         Err(e) => state.note(format!("Export: {e}"), NoteKind::Error),
     }

@@ -367,7 +367,7 @@ fn a_press_is_driven_played_and_taken_apart_in_the_panel() {
         assert_eq!((turned, depth(app)), (vec![170.0, 240.0], 5));
         let now = session(app).doc.motion_solved();
         assert!(now.whole && !now.working, "{now:?}");
-        assert!(app.query_by_label_contains("The motion has changed since").is_none());
+        assert!(app.query_by_label_contains("The motion has changed").is_none());
         enter(app, "Time", "4.5");
         near(drawn(app, 7).z, 40.0, "the cover");
         let yaw = session(app).viewport.camera.yaw.to_degrees().rem_euclid(360.0);
@@ -378,7 +378,7 @@ fn a_press_is_driven_played_and_taken_apart_in_the_panel() {
         let second = (end.x - middle(app, "Drive at 0 s: 180°").x) / 4.0;
         drag(app, end, second);
         assert_eq!((keys(app), depth(app)), (vec![(0.0, 180.0), (5.0, 540.0)], 6));
-        app.get_by_label_contains("The motion has changed since");
+        app.get_by_label_contains("The motion has changed. These results are of it as it was.");
         app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Undo));
         app.run_steps(4);
         assert_eq!(session(app).doc.timeline(), &line);

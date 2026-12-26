@@ -1,6 +1,6 @@
 //! The sheet canvas: an egui panel with a 2D camera that paints the display list,
 //! hit-tests it, and runs the tools (place view, smart dimension, note, hole callout,
-//! centre mark, reattach). Also the update banner, the dimension palette and the pills.
+//! centre mark, reattach). Also the dimension palette and the pills.
 
 use super::{
     Drag, DrawingAction, DrawingSel, DrawingSession, DrawingTool, NoteEdit, PendingView, PlaceKind, SHEET, sheets,
@@ -594,22 +594,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         pill(&painter, pos2(rect.center().x, rect.bottom() - 14.0), label, Align2::CENTER_CENTER);
     }
 
-    // The update banner, or the reference bar while the part moved on or is missing.
-    let update_shown = s.doc.last_update.as_ref().is_some_and(|r| {
-        !r.dismissed
-            && (!r.changed.is_empty()
-                || !r.dangling.is_empty()
-                || s.doc.refused_views().next().is_some()
-                || r.at.elapsed().as_secs() < 12)
-    });
-    if update_shown && s.rebuild_refusal.is_none() {
-        if let Some(r) = s.doc.last_update.clone() {
-            banner(ui, s, rect, &r, &mut push);
-        }
-    } else if !s.marker_dismissed {
-        super::reference::bar(ui, s, rect, &mut push);
-    }
-
     // The dimension palette on the selected dimension.
     if let Some(DrawingSel::Annotation(id)) = s.selection
         && s.tool == DrawingTool::Select
@@ -639,6 +623,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     for a in actions {
         state.push(a);
     }
+    crate::behind::show(ui, state, crate::behind::Shown::Drawing, rect);
 }
 
 /// Paints a view that is not on the sheet yet, in the accent colour: its line work, its
@@ -1532,79 +1517,6 @@ fn reattach_tool(
         picked_end
     };
     push(DrawingAction::Command(Command::Reattach { annotation, end, entity: curve.source.clone(), attach }));
-}
-
-/// The banner over the canvas after an update: what changed in the part and what it
-/// did to the sheet, with Review and Undo update.
-fn banner(
-    ui: &mut egui::Ui,
-    s: &DrawingSession,
-    rect: Rect,
-    r: &super::document::UpdateReport,
-    push: &mut impl FnMut(DrawingAction),
-) {
-    let part = &s.doc.drawing.meta.title;
-    let what = if r.change.is_empty() { String::new() } else { format!(": {}", r.change) };
-    let head = format!("{part} changed (rev {}{what})", r.to_revision.short());
-    let mut parts = vec![format!("{} view{} updated", r.views, if r.views == 1 { "" } else { "s" })];
-    if !r.changed.is_empty() {
-        parts.push(format!("{} value{} changed", r.changed.len(), if r.changed.len() == 1 { "" } else { "s" }));
-    }
-    if !r.dangling.is_empty() {
-        parts.push(format!(
-            "{} dimension{} lost their references",
-            r.dangling.len(),
-            if r.dangling.len() == 1 { "" } else { "s" }
-        ));
-    }
-    let refusals: Vec<_> = s.doc.view_refusal_messages().collect();
-    let has_errors = !r.dangling.is_empty() || !refusals.is_empty();
-    let detail = std::iter::once(parts.join(" · ")).chain(refusals).collect::<Vec<_>>().join("\n");
-    let width = (rect.width() - 40.0).min(820.0);
-    let detail = ui.painter().layout(detail, egui::FontId::proportional(11.5), theme::ink(), (width - 250.0).max(80.0));
-    let height = (detail.size().y + 30.0).max(44.0);
-    let area = Rect::from_min_size(pos2(rect.center().x - width / 2.0, rect.top() + 38.0), vec2(width, height));
-    let bg = if has_errors { theme::error_soft() } else { theme::warn_soft() };
-    let stroke = if has_errors { theme::error() } else { theme::warn() };
-    ui.scope_builder(
-        egui::UiBuilder::new().max_rect(area).layout(egui::Layout::left_to_right(egui::Align::Center)),
-        |ui| {
-            let painter = ui.painter();
-            painter.rect(
-                area,
-                CornerRadius::same(8),
-                bg,
-                Stroke::new(1.0, stroke.gamma_multiply(0.5)),
-                StrokeKind::Inside,
-            );
-            let icon = Rect::from_center_size(pos2(area.left() + 18.0, area.center().y), vec2(14.0, 14.0));
-            icons::paint(painter, Icon::Warning, icon, stroke);
-            ui.add_space(30.0);
-            ui.vertical(|ui| {
-                ui.add_space(5.0);
-                ui.label(egui::RichText::new(head).family(theme::semibold()).size(12.0).color(theme::ink()));
-                ui.label(detail);
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(8.0);
-                if ui
-                    .add(egui::Button::new(egui::RichText::new("×").size(13.0)).frame(false))
-                    .on_hover_text("Dismiss")
-                    .clicked()
-                {
-                    push(DrawingAction::DismissBanner);
-                }
-                if ui.button("Undo update").on_hover_text("One undo step: the views and references go back").clicked() {
-                    push(DrawingAction::UndoUpdate);
-                }
-                let review =
-                    egui::Button::new(egui::RichText::new("Review").color(theme::on_accent())).fill(theme::accent());
-                if ui.add(review).on_hover_text("Open the Needs attention list").clicked() {
-                    push(DrawingAction::Review);
-                }
-            });
-        },
-    );
 }
 
 /// The dimension palette: tolerance, precision, parentheses and text on the selected

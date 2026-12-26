@@ -208,6 +208,12 @@ pub enum AppAction {
     Quit,
     /// Everything the drawing tab does.
     Drawing(crate::drawing::DrawingAction),
+    /// Brings what is shown up to date with the documents it is made from.
+    BringUpToDate(crate::behind::Shown),
+    /// Undoes the update a banner tells of.
+    UndoUpdate(crate::behind::Shown),
+    /// Closes the banner's message over what is shown.
+    CloseNotice(crate::behind::Shown),
     /// Everything the assembly tab does.
     Assembly(crate::assembly::AssemblyAction),
     OpenComponentPart(soliddraft_assembly::OccurrencePath),
@@ -1438,6 +1444,8 @@ pub struct AppState {
     pub pmi: crate::pmi::panel::State,
     /// The document the tools' picks were made in; see [`crate::picks`].
     pub(crate) picked_in: Option<soliddraft_document::DocumentId>,
+    /// What the banners over views that are behind remember.
+    pub behind: crate::behind::State,
     pub part_check: Option<crate::part_check::Inspection>,
     pub print_check: Option<crate::print_check::Dialog>,
     pub section: crate::section::State,
@@ -1729,6 +1737,7 @@ impl AppState {
             measure: Default::default(),
             pmi: Default::default(),
             picked_in: None,
+            behind: Default::default(),
             part_check: None,
             print_check: None,
             section: Default::default(),

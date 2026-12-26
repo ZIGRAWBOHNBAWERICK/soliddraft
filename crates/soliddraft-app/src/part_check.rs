@@ -11,6 +11,13 @@ pub struct Inspection {
     pub result: Option<Result<IndependentCheck, String>>,
 }
 
+impl Inspection {
+    /// Whether it is of the part as it was, or of another.
+    pub(crate) fn is_old(&self, doc: &crate::document::Document) -> bool {
+        self.document != doc.instance() || self.revision != doc.revision()
+    }
+}
+
 pub fn start(state: &mut AppState, ctx: &egui::Context) {
     if state.part_check.as_ref().is_some_and(|inspection| inspection.pending.is_some()) {
         return;
@@ -53,8 +60,10 @@ pub fn start(state: &mut AppState, ctx: &egui::Context) {
 }
 
 pub fn show(ctx: &egui::Context, state: &mut AppState) {
+    let behind = crate::behind::notice(state, crate::behind::Shown::PartCheck);
+    let mut update = None;
     let Some(inspection) = &mut state.part_check else { return };
-    let stale = inspection.document != state.doc.instance() || inspection.revision != state.doc.revision();
+    let stale = behind.is_some();
     if let Some(pending) = &inspection.pending {
         match pending.try_recv() {
             Ok(result) => {
@@ -81,7 +90,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
             }),
         });
         if stale {
-            ui.label("The part changed. This report belongs to an earlier revision.");
+            update = crate::behind::banner::inline(ui, behind.as_ref());
             return;
         }
         ui.label("The boundary model and distance field build each solid step independently.");

@@ -727,11 +727,8 @@ pub struct DrawingSession {
     /// after the drawing opened (opened from its file) is first contact: the drawing
     /// keeps its pinned views and offers a Rebuild instead of updating by itself.
     pub part_seen: Option<DocumentId>,
-    /// The reference bar over the sheet was dismissed for the current state.
-    pub marker_dismissed: bool,
-    /// Why the last Rebuild did not bring the views up to date, for the bar over the sheet.
-    /// It stands until what the drawing follows changes or a Rebuild works.
-    pub rebuild_refusal: Option<String>,
+    /// How long the views of a drawing of an assembly took to work out last.
+    pub(crate) redraw_took: Option<std::time::Duration>,
     /// The saved drawing compared against an earlier revision of its part, with the
     /// review comment being written or read.
     pub review: Option<revision_review::RevisionReview>,
@@ -773,8 +770,7 @@ impl DrawingSession {
             sheet_rename: None,
             link: None,
             part_seen: None,
-            marker_dismissed: false,
-            rebuild_refusal: None,
+            redraw_took: None,
             review: None,
         }
     }
@@ -793,14 +789,6 @@ impl DrawingSession {
 
     pub fn say(&mut self, text: impl Into<String>) {
         self.message = Some((text.into(), Instant::now()));
-    }
-
-    /// Says how a Rebuild came out: a refusal in the bar over the sheet too, where its button
-    /// is.
-    pub(crate) fn rebuilt(&mut self, said: Result<String, String>) {
-        self.rebuild_refusal = said.as_ref().err().map(|why| crate::geometry_message::for_user(why));
-        self.marker_dismissed &= self.rebuild_refusal.is_none();
-        self.say(self.rebuild_refusal.clone().or(said.ok()).unwrap_or_default());
     }
 
     fn commit_title_draft(&mut self) -> Result<(), String> {
@@ -962,7 +950,6 @@ pub enum DrawingAction {
     /// Rebuild: bring the drawing to the current revision of its part. Opens the
     /// part from its file first when it is not the open part.
     Rebuild,
-    UndoUpdate,
     DismissBanner,
     /// Review the update: open the Needs attention list.
     Review,
@@ -1028,8 +1015,6 @@ pub enum DrawingAction {
     },
     /// Open the File locations page on the search folders.
     ShowLocations,
-    /// Hide the reference bar until the reference's state changes.
-    DismissMarker,
     /// Compare the saved drawing's part with an earlier saved revision of it, picked
     /// when `None`, and review the drawing.
     ReviewRevisions(Option<PathBuf>),
@@ -1248,9 +1233,16 @@ pub fn follow_part(state: &mut AppState) {
     if state.drawing.session.is_none() {
         return;
     }
-    if part_is_model(state)
-        && let Some(reason) = part_wait_reason(state)
-    {
+    // The views are compared with the part as it is, built or not, except while an edit has it
+    // half way.
+    let part_moves = part_is_model(state);
+    if part_moves && state.drag_preview.is_none() && state.editor.is_none() && state.doc.rollback.is_none() {
+        let now = part::digest(&state.doc);
+        if let Some(session) = state.drawing.session.as_mut().filter(|s| s.doc.seen_digest != now) {
+            session.doc.seen_digest = now;
+        }
+    }
+    if part_moves && let Some(reason) = part_wait_reason(state) {
         if let Some(session) = state.drawing.session.as_mut()
             && session.message.as_ref().is_none_or(|(message, _)| message != reason)
         {
@@ -1285,7 +1277,7 @@ pub fn follow_part(state: &mut AppState) {
         return;
     }
     if session.doc.drawing.settings.automatic_update {
-        rebuild(state);
+        crate::behind::bring(state, crate::behind::Shown::Drawing);
     } else {
         session.say("The part changed. Rebuild when ready.");
     }
@@ -1318,68 +1310,52 @@ pub fn resolve_model(state: &AppState) -> Option<soliddraft_document::Resolution
 /// Rebuild: brings the drawing to the current revision of its part, the open part's
 /// unsaved edits included, as one undo step, and binds the reference to where the
 /// part was found. When the part is not open but its file is, the file is opened in
-/// the part tab first and the rebuild follows; a missing part asks for a repair.
-fn rebuild(state: &mut AppState) {
+/// the part tab first and the rebuild follows; a missing part asks for a repair. `false` when
+/// it goes on after this and says then how it came out ([`crate::behind::brought`]).
+pub(crate) fn rebuild(state: &mut AppState) -> Result<bool, String> {
     if crate::assembly_files::drawing::drawing_is_of_assembly(state) {
-        rebuild_assembly(state);
-        return;
+        return rebuild_assembly(state);
     }
     if !part_is_model(state) {
         if let Some(path) = state.drawing.session.as_ref().and_then(DrawingSession::model_file) {
             if state.doc.dirty {
-                let name = state.doc.name.clone();
-                if let Some(s) = state.drawing.session.as_mut() {
-                    s.rebuilt(Err(format!(
-                        "Save or close {name} first: rebuilding opens the drawing's part in the part tab"
-                    )));
-                }
-                return;
+                return Err(format!("Save or close {} first: the drawing's part opens in its tab", state.doc.name));
             }
             if let Some(s) = state.drawing.session.as_mut() {
                 s.say(format!("Opening {}", path.display()));
             }
             state.push(crate::state::AppAction::Open(Some(path)));
             state.push(crate::state::AppAction::Drawing(DrawingAction::Rebuild));
-            return;
+            return Ok(false);
         }
         let missing = state.drawing.session.as_ref().is_some_and(|s| s.link_state() == LinkState::Missing);
         if missing && state.drawing.repair.is_none() {
             state.drawing.repair = RepairDialog::new(state, false);
         }
-        if let Some(s) = state.drawing.session.as_mut() {
-            s.rebuilt(Err("The part could not be found; repair the reference first".into()));
-        }
-        return;
+        return Err("The part could not be found; repair the reference first".into());
     }
-    let said = update_views(state);
+    let said = update_views(state)?;
     if let Some(s) = state.drawing.session.as_mut() {
-        s.rebuilt(said);
+        s.say(said);
     }
+    Ok(true)
 }
 
 /// Rebuild for a drawing of an assembly: brings it to the open assembly, or opens the
-/// drawing's assembly first.
-fn rebuild_assembly(state: &mut AppState) {
+/// drawing's assembly first and goes on once it shows.
+fn rebuild_assembly(state: &mut AppState) -> Result<bool, String> {
     let wanted = state.drawing.session.as_ref().and_then(|s| s.doc.drawing.model.id);
     let open = state.assembly.session.as_ref().map(|a| a.doc.id());
     if open.is_none() || open != wanted {
-        let said = match model_to_open(state) {
-            Ok(Some(path)) => {
-                state.push(crate::state::AppAction::Assembly(crate::assembly::AssemblyAction::Open(path.clone())));
-                format!("Opening {}; Rebuild again once it shows", path.display())
-            }
-            Ok(None) => "The drawing's assembly could not be found".to_owned(),
-            Err(e) => e,
-        };
+        let path = model_to_open(state)?.ok_or("The drawing's assembly could not be found")?;
         if let Some(s) = state.drawing.session.as_mut() {
-            s.rebuilt(Err(said));
+            s.say(format!("Opening {}", path.display()));
         }
-        return;
+        state.push(crate::state::AppAction::Assembly(crate::assembly::AssemblyAction::Open(path)));
+        crate::behind::wait_for_assembly(state);
+        return Ok(false);
     }
-    let said = crate::assembly_files::drawing::start_update(state);
-    if let Some(s) = state.drawing.session.as_mut() {
-        s.rebuilt(said);
-    }
+    crate::assembly_files::drawing::start_update(state)
 }
 
 /// The Rebuild itself, once the open part is the drawing's model: one undo step that
@@ -1627,7 +1603,6 @@ pub(crate) fn repoint_model(state: &mut AppState, path: &Path, replace: bool) ->
         .map_err(|e| e.to_string())?;
     session.doc.touch();
     session.link = None;
-    session.marker_dismissed = false;
     let what = if was.is_some_and(|w| w != identity.id) { "Model replaced" } else { "Reference repaired" };
     let said = format!("{what}: {}", session.doc.drawing.model.path);
     session.say(said.clone());
@@ -1834,7 +1809,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
                 s.snap = !s.snap;
             }
         }
-        DrawingAction::Rebuild => rebuild(state),
+        DrawingAction::Rebuild => crate::behind::bring(state, crate::behind::Shown::Drawing),
         DrawingAction::OpenFile(path) => open_file(state, dock, path),
         DrawingAction::OpenModel => open_model(state),
         DrawingAction::ShowRepair { replace } => {
@@ -1846,22 +1821,6 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
             state.locations_dialog = Some(crate::locations::LocationsDialog::new(Some(
                 soliddraft_document::LocationKind::ReferencedDocuments,
             )));
-        }
-        DrawingAction::DismissMarker => {
-            if let Some(s) = state.drawing.session.as_mut() {
-                s.marker_dismissed = true;
-            }
-        }
-        DrawingAction::UndoUpdate => {
-            if let Some(s) = state.drawing.session.as_mut() {
-                if s.doc.undo_label() == Some("Update from model") {
-                    s.doc.undo();
-                    s.release_picks();
-                    s.say("Rebuild undone");
-                } else {
-                    s.say("The last change was not an update");
-                }
-            }
         }
         DrawingAction::DismissBanner => {
             if let Some(s) = state.drawing.session.as_mut()
@@ -1978,7 +1937,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
             let Some(s) = state.drawing.session.as_mut() else { return };
             let on = !s.doc.drawing.settings.automatic_update;
             if set_automatic_update(s, on).is_ok_and(|stale| stale) {
-                rebuild(state);
+                crate::behind::bring(state, crate::behind::Shown::Drawing);
             }
         }
         DrawingAction::AcceptChange(id) => {
@@ -2217,6 +2176,8 @@ fn export_sheet(state: &mut AppState, format: export::Format, path: Option<PathB
     });
     let Some(path) = path else { return };
     let path = if path.extension().is_none() { path.with_extension(format.extension()) } else { path };
+    crate::behind::writing(state, crate::behind::Shown::Drawing, &path, crate::behind::Again::Sheet(format));
+    let Some(s) = state.drawing.session.as_mut() else { return };
     let written = s.commit_title_draft().and_then(|()| write_sheet(s, format, &path));
     match written {
         Ok(w) => {
@@ -2228,6 +2189,7 @@ fn export_sheet(state: &mut AppState, format: export::Format, path: Option<PathB
             };
             s.say(format!("Exported {}{approximate}", path.display()));
             state.note(format!("Exported {}", path.display()), NoteKind::Ok);
+            crate::behind::wrote(state);
         }
         Err(e) => {
             s.say(e.clone());

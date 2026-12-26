@@ -220,7 +220,6 @@ pub fn refresh(state: &mut AppState) {
     }
     let Some(resolution) = super::resolve_model(state) else { return };
     let Some(session) = state.drawing.session.as_mut() else { return };
-    let before = session.link_state();
     match &resolution {
         Resolution::Found(t) => {
             if let Some(now) = t.revision() {
@@ -231,11 +230,7 @@ pub fn refresh(state: &mut AppState) {
         Resolution::Missing(_) => session.doc.seen_digest = session.doc.drawing.model.pinned.clone(),
     }
     session.link = Some(ModelLink { resolution, key });
-    session.rebuild_refusal = None;
     let now = session.link_state();
-    if now != before {
-        session.marker_dismissed = false;
-    }
     // A repair dialog whose reference resolved (a search folder was added) is done.
     let words = session.found_words();
     if now != LinkState::Missing && state.drawing.repair.as_ref().is_some_and(|d| !d.replace) {
@@ -495,91 +490,6 @@ fn candidate_card(
     // The colour bar on the card's left edge, over its final height.
     let bar = Rect::from_min_size(card.left_top(), vec2(3.0, card.height()));
     ui.painter().rect_filled(bar, CornerRadius { nw: 7, sw: 7, ne: 0, se: 0 }, bar_colour);
-}
-
-/// The reference bar over the sheet while the part moved on or cannot be found: the
-/// SolidWorks message bar for an out-of-date drawing, with Rebuild or Repair.
-pub fn bar(ui: &mut egui::Ui, s: &DrawingSession, rect: Rect, push: &mut impl FnMut(DrawingAction)) {
-    let part = &s.doc.drawing.meta.title;
-    let pinned = s.doc.drawing.model.pinned.short();
-    let (head, detail, colour, action) = match (s.link_state(), s.doc.rebuild_guidance()) {
-        (LinkState::Missing, _) => (
-            format!("{part} not found"),
-            format!("Not at {}, not found by id. The sheet shows rev {pinned}.", s.doc.drawing.model.path),
-            theme::error(),
-            Some((DrawingAction::ShowRepair { replace: false }, "Repair…")),
-        ),
-        (_, Some(guidance)) => ("A view is excluded from updates".to_owned(), guidance.to_owned(), theme::warn(), None),
-        (LinkState::Newer { now }, _) => (
-            format!("Newer version of {part} available"),
-            format!("The sheet shows rev {pinned}; the part is at rev {} ({}).", now.short(), s.found_words()),
-            theme::warn(),
-            Some((DrawingAction::Rebuild, "Rebuild")),
-        ),
-        _ if s.doc.is_stale() => (
-            format!("Newer version of {part} available"),
-            format!("The sheet shows rev {pinned}; the open part moved on."),
-            theme::warn(),
-            Some((DrawingAction::Rebuild, "Rebuild")),
-        ),
-        _ if !s.is_up_to_date() => (
-            "The drawing needs a rebuild".to_owned(),
-            format!("Some saved views could not be updated to rev {pinned}."),
-            theme::warn(),
-            Some((DrawingAction::Rebuild, "Rebuild")),
-        ),
-        _ => match &s.rebuild_refusal {
-            Some(why) => ("The drawing was not rebuilt".to_owned(), why.clone(), theme::warn(), None),
-            None => return,
-        },
-    };
-    let detail = match &s.rebuild_refusal {
-        Some(why) if *why != detail => format!("Not rebuilt: {why}"),
-        _ => detail,
-    };
-    let width = (rect.width() - 40.0).min(820.0);
-    let area = Rect::from_min_size(egui::pos2(rect.center().x - width / 2.0, rect.top() + 38.0), vec2(width, 44.0));
-    let bg = if colour == theme::error() { theme::error_soft() } else { theme::warn_soft() };
-    ui.scope_builder(
-        egui::UiBuilder::new().max_rect(area).layout(egui::Layout::left_to_right(egui::Align::Center)),
-        |ui| {
-            let painter = ui.painter();
-            painter.rect(
-                area,
-                CornerRadius::same(8),
-                bg,
-                Stroke::new(1.0, colour.gamma_multiply(0.5)),
-                egui::StrokeKind::Inside,
-            );
-            let icon = Rect::from_center_size(egui::pos2(area.left() + 18.0, area.center().y), vec2(14.0, 14.0));
-            icons::paint(painter, Icon::Warning, icon, colour);
-            ui.add_space(30.0);
-            ui.vertical(|ui| {
-                ui.set_max_width(area.width() - 150.0);
-                ui.add_space(5.0);
-                let head = egui::RichText::new(head).family(theme::semibold()).size(12.0).color(theme::ink());
-                ui.add(egui::Label::new(head).truncate());
-                let line = egui::Label::new(egui::RichText::new(&detail).size(11.5).color(theme::ink())).truncate();
-                ui.add(line).on_hover_text(detail);
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(8.0);
-                if ui
-                    .add(egui::Button::new(egui::RichText::new("×").size(13.0)).frame(false))
-                    .on_hover_text("Hide until the state changes")
-                    .clicked()
-                {
-                    push(DrawingAction::DismissMarker);
-                }
-                if let Some((action, label)) = action {
-                    let button = egui::Button::new(egui::RichText::new(label).color(theme::on_accent())).fill(colour);
-                    if ui.add(button).clicked() {
-                        push(action);
-                    }
-                }
-            });
-        },
-    );
 }
 
 /// The Model reference PropertyManager: the part, its file, how it was found, the

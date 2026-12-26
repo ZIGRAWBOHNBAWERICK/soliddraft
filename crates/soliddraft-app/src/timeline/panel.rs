@@ -196,6 +196,7 @@ pub fn panel(root: &mut Ui, state: &mut AppState) {
 fn show(ui: &mut Ui, state: &mut AppState) {
     let mut asks = Vec::new();
     let looking = state.assembly.session.as_ref().and_then(|s| s.doc.clashes_reached());
+    let behind = crate::behind::notice(state, crate::behind::Shown::Motion);
     let AssemblyState { session, timeline: d, .. } = &mut state.assembly;
     let Some(s) = session.as_ref() else { return };
     let full = ui.available_rect_before_wrap();
@@ -207,13 +208,16 @@ fn show(ui: &mut Ui, state: &mut AppState) {
     let solved = s.doc.motion_solved();
     bar(ui, bar_rect, s, d, &solved, &mut asks);
     tracks(ui, tracks_rect, s, d, &solved, &mut asks);
-    clashes(ui, list_rect, s, d, looking, &mut asks);
+    let update = clashes(ui, list_rect, s, d, looking, behind.as_ref(), &mut asks);
     let line = Stroke::new(1.0, theme::line());
     ui.painter().hline(full.x_range(), full.top() + 0.5, Stroke::new(1.0, theme::line_strong()));
     ui.painter().hline(full.x_range(), bar_rect.bottom() - 0.5, line);
     ui.painter().vline(list_rect.left() + 0.5, body.y_range(), line);
     for ask in asks {
         super::apply(state, ask);
+    }
+    if let Some(update) = update {
+        state.push(update);
     }
 }
 
@@ -858,8 +862,18 @@ fn steps_row(ui: &mut Ui, s: &AssemblySession, d: &mut Draft, scale: &Scale, ask
     }
 }
 
-/// The clashes, each by when it is and its two parts.
-fn clashes(ui: &mut Ui, rect: Rect, s: &AssemblySession, d: &Draft, looking: Option<f64>, asks: &mut Vec<Ask>) {
+/// The clashes, each by when it is and its two parts. `behind` says when they are of an older
+/// motion; what its button asks for is returned.
+fn clashes(
+    ui: &mut Ui,
+    rect: Rect,
+    s: &AssemblySession,
+    d: &Draft,
+    looking: Option<f64>,
+    behind: Option<&crate::behind::banner::Notice>,
+    asks: &mut Vec<Ask>,
+) -> Option<crate::state::AppAction> {
+    let mut update = None;
     let timeline = s.doc.timeline();
     let head = Rect::from_min_size(rect.min, vec2(rect.width(), RULER + 2.0)).shrink2(vec2(10.0, 0.0));
     ui.painter().text(head.left_center(), Align2::LEFT_CENTER, "Clashes", theme::font_semibold(12.0), theme::ink());
@@ -899,9 +913,9 @@ fn clashes(ui: &mut Ui, rect: Rect, s: &AssemblySession, d: &Draft, looking: Opt
             }
             return;
         };
-        if !s.doc.moves_as(&found.basis) && share.is_none() {
-            say(ui, "The motion has changed since. Look again.".into(), theme::warn());
-        }
+        egui::Frame::new().inner_margin(egui::Margin { left: 6, right: 6, top: 2, bottom: 0 }).show(ui, |ui| {
+            update = crate::behind::banner::inline(ui, behind);
+        });
         let all = &found.clashes;
         let said = crate::interference::verdict::of_motion(all);
         if all.clashes.is_empty() || !all.skipped.is_empty() {
@@ -923,6 +937,7 @@ fn clashes(ui: &mut Ui, rect: Rect, s: &AssemblySession, d: &Draft, looking: Opt
         }
         say(ui, crate::interference::motion::limit(), theme::muted());
     });
+    update
 }
 
 fn clash_row(ui: &mut Ui, when: &str, who: &str, lit: bool) -> Response {

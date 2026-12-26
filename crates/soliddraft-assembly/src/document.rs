@@ -2727,7 +2727,7 @@ impl AssemblyDocument {
                     (if r.pinned == before { RefChange::Unchanged } else { RefChange::Updated }, moved)
                 }
                 Resolution::Missing(_) => {
-                    problems.push(format!("{}: missing", r.path));
+                    problems.push(format!("{} cannot be found", r.path));
                     (RefChange::Missing, None)
                 }
             };
@@ -2778,7 +2778,7 @@ impl AssemblyDocument {
                         let key = (definition.key.document, definition.key.revision.clone());
                         if !showable(definition) && !unshown_before.contains(&key) {
                             let label = candidate.refs.get(&i).map(|r| r.path.as_str()).unwrap_or(&definition.label);
-                            problems.push(format!("{label}: cannot be shown at the proposed revision"));
+                            problems.push(format!("{label} cannot be shown as it is now"));
                         }
                     }
                     let mut changes =
@@ -2805,7 +2805,7 @@ impl AssemblyDocument {
             }
         }
         if !problems.is_empty() {
-            report.refusal = Some(format!("Update refused: {}; the accepted revisions are kept", problems.join("; ")));
+            report.refusal = Some(format!("{}. Nothing was changed.", problems.join("; ")));
             for source in &mut report.sources {
                 source.after = source.before.clone();
                 source.moved = None;

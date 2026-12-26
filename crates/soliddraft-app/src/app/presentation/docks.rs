@@ -523,6 +523,7 @@ impl TabViewer for Panels<'_> {
                 };
                 let events = st.viewport.show(ui, &st.doc, overlay, selection, hover_label.as_deref(), &st.navigation);
                 crate::scan::paint(ui, st);
+                crate::behind::show(ui, st, crate::behind::Shown::Part, st.viewport.rect);
                 st.after_viewport(ui, &events);
                 let linked = crate::in_context::after_viewport(ui, st, &events);
                 if let Some(response) = &events.context_response {

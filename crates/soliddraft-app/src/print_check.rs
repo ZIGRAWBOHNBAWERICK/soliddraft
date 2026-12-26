@@ -53,6 +53,16 @@ pub fn start(state: &mut AppState, format: Format, path: PathBuf, ctx: &egui::Co
 }
 
 impl Dialog {
+    /// Whether it is of the part as it was, or of another.
+    pub(crate) fn is_old(&self, doc: &crate::document::Document) -> bool {
+        self.document != doc.instance() || self.revision != doc.revision()
+    }
+
+    /// What it writes, and where.
+    pub(crate) fn file(self) -> (Format, PathBuf) {
+        (self.format, self.path)
+    }
+
     fn request(&mut self, state: &AppState, accuracy: Option<f64>, ctx: &egui::Context) {
         self.result = None;
         self.write_error = None;
@@ -83,8 +93,10 @@ impl Dialog {
 }
 
 pub fn show(ctx: &egui::Context, state: &mut AppState) {
+    let behind = crate::behind::notice(state, crate::behind::Shown::PrintCheck);
     let Some(mut dialog) = state.print_check.take() else { return };
-    let stale = dialog.document != state.doc.instance() || dialog.revision != state.doc.revision();
+    let stale = behind.is_some();
+    let mut update = None;
     if let Some(pending) = &dialog.pending {
         match pending.try_recv() {
             Ok(result) => {
@@ -122,7 +134,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
         }));
         ui.label(format!("{} export to {}", dialog.format.name(), dialog.path.display()));
         if stale {
-            ui.label("The part changed. Close this report and export again.");
+            update = crate::behind::banner::inline(ui, behind.as_ref());
             return;
         }
         ui.label(format!("Print route: {}", if dialog.field_route { "distance field" } else { "boundary model" }));
@@ -222,6 +234,9 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
     }
     if open && !cancel {
         state.print_check = Some(dialog);
+    }
+    if let Some(update) = update {
+        state.push(update);
     }
 }
 

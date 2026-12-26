@@ -329,6 +329,9 @@ impl SolidDraftApp {
                 self.apply(ctx, AppAction::Assembly(crate::assembly::AssemblyAction::Redo));
             }
             AppAction::Drawing(a) => crate::drawing::apply(&mut self.state, &mut self.dock, ctx, a),
+            AppAction::BringUpToDate(shown) => crate::behind::bring(&mut self.state, shown),
+            AppAction::UndoUpdate(shown) => crate::behind::undo_update(&mut self.state, shown),
+            AppAction::CloseNotice(shown) => crate::behind::close(&mut self.state, shown),
             AppAction::Assembly(crate::assembly::AssemblyAction::FromPart) => {
                 // The assembly references the part's file, so the part is saved first.
                 if self.state.doc.dirty || self.state.doc.path.is_none() {

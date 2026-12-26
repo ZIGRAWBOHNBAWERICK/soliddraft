@@ -15,6 +15,7 @@ pub struct DrawingJob {
     interrupt: Interrupt,
     /// What the job was started from: a finished drawing goes in only if it still stands.
     origin: Origin,
+    began: std::time::Instant,
     answer: Receiver<Finish>,
 }
 
@@ -42,6 +43,7 @@ fn origin(state: &AppState) -> Option<Origin> {
 pub(super) fn start(state: &mut AppState, work: impl FnOnce() -> Finish + Send + 'static) -> Result<(), String> {
     state.assembly.drawing_job = None;
     let origin = origin(state).ok_or("no assembly is open")?;
+    let began = std::time::Instant::now();
     let interrupt = Interrupt::new();
     let stop = interrupt.clone();
     let (sender, answer) = mpsc::channel();
@@ -51,7 +53,7 @@ pub(super) fn start(state: &mut AppState, work: impl FnOnce() -> Finish + Send +
             let _ = sender.send(stop.run(work));
         })
         .map_err(|e| format!("Could not start the drawing: {e}"))?;
-    state.assembly.drawing_job = Some(DrawingJob { interrupt, origin, answer });
+    state.assembly.drawing_job = Some(DrawingJob { interrupt, origin, began, answer });
     Ok(())
 }
 
@@ -77,7 +79,12 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
             state.note("The assembly or the drawing changed meanwhile; try again", NoteKind::Error);
         }
         Ok(finish) => match finish(state) {
-            Ok(said) => state.note(said, NoteKind::Ok),
+            Ok(said) => {
+                if let Some(session) = state.drawing.session.as_mut() {
+                    session.redraw_took = Some(job.began.elapsed());
+                }
+                state.note(said, NoteKind::Ok)
+            }
             Err(e) => state.note(e, NoteKind::Error),
         },
     }

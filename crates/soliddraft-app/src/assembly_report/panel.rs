@@ -2,6 +2,7 @@
 //! materials.
 
 use super::{COLUMNS, OVERLAPS, Report, ReportAction, apply, bill};
+use crate::behind::{Shown, banner};
 use crate::measure::mass::{estimate, estimate_within};
 use crate::state::AppState;
 use crate::theme;
@@ -12,15 +13,16 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let Some(report) = state.assembly.report.open else { return };
     let Some(revision) = state.assembly.session.as_ref().map(|s| s.doc.revision()) else { return };
     let mut actions = Vec::new();
+    let mut update = None;
+    let shown = if report == Report::Mass { Shown::Mass } else { Shown::Bill };
+    let behind = crate::behind::notice(state, shown);
     ui.add_space(8.0);
     match report {
         Report::Mass => {
             theme::section_label(ui, "Mass properties");
             match &state.assembly.report.mass {
-                Some((mass, at)) => {
-                    if *at != revision {
-                        ui.colored_label(theme::warn(), "The assembly changed since this was measured");
-                    }
+                Some((mass, _)) => {
+                    update = banner::inline(ui, behind.as_ref());
                     show_mass(ui, mass);
                 }
                 None => {
@@ -33,6 +35,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         }
         Report::Bom => {
             theme::section_label(ui, "Bill of materials");
+            update = banner::inline(ui, behind.as_ref());
             let view = state.assembly.report.view;
             ui.horizontal_wrapped(|ui| {
                 for choice in BomView::ALL {

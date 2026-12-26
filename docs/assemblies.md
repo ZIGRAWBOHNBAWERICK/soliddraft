@@ -1226,6 +1226,32 @@ keeps showing its accepted revision until Update succeeds.
 A sub-assembly shows its own pins: Rebuild the sub-assembly to move its parts on, then
 Rebuild the assembly above it.
 
+## Views that are behind
+
+A view, a list of results and a written file each show documents as they were at one moment.
+`crates/soliddraft-app/src/behind.rs` holds the one rule for when that moment is past, and
+`behind/banner.rs` draws what it says: a yellow banner with one **Update** button.
+
+- **The chain.** A part feeds the assemblies that place it. An assembly feeds its drawing, its
+  interference, hole and motion results, its mass properties and its parts list. `notice`
+  follows the chain, so after a part changes each of these says so, wherever the user looks.
+  Update brings up to date everything between the part and the view that was clicked. Results
+  are worked out again only when they are asked for.
+- **Where.** Over the assembly's view, exploded or not and with its motion at any time; over a
+  drawing's sheet, flat patterns included; over a part whose last change is not in the view;
+  above results in their panel; and in the robot export, part check and print check windows.
+- **A refusal** replaces the banner's second line, where the button is, until one of the
+  documents changes. A part inside a sub-assembly has **Open** in place of Update, as the
+  sub-assembly must be updated and saved first.
+- **By itself.** An open assembly takes in an edit of the open part once the part is saved.
+  A drawing of an assembly follows the open assembly by the drawing's own Auto update. Both
+  happen when the view is on screen and the last update or load took under a second. The
+  banner then says what was done, with **Undo update**. An undone update is not made again,
+  and what was behind when it was opened waits for the button. **Update after a part changes**
+  in the property panel, with nothing selected, turns this off for assemblies.
+- **Files.** A STEP, .glb, robot, parts list or sheet file written while its document is
+  behind is named in the banner. Update brings the document along and writes the file again.
+
 Saving writes a copy for every definition a live occurrence shows: carried over from the
 file it was loaded from, or encoded from what is loaded. Stale and failed definitions get
 no copy, because none of their pinned revision exists.
@@ -1495,8 +1521,9 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
   sizes, saves it beside the assembly and places it; see
   [modelling.md](modelling.md#standard-parts). An assembly that is not saved yet asks where
   the part goes.
-- **Update** accepts every source together or keeps the previous assembly with a repair
-  message. Undo and redo act only on the active document.
+- **Update** accepts every source together or keeps the previous assembly and says why.
+  Undo and redo act only on the active document. See [Views that are
+  behind](#views-that-are-behind) for the banner that offers it.
 - **The tree** lists the components by `label`, with sub-assemblies opening to their own;
   a failed or stale definition shows its problem. A click in the tree or the viewport
   selects a component of the root.

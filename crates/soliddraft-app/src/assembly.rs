@@ -11,6 +11,7 @@
 pub(crate) mod tools;
 
 use crate::app::Tab;
+use crate::behind::Shown;
 use crate::command_line::{Status, StatusNote};
 use crate::icons::{self, Icon};
 use crate::menu::{self, Row};
@@ -69,6 +70,8 @@ pub enum AssemblyAction {
     /// Ends editing a part in context and shows the assembly.
     ExitInContext,
     Update,
+    /// Whether an open assembly takes in a part by itself once an edit of it is saved.
+    SetAutoUpdate(bool),
     Undo,
     Redo,
     ZoomFit,
@@ -165,6 +168,8 @@ pub struct AssemblyState {
     pub clearance_mm: f64,
     /// Physical Dynamics: a guarded drag pushes the parts it meets.
     pub physical_dynamics: bool,
+    /// The setting [`AssemblyAction::SetAutoUpdate`] keeps, once the panel has read it.
+    auto_update: Option<bool>,
     /// The component whose part is being edited in context.
     pub in_context: Option<crate::in_context::InContext>,
     /// The open part's in-context references are checked at the next frame.
@@ -184,6 +189,11 @@ impl AssemblyState {
     /// True while the assembly tab is the document being worked on.
     pub fn is_active(&self) -> bool {
         self.active && self.session.is_some()
+    }
+
+    /// Whether the assembly takes in a saved edit of its part by itself, as the user set it.
+    pub(crate) fn updates_itself(&self) -> bool {
+        self.auto_update.unwrap_or_else(|| crate::settings::documents().update_assemblies)
     }
 }
 
@@ -218,9 +228,19 @@ pub struct AssemblySession {
     fit_pending: bool,
     /// A Mate Controller animation under way.
     pub animation: Option<ControllerAnimation>,
+    /// How long the last Update took, or before one how long the parts took to load.
+    pub(crate) update_took: Option<Duration>,
+    /// When the parts being loaded began to.
+    loads_since: Option<web_time::Instant>,
 }
 
 impl AssemblySession {
+    /// Takes the next Update for a quick one, whatever the last took, so a test does not hang on
+    /// how fast the machine is.
+    pub fn assume_quick(&mut self) {
+        self.update_took = Some(Duration::ZERO);
+    }
+
     /// Selects `path`, or nothing. It is then the one chosen occurrence, so an action on
     /// the chosen ones and one on the selection act on the same component.
     pub(crate) fn select(&mut self, path: Option<OccurrencePath>) {
@@ -322,6 +342,8 @@ impl AssemblySession {
             outbox: Outbox::default(),
             fit_pending,
             animation: None,
+            update_took: None,
+            loads_since: Some(web_time::Instant::now()),
         }
     }
 
@@ -407,6 +429,11 @@ impl AssemblySession {
     /// Takes in what the loader found and what edits changed, once a frame.
     fn update(&mut self) {
         self.doc.poll(POLL_BUDGET);
+        if self.doc.is_loading() {
+            self.loads_since.get_or_insert_with(web_time::Instant::now);
+        } else if let Some(since) = self.loads_since.take() {
+            self.update_took = Some(since.elapsed());
+        }
         self.doc.poll_drag();
         if self.doc.dragging() && self.draft.as_ref().is_some_and(|d| Some(&d.path) != self.selected.as_ref()) {
             self.doc.cancel_drag();
@@ -716,14 +743,9 @@ fn from_part(state: &mut AppState) -> Result<(), String> {
     Ok(())
 }
 
-/// Runs Update. A refusal comes back as the report that says why.
-fn update(state: &mut AppState) -> Result<RebuildReport, Box<RebuildReport>> {
-    update_sources(state, None)
-}
-
 /// Runs Update for the documents in `only`, or for every source; the others keep the
-/// revisions they show.
-fn update_sources(
+/// revisions they show. A refusal comes back as the report that says why.
+pub(crate) fn update_sources(
     state: &mut AppState,
     only: Option<&[soliddraft_document::DocumentId]>,
 ) -> Result<RebuildReport, Box<RebuildReport>> {
@@ -740,6 +762,7 @@ fn update_sources(
         return Err(Box::new(report));
     }
     session.update();
+    session.update_took = Some(report.elapsed);
     if let Err(e) = keep_files(state, &report.files) {
         state.note(e, NoteKind::Error);
     }
@@ -818,8 +841,13 @@ pub fn frame(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
     if state.assembly.last_part.as_ref() != Some(&part) {
         // Another part opened: its in-context references are read afresh. Edits of the
         // same part do not ask, so undoing an update of its references stays undone.
-        if state.assembly.last_part.as_ref().is_none_or(|p| p.id != part.id) {
-            state.assembly.context_check = true;
+        match &state.assembly.last_part {
+            Some(p) if p.id == part.id => {
+                if p.revision != part.revision {
+                    crate::behind::part_edited(state, part.id);
+                }
+            }
+            _ => state.assembly.context_check = true,
         }
         // Loading checks every file against the documents that were open, away from this
         // thread, so an assembly just opened has nothing to read again here.
@@ -929,6 +957,7 @@ pub fn shown(state: &AppState) -> serde_json::Value {
         "exploded": s.doc.is_exploded(),
         "in_context": crate::in_context::shown(state),
         "timeline": crate::timeline::shown(state),
+        "banner": crate::behind::notice(state, Shown::Assembly).map(|n| n.text()),
     })
 }
 
@@ -1090,13 +1119,8 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
                 // Saved edits come into the assembly at once, as SolidWorks shows them; the
                 // other components keep the revisions they show.
                 if let Some(id) = newer.filter(|_| !state.doc.dirty) {
-                    match update_sources(state, Some(&[id])) {
-                        Ok(report) => {
-                            let said = with_notes("Updated the assembly with the edited part", &report.notes);
-                            state.note(said, NoteKind::Ok)
-                        }
-                        Err(report) => state.note(report.refusal.unwrap_or_default(), NoteKind::Error),
-                    }
+                    let done = crate::behind::update_assembly(state, Some(&[id]));
+                    crate::behind::brought(state, Shown::Assembly, done);
                 }
             }
             if state.assembly.session.is_some() {
@@ -1105,18 +1129,15 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
                 show_tab(dock);
             }
         }
-        AssemblyAction::Update => match update(state) {
-            Ok(report) => {
-                let said = with_notes(format!("Updated {} sources", report.updated()), &report.notes);
-                state.note(said, NoteKind::Ok)
+        AssemblyAction::Update => crate::behind::bring(state, Shown::Assembly),
+        AssemblyAction::SetAutoUpdate(on) => {
+            state.assembly.auto_update = Some(on);
+            let mut documents = crate::settings::documents();
+            documents.update_assemblies = on;
+            if let Err(why) = crate::settings::save_documents(&documents) {
+                state.note(format!("The setting was not saved: {why}"), NoteKind::Error);
             }
-            Err(report) => {
-                if let Some(r) = report.mate_refusal.clone().filter(|r| !r.mates.is_empty() || !r.free.is_empty()) {
-                    state.assembly.mate.conflict = Some(r);
-                }
-                state.note(report.refusal.unwrap_or_default(), NoteKind::Error)
-            }
-        },
+        }
         AssemblyAction::Mate(action) => crate::mates::apply(state, action),
         AssemblyAction::Form(action) => crate::subassembly::apply(state, action),
         AssemblyAction::SetFlexible(path, flexible) => {
@@ -1487,6 +1508,53 @@ pub(crate) fn save_chain(state: &mut AppState, own: &OccurrencePath) -> Result<(
     Ok((written, notes))
 }
 
+/// The file and id of each sub-assembly in `subs`, outermost first, each found from the file
+/// that holds it.
+#[cfg(not(target_arch = "wasm32"))]
+fn sub_files(
+    state: &AppState,
+    subs: &[OccurrenceIndex],
+) -> Result<Vec<(PathBuf, soliddraft_document::DocumentId)>, String> {
+    let s = state.assembly.session.as_ref().ok_or("no assembly is open")?;
+    let settings = crate::settings::file_locations();
+    let mut holder = s.doc.path().map(Path::to_path_buf);
+    let mut files = Vec::new();
+    for &sub in subs {
+        let reference = s.doc.reference(s.doc.table().definition(sub)).ok_or("a sub-assembly has no file")?;
+        let found = soliddraft_document::Resolver::new(holder.as_deref())
+            .with_open(documents(state))
+            .with_search_folders(settings.search_folders())
+            .resolve(reference);
+        let file = found
+            .target()
+            .and_then(|t| t.path())
+            .map(Path::to_path_buf)
+            .ok_or_else(|| format!("could not find the sub-assembly {}", reference.path))?;
+        let id = reference.id.ok_or_else(|| format!("{} has no document id", reference.path))?;
+        files.push((file.clone(), id));
+        holder = Some(file);
+    }
+    Ok(files)
+}
+
+/// The file of the sub-assembly at `path`, to open it. The browser has none.
+pub(crate) fn file_of(state: &AppState, path: &OccurrencePath) -> Option<PathBuf> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (state, path);
+        None
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let table = state.assembly.session.as_ref()?.doc.table();
+        let mut subs = vec![table.find(path)?];
+        while let Some(parent) = table.parent(subs[0]).filter(|p| *p != OccurrenceIndex::ROOT) {
+            subs.insert(0, parent);
+        }
+        sub_files(state, &subs).ok()?.pop().map(|(file, _)| file)
+    }
+}
+
 /// Updates and saves each sub-assembly in `subs`, innermost first, each taking only the
 /// new revision of the document below it. Returns the files written and the document the
 /// open assembly takes next: the outermost sub-assembly, or the part itself.
@@ -1501,29 +1569,7 @@ fn save_subassemblies(
     if subs.is_empty() {
         return Ok((written, child));
     }
-    // Each sub-assembly's file, found from the file that holds it.
-    let mut files = Vec::new();
-    {
-        let s = state.assembly.session.as_ref().ok_or("no assembly is open")?;
-        let settings = crate::settings::file_locations();
-        let mut holder = s.doc.path().map(Path::to_path_buf);
-        for &sub in subs {
-            let reference = s.doc.reference(s.doc.table().definition(sub)).ok_or("a sub-assembly has no file")?;
-            let found = soliddraft_document::Resolver::new(holder.as_deref())
-                .with_open(documents(state))
-                .with_search_folders(settings.search_folders())
-                .resolve(reference);
-            let file = found
-                .target()
-                .and_then(|t| t.path())
-                .map(Path::to_path_buf)
-                .ok_or_else(|| format!("could not find the sub-assembly {}", reference.path))?;
-            let id = reference.id.ok_or_else(|| format!("{} has no document id", reference.path))?;
-            files.push((file.clone(), id));
-            holder = Some(file);
-        }
-    }
-    for (file, id) in files.into_iter().rev() {
+    for (file, id) in sub_files(state, subs)?.into_iter().rev() {
         let mut doc = AssemblyDocument::open(&file, options(state)).map_err(|e| format!("{}: {e}", file.display()))?;
         let report = doc.update_documents(&[child]);
         if let Some(why) = report.refusal {
@@ -1664,6 +1710,7 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
     for a in actions {
         state.push(a);
     }
+    crate::behind::show(ui, state, Shown::Assembly, rect);
     let dropping = ctx.input(|i| !i.raw.hovered_files.is_empty());
     if empty || dropping {
         let text = if dropping {
@@ -2219,6 +2266,7 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
     let dynamic_clearance = &mut state.assembly.dynamic_clearance;
     let clearance_mm = &mut state.assembly.clearance_mm;
     let physical_dynamics = &mut state.assembly.physical_dynamics;
+    let auto_update = &mut state.assembly.auto_update;
     let Some(s) = state.assembly.session.as_mut() else { return };
     let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
     // A report is of the whole assembly, whatever is selected.
@@ -2341,6 +2389,13 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
                     SolverState::Underconstrained => ui.label(freedoms(solver.remaining_dof)),
                     SolverState::Error => ui.colored_label(theme::error(), "The mates cannot be solved"),
                 };
+            }
+            ui.add_space(6.0);
+            let mut on = *auto_update.get_or_insert_with(|| crate::settings::documents().update_assemblies);
+            let hint =
+                "By itself when that is quick, once an edit of an open part is saved. Undo update takes it back.";
+            if ui.checkbox(&mut on, "Update after a part changes").on_hover_text(hint).changed() {
+                actions.push(AppAction::Assembly(AssemblyAction::SetAutoUpdate(on)));
             }
             ui.add_space(6.0);
             ui.label(egui::RichText::new("Select a component to place it.").color(theme::muted()));

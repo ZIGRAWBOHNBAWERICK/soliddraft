@@ -189,6 +189,7 @@ pub(crate) fn begin(state: &mut AppState, path: PathBuf, asked: AskedBy) -> Resu
     let mut copy = s.doc.playing_copy();
     let export = Export::new(&mut copy, lens).map_err(|e| for_user(&e))?;
     let work = Work::start(&ctx, copy, export)?;
+    crate::behind::writing(state, crate::behind::Shown::Assembly, &path, crate::behind::Again::Glb);
     state.assembly.blender = Blender { job: Some(Job { asked, path, done: 0.0, work }), answer: None };
     ctx.request_repaint();
     Ok(())
@@ -250,6 +251,9 @@ fn ended(state: &mut AppState, job: &Job, done: Result<(Glb, String), (String, N
         Ok((made, said)) => (said.clone(), if made.notes.is_empty() { NoteKind::Ok } else { NoteKind::Info }),
         Err((why, kind)) => (why.clone(), *kind),
     };
+    if done.is_ok() {
+        crate::behind::wrote(state);
+    }
     state.note(said.clone(), kind);
     if let Some(card) = &job.asked.card {
         let mut stands = if done.is_ok() { "applied" } else { "not applied, and still waits for the user" };

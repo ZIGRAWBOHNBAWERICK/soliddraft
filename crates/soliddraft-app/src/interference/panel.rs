@@ -1,6 +1,7 @@
 //! The Interference panel: which parts, interference or a clearance, and the results of the
 //! last check, pair by pair. It runs the same check as the MCP tools.
 
+use crate::behind::{Shown, banner};
 use crate::interference::tools::length;
 use crate::interference::verdict::{self, plural};
 use crate::state::{AppState, NoteKind};
@@ -74,7 +75,12 @@ pub fn apply(state: &mut AppState, action: InterferenceAction) {
 
             state.options_details = d.open;
         }
-        InterferenceAction::Check => check(state),
+        InterferenceAction::Check => {
+            if let Err(why) = check(state) {
+                state.assembly.interference.error = Some(why.clone());
+                state.note(why, NoteKind::Error);
+            }
+        }
         InterferenceAction::Show(a, b) => {
             let Some(s) = state.assembly.session.as_mut() else { return };
             s.selected = Some(a.clone());
@@ -83,40 +89,27 @@ pub fn apply(state: &mut AppState, action: InterferenceAction) {
     }
 }
 
-fn check(state: &mut AppState) {
+/// Runs the check the panel describes and keeps its report.
+pub(crate) fn check(state: &mut AppState) -> Result<(), String> {
+    state.assembly.interference.error = None;
     if state.assembly.interference.mode == Mode::HoleAlignment {
-        check_holes(state);
-        return;
+        return check_holes(state);
     }
     let d = &state.assembly.interference;
     let clearance = match d.mode {
         Mode::Interference | Mode::HoleAlignment => None,
-        Mode::Clearance => match length(&d.clearance) {
-            Ok(c) => Some(c),
-            Err(e) => {
-                state.assembly.interference.error = Some(e);
-                return;
-            }
-        },
+        Mode::Clearance => Some(length(&d.clearance)?),
     };
     let (chosen_only, include_hidden) = (d.chosen_only, d.include_hidden);
-    let Some(s) = state.assembly.session.as_mut() else { return };
+    let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
     let scope = if chosen_only { CheckScope::Occurrences(s.chosen.clone()) } else { CheckScope::Assembly };
     let request = CheckRequest { scope, clearance, include_hidden, ..CheckRequest::default() };
     let revision = s.doc.revision();
-    match s.doc.check_interference(&request) {
-        Ok(report) => {
-            let said = verdict::of_check(&report);
-            let d = &mut state.assembly.interference;
-            d.error = None;
-            d.report = Some((report, revision));
-            state.note(said.text, said.kind);
-        }
-        Err(r) => {
-            state.assembly.interference.error = Some(r.to_string());
-            state.note(r.to_string(), NoteKind::Error);
-        }
-    }
+    let report = s.doc.check_interference(&request).map_err(|e| e.to_string())?;
+    let said = verdict::of_check(&report);
+    state.assembly.interference.report = Some((report, revision));
+    state.note(said.text, said.kind);
+    Ok(())
 }
 
 fn colour(outcome: Outcome, clearance: Option<ClearanceOutcome>) -> egui::Color32 {
@@ -133,9 +126,14 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         return;
     }
     let mut actions = Vec::new();
+    let shown = match state.assembly.interference.mode {
+        Mode::HoleAlignment => Shown::Holes,
+        _ => Shown::Interference,
+    };
+    let behind = crate::behind::notice(state, shown);
+    let mut update = None;
     let Some(s) = state.assembly.session.as_ref() else { return };
     let chosen = s.chosen.len();
-    let revision = s.doc.revision();
     let d = &mut state.assembly.interference;
     ui.add_space(8.0);
     theme::section_label(ui, "Interference");
@@ -172,15 +170,15 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         ui.colored_label(theme::error(), e);
     }
     if d.mode == Mode::HoleAlignment {
-        if let Some((report, at)) = &d.hole_report {
-            show_holes(ui, report, *at != revision, &mut actions);
+        if let Some((report, _)) = &d.hole_report {
+            theme::section_label(ui, "Hole results");
+            update = banner::inline(ui, behind.as_ref());
+            show_holes(ui, report, &mut actions);
         }
-    } else if let Some((report, at)) = &d.report {
+    } else if let Some((report, _)) = &d.report {
         ui.add_space(6.0);
         theme::section_label(ui, "Results");
-        if *at != revision {
-            ui.colored_label(theme::warn(), "The assembly changed since this check; check again");
-        }
+        update = banner::inline(ui, behind.as_ref());
         let said = verdict::of_check(report);
         ui.colored_label(said.colour(), said.text);
         if report.pairs > 0 {
@@ -239,6 +237,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     for a in actions {
         apply(state, a);
     }
+    if let Some(update) = update {
+        state.push(update);
+    }
 }
 
 /// What an empty result list means when every part was compared.
@@ -250,37 +251,21 @@ fn all_clear(report: &CheckReport) -> String {
     }
 }
 
-fn check_holes(state: &mut AppState) {
+fn check_holes(state: &mut AppState) -> Result<(), String> {
     let d = &state.assembly.interference;
-    let max_deviation_mm = match length(&d.max_deviation) {
-        Ok(v) => v,
-        Err(e) => {
-            state.assembly.interference.error = Some(e);
-            return;
-        }
-    };
-    let Some(s) = state.assembly.session.as_mut() else { return };
+    let max_deviation_mm = length(&d.max_deviation)?;
+    let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
     let scope = if d.chosen_only { CheckScope::Occurrences(s.chosen.clone()) } else { CheckScope::Assembly };
     let request = HoleAlignmentRequest { scope, include_hidden: d.include_hidden, max_deviation_mm };
     let revision = s.doc.revision();
-    match s.doc.check_hole_alignment(&request) {
-        Ok(report) => {
-            let said = verdict::of_holes(&report);
-            state.note(said.text, said.kind);
-            state.assembly.interference.error = None;
-            state.assembly.interference.hole_report = Some((report, revision));
-        }
-        Err(e) => {
-            state.assembly.interference.error = Some(e.to_string());
-        }
-    }
+    let report = s.doc.check_hole_alignment(&request).map_err(|e| e.to_string())?;
+    let said = verdict::of_holes(&report);
+    state.note(said.text, said.kind);
+    state.assembly.interference.hole_report = Some((report, revision));
+    Ok(())
 }
 
-fn show_holes(ui: &mut egui::Ui, report: &HoleAlignmentReport, stale: bool, actions: &mut Vec<InterferenceAction>) {
-    theme::section_label(ui, "Hole results");
-    if stale {
-        ui.colored_label(theme::warn(), "The assembly changed since this check; check again");
-    }
+fn show_holes(ui: &mut egui::Ui, report: &HoleAlignmentReport, actions: &mut Vec<InterferenceAction>) {
     let said = verdict::of_holes(report);
     ui.colored_label(said.colour(), said.text);
     ui.label(format!(

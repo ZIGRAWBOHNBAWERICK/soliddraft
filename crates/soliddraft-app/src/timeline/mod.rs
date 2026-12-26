@@ -512,6 +512,13 @@ pub(crate) fn take_clashes(state: &mut AppState, clashes: MotionClashes) {
     }
 }
 
+/// Whether the clashes listed are of another motion than the assembly's now; `None` when none
+/// are listed or they are being looked for.
+pub(crate) fn clashes_are_old(state: &AppState) -> Option<bool> {
+    let s = state.assembly.session.as_ref().filter(|s| !s.doc.clashes_pending())?;
+    state.assembly.timeline.clashes.as_ref().map(|found| !s.doc.moves_as(&found.basis))
+}
+
 /// Runs once a frame before the assembly is drawn: takes what was solved, lets the time go on
 /// while it plays, and shows the parts as they are then.
 pub(crate) fn frame(state: &mut AppState, ctx: &egui::Context) {

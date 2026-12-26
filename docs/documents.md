@@ -424,18 +424,21 @@ and JSON reports still go to stdout.
   from then on follow the drawing's automatic update setting, as before.
 - **Newer version available.** When the part's revision is not the pinned one, the
   marker shows in the drawing tree (the model row under the document, with the
-  out-of-date glyph and the revision, and the header), the status bar, a bar over the
-  sheet with a Rebuild button, and the Model reference panel (select the model row).
+  out-of-date glyph and the revision, and the header), the status bar, the [banner over the
+  sheet](assemblies.md#views-that-are-behind) with its Update button, and the Model
+  reference panel (select the model row). A part whose last change could not be built marks
+  its drawing too.
   Views that need updating show a mark in their tree row and a hatched border. The
   marker reads the resolver's answer, so it shows for a part that is not open, from its file.
 - **Rebuild** sits where SolidWorks keeps it: `Edit > Rebuild drawing` (Ctrl+B, also U),
-  the Model group of the Views tab, the bar over the sheet and the model row's menu. It
+  the Model group of the Views tab, the banner over the sheet and the model row's menu. It
   applies the [rebuild rules above](#pinned-revisions-and-rebuild) and binds the reference
   to where the part was found, as one undo step. When the part is closed but its file is
   found, the file opens in the part tab first and the rebuild follows. A missing part
-  asks for a repair instead. A Rebuild that cannot run says why in the bar over the sheet.
+  asks for a repair instead. A Rebuild that cannot run says why in the banner over the sheet.
+  A closed assembly is opened first in the same way.
 - **Repair reference.** A part that cannot be found opens the dialog, also reachable from
-  the ribbon, the model row and the bar. It says what was wrong at the stored path (no
+  the ribbon, the model row and the banner. It says what was wrong at the stored path (no
   file, a different part, another kind, unreadable) and that nothing with the id was in
   the drawing's folder or the search folders; lists the parts in reach as cards, the same
   name first, each with Use this part; takes a path typed or browsed by hand; and links

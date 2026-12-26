@@ -12,6 +12,7 @@ pub mod assembly;
 pub mod assembly_cuts;
 pub mod assembly_files;
 pub mod assembly_report;
+pub mod behind;
 pub mod bottom_popovers;
 pub mod chat;
 pub mod command_line;

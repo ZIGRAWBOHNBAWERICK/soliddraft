@@ -223,7 +223,8 @@ and a sentence saying what was proven.
 **Interference** on the Assembly tab's Component group opens the Interference panel in the
 property panel's place. It checks interference or a clearance, over the whole assembly or the
 parts chosen in the tree, and lists the results. Clicking a result chooses its two parts. A
-check made before the assembly changed is marked out of date.
+check made before the assembly changed, or while its parts were behind their files, has the
+[banner](assemblies.md#views-that-are-behind) above its results, whose Update checks again.
 
 ## Hole alignment
 

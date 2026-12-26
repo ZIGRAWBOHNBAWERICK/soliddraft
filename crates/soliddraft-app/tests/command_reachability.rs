@@ -36,6 +36,7 @@ const LEGACY_MENU_COMMANDS: &[&str] = &[
     "assembly_pack_and_go_zip",
     "assembly_export_urdf",
     "assembly_export_usd",
+    "assembly_export_glb",
     "save",
     "save_as",
     "export_step",

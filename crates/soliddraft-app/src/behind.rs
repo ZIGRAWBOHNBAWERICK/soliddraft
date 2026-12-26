@@ -637,7 +637,7 @@ pub(crate) fn update_assembly(state: &mut AppState, only: Option<&[DocumentId]>)
             // The mates' own words, without the code that names their refusal to a program.
             let why = match &report.mate_refusal {
                 Some(r) => r.message.clone(),
-                None => to_put_right(state).or(report.refusal).unwrap_or_default(),
+                None => report.refusal.unwrap_or_default(),
             };
             if let Some(r) = report.mate_refusal.filter(|r| !r.mates.is_empty() || !r.free.is_empty()) {
                 state.assembly.mate.conflict = Some(r);
@@ -647,18 +647,19 @@ pub(crate) fn update_assembly(state: &mut AppState, only: Option<&[DocumentId]>)
     }
 }
 
-/// What stops the assembly from taking the open part in, when that is a feature that failed.
-fn to_put_right(state: &AppState) -> Option<String> {
-    let part = state.doc.model().id();
-    let taken = |s: &AssemblySession| {
+/// Why the assembly cannot take in the open parts among `only`, or among all it places: one of
+/// them has a feature that failed, so it would be shown without it.
+pub(crate) fn failed_below(state: &AppState, only: Option<&[DocumentId]>) -> Option<String> {
+    let s = state.assembly.session.as_ref()?;
+    let own = state.failed_feature().map(|why| (state.doc.model().id(), why));
+    let taken = |id: DocumentId| {
         let newer = |d: &soliddraft_assembly::Definition| matches!(d.freshness, Freshness::NewerAvailable { .. });
-        s.doc.store().iter().any(|(_, d)| d.key.document == part && newer(d))
+        only.is_none_or(|only| only.contains(&id))
+            && s.doc.assembly().sources.iter().any(|source| source.document.id == Some(id))
+            && s.doc.store().iter().any(|(_, d)| d.key.document == id && newer(d))
     };
-    state.assembly.session.as_ref().filter(|s| taken(s))?;
-    let failed =
-        |f: &&crate::document::Feature| matches!(f.status, FeatureStatus::NeedsRepair(_) | FeatureStatus::Error(_));
-    let feature = state.doc.features.iter().find(failed)?;
-    Some(format!("{} in {} failed. Put it right first.", feature.name, state.doc.name))
+    let mut failed = own.into_iter().chain(state.parked_failed.iter().cloned());
+    failed.find(|(id, _)| taken(*id)).map(|(_, feature)| format!("{feature} failed. Put it right first."))
 }
 
 /// Says over the drawing that it was brought to its assembly.
@@ -775,7 +776,13 @@ fn follow_part(state: &mut AppState) {
         return;
     }
     let proof = state.doc.proof_state();
-    if !watched || state.doc.dirty || proof.failed || !proof.current_proved_model() || !assembly_rests(state) {
+    if !watched
+        || state.doc.dirty
+        || proof.failed
+        || state.failed_feature().is_some()
+        || !proof.current_proved_model()
+        || !assembly_rests(state)
+    {
         return;
     }
     state.behind.edited = None;

@@ -1590,6 +1590,8 @@ pub struct AppState {
     pub revisions: Arc<dyn soliddraft_document::RevisionStore>,
     /// The parts open in the other part tabs.
     pub parked: Vec<soliddraft_document::OpenDocument>,
+    /// What failed in those of them that have such a feature, as [`AppState::failed_feature`] says it.
+    pub parked_failed: Vec<(soliddraft_document::DocumentId, String)>,
     /// The commands run lately and the pinned ones, for the command search.
     pub commands: crate::commands::History,
     /// The create commands pinned to the tool strip from the Create menu.
@@ -1841,6 +1843,7 @@ impl AppState {
             command_line: crate::command_line::CommandLine::load(),
             revisions: Arc::new(soliddraft_document::CacheOnlyStore::new()),
             parked: Vec::new(),
+            parked_failed: Vec::new(),
             commands: crate::settings::command_history(),
             create_pins: crate::settings::create_pins(),
             navigation: crate::settings::navigation(crate::settings::install_kind()),
@@ -2067,6 +2070,13 @@ impl AppState {
             path: self.doc.path.clone(),
             revision: crate::drawing::part::digest(&self.doc),
         }
+    }
+
+    /// The first feature of the open part that failed, with the part's name: "Fillet1 in Bracket".
+    pub fn failed_feature(&self) -> Option<String> {
+        let failed = |status: &FeatureStatus| matches!(status, FeatureStatus::NeedsRepair(_) | FeatureStatus::Error(_));
+        let feature = self.doc.features.iter().find(|f| failed(&f.status))?;
+        Some(format!("{} in {}", feature.name, self.doc.name))
     }
 
     /// Every part open in this session, the one in the active tab first: their unsaved edits

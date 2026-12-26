@@ -75,6 +75,7 @@ pub struct ParkedPart {
     pub unit: crate::state::DisplayUnit,
     /// The part as the documents that show it see it: it does not change while it is parked.
     open: soliddraft_document::OpenDocument,
+    failed: Option<String>,
 }
 
 /// Manages open part tabs alongside the active part in `AppState::doc`.
@@ -152,15 +153,17 @@ impl OpenParts {
     /// unsaved edits are in no file, so the revision store has them for the documents that show it.
     fn take_active(state: &mut AppState, doc: Document, viewport: ViewportState) -> ParkedPart {
         state.remember_unsaved();
-        let open = state.open_part();
+        let (open, failed) = (state.open_part(), state.failed_feature());
         let doc = std::mem::replace(&mut state.doc, doc);
         let viewport = std::mem::replace(&mut state.viewport, viewport);
-        ParkedPart { doc, viewport, unit: std::mem::take(&mut state.display_unit), open }
+        ParkedPart { doc, viewport, unit: std::mem::take(&mut state.display_unit), open, failed }
     }
 
     /// Tells the documents that show these parts which are open beside the active one.
     fn tell(&self, state: &mut AppState) {
-        state.parked = self.before.iter().chain(&self.after).map(|p| p.open.clone()).collect();
+        let parts = || self.before.iter().chain(&self.after);
+        state.parked = parts().map(|p| p.open.clone()).collect();
+        state.parked_failed = parts().filter_map(|p| Some((p.open.id, p.failed.clone()?))).collect();
     }
 
     /// Parks the active part and its view, and makes `new_doc` the active part in a new

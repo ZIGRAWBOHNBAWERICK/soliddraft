@@ -742,6 +742,9 @@ pub(crate) fn update_sources(
 ) -> Result<RebuildReport, Box<RebuildReport>> {
     state.remember_unsaved();
     refresh(state);
+    if let Some(why) = crate::behind::failed_below(state, only) {
+        return Err(Box::new(RebuildReport { refusal: Some(why), ..RebuildReport::default() }));
+    }
     let Some(session) = state.assembly.session.as_mut() else {
         let refusal = Some("no assembly is open".into());
         return Err(Box::new(RebuildReport { refusal, ..RebuildReport::default() }));

@@ -1216,7 +1216,8 @@ source of the root that a component places and loads the proposed revisions befo
 accepting any of them. A source no component places, which a file saved by an older
 version can hold, is not looked for: the Update drops it, and its undo step keeps it.
 If any source is missing or cannot be shown at its proposed revision, it refuses the
-whole Update. The report names the blocking files. Pins, displayed definitions,
+whole Update. It also refuses an open part with a feature that failed, which it would show
+without that feature. The report names the blocking files. Pins, displayed definitions,
 placements, dirty state and undo history stay unchanged.
 
 A successful Update accepts the new pins and moved paths together in one undo step

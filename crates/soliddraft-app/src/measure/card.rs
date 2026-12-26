@@ -202,7 +202,9 @@ fn panel(ui: &mut egui::Ui, state: &mut AppState, rect: Rect, along: bool) {
                     }
                     if along {
                         for (axis, line) in [AxisKind::X, AxisKind::Y, AxisKind::Z].into_iter().zip(&answer.along) {
-                            if row(ui, line.label, &line.value, theme::axis_color(axis)) {
+                            // Nearer the text's colour, so the letter reads on either theme.
+                            let tint = theme::axis_color(axis).lerp_to_gamma(theme::ink(), 0.4);
+                            if row(ui, line.label, &line.value, tint) {
                                 copied = Some(line.value.clone());
                             }
                         }

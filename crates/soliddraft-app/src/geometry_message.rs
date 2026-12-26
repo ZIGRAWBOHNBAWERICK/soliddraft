@@ -226,9 +226,14 @@ fn plain_message(message: &str) -> &str {
         // Catallax built an approximate body but could not sample its surfaces.
         "The approximate surfaces of this shape could not be displayed. Try a different size or select \
          different edges."
-    } else if has_code(message, "measure") {
+    } else if ["unsupported-pair", "unsupported-curve", "angle-domain", "no-shape"]
+        .iter()
+        .any(|code| message.contains(&format!("measure.{code}")))
+    {
+        // Points, directions or shapes the asked quantity has no meaning for.
         "There is nothing to measure here."
-    } else if has_code(message, "iges")
+    } else if has_code(message, "measure")
+        || has_code(message, "iges")
         || message.contains("distance.unsupported-envelope")
         || message.contains("distance.cylinder-domain")
         || message.contains("step.unsupported-geometry")

@@ -2,6 +2,21 @@
 
 Pushes to branches other than `main` and `release/**` run `branch-check.yml` on a GitHub-hosted Ubuntu runner. It checks Rust formatting and Clippy, then builds the desktop app.
 
+## Lane check
+
+`lane.yml` tests only what a branch changed. It runs when started by hand, once the file is on `main`, and uses the file on the named branch:
+
+```sh
+gh workflow run lane.yml --ref <branch> \
+  -f packages='soliddraft-model soliddraft-app' \
+  -f tests=$'-p soliddraft-model --all-features --locked\n-p soliddraft-app --test sweep_app --all-features --locked' \
+  -f gpu=true -f web=true
+```
+
+Every input is optional. `packages` runs Clippy on those packages, all targets, warnings denied. `tests` holds `cargo test` arguments, one run per line. `gpu` adds software Vulkan for rendered tests. `web` builds the web app in a second job and keeps it as the `web-application` artifact. The job log ends with the failing tests, as does the run summary. It reads the Rust caches that `hosted.yml` saves on `main` and saves none. Each job stops after 60 minutes, and a newer run on the same branch cancels the older one.
+
+## Hosted CI
+
 `hosted.yml` runs on pushes to `main` and `release/**`, pull requests, nightly schedules and manual dispatch. Selection and the merge gate run on GitHub. Lint uses the Blade pool when its health record is fresh, with GitHub as fallback. Blade jobs remove their build output after completion or cancellation. The Catallax adapter, STEP export and Linux archive builds prefer boat-large when `USE_BOAT=true` and published runner health is fresh. The small minimum-Rust check prefers healthy Blade when boat is unavailable, then falls back to bohn-03 and finally GitHub. Blade uses four Cargo build jobs; bohn-03 retains one. All application scenarios, archive-consuming shards, macOS, Windows and packaging stay on GitHub. All jobs use read-only repository permissions.
 
 Private runners require `github.repository` to be `ZIGRAWBOHNBAWERICK/soliddraft`, and both `github.actor` and `github.triggering_actor` to be `BohnBawerick`. Pull requests must also come from that repository and have `BohnBawerick` as their author. Forks, Dependabot, other authors and other users' reruns use `ubuntu-latest`. [Boat's public-repository rules](https://docs.boat.dev/ci.md#public-repositories) require both the run author and the user starting it to be allowed, even on reruns. Each consuming job repeats the trust guard. `RUNNER_BLADE_OK_AT` uses the same 15-minute freshness limit and owner checks. The three `blade-sd` runners use a pinned Ubuntu 24.04 job container, with Rust homes and the Cargo target under the job workspace's ignored `target` directory. Before installing packages, each Blade job requires at least 15 GiB free and checks that the canonical workspace is the same bind mount. This keeps Rust caches out of temporary Git fixtures. Only lint, minimum Rust, Catallax adapter and recipe tests, STEP export checks and the Linux archive build may use Blade. The archive pool prefers boat, then healthy Blade, then GitHub. All application scenario lanes and Linux archive consumers use GitHub; the shared Blade pool exceeded the scenario job's 90-minute limit during qualification. Each Blade container also mounts its own workspace at the canonical archive path, so fixture paths match and build output stays on `/__w`. The archive producer sets `CARGO_TARGET_DIR` through that canonical mount, so compiled `CARGO_BIN_EXE` paths also exist on GitHub consumers. Primary checkouts do not persist credentials. Container Git trusts only its mounted checkout and that checkout's `.git` directory, which permits the local archive clone despite host/container ownership differences. Cleanup removes build output, downloaded archives, Rust homes and application helper environments. Archive producers release compiled output before artifact uploads. `blade-disk-*` artifacts and job summaries record peak job disk usage, sampled every ten seconds and at cleanup. The measurement counts the workspace and temporary files once, plus the container's writable layer. Image pruning filters on this job's label and never removes other jobs' images or containers. Setting `USE_BOAT=false` disables boat for normal runs; runner health still controls the laptop fallback. A manual dispatch with `benchmark_boat=true` can qualify boat separately while the global switch stays off. That dispatch uses the same trust and health guards and a separate concurrency group, so it cannot cancel the normal qualification. A manual dispatch with `benchmark_linux_only=true` runs every Linux unit with full workspace coverage for comparison with Linux-only runs. It has a separate concurrency group and cannot be combined with baseline refresh or Windows catch-up. Automatic qualifications and default manual runs retain their existing coverage. The Linux-only manual run uses a separate `Linux benchmark gate` status. No workflow needs a boat key.
@@ -196,6 +211,12 @@ Not through `ci/fetch.py`, because a tool of its own pins and checks them: crate
 (apt's signed indexes) and the job container image (pinned by digest). The browser tests
 use the runner's Chrome.
 
+`ci/install-rust-toolchain.py` reuses an installed `stable` only when it is at least the highest
+`rust-version` the workspace declares, and updates it otherwise. A test compares that number with
+every package in `Cargo.lock`, so a dependency that needs a newer Rust fails it until the workspace
+crate using it declares the same. A numbered channel, such as the minimum-version job's `1.88`, is
+used as asked.
+
 ## Hosted manufacturing information checks
 
 The `step-opencascade` job compares OpenCASCADE's PMI readback with the fixture expectations. It checks the original P1 bracket, the new-kinds plate and the countersunk-hole plate on export and re-export. It also checks the P1 saved views and the received and patched STEP files. For saved views it checks projection, orientation and window, plus the name and resolved face of each displayed callout. OpenCASCADE reads the P1 bore finish through its graphical callout. The expectations list fields the reader cannot transfer. See [the OpenCASCADE checker](../ci/check-step-pmi.py).
@@ -238,6 +259,8 @@ The running selector and its map are the candidate policy; `--head` names the tr
 |---|---|---|
 | `ci/browser-journal.js` | `web` | Browser journal check in the web job |
 | `ci/browser-kernel-worker.js` | `web` | Browser kernel worker check in the web job |
+| `ci/check-web-size.py` | `web` | Builds the browser application in the web job and reports each WebAssembly module's size and the build's peak memory in the job summary. It fails before the build starts when the module cargo linked is over 198 MB, and after it when the written modules are over 185 MB, both while the runner still has room to process them |
+| `ci/test_web_size.py` | none | The size limit, in lint |
 | `ci/browser-edit-off-thread.js`, `ci/check-edit-off-thread-trace.py` | `web` | Detect main-thread bracket builds with a runner-scaled budget. For both edits, Undo and Redo, the trace check bounds the page thread's CPU time, and its own time with 15% headroom. Own time is elapsed time less the time the thread was preempted, which the check records from the kernel's context switches. |
 | `ci/browser-part-check.js` | `web` | Browser Inspect > Check in the web job |
 | `ci/browser-preferences.mjs` | `web` | Browser preferences check in the web job |

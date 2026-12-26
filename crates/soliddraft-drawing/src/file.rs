@@ -38,6 +38,8 @@ pub const FORMAT: &str = DocKind::Drawing.format();
 const FIRST_ENVELOPE_FORMAT: &str = "soliddraft-drawing/2";
 /// The format of a drawing that holds a flat pattern view.
 pub const FLAT_PATTERN_FORMAT: &str = "soliddraft-drawing/4";
+/// The newest drawing major version this reader accepts.
+const NEWEST_FORMAT: u32 = 4;
 /// The format of drawing files from before the envelope.
 pub const LEGACY_FORMAT: &str = "soliddraft-drawing/1";
 
@@ -119,7 +121,7 @@ pub fn manifest(drawing: &Drawing, meta: &FileMeta) -> Result<Manifest, DrawingE
     if holds_flat_pattern(drawing) {
         m.format = FLAT_PATTERN_FORMAT.to_owned();
     }
-    Ok(m)
+    Ok(m.marked())
 }
 
 /// The file's bytes. Always this version's format, whatever `meta.format` says.
@@ -172,9 +174,9 @@ pub fn from_bytes(bytes: &[u8]) -> Result<(Drawing, FileMeta), DrawingError> {
     let mut package = Package::from_bytes(bytes).map_err(envelope)?;
     let (mut drawing, meta) = match package.manifest().cloned() {
         Some(m) => {
-            m.check(DocKind::Drawing, &[DRAWING]).map_err(envelope)?;
+            m.check(DocKind::Drawing, NEWEST_FORMAT, &[DRAWING]).map_err(envelope)?;
             let major = format_major(&m.format, "soliddraft-drawing");
-            if !matches!(major, Some(2..=4)) {
+            if !matches!(major, Some(2..=NEWEST_FORMAT)) {
                 return Err(DrawingError::Format(format!(
                     "format is {}, expected {FIRST_ENVELOPE_FORMAT}, {FORMAT} or {FLAT_PATTERN_FORMAT}",
                     m.format

@@ -368,8 +368,10 @@ thread_local! {
     static SHOWN_SCRIPT: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static SHOWN_PART_SCRIPT: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static SHOWN_DETAILS: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    static SHOWN_NOTES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     static SHOWN_FEATURE_PANEL: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static SHOWN_PART_CHECK: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    static SHOWN_DRAFT_CHECK: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static SHOWN_OPTIONS: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static SHOWN_FEATURE_REFUSAL: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static SHOWN_BUILD: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
@@ -546,7 +548,8 @@ pub(crate) fn show_visible_control(ui: &egui::Ui, name: impl Into<String>, rect:
 /// button with its `New part (.dwprt)` and `New drawing (.dwdrw)` entries, and its Save,
 /// Undo and Redo as `Quick <label>`; the question a closed unsaved tab asks notes
 /// `Close question: Save`, `Close question: Discard` and `Close question: Cancel`. The
-/// shortcut menu's editor notes `Export preferences`. Read only, for browser checks that
+/// shortcut menu's editor notes `Export preferences`, and Details its dimension field as
+/// `Dimension value`. Read only, for browser checks that
 /// click a control the canvas draws.
 #[wasm_bindgen]
 pub fn shown_controls() -> String {
@@ -594,8 +597,10 @@ pub fn shown_build() -> String {
 /// Starts a frame with no Details panel drawn, until [`show_details`] notes one.
 pub(crate) fn begin_frame() {
     SHOWN_DETAILS.with_borrow_mut(String::clear);
+    SHOWN_NOTES.with_borrow_mut(Vec::clear);
     SHOWN_FEATURE_PANEL.with_borrow_mut(String::clear);
     SHOWN_PART_CHECK.with_borrow_mut(String::clear);
+    SHOWN_DRAFT_CHECK.with_borrow_mut(String::clear);
     SHOWN_OPTIONS.with_borrow_mut(String::clear);
     SHOWN_FEATURE_REFUSAL.with_borrow_mut(String::clear);
     SHOWN_CONTROLS.with_borrow_mut(std::collections::BTreeMap::clear);
@@ -679,6 +684,22 @@ pub fn shown_part_check() -> String {
     SHOWN_PART_CHECK.with_borrow(|check| check.clone())
 }
 
+/// Notes what the Draft check window is drawing, for [`shown_draft_check`].
+pub(crate) fn show_draft_check(check: &soliddraft_model::plastic::DraftCheck) {
+    let shown = serde_json::json!({
+        "angle": check.angle, "sloped": check.sloped().count(), "listed": check.listed().count(),
+    });
+    SHOWN_DRAFT_CHECK.with_borrow_mut(|held| *held = shown.to_string());
+}
+
+/// The answer the Draft check window drew in the last frame, as JSON: the angle, the faces
+/// that need draft and the faces listed. Empty when that frame drew none. Read only, for
+/// browser checks.
+#[wasm_bindgen]
+pub fn shown_draft_check() -> String {
+    SHOWN_DRAFT_CHECK.with_borrow(|held| held.clone())
+}
+
 /// Notes what the feature property panel is drawing, for [`shown_feature_panel`].
 pub(crate) fn show_feature_panel(shown: serde_json::Value) {
     SHOWN_FEATURE_PANEL.with_borrow_mut(|panel| *panel = shown.to_string());
@@ -732,4 +753,17 @@ pub(crate) fn show_details(info: &crate::document::EntityInfo) {
 #[wasm_bindgen]
 pub fn shown_details() -> String {
     SHOWN_DETAILS.with_borrow(|details| details.clone())
+}
+
+/// Notes a line the Details panel draws under a dimension, for [`shown_notes`].
+pub(crate) fn show_note(note: &str) {
+    SHOWN_NOTES.with_borrow_mut(|notes| notes.push(note.to_owned()));
+}
+
+/// The lines the Details panel drew under its rows in the last frame, as JSON: what a
+/// dimension edit or a measurement says, such as why it failed. Read only, for browser
+/// checks.
+#[wasm_bindgen]
+pub fn shown_notes() -> String {
+    SHOWN_NOTES.with_borrow(|notes| serde_json::json!(notes).to_string())
 }

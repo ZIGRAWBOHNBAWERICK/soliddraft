@@ -458,7 +458,7 @@ impl SolidDraftApp {
                     failed => {
                         let error = match failed {
                             Ok(Err(error)) => error,
-                            _ => "The kernel worker stopped.".into(),
+                            _ => crate::kernel_worker::STOPPED.into(),
                         };
                         change.failed = true;
                         self.state.note(format!("Curved surfaces could not be updated: {error}"), NoteKind::Error);
@@ -1067,7 +1067,7 @@ impl eframe::App for SolidDraftApp {
         self.state.viewport.overlay_input(ctx);
         self.shortcuts(ctx);
         crate::drawing::frame(&mut self.state, &mut self.dock);
-        crate::picks::follow_document(&mut self.state);
+        crate::picks::follow(&mut self.state);
         crate::assembly::frame(&mut self.state, &mut self.dock, ctx);
         let graphics = self.state.graphics;
         let tier = self.state.graphics_device.tier;

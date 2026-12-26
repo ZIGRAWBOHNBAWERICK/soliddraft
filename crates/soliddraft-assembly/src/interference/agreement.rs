@@ -20,6 +20,7 @@ use super::clashes::{MotionClash, Timed, listed};
 use super::depth::{CLASH_MM, Level, widest};
 use super::geometry::near;
 use super::sweep::{Course, Found, Gap, Map, Part, Sample, Stretch, Watch, into, search};
+use super::{CheckRequest, Outcome};
 use crate::placement::Placement;
 use crate::{AssemblyDocument, KernelSource, OpenOptions};
 
@@ -105,8 +106,8 @@ fn made(kind: Kind, size: f64, kernel: &Arc<dyn Kernel>) -> Vec<u8> {
     doc.to_bytes().unwrap()
 }
 
-/// The certified meshes of these parts, as a check or a motion of an assembly has them.
-fn meshed(parts: &[(Kind, f64)]) -> Vec<Part> {
+/// An assembly of these parts, each where it says.
+fn assembled(parts: &[(Kind, f64, Placement)]) -> AssemblyDocument {
     let kernel: Arc<dyn Kernel> = Arc::new(CatallaxKernel::new());
     let store = Arc::new(soliddraft_document::CacheOnlyStore::new());
     let options = OpenOptions {
@@ -115,14 +116,21 @@ fn meshed(parts: &[(Kind, f64)]) -> Vec<Part> {
         ..OpenOptions::default()
     };
     let mut doc = AssemblyDocument::new_with("Pairs", options);
-    for (kind, size) in parts {
+    for (kind, size, at) in parts {
         let bytes = made(*kind, *size, &kernel);
         let known = soliddraft_document::identify(std::io::Cursor::new(&bytes)).unwrap();
         soliddraft_document::RevisionStore::record(&*store, known.id, &known.revision, &bytes);
         let reference = soliddraft_document::DocRef::new(known.id, known.kind, "part.dwprt", known.revision);
-        doc.insert(reference, Placement::IDENTITY).unwrap();
+        doc.insert(reference, *at).unwrap();
     }
     doc.finish_loading();
+    doc
+}
+
+/// The certified meshes of these parts, as a check or a motion of an assembly has them.
+fn meshed(parts: &[(Kind, f64)]) -> Vec<Part> {
+    let parts: Vec<_> = parts.iter().map(|(kind, size)| (*kind, *size, Placement::IDENTITY)).collect();
+    let mut doc = assembled(&parts);
     let (parts, skipped) = doc.moving_parts().unwrap();
     assert!(skipped.is_empty(), "{skipped:?}");
     parts
@@ -216,7 +224,7 @@ fn stood(parts: &[Part], course: &mut Scripted, seconds: f64) -> Vec<(f64, bool,
         let met = into(parts, [0, 1], &sample, Level::Clash).is_some();
         // The depth the check gives is the same measure: from the limit on it is a clash.
         if k.is_multiple_of(50) {
-            let depth = widest(parts[0].solid(), &parts[1].solid().placed(&sample.poses[1]));
+            let depth = widest(parts[0].solid(), &parts[1].solid().placed(&sample.poses[1]), f64::INFINITY);
             assert!(met || depth.lo < CLASH_MM, "{depth:?} at {time} and no clash");
             assert!(!met || depth.hi.is_some_and(|hi| hi > 0.0), "a clash at {time} with no depth");
         }
@@ -394,6 +402,40 @@ fn how_long_standing_takes() {
                 );
             }
         }
+    }
+}
+
+/// The meshes are searched only for what the exact solids leave open: not at all where they only
+/// touch, as mated parts do, and where they are into each other only to show where and how deep.
+#[test]
+fn parts_the_exact_solids_settle_are_not_searched() {
+    let up = |z: f64| Placement::translation(DVec3::Z * z);
+    let leaning = |y: f64| Placement::new(DQuat::from_rotation_x(0.7), DVec3::new(0.0, y, 0.0));
+    let first = |at: &Placement| if at.rotation == DQuat::IDENTITY { up(0.0) } else { leaning(-40.0) };
+    for (kinds, sizes, at, outcome) in [
+        ([Kind::Pierced, Kind::Disc], [16.0, 8.0], up(0.0), Outcome::Touching),
+        ([Kind::Block, Kind::Block], [10.0, 10.0], up(6.0), Outcome::Touching),
+        ([Kind::Disc, Kind::Block], [10.0, 20.0], up(9.0), Outcome::Touching),
+        ([Kind::Disc, Kind::Disc], [10.0, 10.0], up(5.0), Outcome::Interferes),
+        // Thinner than the meshes can tell.
+        ([Kind::Disc, Kind::Disc], [10.0, 10.0], up(5.995), Outcome::Interferes),
+        // A shaft in its hole, both leaning, and off by what rounding leaves.
+        ([Kind::Pierced, Kind::Disc], [16.0, 8.0], leaning((-40.0_f64).next_up()), Outcome::Interferes),
+    ] {
+        let mut doc = assembled(&[(kinds[0], sizes[0], first(&at)), (kinds[1], sizes[1], at)]);
+        let mut asked = |outcome_only: bool| {
+            super::depth::SEEN.set([0; 4]);
+            let report = doc.check_interference(&CheckRequest { outcome_only, ..CheckRequest::default() }).unwrap();
+            let [pair] = &report.results[..] else { panic!("{kinds:?}: {report:?}") };
+            assert_eq!(pair.outcome, outcome, "{kinds:?} at {at:?}: {pair:?}");
+            (pair.depth_mm, super::depth::SEEN.get()[0])
+        };
+        assert_eq!(asked(true), (None, 0), "{kinds:?} at {at:?}: only the outcome is asked for");
+        let (depth, boxes) = asked(false);
+        let into = outcome == Outcome::Interferes;
+        assert_eq!((depth.is_some(), boxes > 0), (into, into), "{kinds:?} at {at:?}: {depth:?}, {boxes} boxes");
+        // One search to show where, and one for all the looks at how deep.
+        assert!(boxes <= 2 * super::depth::STANDING, "{kinds:?} at {at:?}: {boxes} boxes");
     }
 }
 

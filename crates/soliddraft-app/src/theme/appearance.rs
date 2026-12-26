@@ -125,6 +125,26 @@ fn restyle(tokens: &mut Tokens, chrome: Color32, panel: Color32, ink: Color32, a
     }
 }
 
+/// The theme's accent as drawn over a drawing sheet, for hover, selection, handles and
+/// previews: the same hue, darkened as far as it takes to read on the white paper.
+pub fn paper_accent() -> Color32 {
+    on_paper(super::accent())
+}
+
+/// Scaling linear RGB keeps the chromaticity and scales the luminance by the same factor.
+fn on_paper(color: Color32) -> Color32 {
+    let [r, g, b] = soliddraft_drawing::display::PAPER;
+    // A tenth above the minimum, so rounding to bytes cannot drop below it.
+    let limit = (luminance(Color32::from_rgb(r, g, b)) + 0.05) / (MIN_TEXT_CONTRAST + 0.1) - 0.05;
+    let found = luminance(color);
+    if found <= limit {
+        return color;
+    }
+    let linear = Rgba::from(color);
+    let k = limit / found;
+    Color32::from(Rgba::from_rgb(linear.r() * k, linear.g() * k, linear.b() * k))
+}
+
 pub(super) fn contrasting_ink(color: Color32) -> Color32 {
     if luminance(color) > 0.179 { Color32::BLACK } else { Color32::WHITE }
 }

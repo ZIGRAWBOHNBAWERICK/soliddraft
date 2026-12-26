@@ -52,11 +52,10 @@ pub(super) fn preview(s: &SketchSession, p: P2) -> Option<EntityKind> {
     Some(sketch.entity(ids[0])?.kind.clone())
 }
 
-fn point_on_snap(sketch: &mut Sketch, id: EntityId, snaps: &[Snap]) {
-    for snap in snaps {
-        if let Snap::Point(point) = snap {
-            sketch.constrain(ConstraintKind::PointOn { point: *point, entity: id });
-        }
+/// Keeps the curve on what the pick at `p`, a place it passes, landed on.
+fn pass_through(sketch: &mut Sketch, id: EntityId, (p, snaps): &(P2, Vec<Snap>)) {
+    if let Some(point) = inference::landing(sketch, *p, snaps) {
+        sketch.constrain(ConstraintKind::PointOn { point, entity: id });
     }
 }
 
@@ -90,10 +89,9 @@ pub(super) fn click(s: &mut SketchSession, p: P2, snaps: Vec<Snap>, actions: &mu
     let id = ids[0];
     match s.tool {
         Tool::PerimeterCircle => {
-            for (_, snaps) in &s.pending {
-                point_on_snap(&mut s.sketch, id, snaps);
+            for pick in s.pending.iter().chain([&(p, snaps)]) {
+                pass_through(&mut s.sketch, id, pick);
             }
-            point_on_snap(&mut s.sketch, id, &snaps);
         }
         Tool::Arc => {
             apply_snaps(&mut s.sketch, PointRef::new(id, 0), &s.pending[0].1, None);
@@ -107,7 +105,7 @@ pub(super) fn click(s: &mut SketchSession, p: P2, snaps: Vec<Snap>, actions: &mu
             let first = if s.sketch.point(PointRef::new(id, 1)).unwrap().dist(s.pending[0].0) <= 1e-6 { 1 } else { 2 };
             apply_snaps(&mut s.sketch, PointRef::new(id, first), &s.pending[0].1, None);
             apply_snaps(&mut s.sketch, PointRef::new(id, 3 - first), &s.pending[1].1, None);
-            point_on_snap(&mut s.sketch, id, &snaps);
+            pass_through(&mut s.sketch, id, &(p, snaps));
         }
         Tool::TangentArc => {
             let first = if s.sketch.point(PointRef::new(id, 1)).unwrap().dist(s.pending[0].0) <= 1e-6 { 1 } else { 2 };

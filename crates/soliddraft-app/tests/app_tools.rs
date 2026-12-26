@@ -1176,7 +1176,8 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     let top = "Boss-Extrude1 · Start cap";
     s.call("lip", json!({"start":top,"width":1,"height":1.5}));
     s.call("boss", json!({"start":top,"points":[[10,0]],"diameter":6,"height":8}));
-    s.call("rib", json!({"start":top,"from":[-20,0],"to":[-5,0],"height":5}));
+    // Low enough for the lip at its one end; the boss takes in the other.
+    s.call("rib", json!({"start":top,"from":[-20,0],"to":[-5,0],"height":1.2}));
     let place = json!({"point":[0,10],"angle":90});
     s.call("snap_hook", json!({"start":top,"places":[place],"width":5,"thickness":1.2,"length":8,"catch":0.6}));
     let check = s.call("draft_check", json!({}));

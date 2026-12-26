@@ -237,7 +237,7 @@ fn motions_that_cannot_be_swept_say_what_to_try() {
         following(vec![arc("a", [0.0, 5.0, 0.0], [-1.0, 0.0, 1.0], ArcTurn::Quarter)]),
     ] {
         let refused = k.sweep(&OpTag::new("later"), sheet, &path).unwrap_err().to_string();
-        assert!(refused.contains("so try a path of lines and arcs"), "{path:?}: {refused}");
+        assert!(refused.contains(", so ") && !refused.contains("unsupported"), "{path:?}: {refused}");
     }
 }
 

@@ -177,6 +177,7 @@ fn an_assembly_has_no_empty_panes_and_shows_its_hidden_edges() {
         let mut case = Case::new(&format!("plain-messages/assembly-{name}"));
         let mut app = launch(ribbon::plate(), look);
         case.run(&mut app, |case, app| {
+            app.set_render_every_step(true);
             let dir = case.dir.clone();
             tool(app, "save_as", json!({ "path": dir.join("plate.dwprt") }));
             tool(app, "make_assembly", json!({}));

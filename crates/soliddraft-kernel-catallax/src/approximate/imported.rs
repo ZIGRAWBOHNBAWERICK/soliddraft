@@ -566,7 +566,7 @@ fn checked_topology(
     for native in model.faces_of_body(body) {
         let key = &keys[&native];
         let id = this.faces[key];
-        let range = ranges.get(key.as_str()).ok_or_else(|| undrawn())?;
+        let range = ranges.get(key.as_str()).ok_or_else(undrawn)?;
         let triangles: Vec<_> = sample.triangles[(*range).clone()]
             .iter()
             .map(|triangle| triangle.vertices.map(|vertex| Vec3::from(sample.positions[vertex])))
@@ -612,7 +612,7 @@ fn checked_topology(
     let mut edges = Vec::new();
     for native in model.edges_of_body(body) {
         let key = entity_key(native.index());
-        let polyline = polylines.get(key.as_str()).ok_or_else(|| undrawn())?;
+        let polyline = polylines.get(key.as_str()).ok_or_else(undrawn)?;
         let points: Vec<_> = polyline.vertices.iter().map(|vertex| Vec3::from(sample.positions[*vertex])).collect();
         let length = points.windows(2).map(|points| points[0].distance(points[1])).sum();
         let edge = model.edge(native);

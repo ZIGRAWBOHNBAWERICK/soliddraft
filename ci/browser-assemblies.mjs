@@ -367,7 +367,7 @@ async function chosenAssembly(v, saved, files, placed) {
 // shaft on its hinge.
 const BEARING = '7';
 // The note shows a refusal as its code, then its message.
-const REFUSAL = 'invalid: a universal joint locks with its shafts at right angles; set the shafts at another angle';
+const REFUSAL = 'a universal joint locks with its shafts at right angles; set the shafts at another angle';
 
 // Types `degrees` into the placement field `name` of the selected component, and Enter.
 async function placementField(v, name, degrees) {

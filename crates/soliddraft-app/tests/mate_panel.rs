@@ -332,7 +332,9 @@ fn pick_drive_update_and_refuse_in_the_window() {
     let revision = session(&h).doc.revision();
     button(&mut h, "Add mate");
     settle(&mut h);
-    assert!(h.state().state.assembly.mate.error.as_ref().unwrap().contains("over_constrained"));
+    let refused = |h: &App<'_>| h.state().state.assembly.mate.conflict.as_ref().map(|c| c.code);
+    assert_eq!(refused(&h), Some(soliddraft_assembly::RefusalCode::OverConstrained));
+    assert!(!h.state().state.assembly.mate.error.as_ref().unwrap().contains('_'), "the panel shows no code");
     assert_eq!(session(&h).doc.revision(), revision);
     assert_eq!(drawn_z(&h), 15.0);
     snapshot(&mut h, "2-refused");
@@ -501,7 +503,8 @@ fn pick_coincident_update_and_refuse_in_the_window() {
     button(&mut h, "Add mate");
     settle(&mut h);
     let error = h.state().state.assembly.mate.error.clone().unwrap_or_default();
-    assert!(error.contains("over_constrained"), "{error}");
+    let refused = h.state().state.assembly.mate.conflict.as_ref().map(|c| c.code);
+    assert_eq!(refused, Some(soliddraft_assembly::RefusalCode::OverConstrained), "{error}");
     assert_eq!(accepted(&mut h), before);
     assert_eq!(drawn(&h, 1), [10.0, 10.0, 14.0]);
     assert_eq!(shown(&h, 0), a14);

@@ -176,7 +176,11 @@ impl PartHost {
         let (depth, active, ids) = (self.doc.undo_depth(), self.doc.active_body, self.doc.model().ids_given());
         let saved = self.run.clone();
         let had: Vec<(FeatureId, String)> = self.doc.features.iter().map(|f| (f.id, f.name.clone())).collect();
-        let edited = edited.and_then(|name| feature_by_name(&self.doc, &name).ok());
+        let edited = match called.0.as_str() {
+            // The part has one, so the command names none.
+            "parting_plane" => self.doc.model().parting().map(|(id, _)| u64::from(id.0)),
+            _ => edited.and_then(|name| feature_by_name(&self.doc, &name).ok()),
+        };
         let ran = command.run(&mut self.doc, &mut self.run).map_err(|e| plainly(&e)).and_then(|()| {
             let own = self.run.made[saved.made.len()..].iter().copied().chain(edited);
             match own.filter(|id| !self.before.contains(id)).find(|id| self.doc.feature(*id).is_some_and(broken)) {

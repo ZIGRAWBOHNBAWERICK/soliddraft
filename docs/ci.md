@@ -238,7 +238,7 @@ The running selector and its map are the candidate policy; `--head` names the tr
 |---|---|---|
 | `ci/browser-journal.js` | `web` | Browser journal check in the web job |
 | `ci/browser-kernel-worker.js` | `web` | Browser kernel worker check in the web job |
-| `ci/check-web-size.py` | `web` | Builds the browser application in the web job, reports each WebAssembly module's size and the build's peak memory in the job summary, and fails above 185 MB of WebAssembly, while the runner still has room to process it |
+| `ci/check-web-size.py` | `web` | Builds the browser application in the web job and reports each WebAssembly module's size and the build's peak memory in the job summary. It fails before the build starts when the module cargo linked is over 198 MB, and after it when the written modules are over 185 MB, both while the runner still has room to process them |
 | `ci/test_web_size.py` | none | The size limit, in lint |
 | `ci/browser-edit-off-thread.js`, `ci/check-edit-off-thread-trace.py` | `web` | Detect main-thread bracket builds with a runner-scaled budget. For both edits, Undo and Redo, the trace check bounds the page thread's CPU time, and its own time with 15% headroom. Own time is elapsed time less the time the thread was preempted, which the check records from the kernel's context switches. |
 | `ci/browser-part-check.js` | `web` | Browser Inspect > Check in the web job |

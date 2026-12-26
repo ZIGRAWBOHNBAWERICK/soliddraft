@@ -85,11 +85,6 @@ impl Cage {
             for i in 0..u.len() - 1 {
                 for j in 0..v.len() - 1 {
                     let cell = [grid[i][j], grid[i + 1][j], grid[i + 1][j + 1], grid[i][j + 1]];
-                    for side in 0..4 {
-                        if cage.points[cell[side] as usize] == cage.points[cell[(side + 1) % 4] as usize] {
-                            return Err(Refusal::edit("That edge is too short for a loop there."));
-                        }
-                    }
                     // The part at the face's first point keeps its id.
                     if (i, j) == (0, 0) {
                         cage.faces[face] = cell;

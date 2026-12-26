@@ -163,14 +163,11 @@ fn three_way_joint_by_pulling_out_of_a_cube() {
 fn grip_and_pod_from_divided_boxes() {
     for (name, divisions) in [("grip", [2, 2, 6]), ("pod", [4, 2, 2])] {
         let wanted = wanted(name);
-        let mut cage = Cage::box_cage(point("100", "50", "50"), divisions).unwrap();
-        for axis in [Axis::Y, Axis::Z] {
-            // The pod keeps both mirrors while it is shaped; the grip leans, so none.
-            if name == "pod" {
-                cage = cage.apply(&Edit::Mirror { axis, on: true }).unwrap();
-            }
-        }
-        same_shape(&placed(cage, &wanted), &wanted);
+        let cage = Cage::box_cage(point("100", "50", "50"), divisions).unwrap();
+        let cage = placed(cage, &wanted);
+        same_shape(&cage, &wanted);
+        // Both are the same on the two sides of y = 0, so the mirror can be kept from here.
+        cage.apply(&Edit::Mirror { axis: Axis::Y, on: true }).unwrap();
     }
 }
 
@@ -182,10 +179,12 @@ fn ring_has_four_faces_at_every_point_and_all_three_mirrors() {
         cage = cage.apply(&Edit::Mirror { axis, on: true }).unwrap();
     }
     let edge = [cage.point_ids()[0], cage.point_ids()[1]];
-    // Across the width: the loop goes all round the ring, and so does its image in z.
+    // Across the bottom of the section: the loop goes all round the ring, and so does its
+    // image in z across the top.
     let cage = cage.apply(&Edit::AddLoop { edge, at: num("0.25") }).unwrap();
-    assert_eq!(cage.points().len(), 48 + 4 * 8);
-    assert_eq!(cage.edge_loop([edge[0], 49]).len(), 2 * (3 + 4 + 1));
+    assert_eq!(cage.points().len(), 48 + 2 * 8);
+    // The loop across the loops now goes round a section with one more step on each.
+    assert_eq!(cage.edge_loop([edge[0], 49]).len(), 2 * (3 + 1));
 }
 
 #[test]

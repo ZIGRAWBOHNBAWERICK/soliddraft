@@ -61,7 +61,7 @@ impl Num {
     /// or over ten million.
     pub fn round(value: f64) -> Option<Num> {
         let steps = (value * 1000.0).round();
-        if !(steps.abs() <= (LIMIT / STEP as i64) as f64) {
+        if !steps.is_finite() || steps.abs() > (LIMIT / STEP as i64) as f64 {
             return None;
         }
         Num::from_units(steps as i64 * STEP as i64)

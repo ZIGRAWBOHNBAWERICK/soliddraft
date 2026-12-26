@@ -468,6 +468,7 @@ impl SolidDraftApp {
                     Ok(l) => self.state.note(format!("Undid {l}"), NoteKind::Info),
                     Err(e) => self.state.note(e, NoteKind::Error),
                 }
+                crate::picks::release(&mut self.state);
                 self.sync_sketch_session();
             }
             AppAction::Redo => {
@@ -485,6 +486,7 @@ impl SolidDraftApp {
                     Ok(l) => self.state.note(format!("Redid {l}"), NoteKind::Info),
                     Err(e) => self.state.note(e, NoteKind::Error),
                 }
+                crate::picks::release(&mut self.state);
                 self.sync_sketch_session();
             }
             AppAction::StartSketch => {
@@ -618,7 +620,10 @@ impl SolidDraftApp {
             },
             AppAction::Dimension(action) => self.state.dimension(action),
             AppAction::Select(sel) => self.select(ctx, sel),
-            AppAction::MeasureEntity => self.state.measure.open = !self.state.measure.open,
+            AppAction::MeasureEntity => {
+                self.state.measure.open = !self.state.measure.open;
+                self.state.measure.release_picks();
+            }
             AppAction::ShowManufacturingInformation => {
                 self.state.show_pane(crate::panels::Pane::Pmi);
                 self.state.pmi.open = crate::pmi::panel::pane_open(&self.state);

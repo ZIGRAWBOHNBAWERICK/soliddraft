@@ -688,7 +688,8 @@ fn prove(
                     Err(error) => log::warn!("no GPU preview of request {request}: {error}"),
                 }
             }
-            if failure.is_none() && wanted(request, newest, protected) {
+            // A part with a failed feature is shown as well, without that feature.
+            if wanted(request, newest, protected) {
                 match ready_display(&model, level, curved_surfaces) {
                     Ok(view) => display = view.map(Arc::new),
                     Err(error) => display_error = Some(error),
@@ -704,9 +705,7 @@ fn prove(
         // A built part is always drawn: when its checked display fails, its preview stays,
         // and the reason goes to the log only.
         let mut checked = true;
-        if failure.is_none()
-            && let Some(error) = &display_error
-        {
+        if let Some(error) = &display_error {
             let kept = preview.or_else(|| match ready_fallback(&model, level, curved_surfaces) {
                 Ok(view) => view.map(Arc::new),
                 Err(fallback) => {

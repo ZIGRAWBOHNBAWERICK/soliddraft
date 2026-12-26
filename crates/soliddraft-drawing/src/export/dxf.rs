@@ -218,7 +218,7 @@ fn measurement_scale(r: &crate::display::DimensionRecord) -> Option<f64> {
     if r.format.dim_type != DimType::True && !r.spans_break {
         return Some(r.measurement_scale);
     }
-    (distance > 1e-9).then(|| r.value / distance)
+    (distance > 1e-9).then_some(r.value / distance)
 }
 
 fn raw_measurement(geometry: DimensionGeometry) -> f64 {

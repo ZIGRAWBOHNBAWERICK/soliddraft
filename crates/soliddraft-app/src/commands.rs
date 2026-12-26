@@ -523,7 +523,7 @@ impl CommandSpec {
         self
     }
 
-    fn key(mut self, scope: Scope, modifiers: Modifiers, key: Key) -> Self {
+    pub(crate) fn key(mut self, scope: Scope, modifiers: Modifiers, key: Key) -> Self {
         let while_typing = modifiers.command || modifiers.ctrl;
         self.keys.push(Shortcut { scope, modifiers, key, while_typing });
         self
@@ -3075,6 +3075,7 @@ fn registry() -> Vec<CommandSpec> {
     .chain(crate::script::registry::commands())
     .chain(crate::part_ops::registry::commands())
     .chain(crate::assembly_cuts::registry::commands())
+    .chain(crate::timeline::registry::commands())
     // Last, so its tile does not fold away one that was there before.
     .chain(crate::generators::registry::commands())
     .collect()

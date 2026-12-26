@@ -291,7 +291,7 @@ fn timeline(session: &mut AssemblySession, input: &Value) -> Result<Value, Strin
             return Ok(json!({ "moments": moments }));
         }
         "end_view" => doc.end_pose(),
-        other => return Err(format!("the action is show, set, at, view or end_view, not {other}")),
+        other => return Err(format!("the action is show, set, at, view, clashes or end_view, not {other}")),
     }
     let timeline = doc.timeline();
     let tracks: Vec<Value> = timeline
@@ -337,6 +337,11 @@ fn text<'a>(input: &'a Value, key: &str) -> Result<&'a str, String> {
 pub(crate) fn run(state: &mut AppState, name: &str, input: &Value) -> Option<Result<Value, String>> {
     if name == "assembly_drag" {
         return Some(drag(state, input).map(|_| json!({"assembly": summary(state), "pending": state.assembly.session.as_ref().is_some_and(|s| s.doc.drag_pending()), "motion": state.assembly.session.as_ref().and_then(|s| s.doc.drag_report())})));
+    }
+
+    // What clashes is the interference tools' to say.
+    if name == "assembly_timeline" && input["action"] == "clashes" {
+        return None;
     }
 
     if name == "assembly_physical_dynamics" {

@@ -36,7 +36,7 @@ use glam::{DMat3, DQuat, DVec3};
 use num_bigint::BigInt;
 use num_rational::BigRational;
 use num_traits::{Signed, ToPrimitive, Zero};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use soliddraft_kernel_api::ExactRational;
 
 use crate::mates::bodies::Ties;
@@ -433,12 +433,12 @@ impl Constraint {
 }
 
 /// A motion a component keeps.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FreeMotion {
     /// The component: the root's own, or for a nested part the step that places it.
     pub component: ComponentId,
     /// The nested part's path from the root; absent for the root's own components.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<OccurrencePath>,
     /// The motion: `translate_x`, `spin_z` and so on.
     pub motion: String,

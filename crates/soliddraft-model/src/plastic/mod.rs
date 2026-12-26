@@ -22,7 +22,7 @@ use soliddraft_sketch::P2;
 use crate::feature::{FeatureId, SketchPlane};
 use crate::reference::FaceRef;
 
-pub use check::{AT_ANGLE, CheckedFace, DraftCheck, Verdict};
+pub use check::{AT_ANGLE, CheckedFace, DraftCheck, NOT_CHECKED, Verdict};
 
 /// The draft a new parting plane starts with, in degrees.
 pub const START_DRAFT: f64 = 1.0;
@@ -32,6 +32,21 @@ pub const START_WALL: f64 = 2.0;
 pub const START_RIB_SHARE: f64 = 60.0;
 /// The gap a new lip or snap hook leaves to the other part, in millimetres.
 pub const START_CLEARANCE: f64 = 0.1;
+
+/// The commands these tools brought, as a part's script names them.
+pub const COMMANDS: [&str; 6] = ["parting_plane", "rib", "boss", "lip", "snap_hook", "draft_check"];
+
+/// Whether a part file's `key` holds a name that came with these tools. Every kind of name a
+/// file writes down is here, so a file that uses one is known wherever it stands in it.
+pub(crate) fn is_new_name(key: &str, name: &str) -> bool {
+    match key {
+        "type" => ["parting", "rib", "boss", "lip", "snap"].contains(&name),
+        "kind" => name == "plastic",
+        "parameter" => crate::params::WITH_PLASTIC.iter().any(|parameter| parameter.key() == name),
+        "op" => COMMANDS.contains(&name),
+        _ => false,
+    }
+}
 
 fn is_zero(v: &f64) -> bool {
     *v == 0.0
@@ -94,8 +109,9 @@ impl PartingFeature {
         draft_problem(self.draft_deg)
     }
 
-    /// `base`, the plane it is taken from, turned by the two tilts about its origin.
-    pub(crate) fn tilted(&self, base: Plane) -> Plane {
+    /// `base`, the plane it is taken from, turned by the two tilts about its origin, to within
+    /// 1e-12 so that what stands on it has short exact numbers.
+    pub fn tilted(&self, base: Plane) -> Plane {
         if self.tilt_x_deg == 0.0 && self.tilt_y_deg == 0.0 {
             return base;
         }
@@ -106,7 +122,7 @@ impl PartingFeature {
         let (x, z) = (x * cy - z * sy, x * sy + z * cy);
         let z = z.normalized().unwrap_or(base.normal);
         let x = (x - z * x.dot(z)).normalized().unwrap_or(base.x_dir);
-        Plane { origin: base.origin, normal: z, x_dir: x }
+        Plane { origin: base.origin, normal: z, x_dir: x }.settled()
     }
 }
 
@@ -393,7 +409,7 @@ impl SnapFeature {
     }
 
     /// Why hooks of this draft cannot be built, for people, or `None`.
-    fn draft_fits(&self, draft: f64) -> Option<String> {
+    pub fn draft_fits(&self, draft: f64) -> Option<String> {
         if self.lead_deg <= draft + 1.0 {
             return Some("The lead-in slope must be steeper than the draft.".into());
         }
@@ -493,11 +509,11 @@ mod tests {
         parting.tilt_x_deg = 30.0;
         let tilted = parting.tilted(Plane::XY);
         assert!(tilted.is_well_formed());
-        assert!(tilted.normal.distance(Vec3::new(0.0, -0.5, 0.75f64.sqrt())) < 1e-12, "{tilted:?}");
+        assert!(tilted.normal.distance(Vec3::new(0.0, -0.5, 0.75f64.sqrt())) < 3e-12, "{tilted:?}");
         parting.tilt_y_deg = 20.0;
         let twice = parting.tilted(Plane::XY);
         assert!(twice.is_well_formed());
-        assert!((twice.normal.dot(tilted.normal) - 20f64.to_radians().cos()).abs() < 1e-12);
+        assert!((twice.normal.dot(tilted.normal) - 20f64.to_radians().cos()).abs() < 3e-12);
     }
 
     #[test]

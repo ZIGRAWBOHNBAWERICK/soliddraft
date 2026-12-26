@@ -404,6 +404,41 @@ pub struct FaceSupport {
     pub offset: f64,
 }
 
+/// Where a profile goes from its plane: onto a face parallel to it, and then along the normal,
+/// across the plane and round.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProfilePlace {
+    /// A planar face parallel to the plane, which the profile is moved straight onto.
+    pub face: Option<(BodyId, FaceId)>,
+    /// How far on from there, along the plane's normal, in millimetres.
+    pub offset: f64,
+    /// Where the profile's origin goes, in the plane's coordinates.
+    pub at: Point2,
+    /// The turn about that point: the cosine and the sine of half the angle, counter-clockwise
+    /// about the normal, both of them times any one number. Decimals here are an exact turn.
+    pub turn: (f64, f64),
+}
+
+impl Default for ProfilePlace {
+    fn default() -> Self {
+        ProfilePlace { face: None, offset: 0.0, at: Point2::new(0.0, 0.0), turn: (1.0, 0.0) }
+    }
+}
+
+impl ProfilePlace {
+    /// The profile's plane there, in doubles, with the face `onto` millimetres from the plane.
+    pub fn plane(&self, plane: &Plane, onto: f64) -> Plane {
+        let (w, z) = self.turn;
+        let square = w * w + z * z;
+        let (c, s) = ((w * w - z * z) / square, 2.0 * w * z / square);
+        Plane {
+            origin: plane.to_world(self.at) + plane.normal * (onto + self.offset),
+            normal: plane.normal,
+            x_dir: plane.x_dir * c + plane.y_dir() * s,
+        }
+    }
+}
+
 /// Parameters of a revolution of a profile body about an axis.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Revolve {
@@ -1145,6 +1180,25 @@ pub struct Topology {
 }
 
 impl Topology {
+    /// How many groups of faces there are that no edge joins to another.
+    pub fn face_groups(&self) -> usize {
+        fn first(group: &[usize], mut i: usize) -> usize {
+            while group[i] != i {
+                i = group[i];
+            }
+            i
+        }
+        let mut group: Vec<usize> = (0..self.faces.len()).collect();
+        let mut owner = std::collections::BTreeMap::new();
+        for (i, face) in self.faces.iter().enumerate() {
+            for edge in &face.edges {
+                let (a, b) = (first(&group, i), first(&group, *owner.entry(*edge).or_insert(i)));
+                group[a] = b;
+            }
+        }
+        (0..group.len()).filter(|i| group[*i] == *i).count()
+    }
+
     /// The face with this id.
     pub fn face(&self, id: FaceId) -> Option<&FaceInfo> {
         self.faces.iter().find(|f| f.id == id)
@@ -1390,6 +1444,10 @@ pub struct OpResult {
 pub const AFTER_APPROXIMATE_BODY: &str = "This body is approximate: an earlier feature built it within a tolerance, \
      and only a through hole can follow that feature so far. Add this feature before it in the history.";
 
+/// The reason a backend gives, as [`KernelError::Unsupported`], when an operation would leave
+/// no material at all.
+pub const NOTHING_LEFT: &str = "this would leave nothing of the part";
+
 /// Unfinished work reads as that and no more, in every place that shows an error.
 fn refusal(kind: &str, why: &str) -> String {
     let unfinished = why == "Coming soon" || why.ends_with(" is coming soon.");
@@ -1547,6 +1605,21 @@ pub trait Kernel: Send + Sync {
     /// The default draws it on `profile.plane` as given.
     fn create_profile_on_face(&self, tag: &OpTag, profile: &Profile, _support: FaceSupport) -> KernelResult<OpResult> {
         self.create_body_from_profile(tag, profile)
+    }
+
+    /// A profile moved off its plane to a [`ProfilePlace`]. A backend with exact numbers moves
+    /// it exactly, so what is drawn on one plane and stands at different heights stays in line,
+    /// and what stands on a face meets it without a gap. The default moves it in doubles.
+    fn create_profile_moved(&self, tag: &OpTag, profile: &Profile, to: &ProfilePlace) -> KernelResult<OpResult> {
+        let onto = match to.face {
+            Some((body, face)) => {
+                let topology = self.topology(body)?;
+                let on = topology.face(face).ok_or(KernelError::UnknownFace { body, face })?.centroid;
+                (on - profile.plane.origin).dot(profile.plane.normal)
+            }
+            None => 0.0,
+        };
+        self.create_body_from_profile(tag, &Profile { plane: to.plane(&profile.plane, onto), ..profile.clone() })
     }
 
     /// Signed distance along the sketch normal, with sharp side intersections.
@@ -2113,6 +2186,18 @@ pub trait Kernel: Send + Sync {
         let topology = self.topology(body)?;
         let mesh = self.rendering(body, &TessellationParams::default())?;
         Ok(slopes::of_display(&topology, &mesh, pull))
+    }
+
+    /// How many separate pieces of material a body has. The default counts the groups of faces
+    /// that edges join, so it counts a closed cavity too.
+    fn pieces(&self, body: BodyId) -> KernelResult<usize> {
+        Ok(self.topology(body)?.face_groups())
+    }
+
+    /// How far each separate piece of an exact body reaches along `direction`: the least and
+    /// greatest `direction . p` over its points, read from its surfaces and edge curves.
+    fn piece_spans(&self, _body: BodyId, _direction: Vec3) -> KernelResult<Vec<(f64, f64)>> {
+        Err(KernelError::Unsupported("Coming soon".into()))
     }
 
     /// [`topology`](Self::topology) with the backend's proven centroids, boxes, edge

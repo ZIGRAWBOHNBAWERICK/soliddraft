@@ -481,25 +481,33 @@ fn references(doc: &soliddraft_model::Document) -> Value {
                                 })
                         }),
                     }),
-                    FeatureKind::ReferencePlane(source) => {
+                    FeatureKind::ReferencePlane(source)
+                    | FeatureKind::Parting(soliddraft_model::plastic::PartingFeature { plane: source, .. }) => {
+                        // A parting plane turns about its origin on the plane it is taken from.
+                        let turned = |p: soliddraft_kernel_api::Plane| match &f.kind {
+                            FeatureKind::Parting(parting) => parting.tilted(p),
+                            _ => p,
+                        };
+                        let tilts =
+                            matches!(&f.kind, FeatureKind::Parting(p) if (p.tilt_x_deg, p.tilt_y_deg) != (0.0, 0.0));
                         doc.reference_plane(f.id).is_some_and(|plane| match source {
                             SketchPlane::Datum { datum, offset } => {
                                 let p = datum.plane();
-                                plane == p.with_origin(p.origin + p.normal * *offset)
+                                plane == turned(p.with_origin(p.origin + p.normal * *offset))
                             }
                             SketchPlane::Feature { feature, offset } => doc
                                 .reference_plane(*feature)
-                                .is_some_and(|p| plane == p.with_origin(p.origin + p.normal * *offset)),
-                            SketchPlane::Context { context, offset } => {
-                                context.plane().is_ok_and(|p| plane == p.with_origin(p.origin + p.normal * *offset))
-                            }
+                                .is_some_and(|p| plane == turned(p.with_origin(p.origin + p.normal * *offset))),
+                            SketchPlane::Context { context, offset } => context
+                                .plane()
+                                .is_ok_and(|p| plane == turned(p.with_origin(p.origin + p.normal * *offset))),
                             SketchPlane::Face { .. } | SketchPlane::FaceOffset { .. } => carriers.iter().all(|set| {
                                 !set.is_empty()
                                     && set.iter().all(|face| {
-                                        face.normal == Some(plane.normal)
-                                            && ((plane.origin - face.centroid).dot(plane.normal) - source.offset())
-                                                .abs()
-                                                <= 1e-6
+                                        face.normal.is_some_and(|normal| {
+                                            let off = (plane.origin - face.centroid).dot(normal);
+                                            (tilts || normal == plane.normal) && (off - source.offset()).abs() <= 1e-6
+                                        })
                                     })
                             }),
                         })

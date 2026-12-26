@@ -39,17 +39,6 @@ impl FaceSlope {
     pub fn smallest(&self) -> f64 {
         if self.least <= 0.0 && self.most >= 0.0 { 0.0 } else { self.least.abs().min(self.most.abs()) }
     }
-
-    /// Whether the face looks along the pull rather than against it. None when it turns.
-    pub fn along(&self) -> Option<bool> {
-        if self.least > 0.0 {
-            Some(true)
-        } else if self.most < 0.0 {
-            Some(false)
-        } else {
-            None
-        }
-    }
 }
 
 /// The slopes read from a display: a planar face from its stated normal, the others from
@@ -80,10 +69,9 @@ mod tests {
     fn a_face_that_turns_past_the_pull_has_no_slope() {
         let face = FaceId::from_raw(1);
         let turning = FaceSlope::of(face, [-0.5, 0.2], true).unwrap();
-        assert_eq!((turning.smallest(), turning.along()), (0.0, None));
+        assert_eq!(turning.smallest(), 0.0);
         let leaning = FaceSlope::of(face, [-0.5, -(1f64.to_radians().sin())], true).unwrap();
         assert!((leaning.smallest() - 1.0).abs() < 1e-12);
-        assert_eq!(leaning.along(), Some(false));
         assert_eq!(FaceSlope::of(face, [], true), None);
     }
 }

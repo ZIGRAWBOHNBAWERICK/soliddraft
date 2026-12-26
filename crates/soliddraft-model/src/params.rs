@@ -110,6 +110,22 @@ pub enum Parameter {
     LeadIn,
 }
 
+/// The parameters that came with the plastic part tools.
+pub(crate) const WITH_PLASTIC: [Parameter; 12] = [
+    Parameter::Taper,
+    Parameter::Draft,
+    Parameter::Wall,
+    Parameter::TiltX,
+    Parameter::TiltY,
+    Parameter::WallShare,
+    Parameter::HoleDiameter,
+    Parameter::HoleDepth,
+    Parameter::Inset,
+    Parameter::Clearance,
+    Parameter::Catch,
+    Parameter::LeadIn,
+];
+
 impl Parameter {
     /// The label people read, also the last part of the parameter's default name.
     pub fn label(self) -> &'static str {

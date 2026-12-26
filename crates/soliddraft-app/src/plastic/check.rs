@@ -174,13 +174,7 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
                         }
                     }
                 });
-                ui.label(
-                    egui::RichText::new(
-                        "It reads how far each face leans. It does not look for places the mould cannot reach.",
-                    )
-                    .size(11.0)
-                    .color(theme::muted()),
-                );
+                ui.label(egui::RichText::new(soliddraft_model::plastic::NOT_CHECKED).size(11.0).color(theme::muted()));
             }
         }
     });

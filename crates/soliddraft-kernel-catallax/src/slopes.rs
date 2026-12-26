@@ -3,8 +3,11 @@
 //!
 //! A plane, and a cylinder or cone about the pull, lean the same all over, so their
 //! definition answers alone. On the other analytic surfaces the normal is worked out from
-//! the definition at every corner of the face's display, which lie on the surface. A spline
-//! face is read from its facets and says so.
+//! the definition at any point. Such a face leans least on its boundary: between its edges
+//! the lean turns only where the face is square to the pull, and passes through nothing
+//! where it looks from one side to the other. So the edges are read along their curves with
+//! their turning points, and the display only shows whether a face looks both ways. A face
+//! with a fitted edge, or on a spline surface, says that its slope is an estimate.
 
 use catallax_shapes::{Surface, Vector3};
 use catallax_topology::Sense;
@@ -21,8 +24,9 @@ const PARALLEL: f64 = 1e-12;
 enum Lean {
     /// The same all over the surface.
     Even(f64),
-    /// By the point.
-    At(Box<dyn Fn(Vec3) -> Option<f64>>),
+    /// By the point. A surface made of straight lines turns only from line to line, and
+    /// every line reaches an edge, so its edges answer alone.
+    At { sine: Box<dyn Fn(Vec3) -> Option<f64>>, straight: bool },
     /// Only the display answers.
     Display,
 }
@@ -40,7 +44,8 @@ fn lean(surface: &Surface, sense: Sense, pull: Vec3) -> Result<Lean, catallax_nu
         let d = p - origin;
         (d - axis * d.dot(axis)).normalized()
     };
-    let at = |f: Box<dyn Fn(Vec3) -> Option<f64>>| Ok(Lean::At(f));
+    let straight = matches!(surface, Surface::Cylinder(_) | Surface::Cone(_) | Surface::EllipticCylinder(_));
+    let at = |sine: Box<dyn Fn(Vec3) -> Option<f64>>| Ok(Lean::At { sine, straight });
     match surface {
         Surface::Plane(_) => {
             let normal = outward_plane(surface, sense)?.1;
@@ -126,17 +131,35 @@ pub(super) fn face_slopes(kernel: &CatallaxKernel, body: BodyId, pull: Vec3) -> 
     if varying.is_empty() {
         return Ok(out);
     }
-    let rendering = solid.rendering()?;
-    let mesh = match rendering.as_ref() {
-        OperationResult::Proven(answer) => &answer.value.geometry,
-        OperationResult::Bounded(answer) => &answer.value().geometry,
-        OperationResult::Refused(refusal) => return Err(crate::query_error("face_slopes", refusal.clone())),
+    let rendering = varying
+        .iter()
+        .any(|(_, _, lean, _)| !matches!(lean, Lean::At { straight: true, .. }))
+        .then(|| solid.rendering())
+        .transpose()?;
+    let mesh = match rendering.as_deref() {
+        None => None,
+        Some(OperationResult::Proven(answer)) => Some(&answer.value.geometry),
+        Some(OperationResult::Bounded(answer)) => Some(&answer.value().geometry),
+        Some(OperationResult::Refused(refusal)) => return Err(crate::query_error("face_slopes", refusal.clone())),
     };
     for (cat, id, lean, sign) in varying {
-        let facets =
-            mesh.triangles.iter().filter(|t| t.face == cat).map(|t| t.vertices.map(|v| Vec3::from(mesh.positions[v])));
+        let facets = mesh.into_iter().flat_map(|mesh| {
+            let own = mesh.triangles.iter().filter(move |t| t.face == cat);
+            own.map(|t| t.vertices.map(|v| Vec3::from(mesh.positions[v])))
+        });
         out.extend(match lean {
-            Lean::At(sine) => FaceSlope::of(id, facets.flatten().filter_map(|p| Some(sine(p)? * sign)), true),
+            Lean::At { sine, straight } => {
+                let sine = |p: Vec3| sine(p).map_or(f64::NAN, |s| s * sign);
+                let edges = crate::drawing_queries::face_drawing_loops(solid.as_ref(), body, id)?;
+                let mut sines: Vec<f64> = Vec::new();
+                for edge in edges.iter().flatten() {
+                    sines.extend(edge.curve.range(sine).into_iter().flat_map(|(least, most)| [least, most]));
+                }
+                if !straight {
+                    sines.extend(facets.flatten().map(sine));
+                }
+                FaceSlope::of(id, sines, edges.iter().flatten().all(|edge| !edge.approximate))
+            }
             // Facets are wound to look out of the body.
             _ => {
                 let sines = facets.filter_map(|[a, b, c]| Some((b - a).cross(c - a).normalized()?.dot(pull)));

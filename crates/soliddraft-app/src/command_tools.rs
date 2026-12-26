@@ -5484,7 +5484,11 @@ fn chamfer_size(distance: f64, other: Option<f64>) -> String {
 fn pattern_source(doc: &Document, source: Option<&str>) -> Result<Option<soliddraft_model::FeatureId>, String> {
     let Some(source) = source.filter(|name| !name.eq_ignore_ascii_case("body")) else { return Ok(None) };
     let id = feature_by_name(doc, source)?;
-    if !doc.feature(id).is_some_and(|f| f.kind.to_model().can_pattern_feature()) {
+    let kind = doc.feature(id).map(|f| &f.kind);
+    if matches!(kind, Some(FeatureKind::Plastic(_))) {
+        return Err("Coming soon".into());
+    }
+    if !kind.is_some_and(|kind| kind.to_model().can_pattern_feature()) {
         return Err("Select a boss, cut, hole or local face feature to pattern".into());
     }
     Ok(Some(soliddraft_model::FeatureId(id as u32)))

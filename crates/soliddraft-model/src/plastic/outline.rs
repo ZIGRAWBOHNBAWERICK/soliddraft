@@ -122,6 +122,42 @@ impl Side {
         }
     }
 
+    /// Whether a point lies on it, ends included.
+    fn holds(&self, p: Point2) -> bool {
+        let (from, to) = self.ends();
+        if gap(p, from) <= JOINED || gap(p, to) <= JOINED {
+            return true;
+        }
+        match *self {
+            Side::Line { .. } => {
+                let (d, l) = (self.heading(from), gap(from, to));
+                let reach = dot(minus(p, from), d);
+                cross(d, minus(p, from)).abs() <= JOINED && (0.0..=l).contains(&reach)
+            }
+            Side::Arc { centre, turn, .. } => {
+                (gap(p, centre) - gap(from, centre)).abs() <= JOINED
+                    && Side::Arc { centre, from, to: p, turn }.sweep() <= self.sweep()
+            }
+        }
+    }
+
+    /// How far it turns round `p`, in radians, counter-clockwise positive.
+    fn winding(&self, p: Point2) -> f64 {
+        let (from, to) = self.ends();
+        let (a, b) = (minus(from, p), minus(to, p));
+        let chord = cross(a, b).atan2(dot(a, b));
+        match *self {
+            // Seen from a point of its chord, an arc takes a half turn its own way.
+            Side::Arc { turn, .. } if cross(a, b) == 0.0 && dot(a, b) < 0.0 => turn * std::f64::consts::PI,
+            Side::Line { .. } => chord,
+            // Between an arc and its chord the arc goes round the other way.
+            Side::Arc { centre, turn, .. } => {
+                let between = gap(p, centre) < gap(from, centre) && turn * cross(minus(to, from), minus(p, from)) < 0.0;
+                chord + if between { turn * std::f64::consts::TAU } else { 0.0 }
+            }
+        }
+    }
+
     /// The angle an arc turns through.
     fn sweep(&self) -> f64 {
         match *self {
@@ -136,32 +172,46 @@ impl Side {
 
 /// Where two sides' curves cross, nearest `near`.
 fn crossing(a: &Side, b: &Side, near: Point2) -> Option<Point2> {
-    let nearest = |points: Vec<Point2>| points.into_iter().min_by(|p, q| gap(*p, near).total_cmp(&gap(*q, near)));
+    crossings(a, b).into_iter().min_by(|p, q| gap(*p, near).total_cmp(&gap(*q, near)))
+}
+
+/// Every point where two sides' curves cross, on past their ends. Curves that run along one
+/// another have none.
+fn crossings(a: &Side, b: &Side) -> Vec<Point2> {
     match (*a, *b) {
         (Side::Line { from: p, to: q }, Side::Line { from: r, to: s }) => {
             let (d, e) = (minus(q, p), minus(s, r));
             let turn = cross(d, e);
-            (turn.abs() > 1e-9 * length(d) * length(e)).then(|| along(p, d, cross(minus(r, p), e) / turn))
+            let one = (turn.abs() > 1e-9 * length(d) * length(e)).then(|| along(p, d, cross(minus(r, p), e) / turn));
+            one.into_iter().collect()
         }
         (Side::Line { from: p, to: q }, Side::Arc { centre, from, .. })
         | (Side::Arc { centre, from, .. }, Side::Line { from: p, to: q }) => {
             let (d, r) = (minus(q, p), gap(from, centre));
             let foot = along(p, d, dot(minus(centre, p), d) / dot(d, d));
             let half = (r * r - gap(foot, centre).powi(2)).max(0.0).sqrt() / length(d);
-            (gap(foot, centre) <= r + JOINED).then(|| nearest(vec![along(foot, d, half), along(foot, d, -half)]))?
+            if gap(foot, centre) <= r + JOINED { vec![along(foot, d, half), along(foot, d, -half)] } else { Vec::new() }
         }
         (Side::Arc { centre: p, from: a, .. }, Side::Arc { centre: q, from: b, .. }) => {
             let (r, s, d) = (gap(a, p), gap(b, q), gap(p, q));
             if d <= JOINED || d > r + s + JOINED || d < (r - s).abs() - JOINED {
-                return None;
+                return Vec::new();
             }
             let x = (d * d + r * r - s * s) / (2.0 * d);
             let h = (r * r - x * x).max(0.0).sqrt() / d;
             let foot = along(p, minus(q, p), x / d);
             let n = left(minus(q, p));
-            nearest(vec![along(foot, n, h), along(foot, n, -h)])
+            vec![along(foot, n, h), along(foot, n, -h)]
         }
     }
+}
+
+/// Whether two sides have a point in common, other than the `shared` corners.
+fn meet(a: &Side, b: &Side, shared: &[Point2]) -> bool {
+    let apart = |p: &Point2| shared.iter().all(|corner| gap(*p, *corner) > 10.0 * JOINED);
+    // Sides that run along one another meet at an end of one of them.
+    let ends = [a.ends().0, a.ends().1, b.ends().0, b.ends().1];
+    crossings(a, b).iter().chain(&ends).any(|p| apart(p) && a.holds(*p) && b.holds(*p))
 }
 
 /// The outline of a planar face in the coordinates of `plane`, counter-clockwise.
@@ -172,13 +222,61 @@ pub(super) enum Outline {
 }
 
 impl Outline {
-    /// The outer one of a face's loops. None when it holds a curve other than a line or a
-    /// circular arc.
-    pub(super) fn of(loops: &[Vec<Curve3>], plane: &Plane) -> Option<Outline> {
-        // The largest loop is the outer one, so a loop that cannot be read might be it.
+    /// A face's outline and the holes in it. None when one holds a curve other than a line
+    /// or a circular arc.
+    pub(super) fn of(loops: &[Vec<Curve3>], plane: &Plane) -> Option<(Outline, Vec<Outline>)> {
         let mut read: Vec<Outline> = loops.iter().map(|curves| Self::read(curves, plane)).collect::<Option<_>>()?;
         read.sort_by(|a, b| a.area().total_cmp(&b.area()));
-        read.pop()
+        Some((read.pop()?, read))
+    }
+
+    /// Its sides in order. A circle gives two halves.
+    fn sides(&self) -> Vec<Side> {
+        match self {
+            Outline::Sides(sides) => sides.clone(),
+            Outline::Circle { centre, radius } => {
+                let [a, b] = [-radius, *radius].map(|r| Point2::new(centre.u + r, centre.v));
+                [(a, b), (b, a)].map(|(from, to)| Side::Arc { centre: *centre, from, to, turn: 1.0 }).to_vec()
+            }
+        }
+    }
+
+    /// Whether the two outlines have a point in common.
+    fn crosses(&self, other: &Outline) -> bool {
+        let others = other.sides();
+        self.sides().iter().any(|a| others.iter().any(|b| meet(a, b, &[])))
+    }
+
+    /// Whether `other`, which does not cross it, lies inside.
+    fn surrounds(&self, other: &Outline) -> bool {
+        let Some(p) = other.sides().first().map(|side| side.ends().0) else { return false };
+        self.sides().iter().map(|side| side.winding(p)).sum::<f64>().abs() > std::f64::consts::PI
+    }
+
+    /// Whether this hole takes any of the band between two outlines, `inner` inside `outer`.
+    pub(super) fn takes_from(&self, outer: &Outline, inner: &Outline) -> bool {
+        self.crosses(outer)
+            || self.crosses(inner)
+            || self.surrounds(inner)
+            || outer.surrounds(self) && !inner.surrounds(self)
+    }
+
+    /// Whether no side meets another but at the corner they share.
+    fn is_simple(&self) -> bool {
+        let sides = self.sides();
+        let n = sides.len();
+        (0..n).all(|i| {
+            (i + 1..n).all(|j| {
+                let mut shared = Vec::new();
+                if j == i + 1 {
+                    shared.push(sides[i].ends().1);
+                }
+                if (j + 1) % n == i {
+                    shared.push(sides[j].ends().1);
+                }
+                !meet(&sides[i], &sides[j], &shared)
+            })
+        })
     }
 
     fn read(curves: &[Curve3], plane: &Plane) -> Option<Outline> {
@@ -270,7 +368,8 @@ impl Outline {
             (Side::Line { from, to }, Side::Line { from: a, to: b }) => dot(minus(*to, *from), minus(*b, *a)) > 0.0,
             _ => gap(new.ends().0, new.ends().1) > 0.0 && new.sweep() <= old.sweep() + 1e-6,
         });
-        sound.then_some(Outline::Sides(out))
+        // Where a face is narrow, its two edges moved in cross each other.
+        Some(Outline::Sides(out)).filter(|out| sound && out.is_simple())
     }
 
     /// The outline as a profile loop: counter-clockwise, or clockwise for a hole.
@@ -326,7 +425,13 @@ mod tests {
             arc([-44.0, 24.0], 6.0, 90.0),
             arc([-44.0, -24.0], 6.0, 180.0),
         ];
-        Outline::of(&[curves], &Plane::XY).unwrap()
+        Outline::of(&[curves], &Plane::XY).unwrap().0
+    }
+
+    fn polygon(corners: &[[f64; 2]]) -> Outline {
+        let n = corners.len();
+        let sides: Vec<_> = (0..n).map(|i| line(corners[i], corners[(i + 1) % n])).collect();
+        Outline::of(&[sides], &Plane::XY).unwrap().0
     }
 
     fn rounded(l: f64, w: f64, r: f64) -> f64 {
@@ -350,13 +455,51 @@ mod tests {
     fn a_circle_and_an_l_shape_move_in() {
         let round = vec![Curve3::Circle { center: Vec3::ZERO, normal: Vec3::Z, radius: 40.0 }];
         assert_eq!(
-            Outline::of(&[round], &Plane::XY).unwrap().inset(2.1),
+            Outline::of(&[round], &Plane::XY).unwrap().0.inset(2.1),
             Some(Outline::Circle { centre: Point2::new(0.0, 0.0), radius: 37.9 })
         );
         let corners = [[0.0, 0.0], [20.0, 0.0], [20.0, 10.0], [10.0, 10.0], [10.0, 20.0], [0.0, 20.0]];
-        let l: Vec<_> = (0..6).map(|i| line(corners[i], corners[(i + 1) % 6])).collect();
-        let inside = Outline::of(&[l], &Plane::XY).unwrap().inset(1.0).unwrap();
+        let inside = polygon(&corners).inset(1.0).unwrap();
         // 18 x 8 along the bottom and 8 x 10 above it.
         assert!((inside.area() - 2.0 * (18.0 * 8.0 + 8.0 * 10.0)).abs() < 1e-9, "{inside:?}");
+    }
+
+    #[test]
+    fn two_pads_on_a_narrow_neck_move_in_only_as_far_as_the_neck_allows() {
+        // Two 20 mm pads joined by a neck 6 mm wide.
+        let pads = polygon(&[
+            [-20.0, -10.0],
+            [-5.0, -10.0],
+            [-5.0, -3.0],
+            [5.0, -3.0],
+            [5.0, -10.0],
+            [20.0, -10.0],
+            [20.0, 10.0],
+            [5.0, 10.0],
+            [5.0, 3.0],
+            [-5.0, 3.0],
+            [-5.0, 10.0],
+            [-20.0, 10.0],
+        ]);
+        assert!(pads.inset(2.9).is_some());
+        assert_eq!((pads.inset(3.0), pads.inset(3.1), pads.inset(3.5)), (None, None, None));
+    }
+
+    #[test]
+    fn a_hole_is_told_from_the_band_it_lies_beside() {
+        let plate = plate();
+        let (outer, inner) = (plate.inset(2.1).unwrap(), plate.inset(3.1).unwrap());
+        let hole = |u: f64, v: f64, radius: f64| Outline::Circle { centre: Point2::new(u, v), radius };
+        let takes = |hole: Outline| hole.takes_from(&outer, &inner);
+        assert!(takes(hole(0.0, 27.0, 3.0)), "across the band");
+        assert!(takes(hole(0.0, 27.4, 0.2)), "inside the band");
+        assert!(!takes(hole(0.0, 0.0, 10.0)), "well inside");
+        assert!(!takes(hole(0.0, 29.0, 0.5)), "between the edge and the band");
+        assert!(takes(plate.inset(1.0).unwrap()), "an opening that leaves only a narrow rim");
+        // Circles about one centre, whose first points lie on one another's chords.
+        let ring = hole(0.0, 0.0, 30.0);
+        let (outer, inner) = (ring.inset(2.1).unwrap(), ring.inset(3.1).unwrap());
+        assert!(hole(0.0, 0.0, 27.0).takes_from(&outer, &inner) && hole(0.0, 0.0, 29.0).takes_from(&outer, &inner));
+        assert!(!hole(0.0, 0.0, 20.0).takes_from(&outer, &inner));
     }
 }

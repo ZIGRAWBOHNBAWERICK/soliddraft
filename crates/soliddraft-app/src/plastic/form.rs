@@ -102,7 +102,7 @@ impl PlasticForm {
     pub fn prompt(&self) -> &'static str {
         match self.part.kind() {
             PlasticKind::Lip => "Click the flat face the lip follows.",
-            _ => "Click the flat face it stands on, or choose the parting plane.",
+            _ => "Click the flat face it stands on.",
         }
     }
 

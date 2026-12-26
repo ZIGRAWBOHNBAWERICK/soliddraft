@@ -374,7 +374,14 @@ pub(super) fn face_pose(
     if !near(&origin, plane.origin) {
         return Ok(None);
     }
-    let ([a, d, g], [b, e, h], [c, f, i]) = (&frame.x, &frame.y, &frame.normal);
+    let text = |values: &[Rational]| values.iter().map(Rational::to_string).collect::<Vec<_>>();
+    let rotation = rotation_of(&frame.x, &frame.y, &frame.normal);
+    Ok(Some(serde_json::json!({ "rotation": text(&rotation), "translation": text(&origin) })))
+}
+
+/// The quaternion of the turn onto these three exact axes, of whatever length.
+fn rotation_of(x: &Exact, y: &Exact, z: &Exact) -> [Rational; 4] {
+    let ([a, d, g], [b, e, h], [c, f, i]) = (x, y, z);
     // The quaternion of the frame's rotation, scaled by four times its largest part, which
     // keeps every part rational. A pose takes a quaternion of any length.
     let one = Rational::one();
@@ -385,8 +392,89 @@ pub(super) fn face_pose(
         [d - b, c + g, f + h, &(&(&one - a) - e) + i],
     ];
     let largest = (0..4).max_by(|&j, &k| candidates[j][j].cmp(&candidates[k][k])).expect("four candidates");
-    let text = |values: &[Rational]| values.iter().map(Rational::to_string).collect::<Vec<_>>();
-    Ok(Some(serde_json::json!({ "rotation": text(&candidates[largest]), "translation": text(&origin) })))
+    candidates[largest].clone()
+}
+
+/// The exact rotation the engine gives a sketch frame written in doubles.
+fn frame_rotation(plane: soliddraft_kernel_api::Plane) -> Option<[Rational; 4]> {
+    if let Some(rotation) = crate::frames::rotation(plane) {
+        return Some(rotation.map(|n| n.value().clone()));
+    }
+    let recipe = serde_json::json!({
+        "format": "soliddraft-recipe/1", "name": "frame", "result": "body",
+        "steps": [
+            { "id": "frame", "op": "profile", "plane": plane,
+              "rectangle": { "width": 1, "height": 1, "center": [0, 0] } },
+            { "id": "body", "op": "extrude", "profile": "frame", "distance": 1 },
+        ],
+    });
+    let converted = catallax_app::soliddraft::convert(&recipe.to_string()).ok()?;
+    converted.recipe.steps.iter().find_map(|step| match &step.op {
+        catallax_recipe::Operation::Sketch { plane, .. } => Some(plane.rotation.each_ref().map(|n| n.value().clone())),
+        _ => None,
+    })
+}
+
+/// Where a rotation takes the local axes.
+fn turned_axes([w, a, b, c]: &[Rational; 4]) -> [Exact; 3] {
+    let two = Rational::from_i64(2);
+    let [ww, aa, bb, cc] = [w * w, a * a, b * b, c * c];
+    let over = &Rational::one() / &(&(&(&ww + &aa) + &bb) + &cc);
+    let x = [&(&(&ww + &aa) - &bb) - &cc, &two * &(&(a * b) + &(w * c)), &two * &(&(a * c) - &(w * b))];
+    let z = [&two * &(&(a * c) + &(w * b)), &two * &(&(b * c) - &(w * a)), &(&(&ww - &aa) - &bb) + &cc];
+    let (x, z) = (times(&x, &over), times(&z, &over));
+    let y = cross(&z, &x);
+    [x, y, z]
+}
+
+/// The exact pose of a sketch moved to a place, onto `face` when the place names one. None when
+/// the two have no exact frame in common.
+pub(super) fn moved_pose(
+    plane: &soliddraft_kernel_api::Plane,
+    face: Option<&FacePlane>,
+    to: &ProfilePlace,
+) -> KernelResult<Option<serde_json::Value>> {
+    let exact = |v: f64| Ok::<_, KernelError>(number(v, "sketch place")?.value().clone());
+    let start = [exact(plane.origin.x)?, exact(plane.origin.y)?, exact(plane.origin.z)?];
+    let (u, v, offset) = (exact(to.at.u)?, exact(to.at.v)?, exact(to.offset)?);
+    let (half_cos, half_sin) = (exact(to.turn.0)?, exact(to.turn.1)?);
+    let pose = |rotation: &[Rational; 4], by: &Rational| {
+        let [x, y, z] = turned_axes(rotation);
+        let origin = plus(&plus(&start, &times(&z, by)), &plus(&times(&x, &u), &times(&y, &v)));
+        let [w, a, b, c] = rotation;
+        let turned = [
+            &(w * &half_cos) - &(c * &half_sin),
+            &(a * &half_cos) + &(b * &half_sin),
+            &(b * &half_cos) - &(a * &half_sin),
+            &(c * &half_cos) + &(w * &half_sin),
+        ];
+        let text = |values: &[Rational]| values.iter().map(Rational::to_string).collect::<Vec<_>>();
+        serde_json::json!({ "rotation": text(&turned), "translation": text(&origin) })
+    };
+    // A sketch seen from its back is turned about its X axis, so both sides of one plane share
+    // every number of it.
+    let back = soliddraft_kernel_api::Plane { normal: -plane.normal, ..*plane };
+    let minus = |v: Rational| &Rational::zero() - &v;
+    let front = frame_rotation(*plane);
+    let back = frame_rotation(back).map(|[w, a, b, c]| [minus(a), w, c, minus(b)]);
+    let frames: Vec<[Rational; 4]> = front.into_iter().chain(back).collect();
+    let Some((normal, point, same_sense)) = face else {
+        return Ok(frames.first().map(|rotation| pose(rotation, &offset)));
+    };
+    let Some(normal) = unit(normal) else { return Ok(None) };
+    let normal = times(&normal, &Rational::from_i64(if *same_sense { 1 } else { -1 }));
+    let onto = &dot(&plus(point, &times(&start, &Rational::from_i64(-1))), &normal) + &offset;
+    if let Some(rotation) = frames.iter().find(|rotation| turned_axes(rotation)[2] == normal) {
+        return Ok(Some(pose(rotation, &onto)));
+    }
+    // The face was not made from this frame. The nearest exact one on the face's own normal.
+    let [x, y, z] = normal.each_ref().map(Rational::to_f64_nearest);
+    if Vec3::new(x, y, z).distance(plane.normal) > 1e-9 {
+        return Ok(None);
+    }
+    let Some(x) = axis_near(&normal, plane.x_dir) else { return Ok(None) };
+    let y = cross(&normal, &x);
+    Ok(Some(pose(&rotation_of(&x, &y, &normal), &onto)))
 }
 
 /// A hole's centre and direction. One authored on a face is built from the local point and

@@ -28,6 +28,7 @@ mod lattice;
 mod loft;
 mod measure;
 mod native;
+mod pieces;
 mod pmi;
 mod proof_clock;
 mod recognition;
@@ -1202,8 +1203,6 @@ struct Evaluated {
     result: String,
 }
 
-const NOTHING_LEFT: &str = "this would leave nothing of the part";
-
 /// A fillet whose rolling contact ended below the radius it was asked for. Catallax
 /// then builds the strip at the smaller radius where the ball reached a face boundary
 /// and keeps the request in `requested_radius`. SolidDraft never builds a radius other
@@ -2375,6 +2374,36 @@ impl Kernel for CatallaxKernel {
             }
             slopes::face_slopes(self, body, pull)
         })
+    }
+
+    fn create_profile_moved(&self, tag: &OpTag, profile: &Profile, to: &ProfilePlace) -> KernelResult<OpResult> {
+        self.observe("create_profile_moved", || {
+            let mut onto = 0.0;
+            let mut face = None;
+            // A face whose numbers are not rational has no exact place to stand on.
+            let mut exact = true;
+            if let Some((body, id)) = to.face {
+                let carriers = self.face_carriers(body)?;
+                let on = carriers.iter().find(|carrier| carrier.id == id).and_then(|carrier| carrier.on_plane);
+                let on = on.ok_or(KernelError::UnknownFace { body, face: id })?;
+                onto = (on - profile.plane.origin).dot(profile.plane.normal);
+                face = self.solid(body)?.face_plane(body, id)?;
+                exact = face.is_some();
+            }
+            let pose = if exact { native::moved_pose(&profile.plane, face.as_ref(), to)? } else { None };
+            self.profile_body(tag, &Profile { plane: to.plane(&profile.plane, onto), ..profile.clone() }, pose)
+        })
+    }
+
+    fn pieces(&self, body: BodyId) -> KernelResult<usize> {
+        self.observe("pieces", || match self.approximate(body)? {
+            Some(approximate) => Ok(approximate.topology()?.face_groups()),
+            None => pieces::count(self, body),
+        })
+    }
+
+    fn piece_spans(&self, body: BodyId, direction: Vec3) -> KernelResult<Vec<(f64, f64)>> {
+        self.observe("piece_spans", || pieces::spans(self, body, direction))
     }
 
     fn extrude_tapered(&self, tag: &OpTag, profile: BodyId, distance: f64, angle: f64) -> KernelResult<OpResult> {

@@ -285,9 +285,7 @@ impl Document {
 
     /// Whether a feature still to build is one that makes or changes a body.
     pub fn owes_a_body(&self) -> bool {
-        let flat = |f: &Feature| {
-            matches!(f.kind, FeatureKind::Sketch(_) | FeatureKind::ReferencePlane(_) | FeatureKind::Parting(_))
-        };
+        let flat = |f: &Feature| matches!(f.kind, FeatureKind::Sketch(_)) || f.kind.is_plane();
         self.is_dirty() && !self.features[self.dirty.min(self.features.len())..].iter().all(flat)
     }
 
@@ -442,7 +440,7 @@ impl Document {
                         let result = self.kernel.boolean(&OpTag::new(format!("{}.combine", f.id)), *operation, target, tool).map_err(|error| {
                                 let message = match error {
                                     KernelError::InvalidInput(message) => message,
-                                    KernelError::Unsupported(message) if message == "this would leave nothing of the part" => "This combine would leave no solid body.".into(),
+                                    KernelError::Unsupported(message) if message == soliddraft_kernel_api::NOTHING_LEFT => "This combine would leave no solid body.".into(),
                                     KernelError::Unsupported(_) => "Combine for these bodies is coming soon.".into(),
                                     _ => "These bodies cannot be combined with this operation. Check that their boundaries are closed and overlap.".into(),
                                 };

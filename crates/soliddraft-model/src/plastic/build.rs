@@ -5,10 +5,13 @@
 //! from there by the draft. A tool that joins starts on the exact plane of the face it
 //! stands on, so the two meet without a gap at any tilt. A tool that cuts starts a little
 //! above and is that much wider there, so no face of it lies in a face of the part.
+//!
+//! Every tool meets the part under one rule, in [`Work::join`] and [`Work::cut`]: neither may
+//! leave a piece apart from the rest, and a cut takes material away and is open where it says.
 
 use soliddraft_kernel_api::{
-    BodyId, BooleanOp, Extrude, FaceRole, FaceSupport, KernelError, KernelResult, Loop, OpResult, OpTag, Origin, Plane,
-    Point2, Profile, Segment, TessellationParams, Vec3,
+    BodyId, BooleanOp, Extrude, FaceId, FaceRole, KernelError, KernelResult, Loop, NOTHING_LEFT, OpResult, OpTag,
+    Origin, Plane, Point2, Profile, ProfilePlace, Segment, Vec3,
 };
 
 use super::outline::{Outline, tidy, tidy_point};
@@ -22,15 +25,27 @@ use crate::reference::{Generator, ReferenceSlot};
 
 /// How far above its start a cutting tool begins, in millimetres.
 const LIFT: f64 = 1.0;
+/// The least wall a rib's end is put in, in millimetres.
+const LEAST_WALL: f64 = 0.02;
 /// Two normals are parallel below this sine.
 const SQUARE: f64 = 1e-9;
 
 /// Where a feature stands, with the numbers it takes from the parting plane.
+///
+/// Everything is drawn in the parting plane's own frame, whatever way the sketch frame of the
+/// face it stands on is turned. A size drawn on the parting plane and one drawn here then share
+/// their numbers, and those are short. In a frame turned by an odd angle every corner is
+/// rounded, and joining a rounded outline to a part took the kernel many times the work, up to
+/// all it may spend.
 struct Site {
-    /// The start's sketch frame.
+    /// The parting plane's frame, looking the way the start looks.
+    frame: Plane,
+    /// The same frame moved to the start.
     plane: Plane,
-    /// The face the plane is taken from.
-    support: Option<FaceSupport>,
+    /// The face it stands on.
+    face: Option<(BodyId, FaceId)>,
+    /// The start's sketch frame, which places are given in.
+    own: Plane,
     /// 1 when the feature rises along the frame's normal, -1 against it.
     sense: f64,
     /// Draft in degrees.
@@ -43,6 +58,28 @@ impl Site {
     /// The way the feature rises.
     fn up(&self) -> Vec3 {
         self.plane.normal * self.sense
+    }
+
+    /// A model direction along the start, in its frame.
+    fn along(&self, d: Vec3) -> Point2 {
+        tidy_point(Point2::new(d.dot(self.plane.x_dir), d.dot(self.plane.y_dir())))
+    }
+
+    /// A place given in the start's sketch frame.
+    fn place(&self, p: soliddraft_sketch::P2) -> Point2 {
+        self.along(self.own.to_world(Point2::new(p.u, p.v)) - self.plane.origin)
+    }
+
+    /// The unit direction at an angle given in the start's sketch frame, exact along an axis.
+    fn heading(&self, degrees: f64) -> Point2 {
+        let own = heading(degrees);
+        let d = self.along(self.own.x_dir * own.u + self.own.y_dir() * own.v);
+        let near = |a: f64| a.abs() <= 1e-9;
+        match (near(d.u), near(d.v)) {
+            (true, _) => Point2::new(0.0, d.v.signum()),
+            (_, true) => Point2::new(d.u.signum(), 0.0),
+            _ => d,
+        }
     }
 
     /// The model point over a frame point, `z` above the start.
@@ -84,15 +121,53 @@ impl Work<'_> {
         let _ = self.doc.kernel.release(tool);
     }
 
-    /// Joins a tool to the part or cuts it away, and releases the tool.
-    fn apply(&mut self, op: BooleanOp, tool: BodyId, step: &str) -> KernelResult<()> {
-        let made = self.doc.kernel.boolean(&self.tag(step), op, self.body, tool);
+    /// Joins a tool to the part and releases the tool. Refuses one that stands apart.
+    fn join(&mut self, tool: BodyId, step: &str) -> KernelResult<()> {
+        if self.apply(BooleanOp::Union, tool, step)? {
+            return refuse("This would stand apart from the part. Move it to where it meets the part.");
+        }
+        Ok(())
+    }
+
+    /// Cuts a tool from the part and releases the tool. `made` are the operations that made
+    /// the tool. Refuses a cut that takes nothing away or parts the body, and one that is
+    /// closed at an end in `open`, each with the reason to give.
+    fn cut(&mut self, tool: BodyId, made: &[&OpResult], open: &[(FaceRole, &str)], step: &str) -> KernelResult<()> {
+        if self.apply(BooleanOp::Subtract, tool, step)? {
+            return refuse("This would cut the part in two. Make it smaller or move it.");
+        }
+        let left = self.faces_from(made)?;
+        if left.is_empty() {
+            return refuse("This takes nothing away from the part. Move it to where there is material.");
+        }
+        match open.iter().find(|(end, _)| left.contains(end)) {
+            Some((_, why)) => refuse(*why),
+            None => Ok(()),
+        }
+    }
+
+    /// Joins or cuts, releases the tool and says whether the body has more pieces than before.
+    fn apply(&mut self, op: BooleanOp, tool: BodyId, step: &str) -> KernelResult<bool> {
+        let k = &self.doc.kernel;
+        let before = k.pieces(self.body);
+        let made = k.boolean(&self.tag(step), op, self.body, tool);
         self.used(tool);
         self.body = made?.body;
         if let Some(old) = self.mine.replace(self.body) {
             let _ = self.doc.kernel.release(old);
         }
-        Ok(())
+        Ok(self.doc.kernel.pieces(self.body)? > before?)
+    }
+
+    /// Which faces that these operations made are in the part now.
+    fn faces_from(&self, made: &[&OpResult]) -> KernelResult<Vec<FaceRole>> {
+        let k = &self.doc.kernel;
+        let origins: Vec<Vec<Origin>> = match k.face_carriers(self.body) {
+            Ok(faces) => faces.into_iter().map(|face| face.origins).collect(),
+            Err(_) => k.topology(self.body)?.faces.into_iter().map(|face| face.origins).collect(),
+        };
+        let from = |origin: &Origin| made.iter().any(|made| made.record.tag == origin.tag);
+        Ok(origins.into_iter().flatten().filter(from).map(|origin| origin.role).collect())
     }
 
     /// Combines two tools into one and releases both.
@@ -118,23 +193,31 @@ impl Work<'_> {
     fn taper(
         &mut self,
         site: &Site,
+        spot: Spot,
         outer: Loop,
         holes: Vec<Loop>,
+        span: (f64, f64),
+        step: &str,
+    ) -> KernelResult<OpResult> {
+        self.leaning(site, spot, (outer, holes), span, site.draft, step)
+    }
+
+    /// The same at another angle: a negative one widens it as it goes.
+    fn leaning(
+        &mut self,
+        site: &Site,
+        spot: Spot,
+        (outer, holes): (Loop, Vec<Loop>),
         (from, height): (f64, f64),
+        draft: f64,
         step: &str,
     ) -> KernelResult<OpResult> {
         let k = &self.doc.kernel;
-        let plane = site.plane.with_origin(site.plane.origin + site.up() * from);
-        let profile = Profile { plane, outer, holes };
+        let profile = Profile { plane: site.frame, outer, holes };
         let tag = self.tag(&format!("{step}.profile"));
-        let sheet = match site.support {
-            Some(support) => {
-                let support = FaceSupport { offset: support.offset + from * site.sense, ..support };
-                k.create_profile_on_face(&tag, &profile, support)?
-            }
-            None => k.create_body_from_profile(&tag, &profile)?,
-        };
-        let made = k.extrude_tapered(&self.tag(step), sheet.body, height * site.sense, site.draft);
+        let place = ProfilePlace { face: site.face, offset: from * site.sense, at: spot.at, turn: spot.turn };
+        let sheet = k.create_profile_moved(&tag, &profile, &place)?;
+        let made = k.extrude_tapered(&self.tag(step), sheet.body, height * site.sense, draft);
         let _ = k.release(sheet.body);
         self.keep(made)
     }
@@ -153,13 +236,34 @@ fn polygon(corners: &[Point2]) -> Loop {
     Loop((0..n).map(|i| Segment::Line { from: corners[i], to: corners[(i + 1) % n] }).collect())
 }
 
-/// A rectangle in a frame turned to `along`, from `x` and `y` ranges measured from `centre`.
-/// Its sides run: right, far, left, near.
-fn turned_rectangle(centre: Point2, along: Point2, x: (f64, f64), y: (f64, f64)) -> Loop {
-    let at = |x: f64, y: f64| {
-        tidy_point(Point2::new(centre.u + along.u * x - along.v * y, centre.v + along.v * x + along.u * y))
-    };
-    polygon(&[at(x.0, y.0), at(x.1, y.0), at(x.1, y.1), at(x.0, y.1)])
+/// A rectangle from its `x` and `y` ranges. Its sides run: right, far, left, near.
+fn rectangle(x: (f64, f64), y: (f64, f64)) -> Loop {
+    polygon(&[(x.0, y.0), (x.1, y.0), (x.1, y.1), (x.0, y.1)].map(|(x, y)| tidy_point(Point2::new(x, y))))
+}
+
+/// Where a tool's outline is drawn on the start: about a point, turned to a direction. A
+/// slanted rectangle drawn straight and turned as a whole has short numbers; drawn slanted,
+/// the length of its sides is a root, and so is every number of the walls that rise from them.
+#[derive(Clone, Copy, Debug)]
+struct Spot {
+    at: Point2,
+    /// As [`ProfilePlace::turn`].
+    turn: (f64, f64),
+}
+
+impl Spot {
+    const START: Spot = Spot { at: Point2 { u: 0.0, v: 0.0 }, turn: (1.0, 0.0) };
+
+    fn new(at: Point2, along: Point2) -> Spot {
+        // The tangent of half the angle, or one over it past a quarter turn.
+        let turn = if along.u >= 0.0 {
+            (1.0, tidy(along.v / (1.0 + along.u)))
+        } else {
+            let half = tidy(along.v / (1.0 - along.u));
+            (half, 1.0)
+        };
+        Spot { at: tidy_point(at), turn }
+    }
 }
 
 /// The unit direction at an angle, exact at the quarter turns.
@@ -174,10 +278,6 @@ fn heading(degrees: f64) -> Point2 {
             Point2::new(c, s)
         }
     }
-}
-
-fn point(p: soliddraft_sketch::P2) -> Point2 {
-    Point2::new(p.u, p.v)
 }
 
 /// The side an outer loop's segment made, by its place in the loop.
@@ -216,23 +316,29 @@ impl Document {
         if let Some(problem) = draft_problem(draft) {
             return Err(failed(&problem));
         }
-        let (plane, support, sense) = match start {
-            PlasticStart::Parting { flip } => (pull, None, if *flip { -1.0 } else { 1.0 }),
+        match start {
+            PlasticStart::Parting { flip } => {
+                let sense = if *flip { -1.0 } else { 1.0 };
+                Ok(Site { frame: pull, plane: pull, face: None, own: pull, sense, draft, wall })
+            }
             PlasticStart::Face { face } => {
                 let source = SketchPlane::Face { face: face.clone() };
-                let (plane, support) = self.sketch_plane_of(&source, current).map_err(|mut built| {
+                let (own, support) = self.sketch_plane_of(&source, current).map_err(|mut built| {
                     if let FeatureStatus::RepairNeeded(items) = &mut built.status {
                         items.iter_mut().for_each(|item| item.slot = ReferenceSlot::Start);
                     }
                     built
                 })?;
-                if plane.normal.cross(pull.normal).length() > SQUARE {
+                if own.normal.cross(pull.normal).length() > SQUARE {
                     return Err(failed("Coming soon"));
                 }
-                (plane, support, 1.0)
+                let frame = Plane { normal: pull.normal * own.normal.dot(pull.normal).signum(), ..pull };
+                let up = (own.origin - frame.origin).dot(frame.normal);
+                let plane = frame.with_origin(frame.origin + frame.normal * up);
+                let face = support.map(|support| (support.body, support.face));
+                Ok(Site { frame, plane, face, own, sense: 1.0, draft, wall })
             }
-        };
-        Ok(Site { plane, support, sense, draft, wall })
+        }
     }
 
     /// Runs one feature's operations and gathers their result.
@@ -276,16 +382,16 @@ impl Document {
             if foot - 2.0 * lean(site.draft, rib.height) <= 0.0 {
                 return refuse("The draft closes the rib before its top. Make it thicker or lower.");
             }
-            let (from, to) = (point(rib.from), point(rib.to));
+            let (from, to) = (site.place(rib.from), site.place(rib.to));
             let length = (to.u - from.u).hypot(to.v - from.v);
             let along = Point2::new((to.u - from.u) / length, (to.v - from.v) / length);
-            let (mut start, mut end) = (0.0, length);
-            if rib.ends == RibEnds::IntoWalls {
-                let line = RibLine { from, along, length, foot, height: rib.height };
-                (start, end) = self.reach_to_walls(site, work.body, &line)?;
-            }
-            let outline = turned_rectangle(from, along, (start, end), (-foot / 2.0, foot / 2.0));
-            let made = work.taper(site, outline, Vec::new(), (0.0, rib.height), "rib")?;
+            let line = RibLine { from, along, length, foot, height: rib.height };
+            let ends = match rib.ends {
+                RibEnds::IntoWalls => rib_ends(site, work, &line)?,
+                RibEnds::AsDrawn => [RibEnd::AsDrawn; 2],
+            };
+            let outline = line.outline(-ends[0].beyond(), length + ends[1].beyond());
+            let made = work.taper(site, line.spot(), outline, Vec::new(), (0.0, rib.height), "rib")?;
             work.name(&made, 0, |role| match (role, side(role)) {
                 (_, Some(0)) => Some(PlasticPart::RibRight),
                 (_, Some(1)) => Some(PlasticPart::RibEnd),
@@ -294,7 +400,14 @@ impl Document {
                 (FaceRole::EndCap, _) => Some(PlasticPart::Top),
                 _ => None,
             });
-            work.apply(BooleanOp::Union, made.body, "join")
+            work.join(made.body, "join")?;
+            // An end that a wall takes in leaves no face of its own.
+            let left = work.faces_from(&[&made])?;
+            let shows = |end: usize| left.iter().any(|role| side(role) == Some([3, 1][end]));
+            if (0..2).any(|end| matches!(ends[end], RibEnd::InWall { .. }) && shows(end)) {
+                return refuse(IN_PART);
+            }
+            Ok(())
         })
     }
 
@@ -313,41 +426,37 @@ impl Document {
             if boss.hole.is_some_and(|hole| hole.diameter / 2.0 >= radius - lean(site.draft, boss.height)) {
                 return refuse("The hole must be narrower than the top of its boss.");
             }
-            for (i, centre) in boss.points.iter().map(|p| point(*p)).enumerate() {
+            for (i, centre) in boss.points.iter().map(|p| site.place(*p)).enumerate() {
                 let index = i as u32;
-                let post =
-                    work.taper(site, circle(centre, radius), Vec::new(), (0.0, boss.height), &format!("b{i}.post"))?;
+                let post = work.taper(
+                    site,
+                    Spot::START,
+                    circle(centre, radius),
+                    Vec::new(),
+                    (0.0, boss.height),
+                    &format!("b{i}.post"),
+                )?;
                 work.name(&post, index, |role| match role {
                     FaceRole::Side { .. } => Some(PlasticPart::BossWall),
                     FaceRole::EndCap => Some(PlasticPart::Top),
                     _ => None,
                 });
-                let Some(hole) = boss.hole else {
-                    work.apply(BooleanOp::Union, post.body, &format!("b{i}.join"))?;
-                    continue;
-                };
+                work.join(post.body, &format!("b{i}.join"))?;
+            }
+            // Every post stands before the first hole is cut, so no post and nothing a post
+            // stands on fills a hole again.
+            for (i, centre) in boss.points.iter().map(|p| site.place(*p)).enumerate() {
+                let Some(hole) = boss.hole else { break };
                 let mouth = circle(centre, hole.diameter / 2.0 + lean(site.draft, LIFT));
-                let drill = work.taper(
-                    site,
-                    mouth,
-                    Vec::new(),
-                    (boss.height + LIFT, -(hole.depth + LIFT)),
-                    &format!("b{i}.hole"),
-                )?;
-                work.name(&drill, index, |role| match role {
+                let span = (boss.height + LIFT, -(hole.depth + LIFT));
+                let drill = work.taper(site, Spot::START, mouth, Vec::new(), span, &format!("b{i}.hole"))?;
+                work.name(&drill, i as u32, |role| match role {
                     FaceRole::Side { .. } => Some(PlasticPart::BossHole),
                     FaceRole::EndCap => Some(PlasticPart::BossHoleFloor),
                     _ => None,
                 });
-                // A hole that stays in the boss is cut while the boss stands alone, which
-                // spares the whole part a cut.
-                if hole.depth < boss.height {
-                    let post = work.combine(BooleanOp::Subtract, post.body, drill.body, &format!("b{i}.cored"))?;
-                    work.apply(BooleanOp::Union, post, &format!("b{i}.join"))?;
-                } else {
-                    work.apply(BooleanOp::Union, post.body, &format!("b{i}.join"))?;
-                    work.apply(BooleanOp::Subtract, drill.body, &format!("b{i}.cut"))?;
-                }
+                let covered = "Something stands over the boss's hole. Move the boss or make it taller.";
+                work.cut(drill.body, &[&drill], &[(FaceRole::StartCap, covered)], &format!("b{i}.cut"))?;
             }
             Ok(())
         })
@@ -359,35 +468,25 @@ impl Document {
         }
         let start = PlasticStart::Face { face: lip.face.clone() };
         self.plastic(f, current, self.site(lip.parting, &start, lip.draft_deg, current), |site, work| {
-            let support = site.support.ok_or_else(|| KernelError::InvalidInput("Pick a face for the lip.".into()))?;
-            let loops = self.kernel.face_loops(support.body, support.face)?;
-            let Some(outline) = Outline::of(&loops, &site.plane) else { return refuse("Coming soon") };
+            let (body, face) = site.face.ok_or_else(|| KernelError::InvalidInput("Pick a face for the lip.".into()))?;
+            let loops = self.kernel.face_loops(body, face)?;
+            let Some((outline, holes)) = Outline::of(&loops, &site.plane) else { return refuse("Coming soon") };
             // A groove takes the lip with room all round, and starts above the face.
             let room = if lip.groove { lip.clearance + lean(site.draft, LIFT) } else { 0.0 };
-            let (from, height) =
-                if lip.groove { (LIFT, -(lip.height + lip.clearance + LIFT)) } else { (0.0, lip.height) };
-            if lip.width + 2.0 * room <= 2.0 * lean(site.draft, height.abs()) {
+            let span = if lip.groove { (LIFT, -(lip.height + lip.clearance + LIFT)) } else { (0.0, lip.height) };
+            if lip.width + 2.0 * room <= 2.0 * lean(site.draft, span.1.abs()) {
                 return refuse("The draft closes the lip before its end. Make it wider or lower.");
             }
             let inset = lip.inset_for(site.wall);
-            let (Some(outer), Some(inner)) = (outline.inset(inset - room), outline.inset(inset + lip.width + room))
-            else {
-                return refuse("The lip does not fit inside this face. Use a smaller inset or width.");
-            };
-            let made = work.taper(site, outer.to_loop(false), vec![inner.to_loop(true)], (from, height), "lip")?;
-            for (i, face) in made.record.face_roles.iter().enumerate() {
-                let (part, index) = match &face.role {
-                    FaceRole::Side { loop_index: 0, segment, .. } => (PlasticPart::LipOutside, *segment),
-                    FaceRole::Side { segment, .. } => (PlasticPart::LipInside, *segment),
-                    FaceRole::EndCap if lip.groove => (PlasticPart::GrooveFloor, 0),
-                    FaceRole::EndCap => (PlasticPart::Top, 0),
-                    _ => continue,
-                };
-                let origin = Origin { tag: made.record.tag.clone(), role: face.role.clone() };
-                work.faces.push((origin, Generator::Plastic { part, index }, i));
+            let band = Band { near: inset - room, far: inset + lip.width + room, span, groove: lip.groove };
+            let (tool, made) = band.build(site, work, &outline, &holes)?;
+            let made: Vec<&OpResult> = made.iter().collect();
+            if lip.groove {
+                let covered = "Something stands on the face in the groove's way. Move it or change the inset.";
+                work.cut(tool, &made, &[(FaceRole::StartCap, covered)], "cut")
+            } else {
+                work.join(tool, "join")
             }
-            let op = if lip.groove { BooleanOp::Subtract } else { BooleanOp::Union };
-            work.apply(op, made.body, if lip.groove { "cut" } else { "join" })
         })
     }
 
@@ -405,54 +504,25 @@ impl Document {
             Ok(())
         })
     }
+}
 
-    /// Where a rib's ends go, measured along its line from its first point: into the first
-    /// wall each way, or as drawn where there is no wall.
-    ///
-    /// The rib's tool may end anywhere inside the wall, since the join swallows its end. So
-    /// the wall is looked for on the display, and the end goes midway between where the whole
-    /// end face is in and where any of it comes out again.
-    fn reach_to_walls(&self, site: &Site, body: BodyId, line: &RibLine) -> KernelResult<(f64, f64)> {
-        let mesh = self.kernel.rendering(body, &TessellationParams::default())?;
-        let corner = |i: u32| {
-            let [x, y, z] = mesh.positions[i as usize].map(f64::from);
-            Vec3::new(x, y, z)
-        };
-        let triangles: Vec<[Vec3; 3]> = mesh.indices.as_chunks::<3>().0.iter().map(|t| t.map(corner)).collect();
-        let run = site.direction(line.along);
-        let across = Point2::new(-line.along.v, line.along.u);
-        let middle = line.length / 2.0;
-        let mut reach = [middle, middle];
-        for (way, out) in [-1.0, 1.0].into_iter().zip(&mut reach) {
-            // The end face leans back by the draft, so a point high on it lies nearer the
-            // middle than its foot does.
-            let (mut inside, mut outside) = (0.0_f64, f64::INFINITY);
-            let mut open = false;
-            for height in [0.02, 0.5, 0.98].map(|share| share * line.height) {
-                let back = lean(site.draft, height);
-                for side in [-0.5, 0.0, 0.5].map(|share| share * line.foot) {
-                    let p = Point2::new(
-                        line.from.u + line.along.u * middle + across.u * side,
-                        line.from.v + line.along.v * middle + across.v * side,
-                    );
-                    let Some((enter, leave)) = first_wall(&triangles, site.at(p, height), run * way) else {
-                        open = true;
-                        continue;
-                    };
-                    inside = inside.max(enter + back);
-                    outside = outside.min(leave + back);
-                }
-            }
-            if open {
-                continue;
-            }
-            let room = outside - inside;
-            if room <= 0.02 {
-                return refuse("The rib does not end inside one wall. Move it, or let it end as drawn.");
-            }
-            *out = ((inside + (room / 2.0).min(site.wall / 2.0)) * 100.0).round() / 100.0;
+const IN_PART: &str = "A wall takes in only a part of the rib's end. Move or lower the rib, or let it end as drawn.";
+
+/// How one end of a rib is made.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RibEnd {
+    /// Where it is drawn, in the open.
+    AsDrawn,
+    /// This far past its drawn point, inside a wall.
+    InWall { beyond: f64 },
+}
+
+impl RibEnd {
+    fn beyond(self) -> f64 {
+        match self {
+            RibEnd::AsDrawn => 0.0,
+            RibEnd::InWall { beyond } => beyond,
         }
-        Ok((tidy(middle - reach[0]), tidy(middle + reach[1])))
     }
 }
 
@@ -465,42 +535,200 @@ struct RibLine {
     height: f64,
 }
 
-/// Where a ray first goes into material and where it comes out again. A ray that starts in
-/// material is in at once.
-fn first_wall(triangles: &[[Vec3; 3]], origin: Vec3, direction: Vec3) -> Option<(f64, f64)> {
-    let mut hits: Vec<(f64, bool)> = triangles
-        .iter()
-        .filter_map(|[a, b, c]| {
-            let normal = (*b - *a).cross(*c - *a);
-            let rate = normal.dot(direction);
-            if rate.abs() <= 1e-9 * normal.length() {
-                return None;
+impl RibLine {
+    /// Its foot between two places along the line, measured from its first point.
+    fn outline(&self, start: f64, end: f64) -> Loop {
+        rectangle((start, end), (-self.foot / 2.0, self.foot / 2.0))
+    }
+
+    fn spot(&self) -> Spot {
+        Spot::new(self.from, self.along)
+    }
+}
+
+/// Where a rib's ends go: from each drawn point on out, into the first wall that takes in the
+/// whole end face, or as drawn where nothing stands in the way.
+///
+/// The rib is drawn out past the part both ways and the part taken from it. What is left are
+/// the gaps between walls. An end face shows wherever a gap reaches, since a gap is in one
+/// piece, so the first place from the drawn point on that no gap reaches is inside a wall.
+/// Reach is measured square to the end face, which leans by the draft. The join swallows the
+/// end, so it may lie anywhere inside.
+fn rib_ends(site: &Site, work: &mut Work<'_>, line: &RibLine) -> KernelResult<[RibEnd; 2]> {
+    let k = &{ work.doc }.kernel;
+    let run = site.direction(line.along);
+    let bounds = k.topology(work.body)?.bbox;
+    let first = site.at(line.from, 0.0);
+    let (mut low, mut high) = (0.0_f64, line.length);
+    for i in 0..8 {
+        let pick = |bit: usize, a: f64, b: f64| if i >> bit & 1 == 0 { a } else { b };
+        let (a, b) = (bounds.min, bounds.max);
+        let reach = (Vec3::new(pick(0, a.x, b.x), pick(1, a.y, b.y), pick(2, a.z, b.z)) - first).dot(run);
+        (low, high) = (low.min(reach), high.max(reach));
+    }
+    let past = 10.0 + 2.0 * lean(site.draft, line.height);
+    let bar = work.taper(
+        site,
+        line.spot(),
+        line.outline(low - past, high + past),
+        Vec::new(),
+        (0.0, line.height),
+        "rib.reach",
+    )?;
+    let gaps = k.boolean(&work.tag("rib.gaps"), BooleanOp::Subtract, bar.body, work.body);
+    let gaps = work.keep(gaps)?.body;
+    let mut ends = [RibEnd::AsDrawn; 2];
+    for (way, end) in [-1.0, 1.0].into_iter().zip(&mut ends) {
+        let square = run * way + site.up() * lean(site.draft, 1.0);
+        let drawn = (first + run * if way > 0.0 { line.length } else { 0.0 }).dot(square);
+        let spans = |body: BodyId| -> KernelResult<Vec<(f64, f64)>> {
+            let mut spans = k.piece_spans(body, square)?;
+            spans.iter_mut().for_each(|(low, high)| (*low, *high) = (*low - drawn, *high - drawn));
+            spans.retain(|(_, high)| *high > 0.0);
+            spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+            Ok(spans)
+        };
+        let mut inside = 0.0_f64;
+        let mut wall = None;
+        for (low, high) in spans(gaps)? {
+            if low - inside > LEAST_WALL {
+                wall = Some(low - inside);
+                break;
             }
-            let t = (*a - origin).dot(normal) / rate;
-            let p = origin + direction * t;
-            let within = [(a, b), (b, c), (c, a)]
-                .iter()
-                .all(|(p0, p1)| (**p1 - **p0).cross(p - **p0).dot(normal) >= -1e-9 * normal.dot(normal));
-            (t > 1e-6 && within).then_some((t, rate < 0.0))
-        })
-        .collect();
-    hits.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let first = hits.first()?;
-    let enter = if first.1 { first.0 } else { 0.0 };
-    let leave = hits.iter().find(|(t, entering)| !entering && *t > enter)?.0;
-    Some((enter, leave))
+            inside = inside.max(high);
+        }
+        if let Some(wall) = wall {
+            // An end drawn inside a wall is there already.
+            let further = if inside > 0.0 { inside + (wall / 2.0).min(site.wall / 2.0) } else { 0.0 };
+            *end = RibEnd::InWall { beyond: (further * 100.0).round() / 100.0 };
+            continue;
+        }
+        // Nothing takes in the whole end. It ends as drawn when nothing is there at all.
+        match k.boolean(&work.tag("rib.met"), BooleanOp::Intersect, bar.body, work.body) {
+            Err(KernelError::Unsupported(why)) if why == NOTHING_LEFT => {}
+            met => {
+                let met = work.keep(met)?.body;
+                let any = !spans(met)?.is_empty();
+                work.used(met);
+                if any {
+                    return refuse(IN_PART);
+                }
+            }
+        }
+    }
+    work.used(gaps);
+    work.used(bar.body);
+    Ok(ends)
+}
+
+/// What a lip or groove takes up on its face: the places between `near` and `far` from the
+/// face's edge, and from the edge of every hole in its way, so it goes round those holes.
+struct Band {
+    near: f64,
+    far: f64,
+    /// Where it starts above the face and how far it goes.
+    span: (f64, f64),
+    groove: bool,
+}
+
+impl Band {
+    /// The tool and the operations that made its faces.
+    fn build(
+        &self,
+        site: &Site,
+        work: &mut Work<'_>,
+        outline: &Outline,
+        holes: &[Outline],
+    ) -> KernelResult<(BodyId, Vec<OpResult>)> {
+        const NO_ROOM: &str = "The lip does not fit inside this face. Use a smaller inset or width.";
+        let fits = |outline: Option<Outline>| outline.ok_or_else(|| KernelError::InvalidInput(NO_ROOM.into()));
+        let (outer, inner) = (fits(outline.inset(self.near))?, fits(outline.inset(self.far))?);
+        let holes: Vec<&Outline> = holes.iter().filter(|hole| hole.takes_from(&outer, &inner)).collect();
+        let end = if self.groove { PlasticPart::GrooveFloor } else { PlasticPart::Top };
+        if holes.is_empty() {
+            let made =
+                work.taper(site, Spot::START, outer.to_loop(false), vec![inner.to_loop(true)], self.span, "lip")?;
+            for (i, face) in made.record.face_roles.iter().enumerate() {
+                let (part, index) = match &face.role {
+                    FaceRole::Side { loop_index: 0, segment, .. } => (PlasticPart::LipOutside, *segment),
+                    FaceRole::Side { segment, .. } => (PlasticPart::LipInside, *segment),
+                    FaceRole::EndCap => (end, 0),
+                    _ => continue,
+                };
+                let origin = Origin { tag: made.record.tag.clone(), role: face.role.clone() };
+                work.faces.push((origin, Generator::Plastic { part, index }, i));
+            }
+            return Ok((made.body, vec![made]));
+        }
+
+        // The face without `near` all round, less the face without `far` all round. What is
+        // taken away starts and ends past the lip and leans the other way.
+        let (from, height) = self.span;
+        let way = height.signum();
+        let past = |by: f64| (from - way * by, height + 2.0 * way * by);
+        let shift = |by: f64| lean(site.draft, by);
+        let empty = |error: KernelError| match error {
+            KernelError::Unsupported(why) if why == NOTHING_LEFT => KernelError::InvalidInput(NO_ROOM.into()),
+            other => other,
+        };
+        let mut made = vec![work.taper(site, Spot::START, outer.to_loop(false), Vec::new(), self.span, "lip.outer")?];
+        let mut sides = [0, 0];
+        let mut name = |work: &mut Work<'_>, made: &OpResult, inside: bool| {
+            let part = if inside { PlasticPart::LipInside } else { PlasticPart::LipOutside };
+            for (i, face) in made.record.face_roles.iter().enumerate() {
+                if let FaceRole::Side { .. } = &face.role {
+                    let origin = Origin { tag: made.record.tag.clone(), role: face.role.clone() };
+                    work.faces.push((origin, Generator::Plastic { part, index: sides[usize::from(inside)] }, i));
+                    sides[usize::from(inside)] += 1;
+                }
+            }
+        };
+        name(work, &made[0], false);
+        work.name(&made[0], 0, |role| (*role == FaceRole::EndCap).then_some(end));
+        let mut tool = made[0].body;
+        for (i, hole) in holes.iter().enumerate() {
+            let round = fits(hole.inset(shift(LIFT) - self.near))?.to_loop(false);
+            let away = work.leaning(
+                site,
+                Spot::START,
+                (round, Vec::new()),
+                past(LIFT),
+                -site.draft,
+                &format!("lip.round{i}"),
+            )?;
+            name(work, &away, false);
+            tool = work.combine(BooleanOp::Subtract, tool, away.body, &format!("lip.clear{i}")).map_err(empty)?;
+            made.push(away);
+        }
+        let middle = fits(outline.inset(self.far + shift(LIFT)))?.to_loop(false);
+        let middle = work.leaning(site, Spot::START, (middle, Vec::new()), past(LIFT), -site.draft, "lip.inner")?;
+        name(work, &middle, true);
+        let mut inside = middle.body;
+        made.push(middle);
+        for (i, hole) in holes.iter().enumerate() {
+            let round = fits(hole.inset(-self.far - shift(2.0 * LIFT)))?.to_loop(false);
+            let kept = work.taper(site, Spot::START, round, Vec::new(), past(2.0 * LIFT), &format!("lip.behind{i}"))?;
+            name(work, &kept, true);
+            inside =
+                work.combine(BooleanOp::Subtract, inside, kept.body, &format!("lip.behind{i}.cut")).map_err(empty)?;
+            made.push(kept);
+        }
+        let tool = work.combine(BooleanOp::Subtract, tool, inside, "lip.band").map_err(empty)?;
+        Ok((tool, made))
+    }
 }
 
 /// One hook: a drafted beam, and at its end a wedge drafted on the same two sides.
 fn add_hook(site: &Site, work: &mut Work<'_>, snap: &SnapFeature, i: usize) -> KernelResult<()> {
     let k = &{ work.doc }.kernel;
     let place = snap.places[i];
-    let (foot, out, index) = (point(place.point), heading(place.angle_deg), i as u32);
+    let (foot, out, index) = (site.place(place.point), site.heading(place.angle_deg), i as u32);
     let (half, wide) = (snap.thickness / 2.0, (-snap.width / 2.0, snap.width / 2.0));
     let top = snap.length + snap.head(site.draft);
     let beam = work.taper(
         site,
-        turned_rectangle(foot, out, (-half, half), wide),
+        Spot::new(foot, out),
+        rectangle((-half, half), wide),
         Vec::new(),
         (0.0, top),
         &format!("s{i}.beam"),
@@ -534,19 +762,21 @@ fn add_hook(site: &Site, work: &mut Work<'_>, snap: &SnapFeature, i: usize) -> K
         Some(1) => Some(PlasticPart::LeadIn),
         _ => None,
     });
-    // The same two sides as the beam's, so the wedge's lie in them.
-    let sides = turned_rectangle(foot, out, (0.0, half + snap.catch + 1.0 + lean(site.draft, top)), wide);
-    let sides = work.taper(site, sides, Vec::new(), (0.0, top), &format!("s{i}.sides"))?;
+    // The same two sides as the beam's, so the wedge's lie in them. Its other sides stay clear
+    // of the wedge to the top, however much they lean.
+    let clear = 1.0 + lean(site.draft, top);
+    let sides = rectangle((-clear, half + snap.catch + clear), wide);
+    let sides = work.taper(site, Spot::new(foot, out), sides, Vec::new(), (0.0, top), &format!("s{i}.sides"))?;
     let wedge = work.combine(BooleanOp::Intersect, sides.body, wedge.body, &format!("s{i}.catch"))?;
     let hook = work.combine(BooleanOp::Union, beam.body, wedge, &format!("s{i}.hook"))?;
-    work.apply(BooleanOp::Union, hook, &format!("s{i}.join"))
+    work.join(hook, &format!("s{i}.join"))
 }
 
 /// One window: an opening through the wall the hook's catch faces, with drafted sides.
 fn cut_window(site: &Site, work: &mut Work<'_>, snap: &SnapFeature, i: usize) -> KernelResult<()> {
     let k = &{ work.doc }.kernel;
     let place = snap.places[i];
-    let (foot, out, index) = (point(place.point), heading(place.angle_deg), i as u32);
+    let (foot, out, index) = (site.place(place.point), site.heading(place.angle_deg), i as u32);
     let low = snap.length - snap.clearance;
     let high = snap.length + snap.catch / snap.lead_deg.to_radians().tan() + snap.clearance;
     if low <= 0.0 {
@@ -577,5 +807,8 @@ fn cut_window(site: &Site, work: &mut Work<'_>, snap: &SnapFeature, i: usize) ->
         Some(3) => Some(PlasticPart::WindowLeft),
         _ => None,
     });
-    work.apply(BooleanOp::Subtract, made.body, &format!("s{i}.cut"))
+    let blind = "The window does not go through the wall. Move it closer to the wall, or check the part's wall \
+                 thickness.";
+    let open = [(FaceRole::StartCap, blind), (FaceRole::EndCap, blind)];
+    work.cut(made.body, &[&made], &open, &format!("s{i}.cut"))
 }

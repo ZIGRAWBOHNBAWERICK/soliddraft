@@ -122,6 +122,16 @@ impl Plastic {
         }
     }
 
+    /// Where it stands, unless it follows a face as a lip does.
+    pub fn start(&self) -> Option<&PlasticStart> {
+        match self {
+            Plastic::Rib(r) => Some(&r.start),
+            Plastic::Boss(b) => Some(&b.start),
+            Plastic::Lip(_) => None,
+            Plastic::Snap(s) => Some(&s.start),
+        }
+    }
+
     /// The face it stands on, if it stands on one.
     pub fn face(&self) -> Option<&soliddraft_model::FaceRef> {
         match self {

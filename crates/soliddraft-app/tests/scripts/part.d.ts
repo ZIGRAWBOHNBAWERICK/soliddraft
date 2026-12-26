@@ -2708,7 +2708,7 @@ interface Part {
     ends?: "into_walls" | "as_drawn";
     /** The name of a rib to change; leave out to add one */
     feature?: string;
-    /** With `parting`: true rises against the plane's normal */
+    /** On the parting plane: true rises against the plane's normal, false along it */
     flip?: boolean;
     /**
      * One end of the rib's centre line: [x, y, z] in world coordinates, mm, on the sketch plane;
@@ -2751,7 +2751,7 @@ interface Part {
     draft?: number;
     /** The name of bosses to change; leave out to add one */
     feature?: string;
-    /** With `parting`: true rises against the plane's normal */
+    /** On the parting plane: true rises against the plane's normal, false along it */
     flip?: boolean;
     /** Height, mm */
     height?: number;
@@ -2779,7 +2779,8 @@ interface Part {
 
   /**
    * Add a raised edge that locates another part, or its groove. It needs a `parting_plane`. It
-   * follows the face's outline inside, with sharp corners where the outline has them.
+   * follows the face's outline inside, with sharp corners where the outline has them, and goes
+   * round the holes in its way.
    */
   lip(input?: {
     /** Gap to the other part, mm; 0.1 when left out */
@@ -2801,6 +2802,8 @@ interface Part {
     part_draft?: boolean;
     /** The flat face whose outline it follows, by name. An edit may leave it out */
     start?: string;
+    /** true goes back to the inset the wall and the clearance give */
+    wall_inset?: boolean;
     /** Width at its foot, mm */
     width?: number;
   }): {
@@ -2824,7 +2827,7 @@ interface Part {
     draft?: number;
     /** The name of snap hooks to change; leave out to add one */
     feature?: string;
-    /** With `parting`: true rises against the plane's normal */
+    /** On the parting plane: true rises against the plane's normal, false along it */
     flip?: boolean;
     /** Slope that bends it on the way in, degrees from the pull; 30 when left out */
     lead_in?: number;
@@ -3039,8 +3042,8 @@ interface Part {
   /**
    * Show which faces have enough draft. Needs a `parting_plane`, whose normal is the pull. Lists
    * every face that leans from it by less than the angle, and the catches of snap hooks, which
-   * need a slide or a window in the mould. A face at the angle passes. Changes nothing, and does
-   * not look for places the mould cannot reach.
+   * need a slide or a window in the mould. A face at the angle passes. Changes nothing. It does
+   * not check which way a face leans, nor look for places the mould cannot reach.
    */
   draft_check(input?: {
     /** The least draft to accept, degrees; the part's own when left out */

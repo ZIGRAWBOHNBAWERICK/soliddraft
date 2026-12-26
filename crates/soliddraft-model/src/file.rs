@@ -51,7 +51,8 @@
 //! an opened file reproduces it exactly. Floating-point values round-trip bit for bit.
 //! The format's major version is the number after the slash; a file with a newer major
 //! version, or with a required section this version does not know, is refused rather
-//! than misread.
+//! than misread. A file of a format after `/11` also has a section named after it, so that
+//! releases which do not read it say that it needs a newer SolidDraft.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -604,7 +605,7 @@ impl Document {
                 .ok_or_else(|| FileError::Archive("no manifest.json or recipe.json".into()))?;
             return Self::read_truth(&text, kernel, 1, None, None);
         };
-        m.check(DocKind::Part, &[PART, READINGS])?;
+        m.check(DocKind::Part, NEWEST_FORMAT, &[PART, READINGS])?;
         let text = package.read_text(PART)?.ok_or_else(|| FileError::Archive("no part.json".into()))?;
         let saved_by = m.kernel.as_deref().and_then(|kernel| Some(kernel.split_once(' ')?.1));
         let mut doc = Self::read_truth(&text, kernel, NEWEST_FORMAT, Some(&m.format), saved_by)?;
@@ -1192,7 +1193,7 @@ fn part_manifest(
     if !view.saved.is_empty() {
         m.sections.push(Section::optional(saved_view::ENTRY));
     }
-    m
+    m.marked()
 }
 
 /// The readings entry, when the part keeps any.

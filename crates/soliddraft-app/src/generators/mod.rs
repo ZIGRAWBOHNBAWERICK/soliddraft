@@ -106,14 +106,14 @@ pub static GENERATORS: [Generator; 9] = [
         title: "XL belt pulley",
         standard: "ISO 19347",
         source: include_str!("../../generators/pulley.ts"),
-        step: Step::UpTo("teeth", 53.0),
+        step: Step::UpTo("teeth", 42.0),
     },
     Generator {
         id: "belt",
         title: "XL timing belt",
         standard: "ISO 19347",
         source: include_str!("../../generators/belt.ts"),
-        step: Step::UpTo("teeth", 95.0),
+        step: Step::UpTo("teeth", 75.0),
     },
 ];
 

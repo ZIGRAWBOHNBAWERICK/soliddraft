@@ -501,9 +501,8 @@ fn a_size_the_part_cannot_have_is_refused_with_the_reason() {
 #[test]
 fn the_largest_belts_and_pulleys_that_save_as_step_are_where_the_form_says() {
     let pulley = |teeth| ("pulley", vec![("teeth", teeth)]);
-    // How long the longest belt that saves is depends on its pulleys: 95 teeth saves round any.
-    let belt = |first, second, teeth| ("belt", vec![("first", first), ("second", second), ("teeth", teeth)]);
-    for (id, values) in [pulley(53.0), pulley(54.0), belt(44.0, 30.0, 95.0), belt(60.0, 40.0, 100.0)] {
+    let belt = |teeth| ("belt", vec![("first", 44.0), ("second", 30.0), ("teeth", teeth)]);
+    for (id, values) in [pulley(42.0), pulley(43.0), belt(75.0), belt(80.0)] {
         let mut state = state();
         script::build(&mut state.doc, &sized(id, &values)).unwrap_or_else(|failure| panic!("{id}: {failure}"));
         exported(&mut state, id, &values);

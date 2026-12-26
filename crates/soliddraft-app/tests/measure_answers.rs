@@ -67,7 +67,7 @@ fn slotted_block() -> Document {
     let slot = sketch(&mut doc, PlaneKind::Right, rectangle(P2::new(15.0, 12.0), P2::new(25.0, 30.0)));
     cut(&mut doc, slot);
     let mut circle = Sketch::new();
-    circle.add(EntityKind::Circle { c: P2::new(45.0, 7.0), r: 4.0 }, false);
+    circle.add(EntityKind::Circle { center: P2::new(45.0, 7.0), radius: 4.0 }, false);
     let bore = sketch(&mut doc, PlaneKind::Top, circle);
     cut(&mut doc, bore);
     doc.selection = None;

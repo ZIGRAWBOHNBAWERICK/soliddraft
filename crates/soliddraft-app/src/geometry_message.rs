@@ -637,11 +637,13 @@ mod tests {
             ),
             "There is nothing to measure here."
         );
-        for seen in ["Export: export_iges failed (status 0): iges.uncertified-model: the model lacks the \
-             exact-definition correspondence the writer needs"]
-        {
-            assert_eq!(for_user(seen), "Coming soon", "{seen}");
-        }
+        assert_eq!(
+            for_user(
+                "Export: export_iges failed (status 0): iges.uncertified-model: the model lacks the \
+             exact-definition correspondence the writer needs"
+            ),
+            "Coming soon"
+        );
         for unfinished in [
             "This sweep path is coming soon.",
             "Building on an imported body is coming soon.",

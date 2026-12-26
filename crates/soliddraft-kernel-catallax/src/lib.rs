@@ -200,6 +200,7 @@ struct Solid {
     print: MeshCache<PrintMesh>,
     /// `None` where Catallax refused to sample a preview, so it is not asked again.
     previews: MeshCache<Option<PreviewMesh>>,
+    flat: OnceLock<bool>,
     rendering: MeshCache<catallax_numbers::OperationResult<catallax_mesh::DisplayMesh>>,
     area_prefix: Weak<Solid>,
     areas: face_areas::Areas,
@@ -208,6 +209,19 @@ struct Solid {
     mass: OnceLock<KernelResult<MassProperties>>,
     /// The work proving them may take before they are measured on the faces instead.
     mass_proof: u64,
+}
+
+/// A certified mesh as an early display.
+fn early_display(mesh: &catallax_mesh::Mesh) -> PreviewMesh {
+    let faces = mesh.faces.iter();
+    let edges = mesh.edges.iter();
+    PreviewMesh {
+        positions: mesh.positions.clone(),
+        triangles: mesh.triangles.clone(),
+        faces: faces.map(|f| catallax_mesh::PreviewFace { face: f.face, triangles: f.triangles.clone() }).collect(),
+        edges: edges.map(|e| catallax_mesh::PreviewEdge { edge: e.edge, vertices: e.vertices.clone() }).collect(),
+        omitted: Vec::new(),
+    }
 }
 
 /// A display key as text, which a hand-over carries between kernels.
@@ -291,6 +305,11 @@ impl<T> MeshCache<T> {
         Ok(mesh)
     }
 
+    /// A finished mesh of any controls.
+    fn any(&self) -> Option<Arc<T>> {
+        self.0.lock().ok()?.iter().find_map(|entry| entry.value.try_lock().ok()?.clone())
+    }
+
     /// Visits every finished mesh, skipping any still being made.
     fn each(&self, mut visit: impl FnMut(&T)) {
         if let Ok(cached) = self.0.lock() {
@@ -327,6 +346,22 @@ impl Solid {
     /// The early display meshes another kernel handed over for this build.
     fn handed_previews(&self) -> MutexGuard<'_, handover::Previews> {
         self.handed_previews.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether every face is a plane and every edge a straight line. A body handed over and not
+    /// read yet says no.
+    fn is_flat(&self) -> bool {
+        *self.flat.get_or_init(|| {
+            if self.app.unread().is_some() {
+                return false;
+            }
+            let built = self.app.checkpoint.built();
+            let (model, body) = (&built.model, built.result);
+            let plane =
+                |face| matches!(model.geom().surface(model.face(face).surface), catallax_shapes::Surface::Plane(_));
+            let line = |edge| matches!(model.geom().curve(model.edge(edge).curve), catallax_shapes::Curve::Line(_));
+            model.faces_of_body(body).into_iter().all(plane) && model.edges_of_body(body).into_iter().all(line)
+        })
     }
 
     fn has_splines(&self) -> bool {
@@ -477,6 +512,12 @@ impl Solid {
     /// `None` when Catallax refuses to sample one; the operation log keeps the refusal.
     fn preview(&self, options: &MeshOptions, query: &str) -> KernelResult<Arc<Option<PreviewMesh>>> {
         self.previews.get(display_key(options), || {
+            // No display control changes the mesh of a flat body, so the first one serves them all.
+            if self.is_flat()
+                && let Some(mesh) = self.previews.any()
+            {
+                return Ok(Option::clone(&mesh));
+            }
             let built = self.app.checkpoint.built();
             let mut decider = Decider::default();
             let span = catallax_numbers::OperationSpan::begin("brep", &query, query, &decider);
@@ -843,6 +884,7 @@ impl CatallaxKernel {
             display,
             print: MeshCache::new(),
             previews: MeshCache::new(),
+            flat: OnceLock::new(),
             rendering: MeshCache::new(),
             area_prefix,
             areas: face_areas::Areas::default(),

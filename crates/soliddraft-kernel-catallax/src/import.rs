@@ -801,6 +801,7 @@ impl CatallaxKernel {
         let display = MeshCache::new();
         display.get(display_key(&catallax_mesh::MeshOptions::default()), || Ok(app.display.value))?;
         let app = crate::AppBody::built_here(app.checkpoint, app.names);
+        let certified = display.any();
         let mut state = self.state()?;
         state.files.entry(request.sha256.to_owned()).or_insert_with(|| request.source.into());
         let tags = BTreeMap::from([(result.clone(), tag.clone())]);
@@ -810,13 +811,21 @@ impl CatallaxKernel {
         }
         let history = ids.record(seq, tag, kind, &result, &[]);
         let body = BodyId::from_raw(state.id());
+        // The certified mesh of a flat body is what every display of it shows.
+        let solid = |solid: Solid| {
+            if let Some(mesh) = certified.filter(|_| solid.is_flat()) {
+                let key = display_key(&catallax_mesh::MeshOptions::default());
+                let _ = solid.previews.get(key, || Ok(Some(crate::early_display(&mesh))));
+            }
+            solid
+        };
         state.bodies.insert(
             body,
             Stored {
                 steps: BTreeMap::from([(seq, step)]),
                 result,
                 history: vec![history.clone()],
-                solid: Some(Arc::new(Solid {
+                solid: Some(Arc::new(solid(Solid {
                     // Imports are rebuilt from their source, not handed over.
                     key: String::new(),
                     handed_previews: Default::default(),
@@ -828,6 +837,7 @@ impl CatallaxKernel {
                     display,
                     print: MeshCache::new(),
                     previews: MeshCache::new(),
+                    flat: OnceLock::new(),
                     rendering: MeshCache::new(),
                     area_prefix: Default::default(),
                     areas: Default::default(),
@@ -835,7 +845,7 @@ impl CatallaxKernel {
                     measured: OnceLock::new(),
                     mass: OnceLock::new(),
                     mass_proof: WEIGHT_WORK,
-                })),
+                }))),
                 approximate: None,
             },
         );

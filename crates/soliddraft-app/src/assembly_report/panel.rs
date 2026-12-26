@@ -82,6 +82,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     for action in actions {
         apply(state, action);
     }
+    if let Some(update) = update {
+        state.push(update);
+    }
 }
 
 fn show_mass(ui: &mut egui::Ui, report: &MassReport) {

@@ -10,7 +10,7 @@
 pub mod banner;
 
 use crate::app::{BodyAction, EditorAction};
-use crate::assembly::{AssemblyAction, AssemblySession};
+use crate::assembly::AssemblySession;
 use crate::document::FeatureStatus;
 use crate::drawing::{DrawingAction, LinkState};
 use crate::geometry_message::for_user;

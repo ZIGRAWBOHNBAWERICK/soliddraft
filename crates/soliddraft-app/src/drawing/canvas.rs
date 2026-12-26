@@ -6,7 +6,6 @@ use super::{
     Drag, DrawingAction, DrawingSel, DrawingSession, DrawingTool, NoteEdit, PendingView, PlaceKind, SHEET, sheets,
     tools,
 };
-use crate::icons::{self, Icon};
 use crate::state::{AppAction, AppState};
 use crate::theme;
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};

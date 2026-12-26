@@ -64,7 +64,8 @@ pub fn over(ui: &mut Ui, view: Rect, down: f32, aside: f32, notice: Option<&Noti
     let widest = (view.width() - 2.0 * aside).clamp((view.width() - 16.0).min(240.0), WIDEST);
     let laid = Laid::new(ui, notice, widest, true);
     let at = pos2((view.center().x - laid.size.x / 2.0).round(), view.top() + down);
-    laid.show(ui, id, Rect::from_min_size(at, laid.size), notice)
+    let area = Rect::from_min_size(at, laid.size);
+    laid.show(ui, id, area, notice)
 }
 
 /// Draws `notice` across the panel, in the flow of what is in it.

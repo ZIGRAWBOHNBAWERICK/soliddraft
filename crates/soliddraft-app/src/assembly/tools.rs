@@ -287,7 +287,7 @@ pub(crate) fn run(state: &mut AppState, name: &str, input: &Value) -> Option<Res
             .and_then(|paths| delete_components(state, &paths))
             .map(|()| json!({ "assembly": summary(state) })),
         "assembly_set_fixed" => set_fixed_tool(state, input).map(|()| json!({ "assembly": summary(state) })),
-        "assembly_update" => update(state)
+        "assembly_update" => update_sources(state, None)
             .map(|report| {
                 let nested = state.assembly.session.as_ref().map(nested_newer).unwrap_or_default();
                 json!({

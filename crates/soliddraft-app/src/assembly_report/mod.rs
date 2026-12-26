@@ -66,7 +66,7 @@ pub fn apply(state: &mut AppState, action: ReportAction) {
 
 /// Writes the bill in `view` to `path` and says so.
 pub(crate) fn export_to(state: &mut AppState, path: &Path, view: BomView) {
-    crate::behind::writing(state, Shown::Assembly, path, crate::behind::Again::Bill(view));
+    crate::behind::writing(state, crate::behind::Shown::Assembly, path, crate::behind::Again::Bill(view));
     match export_csv(state, path, view) {
         Ok(bom) => {
             let rows = bom.lines.len();

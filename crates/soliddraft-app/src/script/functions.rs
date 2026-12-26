@@ -9,7 +9,7 @@
 use std::sync::LazyLock;
 
 use serde_json::{Value, json};
-use soliddraft_assistant::tools::schema::{array, integer, number, object, one_of, optional, string};
+use soliddraft_assistant::tools::schema::{array, boolean, integer, number, object, one_of, optional, string};
 use soliddraft_script::Function;
 use soliddraft_script::declarations::GLOBALS;
 
@@ -229,9 +229,28 @@ fn reads() -> Vec<(&'static str, Value)> {
             feature(&[("faces", array(face, "The faces it made")), ("edges", array(edge, "The edges it made"))]),
         ),
         ("flat_pattern", flat_pattern()),
+        ("draft_check", draft_check()),
         ("measure_entity", open_object(&[])),
         ("measure", open_object(&[])),
     ]
+}
+
+/// What `part.draft_check` returns.
+fn draft_check() -> Value {
+    let face = object(&[
+        ("face", string("Its name")),
+        ("angle", number("The least it leans from the pull anywhere, degrees")),
+        ("why", string("Why it is listed")),
+        ("estimated", boolean("The angle is read from the display")),
+    ]);
+    object(&[
+        ("angle", number("The least draft accepted, degrees")),
+        ("pull", array(number("mm"), "The way the mould opens, [x, y, z]")),
+        ("summary", string("The result in a line")),
+        ("sloped_faces", number("How many faces need draft: all but those square to the pull")),
+        ("passed", number("How many of them have it")),
+        ("listed", array(face, "The faces without enough, and the catches of snap hooks")),
+    ])
 }
 
 /// What `part.flat_pattern` returns.

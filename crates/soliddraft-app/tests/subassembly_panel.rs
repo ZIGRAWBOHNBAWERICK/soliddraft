@@ -310,6 +310,9 @@ fn form_pick_and_move_the_floating_child_in_the_window() {
     assert_eq!(session(&h).chosen, [path("4"), path("5"), path("6")]);
     tree_row(&h, "pin<4>").click_secondary();
     h.run_steps(4);
+    let more = h.get_by_label("Right-click menu").get_by_label("More part actions").rect().center();
+    h.hover_at(more);
+    h.run_steps(8);
     button(&mut h, "Form subassembly…");
     assert!(h.state().state.assembly.form.open);
     type_into(&mut h, "Subassembly file", "modules/pack.dwasm", |st| st.assembly.form.file.clear());

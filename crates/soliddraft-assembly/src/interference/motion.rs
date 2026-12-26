@@ -420,7 +420,7 @@ impl AssemblyDocument {
             });
             match found {
                 Ok(mesh) => parts.push(Part { mover: self.mover(&path), path, label, mesh }),
-                Err((code, message)) => skipped.push(SkippedPart { path, label, code, message }),
+                Err((code, message)) => skipped.push(SkippedPart { path, label, code, message, assembly: false }),
             }
         }
         Ok((parts, skipped))
@@ -610,7 +610,7 @@ fn nearest_pair(
         }
         // How far apart they are first, so that only what is as near is compared.
         let cutoff = geometry::near(a, b, 0.0).upper.unwrap_or(0.0);
-        let (found, near) = compare(a, b, shared(a, b), Some(cutoff));
+        let (found, near) = compare(a, b, || shared(a, b), Some(cutoff));
         if least.is_none_or(|d| found.distance.lo < d.lo) {
             let hi = least.and_then(|d| d.hi);
             least = Some(found.distance);

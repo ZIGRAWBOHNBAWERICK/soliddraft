@@ -69,6 +69,7 @@ pub mod panels;
 pub mod part_check;
 pub(crate) mod picks;
 pub(crate) mod picks_table;
+pub mod plastic;
 pub mod platform;
 pub mod pmi;
 pub mod preferences;

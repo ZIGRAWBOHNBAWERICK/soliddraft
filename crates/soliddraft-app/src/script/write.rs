@@ -222,6 +222,17 @@ pub(super) fn command_for(doc: &Document, kind: &FeatureKind, body: u32, merge: 
             }
             "thread"
         }
+        FeatureKind::Parting(p) => {
+            let (plane, _) = plane_name(doc, &p.plane)?;
+            return Some(("parting_plane", crate::plastic::tools::parting_line(p, &plane)));
+        }
+        FeatureKind::Plastic(part) => {
+            let face = match part.face() {
+                Some(face) => Some(face_name(doc, face)?),
+                None => None,
+            };
+            return Some((part.kind().command(), crate::plastic::tools::line(part, face.as_deref())));
+        }
         FeatureKind::Fillet(p) => {
             set("edges", edge_names(doc, &p.edges)?);
             set("radius", json!(p.radius));

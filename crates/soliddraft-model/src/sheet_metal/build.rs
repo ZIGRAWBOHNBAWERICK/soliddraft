@@ -406,7 +406,7 @@ impl Document {
     fn shared(&self, tag: &OpTag, target: BodyId, tool: BodyId) -> KernelResult<f64> {
         let both = match self.kernel.boolean(tag, BooleanOp::Intersect, target, tool) {
             // The kernel's way of saying they share nothing.
-            Err(KernelError::Unsupported(message)) if message == "this would leave nothing of the part" => {
+            Err(KernelError::Unsupported(message)) if message == soliddraft_kernel_api::NOTHING_LEFT => {
                 return Ok(0.0);
             }
             both => both?,

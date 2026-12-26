@@ -30,6 +30,11 @@ pub(super) fn before_configurations(id: &str, current: &Value, plain: fn(&Value)
         "edit_edge_flange",
         "combine",
         "thread",
+        "parting_plane",
+        "rib",
+        "boss",
+        "lip",
+        "snap_hook",
     ]);
     let mut found = BTreeSet::new();
     let lines = current.pointer_mut("/tool/input/properties/commands/items/anyOf").unwrap().as_array_mut().unwrap();

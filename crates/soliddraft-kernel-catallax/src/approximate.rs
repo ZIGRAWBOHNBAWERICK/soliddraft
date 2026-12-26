@@ -341,8 +341,10 @@ impl Approximate {
         let far = Rational::from_f64_exact((far * 4.0).ceil())
             .ok_or_else(|| Refusal::new("hole.numerical-tool", "the body has no finite size"))?;
         let mut walls = BTreeMap::new();
+        // A plain through hole has no cone, so no angle for a plan to settle.
+        let angles = catallax_features::AnglePlan::default();
         for place in at {
-            let tool = HoleTool::new(place, diameter.value(), depth, tip, None, &far, dec)?;
+            let tool = HoleTool::new(place, diameter.value(), depth, tip, None, &far, &angles, dec)?;
             let drilled = through_tolerant::through(&body, &format!("{step}/{}", place.id), &tool, dec)?;
             if drilled.walls.is_empty() {
                 return Err(Refusal::new(MISSES, "the hole meets no material"));

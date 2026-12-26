@@ -460,10 +460,11 @@ impl Document {
                 return Err(CommandError::Invalid(format!("another plane is already named {name}")));
             }
         }
-        if self.features.iter().any(|f| {
-            matches!(f.kind, FeatureKind::ReferencePlane(_))
-                && f.name.trim().to_ascii_lowercase().trim_end_matches(" plane") == key
-        }) {
+        if self
+            .features
+            .iter()
+            .any(|f| f.kind.is_plane() && f.name.trim().to_ascii_lowercase().trim_end_matches(" plane") == key)
+        {
             return Err(CommandError::Invalid(format!("another plane is already named {name}")));
         }
         let old = self.datum_name(datum).to_owned();
@@ -566,6 +567,7 @@ impl Document {
             }
             self.restore_links(std::mem::replace(&mut entry.linked, linked));
             self.cleared_redo = None;
+            self.count_step_back();
             self.log.push(format!("undo {}", entry.label));
             let label = entry.label.clone();
             self.redo.push(entry);
@@ -595,6 +597,7 @@ impl Document {
             }
             self.restore_links(std::mem::replace(&mut entry.linked, linked));
             self.cleared_redo = None;
+            self.count_step_back();
             self.log.push(format!("redo {}", entry.label));
             let label = entry.label.clone();
             self.undo.push(entry);
@@ -610,6 +613,19 @@ impl Document {
     /// How many entries the redo stack holds.
     pub fn redo_depth(&self) -> usize {
         self.redo.len()
+    }
+
+    /// How many times the part was put at another step of its history, by undo, redo or a
+    /// change taken back, rather than changed by a new command. What was picked on the part
+    /// before such a move was picked on another part.
+    pub fn steps_back(&self) -> u64 {
+        self.steps_back
+    }
+
+    /// Counts one more of [`Self::steps_back`]. The history does it for its own moves; a
+    /// caller does it for one it makes some other way.
+    pub fn count_step_back(&mut self) {
+        self.steps_back += 1;
     }
 
     /// Joins the undo entries recorded since the stack was `depth` deep into one entry
@@ -654,7 +670,9 @@ impl Document {
     pub fn withdraw(&mut self, depth: usize) -> Result<(), CommandError> {
         let journal = self.journal_command(|| serde_json::json!({"op":"withdraw", "depth":depth}));
         journal.finish((|| {
+            let steps_back = self.steps_back;
             self.revert_to(depth)?;
+            self.steps_back = steps_back;
             match self.cleared_redo.take() {
                 Some((at, redo)) if at == depth && self.redo.is_empty() => self.redo = redo,
                 Some((at, redo)) if at < depth => self.cleared_redo = Some((at, redo)),
@@ -665,6 +683,9 @@ impl Document {
     }
 
     fn revert_to(&mut self, depth: usize) -> Result<(), CommandError> {
+        if self.undo.len() > depth {
+            self.count_step_back();
+        }
         while self.undo.len() > depth {
             let entry = self.undo.pop().expect("the stack is deeper than depth");
             self.apply(entry.undo, true)?;
@@ -799,19 +820,30 @@ impl Document {
         Ok(())
     }
 
-    /// Checks that the part has one set of sheet settings at most.
-    pub(crate) fn check_one_sheet(features: &[Feature]) -> Result<(), CommandError> {
+    /// Checks that the part has one set of sheet settings and one parting plane at most.
+    pub(crate) fn check_one_of_each(features: &[Feature]) -> Result<(), CommandError> {
         if features.iter().filter(|f| matches!(f.kind, FeatureKind::BaseFlange(_))).count() > 1 {
             return Err(CommandError::Invalid(
                 "This part already has a base flange, which sets the sheet for the whole part. Add edge flanges to it."
                     .into(),
             ));
         }
+        if features.iter().filter(|f| matches!(f.kind, FeatureKind::Parting(_))).count() > 1 {
+            return Err(CommandError::Invalid(
+                "This part already has a parting plane, which sets the draft for the whole part. Edit that one.".into(),
+            ));
+        }
         Ok(())
     }
 
     pub(crate) fn check_kind(kind: &FeatureKind) -> Result<(), CommandError> {
+        let sound = |problem: Option<String>| problem.map_or(Ok(()), |p| Err(CommandError::Invalid(p)));
         match kind {
+            FeatureKind::Parting(p) => sound(p.problem()),
+            FeatureKind::Rib(r) => sound(r.problem()),
+            FeatureKind::Boss(b) => sound(b.problem()),
+            FeatureKind::Lip(l) => sound(l.problem()),
+            FeatureKind::Snap(s) => sound(s.problem()),
             FeatureKind::BaseFlange(b) => b.problem().map_or(Ok(()), |p| Err(CommandError::Invalid(p))),
             FeatureKind::EdgeFlange(e) => e.problem().map_or(Ok(()), |p| Err(CommandError::Invalid(p))),
             FeatureKind::ReferencePlane(crate::SketchPlane::Context { .. }) => Err(CommandError::Invalid(
@@ -982,12 +1014,29 @@ impl Document {
         next.insert(position, feature.clone());
         Self::check_order(&next)?;
         Self::check_field_last(&next)?;
-        Self::check_one_sheet(&next)?;
+        Self::check_one_of_each(&next)?;
         self.next_id = self.next_id.max(feature.id.0 + 1);
         self.next_body = self.next_body.max(feature.body.saturating_add(1));
         self.features = next;
         self.touch(position);
         Ok(())
+    }
+
+    /// The features once the one at `i` was edited, with every input a formula drives following
+    /// what it reads now. An edit of a driven input itself is refused: its formula would put
+    /// the number back.
+    fn follow_drivers(&self, edited: &[Feature], i: usize) -> Result<Vec<Feature>, CommandError> {
+        let resolved = self.values().clone().validate(edited).map_err(CommandError::Invalid)?;
+        let stored = |features: &[Feature], input| crate::params::read(features, input).map(|(value, _)| value);
+        let overruled = self.values().drivers().any(|(input, _)| {
+            input.feature() == edited[i].id
+                && stored(edited, input) != stored(&self.features, input)
+                && stored(edited, input) != stored(&resolved, input)
+        });
+        if overruled {
+            return Err(CommandError::Invalid("edit the driving value instead of its driven input".into()));
+        }
+        Ok(resolved)
     }
 
     fn check_drivers(&self, features: &[Feature]) -> Result<(), CommandError> {
@@ -1142,10 +1191,15 @@ impl Document {
         if let Some((values, configurations)) = forgot.clone() {
             (self.values, self.configurations) = (values, configurations);
         }
-        if let Err(error) = self.check_drivers(&next) {
-            (self.values, self.configurations) = before;
-            return Err(error);
-        }
+        // Restoring the old definition puts back what follows from it the same way.
+        let next = match self.follow_drivers(&next, i) {
+            Ok(next) => next,
+            Err(error) => {
+                (self.values, self.configurations) = before;
+                return Err(error);
+            }
+        };
+        let first = next.iter().zip(&self.features).position(|(new, old)| new.kind != old.kind).unwrap_or(i);
         let label = format!("edit {}", next[i].name);
         // Letting go of a value's drive is undone with the values; a configured part's
         // undo restores them with its configurations.
@@ -1155,7 +1209,7 @@ impl Document {
             Command::RestoreFeatureKind { id, kind: old }
         };
         self.features = next;
-        self.touch(i);
+        self.touch(first.min(i));
         Ok(Applied {
             inverse,
             redo: if restoring { Command::RestoreFeatureKind { id, kind } } else { Command::EditFeature { id, kind } },
@@ -1259,11 +1313,12 @@ impl Document {
                 let kind = FeatureKind::Sketch(sketch);
                 let mut next = self.features.clone();
                 next[i].kind = kind.clone();
-                self.check_drivers(&next)?;
+                let next = self.follow_drivers(&next, i)?;
+                let first = next.iter().zip(&self.features).position(|(new, old)| new.kind != old.kind).unwrap_or(i);
                 let label = format!("set {} {constraint} to {value}", self.features[i].name);
-                self.features[i].kind = kind.clone();
+                self.features = next;
                 self.last_solve = Some(status);
-                self.touch(i);
+                self.touch(first.min(i));
                 Ok(Applied {
                     inverse: Command::RestoreFeatureKind { id, kind: old },
                     redo: Command::EditFeature { id, kind },
@@ -1276,7 +1331,7 @@ impl Document {
                     return Err(CommandError::Invalid("a feature name cannot be empty".into()));
                 }
                 let i = self.index(id)?;
-                if matches!(self.features[i].kind, FeatureKind::ReferencePlane(_)) {
+                if self.features[i].kind.is_plane() {
                     let key = name.trim().to_ascii_lowercase();
                     let key = key.trim_end_matches(" plane");
                     if [DatumPlane::Top, DatumPlane::Front, DatumPlane::Right].into_iter().any(|d| {

@@ -765,12 +765,36 @@ fn moves_and_deletes_respect_mates() {
 
 /// A reference plane feature on a saved part, on `datum` moved by `offset`. Returns its name.
 fn add_plane(path: &Path, datum: DatumPlane, offset: f64) -> String {
+    add_feature(path, FeatureKind::ReferencePlane(SketchPlane::Datum { datum, offset }))
+}
+
+/// A feature on a saved part. Returns its name.
+fn add_feature(path: &Path, kind: FeatureKind) -> String {
     let mut doc = Document::open(path, kernel()).unwrap();
-    let kind = FeatureKind::ReferencePlane(SketchPlane::Datum { datum, offset });
     doc.execute(Command::AddFeature { kind, name: None, position: None, via_assistant: false }).unwrap();
     let name = doc.features().last().unwrap().name.clone();
     doc.save(path).unwrap();
     name
+}
+
+/// A parting plane is a plane like any other to a mate, as long as it is not tilted.
+#[test]
+fn a_parting_plane_mates_like_a_reference_plane() {
+    use soliddraft_model::plastic::PartingFeature;
+    let mut r = rig("parting-plane", 10.0);
+    let on_top = PartingFeature::on(SketchPlane::Datum { datum: DatumPlane::Top, offset: 4.0 });
+    let name = add_feature(&r.a_file, FeatureKind::Parting(on_top.clone()));
+    let tilted = PartingFeature { tilt_x_deg: 3.0, ..on_top };
+    let other = add_feature(&r.b_file, FeatureKind::Parting(tilted));
+    r.doc.refresh_references(Vec::new());
+    r.doc.finish_loading();
+    let report = r.doc.rebuild();
+    assert!(report.refusal.is_none(), "{report:?}");
+    r.doc.mate_origin("O", r.a, true, false).unwrap();
+    r.doc.mate_coincident("Mid", &plane(r.a, &name), &bottom(r.b), Alignment::Opposed, false).unwrap();
+    assert_eq!(r.placement(r.b).translation, DVec3::new(10.0, 10.0, 4.0), "B's underside on the plane 4 up");
+    let refused = r.doc.mate_coincident("Tilted", &top(r.a), &plane(r.b, &other), Alignment::Aligned, false);
+    assert!(refused.unwrap_err().to_string().contains("Coming soon"));
 }
 
 fn plane(component: ComponentId, name: &str) -> EndpointSelector {

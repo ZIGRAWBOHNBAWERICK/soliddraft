@@ -832,7 +832,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("soliddraft-behind-written-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut state = AppState::new(Document::new("Block", crate::startup::kernel()));
-        let mut call = |state: &mut AppState, name: &str, input: serde_json::Value| {
+        let call = |state: &mut AppState, name: &str, input: serde_json::Value| {
             let caller = soliddraft_assistant::Caller::Mcp { client: "test".into() };
             let tools = &mut crate::app_tools::AppTools { state };
             let out = soliddraft_assistant::tools::call_checked(tools, name, input, &caller);

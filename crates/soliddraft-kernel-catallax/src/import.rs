@@ -717,7 +717,6 @@ impl CatallaxKernel {
     }
 
     fn import_mesh_body(&self, tag: &OpTag, request: &ImportStepRequest<'_>) -> KernelResult<ImportStepResult> {
-        checked_mesh(request.source)?;
         if !request.decisions.is_empty() {
             return Err(KernelError::InvalidInput("Mesh solids do not take repair decisions.".into()));
         }
@@ -730,7 +729,9 @@ impl CatallaxKernel {
             source_incidence: Vec::new(),
             tolerant: None,
         };
-        self.build_imported_body(OpKind::ImportMesh, tag, request, record, request.name, None)
+        let built = self.build_imported_body(OpKind::ImportMesh, tag, request, record, request.name, None);
+        // The build reads and checks the mesh itself. Only a refused one is read again, to say why.
+        built.or_else(|refused| checked_mesh(request.source).and(Err(refused)))
     }
 
     /// Builds the body on its exact checkpoint. `faces` maps the face keys of `request`'s
@@ -793,6 +794,10 @@ impl CatallaxKernel {
                 if kind == OpKind::ImportMesh { "mesh" } else { "imported" }
             ))
         })?;
+        let built = app.checkpoint.built();
+        if kind == OpKind::ImportMesh && built.model.body(built.result).lumps.len() != 1 {
+            return Err(KernelError::InvalidInput(ONE_MESH_SOLID.into()));
+        }
         let display = MeshCache::new();
         display.get(display_key(&catallax_mesh::MeshOptions::default()), || Ok(app.display.value))?;
         let app = crate::AppBody::built_here(app.checkpoint, app.names);
@@ -847,6 +852,8 @@ impl CatallaxKernel {
     }
 }
 
+const ONE_MESH_SOLID: &str = "Import one closed mesh solid at a time.";
+
 fn checked_mesh(source: &[u8]) -> KernelResult<()> {
     let mesh = catallax_import::mesh::ClosedMesh::read(source, &Rational::one(), &mut Decider::default())
         .map_err(|error| KernelError::InvalidInput(match error.code {
@@ -860,7 +867,7 @@ fn checked_mesh(source: &[u8]) -> KernelResult<()> {
             _ => "This mesh could not be read within the available work limit.",
         }.into()))?;
     if mesh.lumps().len() != 1 {
-        return Err(KernelError::InvalidInput("Import one closed mesh solid at a time.".into()));
+        return Err(KernelError::InvalidInput(ONE_MESH_SOLID.into()));
     }
     Ok(())
 }

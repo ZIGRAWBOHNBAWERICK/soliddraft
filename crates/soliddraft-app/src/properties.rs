@@ -985,11 +985,7 @@ fn selection(ui: &mut egui::Ui, state: &mut AppState) {
         }
         return;
     };
-    let Some(mut info) = state.doc.describe(sel) else { return };
-    // The kernel's own words stay in the document for the assistant; the panel says why in the user's.
-    for (_, value) in info.details.iter_mut().filter(|(key, _)| key == "Error") {
-        *value = crate::geometry_message::for_user(value);
-    }
+    let Some(info) = state.doc.describe(sel) else { return };
     #[cfg(target_arch = "wasm32")]
     crate::web::show_details(&info);
     let feature = info.feature.and_then(|id| state.doc.feature(id)).cloned();

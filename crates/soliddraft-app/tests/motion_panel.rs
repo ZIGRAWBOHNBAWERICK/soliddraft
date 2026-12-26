@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use egui::{PointerButton, Pos2, vec2};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use glam::{DQuat, DVec3, Vec3};
 use ribbon::App;
 use soliddraft_app::assembly::{AssemblyAction, AssemblySession};

@@ -63,11 +63,13 @@ pub enum Job {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         checked: bool,
     },
-    /// Measure how precise the part is, as `configuration` of it shows, in a worker isolated
-    /// from viewport jobs.
+    /// Measure how precise the part is, as `configuration` of it shows with the `cuts` an
+    /// assembly makes in it, in a worker isolated from viewport jobs.
     Precision {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         configuration: Option<soliddraft_document::ConfigurationId>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cuts: Vec<model::Feature>,
     },
     /// Build the part's steps a second way.
     BuildSteps,
@@ -196,8 +198,13 @@ impl Host {
             let _ = self.take_hand_over();
             return serde_json::to_value(answer?).map_err(|error| error.to_string());
         }
-        if let Job::Precision { configuration } = job {
-            let report = crate::precision::measure_file(&kernel, part, configuration.as_ref());
+        if let Job::Precision { configuration, cuts } = job {
+            let input = soliddraft_assembly::ExactInput::File {
+                bytes: part.to_vec(),
+                configuration: configuration.clone(),
+                cuts: Arc::new(cuts.clone()),
+            };
+            let report = crate::precision::measure_input(&kernel, &input, &soliddraft_kernel_api::Interrupt::new());
             // The page takes the numbers, and none of the builds.
             let _ = self.take_hand_over();
             return serde_json::to_value(report?).map_err(|error| error.to_string());

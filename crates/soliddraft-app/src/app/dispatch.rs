@@ -337,6 +337,14 @@ impl SolidDraftApp {
                 self.apply(ctx, AppAction::Assembly(crate::assembly::AssemblyAction::Redo));
             }
             AppAction::Drawing(a) => crate::drawing::apply(&mut self.state, &mut self.dock, ctx, a),
+            // The open assembly gives way to these: one that would lose something is asked about.
+            AppAction::Assembly(
+                a @ (crate::assembly::AssemblyAction::New | crate::assembly::AssemblyAction::FromPart),
+            ) if crate::top_bar::ask_before_closing(
+                &mut self.state,
+                crate::top_bar::CloseTarget::Assembly,
+                crate::top_bar::After::Run(Box::new(AppAction::Assembly(a.clone()))),
+            ) => {}
             AppAction::Assembly(crate::assembly::AssemblyAction::FromPart) => {
                 // The assembly references the part's file, so the part is saved first.
                 if self.state.doc.dirty || self.state.doc.path.is_none() {

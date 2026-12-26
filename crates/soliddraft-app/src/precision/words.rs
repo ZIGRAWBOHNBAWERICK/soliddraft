@@ -25,76 +25,141 @@ fn about(mm: f64) -> String {
     if said.starts_with("less") { said } else { format!("about {said}") }
 }
 
+/// How precise a part is, by the one rule that the sentence of a part, that of an assembly and the
+/// mark on the model follow.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Grade {
+    Exact,
+    /// Off by less than is worth a number.
+    AsGood,
+    /// Its faces meet to within this, in millimetres.
+    Loose(f64),
+    /// It has faces fitted to within this, and is off nowhere by more.
+    Fitted(f64),
+    /// It is not exact, and by how much was not found.
+    Unmeasured,
+    Field,
+}
+
+fn grade(report: &PartReport) -> Grade {
+    if report.bodies.iter().any(|b| b.field) {
+        return Grade::Field;
+    }
+    let (gap, fitted) = (report.most_off(false), report.most_off(true));
+    match (gap.filter(|mm| *mm >= LEAST), fitted.filter(|mm| *mm >= LEAST)) {
+        (Some(gap), Some(fitted)) if fitted > gap => Grade::Fitted(fitted),
+        (Some(gap), _) => Grade::Loose(gap),
+        (None, Some(fitted)) => Grade::Fitted(fitted),
+        (None, None) if !report.measured_whole() => Grade::Unmeasured,
+        (None, None) if gap.is_none() && fitted.is_none() => Grade::Exact,
+        (None, None) => Grade::AsGood,
+    }
+}
+
+/// Whether some of its bodies are surfaces, which are no less exact for it.
+fn surfaces(report: &PartReport) -> bool {
+    report.bodies.iter().any(|b| !b.solid && !b.field)
+}
+
 /// How precise one part is, in a sentence about `it`: "This part" or its name.
 pub(crate) fn part(report: &PartReport, it: &str) -> String {
-    if report.bodies.iter().any(|b| b.field) {
+    let grade = grade(report);
+    if grade == Grade::Field {
         return format!("{it} is a lattice or a field: how close it comes is set when you export it.");
     }
-    let sheet = report.bodies.iter().any(|b| !b.solid);
-    let shape = if sheet { " It is surfaces, not a solid." } else { "" };
-    let worst = report.worst().map(|place| place.mm);
+    let shape = if surfaces(report) { " It is surfaces, not a solid." } else { "" };
+    let fitted = report.most_off(true).filter(|mm| *mm >= LEAST);
     if report.bodies.iter().all(|b| b.exact) {
-        return match worst {
+        return match fitted {
             None => format!("{it} is exact.{shape}"),
             Some(mm) => format!("{it} is exact, except for faces fitted to within {}.{shape}", length(mm)),
         };
     }
-    let Some(worst) = worst else {
-        return format!("{it} is not exact, and how well its faces meet could not be measured.{shape}");
+    let fitted = fitted.map(|mm| format!(" It has faces fitted to within {}.", length(mm))).unwrap_or_default();
+    let Some(gap) = report.most_off(false) else {
+        return format!("{it} is not exact, and how well its faces meet could not be measured.{fitted}{shape}");
     };
-    if worst < LEAST && report.unmeasured() == 0 {
-        return format!("{it} is as good as exact: its faces meet to within {}.{shape}", length(worst));
+    if grade == Grade::AsGood {
+        return format!("{it} is as good as exact: its faces meet to within {}.{shape}", length(gap));
     }
-    let sure = report.at_most_mm().map(|most| format!(", and never worse than {}", length(most.max(worst))));
+    let sure = report.at_most_mm().map(|most| format!(", and never worse than {}", length(most.max(gap))));
     let rest = match report.unmeasured() {
         0 => String::new(),
         1 => " One edge could not be measured.".into(),
         n => format!(" {n} edges could not be measured."),
     };
-    format!("{it} is not exact: its faces meet to within {}{}.{rest}{shape}", about(worst), sure.unwrap_or_default())
+    let sure = sure.unwrap_or_default();
+    format!("{it} is not exact: its faces meet to within {}{sure}.{rest}{fitted}{shape}", about(gap))
 }
 
-/// How precise an assembly is: what its parts are, and the least precise of them.
+fn count(n: usize) -> String {
+    if n == 1 { "1 part".to_owned() } else { format!("{n} parts") }
+}
+
+/// How precise an assembly is: how many of all its parts are exact, the least precise of them,
+/// and what else there is to know of the others, each counted apart.
 pub(crate) fn assembly(parts: &[(&str, &Result<PartReport, String>)]) -> String {
-    let count = |n: usize| if n == 1 { "1 part".to_owned() } else { format!("{n} parts") };
+    let all = parts.len();
     let read: Vec<(&str, &PartReport)> = parts.iter().filter_map(|(name, r)| Some((*name, r.as_ref().ok()?))).collect();
-    let failed = parts.len() - read.len();
-    let exact = read.iter().filter(|(_, r)| r.exact()).count();
-    let left = match failed {
-        0 => String::new(),
-        n => format!(" {} could not be measured.", count(n)),
-    };
+    let failed = all - read.len();
     if read.is_empty() {
-        return format!("No part of this assembly could be measured.{}", if failed > 1 { left } else { String::new() });
+        return "No part of this assembly could be measured.".into();
     }
-    let good = |r: &PartReport| r.exact() || (r.unmeasured() == 0 && r.worst().is_some_and(|p| p.mm < LEAST));
-    if exact < read.len() && read.iter().all(|(_, r)| good(r)) {
-        let (which, their) = match read.len() {
-            1 => ("Its part is".to_owned(), "its"),
-            n => (format!("All {n} parts are"), "their"),
-        };
-        return format!("{which} as good as exact: {their} faces meet to within {}.{left}", length(0.0));
+    if let ([(name, report)], 1) = (read.as_slice(), all) {
+        return part(report, name);
     }
-    let head = match (exact, read.len()) {
-        (n, all) if n == all => {
-            return if all == 1 {
-                format!("Its part is exact.{left}")
-            } else {
-                format!("All {all} parts are exact.{left}")
-            };
+    let grades: Vec<Grade> = read.iter().map(|(_, r)| grade(r)).collect();
+    let of = |wanted: &dyn Fn(&Grade) -> bool| grades.iter().filter(|g| wanted(g)).count();
+    let exact = of(&|g| *g == Grade::Exact);
+    let good = exact + of(&|g| *g == Grade::AsGood);
+    let mut said = vec![match exact {
+        n if n == all => format!("All {all} parts are exact."),
+        _ if good == all => {
+            format!("All {all} parts are as good as exact: their faces meet to within {}.", length(0.0))
         }
-        (0, 1) => String::new(),
-        (0, all) => format!("None of the {all} parts is exact. "),
-        (n, all) => format!("{n} of {all} parts {} exact. ", if n == 1 { "is" } else { "are" }),
+        0 if failed == 0 => format!("None of the {all} parts is exact."),
+        0 => "No part was found to be exact.".into(),
+        1 => format!("1 of {all} parts is exact."),
+        n => format!("{n} of {all} parts are exact."),
+    }];
+    let off = |g: &Grade| match g {
+        Grade::Loose(mm) | Grade::Fitted(mm) => *mm,
+        _ => 0.0,
     };
-    let off = |r: &PartReport| r.worst().map_or(-1.0, |p| p.mm);
-    let inexact = read.iter().filter(|(_, r)| !r.exact());
-    let worst = inexact.max_by(|a, b| off(a.1).total_cmp(&off(b.1)));
-    let least = worst.map(|(name, r)| match r.worst().filter(|_| r.bodies.iter().any(|b| !b.exact)) {
-        Some(place) => format!("The least precise is {name}: its faces meet to within {}.", about(place.mm)),
-        None => part(r, name),
-    });
-    format!("{head}{}{left}", least.unwrap_or_default())
+    let least = read.iter().zip(&grades).max_by(|a, b| off(a.1).total_cmp(&off(b.1)));
+    match least {
+        Some(((name, _), Grade::Loose(mm))) => {
+            said.push(format!("The least precise is {name}: its faces meet to within {}.", about(*mm)));
+        }
+        Some(((name, _), Grade::Fitted(mm))) => {
+            said.push(format!("The least precise is {name}: it has faces fitted to within {}.", length(*mm)));
+        }
+        _ => {}
+    }
+    match read.iter().filter(|(_, r)| !r.measured_whole()).count() {
+        0 => {}
+        n => said.push(format!("How well the faces meet could not be measured everywhere in {}.", count(n))),
+    }
+    match of(&|g| *g == Grade::Field) {
+        0 => {}
+        1 => said.push("1 part is a lattice or a field: how close it comes is set when you export it.".into()),
+        n => said.push(format!("{n} parts are lattices or fields: how close they come is set when you export them.")),
+    }
+    let sheets: Vec<&str> = read.iter().filter(|(_, r)| surfaces(r)).map(|(name, _)| *name).collect();
+    match sheets.as_slice() {
+        [] => {}
+        [one] => said.push(format!("{one} is surfaces, not a solid.")),
+        several => said.push(format!("{} parts are surfaces, not solids.", several.len())),
+    }
+    if failed > 0 {
+        said.push(format!("{} could not be measured.", count(failed)));
+    }
+    said.join(" ")
+}
+
+/// What a volume and an area leave out.
+pub(crate) fn without(parts: usize) -> Option<String> {
+    (parts > 0).then(|| format!("This leaves out {}, whose size is not known.", count(parts)))
 }
 
 /// A volume and an area, each with how sure it is.
@@ -203,8 +268,38 @@ mod tests {
         assert_eq!(assembly(&[("rod", &exact), ("nut", &exact)]), "All 2 parts are exact.");
         assert_eq!(
             assembly(&[("rod", &exact), ("nut", &near), ("plate", &far), ("bolt", &unread)]),
-            "1 of 3 parts is exact. The least precise is plate: its faces meet to within about 0.03 mm. \
+            "1 of 4 parts is exact. The least precise is plate: its faces meet to within about 0.03 mm. \
              1 part could not be measured."
+        );
+        assert_eq!(
+            assembly(&[("rod", &exact), ("nut", &exact), ("bolt", &unread)]),
+            "2 of 3 parts are exact. 1 part could not be measured."
+        );
+        assert_eq!(assembly(&[("plate", &far)]), part(far.as_ref().unwrap(), "plate"));
+    }
+
+    #[test]
+    fn exact_fitted_surfaces_and_unmeasured_parts_are_counted_apart() {
+        let of = |bodies| -> Result<PartReport, String> { Ok(report(bodies)) };
+        let exact = of(vec![body(true, &[])]);
+        let skin = of(vec![BodyReport { solid: false, ..body(true, &[]) }]);
+        let fitted = of(vec![body(true, &[0.05])]);
+        let (near, tiny) = (of(vec![body(false, &[0.001])]), of(vec![body(false, &[0.00002])]));
+        let blank = of(vec![body(false, &[])]);
+        let says = |parts: &[(&str, &Result<PartReport, String>)], said: &str| assert_eq!(assembly(parts), said);
+        says(&[("plate", &exact), ("skin", &skin)], "All 2 parts are exact. skin is surfaces, not a solid.");
+        let worst = "The least precise is cap: it has faces fitted to within 0.05 mm.";
+        says(&[("plate", &exact), ("cap", &fitted)], &format!("1 of 2 parts is exact. {worst}"));
+        for other in [&near, &tiny] {
+            says(&[("rod", other), ("cap", &fitted)], &format!("None of the 2 parts is exact. {worst}"));
+        }
+        let unknown = "How well the faces meet could not be measured everywhere in 1 part.";
+        says(&[("plate", &exact), ("blob", &blank)], &format!("1 of 2 parts is exact. {unknown}"));
+        assert!(assembly(&[("blob", &blank), ("rod", &near)]).contains("The least precise is rod"));
+        let both = report(vec![body(false, &[0.001]), body(true, &[0.05])]);
+        assert_eq!(
+            part(&both, "This part"),
+            "This part is not exact: its faces meet to within about 0.001 mm. It has faces fitted to within 0.05 mm."
         );
     }
 }

@@ -642,7 +642,9 @@ impl TabViewer for Panels<'_> {
             Tab::Assembly => Some(crate::top_bar::CloseTarget::Assembly),
             _ => None,
         };
-        if target.is_some_and(|target| crate::top_bar::ask_before_closing(&mut *self.state, target)) {
+        if target.is_some_and(|target| {
+            crate::top_bar::ask_before_closing(&mut *self.state, target, crate::top_bar::After::Nothing)
+        }) {
             return egui_dock::tab_viewer::OnCloseResponse::Ignore;
         }
         if matches!(tab, Tab::Drawing) {

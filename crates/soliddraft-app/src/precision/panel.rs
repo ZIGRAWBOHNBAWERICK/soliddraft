@@ -13,13 +13,10 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut AppState) {
         return;
     }
     poll(&mut state.precision, ctx);
-    let subject = Subject::of(state);
-    // A window about the part goes with the part tab, and an assembly's with its own.
-    let same_kind =
-        state.precision.subject.as_ref().map(std::mem::discriminant) == Some(std::mem::discriminant(&subject));
-    if !same_kind || state.drawing.is_active() {
+    if !super::shown(state) {
         return;
     }
+    let subject = Subject::of(state);
     let stale = state.precision.subject.as_ref() != Some(&subject);
     let view = view(state);
     let (mut open, mut again, mut cancel, mut show) = (true, false, false, false);
@@ -113,9 +110,11 @@ fn answer(ui: &mut egui::Ui, p: &State, stale: bool) -> bool {
     }
     ui.add_space(4.0);
     match p.size() {
-        Some(Ok(size)) => words::size(&size).into_iter().for_each(|line| {
-            ui.label(line);
-        }),
+        Some(Ok((size, left_out))) => {
+            words::size(&size).into_iter().chain(words::without(left_out)).for_each(|line| {
+                ui.label(line);
+            });
+        }
         Some(Err(why)) => {
             ui.label(format!("Volume and area: {why}"));
         }

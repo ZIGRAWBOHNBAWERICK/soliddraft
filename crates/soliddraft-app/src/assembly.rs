@@ -388,7 +388,7 @@ impl AssemblySession {
     /// The name the tab and the tree show, with a dot for unsaved edits.
     pub fn title(&self) -> String {
         let name = &self.doc.assembly().name;
-        if self.doc.is_dirty() { format!("{name} •") } else { name.clone() }
+        if self.doc.is_unsaved() { format!("{name} •") } else { name.clone() }
     }
 
     /// The selected occurrence's row, if it is still there.
@@ -790,7 +790,13 @@ pub fn frame(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
     if dock.find_tab(&Tab::Assembly).is_none() {
         state.assembly.active = false;
     }
-    let opened = state.assembly.opening.as_ref().map(|(path, opening)| (path.clone(), opening.try_take()));
+    // One that would lose something is not replaced without a question. The other waits for it.
+    let waits = state.assembly.opening.is_some() && {
+        use crate::top_bar::{After, CloseTarget, ask_before_closing};
+        ask_before_closing(state, CloseTarget::Assembly, After::Open)
+    };
+    let opening = state.assembly.opening.as_ref().filter(|_| !waits);
+    let opened = opening.map(|(path, opening)| (path.clone(), opening.try_take()));
     match opened {
         Some((path, Some(Ok((doc, scene))))) => {
             state.assembly.opening = None;

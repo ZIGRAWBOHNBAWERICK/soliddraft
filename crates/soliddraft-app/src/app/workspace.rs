@@ -1009,8 +1009,21 @@ impl SolidDraftApp {
     }
 
     /// Closing while a saved file is still being read back would lose what that finds, so
-    /// the first close waits for it. Closing again quits at once.
+    /// the first close waits for it. Closing again quits at once. An assembly that would lose
+    /// something is asked about first: no recovery copy is kept of one.
     fn hold_close(&mut self, ctx: &egui::Context) {
+        use crate::top_bar::{After, CloseTarget, ask_before_closing};
+        #[cfg(target_arch = "wasm32")]
+        crate::web::ask_before_leaving(self.state.assembly.session.as_ref().is_some_and(|s| s.doc.is_unsaved()));
+        // A run that closes the window itself has nobody to ask.
+        let attended = self.automation.screenshot.is_none() && !self.automation.bench;
+        if attended
+            && ctx.input(|i| i.viewport().close_requested())
+            && ask_before_closing(&mut self.state, CloseTarget::Assembly, After::Run(Box::new(AppAction::Quit)))
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            return;
+        }
         let running = self.state.saved_checks.running();
         if running && !self.state.saved_checks.closing && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);

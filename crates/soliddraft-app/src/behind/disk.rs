@@ -12,7 +12,7 @@ use std::path::PathBuf;
 pub(super) struct Disk {
     /// Counts the changes found.
     pub changes: u64,
-    /// The revision found in each open part's file, and when the look at it began.
+    /// The revision found in each open part's file that changed, and when the look at it began.
     parts: Vec<Found>,
     /// What changed below the drawing's assembly while that is not open.
     closed: Closed,
@@ -173,7 +173,7 @@ mod watch {
         let asked = beside(ctx, move || {
             let see = |path: PathBuf| {
                 let stamp = stamp(&path);
-                let changed = !known.iter().any(|(at, was)| *at == path && *was == stamp);
+                let changed = known.iter().any(|(at, was)| *at == path && *was != stamp);
                 let revision = (changed && parts.contains(&path))
                     .then(|| soliddraft_document::identify_file(&path).ok().map(|file| file.revision))
                     .flatten();

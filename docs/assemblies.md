@@ -1243,8 +1243,11 @@ A view, a list of results and a written file each show documents as they were at
 - **Where.** Over the assembly's view, exploded or not and with its motion at any time; over a
   drawing's sheet, flat patterns included; over a part whose last change is not in the view;
   above results in their panel; and in the robot export, part check and print check windows.
-- **A refusal** replaces the banner's second line, where the button is, until one of the
-  documents changes. A part that changed inside a sub-assembly has **Open** in place of
+- **What is remembered** between frames (a refusal, the last update with its undo, the files
+  written from an old state) is kept with the document it is about. Another assembly, drawing or
+  part in the same view does not show it or act on it.
+- **A refusal** replaces the banner's second line, where the button is, until something it was
+  judged on changes, the files on the disk included, or it is closed. A part that changed inside a sub-assembly has **Open** in place of
   Update, as the sub-assembly takes it in first and is saved.
 - **By itself.** An open assembly takes in an edit of the open part once the part is saved.
   A drawing of an assembly follows the open assembly by the drawing's own Auto update. Both
@@ -1252,9 +1255,24 @@ A view, a list of results and a written file each show documents as they were at
   banner then says what was done, with **Undo update**. An undone update is not made again,
   and what was behind when it was opened waits for the button. **Update after a part changes**
   in the property panel, with nothing selected, turns this off for assemblies.
-- **Files.** A STEP, .glb, robot, parts list or sheet file, a picture or a video written while its
-  document is behind is named in the banner. Update brings the document along and writes the file again.
-  An update made by itself leaves the file, and the banner goes on naming it.
+- **Files** (`behind/files.rs`). A STEP, .glb, robot, parts list or sheet file, a picture or a
+  video written while its document is behind is named in that document's banner, whether the user
+  or the assistant wrote it. Update brings the document along and writes the file again. The banner
+  keeps the hash of what was written: a file that is different by then was changed by someone
+  else, so Update leaves it alone, says so and offers **Write over**. A file that was deleted is not
+  made again, and one that could not be written stays named with the reason. An update made by
+  itself writes no file.
+- **A part open in two tabs** is one part: the copy edited or saved last stands for it everywhere.
+  The older tab says that it is older and has a button to the newer one.
+- **An edit that is in no file.** Update takes in unsaved edits. Once the assembly is saved with
+  them, its banner says that the part is not saved and offers to save it, as the assembly would
+  otherwise be behind when it is next opened.
+- **Changes on the disk** (`behind/disk.rs`). When the window gets the focus, and every two seconds
+  while it has it, the times and sizes of the files on show are read on another thread. A part
+  file changed by another program then counts as a changed part. A part open without edits whose
+  file was changed says so in its tab. For a drawing whose assembly is closed, the assembly's file
+  and the files it places are read, so the drawing can tell that a part changed. In the browser
+  there are no files to look at, and the drawing's status asks to open the assembly instead.
 
 Saving writes a copy for every definition a live occurrence shows: carried over from the
 file it was loaded from, or encoded from what is loaded. Stale and failed definitions get

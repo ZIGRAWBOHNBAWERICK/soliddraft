@@ -614,11 +614,10 @@ fn mated_and_resized(id: &str, before: Sizes, face: &str, name: &str, to: f64) -
 /// was put: here each part stays on the pin.
 #[test]
 fn a_mate_stays_on_its_face_when_a_size_changes() {
-    let cases: [(&str, Sizes, &str, &str, f64); 9] = [
+    let cases: [(&str, Sizes, &str, &str, f64); 8] = [
         ("bolt", &[], "Shank · Wall of circle 1", "diameter", 10.0),
         ("nut", &[], "Hole1 · Hole 1 wall", "diameter", 10.0),
         ("washer", &[], "Washer · Wall of circle 2", "diameter", 12.0),
-        ("bearing", &[], "Inner ring · Side of line 7", "bore", 25.0),
         ("gear", &[], "Gear · Wall of circle 1", "teeth", 24.0),
         ("spline_shaft", &[], "Splines · Wall of arc 104", "bore", 32.0),
         ("spline_hub", &[], "Hub · Wall of circle 1", "bore", 32.0),
@@ -634,6 +633,20 @@ fn a_mate_stays_on_its_face_when_a_size_changes() {
             assert!(off(0) < 1e-6 && off(1) < 1e-6, "{id} {when}: {at}");
         }
     }
+    // A mate needs a part of one body, so the bearing's bore is only followed by its name: at bore
+    // 25 it is a cylinder of radius 12.5 and 13 between the corners.
+    let (mut state, _) = made("bearing", &[]);
+    let bore = |state: &AppState| -> f64 {
+        let bodies = state.doc.model().live_bodies();
+        let faces = bodies.iter().flat_map(|(_, body)| state.doc.kernel().topology(*body).unwrap().faces);
+        let named = |face: &soliddraft_kernel_api::FaceInfo| {
+            state.doc.model().face_label(face.id).is_some_and(|label| label.text == "Inner ring · Side of line 7")
+        };
+        faces.filter(named).map(|face| face.area).sum()
+    };
+    close(bore(&state), 2.0 * PI * 10.0 * 12.0, "the bore of a 6204");
+    tool(&mut state, "set_value", json!({ "name": "bore", "expression": "25" }));
+    close(bore(&state), 2.0 * PI * 12.5 * 13.0, "the bore of a 6205");
     // A face that is gone is asked for again: a hub of six splines has no eighth.
     let (mated, after) = mated_and_resized("spline_hub", &[("bore", 32.0)], "Hub · Wall of arc 804", "bore", 26.0);
     assert_eq!(mated["mates"][0]["status"], json!("ok"), "{}", mated["mates"]);

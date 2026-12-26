@@ -10,6 +10,7 @@ use soliddraft_app::assembly::AssemblyAction;
 use soliddraft_app::assembly_report::ReportAction;
 use soliddraft_app::behind::banner::{Notice, Tone};
 use soliddraft_app::behind::{Shown, notice};
+use soliddraft_app::document::{Command, FilletParams};
 use soliddraft_app::interference::InterferenceAction;
 use soliddraft_app::state::AppAction;
 use soliddraft_assistant::Caller;
@@ -148,8 +149,7 @@ fn every_view_of_a_changed_part_says_so_and_one_click_brings_it_along() {
     // A part that cannot be built cannot be taken in, and the banner says so where it is.
     act(&mut app, AssemblyAction::ShowPart);
     push(&mut app, AppAction::BringPartForward(block));
-    let broken = AppAction::Command(broken_fillet(&app));
-    push(&mut app, broken);
+    break_a_fillet(&mut app);
     act(&mut app, AssemblyAction::Show);
     let update = app.get_by_role_and_label(Role::Label, "block has changed. The assembly shows it as it was.").rect();
     ribbon::click_button(&mut app, "Update", update);
@@ -159,12 +159,17 @@ fn every_view_of_a_changed_part_says_so_and_one_click_brings_it_along() {
     case.frame(&mut app, "refused");
 }
 
-/// A fillet too large for the block.
-fn broken_fillet(app: &ribbon::App) -> soliddraft_app::document::Command {
+/// Gives the open block a fillet that fits, then makes it too large: a new one that does not fit
+/// is not added at all.
+fn break_a_fillet(app: &mut ribbon::App) {
     let doc = &app.state().state.doc;
     let edge = doc.edge_ref(doc.edges[0].id).unwrap();
-    let params = soliddraft_app::document::FilletParams { edges: vec![edge], radius: 500.0, style: Default::default() };
-    soliddraft_app::document::Command::AddFillet { params }
+    let mut params = FilletParams { edges: vec![edge], radius: 1.0, style: Default::default() };
+    push(app, AppAction::Command(Command::AddFillet { params: params.clone() }));
+    let id = app.state().state.doc.features.last().unwrap().id;
+    params.radius = 500.0;
+    push(app, AppAction::Command(Command::EditFillet { id, params }));
+    assert!(app.state().state.failed_feature().is_some(), "the fillet is too large");
 }
 
 #[test]

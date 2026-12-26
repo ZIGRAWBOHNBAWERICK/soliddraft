@@ -597,15 +597,22 @@ fn section(ui: &mut egui::Ui, toggled: &mut BTreeSet<String>, s: Section<'_>) ->
 }
 
 /// The numbers that make `feature`, each in a field that takes a number or a formula as its
-/// row in the table does, for the bar over the view.
-pub fn shown_values(ui: &mut egui::Ui, state: &mut AppState, feature: crate::document::FeatureId, named: bool) {
+/// row in the table does, for the bar over the view. Returns the numbers shown.
+pub fn shown_values(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    feature: crate::document::FeatureId,
+    named: bool,
+) -> Vec<f64> {
     let table = table(state);
     let feature = crate::document::model_id(feature);
-    let Some(group) = table.groups.iter().find(|group| group.feature == feature) else { return };
+    let Some(group) = table.groups.iter().find(|group| group.feature == feature) else { return Vec::new() };
     let column = table.active;
+    let mut numbers = Vec::new();
     let mut actions = Vec::new();
     for row in &group.rows {
         let Some(value) = row.values[column] else { continue };
+        numbers.push(value);
         let words = in_words(&row.label);
         let title = if named { format!("{} · {words}", group.name) } else { words };
         let key = Field::Shown(row.name.clone(), column);
@@ -657,14 +664,7 @@ pub fn shown_values(ui: &mut egui::Ui, state: &mut AppState, feature: crate::doc
     for action in actions {
         state.push(AppAction::Values(action));
     }
-}
-
-/// The labels of the numbers that make `feature`.
-pub fn value_labels(state: &mut AppState, feature: crate::document::FeatureId) -> Vec<String> {
-    let feature = crate::document::model_id(feature);
-    let table = table(state);
-    let group = table.groups.into_iter().find(|group| group.feature == feature);
-    group.into_iter().flat_map(|group| group.rows).map(|row| row.label).collect()
+    numbers
 }
 
 /// A parameter's label as two or three words: "OtherDistance" is "Other distance".

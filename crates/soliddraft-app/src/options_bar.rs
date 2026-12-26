@@ -1,7 +1,7 @@
 //! Context for the active tool and selection in the Edit Suite frame.
 
 use crate::commands;
-use crate::document::{FeatureId, FeatureStatus, Selection};
+use crate::document::{FeatureId, FeatureStatus, Selection, fmt_mm};
 use crate::icons::{self, Icon};
 use crate::state::{AppAction, AppState};
 use crate::theme;
@@ -357,23 +357,33 @@ fn value_label(ui: &mut egui::Ui, label: &str, value: &str) {
     });
 }
 
-/// The numbers that make the feature, each a field to type over, and in words what has no
-/// number, such as an end through everything.
+/// The numbers that make the feature, each a field to type over, and in words what those
+/// numbers do not say, such as an end through everything or a draft.
 fn feature_values(ui: &mut egui::Ui, state: &mut AppState, id: FeatureId, named: bool) {
     let Some(name) = state.doc.feature(id).map(|feature| feature.name.clone()) else { return };
     let Some(info) = state.doc.describe(Selection::Feature(id)) else { return };
-    let numbers = crate::values_tab::value_labels(state, id);
-    let told = |label: &str| match label {
-        "End" | "Head" => true,
-        "Depth" | "Angle" | "Radius" | "Distance" | "Diameter" | "Offset" => !numbers.iter().any(|n| n == label),
-        "Wall thickness" | "Layout" => numbers.is_empty(),
-        _ => false,
-    };
-    crate::values_tab::shown_values(ui, state, id, named);
-    for (label, value) in info.details.into_iter().filter(|(label, _)| told(label)) {
-        let label = if named { format!("{name} · {label}") } else { label };
-        value_label(ui, &label, &value);
+    let fields = crate::values_tab::shown_values(ui, state, id, named);
+    for (label, value) in info.details {
+        let words = match label.as_str() {
+            "Depth" | "End" | "Angle" | "Radius" | "Distance" | "Diameter" | "Offset" => beside_fields(&value, &fields),
+            "Head" => Some(value.as_str()),
+            "Wall thickness" | "Layout" => fields.is_empty().then_some(value.as_str()),
+            _ => None,
+        };
+        if let Some(words) = words {
+            let label = if named { format!("{name} · {label}") } else { label.clone() };
+            value_label(ui, &label, words);
+        }
     }
+}
+
+/// What `text` says besides a number that has a field: "3° draft" of "20 mm · 3° draft" and
+/// nothing of "20 mm", when 20 is in a field.
+fn beside_fields<'t>(text: &'t str, fields: &[f64]) -> Option<&'t str> {
+    let cut = [" · ", ", "].iter().filter_map(|mark| Some((text.find(mark)?, mark.len()))).min();
+    let (first, rest) = cut.map_or((text, None), |(at, mark)| (&text[..at], Some(&text[at + mark..])));
+    let number = first.trim_end_matches(" mm").trim_end_matches('°');
+    if fields.iter().any(|field| fmt_mm(*field) == number) { rest } else { Some(text) }
 }
 
 fn details_sheet(ui: &mut egui::Ui, state: &mut AppState, anchor: egui::Rect) {
@@ -434,4 +444,19 @@ fn details_sheet(ui: &mut egui::Ui, state: &mut AppState, anchor: egui::Rect) {
                 });
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::beside_fields;
+
+    #[test]
+    fn a_field_takes_only_its_number_out_of_the_words() {
+        let fields = [20.0, 12.5];
+        assert_eq!(beside_fields("20 mm", &fields), None);
+        assert_eq!(beside_fields("20 mm · 3° draft out", &fields), Some("3° draft out"));
+        assert_eq!(beside_fields("12.50 mm, 118° tip", &fields), Some("118° tip"));
+        assert_eq!(beside_fields("through all", &fields), Some("through all"));
+        assert_eq!(beside_fields("30 mm", &fields), Some("30 mm"), "a number without a field stays");
+    }
 }

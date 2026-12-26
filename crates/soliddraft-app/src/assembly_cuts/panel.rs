@@ -2,8 +2,8 @@
 
 use glam::DVec3;
 use soliddraft_assembly::{
-    AssemblyDocument, CutKind, CutProfile, CutScope, CutStart, LastHole, NewCut, OccurrencePath, SharedParts,
-    WritePlan, hole_sizes,
+    AssemblyCut, AssemblyDocument, CutKind, CutProfile, CutScope, CutStart, LastHole, NewCut, OccurrencePath,
+    SharedParts, WritePlan, hole_sizes,
 };
 use soliddraft_model::hole_wizard::HoleFit;
 use soliddraft_model::thread::INTERNAL_CLASSES;
@@ -18,6 +18,8 @@ pub struct Draft {
     pub open: Option<CutTool>,
     /// The cut being changed.
     editing: Option<u32>,
+    /// That cut as the fields were filled from it.
+    was: Option<AssemblyCut>,
     start: Option<CutStart>,
     /// How far the start moved from where it was picked, along the face.
     nudge: [f64; 2],
@@ -54,6 +56,7 @@ impl Default for Draft {
         Draft {
             open: None,
             editing: None,
+            was: None,
             start: None,
             nudge: [0.0; 2],
             offered: Vec::new(),
@@ -80,22 +83,65 @@ impl Default for Draft {
 }
 
 impl Draft {
-    /// Lets go of where a new cut starts and the parts that gave it. A cut being changed keeps
-    /// the start it was made with.
-    pub(crate) fn release_picks(&mut self) {
-        if self.editing.is_none() {
-            self.start = None;
-            self.nudge = [0.0; 2];
-            self.offered.clear();
-            self.ticks.clear();
-            self.asked = None;
-            self.plan = None;
+    /// Lets go of the face picked as the start. A new cut then has none; one being changed
+    /// starts where it does in the assembly. If the cut itself is no longer what the fields
+    /// were filled from, they are filled again, and the panel closes when the cut is gone.
+    pub(crate) fn release_picks(&mut self, doc: &mut AssemblyDocument) {
+        let cut = self.editing.and_then(|id| doc.assembly().cut(id).cloned());
+        if cut != self.was {
+            *self = cut.map(|cut| Draft::of(cut, doc)).unwrap_or_default();
+            return;
         }
+        let start = cut.map(|cut| cut.start);
+        if self.start != start {
+            self.start = start;
+            self.nudge = [0.0; 2];
+        }
+        // A part put in later may be given the place of one that went, not its tick. A cut being
+        // changed keeps the parts it has, there or not.
+        if self.editing.is_none() {
+            self.ticks.retain(|(path, _)| doc.table().find(path).is_some());
+        }
+        self.offered.clear();
+        self.asked = None;
+        self.plan = None;
     }
 
-    /// Whether the cut being changed is no longer in the assembly, as after an undo.
-    pub(crate) fn lost_its_cut(&self, doc: &AssemblyDocument) -> bool {
-        self.editing.is_some_and(|id| doc.assembly().cut(id).is_none())
+    /// The fields for changing `cut`.
+    fn of(cut: AssemblyCut, doc: &mut AssemblyDocument) -> Draft {
+        let mut draft = Draft {
+            open: Some(if cut.is_holes() { CutTool::Holes } else { CutTool::Cut }),
+            editing: Some(cut.id),
+            start: Some(cut.start.clone()),
+            ticks: cut.parts.iter().map(|p| (p.clone(), true)).collect(),
+            into_parts: cut.written.is_some(),
+            was: Some(cut.clone()),
+            ..Draft::default()
+        };
+        match cut.kind.clone() {
+            CutKind::HoleSeries { size, fit, last, class, depth } => {
+                (draft.size, draft.fit, draft.last, draft.stop) = (size, fit, last, depth);
+                if let Some(class) = class {
+                    draft.class = class;
+                }
+            }
+            CutKind::Cut { profile, depth } => {
+                draft.depth = depth;
+                match profile {
+                    CutProfile::Circle { diameter } => draft.diameter = diameter,
+                    CutProfile::Rectangle { width, height } => {
+                        (draft.round, draft.width, draft.height) = (false, width, height);
+                    }
+                }
+            }
+        }
+        // What the cut leaves out now stays out until it is ticked.
+        let reached: Vec<OccurrencePath> =
+            doc.parts_reached(&cut.start, &cut.kind).into_iter().map(|r| r.path).collect();
+        draft.ticks.extend(reached.iter().filter(|p| !cut.parts.contains(p)).map(|p| (p.clone(), false)));
+        draft.apart = cut.parts.into_iter().filter(|p| !reached.contains(p)).collect();
+        draft.follow(doc);
+        draft
     }
 
     /// The start as the fields move it.
@@ -196,37 +242,7 @@ pub(super) fn open(state: &mut AppState, tool: CutTool) {
 pub(super) fn edit(state: &mut AppState, id: u32) {
     let Some(s) = state.assembly.session.as_mut() else { return };
     let Some(cut) = s.doc.assembly().cut(id).cloned() else { return };
-    let mut draft = Draft {
-        open: Some(if cut.is_holes() { CutTool::Holes } else { CutTool::Cut }),
-        editing: Some(id),
-        start: Some(cut.start.clone()),
-        ticks: cut.parts.iter().map(|p| (p.clone(), true)).collect(),
-        into_parts: cut.written.is_some(),
-        ..Draft::default()
-    };
-    match cut.kind.clone() {
-        CutKind::HoleSeries { size, fit, last, class, depth } => {
-            (draft.size, draft.fit, draft.last, draft.stop) = (size, fit, last, depth);
-            if let Some(class) = class {
-                draft.class = class;
-            }
-        }
-        CutKind::Cut { profile, depth } => {
-            draft.depth = depth;
-            match profile {
-                CutProfile::Circle { diameter } => draft.diameter = diameter,
-                CutProfile::Rectangle { width, height } => {
-                    (draft.round, draft.width, draft.height) = (false, width, height);
-                }
-            }
-        }
-    }
-    // What the cut leaves out now stays out until it is ticked.
-    let reached: Vec<OccurrencePath> = s.doc.parts_reached(&cut.start, &cut.kind).into_iter().map(|r| r.path).collect();
-    draft.ticks.extend(reached.iter().filter(|p| !cut.parts.contains(p)).map(|p| (p.clone(), false)));
-    draft.apart = cut.parts.into_iter().filter(|p| !reached.contains(p)).collect();
-    draft.follow(&mut s.doc);
-    state.assembly.cuts = draft;
+    state.assembly.cuts = Draft::of(cut, &mut s.doc);
     alone(state);
 }
 
@@ -463,7 +479,7 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
     use serde_json::{Value, json};
@@ -473,7 +489,7 @@ mod tests {
     use super::*;
     use crate::app_tools::AppTools;
 
-    fn tool(state: &mut AppState, name: &str, input: Value) -> Value {
+    pub(crate) fn tool(state: &mut AppState, name: &str, input: Value) -> Value {
         let caller = Caller::Mcp { client: "test".into() };
         let out = call_checked(&mut AppTools { state }, name, input, &caller);
         assert!(!out.is_error, "{name}: {}", out.content);
@@ -481,7 +497,7 @@ mod tests {
     }
 
     /// Three plates of one file stacked down from z = 10, saved, with the file closed.
-    fn stack(name: &str) -> (AppState, [OccurrencePath; 3], std::path::PathBuf) {
+    pub(crate) fn stack(name: &str) -> (AppState, [OccurrencePath; 3], std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("soliddraft-cut-panel-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -593,5 +609,52 @@ mod tests {
         click(&mut h, &names[1]);
         click(&mut h, "Apply");
         assert_eq!(parts(&mut h), [upper, middle, lower]);
+    }
+
+    /// Undo leaves a cut being changed with a start of the assembly's, never the one clicked
+    /// before it. What was typed stays unless undo changed the cut itself.
+    #[test]
+    fn undo_puts_a_cut_being_changed_back_on_the_cut() {
+        let (mut state, [upper, middle, _], _) = stack("changed");
+        let state = &mut state;
+        let undo = |state: &mut AppState| {
+            crate::assembly::step(state, true).unwrap();
+            crate::picks::follow(state);
+        };
+        // The panel shows the parts in reach before its button can be pressed.
+        let press = |state: &mut AppState| {
+            let s = state.assembly.session.as_mut().unwrap();
+            state.assembly.cuts.follow(&mut s.doc);
+            apply(state);
+        };
+        open(state, CutTool::Holes);
+        pick(state, &upper, DVec3::new(10.0, 5.0, 50.0), DVec3::NEG_Z);
+        press(state);
+        let made = doc(state).assembly().cuts[0].clone();
+        doc(state).set_hidden(std::slice::from_ref(&middle), true).unwrap();
+
+        // Undo of another step: the start clicked goes, the size typed stays.
+        edit(state, made.id);
+        state.assembly.cuts.size = "M5".into();
+        crate::picks::follow(state);
+        pick(state, &upper, DVec3::new(-10.0, -5.0, 50.0), DVec3::NEG_Z);
+        crate::picks::follow(state);
+        assert_ne!(state.assembly.cuts.start.as_ref(), Some(&made.start), "the new start is picked");
+        undo(state);
+        assert_eq!(state.assembly.cuts.start.as_ref(), Some(&made.start));
+        assert_eq!(state.assembly.cuts.size, "M5");
+        press(state);
+        let changed = doc(state).assembly().cuts[0].clone();
+        assert_eq!((&changed.start, &changed.parts), (&made.start, &made.parts));
+        assert_ne!(changed.kind, made.kind);
+
+        // Undo of a change to the cut itself: the fields say what the cut is again.
+        edit(state, made.id);
+        state.assembly.cuts.size = "M8".into();
+        undo(state);
+        assert_eq!(state.assembly.cuts.size, "M6");
+        // Undo of the cut: there is nothing left to change.
+        undo(state);
+        assert_eq!(state.assembly.cuts.open, None);
     }
 }

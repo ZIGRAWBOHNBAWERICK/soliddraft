@@ -566,6 +566,7 @@ impl Document {
             }
             self.restore_links(std::mem::replace(&mut entry.linked, linked));
             self.cleared_redo = None;
+            self.count_step_back();
             self.log.push(format!("undo {}", entry.label));
             let label = entry.label.clone();
             self.redo.push(entry);
@@ -595,6 +596,7 @@ impl Document {
             }
             self.restore_links(std::mem::replace(&mut entry.linked, linked));
             self.cleared_redo = None;
+            self.count_step_back();
             self.log.push(format!("redo {}", entry.label));
             let label = entry.label.clone();
             self.undo.push(entry);
@@ -610,6 +612,19 @@ impl Document {
     /// How many entries the redo stack holds.
     pub fn redo_depth(&self) -> usize {
         self.redo.len()
+    }
+
+    /// How many times the part was put at another step of its history, by undo, redo or a
+    /// change taken back, rather than changed by a new command. What was picked on the part
+    /// before such a move was picked on another part.
+    pub fn steps_back(&self) -> u64 {
+        self.steps_back
+    }
+
+    /// Counts one more of [`Self::steps_back`]. The history does it for its own moves; a
+    /// caller does it for one it makes some other way.
+    pub fn count_step_back(&mut self) {
+        self.steps_back += 1;
     }
 
     /// Joins the undo entries recorded since the stack was `depth` deep into one entry
@@ -654,7 +669,9 @@ impl Document {
     pub fn withdraw(&mut self, depth: usize) -> Result<(), CommandError> {
         let journal = self.journal_command(|| serde_json::json!({"op":"withdraw", "depth":depth}));
         journal.finish((|| {
+            let steps_back = self.steps_back;
             self.revert_to(depth)?;
+            self.steps_back = steps_back;
             match self.cleared_redo.take() {
                 Some((at, redo)) if at == depth && self.redo.is_empty() => self.redo = redo,
                 Some((at, redo)) if at < depth => self.cleared_redo = Some((at, redo)),
@@ -665,6 +682,9 @@ impl Document {
     }
 
     fn revert_to(&mut self, depth: usize) -> Result<(), CommandError> {
+        if self.undo.len() > depth {
+            self.count_step_back();
+        }
         while self.undo.len() > depth {
             let entry = self.undo.pop().expect("the stack is deeper than depth");
             self.apply(entry.undo, true)?;

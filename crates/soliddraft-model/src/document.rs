@@ -184,6 +184,8 @@ pub struct Document {
     /// The redo stack the last command that found one cleared, with the undo depth just
     /// before that command, so [`Self::withdraw`] can put it back.
     pub(crate) cleared_redo: Option<(usize, Vec<UndoEntry>)>,
+    /// See [`Self::steps_back`]. Not saved.
+    pub(crate) steps_back: u64,
     pub(crate) log: Vec<String>,
     /// The solver's verdict on the last sketch a command solved.
     pub(crate) last_solve: Option<SolveStatus>,
@@ -236,6 +238,7 @@ impl Document {
             undo: Vec::new(),
             redo: Vec::new(),
             cleared_redo: None,
+            steps_back: 0,
             log: Vec::new(),
             last_solve: None,
             journal: Some(Default::default()),

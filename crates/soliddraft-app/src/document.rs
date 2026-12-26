@@ -2941,19 +2941,24 @@ impl Document {
     /// What the view leaves out or shows of an earlier part, in the user's words. `None` when
     /// it shows every feature as the tree has it.
     pub fn view_notice(&self) -> Option<String> {
-        const BEFORE: &str = "The view shows the part before it.";
+        const BEFORE: &str = " The view shows the part before it.";
         if self.headless || self.provisional.is_some() {
             return None;
         }
+        // A part that has not finished building since it was opened was not changed, and there
+        // is none before it to show.
+        let what = if self.last_built.is_some() { "last change" } else { "part" };
+        let earlier = self.last_built.as_ref().is_some_and(|built| !built.model.live_bodies().is_empty());
+        let before = if earlier { BEFORE } else { "" };
         if self.proof_failure.is_some() {
-            return Some(format!("The last change could not be built. {BEFORE}"));
+            return Some(format!("The {what} could not be built.{before}"));
         }
         if self.model.is_dirty() {
-            return Some(format!("Building the last change. {BEFORE}"));
+            return Some(format!("Building the {what}.{before}"));
         }
         let bodies = self.model.live_bodies();
         if self.meshes.keys().any(|shown| !bodies.iter().any(|(_, body)| body == shown)) {
-            return Some(format!("The last change could not be drawn. {BEFORE}"));
+            return Some(format!("The last change could not be drawn.{BEFORE}"));
         }
         if self.display_failure.is_some() && self.meshes.is_empty() {
             return Some("The part could not be drawn.".into());
@@ -3026,6 +3031,7 @@ impl Document {
         let opening =
             self.last_built.is_none() && self.model.undo_depth() == depth && self.model.geometry_hash() == wanted;
         if self.walk_history(depth, &wanted)? || self.restore_definitions(&model, &wanted)? {
+            self.model.count_step_back();
             // The restored definitions are the ones already proved, so their builds are
             // taken from that proof rather than proved again: the part is usable at once.
             // If they cannot be (another kernel, retained inputs gone), the part is proved
@@ -3714,6 +3720,11 @@ impl Document {
         self.model.redo_depth()
     }
 
+    /// See [`model::Document::steps_back`].
+    pub fn steps_back(&self) -> u64 {
+        self.model.steps_back()
+    }
+
     /// Joins the undo steps recorded since the stack was `depth` deep into one step
     /// called `label`, so the commands of an assistant proposal undo together.
     pub fn group_undo(&mut self, depth: usize, label: String) {
@@ -3744,6 +3755,7 @@ impl Document {
             Some(drawn) if drawn < depth && self.display_failure.is_some() => {
                 // Back to the part on screen, with the history as it was there.
                 self.model.withdraw(drawn).map_err(|e| e.to_string())?;
+                self.model.count_step_back();
                 self.after_change();
                 Ok(())
             }
@@ -7623,6 +7635,27 @@ mod tests {
 
     fn volume(d: &Document) -> f64 {
         d.kernel().mass_properties(d.display_body().unwrap()).unwrap().volume
+    }
+
+    /// A change still building says which part the view shows. A part still building since it was
+    /// opened was not changed, and there is none before it. Cancel counts as a step back.
+    #[test]
+    fn the_view_names_an_earlier_part_only_when_there_is_one() {
+        let mut d = doc();
+        let id =
+            d.apply(Command::AddExtrude { params: ExtrudeParams::default(), via_assistant: false }).unwrap().unwrap();
+        assert_eq!(d.view_notice(), None);
+        let deeper = Command::EditExtrude { id, params: ExtrudeParams { depth: 30.0, ..Default::default() } };
+        d.execute_command(deeper.clone(), true, None).unwrap();
+        let said = d.view_notice().unwrap();
+        assert_eq!(said, "Building the last change. The view shows the part before it.");
+        let steps = d.steps_back();
+        d.cancel_build().unwrap();
+        assert!(d.view_notice().is_none() && d.steps_back() > steps);
+
+        d.execute_command(deeper, true, None).unwrap();
+        let opened = Document::from_model(d.into_model());
+        assert_eq!(opened.view_notice().unwrap(), "Building the part.");
     }
 
     /// An extrusion form with its Draft option previews as built, and OK applies the same

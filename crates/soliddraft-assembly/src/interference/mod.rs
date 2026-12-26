@@ -291,6 +291,19 @@ pub struct SkippedPart {
     pub code: CheckCode,
     /// Why, in words.
     pub message: String,
+    /// A sub-assembly that could not be read, so how many parts it holds is not known.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub assembly: bool,
+}
+
+/// How much a check left out, in words: `2 parts and 1 sub-assembly`.
+pub fn left_out(skipped: &[SkippedPart]) -> String {
+    let counted = |assembly: bool, one: &str, many: &str| {
+        let n = skipped.iter().filter(|part| part.assembly == assembly).count();
+        (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }))
+    };
+    let counts = [counted(false, "part", "parts"), counted(true, "sub-assembly", "sub-assemblies")];
+    counts.into_iter().flatten().collect::<Vec<_>>().join(" and ")
 }
 
 /// What a check proved. Changes nothing in the assembly.
@@ -452,7 +465,7 @@ impl AssemblyDocument {
                     solids.push((entry, placed));
                 }
                 Err((code, message)) => {
-                    skipped.push(SkippedPart { path: entry.path, label: entry.label, code, message })
+                    skipped.push(SkippedPart { path: entry.path, label: entry.label, code, message, assembly: false })
                 }
             }
         }
@@ -643,6 +656,7 @@ impl AssemblyDocument {
                 label: self.label(row),
                 code: CheckCode::ProofUnavailable,
                 message,
+                assembly: true,
             })
             .collect();
         Ok((parts, unread))

@@ -1436,8 +1436,8 @@ pub struct AppState {
     pub doc: Document,
     pub measure: crate::measure::panel::State,
     pub pmi: crate::pmi::panel::State,
-    /// The document the tools' picks were made in; see [`crate::picks`].
-    pub(crate) picked_in: Option<soliddraft_document::DocumentId>,
+    /// Where the tools' picks were made; see [`crate::picks`].
+    pub(crate) picked_in: Option<crate::picks::Place>,
     pub part_check: Option<crate::part_check::Inspection>,
     pub print_check: Option<crate::print_check::Dialog>,
     pub section: crate::section::State,

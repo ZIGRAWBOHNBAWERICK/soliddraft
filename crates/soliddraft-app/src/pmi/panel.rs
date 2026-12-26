@@ -266,6 +266,11 @@ fn vector_text([x, y, z]: [f64; 3]) -> String {
     format!("{x}, {y}, {z}")
 }
 
+/// A clicked point as its field holds it, to a micrometre.
+fn point_text(point: [f64; 3]) -> String {
+    vector_text(point.map(|v| (v * 1000.0).round() / 1000.0 + 0.0))
+}
+
 fn vector(text: &str, label: &str) -> Result<[f64; 3], String> {
     let mut values = text.split(|c: char| c == ',' || c.is_whitespace()).filter(|s| !s.is_empty());
     let [Some(x), Some(y), Some(z), None] = std::array::from_fn(|_| values.next()) else {
@@ -384,6 +389,11 @@ pub struct State {
     annotation_text: String,
     /// The item the form replaces, when it was filled from one.
     replaces: Option<String>,
+    /// That item as the form was filled from it.
+    was: Option<PmiItem<FaceRef>>,
+    /// The form let go of its picks and has yet to look up those of the item it changes, which
+    /// it can once the part is built.
+    reread: bool,
     error: Option<String>,
     notes: Option<NotesDraft>,
     listed: Option<Listed>,
@@ -493,6 +503,8 @@ impl Default for State {
             process: SurfaceProcess::Any,
             annotation_text: String::new(),
             replaces: None,
+            was: None,
+            reread: false,
             error: None,
             notes: None,
             listed: None,
@@ -513,6 +525,10 @@ impl State {
             self.hidden.clear();
             self.active_view = None;
             self.stack.clear();
+            // The item it was changing is another part's.
+            if self.replaces.is_some() {
+                self.clear();
+            }
             self.part = Some(part);
         }
     }
@@ -551,6 +567,7 @@ impl State {
         self.clear();
         self.kind_chosen = true;
         self.replaces = Some(row.item.id.clone());
+        self.was = Some(row.item.clone());
         self.name.clone_from(&row.item.id);
         match &row.item.kind {
             PmiKind::Knurl { designation, .. } => {
@@ -744,17 +761,54 @@ impl State {
             && self.entry_faces.is_empty()
     }
 
-    /// Lets go of the picked faces, and of the item being made or changed with them.
+    /// Lets go of the picked faces and of a point clicked on one. What was typed stays. A form
+    /// that changes an item looks its faces up again: see [`Self::read_again`].
     pub(crate) fn release_picks(&mut self) {
-        if !self.nothing_picked() {
-            self.clear();
+        if self.point.take().is_some_and(|point| point_text(point) == self.target_point) {
+            self.target_point.clear();
         }
+        self.picks.clear();
+        self.from.clear();
+        self.bevel.clear();
+        self.head_faces.clear();
+        self.position_groups.clear();
+        self.entry_faces.clear();
+        self.slot = 0;
+        self.error = None;
         self.seen = None;
+        self.reread = self.replaces.is_some();
+    }
+
+    /// Gives a form that let go of its picks those of the item it changes. If the item itself
+    /// is no longer what the form was filled from, the form is filled again, or emptied when
+    /// the item is gone. `rows` are those of a part that is built.
+    fn read_again(&mut self, rows: &[PmiRow]) {
+        self.reread = false;
+        let row = rows.iter().find(|row| row.feature.is_none() && Some(&row.item.id) == self.replaces.as_ref());
+        let Some(row) = row else { return self.clear() };
+        if self.was.as_ref() != Some(&row.item) {
+            return self.load(row);
+        }
+        let mut item = State::default();
+        item.load(row);
+        // Another kind of item, chosen in the form since, takes other faces.
+        if item.kind == self.kind {
+            self.picks = item.picks;
+            self.from = item.from;
+            self.bevel = item.bevel;
+            self.head_faces = item.head_faces;
+            self.position_groups = item.position_groups;
+            self.entry_faces = item.entry_faces;
+            if self.target_point.is_empty() {
+                self.target_point = item.target_point;
+            }
+        }
     }
 
     /// Puts a face picked on the model into the table taking picks, then moves on to
     /// the next table when this one hands on after a face.
     fn take_pick(&mut self, doc: &Document, face: FaceId) {
+        self.reread = false;
         if self.nothing_picked()
             && !self.kind_chosen
             && let Some(kind) = doc.named_face(face).and_then(|named| self.kind.fitting(named.surface))
@@ -782,7 +836,7 @@ impl State {
         if self.kind == Kind::DatumTarget
             && let Some(point) = self.point
         {
-            self.target_point = vector_text(point.map(|v| (v * 1000.0).round() / 1000.0 + 0.0));
+            self.target_point = point_text(point);
         }
         if slot.hands_on() && index + 1 < slots.len() {
             self.slot = index + 1;
@@ -1054,6 +1108,13 @@ pub fn follow_selection(state: &mut AppState) {
     state.pmi.seen = selection;
     if let Some(Selection::Face(face)) = selection {
         state.pmi.take_pick(&state.doc, face);
+    }
+}
+
+/// Gives a form that let go of its picks those of the item it changes, once the part is built.
+fn read_again(state: &mut AppState, rows: &[PmiRow]) {
+    if state.pmi.reread && !state.doc.proof_pending() {
+        state.pmi.read_again(rows);
     }
 }
 
@@ -1526,10 +1587,7 @@ fn form(ui: &mut egui::Ui, state: &mut AppState) {
             .fill(theme::accent())
             .min_size(vec2(76.0, 26.0));
         if ui.add(button).clicked() {
-            match item(doc, form).and_then(|item| doc.put_pmi(item, form.replaces.clone())) {
-                Ok(()) => form.clear(),
-                Err(error) => form.error = Some(error),
-            }
+            put(doc, form);
         }
         if ui.add(egui::Button::new("Clear").min_size(vec2(0.0, 26.0))).on_hover_text("Empty the form").clicked() {
             form.clear();
@@ -1540,6 +1598,15 @@ fn form(ui: &mut egui::Ui, state: &mut AppState) {
     });
     if let Some(error) = &form.error {
         ui.colored_label(theme::error(), error);
+    }
+}
+
+/// Puts the item the form describes on the part, in place of the one it changes, and empties
+/// the form.
+fn put(doc: &mut Document, form: &mut State) {
+    match item(doc, form).and_then(|item| doc.put_pmi(item, form.replaces.clone())) {
+        Ok(()) => form.clear(),
+        Err(error) => form.error = Some(error),
     }
 }
 
@@ -1982,6 +2049,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
     face_status(ui, state);
     let rows = rows(state);
+    read_again(state, &rows);
     #[cfg(target_arch = "wasm32")]
     if let Some(listed) = &state.pmi.listed {
         crate::web::show_manufacturing_information(&listed.shown);
@@ -2019,5 +2087,134 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     }
     if section(ui, state, "Stack", false) {
         stack(ui, state, &rows);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+    use soliddraft_assistant::{Caller, tools::call_checked};
+
+    use super::*;
+    use crate::app_tools::AppTools;
+
+    fn tool(state: &mut AppState, name: &str, input: Value) -> Value {
+        let caller = Caller::Mcp { client: "test".into() };
+        let out = call_checked(&mut AppTools { state }, name, input, &caller);
+        assert!(!out.is_error, "{name}: {}", out.content);
+        serde_json::from_str(&out.content).unwrap()
+    }
+
+    /// A block 10 high with the form open for a flatness, and its top and bottom faces.
+    fn block() -> (AppState, [FaceId; 2]) {
+        let mut state = AppState::new(crate::startup::new_document());
+        let square = json!({ "shape": "rectangle", "center": [0, 0, 0], "width": 40, "height": 40 });
+        tool(&mut state, "sketch", json!({ "plane": "top", "shapes": [square] }));
+        tool(&mut state, "extrude", json!({ "sketch": "Sketch1", "depth": 10, "flip": false }));
+        state.pmi.open = true;
+        flatness(&mut state);
+        let at = |z: f32| {
+            let flat = |f: &&crate::document::NamedFace| f.surface == SurfaceKind::Plane;
+            state.doc.faces.iter().filter(flat).find(|f| (f.centroid.z - z).abs() < 1e-3).unwrap().id
+        };
+        let faces = [at(10.0), at(0.0)];
+        (state, faces)
+    }
+
+    fn flatness(state: &mut AppState) {
+        (state.pmi.kind, state.pmi.kind_chosen) = (Kind::Tolerance, true);
+        state.pmi.characteristic = GdtCharacteristic::Flatness;
+    }
+
+    fn pick(state: &mut AppState, face: FaceId) {
+        state.pmi.take_pick(&state.doc, face);
+    }
+
+    /// What a frame does for the picks.
+    fn frame(state: &mut AppState) {
+        crate::picks::follow(state);
+        let rows = rows(state);
+        read_again(state, &rows);
+    }
+
+    #[test]
+    fn what_was_typed_stays_when_the_picks_go() {
+        let (mut state, [top, _]) = block();
+        let state = &mut state;
+        frame(state);
+        pick(state, top);
+        state.pmi.value = "0.05".into();
+        state.pmi.name = "Seat".into();
+        frame(state);
+        assert_eq!(state.pmi.picks, [top], "nothing happened to let go of it");
+
+        // Another document and back.
+        tool(state, "make_drawing", json!({ "template": "iso-a3" }));
+        frame(state);
+        state.drawing.active = false;
+        frame(state);
+        assert!(state.pmi.picks.is_empty());
+        assert_eq!((state.pmi.value.as_str(), state.pmi.name.as_str()), ("0.05", "Seat"));
+
+        // The assistant's change, taken back with its own Undo.
+        let hole = json!({ "summary": "A hole", "commands": [
+            { "op": "sketch", "plane": "top", "shapes": [{ "shape": "circle", "center": [0, 0, 0], "diameter": 6 }] },
+            { "op": "cut", "sketch": "previous", "through_all": true, "depth": 1, "flip": true },
+        ] });
+        let id = tool(state, "propose", hole)["proposal_id"].as_str().unwrap().to_owned();
+        state.apply_proposal(&id);
+        frame(state);
+        let top = state.doc.faces.iter().find(|f| (f.centroid.z - 10.0).abs() < 1e-3).unwrap().id;
+        pick(state, top);
+        frame(state);
+        assert_eq!(state.pmi.picks, [top]);
+        state.undo_proposal(&id);
+        assert_eq!(state.doc.features.len(), 2, "{:?}", state.note.as_ref().map(|note| &note.text));
+        frame(state);
+        assert!(state.pmi.picks.is_empty());
+        assert_eq!((state.pmi.value.as_str(), state.pmi.name.as_str()), ("0.05", "Seat"));
+    }
+
+    #[test]
+    fn a_form_changing_an_item_follows_the_item_through_undo() {
+        let (mut state, [top, bottom]) = block();
+        let state = &mut state;
+        let load = |state: &mut AppState| {
+            let row = rows(state).swap_remove(0);
+            state.pmi.load(&row);
+            frame(state);
+        };
+        let shown = |state: &AppState| (state.pmi.picks.clone(), state.pmi.value.clone());
+        pick(state, top);
+        state.pmi.value = "0.05".into();
+        put(&mut state.doc, &mut state.pmi);
+        state.pmi.kind = Kind::Datum;
+        pick(state, bottom);
+        put(&mut state.doc, &mut state.pmi);
+        assert_eq!(state.doc.model().pmi().items.len(), 2, "{:?}", state.pmi.error);
+
+        // Undo of the datum: the face picked for the flatness goes, the value typed stays.
+        load(state);
+        pick(state, bottom);
+        state.pmi.value = "0.2".into();
+        frame(state);
+        assert_eq!(shown(state), (vec![top, bottom], "0.2".into()));
+        state.doc.undo().unwrap();
+        frame(state);
+        assert_eq!(shown(state), (vec![top], "0.2".into()));
+        put(&mut state.doc, &mut state.pmi);
+        assert_eq!(rows(state)[0].callout(), "Flatness 0.2");
+
+        // Undo of that change: the form says what the item is again.
+        load(state);
+        state.pmi.value = "0.3".into();
+        state.doc.undo().unwrap();
+        frame(state);
+        assert_eq!(shown(state), (vec![top], "0.05".into()));
+        // Undo of the item: there is nothing left to change.
+        state.doc.undo().unwrap();
+        frame(state);
+        assert_eq!(state.pmi.replaces, None);
+        assert_eq!(shown(state), (Vec::new(), String::new()));
     }
 }

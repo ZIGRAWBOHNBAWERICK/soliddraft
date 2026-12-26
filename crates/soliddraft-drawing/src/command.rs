@@ -1427,6 +1427,7 @@ fn rescale(drawing: &mut Drawing, v: ViewId, old_scale: f64, new_scale: f64) {
 pub struct UndoStack {
     undo: Vec<(&'static str, Drawing)>,
     redo: Vec<(&'static str, Drawing)>,
+    steps_back: u64,
 }
 
 impl UndoStack {
@@ -1472,6 +1473,7 @@ impl UndoStack {
     pub fn undo(&mut self, drawing: &mut Drawing) -> Option<&'static str> {
         let (name, before) = self.undo.pop()?;
         self.redo.push((name, std::mem::replace(drawing, before)));
+        self.steps_back += 1;
         Some(name)
     }
 
@@ -1479,12 +1481,18 @@ impl UndoStack {
     pub fn redo(&mut self, drawing: &mut Drawing) -> Option<&'static str> {
         let (name, after) = self.redo.pop()?;
         self.undo.push((name, std::mem::replace(drawing, after)));
+        self.steps_back += 1;
         Some(name)
     }
 
     /// How many commands [`undo`](Self::undo) can undo.
     pub fn depth(&self) -> usize {
         self.undo.len()
+    }
+
+    /// How many times undo or redo put the drawing at another step of its history.
+    pub fn steps_back(&self) -> u64 {
+        self.steps_back
     }
 
     /// The name of the command [`undo`](Self::undo) would undo.

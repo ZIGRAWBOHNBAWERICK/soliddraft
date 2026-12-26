@@ -351,10 +351,6 @@ impl AppTools<'_> {
             "redo" if assembly_active => crate::assembly::tools::step(self.state, false),
             "undo" if drawing_active => self.step_drawing(true),
             "redo" if drawing_active => self.step_drawing(false),
-            "undo" | "redo" => {
-                crate::picks::release(self.state);
-                return None;
-            }
             "open" => self.open(input)?,
             "import_scene" => crate::scene_import::run(self.state, input),
             "import_step_assembly" => crate::step_assembly::run(self.state, input),

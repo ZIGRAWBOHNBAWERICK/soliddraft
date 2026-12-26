@@ -469,6 +469,7 @@ impl Document {
             self.undo.push(own);
         } else {
             self.step_back(&own)?;
+            self.count_step_back();
             self.next_body = own.next_body.unwrap_or(self.next_body);
             self.log.push(format!("abandon {}", own.label));
             // What the edit cleared can be redone again, when nothing came after it.

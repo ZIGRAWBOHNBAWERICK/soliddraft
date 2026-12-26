@@ -267,6 +267,41 @@ fn drawings_never_pair_requested_definitions_with_a_retained_body() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A Rebuild that waits for the open part to be saved says so until it is saved, no longer.
+#[test]
+fn a_rebuild_refused_for_an_unsaved_part_stops_saying_so_once_it_is_saved() {
+    let dir = std::env::temp_dir().join(format!("soliddraft-drawing-unsaved-part-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let kernel = std::sync::Arc::new(soliddraft_kernel_catallax::CatallaxKernel::new());
+    let mut state = AppState::new(soliddraft_app::document::Document::new("Plate", kernel));
+    let plate = |state: &mut AppState, file: &str| {
+        let square = json!({"shape":"rectangle","center":[0,0,0],"width":40,"height":30});
+        call(state, "sketch", json!({"plane":"top","shapes":[square]}));
+        call(state, "extrude", json!({"sketch":"Sketch1","depth":10,"flip":false}));
+        dir.join(file)
+    };
+    let own = plate(&mut state, "own.dwprt");
+    call(&mut state, "save", json!({ "path": own }));
+    call(&mut state, "make_drawing", json!({"template":"iso-a3"}));
+    call(&mut state, "drawing_save", json!({ "path": dir.join("own.dwdrw") }));
+    call(&mut state, "drawing_show_part", json!({}));
+    call(&mut state, "new_part", json!({}));
+    let other = plate(&mut state, "other.dwprt");
+    // Saved before, so saving it again changes nothing about it but that it is saved.
+    call(&mut state, "save", json!({ "path": other }));
+    call(&mut state, "edit_extrude", json!({"feature":"Boss-Extrude1","depth":12,"flip":false}));
+    let refusal = |state: &AppState| state.drawing.session.as_ref().unwrap().rebuild_refusal.clone();
+    let mut dock = egui_dock::DockState::new(vec![soliddraft_app::app::Tab::Drawing]);
+    let rebuild = soliddraft_app::drawing::DrawingAction::Rebuild;
+    soliddraft_app::drawing::apply(&mut state, &mut dock, &egui::Context::default(), rebuild);
+    soliddraft_app::drawing::follow_part(&mut state);
+    let said = refusal(&state).unwrap();
+    assert!(said.starts_with("Save or close"), "{said}");
+    call(&mut state, "save", json!({ "path": other }));
+    assert_eq!(refusal(&state), None);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn assert_rod_circle(path: &std::path::Path, drawing: &Drawing) {
     use kurbo::{BezPath, PathEl, Rect, Shape};
     use quick_xml::events::Event;

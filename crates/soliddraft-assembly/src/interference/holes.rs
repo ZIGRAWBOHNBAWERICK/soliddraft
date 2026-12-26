@@ -184,7 +184,7 @@ impl AssemblyDocument {
                     axes.extend(found);
                 }
                 Err((code, message)) => {
-                    skipped.push(SkippedPart { path: entry.path, label: entry.label, code, message })
+                    skipped.push(SkippedPart { path: entry.path, label: entry.label, code, message, assembly: false })
                 }
             }
             if axes.len() > MAX_HOLE_AXES {

@@ -307,10 +307,10 @@ impl AssemblyDocument {
         }
         let (parts, skipped) = self.moving_parts().map_err(invalid)?;
         if parts.len() < 2 {
-            let mut message = match skipped.len() {
-                0 => "a check compares two parts or more".to_owned(),
-                1 => "nothing could be compared: 1 part left out".to_owned(),
-                n => format!("nothing could be compared: {n} parts left out"),
+            let mut message = if skipped.is_empty() {
+                "a check compares two parts or more".to_owned()
+            } else {
+                format!("nothing could be compared: {} left out", left_out(&skipped))
             };
             skipped.iter().for_each(|part| message += &format!("; {}: {}", part.label, part.message));
             return Err(CheckRefusal::new(CheckCode::TooFewParts, message));

@@ -60,6 +60,12 @@ pub(crate) struct Folder {
     outside: Arc<Mutex<BTreeSet<(PathBuf, PathBuf)>>>,
 }
 
+/// A path from a folder to a file in it, written with `/` on every system, as scene files
+/// write it.
+pub(crate) fn within(relative: &Path) -> String {
+    relative.display().to_string().replace(std::path::MAIN_SEPARATOR, "/")
+}
+
 impl Folder {
     /// The folder `file` is in.
     pub(crate) fn of(file: &Path) -> Result<Folder, ImportError> {
@@ -131,7 +137,7 @@ impl Folder {
 
     /// `path` as a note names it: from the folder for a file in it, else whole.
     pub(crate) fn name(&self, path: &str) -> String {
-        Path::new(path).strip_prefix(&self.root).map_or_else(|_| path.to_owned(), |p| p.display().to_string())
+        Path::new(path).strip_prefix(&self.root).map_or_else(|_| path.to_owned(), within)
     }
 
     /// The bytes of the file `relative` names from `base`, a folder of the scene.

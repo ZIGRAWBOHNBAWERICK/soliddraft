@@ -226,7 +226,7 @@ pub fn write_export(path: &Path, files: Vec<(std::path::PathBuf, Vec<u8>)>) -> R
                 (name, bytes)
             })
             .collect();
-        return write_file(&path.with_extension("zip"), &crate::zip::stored(&entries));
+        return write_file(&path.with_extension("zip"), &crate::zip::stored(&entries)?);
     }
     for (file, bytes) in files {
         write_file(&file, &bytes)?;

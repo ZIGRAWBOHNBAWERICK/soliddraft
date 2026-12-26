@@ -129,6 +129,10 @@ pub struct Moment {
     pub parts: Vec<(OccurrencePath, Placement)>,
     /// Where the viewer is, when the timeline moves it.
     pub camera: Option<CameraKey>,
+    /// How far, in radians, each joint whose turns are counted has turned: a driven angle's,
+    /// and the two joints of each gear, screw and rack, in mate order. They count on past half
+    /// a turn, which the places cannot show.
+    pub turns: Vec<(MateId, [f64; 2])>,
 }
 
 /// What [`AssemblyDocument::edit_timeline`] sets. What it leaves out stays as it is.
@@ -492,7 +496,10 @@ impl AssemblyDocument {
         self.played_to(keys, time.min(ends(keys)), onward, |doc, parts, frame, state| {
             let scope = Scope::new(&state, &doc.table, &doc.store);
             let parts = parts.iter().filter_map(|p| Some((p.clone(), scope.world(p)?))).collect();
-            Ok(Moment { time, values: frame.values.clone(), parts, camera: None })
+            let driven = frame.values.iter().filter(|(id, _)| degrees_driven(&state, *id));
+            let coupled = state.known_mates().filter_map(|m| Some((m.id(), m.turns()?)));
+            let turns = driven.map(|&(id, degrees)| (id, [degrees.to_radians(), 0.0])).chain(coupled).collect();
+            Ok(Moment { time, values: frame.values.clone(), parts, camera: None, turns })
         })
     }
 

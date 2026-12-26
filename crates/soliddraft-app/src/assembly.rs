@@ -1241,6 +1241,12 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
     }
 }
 
+/// What the status line says of the component just placed at `path`.
+fn inserted(s: &AssemblySession, path: &OccurrencePath) -> String {
+    let row = s.doc.table().find(path);
+    format!("Inserted {}", row.map_or_else(|| path.to_string(), |row| s.doc.label(row)))
+}
+
 /// A file to place: where it is, or, handed to the page, its name and bytes.
 enum Placing {
     File(PathBuf),
@@ -1261,8 +1267,8 @@ impl Placing {
 pub(crate) fn place_again(state: &mut AppState, script: &str) -> Result<bool, String> {
     let Some(s) = state.assembly.session.as_mut() else { return Ok(false) };
     let Some((document, bytes)) = s.doc.part_made_by(script) else { return Ok(false) };
-    let said = format!("Inserted {}", crate::file::part_name(Path::new(&document.path)));
     let placed = put(s, document, &bytes, None).map_err(|refusal| readable(&refusal))?;
+    let said = inserted(s, &placed);
     s.select(Some(placed));
     s.fit_pending = true;
     state.note(said, NoteKind::Ok);
@@ -1307,8 +1313,8 @@ fn insert(state: &mut AppState, files: Vec<Placing>) {
     match (placed.len(), problems.first()) {
         (_, Some(p)) => state.note(p.clone(), NoteKind::Error),
         (1, None) => {
-            let name = files[0].path().file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            state.note(format!("Inserted {name}"), NoteKind::Ok)
+            let said = inserted(s, &placed[0]);
+            state.note(said, NoteKind::Ok)
         }
         (n, None) => state.note(format!("Inserted {n} components"), NoteKind::Ok),
     }

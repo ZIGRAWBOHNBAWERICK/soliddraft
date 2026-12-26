@@ -62,8 +62,8 @@ fn matching(cage: &Cage, wanted: &Plain) -> Vec<usize> {
             beside.insert((face[k], face[(k + 1) % 4]), *face);
         }
     }
-    'seeds: for seed in &wanted.faces {
-        for turn in 0..4 {
+    for seed in &wanted.faces {
+        'turns: for turn in 0..4 {
             let mut image = vec![None; cage.points().len()];
             let mut taken = BTreeSet::new();
             let mut todo = vec![(cage.faces()[0], {
@@ -76,13 +76,13 @@ fn matching(cage: &Cage, wanted: &Plain) -> Vec<usize> {
                 if !done.insert(mine) {
                     continue;
                 }
-                for k in 0..4 {
-                    let p = mine[k] as usize;
+                for (&mine, &theirs) in mine.iter().zip(&theirs) {
+                    let p = mine as usize;
                     match image[p] {
-                        Some(q) if q != theirs[k] => continue 'seeds,
+                        Some(q) if q != theirs => continue 'turns,
                         Some(_) => {}
-                        None if !taken.insert(theirs[k]) => continue 'seeds,
-                        None => image[p] = Some(theirs[k]),
+                        None if !taken.insert(theirs) => continue 'turns,
+                        None => image[p] = Some(theirs),
                     }
                 }
                 for k in 0..4 {
@@ -92,10 +92,10 @@ fn matching(cage: &Cage, wanted: &Plain) -> Vec<usize> {
                         .iter()
                         .find_map(|f| (0..4).find(|&i| f[i] == b && f[(i + 1) % 4] == a).map(|i| (*f, i)));
                     let Some((mine_other, i)) = other else {
-                        continue 'seeds;
+                        continue 'turns;
                     };
                     let Some(&their_other) = beside.get(&(theirs[(k + 1) % 4], theirs[k])) else {
-                        continue 'seeds;
+                        continue 'turns;
                     };
                     let j = their_other.iter().position(|&q| q == theirs[(k + 1) % 4]).unwrap();
                     let mut aligned = their_other;

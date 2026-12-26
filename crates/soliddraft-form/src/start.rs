@@ -49,7 +49,7 @@ impl Cage {
         let mut points = Vec::new();
         let mut at = BTreeMap::new();
         let mut faces = Vec::new();
-        for normal in 0..3 {
+        for (normal, &steps) in divisions.iter().enumerate() {
             let (u, v) = ((normal + 1) % 3, (normal + 2) % 3);
             for high in [false, true] {
                 for i in 0..divisions[u] {
@@ -61,15 +61,15 @@ impl Cage {
                         let mut face = [0; 4];
                         for (slot, (i, j)) in face.iter_mut().zip(corners) {
                             let mut index = [0; 3];
-                            index[normal] = if high { divisions[normal] } else { 0 };
+                            index[normal] = if high { steps } else { 0 };
                             index[u] = i;
                             index[v] = j;
                             *slot = match at.get(&index) {
                                 Some(&point) => point,
                                 None => {
                                     let mut point = [Num::ZERO; 3];
-                                    for a in 0..3 {
-                                        point[a] = across(size[a], index[a], divisions[a])?;
+                                    for (a, value) in point.iter_mut().enumerate() {
+                                        *value = across(size[a], index[a], divisions[a])?;
                                     }
                                     points.push(point);
                                     at.insert(index, points.len() as u32 - 1);

@@ -994,7 +994,7 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
                 ],
             ),
             ("Pattern", &["linear_pattern", "circular_pattern", "mirror"]),
-            ("Reference", &["reference_plane", "reference_axis", "reference_point"]),
+            ("Reference", &["reference_plane"]),
             ("Sheet metal", &["base_flange", "edge_flange", "export_flat_dxf"]),
         ],
     );
@@ -1060,7 +1060,6 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
             ("Measure", &["measure", "mass_properties", "material"]),
             ("Annotate", &["manufacturing_package"]),
             ("Check", &["check", "section"]),
-            ("Surface quality", &["draft_check"]),
         ],
     );
     let view: Vec<&str> = panels(tab_called("View")).iter().map(|(name, _)| *name).collect();
@@ -1081,6 +1080,11 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
     let rows = frozen["commands"].as_object().expect("the frozen commands");
     let part_entry = AppState::new(ribbon::blank());
     for (id, row) in rows {
+        // These three had a tile and did nothing.
+        if ["reference_axis", "reference_point", "draft_check"].contains(&id.as_str()) {
+            assert!(commands::get(id).is_none(), "{id} comes back with an action, and then leaves this list");
+            continue;
+        }
         if id == "reference_plane" {
             let plane = commands::get(id).unwrap();
             assert!(matches!(plane.agents, Agents::Verb));

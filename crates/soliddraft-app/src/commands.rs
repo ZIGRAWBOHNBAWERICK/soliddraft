@@ -119,7 +119,7 @@ pub fn panels(tab: Tab) -> &'static [&'static str] {
     match tab {
         Tab::Part(RibbonTab::Solid) => &["Sketch", "Create", "Remove", "Modify", "Pattern", "Reference", "Sheet metal"],
         Tab::Part(RibbonTab::Sketch) => &["Sketch", "Draw", "Modify", "Transform", "Constrain", "Display", "View"],
-        Tab::Part(RibbonTab::Inspect) => &["Measure", "Annotate", "Check", "Surface quality"],
+        Tab::Part(RibbonTab::Inspect) => &["Measure", "Annotate", "Check"],
         Tab::Part(RibbonTab::View) => &["Orientation", "Display", "Projection", "Panels"],
         Tab::Part(RibbonTab::Assembly) => &[],
         Tab::Drawing(D::Views) => &["Edit", "Standard", "Derived", "Arrange", "Display", "Model", "Assistant"],
@@ -2240,8 +2240,6 @@ fn registry() -> Vec<CommandSpec> {
         cmd("edit_reference_plane", "Edit reference plane", Icon::Plane, "Change a reference plane's source and offset")
             .agents(Agents::Verb, "", tools::edit_reference_plane_params)
             .undo(Undo::Step),
-        cmd("reference_axis", "Axis", Icon::Cad("axis"), "Add a reference axis").on(Solid, "Reference", Small),
-        cmd("reference_point", "Point", Icon::Cad("refpoint"), "Add a reference point").on(Solid, "Reference", Small),
         // Drawing.
         cmd(
             "make_drawing",
@@ -2380,8 +2378,6 @@ fn registry() -> Vec<CommandSpec> {
             .run(|_| AppAction::ToggleSection)
             .when(|s| !s.doc.meshes.is_empty() && s.editor.is_none() && !s.in_sketch())
             .app_only("Section view"),
-        cmd("draft_check", "Draft check", Icon::Cad("draft_check"), "Show which faces have enough draft")
-            .on(Inspect, "Surface quality", Small),
         // View.
         cmd("view_isometric", "Isometric", Icon::Glyph("iso"), "Isometric view")
             .model()
@@ -3702,7 +3698,7 @@ mod tests {
             ["Sketch", "Draw", "Modify", "Transform", "Constrain", "Display", "View"]
         );
         assert_eq!(panels(RibbonTab::Assembly), ["Edit", "Component", "File", "View"]);
-        assert_eq!(panels(RibbonTab::Inspect), ["Measure", "Annotate", "Check", "Surface quality"]);
+        assert_eq!(panels(RibbonTab::Inspect), ["Measure", "Annotate", "Check"]);
         assert_eq!(panels(RibbonTab::View), ["Orientation", "Display", "Projection", "Panels"]);
         let ids = |tab: RibbonTab, panel: &str| {
             ribbon(tab).into_iter().find(|(p, _)| *p == panel).unwrap().1.iter().map(|(c, _)| c.id).collect::<Vec<_>>()
@@ -3778,14 +3774,22 @@ mod tests {
         assert!(search("model summary", &history).is_empty(), "agent-only commands stay out of the app's search");
         // Two words must both match.
         assert_eq!(first("smart dim", &history), Some("smart_dimension"));
-        // "Point" is both a sketch tool and reference geometry; the recent one ranks first.
-        assert_eq!(first("point", &history), Some("sketch_point"));
-        history.record("reference_point");
-        assert_eq!(first("point", &history), Some("reference_point"));
-        history.pin("sketch_point");
-        assert_eq!(first("point", &history), Some("sketch_point"));
+        // "Slot" is both a feature and a sketch tool; the recent one ranks first.
+        let before = first("slot", &history).unwrap();
+        let other = if before == "slot" { "sketch_slot" } else { "slot" };
+        history.record(other);
+        assert_eq!(first("slot", &history), Some(other));
+        history.pin(before);
+        assert_eq!(first("slot", &history), Some(before));
         let listed: Vec<&str> = search("", &history).iter().map(|m| m.command.id).collect();
-        assert_eq!(listed, ["sketch_point", "reference_point"], "pins first, then recents");
+        assert_eq!(listed, [before, other], "pins first, then recents");
+    }
+
+    #[test]
+    fn every_command_does_something() {
+        let idle: Vec<&str> =
+            all().iter().filter(|c| c.action.is_none() && c.agents == Agents::None).map(|c| c.id).collect();
+        assert!(idle.is_empty(), "a command nobody can run is a placeholder on the screen: {idle:?}");
     }
 
     #[test]

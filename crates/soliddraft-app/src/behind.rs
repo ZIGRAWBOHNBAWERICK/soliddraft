@@ -211,6 +211,14 @@ fn draws_open_assembly(state: &AppState) -> bool {
     drawn.is_some_and(|m| m.kind == soliddraft_document::DocKind::Assembly && m.id.is_some() && m.id == open)
 }
 
+/// What changed below the assembly the drawing shows: such a drawing is up to date with the
+/// assembly and is behind all the same.
+pub(crate) fn below(state: &AppState) -> Option<String> {
+    let s = state.assembly.session.as_ref().filter(|_| draws_open_assembly(state))?;
+    let moved = moved(s);
+    moved.own(Shown::Drawing, "").or_else(|| moved.inside(s, Shown::Drawing, "")).map(|n| n.head)
+}
+
 const UPDATE: &str = "Update";
 
 fn behind(shown: Shown, head: String, detail: String) -> Notice {

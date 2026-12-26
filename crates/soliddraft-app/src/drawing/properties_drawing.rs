@@ -255,6 +255,7 @@ fn view_glyph(painter: &egui::Painter, view: StandardView, rect: Rect, colour: C
 /// then the selection.
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let doc_name = state.doc.name.clone();
+    let below = crate::behind::below(state);
     let Some(s) = state.drawing.session.as_mut() else { return };
     s.title_draft = None;
     let mut actions: Vec<DrawingAction> = Vec::new();
@@ -296,7 +297,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         Some(DrawingSel::Review) => review_panel(ui, s, &mut actions),
         Some(DrawingSel::Model) => {
             header(ui, Icon::Extrude, "Model reference");
-            super::reference::panel(ui, s, part_open, &mut actions);
+            super::reference::panel(ui, s, below.as_deref(), part_open, &mut actions);
         }
         None => match s.tool.clone() {
             DrawingTool::PlaceView(kind) => placing_panel(ui, s, kind, &mut actions),

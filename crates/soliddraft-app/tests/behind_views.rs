@@ -97,7 +97,14 @@ fn every_view_of_a_changed_part_says_so_and_one_click_brings_it_along() {
         assert_eq!(said(&app, shown), None, "{shown:?}");
     }
 
+    // The edit is in no file, and another part takes the active tab after it.
     deepen(&mut app, 25.0);
+    let block = app.state().state.doc.model().id();
+    app.get_by_label("New tab").click();
+    app.run_steps(5);
+    app.get_by_label("New part (.dwprt)").click();
+    settle(&mut app);
+    assert_ne!(app.state().state.doc.model().id(), block);
     for shown in CHAIN {
         assert!(text(&app, shown).starts_with("block has changed. "), "{shown:?}: {}", text(&app, shown));
     }
@@ -133,6 +140,7 @@ fn every_view_of_a_changed_part_says_so_and_one_click_brings_it_along() {
 
     // A part that cannot be built cannot be taken in, and the banner says so where it is.
     act(&mut app, AssemblyAction::ShowPart);
+    push(&mut app, AppAction::BringPartForward(block));
     let broken = AppAction::Command(broken_fillet(&app));
     push(&mut app, broken);
     act(&mut app, AssemblyAction::Show);

@@ -120,6 +120,7 @@ fn view_dot<'a>(
 }
 
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
+    let below = crate::behind::below(state);
     let Some(s) = state.drawing.session.as_mut() else { return };
     let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
     let title = if s.doc.dirty { format!("{} •", s.title()) } else { s.title() };
@@ -134,6 +135,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         (format!("{dangling} dangling"), theme::error())
     } else if changed > 0 {
         (format!("{changed} changed"), theme::warn())
+    } else if let Some(changed) = &below {
+        (changed.clone(), theme::warn())
     } else {
         (format!("Up to date · rev {}", s.doc.drawing.model.pinned.short()), theme::ok())
     };
@@ -191,6 +194,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 ),
                 _ if s.doc.is_stale() => (Dot::Warn, "The open part moved on: Rebuild brings the views to it".into()),
                 _ if !s.is_up_to_date() => (Dot::Warn, "Some views need a rebuild".into()),
+                (LinkState::Current, _) if below.is_some() => (Dot::Warn, below.clone().unwrap_or_default()),
                 (LinkState::Current, _) => (Dot::Ok, format!("Up to date · {}", s.found_words())),
                 (LinkState::Unverified, _) => (Dot::None, "Not a SolidDraft document; no revision to compare".into()),
                 (LinkState::Unknown, _) => (Dot::None, "Not resolved yet".into()),

@@ -1219,8 +1219,8 @@ placements, dirty state and undo history stay unchanged.
 
 A successful Update accepts the new pins and moved paths together in one undo step
 labelled `Update`. Saving afterwards writes the accepted revisions' display copies.
-Part edits mark components out of date immediately, including unsaved edits in the
-open part. Returning the part to its pinned revision clears the warning. The assembly
+Part edits mark components out of date immediately, including unsaved edits in any
+open part tab, and Update takes those edits in before they are saved. Returning the part to its pinned revision clears the warning. The assembly
 keeps showing its accepted revision until Update succeeds.
 
 A sub-assembly shows its own pins: Rebuild the sub-assembly to move its parts on, then

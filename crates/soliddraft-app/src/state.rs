@@ -210,6 +210,8 @@ pub enum AppAction {
     Drawing(crate::drawing::DrawingAction),
     /// Brings what is shown up to date with the documents it is made from.
     BringUpToDate(crate::behind::Shown),
+    /// Makes this part, open in another tab, the active one without leaving what the window shows.
+    BringPartForward(soliddraft_document::DocumentId),
     /// Opens the sub-assembly that holds a changed part, for its own update.
     OpenSubassembly(crate::behind::Shown, soliddraft_assembly::OccurrencePath),
     /// Undoes the update a banner tells of.
@@ -1583,6 +1585,8 @@ pub struct AppState {
     /// Where pinned revisions of referenced documents come from. Cache-only for now: the
     /// revisions this session opened or saved.
     pub revisions: Arc<dyn soliddraft_document::RevisionStore>,
+    /// The parts open in the other part tabs.
+    pub parked: Vec<soliddraft_document::OpenDocument>,
     /// The commands run lately and the pinned ones, for the command search.
     pub commands: crate::commands::History,
     /// The create commands pinned to the tool strip from the Create menu.
@@ -1832,6 +1836,7 @@ impl AppState {
             layout: crate::panels::Layout::load(),
             command_line: crate::command_line::CommandLine::load(),
             revisions: Arc::new(soliddraft_document::CacheOnlyStore::new()),
+            parked: Vec::new(),
             commands: crate::settings::command_history(),
             create_pins: crate::settings::create_pins(),
             navigation: crate::settings::navigation(crate::settings::install_kind()),
@@ -2039,6 +2044,31 @@ impl AppState {
         if let Ok(bytes) = model.to_bytes() {
             self.revisions.record(model.id(), &model.semantic_hash(), &bytes);
         }
+    }
+
+    /// Hands the revision store the open part's unsaved edits, which are in no file, for the
+    /// documents that show the part.
+    pub fn remember_unsaved(&self) {
+        let model = self.doc.model();
+        if self.doc.dirty && !self.revisions.has(model.id(), &model.semantic_hash()) {
+            self.remember_revision();
+        }
+    }
+
+    /// The part in the active part tab, as the documents that show it see it.
+    pub fn open_part(&self) -> soliddraft_document::OpenDocument {
+        soliddraft_document::OpenDocument {
+            id: self.doc.model().id(),
+            kind: soliddraft_document::DocKind::Part,
+            path: self.doc.path.clone(),
+            revision: crate::drawing::part::digest(&self.doc),
+        }
+    }
+
+    /// Every part open in this session, the one in the active tab first: their unsaved edits
+    /// count over their files.
+    pub fn open_parts(&self) -> Vec<soliddraft_document::OpenDocument> {
+        std::iter::once(self.open_part()).chain(self.parked.iter().cloned()).collect()
     }
 
     /// Remembers the open part's revision as `saved`, the bytes it was just opened from,

@@ -26,9 +26,8 @@ pub(crate) fn summary(state: &mut AppState) -> Option<Value> {
     refresh(state);
     let s = state.assembly.session.as_mut()?;
     s.doc.finish_loading();
-    // A loader may have reported file freshness while the open part was edited.
-    let part = state.assembly.last_part.clone().into_iter().collect();
-    s.doc.refresh_references(part);
+    // A loader may have reported file freshness while an open part was edited.
+    s.doc.refresh_references(state.assembly.last_open.clone());
     let components: Vec<_> = s.components().into_iter().map(|row| {
         let definition = s.doc.table().definition(row);
         let configuration = s.doc.shown_configuration(definition).map(|shown| shown.name.clone());

@@ -339,6 +339,7 @@ impl SolidDraftApp {
             }
             AppAction::Drawing(a) => crate::drawing::apply(&mut self.state, &mut self.dock, ctx, a),
             AppAction::BringUpToDate(shown) => crate::behind::bring(&mut self.state, shown),
+            AppAction::BringPartForward(id) => self.open_parts.bring_forward(id, &mut self.state),
             AppAction::OpenSubassembly(shown, path) => crate::behind::open_subassembly(&mut self.state, shown, &path),
             AppAction::UndoUpdate(shown) => crate::behind::undo_update(&mut self.state, shown),
             AppAction::CloseNotice(shown) => crate::behind::close(&mut self.state, shown),

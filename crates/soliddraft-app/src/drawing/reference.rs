@@ -23,6 +23,7 @@ struct LinkKey {
     part: DocumentId,
     mesh_version: u64,
     part_path: Option<PathBuf>,
+    parked: Vec<soliddraft_document::OpenDocument>,
     drawing_path: Option<PathBuf>,
     model_id: Option<DocumentId>,
     model_path: String,
@@ -172,6 +173,7 @@ fn key(state: &AppState) -> Option<LinkKey> {
         part: state.doc.model().id(),
         mesh_version: state.doc.mesh_version,
         part_path: state.doc.path.clone(),
+        parked: state.parked.clone(),
         drawing_path: s.doc.path.clone(),
         model_id: s.doc.drawing.model.id,
         model_path: s.doc.drawing.model.path.clone(),
@@ -189,19 +191,13 @@ fn key(state: &AppState) -> Option<LinkKey> {
     })
 }
 
-/// The resolver for the open drawing: the open part first, then the drawing's stored
+/// The resolver for the open drawing: the open parts first, then the drawing's stored
 /// path, then the drawing's folder and the File locations search folders.
 pub fn resolver(state: &AppState) -> Option<Resolver> {
     let session = state.drawing.session.as_ref()?;
-    let part = soliddraft_document::OpenDocument {
-        id: state.doc.model().id(),
-        kind: soliddraft_document::DocKind::Part,
-        path: state.doc.path.clone(),
-        revision: super::part::digest(&state.doc),
-    };
     Some(
         Resolver::new(session.doc.path.as_deref())
-            .with_open([part])
+            .with_open(state.open_parts())
             .with_search_folders(crate::settings::file_locations().search_folders()),
     )
 }
@@ -494,7 +490,14 @@ fn candidate_card(
 
 /// The Model reference PropertyManager: the part, its file, how it was found, the
 /// pinned and current revisions, and the commands that act on the reference.
-pub fn panel(ui: &mut egui::Ui, s: &DrawingSession, part_open: bool, actions: &mut Vec<DrawingAction>) {
+/// `below` is what changed under the assembly it draws.
+pub fn panel(
+    ui: &mut egui::Ui,
+    s: &DrawingSession,
+    below: Option<&str>,
+    part_open: bool,
+    actions: &mut Vec<DrawingAction>,
+) {
     let model = &s.doc.drawing.model;
     let value_row = |ui: &mut egui::Ui, label: &str, value: &str| {
         ui.horizontal(|ui| {
@@ -518,7 +521,9 @@ pub fn panel(ui: &mut egui::Ui, s: &DrawingSession, part_open: bool, actions: &m
         let (status, colour) = match &state {
             LinkState::Unknown => ("Not resolved yet".to_owned(), theme::muted()),
             LinkState::Current if !s.is_up_to_date() => ("The drawing needs a rebuild".to_owned(), theme::warn()),
-            LinkState::Current => ("Up to date".to_owned(), theme::ok()),
+            LinkState::Current => {
+                below.map_or(("Up to date".to_owned(), theme::ok()), |b| (b.to_owned(), theme::warn()))
+            }
             LinkState::Newer { now } => (format!("Newer version available · rev {}", now.short()), theme::warn()),
             LinkState::Unverified => ("Not a SolidDraft document; no revision to compare".to_owned(), theme::muted()),
             LinkState::Missing => ("Not found".to_owned(), theme::error()),

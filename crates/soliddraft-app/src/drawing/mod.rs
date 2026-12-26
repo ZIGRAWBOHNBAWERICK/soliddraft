@@ -1289,20 +1289,14 @@ pub(crate) fn part_is_model(state: &AppState) -> bool {
 }
 
 /// Where the drawing's model is and whether it moved on from the revision the drawing
-/// is pinned at: the open part first, then the drawing's stored path, then the
+/// is pinned at: the open parts first, then the drawing's stored path, then the
 /// drawing's folder and the File locations search folders. `None` without a drawing.
 /// The "newer version available" marker and the missing-reference repair read this.
 pub fn resolve_model(state: &AppState) -> Option<soliddraft_document::Resolution> {
     let session = state.drawing.session.as_ref()?;
-    let part = soliddraft_document::OpenDocument {
-        id: state.doc.model().id(),
-        kind: DocKind::Part,
-        path: state.doc.path.clone(),
-        revision: part::digest(&state.doc),
-    };
     let assembly = state.assembly.session.as_ref().map(|a| a.doc.as_open());
     let resolver = soliddraft_document::Resolver::new(session.doc.path.as_deref())
-        .with_open(std::iter::once(part).chain(assembly))
+        .with_open(state.open_parts().into_iter().chain(assembly))
         .with_search_folders(crate::settings::file_locations().search_folders());
     Some(resolver.resolve(&session.doc.drawing.model))
 }
@@ -1317,6 +1311,12 @@ pub(crate) fn rebuild(state: &mut AppState) -> Result<bool, String> {
         return rebuild_assembly(state);
     }
     if !part_is_model(state) {
+        let wanted = state.drawing.session.as_ref().and_then(|s| s.doc.drawing.model.id);
+        if let Some(part) = state.parked.iter().map(|p| p.id).find(|id| Some(*id) == wanted) {
+            state.push(crate::state::AppAction::BringPartForward(part));
+            state.push(crate::state::AppAction::Drawing(DrawingAction::Rebuild));
+            return Ok(false);
+        }
         if let Some(path) = state.drawing.session.as_ref().and_then(DrawingSession::model_file) {
             if state.doc.dirty {
                 return Err(format!("Save or close {} first: the drawing's part opens in its tab", state.doc.name));
@@ -2401,7 +2401,10 @@ pub fn status(state: &AppState) -> Option<Status> {
         let color = if dangling > 0 { theme::error() } else { theme::warn() };
         (format!("Updated to {part} rev {rev} · {}", parts.join(" · ")), color)
     } else {
-        (format!("Up to date with {part} rev {rev}"), theme::ok())
+        match crate::behind::below(state) {
+            Some(changed) => (changed, theme::warn()),
+            None => (format!("Up to date with {part} rev {rev}"), theme::ok()),
+        }
     };
     let projection = match sheet.projection {
         Projection::FirstAngle => "first angle",

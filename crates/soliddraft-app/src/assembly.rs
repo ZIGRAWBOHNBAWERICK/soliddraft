@@ -134,7 +134,8 @@ pub struct AssemblyState {
     /// what a STEP file brought in and left out.
     pub(crate) opened_note: Option<(String, NoteKind)>,
     pub active: bool,
-    last_part: Option<soliddraft_document::OpenDocument>,
+    /// The documents the assembly was last compared with, the part in the active tab first.
+    last_open: Vec<soliddraft_document::OpenDocument>,
     /// The part and assembly files handed to the page this session, as the browser hands
     /// them over: uploaded to open an assembly with, inserted, or dropped. They count as
     /// open documents, their bytes held in the revision store, because the page has no
@@ -538,28 +539,18 @@ fn options(state: &AppState) -> OpenOptions {
     }
 }
 
-fn open_part(state: &AppState) -> soliddraft_document::OpenDocument {
-    soliddraft_document::OpenDocument {
-        id: state.doc.model().id(),
-        kind: DocKind::Part,
-        path: state.doc.path.clone(),
-        revision: crate::drawing::part::digest(&state.doc),
-    }
-}
-
-/// The documents open in this session: the part, then the files handed to the page. The
-/// part comes first, so its unsaved edits count over a file held at an older revision.
+/// The documents open in this session: the parts, then the files handed to the page. The
+/// parts come first, so their unsaved edits count over a file held at an older revision.
 fn documents(state: &AppState) -> Vec<soliddraft_document::OpenDocument> {
-    std::iter::once(open_part(state)).chain(state.assembly.held.iter().cloned()).collect()
+    state.open_parts().into_iter().chain(state.assembly.held.iter().cloned()).collect()
 }
 
 pub(crate) fn refresh(state: &mut AppState) {
-    let part = open_part(state);
     let open = documents(state);
     if let Some(session) = state.assembly.session.as_mut() {
-        session.doc.refresh_references(open);
+        session.doc.refresh_references(open.clone());
     }
-    state.assembly.last_part = Some(part);
+    state.assembly.last_open = open;
 }
 
 /// Holds a part or assembly file handed to the page as an open document, its bytes in the
@@ -749,6 +740,7 @@ pub(crate) fn update_sources(
     state: &mut AppState,
     only: Option<&[soliddraft_document::DocumentId]>,
 ) -> Result<RebuildReport, Box<RebuildReport>> {
+    state.remember_unsaved();
     refresh(state);
     let Some(session) = state.assembly.session.as_mut() else {
         let refusal = Some("no assembly is open".into());
@@ -837,11 +829,12 @@ pub fn frame(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
             ctx.request_repaint_after(Duration::from_millis(16));
         }
     }
-    let part = open_part(state);
-    if state.assembly.last_part.as_ref() != Some(&part) {
+    let open = documents(state);
+    if state.assembly.last_open != open {
+        let part = &open[0];
         // Another part opened: its in-context references are read afresh. Edits of the
         // same part do not ask, so undoing an update of its references stays undone.
-        match &state.assembly.last_part {
+        match state.assembly.last_open.first() {
             Some(p) if p.id == part.id => {
                 if p.revision != part.revision {
                     crate::behind::part_edited(state, part.id);
@@ -851,10 +844,9 @@ pub fn frame(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
         }
         // Loading checks every file against the documents that were open, away from this
         // thread, so an assembly just opened has nothing to read again here.
-        let open = documents(state);
         let checked = state.assembly.session.as_ref().is_some_and(|s| s.doc.checked_against(&open));
         if checked {
-            state.assembly.last_part = Some(part);
+            state.assembly.last_open = open;
         } else {
             refresh(state);
         }
@@ -1008,7 +1000,7 @@ fn install(state: &mut AppState, mut session: AssemblySession) {
     state.assembly.form = crate::subassembly::Draft::default();
     crate::interference::motion::stop(state, crate::interference::motion::Asker::Panel);
     state.assembly.timeline = state.assembly.timeline.for_another();
-    state.assembly.last_part = None;
+    state.assembly.last_open.clear();
     state.assembly.mate.clear_controller_values();
     state.assembly.in_context = None;
     state.assembly.part_ops = Default::default();

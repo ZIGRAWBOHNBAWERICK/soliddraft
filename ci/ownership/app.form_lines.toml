@@ -1,0 +1,6 @@
+[[areas]]
+name = "app.form_lines"
+owner = "core"
+crate = "soliddraft-app"
+paths = ["crates/soliddraft-app/src/form_lines.rs"]
+module = ["form_lines"]

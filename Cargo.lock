@@ -6265,6 +6265,7 @@ dependencies = [
  "soliddraft-document",
  "soliddraft-drawing",
  "soliddraft-exchange",
+ "soliddraft-form",
  "soliddraft-kernel-api",
  "soliddraft-kernel-catallax",
  "soliddraft-materials",

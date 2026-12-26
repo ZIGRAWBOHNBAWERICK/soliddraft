@@ -591,6 +591,10 @@ pub enum Line {
     },
     /// Changes endpoints while retaining the path segment's identity.
     EditSweep(EditSweepLine),
+    /// Makes a freeform shape from a box, a ring or a cage.
+    Form(Box<crate::form_lines::FormLine>),
+    /// Pulls a freeform shape's cage.
+    EditForm(crate::form_lines::EditFormLine),
     /// Starts a sheet metal part.
     BaseFlange(sheet::BaseFlangeLine),
     /// Changes the part's sheet settings.
@@ -2706,6 +2710,11 @@ impl Line {
                 sweep_turn(&mut s, line.guide.as_ref(), false, line.twist_deg)?;
                 run.apply(doc, Command::AddFeature(FeatureKind::Sweep(s)))?;
             }
+            Line::Form(line) => run.apply(doc, line.command()?)?,
+            Line::EditForm(line) => {
+                let command = line.command(doc)?;
+                run.apply(doc, command)?;
+            }
             Line::EditSweep(line) => {
                 let feature = &line.feature;
                 let id = feature_by_name(doc, feature)?;
@@ -3392,6 +3401,7 @@ impl Line {
                 | Line::Thread(crate::shaft_thread::ShaftThreadLine { feature: None, .. })
                 | Line::Loft { .. }
                 | Line::Sweep(_)
+                | Line::Form(_)
                 | Line::BaseFlange(_)
                 | Line::EdgeFlange(_)
                 | Line::Cut { .. }
@@ -3436,6 +3446,8 @@ impl Line {
             Line::Thread(_) => "thread",
             Line::Loft { .. } => "loft",
             Line::EditLoft { .. } => "edit_loft",
+            Line::Form(_) => "form",
+            Line::EditForm(_) => "edit_form",
             Line::Sweep(_) => "sweep",
             Line::EditSweep(_) => "edit_sweep",
             Line::BaseFlange(_) => "base_flange",
@@ -3552,6 +3564,8 @@ impl Line {
             Line::EditLoft { feature, profiles, shape, .. } => {
                 (format!("Edit {feature}"), format!("{}, {shape:?}", profiles.join(", ")))
             }
+            Line::Form(_) => ("Form".into(), "Freeform shape".into()),
+            Line::EditForm(line) => (format!("Edit {}", line.feature), format!("{} changes", line.changes.len())),
             Line::Sweep(line) => (
                 "Sweep".into(),
                 format!("{}, {}{}", line.sketch, line.input().text(), turn_text(line.guide.is_some(), line.twist_deg)),

@@ -153,7 +153,7 @@ fn the_three_board_exchanges_with_the_mock_provider() {
         MockTurn::text("A 40 × 12 slot through the flange, centred 35 mm up."),
     ]));
     let mut st = AppState::new(doc);
-    st.chat = ChatState::connected(provider.clone(), "mock provider");
+    st.chat = ChatState::connected(provider.clone());
     let mut transcript = String::new();
 
     let p = exchange(&mut st, FILLET, &mut transcript).expect("a fillet proposal");
@@ -188,10 +188,10 @@ fn the_three_board_exchanges_with_the_real_model() {
         }
     };
     let how = choice.source.describe();
-    let provider = choice.connect().expect("provider");
+    let provider = choice.connect();
     eprintln!("real-model exit test on {} {} with the {how}", provider.name(), provider.model());
     let mut st = AppState::new(board_bracket());
-    st.chat = ChatState::connected(provider, &how);
+    st.chat = ChatState::connected(provider);
     let mut transcript = String::new();
     let check = |st: &mut AppState, prompt: &str, change: f64, tolerance: f64, transcript: &mut String| {
         let id =

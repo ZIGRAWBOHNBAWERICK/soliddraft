@@ -1,0 +1,324 @@
+//! Connecting an AI through the real window, against stand-ins for the services: Preferences,
+//! AI and the assistant panel, with the pointer and the keyboard.
+//!
+//! `AI_PROOF_DIR` keeps pictures of the page at 1280 and 1440 wide, light and dark.
+
+#[path = "support/ui.rs"]
+mod ribbon;
+
+use egui::{Key, vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use ribbon::App;
+use serde_json::{Value, json};
+use soliddraft_app::ai::agents;
+use soliddraft_app::app::{Automation, SolidDraftApp};
+use soliddraft_app::{preferences, settings, theme};
+use soliddraft_assistant::mcp::HttpClient;
+use soliddraft_assistant::{ProviderKind, key, service};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+
+const CLAUDE_KEY: &str = "sk-ant-api03-a-good-key-for-claude-7Qx2";
+const GEMINI_KEY: &str = "AIzaSy-a-good-key-for-gemini-m4Rk";
+
+fn stream(name: &str) -> String {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../soliddraft-assistant/tests/streams");
+    std::fs::read_to_string(format!("{dir}/{name}.sse")).unwrap()
+}
+
+/// What each service says. A key is good when it holds the word.
+fn answer(head: &str, body: &Value) -> (u16, String) {
+    let (get, to) = (head.starts_with("get"), |kind: &str| head.contains(&format!(" /{kind}/")));
+    if !head.contains("good-key") && !to("other") {
+        return (
+            401,
+            json!({"error": {"code": "invalid_api_key", "type": "authentication_error", "message": "no"}}).to_string(),
+        );
+    }
+    let done = |name: &str| (200, stream(name));
+    match () {
+        () if head.contains("no-credit") && !get => (
+            400,
+            json!({"error": {"type": "invalid_request_error", "message": "Your credit balance is too low"}})
+                .to_string(),
+        ),
+        () if to("anthropic") && get => {
+            let row = |id: &str, name: &str, day: &str| json!({"id": id, "display_name": name, "created_at": day, "max_tokens": 128000});
+            (
+                200,
+                json!({"data": [
+                    row("claude-opus-5-6", "Claude Opus 5.6", "2026-12-21T00:00:00Z"),
+                    row("claude-sonnet-5-6", "Claude Sonnet 5.6", "2026-12-21T00:00:00Z"),
+                    row("claude-haiku-5-5", "Claude Haiku 5.5", "2026-10-07T00:00:00Z"),
+                ]})
+                .to_string(),
+            )
+        }
+        () if to("anthropic") => done("messages-done"),
+        () if to("gemini") && get => {
+            let row = |id: &str, name: &str| json!({"name": format!("models/{id}"), "displayName": name, "supportedGenerationMethods": ["generateContent"]});
+            (
+                200,
+                json!({"models": [row("gemini-helium", "Gemini Helium"), row("gemini-4-neon", "Gemini Neon")]})
+                    .to_string(),
+            )
+        }
+        () if to("gemini") => done("interactions-done"),
+        () if to("openai") && get => (
+            200,
+            json!({"data": [{"id": "gpt-6.3-astra", "created": 9}, {"id": "gpt-6-luna", "created": 8}]}).to_string(),
+        ),
+        () if to("openai") => {
+            done(if body.to_string().contains("total") { "responses-done" } else { "responses-tool" })
+        }
+        () if to("openrouter") => {
+            let row = json!({"id": "anthropic/claude-opus-5.6", "name": "Anthropic: Claude Opus 5.6", "created": 1,
+                "endpoints": ["/api/v1/messages"], "supported_parameters": ["tools"]});
+            (200, json!({ "data": [row] }).to_string())
+        }
+        () if get => (200, json!({"data": [{"id": "qwen3.8:14b"}, {"id": "llama-local"}]}).to_string()),
+        () => done("chat-local-done"),
+    }
+}
+
+/// Stands in for every service at one address.
+fn services() -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let kept = seen.clone();
+    std::thread::spawn(move || {
+        for connection in listener.incoming() {
+            let mut connection: TcpStream = connection.unwrap();
+            let mut reader = BufReader::new(connection.try_clone().unwrap());
+            let mut head = String::new();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                    break;
+                }
+                head.push_str(&line);
+            }
+            let low = head.to_lowercase();
+            let length =
+                low.lines().find_map(|l| l.strip_prefix("content-length:")).map_or(0, |v| v.trim().parse().unwrap());
+            let mut body = vec![0; length];
+            let _ = reader.read_exact(&mut body);
+            let (status, text) = answer(&low, &serde_json::from_slice(&body).unwrap_or_default());
+            kept.lock().unwrap().push(head.lines().next().unwrap_or_default().to_owned());
+            let _ = write!(
+                connection,
+                "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
+                text.len()
+            );
+        }
+    });
+    (url, seen)
+}
+
+fn launch(width: f32, mode: theme::Mode) -> App {
+    let automation = Automation { theme: Some(mode), ..Automation::default() };
+    let mut app = Harness::builder()
+        .with_size(vec2(width, 900.0))
+        .with_pixels_per_point(1.0)
+        .with_step_dt(1.0 / 60.0)
+        .renderer(ribbon::render_steps::renderer())
+        .build_eframe(move |cc| SolidDraftApp::new(cc, soliddraft_app::startup::demo_document(), automation));
+    app.run_steps(20);
+    app
+}
+
+fn wait(app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
+    for _ in 0..600 {
+        app.run_steps(2);
+        if done(app) {
+            app.run_steps(4);
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    app.render().unwrap().save(std::env::temp_dir().join("ai-settings-failure.png")).unwrap();
+    panic!("never: {what}");
+}
+
+fn click(app: &mut App, label: &str) {
+    app.get_by_label(label).scroll_to_me();
+    app.run_steps(6);
+    let at = app.get_by_label(label).rect().center();
+    ribbon::click_at(app, at);
+    app.run_steps(6);
+}
+
+fn paste(app: &mut App, text: &str) {
+    app.event(egui::Event::Paste(text.into()));
+    app.run_steps(2);
+}
+
+fn shows(app: &App, text: &str) -> bool {
+    app.query_by_label_contains(text).is_some()
+}
+
+/// Keeps a picture when asked for one.
+fn picture(app: &mut App, name: &str) {
+    if let Some(dir) = std::env::var_os("AI_PROOF_DIR") {
+        std::fs::create_dir_all(&dir).unwrap();
+        app.render().unwrap().save(std::path::Path::new(&dir).join(format!("{name}.png"))).unwrap();
+    }
+}
+
+#[test]
+fn an_ai_is_connected_switched_and_disconnected_in_the_window() {
+    let dir = std::env::temp_dir().join(format!("soliddraft-ai-settings-{}", std::process::id()));
+    let looks = [
+        ("1440-light", 1440.0, theme::Mode::Light),
+        ("1280-dark", 1280.0, theme::Mode::Dark),
+        ("1280-light", 1280.0, theme::Mode::Light),
+        ("1440-dark", 1440.0, theme::Mode::Dark),
+    ];
+    let pictured = std::env::var_os("AI_PROOF_DIR").is_some();
+    for (look, width, mode) in looks.into_iter().take(if pictured { 4 } else { 1 }) {
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        soliddraft_app::file::set_config_dir(Some(dir.clone()));
+        key::use_vault(Some(Arc::new(key::Memory::default())));
+        let (url, seen) = services();
+        service::send_to(Some(url));
+        // A port of this run's own, since the machine may run others.
+        agents::use_port(TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port());
+        let mut app = launch(width, mode);
+        connect_and_use(&mut app, look);
+        let saved = std::fs::read_to_string(dir.join("settings.json")).unwrap();
+        for secret in [CLAUDE_KEY, GEMINI_KEY] {
+            assert!(!saved.contains(secret) && !saved.contains(&secret[secret.len() - 6..]), "no key in the settings");
+        }
+        assert!(seen.lock().unwrap().iter().all(|line| !line.contains("good-key")), "no key in an address");
+        drop(app);
+        service::send_to(None);
+        key::use_vault(None);
+        soliddraft_app::file::set_config_dir(None);
+    }
+}
+
+fn connect_and_use(app: &mut App, look: &str) {
+    // Asking with nothing connected leads to the page.
+    ribbon::type_command(app, "ai");
+    app.run_steps(8);
+    assert!(app.query_by_label("AI in use: Connect an AI").is_some());
+    picture(app, &format!("{look}-0-panel-nothing-connected"));
+    app.get_by_label("Command line").type_text("add a boss");
+    app.run_steps(2);
+    app.key_press(Key::Enter);
+    app.run_steps(8);
+    assert_eq!(app.state().preferences.as_ref().map(|p| p.page), Some(preferences::AI));
+    picture(app, &format!("{look}-1-nothing-connected"));
+
+    // A wrong key says so in words, and stays on the card.
+    click(app, "Connect Claude");
+    paste(app, "sk-ant-api03-this-is-the-wrong-one");
+    wait(app, "the wrong key is refused", |app| shows(app, "Claude doesn't know this key"));
+    picture(app, &format!("{look}-2-wrong-key"));
+    assert!(key::find(ProviderKind::Anthropic).is_none(), "a key that doesn't work is not kept");
+
+    // Pasting a good one is all it takes.
+    let field = app.get_by_label("Claude key").rect().center();
+    ribbon::click_at(app, field);
+    app.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    paste(app, CLAUDE_KEY);
+    wait(app, "Claude connects", |app| shows(app, "Connected · key ••••7Qx2"));
+    assert!(app.query_by_label("Claude model: Claude Opus 5.6").is_some(), "a good model is chosen");
+    assert!(app.query_by_label("Use Claude").is_none() && app.query_by_label("Claude is in use").is_some());
+
+    // A key pasted on the wrong card, then the right one; the first service stays in use.
+    click(app, "Connect ChatGPT");
+    paste(app, CLAUDE_KEY);
+    wait(app, "the mix-up is named", |app| shows(app, "This looks like a key for Claude"));
+    click(app, "Cancel ChatGPT");
+    click(app, "Connect Gemini");
+    picture(app, &format!("{look}-3-paste-here"));
+    paste(app, GEMINI_KEY);
+    wait(app, "Gemini connects", |app| shows(app, "Connected · key ••••m4Rk"));
+    assert!(app.query_by_label("Use Gemini").is_some());
+
+    // An address on this computer, typed, with no key.
+    click(app, "Connect Other");
+    app.get_by_label("Address").type_text("localhost:11434/v1");
+    app.run_steps(2);
+    app.key_press(Key::Enter);
+    wait(app, "the local models connect", |app| shows(app, "Connected · no key needed"));
+    assert!(app.query_by_label("Other model: qwen3.8:14b").is_some());
+
+    // An account without credit is connected, and says what to do.
+    click(app, "Connect OpenRouter");
+    paste(app, "sk-or-v1-good-key-no-credit-0000");
+    wait(app, "the empty account is named", |app| shows(app, "the account has no credit"));
+    picture(app, &format!("{look}-4-several-connected"));
+    click(app, "Disconnect OpenRouter");
+    assert!(app.query_by_label("Connect OpenRouter").is_some());
+    assert!(key::find(ProviderKind::OpenRouter).is_none(), "the key is forgotten");
+
+    // The model list.
+    click(app, "Claude model: Claude Opus 5.6");
+    picture(app, &format!("{look}-5-models"));
+    click(app, "Claude Sonnet 5.6");
+    assert_eq!(settings::assistant().model(ProviderKind::Anthropic).id, "claude-sonnet-5-6");
+
+    // The way down to the agents, and no Cancel that would seem to take a key back.
+    assert!(app.query_by_label("Done").is_some() && app.query_by_label("Apply").is_none());
+    app.get_by_label("Claude is in use").scroll_to_me();
+    app.run_steps(8);
+    click(app, "Use your own agent ↓");
+    app.run_steps(20);
+    let window = ribbon::window(app);
+    let agents = app.get_by_label("Use your own agent").rect();
+    assert!(window.contains(agents.center()) && agents.top() < 500.0, "the page went to the agents: {agents:?}");
+
+    // An agent: copying its line lets agents in, and its light turns on when it comes.
+    click(app, "Copy for Claude Code");
+    assert!(app.query_by_label("Copied for Claude Code").is_some());
+    assert!(
+        agents::AGENTS[0]
+            .text()
+            .starts_with("claude mcp add --scope user --transport http soliddraft http://127.0.0.1:")
+    );
+    assert!(settings::assistant().agents, "the choice is kept");
+    let address = app.state().state.chat.mcp.as_ref().expect("agents are let in").server.url();
+    let agent = std::thread::spawn(move || HttpClient::connect(&address, "claude-code").map(|(client, _)| client));
+    wait(app, "the light turns on", |app| shows(app, "Claude Code is connected"));
+    let mut agent = agent.join().unwrap().unwrap();
+    app.get_by_label("Copy for Claude Desktop").scroll_to_me();
+    app.run_steps(8);
+    picture(app, &format!("{look}-6-agents"));
+    let summary = std::thread::spawn(move || agent.call_tool("model_summary", json!({})).unwrap());
+    wait(app, "the agent reads the part", |_| summary.is_finished());
+    assert_eq!(summary.join().unwrap()["isError"], false);
+
+    // The panel answers with the service in use, and changes to another from its header.
+    click(app, "Close window");
+    ribbon::type_command(app, "ai");
+    app.run_steps(8);
+    let ask = |app: &mut App, text: &str| {
+        let before = app.state().state.chat.messages.len();
+        app.get_by_label("Command line").type_text(text);
+        app.run_steps(2);
+        app.key_press(Key::Enter);
+        wait(app, "an answer", |app| {
+            let chat = &app.state().state.chat;
+            chat.messages.len() >= before + 2 && !chat.busy()
+        });
+        app.state().state.chat.messages.last().unwrap().text.clone()
+    };
+    assert_eq!(ask(app, "how many?"), "Done: 2.");
+    let picker = app.get_by_label("AI in use: Claude · Claude Sonnet 5.6").rect().center();
+    ribbon::click_at(app, picker);
+    app.run_steps(8);
+    picture(app, &format!("{look}-7-panel-switch"));
+    let gemini = app.get_by_label("Gemini").rect().center();
+    ribbon::click_at(app, gemini);
+    app.run_steps(8);
+    assert!(app.query_by_label("AI in use: Gemini · Gemini Helium").is_some());
+    assert_eq!(ask(app, "and with this one?"), "Done: 2.");
+    picture(app, &format!("{look}-8-panel-answer"));
+    assert_eq!(settings::assistant().provider, Some(ProviderKind::Gemini));
+}

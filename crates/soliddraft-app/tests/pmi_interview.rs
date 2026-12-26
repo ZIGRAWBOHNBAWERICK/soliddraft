@@ -449,7 +449,7 @@ fn two_compound_hole_checks_match_direct_values_and_survive_reopen() {
         expectations.push((name, pilot, head, callout));
     }
     let provider = std::sync::Arc::new(MockProvider::new(Vec::new()));
-    accepted.chat = ChatState::connected(provider.clone(), "mock provider");
+    accepted.chat = ChatState::connected(provider.clone());
     let intent = questions.iter().find(|q| asks(q) == "counterbore Ø4 fit or thread").unwrap();
     let refuse = json!({"accept": [intent["id"]]});
     let error =

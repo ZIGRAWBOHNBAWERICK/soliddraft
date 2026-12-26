@@ -7,7 +7,6 @@ use crate::document::Preview;
 use crate::interference::motion::Asker;
 use crate::state::{AppState, NoteKind};
 use serde_json::{Value, json};
-use soliddraft_assistant::key::{self, ApiKey, KeySource};
 use soliddraft_assistant::{
     AssistantSettings, Caller, ChatEvent, Conversation, ConversationConfig, Provider, ProviderKind, ToolHost,
     ToolOutput, ToolSpec,
@@ -78,71 +77,13 @@ pub struct ChatState {
     /// the next one.
     pub ended_cards: Vec<String>,
     pub link: Link,
-    /// One line on the connection, for the session's header.
-    pub status: String,
+    /// The service that answers, when it is one the person connected.
+    service: Option<ProviderKind>,
     pub mcp: Option<McpEndpoint>,
     /// The assistant message being streamed into.
     streaming: Option<usize>,
     /// Wakes the interface from the worker threads; kept so a new connection gets it too.
     waker: Option<Arc<dyn Fn() + Send + Sync>>,
-}
-
-/// The assistant settings dialog (Tools, Assistant, Provider): the provider, the models and
-/// the API keys. The provider and models are saved on Save and reconnect; a key goes to the
-/// OS keychain as soon as it is saved.
-pub struct ProviderDialog {
-    /// `None` picks the provider that has a key.
-    pub provider: Option<ProviderKind>,
-    /// The model typed for each provider; empty means its default.
-    pub models: Vec<(ProviderKind, String)>,
-    /// One row per provider's key.
-    pub keys: Vec<KeyRow>,
-}
-
-/// One provider's API key in the settings dialog.
-pub struct KeyRow {
-    pub kind: ProviderKind,
-    /// Where the key comes from and its masked form; `None` when there is no key.
-    pub found: Option<(KeySource, String)>,
-    /// Whether the OS keychain holds a key, which an environment key may hide.
-    pub in_keychain: bool,
-    /// A new key being typed. Cleared once it is stored.
-    pub entry: String,
-}
-
-impl KeyRow {
-    /// The row for a provider as its key stands now.
-    pub fn read(kind: ProviderKind) -> Self {
-        let found = key::find(kind).map(|(k, source)| (source, k.masked()));
-        let in_keychain = match &found {
-            Some((KeySource::Keychain(_), _)) => true,
-            Some((KeySource::Environment(_), _)) => key::in_keychain(kind),
-            None => false,
-        };
-        Self { kind, found, in_keychain, entry: String::new() }
-    }
-}
-
-impl ProviderDialog {
-    pub fn new(settings: &AssistantSettings) -> Self {
-        Self {
-            provider: settings.provider,
-            models: ProviderKind::ALL
-                .into_iter()
-                .map(|k| (k, settings.model(k).unwrap_or_default().to_owned()))
-                .collect(),
-            keys: ProviderKind::ALL.into_iter().map(KeyRow::read).collect(),
-        }
-    }
-
-    /// The settings as edited.
-    pub fn settings(&self) -> AssistantSettings {
-        let mut s = AssistantSettings { provider: self.provider, ..Default::default() };
-        for (kind, model) in &self.models {
-            s.set_model(*kind, model);
-        }
-        s
-    }
 }
 
 /// The system prompt. It never changes during a session, so it stays cached.
@@ -327,44 +268,47 @@ impl ToolHost for AssistantTools<'_> {
 }
 
 impl ChatState {
-    /// A chat connected as the settings file and the environment say, or offline with the reason.
-    pub fn from_environment() -> Self {
-        Self::from_settings(&crate::settings::assistant())
+    /// A chat connected as `settings` and the environment say, or offline with the reason. In
+    /// the browser, a site may lend its own AI to a visitor who has connected none.
+    pub fn from_settings(settings: &AssistantSettings) -> Self {
+        let chosen = match settings.provider {
+            Some(ProviderKind::Site) => Err(soliddraft_assistant::NoProvider::NoKey),
+            _ => soliddraft_assistant::choice::choose(settings),
+        };
+        let why = match chosen {
+            Ok(choice) => {
+                let kind = choice.kind;
+                return Self { service: Some(kind), ..Self::connected(choice.connect()) };
+            }
+            Err(why) => why,
+        };
+        #[cfg(target_arch = "wasm32")]
+        if why == soliddraft_assistant::NoProvider::NoKey
+            && let Some(provider) = crate::web::assistant()
+        {
+            return Self { service: Some(ProviderKind::Site), ..Self::connected(provider) };
+        }
+        Self::offline(why.to_string())
     }
 
-    /// A chat connected as `settings` and the environment say, or offline with the reason.
-    /// The web build's model and key are on its server, so there the settings do not apply.
-    pub fn from_settings(settings: &AssistantSettings) -> Self {
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = settings;
-            return match crate::web::assistant() {
-                Ok((provider, how)) => Self::connected(provider, how),
-                Err(reason) => Self::offline(reason),
-            };
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        match soliddraft_assistant::choice::choose(settings) {
-            Ok(choice) => {
-                let how = choice.source.describe();
-                match choice.connect() {
-                    Ok(p) => Self::connected(p, &how),
-                    Err(e) => Self::offline(format!("The assistant could not start: {e}")),
-                }
-            }
-            Err(why) => Self::offline(why.to_string()),
-        }
+    /// Whether the service that answers is this one.
+    pub fn connected_to(&self, kind: ProviderKind) -> bool {
+        self.service == Some(kind) && matches!(self.link, Link::Connected(_))
+    }
+
+    /// What wakes the interface from other threads.
+    pub fn waker(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        self.waker.clone()
     }
 
     /// A chat on a given provider.
-    pub fn connected(provider: Arc<dyn Provider>, how: &str) -> Self {
-        let status = format!("{} · {} · {how}", provider.name(), provider.model());
+    pub fn connected(provider: Arc<dyn Provider>) -> Self {
         let conversation = Conversation::new(
             provider,
             crate::command_tools::tool_specs(Surface::Assistant),
             ConversationConfig::new(SYSTEM_PROMPT),
         );
-        let mut chat = Self::empty(Link::Connected(Box::new(conversation)), status);
+        let mut chat = Self::empty(Link::Connected(Box::new(conversation)));
         chat.messages.push(ChatMessage::new(
             Role::System,
             "Reads the model and proposes features and manufacturing information. Nothing changes until you apply.",
@@ -374,12 +318,12 @@ impl ChatState {
 
     /// A chat with no model.
     pub fn offline(reason: String) -> Self {
-        let mut chat = Self::empty(Link::Offline(reason.clone()), "Not connected".into());
+        let mut chat = Self::empty(Link::Offline(reason.clone()));
         chat.messages.push(ChatMessage::new(Role::System, reason));
         chat
     }
 
-    fn empty(link: Link, status: String) -> Self {
+    fn empty(link: Link) -> Self {
         Self {
             messages: Vec::new(),
             draft: String::new(),
@@ -387,7 +331,7 @@ impl ChatState {
             book: ProposalBook::default(),
             ended_cards: Vec::new(),
             link,
-            status,
+            service: None,
             mcp: None,
             streaming: None,
             waker: None,
@@ -395,22 +339,30 @@ impl ChatState {
     }
 
     /// Moves to the connection in `fresh`, keeping the messages, the proposals and the MCP
-    /// endpoint. The new conversation starts without the old one's history.
+    /// endpoint. The conversation goes on: another service or model reads what was said.
     pub fn relink(&mut self, fresh: ChatState) {
         self.end_stream();
-        let ChatState { link, status, mut messages, .. } = fresh;
-        self.link = link;
-        self.status = status;
-        if let Some(mcp) = &self.mcp {
-            self.status.push_str(&format!(" · MCP {}", mcp.server.url()));
+        let ChatState { link, service, mut messages, .. } = fresh;
+        let before = std::mem::replace(&mut self.link, link);
+        self.service = service;
+        if let (Link::Connected(old), Link::Connected(new)) = (before, &mut self.link) {
+            new.go_on_from(*old);
         }
         if let Some(waker) = self.waker.clone() {
             self.set_waker(waker);
         }
         let note = match &self.link {
-            Link::Connected(_) => format!("Connected to {}.", self.status),
+            Link::Connected(c) => format!("Now using {} · {}.", c.provider_name(), c.model()),
             Link::Offline(_) => messages.pop().map(|m| m.text).unwrap_or_default(),
         };
+        // Trying several in a row leaves one line, not one for each.
+        if self
+            .messages
+            .last()
+            .is_some_and(|m| m.role == Role::System && (m.text.starts_with("Now using ") || m.text == note))
+        {
+            self.messages.pop();
+        }
         self.messages.push(ChatMessage::new(Role::System, note));
     }
 
@@ -478,6 +430,7 @@ impl AppState {
             self.chat.draft.clear();
             self.chat.messages.push(ChatMessage::new(Role::User, text));
             self.chat.messages.push(ChatMessage::new(Role::System, reason));
+            self.push(crate::state::AppAction::ShowProviderSettings);
             return;
         }
         let mut summary = crate::app_tools::AppTools { state: self }.summary();
@@ -665,50 +618,6 @@ impl AppState {
         if let Err(e) = self.chat.book.discard(id) {
             self.note(e, NoteKind::Error);
         }
-    }
-
-    /// Stores the key typed in the settings dialog in the OS keychain.
-    pub fn store_key(&mut self, kind: ProviderKind) {
-        let Some(row) = self.provider_dialog.as_mut().and_then(|d| d.keys.iter_mut().find(|r| r.kind == kind)) else {
-            return;
-        };
-        let typed = ApiKey::new(std::mem::take(&mut row.entry));
-        let result = match &typed {
-            Some(k) => key::store_in_keychain(kind, k),
-            None => return,
-        };
-        *row = KeyRow::read(kind);
-        let shadowed = matches!(row.found, Some((KeySource::Environment(_), _)));
-        match result {
-            Ok(()) if shadowed => self.note(
-                format!("Saved the {kind} key in the OS keychain; {} still takes precedence", kind.key_var()),
-                NoteKind::Info,
-            ),
-            Ok(()) => self.note(format!("Saved the {kind} key in the OS keychain"), NoteKind::Ok),
-            Err(e) => self.note(format!("The keychain refused the {kind} key: {e}"), NoteKind::Error),
-        }
-    }
-
-    /// Removes a provider's key from the OS keychain.
-    pub fn delete_key(&mut self, kind: ProviderKind) {
-        let result = key::delete_from_keychain(kind);
-        if let Some(row) = self.provider_dialog.as_mut().and_then(|d| d.keys.iter_mut().find(|r| r.kind == kind)) {
-            *row = KeyRow::read(kind);
-        }
-        match result {
-            Ok(()) => self.note(format!("Removed the {kind} key from the OS keychain"), NoteKind::Ok),
-            Err(e) => self.note(format!("The keychain did not remove the {kind} key: {e}"), NoteKind::Error),
-        }
-    }
-
-    /// Saves the Provider dialog's settings and reconnects the assistant with them.
-    pub fn save_provider_settings(&mut self) {
-        let Some(dialog) = self.provider_dialog.take() else { return };
-        let settings = dialog.settings();
-        if let Err(e) = crate::settings::save_assistant(&settings) {
-            self.note(format!("The provider setting was not saved: {e}"), NoteKind::Error);
-        }
-        self.chat.relink(ChatState::from_settings(&settings));
     }
 
     pub fn toggle_auto_apply(&mut self) {

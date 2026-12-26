@@ -138,15 +138,14 @@ fn reserved_categories_are_not_finished_pages() {
             "interface.shortcuts",
             "appearance_graphics.appearance",
             "appearance_graphics.graphics",
-            "general_documents.autosave"
+            "general_documents.autosave",
+            "assistant.ai"
         ]
     );
     let reserved = preferences::reserved_categories();
     let labels: Vec<&str> = reserved.iter().map(|c| c.label).collect();
     assert!(!labels.contains(&"General and documents"), "General and documents has its Autosave page");
-    for label in ["Selection and editing", "Assistant"] {
-        assert!(labels.contains(&label), "{label} is reserved: {labels:?}");
-    }
+    assert_eq!(labels, ["Selection and editing"]);
     assert!(preferences::reserved_categories().iter().all(|c| c.status == preferences::Status::Reserved));
     let mut w = window();
     w.run_steps(2);

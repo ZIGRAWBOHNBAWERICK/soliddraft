@@ -19,7 +19,7 @@ SolidDraft is alpha software. Keep backups of your documents. In SolidDraft 0.8.
 - ISO and ANSI drawings with projected views, sections, details, dimensions and annotations. Export to SVG, PDF or DXF. See [working with drawings](docs/documents.md#drawing-views).
 - Lattices and gyroids with an unproved viewport preview and certified STL export. See [field modelling](docs/modelling.md#terminal-lattice) and [export limits](docs/exchange.md#terminal-fields).
 - [Code mode](docs/code-mode.md): build or edit a part with one TypeScript program, in the app, in the browser or on the command line.
-- A desktop [assistant and MCP interface](docs/assistant.md), plus a [headless command line](docs/development.md#command-line) for recipes, parts, drawings and exports. The public browser app has no AI assistant or API key.
+- A desktop [assistant and MCP interface](docs/assistant.md), plus a [headless command line](docs/development.md#command-line) for recipes, parts, drawings and exports. In the browser app you connect your own AI; the project provides none.
 
 Broader modelling domains remain in design; a working command can still refuse unsupported inputs. See the [roadmap](ROADMAP.md) for what comes next. A failed or pending feature cannot export an unproved whole part.
 

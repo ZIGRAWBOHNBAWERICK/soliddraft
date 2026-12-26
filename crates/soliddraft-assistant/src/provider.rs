@@ -1,34 +1,24 @@
-//! Model providers. The app talks to [`Provider`] so it does not depend on one vendor.
+//! Model providers. The app talks to [`Provider`] so it does not depend on one service.
 //!
-//! [`AnthropicProvider`] calls `POST /v1/messages` with reqwest and reads the
-//! server-sent events itself, since Rust has no official Anthropic SDK.
-//! [`OpenRouterProvider`] sends the same request to OpenRouter's Anthropic-compatible
-//! endpoint; [`ProviderKind`] names the two.
+//! [`HttpProvider`] sends a conversation to any of the services in [`crate::service`], in the
+//! format its model takes, from the desktop and from the browser alike.
 //! [`MockProvider`] replays recorded or scripted streams through the same reader, so
 //! tests exercise the real parsing path without a network or a key.
 
+use crate::formats::{Api, StreamReader};
+use crate::http::{self, HttpRequest, Response};
+use crate::key::ApiKey;
+use crate::service::{Model, ProviderKind};
 use crate::sse::SseReader;
-use crate::wire::{Accumulator, ChatRequest};
+use crate::wire::{ChatRequest, FALLBACK_BETA};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::io::BufRead;
 use std::sync::{Arc, Mutex};
-
-// The HTTP providers are for native builds; the web build reaches its model through the
-// relay (`crate::relay`).
-#[cfg(not(target_arch = "wasm32"))]
-use {
-    crate::key::ApiKey,
-    crate::wire::{FALLBACK_BETA, request_body},
-    std::io::{BufReader, Read, Write},
-    std::path::PathBuf,
-    std::time::Duration,
-};
 
 pub use crate::wire::{ProviderResponse, StreamEvent};
 
 /// Why a request failed.
-#[derive(Debug, thiserror::Error, Serialize, Deserialize)]
+#[derive(Clone, Debug, thiserror::Error, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderError {
     /// The API answered with an error status.
@@ -57,10 +47,28 @@ impl ProviderError {
     pub fn retryable(&self) -> bool {
         match self {
             ProviderError::Api { status, kind, .. } => {
-                matches!(status, 408 | 409 | 429 | 500..=599) || kind == "overloaded_error" || kind == "api_error"
+                !crate::trouble::is_out_of_credit(self)
+                    && (matches!(status, 408 | 409 | 429 | 500..=599)
+                        || kind == "overloaded_error"
+                        || kind == "api_error")
             }
             ProviderError::Network(_) => true,
             _ => false,
+        }
+    }
+
+    /// Reads an error answer. The services word these differently, and some send a page.
+    pub(crate) fn read(status: u16, text: String) -> Self {
+        let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let v = if v.is_array() { &v[0] } else { &v };
+        let error = &v["error"];
+        let first = |fields: &[&str]| fields.iter().find_map(|f| error[*f].as_str()).map(str::to_owned);
+        let message = first(&["message"]).or_else(|| error.as_str().map(str::to_owned));
+        let page = text.trim_start().starts_with('<');
+        ProviderError::Api {
+            status,
+            kind: first(&["code", "type", "status"]).unwrap_or_else(|| "http_error".into()),
+            message: message.unwrap_or(if page { String::new() } else { text }),
         }
     }
 }
@@ -75,11 +83,16 @@ pub struct Delivery {
 
 /// A model provider.
 pub trait Provider: Send + Sync + 'static {
-    /// A label for the interface, such as `Anthropic`.
+    /// A label for the interface, such as `Claude`.
     fn name(&self) -> String;
 
     /// The model id requests use.
     fn model(&self) -> String;
+
+    /// What went wrong, in words for the person.
+    fn explain(&self, error: &ProviderError) -> String {
+        error.to_string()
+    }
 
     /// Sends one request and streams the reply. `on_event` sees each event as it arrives
     /// and returns `false` to stop the request.
@@ -91,291 +104,238 @@ pub trait Provider: Send + Sync + 'static {
 
     /// Starts one request and returns at once; what happens arrives through `delivery`.
     ///
-    /// The default runs [`Provider::send`] on a new thread. A WebAssembly build has no
-    /// threads, so there the default runs it in place, and a provider that has to wait
-    /// on the network overrides this to stream without blocking.
+    /// The default runs [`Provider::send`] beside the interface. A WebAssembly build has no
+    /// threads, so there it runs in place, and a provider that has to wait on the network
+    /// overrides this to stream without blocking.
     fn start(self: Arc<Self>, request: ChatRequest, delivery: Delivery) {
-        let Delivery { mut on_event, on_done } = delivery;
-        let run = move || on_done(self.send(&request, &mut *on_event));
-        #[cfg(not(target_arch = "wasm32"))]
-        std::thread::Builder::new()
-            .name("assistant-request".into())
-            .spawn(run)
-            .expect("spawn the assistant request thread");
-        #[cfg(target_arch = "wasm32")]
-        run();
+        http::run(move || async move {
+            let Delivery { mut on_event, on_done } = delivery;
+            on_done(self.send(&request, &mut *on_event));
+        });
     }
 }
 
-/// Reads one Messages API event stream to the end.
-pub fn read_stream(
-    reader: impl BufRead,
+/// Reads one event stream to the end in a format. The flag says whether any of the reply
+/// had arrived when it failed.
+pub async fn read_stream(
+    api: Api,
+    response: &mut Response,
     on_event: &mut dyn FnMut(StreamEvent) -> bool,
 ) -> Result<ProviderResponse, (ProviderError, bool)> {
-    let mut sse = SseReader::new(reader);
-    let mut acc = Accumulator::default();
+    let mut reading = Reading::new(api);
     loop {
-        let event = match sse.next_event() {
-            Ok(Some(e)) => e,
-            Ok(None) => break,
-            Err(e) => return Err((ProviderError::Network(e.to_string()), acc.has_content())),
-        };
-        match acc.feed(&event.event, &event.data) {
+        match response.chunk().await {
+            Ok(Some(bytes)) => {
+                if reading.push(&bytes, on_event)? {
+                    return Ok(reading.finish());
+                }
+            }
+            Ok(None) => return reading.end(on_event),
+            Err(e) => return Err((ProviderError::Network(e), reading.reader.has_content())),
+        }
+    }
+}
+
+/// A stream being read.
+struct Reading {
+    sse: SseReader,
+    reader: Box<dyn StreamReader>,
+}
+
+impl Reading {
+    fn new(api: Api) -> Self {
+        Self { sse: SseReader::default(), reader: api.reader() }
+    }
+
+    /// Reads more bytes. True once the reply is complete.
+    fn push(
+        &mut self,
+        bytes: &[u8],
+        on_event: &mut dyn FnMut(StreamEvent) -> bool,
+    ) -> Result<bool, (ProviderError, bool)> {
+        for event in self.sse.push(bytes) {
+            self.event(&event, on_event)?;
+            if self.reader.done() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn event(
+        &mut self,
+        event: &crate::sse::SseEvent,
+        on_event: &mut dyn FnMut(StreamEvent) -> bool,
+    ) -> Result<(), (ProviderError, bool)> {
+        match self.reader.feed(&event.event, &event.data) {
             Ok(events) => {
                 for e in events {
                     if !on_event(e) {
-                        return Err((ProviderError::Cancelled, acc.has_content()));
+                        return Err((ProviderError::Cancelled, self.reader.has_content()));
                     }
                 }
+                Ok(())
             }
             Err(e) => {
-                let started = acc.has_content();
-                return Err((ProviderError::Api { status: 200, kind: e.kind, message: e.message }, started));
+                let error = ProviderError::Api { status: 200, kind: e.kind, message: e.message };
+                Err((error, self.reader.has_content()))
             }
         }
-        if acc.done() {
-            break;
+    }
+
+    fn end(mut self, on_event: &mut dyn FnMut(StreamEvent) -> bool) -> Result<ProviderResponse, (ProviderError, bool)> {
+        if let Some(event) = self.sse.end() {
+            match self.event(&event, on_event) {
+                // The last event was cut in the middle, with the rest of the answer.
+                Err((ProviderError::Api { kind, .. }, _)) if kind == "protocol_error" => {}
+                read => read?,
+            }
         }
-    }
-    if !acc.done() {
-        return Err((ProviderError::Network("the stream ended before message_stop".into()), acc.has_content()));
-    }
-    Ok(acc.finish())
-}
-
-/// The services the assistant can talk to. Both speak the Messages API.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ProviderKind {
-    /// The Anthropic API itself.
-    Anthropic,
-    /// OpenRouter's Anthropic-compatible Messages endpoint.
-    OpenRouter,
-}
-
-impl ProviderKind {
-    /// Every provider, in the order the interface lists them.
-    pub const ALL: [ProviderKind; 2] = [ProviderKind::OpenRouter, ProviderKind::Anthropic];
-
-    /// The id used in settings, on the command line and in `SOLIDDRAFT_PROVIDER`.
-    pub fn id(self) -> &'static str {
-        match self {
-            ProviderKind::Anthropic => "anthropic",
-            ProviderKind::OpenRouter => "openrouter",
+        if self.reader.complete() {
+            return Ok(self.finish());
         }
+        Err((ProviderError::Network("the answer stopped before its end".into()), self.reader.has_content()))
     }
 
-    /// The name for the interface.
-    pub fn label(self) -> &'static str {
-        match self {
-            ProviderKind::Anthropic => "Anthropic",
-            ProviderKind::OpenRouter => "OpenRouter",
-        }
-    }
-
-    /// Reads an id, ignoring case.
-    pub fn parse(text: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|k| k.id().eq_ignore_ascii_case(text.trim()))
-    }
-
-    /// The environment variable that holds this provider's key.
-    pub fn key_var(self) -> &'static str {
-        match self {
-            ProviderKind::Anthropic => "ANTHROPIC_API_KEY",
-            ProviderKind::OpenRouter => "OPENROUTER_API_KEY",
-        }
-    }
-
-    /// The model used when no setting names one. Model ids differ between providers:
-    /// OpenRouter prefixes the vendor and writes the version with a dot.
-    pub fn default_model(self) -> &'static str {
-        match self {
-            ProviderKind::Anthropic => crate::DEFAULT_MODEL,
-            ProviderKind::OpenRouter => crate::OPENROUTER_DEFAULT_MODEL,
-        }
-    }
-
-    /// A provider of this kind for `model`.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn connect(self, key: ApiKey, model: &str) -> Result<std::sync::Arc<dyn Provider>, ProviderError> {
-        Ok(match self {
-            ProviderKind::Anthropic => std::sync::Arc::new(AnthropicProvider::new(key, model)?),
-            ProviderKind::OpenRouter => std::sync::Arc::new(OpenRouterProvider::new(key, model)?),
-        })
+    fn finish(self) -> ProviderResponse {
+        self.reader.finish()
     }
 }
 
-impl std::fmt::Display for ProviderKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.label())
-    }
+/// Reads a whole recorded stream in a format.
+pub fn read_recorded(
+    api: Api,
+    bytes: &[u8],
+    on_event: &mut dyn FnMut(StreamEvent) -> bool,
+) -> Result<ProviderResponse, (ProviderError, bool)> {
+    let mut reading = Reading::new(api);
+    if reading.push(bytes, on_event)? { Ok(reading.finish()) } else { reading.end(on_event) }
 }
 
-/// The endpoint from `var`, or `default` when it is unset or empty.
-#[cfg(not(target_arch = "wasm32"))]
-fn base_url(var: &str, default: &str) -> String {
-    std::env::var(var).ok().filter(|u| !u.is_empty()).unwrap_or_else(|| default.into())
-}
-
-/// A streaming Messages API client: the request, the retries and the stream reading that
-/// [`AnthropicProvider`] and [`OpenRouterProvider`] share.
-#[cfg(not(target_arch = "wasm32"))]
-struct MessagesClient {
+/// A service with a key and a model, ready to talk.
+pub struct HttpProvider {
     kind: ProviderKind,
-    key: ApiKey,
-    model: String,
-    base_url: String,
-    fallbacks: bool,
-    client: reqwest::blocking::Client,
-    record_dir: Option<PathBuf>,
+    key: Option<ApiKey>,
+    model: Model,
+    address: String,
+    /// Names this conversation to OpenCode, which keeps its requests together by it.
+    session: String,
     retries: u32,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-impl MessagesClient {
-    fn new(kind: ProviderKind, key: ApiKey, model: &str, base_url: String) -> Result<Self, ProviderError> {
-        let client = reqwest::blocking::Client::builder()
-            .connect_timeout(Duration::from_secs(30))
-            // Long turns stream for minutes; the stream itself is the progress signal.
-            .timeout(Duration::from_secs(20 * 60))
-            .build()
-            .map_err(|e| ProviderError::Network(e.to_string()))?;
-        Ok(Self {
-            kind,
-            key,
-            model: model.to_owned(),
-            // Server-side fallbacks exist on the Anthropic API itself, not behind proxies.
-            fallbacks: base_url == "https://api.anthropic.com",
-            base_url,
-            client,
-            record_dir: crate::environment::var_os("SOLIDDRAFT_RECORD_DIR").map(PathBuf::from),
-            retries: 2,
-        })
+impl HttpProvider {
+    /// `model` on `kind` with `key`. `address` is where [`ProviderKind::Other`] answers.
+    /// `SOLIDDRAFT_RECORD_DIR` saves every raw stream there on the desktop, for new test
+    /// fixtures.
+    pub fn new(kind: ProviderKind, key: Option<ApiKey>, model: Model, address: &str) -> Self {
+        Self { kind, key, model, address: address.to_owned(), session: crate::key::fresh_id(), retries: 2 }
     }
 
-    fn body(&self, request: &ChatRequest) -> Value {
-        let mut body = request_body(&self.model, request, self.fallbacks);
-        if self.kind == ProviderKind::OpenRouter {
-            // OpenRouter asks for summarized thinking unless told otherwise; the Anthropic API's
-            // default for these models is omitted. Ask for omitted so both send the same stream.
-            body["thinking"] = json!({ "type": "adaptive", "display": "omitted" });
-            // Prefer Anthropic's own endpoint, as OpenRouter advises for Claude clients, and let
-            // OpenRouter fall back to another host of the same model when it is down.
-            body["provider"] = json!({ "order": ["anthropic"] });
+    fn request(&self, chat: &ChatRequest) -> HttpRequest {
+        let api = self.model.api;
+        let base = self.kind.base(api, self.model.is_go(), &self.address);
+        let body = api.body(self.kind, &self.model, chat);
+        let mut request = HttpRequest::post(format!("{base}{}", api.path()), body.to_string());
+        self.kind.sign(&mut request, self.key.as_ref());
+        if crate::wire::falls_back(self.kind, &self.model) {
+            request.headers.push(("anthropic-beta", FALLBACK_BETA.into()));
         }
-        body
+        if self.kind == ProviderKind::OpenCode {
+            request.headers.push(("x-opencode-session", self.session.clone()));
+            if api == Api::Messages {
+                request.headers.push(("anthropic-version", "2023-06-01".into()));
+            }
+        }
+        request
     }
 
-    fn send_once(
+    async fn open(&self, chat: &ChatRequest) -> Result<Response, ProviderError> {
+        let response = http::open(&self.request(chat)).await.map_err(ProviderError::Network)?;
+        match response.status {
+            200 => Ok(response),
+            status => Err(ProviderError::read(status, response.text().await.unwrap_or_default())),
+        }
+    }
+
+    async fn once(
         &self,
-        request: &ChatRequest,
+        chat: &ChatRequest,
         on_event: &mut dyn FnMut(StreamEvent) -> bool,
     ) -> Result<ProviderResponse, (ProviderError, bool)> {
-        let body = self.body(request);
-        let secret = match self.kind {
-            ProviderKind::Anthropic => self.key.expose().to_owned(),
-            ProviderKind::OpenRouter => format!("Bearer {}", self.key.expose()),
-        };
-        let mut key = reqwest::header::HeaderValue::from_str(&secret)
-            .map_err(|_| (ProviderError::Protocol("the API key holds characters a header cannot".into()), false))?;
-        key.set_sensitive(true);
-        let auth = match self.kind {
-            ProviderKind::Anthropic => "x-api-key",
-            ProviderKind::OpenRouter => "authorization",
-        };
-        let mut req = self
-            .client
-            .post(format!("{}/v1/messages", self.base_url.trim_end_matches('/')))
-            .header(auth, key)
-            .header("anthropic-version", "2023-06-01")
-            .header("content-type", "application/json")
-            .header("accept", "text/event-stream");
-        if self.fallbacks {
-            req = req.header("anthropic-beta", FALLBACK_BETA);
-        }
-        let resp = req
-            .body(body.to_string())
-            .send()
-            .map_err(|e| (ProviderError::Network(e.without_url().to_string()), false))?;
-        let status = resp.status().as_u16();
-        if status != 200 {
-            let text = resp.text().unwrap_or_default();
-            let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            return Err((
-                ProviderError::Api {
-                    status,
-                    kind: v["error"]["type"].as_str().unwrap_or("http_error").to_owned(),
-                    message: v["error"]["message"].as_str().map(str::to_owned).unwrap_or(text),
-                },
-                false,
-            ));
-        }
-        match &self.record_dir {
-            Some(dir) => {
-                let mut raw = Vec::new();
-                let mut resp = resp;
-                resp.read_to_end(&mut raw).map_err(|e| (ProviderError::Network(e.to_string()), false))?;
-                let _ = std::fs::create_dir_all(dir);
-                let name = format!(
-                    "{}.sse",
-                    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()
-                );
-                if let Ok(mut f) = std::fs::File::create(dir.join(name)) {
-                    let _ = f.write_all(&raw);
-                }
-                read_stream(raw.as_slice(), on_event)
+        let mut response = self.open(chat).await.map_err(|e| (e, false))?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(dir) = crate::environment::var_os("SOLIDDRAFT_RECORD_DIR") {
+            let mut raw = Vec::new();
+            while let Some(bytes) = response.chunk().await.map_err(|e| (ProviderError::Network(e), false))? {
+                raw.extend(bytes);
             }
-            None => read_stream(BufReader::new(resp), on_event),
+            let name = format!("{}.sse", crate::key::fresh_id());
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(std::path::Path::new(&dir).join(name), &raw);
+            return read_recorded(self.model.api, &raw, on_event);
         }
+        let mut answer = read_stream(self.model.api, &mut response, on_event).await?;
+        if answer.model.is_empty() {
+            answer.model.clone_from(&self.model.id);
+        }
+        Ok(answer)
     }
 
-    fn send(
+    async fn exchange(
         &self,
-        request: &ChatRequest,
+        chat: &ChatRequest,
         on_event: &mut dyn FnMut(StreamEvent) -> bool,
     ) -> Result<ProviderResponse, ProviderError> {
         let mut attempt = 0;
         loop {
-            match self.send_once(request, on_event) {
+            match self.once(chat, on_event).await {
                 Ok(r) => return Ok(r),
                 // Retry only before any content streamed, so nothing shown is repeated.
                 Err((e, false)) if e.retryable() && attempt < self.retries => {
                     attempt += 1;
-                    log::warn!("assistant request failed ({e}); retrying");
-                    std::thread::sleep(Duration::from_millis(1000 * 2u64.pow(attempt)));
+                    log::warn!("assistant request failed; trying again");
+                    http::pause(1000 * 2u32.pow(attempt)).await;
                 }
                 Err((e, _)) => return Err(e),
             }
         }
     }
+
+    /// Asks the model something small and stops as soon as it starts to answer. This finds
+    /// what a list cannot: an account without credit, or a model the account may not use.
+    pub(crate) async fn try_out(&self) -> Result<(), ProviderError> {
+        let chat = ChatRequest {
+            system: "Answer with the word OK.".into(),
+            tools: Vec::new(),
+            messages: vec![crate::wire::Message::user_text(&["Are you there?"])],
+            effort: crate::wire::Effort::Low,
+            max_tokens: 1024,
+        };
+        let mut response = self.open(&chat).await?;
+        let (mut sse, mut reader) = (SseReader::default(), self.model.api.reader());
+        while let Some(bytes) = response.chunk().await.map_err(ProviderError::Network)? {
+            for event in sse.push(&bytes) {
+                match reader.feed(&event.event, &event.data) {
+                    Ok(_) => return Ok(()),
+                    Err(e) => return Err(ProviderError::Api { status: 200, kind: e.kind, message: e.message }),
+                }
+            }
+        }
+        Err(ProviderError::Network("the answer stopped before its end".into()))
+    }
 }
 
-/// The Anthropic Messages API.
-#[cfg(not(target_arch = "wasm32"))]
-pub struct AnthropicProvider(MessagesClient);
-
-#[cfg(not(target_arch = "wasm32"))]
-impl AnthropicProvider {
-    /// A provider for `model` with `key`. `ANTHROPIC_BASE_URL` overrides the endpoint, and
-    /// `SOLIDDRAFT_RECORD_DIR` saves every raw stream there, for new test fixtures.
-    pub fn new(key: ApiKey, model: &str) -> Result<Self, ProviderError> {
-        Self::with_base_url(key, model, &base_url("ANTHROPIC_BASE_URL", "https://api.anthropic.com"))
-    }
-
-    /// A provider that sends to `base_url` instead, such as a proxy.
-    pub fn with_base_url(key: ApiKey, model: &str, base_url: &str) -> Result<Self, ProviderError> {
-        MessagesClient::new(ProviderKind::Anthropic, key, model, base_url.to_owned()).map(Self)
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl Provider for AnthropicProvider {
+impl Provider for HttpProvider {
     fn name(&self) -> String {
-        ProviderKind::Anthropic.label().into()
+        self.kind.label().into()
     }
 
     fn model(&self) -> String {
-        self.0.model.clone()
+        self.model.name.clone()
+    }
+
+    fn explain(&self, error: &ProviderError) -> String {
+        crate::trouble::explain(self.kind, self.key.as_ref(), &self.address, error)
     }
 
     fn send(
@@ -383,49 +343,20 @@ impl Provider for AnthropicProvider {
         request: &ChatRequest,
         on_event: &mut dyn FnMut(StreamEvent) -> bool,
     ) -> Result<ProviderResponse, ProviderError> {
-        self.0.send(request, on_event)
-    }
-}
-
-/// OpenRouter, through its Anthropic-compatible Messages endpoint (`POST /api/v1/messages`).
-///
-/// That endpoint takes the same body and streams the same events as the Anthropic API,
-/// thinking blocks and their signatures included, so tool use, proposals and the history
-/// rules work unchanged. The key goes in a bearer header, model ids carry the vendor
-/// (`anthropic/claude-opus-5.5`), and the Anthropic-only server-side fallbacks are not sent.
-#[cfg(not(target_arch = "wasm32"))]
-pub struct OpenRouterProvider(MessagesClient);
-
-#[cfg(not(target_arch = "wasm32"))]
-impl OpenRouterProvider {
-    /// A provider for `model` with `key`. `OPENROUTER_BASE_URL` overrides the endpoint, and
-    /// `SOLIDDRAFT_RECORD_DIR` saves every raw stream there.
-    pub fn new(key: ApiKey, model: &str) -> Result<Self, ProviderError> {
-        Self::with_base_url(key, model, &base_url("OPENROUTER_BASE_URL", "https://openrouter.ai/api"))
+        #[cfg(not(target_arch = "wasm32"))]
+        return http::finish(self.exchange(request, on_event));
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (request, on_event);
+            Err(ProviderError::Protocol("the browser cannot wait for a reply; use start".into()))
+        }
     }
 
-    /// A provider that sends to `base_url` instead of `https://openrouter.ai/api`.
-    pub fn with_base_url(key: ApiKey, model: &str, base_url: &str) -> Result<Self, ProviderError> {
-        MessagesClient::new(ProviderKind::OpenRouter, key, model, base_url.to_owned()).map(Self)
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl Provider for OpenRouterProvider {
-    fn name(&self) -> String {
-        ProviderKind::OpenRouter.label().into()
-    }
-
-    fn model(&self) -> String {
-        self.0.model.clone()
-    }
-
-    fn send(
-        &self,
-        request: &ChatRequest,
-        on_event: &mut dyn FnMut(StreamEvent) -> bool,
-    ) -> Result<ProviderResponse, ProviderError> {
-        self.0.send(request, on_event)
+    fn start(self: Arc<Self>, request: ChatRequest, delivery: Delivery) {
+        http::run(move || async move {
+            let Delivery { mut on_event, on_done } = delivery;
+            on_done(self.exchange(&request, &mut *on_event).await);
+        });
     }
 }
 
@@ -600,143 +531,6 @@ impl Provider for MockProvider {
             return Err(ProviderError::Api { status: *status, kind: kind.clone(), message: "mock error".into() });
         }
         let sse = turn.to_sse(&self.model, seq);
-        read_stream(sse.as_bytes(), on_event).map_err(|(e, _)| e)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::wire::{Effort, Message};
-
-    fn request() -> ChatRequest {
-        ChatRequest {
-            system: "s".into(),
-            tools: vec![],
-            messages: vec![Message::user_text(&["hi"])],
-            effort: Effort::Medium,
-            max_tokens: 1000,
-        }
-    }
-
-    #[test]
-    fn scripted_turn_round_trips_through_the_stream_reader() {
-        let p = MockProvider::new(vec![MockTurn::tools(
-            "Proposing a fillet.",
-            vec![("propose", json!({"summary": "R8 fillet", "commands": [{"op": "fillet", "radius": 8}]}))],
-        )]);
-        let mut text = String::new();
-        let r = p
-            .send(&request(), &mut |e| {
-                if let StreamEvent::TextDelta(t) = e {
-                    text.push_str(&t);
-                }
-                true
-            })
-            .unwrap();
-        assert_eq!(text, "Proposing a fillet.");
-        assert_eq!(r.stop_reason.as_deref(), Some("tool_use"));
-        assert_eq!(r.content.len(), 3);
-        assert_eq!(r.content[2]["input"]["commands"][0]["radius"], 8);
-        assert_eq!(p.requests().len(), 1);
-        assert_eq!(p.remaining(), 0);
-    }
-
-    #[test]
-    fn stopping_mid_stream_cancels() {
-        let p = MockProvider::new(vec![MockTurn::text("a long reply that will be stopped")]);
-        let err = p.send(&request(), &mut |_| false).unwrap_err();
-        assert!(matches!(err, ProviderError::Cancelled));
-    }
-
-    /// Serves one request on a loopback port with `reply` as the event stream, and hands
-    /// back the request as received: the head (lower-cased) and the body.
-    fn serve_once(reply: String) -> (String, std::thread::JoinHandle<(String, Value)>) {
-        use std::net::TcpListener;
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let handle = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut head = String::new();
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                if line.trim().is_empty() {
-                    break;
-                }
-                head.push_str(&line.to_ascii_lowercase());
-            }
-            let len: usize = head
-                .lines()
-                .find_map(|l| l.strip_prefix("content-length:"))
-                .map(|v| v.trim().parse().unwrap())
-                .unwrap_or(0);
-            let mut body = vec![0; len];
-            reader.read_exact(&mut body).unwrap();
-            let mut stream = stream;
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
-                reply.len()
-            )
-            .unwrap();
-            (head, serde_json::from_slice(&body).unwrap())
-        });
-        (url, handle)
-    }
-
-    #[test]
-    fn openrouter_sends_the_messages_request_with_a_bearer_key() {
-        let model = "anthropic/claude-opus-5.5";
-        let reply = MockTurn::tools("Proposing.", vec![("propose", json!({"summary": "R8 fillet"}))]).to_sse(model, 1);
-        let (url, server) = serve_once(reply);
-        let p = OpenRouterProvider::with_base_url(ApiKey::new("sk-or-test").unwrap(), model, &format!("{url}/api"))
-            .unwrap();
-        let r = p.send(&request(), &mut |_| true).unwrap();
-        assert_eq!(r.stop_reason.as_deref(), Some("tool_use"));
-        assert_eq!(r.content.last().unwrap()["input"]["summary"], "R8 fillet");
-        let (head, body) = server.join().unwrap();
-        assert!(head.starts_with("post /api/v1/messages "), "{head}");
-        assert!(head.contains("authorization: bearer sk-or-test"), "{head}");
-        assert!(!head.contains("x-api-key"), "{head}");
-        assert!(!head.contains("anthropic-beta"), "{head}");
-        assert_eq!(body["model"], model);
-        assert_eq!(body["thinking"], json!({"type": "adaptive", "display": "omitted"}));
-        assert_eq!(body["provider"]["order"], json!(["anthropic"]));
-        assert!(body.get("fallbacks").is_none());
-        assert_eq!(body["output_config"]["effort"], "medium");
-        assert_eq!(p.name(), "OpenRouter");
-    }
-
-    #[test]
-    fn anthropic_sends_the_key_in_its_own_header() {
-        let reply = MockTurn::text("hi").to_sse("claude-opus-5-5", 1);
-        let (url, server) = serve_once(reply);
-        let p = AnthropicProvider::with_base_url(ApiKey::new("sk-ant-test").unwrap(), "claude-opus-5-5", &url).unwrap();
-        p.send(&request(), &mut |_| true).unwrap();
-        let (head, body) = server.join().unwrap();
-        assert!(head.starts_with("post /v1/messages "), "{head}");
-        assert!(head.contains("x-api-key: sk-ant-test"), "{head}");
-        assert!(!head.contains("authorization"), "{head}");
-        assert!(body.get("thinking").is_none() && body.get("provider").is_none());
-    }
-
-    #[test]
-    fn provider_kinds_parse_and_name_their_keys() {
-        assert_eq!(ProviderKind::parse(" OpenRouter "), Some(ProviderKind::OpenRouter));
-        assert_eq!(ProviderKind::parse("anthropic"), Some(ProviderKind::Anthropic));
-        assert_eq!(ProviderKind::parse("bedrock"), None);
-        assert_eq!(ProviderKind::OpenRouter.key_var(), "OPENROUTER_API_KEY");
-        assert_eq!(serde_json::to_value(ProviderKind::OpenRouter).unwrap(), "openrouter");
-    }
-
-    #[test]
-    fn truncated_stream_is_an_error() {
-        let sse = MockTurn::text("hello").to_sse("m", 1);
-        let cut = &sse[..sse.find("event: message_delta").unwrap()];
-        let err = read_stream(cut.as_bytes(), &mut |_| true).unwrap_err();
-        assert!(matches!(err.0, ProviderError::Network(_)));
-        assert!(err.1, "content had started");
+        read_recorded(Api::Messages, sse.as_bytes(), on_event).map_err(|(e, _)| e)
     }
 }

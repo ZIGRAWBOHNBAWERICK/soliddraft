@@ -199,8 +199,9 @@ impl SolidDraftApp {
         }
         let ctx = cc.egui_ctx.clone();
         let waker: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(move || ctx.request_repaint());
+        state.ai = crate::ai::Ai::load();
         if automation.connect_assistant {
-            state.chat = crate::chat::ChatState::from_environment();
+            state.chat = crate::chat::ChatState::from_settings(&state.ai.settings);
         }
         state.chat.set_waker(waker.clone());
         if let Some(port) = automation.mcp_port {
@@ -208,10 +209,11 @@ impl SolidDraftApp {
                 Ok(url) => {
                     log::info!("MCP server at {url}");
                     eprintln!("SolidDraft MCP server: {url}");
-                    state.chat.status.push_str(&format!(" · MCP {url}"));
                 }
                 Err(e) => state.note(e, NoteKind::Error),
             }
+        } else if automation.connect_assistant {
+            state.agents_at_start();
         }
         let bench = automation.bench.then(|| Bench {
             reported: false,
@@ -1109,6 +1111,7 @@ impl eframe::App for SolidDraftApp {
         }
         self.request_assembly_levels();
         self.state.poll_assistant();
+        self.state.poll_ai();
         if self.state.service_mcp() {
             ctx.request_repaint_after(Duration::from_millis(16));
         }

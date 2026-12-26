@@ -1175,6 +1175,7 @@ jobs:
           server=$!
           trap 'kill "$server"' EXIT
           node ci/browser-preferences.mjs /usr/bin/google-chrome http://127.0.0.1:8767/ "$RUNNER_TEMP/browser-preferences"
+          node ci/browser-ai.mjs /usr/bin/google-chrome http://127.0.0.1:8767/ "$RUNNER_TEMP/browser-preferences/ai"
       - if: always()
         uses: actions/upload-artifact@v4
         with:

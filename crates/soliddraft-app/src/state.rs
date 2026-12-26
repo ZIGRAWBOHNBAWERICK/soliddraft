@@ -134,7 +134,7 @@ pub enum AppAction {
     /// Sends a ready-made question to the assistant.
     Ask(String),
     ToggleAutoApply,
-    /// Opens the Provider dialog: which provider and model the assistant uses.
+    /// Opens Preferences, AI: the services connected, the one in use, and the agents.
     ShowProviderSettings,
     /// Opens the File locations page, on one kind of reference file or the first.
     ShowFileLocations(Option<soliddraft_document::LocationKind>),
@@ -1512,7 +1512,8 @@ pub struct AppState {
     /// Saved part files being read back; see [`AppState::save_part`].
     pub saved_checks: crate::file::SavedChecks,
     pub scan: crate::scan::Workspace,
-    pub provider_dialog: Option<crate::chat::ProviderDialog>,
+    /// The AI services connected, the one in use, and the agents let in.
+    pub ai: crate::ai::Ai,
     /// The open File locations page.
     pub locations_dialog: Option<crate::locations::LocationsDialog>,
     /// Bumped when File locations are saved, so cached lookups refresh.
@@ -1778,7 +1779,7 @@ impl AppState {
             cancelling: false,
             saved_checks: Default::default(),
             scan: Default::default(),
-            provider_dialog: None,
+            ai: Default::default(),
             locations_dialog: None,
             locations_epoch: 0,
             rename: None,

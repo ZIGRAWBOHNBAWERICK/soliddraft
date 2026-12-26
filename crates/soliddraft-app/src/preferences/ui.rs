@@ -167,6 +167,7 @@ pub(super) fn show(p: &mut Preferences, ui: &mut egui::Ui) {
                                 super::APPEARANCE => super::appearance::show(p, ui),
                                 super::GRAPHICS => super::graphics::show(p, ui),
                                 AUTOSAVE => autosave_page(p, ui),
+                                super::AI => crate::ai::page::show(p, ui),
                                 id => {
                                     if let Some(c) = super::reserved_category(id) {
                                         ui.heading(c.label);
@@ -194,11 +195,28 @@ pub(super) fn show(p: &mut Preferences, ui: &mut egui::Ui) {
     egui::Frame::new().fill(theme::ribbon()).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            if ui.button("Restore page defaults").clicked() {
+            // The AI page has no defaults: what it holds is the person's own accounts.
+            if p.page != super::AI && ui.button("Restore page defaults").clicked() {
                 p.restore_page_defaults();
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
+                // What the AI page changes is done at once, so nothing there waits for OK, and
+                // Cancel would promise to take a key back.
+                if p.page == super::AI {
+                    let done = egui::Button::new(egui::RichText::new("Done").strong().color(theme::on_accent()))
+                        .fill(theme::accent())
+                        .stroke(Stroke::NONE)
+                        .min_size(vec2(64.0, 26.0));
+                    let done = ui.add(done);
+                    #[cfg(target_arch = "wasm32")]
+                    crate::web::show_control("Preferences: Done", done.rect);
+                    if done.clicked() {
+                        p.confirm_and_close();
+                    }
+                    ui.label(egui::RichText::new("Changes here take effect at once").size(12.0).color(theme::muted()));
+                    return;
+                }
                 let ok_btn = egui::Button::new(egui::RichText::new("OK").strong().color(theme::on_accent()))
                     .fill(theme::accent())
                     .stroke(Stroke::NONE)
@@ -231,13 +249,13 @@ fn nav_group_header(ui: &mut egui::Ui, label: &str) {
 }
 
 fn categories_list(p: &mut Preferences, ui: &mut egui::Ui) {
-    // 14.png grouped hierarchy: LOOK / WORK / INPUT / EXTEND while preserving every
+    // 14.png grouped hierarchy: AI / INPUT / LOOK / WORK while preserving every
     // existing category & page label for navigation_preferences tests.
     let groups: [(&str, &[&str]); 4] = [
+        ("AI", &["assistant"]),
         ("INPUT", &["navigation", "interface"]),
         ("LOOK", &["viewport", "appearance_graphics"]),
         ("WORK", &["general_documents", "selection_editing"]),
-        ("EXTEND", &["assistant"]),
     ];
     let all_cats = categories();
     for (group_name, cat_ids) in groups {

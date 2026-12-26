@@ -1,10 +1,12 @@
 //! The browser application uses Catallax in its own WebAssembly module.
-//! Assistant requests still use the server and stream in the background.
+//! Assistant requests go straight to the service the visitor connected, or through the server
+//! when the site lends its own AI, and stream in the background.
 
 use std::cell::RefCell;
 use std::sync::Arc;
 
 use serde::Deserialize;
+use soliddraft_assistant::http::{self, HttpRequest};
 use soliddraft_assistant::relay::{LineReader, RelayLine};
 use soliddraft_assistant::wire::ChatRequest;
 use soliddraft_assistant::{Delivery, Provider, ProviderError, ProviderResponse, StreamEvent};
@@ -186,14 +188,14 @@ pub fn server_info() -> Result<ServerInfo, String> {
     }
 }
 
-/// The assistant through the server, or why the server has none.
-pub fn assistant() -> Result<(Arc<dyn Provider>, &'static str), String> {
-    let info = server_info().map_err(|e| format!("The assistant is off: {e}"))?;
-    if info.assistant.on {
-        Ok((Arc::new(RelayProvider::new(&info.assistant)), "through the SolidDraft server"))
-    } else {
-        Err(info.assistant.reason)
-    }
+/// The AI the site lends its visitors, on its own key. `None` when it lends none, as on a
+/// site with only files, which is asked once.
+pub fn assistant() -> Option<Arc<dyn Provider>> {
+    thread_local!(static LENT: std::cell::OnceCell<Option<AssistantInfo>> = const { std::cell::OnceCell::new() });
+    LENT.with(|lent| {
+        let ask = || server_info().ok().map(|info| info.assistant).filter(|a| a.on);
+        lent.get_or_init(ask).as_ref().map(|info| Arc::new(RelayProvider::new(info)) as Arc<dyn Provider>)
+    })
 }
 
 /// The assistant's model, reached through the server's relay. The server holds the key.
@@ -240,43 +242,20 @@ async fn relay(
     request: &ChatRequest,
     on_event: &mut dyn FnMut(StreamEvent) -> bool,
 ) -> Result<ProviderResponse, ProviderError> {
-    let network = |e: JsValue| ProviderError::Network(js_error(e));
     let body = serde_json::to_string(request).map_err(|e| ProviderError::Protocol(e.to_string()))?;
-    let abort = web_sys::AbortController::new().map_err(network)?;
-    let headers = web_sys::Headers::new().map_err(network)?;
-    headers.set("content-type", "application/json").map_err(network)?;
-    let init = web_sys::RequestInit::new();
-    init.set_method("POST");
-    init.set_headers(&headers);
-    init.set_body(&JsValue::from_str(&body));
-    init.set_signal(Some(&abort.signal()));
-    let response: web_sys::Response = JsFuture::from(window().fetch_with_str_and_init("api/assistant", &init))
-        .await
-        .map_err(network)?
-        .unchecked_into();
-    if !response.ok() {
-        let text = match response.text() {
-            Ok(p) => JsFuture::from(p).await.ok().and_then(|t| t.as_string()).unwrap_or_default(),
-            Err(_) => String::new(),
-        };
-        return Err(ProviderError::Api { status: response.status(), kind: "relay_error".into(), message: text });
+    let request = HttpRequest::post("api/assistant".into(), body);
+    let mut response = http::open(&request).await.map_err(ProviderError::Network)?;
+    if response.status != 200 {
+        let status = response.status;
+        let message = response.text().await.unwrap_or_default();
+        return Err(ProviderError::Api { status, kind: "relay_error".into(), message });
     }
-    let stream = response.body().ok_or_else(|| ProviderError::Protocol("the relay sent no body".into()))?;
-    let reader: web_sys::ReadableStreamDefaultReader = stream.get_reader().unchecked_into();
     let mut lines = LineReader::default();
-    loop {
-        let chunk = JsFuture::from(reader.read()).await.map_err(network)?;
-        let done = js_sys::Reflect::get(&chunk, &"done".into()).ok().and_then(|d| d.as_bool()).unwrap_or(true);
-        if done {
-            return Err(ProviderError::Network("the relay ended before the reply did".into()));
-        }
-        let value: js_sys::Uint8Array =
-            js_sys::Reflect::get(&chunk, &"value".into()).map_err(network)?.unchecked_into();
-        for line in lines.push(&value.to_vec()) {
+    while let Some(bytes) = response.chunk().await.map_err(ProviderError::Network)? {
+        for line in lines.push(&bytes) {
             match line? {
                 RelayLine::Event(e) => {
                     if !on_event(e) {
-                        abort.abort();
                         return Err(ProviderError::Cancelled);
                     }
                 }
@@ -285,6 +264,7 @@ async fn relay(
             }
         }
     }
+    Err(ProviderError::Network("the relay ended before the reply did".into()))
 }
 
 /// Downloads `bytes` as a file called `name`.

@@ -189,7 +189,6 @@ impl SolidDraftApp {
                 },
             );
         }
-        self.assistant_settings(ctx);
         crate::drawing::reference::window(ctx, &mut self.state);
         crate::locations::window(ctx, &mut self.state);
         crate::import::window(ctx, &mut self.state);
@@ -202,106 +201,6 @@ impl SolidDraftApp {
         crate::recovery::window(ctx, &mut self.state);
         #[cfg(target_arch = "wasm32")]
         crate::journal_browser::window(ctx, &mut self.state);
-    }
-
-    /// The assistant settings dialog: the provider, an API key per provider and the models.
-    pub(super) fn assistant_settings(&mut self, ctx: &egui::Context) {
-        use soliddraft_assistant::key::KeySource;
-        use soliddraft_assistant::{ProviderKind, choice};
-        enum Act {
-            StoreKey(ProviderKind),
-            DeleteKey(ProviderKind),
-            Save,
-        }
-        let st = &mut self.state;
-        let busy = st.chat.busy();
-        let mut open = st.provider_dialog.is_some();
-        let mut acts = Vec::new();
-        if let Some(dialog) = st.provider_dialog.as_mut() {
-            egui::Window::new("Assistant settings").collapsible(false).resizable(false).open(&mut open).show(
-                ctx,
-                |ui| {
-                    ui.label(egui::RichText::new("Provider").family(theme::semibold()));
-                    ui.radio_value(&mut dialog.provider, None, "Automatic: the provider with a key, Anthropic if both");
-                    for kind in ProviderKind::ALL {
-                        ui.radio_value(&mut dialog.provider, Some(kind), kind.label());
-                    }
-                    ui.add_space(8.0);
-                    ui.label(egui::RichText::new("API keys").family(theme::semibold()));
-                    egui::Grid::new("assistant_keys").num_columns(3).spacing([12.0, 6.0]).show(ui, |ui| {
-                        for row in &mut dialog.keys {
-                            let kind = row.kind;
-                            ui.label(kind.label());
-                            let text = match &row.found {
-                                Some((KeySource::Environment(_), masked)) => {
-                                    format!("{masked} from {}, which overrides the keychain", kind.key_var())
-                                }
-                                Some((KeySource::Keychain(_), masked)) => format!("{masked} in the OS keychain"),
-                                None => "No key".into(),
-                            };
-                            ui.label(egui::RichText::new(text).color(theme::muted()));
-                            if ui
-                                .add_enabled(row.in_keychain, egui::Button::new("Delete"))
-                                .on_hover_text("Remove the key from the OS keychain")
-                                .clicked()
-                            {
-                                acts.push(Act::DeleteKey(kind));
-                            }
-                            ui.end_row();
-                            ui.label("");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut row.entry)
-                                    .password(true)
-                                    .hint_text(format!("Paste a new {kind} key"))
-                                    .desired_width(260.0),
-                            );
-                            let label = if row.found.is_some() { "Replace" } else { "Save" };
-                            if ui.add_enabled(!row.entry.trim().is_empty(), egui::Button::new(label)).clicked() {
-                                acts.push(Act::StoreKey(kind));
-                            }
-                            ui.end_row();
-                        }
-                    });
-                    ui.add_space(8.0);
-                    ui.label(egui::RichText::new("Models").family(theme::semibold()));
-                    egui::Grid::new("assistant_models").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                        for (kind, model) in &mut dialog.models {
-                            ui.label(kind.label());
-                            ui.add(
-                                egui::TextEdit::singleline(model).hint_text(kind.default_model()).desired_width(260.0),
-                            );
-                            ui.end_row();
-                        }
-                    });
-                    for var in [choice::PROVIDER_VAR, choice::MODEL_VAR] {
-                        if soliddraft_assistant::environment::var(var).is_some_and(|v| !v.trim().is_empty()) {
-                            ui.label(
-                                egui::RichText::new(format!("{var} or its legacy alias overrides this setting."))
-                                    .color(theme::muted()),
-                            );
-                        }
-                    }
-                    ui.add_space(8.0);
-                    if ui
-                        .add_enabled(!busy, egui::Button::new("Save and reconnect"))
-                        .on_disabled_hover_text("Wait for the assistant to finish its answer")
-                        .clicked()
-                    {
-                        acts.push(Act::Save);
-                    }
-                },
-            );
-        }
-        if !open {
-            st.provider_dialog = None;
-        }
-        for act in acts {
-            match act {
-                Act::StoreKey(kind) => st.store_key(kind),
-                Act::DeleteKey(kind) => st.delete_key(kind),
-                Act::Save => st.save_provider_settings(),
-            }
-        }
     }
 }
 

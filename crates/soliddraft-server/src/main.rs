@@ -11,7 +11,7 @@ const USAGE: &str = "soliddraft-server [--listen ADDR] [--web DIR]
   --web DIR               the web build to serve (default ./web)
 
 The assistant uses the provider, key and model the environment gives, as the desktop app
-does: OPENROUTER_API_KEY or ANTHROPIC_API_KEY, and SOLIDDRAFT_PROVIDER and SOLIDDRAFT_MODEL
+does: ANTHROPIC_API_KEY, OPENAI_API_KEY and the like, and SOLIDDRAFT_PROVIDER and SOLIDDRAFT_MODEL
 to choose. Set SOLIDDRAFT_NO_KEYCHAIN=1 on a server. Without a key the assistant is off and
 everything else works. SOLIDDRAFT_COMMIT names the commit the build was made from, which
 GET /version reports.";
@@ -49,11 +49,11 @@ fn main() {
     // settings file: SOLIDDRAFT_PROVIDER, SOLIDDRAFT_MODEL, and whichever key is set.
     let provider = soliddraft_assistant::choice::choose(&AssistantSettings::default())
         .map_err(|why| why.to_string())
-        .and_then(|choice| {
+        .map(|choice| {
             let how = choice.source.describe();
-            let provider = choice.connect().map_err(|e| format!("The assistant could not start: {e}"))?;
+            let provider = choice.connect();
             log::info!("assistant on: {} {} ({how})", provider.name(), provider.model());
-            Ok(provider)
+            provider
         });
     // The browser gets a reason that fits it; the desktop's hints (the keychain) do not.
     let provider = provider.map_err(|reason| {

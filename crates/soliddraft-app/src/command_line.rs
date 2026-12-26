@@ -986,18 +986,13 @@ fn session(ui: &mut egui::Ui, state: &mut AppState) {
     let header = Rect::from_min_size(full.min, vec2(full.width(), 26.0));
     ui.painter().hline(full.x_range(), header.bottom(), Stroke::new(1.0, theme::terminal_line()));
     let reserve = 280.0;
-    let title = status_text(
-        ui,
-        &format!("assistant session · {}", state.chat.status),
-        theme::mono(11.0),
-        theme::terminal_muted(),
-        (header.width() - reserve).max(0.0),
-    );
-    ui.painter().galley(
-        pos2(header.left() + 12.0, header.center().y - title.size().y / 2.0),
-        title,
-        theme::terminal_muted(),
-    );
+    let left_part = Rect::from_min_max(header.min + vec2(12.0, 0.0), pos2(header.right() - reserve, header.bottom()));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(left_part), |ui| {
+        ui.horizontal_centered(|ui| {
+            ui.label(egui::RichText::new("assistant").font(theme::mono(11.0)).color(theme::terminal_muted()));
+            crate::ai::picker::show(ui, state);
+        });
+    });
 
     let now = ui.input(|i| i.time);
     let left = (SESSION_IDLE_SECONDS - (now - state.command_line.idle_since.unwrap_or(now))).ceil().max(0.0);

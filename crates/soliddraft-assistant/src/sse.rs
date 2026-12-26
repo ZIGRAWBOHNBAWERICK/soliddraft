@@ -1,10 +1,8 @@
-//! A server-sent events reader: lines in, `(event, data)` pairs out.
+//! A server-sent events reader: bytes in as they arrive, `(event, data)` pairs out.
 //!
-//! Follows the WHATWG event-stream rules the Messages API needs: `event:` and `data:`
+//! Follows the WHATWG event-stream rules the services need: `event:` and `data:`
 //! fields, multi-line data joined with `\n`, comments starting with `:`, a blank line
-//! ending the event, and `\n`, `\r\n` or `\r` line ends.
-
-use std::io::BufRead;
+//! ending the event, and `\n`, `\r\n` or `\r` line ends. Bytes can be cut anywhere.
 
 /// One event from the stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,63 +13,62 @@ pub struct SseEvent {
     pub data: String,
 }
 
-/// Reads events from a buffered reader until it ends.
-pub struct SseReader<R> {
-    reader: R,
+/// Reads events from bytes as they arrive.
+#[derive(Debug, Default)]
+pub struct SseReader {
     line: Vec<u8>,
+    after_return: bool,
+    event: String,
+    data: Option<String>,
 }
 
-impl<R: BufRead> SseReader<R> {
-    /// Wraps a reader.
-    pub fn new(reader: R) -> Self {
-        Self { reader, line: Vec::new() }
-    }
-
-    /// The next event, `Ok(None)` at the end of the stream.
-    pub fn next_event(&mut self) -> std::io::Result<Option<SseEvent>> {
-        let mut event = String::new();
-        let mut data: Option<String> = None;
-        loop {
-            self.line.clear();
-            let n = self.reader.read_until(b'\n', &mut self.line)?;
-            if n == 0 {
-                // A stream that ends without a blank line still delivers its last event.
-                return Ok(
-                    data.map(|data| SseEvent { event: if event.is_empty() { "message".into() } else { event }, data })
-                );
+impl SseReader {
+    /// Adds bytes and returns every event they complete.
+    pub fn push(&mut self, bytes: &[u8]) -> Vec<SseEvent> {
+        let mut out = Vec::new();
+        for &b in bytes {
+            if std::mem::take(&mut self.after_return) && b == b'\n' {
+                continue;
             }
-            let text = String::from_utf8_lossy(&self.line);
-            let text = text.trim_end_matches(['\n', '\r']);
-            // A lone `\r` inside a chunk also ends a line.
-            for line in text.split('\r') {
-                if line.is_empty() {
-                    if let Some(data) = data.take() {
-                        let event = if event.is_empty() { "message".into() } else { std::mem::take(&mut event) };
-                        return Ok(Some(SseEvent { event, data }));
-                    }
-                    event.clear();
-                    continue;
-                }
-                if line.starts_with(':') {
-                    continue;
-                }
-                let (field, value) = match line.split_once(':') {
-                    Some((f, v)) => (f, v.strip_prefix(' ').unwrap_or(v)),
-                    None => (line, ""),
-                };
-                match field {
-                    "event" => event = value.to_owned(),
-                    "data" => match &mut data {
-                        Some(d) => {
-                            d.push('\n');
-                            d.push_str(value);
-                        }
-                        None => data = Some(value.to_owned()),
-                    },
-                    _ => {}
-                }
+            self.after_return = b == b'\r';
+            if matches!(b, b'\n' | b'\r') {
+                out.extend(self.end_line());
+            } else {
+                self.line.push(b);
             }
         }
+        out
+    }
+
+    /// The event a stream that ended without a blank line leaves behind.
+    pub fn end(&mut self) -> Option<SseEvent> {
+        self.end_line().or_else(|| self.end_line())
+    }
+
+    fn end_line(&mut self) -> Option<SseEvent> {
+        let line = std::mem::take(&mut self.line);
+        let line = String::from_utf8_lossy(&line);
+        if line.is_empty() {
+            let event = std::mem::take(&mut self.event);
+            let data = self.data.take()?;
+            return Some(SseEvent { event: if event.is_empty() { "message".into() } else { event }, data });
+        }
+        let (field, value) = match line.split_once(':') {
+            Some((f, v)) => (f, v.strip_prefix(' ').unwrap_or(v)),
+            None => (&*line, ""),
+        };
+        match field {
+            "event" => self.event = value.to_owned(),
+            "data" => match &mut self.data {
+                Some(d) => {
+                    d.push('\n');
+                    d.push_str(value);
+                }
+                None => self.data = Some(value.to_owned()),
+            },
+            _ => {}
+        }
+        None
     }
 }
 
@@ -79,23 +76,16 @@ impl<R: BufRead> SseReader<R> {
 mod tests {
     use super::*;
 
-    fn all(text: &str) -> Vec<SseEvent> {
-        let mut r = SseReader::new(text.as_bytes());
-        let mut out = Vec::new();
-        while let Some(e) = r.next_event().unwrap() {
-            out.push(e);
-        }
-        out
-    }
-
     #[test]
-    fn parses_events_comments_and_crlf() {
-        let events = all(
-            "event: ping\ndata: {\"type\":\"ping\"}\n\n: comment\r\nevent: a\r\ndata: x\r\ndata: y\r\n\r\ndata: last",
-        );
-        assert_eq!(events.len(), 3);
-        assert_eq!(events[0], SseEvent { event: "ping".into(), data: "{\"type\":\"ping\"}".into() });
-        assert_eq!(events[1], SseEvent { event: "a".into(), data: "x\ny".into() });
-        assert_eq!(events[2], SseEvent { event: "message".into(), data: "last".into() });
+    fn events_read_the_same_however_the_bytes_are_cut() {
+        let text = "event: ping\ndata: {\"type\":\"ping\"}\n\n: comment\r\nevent: a\r\ndata: x\r\ndata: \u{e9}\r\n\r\ndata: last";
+        let event = |event: &str, data: &str| SseEvent { event: event.into(), data: data.into() };
+        let expected = [event("ping", "{\"type\":\"ping\"}"), event("a", "x\n\u{e9}"), event("message", "last")];
+        for size in 1..=text.len() {
+            let mut reader = SseReader::default();
+            let mut events: Vec<SseEvent> = text.as_bytes().chunks(size).flat_map(|c| reader.push(c)).collect();
+            events.extend(reader.end());
+            assert_eq!(events, expected, "in pieces of {size}");
+        }
     }
 }

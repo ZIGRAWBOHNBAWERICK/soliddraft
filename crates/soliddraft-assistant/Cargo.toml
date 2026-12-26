@@ -13,11 +13,9 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 log.workspace = true
-keyring-core = "1.0.1"
 
-# The HTTP client is for native builds. The web build reaches its model through the relay
-# on its server.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+keyring-core = "1.0.1"
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls", "system-proxy"] }
 
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
@@ -28,6 +26,27 @@ apple-native-keyring-store = { version = "1.0.2", features = ["keychain"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-native-keyring-store = "1.1.0"
+
+# The browser sends its own requests with fetch, and keeps keys in its storage for the site.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+js-sys.workspace = true
+web-sys = { workspace = true, features = [
+    "AbortController",
+    "AbortSignal",
+    "Headers",
+    "ReadableStream",
+    "ReadableStreamDefaultReader",
+    "ReferrerPolicy",
+    "RequestCache",
+    "RequestCredentials",
+    "RequestInit",
+    "RequestRedirect",
+    "Response",
+    "Storage",
+    "Window",
+] }
 
 [dev-dependencies]
 proptest.workspace = true

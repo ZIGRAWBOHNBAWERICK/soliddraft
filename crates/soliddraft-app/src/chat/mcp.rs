@@ -291,6 +291,7 @@ impl McpEndpoint {
     }
 
     fn drive(&mut self, mut request: Request, state: &mut AppState) {
+        self.session.set_client(request.call.client.as_deref().unwrap_or("agent"));
         while let Some(message) = request.next().cloned() {
             let calls = message.get("id").is_some() && message["method"] == "tools/call";
             if calls && sync::writes(state) {

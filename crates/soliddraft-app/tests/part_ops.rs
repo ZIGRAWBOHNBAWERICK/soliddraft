@@ -252,7 +252,7 @@ fn the_assistants_change_waits_on_a_card_and_is_one_step() {
     std::fs::create_dir_all(&dir).unwrap();
     let provider = Arc::new(MockProvider::new(Vec::new()));
     let mut state = AppState::new(soliddraft_app::startup::new_document());
-    state.chat = ChatState::connected(provider.clone(), "mock provider");
+    state.chat = ChatState::connected(provider.clone());
     let peg = dir.join("peg.dwprt");
     block(&mut state, &peg, [10.0, 10.0, 20.0]);
     tool(&mut state, "make_assembly", json!({}));

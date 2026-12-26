@@ -1,5 +1,8 @@
 {
   "files": {
+    "ci/browser-ai.mjs": [
+      "web"
+    ],
     "ci/browser-preferences.mjs": [
       "web"
     ]

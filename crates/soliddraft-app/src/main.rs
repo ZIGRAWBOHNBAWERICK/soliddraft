@@ -24,11 +24,10 @@ const USAGE: &str =
   --preset NAME     start in the Fast, Studio or Realistic look instead of the one in the settings
   --theme NAME      start light or dark instead of the appearance in the settings
 
-The assistant runs on OpenRouter or on the Anthropic API. It reads the key from
-OPENROUTER_API_KEY or ANTHROPIC_API_KEY, or from the OS keychain (store one with
-`soliddraft key set openrouter` or `soliddraft key set anthropic`), and uses the provider
-that has a key unless Tools, Assistant, Provider or SOLIDDRAFT_PROVIDER picks one.
-Without a key the app works and says so.";
+The assistant uses the AI connected in Preferences, AI: Claude, ChatGPT, Gemini, OpenCode,
+OpenRouter or another address. Keys also come from ANTHROPIC_API_KEY, OPENAI_API_KEY,
+GEMINI_API_KEY, OPENCODE_API_KEY and OPENROUTER_API_KEY, and from `soliddraft key set`.
+SOLIDDRAFT_PROVIDER picks one of them. Without a key the app works and says so.";
 
 // The web build starts from crates/soliddraft-web instead.
 #[cfg(target_arch = "wasm32")]
@@ -37,6 +36,7 @@ fn main() {}
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     soliddraft_app::script::serve_when_asked();
+    soliddraft_app::ai::agents::link_when_asked();
     env_logger::init();
     soliddraft_app::startup::load_reference_files();
     let args: Vec<String> = std::env::args().skip(1).collect();

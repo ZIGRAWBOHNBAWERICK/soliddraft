@@ -151,6 +151,14 @@ impl Conversation {
         self.waker = Some(waker);
     }
 
+    /// Goes on from another conversation, on this one's service and model. The words, the tool
+    /// calls and their results come along; what only the other model can read stays behind.
+    pub fn go_on_from(&mut self, mut other: Conversation) {
+        other.cancel();
+        self.history = other.history;
+        crate::formats::for_another_model(&mut self.history);
+    }
+
     /// The model id requests use.
     pub fn model(&self) -> String {
         self.provider.model()
@@ -319,7 +327,7 @@ impl Conversation {
                 self.respond(resp, host, out);
             }
             WorkerMsg::Done(Err(ProviderError::Cancelled)) => self.fail("stopped".into(), out),
-            WorkerMsg::Done(Err(e)) => self.fail(e.to_string(), out),
+            WorkerMsg::Done(Err(e)) => self.fail(self.provider.explain(&e), out),
         }
     }
 

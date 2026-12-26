@@ -960,14 +960,10 @@ impl SolidDraftApp {
                     self.sync_sketch_session();
                 }
             }
-            // The web build's provider, model and key are set on its server.
-            #[cfg(target_arch = "wasm32")]
             AppAction::ShowProviderSettings => {
-                self.state.note("The assistant's provider and key are set on the SolidDraft server", NoteKind::Info)
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            AppAction::ShowProviderSettings => {
-                self.state.provider_dialog = Some(crate::chat::ProviderDialog::new(&crate::settings::assistant()))
+                // The panel lies over the window's lower half.
+                self.state.command_line.close_session();
+                self.open_preferences().open_page(crate::preferences::AI);
             }
             AppAction::RunScript => crate::script::choose(&mut self.state),
             AppAction::PartScript => self.state.script.panel.open = !self.state.script.panel.open,
@@ -1328,16 +1324,7 @@ impl SolidDraftApp {
                 self.state.locations_dialog = Some(crate::locations::LocationsDialog::new(kind));
             }
             AppAction::ShowPreferences => {
-                self.preferences.get_or_insert_with(|| {
-                    crate::preferences::Preferences::new(
-                        &self.state.navigation,
-                        self.state.viewport.references,
-                        self.state.viewport.grid_style,
-                    )
-                    .with_appearance(self.state.saved_appearance.clone())
-                    .with_shortcuts(&self.state.shortcuts)
-                    .with_autosave(self.state.autosave_policy())
-                });
+                self.open_preferences();
             }
             AppAction::ShowShortcuts => self.state.show_shortcuts = true,
             AppAction::TogglePalette => crate::palette::toggle(&mut self.state),
@@ -1383,6 +1370,20 @@ impl SolidDraftApp {
 
     /// After the document changed under an open sketch (undo, redo, a command),
     /// the session takes the document's copy so both agree.
+    /// The Preferences window, opened if it was not.
+    fn open_preferences(&mut self) -> &mut crate::preferences::Preferences {
+        self.preferences.get_or_insert_with(|| {
+            crate::preferences::Preferences::new(
+                &self.state.navigation,
+                self.state.viewport.references,
+                self.state.viewport.grid_style,
+            )
+            .with_appearance(self.state.saved_appearance.clone())
+            .with_shortcuts(&self.state.shortcuts)
+            .with_autosave(self.state.autosave_policy())
+        })
+    }
+
     pub(super) fn sync_sketch_session(&mut self) {
         let Some(s) = self.state.sketch.as_mut() else { return };
         if s.feature == crate::hole_wizard_panel::INLINE_POSITION_SKETCH_ID {

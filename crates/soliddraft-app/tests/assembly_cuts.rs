@@ -111,7 +111,7 @@ fn a_hole_series_through_three_plates_shows_in_each_configuration_and_its_drawin
     std::fs::create_dir_all(&dir).unwrap();
     let provider = Arc::new(MockProvider::new(Vec::new()));
     let mut state = AppState::new(soliddraft_app::startup::new_document());
-    state.chat = ChatState::connected(provider.clone(), "mock provider");
+    state.chat = ChatState::connected(provider.clone());
     let part = dir.join("plate.dwprt");
     tool(&mut state, "new_part", json!({}));
     let square = json!({ "shape": "rectangle", "center": [0, 0, 0], "width": 40, "height": 40 });

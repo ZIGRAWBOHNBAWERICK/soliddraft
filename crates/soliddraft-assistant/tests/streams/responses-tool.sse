@@ -1,0 +1,39 @@
+event: response.created
+data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_1","status":"in_progress","model":"gpt-6.3-astra"}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":0,"output_index":0,"item":{"id":"rs_1","type":"reasoning","summary":[]}}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":0,"output_index":0,"item":{"id":"rs_1","type":"reasoning","summary":[],"encrypted_content":"sealed-1"}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":0,"output_index":1,"item":{"id":"msg_1","type":"message","status":"in_progress","role":"assistant","content":[]}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":0,"item_id":"msg_1","output_index":1,"content_index":0,"delta":"Adding "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":0,"item_id":"msg_1","output_index":1,"content_index":0,"delta":"two."}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":0,"output_index":1,"item":{"id":"msg_1","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Adding two.","annotations":[]}]}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":0,"output_index":2,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"add","arguments":""}}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":0,"item_id":"fc_1","output_index":2,"delta":"{\"n\""}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":0,"item_id":"fc_1","output_index":2,"delta":":2}"}
+
+event: response.function_call_arguments.done
+data: {"type":"response.function_call_arguments.done","sequence_number":0,"item_id":"fc_1","output_index":2,"arguments":"{\"n\":2}"}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":0,"output_index":2,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"add","arguments":"{\"n\":2}","status":"completed"}}
+
+event: response.completed
+data: {"type":"response.completed","sequence_number":0,"response":{"id":"resp_1","status":"completed","model":"gpt-6.3-astra","incomplete_details":null,"usage":{"input_tokens":30,"input_tokens_details":{"cached_tokens":20},"output_tokens":9}}}
+

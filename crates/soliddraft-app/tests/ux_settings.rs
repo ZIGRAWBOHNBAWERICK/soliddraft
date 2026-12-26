@@ -39,6 +39,8 @@ fn settings_command_opens_preferences_and_saves_navigation() {
         app.render().unwrap().save(std::path::Path::new(&proof).join("settings-desktop.png")).unwrap();
     }
 
+    app.get_by_label("Selection and editing · Coming soon").scroll_to_me();
+    app.run_steps(4);
     app.get_by_label("Selection and editing · Coming soon").click();
     app.run_steps(3);
     assert_eq!(app.state().preferences.as_ref().unwrap().page, "selection_editing");
@@ -75,13 +77,9 @@ fn settings_command_opens_preferences_and_saves_navigation() {
     app.run_steps(2);
     app.get_by_label("Search settings").type_text("assistant");
     app.run_steps(3);
-    app.get_by_label("Assistant settings · Coming soon").click();
+    app.get_by_label("Assistant > Services and agents").click();
     app.run_steps(3);
-    assert_eq!(app.state().preferences.as_ref().unwrap().page, "assistant");
-    assert!(app.query_by_role_and_label(Role::Label, "Coming soon").is_some());
-    if let Some(proof) = std::env::var_os("SDC_SETTINGS_PROOF_DIR") {
-        app.render().unwrap().save(std::path::Path::new(&proof).join("settings-coming-soon.png")).unwrap();
-    }
+    assert_eq!(app.state().preferences.as_ref().unwrap().page, preferences::AI);
     app.render().expect("settings render in the real app");
     drop(app);
     soliddraft_app::file::set_config_dir(None);

@@ -135,6 +135,11 @@ change to the Preferences window's layout means moving them; the frames show whe
 controls went. To rerun it locally, serve the packaged app and run
 `node ci/browser-preferences.mjs CHROME URL OUTDIR`.
 
+`ci/browser-ai.mjs` connects Claude and Gemini in the same application. Chrome resolves the
+services' names to a stand-in on the machine, so the page's requests, the browser's
+preflights and the streamed answers are real and nothing leaves the machine. It takes the
+same arguments and finds its controls by name.
+
 After a deliberate Catallax pin change, manually dispatch Hosted CI with `refresh_catallax_views` enabled to run only the three view and drawing baseline generators. This skips adapter tests, workspace tests, scenarios, web builds and packaging. Its gate is named `Baseline refresh gate`, so it cannot supply the required `Merge gate` result for a pull request. Download the `catallax-view-baseline` artifact, review its diff and commit the generated JSON and SVG files. Require a normal run against that committed baseline before merging.
 
 `edit-speed.yml` times the five ordinary edits on a pull request that touches the kernel interface, the Catallax adapter or the model. `ci/edit_speed.py` builds the fork point and the head, alternates them on one CPU with one warmup pair and nine measured pairs, and writes click and topology medians to the run summary and the `edit-speed` artifact. A difference in a part file, recipe, kernel question, view or command answer fails the job. Timing never does, and kernel work may differ between the two revisions. The job sits outside the merge gate. A pull request that moves the Catallax pin runs two kernels, whose answers may rightly differ, so each revision is compared only with its own runs and the summary labels the medians as a pin move, not a same-kernel comparison.
@@ -240,6 +245,7 @@ The running selector and its map are the candidate policy; `--head` names the tr
 | `ci/browser-kernel-worker.js` | `web` | Browser kernel worker check in the web job |
 | `ci/browser-edit-off-thread.js`, `ci/check-edit-off-thread-trace.py` | `web` | Detect main-thread bracket builds with a runner-scaled budget. For both edits, Undo and Redo, the trace check bounds the page thread's CPU time, and its own time with 15% headroom. Own time is elapsed time less the time the thread was preempted, which the check records from the kernel's context switches. |
 | `ci/browser-part-check.js` | `web` | Browser Inspect > Check in the web job |
+| `ci/browser-ai.mjs` | `web` | Browser check: a visitor connects their own AI, asks it, changes to another, and each key goes only to its own service |
 | `ci/browser-preferences.mjs` | `web` | Browser preferences check in the web job |
 | `ci/browser-manufacturing-information.mjs`, `ci/fixtures/pmi/p1-bracket-pmi.step` | `web` | Browser check: Import STEP reads the bracket's manufacturing information, and the items stay on their faces through save and a fresh reopen |
 | `ci/browser-field-preview.mjs`, `ci/fixtures/field-preview/*` | `web` | Browser check: lattices and gyroids show labelled field previews, exports run only the certified routes, a refused export writes nothing, and a refused field is marked with its reason |

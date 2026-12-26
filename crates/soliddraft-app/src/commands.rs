@@ -2314,12 +2314,12 @@ fn registry() -> Vec<CommandSpec> {
             .app_only(CHAT),
         cmd(
             "provider_settings",
-            "Provider",
+            "AI settings",
             Icon::Config,
-            "Choose the assistant's provider and model, and add API keys",
+            "Connect Claude, ChatGPT, Gemini or another AI, choose the one to use, or let your own agent in",
         )
         .run(|_| AppAction::ShowProviderSettings)
-            .app_only("It opens the Provider dialog; `soliddraft key` manages the assistant's keys without a window"),
+            .app_only("It opens Preferences, AI; `soliddraft key` manages the keys without a window"),
         cmd("auto_apply", "Auto-apply", Icon::Eye, "Let the assistant apply its own proposals for this session")
             .run(|_| AppAction::ToggleAutoApply)
             .lit(|s| s.chat.book.auto_apply)

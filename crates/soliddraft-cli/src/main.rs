@@ -46,8 +46,8 @@
 //! `soliddraft run <command> [JSON]` and `soliddraft run --script FILE` run the registry's
 //! commands without a window, as the MCP server's tools; see [`run::USAGE`].
 //!
-//! `soliddraft key set|delete openrouter|anthropic` manages a provider's API key in the OS
-//! keychain; `soliddraft key status` says which keys exist and which provider the assistant uses.
+//! `soliddraft key set|delete SERVICE` manages an AI service's API key in the OS keychain;
+//! `soliddraft key status` says which keys exist and which service the assistant uses.
 
 mod asm;
 mod asm_config;
@@ -87,7 +87,7 @@ usage: soliddraft replay [--json] [--steps] <recipe.json>...
        soliddraft journal export <journal.jsonl> <report.jsonl>
        soliddraft run [--demo | --open <file>] <command> [<arguments>] | --script <file>
        soliddraft script run <script.ts> [--open <part.dwprt>] [--save <part.dwprt>] | types
-       soliddraft key set|delete openrouter|anthropic
+       soliddraft key set|delete anthropic|openai|gemini|opencode|openrouter|other
        soliddraft key status
        soliddraft draw <part.dwprt | recipe.json> [--template iso-a3] [--out <file>]...
        soliddraft draw --update <drawing.dwdrw>
@@ -124,12 +124,11 @@ run     Runs commands of the registry without a window, one or a script of them,
 script  Builds or edits a part with one TypeScript program, and writes the declarations
         of what a script can call. `soliddraft script --help` describes it.
 
-key     The assistant's API keys in the OS keychain, one per provider: OpenRouter or
-        Anthropic. `set` reads the named provider's key from standard input;
-        `delete` removes its keychain entry; `status` says where each key comes
-        from, without printing it, and which provider and model the assistant
-        uses. OPENROUTER_API_KEY and ANTHROPIC_API_KEY, when set, take precedence
-        over the keychain.
+key     The assistant's API keys in the OS keychain, one per AI service. `set`
+        reads the named service's key from standard input; `delete` removes its
+        keychain entry; `status` says where each key comes from, without printing
+        it, and which service and model the assistant uses. A key in the
+        environment, such as ANTHROPIC_API_KEY, comes before the keychain.
 
 draw    `soliddraft draw --help` describes the draw command.
 
@@ -614,9 +613,8 @@ fn key(args: &[String]) -> ExitCode {
     let provider = |verb: &str| match args.get(1).and_then(|a| ProviderKind::parse(a)) {
         Some(kind) => Ok(kind),
         None => {
-            eprintln!(
-                "key {verb}: name the provider: `soliddraft key {verb} openrouter` or `soliddraft key {verb} anthropic`"
-            );
+            let ids: Vec<&str> = ProviderKind::ALL.iter().map(|k| k.id()).collect();
+            eprintln!("key {verb}: name the service: `soliddraft key {verb} SERVICE`, one of {}", ids.join(", "));
             Err(ExitCode::from(2))
         }
     };
@@ -635,7 +633,7 @@ fn key(args: &[String]) -> ExitCode {
                 eprintln!("key: standard input held no key");
                 return ExitCode::FAILURE;
             };
-            match key::store_in_keychain(kind, &k) {
+            match key::keep(kind, &k) {
                 Ok(()) => {
                     println!(
                         "stored the {kind} key in the OS keychain ({} / {})",
@@ -660,7 +658,7 @@ fn key(args: &[String]) -> ExitCode {
                 }
             }
             match choice::choose(&soliddraft_app::settings::assistant()) {
-                Ok(c) => println!("the assistant uses {} with {}", c.kind, c.model),
+                Ok(c) => println!("the assistant uses {} with {}", c.kind, c.model.id),
                 Err(why) => println!("{why}"),
             }
             ExitCode::SUCCESS
@@ -670,7 +668,7 @@ fn key(args: &[String]) -> ExitCode {
                 Ok(k) => k,
                 Err(code) => return code,
             };
-            match key::delete_from_keychain(kind) {
+            match key::forget(kind) {
                 Ok(()) => {
                     println!("removed the {kind} keychain entry");
                     ExitCode::SUCCESS

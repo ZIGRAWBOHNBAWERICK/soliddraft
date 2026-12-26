@@ -61,7 +61,7 @@ fn harness() -> App<'static> {
                 ),
                 MockTurn::text("A Ø20 boss on the base, 24 mm tall from the Top plane, clear of the flange."),
             ]));
-            app.state.chat = ChatState::connected(provider, "mock provider");
+            app.state.chat = ChatState::connected(provider);
             app
         })
 }

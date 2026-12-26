@@ -4,7 +4,7 @@ The browser runs the same egui interface and wgpu viewport as the desktop app. T
 
 The page has one thread, so long kernel work moves to a Web Worker with its own memory and Catallax kernel. The first job starts the worker and downloads its WebAssembly module. Jobs wait until the worker has initialized and verified that its application revision matches the page's. A job sends the part's saved bytes. The worker rebuilds them, reuses builds from the previous job, and answers with plain data. Mass properties and scripts run there. The interface accepts an answer only for the document revision that asked, and a newer job of the same kind replaces one that has yet to start. A worker that fails answers with its reason. The part on screen stays as it was and the next job starts a new worker.
 
-A small Rust server serves the web build and relays assistant requests. The assistant's API key stays on the server. Tools execute in the browser against the part there. Files open by upload and save by download; the server stores no parts.
+A small Rust server serves the web build. A visitor connects their own AI in Preferences, AI; the key stays in their browser and each request goes straight to the service (see [the assistant](assistant.md#in-the-browser)). A server with a key of its own also lends its AI to visitors, through a relay that keeps that key on the server. Tools execute in the browser against the part there. Files open by upload and save by download; the server stores no parts.
 
 The viewport draws through WebGPU where the browser offers a hardware adapter. A software WebGPU adapter, such as SwiftShader on a machine without a usable GPU, refuses buffers the viewport maps at creation, so the page draws through WebGL there.
 
@@ -24,7 +24,7 @@ Feedback is saved privately in our Cloudflare inbox and GitHub issue tracker; op
 |---|---|
 | `soliddraft-kernel-catallax` | The Catallax application entry, compiled into the desktop and browser app. |
 | `soliddraft-web` | The WebAssembly entry point and `index.html`, built with trunk. `?demo` opens the sample part instead of the start page. |
-| `soliddraft-app/src/web.rs` | Assistant relay client, upload and download. |
+| `soliddraft-app/src/web.rs` | The client of the site's own AI, upload and download. |
 | `soliddraft-app/src/documents_browser.rs` | Recovery copies and the recent list in the browser's IndexedDB. |
 | `soliddraft-app/src/kernel_worker.rs` | The kernel worker: its jobs, the page's client and the worker's half. |
 | `soliddraft-assistant/src/relay.rs` | Provider-neutral stream events, followed by the response or error. |
@@ -42,9 +42,9 @@ Feedback is saved privately in our Cloudflare inbox and GitHub issue tracker; op
 | `GET /version` | The running build's commit and crate version. The commit comes from `SOLIDDRAFT_COMMIT`, or is `null` when unset. |
 | `POST /api/assistant` | Runs one chat request and streams the reply as JSON lines. |
 
-The environment selects the provider, model and key as it does for the desktop app. Set `SOLIDDRAFT_NO_KEYCHAIN=1` on a server. Without a key, the app works and the assistant says why it is off.
+The environment selects the provider, model and key as it does for the desktop app. Set `SOLIDDRAFT_NO_KEYCHAIN=1` on a server. Without a key, visitors connect their own AI.
 
-Anyone who can reach the server can use the assistant and spend the configured key. Bind to localhost for local use. Put authentication and TLS in front of a remotely accessible server before configuring a provider key.
+Anyone who can reach the server can use the site's AI and spend the configured key. Bind to localhost for local use. Put authentication and TLS in front of a remotely accessible server before configuring a provider key.
 
 ## Building and running locally
 
@@ -60,7 +60,7 @@ Open <http://127.0.0.1:8766/>. The kernel runs locally in the browser, including
 
 Hosted CI builds both browser modules. The Docker image builds the Rust server and uses trunk for the browser application. See [continuous integration](ci.md) for the native and browser checks.
 
-The [release workflow](RELEASING.md) also produces a static browser zip and a GitHub Pages payload. Pages deployment remains off until the owner approves it. Static hosting runs the kernel locally without the assistant relay; it does not need the Rust server or a public self-hosted service.
+The [release workflow](RELEASING.md) also produces a static browser zip and a GitHub Pages payload. Pages deployment remains off until the owner approves it. Static hosting runs the kernel locally without the relay; it does not need the Rust server or a public self-hosted service. A site with a content security policy has to let `/app/` connect to the AI services, as `ci/deploy-pages.sh` does.
 
 ## Release deployments
 
@@ -97,7 +97,7 @@ The lock in that state directory serializes manual and timer deployments.
 The optional assistant environment file is `~/.config/soliddraft-web/env`. Keep it
 outside the repository, readable only by its owner. Set `OPENROUTER_API_KEY` or
 `ANTHROPIC_API_KEY` there, with optional `SOLIDDRAFT_PROVIDER` and `SOLIDDRAFT_MODEL`.
-An absent or empty file leaves the assistant off.
+An absent or empty file lends no AI; visitors can still connect their own.
 
 ### Timer setup
 

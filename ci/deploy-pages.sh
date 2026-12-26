@@ -27,9 +27,15 @@ unzip -q "$scratch/soliddraft-$version-web.zip" -d "$scratch/web"
 )
 payload=$root/site/app/dist/pages
 headers=$payload/_headers
-# Allow WebAssembly compilation and the blob-backed kernel worker only in /app/.
-app_csp=$(sed -n "/^  Content-Security-Policy: /s/script-src /script-src 'wasm-unsafe-eval' /p" "$headers")
-[[ -n $app_csp ]]
+# Allow WebAssembly compilation and the blob-backed kernel worker only in /app/. The app also
+# sends a visitor's requests straight to the AI service they connect, which may be at any
+# address or on their own computer.
+app_csp=$(sed -n "/^  Content-Security-Policy: /{
+  s/script-src /script-src 'wasm-unsafe-eval' /
+  s/connect-src 'self'/connect-src 'self' https: http:\/\/localhost:* http:\/\/127.0.0.1:*/
+  p
+}" "$headers")
+[[ $app_csp == *wasm-unsafe-eval* && $app_csp == *'http://localhost:*'* ]]
 printf '\n/app/*\n  ! Content-Security-Policy\n%s\n' "${app_csp%;}; worker-src 'self' blob:" >> "$headers"
 # Pages caps each stored asset at 25 MiB and recompresses .wasm responses.
 # Serve oversized modules as gzip files, split into parts below the limit when the

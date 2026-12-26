@@ -83,6 +83,25 @@ fn deferred_history_and_zero_budget_adoption_build_the_edit_only_once() {
     assert_eq!(doc.undo_label(), Some(executed.label.as_str()));
 }
 
+/// A dry run, then the same edit in the part, as an import is done. The body can be larger than
+/// the budget, as a large mesh is, and is still built once.
+#[test]
+fn a_dry_run_larger_than_the_budget_is_not_built_again() {
+    let kernel = Arc::new(Counting::new(Arc::new(CatallaxKernel::new())));
+    let mut doc = Document::new("Large body", kernel.clone());
+    doc.set_rebuild_budget(0);
+    let mut trial = doc.fork();
+    let first = add(&mut trial, 10.0);
+    let made = trial.body();
+    kernel.take();
+    doc.reuse_builds_from(&trial);
+    drop(trial);
+    assert_eq!(add(&mut doc, 10.0), first);
+    assert_eq!((kernel.take(), doc.body()), (vec![], made), "the edit was built again");
+    doc.undo().unwrap();
+    assert!(!doc.keeps(made.unwrap()), "the budget holds from the next rebuild on");
+}
+
 #[test]
 fn adoption_rejects_stale_unbuilt_and_foreign_completions() {
     let kernel: Arc<dyn Kernel> = Arc::new(CatallaxKernel::new());

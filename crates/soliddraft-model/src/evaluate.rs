@@ -207,11 +207,12 @@ impl Document {
     }
 
     /// Reuses a fork's successful builds on this kernel without changing the document.
-    /// Exact input keys decide reuse even if the document changed after the dry run.
+    /// Exact input keys decide reuse even if the document changed after the dry run. The next
+    /// rebuild trims them to the budget, once it has taken those it uses: a body larger than the
+    /// budget would otherwise be let go here and built again.
     pub fn reuse_builds_from(&mut self, source: &Document) {
         if self.id == source.id && Arc::ptr_eq(&self.kernel, &source.kernel) {
             self.cache.import(&source.cache);
-            self.cache.trim(&self.built);
         }
     }
 

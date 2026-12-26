@@ -4,7 +4,8 @@ version(1);
 const diameter = size("diameter", 8, { choices: [3, 4, 5, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24], label: "Thread size" });
 const length = size("length", 30, { min: 4, max: 200, label: "Length" });
 
-// The width across the flats and the height of the head, by thread size.
+// The width across the flats and the height of the head, by thread size. Every number of every
+// size agrees in two tables of ISO 4017: LZ Engineering's and SpecVise's.
 const heads: Record<number, [number, number]> = {
   3: [5.5, 2],
   4: [7, 2.8],

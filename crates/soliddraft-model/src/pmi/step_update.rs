@@ -159,10 +159,8 @@ impl Document {
         // Only a sketch or a plane leaves the body as the file has it.
         if let Some(feature) = self.features().iter().find(|feature| {
             !feature.suppressed
-                && !matches!(
-                    feature.kind,
-                    FeatureKind::ImportStep(_) | FeatureKind::Sketch(_) | FeatureKind::ReferencePlane(_)
-                )
+                && !feature.kind.is_plane()
+                && !matches!(feature.kind, FeatureKind::ImportStep(_) | FeatureKind::Sketch(_))
         }) {
             return Err(format!(
                 "{} changed the part's shape after the import, so the imported file's geometry is no longer the \

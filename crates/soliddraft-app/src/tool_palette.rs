@@ -285,7 +285,7 @@ fn is_create_group(state: &AppState, tab: Tab, group: &str) -> bool {
 /// Whether a group's tools serve one kind of part. Who makes that kind looks for them by its
 /// name, so they fold into a menu that carries it.
 fn is_for_one_kind_of_part(group: &str) -> bool {
-    group == "Sheet metal"
+    matches!(group, "Sheet metal" | "Plastic")
 }
 
 /// Whether a group's commands switch how things show, and so stay on while other tools work.

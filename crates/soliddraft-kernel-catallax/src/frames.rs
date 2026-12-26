@@ -32,7 +32,11 @@ pub(super) fn rotation(plane: Plane) -> Option<[Number; 4]> {
             return Some(q.map(|n| Number::parse(&n.to_string()).expect("integer quaternion")));
         }
     }
-    None
+    // A frame that a short turn made is that turn. One that is not lies a thousand times further
+    // from the nearest short turn than the rounding of its doubles.
+    let settled = plane.settled();
+    let same = settled.x_dir.distance(plane.x_dir) <= 1e-15 && settled.normal.distance(plane.normal) <= 1e-15;
+    same.then(|| plane.turn().map(|part| Number::parse(&part.to_string()).expect("a decimal")))
 }
 
 /// A sweep defined by the source frame follows that frame after certified conversion.
@@ -61,6 +65,17 @@ mod tests {
     fn axis_frames_must_satisfy_the_source_conversion_bound() {
         let near = Plane { normal: Vec3::new(1e-16, -1.0, 0.0), x_dir: Vec3::new(1.0, 1e-16, 0.0), ..Plane::XY };
         assert!(rotation(near).is_some());
+        // A tilted frame of sixteen digits is left to the certified conversion, and the short one
+        // beside it is read as it was made.
+        let (s, c) = 12f64.to_radians().sin_cos();
+        let (t, d) = 7f64.to_radians().sin_cos();
+        let tilted = Plane { normal: Vec3::new(t * c, -s, d * c), x_dir: Vec3::new(d, 0.0, -t), ..Plane::XY };
+        assert!(rotation(tilted).is_none());
+        let short = tilted.settled();
+        assert!(short.normal.distance(tilted.normal) < 3e-12 && short.x_dir.distance(tilted.x_dir) < 3e-12);
+        let turn = rotation(short).unwrap();
+        assert_eq!(turn.each_ref().map(|part| part.value().to_f64_nearest()), short.turn());
+        assert_eq!(short.settled(), short);
         assert!(rotation(Plane { normal: Vec3::new(3e-9, -1.0, 0.0), ..near }).is_none());
     }
 }

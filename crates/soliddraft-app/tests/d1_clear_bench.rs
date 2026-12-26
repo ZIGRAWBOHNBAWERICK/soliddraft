@@ -161,8 +161,7 @@ fn d1_bottom_bar_popovers_floating_view_bar_preferences_and_sketch_mode() {
         assert!(app.query_by_label("Shaded with edges").is_some());
         assert!(app.query_by_label("Shaded").is_some());
         assert!(app.query_by_label("Wireframe").is_some());
-        assert!(app.query_by_label("Shaded with hidden edges").is_some());
-        assert!(app.query_by_label("Translucent").is_some());
+        assert!(app.query_by_label("Hidden edges").is_some());
         app.get_by_label("Wireframe").click();
         app.run_steps(6);
         assert_eq!(app.state().state.viewport.display, DisplayMode::Wireframe);

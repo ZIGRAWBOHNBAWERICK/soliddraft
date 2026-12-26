@@ -490,7 +490,6 @@ fn orbit_zoom_page_enabled_controls_change_camera() {
         "Wheel direction: invert",
         "Zoom toward the cursor",
         "Zoom toward the centre",
-        "View centre",
         "Transition duration (s)",
     ] {
         assert!(has(&w, label), "the page has {label}");

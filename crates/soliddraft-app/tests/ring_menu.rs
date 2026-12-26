@@ -86,12 +86,10 @@ fn face_ring_opens_alone_with_working_commands_and_body_visibility_uses_the_exis
         app.key_press(Key::Escape);
         app.run_steps(4);
         secondary(app, at, true);
-        // Isolate and Select other are not built yet and the plate has no sketch to edit, so
-        // five of the eight slots hold a command.
-        assert_eq!(quick_count(app), 5);
-        for soon in ["Isolate", "Select other"] {
-            assert!(app.query_all_by_label(soon).next().is_none(), "{soon} is hidden until it works");
-        }
+        // The plate has no second body to isolate from and no sketch to edit, so six of the
+        // eight slots hold a command.
+        assert_eq!(quick_count(app), 6);
+        assert!(app.query_all_by_label("Isolate").next().is_none(), "one body has no others to hide");
         assert!(quick_rect(app).center().distance(at) <= ribbon::TOLERANCE);
         assert!(!menu_open(app), "the ring opens without the menu");
         case.frame(app, "open");

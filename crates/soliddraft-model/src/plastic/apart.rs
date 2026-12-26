@@ -89,10 +89,8 @@ fn foot(corners: &[Vec3]) -> Option<Vec3> {
         }
         for j in (0..n).filter(|j| *j != i) {
             let times = rows[j][i] / rows[i][i];
-            for c in i..=n {
-                let from = rows[i][c];
-                rows[j][c] -= times * from;
-            }
+            let from = rows[i].clone();
+            rows[j].iter_mut().zip(&from).skip(i).for_each(|(at, from)| *at -= times * from);
         }
     }
     let shares: Vec<f64> = (0..n).map(|i| rows[i][n] / rows[i][i]).collect();

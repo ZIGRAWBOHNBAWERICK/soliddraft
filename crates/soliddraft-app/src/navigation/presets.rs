@@ -193,7 +193,7 @@ fn creo() -> Preset {
         limitations: vec![
             limit(
                 LimitKind::NeedsCameraRoll,
-                "A horizontal Ctrl+middle drag turns the view in Creo. Here the view stays upright, so it does nothing.",
+                "A horizontal Ctrl+middle drag rolls the view in Creo. Here the view stays upright, so it does nothing.",
             ),
             limit(
                 LimitKind::HistoricalBinding,

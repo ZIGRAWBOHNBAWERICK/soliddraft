@@ -155,18 +155,17 @@ fn every_command_has_an_entry_point_and_the_command_line_lists_it() {
 }
 
 /// No command is the app's alone without saying why: a command the app runs has a tool
-/// for MCP clients and scripts, or its row says why it needs the window. A command
-/// nothing runs yet says what it waits for.
+/// for MCP clients and scripts, or its row says why it needs the window. No command runs
+/// nowhere.
 #[test]
 fn a_command_without_a_tool_says_why() {
-    let state = AppState::new(soliddraft_app::startup::new_document());
     let mut unexplained = Vec::new();
     for c in commands::all() {
         match c.agents {
             Agents::Tool | Agents::Verb | Agents::Mcp => {}
             Agents::App(why) => assert!(c.action.is_some() && !why.trim().is_empty(), "{}", c.id),
             Agents::None if c.action.is_some() => unexplained.push(c.id),
-            Agents::None => assert!(c.hint_now(&state).is_some(), "{} runs nowhere and does not say why", c.id),
+            Agents::None => panic!("{} runs nowhere", c.id),
         }
     }
     assert!(

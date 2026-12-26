@@ -3482,10 +3482,6 @@ fn drawing_registry() -> Vec<CommandSpec> {
             .on(Sheet, "Format", Small)
             .run(|_| AppAction::Drawing(DrawingAction::Select(Some(DrawingSel::Format))))
             .app_only(PANEL),
-        CommandSpec::new("drawing_line_styles", "Line styles", Icon::Line, "Line widths and styles")
-            .drawing()
-            .on(Sheet, "Format", Small)
-            .hint(|_| Some("Line widths come from the template's data file".into())),
         cmd("drawing_export_pdf", "PDF", Icon::Save, "Write this sheet as a PDF at the paper size")
             .on(Sheet, "Export", Large)
             .run(|_| AppAction::Drawing(DrawingAction::Export { format: Format::Pdf, path: None }))
@@ -3508,10 +3504,6 @@ fn drawing_registry() -> Vec<CommandSpec> {
             .key(Scope::Drawing, ctrl, Key::S)
             .run(|_| AppAction::Drawing(DrawingAction::Save(None)))
 .agents(Agents::Mcp, "", app::drawing_path_params),
-        CommandSpec::new("drawing_print", "Print", Icon::Display, "Print the sheet")
-            .drawing()
-            .on(Sheet, "Export", Small)
-            .hint(|_| Some("Printing goes through the PDF for now".into())),
         // View.
         cmd("drawing_zoom_in", "Zoom in", Icon::Search, "Zoom in")
             .on(View, "Zoom", Small)
@@ -3783,13 +3775,6 @@ mod tests {
         assert_eq!(first("slot", &history), Some(before));
         let listed: Vec<&str> = search("", &history).iter().map(|m| m.command.id).collect();
         assert_eq!(listed, [before, other], "pins first, then recents");
-    }
-
-    #[test]
-    fn every_command_does_something() {
-        let idle: Vec<&str> =
-            all().iter().filter(|c| c.action.is_none() && c.agents == Agents::None).map(|c| c.id).collect();
-        assert!(idle.is_empty(), "a command nobody can run is a placeholder on the screen: {idle:?}");
     }
 
     #[test]

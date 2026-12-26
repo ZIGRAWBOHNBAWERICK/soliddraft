@@ -1080,8 +1080,9 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
     let rows = frozen["commands"].as_object().expect("the frozen commands");
     let part_entry = AppState::new(ribbon::blank());
     for (id, row) in rows {
-        // These three had a tile and did nothing.
-        if ["reference_axis", "reference_point", "draft_check"].contains(&id.as_str()) {
+        // These had a tile and did nothing.
+        let idle = ["reference_axis", "reference_point", "draft_check", "drawing_line_styles", "drawing_print"];
+        if idle.contains(&id.as_str()) {
             assert!(commands::get(id).is_none(), "{id} comes back with an action, and then leaves this list");
             continue;
         }

@@ -80,6 +80,24 @@ impl Default for Draft {
 }
 
 impl Draft {
+    /// Lets go of where a new cut starts and the parts that gave it. A cut being changed keeps
+    /// the start it was made with.
+    pub(crate) fn release_picks(&mut self) {
+        if self.editing.is_none() {
+            self.start = None;
+            self.nudge = [0.0; 2];
+            self.offered.clear();
+            self.ticks.clear();
+            self.asked = None;
+            self.plan = None;
+        }
+    }
+
+    /// Whether the cut being changed is no longer in the assembly, as after an undo.
+    pub(crate) fn lost_its_cut(&self, doc: &AssemblyDocument) -> bool {
+        self.editing.is_some_and(|id| doc.assembly().cut(id).is_none())
+    }
+
     /// The start as the fields move it.
     fn start(&self) -> Option<CutStart> {
         let mut start = self.start.clone()?;

@@ -136,11 +136,12 @@ fn derived_views_wait_for_a_rebuild_when_the_assembly_moved_on() {
     let refused = s.try_call("drawing_detail", json!({ "view": front, "center": at, "radius": 10, "factor": 2 }));
     assert!(refused.unwrap_err().contains("Rebuild"));
 
-    // Saved, the drawing sees a newer revision and still waits for its Rebuild.
-    s.call("assembly_save", json!({ "path": s.path("rig.dwasm") }));
-    assert!(matches!(s.link(), LinkState::Newer { .. }), "the saved revision is newer than the drawing's");
-    assert!(s.try_call("drawing_projected", json!({ "view": front, "direction": "right" })).is_err());
+    // Rebuild takes the open assembly as it is, saved or not, and a save after it changes nothing.
+    assert!(matches!(s.link(), LinkState::Newer { .. }), "the open revision is newer than the drawing's");
     s.call("drawing_rebuild", json!({}));
+    assert!(s.assembly().is_dirty(), "Rebuild saves nothing");
+    assert_eq!(s.link(), LinkState::Current);
+    s.call("assembly_save", json!({ "path": s.path("rig.dwasm") }));
     assert_eq!(s.link(), LinkState::Current);
     let placed = s.call("drawing_projected", json!({ "view": front, "direction": "right" }));
     assert!(placed["placed"].is_string(), "{placed}");

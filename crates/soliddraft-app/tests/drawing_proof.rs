@@ -249,7 +249,7 @@ fn drawings_never_pair_requested_definitions_with_a_retained_body() {
         .unwrap();
     settle(&mut state);
     assert!(state.doc.proof_state().failed);
-    assert_eq!(state.doc.display_body(), retained_body);
+    assert_ne!(state.doc.display_body(), retained_body, "the refused fillet is not on screen");
     assert!(
         matches!(&state.doc.feature(fillet).unwrap().status, soliddraft_app::document::FeatureStatus::Error(message) if message.contains("the scenario refuses a radius of 50"))
     );
@@ -258,6 +258,12 @@ fn drawings_never_pair_requested_definitions_with_a_retained_body() {
     let session = state.drawing.session.as_ref().unwrap();
     assert_eq!(session.doc.drawing, before_failure);
     assert_eq!(session.doc.seen_digest, before_failure.model.pinned);
+    // Rebuild in the window says why in the bar over the sheet, where its button is.
+    let mut dock = egui_dock::DockState::new(vec![soliddraft_app::app::Tab::Drawing]);
+    let rebuild = soliddraft_app::drawing::DrawingAction::Rebuild;
+    soliddraft_app::drawing::apply(&mut state, &mut dock, &egui::Context::default(), rebuild);
+    let session = state.drawing.session.as_ref().unwrap();
+    assert!(session.rebuild_refusal.as_ref().is_some_and(|why| why.contains("The part edit failed")));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

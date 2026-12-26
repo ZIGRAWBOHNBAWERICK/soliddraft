@@ -389,7 +389,8 @@ pub fn show_contents(ui: &mut egui::Ui, state: &mut AppState) {
             let repair = repair.or_else(|| {
                 let f = state.doc.feature(item.id)?;
                 let child = f.kind.sketch().and_then(|s| state.doc.feature(s));
-                crate::in_context::broken(&f.kind).or_else(|| child.and_then(|c| crate::in_context::broken(&c.kind)))
+                let warning = |kind| crate::in_context::broken(kind).or_else(|| crate::sketch_links::lost(kind));
+                warning(&f.kind).or_else(|| child.and_then(|c| warning(&c.kind)))
             });
             let renaming = state.rename.as_ref().filter(|r| r.feature == item.id).cloned();
             let resp = if let Some(r) = renaming {

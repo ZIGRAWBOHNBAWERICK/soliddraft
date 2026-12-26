@@ -548,7 +548,7 @@ scales, refuse the drawing; Rebuild refuses a BOM that would grow off the sheet.
 saved before the PART NUMBER column shows its table as saved; Rebuild adds the column and
 widens the table to the left, so its right edge stays.
 
-Rebuild brings the drawing to the saved assembly as one undo step: every base view's line
+Rebuild brings the drawing to the open assembly as it is, saved or not, as one undo step: every base view's line
 work at its scale, the BOM's rows, each balloon moved onto its occurrence and renumbered
 from its row, a balloon for every new row, and the new pin. A balloon whose occurrence is
 gone, or shows no edge in the view, is marked as needing attention and shows `?`: its old

@@ -281,8 +281,10 @@ fn a_failed_final_value_shows_the_failure_not_the_last_preview() {
         matches!(&state.doc.feature(plate).unwrap().status, FeatureStatus::Error(_)),
         "the feature shows its error"
     );
-    assert_eq!(state.doc.display_body(), proved_body);
-    assert_eq!(state.doc.displayed_revision(), proved_revision);
+    // The view shows the part without the feature, not the part before the edit.
+    assert_ne!(state.doc.display_body(), proved_body);
+    assert_eq!(state.doc.displayed_revision(), state.doc.revision());
+    assert!(state.doc.view_notice().is_some_and(|said| said.contains("repair")));
     assert!(state.doc.revision() > proved_revision);
     assert!(state.export_part(soliddraft_exchange::Format::Step).is_err());
     assert_eq!(state.doc.undo_depth(), undo_before + 1, "one drag is one undo step");
@@ -291,8 +293,8 @@ fn a_failed_final_value_shows_the_failure_not_the_last_preview() {
     assert_eq!(state.doc.error_count(), 0);
     assert!((volume(&state) - volume_before).abs() < 1e-6);
     state.doc.redo().unwrap();
-    assert_eq!(state.doc.display_body(), proved_body);
-    assert!(state.doc.displayed_revision() < state.doc.revision());
+    assert_ne!(state.doc.display_body(), proved_body);
+    assert_eq!(state.doc.displayed_revision(), state.doc.revision());
     assert!(state.export_part(soliddraft_exchange::Format::Step).is_err());
 }
 

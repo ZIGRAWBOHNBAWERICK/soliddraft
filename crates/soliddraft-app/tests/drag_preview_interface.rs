@@ -172,7 +172,7 @@ fn dragging_the_depth_field_previews_and_applies_one_undo_step() {
 }
 
 #[test]
-fn refused_fillet_edit_restores_the_proved_shape_and_blocks_export() {
+fn a_refused_fillet_edit_leaves_the_view_and_blocks_export() {
     if !gpu_available() {
         eprintln!("no GPU adapter; skipping");
         return;
@@ -233,8 +233,10 @@ fn refused_fillet_edit_restores_the_proved_shape_and_blocks_export() {
         state.doc.feature(fillet).unwrap().kind,
         state.doc.undo_depth(),
     );
-    assert_eq!(state.doc.display_body(), proved_body);
-    assert_eq!(state.doc.displayed_revision(), proved_revision);
+    // The fillet that did not build is not on screen, and the view says so.
+    assert_ne!(state.doc.display_body(), proved_body);
+    assert_eq!(state.doc.displayed_revision(), state.doc.revision());
+    assert!(harness.query_by_label("Fillet1 needs repair. The view shows the part without it.").is_some());
     assert!(state.export_part(soliddraft_exchange::Format::Step).is_err());
     assert_eq!(state.doc.undo_depth(), undo_before + 1);
     save(&mut harness, "edit-proof-failed-snapback");
@@ -246,6 +248,63 @@ fn refused_fillet_edit_restores_the_proved_shape_and_blocks_export() {
     harness.key_press_modifiers(Modifiers::COMMAND, Key::Y);
     harness.run_steps(5);
     settle_document(&mut harness);
-    assert_eq!(harness.state().state.doc.display_body(), proved_body);
+    assert_ne!(harness.state().state.doc.display_body(), proved_body);
     assert!(harness.state().state.export_part(soliddraft_exchange::Format::Step).is_err());
+}
+
+/// The view draws the part as its tree has it. A change that takes away what a later feature
+/// was built on leaves the view with the change, says which feature it is without, and stays
+/// so while a later change is still building. Undo brings all of it back.
+#[test]
+fn the_view_follows_a_change_a_later_feature_does_not_survive() {
+    let volume = |doc: &Document| {
+        let body = doc.display_body().expect("the part has a body");
+        assert!(doc.meshes.contains_key(&body), "the body shown is the one drawn");
+        doc.kernel().mass_properties(body).unwrap().volume
+    };
+    let settle = |doc: &mut Document| {
+        let deadline = Instant::now() + HANG;
+        while doc.poll_proof() {
+            assert!(Instant::now() < deadline, "the change never finished building");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let block = |width: f64, height: f64, depth: f64| Command::AddExtrude {
+        params: ExtrudeParams { profile: ProfileKind::Rectangle { width, height }, depth, ..Default::default() },
+        via_assistant: false,
+    };
+    let mut doc = Document::new("Part1", soliddraft_app::startup::kernel());
+    let base = doc.apply(block(60.0, 40.0, 20.0)).unwrap().unwrap();
+    let boss = doc.apply(block(20.0, 20.0, 40.0)).unwrap().unwrap();
+    let top = doc.kernel().topology(doc.display_body().unwrap()).unwrap();
+    let top = top.edges.iter().find(|edge| (edge.midpoint.z - 40.0).abs() < 1e-9).expect("a top edge").id;
+    let edges = vec![doc.edge_ref(top).unwrap()];
+    doc.apply(Command::AddFillet { params: FilletParams { edges, radius: 2.0, style: Default::default() } }).unwrap();
+    let whole = volume(&doc);
+    assert_eq!(doc.view_notice(), None);
+
+    for change in [Command::DeleteFeature(boss), Command::Suppress { id: boss, suppressed: true }] {
+        doc.apply(change).unwrap();
+        assert!((volume(&doc) - 48_000.0).abs() < 1e-6, "the boss is off the screen with its row");
+        assert_eq!(doc.displayed_revision(), doc.revision());
+        assert_eq!(doc.view_notice().unwrap(), "Fillet1 needs repair. The view shows the part without it.");
+
+        let params = ExtrudeParams { depth: 30.0, ..Default::default() };
+        doc.apply_interactive(Command::EditExtrude { id: base, params }).unwrap();
+        assert!(doc.proof_pending());
+        assert!((volume(&doc) - 48_000.0).abs() < 1e-6, "not the boss again while the change builds");
+        // Cancel returns to the part on screen, with the change before it kept.
+        doc.cancel_build().unwrap();
+        settle(&mut doc);
+        assert!((volume(&doc) - 48_000.0).abs() < 1e-6);
+        assert!(doc.view_notice().unwrap().starts_with("Fillet1 needs repair."));
+        doc.redo().unwrap();
+        assert!((volume(&doc) - 72_000.0).abs() < 1e-6);
+        assert!(doc.view_notice().unwrap().starts_with("Fillet1 needs repair."));
+
+        doc.undo().unwrap();
+        doc.undo().unwrap();
+        assert!((volume(&doc) - whole).abs() < 1e-6);
+        assert_eq!(doc.view_notice(), None);
+    }
 }

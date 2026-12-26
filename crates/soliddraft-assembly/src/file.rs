@@ -299,7 +299,7 @@ impl Assembly {
             m.sections.push(Section::optional(REFS));
         }
         m.references = self.sources.iter().map(|s| s.document.clone()).collect();
-        m
+        m.marked()
     }
 
     /// The assembly file's bytes, with `copies` in its cache.
@@ -511,7 +511,7 @@ impl AssemblyPackage {
             .manifest()
             .cloned()
             .ok_or_else(|| EnvelopeError::Unsupported("not a SolidDraft assembly: no manifest".into()))?;
-        manifest.check(DocKind::Assembly, &[ASSEMBLY, PLACEMENTS])?;
+        manifest.check(DocKind::Assembly, crate::schema::NEWEST_FORMAT, &[ASSEMBLY, PLACEMENTS])?;
         let json = package.read(ASSEMBLY)?.ok_or_else(|| EnvelopeError::Unsupported("no assembly.json".into()))?;
         let bulk = package
             .read(PLACEMENTS)

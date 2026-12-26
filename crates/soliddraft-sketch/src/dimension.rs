@@ -155,6 +155,9 @@ impl Sketch {
         if c.is_reference() == reference {
             return Ok(());
         }
+        if !reference && self.is_held(&c.geometry_kind()) {
+            return Err("The part sets this size, so it can only be measured".into());
+        }
         let value = c.measured_value(self).ok_or("Cannot measure the dimension targets")?;
         if !reference && !matches!(dimension, ReferenceDimension::Angle { .. }) && value <= 0.0 {
             return Err("A driving length must be greater than zero".into());

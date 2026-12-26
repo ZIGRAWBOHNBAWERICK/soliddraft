@@ -21,8 +21,7 @@ use crate::file::saved_view::SavedView;
 use crate::materials::PartMaterials;
 use crate::rebuild::BuildCache;
 use crate::reference::{
-    self, EdgeRef, FaceRef, Generator, NameMap, NamedFace, NamingError, ReferenceSlot, RepairNeeded, RepairReason,
-    VertexRef, View,
+    self, EdgeRef, FaceRef, Generator, NameMap, NamedFace, NamingError, ReferenceSlot, RepairNeeded, VertexRef, View,
 };
 use crate::view::{ViewItem, Visibility};
 
@@ -982,40 +981,19 @@ impl Document {
         reference::resolve_edge(r, &View { topology: &t }, &self.name_map()).map_err(|u| u.into_repair(slot))
     }
 
-    /// A persistent name for a vertex of the part: the faces that meet there. Refused
-    /// when another vertex of the same body touches all of them too.
+    /// A persistent name for a vertex of the part: the faces that meet there, whole or split,
+    /// and what tells it from the other vertices where they meet. Refused when nothing does.
     pub fn vertex_ref(&self, vertex: VertexId) -> Result<VertexRef, NamingError> {
         let t = self.body_with(|t| t.vertex(vertex).is_some()).ok_or(NamingError::NotInModel(vertex.to_string()))?;
-        let around = vertex_faces(&t, vertex);
-        let mut faces = Vec::with_capacity(around.len());
-        for f in &around {
-            faces.push(self.face_ref(*f)?);
-        }
-        if vertices_on(&t, &around).any(|v| v != vertex) {
-            return Err(NamingError::NotUnique(vertex.to_string(), "another vertex touches the same faces".into()));
-        }
-        let label = faces.iter().map(|f| f.label.clone()).collect::<Vec<_>>().join(" ∩ ");
-        let position = t.vertex(vertex).expect("found above").position;
-        Ok(VertexRef { faces, position, label })
+        let label = |face: FaceId| self.label_in(face, &t).map(|l| l.text).unwrap_or_default();
+        reference::name_vertex(vertex, &View { topology: &t }, &self.name_map(), label)
     }
 
-    /// Finds a vertex reference in a body: the one vertex every named face touches.
+    /// Finds a vertex reference in a body, as a feature reading that body would.
     pub fn resolve_vertex(&self, r: &VertexRef, body: BodyId) -> Result<VertexId, RepairNeeded> {
         let slot = ReferenceSlot::SketchPlane;
         let t = self.view_of(body).map_err(|e| kernel_repair(slot, e))?;
-        let mut faces = Vec::with_capacity(r.faces.len());
-        for f in &r.faces {
-            faces.push(self.resolve_face(f, body)?);
-        }
-        let found: Vec<VertexId> = vertices_on(&t, &faces).collect();
-        let (reason, what) = match found[..] {
-            [one] => return Ok(one),
-            [] => (RepairReason::Missing, "no vertex"),
-            _ => (RepairReason::Ambiguous, "several vertices"),
-        };
-        let label = if r.label.is_empty() { "the vertex" } else { r.label.as_str() };
-        let message = format!("{what} where {label} meet");
-        Err(RepairNeeded { slot, reason, message, candidates: Vec::new() })
+        reference::resolve_vertex(r, &View { topology: &t }, &self.name_map()).map_err(|u| u.into_repair(slot))
     }
 
     /// Rounds `body` as the fillet or chamfer `b` would, given its edges resolved there,
@@ -1257,35 +1235,4 @@ fn kind_of(generator: &Generator) -> Generator {
         Generator::Imported { .. } | Generator::Other => Generator::Other,
         generator => generator.clone(),
     }
-}
-
-/// The vertices that touch every one of `faces`, in the body's order.
-fn vertices_on(t: &Topology, faces: &[FaceId]) -> impl Iterator<Item = VertexId> {
-    // One pass over the edges: asking each vertex for its faces would read every edge for
-    // every vertex.
-    let mut touched: HashMap<VertexId, Vec<bool>> = HashMap::new();
-    for e in &t.edges {
-        for (i, _) in faces.iter().enumerate().filter(|(_, f)| e.faces.contains(f)) {
-            for v in &e.vertices {
-                touched.entry(*v).or_insert_with(|| vec![false; faces.len()])[i] = true;
-            }
-        }
-    }
-    t.vertices
-        .iter()
-        .map(|v| v.id)
-        .filter(move |v| faces.is_empty() || touched.get(v).is_some_and(|on| on.iter().all(|on| *on)))
-}
-
-/// The faces that meet at a vertex, in the order its edges list them, each once.
-fn vertex_faces(t: &Topology, vertex: VertexId) -> Vec<FaceId> {
-    let mut out = Vec::new();
-    for e in t.vertex(vertex).map(|v| v.edges.as_slice()).unwrap_or_default() {
-        for f in t.edge(*e).map(|e| e.faces.as_slice()).unwrap_or_default() {
-            if !out.contains(f) {
-                out.push(*f);
-            }
-        }
-    }
-    out
 }

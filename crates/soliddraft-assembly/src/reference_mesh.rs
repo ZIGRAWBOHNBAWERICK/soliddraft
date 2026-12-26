@@ -160,7 +160,7 @@ impl MeshDocument {
             .manifest()
             .cloned()
             .ok_or_else(|| EnvelopeError::Unsupported("not a SolidDraft mesh reference: no manifest".into()))?;
-        m.check(DocKind::Mesh, &[TRUTH, MESH, SURFACE])?;
+        m.check(DocKind::Mesh, 1, &[TRUTH, MESH, SURFACE])?;
         let json = package.read(TRUTH)?.ok_or_else(|| EnvelopeError::Unsupported(format!("no {TRUTH}")))?;
         let truth: MeshTruth = serde_json::from_slice(&json)?;
         if format_major(&truth.format, "soliddraft-mesh") != Some(1) {

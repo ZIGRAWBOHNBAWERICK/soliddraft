@@ -53,6 +53,12 @@ fn reopened(doc: &Document) -> Document {
 /// A skewed block, and a sketch on its top with a triangle: one corner on a corner of the
 /// block, one on the middle of its slanted side, one on its left side.
 fn attached() -> (Document, FeatureId, FeatureId, FeatureId) {
+    attached_on(|doc, top| SketchPlane::Face { face: doc.plane_ref(top).unwrap() })
+}
+
+fn attached_on(
+    plane: impl Fn(&Document, soliddraft_kernel_api::FaceId) -> SketchPlane,
+) -> (Document, FeatureId, FeatureId, FeatureId) {
     let mut doc = Document::new("Attached", Arc::new(CatallaxKernel::new()));
     let datum = SketchPlane::Datum { datum: DatumPlane::Top, offset: 0.0 };
     let first = outline(&[(0.0, 0.0), (50.0, 0.0), (40.0, 30.0), (0.0, 30.0)]);
@@ -60,9 +66,8 @@ fn attached() -> (Document, FeatureId, FeatureId, FeatureId) {
     let block = add(&mut doc, extrude(base, 10.0, ExtrudeOp::Boss));
     let t = doc.kernel().topology(doc.body().unwrap()).unwrap();
     let top = t.faces.iter().find(|f| f.normal.is_some_and(|n| n.z > 0.5)).unwrap().id;
-    let face = doc.plane_ref(top).unwrap();
-    let sketch =
-        add(&mut doc, FeatureKind::Sketch(SketchFeature { plane: SketchPlane::Face { face }, sketch: Sketch::new() }));
+    let plane = plane(&doc, top);
+    let sketch = add(&mut doc, FeatureKind::Sketch(SketchFeature { plane, sketch: Sketch::new() }));
     let plane = doc.built_sketch(sketch).unwrap().plane;
     let up = |x: f64, y: f64| {
         let d = soliddraft_kernel_api::Vec3::new(x, y, 10.0) - plane.origin;
@@ -131,13 +136,117 @@ fn a_sketch_stays_on_the_edges_and_corners_it_was_drawn_on() {
     assert_eq!(corners(&back, sketch), at);
     assert_eq!(back.semantic_hash(), doc.semantic_hash());
 
-    // Without the block the sketch keeps its place and names every relation that lost its edge.
+    // Without the block the sketch has no face to lie on, and is as it was when the block is back.
     doc.execute(Command::SetSuppressed { id: block, suppressed: true }).unwrap();
-    if doc.status(sketch).is_some_and(|s| s.is_ok()) {
-        assert_eq!(shown(&doc, sketch).missing_links().count(), 3);
-    }
+    assert!(!doc.status(sketch).unwrap().is_ok());
     doc.undo().unwrap();
     assert_eq!(corners(&doc, sketch), at);
+}
+
+#[test]
+fn a_sketch_on_a_plane_outlives_the_block_and_names_all_it_lost() {
+    let (mut doc, _, block, sketch) = attached_on(|_, _| SketchPlane::Datum { datum: DatumPlane::Top, offset: 10.0 });
+    let at = corners(&doc, sketch);
+    assert_eq!(shown(&doc, sketch).missing_links().count(), 0);
+    doc.execute(Command::SetSuppressed { id: block, suppressed: true }).unwrap();
+    assert!(doc.status(sketch).unwrap().is_ok(), "{:?}", doc.status(sketch));
+    assert_eq!(shown(&doc, sketch).missing_links().count(), 3);
+    assert_eq!(corners(&doc, sketch), at, "it keeps its place");
+    doc.undo().unwrap();
+    assert_eq!(shown(&doc, sketch).missing_links().count(), 0);
+}
+
+fn vertex(doc: &Document, x: f64, y: f64) -> soliddraft_kernel_api::VertexId {
+    let t = doc.kernel().topology(doc.body().unwrap()).unwrap();
+    let at = soliddraft_kernel_api::Vec3::new(x, y, 10.0);
+    t.vertices.iter().find(|v| v.position.distance(at) < 1e-6).unwrap_or_else(|| panic!("no corner at {x}, {y}")).id
+}
+
+/// Where the corner `r` names is now.
+fn found(doc: &Document, r: &soliddraft_model::VertexRef) -> (f64, f64) {
+    let body = doc.body().unwrap();
+    let id = doc.resolve_vertex(r, body).unwrap();
+    let at = doc.kernel().topology(body).unwrap().vertex(id).unwrap().position;
+    (at.x, at.y)
+}
+
+/// Cuts `sketch` out of the part from the plane at `from` up, before the feature at `position`.
+fn cut(doc: &mut Document, sketch: Sketch, from: f64, position: Option<usize>) -> FeatureId {
+    let plane = SketchPlane::Datum { datum: DatumPlane::Top, offset: from };
+    let command = |kind, position| Command::AddFeature { kind, name: None, position, via_assistant: false };
+    let kind = FeatureKind::Sketch(SketchFeature { plane, sketch });
+    let drawn = doc.execute(command(kind, position)).unwrap().created.unwrap();
+    let kind = extrude(drawn, 30.0, ExtrudeOp::Cut);
+    let made = doc.execute(command(kind, position.map(|at| at + 1))).unwrap().created.unwrap();
+    assert!(doc.status(made).unwrap().is_ok(), "{:?}", doc.status(made));
+    drawn
+}
+
+fn rectangle(x: (f64, f64), y: (f64, f64)) -> Sketch {
+    outline(&[(x.0, y.0), (x.1, y.0), (x.1, y.1), (x.0, y.1)])
+}
+
+fn slab() -> (Document, FeatureId) {
+    let mut doc = Document::new("Slab", Arc::new(CatallaxKernel::new()));
+    let plane = SketchPlane::Datum { datum: DatumPlane::Top, offset: 0.0 };
+    let sketch = rectangle((0.0, 60.0), (0.0, 40.0));
+    let base = add(&mut doc, FeatureKind::Sketch(SketchFeature { plane, sketch }));
+    add(&mut doc, extrude(base, 10.0, ExtrudeOp::Boss));
+    (doc, base)
+}
+
+/// A corner is where its faces meet, whatever else those faces lose: a cut that splits one of
+/// them in two takes no corner away.
+#[test]
+fn a_corner_keeps_its_name_when_a_cut_splits_its_faces() {
+    // A slot across the top leaves two pieces of it with four corners each.
+    let (mut doc, _) = slab();
+    cut(&mut doc, rectangle((25.0, 35.0), (-5.0, 45.0)), 6.0, None);
+    for x in [0.0, 25.0, 35.0, 60.0] {
+        for y in [0.0, 40.0] {
+            assert_eq!(found(&doc, &doc.vertex_ref(vertex(&doc, x, y)).unwrap()), (x, y));
+        }
+    }
+
+    // A sketch holds a corner; then a notch before it splits the front.
+    let (mut doc, base) = slab();
+    let plane = SketchPlane::Datum { datum: DatumPlane::Top, offset: 10.0 };
+    let sketch = add(&mut doc, FeatureKind::Sketch(SketchFeature { plane, sketch: Sketch::new() }));
+    let source = LinkSource::Corner(doc.vertex_ref(vertex(&doc, 60.0, 0.0)).unwrap());
+    let kind = doc.link_curves(sketch, &source).unwrap().remove(0);
+    let mut s = outline(&[(60.0, 0.0), (50.0, 20.0), (40.0, 0.0)]);
+    let held = s.attach(kind, source.link(Vec::new()));
+    s.constrain(ConstraintKind::Coincident { a: PointRef::new(1, 0), b: PointRef::new(held, 0) });
+    put(&mut doc, sketch, s);
+    cut(&mut doc, rectangle((10.0, 20.0), (-5.0, 5.0)), 0.0, Some(2));
+    assert_eq!(shown(&doc, sketch).missing_links().count(), 0, "{:?}", shown(&doc, sketch).links);
+    put(&mut doc, base, rectangle((0.0, 72.0), (-3.0, 40.0)));
+    assert_eq!(shown(&doc, sketch).missing_links().count(), 0);
+    assert!(near(corners(&doc, sketch)[0], (72.0, -3.0)), "it follows: {:?}", corners(&doc, sketch));
+}
+
+/// A round cut across an edge leaves two corners where the same three faces meet. Each is told
+/// by where its edges run, and never by its place, which the other one can come to take.
+#[test]
+fn two_corners_of_the_same_faces_are_not_taken_for_each_other() {
+    let (mut doc, _) = slab();
+    let round = |x: f64| {
+        let mut s = Sketch::new();
+        s.circle_at(P2::new(x, 0.0), 12.0).unwrap();
+        s
+    };
+    let drawn = cut(&mut doc, round(30.0), 0.0, None);
+    let [left, right] = [24.0, 36.0].map(|x| doc.vertex_ref(vertex(&doc, x, 0.0)).unwrap());
+    assert!(left.piece.is_some() && right.piece.is_some());
+    assert_eq!((found(&doc, &left), found(&doc, &right)), ((24.0, 0.0), (36.0, 0.0)));
+    // By its own width: the left corner is now where the right one was.
+    put(&mut doc, drawn, round(42.0));
+    let (l, r) = (found(&doc, &left), found(&doc, &right));
+    assert!(near(l, (36.0, 0.0)) && near(r, (48.0, 0.0)), "{l:?} {r:?}");
+    // The front's left end goes, which the left corner's edge ran to.
+    cut(&mut doc, rectangle((-5.0, 6.0), (-5.0, 8.0)), 0.0, None);
+    let (l, r) = (found(&doc, &left), found(&doc, &right));
+    assert!(near(l, (36.0, 0.0)) && near(r, (48.0, 0.0)), "{l:?} {r:?}");
 }
 
 #[test]

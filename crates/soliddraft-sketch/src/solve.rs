@@ -146,7 +146,8 @@ fn offset_join_anchors(sketch: &Sketch) -> Vec<ConstraintId> {
 }
 
 fn solve_inner(sketch: &mut Sketch, drag: Option<Drag>, analyse: bool, anchors: &[ConstraintId]) {
-    if sketch.is_empty() {
+    // A size or relation between things of the part alone is checked too.
+    if sketch.is_empty() && sketch.constraints.is_empty() {
         sketch.status = SolveStatus::Empty;
         sketch.free.clear();
         return;
@@ -661,6 +662,8 @@ fn solve_inner(sketch: &mut Sketch, drag: Option<Drag>, analyse: bool, anchors: 
     }
     sketch.status = if !conflicting.is_empty() {
         SolveStatus::OverDefined { conflicting }
+    } else if sketch.is_empty() {
+        SolveStatus::Empty
     } else if sketch.free.is_empty() {
         SolveStatus::FullyDefined
     } else {

@@ -22,7 +22,7 @@ use crate::viewport::camera::Camera;
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 use glam::Vec3;
 use soliddraft_kernel_api::Plane;
-use soliddraft_sketch::inference::{InferenceOptions, SnapFilter, apply_snaps};
+use soliddraft_sketch::inference::{self, InferenceOptions, SnapFilter, apply_snaps};
 use std::ops::{Add, Sub};
 
 mod circular;
@@ -240,6 +240,10 @@ pub fn run(
     let glyphs = if s.show_relations { session_glyphs(&frame, s) } else { Vec::new() };
     let hover_pos = resp.hover_pos().filter(|_| !resp.dragged());
     s.cursor = hover_pos.and_then(|p| frame.plane_at(p));
+
+    // The key that adds to a selection leaves the part alone while drawing. No mouse preset
+    // takes it with the left button.
+    s.part.ignored = primary(ui) && (s.tool != Tool::Select || s.drag.is_some());
 
     // Hover and inference. A tool that places points infers at the pointer; one that
     // changes a curve finds the curve under it and previews the change; the rest pick.
@@ -1201,7 +1205,9 @@ fn draw_click(
                     apply_snaps(&mut s.sketch, PointRef::new(id, 1), &snaps, Some(id));
                     solve::solve(&mut s.sketch, None, analyse);
                     commit(s, actions);
-                    let closed = snaps.iter().any(|x| matches!(x, Snap::Point(_)));
+                    // It ends on a point of the drawing. A corner of the part is one to turn at.
+                    let own = |x: &Snap| matches!(x, Snap::Point(r) if !s.sketch.is_attachment(r.entity));
+                    let closed = snaps.iter().any(own);
                     if closed {
                         s.chain_from = None;
                     } else {
@@ -1233,15 +1239,14 @@ fn draw_click(
                 }
                 let id = s.sketch.add(EntityKind::Circle { center: c, radius: r }, s.construction);
                 apply_snaps(&mut s.sketch, PointRef::new(id, 0), &c_snaps, None);
-                if let Some(Snap::Point(r)) = snaps.iter().find(|x| matches!(x, Snap::Point(_))) {
-                    s.sketch.constrain(ConstraintKind::PointOn { point: *r, entity: id });
-                }
                 // Drawn out to a circle round the same centre, it is that circle's size.
                 let same_centre = |e: &Entity| e.is_curve() && e.point(0).is_some_and(|other| other.dist(c) < 1e-6);
                 if let Some(rim) = snaps.iter().find_map(|x| if let Snap::On(e) = x { Some(*e) } else { None })
                     && s.sketch.entity(rim).is_some_and(same_centre)
                 {
                     s.sketch.constrain(ConstraintKind::Equal { a: rim, b: id });
+                } else if let Some(point) = inference::landing(&mut s.sketch, p, &snaps) {
+                    s.sketch.constrain(ConstraintKind::PointOn { point, entity: id });
                 }
                 solve::solve(&mut s.sketch, None, analyse);
                 commit(s, actions);
@@ -1267,6 +1272,8 @@ fn draw_click(
                         apply_snaps(&mut s.sketch, PointRef::new(circle, 0), &c_snaps, None);
                         if s.modify.polygon_mode == PolygonMode::Inscribed {
                             apply_snaps(&mut s.sketch, PointRef::new(first, 0), &snaps, None);
+                        } else if let Some(point) = inference::landing(&mut s.sketch, p, &snaps) {
+                            s.sketch.constrain(ConstraintKind::Midpoint { point, line: first });
                         }
                         solve::solve(&mut s.sketch, None, analyse);
                         if let Some(AppAction::Command(Command::EditSketch { sketch, .. })) = actions.last_mut() {
@@ -1321,8 +1328,10 @@ fn dimension_click(s: &mut SketchSession, frame: &Frame<'_>, pos: Pos2, actions:
             s.say("Click to place the dimension");
         }
         (Some(first), _) => {
-            let kind = dimension_kind(&s.sketch, first, s.dim_second, at)
-                .and_then(|kind| if s.reference_dimensions { kind.as_reference() } else { Some(kind) });
+            let kind = dimension_kind(&s.sketch, first, s.dim_second, at);
+            let held = kind.as_ref().is_some_and(|kind| s.sketch.is_held(kind));
+            let kind =
+                kind.and_then(|kind| if s.reference_dimensions || held { kind.as_reference() } else { Some(kind) });
             s.dim_first = None;
             s.dim_second = None;
             if let Some(kind) = kind {
@@ -1331,6 +1340,8 @@ fn dimension_click(s: &mut SketchSession, frame: &Frame<'_>, pos: Pos2, actions:
                 commit(s, actions);
                 if let Some(value) = s.sketch.constraint(id).and_then(|c| c.value()) {
                     s.dim_edit = Some(DimEdit::new(id, value));
+                } else if held {
+                    s.say("The part sets this size, so it is measured here and follows the part");
                 }
             } else {
                 s.say("Those two cannot be dimensioned together");
@@ -2874,7 +2885,16 @@ fn paint_status(ui: &mut egui::Ui, s: &mut SketchSession, rect: Rect) {
         let why = link.missing.as_deref().unwrap_or_default();
         format!("{name}: {why}. Delete the curve, or unlink it to keep it")
     });
-    let line2 = message.or(lost_note).unwrap_or_else(|| hint.to_owned());
+    let line2 = message.or(lost_note).unwrap_or_else(|| {
+        let key = if ui.ctx().os() == egui::os::OperatingSystem::Mac { "Cmd" } else { "Ctrl" };
+        if s.part.ignored && (s.tool.places_points() || s.tool == Tool::Dimension) {
+            format!("{hint} · {key} held: the part is ignored")
+        } else if s.part.caught(&s.snaps) {
+            format!("{hint} · hold {key} to ignore the part")
+        } else {
+            hint.to_owned()
+        }
+    });
     let g1 = painter.layout_no_wrap(status.clone(), theme::font_semibold(11.5), status_color);
     let g2 = painter.layout_no_wrap(line2, theme::font(11.0), theme::muted());
     let w = g1.size().x.max(g2.size().x) + 20.0;

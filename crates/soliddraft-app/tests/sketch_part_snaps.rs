@@ -175,7 +175,7 @@ fn a_sketch_on_a_face_catches_the_part_and_follows_it() {
     assert!(on_part(&snaps) && matches!(snaps[0], Snap::Point(p) if p.index == 0), "{snaps:?}");
     let snaps = click(&mut app, vec3(0.0, 21.0, 15.0));
     assert!(on_part(&snaps) && matches!(snaps[0], Snap::On(_)), "{snaps:?}");
-    let circle = session(&app).sketch.drawn().last().unwrap().id;
+    let circle = curve(&app);
     assert!(near(place(&app, PointRef::new(circle, 0)), vec3(15.0, 17.0, 15.0)));
     // Another drawn out to the post's own wall is the post's size, and stays it.
     click(&mut app, vec3(15.0, 17.0, 15.0));
@@ -188,6 +188,14 @@ fn a_sketch_on_a_face_catches_the_part_and_follows_it() {
     act(&mut app, AppAction::SketchTool(Tool::Point));
     assert!(on_part(&hover(&mut app, vec3(80.0, 50.0, 5.0))));
     assert!(hover(&mut app, vec3(25.0, 10.0, 0.0)).is_empty());
+
+    // With the key held nothing of the part catches, and the hint says which key that is.
+    assert!(on_part(&hover(&mut app, vec3(40.0, 30.0, 15.0))));
+    assert!(ribbon::painted(&app).iter().any(|t| t.text.contains("hold Ctrl to ignore the part")));
+    app.event(egui::Event::ModifiersChanged(Modifiers::CTRL));
+    assert!(hover(&mut app, vec3(40.0, 30.0, 15.0)).is_empty());
+    app.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    assert!(on_part(&hover(&mut app, vec3(40.0, 30.0, 15.0))));
 
     // One relation goes with Delete, and with it the corner only it named.
     act(&mut app, AppAction::SketchTool(Tool::Select));
@@ -210,6 +218,110 @@ fn a_sketch_on_a_face_catches_the_part_and_follows_it() {
     act(&mut app, AppAction::EditSketch(id));
     assert!(near(ends(&app)[0], vec3(70.0, -4.0, 15.0)), "{:?}", ends(&app));
     assert!(near(ends(&app)[1], vec3(64.0, 14.0, 15.0)), "{:?}", ends(&app));
+    // The first circle still passes a place on the left side, which is 5 mm further out.
+    let s = session(&app);
+    let on = s.sketch.constraints.iter().find_map(|c| match c.kind {
+        ConstraintKind::PointOn { point, entity } if entity == circle => Some(point),
+        _ => None,
+    });
+    let rim = place(&app, on.expect("the circle keeps what it was drawn out to"));
+    let (centre, radius) = (place(&app, PointRef::new(circle, 0)), s.sketch.entity(circle).unwrap().radius().unwrap());
+    assert!((rim.x + 5.0).abs() < 1e-4 && (f64::from(rim.distance(centre)) - radius).abs() < 1e-4, "{rim:?} {radius}");
+}
+
+/// The last curve drawn, not the points that keep it in place.
+fn curve(app: &App) -> u32 {
+    session(app).sketch.drawn().filter(|e| !e.is_point()).last().unwrap().id
+}
+
+/// An outline drawn over the part corner by corner is one closed profile, tied to it all round.
+#[test]
+fn a_line_traced_round_the_part_closes_where_it_began() {
+    let (doc, base, _) = part();
+    let plane = top(&doc);
+    let mut app = launch(doc, plane);
+    let trace = |app: &mut App, corners: &[(f32, f32)], height: f32| {
+        act(app, AppAction::SketchTool(Tool::Line));
+        let before = session(app).sketch.drawn().count();
+        for (x, y) in corners.iter().chain(&corners[..1]) {
+            let snaps = click(app, vec3(*x, *y, height));
+            assert!(matches!(snaps[..], [Snap::Point(_)]), "{x}, {y}: {snaps:?}");
+        }
+        assert!(session(app).pending.is_empty(), "the outline ends the chain");
+        let s = &session(app).sketch;
+        assert_eq!(s.drawn().count() - before, corners.len(), "{:?}", s.entities);
+        assert_eq!(s.status, SolveStatus::FullyDefined);
+    };
+    // The block's top, whose corner on the origin ends a chain as the origin always did.
+    trace(&mut app, &[(0.0, 0.0), (50.0, 0.0), (40.0, 30.0), (0.0, 30.0)], 15.0);
+    assert_eq!(session(&app).sketch.regions().unwrap().len(), 1);
+    act(&mut app, AppAction::ExitSketch);
+    // The wide plate below it, from a plane over both.
+    act(&mut app, AppAction::StartSketchOn(SketchPlane::Reference { plane: PlaneKind::Top, offset: 40.0 }));
+    trace(&mut app, &[(80.0, -20.0), (80.0, 50.0), (-30.0, 50.0), (-30.0, -20.0)], 5.0);
+    assert_eq!(session(&app).sketch.regions().unwrap().len(), 1);
+    act(&mut app, AppAction::ExitSketch);
+
+    // The block changes, and the outline drawn on it is still its outline.
+    let traced = app.state().state.doc.features.iter().rev().nth(1).unwrap().id;
+    let wider = [(0.0, 0.0), (70.0, -4.0), (58.0, 32.0), (0.0, 32.0)];
+    act(&mut app, AppAction::Command(Command::EditSketch { id: base, sketch: outline(&wider) }));
+    act(&mut app, AppAction::EditSketch(traced));
+    let s = &session(&app).sketch;
+    let starts: Vec<Vec3> = s.drawn().map(|e| place(&app, PointRef::new(e.id, 0))).collect();
+    let on = |(x, y): &(f64, f64)| starts.iter().any(|p| near(*p, vec3(*x as f32, *y as f32, 15.0)));
+    assert!(starts.len() == 4 && wider.iter().all(on), "{starts:?}");
+}
+
+/// The part sets the size of its own edge: typed over or not, it is measured and follows.
+#[test]
+fn a_size_of_an_edge_of_the_part_measures_it() {
+    let (doc, base, _) = part();
+    let plane = top(&doc);
+    let mut app = launch(doc, plane);
+    act(&mut app, AppAction::SketchTool(Tool::Dimension));
+    for at in [vec3(0.0, 12.0, 15.0), vec3(-12.0, 12.0, 15.0)] {
+        click(&mut app, at);
+    }
+    let measured = |app: &App| {
+        let s = &session(app).sketch;
+        assert_eq!((s.constraints.len(), &s.status), (1, &SolveStatus::Empty), "{:?}", s.constraints);
+        assert!(s.constraints[0].is_reference());
+        s.constraints[0].display_value(s).unwrap()
+    };
+    assert!((measured(&app) - 30.0).abs() < 1e-6);
+    assert!(session(&app).dim_edit.is_none(), "there is no value to type");
+    act(&mut app, AppAction::ExitSketch);
+    let id = app.state().state.doc.features.last().unwrap().id;
+    let taller = outline(&[(0.0, 0.0), (50.0, 0.0), (40.0, 36.0), (0.0, 36.0)]);
+    act(&mut app, AppAction::Command(Command::EditSketch { id: base, sketch: taller }));
+    act(&mut app, AppAction::EditSketch(id));
+    assert!((measured(&app) - 36.0).abs() < 1e-6);
+}
+
+/// Hiding the part and showing it again reads its edges anew. A line begun before still knows
+/// the side it began on.
+#[test]
+fn a_line_keeps_the_side_it_began_on_while_the_part_is_hidden_and_shown() {
+    let (doc, ..) = part();
+    let plane = top(&doc);
+    let mut app = launch(doc, plane);
+    act(&mut app, AppAction::SketchTool(Tool::Line));
+    let first = click(&mut app, vec3(48.0, 6.0, 15.0));
+    for show in [false, true] {
+        act(&mut app, AppAction::SetBodyVisible(show));
+        hover(&mut app, vec3(30.0, 10.0, 15.0));
+    }
+    let second = click(&mut app, vec3(42.0, 24.0, 15.0));
+    assert!(on_part(&first) && on_part(&second) && first != second, "{first:?} {second:?}");
+    let s = &session(&app).sketch;
+    let side = s.attachments().next().unwrap().id;
+    assert_eq!(s.attachments().count(), 1);
+    let line = curve(&app);
+    for end in [0, 1] {
+        let held = ConstraintKind::PointOn { point: PointRef::new(line, end), entity: side };
+        assert!(s.constraints.iter().any(|c| c.kind == held), "{:?}", s.constraints);
+    }
 }
 
 #[test]

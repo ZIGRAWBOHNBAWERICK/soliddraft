@@ -15,7 +15,7 @@
 //! dimensions name, as the origin is. It is no part of the drawing: [`Sketch::drawn`] leaves
 //! it out, and it goes with the last relation that names it.
 
-use crate::{Constraint, Entity, EntityId, EntityKind, Sketch, SolveStatus};
+use crate::{Constraint, ConstraintKind, Entity, EntityId, EntityKind, ORIGIN, Sketch, SolveStatus};
 use serde::{Deserialize, Serialize};
 use soliddraft_kernel_api::{Vec3, drawing::Curve3};
 
@@ -104,6 +104,13 @@ impl Sketch {
     /// Whether `id` is an edge or a corner of the part that only relations name.
     pub fn is_attachment(&self, id: EntityId) -> bool {
         self.link_of(id).is_some_and(|l| l.attachment)
+    }
+
+    /// Whether nothing in the sketch can move what `kind` names: the origin, and what follows
+    /// the part. A size of such things measures; it cannot drive them.
+    pub fn is_held(&self, kind: &ConstraintKind) -> bool {
+        let named = Constraint { id: 0, kind: kind.clone() }.entities();
+        !named.is_empty() && named.into_iter().all(|id| id == ORIGIN || self.is_linked(id))
     }
 
     /// The edges and corners of the part that only relations name.
@@ -216,7 +223,7 @@ fn within(a: &EntityKind, b: &EntityKind) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ConstraintKind, EntityKind, P2, PointRef};
+    use crate::{DistanceKind, P2, PointRef};
 
     #[test]
     fn deleting_a_linked_entity_drops_an_emptied_link() {
@@ -264,5 +271,33 @@ mod tests {
         s.remove_constraint(on);
         s.drop_unused_attachments();
         assert!(s.links.is_empty() && s.entity(edge).is_none());
+    }
+
+    /// The part sets such a size, in a sketch with nothing drawn too: a value of another size
+    /// is a conflict and never shows as if it held.
+    #[test]
+    fn a_size_of_the_part_measures_and_cannot_drive() {
+        let mut s = Sketch::new();
+        let source = ModelLink {
+            entities: Vec::new(),
+            kind: ModelLinkKind::Edge,
+            reference: "side".into(),
+            label: String::new(),
+            attachment: false,
+            context: None,
+            missing: None,
+        };
+        let edge = s.attach(EntityKind::Line { a: P2::new(4.0, 0.0), b: P2::new(4.0, 30.0) }, source);
+        let (a, b, kind) = (PointRef::new(edge, 0), PointRef::new(edge, 1), DistanceKind::Aligned);
+        let size = |value| ConstraintKind::Distance { a, b, kind, value, label: P2::ZERO };
+        assert!(s.is_held(&size(30.0)));
+        assert!(s.is_held(&ConstraintKind::Distance { a, b: PointRef::ORIGIN, kind, value: 4.0, label: P2::ZERO }));
+        let id = s.constrain(size(45.0));
+        crate::solve::solve(&mut s, None, true);
+        assert_eq!(s.status, SolveStatus::OverDefined { conflicting: vec![id] });
+        s.set_dimension_reference(id, true).unwrap();
+        assert_eq!(s.constraint(id).unwrap().display_value(&s), Some(30.0));
+        assert_eq!(s.status, SolveStatus::Empty);
+        assert!(s.set_dimension_reference(id, false).unwrap_err().contains("The part sets"));
     }
 }

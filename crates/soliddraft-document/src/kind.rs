@@ -112,6 +112,27 @@ impl DocKind {
         }
     }
 
+    /// The major version of a format tag of this kind, such as 20 for "soliddraft-part/20".
+    pub fn version_of(self, tag: &str) -> Option<u32> {
+        format_major(tag, self.format().split('/').next()?)
+    }
+
+    /// The newest version of this kind that the first releases read, up to v0.11.2. A file of a
+    /// later one is marked for them (see [`Manifest::marked`](crate::manifest::Manifest::marked)).
+    const fn unmarked(self) -> u32 {
+        match self {
+            DocKind::Part => 11,
+            DocKind::Assembly => 2,
+            DocKind::Drawing => 3,
+            DocKind::Mesh => 1,
+        }
+    }
+
+    /// Whether a file with this format tag is marked with it.
+    pub(crate) fn marks(self, tag: &str) -> bool {
+        self.version_of(tag).is_some_and(|version| version > self.unmarked())
+    }
+
     /// The name of the truth entry in this version's files.
     pub fn truth_entry(self) -> &'static str {
         match self {

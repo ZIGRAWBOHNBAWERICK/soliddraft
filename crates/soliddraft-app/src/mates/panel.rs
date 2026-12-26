@@ -494,20 +494,29 @@ fn add(state: &mut AppState) {
     report(state, done.map(|_| ()), "Mate added");
 }
 
+/// Lets go of the picked faces and of the face last clicked, which the next Mate would start with.
+fn release_picks(state: &mut AppState) {
+    state.assembly.mate.release_picks();
+    if let Some(s) = state.assembly.session.as_mut() {
+        s.release_face();
+    }
+}
+
 pub fn apply(state: &mut AppState, action: MateAction) {
     match action {
         MateAction::Toggle => {
             state.assembly.mate.open = !state.assembly.mate.open;
-            state.assembly.mate.release_picks();
             state.assembly.mate.error = None;
             if state.assembly.mate.open {
                 state.assembly.interference.open = false;
                 state.assembly.configure.open = false;
+                state.assembly.mate.release_picks();
                 // A face clicked before Mate is its first pick.
-                let empty = state.assembly.mate.slots().iter().all(|slot| slot.is_none());
-                if let Some((path, face)) = crate::assembly::clicked_face(state).filter(|_| empty) {
+                if let Some((path, face)) = crate::assembly::clicked_face(state) {
                     pick(state, &path, &face);
                 }
+            } else {
+                release_picks(state);
             }
         }
         MateAction::Pick(path, name) => pick(state, &path, &name),
@@ -517,7 +526,7 @@ pub fn apply(state: &mut AppState, action: MateAction) {
             add(state);
             // A refused mate keeps its picks, to be put right.
             if state.assembly.mate.error.is_none() {
-                state.assembly.mate.release_picks();
+                release_picks(state);
                 state.assembly.mate.name.clear();
             }
         }

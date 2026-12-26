@@ -28,6 +28,14 @@ impl AssemblySession {
             Some((component, self.doc.shown_configuration(definition)?))
         });
     }
+
+    /// Lets go of the face the last click met, as of every pick ([`crate::picks`]). The part
+    /// stays selected.
+    pub(crate) fn release_face(&mut self) {
+        if let Some(picked) = self.picked.as_mut() {
+            picked.face = None;
+        }
+    }
 }
 
 /// The part or sub-assembly the menu is for: the one selected.

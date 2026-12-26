@@ -10,6 +10,7 @@ use ribbon::{App, render_steps};
 use soliddraft_app::{
     assembly::AssemblyAction,
     document::{Command, Document, FeatureId, FeatureKind, PlaneKind, Reference, Selection, SketchPlane, ViewItem},
+    mates::MateAction,
     sketch::P2,
     sketcher::Frame,
     state::{AppAction, EditorParams, Tool},
@@ -713,6 +714,20 @@ fn a_part_in_an_assembly_has_one_menu_and_sketches_on_the_face_clicked() {
         app.key_press(Key::Escape);
         app.run_steps(4);
         ribbon::close_options(app);
+
+        // Mate starts with the face clicked, once.
+        right_click_part(app, top);
+        choose(app, "Mate");
+        app.run_steps(4);
+        assert!(app.state().state.assembly.mate.a.is_some(), "the face clicked is the first pick");
+        for _ in 0..2 {
+            app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Mate(MateAction::Toggle)));
+            app.run_steps(4);
+        }
+        let mate = &app.state().state.assembly.mate;
+        assert!(mate.open && mate.a.is_none(), "closing Mate lets go of the face");
+        app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Mate(MateAction::Toggle)));
+        app.run_steps(4);
 
         right_click_part(app, top);
         choose(app, "Start sketch");

@@ -14,6 +14,8 @@ use egui::vec2;
 use egui_kittest::kittest::Queryable;
 use ribbon::{App, app_at, blank, case, plate};
 use soliddraft_app::document::{Command, Document, ExtrudeParams, PlaneKind, ProfileKind};
+use soliddraft_app::drawing::DrawingAction;
+use soliddraft_app::file;
 use soliddraft_app::state::AppAction;
 use soliddraft_document::{AutosavePolicy, DocKind};
 use std::path::{Path, PathBuf};
@@ -324,4 +326,50 @@ fn preferences_set_the_autosave_interval() {
         assert!(!app.state().state.recovery.as_ref().unwrap().policy.enabled);
         assert!(!soliddraft_app::settings::documents().autosave.enabled);
     });
+}
+
+/// A saved document is called by its file: the untouched part the window starts with takes
+/// no tab beside an assembly, a copy a browser numbered opens under its own name while a
+/// name the user types stands, and a drawing's title follows the name its part is saved
+/// under next.
+#[test]
+fn documents_are_called_by_their_files() {
+    let _case = case("file-names");
+    let folder = std::env::temp_dir().join(format!("soliddraft-file-names-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let kernel = soliddraft_app::startup::kernel;
+
+    let mut app = app_at(blank(), WINDOW, 1.0);
+    ribbon::run_command(&mut app, "new_assembly");
+    app.run_steps(4);
+    assert!(app.query_by_label("Assembly1.dwasm").is_some());
+    assert!(app.query_by_label("Ribbon acceptance.dwprt").is_none(), "the blank part has no tab");
+
+    let [arm, again, copy, typed, lever] =
+        ["arm", "arm (13)", "arm (14)", "arm (2)", "lever"].map(|n| folder.join(format!("{n}.dwprt")));
+    let mut doc = plate();
+    file::save(&mut doc, &arm).unwrap();
+    std::fs::copy(&arm, &again).unwrap();
+    let mut numbered = file::open(&again, kernel(), None).unwrap();
+    assert_eq!(numbered.name, "arm");
+    // Saved where it is, it keeps the name; the copy of that save still says it.
+    file::save(&mut numbered, &again).unwrap();
+    std::fs::copy(&again, &copy).unwrap();
+    assert_eq!(file::open(&copy, kernel(), None).unwrap().name, "arm");
+    file::save(&mut numbered, &typed).unwrap();
+    assert_eq!(numbered.name, "arm (2)", "a name the user types is the name");
+    assert_eq!(file::open(&typed, kernel(), None).unwrap().name, "arm (2)");
+
+    let mut app = app_at(file::open(&arm, kernel(), None).unwrap(), WINDOW, 1.0);
+    app.state_mut().state.push(AppAction::NewDrawing);
+    app.run_steps(4);
+    app.state_mut().state.push(AppAction::Drawing(DrawingAction::CreateDrawing));
+    app.run_steps(8);
+    assert!(app.query_by_label("arm.dwdrw").is_some());
+    app.state_mut().state.save_part(&lever, &Default::default()).unwrap();
+    app.run_steps(8);
+    let session = app.state().state.drawing.session.as_ref().unwrap();
+    assert_eq!((session.title(), session.doc.drawing.meta.title.as_str()), ("lever".to_owned(), "lever"));
+    let _ = std::fs::remove_dir_all(&folder);
 }

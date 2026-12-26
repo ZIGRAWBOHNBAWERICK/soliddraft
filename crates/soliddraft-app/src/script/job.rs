@@ -281,8 +281,8 @@ fn begin(state: &mut AppState, task: Task, whose: Whose, copy: Document) -> Resu
 /// The worker's answer to [`in_worker`].
 #[cfg(target_arch = "wasm32")]
 fn heard(answer: Result<Value, String>) -> Result<Ran, Failure> {
-    // The worker's own trouble is a program that used up its memory or its stack.
-    let own = |error: &String| !error.starts_with("The kernel worker");
+    // A worker that stops at a script ran out of memory or stack on it.
+    let own = |error: &String| error != crate::kernel_worker::STOPPED;
     let answer = answer
         .map_err(|error| Failure { message: Some(error).filter(own).unwrap_or_else(|| LOST.into()), line: None })?;
     if let Some(message) = answer["failed"].as_str() {

@@ -49,13 +49,18 @@ while IFS= read -r -d '' wasm; do
   done
   node --input-type=module - "$wasm" "$payload/app/index.html" "${parts[@]}" <<'JS'
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
-import { basename } from "node:path";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 const [wasm, html, ...parts] = process.argv.slice(2);
 const name = basename(wasm);
 const urls = parts.map((part) => `./${basename(part)}`);
-const glue = wasm.replace(/_bg\.wasm$/, ".js");
 const fetch = "module_or_path = fetch(module_or_path);";
+// The loader is the script that fetches the module. Its hash need not be the module's.
+const loaders = readdirSync(dirname(wasm)).filter((file) => file.endsWith(".js"))
+    .map((file) => join(dirname(wasm), file))
+    .filter((file) => readFileSync(file, "utf8").includes(fetch));
+if (loaders.length !== 1) throw new Error(`Expected one Trunk loader beside ${name}, found: ${loaders}`);
+const [glue] = loaders;
 const source = readFileSync(glue, "utf8");
 if (source.split(fetch).length !== 2) throw new Error(`Unexpected Trunk loader: ${glue}`);
 writeFileSync(glue, source.replace(fetch, `

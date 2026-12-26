@@ -19,6 +19,7 @@ members = [
     "crates/soliddraft-exchange",
     "crates/soliddraft-scene",
     "crates/soliddraft-script",
+    "crates/soliddraft-video",
 ]
 
 [workspace.package]
@@ -44,6 +45,7 @@ soliddraft-script = { path = "crates/soliddraft-script" }
 soliddraft-sketch = { path = "crates/soliddraft-sketch" }
 soliddraft-model = { path = "crates/soliddraft-model" }
 soliddraft-tessellation = { path = "crates/soliddraft-tessellation" }
+soliddraft-video = { path = "crates/soliddraft-video" }
 # The sketch solver. No tagged releases upstream, so the commit is pinned (release 0.2.29).
 ezpz = { git = "https://github.com/KittyCAD/ezpz", rev = "915882cc731da31042ce494c89b10334ee57837a" }
 serde = { version = "1.0.228", features = ["derive"] }

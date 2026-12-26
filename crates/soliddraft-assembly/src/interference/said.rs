@@ -6,7 +6,7 @@ use super::{ClearanceOutcome, DistanceBounds, Outcome, PairResult, mm, span};
 /// such as 0.001 to 4,000 is no size, and is not shown as one.
 fn sized(lo: f64, hi: f64) -> Option<(f64, bool)> {
     let value = 0.5 * (lo + hi);
-    (lo > 0.0 && hi - lo <= lo).then(|| (value, hi - lo > 1e-3 * value))
+    (lo > 0.0 && hi - lo <= lo).then_some((value, hi - lo > 1e-3 * value))
 }
 
 /// A size in words: four digits, and "about" where it is not known that well.

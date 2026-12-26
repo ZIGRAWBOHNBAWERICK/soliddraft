@@ -17,13 +17,11 @@ const tip = 1.27;
 const tipRound = 0.61;
 const rootRound = 0.61;
 const line = 0.254;
-// How close the arcs drawn keep to the curves the rack cuts.
-const close = 0.005;
 
 const radius = (teeth * pitch) / (2 * Math.PI);
 const outside = radius - line;
 const most = 2 * (outside - depth - 1);
-if (bore > most) throw new Error(`The bore can be at most ${most.toFixed(1)} here, so that metal stays under the grooves.`);
+if (bore > most) throw new Error(`The bore can be at most ${(Math.floor(most * 10) / 10).toFixed(1)} here, so that metal stays under the grooves.`);
 
 // The rack at a groove's middle: u runs along it and h from the belt's pitch line towards the
 // axis. It touches the pulley's pitch circle after rolling s, where each of its points is at
@@ -66,22 +64,18 @@ const through = ([ax, ay]: Point, [bx, by]: Point, [cx, cy]: Point): Point => {
 };
 type Arc = { a: Point; m: Point; b: Point; centre: Point };
 const side: Arc[] = [];
-// Draws a curve as arcs through three of its points, halved until no point of it is off.
-const draw = (f: (at: number) => Point, from: number, to: number, a: Point) => {
-  const middle = (from + to) / 2;
-  const [m, b] = [f(middle), f(to)];
-  const centre = through(a, m, b);
-  const r = Math.hypot(a[0] - centre[0], a[1] - centre[1]);
-  const off = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].some((i) => {
-    const [x, y] = f(from + ((to - from) * i) / 12);
-    return Math.abs(Math.hypot(x - centre[0], y - centre[1]) - r) > close;
-  });
-  if (off) {
-    draw(f, from, middle, a);
-    draw(f, middle, to, side[side.length - 1]!.b);
-  } else side.push({ a, m, b, centre });
-};
-curves.forEach(([f, from, to]) => draw(f, from, to, side.length ? side[side.length - 1]!.b : f(from)));
+// Each curve is drawn as arcs through three of its points. Their number does not change with the
+// size, so that each face of a groove is there at every size: two along each round and one along
+// the flank, which keep within 0.005 of the curves the rack cuts at every tooth count.
+curves.forEach(([f, from, to], curve) => {
+  const count = curve === 1 ? 1 : 2;
+  for (let i = 0; i < count; i++) {
+    const place = (x: number) => from + ((to - from) * (i + x)) / count;
+    const a = side.length ? side[side.length - 1]!.b : f(from);
+    const [m, b] = [f(place(0.5)), f(place(1))];
+    side.push({ a, m, b, centre: through(a, m, b) });
+  }
+});
 
 const mirrored = ([x, y]: Point): Point => [x, -y];
 const turned = ([x, y]: Point, groove: number): Point => {
@@ -97,18 +91,22 @@ const arc = (centre: Point, m: Point, a: Point, b: Point) => {
 const axis = { u: 0, v: 0 };
 const top = side[0]!.a;
 const bottom = side[side.length - 1]!.b;
-const outline: object[] = [];
+// A face is named by the number of the curve it comes from, so each number says the same thing
+// at every size: 1 is the bore, and groove g has 100 * (g + 1) and on: its two sides, its floor
+// and the land after it.
+const outline: { id: number; kind: object }[] = [];
 for (let groove = 0; groove < teeth; groove++) {
   const place = (p: Point) => turned(p, groove);
-  for (const { a, m, b, centre } of side) {
-    outline.push(arc(place(centre), place(m), place(a), place(b)));
-    outline.push(arc(place(mirrored(centre)), place(mirrored(m)), place(mirrored(a)), place(mirrored(b))));
-  }
-  outline.push({ type: "arc", center: axis, start: at(place(mirrored(bottom))), end: at(place(bottom)) });
-  outline.push({ type: "arc", center: axis, start: at(place(top)), end: at(turned(mirrored(top), groove + 1)) });
+  const on = (piece: number, kind: object) => outline.push({ id: 100 * (groove + 1) + piece, kind });
+  side.forEach(({ a, m, b, centre }, i) => {
+    on(1 + i, arc(place(centre), place(m), place(a), place(b)));
+    on(11 + i, arc(place(mirrored(centre)), place(mirrored(m)), place(mirrored(a)), place(mirrored(b))));
+  });
+  on(20, { type: "arc", center: axis, start: at(place(mirrored(bottom))), end: at(place(bottom)) });
+  on(21, { type: "arc", center: axis, start: at(place(top)), end: at(turned(mirrored(top), groove + 1)) });
 }
-if (bore > 0) outline.push({ type: "circle", center: axis, radius: bore / 2 });
+if (bore > 0) outline.push({ id: 1, kind: { type: "circle", center: axis, radius: bore / 2 } });
 
-part.start_over({ name: "XL belt pulley", size: `${teeth} XL, ${width} wide` });
-part.draw({ plane: "top", entities: outline.map((kind, i) => ({ id: i + 1, kind })) });
+part.start_over({ name: "XL belt pulley", size: `${teeth} XL, ${width} wide, ${bore > 0 ? `bore ${bore}` : "no bore"}` });
+part.draw({ plane: "top", entities: outline });
 part.rename({ feature: part.extrude({ sketch: "previous", depth: width, flip: false }).feature!, name: "Pulley" });

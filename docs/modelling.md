@@ -826,8 +826,7 @@ sizes:
 | XL belt pulley | ISO 19347 | 10 to 72 teeth |
 | XL timing belt | ISO 19347 | 30 to 130 teeth, round two pulleys |
 
-STEP export of a spur gear is coming soon, as is that of a pulley over 42 teeth and of a belt over
-75 teeth; the form says so for those parts.
+STEP export of a spur gear is coming soon; the form says so.
 
 A size that its standard lists is a list, any other is a number. In a part the new part opens
 in a tab. In an assembly it is saved beside the assembly and placed in it; the browser
@@ -838,7 +837,8 @@ plain. A bearing's inside is the generator's own, since ISO 15 sets only the out
 balls, two grooved rings and no cage. A gear's teeth are each 0.05 thinner than the basic rack
 allows, and a belt is drawn with 0.05 of play, so that a
 pair turns without touching. Two gears of one module stand at half the module times the sum
-of their teeth; a belt's name states how far apart its pulleys stand.
+of their teeth; a belt's name states how far apart its pulleys stand, and a gear's and a pulley's
+name states the bore.
 
 What comes of it is an ordinary part that keeps its script ([code mode](code-mode.md)). Its
 sizes are its named values: change one in the values table and the part rebuilds. Its name

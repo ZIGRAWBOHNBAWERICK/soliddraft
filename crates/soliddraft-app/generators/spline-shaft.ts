@@ -46,11 +46,16 @@ const flanks = Array.from({ length: splines }, (_, i) => {
   return [point(-w / 2, d / 2, turn), point(-w / 2, D / 2, turn), point(w / 2, D / 2, turn), point(w / 2, d / 2, turn)];
 });
 const center = { u: 0, v: 0 };
-const outline = flanks.flatMap(([a, b, c, e], i) => [
-  { type: "line", a, b },
-  { type: "arc", center, start: b, end: c },
-  { type: "line", a: c, b: e },
-  { type: "arc", center, start: e, end: flanks[(i + 1) % splines]![0] },
-]);
-part.draw({ plane: "top", entities: outline.map((kind, i) => ({ id: i + 1, kind })) });
+// A face is named by the number of the curve it comes from, so each number says the same thing
+// at every size: spline s has 100 * (s + 1) and on: its two flanks, its top and the root
+// after it.
+const outline = flanks.flatMap(([a, b, c, e], i) =>
+  [
+    { type: "line", a, b },
+    { type: "arc", center, start: b, end: c },
+    { type: "line", a: c, b: e },
+    { type: "arc", center, start: e, end: flanks[(i + 1) % splines]![0] },
+  ].map((kind, piece) => ({ id: 100 * (i + 1) + 1 + piece, kind })),
+);
+part.draw({ plane: "top", entities: outline });
 part.rename({ feature: part.extrude({ sketch: "previous", depth: length, flip: false }).feature!, name: "Splines" });

@@ -109,7 +109,11 @@ const half = root / 2 - play;
 // From a tooth's middle to where the round of its root meets a flat land.
 const reach = half + round * Math.tan(Math.PI / 4 - flank / 2);
 type Meet = { piece: number; point: Point };
-const outline: object[] = [];
+// A face is named by the number of the curve it comes from, so each number says the same thing
+// at every size: 1 to 4 are the back, and tooth t has 100 * (t + 1) and on: its two sides, its
+// tip and the land after it, by the part of the pitch line that land lies on.
+const outline: { id: number; kind: object }[] = [];
+const named = (tooth: number, piece: number, kind: object) => outline.push({ id: 100 * (tooth + 1) + piece, kind });
 const meets: [Meet, Meet][] = [];
 for (let tooth = 0; tooth < teeth; tooth++) {
   const middle = lead + tooth * pitch;
@@ -117,7 +121,7 @@ for (let tooth = 0; tooth < teeth; tooth++) {
   const f = frame(pieces[own.i]!, own.s, land);
   // A point of the tooth: across it, and down from the land.
   const spot = (across: number, down: number) => plus(plus(f.point, f.along, across), f.in, down);
-  const pair = [-1, 1].map((way) => {
+  const pair = [-1, 1].map((way, half) => {
     const flankAt = (down: number) => spot(way * (half - down * t), down);
     // Down the flank, and straight out of the tooth from it.
     const rise: Point = [f.in[0] * c - way * f.along[0] * c * t, f.in[1] * c - way * f.along[1] * c * t];
@@ -179,10 +183,12 @@ for (let tooth = 0; tooth < teeth; tooth++) {
     const tipCentre = spot(way * (half - down * t - round / c), down);
     const flankEnd = plus(tipCentre, out, round);
     const tipStart = plus(tipCentre, f.in, round);
-    outline.push(arc(met.centre, met.point, leaves), straight(leaves, flankEnd), arc(tipCentre, flankEnd, tipStart));
+    [arc(met.centre, met.point, leaves), straight(leaves, flankEnd), arc(tipCentre, flankEnd, tipStart)].forEach((kind, i) =>
+      named(tooth, 1 + 3 * half + i, kind),
+    );
     return { piece, point: met.point, tip: tipStart };
   });
-  outline.push(straight(pair[0]!.tip, pair[1]!.tip));
+  named(tooth, 7, straight(pair[0]!.tip, pair[1]!.tip));
   meets.push([pair[0]!, pair[1]!]);
 }
 // The land from each tooth to the next, over the edges of the pulleys where it passes them.
@@ -193,7 +199,7 @@ meets.forEach(([, leaving], tooth) => {
     const piece = pieces[i]!;
     const end = i === coming.piece ? coming.point : frame(piece, piece.from + piece.long, land).point;
     if (Math.hypot(end[0] - point[0], end[1] - point[1]) > 1e-9)
-      outline.push("centre" in piece ? arc(piece.centre, point, end) : straight(point, end));
+      named(tooth, 11 + i, "centre" in piece ? arc(piece.centre, point, end) : straight(point, end));
     if (i === coming.piece) break;
     [i, point] = [(i + 1) % pieces.length, end];
   }
@@ -204,11 +210,11 @@ for (const [i, centre] of centres.entries()) {
   const angle = i === 0 ? upper : -upper;
   const sweep = i === 0 ? Math.PI - 2 * g : Math.PI + 2 * g;
   const [a, b] = [on(centre, r, angle), on(centre, r, angle + sweep)];
-  outline.push({ type: "arc", center: at(centre), start: at(a), end: at(b) });
+  outline.push({ id: 1 + i, kind: { type: "arc", center: at(centre), start: at(a), end: at(b) } });
 }
 outline.push(
-  straight(on(centres[0]!, radii[0]! + back, -upper), on(centres[1]!, radii[1]! + back, -upper)),
-  straight(on(centres[1]!, radii[1]! + back, upper), on(centres[0]!, radii[0]! + back, upper)),
+  { id: 3, kind: straight(on(centres[0]!, radii[0]! + back, -upper), on(centres[1]!, radii[1]! + back, -upper)) },
+  { id: 4, kind: straight(on(centres[1]!, radii[1]! + back, upper), on(centres[0]!, radii[0]! + back, upper)) },
 );
 
 const code = width === 6.4 ? "025" : width === 7.9 ? "031" : "037";
@@ -216,5 +222,5 @@ part.start_over({
   name: "XL timing belt",
   size: `${teeth * 2}XL${code} on ${first} and ${second} teeth, ${apart.toFixed(3)} apart`,
 });
-part.draw({ plane: "top", entities: outline.map((kind, i) => ({ id: i + 1, kind })) });
+part.draw({ plane: "top", entities: outline });
 part.rename({ feature: part.extrude({ sketch: "previous", depth: width, flip: false }).feature!, name: "Belt" });

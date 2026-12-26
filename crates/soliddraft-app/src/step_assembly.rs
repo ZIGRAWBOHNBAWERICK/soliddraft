@@ -323,7 +323,7 @@ impl Building {
             let built = match answer.try_recv() {
                 Err(TryRecvError::Empty) => return true,
                 Ok(answer) => answer.and_then(built),
-                Err(TryRecvError::Disconnected) => Err("The kernel worker stopped".into()),
+                Err(TryRecvError::Disconnected) => Err(crate::kernel_worker::STOPPED.into()),
             };
             self.answer = None;
             self.import.accept(built);

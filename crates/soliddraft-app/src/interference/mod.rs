@@ -6,5 +6,6 @@ pub(crate) mod motion;
 pub(crate) mod panel;
 pub(crate) mod registry;
 pub(crate) mod tools;
+pub(crate) mod verdict;
 
 pub use panel::{Draft, InterferenceAction, Mode, apply, poll};

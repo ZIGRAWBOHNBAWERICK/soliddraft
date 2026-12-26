@@ -201,7 +201,9 @@ A whole check is refused, and nothing compared, for:
 | `too_few_parts` | Fewer than two parts in scope |
 
 A part that cannot be proven is left out by name in `skipped`, the rest are compared, and
-`complete` is false:
+`complete` is false. The window's one line for a result counts what was left out, and is green
+only when every part was compared and nothing was found; the Motion panel's clashes and Hole
+alignment follow the same rule (`crates/soliddraft-app/src/interference/verdict.rs`):
 
 | Code | Why |
 |---|---|

@@ -1071,6 +1071,7 @@ impl eframe::App for SolidDraftApp {
         self.state.viewport.overlay_input(ctx);
         self.shortcuts(ctx);
         crate::drawing::frame(&mut self.state, &mut self.dock);
+        crate::picks::follow_document(&mut self.state);
         crate::assembly::frame(&mut self.state, &mut self.dock, ctx);
         let graphics = self.state.graphics;
         let tier = self.state.graphics_device.tier;
@@ -1164,6 +1165,14 @@ impl eframe::App for SolidDraftApp {
         // itself runs in these frames, so keep drawing while an answer is owed.
         if self.state.poll_drag() && cfg!(target_arch = "wasm32") {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
+        // A build that lands while a sketch is open can move what the sketch follows.
+        let build = self.state.doc.displayed_revision();
+        if !self.state.doc.proof_pending()
+            && let Some(sketch) = self.state.sketch.as_mut().filter(|s| s.taken_from != build && s.at_rest())
+        {
+            sketch.taken_from = build;
+            self.sync_sketch_session();
         }
         self.hold_close(ctx);
         if let Some(error) = self.state.mass.poll(&self.state.doc) {

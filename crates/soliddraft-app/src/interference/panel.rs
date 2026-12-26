@@ -2,6 +2,7 @@
 //! last check, pair by pair. It runs the same check as the MCP tools.
 
 use crate::interference::tools::length;
+use crate::interference::verdict::{self, plural};
 use crate::state::{AppState, NoteKind};
 use crate::theme;
 use soliddraft_assembly::{
@@ -126,33 +127,15 @@ pub fn poll(state: &mut AppState) -> bool {
     match s.doc.poll_interference() {
         None => {}
         Some(Ok((report, revision))) => {
-            let said = summary(&report);
+            let said = verdict::of_check(&report);
             let d = &mut state.assembly.interference;
             d.error = None;
             d.report = Some((report, revision));
-            state.note(said, NoteKind::Ok);
+            state.note(said.text, said.kind);
         }
         Some(Err(why)) => refuse(state, why),
     }
     state.assembly.session.as_ref().is_some_and(|s| s.doc.interference_done().is_some())
-}
-
-fn plural(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
-}
-
-/// The report in a line.
-fn summary(r: &CheckReport) -> String {
-    let pairs = plural(r.pairs, "pair", "pairs");
-    match (r.below, r.met, r.undecided) {
-        (Some(below), Some(met), Some(undecided)) => {
-            format!("{pairs}: {below} at or under the clearance, {undecided} undecided, {met} clear of it")
-        }
-        _ => format!(
-            "{pairs}: {} interfering, {} touching, {} undecided, {} clear",
-            r.interferes, r.touching, r.touching_or_undecided, r.clear
-        ),
-    }
 }
 
 fn colour(outcome: Outcome, clearance: Option<ClearanceOutcome>) -> egui::Color32 {
@@ -227,12 +210,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         if *at != revision {
             ui.colored_label(theme::warn(), "The assembly changed since this check; check again");
         }
-        ui.label(summary(report));
-        ui.label(
-            egui::RichText::new(format!("Mesh chord bound {} mm where used", report.chord_mm)).color(theme::muted()),
-        );
-        for part in &report.skipped {
-            ui.colored_label(theme::error(), format!("Skipped {}: {}", part.label, part.message));
+        let said = verdict::of_check(report);
+        ui.colored_label(said.colour(), said.text);
+        if report.pairs > 0 {
+            let text = format!("Mesh chord bound {} mm where used", report.chord_mm);
+            ui.label(egui::RichText::new(text).color(theme::muted()));
         }
         let about = report.parts.iter().filter(|part| part.about).count();
         if about > 0 {
@@ -240,7 +222,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             let of = plural(report.parts.len(), "part", "parts");
             ui.label(format!("{about} of {of} {are} not exact. Lines with {them} say “about”."));
         }
-        if report.results.is_empty() {
+        for part in &report.skipped {
+            ui.colored_label(theme::error(), format!("Left out {}: {}", part.label, part.message));
+        }
+        if report.results.is_empty() && report.complete {
             ui.label(all_clear(report));
         }
         for r in &report.results {
@@ -298,22 +283,12 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     }
 }
 
-/// What an empty result list means, with its scope: every pair, or with anything skipped,
-/// only the pairs compared, so an incomplete result never reads as a complete one.
+/// What an empty result list means when every part was compared.
 fn all_clear(report: &CheckReport) -> String {
     let pairs = plural(report.pairs, "pair", "pairs");
-    let skipped = plural(report.skipped.len(), "item", "items");
-    match (report.clearance_mm, report.complete) {
-        (Some(_), true) => format!("{pairs} compared, all meeting the clearance"),
-        (None, true) => format!("No interference: {pairs} compared, all clear"),
-        (Some(_), false) => {
-            format!(
-                "Incomplete: {pairs} compared, all meeting the clearance; {skipped} skipped, so their pairs are unknown"
-            )
-        }
-        (None, false) => {
-            format!("Incomplete: {pairs} compared, all clear; {skipped} skipped, so their pairs are unknown")
-        }
+    match report.clearance_mm {
+        Some(_) => format!("{pairs} compared, all meeting the clearance"),
+        None => format!("No interference: {pairs} compared, all clear"),
     }
 }
 
@@ -332,6 +307,8 @@ fn check_holes(state: &mut AppState) {
     let revision = s.doc.revision();
     match s.doc.check_hole_alignment(&request) {
         Ok(report) => {
+            let said = verdict::of_holes(&report);
+            state.note(said.text, said.kind);
             state.assembly.interference.error = None;
             state.assembly.interference.hole_report = Some((report, revision));
         }
@@ -346,10 +323,8 @@ fn show_holes(ui: &mut egui::Ui, report: &HoleAlignmentReport, stale: bool, acti
     if stale {
         ui.colored_label(theme::warn(), "The assembly changed since this check; check again");
     }
-    ui.label(format!(
-        "{} aligned, {} misaligned within {} mm",
-        report.aligned, report.misaligned, report.max_deviation_mm
-    ));
+    let said = verdict::of_holes(report);
+    ui.colored_label(said.colour(), said.text);
     ui.label(format!(
         "{} parts inspected, {} bore axes, {} nonparallel pairs, {} beyond the maximum",
         report.parts,
@@ -358,10 +333,10 @@ fn show_holes(ui: &mut egui::Ui, report: &HoleAlignmentReport, stale: bool, acti
         report.beyond
     ));
     for part in &report.skipped {
-        ui.colored_label(theme::error(), format!("Skipped {}: {}", part.label, part.message));
+        ui.colored_label(theme::error(), format!("Left out {}: {}", part.label, part.message));
     }
     if !report.complete {
-        ui.colored_label(theme::warn(), "Incomplete: the skipped parts may contain other holes");
+        ui.colored_label(theme::warn(), "The parts left out may have other holes");
     }
     if report.results.is_empty() {
         ui.label("No parallel bore-axis pairs found within the maximum deviation in the parts inspected");

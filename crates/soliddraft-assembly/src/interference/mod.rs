@@ -767,7 +767,10 @@ impl AssemblyDocument {
         };
         let hollow = matches!(kernel.body_kind(body), Ok(BodyKind::Sheet)) || (about && !about::closes(&mesh));
         if mesh.unproved && !about {
-            return Err((CheckCode::UnsupportedBody, format!("{name}: no exact mesh is available for this part")));
+            return Err((
+                CheckCode::UnsupportedBody,
+                format!("{name}: its shape could not be worked out finely enough to compare"),
+            ));
         }
         if let Some(c) = mesh.unavailable_controls.iter().find(|c| c.contains("chord")) {
             return Err((CheckCode::UnsupportedBody, format!("{name}: the mesh chord bound is unavailable ({c})")));

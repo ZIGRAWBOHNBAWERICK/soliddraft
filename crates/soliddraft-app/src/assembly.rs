@@ -568,6 +568,10 @@ pub(crate) fn step(state: &mut AppState, undo: bool) -> Option<String> {
     if !done {
         return None;
     }
+    crate::picks::release(state);
+    if state.assembly.session.as_ref().is_some_and(|s| state.assembly.cuts.lost_its_cut(&s.doc)) {
+        state.assembly.cuts = Default::default();
+    }
     if changes.is_empty() {
         return Some(label);
     }
@@ -996,6 +1000,9 @@ fn install(state: &mut AppState, mut session: AssemblySession) {
     state.assembly.last_part = None;
     state.assembly.mate.clear_controller_values();
     state.assembly.in_context = None;
+    state.assembly.part_ops = Default::default();
+    state.assembly.cuts = Default::default();
+    crate::picks::release(state);
     state.assembly.keep_unsaved_of(&session.doc);
     state.assembly.session = Some(session);
     state.assembly.active = true;

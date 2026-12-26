@@ -96,6 +96,8 @@ pub struct Draft {
     kept: Option<PatternRule>,
     /// The components an edited pattern repeats.
     seeds: Vec<ComponentId>,
+    /// The pattern being changed, as the fields were filled from it.
+    was: Option<soliddraft_assembly::Pattern>,
 }
 
 impl Default for Draft {
@@ -120,20 +122,29 @@ impl Default for Draft {
             skip: String::new(),
             kept: None,
             seeds: Vec::new(),
+            was: None,
         }
     }
 }
 
 impl Draft {
-    /// Lets go of the face picked as the mirror plane.
-    pub(crate) fn release_picks(&mut self) {
+    /// Lets go of the face picked as the mirror plane. If the pattern being changed is no
+    /// longer what the fields were filled from, they are filled again, and the panel closes
+    /// when the pattern is gone.
+    pub(crate) fn release_picks(&mut self, session: &AssemblySession) {
         self.face = None;
+        let Some(operation @ Operation::EditPattern(id)) = self.open else { return };
+        let pattern = session.doc.assembly().pattern(id);
+        if pattern != self.was.as_ref() {
+            *self = pattern.map(|_| Draft::opened(session, operation)).unwrap_or_default();
+        }
     }
 
     pub(crate) fn opened(session: &AssemblySession, operation: Operation) -> Draft {
         let mut draft = Draft { open: Some(operation), ..Draft::default() };
         let Operation::EditPattern(id) = operation else { return draft };
         let Some(pattern) = session.doc.assembly().pattern(id) else { return draft };
+        draft.was = Some(pattern.clone());
         draft.seeds = pattern.seeds.clone();
         draft.skip = pattern.skipped.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
         match &pattern.rule {

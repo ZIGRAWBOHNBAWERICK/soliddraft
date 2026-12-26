@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -12,8 +13,27 @@ import time
 import fetch
 
 
+ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_TIMEOUT = 120
 DEFAULT_ATTEMPTS = 3
+# These names move to newer releases. A numbered or dated channel is the version the caller asked for.
+ROLLING_CHANNELS = ("stable", "beta", "nightly")
+
+
+def version(text):
+    return tuple(int(part) for part in (text.split(".") + ["0", "0"])[:3])
+
+
+def required_rust():
+    """The highest rust-version the workspace declares, so the oldest Rust that builds all of it.
+
+    A test holds this to the highest rust-version of any package in Cargo.lock. It reads the
+    manifests because the installed Cargo may be too old to run `cargo metadata` on them, and
+    it needs no TOML library because Python before 3.11 has none.
+    """
+    manifests = [ROOT / "Cargo.toml", *ROOT.glob("crates/*/Cargo.toml")]
+    return max(version(found) for manifest in manifests for found in re.findall(
+        r'^rust-version\s*=\s*"([0-9.]+)"', manifest.read_text(encoding="utf-8"), re.MULTILINE))
 
 
 def bootstrap_rustup():
@@ -72,7 +92,18 @@ def installed_toolchain(rustup, channel, components, targets, step_name):
         ).stdout.split())
         has_components = all(any(item == component or item.startswith(component + "-")
                                  for item in installed_components) for component in components)
-        return has_components and set(targets) <= installed_targets
+        if not (has_components and set(targets) <= installed_targets):
+            return False
+        if channel not in ROLLING_CHANNELS:
+            return True
+        rustc = run([rustup, "run", channel, "rustc", "--version"], timeout=probe_timeout).stdout
+        installed = version(re.match(r"rustc ([0-9.]+)", rustc)[1])
+        required = required_rust()
+        if installed < required:
+            print(f"{step_name}: installed Rust toolchain {channel} is {'.'.join(map(str, installed))}, "
+                  f"older than the {'.'.join(map(str, required))} this workspace needs; updating it",
+                  flush=True)
+        return installed >= required
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         print(f"::warning::{step_name}: Rustup toolchain probe failed; attempting installation: {error}",
               flush=True)

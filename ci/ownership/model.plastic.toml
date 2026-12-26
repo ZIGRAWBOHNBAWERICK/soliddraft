@@ -1,0 +1,6 @@
+[[areas]]
+name = "model.plastic"
+owner = "core"
+crate = "soliddraft-model"
+paths = ["crates/soliddraft-model/src/plastic/", "crates/soliddraft-model/tests/plastic.rs"]
+module = ["plastic"]

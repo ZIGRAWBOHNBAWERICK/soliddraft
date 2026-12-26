@@ -160,7 +160,23 @@ impl SolidDraftApp {
                     }
                     return;
                 }
-                (EditorParams::ReferencePlane(p), Some(Selection::Reference(Reference::Plane(plane)))) => {
+                (EditorParams::Plastic(form), Some(Selection::Face(f))) => {
+                    let at = click_point.zip(self.state.doc.face_plane(f)).map(|(at, plane)| {
+                        let at = soliddraft_kernel_api::Vec3::new(f64::from(at.x), f64::from(at.y), f64::from(at.z));
+                        let d = at - plane.origin;
+                        let tenth = |v: f64| (v * 10.0).round() / 10.0 + 0.0;
+                        crate::sketch::P2::new(tenth(d.dot(plane.x_dir)), tenth(d.dot(plane.y_dir())))
+                    });
+                    if !form.pick(&self.state.doc, f, at) {
+                        e.error = Some("Pick a flat face".into());
+                    }
+                    return;
+                }
+                (
+                    EditorParams::ReferencePlane(p)
+                    | EditorParams::Parting(soliddraft_model::plastic::PartingFeature { plane: p, .. }),
+                    Some(Selection::Reference(Reference::Plane(plane))),
+                ) => {
                     *p = soliddraft_model::SketchPlane::Datum { datum: plane.to_model(), offset: p.offset() };
                 }
                 (EditorParams::Mirror(m), Some(Selection::Reference(Reference::Plane(plane)))) => {
@@ -203,14 +219,20 @@ impl SolidDraftApp {
                     }
                     return;
                 }
-                (EditorParams::ReferencePlane(p), Some(Selection::Face(f))) => {
+                (
+                    EditorParams::ReferencePlane(p)
+                    | EditorParams::Parting(soliddraft_model::plastic::PartingFeature { plane: p, .. }),
+                    Some(Selection::Face(f)),
+                ) => {
                     if let Some(face) = self.state.doc.face_ref(f) {
                         *p = soliddraft_model::SketchPlane::FaceOffset { face, offset: p.offset() };
                     }
                 }
-                (EditorParams::ReferencePlane(p), Some(Selection::Feature(id)))
-                    if self.state.doc.model().reference_plane(soliddraft_model::FeatureId(id as u32)).is_some() =>
-                {
+                (
+                    EditorParams::ReferencePlane(p)
+                    | EditorParams::Parting(soliddraft_model::plastic::PartingFeature { plane: p, .. }),
+                    Some(Selection::Feature(id)),
+                ) if self.state.doc.model().reference_plane(soliddraft_model::FeatureId(id as u32)).is_some() => {
                     *p = soliddraft_model::SketchPlane::Feature {
                         feature: soliddraft_model::FeatureId(id as u32),
                         offset: p.offset(),

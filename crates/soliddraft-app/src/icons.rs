@@ -113,6 +113,16 @@ pub enum Icon {
     Offset,
     /// A threaded shaft, for Thread.
     Thread,
+    /// A box in two halves with the plane between them, for Parting plane.
+    PartingPlane,
+    /// A tapered wall on a floor, for Rib.
+    Rib,
+    /// A tapered post with its hole on a floor, for Boss.
+    Boss,
+    /// A raised edge inside a wider one, for Lip.
+    Lip,
+    /// A beam with a catch at its end, for Snap hook.
+    SnapHook,
     /// A hexagon with its bore, for Standard part.
     StandardPart,
     /// A label laid round a rod, for Wrap.
@@ -802,6 +812,29 @@ fn paint_drawn(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
             for y in [5.0, 7.0, 9.0, 11.0] {
                 g.line(p, &[(3.5, y), (12.5, y)]);
             }
+        }
+        Icon::PartingPlane => {
+            g.line(p, &[(1.5, 8.0), (14.5, 8.0)]);
+            g.line(p, &[(4.0, 6.0), (5.0, 2.5), (11.0, 2.5), (12.0, 6.0), (4.0, 6.0)]);
+            g.line(p, &[(4.0, 10.0), (5.0, 13.5), (11.0, 13.5), (12.0, 10.0), (4.0, 10.0)]);
+        }
+        Icon::Rib => {
+            g.line(p, &[(2.0, 13.5), (14.0, 13.5)]);
+            g.closed(p, &[(5.5, 13.5), (7.0, 3.0), (9.0, 3.0), (10.5, 13.5)]);
+        }
+        Icon::Boss => {
+            g.line(p, &[(2.0, 13.5), (14.0, 13.5)]);
+            g.closed(p, &[(3.5, 13.5), (4.75, 3.0), (11.25, 3.0), (12.5, 13.5)]);
+            g.line(p, &[(6.5, 3.0), (7.0, 9.5), (9.0, 9.5), (9.5, 3.0)]);
+        }
+        Icon::Lip => {
+            g.closed(p, &[(2.0, 13.5), (2.0, 8.0), (14.0, 8.0), (14.0, 13.5)]);
+            g.line(p, &[(4.5, 8.0), (4.75, 4.0), (6.25, 4.0), (6.5, 8.0)]);
+            g.line(p, &[(9.5, 8.0), (9.75, 4.0), (11.25, 4.0), (11.5, 8.0)]);
+        }
+        Icon::SnapHook => {
+            g.line(p, &[(2.0, 13.5), (14.0, 13.5)]);
+            g.closed(p, &[(6.0, 13.5), (6.5, 2.5), (8.5, 2.5), (11.5, 6.5), (8.75, 6.5), (9.0, 13.5)]);
         }
         Icon::Wrap => {
             // A rod with a label wrapped round it.

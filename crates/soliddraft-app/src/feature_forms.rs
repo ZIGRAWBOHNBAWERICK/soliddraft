@@ -152,6 +152,8 @@ pub enum Key {
     SectionOff,
     /// A field of the Base flange or Edge flange form.
     Sheet(crate::sheet_metal::form::SheetKey),
+    /// A field of the forms of the parting plane and what stands on it.
+    Plastic(crate::plastic::form::PlasticKey),
 }
 
 /// The section of an extrusion's or cut's start.
@@ -414,6 +416,10 @@ pub fn spec(
             Icon::Plane,
             vec![field(PlaneSource, "From", "Source", 220.0), field(Offset, "Offset", "Offset", 160.0)],
         ),
+        EditorParams::Parting(_) => ("parting_plane", Icon::PartingPlane, crate::plastic::form::parting_fields()),
+        EditorParams::Plastic(form) => {
+            (form.part.kind().command(), form.part.kind().icon(), crate::plastic::form::fields(form))
+        }
         EditorParams::Mirror(_) => (
             "mirror",
             Icon::Mirror,
@@ -760,6 +766,8 @@ pub(crate) struct Context {
     graded_thickness: bool,
     /// What the sheet metal forms read from the part.
     sheet: crate::sheet_metal::form::Facts,
+    /// What the plastic part forms read from the part.
+    plastic: crate::plastic::form::Facts,
 }
 
 impl Context {
@@ -812,6 +820,7 @@ pub(crate) fn context(state: &crate::state::AppState) -> Option<Context> {
     Some(Context {
         editing: editor.target.is_some(),
         sheet: crate::sheet_metal::form::facts(&state.doc, &editor.params, editor.target),
+        plastic: crate::plastic::form::facts(&state.doc),
         graded_thickness,
         imprint_tools: if matches!(
             editor.params,
@@ -856,7 +865,7 @@ pub(crate) fn context(state: &crate::state::AppState) -> Option<Context> {
             .features
             .iter()
             .take(target)
-            .filter(|f| matches!(f.kind, crate::document::FeatureKind::ReferencePlane(_)))
+            .filter(|f| f.kind.is_plane())
             .map(|f| (soliddraft_model::FeatureId(f.id as u32), f.name.clone()))
             .collect(),
         datums: crate::document::PlaneKind::ALL
@@ -905,7 +914,8 @@ pub(crate) fn context(state: &crate::state::AppState) -> Option<Context> {
             .unwrap_or_default(),
         // Merge result means something once a solid feature comes before this one.
         can_merge: state.doc.features.iter().take(target).any(|f| {
-            !matches!(f.kind, crate::document::FeatureKind::Sketch(_) | crate::document::FeatureKind::ReferencePlane(_))
+            !f.kind.is_plane()
+                && !matches!(f.kind, crate::document::FeatureKind::Sketch(_))
                 && Some(f.id) != editor.target
         }),
     })
@@ -1471,7 +1481,7 @@ fn picked_edges(ui: &mut egui::Ui, editor: &mut crate::state::FeatureEditor) {
     }
 }
 
-fn source_plane(source: &soliddraft_model::SketchPlane) -> soliddraft_model::PlaneRef {
+pub(crate) fn source_plane(source: &soliddraft_model::SketchPlane) -> soliddraft_model::PlaneRef {
     use soliddraft_model::{PlaneRef, SketchPlane};
     match source {
         SketchPlane::Datum { datum, .. } => PlaneRef::Datum { datum: *datum, offset: 0.0 },
@@ -1483,7 +1493,7 @@ fn source_plane(source: &soliddraft_model::SketchPlane) -> soliddraft_model::Pla
     }
 }
 
-fn set_source(source: &mut soliddraft_model::SketchPlane, plane: soliddraft_model::PlaneRef, offset: f64) {
+pub(crate) fn set_source(source: &mut soliddraft_model::SketchPlane, plane: soliddraft_model::PlaneRef, offset: f64) {
     use soliddraft_model::{PlaneRef, SketchPlane};
     *source = match plane {
         PlaneRef::Datum { datum, .. } => SketchPlane::Datum { datum, offset },
@@ -1509,6 +1519,16 @@ pub(crate) fn render(
     use soliddraft_kernel_api::{HoleDepth, LatticeCell};
     if key == Key::Edges {
         picked_edges(ui, editor);
+        return false;
+    }
+    if let Key::Plastic(key) = key {
+        match &mut editor.params {
+            EditorParams::Parting(parting) => {
+                crate::plastic::form::render_parting(ui, key, parting, &context.planes);
+            }
+            EditorParams::Plastic(form) => crate::plastic::form::render(ui, key, form, context.plastic),
+            _ => {}
+        }
         return false;
     }
     if let Key::Sheet(key) = key {

@@ -117,7 +117,9 @@ impl From<DrawingTab> for Tab {
 pub fn panels(tab: Tab) -> &'static [&'static str] {
     use DrawingTab as D;
     match tab {
-        Tab::Part(RibbonTab::Solid) => &["Sketch", "Create", "Remove", "Modify", "Pattern", "Reference", "Sheet metal"],
+        Tab::Part(RibbonTab::Solid) => {
+            &["Sketch", "Create", "Remove", "Modify", "Pattern", "Reference", "Sheet metal", "Plastic"]
+        }
         Tab::Part(RibbonTab::Sketch) => &["Sketch", "Draw", "Modify", "Transform", "Constrain", "Display", "View"],
         Tab::Part(RibbonTab::Inspect) => &["Measure", "Annotate", "Check", "Surface quality"],
         Tab::Part(RibbonTab::View) => &["Orientation", "Display", "Projection", "Panels"],
@@ -2404,7 +2406,17 @@ fn registry() -> Vec<CommandSpec> {
             .when(|s| !s.doc.meshes.is_empty() && s.editor.is_none() && !s.in_sketch())
             .app_only("Section view"),
         cmd("draft_check", "Draft check", Icon::Cad("draft_check"), "Show which faces have enough draft")
-            .on(Inspect, "Surface quality", Small),
+            .on(Inspect, "Surface quality", Small)
+            .run(|_| AppAction::DraftCheck)
+            .when(|s| s.doc.display_body().is_some() && !s.in_sketch())
+            .lit(|s| s.draft_check.open)
+            .agents(
+                Agents::Mcp,
+                "Needs a `parting_plane`, whose normal is the pull. Lists every face that leans from it by less than \
+                 the angle, and the catches of snap hooks, which need a slide or a window in the mould. A face at the \
+                 angle passes. Changes nothing, and does not look for places the mould cannot reach.",
+                crate::plastic::registry::check_params,
+            ),
         // View.
         cmd("view_isometric", "Isometric", Icon::Glyph("iso"), "Isometric view")
             .model()
@@ -3071,6 +3083,7 @@ fn registry() -> Vec<CommandSpec> {
     .chain(crate::assembly_files::registry::commands())
     .chain(crate::sheet_metal::registry::commands())
     .chain(crate::shaft_thread::commands())
+    .chain(crate::plastic::registry::commands())
     .chain(crate::assembly_report::registry::commands())
     .chain(crate::script::registry::commands())
     .chain(crate::part_ops::registry::commands())
@@ -3704,7 +3717,7 @@ mod tests {
         let panels = |tab: RibbonTab| ribbon(tab).iter().map(|(p, _)| *p).collect::<Vec<_>>();
         assert_eq!(
             panels(RibbonTab::Solid),
-            ["Sketch", "Create", "Remove", "Modify", "Pattern", "Reference", "Sheet metal"]
+            ["Sketch", "Create", "Remove", "Modify", "Pattern", "Reference", "Sheet metal", "Plastic"]
         );
         assert_eq!(
             panels(RibbonTab::Sketch),

@@ -62,7 +62,7 @@ pub fn shown(state: &AppState, item: ViewItem) -> bool {
                 || tool_wants_an_axis(state),
         ),
         ViewItem::Feature(id) => match doc.feature(id) {
-            Some(f) if matches!(f.kind, crate::document::FeatureKind::ReferencePlane(_)) => choice.unwrap_or(true),
+            Some(f) if f.kind.is_plane() => choice.unwrap_or(true),
             Some(f) if matches!(&f.kind, crate::document::FeatureKind::Scan(s) if s.fit.is_none()) => {
                 choice.unwrap_or(true)
             }
@@ -89,9 +89,7 @@ pub(crate) fn body_shown(doc: &Document) -> bool {
 }
 
 fn changes_body(f: &Feature) -> bool {
-    !f.is_sketch()
-        && !matches!(f.kind, FeatureKind::ReferencePlane(_))
-        && !matches!(&f.kind, FeatureKind::Scan(s) if s.fit.is_none())
+    !f.is_sketch() && !f.kind.is_plane() && !matches!(&f.kind, FeatureKind::Scan(s) if s.fit.is_none())
 }
 
 pub(crate) fn body_shown_at(doc: &Document, key: u32) -> bool {

@@ -101,6 +101,7 @@ pub enum AppAction {
     ManufacturingPackage,
     /// Run independent construction checks on the current part.
     CheckPart,
+    DraftCheck,
     ToggleSection,
     SetView(StandardView),
     /// Look straight at the active sketch plane, or the selected flat face or plane.
@@ -389,6 +390,8 @@ pub enum EditorParams {
     Pattern(soliddraft_model::PatternFeature),
     Mirror(soliddraft_model::MirrorFeature),
     ReferencePlane(soliddraft_model::SketchPlane),
+    Parting(soliddraft_model::plastic::PartingFeature),
+    Plastic(Box<crate::plastic::form::PlasticForm>),
     Draft(Box<DraftParams>),
     DirectFace(soliddraft_model::DirectFaceFeature),
     Shell(soliddraft_model::ShellFeature),
@@ -480,6 +483,8 @@ impl FeatureEditor {
             },
             EditorParams::Mirror(_) => format!("{edit}Mirror"),
             EditorParams::ReferencePlane(_) => format!("{edit}Reference Plane"),
+            EditorParams::Parting(_) => format!("{edit}Parting plane"),
+            EditorParams::Plastic(form) => format!("{edit}{}", form.part.kind().title()),
             EditorParams::Draft(_) => format!("{edit}Draft"),
             EditorParams::DirectFace(d) => format!("{edit}{}", d.edit.name()),
             EditorParams::Shell(_) => format!("{edit}Shell"),
@@ -629,6 +634,8 @@ impl FeatureEditor {
                 EditorParams::Pattern(p) => built(FeatureKind::Pattern(p.clone())),
                 EditorParams::Mirror(m) => built(FeatureKind::Mirror(m.clone())),
                 EditorParams::Slot(s) => built(FeatureKind::Slot(s.clone())),
+                // One previews once its start is picked.
+                EditorParams::Plastic(form) => form.feature().map_or_else(|| Ok(Preview::default()), built),
                 EditorParams::Hole(h) if h.face.is_some() => {
                     h.to_preview_model().and_then(|h| built(FeatureKind::Hole(h)))
                 }
@@ -639,6 +646,7 @@ impl FeatureEditor {
                 | EditorParams::Wrap(_)
                 | EditorParams::Hole(_)
                 | EditorParams::ReferencePlane(_)
+                | EditorParams::Parting(_)
                 | EditorParams::Draft(_)
                 | EditorParams::DirectFace(_)
                 | EditorParams::PickPlane
@@ -1435,6 +1443,7 @@ pub struct AppState {
     pub measure: crate::measure::panel::State,
     pub pmi: crate::pmi::panel::State,
     pub part_check: Option<crate::part_check::Inspection>,
+    pub draft_check: crate::plastic::check::Panel,
     pub print_check: Option<crate::print_check::Dialog>,
     pub section: crate::section::State,
     pub(crate) mass: crate::measure::mass::State,
@@ -1725,6 +1734,7 @@ impl AppState {
             measure: Default::default(),
             pmi: Default::default(),
             part_check: None,
+            draft_check: Default::default(),
             print_check: None,
             section: Default::default(),
             mass: Default::default(),

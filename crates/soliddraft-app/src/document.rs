@@ -1132,7 +1132,10 @@ impl Default for ExtrudeDraft {
 
 /// True for a feature that makes or changes a solid: not a sketch or a reference plane.
 fn makes_solid(kind: &model::FeatureKind) -> bool {
-    !matches!(kind, model::FeatureKind::Sketch(_) | model::FeatureKind::ReferencePlane(_))
+    !matches!(
+        kind,
+        model::FeatureKind::Sketch(_) | model::FeatureKind::ReferencePlane(_) | model::FeatureKind::Parting(_)
+    )
 }
 
 /// A plane's label for people.
@@ -1148,8 +1151,15 @@ pub fn plane_ref_label(plane: &model::PlaneRef) -> String {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FeatureKind {
-    Combine { operation: soliddraft_kernel_api::BooleanOp, tool: u32 },
+    Combine {
+        operation: soliddraft_kernel_api::BooleanOp,
+        tool: u32,
+    },
     ReferencePlane(model::SketchPlane),
+    /// The parting plane of a moulded part, with its draft and wall.
+    Parting(model::plastic::PartingFeature),
+    /// A rib, boss, lip or snap hook.
+    Plastic(crate::plastic::Plastic),
     Sketch(SketchFeature),
     Extrude(ExtrudeParams),
     Revolve(model::RevolveFeature),
@@ -1183,6 +1193,8 @@ impl FeatureKind {
         match self {
             FeatureKind::Combine { .. } => "Combine",
             FeatureKind::ReferencePlane(_) => "Plane",
+            FeatureKind::Parting(_) => "Parting-Plane",
+            FeatureKind::Plastic(part) => part.to_model().base_name(),
             FeatureKind::Sketch(_) => "Sketch",
             FeatureKind::Extrude(_) => "Boss-Extrude",
             FeatureKind::Revolve(r) if !r.operation.is_boss() => "Cut-Revolve",
@@ -1216,11 +1228,18 @@ impl FeatureKind {
         }
     }
 
+    /// Whether the feature is a plane others can lie on.
+    pub fn is_plane(&self) -> bool {
+        matches!(self, FeatureKind::ReferencePlane(_) | FeatureKind::Parting(_))
+    }
+
     /// The kind in lower case, for menu labels: "hole", "linear pattern".
     pub fn noun(&self) -> &'static str {
         match self {
             FeatureKind::Combine { .. } => "combine",
             FeatureKind::ReferencePlane(_) => "reference plane",
+            FeatureKind::Parting(_) => "parting plane",
+            FeatureKind::Plastic(part) => part.kind().noun(),
             FeatureKind::Sketch(_) => "sketch",
             FeatureKind::Extrude(_) => "extrude",
             FeatureKind::Revolve(_) => "revolve",
@@ -1273,6 +1292,8 @@ impl FeatureKind {
     pub(crate) fn to_model(&self) -> model::FeatureKind {
         match self {
             FeatureKind::ReferencePlane(p) => model::FeatureKind::ReferencePlane(p.clone()),
+            FeatureKind::Parting(p) => model::FeatureKind::Parting(p.clone()),
+            FeatureKind::Plastic(part) => part.to_model(),
             FeatureKind::Sketch(s) => {
                 model::FeatureKind::Sketch(model::SketchFeature { plane: s.plane.to_model(), sketch: s.sketch.clone() })
             }
@@ -1326,6 +1347,11 @@ impl FeatureKind {
     pub(crate) fn from_model(kind: &model::FeatureKind) -> Self {
         match kind {
             model::FeatureKind::ReferencePlane(p) => FeatureKind::ReferencePlane(p.clone()),
+            model::FeatureKind::Parting(p) => FeatureKind::Parting(p.clone()),
+            model::FeatureKind::Rib(r) => FeatureKind::Plastic(crate::plastic::Plastic::Rib(r.clone())),
+            model::FeatureKind::Boss(b) => FeatureKind::Plastic(crate::plastic::Plastic::Boss(b.clone())),
+            model::FeatureKind::Lip(l) => FeatureKind::Plastic(crate::plastic::Plastic::Lip(l.clone())),
+            model::FeatureKind::Snap(s) => FeatureKind::Plastic(crate::plastic::Plastic::Snap(s.clone())),
             model::FeatureKind::Sketch(s) => {
                 let plane = match &s.plane {
                     model::SketchPlane::Feature { feature, offset } => {
@@ -1664,6 +1690,8 @@ impl Feature {
                 format!("{} with Body {}", crate::multibody::operation_name(*operation), tool + 1)
             }
             FeatureKind::ReferencePlane(p) => format!("offset {} mm", fmt_mm(p.offset())),
+            FeatureKind::Parting(p) => crate::plastic::parting_summary(p),
+            FeatureKind::Plastic(part) => part.summary(),
             FeatureKind::Sketch(s) => {
                 let n = s.sketch.drawn().count();
                 match s.sketch.status {
@@ -2854,7 +2882,7 @@ impl Document {
             .iter()
             .rev()
             .find(|feature| {
-                !matches!(feature.kind, model::FeatureKind::Sketch(_) | model::FeatureKind::ReferencePlane(_))
+                makes_solid(&feature.kind)
                     && self.model.body_after(feature.id) == Some(body)
                     && self.model.status(feature.id) == Some(&model::FeatureStatus::Ok)
             })
@@ -4191,9 +4219,9 @@ impl Document {
                 edits
             }
             Command::EditFeature { id, kind } => {
-                if let FeatureKind::ReferencePlane(source) = &kind {
+                if matches!(kind, FeatureKind::ReferencePlane(_) | FeatureKind::Parting(_)) {
                     let target = self.index_of(id).ok_or("no such reference plane")?;
-                    let reads = model::FeatureKind::ReferencePlane(source.clone()).dependencies();
+                    let reads = kind.to_model().dependencies();
                     if reads.iter().any(|id| self.model.index_of(*id).is_some_and(|i| i >= target)) {
                         return Err("Choose a source above this plane in the feature tree".into());
                     }
@@ -4282,7 +4310,31 @@ impl Document {
                 let f = self.model.feature(model_id(id)).ok_or("no such feature")?;
                 let mut kind = f.kind.clone();
                 match (&mut kind, replacement) {
-                    (model::FeatureKind::ReferencePlane(p), EntityRef::Plane { mut plane, .. }) if index == 0 => {
+                    (
+                        kind @ (model::FeatureKind::Rib(_)
+                        | model::FeatureKind::Boss(_)
+                        | model::FeatureKind::Lip(_)
+                        | model::FeatureKind::Snap(_)),
+                        replacement,
+                    ) => {
+                        let mut part = crate::plastic::Plastic::of(kind).ok_or("no such reference")?;
+                        match replacement {
+                            EntityRef::Face(face) if index == 0 => part.set_face(face),
+                            EntityRef::Plane { plane: model::SketchPlane::Feature { feature, .. }, .. }
+                                if index == 1
+                                    && self.model.parting().is_some_and(|(parting, _)| parting == feature) =>
+                            {
+                                part.set_parting(feature)
+                            }
+                            _ => return Err("Choose the part's parting plane".into()),
+                        }
+                        *kind = part.to_model();
+                    }
+                    (
+                        model::FeatureKind::ReferencePlane(p)
+                        | model::FeatureKind::Parting(model::plastic::PartingFeature { plane: p, .. }),
+                        EntityRef::Plane { mut plane, .. },
+                    ) if index == 0 => {
                         match &mut plane {
                             model::SketchPlane::Datum { offset, .. }
                             | model::SketchPlane::Feature { offset, .. }
@@ -4292,7 +4344,11 @@ impl Document {
                         }
                         *p = plane;
                     }
-                    (model::FeatureKind::ReferencePlane(p), EntityRef::Face(face)) if index == 0 => {
+                    (
+                        model::FeatureKind::ReferencePlane(p)
+                        | model::FeatureKind::Parting(model::plastic::PartingFeature { plane: p, .. }),
+                        EntityRef::Face(face),
+                    ) if index == 0 => {
                         *p = model::SketchPlane::FaceOffset { face, offset: p.offset() };
                     }
                     (model::FeatureKind::Sketch(s), EntityRef::Plane { mut plane, .. }) if index == 0 => {
@@ -6376,9 +6432,7 @@ impl Document {
     pub fn plane_item(&self, selection: Selection) -> Option<ViewItem> {
         match selection {
             Selection::Reference(Reference::Plane(plane)) => Some(ViewItem::Plane(plane)),
-            Selection::Feature(id) if matches!(self.feature(id)?.kind, FeatureKind::ReferencePlane(_)) => {
-                Some(ViewItem::Feature(id))
-            }
+            Selection::Feature(id) if self.feature(id)?.kind.is_plane() => Some(ViewItem::Feature(id)),
             _ => None,
         }
     }
@@ -6472,6 +6526,20 @@ impl Document {
     }
 
     /// The pick id of a selected face, for the shader's highlight.
+    /// What a pick id of the display stands for.
+    pub fn pick_entry(&self, pick: u32) -> Option<PickEntry> {
+        let picks = self.provisional.as_ref().map_or(self.picks.as_slice(), |view| view.display.picks());
+        picks.get((pick as usize).wrapping_sub(1)).copied()
+    }
+
+    /// The middle of a flat face in its own sketch frame.
+    pub fn face_centre(&self, face: FaceId) -> Option<crate::sketch::P2> {
+        let plane = self.face_plane(face)?;
+        let find = |(_, body)| self.kernel().topology(body).ok()?.face(face).map(|f| f.centroid);
+        let d = self.model.live_bodies().into_iter().find_map(find)? - plane.origin;
+        Some(crate::sketch::P2::new(d.dot(plane.x_dir), d.dot(plane.y_dir())))
+    }
+
     pub fn pick_of_face(&self, face: FaceId) -> Option<u32> {
         let picks = self.provisional.as_ref().map_or(self.picks.as_slice(), |view| view.display.picks());
         picks.iter().position(|p| matches!(p, PickEntry::Face(_, f) if *f == face)).map(|i| i as u32 + 1)
@@ -6582,7 +6650,14 @@ impl Document {
                         details.push(("Operation".into(), crate::multibody::operation_name(*operation).into()));
                         details.push(("Tool body".into(), format!("Body {}", tool + 1)));
                     }
-                    FeatureKind::ReferencePlane(p) => {
+                    FeatureKind::Plastic(part) => {
+                        details.push(("Size".to_owned(), f.summary()));
+                        if let crate::plastic::Plastic::Snap(snap) = part {
+                            details.push(("Stretch".to_owned(), format!("{:.1}%", snap.strain_percent())));
+                        }
+                    }
+                    FeatureKind::ReferencePlane(p)
+                    | FeatureKind::Parting(model::plastic::PartingFeature { plane: p, .. }) => {
                         let source = match p {
                             model::SketchPlane::Datum { datum, .. } => self.model().datum_name(*datum).to_owned(),
                             model::SketchPlane::Feature { feature, .. } => self
@@ -6596,6 +6671,10 @@ impl Document {
                         };
                         details.push(("Source".into(), source));
                         details.push(("Offset".into(), format!("{} mm", fmt_mm(p.offset()))));
+                        if let FeatureKind::Parting(p) = &f.kind {
+                            details.push(("Draft".into(), format!("{}°", fmt_mm(p.draft_deg))));
+                            details.push(("Wall".into(), format!("{} mm", fmt_mm(p.wall))));
+                        }
                     }
                     FeatureKind::Sketch(s) => {
                         details.push((
@@ -7157,7 +7236,8 @@ fn view_status(
                         }
                         (
                             model::ReferenceSlot::SketchPlane | model::ReferenceSlot::Plane,
-                            model::FeatureKind::ReferencePlane(source),
+                            model::FeatureKind::ReferencePlane(source)
+                            | model::FeatureKind::Parting(model::plastic::PartingFeature { plane: source, .. }),
                         ) => {
                             let label = match source {
                                 model::SketchPlane::Feature { feature, .. } => {
@@ -7181,6 +7261,16 @@ fn view_status(
                         (model::ReferenceSlot::Plane, model::FeatureKind::Slot(s)) => {
                             (0, RefKind::Plane, plane_ref_label(&s.plane))
                         }
+                        (
+                            slot @ (model::ReferenceSlot::Start | model::ReferenceSlot::Plane),
+                            kind @ (model::FeatureKind::Rib(_)
+                            | model::FeatureKind::Boss(_)
+                            | model::FeatureKind::Lip(_)
+                            | model::FeatureKind::Snap(_)),
+                        ) => match crate::plastic::Plastic::of(kind).as_ref().and_then(crate::plastic::Plastic::face) {
+                            Some(face) if slot == model::ReferenceSlot::Start => (0, RefKind::Face, face.label.clone()),
+                            _ => (1, RefKind::Plane, "Parting plane".into()),
+                        },
                         (model::ReferenceSlot::Limit, model::FeatureKind::Extrude(e)) => {
                             let label = match &e.end {
                                 model::EndCondition::UpToFace { face } => face.label.clone(),

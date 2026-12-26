@@ -17,6 +17,9 @@
 // Standard parts: a screw made from the form and made longer, and a splined shaft and its hub
 // placed in an assembly from the same form.
 //
+// Plastic parts: the agreed housing, whose draft the visitor makes 2 degrees in the values
+// table, and the Draft check window on it.
+//
 // The report of the last run comes from the read-only `shown_script` export.
 
 import fs from 'node:fs';
@@ -196,6 +199,30 @@ async function standardParts(v) {
   await v.settle(1500);
 }
 
+// The agreed housing made by its script, then with 2 degrees of draft, and its faces checked
+// at that and at more. The numbers are the desktop's (crates/soliddraft-app/tests/plastic.rs).
+async function mouldedHousing(v) {
+  const made = await run(v, 'moulded-housing.ts');
+  same(made.volume_mm3, 27591.71, 'the moulded housing');
+  same(made.printed, ['26 of 26 sloped faces have 1 degrees'], 'its draft');
+  await v.shot('moulded-housing');
+  await v.command('Parameters');
+  await v.click(await v.control('Expand'));
+  await size(v, 'draft', '2');
+  await script(v, 'the housing with 2 degrees', text => text.includes('size("draft", 2'));
+  await v.click(await v.control('Back to dock'));
+  same((await run(v, 'measure.ts')).volume_mm3, 27029.56, 'the housing with 2 degrees');
+  await v.command('Draft check');
+  await v.settle(1500);
+  const shown = async () => JSON.parse(await v.eval('window.wasmBindings.shown_draft_check()') || '{}');
+  same(await shown(), { angle: 2, listed: 0, sloped: 26 }, 'the check at the part\'s draft');
+  await v.shot('draft-check');
+  await v.command('Draft check');
+  await v.load();
+  await v.click(NEW_PART);
+  await v.settle(1500);
+}
+
 async function main() {
   browser = await new CanvasBrowser({
     chrome, profile, size: { width: 1400, height: 813 }, url, out, downloads, extra,
@@ -243,6 +270,7 @@ async function main() {
 
   await inStep(v);
   await standardParts(v);
+  await mouldedHousing(v);
 
   same((await run(v, 'c4-plate.ts')).volume_mm3, 80360.28, 'the plate');
   const save = label => v.download(label, () => v.key('s', 'KeyS', 83, 2, 's'));

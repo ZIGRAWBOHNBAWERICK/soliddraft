@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use soliddraft_kernel_api::{Grade, HoleDepth, HoleHead, PointGrade, RadialGrade};
 use soliddraft_sketch::ConstraintKind;
 
+use crate::plastic::RibThickness;
 use crate::values::Input;
 use crate::{BuiltinShape, EndCondition, Feature, FeatureKind, PatternSpec, ProfileSource, SketchPlane};
 
@@ -81,8 +82,32 @@ pub enum Parameter {
     Period,
     /// A sheet's K factor.
     KFactor,
-    /// An edge flange's length.
+    /// An edge flange's length, or a snap hook's to its catch.
     Length,
+    /// An extrusion's taper.
+    Taper,
+    /// The draft of a parting plane, or a plastic feature's own.
+    Draft,
+    /// A moulded part's wall.
+    Wall,
+    /// A parting plane's turn about its horizontal axis.
+    TiltX,
+    /// A parting plane's turn about its vertical axis.
+    TiltY,
+    /// A rib's thickness as a percentage of the wall.
+    WallShare,
+    /// The diameter of a boss's hole.
+    HoleDiameter,
+    /// The depth of a boss's hole.
+    HoleDepth,
+    /// A lip's distance from the outline.
+    Inset,
+    /// The gap a lip, groove or window leaves.
+    Clearance,
+    /// How far a snap hook's catch stands out.
+    Catch,
+    /// The slope of a snap hook's lead-in.
+    LeadIn,
 }
 
 impl Parameter {
@@ -123,6 +148,18 @@ impl Parameter {
             Parameter::Period => "Period",
             Parameter::KFactor => "KFactor",
             Parameter::Length => "Length",
+            Parameter::Taper => "Taper",
+            Parameter::Draft => "Draft",
+            Parameter::Wall => "Wall",
+            Parameter::TiltX => "TiltX",
+            Parameter::TiltY => "TiltY",
+            Parameter::WallShare => "WallShare",
+            Parameter::HoleDiameter => "HoleDiameter",
+            Parameter::HoleDepth => "HoleDepth",
+            Parameter::Inset => "Inset",
+            Parameter::Clearance => "Clearance",
+            Parameter::Catch => "Catch",
+            Parameter::LeadIn => "LeadIn",
         }
     }
 
@@ -231,6 +268,53 @@ pub fn parameters(feature: &Feature) -> Vec<Param> {
                     value: depth,
                 });
             }
+            if let Some(taper) = e.options.taper {
+                out.push(param(Parameter::Taper, Unit::Angle, taper));
+            }
+        }
+        FeatureKind::Parting(p) => {
+            if !matches!(p.plane, SketchPlane::Face { .. }) {
+                out.push(param(Parameter::Offset, Unit::Length, p.plane.offset()));
+            }
+            out.push(param(Parameter::TiltX, Unit::Angle, p.tilt_x_deg));
+            out.push(param(Parameter::TiltY, Unit::Angle, p.tilt_y_deg));
+            out.push(param(Parameter::Draft, Unit::Angle, p.draft_deg));
+            out.push(param(Parameter::Wall, Unit::Length, p.wall));
+        }
+        FeatureKind::Rib(r) => {
+            out.push(param(Parameter::Height, Unit::Length, r.height));
+            match r.thickness {
+                RibThickness::Wall { percent } => out.push(param(Parameter::WallShare, Unit::Number, percent)),
+                RibThickness::Length { thickness } => {
+                    out.push(param(Parameter::Thickness, Unit::Length, thickness));
+                }
+            }
+            out.extend(r.draft_deg.map(|draft| param(Parameter::Draft, Unit::Angle, draft)));
+        }
+        FeatureKind::Boss(b) => {
+            out.push(param(Parameter::Diameter, Unit::Length, b.diameter));
+            out.push(param(Parameter::Height, Unit::Length, b.height));
+            if let Some(hole) = b.hole {
+                out.push(param(Parameter::HoleDiameter, Unit::Length, hole.diameter));
+                out.push(param(Parameter::HoleDepth, Unit::Length, hole.depth));
+            }
+            out.extend(b.draft_deg.map(|draft| param(Parameter::Draft, Unit::Angle, draft)));
+        }
+        FeatureKind::Lip(l) => {
+            out.push(param(Parameter::Width, Unit::Length, l.width));
+            out.push(param(Parameter::Height, Unit::Length, l.height));
+            out.extend(l.inset.map(|inset| param(Parameter::Inset, Unit::Length, inset)));
+            out.push(param(Parameter::Clearance, Unit::Length, l.clearance));
+            out.extend(l.draft_deg.map(|draft| param(Parameter::Draft, Unit::Angle, draft)));
+        }
+        FeatureKind::Snap(s) => {
+            out.push(param(Parameter::Width, Unit::Length, s.width));
+            out.push(param(Parameter::Thickness, Unit::Length, s.thickness));
+            out.push(param(Parameter::Length, Unit::Length, s.length));
+            out.push(param(Parameter::Catch, Unit::Length, s.catch));
+            out.push(param(Parameter::LeadIn, Unit::Angle, s.lead_deg));
+            out.push(param(Parameter::Clearance, Unit::Length, s.clearance));
+            out.extend(s.draft_deg.map(|draft| param(Parameter::Draft, Unit::Angle, draft)));
         }
         FeatureKind::Revolve(r) => out.push(param(Parameter::Angle, Unit::Angle, r.angle_deg)),
         FeatureKind::Fillet(b) => out.push(param(Parameter::Radius, Unit::Length, b.size)),
@@ -429,6 +513,55 @@ fn write_parameter(
                 _ => return missing(),
             }
         }
+        (FeatureKind::Extrude(e), Parameter::Taper) if e.options.taper.is_some() => {
+            if !(value.is_finite() && value.abs() < 90.0) {
+                return Err("a taper must be between -90 and 90 degrees".into());
+            }
+            e.options.taper = Some(value);
+        }
+        (FeatureKind::Parting(p), Parameter::Offset) => match &mut p.plane {
+            SketchPlane::Feature { offset, .. }
+            | SketchPlane::Datum { offset, .. }
+            | SketchPlane::FaceOffset { offset, .. } => *offset = value,
+            SketchPlane::Face { .. } | SketchPlane::Context { .. } => return missing(),
+        },
+        (FeatureKind::Parting(p), Parameter::TiltX) => p.tilt_x_deg = value,
+        (FeatureKind::Parting(p), Parameter::TiltY) => p.tilt_y_deg = value,
+        (FeatureKind::Parting(p), Parameter::Draft) => p.draft_deg = value,
+        (FeatureKind::Parting(p), Parameter::Wall) => p.wall = positive("wall")?,
+        (FeatureKind::Rib(r), Parameter::Height) => r.height = positive("height")?,
+        (FeatureKind::Rib(r), Parameter::WallShare) => match &mut r.thickness {
+            RibThickness::Wall { percent } => *percent = positive("share of the wall")?,
+            RibThickness::Length { .. } => return missing(),
+        },
+        (FeatureKind::Rib(r), Parameter::Thickness) => match &mut r.thickness {
+            RibThickness::Length { thickness } => *thickness = positive("thickness")?,
+            RibThickness::Wall { .. } => return missing(),
+        },
+        (FeatureKind::Rib(r), Parameter::Draft) if r.draft_deg.is_some() => r.draft_deg = Some(value),
+        (FeatureKind::Boss(b), Parameter::Diameter) => b.diameter = positive("diameter")?,
+        (FeatureKind::Boss(b), Parameter::Height) => b.height = positive("height")?,
+        (FeatureKind::Boss(b), Parameter::HoleDiameter | Parameter::HoleDepth) => {
+            let Some(hole) = &mut b.hole else { return missing() };
+            if parameter == Parameter::HoleDiameter {
+                hole.diameter = positive("hole's diameter")?;
+            } else {
+                hole.depth = positive("hole's depth")?;
+            }
+        }
+        (FeatureKind::Boss(b), Parameter::Draft) if b.draft_deg.is_some() => b.draft_deg = Some(value),
+        (FeatureKind::Lip(l), Parameter::Width) => l.width = positive("width")?,
+        (FeatureKind::Lip(l), Parameter::Height) => l.height = positive("height")?,
+        (FeatureKind::Lip(l), Parameter::Inset) if l.inset.is_some() => l.inset = Some(value),
+        (FeatureKind::Lip(l), Parameter::Clearance) => l.clearance = value,
+        (FeatureKind::Lip(l), Parameter::Draft) if l.draft_deg.is_some() => l.draft_deg = Some(value),
+        (FeatureKind::Snap(s), Parameter::Width) => s.width = positive("width")?,
+        (FeatureKind::Snap(s), Parameter::Thickness) => s.thickness = positive("thickness")?,
+        (FeatureKind::Snap(s), Parameter::Length) => s.length = positive("length")?,
+        (FeatureKind::Snap(s), Parameter::Catch) => s.catch = positive("catch")?,
+        (FeatureKind::Snap(s), Parameter::LeadIn) => s.lead_deg = value,
+        (FeatureKind::Snap(s), Parameter::Clearance) => s.clearance = value,
+        (FeatureKind::Snap(s), Parameter::Draft) if s.draft_deg.is_some() => s.draft_deg = Some(value),
         (FeatureKind::Revolve(r), Parameter::Angle) => {
             if !(value > 0.0 && value <= 360.0) {
                 return Err("a revolve's angle must be more than 0 and at most 360 degrees".into());

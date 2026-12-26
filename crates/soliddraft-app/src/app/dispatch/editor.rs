@@ -51,6 +51,10 @@ impl SolidDraftApp {
                     FeatureKind::Thread(t) => EditorParams::Thread(ThreadForm::of(&self.state.doc, t)),
                     FeatureKind::Pattern(p) => EditorParams::Pattern(p.clone()),
                     FeatureKind::ReferencePlane(p) => EditorParams::ReferencePlane(p.clone()),
+                    FeatureKind::Parting(p) => EditorParams::Parting(p.clone()),
+                    FeatureKind::Plastic(part) => {
+                        EditorParams::Plastic(Box::new(crate::plastic::form::PlasticForm::of(part)))
+                    }
                     FeatureKind::Mirror(m) => EditorParams::Mirror(m.clone()),
                     FeatureKind::Slot(s) => EditorParams::Slot(s.clone()),
                     FeatureKind::Shell(s) => EditorParams::Shell(s.clone()),
@@ -197,6 +201,20 @@ impl SolidDraftApp {
                         Some(id) => Command::EditFeature { id, kind: FeatureKind::ReferencePlane(p) },
                         None => Command::AddFeature(FeatureKind::ReferencePlane(p)),
                     },
+                    (target, EditorParams::Parting(p)) => match target {
+                        Some(id) => Command::EditFeature { id, kind: FeatureKind::Parting(p) },
+                        None => Command::AddFeature(FeatureKind::Parting(p)),
+                    },
+                    (target, EditorParams::Plastic(form)) => {
+                        let Some(kind) = form.feature() else {
+                            self.refuse(reopen, form.prompt().into());
+                            return;
+                        };
+                        match target {
+                            Some(id) => Command::EditFeature { id, kind },
+                            None => Command::AddFeature(kind),
+                        }
+                    }
                     (target, EditorParams::Mirror(m)) => match target {
                         Some(id) => Command::EditFeature { id, kind: FeatureKind::Mirror(m) },
                         None => Command::AddFeature(FeatureKind::Mirror(m)),

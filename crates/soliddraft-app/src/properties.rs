@@ -990,6 +990,8 @@ fn selection(ui: &mut egui::Ui, state: &mut AppState) {
     let feature = feature.as_ref();
     let icon = match (sel, feature.map(|f| &f.kind)) {
         (Selection::Feature(_), Some(crate::document::FeatureKind::ReferencePlane(_))) => Icon::Plane,
+        (Selection::Feature(_), Some(crate::document::FeatureKind::Parting(_))) => Icon::PartingPlane,
+        (Selection::Feature(_), Some(crate::document::FeatureKind::Plastic(part))) => part.kind().icon(),
         (Selection::Feature(_), Some(crate::document::FeatureKind::Sketch(_))) => Icon::Sketch,
         (Selection::Feature(_), Some(crate::document::FeatureKind::Cut(_))) => Icon::Cut,
         (Selection::Feature(_), Some(crate::document::FeatureKind::Fillet(_))) => Icon::Fillet,

@@ -1167,6 +1167,21 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     s.call("combine", json!({"body":"Boss-Extrude1","with":"Boss-Extrude2","operation":"join"}));
     assert_eq!(s.state.doc.model().live_bodies().len(), 1);
 
+    // A moulded plate with one of each plastic feature.
+    s.call("new_part", json!({}));
+    s.call("parting_plane", json!({"plane":"top"}));
+    let plate = json!({"shape":"rectangle","center":[0,0,0],"width":60,"height":40});
+    s.call("sketch", json!({"plane":"Parting-Plane1","shapes":[plate]}));
+    s.call("extrude", json!({"sketch":"Sketch1","depth":2,"flip":true,"taper":1}));
+    let top = "Boss-Extrude1 · Start cap";
+    s.call("lip", json!({"start":top,"width":1,"height":1.5}));
+    s.call("boss", json!({"start":top,"points":[[10,0]],"diameter":6,"height":8}));
+    s.call("rib", json!({"start":top,"from":[-20,0],"to":[-5,0],"height":5}));
+    let place = json!({"point":[0,10],"angle":90});
+    s.call("snap_hook", json!({"start":top,"places":[place],"width":5,"thickness":1.2,"length":8,"catch":0.6}));
+    let check = s.call("draft_check", json!({}));
+    assert_eq!(check["listed"].as_array().map(Vec::len), Some(1), "{check}");
+
     s.call("new_part", json!({}));
     let plate = json!({"shape":"rectangle","center":[25,20,0],"width":50,"height":40});
     s.call("sketch", json!({"plane":"top","shapes":[plate]}));

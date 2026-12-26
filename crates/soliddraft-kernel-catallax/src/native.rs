@@ -352,6 +352,43 @@ impl FaceFrame {
     }
 }
 
+/// The exact pose of a sketch on a planar face, `offset` along its outward normal, as a
+/// recipe states it. None when the face has no rational frame, or when `plane` is not that
+/// face's sketch frame.
+pub(super) fn face_pose(
+    face: &FacePlane,
+    offset: f64,
+    plane: &soliddraft_kernel_api::Plane,
+) -> KernelResult<Option<serde_json::Value>> {
+    let (normal, point, same_sense) = face;
+    let Some(frame) = FaceFrame::on(normal, point, *same_sense) else { return Ok(None) };
+    let near = |v: &Exact, wanted: Vec3| {
+        let [x, y, z] = v.each_ref().map(Rational::to_f64_nearest);
+        Vec3::new(x, y, z).distance(wanted) <= 1e-9
+    };
+    if !near(&frame.x, plane.x_dir) || !near(&frame.normal, plane.normal) {
+        return Ok(None);
+    }
+    let offset = number(offset, "sketch offset")?.value().clone();
+    let origin = plus(&frame.origin, &times(&frame.normal, &offset));
+    if !near(&origin, plane.origin) {
+        return Ok(None);
+    }
+    let ([a, d, g], [b, e, h], [c, f, i]) = (&frame.x, &frame.y, &frame.normal);
+    // The quaternion of the frame's rotation, scaled by four times its largest part, which
+    // keeps every part rational. A pose takes a quaternion of any length.
+    let one = Rational::one();
+    let candidates = [
+        [&(&(&one + a) + e) + i, h - f, c - g, d - b],
+        [h - f, &(&(&one + a) - e) - i, b + d, c + g],
+        [c - g, b + d, &(&(&one - a) + e) - i, f + h],
+        [d - b, c + g, f + h, &(&(&one - a) - e) + i],
+    ];
+    let largest = (0..4).max_by(|&j, &k| candidates[j][j].cmp(&candidates[k][k])).expect("four candidates");
+    let text = |values: &[Rational]| values.iter().map(Rational::to_string).collect::<Vec<_>>();
+    Ok(Some(serde_json::json!({ "rotation": text(&candidates[largest]), "translation": text(&origin) })))
+}
+
 /// A hole's centre and direction. One authored on a face is built from the local point and
 /// the face's exact frame, so literal inputs stay exact and the centre lies on the plane. A face
 /// at any other angle has no exact axes to measure along, but its normal is exact still: the

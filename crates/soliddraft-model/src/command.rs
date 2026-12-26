@@ -461,7 +461,7 @@ impl Document {
             }
         }
         if self.features.iter().any(|f| {
-            matches!(f.kind, FeatureKind::ReferencePlane(_))
+            matches!(f.kind, FeatureKind::ReferencePlane(_) | FeatureKind::Parting(_))
                 && f.name.trim().to_ascii_lowercase().trim_end_matches(" plane") == key
         }) {
             return Err(CommandError::Invalid(format!("another plane is already named {name}")));
@@ -777,19 +777,30 @@ impl Document {
         Ok(())
     }
 
-    /// Checks that the part has one set of sheet settings at most.
-    pub(crate) fn check_one_sheet(features: &[Feature]) -> Result<(), CommandError> {
+    /// Checks that the part has one set of sheet settings and one parting plane at most.
+    pub(crate) fn check_one_of_each(features: &[Feature]) -> Result<(), CommandError> {
         if features.iter().filter(|f| matches!(f.kind, FeatureKind::BaseFlange(_))).count() > 1 {
             return Err(CommandError::Invalid(
                 "This part already has a base flange, which sets the sheet for the whole part. Add edge flanges to it."
                     .into(),
             ));
         }
+        if features.iter().filter(|f| matches!(f.kind, FeatureKind::Parting(_))).count() > 1 {
+            return Err(CommandError::Invalid(
+                "This part already has a parting plane, which sets the draft for the whole part. Edit that one.".into(),
+            ));
+        }
         Ok(())
     }
 
     pub(crate) fn check_kind(kind: &FeatureKind) -> Result<(), CommandError> {
+        let sound = |problem: Option<String>| problem.map_or(Ok(()), |p| Err(CommandError::Invalid(p)));
         match kind {
+            FeatureKind::Parting(p) => sound(p.problem()),
+            FeatureKind::Rib(r) => sound(r.problem()),
+            FeatureKind::Boss(b) => sound(b.problem()),
+            FeatureKind::Lip(l) => sound(l.problem()),
+            FeatureKind::Snap(s) => sound(s.problem()),
             FeatureKind::BaseFlange(b) => b.problem().map_or(Ok(()), |p| Err(CommandError::Invalid(p))),
             FeatureKind::EdgeFlange(e) => e.problem().map_or(Ok(()), |p| Err(CommandError::Invalid(p))),
             FeatureKind::ReferencePlane(crate::SketchPlane::Context { .. }) => Err(CommandError::Invalid(
@@ -960,12 +971,29 @@ impl Document {
         next.insert(position, feature.clone());
         Self::check_order(&next)?;
         Self::check_field_last(&next)?;
-        Self::check_one_sheet(&next)?;
+        Self::check_one_of_each(&next)?;
         self.next_id = self.next_id.max(feature.id.0 + 1);
         self.next_body = self.next_body.max(feature.body.saturating_add(1));
         self.features = next;
         self.touch(position);
         Ok(())
+    }
+
+    /// The features once the one at `i` was edited, with every input a formula drives following
+    /// what it reads now. An edit of a driven input itself is refused: its formula would put
+    /// the number back.
+    fn follow_drivers(&self, edited: &[Feature], i: usize) -> Result<Vec<Feature>, CommandError> {
+        let resolved = self.values().clone().validate(edited).map_err(CommandError::Invalid)?;
+        let stored = |features: &[Feature], input| crate::params::read(features, input).map(|(value, _)| value);
+        let overruled = self.values().drivers().any(|(input, _)| {
+            input.feature() == edited[i].id
+                && stored(edited, input) != stored(&self.features, input)
+                && stored(edited, input) != stored(&resolved, input)
+        });
+        if overruled {
+            return Err(CommandError::Invalid("edit the driving value instead of its driven input".into()));
+        }
+        Ok(resolved)
     }
 
     fn check_drivers(&self, features: &[Feature]) -> Result<(), CommandError> {
@@ -1120,10 +1148,15 @@ impl Document {
         if let Some((values, configurations)) = forgot.clone() {
             (self.values, self.configurations) = (values, configurations);
         }
-        if let Err(error) = self.check_drivers(&next) {
-            (self.values, self.configurations) = before;
-            return Err(error);
-        }
+        // Restoring the old definition puts back what follows from it the same way.
+        let next = match self.follow_drivers(&next, i) {
+            Ok(next) => next,
+            Err(error) => {
+                (self.values, self.configurations) = before;
+                return Err(error);
+            }
+        };
+        let first = next.iter().zip(&self.features).position(|(new, old)| new.kind != old.kind).unwrap_or(i);
         let label = format!("edit {}", next[i].name);
         // Letting go of a value's drive is undone with the values; a configured part's
         // undo restores them with its configurations.
@@ -1133,7 +1166,7 @@ impl Document {
             Command::RestoreFeatureKind { id, kind: old }
         };
         self.features = next;
-        self.touch(i);
+        self.touch(first.min(i));
         Ok(Applied {
             inverse,
             redo: if restoring { Command::RestoreFeatureKind { id, kind } } else { Command::EditFeature { id, kind } },
@@ -1237,11 +1270,12 @@ impl Document {
                 let kind = FeatureKind::Sketch(sketch);
                 let mut next = self.features.clone();
                 next[i].kind = kind.clone();
-                self.check_drivers(&next)?;
+                let next = self.follow_drivers(&next, i)?;
+                let first = next.iter().zip(&self.features).position(|(new, old)| new.kind != old.kind).unwrap_or(i);
                 let label = format!("set {} {constraint} to {value}", self.features[i].name);
-                self.features[i].kind = kind.clone();
+                self.features = next;
                 self.last_solve = Some(status);
-                self.touch(i);
+                self.touch(first.min(i));
                 Ok(Applied {
                     inverse: Command::RestoreFeatureKind { id, kind: old },
                     redo: Command::EditFeature { id, kind },
@@ -1254,7 +1288,7 @@ impl Document {
                     return Err(CommandError::Invalid("a feature name cannot be empty".into()));
                 }
                 let i = self.index(id)?;
-                if matches!(self.features[i].kind, FeatureKind::ReferencePlane(_)) {
+                if matches!(self.features[i].kind, FeatureKind::ReferencePlane(_) | FeatureKind::Parting(_)) {
                     let key = name.trim().to_ascii_lowercase();
                     let key = key.trim_end_matches(" plane");
                     if [DatumPlane::Top, DatumPlane::Front, DatumPlane::Right].into_iter().any(|d| {

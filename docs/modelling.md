@@ -262,6 +262,11 @@ arc traversed against its own direction, such as a concave bite out of an edge, 
 | Hole | a planar face by persistent name, centres in the face's sketch frame, diameter, blind depth or through, flat or drill-point tip, counterbore or countersink, stages at either end, and a cosmetic thread |
 | Thread | the round edge of a shaft by persistent name, and the same cosmetic thread as a hole |
 | Slot | a reference plane or planar face, the centres of the run's two ends in its sketch frame, a width, a flat, rounded-U or half-round floor, round or square ends, and a blind depth or through |
+| Parting plane | an origin plane, reference plane or planar face with an offset, two tilts, the part's draft and its wall |
+| Rib | the parting plane, a planar face or the parting plane to stand on, a line's two ends in its sketch frame, a height, a thickness or a share of the wall, how it ends, and its own draft or none |
+| Boss | the same start, centres in its sketch frame, a diameter, a height, a hole's diameter and depth, and its own draft or none |
+| Lip | a planar face, an inset or none, a width, a height, a clearance, lip or groove, and its own draft or none |
+| Snap hook | the same start as a rib, places with a direction each, a width, a thickness, a length, a catch, a lead-in slope, a clearance, hooks or windows, and its own draft or none |
 | Base flange | a sketch, a thickness, an inside radius, a K factor or bend table, a width for an open sketch, and a side |
 | Edge flange | an edge by persistent name, a length, an angle, an offset and width along the edge, a setback, a relief and a direction |
 | Linear and circular pattern | a direction and spacing, or an axis and angle, and the number of copies; a linear pattern can add a second direction and leave copies out; copies the body and unites the copies with it |
@@ -445,6 +450,50 @@ flange from an edge that runs at an angle to the model's axes, or from a tilted 
 the sheet. An open chain can still have bends at any angle.
 
 Parts with flanges save as `soliddraft-part/13`.
+
+### Plastic parts
+
+A moulded part has one parting plane, where the halves of its mould meet. It is a plane in
+the tree, so sketches can lie on it, and it holds two numbers for the whole part: the draft
+and the wall. A new one lies on the Top plane with 1° and 2 mm. It can sit on any reference
+plane or flat face, at an offset, and tilt about both of its axes. Its normal is the pull,
+the way the mould opens.
+
+The Plastic group on the Solid tab has Parting plane, Rib, Boss, Lip and Snap hook. Where the
+window has no room for every tool, this group and Sheet metal fold into a menu each first. Each of
+the last four stands on the parting plane or on a flat face square to the pull, rises away
+from the material and narrows by the draft. Click the face, and for a rib, boss or hook
+click it again to place the end of the rib or one more of the others. A face at another
+angle to the pull says Coming soon.
+
+| Feature | Sizes |
+|---|---|
+| Rib | A centre line, a height, and a thickness at the foot: 60% of the wall, another share, or its own millimetres. It runs on into the first wall each way, or stops as drawn. |
+| Boss | Centres, a diameter at the foot and a height, with or without a hole. The hole's diameter is at the boss's top, and it can go deeper than the boss. |
+| Lip | A width and a height. It follows the outline of the face it stands on, inside it by the wall and the clearance, or by an inset of its own. As a groove it is cut, wider and deeper by the clearance. Outlines of lines and circular arcs only. |
+| Snap hook | Places with the way each catch points, a width, a thickness, a length to the catch, how far the catch stands out, and the slope that bends the hook on the way in. As windows it cuts the openings for those hooks through the other part's wall. |
+
+A size is measured where the feature starts. Each feature takes the part's draft unless it
+sets its own, so one edit of the parting plane changes them all. An extrusion's taper is a
+value like any other: set it to `=PartingPlane1.Draft` in the values table and the wall
+follows too. Nothing tilts the faces of a finished body; a wall is made at its slope.
+
+Snap hook shows how far the plastic stretches at the foot as the hook snaps in, for a beam
+of constant section: 1.5 × thickness × catch / length². Compare it with what the plastic
+allows, which differs from one to another.
+
+In scripts and over MCP the commands are `parting_plane`, `rib`, `boss`, `lip` and
+`snap_hook`. The last four take `feature` to change a saved one, and `start`, a face's name
+or `parting`. `crates/soliddraft-app/tests/scripts/moulded-housing.ts` makes a housing.
+
+**Draft check** (Inspect, Surface quality) colours the part's faces and lists those that lean
+from the pull by less than the part's draft, or than another angle you type. A face at the
+angle passes. The angle is read from each face's own surface; a spline face or an
+approximate body is read from its display and says "about". The catches of snap hooks are
+always listed, since the mould needs a slide or a window to form one, in mirrored and
+patterned copies too. The check does not look for other places the mould cannot reach. Over
+MCP and in scripts it is `draft_check`. The assistant asks `measure_entity` for `draft` of
+`part` or of one face.
 
 ### Threaded holes
 
@@ -816,6 +865,7 @@ part, including features that are suppressed or below the rollback bar.
 | `soliddraft-part/17` | Every part with an imported body or a fitted scan. What a reader made of the file, and the names of the file's faces by their numbers in it, are in `readings.json` and not in the feature ([opening a saved import](exchange.md#opening-a-saved-import)). |
 | `soliddraft-part/18` | An import that puts its solid somewhere other than where its file has it, by an exact turn and move (`pose`), as [Convert to solid](assemblies.md#convert-to-solid) makes of a mesh turned in its file. |
 | `soliddraft-part/19` | Threads on shafts and revolved cuts. A part without either keeps the format it had. |
+| `soliddraft-part/20` | A parting plane, ribs, bosses, lips and snap hooks. A part without any keeps the format it had. |
 
 A sketch's projected curves are saved where the last build placed them, so a curve whose
 source is lost opens where it was last shown. Files from before that hold them where they

@@ -7,6 +7,7 @@ use crate::document::{Command, Document, Selection, model_id};
 use crate::sketch::solve;
 use crate::state::{AppAction, AppState, SketchSel, Tool};
 use soliddraft_model::LinkSource;
+use soliddraft_sketch::{ModelLink, ModelLinkKind};
 
 /// What a pick of the part stands for with the active tool: an edge, a face's edges, or
 /// a curved face's outline.
@@ -43,7 +44,16 @@ pub(crate) fn pick(state: &mut AppState, pick: Selection) -> Option<AppAction> {
     let (mut added, mut refused) = (0, None);
     for source in found {
         let named = source.link(Vec::new());
-        if s.sketch.links.iter().any(|l| l.kind == named.kind && l.reference == named.reference) {
+        let same = |l: &&mut ModelLink| l.kind == named.kind && l.reference == named.reference;
+        if let Some(link) = s.sketch.links.iter_mut().find(same) {
+            if link.attachment {
+                // A relation names the edge already; from here on the sketch draws it too.
+                link.attachment = false;
+                let ids = link.entities.clone();
+                s.sketch.entities.iter_mut().filter(|e| ids.contains(&e.id)).for_each(|e| e.construction = false);
+                added += 1;
+                continue;
+            }
             refused = Some("That is already projected onto this sketch".to_owned());
             continue;
         }
@@ -67,6 +77,28 @@ pub(crate) fn pick(state: &mut AppState, pick: Selection) -> Option<AppAction> {
         format!("{added} projected; they follow the part")
     });
     Some(AppAction::Command(Command::EditSketch { id: s.feature, sketch: s.sketch.clone() }))
+}
+
+/// What a sketch says of an edge or corner its relations name and the part has lost.
+pub(crate) fn gone(link: &ModelLink) -> String {
+    let what = if link.kind == ModelLinkKind::Corner { "A corner" } else { "An edge" };
+    format!("{what} of the part this sketch was attached to is gone.")
+}
+
+/// The warning a sketch puts on its tree row when the part has lost what it follows.
+pub(crate) fn lost(kind: &crate::document::FeatureKind) -> Option<String> {
+    let crate::document::FeatureKind::Sketch(s) = kind else { return None };
+    let link = s.sketch.missing_links().find(|l| l.context.is_none())?;
+    Some(if link.attachment {
+        format!(
+            "{} It stays where it was. Open it, then drag the point onto another one or delete the red mark.",
+            gone(link)
+        )
+    } else {
+        "An edge projected into this sketch is gone from the part. The curve stays where it was. Open the sketch, \
+         then delete the curve or unlink it."
+            .to_owned()
+    })
 }
 
 /// Makes the selected projected curves ordinary sketch geometry where they lie now.

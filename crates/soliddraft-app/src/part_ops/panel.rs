@@ -125,6 +125,11 @@ impl Default for Draft {
 }
 
 impl Draft {
+    /// Lets go of the face picked as the mirror plane.
+    pub(crate) fn release_picks(&mut self) {
+        self.face = None;
+    }
+
     pub(crate) fn opened(session: &AssemblySession, operation: Operation) -> Draft {
         let mut draft = Draft { open: Some(operation), ..Draft::default() };
         let Operation::EditPattern(id) = operation else { return draft };

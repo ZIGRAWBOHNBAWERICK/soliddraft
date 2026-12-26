@@ -744,6 +744,14 @@ impl State {
             && self.entry_faces.is_empty()
     }
 
+    /// Lets go of the picked faces, and of the item being made or changed with them.
+    pub(crate) fn release_picks(&mut self) {
+        if !self.nothing_picked() {
+            self.clear();
+        }
+        self.seen = None;
+    }
+
     /// Puts a face picked on the model into the table taking picks, then moves on to
     /// the next table when this one hands on after a face.
     fn take_pick(&mut self, doc: &Document, face: FaceId) {

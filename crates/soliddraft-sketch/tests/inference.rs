@@ -14,7 +14,7 @@ fn line(s: &mut Sketch, a: P2, b: P2) -> u32 {
     s.add(EntityKind::Line { a, b }, true)
 }
 fn preview(s: &Sketch, at: P2, start: Option<P2>, filter: SnapFilter) -> (P2, Vec<Snap>) {
-    infer(s, at, start, InferenceOptions::uniform(0.2, filter), P2::dist)
+    infer(s, &[], at, start, InferenceOptions::uniform(0.2, filter), P2::dist)
 }
 
 #[test]
@@ -138,7 +138,7 @@ fn filters_exclude_other_classes_and_non_line_tools_exclude_directions() {
     assert_eq!(preview(&s, p(5.01, 3.01), None, SnapFilter::On).1, vec![Snap::On(id)]);
     assert!(preview(&s, p(5.01, 3.01), None, SnapFilter::None).1.is_empty());
     let options = InferenceOptions { directions: false, ..InferenceOptions::uniform(0.2, SnapFilter::Parallel) };
-    assert!(infer(&s, p(8.0, 6.05), Some(p(4.0, 4.0)), options, P2::dist).1.is_empty());
+    assert!(infer(&s, &[], p(8.0, 6.05), Some(p(4.0, 4.0)), options, P2::dist).1.is_empty());
     assert!(preview(&s, p(4.05, 4.01), Some(p(4.0, 4.0)), SnapFilter::Parallel).1.is_empty());
 }
 
@@ -177,4 +177,38 @@ fn snapped_line_is_atomic_serializable_and_uses_preview_relations() {
     }
     assert!(s.apply_operation(&bad).is_err());
     assert_eq!(s, before);
+}
+
+/// The edges and corners of the part catch by the rules of the sketch's own geometry.
+#[test]
+fn the_part_catches_like_the_sketch_and_yields_to_it_in_the_same_place() {
+    use soliddraft_sketch::{Entity, inference::PART};
+    let mut s = Sketch::new();
+    let edge = |n, kind| Entity { id: PART + n, kind, construction: true };
+    let side = EntityKind::Line { a: p(10.0, -10.0), b: p(10.0, 30.0) };
+    let part = [
+        edge(0, side.clone()),
+        edge(1, EntityKind::Point { p: p(10.0, 30.0) }),
+        edge(2, EntityKind::Circle { center: p(-20.0, 5.0), radius: 4.0 }),
+        edge(3, EntityKind::Line { a: p(0.0, 12.0), b: p(20.0, 16.0) }),
+    ];
+    let snap = |s: &Sketch, at, from| {
+        let (at, snaps) = infer(s, &part, at, from, InferenceOptions::uniform(0.2, SnapFilter::All), P2::dist);
+        assert!(snaps.len() < 2, "{snaps:?}");
+        (at, snaps.into_iter().next())
+    };
+    // A corner names itself; the ends of the edges that meet there are not offered.
+    assert_eq!(snap(&s, p(10.1, 29.9), None), (p(10.0, 30.0), Some(Snap::Point(PointRef::new(PART + 1, 0)))));
+    assert_eq!(snap(&s, p(10.1, -9.95), None).1, Some(Snap::On(PART)));
+    assert_eq!(snap(&s, p(10.1, 10.1), None), (p(10.0, 10.0), Some(Snap::Midpoint(PART))));
+    assert_eq!(snap(&s, p(-19.9, 5.1), None), (p(-20.0, 5.0), Some(Snap::Point(PointRef::new(PART + 2, 0)))));
+    assert_eq!(snap(&s, p(-15.9, 5.0), None), (p(-16.0, 5.0), Some(Snap::On(PART + 2))));
+    assert_eq!(snap(&s, p(10.05, 14.0), None), (p(10.0, 14.0), Some(Snap::Intersection(PART, PART + 3))));
+    let along = snap(&s, p(-29.0, -27.85), Some(p(-40.0, -30.0)));
+    assert_eq!(along.1, Some(Snap::Parallel(PART + 3)));
+    // A line of the sketch over an edge of the part is the one that catches.
+    let own = s.add(side, false);
+    assert_eq!(snap(&s, p(10.1, 10.1), None).1, Some(Snap::Midpoint(own)));
+    assert_eq!(snap(&s, p(10.1, 3.0), None).1, Some(Snap::On(own)));
+    assert_eq!(snap(&s, p(10.0, 29.9), None).1, Some(Snap::Point(PointRef::new(own, 1))));
 }

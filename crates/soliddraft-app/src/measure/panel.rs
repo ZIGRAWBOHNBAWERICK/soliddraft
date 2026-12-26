@@ -44,6 +44,12 @@ impl Default for State {
 }
 
 impl State {
+    pub(crate) fn release_picks(&mut self) {
+        self.picks.clear();
+        self.target = None;
+        self.seen = None;
+    }
+
     /// Adds a viewport pick. Two midpoints ask for their distance; otherwise the minimum.
     pub fn pick(&mut self, pick: Pick) {
         if self.picks.len() == 2 {

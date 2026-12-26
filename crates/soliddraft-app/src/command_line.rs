@@ -156,6 +156,7 @@ impl StatusNote {
         let color = match note.kind {
             NoteKind::Info => theme::muted(),
             NoteKind::Ok => theme::ok(),
+            NoteKind::Warn => theme::warn(),
             NoteKind::Error => theme::error(),
         };
         Self {

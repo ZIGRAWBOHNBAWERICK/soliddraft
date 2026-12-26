@@ -280,14 +280,17 @@ fn background_edits_and_failures_keep_the_whole_scene_and_its_picks() {
     doc.combine(0, 1, BooleanOp::Subtract).unwrap();
     assert_eq!(doc.meshes.len(), 2);
     let meshes = doc.meshes.clone();
-    // Shrinking the target below its tool makes the existing Combine leave no solid.
+    // Shrinking the target below its tool makes the existing Combine leave no solid. The scene
+    // shows the bodies as they are without it: the lower target, its tool and the other body.
     params.depth = 4.0;
     doc.apply_interactive(Command::EditExtrude { id, params }).unwrap();
     settle(&mut doc);
-    assert_eq!(doc.meshes, meshes, "a failed edit preserves every proved body");
+    assert_eq!(doc.meshes.len(), 3);
+    assert!((volume(&doc, 0) - 400.0).abs() < 1e-6);
+    assert!(doc.view_notice().is_some_and(|said| said.contains("needs repair")));
     assert_picks(&doc);
     doc.undo().unwrap();
-    assert_eq!(doc.meshes.len(), 2);
+    assert_eq!(doc.meshes, meshes, "undo brings back the scene as it was");
 }
 
 #[test]

@@ -196,6 +196,12 @@ Not through `ci/fetch.py`, because a tool of its own pins and checks them: crate
 (apt's signed indexes) and the job container image (pinned by digest). The browser tests
 use the runner's Chrome.
 
+`ci/install-rust-toolchain.py` reuses an installed `stable` only when it is at least the highest
+`rust-version` the workspace declares, and updates it otherwise. A test compares that number with
+every package in `Cargo.lock`, so a dependency that needs a newer Rust fails it until the workspace
+crate using it declares the same. A numbered channel, such as the minimum-version job's `1.88`, is
+used as asked.
+
 ## Hosted manufacturing information checks
 
 The `step-opencascade` job compares OpenCASCADE's PMI readback with the fixture expectations. It checks the original P1 bracket, the new-kinds plate and the countersunk-hole plate on export and re-export. It also checks the P1 saved views and the received and patched STEP files. For saved views it checks projection, orientation and window, plus the name and resolved face of each displayed callout. OpenCASCADE reads the P1 bore finish through its graphical callout. The expectations list fields the reader cannot transfer. See [the OpenCASCADE checker](../ci/check-step-pmi.py).

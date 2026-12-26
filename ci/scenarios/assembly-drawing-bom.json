@@ -429,8 +429,7 @@
     {
       "tool": "drawing_rebuild",
       "arguments": {},
-      "checks": [],
-      "refused": "save the assembly first"
+      "checks": []
     },
     {
       "tool": "assembly_save",

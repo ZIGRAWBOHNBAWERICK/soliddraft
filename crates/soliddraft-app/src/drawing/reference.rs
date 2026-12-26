@@ -23,6 +23,9 @@ struct LinkKey {
     part: DocumentId,
     mesh_version: u64,
     part_path: Option<PathBuf>,
+    /// Whether the open part has unsaved changes: a Rebuild that must open another part
+    /// waits for them.
+    part_unsaved: bool,
     drawing_path: Option<PathBuf>,
     model_id: Option<DocumentId>,
     model_path: String,
@@ -172,6 +175,7 @@ fn key(state: &AppState) -> Option<LinkKey> {
         part: state.doc.model().id(),
         mesh_version: state.doc.mesh_version,
         part_path: state.doc.path.clone(),
+        part_unsaved: state.doc.dirty,
         drawing_path: s.doc.path.clone(),
         model_id: s.doc.drawing.model.id,
         model_path: s.doc.drawing.model.path.clone(),

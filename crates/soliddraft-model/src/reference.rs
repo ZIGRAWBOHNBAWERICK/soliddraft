@@ -30,7 +30,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use soliddraft_kernel_api::{
     CurveKind, EdgeId, EdgeInfo, FaceAccuracy, FaceCarrier, FaceId, FaceInfo, FaceRole, HolePart, Origin, SurfaceKind,
-    Topology, Vec3,
+    Topology, Vec3, VertexId,
 };
 use soliddraft_sketch::EntityId;
 
@@ -457,17 +457,32 @@ pub struct EdgePiece {
 }
 
 /// A vertex, named by the faces that meet at it. A vertex is where its faces meet, so it
-/// follows them through edits; the position is kept for repair messages only.
+/// follows them through edits, whatever else those faces lose or are split into. Its position
+/// tells it from others only while it has not moved.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VertexRef {
     /// Every face around the vertex, in the order the kernel listed them when it was named.
     pub faces: Vec<FaceRef>,
-    /// Where the vertex was when the reference was made. Resolution never reads it.
+    /// Where the vertex was when the reference was made. Resolution reads it last, to find a
+    /// vertex that nothing else tells from the others and that is still there.
     pub position: Vec3,
     /// What the vertex was called when the reference was made, for repair prompts.
     /// Resolution never reads it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub label: String,
+    /// Which one this is, when several vertices lie where the faces meet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub piece: Option<Box<VertexPiece>>,
+}
+
+/// One of several vertices where the same faces meet, as a round cut across an edge leaves two.
+/// The edges of each run to different faces, and those tell them apart.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VertexPiece {
+    /// Faces this vertex's edges run to and those of another do not.
+    pub toward: Vec<FaceRef>,
+    /// Faces another vertex's edges run to and this one's do not.
+    pub away: Vec<FaceRef>,
 }
 
 /// Which reference of a feature broke.
@@ -1205,6 +1220,150 @@ pub(crate) fn name_edge(edge: EdgeId, view: &View, names: &NameMap) -> Result<Ed
         Ok(back) if back == edge => Ok(r),
         Ok(other) => Err(NamingError::NotUnique(edge.to_string(), format!("the name finds {other}"))),
         Err(u) => Err(NamingError::NotUnique(edge.to_string(), u.message)),
+    }
+}
+
+/// The faces around every vertex, read in one pass: asking each vertex for its own would read
+/// every edge for every vertex.
+type Around = HashMap<VertexId, Vec<FaceId>>;
+
+fn around(view: &View) -> Around {
+    let mut out = Around::new();
+    for edge in &view.topology.edges {
+        for vertex in &edge.vertices {
+            let faces = out.entry(*vertex).or_default();
+            faces.extend(edge.faces.iter().filter(|face| !faces.contains(face)).copied().collect::<Vec<_>>());
+        }
+    }
+    out
+}
+
+/// The faces a vertex's edges run to: those at their other ends that it does not touch itself.
+fn beyond(vertex: VertexId, around: &Around, view: &View) -> Vec<FaceId> {
+    let edges = view.topology.edges.iter().filter(|edge| edge.vertices.contains(&vertex));
+    let ends = edges.flat_map(|edge| &edge.vertices).filter(|end| **end != vertex);
+    let mut out: Vec<FaceId> = ends.filter_map(|end| around.get(end)).flatten().copied().collect();
+    out.retain(|face| !around[&vertex].contains(face));
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The vertices that touch every face `r` names, or a piece of it, in topology order.
+fn vertices_where(r: &VertexRef, around: &Around, view: &View, names: &NameMap) -> Result<Vec<VertexId>, Unresolved> {
+    let mut sets = Vec::with_capacity(r.faces.len());
+    for face in &r.faces {
+        let set = face_set(face, view, names)?;
+        let info = |id: FaceId| view.topology.face(id).expect("face_set returns faces of the topology");
+        let fits: Vec<FaceId> = set.iter().copied().filter(|id| mismatch(face, info(*id), names).is_none()).collect();
+        if fits.is_empty() {
+            let detail = mismatch(face, info(set[0]), names).unwrap_or_default();
+            return Err(Unresolved {
+                message: format!("the {} of {}: {detail}", face.generator, face.feature),
+                reason: RepairReason::Mismatch { detail },
+                candidates: Vec::new(),
+            });
+        }
+        sets.push(fits);
+    }
+    let touches = |id: &VertexId| {
+        around.get(id).is_some_and(|at| sets.iter().all(|set| set.iter().any(|face| at.contains(face))))
+    };
+    Ok(view.topology.vertices.iter().map(|vertex| vertex.id).filter(touches).collect())
+}
+
+/// The one of `there` that `r` names by the faces around it, if they single it out.
+fn vertex_among(r: &VertexRef, there: &[VertexId], around: &Around, view: &View, names: &NameMap) -> Option<VertexId> {
+    let Some(piece) = r.piece.as_deref() else {
+        return if let [one] = there { Some(*one) } else { None };
+    };
+    let beyond: Vec<Vec<FaceId>> = there.iter().map(|vertex| beyond(*vertex, around, view)).collect();
+    // A face that is gone tells nothing about any of them.
+    let sets = |faces: &[FaceRef]| faces.iter().filter_map(|f| face_set(f, view, names).ok()).collect::<Vec<_>>();
+    let runs = |i: usize, set: &Vec<FaceId>| set.iter().any(|face| beyond[i].contains(face));
+    let (toward, away) = (sets(&piece.toward), sets(&piece.away));
+    let left: Vec<usize> = (0..there.len()).filter(|i| !away.iter().any(|set| runs(*i, set))).collect();
+    let told: Vec<_> = toward.iter().filter(|set| (0..there.len()).any(|i| runs(i, set))).collect();
+    match left[..] {
+        // The others are known by where they run. One alone has nothing to be told from.
+        [one] if there.len() > 1 => Some(there[one]),
+        _ if told.is_empty() => None,
+        _ => match left.iter().filter(|i| told.iter().all(|set| runs(**i, set))).collect::<Vec<_>>()[..] {
+            [one] => Some(there[*one]),
+            _ => None,
+        },
+    }
+}
+
+/// How far, in millimetres, a vertex may be from where it was and count as not moved.
+const SAME_SPOT: f64 = 1e-6;
+
+/// The vertex a reference names: where all its faces meet. Where several lie, it is the one
+/// whose edges run to the faces they ran to, or else the one that has not moved.
+pub(crate) fn resolve_vertex(r: &VertexRef, view: &View, names: &NameMap) -> Result<VertexId, Unresolved> {
+    let around = around(view);
+    let there = vertices_where(r, &around, view, names)?;
+    let unmoved = || {
+        let at =
+            |id: &VertexId| view.topology.vertex(*id).is_some_and(|v| v.position.distance(r.position) <= SAME_SPOT);
+        match there.iter().copied().filter(at).collect::<Vec<_>>()[..] {
+            [one] => Some(one),
+            _ => None,
+        }
+    };
+    if let Some(found) = vertex_among(r, &there, &around, view, names).or_else(unmoved) {
+        return Ok(found);
+    }
+    let (reason, what) = match there[..] {
+        [] => (RepairReason::Missing, "no vertex"),
+        [_] => (RepairReason::Missing, "only another vertex"),
+        _ => (RepairReason::Ambiguous, "several vertices"),
+    };
+    let label = if r.label.is_empty() { "the vertex" } else { r.label.as_str() };
+    Err(Unresolved { reason, message: format!("{what} where {label} meet"), candidates: Vec::new() })
+}
+
+/// A persistent name for a vertex, checked to single it out by the faces around it. `label`
+/// gives what each face is called.
+pub(crate) fn name_vertex(
+    vertex: VertexId,
+    view: &View,
+    names: &NameMap,
+    label: impl Fn(FaceId) -> String,
+) -> Result<VertexRef, NamingError> {
+    let missing = || NamingError::NotInModel(vertex.to_string());
+    let info = view.topology.vertex(vertex).ok_or_else(missing)?;
+    let mut faces: Vec<FaceRef> = Vec::new();
+    for face in info.edges.iter().filter_map(|edge| view.topology.edge(*edge)).flat_map(|edge| &edge.faces) {
+        let named = FaceRef { label: label(*face), ..origin_name(*face, view, names)? };
+        if !faces.iter().any(|other| other.same_face(&named)) {
+            faces.push(named);
+        }
+    }
+    let label = faces.iter().map(|f| f.label.clone()).collect::<Vec<_>>().join(" ∩ ");
+    let mut r = VertexRef { faces, position: info.position, label, piece: None };
+    let refused = |why: String| NamingError::NotUnique(vertex.to_string(), why);
+    let around = around(view);
+    let there = vertices_where(&r, &around, view, names).map_err(|u| refused(u.message))?;
+    if there.len() > 1 {
+        let runs = |id: VertexId| -> Vec<FaceRef> {
+            beyond(id, &around, view).into_iter().filter_map(|face| origin_name(face, view, names).ok()).collect()
+        };
+        let own = runs(vertex);
+        let others: Vec<Vec<FaceRef>> = there.iter().filter(|id| **id != vertex).map(|id| runs(*id)).collect();
+        let has = |list: &[FaceRef], face: &FaceRef| list.iter().any(|other| other.same_face(face));
+        let toward = own.iter().filter(|face| others.iter().any(|other| !has(other, face))).cloned().collect();
+        let mut away: Vec<FaceRef> = Vec::new();
+        for face in others.iter().flatten() {
+            if !has(&own, face) && !has(&away, face) {
+                away.push(face.clone());
+            }
+        }
+        r.piece = Some(Box::new(VertexPiece { toward, away }));
+    }
+    match vertex_among(&r, &there, &around, view, names) {
+        Some(found) if found == vertex => Ok(r),
+        _ => Err(refused("another vertex touches the same faces".into())),
     }
 }
 

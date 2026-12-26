@@ -194,6 +194,8 @@ pub enum AppAction {
     /// Show or hide the side area.
     TogglePanel(crate::panels::Side),
     ShowPreferences,
+    /// Preferences, on the page that says what the mouse buttons do.
+    ShowMouseButtons,
     ShowShortcuts,
     /// Opens the command palette, or closes it when it is open.
     TogglePalette,
@@ -1305,6 +1307,16 @@ impl SketchSession {
         }
     }
 
+    /// Lets go of what the current tool has picked so far. The tool and its settings stay.
+    pub(crate) fn release_picks(&mut self) {
+        self.pending.clear();
+        self.dim_first = None;
+        self.dim_second = None;
+        if self.corner_first.take().is_some() {
+            self.selection.clear();
+        }
+    }
+
     /// Drops an uncommitted trim gesture without changing document history.
     pub fn cancel_trim(&mut self) {
         if let Some(drag) = self.trim_drag.take() {
@@ -1455,8 +1467,8 @@ pub struct AppState {
     pub doc: Document,
     pub measure: crate::measure::panel::State,
     pub pmi: crate::pmi::panel::State,
-    /// The document the tools' picks were made in; see [`crate::picks`].
-    pub(crate) picked_in: Option<soliddraft_document::DocumentId>,
+    /// Where the tools' picks were made; see [`crate::picks`].
+    pub(crate) picked_in: Option<crate::picks::Place>,
     pub part_check: Option<crate::part_check::Inspection>,
     pub print_check: Option<crate::print_check::Dialog>,
     pub section: crate::section::State,

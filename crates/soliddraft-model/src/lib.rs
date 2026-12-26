@@ -88,7 +88,7 @@ pub use materials::{
 pub use opposite::OppositeHand;
 pub use reference::{
     Candidate, EdgeFingerprint, EdgePiece, EdgeRef, FaceFingerprint, FaceRef, Generator, NamedFace, NamingError,
-    ReferenceSlot, RepairNeeded, RepairReason, SourceFace, SourceFaces, VertexRef, face_refs,
+    ReferenceSlot, RepairNeeded, RepairReason, SourceFace, SourceFaces, VertexPiece, VertexRef, face_refs,
 };
 pub use script::{Contents, Due, Outcome, PartScript, START_OVER, ScriptCall, Settled, StatedName, WholePart};
 pub use sketch_links::{LinkSource, place_link, project_context, project_curve, project_point};

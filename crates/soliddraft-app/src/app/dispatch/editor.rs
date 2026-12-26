@@ -1,6 +1,6 @@
 //! The feature editor life cycle and its live controls.
 
-use super::SolidDraftApp;
+use super::{Reopen, SolidDraftApp};
 use crate::document::{Command, DraftParams, FeatureId, FeatureKind, FeatureStatus, HoleParams, Selection};
 use crate::shaft_thread::ThreadForm;
 use crate::sheet_metal::form::{EdgeFlangeForm, PICK_AN_EDGE, fit_to_sketch};
@@ -142,7 +142,12 @@ impl SolidDraftApp {
                 // The extrusion or cut the preview built, while the part is as it was then.
                 let prepared = self.state.editor.as_mut().and_then(|e| e.take_prepared(&self.state.doc));
                 let Some(e) = self.close_editor() else { return };
-                let reopen = (e.target, e.params.clone(), e.then_feature);
+                let reopen = Reopen {
+                    target: e.target,
+                    params: e.params.clone(),
+                    then_feature: e.then_feature,
+                    left_sketch: e.left_sketch,
+                };
                 let cmd = match (e.target, e.params) {
                     (target, EditorParams::Loft(l)) => match target {
                         Some(id) => Command::EditFeature { id, kind: FeatureKind::Loft(l) },
@@ -314,7 +319,9 @@ impl SolidDraftApp {
                 self.sync_sketch_session();
             }
             EditorAction::Cancel => {
-                self.close_editor();
+                if let Some(left) = self.close_editor().and_then(|e| e.left_sketch) {
+                    self.reopen_sketch(left);
+                }
             }
             EditorAction::ApplySuggestedFilletRadius(radius) => {
                 let Some(editor) = self.state.editor.as_ref().filter(|e| e.suggested_fillet_radius() == Some(radius))
@@ -329,7 +336,12 @@ impl SolidDraftApp {
                     Ok(()) => self.state.note(format!("Applied {radius} mm fillet radius"), NoteKind::Ok),
                     Err(why) => {
                         self.refuse(
-                            (target, editor.params, editor.then_feature),
+                            Reopen {
+                                target,
+                                params: editor.params,
+                                then_feature: editor.then_feature,
+                                left_sketch: editor.left_sketch,
+                            },
                             format!(
                                 "The suggested radius could not build. {}",
                                 crate::geometry_message::for_user(&why)

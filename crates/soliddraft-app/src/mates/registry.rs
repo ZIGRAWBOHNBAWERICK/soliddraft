@@ -1,7 +1,7 @@
 //! Mate command registry rows.
 
 use crate::assembly::AssemblyAction;
-use crate::commands::{Agents, CommandSpec, Size, Tab, Undo};
+use crate::commands::{Agents, CommandSpec, Rank, Tab, Undo};
 use crate::icons::Icon;
 use crate::state::AppAction;
 use serde_json::{Value, json};
@@ -435,7 +435,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
     let row = |id, label, doc| CommandSpec::new(id, label, Icon::Tree, doc).assembly();
     vec![
         row("assembly_mate", "Mate", "Tie two components by their faces, planes, axes, points or a lock")
-            .on(Tab::Assembly, "Component", Size::Large)
+            .on(Tab::Assembly, "Component", Rank::Core)
             .run(|_| AppAction::Assembly(AssemblyAction::Mate(crate::mates::MateAction::Toggle)))
             .app_only("It opens the Mate panel; the assembly_mate tools add mates without it"),
         row("assembly_measure_planes", "Measure planes", "Measure the signed distance between two faces' planes").agents(

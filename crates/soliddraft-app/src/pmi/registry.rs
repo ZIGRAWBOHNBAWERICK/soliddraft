@@ -1,6 +1,6 @@
 //! Manufacturing information command registry rows.
 
-use crate::commands::{Agents, CommandSpec, Size, Undo};
+use crate::commands::{Agents, CommandSpec, Rank, Undo};
 use crate::icons::Icon;
 use crate::state::{AppAction, RibbonTab};
 use serde_json::Value;
@@ -286,7 +286,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "Write the STEP file with its manufacturing information, a drawing of it as PDF and DXF, and its \
              inspection plan as CSV and an AS9102 workbook",
         )
-        .on(RibbonTab::Inspect, "Annotate", Size::Large)
+        .on(RibbonTab::Inspect, "Annotate", Rank::Sometimes)
         .shown(|s| !s.in_sketch())
         .run(|_| AppAction::ManufacturingPackage)
         .when(|s| s.doc.display_body().is_some() && !s.doc.proof_pending() && s.doc.model().live_bodies().len() == 1)

@@ -1,10 +1,10 @@
 //! Context for the active tool and selection in the Edit Suite frame.
 
-use crate::commands;
+use crate::commands::{self, CommandSpec, Tab};
 use crate::dimension_edit::FeatureField;
 use crate::document::{FeatureId, FeatureStatus, Selection, fmt_mm};
 use crate::icons::{self, Icon};
-use crate::state::{AppAction, AppState};
+use crate::state::{AppAction, AppState, RibbonTab};
 use crate::theme;
 use egui::{Sense, vec2};
 
@@ -147,8 +147,8 @@ fn active_tool(state: &AppState) -> (Icon, String, String) {
         return (Icon::Sketch, sketch.tool.label().into(), "Pick entities in the sketch".into());
     }
     if let Some(editor) = &state.editor {
-        let icon =
-            commands::all().iter().find(|c| (c.active)(state) && c.outside_sketch).map_or(Icon::Config, |c| c.icon);
+        let feature = |c: &&CommandSpec| c.ribbon.iter().any(|p| p.tab == Tab::Part(RibbonTab::Solid));
+        let icon = commands::all().iter().find(|c| feature(c) && (c.active)(state)).map_or(Icon::Config, |c| c.icon);
         return (icon, editor.title(), "Set it up in the side panel. Enter applies it, Esc cancels".into());
     }
     if state.measure.open {

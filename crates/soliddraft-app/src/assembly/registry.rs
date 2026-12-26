@@ -44,7 +44,7 @@ fn path_params() -> Vec<(&'static str, Value)> {
 }
 
 pub(super) fn registry() -> Vec<CommandSpec> {
-    use Size::{Large, Small};
+    use Rank::Core;
     let ctrl = Modifiers::COMMAND;
     let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
     let cmd = CommandSpec::new;
@@ -66,7 +66,7 @@ pub(super) fn registry() -> Vec<CommandSpec> {
             "Place a part or an assembly file in the assembly",
         )
         .assembly()
-        .on(Tab::Assembly, "Component", Large)
+        .on(Tab::Assembly, "Component", Core)
         .key(Scope::Assembly, ctrl, Key::I)
         .run(|_| AppAction::Assembly(AssemblyAction::Insert(None)))
         .agents(
@@ -82,13 +82,11 @@ pub(super) fn registry() -> Vec<CommandSpec> {
             "Save the assembly with copies of the parts it shows",
         )
         .assembly()
-        .on(Tab::Assembly, "File", Small)
         .key(Scope::Assembly, ctrl, Key::S)
         .run(|_| AppAction::Assembly(AssemblyAction::Save(None)))
         .agents(Agents::Mcp, "Saves the assembly and its accepted display copies.", path_params),
         cmd("assembly_save_as", "Save assembly as", Icon::Glyph("save"), "Save the assembly under a new name")
             .assembly()
-            .on(Tab::Assembly, "File", Small)
             .key(Scope::Assembly, ctrl_shift, Key::S)
             .run(|_| AppAction::Assembly(AssemblyAction::SaveAs))
             .app_only(ASSEMBLY),
@@ -108,7 +106,7 @@ pub(super) fn registry() -> Vec<CommandSpec> {
             "Edit the selected component's part in place, the rest of the assembly dimmed around it",
         )
         .assembly()
-        .on(Tab::Assembly, "Component", Large)
+        .on(Tab::Assembly, "Component", Core)
         .run(|_| AppAction::Assembly(AssemblyAction::EditPartInContext(None)))
         .when(|s| s.assembly.session.as_ref().is_some_and(|s| s.selected.is_some()))
         .app_only("It opens the part for editing inside the assembly's window; agents edit the part file itself"),
@@ -149,7 +147,7 @@ pub(super) fn registry() -> Vec<CommandSpec> {
             .undo(Undo::Step),
         cmd("assembly_update", "Update", Icon::Tree, "Accept the current revisions of every source together and solve the mates on them")
             .assembly()
-            .on(Tab::Assembly, "Component", Large)
+            .on(Tab::Assembly, "Component", Core)
             .run(|_| AppAction::Assembly(AssemblyAction::Update))
             .agents(
                 Agents::Mcp,

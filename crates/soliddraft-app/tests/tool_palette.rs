@@ -159,7 +159,7 @@ fn sketch_workspace_locks_and_smart_dimension_leads_the_palette() {
         let bar = egui::PanelState::load(&app.ctx, egui::Id::new("options_bar")).unwrap().outer_rect;
         let painted = ribbon::painted_in(app, bar);
         assert!(painted.iter().any(|p| p.text.contains("Sketch1") && p.text.contains("Top plane")));
-        assert!(app.query_all_by_label("Extrude").next().is_none());
+        assert!(ribbon::control(app, "Extrude", palette(app)).rect.left() > line.right(), "Extrude ends the strip");
         case.frame(app, "locked-workspace");
         app.get_by_label("Close sketch").click();
         app.run_steps(8);
@@ -339,5 +339,73 @@ fn short_windows_keep_every_tool_in_reach_without_scrolling_in_both_themes() {
                 case.frame(app, &format!("{mode:?}-{scale}x"));
             });
         }
+    }
+}
+
+/// The tools of a tab the strip shows as cards and those it folded, by rank.
+fn cards(app: &App, tab: commands::Tab) -> (Vec<&'static commands::CommandSpec>, Vec<&'static commands::CommandSpec>) {
+    let state = &app.state().state;
+    let bounds = palette(app);
+    let hidden = |id: &str| matches!(id, "sketch" | "exit_sketch" | "smart_dimension");
+    commands::ribbon(tab)
+        .into_iter()
+        .filter(|(group, _)| *group != "Assistant")
+        .flat_map(|(_, tools)| tools)
+        .map(|(command, _)| command)
+        .filter(|command| (command.shown)(state) && !hidden(command.id))
+        .partition(|command| {
+            app.query_all_by_role_and_label(egui::accesskit::Role::Button, &command.label_in(state))
+                .any(|node| bounds.contains_rect(node.rect()))
+        })
+}
+
+/// At every width a folded tool is never needed more often than one that kept its card, and
+/// at 1280 every core tool of every tab has its card.
+#[test]
+fn the_least_used_tools_fold_first_on_every_tab_at_every_width() {
+    use commands::{Rank, Tab};
+    use soliddraft_app::drawing::DrawingAction;
+    use soliddraft_app::state::AppAction;
+    let case = ribbon::case("tool-palette-ranks");
+    let rank = |command: &commands::CommandSpec, tab: Tab| {
+        command.ribbon.iter().find(|p| p.tab == tab).expect("it is on this tab").rank
+    };
+    let part = |_: &mut App| {};
+    let assembly = |app: &mut App| {
+        ribbon::menu(app, "File", "New assembly");
+        app.run_steps(30);
+        assert!(app.state().state.assembly.is_active());
+    };
+    let drawing = |app: &mut App| {
+        app.state_mut().state.push(AppAction::Drawing(DrawingAction::MakeDrawing));
+        app.run_steps(6);
+        app.state_mut().state.push(AppAction::Drawing(DrawingAction::CreateDrawing));
+        app.run_steps(12);
+        assert!(app.state().state.drawing.is_active());
+    };
+    let opens: [(&str, &dyn Fn(&mut App)); 4] =
+        [("part", &part), ("sketch", &start_sketch), ("assembly", &assembly), ("drawing", &drawing)];
+    for (name, open) in opens {
+        let mut app = ribbon::app(ribbon::plate());
+        open(&mut app);
+        case.run(&mut app, |app| {
+            let tabs =
+                if name == "sketch" { vec![Tab::Part(RibbonTab::Sketch)] } else { app.state().state.workspaces() };
+            for tab in tabs {
+                app.state_mut().state.select_workspace(tab);
+                for width in [1024.0, 1280.0, 1440.0, 1920.0] {
+                    app.set_size(vec2(width, 800.0));
+                    app.run_steps(8);
+                    let at = format!("{name}, {} tab at {width}", tab.label());
+                    let (shown, folded) = cards(app, tab);
+                    let least = shown.iter().map(|c| rank(c, tab)).min().unwrap_or(Rank::Core);
+                    for tool in &folded {
+                        assert!(rank(tool, tab) <= least, "{at}: {} folded before a rarer tool", tool.id);
+                        assert!(width < 1280.0 || rank(tool, tab) < Rank::Core, "{at}: {} has no card", tool.id);
+                    }
+                    case.frame(app, &format!("{name}-{}-{width}", tab.id()));
+                }
+            }
+        });
     }
 }

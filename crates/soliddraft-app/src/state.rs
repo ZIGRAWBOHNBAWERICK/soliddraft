@@ -268,6 +268,12 @@ impl RibbonTab {
     }
 }
 
+/// An open sketch as it was when a feature closed it.
+pub struct LeftSketch {
+    pub session: SketchSession,
+    pub camera: crate::viewport::camera::Camera,
+}
+
 /// The PropertyManager while a feature is being created or edited.
 pub struct FeatureEditor {
     pub target: Option<FeatureId>,
@@ -276,6 +282,8 @@ pub struct FeatureEditor {
     pub pending_sketch_tool: Option<Tool>,
     /// The feature this plane picker's new sketch is for. It starts when the sketch closes.
     pub then_feature: Option<ProfileFeature>,
+    /// The open sketch this feature closed to start on it. Cancel opens it again.
+    pub left_sketch: Option<LeftSketch>,
     pub preview: Preview,
     pub error: Option<String>,
     /// The document's rollback before the editor rolled the display back to the
@@ -420,6 +428,7 @@ impl FeatureEditor {
             params,
             pending_sketch_tool: None,
             then_feature: None,
+            left_sketch: None,
             preview: Preview::default(),
             error: None,
             saved_rollback,

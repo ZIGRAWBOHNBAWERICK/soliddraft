@@ -3,7 +3,7 @@
 //! tool strip with a primary cobalt `Start sketch` CTA and a red `Close sketch` button
 //! in sketch mode. Keeps the panel id `"tool_palette"` and `ToolDrag` chip drag support.
 
-use crate::commands::{self, CommandSpec, Tab};
+use crate::commands::{self, CommandSpec, Rank, Tab};
 use crate::icons;
 use crate::state::{AppAction, AppState, RibbonTab};
 use crate::theme;
@@ -89,9 +89,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 ui.add_space(8.0);
             }
 
-            // Icon-over-label tool cards, left to right. A tab with more tools than the
-            // strip is wide keeps the first tools of each group as cards and puts the rest
-            // of the group in a More menu at its end, so no tool is scrolled out of sight.
+            // Icon-over-label tool cards, left to right. When a tab has more tools than the strip
+            // is wide, the least used fold into the More menu at its end, so no tool is scrolled
+            // out of sight.
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.add_space(10.0);
                 let start = matches!(tab, Tab::Part(RibbonTab::Solid | RibbonTab::Sketch)) && !state.in_sketch();
@@ -102,41 +102,32 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 if tab == Tab::Part(RibbonTab::Sketch) {
                     lead.push((commands::get("smart_dimension").expect("the registry has Smart Dimension"), false));
                 }
-                let mut groups: Vec<(&'static str, Vec<&'static CommandSpec>)> = Vec::new();
-                for (group, commands) in commands::ribbon(tab) {
-                    if state.drawing.is_active() && group == "Assistant" {
+                let mut groups: Vec<Group> = Vec::new();
+                for (name, commands) in commands::ribbon(tab) {
+                    if state.drawing.is_active() && name == "Assistant" {
                         continue;
                     }
-                    if state.assembly.is_active() && tab == Tab::Assembly && group == "View" {
-                        continue;
-                    }
-                    let commands: Vec<_> = commands
+                    let create = is_create_group(state, tab, name);
+                    let tools: Vec<Tool> = commands
                         .into_iter()
-                        .map(|(command, _)| command)
-                        .filter(|command| {
+                        .filter(|(command, _)| {
                             (command.shown)(state)
-                                && crate::create_menu::shows(state, command)
+                                && (tab != Tab::Part(RibbonTab::Solid) || crate::create_menu::shows(state, command))
                                 && !(start && command.id == "sketch")
                                 && command.id != "smart_dimension"
                                 && !(state.in_sketch() && matches!(command.id, "sketch" | "exit_sketch"))
-                                && !(state.assembly.is_active()
-                                    && tab == Tab::Assembly
-                                    && command.id == "assembly_interference")
                         })
+                        .map(|(command, rank)| Tool { command, rank, width: card_width(ui, state, command, false) })
                         .collect();
                     // Every create command is a row of the Create menu, which leads its group,
                     // so the group shows even when every create command is unpinned.
-                    if !commands.is_empty() || is_create_group(state, tab, group) {
-                        groups.push((group, commands));
+                    if !tools.is_empty() || create {
+                        let menu = is_for_one_kind_of_part(name).then(|| menu_width(ui, name));
+                        groups.push(Group { name, tools, head: if create { CREATE + GAP } else { 0.0 }, menu });
                     }
                 }
-                let create = groups.iter().any(|(group, _)| is_create_group(state, tab, group));
-                let lead_width: f32 =
-                    lead.iter().map(|(c, primary)| card_width(ui, state, c, *primary) + GAP).sum::<f32>()
-                        + if create { CREATE + GAP } else { 0.0 };
-                let widths: Vec<Vec<f32>> =
-                    groups.iter().map(|(_, cs)| cs.iter().map(|c| card_width(ui, state, c, false)).collect()).collect();
-                let shown = fit(&widths, lead_width, !lead.is_empty(), ui.available_width() - 10.0);
+                let lead_width: f32 = lead.iter().map(|(c, primary)| card_width(ui, state, c, *primary) + GAP).sum();
+                let shown = fit(&groups, lead_width, ui.available_width() - 10.0);
 
                 egui::ScrollArea::horizontal()
                     .id_salt(("d1_tool_strip", state.drawing.is_active(), state.assembly.is_active(), tab.id()))
@@ -152,30 +143,51 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                 }
                                 drew_any = true;
                             }
-                            for ((group, commands), shown) in groups.iter().zip(&shown) {
-                                if drew_any {
-                                    group_divider(ui);
+                            // What folds without a menu of its own, by group.
+                            let mut folded: Vec<(&'static str, Vec<&'static CommandSpec>)> = Vec::new();
+                            for (group, shown) in groups.iter().zip(&shown) {
+                                let rest: Vec<_> = group
+                                    .tools
+                                    .iter()
+                                    .zip(shown)
+                                    .filter(|(_, on)| !**on)
+                                    .map(|(t, _)| t.command)
+                                    .collect();
+                                let own_menu = group.menu.is_some() && !rest.is_empty();
+                                if group.head > 0.0 || own_menu || shown.contains(&true) {
+                                    if drew_any {
+                                        group_divider(ui);
+                                    }
+                                    drew_any = true;
                                 }
-                                if is_create_group(state, tab, group) {
+                                if group.head > 0.0 {
                                     crate::create_menu::button(ui, state, CREATE);
                                 }
-                                for command in commands[..*shown].iter().copied() {
-                                    let resp = tool_card(ui, state, command, false);
-                                    if command.id == "relations" {
+                                for (tool, _) in group.tools.iter().zip(shown).filter(|(_, on)| **on) {
+                                    let resp = tool_card(ui, state, tool.command, false);
+                                    if tool.command.id == "relations" {
                                         relations_anchor = resp.rect;
                                     }
                                     if resp.clicked() {
-                                        pending = Some(command);
+                                        pending = Some(tool.command);
                                     }
                                 }
-                                let rest = &commands[*shown..];
-                                if !rest.is_empty() {
-                                    let more = more_card(ui, state, group, rest, &mut pending);
-                                    if rest.iter().any(|c| c.id == "relations") {
-                                        relations_anchor = more;
-                                    }
+                                if own_menu {
+                                    let caption = if shown.contains(&true) { "More" } else { group.name };
+                                    let name = format!("More {} tools", group.name);
+                                    more_card(ui, state, caption, &name, &[(group.name, rest)], &mut pending);
+                                } else if !rest.is_empty() {
+                                    folded.push((group.name, rest));
                                 }
-                                drew_any = true;
+                            }
+                            if !folded.is_empty() {
+                                if drew_any {
+                                    group_divider(ui);
+                                }
+                                let more = more_card(ui, state, "More", "More tools", &folded, &mut pending);
+                                if folded.iter().flat_map(|(_, tools)| tools).any(|c| c.id == "relations") {
+                                    relations_anchor = more;
+                                }
                             }
                         });
                     });
@@ -238,35 +250,83 @@ fn workspace_tab(
 const GAP: f32 = 4.0;
 /// The width a group divider takes, with the gap after it.
 const DIVIDER: f32 = 9.0 + GAP;
-/// The width of a group's More card, with the gap before it.
+/// The width of the More card, with the gap before it.
 const MORE: f32 = 40.0 + GAP;
 /// The width of the Create menu control that leads the Solid tab's Create group.
 const CREATE: f32 = 84.0;
+/// The width of one column of a More menu.
+const MENU_COLUMN: f32 = 216.0;
+/// The height of a row of a More menu, with the space under it.
+const MENU_ROW: f32 = 28.0;
+
+/// One tool of the strip.
+struct Tool {
+    command: &'static CommandSpec,
+    rank: Rank,
+    /// The width of its card.
+    width: f32,
+}
+
+/// One group of the strip.
+struct Group {
+    name: &'static str,
+    tools: Vec<Tool>,
+    /// The width of a control that leads the group and never folds.
+    head: f32,
+    /// The width of the group's own menu, when what it folds does not go to the shared one.
+    menu: Option<f32>,
+}
 
 /// Whether `group` of `tab` is the part's Create group, which the Create menu leads.
 fn is_create_group(state: &AppState, tab: Tab, group: &str) -> bool {
     tab == Tab::Part(RibbonTab::Solid) && group == "Create" && !state.in_sketch()
 }
 
-/// How many tools of each group stay on the strip as cards when the strip is `room` wide.
-/// `widths` holds each group's card widths in order. Every group keeps at least one card;
-/// the group showing the most cards gives one up first, the later group on a tie.
-fn fit(widths: &[Vec<f32>], lead: f32, has_lead: bool, room: f32) -> Vec<usize> {
-    let mut shown: Vec<usize> = widths.iter().map(Vec::len).collect();
-    let total = |shown: &[usize]| {
-        let dividers = (widths.len() + usize::from(has_lead)).saturating_sub(1) as f32 * DIVIDER;
-        let cards: f32 = widths
-            .iter()
-            .zip(shown)
-            .map(|(w, n)| w[..*n].iter().map(|w| w + GAP).sum::<f32>() + if *n < w.len() { MORE } else { 0.0 })
-            .sum();
-        lead + dividers + cards
+/// Whether a group's tools serve one kind of part. Who makes that kind looks for them by its
+/// name, so they fold into a menu that carries it.
+fn is_for_one_kind_of_part(group: &str) -> bool {
+    group == "Sheet metal"
+}
+
+/// The width of the card that stands for a whole group and carries its name.
+fn menu_width(ui: &egui::Ui, group: &str) -> f32 {
+    let galley = ui.painter().layout_no_wrap(group.to_owned(), theme::font_medium(11.0), Color32::PLACEHOLDER);
+    (galley.size().x + 12.0).max(MORE - GAP)
+}
+
+/// Which tools stay on the strip as cards when it is `room` wide, `lead` of it taken by the
+/// cards before the groups. The tool with the lowest rank folds first, the last on the strip
+/// among equals, so a wider strip only ever adds tools and what stays keeps its order.
+fn fit(groups: &[Group], lead: f32, room: f32) -> Vec<Vec<bool>> {
+    let mut shown: Vec<Vec<bool>> = groups.iter().map(|g| vec![true; g.tools.len()]).collect();
+    let total = |shown: &[Vec<bool>]| {
+        let (mut width, mut blocks, mut more) = (lead, usize::from(lead > 0.0), false);
+        for (group, shown) in groups.iter().zip(shown) {
+            let cards: f32 = group.tools.iter().zip(shown).filter(|(_, on)| **on).map(|(t, _)| t.width + GAP).sum();
+            let folds = shown.contains(&false);
+            let menu = match group.menu {
+                Some(_) if folds && cards > 0.0 => MORE,
+                Some(menu) if folds => menu + GAP,
+                _ => 0.0,
+            };
+            more |= folds && group.menu.is_none();
+            let block = group.head + cards + menu;
+            width += block;
+            blocks += usize::from(block > 0.0);
+        }
+        if more {
+            width += MORE;
+            blocks += 1;
+        }
+        width + blocks.saturating_sub(1) as f32 * DIVIDER
     };
     while total(&shown) > room {
-        let Some(most) = (0..shown.len()).filter(|i| shown[*i] > 1).max_by_key(|i| (shown[*i], *i)) else {
-            break;
-        };
-        shown[most] -= 1;
+        let cards = (0..groups.len()).flat_map(|g| (0..groups[g].tools.len()).map(move |t| (g, t)));
+        let least = cards
+            .filter(|(g, t)| shown[*g][*t])
+            .min_by_key(|(g, t)| (groups[*g].tools[*t].rank, std::cmp::Reverse((*g, *t))));
+        let Some((g, t)) = least else { break };
+        shown[g][t] = false;
     }
     shown
 }
@@ -278,19 +338,23 @@ fn card_width(ui: &egui::Ui, state: &AppState, command: &CommandSpec, primary: b
     (galley.size().x + 16.0).max(if primary { 76.0 } else { 54.0 })
 }
 
-/// The card at a group's end that opens a menu of the group's tools the strip has no room
-/// for. Returns where the card is.
+/// A card that opens a menu of the tools the strip has no room for, under the names of their
+/// groups. Returns where the card is.
 fn more_card(
     ui: &mut egui::Ui,
     state: &AppState,
-    group: &str,
-    rest: &[&'static CommandSpec],
+    caption: &str,
+    name: &str,
+    groups: &[(&str, Vec<&'static CommandSpec>)],
     pending: &mut Option<&'static CommandSpec>,
 ) -> Rect {
-    let (rect, response) = ui.allocate_exact_size(vec2(MORE - GAP, 48.0), Sense::click());
-    let name = format!("More {group} tools");
-    let active = rest.iter().any(|c| (c.active)(state));
-    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, active, name.clone()));
+    let ink = Color32::PLACEHOLDER;
+    let galley = ui.painter().layout_no_wrap(caption.to_owned(), theme::font_medium(11.0), ink);
+    let width = (galley.size().x + 12.0).max(MORE - GAP);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 48.0), Sense::click());
+    let tools = || groups.iter().flat_map(|(_, tools)| tools);
+    let active = tools().any(|c| (c.active)(state));
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, active, name));
     let open = egui::Popup::is_id_open(ui.ctx(), response.id.with("popup"));
     let (fill, stroke) = if active {
         (theme::selection_bg(), Stroke::new(1.0, theme::accent()))
@@ -308,32 +372,83 @@ fn more_card(
         Rect::from_center_size(pos2(rect.center().x, rect.top() + 17.0), vec2(14.0, 14.0)),
         ink,
     );
-    let galley = ui.painter().layout_no_wrap("More".to_owned(), theme::font_medium(11.0), ink);
     ui.painter().galley(
         pos2(rect.center().x - galley.size().x / 2.0, rect.bottom() - galley.size().y - 5.0),
         galley,
         ink,
     );
-    let response = response.on_hover_text(format!("{name} ({})", rest.len()));
+    let response = response.on_hover_text(format!("{name} ({})", tools().count()));
+    let below = ui.ctx().content_rect().bottom() - rect.bottom() - 40.0;
+    let columns = menu_columns(groups, (below / MENU_ROW) as usize);
     egui::Popup::menu(&response)
         .align(egui::RectAlign::BOTTOM_START)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            ui.set_width(240.0);
-            ui.label(
-                egui::RichText::new(group.to_uppercase()).family(theme::semibold()).size(10.0).color(theme::muted()),
-            );
-            for command in rest.iter().copied() {
-                if menu_row(ui, state, command).clicked() {
-                    *pending = Some(command);
-                    ui.close();
+            ui.spacing_mut().item_spacing = vec2(12.0, MENU_ROW - 26.0);
+            ui.horizontal_top(|ui| {
+                for column in columns {
+                    ui.vertical(|ui| {
+                        ui.set_width(MENU_COLUMN);
+                        for row in column {
+                            match row {
+                                MenuRow::Group(group) => {
+                                    ui.add_sized(vec2(MENU_COLUMN, 26.0), |ui: &mut egui::Ui| {
+                                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                            ui.label(
+                                                egui::RichText::new(group.to_uppercase())
+                                                    .family(theme::semibold())
+                                                    .size(10.0)
+                                                    .color(theme::muted()),
+                                            )
+                                        })
+                                        .inner
+                                    });
+                                }
+                                MenuRow::Tool(command) => {
+                                    if menu_row(ui, state, command).clicked() {
+                                        *pending = Some(command);
+                                        ui.close();
+                                    }
+                                }
+                            }
+                        }
+                    });
                 }
-            }
+            });
         });
     rect
 }
 
-/// One tool in a group's More menu: its icon, name and shortcut.
+/// One line of a More menu.
+#[derive(Clone, Copy)]
+enum MenuRow<'a> {
+    Group(&'a str),
+    Tool(&'static CommandSpec),
+}
+
+/// A More menu's lines in columns of at most `tall` lines, so every tool shows without
+/// scrolling. A group that goes on in the next column has its name there too.
+fn menu_columns<'a>(groups: &[(&'a str, Vec<&'static CommandSpec>)], tall: usize) -> Vec<Vec<MenuRow<'a>>> {
+    let tall = tall.max(2);
+    let mut columns: Vec<Vec<MenuRow>> = vec![Vec::new()];
+    for (group, tools) in groups {
+        for (i, tool) in tools.iter().enumerate() {
+            let mut column = columns.last_mut().expect("there is always a column");
+            // A group's name is never the last line of a column.
+            if column.len() + 1 + usize::from(i == 0) > tall {
+                columns.push(Vec::new());
+                column = columns.last_mut().expect("it was just added");
+            }
+            if i == 0 || column.is_empty() {
+                column.push(MenuRow::Group(group));
+            }
+            column.push(MenuRow::Tool(tool));
+        }
+    }
+    columns
+}
+
+/// One tool in a More menu: its icon, name and shortcut.
 fn menu_row(ui: &mut egui::Ui, state: &AppState, command: &'static CommandSpec) -> egui::Response {
     let enabled = command.is_enabled(state);
     let active = (command.active)(state);
@@ -461,6 +576,12 @@ fn close_sketch_button(ui: &mut egui::Ui) -> egui::Response {
 }
 
 fn sketch_status_pill(ui: &mut egui::Ui, status: &crate::sketch::SolveStatus) {
+    // As wide for every state, so the tools beside it stay where they are while drawing.
+    let font = || egui::FontId::new(11.5, theme::semibold());
+    let widest = ["Under defined", "Fully defined", "Over defined", "Solver failed"]
+        .map(|text| ui.painter().layout_no_wrap(text.to_owned(), font(), Color32::PLACEHOLDER).size().x)
+        .into_iter()
+        .fold(0.0, f32::max);
     let (text, fg, bg) = match status {
         crate::sketch::SolveStatus::Empty => ("Empty", theme::muted(), theme::chip()),
         crate::sketch::SolveStatus::UnderDefined => ("Under defined", theme::accent(), theme::accent_soft()),
@@ -473,7 +594,10 @@ fn sketch_status_pill(ui: &mut egui::Ui, status: &crate::sketch::SolveStatus) {
         .corner_radius(CornerRadius::same(theme::radii().pill))
         .inner_margin(egui::Margin::symmetric(10, 5))
         .show(ui, |ui| {
-            ui.label(egui::RichText::new(text).family(theme::semibold()).size(11.5).color(fg));
+            let galley = ui.painter().layout_no_wrap(text.to_owned(), font(), fg);
+            let (rect, response) = ui.allocate_exact_size(vec2(widest, galley.size().y), Sense::hover());
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+            ui.painter().galley(rect.center() - galley.size() / 2.0, galley, fg);
         });
 }
 

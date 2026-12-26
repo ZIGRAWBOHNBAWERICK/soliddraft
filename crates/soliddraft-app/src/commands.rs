@@ -118,7 +118,9 @@ pub fn panels(tab: Tab) -> &'static [&'static str] {
     use DrawingTab as D;
     match tab {
         Tab::Part(RibbonTab::Solid) => &["Sketch", "Create", "Remove", "Modify", "Pattern", "Reference", "Sheet metal"],
-        Tab::Part(RibbonTab::Sketch) => &["Sketch", "Draw", "Modify", "Transform", "Constrain", "Display", "View"],
+        Tab::Part(RibbonTab::Sketch) => {
+            &["Sketch", "Draw", "Modify", "Transform", "Constrain", "Display", "View", "Create"]
+        }
         Tab::Part(RibbonTab::Inspect) => &["Measure", "Annotate", "Check", "Surface quality"],
         Tab::Part(RibbonTab::View) => &["Orientation", "Display", "Projection", "Panels"],
         Tab::Part(RibbonTab::Assembly) => &[],
@@ -158,12 +160,19 @@ impl Workspace {
     }
 }
 
-/// How big a ribbon tile's icon is: large for a main verb, small for its variants. Either
-/// way the label sits under the icon.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Size {
-    Large,
-    Small,
+/// How often a designer needs a tool on its tab. A strip with too little room folds the
+/// lowest rank into its menus first, so this alone decides which tiles stay. The order follows
+/// SolidWorks, Fusion and Onshape; docs/DESIGN.md says how to choose a rank for a new tool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Rank {
+    /// One job in many, or the tool has another place that is always on screen.
+    Rare,
+    /// Some jobs.
+    Sometimes,
+    /// Most jobs, once or twice.
+    Often,
+    /// Nearly every job. A tab's core tools fit together at a window 1280 wide.
+    Core,
 }
 
 /// Where a command sits on the ribbon. A command can sit in several places.
@@ -172,7 +181,7 @@ pub struct Place {
     pub tab: Tab,
     /// The panel's label, such as "Create".
     pub panel: &'static str,
-    pub size: Size,
+    pub rank: Rank,
 }
 
 /// Where a shortcut works. Two commands may share a key only where their scopes never
@@ -518,8 +527,8 @@ impl CommandSpec {
         }
     }
 
-    pub(crate) fn on(mut self, tab: impl Into<Tab>, panel: &'static str, size: Size) -> Self {
-        self.ribbon.push(Place { tab: tab.into(), panel, size });
+    pub(crate) fn on(mut self, tab: impl Into<Tab>, panel: &'static str, rank: Rank) -> Self {
+        self.ribbon.push(Place { tab: tab.into(), panel, rank });
         self
     }
 
@@ -791,15 +800,15 @@ pub fn verbs() -> impl Iterator<Item = &'static CommandSpec> {
     all().iter().filter(|c| c.agents == Agents::Verb)
 }
 
-/// A tab's ribbon: its panels in order, each with its commands and their sizes.
-pub fn ribbon(tab: impl Into<Tab>) -> Vec<(&'static str, Vec<(&'static CommandSpec, Size)>)> {
+/// A tab's ribbon: its panels in order, each with its commands and their ranks.
+pub fn ribbon(tab: impl Into<Tab>) -> Vec<(&'static str, Vec<(&'static CommandSpec, Rank)>)> {
     let tab = tab.into();
     panels(tab)
         .iter()
         .map(|panel| {
             let items = all()
                 .iter()
-                .flat_map(|c| c.ribbon.iter().filter(|p| p.tab == tab && p.panel == *panel).map(move |p| (c, p.size)))
+                .flat_map(|c| c.ribbon.iter().filter(|p| p.tab == tab && p.panel == *panel).map(move |p| (c, p.rank)))
                 .collect();
             (*panel, items)
         })
@@ -1461,6 +1470,21 @@ pub(crate) fn field_open(s: &AppState) -> bool {
     after_field(s).is_none()
 }
 
+/// Why no feature can be built from a sketch now. With a sketch open the feature takes that
+/// one, so it needs something drawn that no other feature uses yet.
+pub(crate) fn no_profile(s: &AppState) -> Option<String> {
+    after_field(s).or_else(|| {
+        let open = s.sketch.as_ref()?;
+        if open.feature == crate::hole_wizard_panel::INLINE_POSITION_SKETCH_ID {
+            return Some("Finish placing the holes first".into());
+        }
+        if open.sketch.is_empty() {
+            return Some("Draw a profile first".into());
+        }
+        crate::app::sketch_in_use(&s.doc, open.feature)
+    })
+}
+
 fn field_source_supported(s: &AppState) -> bool {
     s.doc.display_body().is_none_or(|body| s.doc.kernel().supports_field_source(body))
 }
@@ -1507,8 +1531,8 @@ fn menu_relation(s: &AppState, name: &str) -> Option<Vec<crate::sketch::Constrai
 }
 
 fn registry() -> Vec<CommandSpec> {
+    use Rank::{Core, Often, Rare, Sometimes};
     use RibbonTab::{Inspect, Sketch, Solid, View};
-    use Size::{Large, Small};
     use soliddraft_kernel_api::ShapeEdit;
     let none = Modifiers::NONE;
     let ctrl = Modifiers::COMMAND;
@@ -1556,10 +1580,10 @@ fn registry() -> Vec<CommandSpec> {
         // Edit.
         cmd("undo", "Undo", Icon::Glyph("undo"), "Undo the last change to the active document")
             .both()
-            .on(DrawingTab::Views, "Edit", Small)
-            .on(DrawingTab::Annotate, "Edit", Small)
-            .on(DrawingTab::Sheet, "Edit", Small)
-            .on(Tab::Assembly, "Edit", Small)
+            .on(DrawingTab::Views, "Edit", Rare)
+            .on(DrawingTab::Annotate, "Edit", Rare)
+            .on(DrawingTab::Sheet, "Edit", Rare)
+            .on(Tab::Assembly, "Edit", Rare)
             .key(Scope::App, ctrl, Key::Z)
             .run(|_| AppAction::Undo)
             .when(|s| undo_labels(s).0.is_some())
@@ -1573,10 +1597,10 @@ fn registry() -> Vec<CommandSpec> {
 .undo(Undo::Moves),
         cmd("redo", "Redo", Icon::Glyph("redo"), "Redo the last undone change")
             .both()
-            .on(DrawingTab::Views, "Edit", Small)
-            .on(DrawingTab::Annotate, "Edit", Small)
-            .on(DrawingTab::Sheet, "Edit", Small)
-            .on(Tab::Assembly, "Edit", Small)
+            .on(DrawingTab::Views, "Edit", Rare)
+            .on(DrawingTab::Annotate, "Edit", Rare)
+            .on(DrawingTab::Sheet, "Edit", Rare)
+            .on(Tab::Assembly, "Edit", Rare)
             .key(Scope::App, ctrl, Key::Y)
             .key(Scope::App, ctrl_shift, Key::Z)
             .run(|_| AppAction::Redo)
@@ -1586,8 +1610,8 @@ fn registry() -> Vec<CommandSpec> {
 .undo(Undo::Moves),
         // Sketch.
         cmd("sketch", "Sketch", Icon::Cad("sketch"), "Sketch on a plane or a planar face")
-            .on(Solid, "Sketch", Large)
-            .on(Sketch, "Sketch", Large)
+            .on(Solid, "Sketch", Core)
+            .on(Sketch, "Sketch", Core)
             .run(|s| if s.in_sketch() { AppAction::ExitSketch } else { AppAction::StartSketch })
             .when(|s| s.in_sketch() || field_open(s))
             .lit(AppState::in_sketch)
@@ -1610,142 +1634,142 @@ fn registry() -> Vec<CommandSpec> {
             )
 .undo(Undo::Step),
         cmd("exit_sketch", "Exit", Icon::Cad("exit_sketch"), "Exit the sketch")
-            .on(Sketch, "Sketch", Large)
+            .on(Sketch, "Sketch", Core)
             .run(|_| AppAction::ExitSketch)
             .when(AppState::in_sketch)
             .app_only(EDITOR),
         cmd("sketch_line", "Line", Icon::Cad("line"), "Line: click points; right-click ends the chain")
-            .on(Sketch, "Draw", Small)
+            .on(Sketch, "Draw", Core)
             .key(Scope::Sketch, none, Key::L)
             .run(|_| AppAction::SketchTool(Tool::Line))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::Line))
             .app_only(SKETCHER),
         cmd("sketch_centreline", "Centreline", Icon::Cad("construction"), "Construction line: click points; right-click ends the chain")
-            .on(Sketch, "Draw", Small)
+            .on(Sketch, "Draw", Often)
             .run(|_| AppAction::SketchTool(Tool::Centreline))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::Centreline))
             .app_only(SKETCHER),
         cmd("sketch_circle", "Circle", Icon::Cad("circle"), "Circle: centre, then a point on it")
-            .on(Sketch, "Draw", Small)
+            .on(Sketch, "Draw", Core)
             .key(Scope::Sketch, none, Key::C)
             .run(|_| AppAction::SketchTool(Tool::Circle))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::Circle))
             .app_only(SKETCHER),
         cmd("sketch_perimeter_circle", "Perimeter circle", Icon::Cad("circle"), "Circle through three perimeter points")
-            .on(Sketch, "Draw", Small)
+            .on(Sketch, "Draw", Sometimes)
             .run(|_| AppAction::SketchTool(Tool::PerimeterCircle))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::PerimeterCircle))
             .app_only(SKETCHER),
         cmd("sketch_ellipse", "Ellipse", Icon::Circle, "Ellipse: centre, first semi-axis, second semi-axis")
-            .on(Sketch, "Draw", Small)
+            .on(Sketch, "Draw", Sometimes)
             .run(|_| AppAction::SketchTool(Tool::Ellipse))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::Ellipse))
             .app_only(SKETCHER),
         cmd("sketch_partial_ellipse", "Partial ellipse", Icon::Arc, "Partial ellipse: centre, axes, start, then counterclockwise end")
-            .on(Sketch, "Draw", Small)
+            .on(Sketch, "Draw", Rare)
             .run(|_| AppAction::SketchTool(Tool::PartialEllipse))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::PartialEllipse))
             .app_only(SKETCHER),
         cmd("sketch_fit_spline", "Fit-point spline", Icon::Arc, "Spline through picked points; double-click or Enter to finish")
-            .on(Sketch,"Draw",Small)
+            .on(Sketch,"Draw",Sometimes)
             .run(|_| AppAction::SketchTool(Tool::FitSpline))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s,Tool::FitSpline))
             .app_only(SKETCHER),
         cmd("sketch_control_spline", "Control-point spline", Icon::Arc, "Spline from a control polygon; double-click or Enter to finish")
-            .on(Sketch,"Draw",Small)
+            .on(Sketch,"Draw",Rare)
             .run(|_| AppAction::SketchTool(Tool::ControlSpline))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s,Tool::ControlSpline))
             .app_only(SKETCHER),
         cmd("sketch_text", "Sketch text", Icon::Text, "Place editable font outlines on the sketch baseline")
-            .on(Sketch, "Draw", Small)
+            .on(Sketch, "Draw", Sometimes)
             .run(|_| AppAction::SketchTool(Tool::Text))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::Text))
             .app_only(SKETCHER),
         cmd("sketch_rectangle", "Rectangle", Icon::Cad("rect"), "Corner rectangle")
-            .on(Sketch, "Draw", Small)
+            .on(Sketch, "Draw", Core)
             .key(Scope::Sketch, none, Key::R)
             .run(|_| AppAction::SketchTool(Tool::Rectangle))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::Rectangle))
             .app_only(SKETCHER),
         cmd("sketch_centre_rectangle", "Centre rectangle", Icon::Cad("rect"), "Centre and corner")
-            .on(Sketch, "Draw", Small)
+            .on(Sketch, "Draw", Often)
             .run(|_| AppAction::SketchTool(Tool::CentreRectangle))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::CentreRectangle))
             .app_only(SKETCHER),
         cmd("sketch_three_point_corner_rectangle", "3-point corner rectangle", Icon::Cad("rect"), "First edge, then perpendicular height")
-            .on(Sketch, "Draw", Small)
+            .on(Sketch, "Draw", Rare)
             .run(|_| AppAction::SketchTool(Tool::ThreePointCornerRectangle))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::ThreePointCornerRectangle))
             .app_only(SKETCHER),
         cmd("sketch_three_point_centre_rectangle", "3-point centre rectangle", Icon::Cad("rect"), "Centre, side midpoint, then half-width")
-            .on(Sketch, "Draw", Small)
+            .on(Sketch, "Draw", Rare)
             .run(|_| AppAction::SketchTool(Tool::ThreePointCentreRectangle))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::ThreePointCentreRectangle))
             .app_only(SKETCHER),
         cmd("sketch_parallelogram", "Parallelogram", Icon::Cad("rect"), "Three consecutive corners")
-            .on(Sketch, "Draw", Small)
+            .on(Sketch, "Draw", Rare)
             .run(|_| AppAction::SketchTool(Tool::Parallelogram))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::Parallelogram))
             .app_only(SKETCHER),
         cmd("sketch_arc", "Arc", Icon::Cad("arc"), "Centrepoint arc: centre, start, end; choose direction in properties")
-            .on(Sketch, "Draw", Small)
+            .on(Sketch, "Draw", Core)
             .key(Scope::Sketch, none, Key::A)
             .run(|_| AppAction::SketchTool(Tool::Arc))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::Arc))
             .app_only(SKETCHER),
         cmd("sketch_three_point_arc", "Three-point arc", Icon::Cad("arc"), "Arc: start, end, then a point on the sweep")
-            .on(Sketch, "Draw", Small)
+            .on(Sketch, "Draw", Often)
             .run(|_| AppAction::SketchTool(Tool::ThreePointArc))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::ThreePointArc))
             .app_only(SKETCHER),
         cmd("sketch_tangent_arc", "Tangent arc", Icon::Cad("arc"), "Continue a line or circular arc: endpoint, then new endpoint")
-            .on(Sketch, "Draw", Small)
+            .on(Sketch, "Draw", Sometimes)
             .run(|_| AppAction::SketchTool(Tool::TangentArc))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::TangentArc))
             .app_only(SKETCHER),
         cmd("sketch_slot", "Slot", Icon::Cad("slot_sketch"), "Straight slot: two centres, then the width")
-            .on(Sketch, "Draw", Small)
+            .on(Sketch, "Draw", Core)
             .run(|_| AppAction::SketchTool(Tool::Slot))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::Slot))
             .app_only(SKETCHER),
         cmd("sketch_centrepoint_slot", "Centrepoint slot", Icon::Cad("slot_sketch"), "Straight slot: midpoint, end centre, then width")
-            .on(Sketch, "Draw", Small)
+            .on(Sketch, "Draw", Sometimes)
             .run(|_| AppAction::SketchTool(Tool::CentrepointSlot))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::CentrepointSlot))
             .app_only(SKETCHER),
         cmd("sketch_three_point_arc_slot", "Three-point arc slot", Icon::Cad("slot_sketch"), "Arc slot: start, end, point along the arc, then width")
-            .on(Sketch, "Draw", Small)
+            .on(Sketch, "Draw", Rare)
             .run(|_| AppAction::SketchTool(Tool::ThreePointArcSlot))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::ThreePointArcSlot))
             .app_only(SKETCHER),
         cmd("sketch_centrepoint_arc_slot", "Centrepoint arc slot", Icon::Cad("slot_sketch"), "Arc slot: arc centre, start, counterclockwise end, then width")
-            .on(Sketch, "Draw", Small)
+            .on(Sketch, "Draw", Rare)
             .run(|_| AppAction::SketchTool(Tool::CentrepointArcSlot))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::CentrepointArcSlot))
             .app_only(SKETCHER),
         cmd("sketch_point", "Point", Icon::Cad("sk_point"), "Point")
-            .on(Sketch, "Draw", Small)
+            .on(Sketch, "Draw", Core)
             .key(Scope::Sketch, none, Key::P)
             .run(|_| AppAction::SketchTool(Tool::Point))
             .when(can_sketch_tool)
@@ -1754,7 +1778,7 @@ fn registry() -> Vec<CommandSpec> {
         // The Modify tools: each previews what it will do and applies it on a click or
         // from the property panel. Escape or a right-click returns to Select.
         cmd("sketch_trim", "Trim", Icon::Trim, "Trim a picked piece, power-trim a drag, or choose Corner, Inside or Outside in the tool panel")
-            .on(Sketch, "Modify", Small)
+            .on(Sketch, "Modify", Core)
             .key(Scope::Sketch, none, Key::T)
             .run(|_| AppAction::SketchTool(Tool::Trim))
             .when(can_sketch_tool)
@@ -1763,37 +1787,37 @@ fn registry() -> Vec<CommandSpec> {
         // An edge of the part copied into the sketch. After Trim, what a sketch on a face needs
         // most, so it is the second to keep its tile when the group folds.
         cmd("sketch_convert", "Convert entities", Icon::Import, "Project model edges onto the sketch: click an edge, or a face for all its edges. They follow the part")
-            .on(Sketch, "Modify", Small)
+            .on(Sketch, "Modify", Core)
             .run(|_| AppAction::SketchTool(Tool::Convert))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::Convert))
             .app_only(SKETCHER),
         cmd("sketch_polygon", "Polygon", Icon::Polygon, "Regular polygon: click the centre, then a vertex")
-            .on(Sketch, "Modify", Small)
+            .on(Sketch, "Modify", Sometimes)
             .run(|_| AppAction::SketchTool(Tool::Polygon))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::Polygon))
             .app_only(SKETCHER),
         cmd("sketch_fillet", "Sketch fillet", Icon::Fillet, "Insert a tangent radius between two picked lines or arcs")
-            .on(Sketch, "Modify", Small)
+            .on(Sketch, "Modify", Often)
             .run(|_| AppAction::SketchTool(Tool::Fillet))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::Fillet))
             .app_only(SKETCHER),
         cmd("sketch_chamfer", "Sketch chamfer", Icon::Chamfer, "Replace a picked line corner with a setback or distance/angle chamfer")
-            .on(Sketch, "Modify", Small)
+            .on(Sketch, "Modify", Sometimes)
             .run(|_| AppAction::SketchTool(Tool::Chamfer))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::Chamfer))
             .app_only(SKETCHER),
         cmd("sketch_split", "Split entities", Icon::Trim, "Split a line or arc at one point, or a circle at two points")
-            .on(Sketch, "Modify", Small)
+            .on(Sketch, "Modify", Rare)
             .run(|_| AppAction::SketchTool(Tool::Split))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::Split))
             .app_only(SKETCHER),
         cmd("sketch_extend", "Extend", Icon::Extend, "Extend: click the end of a line or arc to lengthen it to the next curve")
-            .on(Sketch, "Modify", Small)
+            .on(Sketch, "Modify", Sometimes)
             .run(|_| AppAction::SketchTool(Tool::Extend))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::Extend))
@@ -1801,37 +1825,37 @@ fn registry() -> Vec<CommandSpec> {
         // Outlines projected onto the sketch, as SOLIDWORKS's Silhouette Edges. They follow the
         // part, as converted entities do.
         cmd("sketch_silhouette", "Silhouette edges", Icon::Sketch, "Project the outline of a curved face, seen along the sketch's normal. It follows the part")
-            .on(Sketch, "Modify", Small)
+            .on(Sketch, "Modify", Rare)
             .run(|_| AppAction::SketchTool(Tool::Silhouette))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::Silhouette))
             .app_only(SKETCHER),
         cmd("sketch_unlink", "Unlink from part", Icon::Sketch, "Keep the selected projected curves where they are, as ordinary sketch geometry")
-            .on(Sketch, "Modify", Small)
+            .on(Sketch, "Modify", Rare)
             .run(|_| AppAction::UnlinkSketchCurves)
             .when(crate::sketch_links::linked_selected)
             .app_only(SKETCHER),
         cmd("sketch_offset", "Offset", Icon::Offset, "Offset: copy the selected chain at a distance")
-            .on(Sketch, "Modify", Small)
+            .on(Sketch, "Modify", Core)
             .key(Scope::Sketch, none, Key::O)
             .run(|_| AppAction::SketchTool(Tool::Offset))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::Offset))
             .app_only(SKETCHER),
         cmd("sketch_fit_curve", "Fit spline", Icon::Arc, "Replace the selected points, or a chain of curves, by one smooth spline")
-            .on(Sketch, "Modify", Small)
+            .on(Sketch, "Modify", Rare)
             .run(|_| AppAction::SketchTool(Tool::FitCurve))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::FitCurve))
             .app_only(SKETCHER),
         cmd("sketch_mirror", "Mirror entities", Icon::Mirror, "Mirror: copy the selected entities across an axis")
-            .on(Sketch, "Modify", Small)
+            .on(Sketch, "Modify", Often)
             .run(|_| AppAction::SketchTool(Tool::Mirror))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::Mirror))
             .app_only(SKETCHER),
         cmd("sketch_linear_pattern", "Linear pattern", Icon::LinearPattern, "Copy the selected entities along a step")
-            .on(Sketch, "Modify", Small)
+            .on(Sketch, "Modify", Sometimes)
             .run(|_| AppAction::SketchTool(Tool::LinearPattern))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::LinearPattern))
@@ -1842,32 +1866,32 @@ fn registry() -> Vec<CommandSpec> {
             Icon::CircularPattern,
             "Copy the selected entities around a centre",
         )
-        .on(Sketch, "Modify", Small)
+        .on(Sketch, "Modify", Sometimes)
         .run(|_| AppAction::SketchTool(Tool::CircularPattern))
         .when(can_sketch_tool)
         .lit(|s| tool_is(s, Tool::CircularPattern))
             .app_only(SKETCHER),
         cmd("sketch_move", "Move entities", Icon::Views, "Translate selected geometry with compatible constraints")
-            .on(Sketch, "Transform", Small)
+            .on(Sketch, "Transform", Sometimes)
             .key(Scope::Sketch, none, Key::M)
             .run(|_| AppAction::SketchTool(Tool::Move))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::Move))
             .app_only(SKETCHER),
         cmd("sketch_copy", "Copy entities", Icon::LinearPattern, "Copy selected geometry from a base point and displacement")
-            .on(Sketch, "Transform", Small)
+            .on(Sketch, "Transform", Rare)
             .run(|_| AppAction::SketchTool(Tool::Copy))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::Copy))
             .app_only(SKETCHER),
         cmd("sketch_rotate", "Rotate entities", Icon::CircularPattern, "Rotate or copy selected geometry about a centre")
-            .on(Sketch, "Transform", Small)
+            .on(Sketch, "Transform", Rare)
             .run(|_| AppAction::SketchTool(Tool::Rotate))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::Rotate))
             .app_only(SKETCHER),
         cmd("sketch_scale", "Scale entities", Icon::Rectangle, "Uniformly scale selected geometry about a base point")
-            .on(Sketch, "Transform", Small)
+            .on(Sketch, "Transform", Rare)
             .run(|_| AppAction::SketchTool(Tool::Scale))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::Scale))
@@ -1879,14 +1903,14 @@ fn registry() -> Vec<CommandSpec> {
             .lit(|s| tool_is(s, Tool::Select))
             .app_only(SKETCHER),
         cmd("smart_dimension", "Smart dim", Icon::Cad("smart_dim"), "Dimension a line, arc, circle, point or pair")
-            .on(Sketch, "Constrain", Large)
+            .on(Sketch, "Constrain", Core)
             .key(Scope::Sketch, none, Key::D)
             .run(|_| AppAction::SketchTool(Tool::Dimension))
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::Dimension))
             .app_only(SKETCHER),
         cmd("construction", "Construction", Icon::Cad("construction"), "Toggle construction geometry on the selection")
-            .on(Sketch, "Constrain", Small)
+            .on(Sketch, "Constrain", Often)
             .key(Scope::Sketch, none, Key::X)
             .run(|_| AppAction::ToggleConstruction)
             .when(AppState::in_sketch)
@@ -1905,71 +1929,72 @@ fn registry() -> Vec<CommandSpec> {
             .hint(|state|state.sketch.as_ref().and_then(|s|crate::sketch_values::selected(s).err()))
             .app_only(SKETCHER),
         cmd("relations", "Relations", Icon::Cad("relations"), "Relations between sketch entities")
-            .on(Sketch, "Constrain", Small)
+            .on(Sketch, "Constrain", Often)
             .run(|s| AppAction::SketchRelations(!s.sketch.as_ref().is_some_and(|s| s.relations_open)))
             .when(AppState::in_sketch)
             .lit(|s| s.sketch.as_ref().is_some_and(|s| s.relations_open))
             .app_only(SKETCHER),
         cmd("sketch_shading", "Contour shading", Icon::Display, "Show or hide closed-contour shading in this sketch")
-            .on(Sketch, "Display", Small)
+            .on(Sketch, "Display", Rare)
             .run(|s| AppAction::SketchShading(!s.sketch.as_ref().is_some_and(|s| s.show_regions)))
             .when(AppState::in_sketch)
             .lit(|s| s.sketch.as_ref().is_some_and(|s| s.show_regions))
             .app_only(SKETCHER),
         cmd("sketch_dimensions", "Sketch dimensions", Icon::SmartDim, "Show or hide dimension annotations in this sketch")
-            .on(Sketch, "Display", Small)
+            .on(Sketch, "Display", Rare)
             .run(|s| AppAction::SketchDimensions(!s.sketch.as_ref().is_some_and(|s| s.show_dimensions)))
             .when(AppState::in_sketch)
             .lit(|s| s.sketch.as_ref().is_some_and(|s| s.show_dimensions))
             .app_only(SKETCHER),
         cmd("sketch_grid_snap", "Snap to grid", Icon::Point, "Snap placements to the current minor grid spacing; geometry snaps take priority")
-            .on(Sketch, "Display", Small)
+            .on(Sketch, "Display", Rare)
             .run(|s| AppAction::SketchGridSnap(!s.sketch.as_ref().is_some_and(|s| s.grid_snap)))
             .when(AppState::in_sketch)
             .lit(|s| s.sketch.as_ref().is_some_and(|s| s.grid_snap))
             .app_only(SKETCHER),
-        // Boss.
+        // Features built from a sketch. Each is on the Sketch tab too: with a sketch open it closes
+        // the sketch and starts on it.
         cmd("extrude", "Extrude", Icon::Cad("extrude"), "Add material: extrude a sketch and join it to the part")
-            .on(Solid, "Create", Large)
-            .key(Scope::Model, none, Key::E)
+            .on(Solid, "Create", Core)
+            .on(Sketch, "Create", Core)
+            .key(Scope::Part, none, Key::E)
             .run(|_| AppAction::Profile(crate::app::ProfileAction::Extrude))
-            .outside_sketch()
-            .when(|s| !s.in_sketch() && field_open(s))
+            .when(|s| no_profile(s).is_none())
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Extrude(_) | EditorParams::PickSketch(ProfileFeature::Extrude))))
-            .hint(after_field)
+            .hint(no_profile)
             .agents(Agents::Verb, "Every profile of the sketch extrudes along its normal.", tools::extrude_params)
 .undo(Undo::Step),
         cmd("revolve", "Revolve", Icon::Cad("revolve"), "Add or remove material: revolve a sketch about an axis")
-            .on(Solid, "Create", Large)
+            .on(Solid, "Create", Core)
+            .on(Sketch, "Create", Core)
             .run(|_| AppAction::Profile(crate::app::ProfileAction::Revolve))
-            .outside_sketch()
-            .when(|s| !s.in_sketch() && field_open(s))
+            .when(|s| no_profile(s).is_none())
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Revolve(_) | EditorParams::PickSketch(ProfileFeature::Revolve))))
-            .hint(after_field)
+            .hint(no_profile)
             .agents(Agents::Verb, "Revolve a closed meridian sketch about a model-space axis. With `cut` it takes the turned shape out of the part.", tools::revolve_params)
             .undo(Undo::Step),
         cmd("edit_revolve", "Edit revolve", Icon::Revolve, "Change a revolution angle")
             .agents(Agents::Verb, "Preserves the sketch and axis.", tools::edit_revolve_params)
             .undo(Undo::Step),
         cmd("sweep", "Sweep", Icon::Cad("sweep"), "Sweep a closed profile along lines, arcs, a spline or a helix")
-            .on(Solid, "Create", Small)
+            .on(Solid, "Create", Often)
+            .on(Sketch, "Create", Rare)
             .run(|_| AppAction::Profile(crate::app::ProfileAction::Sweep))
-            .outside_sketch()
-            .when(|s| !s.in_sketch() && field_open(s))
+            .when(|s| no_profile(s).is_none())
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Sweep(_) | EditorParams::PickSketch(ProfileFeature::Sweep))))
-            .hint(after_field)
+            .hint(no_profile)
             .agents(Agents::Verb, "Sweep a closed sketch along lines and arcs, a fixed spline or a helix. Use one helix segment for a screw sweep. A guide or a twist turns the profile along one line, arc or spline. The profile keeps its placement. `end` is shorthand for one line.", tools::sweep_params)
             .undo(Undo::Step),
         cmd("edit_sweep", "Edit sweep", Icon::Sweep, "Change a sweep path")
             .agents(Agents::Verb, "Preserves the profile. Segments without an `id` keep the saved identity at their position.", tools::edit_sweep_params)
             .undo(Undo::Step),
         cmd("loft", "Loft", Icon::Cad("loft"), "Add material: loft through ordered sketch or face profiles")
-            .on(Solid, "Create", Small)
+            .on(Solid, "Create", Often)
+            .on(Sketch, "Create", Rare)
             .run(|_| AppAction::Profile(crate::app::ProfileAction::Loft))
-            .outside_sketch()
-            .when(|s| !s.in_sketch() && field_open(s))
+            .when(|s| no_profile(s).is_none())
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Loft(_))))
-            .hint(after_field)
+            .hint(no_profile)
             .agents(Agents::Verb, "Loft through ordered closed sketches or planar faces. Optionally guide the sides with rails.", tools::loft_params)
             .undo(Undo::Step),
         cmd("edit_loft", "Edit loft", Icon::Loft, "Change loft profiles or side shape")
@@ -1977,13 +2002,13 @@ fn registry() -> Vec<CommandSpec> {
             .undo(Undo::Step),
         // Cut.
         cmd("cut", "Cut", Icon::Cad("cut"), "Remove material: cut a sketch into the part")
-            .on(Solid, "Remove", Large)
+            .on(Solid, "Remove", Core)
+            .on(Sketch, "Create", Core)
             .key(Scope::Model, none, Key::X)
             .run(|_| AppAction::Profile(crate::app::ProfileAction::Cut))
-            .outside_sketch()
-            .when(|s| !s.in_sketch() && field_open(s) && has_body(s))
+            .when(|s| no_profile(s).is_none() && has_body(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Cut(_) | EditorParams::PickSketch(ProfileFeature::Cut))))
-            .hint(|s| after_field(s).or_else(|| (!has_body(s)).then(|| "Cut needs a body".into())))
+            .hint(|s| no_profile(s).or_else(|| (!has_body(s)).then(|| "Cut needs a body".into())))
             .agents(
                 Agents::Verb,
                 "Every profile cuts against the sketch normal (into the face it sits on) unless flipped. Several \
@@ -1992,7 +2017,7 @@ fn registry() -> Vec<CommandSpec> {
             )
             .undo(Undo::Step),
         cmd("hole", "Hole", Icon::Cad("hole"), "Drill holes into a planar face, with a counterbore or countersink")
-            .on(Solid, "Remove", Large)
+            .on(Solid, "Remove", Core)
             .run(|_| AppAction::Hole(crate::app::HoleAction::Start))
             .when(|s| has_body(s) && field_open(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Hole(_))))
@@ -2005,7 +2030,7 @@ fn registry() -> Vec<CommandSpec> {
             )
             .undo(Undo::Step),
         cmd("slot", "Slot", Icon::Cad("slot"), "Cut a slot, a recess or a channel along a straight run")
-            .on(Solid, "Remove", Large)
+            .on(Solid, "Remove", Sometimes)
             .run(|_| AppAction::Body(crate::app::BodyAction::StartSlot))
             .when(|s| has_body(s) && field_open(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Slot(_))))
@@ -2019,7 +2044,7 @@ fn registry() -> Vec<CommandSpec> {
             .undo(Undo::Step),
         // Finish.
         cmd("fillet", "Fillet", Icon::Cad("fillet"), "Round edges with a circular fillet of one radius")
-            .on(Solid, "Modify", Large)
+            .on(Solid, "Modify", Core)
             .key(Scope::Edge, none, Key::F)
             .run(|_| AppAction::Body(crate::app::BodyAction::StartFillet))
             .when(|s| has_body(s) && field_open(s))
@@ -2028,7 +2053,7 @@ fn registry() -> Vec<CommandSpec> {
             .agents(Agents::Verb, "", tools::fillet_params)
 .undo(Undo::Step),
         cmd("chamfer", "Chamfer", Icon::Cad("chamfer"), "Bevel edges with a flat chamfer of one distance")
-            .on(Solid, "Modify", Large)
+            .on(Solid, "Modify", Core)
             .key(Scope::Model, none, Key::C)
             .run(|_| AppAction::Body(crate::app::BodyAction::StartChamfer))
             .when(|s| has_body(s) && field_open(s))
@@ -2037,7 +2062,7 @@ fn registry() -> Vec<CommandSpec> {
             .agents(Agents::Verb, "", tools::chamfer_params)
 .undo(Undo::Step),
         cmd("lattice", "Lattice", Icon::Cad("lattice"), "Make a terminal lattice")
-            .on(Solid, "Modify", Small)
+            .on(Solid, "Modify", Rare)
             .run(|_| AppAction::Body(crate::app::BodyAction::StartLattice))
             .shown(field_source_supported)
             .when(|s| has_body(s) && field_open(s) && field_source_supported(s))
@@ -2049,7 +2074,7 @@ fn registry() -> Vec<CommandSpec> {
             .agents(Agents::Verb, "Only supplied settings change.", tools::edit_lattice_params)
             .undo(Undo::Step),
         cmd("gyroid", "Gyroid", Icon::Cad("lattice"), "Make a terminal network gyroid")
-            .on(Solid, "Modify", Small)
+            .on(Solid, "Modify", Rare)
             .run(|_| AppAction::Body(crate::app::BodyAction::StartGyroid))
             .shown(field_source_supported)
             .when(|s| has_body(s) && field_open(s) && field_source_supported(s))
@@ -2080,12 +2105,12 @@ fn registry() -> Vec<CommandSpec> {
                 Vec::new,
             ),
         cmd("new_body", "New body", Icon::Extrude, "Create the next feature in a separate solid body")
-            .on(Solid, "Create", Small).outside_sketch()
+            .on(Solid, "Create", Sometimes).outside_sketch()
             .run(|_| AppAction::Body(crate::app::BodyAction::NewBody))
             .when(|s| !s.in_sketch() && s.editor.is_none() && field_open(s))
             .app_only("Choose the next feature's body in the modelling window"),
         cmd("combine", "Combine", Icon::Extrude, "Union, subtract or intersect two solid bodies")
-            .on(Solid, "Modify", Small).outside_sketch()
+            .on(Solid, "Modify", Sometimes).outside_sketch()
             .run(|_| AppAction::Body(crate::app::BodyAction::StartCombine))
             .when(|s| !s.in_sketch() && s.editor.is_none() && s.doc.model().live_bodies().len() >= 2 && field_open(s))
             .hint(|s| (s.doc.model().live_bodies().len() < 2).then(|| "Combine needs two solid bodies".into()))
@@ -2098,14 +2123,14 @@ fn registry() -> Vec<CommandSpec> {
             )
             .undo(Undo::Step),
         cmd("offset", "Offset", Icon::Cad("srf_offset"), "Offset a solid or spline sheet by a signed distance")
-            .on(Solid, "Modify", Small).outside_sketch()
+            .on(Solid, "Modify", Rare).outside_sketch()
             .run(|_| AppAction::Body(crate::app::BodyAction::StartOffset))
             .when(|s| !s.in_sketch() && has_body(s) && field_open(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Offset(_))))
             .agents(Agents::Verb, "Positive grows a solid; negative shrinks it. A sheet moves along its surface normals.", tools::offset_params)
             .undo(Undo::Step),
         cmd("thicken", "Thicken", Icon::Shell, "Create a solid from selected faces")
-            .on(Solid, "Modify", Small).outside_sketch()
+            .on(Solid, "Modify", Rare).outside_sketch()
             .run(|_| AppAction::Body(crate::app::BodyAction::StartThicken))
             .when(|s| !s.in_sketch() && has_body(s) && field_open(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Thicken(_))))
@@ -2116,7 +2141,7 @@ fn registry() -> Vec<CommandSpec> {
         cmd("edit_thicken", "Edit thicken", Icon::Shell, "Change thickness and side").outside_sketch()
             .agents(Agents::Verb, "Selected faces stay the same; everything after it rebuilds.", tools::edit_thicken_params).undo(Undo::Step),
         cmd("shell", "Shell", Icon::Cad("shell"), "Hollow the part, leaving walls of one thickness")
-            .on(Solid, "Modify", Small)
+            .on(Solid, "Modify", Often)
             .run(|_| AppAction::Body(crate::app::BodyAction::StartShell))
             .when(|s| has_body(s) && field_open(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Shell(_))))
@@ -2124,7 +2149,7 @@ fn registry() -> Vec<CommandSpec> {
             .agents(Agents::Verb, "Selected faces are left open. An empty list makes a closed shell.", tools::shell_params)
             .undo(Undo::Step),
         cmd("draft", "Draft", Icon::Cad("draft"), "Taper faces by an angle about a neutral plane")
-            .on(Solid, "Modify", Small)
+            .on(Solid, "Modify", Often)
             .run(|_| AppAction::Body(crate::app::BodyAction::StartDraft))
             .when(|s| has_body(s) && field_open(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Draft(_))))
@@ -2157,7 +2182,7 @@ fn registry() -> Vec<CommandSpec> {
             .app_only("Pick the target and replacement faces in the viewport")
             .undo(Undo::Step),
         cmd("split", "Split", Icon::Cut, "Split the body at a plane, or at the sheet a path sweeps, and keep one side")
-            .on(Solid, "Modify", Small).outside_sketch()
+            .on(Solid, "Modify", Sometimes).outside_sketch()
             .run(|_| AppAction::Body(crate::app::BodyAction::StartShape(ShapeEdit::Split {
                 point: [0.0; 3], normal: [0.0, 0.0, 1.0], keep_above: true,
             })))
@@ -2166,7 +2191,7 @@ fn registry() -> Vec<CommandSpec> {
             .agents(Agents::Verb, "Keep one side of a plane, or of the sheet a path sweeps along a direction. Supply a feature name to edit the split.", tools::split_params)
             .undo(Undo::Step),
         cmd("imprint", "Imprint", Icon::Cad("srf_boundary"), "Divide faces where another body or a path meets them")
-            .on(Solid, "Modify", Small).outside_sketch()
+            .on(Solid, "Modify", Rare).outside_sketch()
             .run(|s| {
                 let tool = s.doc.model().live_bodies().into_iter().map(|(key, _)| key)
                     .find(|key| *key != s.doc.active_body).unwrap_or(s.doc.active_body);
@@ -2177,16 +2202,18 @@ fn registry() -> Vec<CommandSpec> {
             .agents(Agents::Verb, "Imprint the active body with a second body, or with a path that lies on its faces or is projected along a direction. Both bodies remain available.", tools::imprint_params)
             .undo(Undo::Step),
         cmd("extend_surface", "Extend surface", Icon::Cad("srf_extend"), "Extend a spline sheet beyond a boundary")
-            .on(Solid, "Modify", Small).outside_sketch()
+            .on(Solid, "Modify", Rare).outside_sketch()
             .run(|_| AppAction::Body(crate::app::BodyAction::StartShape(ShapeEdit::ExtendSurface { along_v: false, target: 1.5 })))
             .when(|s| !s.in_sketch() && has_body(s) && field_open(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Shape(ShapeEdit::ExtendSurface { .. }))))
             .agents(Agents::Verb, "Extend a spline sheet to a new U or V parameter outside the current range.", tools::extend_surface_params)
             .undo(Undo::Step),
         cmd("wrap", "Wrap", Icon::Wrap, "Lay a sketch onto a face: raised off it, sunk into it or drawn on it")
-            .on(Solid, "Modify", Small).outside_sketch()
+            .on(Solid, "Modify", Rare)
+            .on(Sketch, "Create", Rare)
             .run(|_| AppAction::Profile(crate::app::ProfileAction::Wrap))
-            .when(|s| !s.in_sketch() && has_body(s) && field_open(s))
+            .when(|s| no_profile(s).is_none() && has_body(s))
+            .hint(|s| no_profile(s).or_else(|| (!has_body(s)).then(|| "Wrap needs a body".into())))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Wrap(_) | EditorParams::PickSketch(ProfileFeature::Wrap))))
             .agents(
                 Agents::Verb,
@@ -2197,7 +2224,7 @@ fn registry() -> Vec<CommandSpec> {
             )
             .undo(Undo::Step),
         cmd("fill", "Fill", Icon::Fill, "Fill a closed path with a sheet, or fill a face of the body again")
-            .on(Solid, "Modify", Small).outside_sketch()
+            .on(Solid, "Modify", Rare).outside_sketch()
             .run(|_| AppAction::Body(crate::app::BodyAction::StartShape(ShapeEdit::Fill {
                 path: crate::feature_forms::fill_square(),
             })))
@@ -2212,7 +2239,7 @@ fn registry() -> Vec<CommandSpec> {
             )
             .undo(Undo::Step),
         cmd("bend", "Bend", Icon::Draft, "Bend the body around an axis")
-            .on(Solid, "Modify", Small).outside_sketch()
+            .on(Solid, "Modify", Rare).outside_sketch()
             .run(|_| AppAction::Body(crate::app::BodyAction::StartShape(ShapeEdit::Bend {
                 point: [-20.0, 0.0, 0.0], axis: [0.0, 0.0, 1.0], toward: [1.0, 0.0, 0.0], radius: 20.0,
             })))
@@ -2221,7 +2248,7 @@ fn registry() -> Vec<CommandSpec> {
             .agents(Agents::Verb, "Bend about the given axis, toward the neutral plane at the specified radius.", tools::bend_params)
             .undo(Undo::Step),
         cmd("twist", "Twist", Icon::Sweep, "Twist the body along an axis")
-            .on(Solid, "Modify", Small).outside_sketch()
+            .on(Solid, "Modify", Rare).outside_sketch()
             .run(|_| AppAction::Body(crate::app::BodyAction::StartShape(ShapeEdit::Twist {
                 point: [0.0; 3], axis: [0.0, 0.0, 1.0], angle: 30.0, length: 100.0,
             })))
@@ -2231,7 +2258,7 @@ fn registry() -> Vec<CommandSpec> {
             .undo(Undo::Step),
         // Pattern.
         cmd("linear_pattern", "Linear", Icon::Cad("linear"), "Repeat a feature or body along a direction").outside_sketch()
-            .on(Solid, "Pattern", Large)
+            .on(Solid, "Pattern", Core)
             .run(|_| AppAction::Body(crate::app::BodyAction::StartPattern { circular: false }))
             .when(|s| has_body(s) && field_open(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Pattern(f) if matches!(f.layout, soliddraft_model::PatternSpec::Linear { .. }))))
@@ -2239,7 +2266,7 @@ fn registry() -> Vec<CommandSpec> {
             .agents(Agents::Verb, "Repeat the named source feature, or omit source to copy the body.", tools::linear_pattern_params)
             .undo(Undo::Step),
         cmd("circular_pattern", "Circular", Icon::Cad("circular"), "Repeat a feature or body around an axis").outside_sketch()
-            .on(Solid, "Pattern", Large)
+            .on(Solid, "Pattern", Core)
             .run(|_| AppAction::Body(crate::app::BodyAction::StartPattern { circular: true }))
             .when(|s| has_body(s) && field_open(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Pattern(f) if matches!(f.layout, soliddraft_model::PatternSpec::Circular { .. }))))
@@ -2247,7 +2274,7 @@ fn registry() -> Vec<CommandSpec> {
             .agents(Agents::Verb, "Repeat the named source feature, or omit source to copy the body.", tools::circular_pattern_params)
             .undo(Undo::Step),
         cmd("mirror", "Mirror", Icon::Cad("mirror"), "Mirror the part's body in a plane")
-            .on(Solid, "Pattern", Large)
+            .on(Solid, "Pattern", Core)
             .run(|_| AppAction::Body(crate::app::BodyAction::StartMirror))
             .when(|s| has_body(s) && field_open(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Mirror(_))))
@@ -2256,7 +2283,7 @@ fn registry() -> Vec<CommandSpec> {
             .undo(Undo::Step),
         // Reference geometry.
         cmd("reference_plane", "Plane", Icon::Cad("plane"), "Add a reference plane")
-            .on(Solid, "Reference", Small)
+            .on(Solid, "Reference", Core)
             .run(|_| AppAction::Body(crate::app::BodyAction::StartReferencePlane))
             .when(field_open)
             .lit(|s| editing(s, |p| matches!(p, EditorParams::ReferencePlane(_))))
@@ -2265,8 +2292,8 @@ fn registry() -> Vec<CommandSpec> {
         cmd("edit_reference_plane", "Edit reference plane", Icon::Plane, "Change a reference plane's source and offset")
             .agents(Agents::Verb, "", tools::edit_reference_plane_params)
             .undo(Undo::Step),
-        cmd("reference_axis", "Axis", Icon::Cad("axis"), "Add a reference axis").on(Solid, "Reference", Small),
-        cmd("reference_point", "Point", Icon::Cad("refpoint"), "Add a reference point").on(Solid, "Reference", Small),
+        cmd("reference_axis", "Axis", Icon::Cad("axis"), "Add a reference axis").on(Solid, "Reference", Rare),
+        cmd("reference_point", "Point", Icon::Cad("refpoint"), "Add a reference point").on(Solid, "Reference", Rare),
         // Drawing.
         cmd(
             "make_drawing",
@@ -2293,9 +2320,9 @@ fn registry() -> Vec<CommandSpec> {
         // The assistant.
         cmd("ask", "Ask", Icon::Spark, "Ask the assistant")
             .both()
-            .on(DrawingTab::Views, "Assistant", Large)
-            .on(DrawingTab::Annotate, "Assistant", Large)
-            .on(DrawingTab::Assistant, "Chat", Large)
+            .on(DrawingTab::Views, "Assistant", Rare)
+            .on(DrawingTab::Annotate, "Assistant", Rare)
+            .on(DrawingTab::Assistant, "Chat", Core)
             .key(Scope::Model, none, Key::Slash)
             .key(Scope::Drawing, none, Key::Slash)
             .run(|_| AppAction::FocusChat)
@@ -2328,7 +2355,7 @@ fn registry() -> Vec<CommandSpec> {
             .app_only("It sets what the app's own assistant may do this session; MCP clients and scripts run commands directly"),
         // Inspect.
         cmd("measure", "Measure", Icon::Cad("measure"), "Measure a distance or angle between two edges or faces")
-            .on(Inspect, "Measure", Large)
+            .on(Inspect, "Measure", Core)
             .run(|_| AppAction::MeasureEntity)
             .agents(
                 Agents::Tool,
@@ -2370,7 +2397,7 @@ fn registry() -> Vec<CommandSpec> {
             Icon::Cad("mass"),
             "Calculate mass properties of the selected feature",
         )
-        .on(Inspect, "Measure", Large)
+        .on(Inspect, "Measure", Core)
         .run(|_| AppAction::MeasureMassProperties)
 .agents(
             Agents::Tool,
@@ -2380,7 +2407,7 @@ fn registry() -> Vec<CommandSpec> {
             tools::feature_params,
         ),
         cmd("material", "Material", Icon::Material, "Assign a part material and calculate mass from its density")
-            .on(Inspect, "Measure", Small)
+            .on(Inspect, "Measure", Often)
             .in_menu()
             .outside_sketch()
             .run(|_| AppAction::ShowMaterial)
@@ -2398,29 +2425,28 @@ fn registry() -> Vec<CommandSpec> {
             .app_only("Body material"),
         cmd("check", "Check", Icon::Cad("check"), "Build the part independently with the distance-field model")
             .run(|_| AppAction::CheckPart)
-            .on(Inspect, "Check", Large)
+            .on(Inspect, "Check", Core)
             .app_only("Part check report"),
         cmd("section", "Section", Icon::Cad("section"), "Cut the view open on a plane")
-            .on(Inspect, "Check", Small)
+            .on(Inspect, "Check", Core)
             .run(|_| AppAction::ToggleSection)
             .when(|s| !s.doc.meshes.is_empty() && s.editor.is_none() && !s.in_sketch())
             .app_only("Section view"),
         cmd("draft_check", "Draft check", Icon::Cad("draft_check"), "Show which faces have enough draft")
-            .on(Inspect, "Surface quality", Small),
+            .on(Inspect, "Surface quality", Sometimes),
         // View.
         cmd("view_isometric", "Isometric", Icon::Glyph("iso"), "Isometric view")
             .model()
-            .on(Tab::AssemblyView, "Orientation", Small)
-            .on(View, "Orientation", Large)
+            .on(Tab::AssemblyView, "Orientation", Core)
+            .on(View, "Orientation", Core)
             .key(Scope::Model, none, Key::I)
             .run(|_| AppAction::SetView(StandardView::Isometric))
             .app_only(CAMERA),
         cmd("zoom_fit", "Fit", Icon::Glyph("fit"), "Zoom to fit")
             .both()
-            .on(View, "Orientation", Large)
-            .on(DrawingTab::View, "Zoom", Large)
-            .on(Tab::Assembly, "View", Large)
-            .on(Tab::AssemblyView, "Orientation", Large)
+            .on(View, "Orientation", Core)
+            .on(DrawingTab::View, "Zoom", Core)
+            .on(Tab::AssemblyView, "Orientation", Core)
             .key(Scope::Part, none, Key::Z)
             .key(Scope::Drawing, none, Key::Z)
             .key(Scope::Drawing, none, Key::F)
@@ -2437,28 +2463,28 @@ fn registry() -> Vec<CommandSpec> {
             .app_only(CAMERA),
         cmd("view_front", "Front", Icon::Glyph("iso"), "Front view")
             .model()
-            .on(Tab::AssemblyView, "Orientation", Small)
-            .on(View, "Orientation", Small)
+            .on(Tab::AssemblyView, "Orientation", Core)
+            .on(View, "Orientation", Core)
             .key(Scope::Model, none, Key::F)
             .run(|_| AppAction::SetView(StandardView::Front))
             .app_only(CAMERA),
         cmd("view_top", "Top", Icon::Glyph("iso"), "Top view")
             .model()
-            .on(Tab::AssemblyView, "Orientation", Small)
-            .on(View, "Orientation", Small)
+            .on(Tab::AssemblyView, "Orientation", Core)
+            .on(View, "Orientation", Core)
             .key(Scope::Model, none, Key::T)
             .run(|_| AppAction::SetView(StandardView::Top))
             .app_only(CAMERA),
         cmd("view_right", "Right", Icon::Glyph("iso"), "Right view")
             .model()
-            .on(Tab::AssemblyView, "Orientation", Small)
-            .on(View, "Orientation", Small)
+            .on(Tab::AssemblyView, "Orientation", Core)
+            .on(View, "Orientation", Core)
             .key(Scope::Model, none, Key::R)
             .run(|_| AppAction::SetView(StandardView::Right))
             .app_only(CAMERA),
         cmd("normal_to", "Normal to", Icon::Cad("normal_to"), "Look straight at the sketch plane or the selected face or plane")
-            .on(Sketch, "View", Large)
-            .on(View, "Orientation", Small)
+            .on(Sketch, "View", Sometimes)
+            .on(View, "Orientation", Core)
             .key(Scope::Part, none, Key::N)
             .run(|_| AppAction::NormalTo)
             .app_only(CAMERA),
@@ -2473,52 +2499,52 @@ fn registry() -> Vec<CommandSpec> {
             .app_only(CAMERA),
         cmd("display_shaded_edges", "Shaded, edges", Icon::Views, "Shaded with edges")
             .model()
-            .on(Tab::AssemblyView, "Display", Small)
-            .on(View, "Display", Large)
+            .on(Tab::AssemblyView, "Display", Core)
+            .on(View, "Display", Core)
             .run(|_| AppAction::SetDisplay(DisplayMode::ShadedWithEdges))
             .lit(|s| s.active_viewport().display == DisplayMode::ShadedWithEdges)
             .app_only(LOOK),
         cmd("display_shaded", "Shaded", Icon::Display, "Shaded")
             .model()
-            .on(Tab::AssemblyView, "Display", Small)
-            .on(View, "Display", Large)
+            .on(Tab::AssemblyView, "Display", Often)
+            .on(View, "Display", Often)
             .run(|_| AppAction::SetDisplay(DisplayMode::Shaded))
             .lit(|s| s.active_viewport().display == DisplayMode::Shaded)
             .app_only(LOOK),
         cmd("display_wireframe", "Wireframe", Icon::Wireframe, "Wireframe")
             .model()
-            .on(Tab::AssemblyView, "Display", Small)
-            .on(View, "Display", Large)
+            .on(Tab::AssemblyView, "Display", Often)
+            .on(View, "Display", Often)
             .run(|_| AppAction::SetDisplay(DisplayMode::Wireframe))
             .lit(|s| s.active_viewport().display == DisplayMode::Wireframe)
             .app_only(LOOK),
         cmd("scene_white", "Plain white", Icon::Display, "Set the viewport background to Plain white")
             .model()
-            .on(Tab::AssemblyView, "Scene", Small)
+            .on(Tab::AssemblyView, "Scene", Sometimes)
             .lit(|state| state.active_viewport().scene.unwrap_or_default() == crate::viewport::scenes::Scene::White)
             .run(|_| AppAction::SetScene(crate::viewport::scenes::Scene::White))
             .app_only(LOOK),
         cmd("scene_studio", "Studio fade", Icon::Display, "Set the viewport background to Studio fade")
             .model()
-            .on(Tab::AssemblyView, "Scene", Small)
+            .on(Tab::AssemblyView, "Scene", Sometimes)
             .lit(|state| state.active_viewport().scene.unwrap_or_default() == crate::viewport::scenes::Scene::Studio)
             .run(|_| AppAction::SetScene(crate::viewport::scenes::Scene::Studio))
             .app_only(LOOK),
         cmd("scene_faded", "3 point faded", Icon::Display, "Set the viewport background to 3 point faded")
             .model()
-            .on(Tab::AssemblyView, "Scene", Small)
+            .on(Tab::AssemblyView, "Scene", Sometimes)
             .lit(|state| state.active_viewport().scene.unwrap_or_default() == crate::viewport::scenes::Scene::Faded)
             .run(|_| AppAction::SetScene(crate::viewport::scenes::Scene::Faded))
             .app_only(LOOK),
         cmd("scene_spot", "Soft spotlight", Icon::Display, "Set the viewport background to Soft spotlight")
             .model()
-            .on(Tab::AssemblyView, "Scene", Small)
+            .on(Tab::AssemblyView, "Scene", Sometimes)
             .lit(|state| state.active_viewport().scene.unwrap_or_default() == crate::viewport::scenes::Scene::Spot)
             .run(|_| AppAction::SetScene(crate::viewport::scenes::Scene::Spot))
             .app_only(LOOK),
         cmd("scene_graphite", "Graphite", Icon::Display, "Set the viewport background to Graphite")
             .model()
-            .on(Tab::AssemblyView, "Scene", Small)
+            .on(Tab::AssemblyView, "Scene", Sometimes)
             .lit(|state| state.active_viewport().scene.unwrap_or_default() == crate::viewport::scenes::Scene::Graphite)
             .run(|_| AppAction::SetScene(crate::viewport::scenes::Scene::Graphite))
             .app_only(LOOK),
@@ -2547,16 +2573,16 @@ fn registry() -> Vec<CommandSpec> {
             .app_only(LOOK),
         cmd("orthographic", "Orthographic", Icon::OnPlane, "Toggle perspective and orthographic projection")
             .model()
-            .on(Tab::AssemblyView, "Projection", Small)
-            .on(View, "Projection", Large)
+            .on(Tab::AssemblyView, "Projection", Often)
+            .on(View, "Projection", Often)
             .run(|_| AppAction::ToggleProjection)
             .lit(|s| s.active_viewport().camera.orthographic)
             .app_only(CAMERA),
         cmd("toggle_tree", "Feature tree", Icon::Tree, "Show or hide the feature tree")
             .both()
-            .on(View, "Panels", Large)
-            .on(DrawingTab::View, "Panels", Large)
-            .on(Tab::AssemblyView, "Panels", Large)
+            .on(View, "Panels", Sometimes)
+            .on(DrawingTab::View, "Panels", Sometimes)
+            .on(Tab::AssemblyView, "Panels", Sometimes)
             .key_anytime(Scope::App, none, Key::F9)
             .run(|_| AppAction::TogglePanel(Side::Tree))
             .lit(AppState::tree_shown)
@@ -2569,8 +2595,8 @@ fn registry() -> Vec<CommandSpec> {
             "Open or close the assistant session above the command line",
         )
         .both()
-        .on(View, "Panels", Large)
-        .on(DrawingTab::View, "Panels", Large)
+        .on(View, "Panels", Sometimes)
+        .on(DrawingTab::View, "Panels", Sometimes)
         .key_anytime(Scope::App, Modifiers::SHIFT, Key::F9)
         .run(|_| AppAction::ToggleSession)
         .lit(|s| s.command_line.session_open)
@@ -2579,7 +2605,7 @@ fn registry() -> Vec<CommandSpec> {
             .app_only(PANELS),
         cmd("reset_layout", "Reset layout", Icon::Config, "Restore the default panel layout")
             .both()
-            .on(View, "Panels", Small)
+            .on(View, "Panels", Sometimes)
             .run(|_| AppAction::ResetLayout)
             .app_only(PANELS),
         cmd("settings", "Preferences", Icon::Config, "Open settings for navigation, the viewport and more")
@@ -3086,7 +3112,7 @@ fn registry() -> Vec<CommandSpec> {
 /// The drawing workspace's commands.
 fn drawing_registry() -> Vec<CommandSpec> {
     use DrawingTab::{Annotate, Assistant, Sheet, View, Views};
-    use Size::{Large, Small};
+    use Rank::{Core, Often, Rare, Sometimes};
     let none = Modifiers::NONE;
     let ctrl = Modifiers::COMMAND;
     let cmd = |id, label, icon, doc| CommandSpec::new(id, label, icon, doc).drawing();
@@ -3098,7 +3124,7 @@ fn drawing_registry() -> Vec<CommandSpec> {
             Icon::Views,
             "Place a Front base view; fold the others off it with Projected",
         )
-        .on(Views, "Standard", Large)
+        .on(Views, "Standard", Core)
         .run(|_| AppAction::Drawing(DrawingAction::SetTool(DrawingTool::PlaceView(PlaceKind::Standard(
             soliddraft_kernel_api::drawing::StandardView::Front,
         )))))
@@ -3108,10 +3134,10 @@ fn drawing_registry() -> Vec<CommandSpec> {
             DrawingTool::PlaceView(PlaceKind::Standard(_)) =>
                 DrawingTool::PlaceView(PlaceKind::Standard(soliddraft_kernel_api::drawing::StandardView::Isometric))
         )
-        .on(Views, "Standard", Large)
+        .on(Views, "Standard", Core)
             .app_only(CANVAS),
         cmd("drawing_projected", "Projected", Icon::OnPlane, "Fold a view off the selected view in one of eight directions")
-            .on(Views, "Derived", Large)
+            .on(Views, "Derived", Core)
             .run(|s| {
                 let parent = sheet_view(s).map(|v| v.id).expect("enabled with a selected view");
                 AppAction::Drawing(DrawingAction::SetTool(DrawingTool::PlaceView(PlaceKind::Projected { parent })))
@@ -3132,7 +3158,7 @@ fn drawing_registry() -> Vec<CommandSpec> {
             "Draw a cutting line on a view, pick the direction, place the section",
             DrawingTool::Section { replace: None } => DrawingTool::Section { replace: None }
         )
-        .on(Views, "Derived", Large)
+        .on(Views, "Derived", Core)
 .agents(
             Agents::Mcp,
             "A cutting line through a model point across the view, horizontal or vertical on the sheet. The section \
@@ -3145,7 +3171,7 @@ fn drawing_registry() -> Vec<CommandSpec> {
             "drawing_detail", "Detail", Icon::Search, "Circle or profile a region of a view and place it magnified",
             DrawingTool::Detail => DrawingTool::Detail
         )
-        .on(Views, "Derived", Large)
+        .on(Views, "Derived", Core)
         .agents(
             Agents::Mcp,
             "Magnifies the region of a view inside a circle round a model point, with the drawing's next letter, \
@@ -3158,7 +3184,7 @@ fn drawing_registry() -> Vec<CommandSpec> {
             "drawing_flat_pattern", "Flat pattern", Icon::BaseFlange, "Unfold a sheet metal part on the sheet",
             DrawingTool::PlaceView(PlaceKind::FlatPattern) => DrawingTool::PlaceView(PlaceKind::FlatPattern)
         )
-        .on(Views, "Derived", Small)
+        .on(Views, "Derived", Sometimes)
         .when(can_unfold)
         .hint(|s| (!can_unfold(s)).then(|| "Needs a sheet metal part: a base flange".into()))
         .agents(
@@ -3173,19 +3199,19 @@ fn drawing_registry() -> Vec<CommandSpec> {
             "drawing_auxiliary", "Auxiliary", Icon::Plane, "Pick an edge; the view unfolds square to it",
             DrawingTool::Auxiliary => DrawingTool::Auxiliary
         )
-        .on(Views, "Derived", Small)
+        .on(Views, "Derived", Often)
             .app_only(CANVAS),
         drawing_tool!(
             "drawing_broken_out", "Broken-out", Icon::Cut, "Cut away a circle of a view to a depth and hatch the cut",
             DrawingTool::BrokenOut => DrawingTool::BrokenOut
         )
-        .on(Views, "Derived", Small)
+        .on(Views, "Derived", Often)
             .app_only(CANVAS),
         drawing_tool!(
             "drawing_crop", "Crop", Icon::Rectangle, "Keep only a rectangle of a view",
             DrawingTool::Crop => DrawingTool::Crop
         )
-        .on(Views, "Derived", Small)
+        .on(Views, "Derived", Sometimes)
         .run(|s| match sheet_view(s).filter(|v| v.crop.is_some()) {
             Some(v) => AppAction::Drawing(DrawingAction::Command(DrawingCommand::SetViewCrop { view: v.id, crop: None })),
             None => AppAction::Drawing(DrawingAction::SetTool(DrawingTool::Crop)),
@@ -3196,7 +3222,7 @@ fn drawing_registry() -> Vec<CommandSpec> {
         })
 .agents(Agents::Mcp, "", app::crop_params).undo(Undo::Step),
         cmd("drawing_align", "Align", Icon::Relation, "Restore the selected view's alignment with its parent")
-            .on(Views, "Arrange", Small)
+            .on(Views, "Arrange", Sometimes)
             .run(|s| {
                 let view = sheet_view(s).map(|v| v.id).expect("enabled with a selected view");
                 AppAction::Drawing(DrawingAction::Command(DrawingCommand::Align { view }))
@@ -3204,7 +3230,7 @@ fn drawing_registry() -> Vec<CommandSpec> {
             .when(|s| sheet_view(s).is_some_and(|v| v.parent().is_some() && v.alignment.is_none()))
 .agents(Agents::Mcp, "A view is named as model_summary lists it under drawing.", app::view_params).undo(Undo::Step),
         cmd("drawing_break_alignment", "Break alignment", Icon::Construction, "Free the selected view from its parent")
-            .on(Views, "Arrange", Small)
+            .on(Views, "Arrange", Rare)
             .run(|s| {
                 let view = sheet_view(s).map(|v| v.id).expect("enabled with a selected view");
                 AppAction::Drawing(DrawingAction::Command(DrawingCommand::BreakAlignment { view }))
@@ -3212,7 +3238,7 @@ fn drawing_registry() -> Vec<CommandSpec> {
             .when(|s| sheet_view(s).is_some_and(|v| v.alignment.is_some()))
 .agents(Agents::Mcp, "A view is named as model_summary lists it under drawing.", app::view_params).undo(Undo::Step),
         cmd("drawing_scale", "Scale", Icon::Measure, "Scale and display style are in the property panel")
-            .on(Views, "Arrange", Small)
+            .on(Views, "Arrange", Core)
             .run(|s| {
                 let view = sheet_view(s).map(|v| v.id).expect("enabled with a selected view");
                 AppAction::Drawing(DrawingAction::Select(Some(DrawingSel::View(view))))
@@ -3220,7 +3246,7 @@ fn drawing_registry() -> Vec<CommandSpec> {
             .when(|s| sheet_view(s).is_some())
             .app_only(PANEL),
         cmd("drawing_hidden_lines", "Hidden lines", Icon::Eye, "Show or remove the selected view's hidden lines (dashed)")
-            .on(Views, "Display", Small)
+            .on(Views, "Display", Often)
             .run(|s| {
                 let v = sheet_view(s).expect("enabled with a selected view");
                 let hidden =
@@ -3238,7 +3264,7 @@ fn drawing_registry() -> Vec<CommandSpec> {
             Icon::Line,
             "Cycle the selected view's tangent edges: removed, phantom, visible",
         )
-        .on(Views, "Display", Small)
+        .on(Views, "Display", Sometimes)
         .run(|s| {
             let v = sheet_view(s).expect("enabled with a selected view");
             let tangent = match v.display.tangent {
@@ -3263,7 +3289,7 @@ fn drawing_registry() -> Vec<CommandSpec> {
         .hint(|s| sheet_view(s).is_none().then(|| "Select a view first".into()))
 .agents(Agents::Mcp, "", app::tangent_edges_params).undo(Undo::Step),
         cmd("drawing_rebuild", "Rebuild", Icon::Rollback, "Bring the views to the part's current revision")
-            .on(Views, "Model", Large)
+            .on(Views, "Model", Core)
             .key(Scope::Drawing, ctrl, Key::B)
             .key(Scope::Drawing, none, Key::U)
             .run(|_| AppAction::Drawing(DrawingAction::Rebuild))
@@ -3286,11 +3312,11 @@ fn drawing_registry() -> Vec<CommandSpec> {
             Icon::Open,
             "Point the drawing at a different part; the views re-project at the next Rebuild",
         )
-        .on(Views, "Model", Small)
+        .on(Views, "Model", Rare)
         .run(|_| AppAction::Drawing(DrawingAction::ShowRepair { replace: true }))
 .agents(Agents::Mcp, "The drawing must be saved first, so the reference has a folder to be relative to.", tools::part_path_params),
         cmd("drawing_auto_update", "Auto update", Icon::Eye, "Rebuild after every change of the open part")
-            .on(Views, "Model", Small)
+            .on(Views, "Model", Sometimes)
             .run(|_| AppAction::Drawing(DrawingAction::ToggleAutomaticUpdate))
             .label_now(|s| {
                 session(s).map(|d| {
@@ -3299,19 +3325,19 @@ fn drawing_registry() -> Vec<CommandSpec> {
             })
 .agents(Agents::Mcp, "Turning it on rebuilds a drawing older than its part.", app::auto_update_params).undo(Undo::Step),
         cmd("drawing_show_part", "Show part", Icon::Home, "Bring the part tab forward")
-            .on(Views, "Model", Small)
-            .on(View, "Documents", Large)
+            .on(Views, "Model", Often)
+            .on(View, "Documents", Core)
             .run(|_| AppAction::Drawing(DrawingAction::ShowPart))
 .agents(Agents::Mcp, "Undo and redo then work on the part.", Vec::new),
         cmd("drawing_repair_reference", "Repair reference", Icon::Repair, "Find the part where it is now, or pick it by hand")
-            .on(Views, "Model", Small)
+            .on(Views, "Model", Often)
             .run(|_| AppAction::Drawing(DrawingAction::ShowRepair { replace: false }))
             .shown(|s| session(s).is_some_and(|d| d.link_state() == LinkState::Missing))
 .agents(Agents::Mcp, "The drawing must be saved first, so the reference has a folder to be relative to.", tools::part_path_params),
         cmd("drawing_explain", "Explain", Icon::Chat, "Ask the assistant to explain the selected annotation")
-            .on(Views, "Assistant", Small)
-            .on(Annotate, "Assistant", Small)
-            .on(Assistant, "Chat", Large)
+            .on(Views, "Assistant", Rare)
+            .on(Annotate, "Assistant", Rare)
+            .on(Assistant, "Chat", Often)
             .run(|_| AppAction::Ask("Explain the selected drawing annotation and its references.".into()))
             .app_only(CHAT),
         // Annotate.
@@ -3320,44 +3346,44 @@ fn drawing_registry() -> Vec<CommandSpec> {
             "Dimension an edge, circle, arc, two edges or two ends",
             DrawingTool::SmartDimension => DrawingTool::SmartDimension
         )
-        .on(Annotate, "Dimension", Large)
+        .on(Annotate, "Dimension", Core)
         .key(Scope::Drawing, none, Key::D)
             .app_only(CANVAS),
         cmd("drawing_model_items", "Model items", Icon::Tree, "Import the part's own dimensions into the most appropriate views")
-            .on(Annotate, "Dimension", Large)
+            .on(Annotate, "Dimension", Core)
             .run(|_| AppAction::Drawing(DrawingAction::ModelItems))
 .agents(Agents::Mcp, "Into the views of the current sheet.", Vec::new).undo(Undo::Steps),
         drawing_tool!(
             "drawing_ordinate", "Ordinate", Icon::Line, "Distances from an origin, written at leaders",
             DrawingTool::DimensionSet(SetKind::Ordinate) => DrawingTool::DimensionSet(SetKind::Ordinate)
         )
-        .on(Annotate, "Dimension", Small)
+        .on(Annotate, "Dimension", Often)
         .key(Scope::Drawing, none, Key::O)
             .app_only(CANVAS),
         drawing_tool!(
             "drawing_baseline", "Baseline", Icon::Line, "Stacked dimensions from an origin",
             DrawingTool::DimensionSet(SetKind::Baseline) => DrawingTool::DimensionSet(SetKind::Baseline)
         )
-        .on(Annotate, "Dimension", Small)
+        .on(Annotate, "Dimension", Sometimes)
             .app_only(CANVAS),
         drawing_tool!(
             "drawing_chain", "Chain", Icon::Relation, "Dimensions end to end along a line",
             DrawingTool::DimensionSet(SetKind::Chain) => DrawingTool::DimensionSet(SetKind::Chain)
         )
-        .on(Annotate, "Dimension", Small)
+        .on(Annotate, "Dimension", Sometimes)
             .app_only(CANVAS),
         drawing_tool!(
             "drawing_note", "Note", Icon::Chat, "Text with an optional leader",
             DrawingTool::Note => DrawingTool::Note
         )
-        .on(Annotate, "Notes", Large)
+        .on(Annotate, "Notes", Core)
         .key(Scope::Drawing, none, Key::N)
             .app_only(CANVAS),
         drawing_tool!(
             "drawing_hole_callout", "Hole callout", Icon::Hole, "Read a hole: count, diameter, THRU or depth",
             DrawingTool::HoleCallout => DrawingTool::HoleCallout
         )
-        .on(Annotate, "Notes", Large)
+        .on(Annotate, "Notes", Core)
         .key(Scope::Drawing, none, Key::H)
             .app_only(CANVAS),
         CommandSpec::new(
@@ -3367,7 +3393,7 @@ fn drawing_registry() -> Vec<CommandSpec> {
             "Number every part of the assembly the drawing shows that has no balloon yet",
         )
         .drawing()
-        .on(Annotate, "Notes", Small)
+        .on(Annotate, "Notes", Often)
         .when(crate::assembly_files::drawing::drawing_is_of_assembly)
         .hint(|s| {
             (!crate::assembly_files::drawing::drawing_is_of_assembly(s))
@@ -3379,25 +3405,25 @@ fn drawing_registry() -> Vec<CommandSpec> {
             "drawing_revision_symbol", "Revision symbol", Icon::Rollback, "The revision in a triangle, at a changed place",
             DrawingTool::RevisionSymbol => DrawingTool::RevisionSymbol
         )
-        .on(Annotate, "Notes", Small)
+        .on(Annotate, "Notes", Rare)
             .app_only(CANVAS),
         drawing_tool!(
             "drawing_chamfer_dimension", "Chamfer", Icon::Chamfer, "Dimension a chamfer in profile",
             DrawingTool::Chamfer => DrawingTool::Chamfer
         )
-        .on(Annotate, "Notes", Small)
+        .on(Annotate, "Notes", Sometimes)
         .app_only(CANVAS),
         drawing_tool!(
             "drawing_centre_mark", "Centre mark", Icon::Point, "Mark the centre of a circle seen face-on",
             DrawingTool::CentreMark => DrawingTool::CentreMark
         )
-        .on(Annotate, "Centre", Large)
+        .on(Annotate, "Centre", Core)
             .app_only(CANVAS),
         drawing_tool!(
             "drawing_centreline", "Centreline", Icon::Axis, "Draw a centreline between two parallel edges",
             DrawingTool::Centreline => DrawingTool::Centreline
         )
-        .on(Annotate, "Centre", Large)
+        .on(Annotate, "Centre", Core)
         .app_only(CANVAS),
         cmd(
             "drawing_auto_centre_marks",
@@ -3405,32 +3431,32 @@ fn drawing_registry() -> Vec<CommandSpec> {
             Icon::Check,
             "Add centre marks to every circle of the selected view, or of the sheet",
         )
-        .on(Annotate, "Centre", Small)
+        .on(Annotate, "Centre", Often)
         .run(|_| AppAction::Drawing(DrawingAction::AutoCentreMarks))
 .agents(Agents::Mcp, "", app::centre_marks_params).undo(Undo::Steps),
         drawing_tool!(
             "drawing_surface_finish", "Surface finish", Icon::Material, "ISO 1302 symbol: roughness, process, method, lay",
             DrawingTool::SurfaceFinish => DrawingTool::SurfaceFinish
         )
-        .on(Annotate, "Symbols", Large)
+        .on(Annotate, "Symbols", Core)
             .app_only(CANVAS),
         drawing_tool!(
             "drawing_gdt", "GD&T frame", Icon::Rectangle, "A feature control frame: characteristic, tolerance zone, datums",
             DrawingTool::Gdt => DrawingTool::Gdt
         )
-        .on(Annotate, "Symbols", Large)
+        .on(Annotate, "Symbols", Core)
             .app_only(CANVAS),
         drawing_tool!(
             "drawing_datum", "Datum", Icon::Plane, "A datum feature symbol on an edge",
             DrawingTool::Datum => DrawingTool::Datum
         )
-        .on(Annotate, "Symbols", Small)
+        .on(Annotate, "Symbols", Core)
             .app_only(CANVAS),
         drawing_tool!(
             "drawing_weld", "Weld", Icon::Construction, "An arrow-side fillet weld symbol",
             DrawingTool::Weld => DrawingTool::Weld
         )
-        .on(Annotate, "Symbols", Small)
+        .on(Annotate, "Symbols", Sometimes)
         .app_only(CANVAS),
         cmd(
             "drawing_revision_table",
@@ -3438,7 +3464,7 @@ fn drawing_registry() -> Vec<CommandSpec> {
             Icon::Tree,
             "The sheet's revisions: add a row, mark changes with revision symbols",
         )
-        .on(Annotate, "Tables", Large)
+        .on(Annotate, "Tables", Sometimes)
         .run(|_| AppAction::Drawing(DrawingAction::Select(Some(DrawingSel::Revisions))))
         .lit(|s| session(s).is_some_and(|d| d.selection == Some(DrawingSel::Revisions)))
             .app_only(PANEL),
@@ -3446,17 +3472,17 @@ fn drawing_registry() -> Vec<CommandSpec> {
             "drawing_hole_table", "Hole table", Icon::Hole, "Tabulate the holes of a view",
             DrawingTool::HoleTable => DrawingTool::HoleTable
         )
-        .on(Annotate, "Tables", Small)
+        .on(Annotate, "Tables", Sometimes)
         .app_only(CANVAS),
         drawing_tool!(
             "drawing_bend_table", "Bend table", Icon::BaseFlange, "List the bends of a flat pattern view",
             DrawingTool::BendTable => DrawingTool::BendTable
         )
-        .on(Annotate, "Tables", Small)
+        .on(Annotate, "Tables", Rare)
         .app_only(CANVAS),
         CommandSpec::new("drawing_bom", "BOM", Icon::Mass, "The bill of materials of the assembly the drawing shows")
             .drawing()
-            .on(Annotate, "Tables", Small)
+            .on(Annotate, "Tables", Often)
             .when(crate::assembly_files::drawing::drawing_is_of_assembly)
             .hint(|s| {
                 (!crate::assembly_files::drawing::drawing_is_of_assembly(s))
@@ -3466,7 +3492,7 @@ fn drawing_registry() -> Vec<CommandSpec> {
             .app_only("It rebuilds the drawing's BOM from the open assembly; drawing_rebuild does it for agents"),
         // Sheet.
         cmd("drawing_sheet_properties", "Sheet properties", Icon::Props, "Name, size, scale, projection angle and title block")
-            .on(Sheet, "Sheet", Large)
+            .on(Sheet, "Sheet", Core)
             .run(|_| AppAction::Drawing(DrawingAction::SheetProperties))
             .app_only(PANEL),
         cmd(
@@ -3475,11 +3501,11 @@ fn drawing_registry() -> Vec<CommandSpec> {
             Icon::Open,
             "A sheet after the last one, from the same template; the tabs under the canvas switch, rename, reorder and delete",
         )
-        .on(Sheet, "Sheet", Small)
+        .on(Sheet, "Sheet", Core)
         .run(|_| AppAction::Drawing(DrawingAction::AddSheet))
 .agents(Agents::Mcp, "The new sheet becomes the current sheet.", Vec::new).undo(Undo::Step),
         cmd("drawing_zones", "Zones", Icon::Rectangle, "The zone grid comes from the template")
-            .on(Sheet, "Sheet", Small)
+            .on(Sheet, "Sheet", Sometimes)
             .run(|_| AppAction::Drawing(DrawingAction::Select(Some(DrawingSel::Format))))
             .app_only(PANEL),
         cmd(
@@ -3488,19 +3514,19 @@ fn drawing_registry() -> Vec<CommandSpec> {
             Icon::Rectangle,
             "The border and title block; fields are edited in the property panel",
         )
-        .on(Sheet, "Format", Large)
+        .on(Sheet, "Format", Often)
         .run(|_| AppAction::Drawing(DrawingAction::Select(Some(DrawingSel::Format))))
             .app_only(PANEL),
         cmd("drawing_title_block", "Title block fields", Icon::Props, "Edit the title block values")
-            .on(Sheet, "Format", Small)
+            .on(Sheet, "Format", Core)
             .run(|_| AppAction::Drawing(DrawingAction::Select(Some(DrawingSel::Format))))
             .app_only(PANEL),
         CommandSpec::new("drawing_line_styles", "Line styles", Icon::Line, "Line widths and styles")
             .drawing()
-            .on(Sheet, "Format", Small)
+            .on(Sheet, "Format", Sometimes)
             .hint(|_| Some("Line widths come from the template's data file".into())),
         cmd("drawing_export_pdf", "PDF", Icon::Save, "Write this sheet as a PDF at the paper size")
-            .on(Sheet, "Export", Large)
+            .on(Sheet, "Export", Core)
             .run(|_| AppAction::Drawing(DrawingAction::Export { format: Format::Pdf, path: None }))
 .agents(Agents::Mcp, "Every sheet is a page.", app::pdf_path_params),
         cmd(
@@ -3509,60 +3535,60 @@ fn drawing_registry() -> Vec<CommandSpec> {
             Icon::Save,
             "Write this sheet as DXF R12 on VISIBLE, HIDDEN, CENTER, DIMENSION, TEXT and FORMAT layers",
         )
-        .on(Sheet, "Export", Large)
+        .on(Sheet, "Export", Core)
         .run(|_| AppAction::Drawing(DrawingAction::Export { format: Format::Dxf, path: None }))
 .agents(Agents::Mcp, "The current sheet.", app::dxf_path_params),
         cmd("drawing_export_svg", "SVG", Icon::Save, "Write this sheet as SVG")
-            .on(Sheet, "Export", Small)
+            .on(Sheet, "Export", Sometimes)
             .run(|_| AppAction::Drawing(DrawingAction::Export { format: Format::Svg, path: None }))
 .agents(Agents::Mcp, "The current sheet.", app::svg_path_params),
         cmd("drawing_save", "Save drawing", Icon::Save, "Save the drawing file")
-            .on(Sheet, "Export", Small)
+            .on(Sheet, "Export", Rare)
             .key(Scope::Drawing, ctrl, Key::S)
             .run(|_| AppAction::Drawing(DrawingAction::Save(None)))
 .agents(Agents::Mcp, "", app::drawing_path_params),
         CommandSpec::new("drawing_print", "Print", Icon::Display, "Print the sheet")
             .drawing()
-            .on(Sheet, "Export", Small)
+            .on(Sheet, "Export", Often)
             .hint(|_| Some("Printing goes through the PDF for now".into())),
         // View.
         cmd("drawing_zoom_in", "Zoom in", Icon::Search, "Zoom in")
-            .on(View, "Zoom", Small)
+            .on(View, "Zoom", Core)
             .key(Scope::Drawing, none, Key::Plus)
             .key(Scope::Drawing, none, Key::Equals)
             .run(|_| AppAction::Drawing(DrawingAction::ZoomIn))
             .app_only(SHEET_VIEW),
         cmd("drawing_zoom_out", "Zoom out", Icon::Search, "Zoom out")
-            .on(View, "Zoom", Small)
+            .on(View, "Zoom", Core)
             .key(Scope::Drawing, none, Key::Minus)
             .run(|_| AppAction::Drawing(DrawingAction::ZoomOut))
             .app_only(SHEET_VIEW),
         cmd("drawing_grid", "Grid", Icon::Rectangle, "Show a 10 mm grid")
-            .on(View, "Sheet", Large)
+            .on(View, "Sheet", Often)
             .key(Scope::Drawing, none, Key::G)
             .run(|_| AppAction::Drawing(DrawingAction::ToggleGrid))
             .lit(|s| session(s).is_some_and(|d| d.show_grid))
             .app_only(SHEET_VIEW),
         cmd("drawing_snap", "Snap", Icon::Relation, "Snap placements to the alignment guides")
-            .on(View, "Sheet", Large)
+            .on(View, "Sheet", Often)
             .run(|_| AppAction::Drawing(DrawingAction::ToggleSnap))
             .lit(|s| session(s).is_some_and(|d| d.snap))
             .app_only(SHEET_VIEW),
         cmd("drawing_close", "Close drawing", Icon::Close, "Close the drawing tab")
-            .on(View, "Documents", Small)
+            .on(View, "Documents", Sometimes)
             .run(|_| AppAction::Drawing(DrawingAction::CloseDrawing))
 .agents(Agents::Mcp, "Unsaved changes to the drawing are dropped.", Vec::new).undo(Undo::Replaces),
         // Assistant.
         cmd("drawing_check_sheet", "Check sheet", Icon::Check, "Ask the assistant to check the sheet")
-            .on(Assistant, "Drawing", Large)
+            .on(Assistant, "Drawing", Often)
             .run(|_| AppAction::Ask("Check this drawing sheet for missing dimensions, stale references and annotation problems.".into()))
             .app_only(CHAT),
         cmd("drawing_propose_dimensions", "Propose dimensions", Icon::SmartDim, "Ask the assistant to dimension the views")
-            .on(Assistant, "Drawing", Small)
+            .on(Assistant, "Drawing", Often)
             .run(|_| AppAction::Ask("Propose dimensions for the views on this drawing sheet.".into()))
             .app_only(CHAT),
         cmd("drawing_find_issues", "Find issues", Icon::Warning, "Ask the assistant for problems on the sheet")
-            .on(Assistant, "Drawing", Small)
+            .on(Assistant, "Drawing", Often)
             .run(|_| AppAction::Ask("Find problems on this drawing sheet and explain how to fix them.".into()))
             .app_only(CHAT),
         // Keys.
@@ -3710,7 +3736,7 @@ mod tests {
         );
         assert_eq!(
             panels(RibbonTab::Sketch),
-            ["Sketch", "Draw", "Modify", "Transform", "Constrain", "Display", "View"]
+            ["Sketch", "Draw", "Modify", "Transform", "Constrain", "Display", "View", "Create"]
         );
         assert_eq!(panels(RibbonTab::Assembly), ["Edit", "Component", "File", "View"]);
         assert_eq!(panels(RibbonTab::Inspect), ["Measure", "Annotate", "Check", "Surface quality"]);
@@ -3760,20 +3786,23 @@ mod tests {
     }
 
     #[test]
-    fn sketch_features_are_not_offered_while_a_sketch_is_open() {
-        let mut history = History::default();
+    fn features_built_from_a_sketch_are_offered_while_one_is_open() {
+        let history = History::default();
         let sketch = Context { sketch: true, ..Default::default() };
-        for id in ["extrude", "revolve", "sweep", "loft", "cut"] {
+        let built = all().iter().filter(|c| {
+            c.action
+                .is_some_and(|run| matches!(run(&AppState::new(crate::startup::new_document())), AppAction::Profile(_)))
+        });
+        let ids: Vec<&str> = built.map(|c| c.id).collect();
+        assert_eq!(ids, ["extrude", "revolve", "sweep", "loft", "cut", "wrap", "base_flange"]);
+        for id in ids {
             let command = get(id).unwrap();
-            assert!(command.available(Context::default()), "{id} is offered after closing");
-            assert!(!command.available(sketch), "{id} stays out of sketch mode");
-            assert!(!command.ribbon.iter().any(|p| p.tab == Tab::Part(RibbonTab::Sketch)));
-            history.pin(id);
-            history.record(id);
-            assert!(!search_here(id, &history, sketch).iter().any(|m| m.command.id == id));
-            assert!(!crate::command_line::completions(id, sketch, false).contains(&id));
+            assert!(command.available(Context::default()) && command.available(sketch), "{id} works in both");
+            assert!(command.ribbon.iter().any(|p| p.tab == Tab::Part(RibbonTab::Sketch)), "{id} is on the Sketch tab");
+            assert!(search_here(id, &history, sketch).iter().any(|m| m.command.id == id));
         }
-        assert!(crate::palette::find("", &history, sketch).is_empty(), "pins and recents stay hidden too");
+        // A feature that works on the body still waits for the sketch to close.
+        assert!(!get("split").unwrap().available(sketch));
     }
 
     #[test]

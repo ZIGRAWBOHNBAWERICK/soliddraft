@@ -536,3 +536,106 @@ fn a_shown_base_sketch_leaves_the_body_edges_under_it_pickable() {
         case.frame(app, "1-edge-under-the-sketch");
     });
 }
+
+/// Opens a sketch on the plate's top face and draws a circle on it, with the Circle tool still
+/// in hand and the view moved from where the sketch opened.
+fn open_sketch_with_a_circle(app: &mut App) -> u64 {
+    let top = app.state().state.doc.faces.iter().find(|f| f.centroid.z > 19.9).expect("the top face").id;
+    app.state_mut().state.push(AppAction::Select(Some(Selection::Face(top))));
+    settle(app);
+    app.state_mut().state.push(AppAction::StartSketch);
+    settle(app);
+    ribbon::run_command(app, "sketch_circle");
+    click_on_sketch(app, glam::Vec3::new(5.0, 0.0, 20.0));
+    click_on_sketch(app, glam::Vec3::new(13.0, 0.0, 20.0));
+    settle(app);
+    app.state_mut().state.viewport.camera.distance *= 0.8;
+    settle(app);
+    app.state().state.sketch.as_ref().expect("the sketch is open").feature
+}
+
+/// Extrude, Cut and Revolve on an open sketch close it and start on it in one click. Cancel
+/// opens the sketch again as it was, and OK builds the feature.
+#[test]
+fn a_feature_started_in_an_open_sketch_takes_it_and_cancel_brings_it_back() {
+    let mut case = Case::new("feature-sketch-order/from-open-sketch");
+    let mut app = launch(ribbon::plate(), STANDARD);
+    case.run(&mut app, |case, app| {
+        let before = volume(app);
+        let sketch = open_sketch_with_a_circle(app);
+        case.frame(app, "1-open-sketch");
+        let view = |app: &App| {
+            let camera = &app.state().state.viewport.camera;
+            (camera.distance, camera.heading(), camera.orthographic)
+        };
+        let (seen, drawn) = (view(app), app.state().state.sketch.as_ref().unwrap().sketch.clone());
+        let features = app.state().state.doc.features.len();
+        for (id, sketch_of) in [
+            ("extrude", (|p| matches!(p, EditorParams::Extrude(p) if p.sketch.is_some())) as fn(&EditorParams) -> bool),
+            ("cut", |p| matches!(p, EditorParams::Cut(_))),
+            ("revolve", |p| matches!(p, EditorParams::Revolve(_))),
+        ] {
+            let tile = ribbon::reveal_command(app, id);
+            assert!(tile.enabled && ribbon::palette_region(app).contains(tile.rect.center()), "{id} has a card");
+            ribbon::click_at(app, tile.rect.center());
+            app.run_steps(60);
+            assert!(!app.state().state.in_sketch(), "{id} closed the sketch");
+            assert!(params(app).is_some_and(|p| sketch_of(&p)), "{id} opened on it: {:?}", params(app));
+            case.frame(app, &format!("2-{id}"));
+            // Another feature in place of this one still knows the sketch it came from.
+            if id == "cut" {
+                ribbon::run_command(app, "extrude");
+                settle(app);
+            }
+            click_bar(app, "Cancel");
+            let session = app.state().state.sketch.as_ref().unwrap_or_else(|| panic!("{id}: Cancel opens the sketch"));
+            assert_eq!((session.feature, session.tool), (sketch, soliddraft_app::state::Tool::Circle));
+            assert!(session.sketch == drawn, "{id}: the drawing is as it was");
+            assert_eq!(view(app), seen, "{id}: so is the view");
+            assert_eq!(app.state().state.doc.features.len(), features, "{id}: nothing was added");
+        }
+        case.frame(app, "3-sketch-is-back");
+
+        // The key does the same, and Escape in the form comes back too.
+        app.key_press(egui::Key::E);
+        settle(app);
+        assert!(matches!(params(app), Some(EditorParams::Extrude(p)) if p.sketch == Some(sketch)));
+        app.key_press(egui::Key::Escape);
+        settle(app);
+        assert!(app.state().state.in_sketch());
+
+        ribbon::run_command(app, "cut");
+        settle(app);
+        click_bar(app, "OK");
+        assert!(app.state().state.editor.is_none() && !app.state().state.in_sketch());
+        assert!(volume(app) < before - 1.0, "the cut went through: {before} -> {}", volume(app));
+
+        // The cut's own sketch, opened again, serves no second feature and says so.
+        app.state_mut().state.push(AppAction::EditSketch(sketch));
+        settle(app);
+        let extrude = soliddraft_app::commands::get("extrude").unwrap();
+        assert!(!extrude.is_enabled(&app.state().state));
+        app.key_press(egui::Key::E);
+        settle(app);
+        assert!(app.state().state.in_sketch(), "the sketch stays open");
+        let note = app.state().state.note.as_ref().map(|n| n.text.clone()).unwrap_or_default();
+        assert!(note.contains("already used"), "{note}");
+    });
+}
+
+/// An open sketch with nothing drawn stays open: there is nothing to build from yet.
+#[test]
+fn an_empty_open_sketch_does_not_start_a_feature() {
+    let mut case = Case::new("feature-sketch-order/empty-open-sketch");
+    let mut app = launch(ribbon::blank(), STANDARD);
+    case.run(&mut app, |_, app| {
+        ribbon::run_command(app, "sketch");
+        settle(app);
+        click_bar(app, "Top plane");
+        assert!(app.state().state.in_sketch());
+        app.key_press(egui::Key::E);
+        settle(app);
+        assert!(app.state().state.in_sketch() && app.state().state.editor.is_none());
+        assert_eq!(app.state().state.note.as_ref().map(|n| n.text.as_str()), Some("Draw a profile first"));
+    });
+}

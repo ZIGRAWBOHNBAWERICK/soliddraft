@@ -175,6 +175,26 @@ Fusion 360: middle drag pans and Shift plus middle drag orbits. The wheel zooms
 toward the cursor. A click without a drag selects. Grid, reference visibility,
 projection and rendering quality retain their existing preferences.
 
+## Which tools stay on the strip
+
+Every tile has a rank in the command registry (`commands::Rank`), one for each tab it is on.
+When a strip is too narrow, the lowest rank folds first, and among equals the last tile on
+the strip. Nothing else decides it. What folds goes into one More menu at the end of the
+strip, in columns under the names of its groups. Sheet metal tools fold into a menu of their
+own name, because who bends sheet looks for that name.
+
+| Rank | Give it to a tool that |
+|---|---|
+| Core | nearly every sketch, part, assembly or drawing needs |
+| Often | most jobs need once or twice |
+| Sometimes | some jobs need |
+| Rare | one job in many needs, or that has another place that is always on screen |
+
+The order follows what SolidWorks, Fusion and Onshape put first. The core tools of a tab must
+fit together at a window 1280 wide; a test measures every tab, so a new core tool that does
+not fit fails it. Save, Save as and Pack and Go have no tile on the Assembly tab: the File
+menu has them, and Save is on the top bar.
+
 ## Sketch mode
 
 Edit Suite leads its sketch palette with a full-width Smart
@@ -186,9 +206,16 @@ L, R, C, A, D, T, O and M select line, rectangle, circle, arc, Smart Dimension, 
 offset and move across all shortcut presets. Custom bindings take precedence, and
 typing in a field leaves the tool alone.
 
-An open sketch locks the icon strip to its Sketch workspace. The palette
-contains sketch tools only. A red Close sketch action occupies the right end of
-the options bar. It stays visible while a tool or dimension editor is active.
+An open sketch locks the icon strip to its Sketch workspace. The strip holds the sketch
+tools and, at its end, the features built from a sketch. A red Close sketch action
+occupies the right end of the strip. It stays visible while a tool or dimension editor is
+active.
+
+Extrude, Cut, Revolve and the other features built from a sketch close the open sketch and
+start on it in one click, and E does the same for Extrude. Cancel or Escape in the feature's
+form opens the sketch again with the same tool, view and half-drawn shape. With nothing
+drawn, or with a sketch another feature already uses, the tile is grey and says why. Onshape
+takes an open sketch the same way.
 
 Sketch geometry uses its own semantic tokens, independent of the amber interface:
 `UNDER_DEFINED` is blue `#1d4fe0`, `FULLY_DEFINED` is black `#0b0d11`, and conflicts

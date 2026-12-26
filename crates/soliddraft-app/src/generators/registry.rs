@@ -1,6 +1,6 @@
 //! The standard part command's registry row.
 
-use crate::commands::{CommandSpec, Size, Tab};
+use crate::commands::{CommandSpec, Rank, Tab};
 use crate::icons::Icon;
 use crate::state::{AppAction, AppState, RibbonTab};
 
@@ -18,8 +18,8 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "Make a screw, a washer or a splined shaft or hub from its sizes",
         )
         .both()
-        .on(RibbonTab::Solid, "Create", Size::Small)
-        .on(Tab::Assembly, "Component", Size::Small)
+        .on(RibbonTab::Solid, "Create", Rank::Sometimes)
+        .on(Tab::Assembly, "Component", Rank::Core)
         .run(|_| AppAction::StandardPart)
         .shown(|s| s.assembly.is_active() || !s.in_sketch())
         .when(|s| !form_open(s))

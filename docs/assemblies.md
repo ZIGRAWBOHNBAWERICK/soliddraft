@@ -1508,14 +1508,15 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
   active one marked, Activate and Delete for the others, a name field and Add, then the
   exploded view's steps with their distances, Explode or Collapse, Auto explode, and the
   six directions to move the chosen components along. **Explode** on the ribbon shows the
-  exploded view or the assembled positions.
+  exploded view or the assembled positions. Before there is an exploded view it opens the
+  panel that makes one.
 - **Mass props** (Inspect tab) and **Bill of materials** open their
   [reports](#mass-properties) in the property area; the bill has **Export CSV**.
 - **Delete component** on a component's menu in the tree, or the Delete key, removes the
   assembly's own components as one undo step.
 - **Make drawing** makes a drawing of the saved assembly with the chosen
   [bill of materials](#bill-of-materials) and balloons and opens it; Rebuild in the drawing, and its BOM and Balloon tiles, bring it to the assembly.
-- **Pack and Go** asks for an empty folder and packs the saved assembly, its parts and the
+- **Pack and Go** (File menu) asks for an empty folder and packs the saved assembly, its parts and the
   drawings beside it there; **Pack and Go to zip** (File menu) asks for a zip file
   instead.
 - **Robot export** opens a window with the [checks](#robotics-export), each part's collision

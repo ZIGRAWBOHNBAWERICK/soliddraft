@@ -22,9 +22,6 @@ impl SolidDraftApp {
     pub(super) fn dispatch_profile(&mut self, action: ProfileAction) {
         match action {
             ProfileAction::Extrude => {
-                if self.state.in_sketch() {
-                    return;
-                }
                 if let Some(id) = self.sketch_for(ProfileFeature::Extrude) {
                     let params = ExtrudeParams { sketch: Some(id), depth: 10.0, ..Default::default() };
                     self.open_editor(None, EditorParams::Extrude(params));
@@ -32,9 +29,6 @@ impl SolidDraftApp {
                 }
             }
             ProfileAction::Loft => {
-                if self.state.in_sketch() {
-                    return;
-                }
                 let profiles = match self.state.doc.selection {
                     Some(Selection::Feature(id)) if self.state.doc.sketch_of(id).is_some() => {
                         vec![soliddraft_model::LoftProfile::Sketch { feature: soliddraft_model::FeatureId(id as u32) }]
@@ -57,9 +51,6 @@ impl SolidDraftApp {
                 );
             }
             ProfileAction::Sweep => {
-                if self.state.in_sketch() {
-                    return;
-                }
                 if let Some(id) = self.sketch_for(ProfileFeature::Sweep) {
                     let normal = self
                         .state
@@ -81,9 +72,6 @@ impl SolidDraftApp {
                 }
             }
             ProfileAction::Revolve => {
-                if self.state.in_sketch() {
-                    return;
-                }
                 if let Some(id) = self.sketch_for(ProfileFeature::Revolve) {
                     self.open_editor(
                         None,
@@ -98,27 +86,18 @@ impl SolidDraftApp {
                 }
             }
             ProfileAction::Cut => {
-                if self.state.in_sketch() {
-                    return;
-                }
                 if let Some(id) = self.sketch_for(ProfileFeature::Cut) {
                     self.open_editor(None, EditorParams::Cut(CutParams::new(id)));
                     self.show_depth_of(id);
                 }
             }
             ProfileAction::BaseFlange => {
-                if self.state.in_sketch() {
-                    return;
-                }
                 if let Some(id) = self.sketch_for(ProfileFeature::BaseFlange) {
                     let flange = crate::sheet_metal::form::new_base_flange(&self.state.doc, id);
                     self.open_editor(None, EditorParams::BaseFlange(flange));
                 }
             }
             ProfileAction::Wrap => {
-                if self.state.in_sketch() {
-                    return;
-                }
                 if let Some(id) = self.sketch_for(ProfileFeature::Wrap) {
                     self.open_editor(
                         None,

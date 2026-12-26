@@ -1052,6 +1052,7 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
             ("Constrain", &["smart_dimension", "relations", "construction"]),
             ("Display", &["sketch_shading", "sketch_dimensions", "sketch_grid_snap"]),
             ("View", &["normal_to"]),
+            ("Create", &["extrude", "cut", "revolve", "sweep", "loft", "wrap", "base_flange"]),
         ],
     );
     holds(
@@ -1187,6 +1188,11 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
             _ => None,
         } {
             assert_eq!(current["keys"], json!([{"scope": "Sketch", "chord": key, "while_typing": false}]));
+            current["keys"] = row["keys"].clone();
+        }
+        if id == "extrude" {
+            // It works in an open sketch too, so its key does.
+            assert_eq!(current["keys"], json!([{"scope": "Part", "chord": "E", "while_typing": false}]));
             current["keys"] = row["keys"].clone();
         }
         if id == "sweep" {

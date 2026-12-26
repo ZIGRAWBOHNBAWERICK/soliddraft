@@ -1,7 +1,7 @@
 //! Motion panel command registry rows.
 
 use crate::assembly::AssemblyAction;
-use crate::commands::{CommandSpec, Scope, Size, Tab};
+use crate::commands::{CommandSpec, Rank, Scope, Tab};
 use crate::icons::Icon;
 use crate::state::{AppAction, AppState};
 use crate::timeline::TimelineAction;
@@ -31,8 +31,8 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             Icon::Motion,
             "Drive mates, explode steps and the view over time, play it and find where parts clash",
         )
-        .on(Tab::Assembly, "Component", Size::Small)
-        .on(Tab::AssemblyView, "Display", Size::Small)
+        .on(Tab::Assembly, "Component", Rank::Often)
+        .on(Tab::AssemblyView, "Display", Rank::Sometimes)
         .run(|_| action(TimelineAction::Toggle))
         .lit(|s| s.assembly.timeline.open)
         .app_only(PANEL),

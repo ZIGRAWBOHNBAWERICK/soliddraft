@@ -958,7 +958,10 @@ pub(super) fn widest(a: &Solid, b: &Solid, most: f64) -> DistanceBounds {
     while over < none && left > 0 {
         over = (over * CLOSE * CLOSE).min(none);
         match drawn_in(&shapes, untold, over, &mut left) {
-            Look::Clear => none = over,
+            Look::Clear => {
+                none = over;
+                break;
+            }
             Look::At(_, rest) | Look::Open(rest) => untold = rest,
         }
     }

@@ -171,7 +171,7 @@ fn appearances_in_one_command_are_those_put_on_one_by_one() {
             Command::SetAppearance {
                 target: places[i * 7 % places.len()].clone(),
                 appearance: (i % 4 != 3).then_some(colour),
-                scope: scopes[i % 3 / 2].clone(),
+                scope: scopes[i / 3 % 2].clone(),
             }
         })
         .collect();

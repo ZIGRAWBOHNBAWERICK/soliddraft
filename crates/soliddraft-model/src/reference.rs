@@ -648,13 +648,15 @@ impl Names {
                 made().filter_map(move |(place, name)| Some(((&name.generator, ordinal(name)?), place)))
             };
             let mut same: HashMap<(&Generator, &SourceFaces), (&Origin, bool)> = HashMap::new();
-            let mut counted: HashMap<Generator, (usize, HashSet<(&Generator, u32)>)> = HashMap::new();
+            let mut counts: HashMap<Generator, (usize, usize)> = HashMap::new();
+            let mut numbers: HashSet<(&Generator, u32)> = HashSet::new();
             for name in &self.made {
                 let (origin, alone) = same.entry((&name.generator, &name.of)).or_insert((&name.origin, true));
                 *alone &= **origin == name.origin;
-                let (count, numbers) = counted.entry(kind_of(&name.generator)).or_default();
+                let (count, earlier) = counts.entry(kind_of(&name.generator)).or_default();
                 *count += 1;
-                numbers.extend(name.earlier().map(|ordinal| (&name.generator, ordinal)));
+                *earlier +=
+                    usize::from(name.earlier().is_some_and(|ordinal| numbers.insert((&name.generator, ordinal))));
             }
             let sourced = self.made.iter().filter(|name| !name.of.is_empty()).map(|name| name.generator.clone());
             Arc::new(NamePlaces {
@@ -663,7 +665,7 @@ impl Names {
                 numbers: Lookup::new(numbered(|name| Some(name.ordinal)).chain(numbered(NamedFace::earlier))),
                 sources: Lookup::new(made().map(|(place, name)| ((&name.generator, &name.of), place))),
                 alone: self.made.iter().map(|name| same[&(&name.generator, &name.of)].1).collect(),
-                counts: counted.into_iter().map(|(kind, (count, numbers))| (kind, (count, numbers.len()))).collect(),
+                counts,
             })
         })
     }

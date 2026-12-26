@@ -351,27 +351,32 @@ impl SolidDraftApp {
                 let Some(path) = path else {
                     return self.state.note("Select a component to edit its part in context", NoteKind::Info);
                 };
+                // What an earlier request still waited for goes with it.
+                (self.state.assembly.entering, self.state.assembly.sketch_on) = (None, None);
                 self.apply(ctx, AppAction::OpenComponentPart(path.clone()));
-                if matches!(crate::assembly::component_part(&self.state, &path), Ok(ComponentPart::Current)) {
-                    if let Err(e) = crate::in_context::enter(&mut self.state, &path) {
-                        self.state.note(e, NoteKind::Error);
-                        self.apply(ctx, AppAction::Assembly(AssemblyAction::Show));
+                match crate::assembly::component_part(&self.state, &path) {
+                    Ok(ComponentPart::Current) => {
+                        if let Err(e) = crate::in_context::enter(&mut self.state, &path) {
+                            self.state.note(e, NoteKind::Error);
+                            self.apply(ctx, AppAction::Assembly(AssemblyAction::Show));
+                        }
                     }
-                } else if cfg!(target_arch = "wasm32") {
                     // The page opens the part's bytes a frame or more later.
-                    self.state.assembly.entering = Some(path);
+                    Ok(_) if cfg!(target_arch = "wasm32") => self.state.assembly.entering = Some(path),
+                    // It did not open, with the reason said.
+                    _ => {}
                 }
             }
             AppAction::Assembly(crate::assembly::AssemblyAction::Sketch) => {
                 let Some((path, face)) = crate::assembly::flat_face(&self.state) else {
                     return self.state.note("Click a flat face of a part first", NoteKind::Info);
                 };
-                self.state.assembly.sketch_on = Some((path.clone(), face));
-                self.apply(ctx, AppAction::Assembly(crate::assembly::AssemblyAction::EditPartInContext(Some(path))));
-                // Refused, with the reason said: nothing waits for the part.
-                if self.state.assembly.in_context.is_none() && self.state.assembly.entering.is_none() {
-                    self.state.assembly.sketch_on = None;
-                }
+                let edit = crate::assembly::AssemblyAction::EditPartInContext(Some(path.clone()));
+                self.apply(ctx, AppAction::Assembly(edit));
+                // Refused, with the reason said: no sketch waits for the part.
+                let assembly = &mut self.state.assembly;
+                let edited = assembly.in_context.as_ref().map(|c| &c.path).or(assembly.entering.as_ref());
+                assembly.sketch_on = (edited == Some(&path)).then_some((path, face));
             }
             #[cfg(not(target_arch = "wasm32"))]
             AppAction::Assembly(crate::assembly::AssemblyAction::Files(

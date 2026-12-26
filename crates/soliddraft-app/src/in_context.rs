@@ -173,6 +173,7 @@ pub fn enter(state: &mut AppState, path: &OccurrencePath) -> Result<(), String> 
 /// Ends the editing. Returns the component that was edited.
 pub fn leave(state: &mut AppState) -> Option<OccurrencePath> {
     let was = state.assembly.in_context.take()?;
+    state.assembly.sketch_on = None;
     crate::assembly::refresh(state);
     if state.doc.dirty {
         state.note(
@@ -198,10 +199,11 @@ pub(crate) fn frame(state: &mut AppState) {
     // The browser opens the component's part a frame or more after Edit part asked.
     if let Some(path) = state.assembly.entering.clone() {
         if state.assembly.is_active() || state.assembly.session.is_none() {
-            state.assembly.entering = None;
+            (state.assembly.entering, state.assembly.sketch_on) = (None, None);
         } else if matches!(crate::assembly::component_part(state, &path), Ok(crate::assembly::ComponentPart::Current)) {
             state.assembly.entering = None;
             if let Err(e) = enter(state, &path) {
+                state.assembly.sketch_on = None;
                 state.note(e, NoteKind::Error);
             }
         }
@@ -209,7 +211,7 @@ pub(crate) fn frame(state: &mut AppState) {
     let Some(ic) = state.assembly.in_context.as_ref() else { return };
     let gone = state.assembly.session.as_ref().is_none_or(|s| s.doc.placed_occurrence(&ic.path).is_none());
     if gone {
-        state.assembly.in_context = None;
+        (state.assembly.in_context, state.assembly.sketch_on) = (None, None);
         state.note("Stopped editing in context: the component is no longer in the assembly", NoteKind::Info);
         return;
     }
@@ -236,10 +238,13 @@ pub(crate) fn frame(state: &mut AppState) {
 
 /// Starts the sketch asked for on a face of the part at `path`, once the part is built.
 fn sketch_on_face(state: &mut AppState, path: &OccurrencePath) {
-    if state.doc.proof_pending() || state.sketch.is_some() {
+    if state.doc.proof_pending() {
         return;
     }
     let Some((_, face)) = state.assembly.sketch_on.take_if(|(asked, _)| asked == path) else { return };
+    if state.sketch.is_some() {
+        return state.note("A sketch is open in this part. Close it, then start one on the face", NoteKind::Info);
+    }
     let model = state.doc.model();
     // Read from the part's own surface: the view's triangles only suggested that it is flat.
     let found = face_in_part(model, &face, None).and_then(|_| {

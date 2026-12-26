@@ -1327,8 +1327,8 @@ impl AssemblyDocument {
         self.show_and_hide(if hidden { "Hide" } else { "Show" }, &choices)
     }
 
-    /// Shows the occurrences at `keep`, with all that is in them, and hides the rest. One
-    /// undo step.
+    /// Shows the occurrences at `keep` and hides the rest. What is inside one of them stays
+    /// as it is, unless it is named too. One undo step.
     pub fn isolate(&mut self, keep: &[OccurrencePath]) -> Result<(), EditError> {
         for path in keep {
             self.row(path)?;
@@ -1343,7 +1343,8 @@ impl AssemblyDocument {
             let path = self.table.path(row);
             let holds_one = keep.iter().any(|k| *k != path && k.starts_with(&path));
             let hidden = !holds_one && !keep.contains(&path);
-            if flags.has(Flags::HIDDEN_SELF) != hidden {
+            let inside = keep.iter().any(|k| *k != path && path.starts_with(k));
+            if flags.has(Flags::HIDDEN_SELF) != hidden && !(hidden && inside) {
                 choices.push((path, hidden));
             }
             if holds_one {

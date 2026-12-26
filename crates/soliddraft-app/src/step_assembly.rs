@@ -2,10 +2,10 @@
 //! for each distinct part (`soliddraft_assembly::StepImport`), and an open assembly
 //! exported as STEP.
 //!
-//! The desktop reads and builds on the STEP open worker (`import/opening.rs`), asks where to
-//! save, and writes there on a thread of its own ([`Saving`]), as it does an export. The
-//! browser has no folders: its kernel worker builds one part at a time, and the documents
-//! open as files handed to the page.
+//! The desktop reads and builds on the STEP open worker (`import/opening.rs`), the browser one
+//! part at a time on its kernel worker. Either way the assembly opens at once, unsaved, with
+//! its parts held in memory; its first save puts them in files (`assembly/members.rs`). An
+//! export is written on a thread of its own ([`Saving`]).
 
 use std::path::{Path, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
@@ -15,9 +15,10 @@ use std::sync::atomic::{AtomicU8, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
-use soliddraft_assembly::{KernelSource, StepImport, StepWritten};
 #[cfg(not(target_arch = "wasm32"))]
-use soliddraft_assembly::{StepDocuments, StepPlan};
+use soliddraft_assembly::StepPlan;
+use soliddraft_assembly::{KernelSource, StepDocuments, StepImport, StepWritten};
+use soliddraft_document::ContentHash;
 #[cfg(not(target_arch = "wasm32"))]
 use soliddraft_kernel_api::Interrupt;
 
@@ -51,7 +52,7 @@ pub(crate) fn progress(done: usize, total: usize, next: &str) -> String {
 
 /// The line to show once the assembly is open, and whether something was left out. What
 /// was is also kept in the Import report, under `source`, as refused files are.
-fn note_of(state: &mut AppState, documents: &soliddraft_assembly::StepDocuments, source: &Path) -> (String, NoteKind) {
+fn note_of(state: &mut AppState, documents: &StepDocuments, source: &Path) -> (String, NoteKind) {
     if documents.problems.is_empty() {
         return (documents.summary(), NoteKind::Ok);
     }
@@ -59,6 +60,38 @@ fn note_of(state: &mut AppState, documents: &soliddraft_assembly::StepDocuments,
     let reasons = documents.problems.join(". ");
     crate::import::report::keep_refusal(state, file, soliddraft_kernel_api::ImportFormat::Step, reasons);
     (documents.summary(), NoteKind::Info)
+}
+
+/// An assembly read from a STEP file, built and ready to open.
+pub(crate) struct Built {
+    documents: StepDocuments,
+    root: Vec<u8>,
+}
+
+/// The documents of `import`, read from the file called `name`.
+pub(crate) fn build(import: StepImport, name: &Path) -> Result<Built, String> {
+    let stem = name.file_stem().map_or_else(|| "Assembly".into(), |s| s.to_string_lossy().into_owned());
+    let documents = import.finish("", &stem)?;
+    let root = documents.root_bytes().map_err(|e| e.to_string())?;
+    Ok(Built { documents, root })
+}
+
+/// Shows the assembly read from `source` as an unsaved one. Nothing is asked. What the file
+/// deserves a word for is said in one notice, once for a file; `key` knows it again.
+pub(crate) fn open_built(state: &mut AppState, built: Built, source: &Path, key: &ContentHash) {
+    let Built { documents, root } = built;
+    state.assembly.opened_note = Some(note_of(state, &documents, source));
+    let name = source.file_name().unwrap_or(source.as_os_str()).to_string_lossy().into_owned();
+    // The root names the sub-assemblies, so it opens without asking which.
+    crate::assembly::members::open(state, &name, root, &documents.files);
+    let remarks = crate::file_notice::Remarks {
+        parts: documents.parts,
+        inexact: documents.inexact,
+        surfaces: documents.surfaces,
+        problems: documents.problems,
+        missing: Vec::new(),
+    };
+    crate::file_notice::offer(state, key, documents.root.0, &name, &remarks);
 }
 
 /// A STEP file being written on a thread of its own, behind a window with Cancel.
@@ -84,13 +117,18 @@ impl Drop for Saving {
 
 #[cfg(not(target_arch = "wasm32"))]
 enum Saved {
-    Imported {
-        source: PathBuf,
-        result: Result<(PathBuf, Box<StepDocuments>), String>,
-    },
     Exported(Result<StepWritten, String>),
     /// A scene file's assembly and its import record.
-    Scene(Result<(PathBuf, serde_json::Value), String>),
+    Scene(Result<Box<Scene>, String>),
+}
+
+/// A scene file's assembly, ready to open, and its import record.
+#[cfg(not(target_arch = "wasm32"))]
+struct Scene {
+    name: String,
+    root: Vec<u8>,
+    files: Vec<(String, Vec<u8>)>,
+    record: serde_json::Value,
 }
 
 /// Cancel and the thread's last write race for this; the first to claim it wins.
@@ -185,35 +223,56 @@ pub(crate) fn saving_window(ctx: &egui::Context, state: &mut AppState) {
     match saving.answer.try_recv() {
         Err(TryRecvError::Empty) => state.step_saving = Some(saving),
         Err(TryRecvError::Disconnected) => state.note("The work stopped unexpectedly.", NoteKind::Error),
-        Ok(Saved::Imported { source, result: Ok((path, documents)) }) => {
-            state.assembly.opened_note = Some(note_of(state, &documents, &source));
-            state.push(crate::state::AppAction::Assembly(crate::assembly::AssemblyAction::Open(path)));
-        }
-        Ok(Saved::Imported { result: Err(e), .. }) => state.note(e, NoteKind::Error),
         Ok(Saved::Exported(result)) => export_note(state, result),
-        Ok(Saved::Scene(Ok((path, record)))) => {
-            state.assembly.opened_note = Some(crate::scene_import::note(&record));
-            state.push(crate::state::AppAction::Assembly(crate::assembly::AssemblyAction::Open(path)));
+        Ok(Saved::Scene(Ok(scene))) => {
+            state.assembly.opened_note = Some(crate::scene_import::note(&scene.record));
+            crate::assembly::members::open(state, &scene.name, scene.root, &scene.files);
         }
         Ok(Saved::Scene(Err(e))) => state.note(e, NoteKind::Error),
     }
 }
 
-/// File > Import scene: reads `source`, makes its solids and writes the assembly `out` on a
-/// thread of its own, then opens it.
+/// File > Import scene: reads `source` and makes its solids on a thread of its own, then
+/// shows the assembly unsaved, as a STEP file's is.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn import_scene(ctx: &egui::Context, state: &mut AppState, source: PathBuf, out: PathBuf) {
+pub(crate) fn import_scene(ctx: &egui::Context, state: &mut AppState, source: PathBuf) {
     if busy(state) {
         return;
     }
     let kernel = state.doc.kernel().clone();
     let name = source.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    Saving::start(ctx, state, "Importing scene", name, move |job| {
-        let choices = crate::scene_import::Choices::default();
+    let title = name.clone();
+    Saving::start(ctx, state, "Importing scene", title, move |job| {
         let say = |said| job.say(said);
-        let record = crate::scene_import::import(&source, &out, choices, &kernel, &say, &|| job.commit());
-        Saved::Scene(record.map(|record| (out, record)))
+        Saved::Scene(read_scene(name, &source, &kernel, &say, &|| job.commit()).map(Box::new))
     });
+}
+
+/// Reads a scene file into documents held in memory. They are written to a folder of their
+/// own on the way, which is where the scene reader puts them, and nothing of it stays.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_scene(
+    name: String,
+    source: &Path,
+    kernel: &Arc<dyn soliddraft_kernel_api::Kernel>,
+    say: &dyn Fn(String) -> bool,
+    commit: &dyn Fn() -> bool,
+) -> Result<Scene, String> {
+    let folder = std::env::temp_dir().join(format!("soliddraft-scene-{}", soliddraft_document::DocumentId::new()));
+    let stem = source.file_stem().map_or_else(|| "Imported".into(), |s| s.to_string_lossy().into_owned());
+    let out = folder.join(format!("{stem}.{}", soliddraft_document::kind::ASSEMBLY_EXTENSION));
+    let read = || -> Result<Scene, String> {
+        let record = crate::scene_import::import(source, &out, Default::default(), kernel, say, commit)?;
+        let bytes = |path: &Path| std::fs::read(path).map_err(|e| format!("cannot read {name} back: {e}"));
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(out.with_file_name(format!("{stem}.parts"))).into_iter().flatten().flatten() {
+            files.push((entry.file_name().to_string_lossy().into_owned(), bytes(&entry.path())?));
+        }
+        Ok(Scene { name: name.clone(), root: bytes(&out)?, files, record })
+    };
+    let scene = read();
+    let _ = std::fs::remove_dir_all(&folder);
+    scene
 }
 
 /// Whether a STEP file is still being written; says so when it is.
@@ -224,46 +283,6 @@ fn busy(state: &mut AppState) -> bool {
         state.note("Wait for the file being written, or cancel it", NoteKind::Info);
     }
     busy
-}
-
-/// Asks where to save the assembly read from `source`, writes it there with its parts
-/// and opens it.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn save_and_open(ctx: &egui::Context, state: &mut AppState, import: StepImport, source: &Path) {
-    use soliddraft_document::kind::{ASSEMBLY_EXTENSION, saved_path};
-    if busy(state) {
-        return;
-    }
-    let stem = source.file_stem().map_or_else(|| "Assembly".into(), |s| s.to_string_lossy().into_owned());
-    let name = format!("{stem}.{ASSEMBLY_EXTENSION}");
-    let Some(out) =
-        crate::platform::save_path("Save the imported assembly", "SolidDraft assembly", ASSEMBLY_EXTENSION, &name)
-    else {
-        return state.note("Nothing was imported", NoteKind::Info);
-    };
-    // The dialog asked about the file it names, not one with an extension added after.
-    let replace = saved_path(&out, soliddraft_document::DocKind::Assembly) == out;
-    write_import(ctx, state, import, source.to_path_buf(), out, replace);
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn write_import(
-    ctx: &egui::Context,
-    state: &mut AppState,
-    import: StepImport,
-    source: PathBuf,
-    out: PathBuf,
-    replace: bool,
-) {
-    let name = out.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    Saving::start(ctx, state, "Saving STEP", name, move |job| {
-        let written = import.write_with(&source, &out, replace, &|file| match file {
-            Some((done, total)) => job.say(format!("File {} of {total}", done + 1)),
-            None => job.commit(),
-        });
-        let result = written.map(|(path, documents)| (path, Box::new(documents)));
-        Saved::Imported { source, result }
-    });
 }
 
 /// MCP's `import_step_assembly`: writes the assembly at `out`, opens it and reports.
@@ -301,6 +320,8 @@ pub(crate) fn run(_: &mut AppState, _: &serde_json::Value) -> Result<serde_json:
 pub(crate) struct Building {
     import: StepImport,
     name: String,
+    /// The hash of the file.
+    key: ContentHash,
     /// The worker's answer for the part being built.
     answer: Option<std::sync::mpsc::Receiver<Result<serde_json::Value, String>>>,
     /// False once cancelled, so the worker's job is dropped.
@@ -309,9 +330,9 @@ pub(crate) struct Building {
 
 #[cfg(target_arch = "wasm32")]
 impl Building {
-    pub(crate) fn new(import: StepImport, name: String) -> Building {
+    pub(crate) fn new(import: StepImport, name: String, key: ContentHash) -> Building {
         let live = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-        Building { import, name, answer: None, live }
+        Building { import, name, key, answer: None, live }
     }
 
     /// Takes the answer for the part being built and sends the next one. True while
@@ -355,9 +376,10 @@ impl Building {
 /// The part file in the worker's answer.
 #[cfg(target_arch = "wasm32")]
 fn built(mut answer: serde_json::Value) -> Result<soliddraft_assembly::BuiltPart, String> {
-    let [whole, drawn] = ["whole", "drawn"].map(|key| answer[key].as_bool().unwrap_or(false));
+    let [whole, drawn, exact, solid] =
+        ["whole", "drawn", "exact", "solid"].map(|key| answer[key].as_bool().unwrap_or(false));
     let bytes = serde_json::from_value(answer["bytes"].take()).map_err(|e| e.to_string())?;
-    Ok(soliddraft_assembly::BuiltPart { bytes, whole, drawn })
+    Ok(soliddraft_assembly::BuiltPart { bytes, whole, drawn, exact, solid })
 }
 
 /// Draws the browser's progress window and opens the assembly once every part is built.
@@ -385,22 +407,9 @@ pub(crate) fn frame(ctx: &egui::Context, state: &mut AppState) {
         state.step_building = Some(building);
         return;
     }
-    let stem =
-        Path::new(&building.name).file_stem().map_or_else(|| "Assembly".into(), |s| s.to_string_lossy().into_owned());
-    let name = building.name.clone();
-    let opened = building.import.finish("", &stem).and_then(|documents| {
-        let root = documents.root_bytes().map_err(|e| e.to_string())?;
-        let file = format!("{stem}.{}", soliddraft_document::kind::ASSEMBLY_EXTENSION);
-        let note = note_of(state, &documents, Path::new(&name));
-        Ok((file, root, documents.files, note))
-    });
-    match opened {
-        Ok((file, root, files, note)) => {
-            state.assembly.opened_note = Some(note);
-            // The root names the sub-assemblies, so it opens without asking which.
-            crate::assembly::hold_all(state, &files);
-            crate::assembly::open_bytes(state, &file, root);
-        }
+    let Building { import, name, key, .. } = building;
+    match build(import, Path::new(&name)) {
+        Ok(built) => open_built(state, built, Path::new(&name), &key),
         Err(e) => state.note(e, NoteKind::Error),
     }
 }
@@ -489,7 +498,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
-    fn the_export_and_the_import_are_written_off_the_window_thread_and_can_be_cancelled() {
+    fn an_export_is_written_off_the_window_thread_and_can_be_cancelled() {
         let dir = std::env::temp_dir().join(format!("soliddraft-step-saving-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -546,12 +555,9 @@ mod tests {
         assert!(app.state().step_saving.is_none(), "Cancel did not return control");
         assert_eq!(end.recv_timeout(Duration::from_secs(10)), Ok(false));
 
-        // The imported assembly is written and asked to open.
         let out = dir.join("rig.dwasm");
         let import = StepImport::read(kernel.clone(), &source).unwrap().unwrap();
-        write_import(&ctx, app.state_mut(), import, dir.join("rig.step"), out.clone(), false);
-        finish(&mut app);
-        assert!(dir.join("rig.parts/Pin.dwprt").is_file());
+        import.write(&dir.join("rig.step"), &out, false).unwrap();
         crate::assembly::tools::open(app.state_mut(), out).unwrap();
 
         let exported = dir.join("out.step");

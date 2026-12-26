@@ -1269,6 +1269,18 @@ pub struct EdgeProofRun {
     pub threads_used: usize,
 }
 
+/// How far an edge of a body that is not exact was found to be from the faces that meet at
+/// it, in millimetres.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EdgeGap {
+    /// The edge.
+    pub edge: EdgeId,
+    /// The largest distance found. `None` where a face could not be read.
+    pub gap_mm: Option<f64>,
+    /// Where on the edge that is.
+    pub at: Vec3,
+}
+
 /// What a STEP export writes and how closely it must follow the exact body.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StepOptions {
@@ -1876,6 +1888,13 @@ pub trait Kernel: Send + Sync {
         Ok(None)
     }
 
+    /// The mesh to compare a body that is not exact by, imported or made here, with how far
+    /// it was found to stray from the body's faces. `None` for an exact body, whose
+    /// [`tessellate`](Self::tessellate) keeps to its chord, and for a field.
+    fn measured_mesh(&self, body: BodyId, params: &TessellationParams) -> KernelResult<Option<SampledMesh>> {
+        self.sampled_mesh(body, params)
+    }
+
     /// Exports a field at an explicit accuracy without changing its saved settings.
     fn export_field_stl_at(&self, body: BodyId, accuracy_mm: f64) -> KernelResult<FieldExport> {
         let _ = (body, accuracy_mm);
@@ -2071,6 +2090,13 @@ pub trait Kernel: Send + Sync {
     fn prove_edges(&self, body: BodyId, work_limit: u64, interrupt: &Interrupt) -> KernelResult<EdgeProofRun> {
         let _ = (body, work_limit, interrupt);
         Err(KernelError::Unsupported("Edge precision is unavailable in this kernel".into()))
+    }
+
+    /// How well the faces of a body that is not exact meet, measured along each edge, in
+    /// topology order. An exact body has nothing to measure, and the default none.
+    fn edge_gaps(&self, body: BodyId) -> KernelResult<Vec<EdgeGap>> {
+        let _ = body;
+        Ok(Vec::new())
     }
 
     /// Volume, area, centroid and inertia.

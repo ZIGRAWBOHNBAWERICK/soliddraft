@@ -3035,6 +3035,13 @@ impl Kernel for CatallaxKernel {
         })
     }
 
+    fn measured_mesh(&self, body: BodyId, params: &TessellationParams) -> KernelResult<Option<SampledMesh>> {
+        self.observe("tessellate", || match self.approximate(body)? {
+            Some(approximate) => approximate.export_mesh(&options(params)?, params.chord_height).map(Some),
+            None => Ok(None),
+        })
+    }
+
     fn export_field_stl_at(&self, body: BodyId, accuracy_mm: f64) -> KernelResult<FieldExport> {
         self.observe_export("export_field_stl", || {
             self.field(body)?.ok_or(KernelError::UnknownBody(body))?.export_at(Some(accuracy_mm))
@@ -3344,6 +3351,12 @@ impl Kernel for CatallaxKernel {
         edge_proof_run(report, started, |key| match key {
             EdgeProofKey::Exact(key) => solid.ids.edges.get(&key).copied(),
             EdgeProofKey::Numerical(_) => None,
+        })
+    }
+
+    fn edge_gaps(&self, body: BodyId) -> KernelResult<Vec<EdgeGap>> {
+        self.observe("edge_gaps", || {
+            self.approximate(body)?.map_or(Ok(Vec::new()), |approximate| approximate.edge_gaps())
         })
     }
 

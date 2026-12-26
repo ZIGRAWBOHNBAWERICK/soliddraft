@@ -1381,6 +1381,10 @@ fn word_score(c: &CommandSpec, word: &str) -> Option<u32> {
     if label == word {
         return Some(100);
     }
+    // The name it has on the command line, whatever its label reads now.
+    if c.id == word {
+        return Some(90);
+    }
     if label.starts_with(word) {
         return Some(80);
     }
@@ -2396,10 +2400,14 @@ fn registry() -> Vec<CommandSpec> {
             .run(|_| AppAction::ShowBodyMaterial)
             .when(|s| s.doc.display_body().is_some() && s.editor.is_none() && !s.in_sketch())
             .app_only("Body material"),
-        cmd("check", "Check", Icon::Cad("check"), "Build the part independently with the distance-field model")
-            .run(|_| AppAction::CheckPart)
+        cmd("check", "Precision", Icon::Cad("check"), "Measure how precise the part is, and its volume and area")
+            .model()
+            .run(|_| AppAction::Precision)
             .on(Inspect, "Check", Large)
-            .app_only("Part check report"),
+            .on(Tab::AssemblyInspect, "Check", Large)
+            .lit(|s| s.precision.open)
+            .when(|s| s.assembly.is_active() || s.doc.display_body().is_some())
+            .app_only("Precision window"),
         cmd("section", "Section", Icon::Cad("section"), "Cut the view open on a plane")
             .on(Inspect, "Check", Small)
             .run(|_| AppAction::ToggleSection)

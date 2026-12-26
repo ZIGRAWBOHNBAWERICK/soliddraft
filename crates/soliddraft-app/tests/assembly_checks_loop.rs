@@ -120,7 +120,7 @@ fn interference_clearance_and_hole_alignment_application_loops() {
             assert_eq!(pair["outcome"], "clear", "{pair}");
             assert_eq!(pair["clearance"], "undecided", "{pair}");
             assert!(pair["distance"]["lo"].as_f64().unwrap() > 0.0, "{pair}");
-            assert!(pair["why"].as_str().unwrap().contains("separated"), "{pair}");
+            assert!(pair["why"].as_str().unwrap().ends_with("Whether by more than 1 mm is not known."), "{pair}");
             assert!(pair["exact_refused"].as_array().unwrap().iter().any(|r| r["code"] == "numbers.operation-budget"));
 
             // A gap below the mesh chord bound is still decided from the exact solids.

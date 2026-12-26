@@ -135,6 +135,12 @@ fn a_numerical_body_has_no_mesh_export_or_feature_reading() {
     let params = TessellationParams::default();
     assert!(k.print_mesh(body, &params).is_err());
     assert_eq!(k.sampled_mesh(body, &params), Ok(None));
+    // To compare it with another part it has one, with how far that strays, and its edges
+    // are where its faces meet.
+    let measured = k.measured_mesh(body, &params).unwrap().unwrap();
+    assert!(measured.mesh.unproved && measured.stray_mm.is_some_and(|mm| mm < 0.02), "{:?}", measured.stray_mm);
+    let gaps = k.edge_gaps(body).unwrap();
+    assert!(gaps.len() == 12 && gaps.iter().all(|g| g.gap_mm.is_some_and(|mm| mm < 1e-6)), "{gaps:?}");
     assert!(k.recognise(body).is_err());
     assert!(k.edge_midpoint(body, topology.edges[0].id).is_err());
     let face = |z: Vec3| PairEndpoint::Face(topology.faces.iter().find(|f| f.normal == Some(z)).unwrap().id);

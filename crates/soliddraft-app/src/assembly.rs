@@ -8,6 +8,7 @@
 //! `ribbon.rs`, the tree and property tabs and the bottom status, one `AppAction::Assembly`
 //! variant and one `AssemblyState` field in `state.rs`.
 
+pub(crate) mod members;
 pub(crate) mod tools;
 
 use crate::app::Tab;
@@ -137,6 +138,10 @@ pub struct AssemblyState {
     /// open documents, their bytes held in the revision store, because the page has no
     /// folder to find them in.
     pub held: Vec<soliddraft_document::OpenDocument>,
+    /// The held documents that are in no file of the user's yet: see [`members`].
+    pub(crate) unsaved: std::collections::BTreeSet<soliddraft_document::DocumentId>,
+    /// The assembly just opened from a file is looked over for files that were not found.
+    pub(crate) look_for_missing: bool,
     /// Files uploaded together that hold more than one assembly, by name and bytes, kept
     /// until the visitor chooses which assembly opens.
     pub choice: Option<Vec<(String, Vec<u8>)>>,
@@ -150,6 +155,8 @@ pub struct AssemblyState {
     pub timeline: crate::timeline::Draft,
     /// Who waits for a motion's clashes.
     pub clashes: crate::interference::motion::Waiting,
+    /// Who waits for a check of the parts where they stand.
+    pub checks: crate::interference::Checks,
     /// The Configurations panel's fields.
     pub configure: crate::configurations::Draft,
     /// The mass properties and bill of materials panel.
@@ -402,7 +409,7 @@ impl AssemblySession {
     }
 
     /// The box around everything loaded, in the assembly's frame.
-    fn bounds(&self) -> Option<(glam::Vec3, glam::Vec3)> {
+    pub(crate) fn bounds(&self) -> Option<(glam::Vec3, glam::Vec3)> {
         let b = self.doc.table().bounds(OccurrenceIndex::ROOT);
         (!b.is_empty()).then(|| (b.min.as_vec3(), b.max.as_vec3()))
     }
@@ -746,13 +753,19 @@ fn update_sources(
     Ok(report)
 }
 
-/// Holds the files an operation made for a page without folders, and downloads them.
+/// Holds the files an operation made for an assembly without a folder. A page downloads them.
 pub(crate) fn keep_files(state: &mut AppState, files: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
+    let on_page = cfg!(target_arch = "wasm32");
     for (path, bytes) in files {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        hold_all(state, &[(name, bytes.clone())]);
-        if cfg!(target_arch = "wasm32") {
+        let file = [(name, bytes.clone())];
+        if on_page {
+            hold_all(state, &file);
             crate::platform::write_file(path, bytes)?;
+        } else if members::no_folder(state) {
+            members::hold_new(state, &file);
+        } else {
+            hold_all(state, &file);
         }
     }
     Ok(())
@@ -784,8 +797,12 @@ pub fn frame(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
             state.assembly.opening = None;
             let n = doc.assembly().components.len();
             show(state, dock, AssemblySession::new(doc, scene));
-            crate::file::remember(&path);
-            state.recent = crate::file::recent();
+            // One that is in no file yet cannot be opened again from the recent list.
+            if state.assembly.session.as_ref().is_some_and(|s| s.doc.path().is_some()) {
+                crate::file::remember(&path);
+                state.recent = crate::file::recent();
+                state.assembly.look_for_missing = true;
+            }
             match state.assembly.opened_note.take() {
                 // Something left out: the note links to the Import report.
                 Some((note, NoteKind::Info)) => state.note_import(note, NoteKind::Info),
@@ -807,6 +824,9 @@ pub fn frame(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
         s.doc.set_motion_host(std::sync::Arc::new(crate::kernel_worker::MotionWorkers::new(ctx.clone(), kernel)));
     }
     crate::timeline::frame(state, ctx);
+    if crate::interference::poll(state) {
+        ctx.request_repaint_after(Duration::from_millis(50));
+    }
     if let Some(s) = state.assembly.session.as_mut() {
         s.update();
         if s.doc.is_loading() || s.doc.drag_pending() || s.doc.clashes_pending() {
@@ -977,12 +997,14 @@ fn install(state: &mut AppState, mut session: AssemblySession) {
     state.assembly.opening = None;
     state.assembly.form = crate::subassembly::Draft::default();
     crate::interference::motion::stop(state, crate::interference::motion::Asker::Panel);
+    crate::interference::beside::stop(state, crate::interference::motion::Asker::Panel);
     state.assembly.timeline = state.assembly.timeline.for_another();
     state.assembly.last_part = None;
     state.assembly.mate.clear_controller_values();
     state.assembly.in_context = None;
     state.assembly.part_ops = Default::default();
     state.assembly.cuts = Default::default();
+    state.assembly.keep_unsaved_of(&session.doc);
     state.assembly.session = Some(session);
     state.assembly.active = true;
     state.drawing.active = false;
@@ -1150,7 +1172,17 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
             }
         }
         AssemblyAction::Files(action) => {
-            let drawing = action == crate::assembly_files::FilesAction::MakeDrawing;
+            use crate::assembly_files::FilesAction;
+            let drawing = action == FilesAction::MakeDrawing;
+            // These refer to the assembly's file, so one that has none yet is saved first.
+            let needs_file =
+                matches!(action, FilesAction::MakeDrawing | FilesAction::PackAndGo | FilesAction::PackAndGoZip);
+            if needs_file && members::no_folder(state) && !cfg!(target_arch = "wasm32") {
+                apply(state, dock, AssemblyAction::SaveAs);
+                if members::no_folder(state) {
+                    return state.note("Save the assembly to go on: this refers to its file", NoteKind::Info);
+                }
+            }
             crate::assembly_files::apply(state, action);
             if drawing && state.drawing.active {
                 crate::drawing::show_drawing_tab(dock);
@@ -1176,7 +1208,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
         AssemblyAction::Save(path) => save(state, path),
         AssemblyAction::SaveAs => {
             let Some(s) = state.assembly.session.as_ref() else { return };
-            let name = format!("{}.{ASSEMBLY_EXTENSION}", s.doc.assembly().name);
+            let name = format!("{}.{ASSEMBLY_EXTENSION}", members::offered_name(&s.doc));
             if let Some(path) =
                 crate::platform::save_path("Save assembly", "SolidDraft assembly", ASSEMBLY_EXTENSION, &name)
             {
@@ -1392,48 +1424,25 @@ fn readable(refusal: &str) -> String {
 
 fn save(state: &mut AppState, path: Option<PathBuf>) {
     match save_file(state, path) {
-        Ok(Some(saved)) => state.note(format!("Saved {}", saved.display()), NoteKind::Ok),
+        Ok(Some((saved, parts))) => state.note(members::saved_words(&saved, parts), NoteKind::Ok),
         Ok(None) => {}
         Err(e) => state.note(e, NoteKind::Error),
     }
 }
 
-/// Saves the open assembly to `path`, or to its own file. `None` when there is nothing
-/// to save, or no file yet and Save As was asked for instead.
-fn save_file(state: &mut AppState, path: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
-    let Some(s) = state.assembly.session.as_mut() else { return Ok(None) };
+/// Saves the open assembly to `path`, or to its own file, and says how many files went with
+/// it. `None` when there is nothing to save, or no file yet and Save As was asked for
+/// instead.
+fn save_file(state: &mut AppState, path: Option<PathBuf>) -> Result<Option<(PathBuf, usize)>, String> {
+    let Some(s) = state.assembly.session.as_ref() else { return Ok(None) };
     if path.is_none() && s.doc.path().is_none() {
         apply_save_as(state);
         return Ok(None);
     }
-    // The browser downloads the file and keeps it for the recent list.
-    let mut written = None;
-    let saved = if cfg!(target_arch = "wasm32") {
-        s.doc.save_with(path.as_deref(), |path, bytes| {
-            crate::platform::write_file(path, bytes).map_err(std::io::Error::other)?;
-            written = Some(bytes.to_vec());
-            Ok(())
-        })
-    } else {
-        s.doc.save(path.as_deref())
-    };
-    match saved {
-        Ok(saved) => {
-            if let Some(bytes) = written.or_else(|| std::fs::read(&saved).ok()) {
-                state.revisions.record(s.doc.id(), &s.doc.revision(), &bytes);
-                #[cfg(target_arch = "wasm32")]
-                crate::documents_browser::remember(
-                    &saved.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-                    DocKind::Assembly,
-                    &bytes,
-                );
-            }
-            crate::file::remember(&saved);
-            state.recent = crate::file::recent();
-            Ok(Some(saved))
-        }
-        Err(e) => Err(format!("cannot save the assembly: {e}")),
-    }
+    let saved = members::save(state, path.as_deref())?;
+    crate::file::remember(&saved.0);
+    state.recent = crate::file::recent();
+    Ok(Some(saved))
 }
 
 /// The component Edit part opens when none is named: the part the last click in the
@@ -1479,7 +1488,7 @@ pub(crate) fn save_chain(state: &mut AppState, own: &OccurrencePath) -> Result<(
     keep_files(state, &report.files)?;
     refresh(state);
     match save_file(state, None)? {
-        Some(saved) => written.push(saved),
+        Some((saved, _)) => written.push(saved),
         None => return Err("the assembly has no file yet; choose where to save it".into()),
     }
     Ok((written, notes))
@@ -1662,6 +1671,7 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
     for a in actions {
         state.push(a);
     }
+    crate::precision::mark(ui, state);
     let dropping = ctx.input(|i| !i.raw.hovered_files.is_empty());
     if empty || dropping {
         let text = if dropping {
@@ -1926,8 +1936,8 @@ pub(crate) enum ComponentPart {
     Current,
     #[cfg(not(target_arch = "wasm32"))]
     File(PathBuf),
-    #[cfg(target_arch = "wasm32")]
-    Upload(String, Vec<u8>),
+    /// Held for the session: its name and bytes.
+    Held(String, Vec<u8>),
 }
 
 pub(crate) fn component_part(state: &AppState, path: &OccurrencePath) -> Result<ComponentPart, String> {
@@ -1942,6 +1952,10 @@ pub(crate) fn component_part(state: &AppState, path: &OccurrencePath) -> Result<
     }
     if state.doc.dirty {
         return Err("Save the open part before opening a different component.".into());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some((name, bytes)) = reference.id.and_then(|id| members::unsaved_part(state, id)) {
+        return Ok(ComponentPart::Held(name, bytes));
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -1971,7 +1985,7 @@ pub(crate) fn component_part(state: &AppState, path: &OccurrencePath) -> Result<
             .and_then(|doc| doc.path.as_ref())
             .and_then(|path| path.file_name())
             .map_or_else(|| reference.path.clone(), |name| name.to_string_lossy().into_owned());
-        Ok(ComponentPart::Upload(name, bytes))
+        Ok(ComponentPart::Held(name, bytes))
     }
 }
 

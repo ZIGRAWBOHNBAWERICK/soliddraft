@@ -443,7 +443,7 @@ fn a_long_or_reserved_product_name_becomes_a_file_name() {
 }
 
 #[test]
-fn an_import_that_cannot_be_written_or_is_stopped_leaves_nothing() {
+fn an_import_that_cannot_be_written_leaves_nothing() {
     let dir = folder("half");
     let source = composed(vec![
         part("Pin", "P", pin_step(), None),
@@ -454,10 +454,6 @@ fn an_import_that_cannot_be_written_or_is_stopped_leaves_nothing() {
     let read = || StepImport::read(kernel(), &source).unwrap().unwrap();
     let why = read().write(Path::new("source.step"), &dir.join("b.dwasm"), true).map(|_| ()).unwrap_err();
     assert!(why.starts_with("cannot write"), "{why}");
-    assert_eq!(tree(&dir), ["b.dwasm"]);
-    // Stopped at the last moment, before the root file.
-    let stop = read().write_with(Path::new("source.step"), &dir.join("c.dwasm"), false, &|file| file.is_some());
-    assert_eq!(stop.map(|_| ()).unwrap_err(), "Nothing was imported");
     assert_eq!(tree(&dir), ["b.dwasm"]);
     std::fs::remove_dir_all(dir).unwrap();
 }

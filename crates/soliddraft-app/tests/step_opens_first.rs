@@ -1,0 +1,290 @@
+//! Someone else's STEP file shows first. An assembly opens at once as an unsaved document with
+//! nothing asked and nothing written, says what deserves a word in one notice, once for the
+//! file, takes edits and checks while it is unsaved, and puts its parts in files at its first
+//! save. Precision then measures it, imported or not.
+
+#[path = "support/ui.rs"]
+mod ribbon;
+
+use std::path::{Path, PathBuf};
+
+use egui::accesskit::Role;
+use egui_kittest::kittest::Queryable;
+use serde_json::{Value, json};
+use soliddraft_app::app_tools::AppTools;
+use soliddraft_app::assembly::AssemblyAction;
+use soliddraft_app::document::{Command, Document, ExtrudeParams, ProfileKind};
+use soliddraft_app::state::AppAction;
+use soliddraft_assistant::{Caller, tools::call_checked};
+use soliddraft_kernel_api::{StepComponent, StepContent, StepDefinition, StepStructure};
+
+fn kernel() -> std::sync::Arc<dyn soliddraft_kernel_api::Kernel> {
+    soliddraft_app::startup::kernel()
+}
+
+fn step_of(profile: ProfileKind, depth: f64) -> String {
+    let mut doc = Document::new("Source", kernel());
+    let params = ExtrudeParams { profile, depth, ..Default::default() };
+    doc.apply(Command::AddExtrude { params, via_assistant: false }).unwrap();
+    String::from_utf8(doc.model().export(soliddraft_exchange::Format::Step).unwrap().bytes).unwrap()
+}
+
+/// A disc of 20 x 6 mm with one point of its upper rim written 0.1 mm outside it, so it
+/// opens but not exactly.
+fn loose_disc() -> Vec<u8> {
+    let step = step_of(ProfileKind::Circle { diameter: 20.0 }, 6.0);
+    let moved = step.replacen("=CARTESIAN_POINT('',(10.,0.,6.))", "=CARTESIAN_POINT('',(10.1,0.,6.))", 1);
+    assert_ne!(moved, step);
+    moved.into_bytes()
+}
+
+/// Discs one on another, one sunk 2 mm into the first, one far off, and an exact plate the
+/// first stands on.
+fn stack() -> Vec<u8> {
+    let part = |name: &str, step: Vec<u8>| StepDefinition {
+        name: name.into(),
+        part_number: name.into(),
+        content: StepContent::Part { step, colour: None },
+    };
+    let at = |name: &str, definition: usize, x: f64, z: f64| StepComponent {
+        name: name.into(),
+        definition,
+        translation_mm: [x, 0.0, z],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+    };
+    let plate = step_of(ProfileKind::Rectangle { width: 80.0, height: 60.0 }, 5.0).into_bytes();
+    let placed = vec![
+        at("Plate", 1, 0.0, -5.0),
+        at("Low", 0, 0.0, 0.0),
+        at("On", 0, 0.0, 6.0),
+        at("Sunk", 0, 12.0, 4.0),
+        at("Far", 0, 200.0, 0.0),
+    ];
+    let definitions = vec![
+        part("Disc", loose_disc()),
+        part("Plate", plate),
+        StepDefinition { name: "Stack".into(), part_number: "S".into(), content: StepContent::Assembly(placed) },
+    ];
+    kernel().write_step_structure(&StepStructure { root: 2, definitions, problems: Vec::new() }).unwrap()
+}
+
+fn call(app: &mut ribbon::App, name: &str, arguments: Value) -> Value {
+    let state = &mut app.state_mut().state;
+    let out = call_checked(&mut AppTools { state }, name, arguments, &Caller::Mcp { client: "test".into() });
+    assert!(!out.is_error, "{name}: {}", out.content);
+    serde_json::from_str(&out.content).unwrap()
+}
+
+fn files(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        match path.is_dir() {
+            true if name == "config" => {}
+            true => found.extend(files(&path).into_iter().map(|below| format!("{name}/{below}"))),
+            false if name.ends_with(".dwprt") || name.ends_with(".dwasm") || name.ends_with(".stp") => found.push(name),
+            false => {}
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Opens a file, which may take the place of an assembly already open: a STEP file is then
+/// the one without a file of its own.
+fn open(app: &mut ribbon::App, path: &Path) {
+    let own = path.extension().is_some_and(|e| e == "dwasm").then_some(path);
+    app.state_mut().state.push(AppAction::Open(Some(path.to_owned())));
+    app.run_steps(3);
+    ribbon::until(app, "the file to open", |app| {
+        let assembly = &app.state().state.assembly;
+        assembly.opening.is_none()
+            && assembly.session.as_ref().is_some_and(|s| !s.doc.is_loading() && s.doc.path() == own)
+    });
+    app.run_steps(4);
+}
+
+fn says(app: &ribbon::App, text: &str) -> bool {
+    app.query_all_by_label_contains(text).next().is_some()
+}
+
+fn press(app: &mut ribbon::App, label: &str) {
+    let rect = app.get_by_role_and_label(Role::Button, label).rect();
+    ribbon::click_at(app, rect.center());
+    app.run_steps(4);
+}
+
+const NOTICE: &str = "1 of 2 parts is close, not exact";
+
+#[test]
+fn an_assembly_opens_unsaved_is_worked_on_and_gets_its_files_at_the_first_save() {
+    let case = ribbon::case("step-opens-first");
+    let input: PathBuf = case.path("stack.stp");
+    let dir = input.parent().unwrap().to_owned();
+    std::fs::write(&input, stack()).unwrap();
+    let mut app = ribbon::app(ribbon::blank());
+    open(&mut app, &input);
+    case.frame(&mut app, "opened");
+    let doc = |app: &ribbon::App| app.state().state.assembly.session.as_ref().unwrap().doc.path().map(Path::to_owned);
+    assert_eq!(doc(&app), None);
+    assert_eq!(files(&dir), ["stack.stp"], "nothing is written before a save");
+
+    // One notice, which blocks nothing: the check runs with it on screen.
+    assert!(says(&app, NOTICE));
+    let report = call(&mut app, "assembly_check_interference", json!({}))["report"].take();
+    assert_eq!((&report["skipped"], &report["complete"]), (&json!([]), &json!(true)), "{report}");
+    let found = |a: &str, b: &str| {
+        let row = report["results"].as_array().unwrap().iter().find(|r| {
+            let names = [r["a_label"].as_str().unwrap(), r["b_label"].as_str().unwrap()];
+            names.iter().any(|n| n.contains(a)) && names.iter().any(|n| n.contains(b))
+        });
+        row.map(|r| (r["outcome"].as_str().unwrap().to_owned(), r["about"] == true))
+    };
+    assert_eq!(found("Low", "On"), Some(("touching".into(), true)), "{report}");
+    assert_eq!(found("Low", "Sunk"), Some(("interferes".into(), true)), "{report}");
+    assert_eq!(found("Plate", "Low"), Some(("touching".into(), true)), "{report}");
+    assert_eq!(found("Low", "Far"), None, "a clear pair is counted, not listed");
+    let sunk = report["results"].as_array().unwrap().iter().find(|r| r["outcome"] == "interferes").unwrap();
+    let depth = sunk["depth_mm"]["lo"].as_f64().unwrap()..=sunk["depth_mm"]["hi"].as_f64().unwrap();
+    assert!(depth.contains(&2.0) && depth.end() - depth.start() < 0.5, "{sunk}");
+    press(&mut app, "OK");
+    assert!(!says(&app, NOTICE));
+
+    // It is edited, and a part is taken out, before it has a file.
+    assert_eq!(app.state().state.assembly.session.as_ref().unwrap().components().len(), 5);
+    let push = |app: &mut ribbon::App, action: AssemblyAction| {
+        app.state_mut().state.push(AppAction::Assembly(action));
+        app.run_steps(4);
+    };
+    let plate = {
+        let s = app.state().state.assembly.session.as_ref().unwrap();
+        s.doc.table().path(s.components()[0])
+    };
+    push(&mut app, AssemblyAction::Delete(Some(plate)));
+    let out = dir.join("mine/stack.dwasm");
+    push(&mut app, AssemblyAction::Save(Some(out.clone())));
+    let written = ["mine/stack.dwasm", "mine/stack.parts/Disc.dwprt", "mine/stack.parts/Plate.dwprt", "stack.stp"];
+    assert_eq!(files(&dir), written, "undo may still bring the plate back, so it has its file");
+    assert_eq!(doc(&app).as_deref(), Some(out.as_path()));
+    push(&mut app, AssemblyAction::Undo);
+    push(&mut app, AssemblyAction::Save(None));
+    assert_eq!(files(&dir), written, "a later save makes no second folder");
+    drop(app);
+
+    // What was saved opens whole in a fresh window, and nothing is missing or said again.
+    let mut app = ribbon::app(ribbon::blank());
+    open(&mut app, &out);
+    {
+        let s = app.state().state.assembly.session.as_ref().unwrap();
+        assert_eq!(s.components().len(), 5);
+        let missing = s.doc.store().iter().any(|(_, d)| d.freshness == soliddraft_assembly::Freshness::Missing);
+        assert!(!missing && !says(&app, "not found"));
+    }
+    open(&mut app, &input);
+    assert_eq!(doc(&app), None);
+    assert!(!says(&app, NOTICE), "a file is told about once");
+
+    // A file that went missing is.
+    std::fs::remove_file(dir.join("mine/stack.parts/Disc.dwprt")).unwrap();
+    open(&mut app, &out);
+    ribbon::until(&mut app, "the notice", |app| says(app, "was not found"));
+    case.frame(&mut app, "missing");
+}
+
+#[test]
+fn a_save_that_fails_leaves_no_file_and_the_assembly_unsaved() {
+    let case = ribbon::case("step-save-fails");
+    let input = case.path("stack.stp");
+    let dir = input.parent().unwrap().to_owned();
+    std::fs::write(&input, stack()).unwrap();
+    let mut app = ribbon::app(ribbon::blank());
+    open(&mut app, &input);
+    // A folder stands where the assembly's file goes.
+    let out = dir.join("taken.dwasm");
+    std::fs::create_dir(&out).unwrap();
+    app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Save(Some(out.clone()))));
+    app.run_steps(4);
+    assert!(!dir.join("taken.parts").exists());
+    assert!(app.state().state.assembly.session.as_ref().unwrap().doc.path().is_none());
+    // Nothing was lost: it saves elsewhere.
+    let out = dir.join("good.dwasm");
+    app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Save(Some(out.clone()))));
+    app.run_steps(4);
+    assert!(out.is_file() && dir.join("good.parts/Disc.dwprt").is_file());
+}
+
+#[test]
+fn a_part_of_someone_else_shows_at_once_and_says_so_once() {
+    let case = ribbon::case("step-part-opens-first");
+    let input = case.path("disc.stp");
+    std::fs::write(&input, loose_disc()).unwrap();
+    let mut app = ribbon::app(ribbon::blank());
+    for told in [true, false] {
+        app.state_mut().state.push(AppAction::NewPart);
+        app.run_steps(4);
+        app.state_mut().state.push(AppAction::Open(Some(input.clone())));
+        app.run_steps(3);
+        ribbon::until(&mut app, "the part to open", |app| {
+            let doc = &app.state().state.doc;
+            doc.display_body().is_some() && !doc.proof_pending()
+        });
+        app.run_steps(4);
+        assert!(app.state().state.import_dialog.is_none(), "nothing to answer");
+        assert_eq!(says(&app, "This part is close, not exact"), told);
+    }
+
+    // Precision: one press, and one sentence with the worst place, where the rim is off.
+    ribbon::switch_workspace(&mut app, "inspect");
+    let window = ribbon::window(&app);
+    ribbon::click_button(&mut app, "Precision", window);
+    ribbon::until(&mut app, "the measurement", |app| says(app, "its faces meet to within"));
+    case.frame(&mut app, "measured");
+    assert!(says(&app, "This part is not exact: its faces meet to within about 0.1"));
+    assert!(says(&app, "Worst place: the edge between"));
+    assert!(says(&app, "Volume ") && says(&app, "Area "));
+}
+
+#[test]
+fn precision_measures_an_assembly_part_by_part_and_can_be_cancelled() {
+    let case = ribbon::case("assembly-precision");
+    let input = case.path("stack.stp");
+    std::fs::write(&input, stack()).unwrap();
+    let mut app = ribbon::app(ribbon::blank());
+    open(&mut app, &input);
+    press(&mut app, "OK");
+    ribbon::run_command(&mut app, "check");
+    if app.query_by_role_and_label(Role::Button, "Cancel").is_some() {
+        press(&mut app, "Cancel");
+        assert!(says(&app, "Cancelled."));
+        press(&mut app, "Measure again");
+    }
+    ribbon::until(&mut app, "the measurement", |app| says(app, "parts is exact"));
+    case.frame(&mut app, "measured");
+    assert!(says(&app, "1 of 2 parts is exact. The least precise is Disc: its faces meet to within about 0.1"));
+    // An edit leaves the answer up and says it is of an earlier state.
+    let first = {
+        let s = app.state().state.assembly.session.as_ref().unwrap();
+        s.doc.table().path(s.components()[0])
+    };
+    app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Delete(Some(first))));
+    app.run_steps(6);
+    assert!(says(&app, "The assembly changed since this was measured."));
+}
+
+#[test]
+fn precision_says_a_part_made_here_is_exact_and_which_steps_two_methods_build() {
+    let case = ribbon::case("part-precision");
+    let mut app = ribbon::app(ribbon::plate());
+    let before = app.state().state.doc.model().part_json();
+    ribbon::run_command(&mut app, "check");
+    ribbon::until(&mut app, "the measurement", |app| says(app, "This part is exact."));
+    assert!(says(&app, "Volume 48000.0 mm³ from the exact shape"));
+    press(&mut app, "Details");
+    ribbon::until(&mut app, "the second method", |app| says(app, "1 of 1 steps were built a second way too."));
+    case.frame(&mut app, "measured");
+    assert_eq!(app.state().state.doc.model().part_json(), before, "it measures and changes nothing");
+    app.state_mut().state.push(AppAction::Undo);
+    app.run_steps(5);
+    assert!(says(&app, "The part changed since this was measured."));
+}

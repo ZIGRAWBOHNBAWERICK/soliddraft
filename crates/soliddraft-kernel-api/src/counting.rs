@@ -524,6 +524,11 @@ impl Kernel for Counting {
         self.inner.sampled_mesh(body, params)
     }
 
+    fn measured_mesh(&self, body: BodyId, params: &TessellationParams) -> KernelResult<Option<crate::SampledMesh>> {
+        self.note(Work::Mesh(body));
+        self.inner.measured_mesh(body, params)
+    }
+
     fn export_field_stl_at(&self, body: BodyId, accuracy_mm: f64) -> KernelResult<crate::FieldExport> {
         self.route(body, MeshRoute::FieldExport);
         self.inner.export_field_stl_at(body, accuracy_mm)
@@ -649,6 +654,10 @@ impl Kernel for Counting {
 
     fn face_ray_point(&self, body: BodyId, face: FaceId, origin: Vec3, direction: Vec3) -> KernelResult<Option<Vec3>> {
         self.inner.face_ray_point(body, face, origin, direction)
+    }
+
+    fn edge_gaps(&self, body: BodyId) -> KernelResult<Vec<crate::EdgeGap>> {
+        self.inner.edge_gaps(body)
     }
 
     fn mass_properties(&self, body: BodyId) -> KernelResult<MassProperties> {

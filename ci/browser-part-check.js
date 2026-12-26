@@ -2,20 +2,20 @@
 // in a 1400 x 813 page, on an origin with no earlier sessions: a second load would leave
 // the first session's recovery window over the canvas.
 //
-// Inspect > Check builds each solid step of the sample part again, in the boundary model
-// and in the distance field. In the browser it runs on the page's thread. Catallax's
-// kernel observations once read a clock the browser does not have, so the page stopped
-// as soon as Check ran. The check clicks Inspect, then Check, and waits until the Part
-// check window draws its outcome, read through the read-only `shown_part_check` export
-// since the canvas has no text. Every solid step of the sample part must be confirmed by
-// both models, and the page must report no crash. The page must then still take input:
-// the window closes, and a feature tree row selected afterwards draws in Details. A changed
+// Inspect > Precision measures the sample part on a kernel worker of its own, answers in one
+// sentence, and then builds each solid step again in the boundary model and in the distance
+// field. Catallax's kernel observations once read a clock the browser does not have, so the
+// page stopped as soon as this ran. The check clicks Inspect, then Precision, and waits until
+// the window has its outcome, read through the read-only `shown_precision` export since the
+// canvas has no text. The part must be exact, both models must build every solid step, and
+// the page must report no crash. The page must then still take input: Precision again closes
+// the window, and a feature tree row selected afterwards draws in Details. A changed
 // selection draws its Details button only in a later frame, so the check waits until the
 // read-only `shown_options` export reports the row selected and Details drawn, and clicks
 // Details once where that frame drew it.
 function check(value, message) { if (!value) throw new Error(message); }
-// Check sits after the Measure and Annotate groups on the Inspect tab's strip.
-const INSPECT = [164, 52], CHECK = [384, 97], CLOSE_REPORT = [534, 37], BOSS = [134, 349];
+// Precision sits after the Measure and Annotate groups on the Inspect tab's strip.
+const INSPECT = [164, 52], CHECK = [384, 97], BOSS = [134, 349];
 
 check(await page.eval(() => location.search === '?demo'), 'Open the application at /?demo first');
 const size = await page.eval(() => [innerWidth, innerHeight]);
@@ -45,22 +45,24 @@ await click(INSPECT);
 await page.wait(500);
 await click(CHECK);
 let shown = null;
-for (let i = 0; i < 600 && !(shown && 'solid' in shown); i++) {
+const measured = said => said && said.solid !== null && said.solid !== undefined;
+for (let i = 0; i < 600 && !measured(shown); i++) {
   const stopped = await page.eval(() => {
     const status = document.getElementById('status');
     return status.classList.contains('hidden') ? null : status.textContent;
   });
-  check(stopped === null, `The page stopped during Check: ${stopped}`);
-  const drawn = await page.eval(() => window.wasmBindings.shown_part_check());
+  check(stopped === null, `The page stopped during Precision: ${stopped}`);
+  const drawn = await page.eval(() => window.wasmBindings.shown_precision());
   shown = drawn ? JSON.parse(drawn) : null;
-  check(!(shown && 'error' in shown), `Check could not confirm the part: ${shown && shown.error}`);
-  if (!(shown && 'solid' in shown)) await page.wait(100);
+  check(!(shown && (shown.error || shown.message)), `Precision could not measure the part: ${shown && (shown.error || shown.message)}`);
+  if (!measured(shown)) await page.wait(100);
 }
-check(shown && 'solid' in shown, `The Part check window drew no outcome: ${JSON.stringify(shown)}`);
+check(measured(shown), `The Precision window drew no outcome: ${JSON.stringify(shown)}`);
+check(shown.sentence === 'This part is exact.', `Precision said ${JSON.stringify(shown.sentence)} of the sample part`);
 const diagnostics = await page.eval(() => window.diagnostics);
 check(!diagnostics.includes('crash'), `The page reported ${diagnostics.join(', ')}`);
 check(shown.solid > 0 && shown.confirmed === shown.solid,
-  `Check confirmed ${shown.confirmed} of ${shown.solid} solid steps of the sample part`);
+  `Precision found both models building ${shown.confirmed} of ${shown.solid} solid steps of the sample part`);
 
 async function until(read, done, what) {
   let value = null;
@@ -69,7 +71,7 @@ async function until(read, done, what) {
     if (done(value)) return;
     await page.wait(100);
   }
-  throw new Error(`After Check, ${what}: ${JSON.stringify(value)}`);
+  throw new Error(`After Precision, ${what}: ${JSON.stringify(value)}`);
 }
 // A pointer move gives the page a frame to update hover and readouts.
 const nudge = ([x, y] = [900, 450]) => page.eval(`(() => {
@@ -77,12 +79,10 @@ const nudge = ([x, y] = [900, 450]) => page.eval(`(() => {
     { clientX: ${x}, clientY: ${y}, bubbles: true, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
   return true;
 })()`);
-await nudge(CLOSE_REPORT);
-await page.wait(250);
-await click(CLOSE_REPORT);
+await click(CHECK);
 await nudge();
-await until(() => page.eval(() => window.wasmBindings.shown_part_check()), drawn => drawn === '',
-  'the Part check window did not close');
+await until(() => page.eval(() => window.wasmBindings.shown_precision()), drawn => drawn === '',
+  'the Precision window did not close');
 // Waits for a frame whose options bar shows `title` selected and draws Details, logs
 // both, and clicks Details once where that frame drew it. A click sent before then lands
 // where Details is not drawn yet.
@@ -100,7 +100,7 @@ async function openDetails(title, what) {
   await click([Math.round(drawn.details.x), Math.round(drawn.details.y)]);
 }
 await click(BOSS);
-await openDetails('Boss-Extrude3', 'After Check');
+await openDetails('Boss-Extrude3', 'After Precision');
 await until(() => page.eval(() => window.wasmBindings.shown_details()),
   drawn => drawn !== '' && JSON.parse(drawn).title === 'Boss-Extrude3', 'Details does not show the selected Boss-Extrude3');
-console.log(`Part check passed: ${shown.confirmed} of ${shown.solid} solid steps confirmed`);
+console.log(`Precision passed: ${shown.confirmed} of ${shown.solid} solid steps built both ways`);

@@ -23,12 +23,6 @@ fn unavailable(error: KernelError) -> BodyQueryRefusal {
     }
 }
 
-fn describe_undecided_clearance(result: &mut PairResult) {
-    if result.outcome == Outcome::Clear && result.clearance == Some(ClearanceOutcome::Undecided) {
-        result.why = "The parts are separated, but the exact clearance is undecided.".into();
-    }
-}
-
 /// The chord bound of the meshes an overlap thinner than the usual ones leave open is measured on.
 const THIN_CHORD_MM: f64 = 0.001;
 /// Parts with more triangles than this in their usual meshes are not meshed that finely.
@@ -111,7 +105,6 @@ pub(super) fn refine(result: &mut PairResult, said: Result<ExactRelation, BodyQu
         Ok(answer) => answer,
         Err(r) => {
             result.exact_refused.push(r);
-            describe_undecided_clearance(result);
             return;
         }
     };
@@ -156,17 +149,12 @@ pub(super) fn refine(result: &mut PairResult, said: Result<ExactRelation, BodyQu
         result.outcome = Outcome::Interferes;
         result.distance = DistanceBounds { lo: 0.0, hi: Some(0.0) };
         result.clearance = clearance.map(|_| ClearanceOutcome::Below);
-        result.why = "The exact solids share a positive volume of material.".into();
     } else if positive == Some(false) {
         result.witness = None;
         if has_contact {
             result.outcome = Outcome::Touching;
-            result.why = "The exact solids touch at shared faces and have no overlap volume.".into();
-        } else {
-            if result.outcome != Outcome::Clear {
-                result.outcome = Outcome::TouchingOrUndecided;
-            }
-            result.why = "The exact solids have no overlap volume.".into();
+        } else if result.outcome != Outcome::Clear {
+            result.outcome = Outcome::TouchingOrUndecided;
         }
     }
     match gap {
@@ -176,10 +164,8 @@ pub(super) fn refine(result: &mut PairResult, said: Result<ExactRelation, BodyQu
                 result.distance = DistanceBounds { lo: gap.distance.lo, hi: Some(gap.distance.hi) };
                 if gap.zero {
                     result.outcome = Outcome::Touching;
-                    result.why = "The exact solids touch and have no overlap volume.".into();
                 } else if gap.distance.lo > 0.0 {
                     result.outcome = Outcome::Clear;
-                    result.why = "The exact solids are separated by a gap.".into();
                 }
                 result.clearance = clearance.map(|_| match gap.exceeds_clearance {
                     Some(true) => ClearanceOutcome::Met,
@@ -204,5 +190,4 @@ pub(super) fn refine(result: &mut PairResult, said: Result<ExactRelation, BodyQu
         Some(Err(r)) => result.exact_refused.push(r),
         None => {}
     }
-    describe_undecided_clearance(result);
 }

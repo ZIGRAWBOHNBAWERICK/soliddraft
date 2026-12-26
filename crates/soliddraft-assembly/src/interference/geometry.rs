@@ -185,6 +185,8 @@ pub(crate) struct Solid {
     order: Vec<u32>,
     /// The first triangle of each connected piece of the mesh, in triangle order.
     pieces: Vec<u32>,
+    /// It is surfaces that enclose nothing, so no point is inside it.
+    pub hollow: bool,
 }
 
 /// What two solids' meshes say near each other.
@@ -220,6 +222,7 @@ impl Solid {
             rounding: ROUNDING * extent,
             nodes: Vec::new(),
             pieces: Vec::new(),
+            hollow: false,
         };
         solid.pieces = pieces(&solid.tris);
         if !solid.tris.is_empty() {
@@ -237,10 +240,16 @@ impl Solid {
         Solid { fine, coarsest, ..self }
     }
 
+    /// This solid, or the surfaces that enclose nothing when it is `hollow`.
+    pub fn enclosing_nothing(self, hollow: bool) -> Solid {
+        Solid { hollow, ..self }
+    }
+
     /// This solid placed by `at`.
     pub fn placed(&self, at: &crate::placement::Placement) -> Solid {
         let tris = self.tris.iter().map(|t| t.map(|p| at.apply(p))).collect();
-        Solid::new(tris, self.faces.clone(), self.chord).known_to(self.fine.clone())
+        let placed = Solid::new(tris, self.faces.clone(), self.chord).known_to(self.fine.clone());
+        Solid { hollow: self.hollow, ..placed }
     }
 
     /// How far triangle `i` may be from the face it stands for.
@@ -406,7 +415,7 @@ impl Solid {
     /// plane, or from a point on a triangle says nothing and the next direction is tried;
     /// `None` when every direction did.
     pub fn contains(&self, p: DVec3) -> Option<bool> {
-        if self.nodes.is_empty() || !self.bounds.holds(p) {
+        if self.hollow || self.nodes.is_empty() || !self.bounds.holds(p) {
             return Some(false);
         }
         // Fixed directions with no simple ratio between their components, so that axis

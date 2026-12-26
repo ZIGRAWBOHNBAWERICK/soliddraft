@@ -9,10 +9,10 @@ use crate::mates::{bodies::Scope, solver};
 use crate::{OccurrencePath, Placement};
 use num_rational::BigRational;
 use num_traits::Zero;
-use std::borrow::Cow;
 use serde::{Deserialize, Serialize};
 use soliddraft_document::{ContentHash, DocKind, DocRef};
 use soliddraft_kernel_api::{ExactAxis, ExactSupport, SupportEntity, SurfaceKind};
+use std::borrow::Cow;
 
 /// Maximum distinct bore axes in one check, bounding the pairwise exact comparisons.
 pub const MAX_HOLE_AXES: usize = 4096;

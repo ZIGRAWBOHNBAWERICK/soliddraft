@@ -140,7 +140,7 @@ pub(crate) fn parts_params() -> Vec<(&'static str, Value)> {
 }
 
 /// The single operation a call asks for: an `assembly_parts` call as the tool of its action.
-fn unfolded(name: &str, input: &Value) -> Result<(String, Value), String> {
+pub(crate) fn unfolded(name: &str, input: &Value) -> Result<(String, Value), String> {
     if name != "assembly_parts" {
         return Ok((name.to_owned(), input.clone()));
     }

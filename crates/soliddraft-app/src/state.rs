@@ -101,8 +101,8 @@ pub enum AppAction {
     /// Writes the part's STEP file with its manufacturing information and a drawing of
     /// it as PDF and DXF, side by side.
     ManufacturingPackage,
-    /// Run independent construction checks on the current part.
-    CheckPart,
+    /// Measures how precise the part or the assembly on screen is, or closes what it said.
+    Precision,
     ToggleSection,
     SetView(StandardView),
     /// Look straight at the active sketch plane, or the selected flat face or plane.
@@ -1467,7 +1467,6 @@ pub struct AppState {
     pub pmi: crate::pmi::panel::State,
     /// Where the tools' picks were made; see [`crate::picks`].
     pub(crate) picked_in: Option<crate::picks::Place>,
-    pub part_check: Option<crate::part_check::Inspection>,
     pub print_check: Option<crate::print_check::Dialog>,
     pub section: crate::section::State,
     pub(crate) mass: crate::measure::mass::State,
@@ -1475,7 +1474,10 @@ pub struct AppState {
     pub script: crate::script::State,
     /// The standard parts and the form that places them.
     pub generators: crate::generators::State,
-    pub(crate) part_proof: crate::measure::part_proof::State,
+    /// Inspect > Precision: its window and what it measured.
+    pub(crate) precision: crate::precision::State,
+    /// The notice about the file just opened.
+    pub(crate) file_notice: Option<crate::file_notice::FileNotice>,
     pub viewport: ViewportState,
     /// The appearance on screen, which an open Preferences window may be previewing.
     pub(crate) appearance: std::sync::Arc<crate::theme::Appearance>,
@@ -1759,13 +1761,13 @@ impl AppState {
             measure: Default::default(),
             pmi: Default::default(),
             picked_in: None,
-            part_check: None,
             print_check: None,
             section: Default::default(),
             mass: Default::default(),
             script: Default::default(),
             generators: Default::default(),
-            part_proof: Default::default(),
+            precision: Default::default(),
+            file_notice: None,
             viewport: ViewportState::default(),
             appearance: Default::default(),
             saved_appearance: Default::default(),
@@ -2340,6 +2342,7 @@ impl AppState {
     /// and picks.
     pub fn after_viewport(&mut self, ui: &mut egui::Ui, events: &crate::viewport::ViewportEvents) {
         crate::measure::hover::frame(ui, self, events);
+        crate::precision::mark(ui, self);
     }
 
     pub fn in_sketch(&self) -> bool {

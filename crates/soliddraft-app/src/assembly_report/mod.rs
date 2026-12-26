@@ -7,6 +7,7 @@ pub(crate) mod panel;
 pub(crate) mod registry;
 pub(crate) mod tools;
 
+use crate::behind::{self, Again, Over, Shown};
 use crate::measure::MASS_WORK_LIMIT;
 use crate::state::{AppState, NoteKind};
 use soliddraft_assembly::{Bom, BomView, KernelSource, MassReport};
@@ -59,20 +60,18 @@ pub fn apply(state: &mut AppState, action: ReportAction) {
             let Some(path) = crate::platform::save_path("Export bill of materials", "CSV table", "csv", &name) else {
                 return;
             };
-            export_to(state, &path, state.assembly.report.view);
+            export_to(state, &path, state.assembly.report.view, &Over::named());
         }
     }
 }
 
 /// Writes the bill in `view` to `path` and says so.
-pub(crate) fn export_to(state: &mut AppState, path: &Path, view: BomView) {
-    crate::behind::writing(state, crate::behind::Shown::Assembly, path, crate::behind::Again::Bill(view));
-    match export_csv(state, path, view) {
+pub(crate) fn export_to(state: &mut AppState, path: &Path, view: BomView, over: &Over) {
+    match export_csv(state, path, view, over) {
         Ok(bom) => {
             let rows = bom.lines.len();
             let what = if rows == 1 { "row" } else { "rows" };
             state.note(format!("Exported {rows} {what} to {}", path.display()), NoteKind::Ok);
-            crate::behind::wrote(state, path);
         }
         Err(e) => state.note(e, NoteKind::Error),
     }
@@ -165,8 +164,11 @@ pub fn csv(bom: &Bom) -> Vec<u8> {
 }
 
 /// Writes the bill in `view` to `path` as CSV; the browser downloads it.
-pub(crate) fn export_csv(state: &mut AppState, path: &Path, view: BomView) -> Result<Bom, String> {
-    let bom = bill(state, view)?;
-    crate::platform::write_export(path, vec![(path.to_path_buf(), csv(&bom))])?;
-    Ok(bom)
+pub(crate) fn export_csv(state: &mut AppState, path: &Path, view: BomView, over: &Over) -> Result<Bom, String> {
+    behind::recorded(state, (Shown::Assembly, path, Again::Bill(view)), over, |state| {
+        let bom = bill(state, view)?;
+        over.allows([path])?;
+        crate::platform::write_export(path, vec![(path.to_path_buf(), csv(&bom))])?;
+        Ok((bom, vec![path.to_owned()]))
+    })
 }

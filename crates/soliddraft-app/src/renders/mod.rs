@@ -22,6 +22,7 @@ use egui_wgpu::wgpu;
 
 pub use job::Job;
 
+use crate::behind::{Again, Over, Shown};
 use crate::state::{AppState, NoteKind};
 use crate::viewport::look::Tier;
 
@@ -168,6 +169,7 @@ pub struct State {
 /// An export under way.
 struct Running {
     path: PathBuf,
+    over: Over,
     done: f32,
     work: Work,
 }
@@ -231,34 +233,39 @@ fn job(state: &mut AppState, shot: &Shot, path: &Path) -> Result<Job, String> {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn export(state: &mut AppState, shot: &Shot, path: &Path) -> Result<Exported, String> {
     let mut job = job(state, shot, path)?;
-    writing(state, shot, path);
-    let bytes = loop {
-        if let Some(bytes) = job.step()? {
-            break bytes;
-        }
-    };
-    crate::platform::write_file(path, &bytes)?;
-    crate::behind::wrote(state, path);
-    Ok(Exported { path: path.to_owned(), pictures: job.pictures() })
+    let (shown, again) = again(state, shot);
+    crate::behind::recorded(state, (shown, path, again), &Over::named(), |_| {
+        let bytes = loop {
+            if let Some(bytes) = job.step()? {
+                break bytes;
+            }
+        };
+        crate::platform::write_file(path, &bytes)?;
+        Ok((Exported { path: path.to_owned(), pictures: job.pictures() }, vec![path.to_owned()]))
+    })
 }
 
-/// Starts exporting `shot` to `path` beside the window.
+/// Starts exporting `shot` to `path`, which the user named, beside the window.
 pub fn begin(state: &mut AppState, shot: &Shot, path: PathBuf) -> Result<(), String> {
+    begin_over(state, shot, path, Over::named())
+}
+
+/// [`begin`], writing over no more than `over` allows.
+pub(crate) fn begin_over(state: &mut AppState, shot: &Shot, path: PathBuf, over: Over) -> Result<(), String> {
     if state.renders.running.is_some() {
         return Err("wait for the export under way, or cancel it".into());
     }
     let ctx = state.script.ctx.clone();
     let work = Work::start(&ctx, job(state, shot, &path)?)?;
-    writing(state, shot, &path);
-    state.renders.running = Some(Running { path, done: 0.0, work });
+    let (shown, again) = again(state, shot);
+    crate::behind::writing(state, shown, &path, again, &over);
+    state.renders.running = Some(Running { path, over, done: 0.0, work });
     ctx.request_repaint();
     Ok(())
 }
 
-/// Tells the banners that `path` will show the open document as it is on screen now. Taken again,
-/// it is from the same camera.
-fn writing(state: &mut AppState, shot: &Shot, path: &Path) {
-    use crate::behind::{Again, Shown};
+/// The document `shot` is of, and how it is taken again: from the camera the view has now.
+fn again(state: &AppState, shot: &Shot) -> (Shown, Again) {
     let assembly = state.assembly.session.as_ref().filter(|_| state.assembly.is_active());
     let shown = if assembly.is_some() { Shown::Assembly } else { Shown::Part };
     let timeline_moves_it = shot.kind == Kind::Clip && assembly.is_some_and(|s| !s.doc.timeline().camera.is_empty());
@@ -274,7 +281,7 @@ fn writing(state: &mut AppState, shot: &Shot, path: &Path) {
             orthographic: camera.orthographic,
         });
     }
-    crate::behind::writing(state, shown, path, Again::Picture(again));
+    (shown, Again::Picture(again))
 }
 
 /// Whether an export is under way.
@@ -285,7 +292,9 @@ pub fn exporting(state: &AppState) -> bool {
 /// Stops the export under way. Nothing is written.
 pub fn cancel(state: &mut AppState) {
     if let Some(running) = state.renders.running.take() {
-        state.note(format!("Cancelled: {} was not written", file_name(&running.path)), NoteKind::Info);
+        let said = format!("Cancelled: {} was not written", file_name(&running.path));
+        crate::behind::wrote(state, &running.path, Err(said.clone()));
+        state.note(said, NoteKind::Info);
     }
 }
 
@@ -297,12 +306,14 @@ pub fn poll(state: &mut AppState) {
         return;
     };
     let name = file_name(&running.path);
-    match made.and_then(|bytes| crate::platform::write_file(&running.path, &bytes)) {
-        Ok(()) => {
-            state.note(format!("Wrote {name}"), NoteKind::Ok);
-            crate::behind::wrote(state, &running.path);
-        }
-        Err(why) => state.note(crate::geometry_message::for_user(&why), NoteKind::Error),
+    let path = &running.path;
+    let write =
+        |bytes: Vec<u8>| running.over.allows([path.as_path()]).and_then(|()| crate::platform::write_file(path, &bytes));
+    let done = made.and_then(write).map_err(|why| crate::geometry_message::for_user(&why));
+    crate::behind::wrote(state, path, done.clone().map(|()| vec![path.clone()]));
+    match done {
+        Ok(()) => state.note(format!("Wrote {name}"), NoteKind::Ok),
+        Err(why) => state.note(why, NoteKind::Error),
     }
 }
 

@@ -519,9 +519,10 @@ pub fn update(state: &mut AppState) -> Result<String, String> {
 
 /// [`update`] for the window, off the interface thread outside the browser: `false` while it
 /// goes on, which then tells [`crate::behind::brought`] how it came out.
-pub(crate) fn start_update(state: &mut AppState) -> Result<bool, String> {
+pub(crate) fn start_update(state: &mut AppState, asked: crate::behind::Asked) -> Result<bool, String> {
     #[cfg(target_arch = "wasm32")]
     {
+        let _ = asked;
         let began = web_time::Instant::now();
         let said = update(state)?;
         if let Some(session) = state.drawing.session.as_mut() {
@@ -540,7 +541,7 @@ pub(crate) fn start_update(state: &mut AppState) -> Result<bool, String> {
                 if let (Ok(said), Some(session)) = (&said, state.drawing.session.as_mut()) {
                     session.say(said.clone());
                 }
-                crate::behind::brought(state, crate::behind::Shown::Drawing, said.clone().map(drop));
+                crate::behind::brought(state, crate::behind::Shown::Drawing, said.clone().map(drop), asked);
                 said
             })
         })?;

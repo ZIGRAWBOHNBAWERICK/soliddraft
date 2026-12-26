@@ -2475,6 +2475,25 @@ impl AssemblyDocument {
         }
     }
 
+    /// Where the documents this assembly places are stored, those inside its sub-assemblies
+    /// included, for a caller that watches the files.
+    pub fn source_files(&self) -> Vec<PathBuf> {
+        let mut refs: Vec<DefinitionIndex> = self.refs.keys().copied().filter(|i| *i != self.root).collect();
+        refs.sort_by_key(|i| self.depth(*i));
+        let mut at: HashMap<DefinitionIndex, PathBuf> = self.path.iter().map(|p| (self.root, p.clone())).collect();
+        for i in refs {
+            let parent = self.parents.get(&i).copied().unwrap_or(self.root);
+            if let Some(file) = at.get(&parent).map(|holder| self.refs[&i].stored_path(holder)) {
+                at.insert(i, file);
+            }
+        }
+        at.remove(&self.root);
+        let mut files: Vec<PathBuf> = at.into_values().collect();
+        files.sort();
+        files.dedup();
+        files
+    }
+
     /// How many assemblies hold a definition's reference, the root's own sources being 1.
     fn depth(&self, mut i: DefinitionIndex) -> usize {
         let mut depth = 0;
@@ -2820,6 +2839,30 @@ impl AssemblyDocument {
         report.elapsed = started.elapsed();
         report
     }
+}
+
+/// The first document placed by the assembly in `file`, or inside its sub-assemblies, that has
+/// moved on from the revision shown there, by name. It reads the files and opens none of them.
+pub fn changed_below(file: &Path, open: &[OpenDocument], search: &[PathBuf]) -> Result<Option<String>, FileError> {
+    let mut pending = vec![file.to_path_buf()];
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    while let Some(holder) = pending.pop() {
+        if !seen.insert(holder.clone()) {
+            continue;
+        }
+        let package = AssemblyPackage::open(&holder)?;
+        let resolver = Resolver::new(Some(&holder)).with_search_folders(search).with_open(open.iter().cloned());
+        let placed: HashSet<SourceId> =
+            package.assembly().components.iter().filter(|c| !c.suppressed).map(|c| c.source).collect();
+        for r in package.assembly().sources.iter().filter(|s| placed.contains(&s.id)).map(|s| &s.document) {
+            let (freshness, at) = load::freshness_of(resolver.resolve(r), r);
+            if matches!(freshness, crate::Freshness::NewerAvailable { .. }) {
+                return Ok(Some(label_of(r)));
+            }
+            pending.extend(at.filter(|_| r.kind == DocKind::Assembly));
+        }
+    }
+    Ok(None)
 }
 
 /// Whether a definition can be shown at its revision.

@@ -151,14 +151,14 @@ pub fn apply(state: &mut AppState, action: FilesAction) {
             let Some(path) = crate::platform::save_path("Export for Blender", "glTF binary", "glb", &name) else {
                 return;
             };
-            if let Err(e) = blender::begin(state, path, Default::default()) {
+            if let Err(e) = blender::begin(state, path, Default::default(), crate::behind::Over::named()) {
                 state.note(e, NoteKind::Error);
             }
         }
         // The desktop's dispatch writes on a thread of its own instead.
         FilesAction::ExportStep => {
             let Some(path) = crate::step_assembly::export_path(state) else { return };
-            if let Err(why) = crate::step_assembly::export_to(state, path) {
+            if let Err(why) = crate::step_assembly::export_to(state, path, crate::behind::Over::named()) {
                 state.note(why, NoteKind::Error);
             }
         }

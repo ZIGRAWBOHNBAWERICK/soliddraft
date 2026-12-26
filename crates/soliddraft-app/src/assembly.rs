@@ -11,7 +11,7 @@
 pub(crate) mod tools;
 
 use crate::app::Tab;
-use crate::behind::Shown;
+use crate::behind::{Asked, Shown};
 use crate::command_line::{Status, StatusNote};
 use crate::icons::{self, Icon};
 use crate::menu::{self, Row};
@@ -29,7 +29,7 @@ use soliddraft_assembly::{
     SharedMesh, SolverState,
 };
 use soliddraft_document::kind::ASSEMBLY_EXTENSION;
-use soliddraft_document::{DocKind, DocRef};
+use soliddraft_document::{ContentHash, DocKind, DocRef, DocumentId};
 use soliddraft_tessellation::{DeviceBudget, Level};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -134,8 +134,10 @@ pub struct AssemblyState {
     /// what a STEP file brought in and left out.
     pub(crate) opened_note: Option<(String, NoteKind)>,
     pub active: bool,
-    /// The documents the assembly was last compared with, the part in the active tab first.
+    /// The documents the assembly was last compared with.
     last_open: Vec<soliddraft_document::OpenDocument>,
+    /// The part in the active tab then: the document, the open copy and its revision.
+    last_part: Option<(DocumentId, DocumentId, ContentHash)>,
     /// The part and assembly files handed to the page this session, as the browser hands
     /// them over: uploaded to open an assembly with, inserted, or dropped. They count as
     /// open documents, their bytes held in the revision store, because the page has no
@@ -204,6 +206,8 @@ const EDGES_UP_TO: usize = 10_000;
 /// An open assembly as the window shows it.
 pub struct AssemblySession {
     pub doc: AssemblyDocument,
+    /// Tells this open assembly from any other, the same file opened again included.
+    pub(crate) instance: DocumentId,
     /// The instances the renderer draws, shared with it.
     pub scene: Arc<Mutex<Scene>>,
     /// The assembly's own camera, independent of the part's.
@@ -332,6 +336,7 @@ impl AssemblySession {
         doc.poll(POLL_BUDGET);
         AssemblySession {
             doc,
+            instance: DocumentId::new(),
             scene,
             viewport,
             selected: None,
@@ -541,8 +546,8 @@ fn options(state: &AppState) -> OpenOptions {
 
 /// The documents open in this session: the parts, then the files handed to the page. The
 /// parts come first, so their unsaved edits count over a file held at an older revision.
-fn documents(state: &AppState) -> Vec<soliddraft_document::OpenDocument> {
-    state.open_parts().into_iter().chain(state.assembly.held.iter().cloned()).collect()
+pub(crate) fn documents(state: &AppState) -> Vec<soliddraft_document::OpenDocument> {
+    state.open_parts().into_iter().map(|part| part.document).chain(state.assembly.held.iter().cloned()).collect()
 }
 
 pub(crate) fn refresh(state: &mut AppState) {
@@ -551,6 +556,11 @@ pub(crate) fn refresh(state: &mut AppState) {
         session.doc.refresh_references(open.clone());
     }
     state.assembly.last_open = open;
+    state.assembly.last_part = Some(active_part(state));
+}
+
+fn active_part(state: &AppState) -> (DocumentId, DocumentId, ContentHash) {
+    (state.doc.model().id(), state.doc.instance(), state.doc.digest())
 }
 
 /// Holds a part or assembly file handed to the page as an open document, its bytes in the
@@ -838,19 +848,21 @@ pub fn frame(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
             ctx.request_repaint_after(Duration::from_millis(16));
         }
     }
+    let part = active_part(state);
+    // Another part opened: its in-context references are read afresh. Edits of the same part
+    // do not ask, so undoing an update of its references stays undone. Another open copy of it
+    // is no edit.
+    match &state.assembly.last_part {
+        Some((id, ..)) if *id != part.0 => state.assembly.context_check = true,
+        None => state.assembly.context_check = true,
+        Some((_, copy, revision)) if *copy == part.1 && *revision != part.2 => {
+            crate::behind::part_edited(state, part.1);
+        }
+        _ => {}
+    }
+    state.assembly.last_part = Some(part);
     let open = documents(state);
     if state.assembly.last_open != open {
-        let part = &open[0];
-        // Another part opened: its in-context references are read afresh. Edits of the
-        // same part do not ask, so undoing an update of its references stays undone.
-        match state.assembly.last_open.first() {
-            Some(p) if p.id == part.id => {
-                if p.revision != part.revision {
-                    crate::behind::part_edited(state, part.id);
-                }
-            }
-            _ => state.assembly.context_check = true,
-        }
         // Loading checks every file against the documents that were open, away from this
         // thread, so an assembly just opened has nothing to read again here.
         let checked = state.assembly.session.as_ref().is_some_and(|s| s.doc.checked_against(&open));
@@ -1010,6 +1022,7 @@ fn install(state: &mut AppState, mut session: AssemblySession) {
     crate::interference::motion::stop(state, crate::interference::motion::Asker::Panel);
     state.assembly.timeline = state.assembly.timeline.for_another();
     state.assembly.last_open.clear();
+    state.assembly.last_part = None;
     state.assembly.mate.clear_controller_values();
     state.assembly.in_context = None;
     state.assembly.part_ops = Default::default();
@@ -1121,7 +1134,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
                 // other components keep the revisions they show.
                 if let Some(id) = newer.filter(|_| !state.doc.dirty) {
                     let done = crate::behind::update_assembly(state, Some(&[id]));
-                    crate::behind::brought(state, Shown::Assembly, done);
+                    crate::behind::brought(state, Shown::Assembly, done, Asked::ByNobody);
                 }
             }
             if state.assembly.session.is_some() {
@@ -1132,7 +1145,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
         }
         AssemblyAction::Update => {
             let done = crate::behind::update_assembly(state, None);
-            crate::behind::brought(state, Shown::Assembly, done);
+            crate::behind::brought(state, Shown::Assembly, done, Asked::ByUser);
         }
         AssemblyAction::SetAutoUpdate(on) => {
             state.assembly.auto_update = Some(on);

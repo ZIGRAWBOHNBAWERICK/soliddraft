@@ -6,15 +6,16 @@ use std::sync::mpsc;
 
 pub struct Inspection {
     document: soliddraft_document::DocumentId,
+    name: String,
     revision: u64,
     pending: Option<mpsc::Receiver<Result<IndependentCheck, String>>>,
     pub result: Option<Result<IndependentCheck, String>>,
 }
 
 impl Inspection {
-    /// Whether it is of the part as it was, or of another.
-    pub(crate) fn is_old(&self, doc: &crate::document::Document) -> bool {
-        self.document != doc.instance() || self.revision != doc.revision()
+    /// The open copy of a part it is of and its name, and whether it is of `doc` as it was.
+    pub(crate) fn of(&self, doc: &crate::document::Document) -> (soliddraft_document::DocumentId, &str, bool) {
+        (self.document, &self.name, self.revision != doc.revision())
     }
 }
 
@@ -31,6 +32,7 @@ pub fn start(state: &mut AppState, ctx: &egui::Context) {
         let _ = ctx;
         state.part_check = Some(Inspection {
             document: state.doc.instance(),
+            name: state.doc.name.clone(),
             revision: state.doc.revision(),
             pending: None,
             result: Some(state.doc.model().independent_check()),
@@ -49,6 +51,7 @@ pub fn start(state: &mut AppState, ctx: &egui::Context) {
             Ok(_) => {
                 state.part_check = Some(Inspection {
                     document: state.doc.instance(),
+                    name: state.doc.name.clone(),
                     revision: state.doc.revision(),
                     pending: Some(pending),
                     result: None,

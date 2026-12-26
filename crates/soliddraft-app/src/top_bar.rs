@@ -74,8 +74,7 @@ pub struct ParkedPart {
     /// The units this part's readouts use.
     pub unit: crate::state::DisplayUnit,
     /// The part as the documents that show it see it: it does not change while it is parked.
-    open: soliddraft_document::OpenDocument,
-    failed: Option<String>,
+    open: crate::state::OpenPart,
 }
 
 /// Manages open part tabs alongside the active part in `AppState::doc`.
@@ -153,17 +152,15 @@ impl OpenParts {
     /// unsaved edits are in no file, so the revision store has them for the documents that show it.
     fn take_active(state: &mut AppState, doc: Document, viewport: ViewportState) -> ParkedPart {
         state.remember_unsaved();
-        let (open, failed) = (state.open_part(), state.failed_feature());
+        let open = state.open_part();
         let doc = std::mem::replace(&mut state.doc, doc);
         let viewport = std::mem::replace(&mut state.viewport, viewport);
-        ParkedPart { doc, viewport, unit: std::mem::take(&mut state.display_unit), open, failed }
+        ParkedPart { doc, viewport, unit: std::mem::take(&mut state.display_unit), open }
     }
 
     /// Tells the documents that show these parts which are open beside the active one.
     fn tell(&self, state: &mut AppState) {
-        let parts = || self.before.iter().chain(&self.after);
-        state.parked = parts().map(|p| p.open.clone()).collect();
-        state.parked_failed = parts().filter_map(|p| Some((p.open.id, p.failed.clone()?))).collect();
+        state.parked = self.before.iter().chain(&self.after).map(|p| p.open.clone()).collect();
     }
 
     /// Parks the active part and its view, and makes `new_doc` the active part in a new
@@ -185,11 +182,13 @@ impl OpenParts {
         self.tell(state);
     }
 
-    /// Makes the parked part of document `id` the active one, whatever the window shows.
+    /// Makes the parked part `id` the active one, whatever the window shows: one open copy by its
+    /// instance, or the copy of that document changed last.
     pub fn bring_forward(&mut self, id: DocumentId, state: &mut AppState) {
-        let at = |parts: &[ParkedPart]| parts.iter().position(|p| p.open.id == id);
-        let index = at(&self.before).or_else(|| at(&self.after).map(|j| self.before.len() + 1 + j));
-        if let Some(index) = index {
+        let named = |p: &&ParkedPart| p.open.instance == id || p.open.document.id == id;
+        let parked = self.before.iter().chain(&self.after).filter(named);
+        let Some(instance) = parked.max_by_key(|p| p.doc.changed()).map(|p| p.open.instance) else { return };
+        if let Some(index) = self.index_of(instance, &state.doc) {
             self.swap_in(index, state);
         }
     }

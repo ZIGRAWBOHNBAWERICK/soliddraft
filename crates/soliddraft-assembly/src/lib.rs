@@ -86,7 +86,7 @@ pub use cuts::{
 };
 pub use document::{
     AssemblyDocument, Changes, EditError, ExactInput, Opening, RebuildReport, RefChange, Selection, ShownConfiguration,
-    SourceReport,
+    SourceReport, changed_below,
 };
 pub use file::{AssemblyPackage, CopyReader, FileError, RefCopy, TruthEntries};
 pub use interference::{

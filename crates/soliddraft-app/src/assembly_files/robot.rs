@@ -9,6 +9,7 @@ use soliddraft_document::ContentHash;
 use soliddraft_scene::export::{self, Articulation, Format, Level, Quantity, Weigh, collision};
 
 use crate::assembly_report::measure_body;
+use crate::behind::{self, Again, Over, Shown};
 use crate::state::{AppState, NoteKind};
 
 /// A value's cell, by its link or joint and what it is.
@@ -55,12 +56,15 @@ pub(crate) fn model(state: &mut AppState) -> Result<Articulation, String> {
 
 /// Exports the open assembly to `path`, writing every file. In the browser the files
 /// download, several as one zip named after `path`.
-pub(crate) fn write(state: &mut AppState, path: &Path) -> Result<(Articulation, Vec<PathBuf>), String> {
-    let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
-    let (articulation, files) = weigh(|w| export::export_files(&mut s.doc, path, w)).map_err(|e| words(&e))?;
-    let paths: Vec<PathBuf> = files.iter().map(|(p, _)| p.clone()).collect();
-    crate::platform::write_export(path, files)?;
-    Ok((readable(articulation), paths))
+pub(crate) fn write(state: &mut AppState, path: &Path, over: &Over) -> Result<(Articulation, Vec<PathBuf>), String> {
+    behind::recorded(state, (Shown::Assembly, path, Again::Robot), over, |state| {
+        let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
+        let (articulation, files) = weigh(|w| export::export_files(&mut s.doc, path, w)).map_err(|e| words(&e))?;
+        let paths: Vec<PathBuf> = files.iter().map(|(p, _)| p.clone()).collect();
+        over.allows(paths.iter().map(PathBuf::as_path))?;
+        crate::platform::write_export(path, files)?;
+        Ok(((readable(articulation), paths.clone()), paths))
+    })
 }
 
 /// Asks for a file and writes the open assembly there in `format`, saying what was
@@ -71,13 +75,12 @@ pub(crate) fn export_to_file(state: &mut AppState, format: Format) {
     let name = format!("{}.{ext}", s.doc.assembly().name);
     let title = format!("Export {}", format.words());
     let Some(path) = crate::platform::save_path(&title, format.words(), ext, &name) else { return };
-    export_to(state, &path);
+    export_to(state, &path, &Over::named());
 }
 
 /// Writes the open assembly to `path`, in the format its ending names, and says what came of it.
-pub(crate) fn export_to(state: &mut AppState, path: &Path) {
-    crate::behind::writing(state, crate::behind::Shown::Assembly, path, crate::behind::Again::Robot);
-    match write(state, path) {
+pub(crate) fn export_to(state: &mut AppState, path: &Path, over: &Over) {
+    match write(state, path, over) {
         Ok((a, files)) => {
             let moving = a.joints.iter().chain(&a.loops).filter(|j| j.kind != soliddraft_scene::JointKind::Fixed);
             let mut said = format!(
@@ -92,7 +95,6 @@ pub(crate) fn export_to(state: &mut AppState, path: &Path) {
             }
             let plain = a.checks.is_empty() && a.notes.is_empty();
             state.note(said, if plain { NoteKind::Ok } else { NoteKind::Info });
-            crate::behind::wrote(state, path);
         }
         Err(e) => state.note(e, NoteKind::Error),
     }
@@ -317,7 +319,7 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut AppState) {
     }
     let mut open = true;
     let mut asks = Vec::new();
-    let behind = crate::behind::notice(state, crate::behind::Shown::Assembly);
+    let behind = behind::notice(state, Shown::Assembly);
     let mut update = None;
     let window = egui::Window::new("Robot export")
         .open(&mut open)
@@ -326,7 +328,7 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut AppState) {
         .pivot(egui::Align2::CENTER_CENTER)
         .default_pos(ctx.content_rect().center());
     window.show(ctx, |ui| {
-        update = crate::behind::banner::inline(ui, behind.as_ref());
+        update = behind::banner::inline(ui, behind.as_ref());
         ui.horizontal(|ui| {
             ui.label("Format");
             for format in Format::ALL {

@@ -28,6 +28,7 @@ use soliddraft_drawing::measure::{Pick, Proposal};
 use soliddraft_drawing::project::{self, Projected};
 
 use crate::app::Tab;
+use crate::behind::{Again, Asked, Over, Shown};
 use crate::command_line::{Status, StatusNote};
 use crate::document::Document;
 use crate::state::{AppState, NoteKind};
@@ -1235,6 +1236,7 @@ pub fn follow_part(state: &mut AppState) {
     }
     // The views are compared with the part as it is, built or not, except while an edit has it
     // half way.
+    let stands = state.part_tab_stands();
     let part_moves = part_is_model(state);
     if part_moves && state.drag_preview.is_none() && state.editor.is_none() && state.doc.rollback.is_none() {
         let now = part::digest(&state.doc);
@@ -1262,7 +1264,7 @@ pub fn follow_part(state: &mut AppState) {
     session.seen_version = state.doc.mesh_version;
     // Only the part the drawing references moves it.
     let part = state.doc.model().id();
-    if !session.model_is(part) {
+    if !session.model_is(part) || !stands {
         return;
     }
     let first_contact = session.part_seen != Some(part);
@@ -1283,9 +1285,10 @@ pub fn follow_part(state: &mut AppState) {
     }
 }
 
-/// True when the open part is the one the drawing references.
+/// True when the open part is the one the drawing references, as it is now: an older copy in
+/// front of a newer one is not.
 pub(crate) fn part_is_model(state: &AppState) -> bool {
-    state.drawing.session.as_ref().is_some_and(|s| s.model_is(state.doc.model().id()))
+    state.drawing.session.as_ref().is_some_and(|s| s.model_is(state.doc.model().id())) && state.part_tab_stands()
 }
 
 /// Where the drawing's model is and whether it moved on from the revision the drawing
@@ -1296,7 +1299,7 @@ pub fn resolve_model(state: &AppState) -> Option<soliddraft_document::Resolution
     let session = state.drawing.session.as_ref()?;
     let assembly = state.assembly.session.as_ref().map(|a| a.doc.as_open());
     let resolver = soliddraft_document::Resolver::new(session.doc.path.as_deref())
-        .with_open(state.open_parts().into_iter().chain(assembly))
+        .with_open(state.open_parts().into_iter().map(|part| part.document).chain(assembly))
         .with_search_folders(crate::settings::file_locations().search_folders());
     Some(resolver.resolve(&session.doc.drawing.model))
 }
@@ -1306,15 +1309,21 @@ pub fn resolve_model(state: &AppState) -> Option<soliddraft_document::Resolution
 /// part was found. When the part is not open but its file is, the file is opened in
 /// the part tab first and the rebuild follows; a missing part asks for a repair. `false` when
 /// it goes on after this and says then how it came out ([`crate::behind::brought`]).
-pub(crate) fn rebuild(state: &mut AppState) -> Result<bool, String> {
+pub(crate) fn rebuild(state: &mut AppState, asked: Asked) -> Result<bool, String> {
     if crate::assembly_files::drawing::drawing_is_of_assembly(state) {
-        return rebuild_assembly(state);
+        return rebuild_assembly(state, asked);
     }
+    let again = match asked {
+        Asked::ByUser => crate::state::AppAction::BringUpToDate(Shown::Drawing),
+        Asked::ByNobody => crate::state::AppAction::UpdateByItself(Shown::Drawing),
+    };
     if !part_is_model(state) {
         let wanted = state.drawing.session.as_ref().and_then(|s| s.doc.drawing.model.id);
-        if let Some(part) = state.parked.iter().map(|p| p.id).find(|id| Some(*id) == wanted) {
-            state.push(crate::state::AppAction::BringPartForward(part));
-            state.push(crate::state::AppAction::Drawing(DrawingAction::Rebuild));
+        let here = state.doc.instance();
+        let mut open = state.open_parts().into_iter().filter(|p| Some(p.document.id) == wanted && p.instance != here);
+        if let Some(part) = open.next() {
+            state.push(crate::state::AppAction::BringPartForward(part.instance));
+            state.push(again);
             return Ok(false);
         }
         if let Some(path) = state.drawing.session.as_ref().and_then(DrawingSession::model_file) {
@@ -1325,7 +1334,7 @@ pub(crate) fn rebuild(state: &mut AppState) -> Result<bool, String> {
                 s.say(format!("Opening {}", path.display()));
             }
             state.push(crate::state::AppAction::Open(Some(path)));
-            state.push(crate::state::AppAction::Drawing(DrawingAction::Rebuild));
+            state.push(again);
             return Ok(false);
         }
         let missing = state.drawing.session.as_ref().is_some_and(|s| s.link_state() == LinkState::Missing);
@@ -1343,7 +1352,7 @@ pub(crate) fn rebuild(state: &mut AppState) -> Result<bool, String> {
 
 /// Rebuild for a drawing of an assembly: brings it to the open assembly, or opens the
 /// drawing's assembly first and goes on once it shows.
-fn rebuild_assembly(state: &mut AppState) -> Result<bool, String> {
+fn rebuild_assembly(state: &mut AppState, asked: Asked) -> Result<bool, String> {
     let wanted = state.drawing.session.as_ref().and_then(|s| s.doc.drawing.model.id);
     let open = state.assembly.session.as_ref().map(|a| a.doc.id());
     if open.is_none() || open != wanted {
@@ -1352,10 +1361,10 @@ fn rebuild_assembly(state: &mut AppState) -> Result<bool, String> {
             s.say(format!("Opening {}", path.display()));
         }
         state.push(crate::state::AppAction::Assembly(crate::assembly::AssemblyAction::Open(path)));
-        crate::behind::wait_for_assembly(state);
+        crate::behind::wait_for_assembly(state, asked);
         return Ok(false);
     }
-    crate::assembly_files::drawing::start_update(state)
+    crate::assembly_files::drawing::start_update(state, asked)
 }
 
 /// The Rebuild itself, once the open part is the drawing's model: one undo step that
@@ -1884,7 +1893,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
                 state.options_details = true;
             }
         }
-        DrawingAction::Export { format, path } => export_sheet(state, format, path),
+        DrawingAction::Export { format, path } => export_sheet(state, format, path, &Over::named()),
         DrawingAction::Save(path) => save_drawing(state, path),
         DrawingAction::ModelItems => {
             if PartContext::new(&state.doc).is_none() {
@@ -2158,7 +2167,7 @@ pub(crate) fn add_sheet(s: &mut DrawingSession) -> Result<String, String> {
 }
 
 /// Writes the current sheet as a file, asking for a path unless automation set one.
-fn export_sheet(state: &mut AppState, format: export::Format, path: Option<PathBuf>) {
+pub(crate) fn export_sheet(state: &mut AppState, format: export::Format, path: Option<PathBuf>, over: &Over) {
     let Some(s) = state.drawing.session.as_mut() else { return };
     // The PDF carries every sheet as a page; DXF and SVG are one sheet each.
     let name = match format {
@@ -2176,9 +2185,8 @@ fn export_sheet(state: &mut AppState, format: export::Format, path: Option<PathB
     });
     let Some(path) = path else { return };
     let path = if path.extension().is_none() { path.with_extension(format.extension()) } else { path };
-    crate::behind::writing(state, crate::behind::Shown::Drawing, &path, crate::behind::Again::Sheet(format));
+    let written = s.commit_title_draft().and_then(|()| write_sheet(state, format, &path, over));
     let Some(s) = state.drawing.session.as_mut() else { return };
-    let written = s.commit_title_draft().and_then(|()| write_sheet(s, format, &path));
     match written {
         Ok(w) => {
             // The kernel fitted these curves or measured where they cut and hide: Q14
@@ -2189,7 +2197,6 @@ fn export_sheet(state: &mut AppState, format: export::Format, path: Option<PathB
             };
             s.say(format!("Exported {}{approximate}", path.display()));
             state.note(format!("Exported {}", path.display()), NoteKind::Ok);
-            crate::behind::wrote(state, &path);
         }
         Err(e) => {
             s.say(e.clone());
@@ -2213,11 +2220,20 @@ pub struct SheetExport {
 
 /// Writes the drawing as `format` at `path`: the current sheet, or every sheet as a
 /// page of a PDF.
-pub(crate) fn write_sheet(s: &mut DrawingSession, format: export::Format, path: &Path) -> Result<SheetExport, String> {
-    let (bytes, written) = sheet_bytes(s, format)?;
-    crate::platform::write_file(path, &bytes)?;
-    s.last_export = Some(path.to_path_buf());
-    Ok(written)
+pub(crate) fn write_sheet(
+    state: &mut AppState,
+    format: export::Format,
+    path: &Path,
+    over: &Over,
+) -> Result<SheetExport, String> {
+    crate::behind::recorded(state, (Shown::Drawing, path, Again::Sheet(format)), over, |state| {
+        let s = state.drawing.session.as_mut().ok_or("No drawing is open")?;
+        let (bytes, written) = sheet_bytes(s, format)?;
+        over.allows([path])?;
+        crate::platform::write_file(path, &bytes)?;
+        s.last_export = Some(path.to_path_buf());
+        Ok((written, vec![path.to_owned()]))
+    })
 }
 
 /// The drawing as `format`, as [`write_sheet`] writes it, without writing it.

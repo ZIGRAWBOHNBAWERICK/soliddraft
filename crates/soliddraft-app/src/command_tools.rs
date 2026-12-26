@@ -5297,7 +5297,7 @@ impl ToolHost for CommandTools<'_> {
                 // The part file alone: no backups or recent-file list, which belong to the user's session.
                 let bytes = crate::journal::save_part(self.doc, &path)?;
                 self.doc.saved_by_tool(&path);
-                self.doc.dirty = false;
+                self.doc.saved();
                 let mut said = json!({ "saved": path });
                 let model = self.doc.model();
                 // A part still building is one in a running window, which must not wait here

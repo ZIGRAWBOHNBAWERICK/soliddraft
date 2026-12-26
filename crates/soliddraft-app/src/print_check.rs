@@ -7,6 +7,7 @@ use std::{path::PathBuf, sync::mpsc};
 
 pub struct Dialog {
     document: soliddraft_document::DocumentId,
+    name: String,
     revision: u64,
     path: PathBuf,
     format: Format,
@@ -38,6 +39,7 @@ pub fn start(state: &mut AppState, format: Format, path: PathBuf, ctx: &egui::Co
     };
     let mut dialog = Dialog {
         document: state.doc.instance(),
+        name: state.doc.name.clone(),
         revision: state.doc.revision(),
         path,
         format,
@@ -53,9 +55,9 @@ pub fn start(state: &mut AppState, format: Format, path: PathBuf, ctx: &egui::Co
 }
 
 impl Dialog {
-    /// Whether it is of the part as it was, or of another.
-    pub(crate) fn is_old(&self, doc: &crate::document::Document) -> bool {
-        self.document != doc.instance() || self.revision != doc.revision()
+    /// The open copy of a part it is of and its name, and whether it is of `doc` as it was.
+    pub(crate) fn of(&self, doc: &crate::document::Document) -> (soliddraft_document::DocumentId, &str, bool) {
+        (self.document, &self.name, self.revision != doc.revision())
     }
 
     /// What it writes, and where.

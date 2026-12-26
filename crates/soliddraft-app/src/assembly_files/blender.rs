@@ -11,6 +11,7 @@ use soliddraft_assembly::AssemblyDocument;
 use soliddraft_assistant::ToolOutput;
 use soliddraft_scene::animation::{Export, Glb, Lens};
 
+use crate::behind::{self, Again, Over, Shown};
 use crate::geometry_message::for_user;
 use crate::state::{AppState, NoteKind};
 use crate::to_solid::AskedBy;
@@ -25,6 +26,7 @@ pub struct Blender {
 struct Job {
     asked: AskedBy,
     path: PathBuf,
+    over: Over,
     /// How much of the timeline is solved, from 0 to 1.
     done: f64,
     work: Work,
@@ -144,10 +146,11 @@ fn lens(state: &AppState) -> Lens {
 }
 
 /// Writes the file that was made and says what it holds.
-fn deliver(path: &Path, mut made: Glb) -> Result<(Glb, String), String> {
+fn deliver(path: &Path, mut made: Glb, over: &Over) -> Result<(Glb, String), String> {
     for note in &mut made.notes {
         *note = for_user(note);
     }
+    over.allows([path])?;
     crate::platform::write_file(path, &made.bytes)?;
     let said = said(&made, path);
     Ok((made, said))
@@ -158,9 +161,12 @@ fn deliver(path: &Path, mut made: Glb) -> Result<(Glb, String), String> {
 pub(crate) fn export(state: &mut AppState, path: &Path) -> Result<(Glb, String), String> {
     check(path)?;
     let lens = lens(state);
-    let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
-    let made = soliddraft_scene::animation::glb(&mut s.doc, lens).map_err(|e| for_user(&e))?;
-    deliver(path, made)
+    let over = Over::named();
+    behind::recorded(state, (Shown::Assembly, path, Again::Glb), &over, |state| {
+        let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
+        let made = soliddraft_scene::animation::glb(&mut s.doc, lens).map_err(|e| for_user(&e))?;
+        Ok((deliver(path, made, &over)?, vec![path.to_owned()]))
+    })
 }
 
 /// The answer of a tool call that wrote `made` to `path`.
@@ -177,8 +183,8 @@ pub(crate) fn answer(state: &mut AppState, path: &Path, made: &Glb, said: &str) 
 }
 
 /// Starts writing the open assembly as it is now to `path`, behind a window with Cancel.
-/// `asked` hears how it ended.
-pub(crate) fn begin(state: &mut AppState, path: PathBuf, asked: AskedBy) -> Result<(), String> {
+/// `asked` hears how it ended, and `over` is what it may write over.
+pub(crate) fn begin(state: &mut AppState, path: PathBuf, asked: AskedBy, over: Over) -> Result<(), String> {
     check(&path)?;
     if state.assembly.blender.job.is_some() {
         return Err("wait for the file being exported for Blender, or cancel it".into());
@@ -189,8 +195,8 @@ pub(crate) fn begin(state: &mut AppState, path: PathBuf, asked: AskedBy) -> Resu
     let mut copy = s.doc.playing_copy();
     let export = Export::new(&mut copy, lens).map_err(|e| for_user(&e))?;
     let work = Work::start(&ctx, copy, export)?;
-    crate::behind::writing(state, crate::behind::Shown::Assembly, &path, crate::behind::Again::Glb);
-    state.assembly.blender = Blender { job: Some(Job { asked, path, done: 0.0, work }), answer: None };
+    behind::writing(state, Shown::Assembly, &path, Again::Glb, &over);
+    state.assembly.blender = Blender { job: Some(Job { asked, path, over, done: 0.0, work }), answer: None };
     ctx.request_repaint();
     Ok(())
 }
@@ -240,7 +246,7 @@ pub(crate) fn poll(state: &mut AppState) {
         state.assembly.blender.job = Some(job);
         return;
     };
-    let delivered = made.map_err(|why| for_user(&why)).and_then(|made| deliver(&job.path, made));
+    let delivered = made.map_err(|why| for_user(&why)).and_then(|made| deliver(&job.path, made, &job.over));
     ended(state, &job, delivered.map_err(|why| (why, NoteKind::Error)));
 }
 
@@ -251,9 +257,7 @@ fn ended(state: &mut AppState, job: &Job, done: Result<(Glb, String), (String, N
         Ok((made, said)) => (said.clone(), if made.notes.is_empty() { NoteKind::Ok } else { NoteKind::Info }),
         Err((why, kind)) => (why.clone(), *kind),
     };
-    if done.is_ok() {
-        crate::behind::wrote(state, &job.path);
-    }
+    behind::wrote(state, &job.path, done.as_ref().map(|_| vec![job.path.clone()]).map_err(|(why, _)| why.clone()));
     state.note(said.clone(), kind);
     if let Some(card) = &job.asked.card {
         let mut stands = if done.is_ok() { "applied" } else { "not applied, and still waits for the user" };

@@ -2410,8 +2410,23 @@ struct PendingBuild {
     completed: Option<Result<crate::drag::ProvedBuild, String>>,
 }
 
+/// The next moment on the clock that orders what happens to the open copies of a part.
+pub(crate) fn tick() -> u64 {
+    static CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    CLOCK.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What the last answer of [`Document::digest`] was worked out from.
+type DigestKey = (u64, u64, u64, usize, usize, Option<usize>, bool, String);
+
 pub struct Document {
     instance: DocumentId,
+    /// When this copy was last edited or saved, and when it was opened, on one clock for all
+    /// copies.
+    changed: (u64, u64),
+    /// When its file was last read or written, on the same clock, and the revision that holds.
+    filed: (u64, Option<ContentHash>),
+    digest: std::sync::Mutex<Option<(DigestKey, ContentHash)>>,
     /// What the part is called: as its file, unless its script names it. See [`Self::called`].
     pub name: String,
     /// The name of its file, without the extension, once it has one.
@@ -2536,6 +2551,9 @@ impl Document {
         let active_body = model.live_bodies().first().map_or(0, |(key, _)| *key);
         let mut doc = Self {
             instance: DocumentId::new(),
+            changed: (0, tick()),
+            filed: (tick(), None),
+            digest: Default::default(),
             name: model.name().to_owned(),
             stem: None,
             named_by_script: false,
@@ -2599,6 +2617,9 @@ impl Document {
     pub(crate) fn fork(&self) -> Self {
         Self {
             instance: self.instance,
+            changed: self.changed,
+            filed: self.filed.clone(),
+            digest: Default::default(),
             name: self.name.clone(),
             stem: self.stem.clone(),
             named_by_script: self.named_by_script,
@@ -2744,8 +2765,59 @@ impl Document {
         }
         self.dirty = true;
         self.edits += 1;
+        self.changed.0 = tick();
         // A preview belongs to the part as it was when the drag began.
         self.void_appearance_gesture();
+    }
+
+    /// Notes that the file holds the part as it is now.
+    pub(crate) fn saved(&mut self) {
+        self.as_filed();
+        self.changed.0 = self.filed.0;
+    }
+
+    /// Notes that the part was just read from its file.
+    pub(crate) fn as_filed(&mut self) {
+        self.dirty = false;
+        self.filed = (tick(), Some(self.digest()));
+    }
+
+    /// When the file was last read or written here.
+    pub(crate) fn filed_at(&self) -> u64 {
+        self.filed.0
+    }
+
+    /// Whether the part has something its file does not.
+    pub(crate) fn unsaved(&self) -> bool {
+        self.dirty && self.filed.1.as_ref() != Some(&self.digest())
+    }
+
+    /// Orders the open copies of a part: the one changed last is the greatest.
+    pub(crate) fn changed(&self) -> (u64, u64) {
+        self.changed
+    }
+
+    /// The part's revision: its semantic hash, equal while nothing about the part changed. It is
+    /// asked for every frame, and worked out again only after a change.
+    pub fn digest(&self) -> ContentHash {
+        let model = &self.model;
+        let key = (
+            self.edits,
+            self.revision,
+            self.mesh_version,
+            model.undo_depth(),
+            model.redo_depth(),
+            self.rollback,
+            model.is_dirty(),
+            model.name().to_owned(),
+        );
+        let mut last = self.digest.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, digest)) = last.as_ref().filter(|(at, _)| *at == key) {
+            return digest.clone();
+        }
+        let digest = model.semantic_hash();
+        *last = Some((key, digest.clone()));
+        digest
     }
 
     /// Changes whenever the tree is rebuilt: a command, undo, redo or a rollback. Work

@@ -20,10 +20,10 @@ use std::path::{Path, PathBuf};
 /// What the link was resolved from. The link is refreshed when any of it changed.
 #[derive(Clone, Debug, PartialEq)]
 struct LinkKey {
+    /// The active part tab and how far it is built.
     part: DocumentId,
     mesh_version: u64,
-    part_path: Option<PathBuf>,
-    parked: Vec<soliddraft_document::OpenDocument>,
+    parts: Vec<soliddraft_document::OpenDocument>,
     drawing_path: Option<PathBuf>,
     model_id: Option<DocumentId>,
     model_path: String,
@@ -33,6 +33,8 @@ struct LinkKey {
     /// unsaved edits and its file. Saving it at a new revision keeps its id and path.
     assembly: Option<(DocumentId, ContentHash, bool, Option<PathBuf>)>,
     locations: u64,
+    /// The changes found on the disk.
+    files: u64,
 }
 
 /// The resolver's last answer for the drawing's model.
@@ -170,10 +172,9 @@ impl DrawingSession {
 fn key(state: &AppState) -> Option<LinkKey> {
     let s = state.drawing.session.as_ref()?;
     Some(LinkKey {
-        part: state.doc.model().id(),
+        part: state.doc.instance(),
         mesh_version: state.doc.mesh_version,
-        part_path: state.doc.path.clone(),
-        parked: state.parked.clone(),
+        parts: state.open_parts().into_iter().map(|part| part.document).collect(),
         drawing_path: s.doc.path.clone(),
         model_id: s.doc.drawing.model.id,
         model_path: s.doc.drawing.model.path.clone(),
@@ -188,6 +189,7 @@ fn key(state: &AppState) -> Option<LinkKey> {
             None
         },
         locations: state.locations_epoch,
+        files: state.behind.files_changed(),
     })
 }
 
@@ -197,7 +199,7 @@ pub fn resolver(state: &AppState) -> Option<Resolver> {
     let session = state.drawing.session.as_ref()?;
     Some(
         Resolver::new(session.doc.path.as_deref())
-            .with_open(state.open_parts())
+            .with_open(state.open_parts().into_iter().map(|part| part.document))
             .with_search_folders(crate::settings::file_locations().search_folders()),
     )
 }

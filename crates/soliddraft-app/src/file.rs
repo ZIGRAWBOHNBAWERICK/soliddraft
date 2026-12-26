@@ -41,7 +41,7 @@ pub fn save_with(doc: &mut Document, path: &Path, extras: &Extras<'_>) -> Result
     doc.note_saved_file(path, bytes);
     doc.path = Some(path.to_path_buf());
     doc.called(&part_name(path));
-    doc.dirty = false;
+    doc.saved();
     remember(path);
     Ok(warning)
 }
@@ -107,7 +107,7 @@ fn read(
 fn opened_at(path: &Path, mut doc: Document) -> Document {
     doc.called(&part_name(path));
     doc.path = Some(path.to_path_buf());
-    doc.dirty = false;
+    doc.as_filed();
     remember(path);
     doc
 }
@@ -124,7 +124,7 @@ pub fn open_bytes(
         .map_err(|e| format!("{name}: {e}"))?;
     let mut doc = Document::opened_in_window(model);
     doc.called(&part_name(Path::new(name)));
-    doc.dirty = false;
+    doc.as_filed();
     Ok(doc)
 }
 

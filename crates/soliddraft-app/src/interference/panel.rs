@@ -2,6 +2,7 @@
 //! last check, pair by pair. It runs the same check as the MCP tools.
 
 use crate::interference::tools::length;
+use crate::interference::verdict::{self, plural};
 use crate::state::{AppState, NoteKind};
 use crate::theme;
 use soliddraft_assembly::{
@@ -105,34 +106,16 @@ fn check(state: &mut AppState) {
     let revision = s.doc.revision();
     match s.doc.check_interference(&request) {
         Ok(report) => {
-            let said = summary(&report);
+            let said = verdict::of_check(&report);
             let d = &mut state.assembly.interference;
             d.error = None;
             d.report = Some((report, revision));
-            state.note(said, NoteKind::Ok);
+            state.note(said.text, said.kind);
         }
         Err(r) => {
             state.assembly.interference.error = Some(r.to_string());
             state.note(r.to_string(), NoteKind::Error);
         }
-    }
-}
-
-fn plural(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
-}
-
-/// The report in a line.
-fn summary(r: &CheckReport) -> String {
-    let pairs = plural(r.pairs, "pair", "pairs");
-    match (r.below, r.met, r.undecided) {
-        (Some(below), Some(met), Some(undecided)) => {
-            format!("{pairs}: {below} at or under the clearance, {undecided} undecided, {met} clear of it")
-        }
-        _ => format!(
-            "{pairs}: {} interfering, {} touching, {} undecided, {} clear",
-            r.interferes, r.touching, r.touching_or_undecided, r.clear
-        ),
     }
 }
 
@@ -198,14 +181,16 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         if *at != revision {
             ui.colored_label(theme::warn(), "The assembly changed since this check; check again");
         }
-        ui.label(summary(report));
-        ui.label(
-            egui::RichText::new(format!("Mesh chord bound {} mm where used", report.chord_mm)).color(theme::muted()),
-        );
-        for part in &report.skipped {
-            ui.colored_label(theme::error(), format!("Skipped {}: {}", part.label, part.message));
+        let said = verdict::of_check(report);
+        ui.colored_label(said.colour(), said.text);
+        if report.pairs > 0 {
+            let text = format!("Mesh chord bound {} mm where used", report.chord_mm);
+            ui.label(egui::RichText::new(text).color(theme::muted()));
         }
-        if report.results.is_empty() {
+        for part in &report.skipped {
+            ui.colored_label(theme::error(), format!("Left out {}: {}", part.label, part.message));
+        }
+        if report.results.is_empty() && report.pairs > 0 {
             ui.label(all_clear(report));
         }
         for r in &report.results {
@@ -290,6 +275,8 @@ fn check_holes(state: &mut AppState) {
     let revision = s.doc.revision();
     match s.doc.check_hole_alignment(&request) {
         Ok(report) => {
+            let said = verdict::of_holes(&report);
+            state.note(said.text, said.kind);
             state.assembly.interference.error = None;
             state.assembly.interference.hole_report = Some((report, revision));
         }
@@ -304,10 +291,8 @@ fn show_holes(ui: &mut egui::Ui, report: &HoleAlignmentReport, stale: bool, acti
     if stale {
         ui.colored_label(theme::warn(), "The assembly changed since this check; check again");
     }
-    ui.label(format!(
-        "{} aligned, {} misaligned within {} mm",
-        report.aligned, report.misaligned, report.max_deviation_mm
-    ));
+    let said = verdict::of_holes(report);
+    ui.colored_label(said.colour(), said.text);
     ui.label(format!(
         "{} parts inspected, {} bore axes, {} nonparallel pairs, {} beyond the maximum",
         report.parts,
@@ -316,7 +301,7 @@ fn show_holes(ui: &mut egui::Ui, report: &HoleAlignmentReport, stale: bool, acti
         report.beyond
     ));
     for part in &report.skipped {
-        ui.colored_label(theme::error(), format!("Skipped {}: {}", part.label, part.message));
+        ui.colored_label(theme::error(), format!("Left out {}: {}", part.label, part.message));
     }
     if !report.complete {
         ui.colored_label(theme::warn(), "Incomplete: the skipped parts may contain other holes");

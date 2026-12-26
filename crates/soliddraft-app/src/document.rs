@@ -2844,6 +2844,7 @@ impl Document {
         );
         let mut last = self.digest.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some((_, digest)) = last.as_ref().filter(|(at, _)| *at == key) {
+            debug_assert_eq!(*digest, model.semantic_hash(), "the part changed without counting an edit");
             return digest.clone();
         }
         let digest = model.semantic_hash();

@@ -153,7 +153,10 @@ The interference check tells thinner ones too. Where the exact solids' overlap i
 nothing, the pair interferes, however thin that is: a press fit of 0.02 mm, or a shim inside a block.
 Every pair that interferes has its `depth_mm`, the width of the largest ball that fits in what
 the parts share, at least and at most. It is the same measure, taken on 0.001 mm meshes for a thin
-overlap where the parts have few enough triangles. Where the exact overlap is not known either, a thin
+overlap where the parts have few enough triangles. A ball is no wider than the exact overlap's volume
+allows, and none narrower than the meshes leave open is looked for, as it would say nothing of the
+parts. So a turned shaft in its hole, whose exact overlap is only what rounding the turn leaves, has its
+depth from the volume at once. All the looks for one depth take no more boxes than one search. Where the exact overlap is not known either, a thin
 one stays undecided. A caller that shows only whether parts overlap, as a robot export does, asks for
 the outcome alone (`outcome_only`), and no depth is measured.
 

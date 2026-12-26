@@ -3789,16 +3789,15 @@ mod tests {
     fn features_built_from_a_sketch_are_offered_while_one_is_open() {
         let history = History::default();
         let sketch = Context { sketch: true, ..Default::default() };
-        let state = AppState::new(crate::startup::new_document());
-        let from_a_sketch = |c: &CommandSpec| {
-            c.agents == Agents::Verb && c.action.is_some_and(|run| matches!(run(&state), AppAction::Profile(_)))
-        };
-        let ids: Vec<&str> = all().iter().filter(|c| from_a_sketch(c)).map(|c| c.id).collect();
+        let on = |c: &CommandSpec, tab: RibbonTab| c.ribbon.iter().any(|p| p.tab == Tab::Part(tab));
+        let both = |c: &&CommandSpec| on(c, RibbonTab::Solid) && on(c, RibbonTab::Sketch) && c.id != "sketch";
+        let ids: Vec<&str> = all().iter().filter(both).map(|c| c.id).collect();
         assert_eq!(ids, ["extrude", "revolve", "sweep", "loft", "cut", "wrap", "base_flange"]);
         for id in ids {
             let command = get(id).unwrap();
             assert!(command.available(Context::default()) && command.available(sketch), "{id} works in both");
-            assert!(command.ribbon.iter().any(|p| p.tab == Tab::Part(RibbonTab::Sketch)), "{id} is on the Sketch tab");
+            let started = command.action.unwrap()(&AppState::new(crate::startup::new_document()));
+            assert!(matches!(started, AppAction::Profile(_)), "{id} starts on a sketch");
             assert!(search_here(id, &history, sketch).iter().any(|m| m.command.id == id));
         }
         // A feature that works on the body still waits for the sketch to close.
@@ -3914,7 +3913,8 @@ mod tests {
 
         let conflict = s.assign("extrude", KeyChord::plain(Key::C)).unwrap_err();
         assert_eq!(conflict.command, "extrude");
-        assert_eq!(conflict.with, ["chamfer"]);
+        // Extrude's key works in a sketch too, so it takes C from both.
+        assert_eq!(conflict.with, ["sketch_circle", "chamfer"]);
         assert_eq!(s.shortcut_text("extrude").as_deref(), Some("E"), "refused until swapped");
         s.swap(&conflict);
         assert_eq!(s.shortcut_text("extrude").as_deref(), Some("C"));

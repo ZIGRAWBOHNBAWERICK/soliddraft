@@ -259,9 +259,7 @@ fn registry_tools_are_named_on_the_strip_or_in_a_more_menu_and_run_from_there() 
         for forbidden in ["Modify", "Transform"] {
             assert!(!painted.iter().any(|p| p.text == forbidden));
         }
-        for (label, tool) in
-            [("Move entities", Tool::Move), ("Copy entities", Tool::Copy), ("Smart Dimension", Tool::Dimension)]
-        {
+        for (label, tool) in [("Circle", Tool::Circle), ("Trim", Tool::Trim), ("Smart Dimension", Tool::Dimension)] {
             click(app, label);
             assert_eq!(app.state().state.sketch.as_ref().unwrap().tool, tool);
             assert!(ribbon::control(app, label, bounds).selected);

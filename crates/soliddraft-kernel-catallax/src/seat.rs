@@ -112,10 +112,10 @@ fn simplest(low: Rational, high: Rational) -> Rational {
     if next <= high {
         return next;
     }
-    match ((&low - &whole).recip(), (&high - &whole).recip()) {
-        (Some(low), Some(high)) => simplest(high, low).recip().map_or(low, |rest| &whole + &rest),
-        _ => low,
-    }
+    // Neither is whole, so what is left of both has a reciprocal.
+    let upside = |v: &Rational| (v - &whole).recip().expect("not whole");
+    let rest = simplest(upside(&high), upside(&low));
+    &whole + &rest.recip().expect("more than one")
 }
 
 /// A quaternion, w first.

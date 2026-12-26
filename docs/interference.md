@@ -11,7 +11,9 @@ kernel worker, with progress and Cancel (`AssemblyDocument::begin_interference`)
 
 The check combines certified meshes with exact body queries on the pinned part revisions.
 The report tier is `exact_and_certified_mesh`. Mesh bounds settle pairs already proved
-apart. Exact queries refine the remaining pairs and undecided clearances.
+apart. Exact queries refine the remaining pairs and undecided clearances. The meshes are
+searched for a shared point only where the exact solids leave the overlap open, or to show
+where and how deep an overlap they found is.
 
 | Check | What a pair can be |
 |---|---|
@@ -183,8 +185,12 @@ The interference check tells thinner ones too. Where the exact solids' overlap i
 nothing, the pair interferes, however thin that is: a press fit of 0.02 mm, or a shim inside a block.
 Every pair that interferes has its `depth_mm`, the width of the largest ball that fits in what
 the parts share, at least and at most. It is the same measure, taken on 0.001 mm meshes for a thin
-overlap where the parts have few enough triangles. Where the exact overlap is not known either, a thin
-one stays undecided.
+overlap where the parts have few enough triangles. A ball is no wider than the exact overlap's volume
+allows, and none narrower than the meshes leave open is looked for, as it would say nothing of the
+parts. So a turned shaft in its hole, whose exact overlap is only what rounding the turn leaves, has its
+depth from the volume at once. All the looks for one depth take no more boxes than one search. Where the
+exact overlap is not known either, a thin one stays undecided. A caller that shows only whether parts
+overlap, as a robot export does, asks for the outcome alone (`outcome_only`), and no depth is measured.
 
 ## Exact touching from mates
 
@@ -212,9 +218,11 @@ A whole check is refused, and nothing compared, for:
 | `too_few_parts` | Fewer than two parts in scope |
 
 A part that cannot be proven is left out by name in `skipped`, the rest are compared, and
-`complete` is false. The window's one line for a result counts what was left out, and is green
-only when every part was compared and nothing was found; the Motion panel's clashes and Hole
-alignment follow the same rule (`crates/soliddraft-app/src/interference/verdict.rs`):
+`complete` is false. A sub-assembly that could not be read is left out the same way, with
+`assembly` true: how many parts it holds is not known. The window's one line for a result counts
+what was left out, and is green only when every part was compared and nothing was found; the
+Motion panel's clashes and Hole alignment follow the same rule
+(`crates/soliddraft-app/src/interference/verdict.rs`):
 
 | Code | Why |
 |---|---|

@@ -15,7 +15,7 @@
 //! out once for each place it points at.
 
 use super::{CURVE_REACH, Frame, POINT_REACH};
-use crate::document::{Document, model_id};
+use crate::document::{DisplayMesh, Document, model_id};
 use crate::sketch::{Constraint, Entity, EntityId, EntityKind, ORIGIN, P2, PointRef, Sketch, SolveStatus, solve};
 use crate::state::{SketchSel, SketchSession, Snap};
 use crate::theme;
@@ -26,6 +26,7 @@ use soliddraft_model::{LinkSource, project_curve, project_point};
 use soliddraft_sketch::ModelLink;
 use soliddraft_sketch::inference::{self, InferenceOptions, PART, SnapFilter};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use web_time::{Duration, Instant};
 
 /// The most time one frame gives to reading curves of the part.
@@ -53,6 +54,8 @@ pub struct Shown {
 pub struct PartGeometry {
     /// What the view shows, set before each frame.
     pub shown: Shown,
+    /// Whether a held key keeps the part from catching.
+    pub ignored: bool,
     /// What the pointer would attach to, for the tools that do not place points.
     pub hover: Vec<Snap>,
     /// The plane and bodies `items` were read from.
@@ -70,11 +73,16 @@ pub struct PartGeometry {
     over: Over,
 }
 
+type Meshes = Vec<(BodyId, Arc<DisplayMesh>)>;
+
 /// The part's triangles around one place of the view.
 #[derive(Default)]
 struct Over {
     /// The mesh shown, where it is seen from and the place on screen.
     from: Option<(u64, Vec3, Vec3, Pos2)>,
+    /// The bodies' triangles, with the mesh they are of. A preview the graphics card draws has
+    /// none to read, so the body is meshed again, once.
+    meshes: Option<(u64, Meshes)>,
     triangles: Vec<[Vec3; 3]>,
 }
 
@@ -95,8 +103,12 @@ impl Over {
         self.triangles.clear();
         let (origin, sight) = frame.camera.ray(pos, frame.rect);
         let reach = (LOOK + 4.0) * frame.camera.mm_per_point(frame.rect.height());
-        // A preview the graphics card draws has no triangles here, and hides nothing.
-        for (_, mesh) in doc.meshes.iter().filter(|(body, _)| !shown.hidden.contains(body)) {
+        if self.meshes.as_ref().is_none_or(|(of, _)| *of != mesh) {
+            let read = doc.meshes.keys().filter_map(|body| Some((*body, doc.readable_mesh(*body)?)));
+            self.meshes = Some((mesh, read.collect()));
+        }
+        let meshes = self.meshes.iter().flat_map(|(_, meshes)| meshes);
+        for (_, mesh) in meshes.filter(|(body, _)| !shown.hidden.contains(body)) {
             self.triangles.extend(crate::viewport::pick::along_ray(mesh, origin, sight, reach));
         }
     }
@@ -390,17 +402,25 @@ impl PartGeometry {
         PartGeometry { named, ..Default::default() }
     }
 
+    /// Whether anything of the part has caught, at `snaps` or for a tool that picks.
+    pub fn caught(&self, snaps: &[Snap]) -> bool {
+        snaps.iter().chain(&self.hover).flat_map(Snap::entities).any(|id| id >= PART)
+    }
+
     /// `snap` on the sketch's own entities, with the edges and corners it names attached.
-    fn attach(&self, sketch: &mut Sketch, snap: &Snap, attached: &mut HashMap<EntityId, EntityId>) -> Snap {
+    fn attach(&self, sketch: &mut Sketch, snap: &Snap, attached: &mut Attached) -> Snap {
         for id in snap.entities().into_iter().filter(|id| *id >= PART) {
             if let Some((kind, link)) = self.named.get(&id) {
-                attached.entry(sketch.attach(kind.clone(), link.clone())).or_insert(id);
+                attached.insert(id, sketch.attach(kind.clone(), link.clone()));
             }
         }
-        let own = |id: EntityId| attached.iter().find(|(_, part)| **part == id).map_or(id, |(own, _)| *own);
-        snap.renamed(own)
+        snap.renamed(|id| attached.get(&id).copied().unwrap_or(id))
     }
 }
+
+/// The sketch's own entity for each edge and corner of the part attached, by its id here. An
+/// edge has another id after the bodies shown have changed, and the same entity.
+type Attached = HashMap<EntityId, EntityId>;
 
 /// How many millimetres of the sketch plane `pixels` cover around `pos`, at most.
 fn reach_at(frame: &Frame<'_>, pos: Pos2, raw: P2, pixels: f32) -> f64 {
@@ -420,8 +440,11 @@ fn infer_on(
     options: InferenceOptions,
 ) -> (P2, Vec<Snap>) {
     let Some(pos) = frame.screen(raw).filter(|_| options.filter != SnapFilter::None) else { return (raw, Vec::new()) };
-    s.part.refresh(doc, s.feature, s.plane);
-    let mut near = s.part.near(doc, &s.plane, raw, reach_at(frame, pos, raw, POINT_REACH * 1.25));
+    let mut near = Vec::new();
+    if !s.part.ignored {
+        s.part.refresh(doc, s.feature, s.plane);
+        near = s.part.near(doc, &s.plane, raw, reach_at(frame, pos, raw, POINT_REACH * 1.25));
+    }
     let metric = |a, b| match (frame.screen(a), frame.screen(b)) {
         (Some(a), Some(b)) => f64::from((a - b).length()),
         _ => f64::INFINITY,
@@ -467,14 +490,14 @@ pub(super) fn placing<R>(
     snaps: Vec<Snap>,
     edit: impl FnOnce(&mut SketchSession, Vec<Snap>) -> R,
 ) -> R {
-    let mut attached = HashMap::new();
+    let mut attached = Attached::new();
     let snaps = snaps.iter().map(|snap| s.part.attach(&mut s.sketch, snap, &mut attached)).collect();
     for (_, waiting) in &mut s.pending {
         *waiting = waiting.iter().map(|snap| s.part.attach(&mut s.sketch, snap, &mut attached)).collect();
     }
     let result = edit(s, snaps);
     if !attached.is_empty() {
-        let part = |id: EntityId| attached.get(&id).copied().unwrap_or(id);
+        let part = |id| attached.iter().filter(|(_, own)| **own == id).map(|(part, _)| *part).max().unwrap_or(id);
         for (_, waiting) in &mut s.pending {
             *waiting = waiting.iter().map(|snap| snap.renamed(part)).collect();
         }
@@ -502,7 +525,7 @@ pub(super) fn dimension_hover(s: &mut SketchSession, doc: &Document, frame: &Fra
 /// Attaches what the pointer is over, so a dimension can name it.
 pub(super) fn dimension_pick(s: &mut SketchSession) -> Option<SketchSel> {
     let snap = s.part.hover.first()?.clone();
-    match s.part.attach(&mut s.sketch, &snap, &mut HashMap::new()) {
+    match s.part.attach(&mut s.sketch, &snap, &mut Attached::new()) {
         Snap::Point(p) => Some(SketchSel::Point(p)),
         Snap::On(e) => Some(SketchSel::Entity(e)),
         _ => None,
@@ -542,7 +565,7 @@ pub(super) fn let_go(s: &mut SketchSession, point: PointRef) {
 pub(super) fn drop_point(s: &mut SketchSession, point: PointRef) {
     let Some(snap) = std::mem::take(&mut s.part.hover).into_iter().next() else { return };
     let before = s.sketch.clone();
-    let snap = s.part.attach(&mut s.sketch, &snap, &mut HashMap::new());
+    let snap = s.part.attach(&mut s.sketch, &snap, &mut Attached::new());
     inference::apply_snaps(&mut s.sketch, point, &[snap], None);
     s.sketch.drop_unused_attachments();
     solve::solve(&mut s.sketch, None, true);

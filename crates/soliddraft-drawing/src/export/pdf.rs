@@ -199,7 +199,7 @@ fn page_content(list: &DisplayList, fonts: &[Used]) -> Vec<u8> {
     c.set_line_cap(pdf_writer::types::LineCapStyle::RoundCap);
     c.set_line_join(pdf_writer::types::LineJoinStyle::RoundJoin);
     let rgb = |role: Role| {
-        let [r, g, b] = super::colour(role);
+        let [r, g, b] = role.ink();
         (f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0)
     };
     for item in list.printable() {

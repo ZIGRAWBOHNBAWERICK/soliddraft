@@ -84,6 +84,11 @@ fn button(h: &mut App<'_>, name: &str) {
 fn row_menu(h: &mut App<'_>, row: &str, entry: &str) {
     h.get_all_by_role_and_label(egui::accesskit::Role::Button, row).next().expect("a tree row").click_secondary();
     h.run_steps(8);
+    if h.get_by_label("Right-click menu").query_by_label(entry).is_none() {
+        let more = h.get_by_label("Right-click menu").get_by_label("More part actions").rect().center();
+        h.hover_at(more);
+        h.run_steps(8);
+    }
     button(h, entry);
 }
 
@@ -207,7 +212,7 @@ fn replace_mirror_and_pattern_from_the_ribbon_and_the_right_click_menu() {
     undo(&mut h);
 
     // Replace from the right-click menu; the file is chosen as the dialog would.
-    row_menu(&mut h, &peg_row, "Replace part…");
+    row_menu(&mut h, &peg_row, "Replace…");
     snapshot(&mut h, "5-replace-panel");
     h.state_mut().state.push(AppAction::Assembly(AssemblyAction::PartOps(
         soliddraft_app::part_ops::PartOpsAction::Replace(Some(cap.clone())),

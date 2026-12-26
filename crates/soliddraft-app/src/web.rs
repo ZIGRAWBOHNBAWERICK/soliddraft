@@ -385,6 +385,7 @@ thread_local! {
     static SHOWN_NOTES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     static SHOWN_FEATURE_PANEL: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static SHOWN_PRECISION: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    static SHOWN_DRAFT_CHECK: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static SHOWN_OPTIONS: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static SHOWN_FEATURE_REFUSAL: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static SHOWN_BUILD: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
@@ -613,6 +614,7 @@ pub(crate) fn begin_frame() {
     SHOWN_NOTES.with_borrow_mut(Vec::clear);
     SHOWN_FEATURE_PANEL.with_borrow_mut(String::clear);
     SHOWN_PRECISION.with_borrow_mut(String::clear);
+    SHOWN_DRAFT_CHECK.with_borrow_mut(String::clear);
     SHOWN_OPTIONS.with_borrow_mut(String::clear);
     SHOWN_FEATURE_REFUSAL.with_borrow_mut(String::clear);
     SHOWN_CONTROLS.with_borrow_mut(std::collections::BTreeMap::clear);
@@ -694,6 +696,22 @@ pub(crate) fn show_precision(shown: serde_json::Value) {
 #[wasm_bindgen]
 pub fn shown_precision() -> String {
     SHOWN_PRECISION.with_borrow(|check| check.clone())
+}
+
+/// Notes what the Draft check window is drawing, for [`shown_draft_check`].
+pub(crate) fn show_draft_check(check: &soliddraft_model::plastic::DraftCheck) {
+    let shown = serde_json::json!({
+        "angle": check.angle, "sloped": check.sloped().count(), "listed": check.listed().count(),
+    });
+    SHOWN_DRAFT_CHECK.with_borrow_mut(|held| *held = shown.to_string());
+}
+
+/// The answer the Draft check window drew in the last frame, as JSON: the angle, the faces
+/// that need draft and the faces listed. Empty when that frame drew none. Read only, for
+/// browser checks.
+#[wasm_bindgen]
+pub fn shown_draft_check() -> String {
+    SHOWN_DRAFT_CHECK.with_borrow(|held| held.clone())
 }
 
 /// Notes what the feature property panel is drawing, for [`shown_feature_panel`].

@@ -296,7 +296,7 @@ mod tests {
 
     fn check(a: &Solid, b: &Solid, clearance: Option<f64>) -> PairResult {
         let both = [(a, b), (b, a)].map(|(a, b)| {
-            let mut result = super::super::compare(a, b, shared(a, b), clearance).0;
+            let mut result = super::super::compare(a, b, || shared(a, b), clearance).0;
             settle(&mut result, a, b, clearance);
             result
         });

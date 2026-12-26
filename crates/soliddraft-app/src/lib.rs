@@ -68,6 +68,7 @@ pub mod palette;
 pub mod panels;
 pub(crate) mod picks;
 pub(crate) mod picks_table;
+pub mod plastic;
 pub mod platform;
 pub mod pmi;
 mod precision;

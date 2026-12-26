@@ -520,6 +520,7 @@ impl TabViewer for Panels<'_> {
                         _ => None,
                     },
                     pmi,
+                    coloured: st.draft_check.colour(&st.doc),
                 };
                 let events = st.viewport.show(ui, &st.doc, overlay, selection, hover_label.as_deref(), &st.navigation);
                 crate::scan::paint(ui, st);

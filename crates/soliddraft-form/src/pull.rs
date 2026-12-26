@@ -13,8 +13,8 @@ use crate::topology::{Topology, next};
 
 fn moved(point: Point, by: Point) -> Result<Point, Refusal> {
     let mut new = point;
-    for axis in 0..3 {
-        new[axis] = Num::from_units(point[axis].units() + by[axis].units()).ok_or_else(Refusal::out_of_range)?;
+    for (value, by) in new.iter_mut().zip(by) {
+        *value = Num::from_units(value.units() + by.units()).ok_or_else(Refusal::out_of_range)?;
     }
     Ok(new)
 }
@@ -69,9 +69,8 @@ impl Cage {
                 Pull::Along(distance) => {
                     let facing = self.facing(&patch)?;
                     let mut offset = [Num::ZERO; 3];
-                    for axis in 0..3 {
-                        offset[axis] =
-                            Num::round(distance.to_f64() * facing[axis]).ok_or_else(Refusal::out_of_range)?;
+                    for (value, facing) in offset.iter_mut().zip(facing) {
+                        *value = Num::round(distance.to_f64() * facing).ok_or_else(Refusal::out_of_range)?;
                     }
                     offset
                 }
@@ -101,7 +100,8 @@ impl Cage {
                 let Some(&first) = run.first() else { continue };
                 let new = cage.points.len() as u32;
                 cage.points.push(moved(self.points[point as usize], offsets[&first])?);
-                cage.point_ids.push(cage.take_id());
+                let id = cage.take_id();
+                cage.point_ids.push(id);
                 copies.push((point, first));
                 for &face in run {
                     copy.insert((point, face), new);
@@ -142,9 +142,9 @@ impl Cage {
             // The cross product of the diagonals is twice the area, whatever the shape.
             let u: [i128; 3] = std::array::from_fn(|i| c[i] - a[i]);
             let v: [i128; 3] = std::array::from_fn(|i| d[i] - b[i]);
-            for i in 0..3 {
+            for (i, sum) in sum.iter_mut().enumerate() {
                 let (j, k) = ((i + 1) % 3, (i + 2) % 3);
-                sum[i] += u[j] * v[k] - u[k] * v[j];
+                *sum += u[j] * v[k] - u[k] * v[j];
             }
         }
         let sum = sum.map(|v| v as f64);

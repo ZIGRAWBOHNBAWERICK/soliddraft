@@ -78,6 +78,8 @@ pub(crate) enum Task {
     Drag { held: OccurrencePath, at: Box<Frame>, target: Placement, clearance: f64, push: bool },
     /// Every clash of the timeline's motion.
     Clashes,
+    /// Every pair of parts where they stand.
+    Pairs(CheckRequest),
     /// The timeline's motion from frame `first` on. `from` is the one before it.
     Play { first: usize, from: Option<Box<Frame>> },
 }
@@ -88,6 +90,7 @@ impl MotionTask {
         match self.0 {
             Task::Drag { .. } => "guarded_drag",
             Task::Clashes => "motion_clashes",
+            Task::Pairs(_) => "pair_check",
             Task::Play { .. } => "motion_play",
         }
     }
@@ -105,7 +108,9 @@ pub(crate) enum Answer {
         report: MotionReport,
     },
     Clashes(MotionClashes),
-    /// How far the search for clashes has followed the motion, in seconds. More is to come.
+    Pairs(Box<CheckReport>),
+    /// How far the search for clashes has followed the motion, in seconds, or the share of the
+    /// pairs that are done. More is to come.
     Reached(f64),
     /// Frames of the timeline's motion from `first` on. More is to come.
     Frames {
@@ -174,6 +179,15 @@ pub(crate) struct ClashCheck {
     basis: crate::timeline::beside::MotionBasis,
     /// How far it has come, in seconds.
     reached: f64,
+}
+
+/// A check of every pair of parts under way.
+pub(crate) struct PairCheck {
+    job: Job,
+    /// The revision it was asked for.
+    revision: ContentHash,
+    /// The share of it that is done.
+    done: f64,
 }
 
 pub(crate) struct Motion {
@@ -377,6 +391,42 @@ impl AssemblyDocument {
         self.clash_check = None;
     }
 
+    /// Starts [`Self::check_interference`] beside the interface, in place of one under way.
+    /// [`Self::poll_interference`] has the answer.
+    pub fn begin_interference(&mut self, request: CheckRequest) -> Result<(), String> {
+        self.pair_check = None;
+        self.collapse();
+        self.finish_loading();
+        let job = self.start_check(Task::Pairs(request), &mut None)?;
+        self.pair_check = Some(PairCheck { job, revision: self.revision(), done: 0.0 });
+        Ok(())
+    }
+
+    /// The share of [`Self::begin_interference`] that is done, while it has no answer.
+    pub fn interference_done(&self) -> Option<f64> {
+        self.pair_check.as_ref().map(|check| check.done)
+    }
+
+    /// The answer of [`Self::begin_interference`] once it is there, with the revision it is of.
+    pub fn poll_interference(&mut self) -> Option<Result<(CheckReport, ContentHash), String>> {
+        let mut check = self.pair_check.take()?;
+        while let Some(answer) = check.job.take(&mut self.certified) {
+            match answer {
+                Ok(MotionAnswer(Answer::Reached(share))) => check.done = share,
+                Ok(MotionAnswer(Answer::Pairs(report))) => return Some(Ok((*report, check.revision))),
+                Ok(_) => return Some(Err("the check gave another answer".into())),
+                Err(why) => return Some(Err(why)),
+            }
+        }
+        self.pair_check = Some(check);
+        None
+    }
+
+    /// Stops what [`Self::begin_interference`] started.
+    pub fn cancel_interference(&mut self) {
+        self.pair_check = None;
+    }
+
     /// Does `task` here and now, under the thread's [`Interrupt`], and tells how it goes.
     pub(crate) fn check_motion(
         &mut self,
@@ -387,6 +437,10 @@ impl AssemblyDocument {
             Task::Clashes => {
                 let found = self.clashes_told(&|time| tell(MotionAnswer(Answer::Reached(time))));
                 found.map(|found| MotionAnswer(Answer::Clashes(found))).map_err(|e| e.message)
+            }
+            Task::Pairs(request) => {
+                let found = self.check_pairs(request, &|share| tell(MotionAnswer(Answer::Reached(share))));
+                found.map(|found| MotionAnswer(Answer::Pairs(Box::new(found)))).map_err(|e| e.message)
             }
             Task::Play { first, from } => {
                 let stopped = self.play_beside(*first, from.as_deref().cloned(), tell)?;
@@ -416,6 +470,7 @@ impl AssemblyDocument {
                 return Err(CANCELLED.into());
             }
             let found = self.part_mesh(row, &path, &label, request.chord).and_then(|(_, mesh)| {
+                let mesh = mesh.filter(|mesh| !mesh.hollow);
                 mesh.ok_or_else(|| (CheckCode::UnsupportedBody, format!("{label} has no solid shape to check")))
             });
             match found {

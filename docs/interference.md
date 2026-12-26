@@ -3,7 +3,9 @@
 Interference Detection asks whether two placed parts overlap. Clearance Verification asks
 whether they stay a given distance apart. Both compare every pair of parts in scope and
 change nothing in the assembly. The code is `crates/soliddraft-assembly/src/interference/`;
-the commands and the Interference panel are in `crates/soliddraft-app/src/interference/`.
+the commands and the Interference panel are in `crates/soliddraft-app/src/interference/`. The
+panel checks a copy of the assembly beside the window, on a thread of its own or the browser's
+kernel worker, with progress and Cancel (`AssemblyDocument::begin_interference`).
 
 ## What this version supports
 
@@ -26,8 +28,8 @@ take part.
 Each part is rebuilt from the bytes of the revision its assembly pins, as mate proofs are,
 and the kernel tessellates it with a requested chord bound, 0.01 mm unless the request names
 another between 0.001 mm and 1 mm. The display copy and the screen's preview mesh never take
-part. A mesh the kernel marks unproved, or one whose chord bound it could not certify, is
-refused.
+part. A mesh whose chord bound the kernel could not certify is refused. A part that is not
+exact is compared [as it is](#parts-that-are-not-exact).
 
 Catallax proves the bound per triangle over the whole patch of face the triangle covers:
 each point of the patch and the matching point of the triangle are at most the bound apart.
@@ -84,6 +86,25 @@ has seven orders of magnitude in hand.
 
 A pair whose meshes' boxes are farther apart than the margin is clear from the boxes alone
 and is not measured further; its distance has a lower bound only.
+
+## Parts that are not exact
+
+An imported part may have faces that meet only to within a tolerance, and a feature may build
+one within a stated tolerance. Such a part has no certified mesh. The kernel gives it a mesh
+and the greatest distance it was found to stray from the part's faces and edges
+(`Kernel::measured_mesh`), and that distance stands where the chord bound does. The
+comparison is the same one.
+
+The distance is measured at points, not proven, so every result with such a part in it
+carries `about`, the panel says "about", and the exact queries are not asked: they could add
+nothing. A pair whose meshes come within what they may stray is then `touching`, "to within
+about" that distance, because nothing finer can be told apart. A clearance is met or not by the
+meshes' own distance.
+
+A part that is surfaces encloses nothing, so no point is inside it. It interferes with a
+solid when a point of it lies in the solid, deeper than the meshes may stray; otherwise the
+two are clear or they meet. Drags and motions take parts that are not exact with the same
+meshes, and leave surfaces out.
 
 ## Parts that move
 
@@ -185,7 +206,7 @@ A part that cannot be proven is left out by name in `skipped`, the rest are comp
 | Code | Why |
 |---|---|
 | `mesh_reference` | A mesh reference body has no exact solid |
-| `unsupported_body` | The kernel will not give the body a certified mesh, such as a lattice |
+| `unsupported_body` | The kernel will not give the body a mesh, such as a lattice |
 | `unsupported_configuration` | The part is in a configuration other than the default |
 | `proof_unavailable` | The pinned revision's bytes, a kernel or a body are not available, or a sub-assembly's structure cannot be read |
 

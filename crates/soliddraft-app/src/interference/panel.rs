@@ -55,8 +55,10 @@ impl Default for Draft {
 #[derive(Clone, Debug, PartialEq)]
 pub enum InterferenceAction {
     Toggle,
-    /// Runs the check the panel describes.
+    /// Runs the check the panel describes, beside the window.
     Check,
+    /// Stops it.
+    Cancel,
     /// Selects a result's two parts.
     Show(OccurrencePath, OccurrencePath),
 }
@@ -74,6 +76,12 @@ pub fn apply(state: &mut AppState, action: InterferenceAction) {
             state.options_details = d.open;
         }
         InterferenceAction::Check => check(state),
+        InterferenceAction::Cancel => {
+            if let Some(s) = state.assembly.session.as_mut() {
+                s.doc.cancel_interference();
+            }
+            state.note("Check cancelled", NoteKind::Info);
+        }
         InterferenceAction::Show(a, b) => {
             let Some(s) = state.assembly.session.as_mut() else { return };
             s.selected = Some(a.clone());
@@ -102,20 +110,31 @@ fn check(state: &mut AppState) {
     let Some(s) = state.assembly.session.as_mut() else { return };
     let scope = if chosen_only { CheckScope::Occurrences(s.chosen.clone()) } else { CheckScope::Assembly };
     let request = CheckRequest { scope, clearance, include_hidden, ..CheckRequest::default() };
-    let revision = s.doc.revision();
-    match s.doc.check_interference(&request) {
-        Ok(report) => {
+    if let Err(why) = s.doc.begin_interference(request) {
+        refuse(state, why);
+    }
+}
+
+fn refuse(state: &mut AppState, why: String) {
+    state.assembly.interference.error = Some(why.clone());
+    state.note(why, NoteKind::Error);
+}
+
+/// Takes the answer of a check under way, once it is there. Answers whether one still runs.
+pub fn poll(state: &mut AppState) -> bool {
+    let Some(s) = state.assembly.session.as_mut() else { return false };
+    match s.doc.poll_interference() {
+        None => {}
+        Some(Ok((report, revision))) => {
             let said = summary(&report);
             let d = &mut state.assembly.interference;
             d.error = None;
             d.report = Some((report, revision));
             state.note(said, NoteKind::Ok);
         }
-        Err(r) => {
-            state.assembly.interference.error = Some(r.to_string());
-            state.note(r.to_string(), NoteKind::Error);
-        }
+        Some(Err(why)) => refuse(state, why),
     }
+    state.assembly.session.as_ref().is_some_and(|s| s.doc.interference_done().is_some())
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
@@ -152,7 +171,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let mut actions = Vec::new();
     let Some(s) = state.assembly.session.as_ref() else { return };
     let chosen = s.chosen.len();
-    let revision = s.doc.revision();
+    let (revision, done) = (s.doc.revision(), s.doc.interference_done());
     let d = &mut state.assembly.interference;
     ui.add_space(8.0);
     theme::section_label(ui, "Interference");
@@ -175,8 +194,18 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Maximum deviation"));
     }
     ui.checkbox(&mut d.include_hidden, "Include hidden parts");
-    if ui.button("Check").clicked() {
-        actions.push(InterferenceAction::Check);
+    match done {
+        Some(done) => {
+            ui.add(egui::ProgressBar::new(done as f32).desired_height(8.0).fill(theme::accent()));
+            if ui.button("Cancel check").clicked() {
+                actions.push(InterferenceAction::Cancel);
+            }
+        }
+        None => {
+            if ui.button("Check").clicked() {
+                actions.push(InterferenceAction::Check);
+            }
+        }
     }
     if d.mode == Mode::HoleAlignment {
         ui.label("Exact internal cylinder axes at pinned revisions. Checks parallel axes within the maximum deviation, not diameter or fit.");
@@ -205,6 +234,12 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         for part in &report.skipped {
             ui.colored_label(theme::error(), format!("Skipped {}: {}", part.label, part.message));
         }
+        let about = report.parts.iter().filter(|part| part.about).count();
+        if about > 0 {
+            let (are, them) = if about == 1 { ("is", "it") } else { ("are", "them") };
+            let of = plural(report.parts.len(), "part", "parts");
+            ui.label(format!("{about} of {of} {are} not exact. Lines with {them} say “about”."));
+        }
         if report.results.is_empty() {
             ui.label(all_clear(report));
         }
@@ -213,6 +248,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 Some(c) => c.words(),
                 None => r.outcome.words(),
             };
+            let words = if r.about { format!("{words}, about") } else { words.to_owned() };
             let head = ui.add(
                 egui::Label::new(
                     egui::RichText::new(format!("{words}: {} and {}", r.a_label, r.b_label))
@@ -228,12 +264,18 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             }
             ui.label(egui::RichText::new(&r.why).color(theme::muted()));
             if let Some(depth) = r.depth_mm {
-                ui.label(format!("Depth: {:.4} to {:.4} mm", depth.lo, depth.hi.unwrap_or(depth.lo)));
+                let hi = depth.hi.unwrap_or(depth.lo);
+                ui.label(if r.about {
+                    format!("Depth: about {:.3} mm", 0.5 * (depth.lo + hi))
+                } else {
+                    format!("Depth: {:.4} to {:.4} mm", depth.lo, hi)
+                });
             }
             if let Some(v) = r.overlap_mm3 {
                 ui.label(format!("Overlap volume: {} to {} mm³", v.lo, v.hi));
             }
-            if let Some(hi) = r.distance.hi {
+            // A pair that is about has its distance in the words above.
+            if let Some(hi) = r.distance.hi.filter(|_| !r.about) {
                 ui.label(format!("Distance: {} to {} mm", r.distance.lo, hi));
             }
             if let Some(faces) = &r.contact_faces
@@ -247,7 +289,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             }
         }
         for why in &report.refused {
-            let text = why.split_once(": ").map_or(*why, |(_, t)| t);
+            let text = why.split_once(": ").map_or(why.as_ref(), |(_, t)| t);
             ui.label(egui::RichText::new(format!("Not reported: {text}")).color(theme::muted()));
         }
     }

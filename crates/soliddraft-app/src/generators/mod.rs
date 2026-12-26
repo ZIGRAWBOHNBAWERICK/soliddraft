@@ -170,28 +170,23 @@ fn free_path(folder: &Path, name: &str, taken: impl Fn(&Path) -> bool) -> PathBu
     std::iter::once(file(name)).chain(numbered).find(|path| !taken(path)).expect("names do not run out")
 }
 
-/// Saves the part beside the assembly and places it there. The page has no folder: there the
-/// file downloads and the assembly holds the part.
+/// Saves the part beside the assembly and places it there. An assembly that is in no file yet
+/// holds the part until it is saved. The page has no folder: there the file downloads too.
 fn insert(state: &mut AppState, assembly: DocumentId, part: &Document) -> Result<(), String> {
     let session = state.assembly.session.as_ref().filter(|session| session.doc.id() == assembly);
     let session = session.ok_or("Its assembly was closed before the part was made, so it was not placed.")?;
     let bytes = part.model().to_bytes().map_err(|error| error.to_string())?;
-    if cfg!(target_arch = "wasm32") {
-        let held = |path: &Path| state.assembly.held.iter().any(|other| other.path.as_deref() == Some(path));
-        let path = free_path(Path::new(""), &part.file_name(), held);
-        let name = path.to_string_lossy().into_owned();
-        crate::platform::write_file(&path, &bytes)?;
+    let Some(folder) = session.doc.path().and_then(Path::parent).filter(|_| !cfg!(target_arch = "wasm32")) else {
+        let name = crate::assembly::members::free_name(state, &part.file_name());
+        if cfg!(target_arch = "wasm32") {
+            crate::platform::write_file(Path::new(&name), &bytes)?;
+        } else {
+            crate::assembly::members::hold_new(state, &[(name.clone(), bytes.clone())]);
+        }
         crate::assembly::insert_bytes(state, vec![(name, bytes)]);
         return Ok(());
-    }
-    let path = match session.doc.path().and_then(Path::parent) {
-        Some(folder) => free_path(folder, &part.file_name(), Path::exists),
-        None => {
-            let name = format!("{}.{}", part.file_name(), crate::file::EXTENSION);
-            let asked = crate::platform::save_path("Save part", "SolidDraft part", crate::file::EXTENSION, &name);
-            crate::file::with_extension(&asked.ok_or("An assembly places parts from files, so the part needs one.")?)
-        }
     };
+    let path = free_path(folder, &part.file_name(), Path::exists);
     crate::platform::write_file(&path, &bytes)?;
     crate::assembly::insert_file(state, path);
     Ok(())

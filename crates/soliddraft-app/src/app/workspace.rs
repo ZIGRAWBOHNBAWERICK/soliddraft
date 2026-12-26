@@ -279,14 +279,15 @@ impl SolidDraftApp {
 
     /// Opens a document file from its bytes: an upload in the browser, or a document the
     /// browser keeps for the recent list.
-    /// Opens the import review on a STEP file the browser uploaded for Import STEP: the
-    /// same review a file picked on the desktop gets, from the same bytes.
-    fn review_step_upload(&mut self, name: &str, bytes: Vec<u8>) {
+    /// Opens a STEP file the browser uploaded as the desktop opens one from the same bytes.
+    /// `opened` says File > Open asked for it, rather than File > Import.
+    fn open_step_upload(&mut self, ctx: &egui::Context, name: &str, bytes: Vec<u8>, opened: bool) {
         // A file that holds an assembly opens as one instead.
         #[cfg(target_arch = "wasm32")]
         match soliddraft_assembly::StepImport::read(self.state.doc.kernel().clone(), &bytes) {
             Ok(Some(import)) => {
-                self.state.step_building = Some(crate::step_assembly::Building::new(import, name.to_owned()));
+                let key = soliddraft_document::ContentHash::of_bytes(&bytes);
+                self.state.step_building = Some(crate::step_assembly::Building::new(import, name.to_owned(), key));
                 return;
             }
             Ok(None) => {}
@@ -300,7 +301,7 @@ impl SolidDraftApp {
             }
         }
         match crate::import::Preview::from_bytes(&self.state.doc, name, bytes) {
-            Ok(preview) => self.state.import_dialog = Some(preview),
+            Ok(preview) => crate::import::show_or_review(ctx, &mut self.state, preview, opened),
             Err(message) => crate::import::report::refused(
                 &mut self.state,
                 std::path::Path::new(name),
@@ -314,7 +315,7 @@ impl SolidDraftApp {
     /// assembly opens with the other files as the documents it places, since the page has
     /// no folder to find them in, and the visitor chooses which when there are several;
     /// otherwise the first file opens.
-    fn open_uploads(&mut self, mut files: Vec<(String, Vec<u8>)>) {
+    fn open_uploads(&mut self, ctx: &egui::Context, mut files: Vec<(String, Vec<u8>)>) {
         use soliddraft_document::DocKind;
         let step_asked = std::mem::take(&mut self.state.step_upload);
         if files.is_empty() {
@@ -325,7 +326,16 @@ impl SolidDraftApp {
         self.state.assembly.choice = None;
         if (step_asked || files.len() == 1) && crate::step_assembly::is_step(std::path::Path::new(&files[0].0)) {
             let (name, bytes) = files.swap_remove(0);
-            return self.review_step_upload(&name, bytes);
+            return self.open_step_upload(ctx, &name, bytes, !step_asked);
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let [(name, bytes)] = files.as_slice()
+            && name.to_lowercase().ends_with(".zip")
+        {
+            if let Err(why) = crate::assembly::members::open_zip(&mut self.state, name, bytes) {
+                self.state.note(why, NoteKind::Error);
+            }
+            return;
         }
         if files.iter().any(|(name, _)| DocKind::of_path(std::path::Path::new(name)) == Some(DocKind::Assembly)) {
             return crate::assembly::open_uploaded(&mut self.state, files);
@@ -1119,7 +1129,7 @@ impl eframe::App for SolidDraftApp {
         if let Some(uploaded) = crate::platform::take_upload() {
             match uploaded.purpose {
                 crate::platform::Purpose::Insert => crate::assembly::insert_bytes(&mut self.state, uploaded.files),
-                crate::platform::Purpose::Open => self.open_uploads(uploaded.files),
+                crate::platform::Purpose::Open => self.open_uploads(ctx, uploaded.files),
                 crate::platform::Purpose::Parameters => {
                     crate::values_tab::apply_upload(&mut self.state, uploaded.files)
                 }
@@ -1159,7 +1169,6 @@ impl eframe::App for SolidDraftApp {
         if let Some(error) = self.state.mass.poll(&self.state.doc) {
             self.state.note(error, NoteKind::Error);
         }
-        self.state.part_proof.poll(&self.state.doc, ctx);
         crate::script::poll(&mut self.state);
         self.open_standard_part();
         // Hover info is derived from the viewport's last pick so every panel sees the same name.
@@ -1178,7 +1187,7 @@ impl eframe::App for SolidDraftApp {
         self.dialogs(ctx);
         #[cfg(target_arch = "wasm32")]
         crate::step_assembly::frame(ctx, &mut self.state);
-        self.state.part_proof.dialogs(&self.state.doc, ctx);
+        crate::precision::window(ctx, &mut self.state);
         // After the frame's controls are cleared, so the browser check finds its buttons.
         crate::assembly::show_choice(ctx, &mut self.state);
         crate::import::report::notice(ctx, &self.state);

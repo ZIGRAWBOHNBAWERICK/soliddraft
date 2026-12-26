@@ -4,8 +4,10 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use soliddraft_assembly::StepImport;
-use soliddraft_document::DocumentId;
+use soliddraft_document::{ContentHash, DocumentId};
 use soliddraft_kernel_api::Interrupt;
+
+use crate::step_assembly::{Built, build, open_built};
 
 use super::{
     AppState, CommitError, Document, ImportFormat, ImportStepFeature, NoteKind, Prepared, Preview, finish_in, prepare,
@@ -16,6 +18,8 @@ pub(crate) struct Opening {
     interrupt: Interrupt,
     origin: (DocumentId, u64),
     name: String,
+    /// File > Open asked for it, rather than File > Import.
+    opened: bool,
     answer: Receiver<Finished>,
     /// What an assembly is building, once the file turned out to hold one.
     progress: Receiver<String>,
@@ -32,7 +36,7 @@ impl Drop for Opening {
 
 enum Finished {
     Review { path: PathBuf, preview: Result<Preview, String> },
-    Assembly { path: PathBuf, import: Box<StepImport> },
+    Assembly { path: PathBuf, key: ContentHash, built: Result<Box<Built>, String> },
     Admission { preview: Preview, prepared: Result<Box<Prepared>, String>, decline: bool },
 }
 
@@ -71,6 +75,7 @@ fn start(
                 interrupt,
                 origin: origin(&state.doc),
                 name,
+                opened: false,
                 answer,
                 progress,
                 building: None,
@@ -85,10 +90,10 @@ fn start(
 
 enum Opened {
     Part(Box<Preview>),
-    Assembly(Box<StepImport>),
+    Assembly(ContentHash, Result<Box<Built>, String>),
 }
 
-pub(crate) fn start_step_open(ctx: &egui::Context, state: &mut AppState, path: PathBuf) {
+pub(crate) fn start_step_open(ctx: &egui::Context, state: &mut AppState, path: PathBuf, opened: bool) {
     state.import_dialog = None;
     let kernel = state.doc.kernel().clone();
     let document = state.doc.model().id();
@@ -105,20 +110,23 @@ pub(crate) fn start_step_open(ctx: &egui::Context, state: &mut AppState, path: P
                         let (done, total) = import.progress();
                         let Some(next) = import.next_part() else { break };
                         if !report(crate::step_assembly::progress(done, total, next)) {
-                            break;
+                            return Err("Cancelled".into());
                         }
                         import.step();
                     }
-                    Ok(Opened::Assembly(Box::new(import)))
+                    Ok(Opened::Assembly(ContentHash::of_bytes(&source), build(import, &path).map(Box::new)))
                 }
             }
         });
         match preview {
-            Ok(Opened::Assembly(import)) => Finished::Assembly { path, import },
+            Ok(Opened::Assembly(key, built)) => Finished::Assembly { path, key, built },
             Ok(Opened::Part(preview)) => Finished::Review { path, preview: Ok(*preview) },
             Err(reason) => Finished::Review { path, preview: Err(reason) },
         }
     });
+    if let Some(pending) = &mut state.step_open {
+        pending.opened = opened;
+    }
 }
 
 pub(super) fn start_admission(
@@ -163,10 +171,13 @@ pub(super) fn window(ctx: &egui::Context, state: &mut AppState) -> bool {
         }
         Err(TryRecvError::Disconnected) => state.note("STEP import stopped unexpectedly.", NoteKind::Error),
         Ok(Finished::Review { path, preview }) => match preview {
-            Ok(preview) => state.import_dialog = Some(preview),
+            Ok(preview) => super::show_or_review(ctx, state, preview, pending.opened),
             Err(reason) => report::refused(state, &path, ImportFormat::Step, reason),
         },
-        Ok(Finished::Assembly { path, import }) => crate::step_assembly::save_and_open(ctx, state, *import, &path),
+        Ok(Finished::Assembly { path, key, built }) => match built {
+            Ok(built) => open_built(state, *built, &path, &key),
+            Err(reason) => report::refused(state, &path, ImportFormat::Step, reason),
+        },
         Ok(Finished::Admission { preview, prepared, decline }) => {
             if state.doc.proof_pending() {
                 return true;
@@ -214,7 +225,7 @@ mod tests {
             .with_size(egui::vec2(1000.0, 700.0))
             .build_ui_state(|ui, state| super::super::window(ui.ctx(), state), state);
         let ctx = app.ctx.clone();
-        start_step_open(&ctx, app.state_mut(), path.clone());
+        start_step_open(&ctx, app.state_mut(), path.clone(), false);
         let timeout = Duration::from_secs(60);
         let second = Duration::from_secs(1);
         app.run_steps(3);
@@ -236,7 +247,7 @@ mod tests {
         assert_eq!(app.state().doc.model().semantic_hash(), before);
 
         let ctx = app.ctx.clone();
-        start_step_open(&ctx, app.state_mut(), path);
+        start_step_open(&ctx, app.state_mut(), path, false);
         until(
             || {
                 app.run_steps(1);

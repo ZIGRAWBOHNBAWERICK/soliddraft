@@ -28,41 +28,13 @@ fn settle(app: &mut ribbon::App) {
     loop {
         app.run_steps(2);
         let state = &app.state().state;
-        if !state.doc.proof_pending()
-            && state.print_check.as_ref().is_none_or(|dialog| dialog.result.is_some())
-            && state.part_check.as_ref().is_none_or(|inspection| inspection.result.is_some())
-        {
+        if !state.doc.proof_pending() && state.print_check.as_ref().is_none_or(|dialog| dialog.result.is_some()) {
             break;
         }
         assert!(Instant::now() < until, "check did not finish");
         std::thread::sleep(Duration::from_millis(10));
     }
     app.run_steps(4);
-}
-
-#[test]
-fn inspect_check_reports_independent_coverage_and_invalidates_on_undo() {
-    let case = ribbon::case("independent-part-check");
-    let mut app = ribbon::app(counted_plate());
-    let before = app.state().state.doc.model().part_json();
-    let undo = app.state().state.doc.undo_depth();
-    ribbon::switch_workspace(&mut app, "inspect");
-    click(&mut app, "Check");
-    settle(&mut app);
-    let report = app.state().state.part_check.as_ref().unwrap().result.as_ref().unwrap().as_ref().unwrap();
-    assert!(report.steps.iter().any(|step| step.boundary_built && step.field_built));
-    assert!(report.steps.iter().all(|step| step.reference || step.unconfirmed.is_empty()));
-    assert!(app.query_by_label("Coverage: 1 of 1 solid steps confirmed independently (100%).").is_some());
-    assert!(
-        app.query_by_label("This report covers construction coverage only, not surface agreement or print accuracy.")
-            .is_some()
-    );
-    assert_eq!(app.state().state.doc.model().part_json(), before);
-    assert_eq!(app.state().state.doc.undo_depth(), undo);
-    case.frame(&mut app, "confirmed");
-    app.state_mut().state.push(AppAction::Undo);
-    app.run_steps(5);
-    assert!(app.query_by_label("The part changed. This report belongs to an earlier revision.").is_some());
 }
 
 #[test]
@@ -174,23 +146,6 @@ fn changing_the_part_prevents_saving_an_earlier_checked_export() {
     assert!(app.query_by_label("The part changed. Close this report and export again.").is_some());
     assert!(app.query_all_by_role_and_label(Role::Button, "Save export").next().is_none());
     assert!(!path.exists());
-}
-
-#[test]
-fn an_unconfirmed_field_step_reports_partial_coverage_without_claiming_agreement() {
-    let case = ribbon::case("part-check-unconfirmed");
-    let mut app = ribbon::app(ribbon::plate());
-    tool(&mut app, "lattice", json!({"cell":"cubic","cell_size":100,"radius":1,"accuracy":0.5,"min_detail":0.1}));
-    ribbon::run_command(&mut app, "check");
-    settle(&mut app);
-    let report = app.state().state.part_check.as_ref().unwrap().result.as_ref().unwrap().as_ref().unwrap();
-    assert!(report.steps.iter().any(|step| step.boundary_built && step.field_built));
-    let field = report.steps.iter().find(|step| step.operation == "lattice").unwrap();
-    assert!(!field.boundary_built);
-    assert!(field.field_built);
-    assert!(field.unconfirmed.iter().any(|reason| reason.contains("Boundary model")));
-    assert!(app.query_by_label("Coverage: 1 of 2 solid steps confirmed independently (50%).").is_some());
-    case.frame(&mut app, "partial-coverage");
 }
 
 #[test]

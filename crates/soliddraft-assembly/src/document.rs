@@ -14,7 +14,7 @@
 //! candidate and commit here. Every edit is one undo step. What changed for the renderer since it last looked is
 //! collected in [`Changes`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -374,6 +374,8 @@ pub struct AssemblyDocument {
     pub(crate) motion_report: Option<crate::interference::motion::MotionReport>,
     /// The search for the motion's clashes under way.
     pub(crate) clash_check: Option<crate::interference::motion::ClashCheck>,
+    /// The check of every pair of parts under way.
+    pub(crate) pair_check: Option<crate::interference::motion::PairCheck>,
     /// The timeline's motion being solved beside the window.
     pub(crate) solving: Option<crate::timeline::beside::Solving>,
     /// What runs motion checks, when not a thread of their own.
@@ -553,6 +555,7 @@ impl AssemblyDocument {
             motion: None,
             motion_report: None,
             clash_check: None,
+            pair_check: None,
             solving: None,
             motion_host: None,
             undo: Vec::new(),
@@ -2157,6 +2160,28 @@ impl AssemblyDocument {
         path: Option<&Path>,
         write: impl FnOnce(&Path, &[u8]) -> Result<(), FileError>,
     ) -> Result<PathBuf, FileError> {
+        self.save_placing(path, &BTreeMap::new(), write)
+    }
+
+    /// The documents the assembly's own components place, or placed before an edit that
+    /// undo can take back.
+    pub(crate) fn placed_ever(&self) -> Vec<DocumentId> {
+        let steps = self.undo.iter().chain(&self.redo).flat_map(|record| [&record.before, &record.after]);
+        let before = steps.flat_map(|image| {
+            let whole = image.whole.iter().flat_map(|truth| &truth.sources);
+            image.sources.iter().filter_map(|(_, source)| source.as_ref()).chain(whole)
+        });
+        self.assembly.sources.iter().chain(before).filter_map(|source| source.document.id).collect()
+    }
+
+    /// Saves as [`AssemblyDocument::save_with`] does, with each document in `places` referred
+    /// to where it says: a member that had no file until this save.
+    pub fn save_placing(
+        &mut self,
+        path: Option<&Path>,
+        places: &BTreeMap<DocumentId, PathBuf>,
+        write: impl FnOnce(&Path, &[u8]) -> Result<(), FileError>,
+    ) -> Result<PathBuf, FileError> {
         let path = match path.or(self.path.as_deref()) {
             Some(p) => soliddraft_document::kind::saved_path(p, DocKind::Assembly),
             None => return Err(FileError::Io(std::io::Error::other("the assembly has no file yet; name one"))),
@@ -2165,10 +2190,13 @@ impl AssemblyDocument {
         // assembly saved for the first time holds them as they were given: absolute, or
         // relative to the working folder.
         let old = self.path.clone().unwrap_or_default();
-        let rebasing = self.path.is_none() || old.parent() != path.parent();
+        let moved = self.path.is_none() || old.parent() != path.parent();
+        let rebasing = moved || !places.is_empty();
         let original = rebasing.then(|| self.assembly.sources.clone());
         let rebase = |s: &mut Source| {
-            if !s.document.path.is_empty() {
+            if let Some(file) = s.document.id.and_then(|id| places.get(&id)) {
+                s.document.set_path(&path, file);
+            } else if moved && !s.document.path.is_empty() {
                 let target = s.document.stored_path(&old);
                 s.document.set_path(&path, &target);
             }
@@ -2199,6 +2227,13 @@ impl AssemblyDocument {
                     let whole = image.whole.iter_mut().flat_map(|truth| &mut truth.sources);
                     for source in image.sources.iter_mut().filter_map(|(_, source)| source.as_mut()).chain(whole) {
                         rebase(source);
+                    }
+                }
+                // A file held until now is on the disk from here on, for undo as well.
+                for change in &mut record.files {
+                    if let Some(file) = places.get(&change.document) {
+                        change.path.clone_from(file);
+                        change.on_disk = cfg!(not(target_arch = "wasm32"));
                     }
                 }
             }

@@ -44,7 +44,7 @@ fn settle(h: &mut App<'_>) {
     let until = Instant::now() + HANG;
     loop {
         h.run_steps(4);
-        if !session(h).doc.is_loading() {
+        if !session(h).doc.is_loading() && session(h).doc.interference_done().is_none() {
             break;
         }
         assert!(Instant::now() < until, "the assembly did not settle");
@@ -161,13 +161,14 @@ fn check_interference_and_clearance_from_the_panel() {
     assert_eq!(tools["report"]["touching_or_undecided"], 0);
     assert_eq!(tools["report"]["touching"], 1);
 
-    let (_, work) = soliddraft_kernel_catallax::with_request_allowance(0, || {
-        soliddraft_app::interference::apply(
-            &mut h.state_mut().state,
-            soliddraft_app::interference::InterferenceAction::Check,
-        );
+    // What the panel shows of a comparison that ran out of work.
+    let (report, work) = soliddraft_kernel_catallax::with_request_allowance(0, || {
+        let doc = &mut h.state_mut().state.assembly.session.as_mut().unwrap().doc;
+        doc.check_interference(&Default::default()).unwrap()
     });
     assert!(work.exhausted);
+    let revision = session(&h).doc.revision();
+    h.state_mut().state.assembly.interference.report = Some((report, revision));
     settle(&mut h);
     assert!(has(&h, "The exact body comparison reached its calculation limit."), "{:?}", texts(&h));
     snapshot(&mut h, "1-exact-refused");

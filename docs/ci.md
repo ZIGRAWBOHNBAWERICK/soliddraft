@@ -107,10 +107,10 @@ Each edit types only once Depth has taken the keyboard: egui reads a press held 
 so the check clicks Depth again, at most three times, until it edits.
 
 `ci/browser-part-check.js` runs the same way on the sample part, in its own session and
-on its own origin. It clicks Inspect > Check, which builds each solid step again in the
-boundary model and the distance field on the page's thread, and waits until the Part
-check window draws the outcome, read through the read-only `shown_part_check` export.
-Every solid step must be confirmed by both models and the page must report no crash:
+on its own origin. It clicks Inspect > Precision, which measures the part and then builds
+each solid step again in the boundary model and the distance field, both on a kernel worker,
+and waits until the Precision window says so, read through the read-only `shown_precision`
+export. The part must be exact, both models must build every solid step and the page must report no crash:
 Catallax's kernel observations once read a clock the browser does not have, and the page
 stopped. The page must then still take input: the window closes, and a feature tree row
 selected afterwards draws in Details. A changed selection draws its Details button only
@@ -239,7 +239,7 @@ The running selector and its map are the candidate policy; `--head` names the tr
 | `ci/browser-journal.js` | `web` | Browser journal check in the web job |
 | `ci/browser-kernel-worker.js` | `web` | Browser kernel worker check in the web job |
 | `ci/browser-edit-off-thread.js`, `ci/check-edit-off-thread-trace.py` | `web` | Detect main-thread bracket builds with a runner-scaled budget. For both edits, Undo and Redo, the trace check bounds the page thread's CPU time, and its own time with 15% headroom. Own time is elapsed time less the time the thread was preempted, which the check records from the kernel's context switches. |
-| `ci/browser-part-check.js` | `web` | Browser Inspect > Check in the web job |
+| `ci/browser-part-check.js` | `web` | Browser Inspect > Precision in the web job |
 | `ci/browser-preferences.mjs` | `web` | Browser preferences check in the web job |
 | `ci/browser-manufacturing-information.mjs`, `ci/fixtures/pmi/p1-bracket-pmi.step` | `web` | Browser check: Import STEP reads the bracket's manufacturing information, and the items stay on their faces through save and a fresh reopen |
 | `ci/browser-field-preview.mjs`, `ci/fixtures/field-preview/*` | `web` | Browser check: lattices and gyroids show labelled field previews, exports run only the certified routes, a refused export writes nothing, and a refused field is marked with its reason |

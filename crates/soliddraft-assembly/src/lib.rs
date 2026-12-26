@@ -56,6 +56,7 @@ pub mod interference;
 pub mod load;
 pub mod mass;
 pub mod mates;
+pub mod members;
 pub mod mesh;
 pub mod occurrence;
 pub mod pack;
@@ -105,6 +106,7 @@ pub use mates::{
     WidthInput, controller_values,
 };
 pub use mates::{Kinematics, Motion, Relative, SlideCoupling, Stop, mate_axis};
+pub use members::{HeldMember, MemberFiles};
 pub use mesh::{DisplayMesh, MeshBounds, MeshFace, SharedMesh};
 pub use occurrence::{Counts, Flags, OccurrenceIndex, OccurrenceTable};
 pub use pack::{

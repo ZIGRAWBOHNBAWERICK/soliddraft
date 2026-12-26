@@ -242,6 +242,9 @@ fn interference_case(dir: &Path) {
         );
     }
     interference::apply(&mut rig, interference::InterferenceAction::Check);
+    while interference::poll(&mut rig) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let panel = &rig.assembly.interference;
     let (report, _) = panel.report.as_ref().unwrap_or_else(|| panic!("{:?}", panel.error));
     assert_eq!(report.pairs, 78);

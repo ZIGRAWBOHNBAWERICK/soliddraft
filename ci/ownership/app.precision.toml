@@ -1,0 +1,6 @@
+[[areas]]
+name = "app.precision"
+owner = "core"
+crate = "soliddraft-app"
+paths = ["crates/soliddraft-app/src/precision/"]
+module = ["precision"]

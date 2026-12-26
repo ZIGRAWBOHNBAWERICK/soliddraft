@@ -48,17 +48,28 @@ or takes it out. Every command starts pinned. The pins are kept in the settings 
 
 ## Precision
 
-Select a body and choose **Show precision** under **Precision** in Properties.
-It covers every edge of the part, including edges on other bodies. Complex parts
-ask for confirmation first. You can cancel a running calculation from Properties.
-It does not change the viewport.
+**Precision** on the Inspect tab says how precise the part is, and the whole assembly on an
+assembly's Inspect tab, imported or made here. One press measures it while you keep working,
+with progress and Cancel, and answers in one sentence:
 
-**Open precision report** shows each edge's distance bound or **no bound**, plus
-the geometry counts, mass properties and computing cost. **Every edge has a
-precision bound** means each edge has a bound on its distance to its incident
-surfaces; it is not a claim that the part is fit for manufacture. An edit clears
-the result. The report is not saved in the part file.
-For numerical geometry, the proof looks for bounds within 0.01 mm.
+- A part that is exact is said to be. Faces fitted to a shape no face can hold exactly are
+  named with how far off they are.
+- Of a part that is not, it says how well its faces meet: at points along each edge, how far
+  the edge is from the faces that join there. The largest distance is marked on the model, and
+  **Show** brings it into view. It is measured, so it reads "about"; for a part built here the
+  sentence adds the distance no edge exceeds, where one can be given.
+- Of an assembly, it says how many of the parts shown are exact and which is the least
+  precise. Each distinct part is measured once.
+
+Volume and area follow, each with how sure it is. **Details** has the ten worst places, the
+kinds of faces, the mass where the density is known, each part of an assembly, and how many of
+the part's own steps a second method, the distance field, could build too. That last count
+says how the part was built, not how closely it was printed or cut.
+
+Precision measures and changes nothing: it does not make an imported part exact, and the
+answer is not saved. After an edit the window says it is of an earlier state and offers to
+measure again. The code is `crates/soliddraft-app/src/precision/`; the kernel measures the
+edges in `Kernel::edge_gaps`.
 
 ## Extrusion options
 

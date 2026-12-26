@@ -1115,12 +1115,16 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
         before_agent_derived_views(id, &mut current);
         before_slots_and_grids(id, &mut current);
         if id == "check" {
-            assert_eq!(current["agents"], "app", "Check opens its own report");
+            assert_eq!(current["agents"], "app", "Precision opens its own window");
             current["agents"] = row["agents"].clone();
             for (fixture, availability) in current["availability"].as_object_mut().unwrap() {
-                assert_eq!(availability["enabled"], true, "Check works in {fixture}");
-                availability["enabled"] = row["availability"][fixture]["enabled"].clone();
+                let measures = matches!(fixture.as_str(), "plate" | "assembly");
+                assert_eq!(availability["enabled"], measures, "{fixture}: there is a body to measure");
+                assert_eq!(availability["offered"], true, "Precision measures a part and an assembly");
+                *availability = row["availability"][fixture].clone();
             }
+            assert_eq!(current["workspace"], "Model");
+            current["workspace"] = row["workspace"].clone();
         }
         if [
             "view_isometric",
@@ -1301,7 +1305,7 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
     let check = commands::get("check").unwrap();
     let state = AppState::new(ribbon::blank());
     assert!(check.is_working());
-    assert!(matches!(check.action_now(&state), Some(AppAction::CheckPart)), "Check runs independent construction");
+    assert!(check.action_now(&state).is_none(), "a blank part has nothing to measure");
     assert_ne!(check.tip(&state), "Coming soon");
     assert!(commands::get("check_model").unwrap().action.is_some());
 

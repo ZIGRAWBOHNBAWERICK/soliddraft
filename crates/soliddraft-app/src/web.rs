@@ -369,7 +369,7 @@ thread_local! {
     static SHOWN_PART_SCRIPT: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static SHOWN_DETAILS: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static SHOWN_FEATURE_PANEL: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
-    static SHOWN_PART_CHECK: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    static SHOWN_PRECISION: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static SHOWN_OPTIONS: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static SHOWN_FEATURE_REFUSAL: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static SHOWN_BUILD: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
@@ -595,7 +595,7 @@ pub fn shown_build() -> String {
 pub(crate) fn begin_frame() {
     SHOWN_DETAILS.with_borrow_mut(String::clear);
     SHOWN_FEATURE_PANEL.with_borrow_mut(String::clear);
-    SHOWN_PART_CHECK.with_borrow_mut(String::clear);
+    SHOWN_PRECISION.with_borrow_mut(String::clear);
     SHOWN_OPTIONS.with_borrow_mut(String::clear);
     SHOWN_FEATURE_REFUSAL.with_borrow_mut(String::clear);
     SHOWN_CONTROLS.with_borrow_mut(std::collections::BTreeMap::clear);
@@ -666,17 +666,17 @@ pub fn shown_marks() -> String {
     SHOWN_MARKS.with_borrow(|marks| serde_json::Value::Array(marks.clone()).to_string())
 }
 
-/// Notes the outcome the Part check window is drawing, for [`shown_part_check`].
-pub(crate) fn show_part_check(shown: serde_json::Value) {
-    SHOWN_PART_CHECK.with_borrow_mut(|check| *check = shown.to_string());
+/// Notes what the Precision window is saying, for [`shown_precision`].
+pub(crate) fn show_precision(shown: serde_json::Value) {
+    SHOWN_PRECISION.with_borrow_mut(|check| *check = shown.to_string());
 }
 
-/// The outcome the Part check window drew in the last frame, as JSON: `checking`, the
-/// error, or the confirmed and solid step counts. Empty when that frame drew no Part
-/// check window. Read only, for browser checks.
+/// What the Precision window said in the last frame, as JSON: whether it is `measuring`,
+/// the `sentence`, and the `confirmed` and `solid` step counts once they are in. Empty
+/// when that frame drew no such window. Read only, for browser checks.
 #[wasm_bindgen]
-pub fn shown_part_check() -> String {
-    SHOWN_PART_CHECK.with_borrow(|check| check.clone())
+pub fn shown_precision() -> String {
+    SHOWN_PRECISION.with_borrow(|check| check.clone())
 }
 
 /// Notes what the feature property panel is drawing, for [`shown_feature_panel`].

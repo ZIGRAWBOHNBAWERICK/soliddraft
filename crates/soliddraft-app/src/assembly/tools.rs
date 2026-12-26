@@ -320,11 +320,7 @@ pub(crate) fn run(state: &mut AppState, name: &str, input: &Value) -> Option<Res
             if DocKind::of_path(&path) != Some(DocKind::Assembly) {
                 return Some(Err("the path must end in .dwasm".into()));
             }
-            let Some(s) = state.assembly.session.as_mut() else {
-                return Some(Err("no assembly is open".into()));
-            };
-            s.doc.finish_loading();
-            s.doc.save(Some(&path)).map_err(|e| e.to_string()).map(|saved| {
+            members::save(state, Some(&path)).map(|(saved, _)| {
                 json!({
                     "saved": saved, "assembly": summary(state),
                 })

@@ -7,8 +7,9 @@
 //! assembly like any other. Measure, mass, mates and drawing projection refuse a mesh until
 //! Convert to solid makes it a part ([`crate::to_solid`]).
 //!
-//! In the window the file is read and written on a thread of its own, behind the window with
-//! Cancel that STEP files are saved in ([`crate::step_assembly`]).
+//! In the window the file is read on a thread of its own, behind a window with Cancel, and the
+//! assembly shows unsaved ([`crate::step_assembly::import_scene`]): its first save writes its
+//! files.
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;

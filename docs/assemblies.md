@@ -1025,7 +1025,8 @@ face of any imported part.
 replaced in that sub-assembly's file, so every placement of it shows the part, and each assembly
 above takes its new revision. It is one undo step, and undo puts the files back too. A
 sub-assembly file that changed since the assembly was last updated refuses the whole step. A page
-has no folder: the new files stay with the open assembly, and Pack and Go saves them.
+has no folder, nor has an assembly that was never saved: the new files stay with the open
+assembly, and its next save writes them with it.
 
 A mesh that encloses no volume stays a mesh, and the answer says why: open edges, triangles that
 face the wrong way, or a surface that crosses itself. In the window the work runs on a thread of
@@ -1493,8 +1494,8 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
   save stores every reference relative to the new file.
 - **Standard part** (Component) makes a screw, a washer or a splined shaft or hub from its
   sizes, saves it beside the assembly and places it; see
-  [modelling.md](modelling.md#standard-parts). An assembly that is not saved yet asks where
-  the part goes.
+  [modelling.md](modelling.md#standard-parts). An assembly that is not saved yet holds the
+  part until its first save.
 - **Update** accepts every source together or keeps the previous assembly with a repair
   message. Undo and redo act only on the active document.
 - **The tree** lists the components by `label`, with sub-assemblies opening to their own;

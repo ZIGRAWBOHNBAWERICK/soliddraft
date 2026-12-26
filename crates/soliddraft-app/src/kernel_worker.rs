@@ -48,8 +48,14 @@ pub enum Job {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         checked: bool,
     },
-    /// Estimate or run a whole-edge proof in a worker isolated from viewport jobs.
-    PartProof { estimate: bool },
+    /// Measure how precise the part is, as `configuration` of it shows, in a worker isolated
+    /// from viewport jobs.
+    Precision {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        configuration: Option<soliddraft_document::ConfigurationId>,
+    },
+    /// Build the part's steps a second way.
+    BuildSteps,
     /// Run a script on a copy of the part, or write the part or its last edit as one, and
     /// answer with what that made. The page times the program and replaces the worker when it
     /// is past its time.
@@ -80,7 +86,8 @@ impl Job {
             Job::MassProperties { .. } => "mass_properties",
             Job::Build { .. } => "build",
             Job::Remesh { .. } => "remesh",
-            Job::PartProof { .. } => "part_proof",
+            Job::Precision { .. } => "precision",
+            Job::BuildSteps => "build_steps",
             Job::Script { .. } => SCRIPT,
             Job::StepPart { .. } => "step_part",
             Job::MeshSolid { .. } => "mesh_solid",
@@ -150,7 +157,9 @@ impl Host {
             // The page only places the file, so it is offered none of the builds.
             let _ = self.take_hand_over();
             let built = built?;
-            return Ok(serde_json::json!({ "bytes": built.bytes, "whole": built.whole, "drawn": built.drawn }));
+            return Ok(
+                serde_json::json!({ "bytes": built.bytes, "whole": built.whole, "drawn": built.drawn, "exact": built.exact, "solid": built.solid }),
+            );
         }
         if let Job::MeshSolid { parts } = job {
             let (mesh, _) = soliddraft_assembly::DisplayMesh::decode(part).map_err(|error| error.to_string())?;
@@ -171,6 +180,12 @@ impl Host {
             // The page takes places and times, and none of the builds.
             let _ = self.take_hand_over();
             return serde_json::to_value(answer?).map_err(|error| error.to_string());
+        }
+        if let Job::Precision { configuration } = job {
+            let report = crate::precision::measure_file(&kernel, part, configuration.as_ref());
+            // The page takes the numbers, and none of the builds.
+            let _ = self.take_hand_over();
+            return serde_json::to_value(report?).map_err(|error| error.to_string());
         }
         let doc = self.open(part)?;
         match job {
@@ -256,20 +271,11 @@ impl Host {
             Job::Script { task, assistant, active_body } => {
                 Ok(crate::script::job::in_worker(doc, task, *assistant, *active_body))
             }
-            Job::PartProof { estimate: true } => {
-                let estimate = crate::measure::part_proof::estimate(doc)?;
-                serde_json::to_value(estimate).map_err(|error| error.to_string())
+            Job::BuildSteps => {
+                serde_json::to_value(crate::precision::measure::steps(doc)?).map_err(|error| error.to_string())
             }
-            Job::StepPart { .. } | Job::MeshSolid { .. } | Job::Motion { .. } => {
+            Job::StepPart { .. } | Job::MeshSolid { .. } | Job::Motion { .. } | Job::Precision { .. } => {
                 unreachable!("answered before the part is opened")
-            }
-            Job::PartProof { estimate: false } => {
-                let report = crate::measure::part_proof::prove(
-                    doc,
-                    &soliddraft_kernel_api::Interrupt::new(),
-                    crate::measure::part_proof::kernel_prover,
-                )?;
-                serde_json::to_value(report).map_err(|error| error.to_string())
             }
         }
     }

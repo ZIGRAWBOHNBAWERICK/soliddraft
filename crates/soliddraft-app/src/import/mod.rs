@@ -1119,33 +1119,68 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
         });
     });
     if let Some(decline) = choice {
-        let proposals = &preview.proposals.proposals;
-        let review = if decline {
-            Review { decline: proposals.iter().map(|p| p.id.clone()).collect(), accept: Vec::new() }
-        } else {
-            let accept = preview.allowed.iter().map(|(id, tolerance_mm)| Approved {
-                id: id.clone(),
-                tolerance_mm: tolerance_mm.clone(),
-                approver: preview.approver.clone(),
-            });
-            Review { decline: Vec::new(), accept: accept.collect() }
-        };
-        #[cfg(not(target_arch = "wasm32"))]
-        if format == ImportFormat::Step && preview.replacement.is_none() {
-            match answered(&state.doc, &preview, &review) {
-                Ok(feature) => opening::start_admission(ctx, state, preview, feature, decline),
-                Err(message) => {
-                    state.note(message, NoteKind::Error);
-                    state.import_dialog = Some(preview);
-                }
-            }
-            return;
-        }
-        let committed = commit_in(state, &preview, &review);
-        show_result(state, preview, decline, committed);
+        take(ctx, state, preview, decline);
     } else if open && !cancelled {
         state.import_dialog = Some(preview);
     }
+}
+
+/// Imports the reviewed file, its repairs all accepted or all declined.
+fn take(ctx: &egui::Context, state: &mut AppState, preview: Preview, decline: bool) {
+    let review = if decline {
+        let proposals = &preview.proposals.proposals;
+        Review { decline: proposals.iter().map(|p| p.id.clone()).collect(), accept: Vec::new() }
+    } else {
+        let accept = preview.allowed.iter().map(|(id, tolerance_mm)| Approved {
+            id: id.clone(),
+            tolerance_mm: tolerance_mm.clone(),
+            approver: preview.approver.clone(),
+        });
+        Review { decline: Vec::new(), accept: accept.collect() }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    if preview.feature.format == ImportFormat::Step && preview.replacement.is_none() {
+        match answered(&state.doc, &preview, &review) {
+            Ok(feature) => opening::start_admission(ctx, state, preview, feature, decline),
+            Err(message) => {
+                state.note(message, NoteKind::Error);
+                state.import_dialog = Some(preview);
+            }
+        }
+        return;
+    }
+    let _ = ctx;
+    let committed = commit_in(state, &preview, &review);
+    show_result(state, preview, decline, committed);
+}
+
+/// Shows a file File > Open read: at once in an empty part, when it leaves nothing for the
+/// user to decide. A file that asks something, or that joins a part with work in it, is
+/// reviewed first, as File > Import does.
+pub(crate) fn show_or_review(ctx: &egui::Context, state: &mut AppState, preview: Preview, opened: bool) {
+    let asks = preview.proposals.proposals.iter().any(|p| p.disposition == Disposition::Ask);
+    if opened && !asks && state.doc.features.is_empty() {
+        take(ctx, state, preview, false);
+    } else {
+        state.import_dialog = Some(preview);
+    }
+}
+
+/// What the notice says of a file imported as feature `id`.
+fn remarks(doc: &Document, id: FeatureId) -> crate::file_notice::Remarks {
+    let mut remarks = crate::file_notice::Remarks { parts: 1, ..Default::default() };
+    let Some(feature) = doc.feature(id) else { return remarks };
+    if let Some(body) = feature.body {
+        if !matches!(doc.kernel().body_accuracy(body), Ok(soliddraft_kernel_api::BodyAccuracy::Exact)) {
+            remarks.inexact.push(feature.name.clone());
+        }
+        if matches!(doc.kernel().body_kind(body), Ok(soliddraft_kernel_api::BodyKind::Sheet)) {
+            remarks.surfaces.push("This part".into());
+        }
+    }
+    let undrawn = report::undrawn(doc, id);
+    remarks.problems.extend(undrawn.map(|said| said.trim_end_matches('.').to_owned()));
+    remarks
 }
 
 fn show_result(state: &mut AppState, preview: Preview, decline: bool, committed: Result<FeatureId, CommitError>) {
@@ -1153,6 +1188,14 @@ fn show_result(state: &mut AppState, preview: Preview, decline: bool, committed:
     if committed.is_ok() && preview.replacement.is_none() {
         // A new import is framed, however small it is.
         state.push(crate::state::AppAction::ZoomFit);
+    }
+    if let Ok(id) = &committed
+        && preview.replacement.is_none()
+        && format == ImportFormat::Step
+    {
+        let key = soliddraft_document::ContentHash::of_bytes(&preview.feature.source);
+        let (document, said) = (state.doc.model().id(), remarks(&state.doc, *id));
+        crate::file_notice::offer(state, &key, document, &preview.feature.source_name, &said);
     }
     match committed {
         Ok(id)

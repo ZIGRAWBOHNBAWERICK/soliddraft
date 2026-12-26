@@ -161,7 +161,7 @@ fn parts_apart_are_clear_on_their_pinned_revisions() {
     let mut rig = rig("apart", 10.0);
     let before = rig.doc.assembly().clone();
     let report = rig.check(None);
-    assert_eq!((report.kind, report.tier), ("interference", "exact_and_certified_mesh"));
+    assert_eq!((&*report.kind, &*report.tier), ("interference", "exact_and_certified_mesh"));
     assert_eq!((report.pairs, report.clear, report.interferes, report.touching_or_undecided), (1, 1, 0, 0));
     assert!(report.results.is_empty() && report.complete && report.skipped.is_empty());
     assert_eq!(report.parts.len(), 2);

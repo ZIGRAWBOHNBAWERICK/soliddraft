@@ -18,6 +18,7 @@ use soliddraft_kernel_api::*;
 use crate::{RequestPolicy, convert};
 
 mod cover;
+mod gaps;
 mod imported;
 mod mesh;
 mod pairs;

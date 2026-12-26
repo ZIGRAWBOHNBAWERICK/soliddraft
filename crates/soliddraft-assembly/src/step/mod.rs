@@ -28,7 +28,9 @@ use std::sync::Arc;
 use glam::{DQuat, DVec3};
 use serde_json::json;
 use soliddraft_document::{ConfigScope, DocKind, DocRef, DocumentId};
-use soliddraft_kernel_api::{ImportFormat, Kernel, StepComponent, StepContent, StepDefinition, StepStructure};
+use soliddraft_kernel_api::{
+    BodyAccuracy, BodyKind, ImportFormat, Kernel, StepComponent, StepContent, StepDefinition, StepStructure,
+};
 use soliddraft_materials::{Appearance, Srgb};
 use soliddraft_model::configs::{self, PART_NUMBER};
 use soliddraft_model::{
@@ -37,6 +39,8 @@ use soliddraft_model::{
 use soliddraft_tessellation::Level;
 
 use crate::file::{FileError, RefCopy};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::members::{free_folder, write_beside};
 use crate::placement::Placement;
 use crate::schema::Assembly;
 
@@ -53,6 +57,8 @@ pub struct StepImport {
     parts: BTreeMap<usize, Part>,
     total: usize,
     problems: Vec<String>,
+    inexact: Vec<String>,
+    surfaces: Vec<String>,
 }
 
 struct Part {
@@ -85,56 +91,17 @@ impl StepImport {
     /// but `out` is replaced, and a write that fails leaves nothing. Returns the
     /// assembly's path and what came in.
     pub fn write(self, source: &Path, out: &Path, replace: bool) -> Result<(PathBuf, StepDocuments), String> {
-        self.write_with(source, out, replace, &|_| true)
-    }
-
-    /// [`StepImport::write`], telling `go` how many files are written and how many there
-    /// are before each one, and `None` before `out` itself, the last chance to stop.
-    pub fn write_with(
-        self,
-        source: &Path,
-        out: &Path,
-        replace: bool,
-        go: &dyn Fn(Option<(usize, usize)>) -> bool,
-    ) -> Result<(PathBuf, StepDocuments), String> {
         let out = Self::target(source, out, replace)?;
-        let dir = out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let stem = out.file_stem().map_or_else(|| "Imported".into(), |s| s.to_string_lossy().into_owned());
-        let mut folder = format!("{stem}.parts");
-        let mut k = 1;
-        while dir.join(&folder).exists() {
-            k += 1;
-            folder = format!("{stem}.parts {k}");
-        }
-        let documents = self.finish(&folder, &stem)?;
+        let folder = free_folder(&out, Path::exists);
+        let documents = self.finish(&folder.file_name().unwrap_or_default().to_string_lossy(), &stem)?;
         let root = documents.root_bytes().map_err(|e| e.to_string())?;
-        let wrote = |path: &Path, bytes: &[u8]| {
-            soliddraft_document::save_atomic(path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))
-        };
-        let parts = dir.join(&folder);
-        // Only a folder made here is ever removed.
-        std::fs::create_dir_all(dir)
-            .and_then(|()| std::fs::create_dir(&parts))
-            .map_err(|e| format!("cannot make {folder}: {e}"))?;
-        let written = (|| {
-            const STOPPED: &str = "Nothing was imported";
-            for (done, (name, bytes)) in documents.files.iter().enumerate() {
-                if !go(Some((done, documents.files.len()))) {
-                    return Err(STOPPED.to_owned());
-                }
-                wrote(&parts.join(name), bytes)?;
-            }
-            if !go(None) {
-                return Err(STOPPED.to_owned());
-            }
-            wrote(&out, &root)
-        })();
-        if let Err(error) = written {
-            return Err(match std::fs::remove_dir_all(&parts) {
-                Ok(()) => error,
-                Err(left) => format!("{error}; {} could not be removed: {left}", parts.display()),
-            });
-        }
+        let paths: Vec<PathBuf> = documents.files.iter().map(|(name, _)| folder.join(name)).collect();
+        let files: Vec<(&Path, &[u8])> =
+            paths.iter().zip(&documents.files).map(|(path, (_, bytes))| (path.as_path(), bytes.as_slice())).collect();
+        write_beside(&folder, &files, || {
+            soliddraft_document::save_atomic(&out, &root).map_err(|e| format!("cannot write {}: {e}", out.display()))
+        })?;
         Ok((out, documents))
     }
 }
@@ -153,6 +120,10 @@ pub struct StepDocuments {
     pub occurrences: usize,
     /// What could not be read or was left out, in words.
     pub problems: Vec<String>,
+    /// The parts that are not exact, by name.
+    pub inexact: Vec<String>,
+    /// The parts that came in as surfaces, by name.
+    pub surfaces: Vec<String>,
 }
 
 impl StepDocuments {
@@ -227,7 +198,9 @@ impl StepImport {
             .map(|(i, _)| i)
             .collect();
         let problems = structure.problems.iter().map(|p| format!("{}: {}", p.name, p.reason)).collect();
-        Ok(Some(StepImport { kernel, total: queue.len(), queue, parts: BTreeMap::new(), problems, structure }))
+        let total = queue.len();
+        let (inexact, surfaces) = (Vec::new(), Vec::new());
+        Ok(Some(StepImport { kernel, total, queue, parts: BTreeMap::new(), problems, inexact, surfaces, structure }))
     }
 
     /// Parts built so far and in all.
@@ -257,8 +230,15 @@ impl StepImport {
     pub fn accept(&mut self, built: Result<BuiltPart, String>) -> bool {
         let Some(index) = self.queue.pop_front() else { return false };
         let name = &self.structure.definitions[index].name;
-        match built.and_then(|b| Ok((placed(b.bytes)?, b.whole, b.drawn))) {
-            Ok((part, whole, drawn)) => {
+        let built = built.and_then(|b| Ok((placed(b.bytes)?, b.whole, b.drawn, b.exact, b.solid)));
+        match built {
+            Ok((part, whole, drawn, exact, solid)) => {
+                if !exact {
+                    self.inexact.push(name.clone());
+                }
+                if !solid {
+                    self.surfaces.push(name.clone());
+                }
                 if !whole {
                     self.problems.push(format!("{name}: some of this part could not be read"));
                 }
@@ -335,6 +315,8 @@ impl StepImport {
                             parts,
                             occurrences,
                             problems: self.problems,
+                            inexact: self.inexact,
+                            surfaces: self.surfaces,
                         });
                     }
                     let file = names.take(&definition.name, soliddraft_document::kind::ASSEMBLY_EXTENSION);
@@ -390,6 +372,10 @@ pub struct BuiltPart {
     pub whole: bool,
     /// False when the picture of the part has a face missing.
     pub drawn: bool,
+    /// False when some of its geometry is only close to the file's.
+    pub exact: bool,
+    /// False when some of it is surfaces that enclose nothing.
+    pub solid: bool,
 }
 
 /// A part file as the assembly places it: its id, revision and display copy, read from
@@ -474,6 +460,9 @@ pub fn build_part(kernel: &Arc<dyn Kernel>, definition: &StepDefinition) -> Resu
     let file = ImportStepFeature::new(format!("{}.step", definition.name), step.clone());
     let (mut doc, whole) = import_solids(kernel, &definition.name, &[file])?;
     let drawn = drawn(&doc);
+    let bodies = doc.live_bodies();
+    let exact = bodies.iter().all(|(_, b)| matches!(kernel.body_accuracy(*b), Ok(BodyAccuracy::Exact)));
+    let solid = bodies.iter().all(|(_, b)| matches!(kernel.body_kind(*b), Ok(BodyKind::Solid)));
     let added: Vec<_> = doc.features().iter().map(|f| f.id).collect();
     doc.adopt_step_pmi(&added);
     if let Some(rgb) = colour {
@@ -495,7 +484,7 @@ pub fn build_part(kernel: &Arc<dyn Kernel>, definition: &StepDefinition) -> Resu
     // A product id the property cannot hold is left off; the part still opens.
     let _ = doc.execute(Command::EditParameters { edit: number });
     let bytes = doc.to_bytes().map_err(|e| e.to_string())?;
-    Ok(BuiltPart { bytes, whole, drawn })
+    Ok(BuiltPart { bytes, whole, drawn, exact, solid })
 }
 
 /// What the STEP file called an assembly, and the name the import gave its file.

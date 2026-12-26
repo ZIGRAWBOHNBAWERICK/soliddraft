@@ -7,4 +7,4 @@ pub(crate) mod panel;
 pub(crate) mod registry;
 pub(crate) mod tools;
 
-pub use panel::{Draft, InterferenceAction, Mode, apply};
+pub use panel::{Draft, InterferenceAction, Mode, apply, poll};

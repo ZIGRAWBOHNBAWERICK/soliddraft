@@ -382,15 +382,13 @@ fn finish(
     let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
     let done = s.doc.place_solids(plan, made, !page).map_err(|e| for_user(&e.to_string()))?;
     s.doc.finish_loading();
-    let mut notes = plan.notes.clone();
+    let notes = plan.notes.clone();
     if page {
-        // The page has no folder: the files stay with the open assembly, and Pack and Go
-        // saves them all together.
+        // There is no folder yet: the assembly's next save writes them with it.
         let named = |path: &std::path::Path| path.file_name().map(|n| n.to_string_lossy().into_owned());
         let files: Vec<(String, Vec<u8>)> =
             done.files.iter().filter_map(|(path, bytes)| Some((named(path)?, bytes.clone()))).collect();
-        crate::assembly::hold_all(state, &files);
-        notes.push("Save the assembly, then use Pack and Go to keep it with its new parts.".into());
+        crate::assembly::members::hold_new(state, &files);
     }
     crate::assembly::refresh(state);
     Ok(Outcome {
@@ -414,7 +412,8 @@ pub(crate) fn run(state: &mut AppState, wanted: &SolidsWanted, within: Option<f6
             Err(why) => failed.extend(shape.looks.iter().map(|look| (look.name.clone(), for_user(&why)))),
         }
     }
-    finish(state, &plan, made, failed, cfg!(target_arch = "wasm32"))
+    let page = crate::assembly::members::no_folder(state);
+    finish(state, &plan, made, failed, page)
 }
 
 /// Draws the progress of a conversion and, once it is done, what it gave.
@@ -474,7 +473,8 @@ pub(crate) fn poll(state: &mut AppState) {
         return;
     }
     let (made, failed) = (std::mem::take(&mut job.made), std::mem::take(&mut job.failed));
-    let done = finish(state, &job.plan, made, failed, cfg!(target_arch = "wasm32"));
+    let page = crate::assembly::members::no_folder(state);
+    let done = finish(state, &job.plan, made, failed, page);
     ended(state, &job.asked, done.map_err(|why| (why, NoteKind::Error)));
 }
 

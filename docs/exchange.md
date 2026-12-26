@@ -36,7 +36,7 @@ An active lattice or gyroid exports only as binary STL, through the native field
 
 A field's mass stand-in is a separate STEP output, written only when asked for: the Mass stand-in command, the `export_stand_in` tool or `soliddraft export part.dwprt --stand-in mass.step`. It is never the field's boundary and never stands in for a refused field export. The file holds the field's source region as one massless `SHELL_BASED_SURFACE_MODEL` envelope and one or two unit-density `MANIFOLD_SOLID_BREP` proxy blocks, with no density or material metadata. Catallax first proves the field's own moments to 0.01 mm³, 0.001 mm and 0.1 mm⁵; the proxy's exact moments, and then its moments after the file's coordinate rounding, must lie inside those enclosures, or the export is refused (`stand-in.properties-not-matched`, `stand-in.exchange-not-enclosed`) before any byte is written. A field read through a subtracted operand is refused with `field.stand-in-envelope-coverage`. The `stand_in` JSON report is labelled "mass stand-in — not field boundary geometry" and carries the field enclosures, the proxy's exact moments, their exchanged bounds, the inertia residual, the body counts, the file's rounding bound, the deterministic work and the file SHA-256. The proxy's file is the same, byte for byte, as Catallax's public `catallax-stand-in/1` request answers for the field's native recipe. A consumer that sums the mass of the solids alone gets the field's mass properties; the envelope carries none. `soliddraft export --max-work <units>` runs the whole request, opening and rebuilding the part included, on one deterministic allowance, refuses with `numbers.operation-budget` and writes nothing when it runs out, and adds the work used to each `--json` line.
 
-## Print check and independent part check
+## Print check
 
 Desktop mesh export opens Print check before writing a destination. It shows the selected
 print route, requested and reached accuracy, and the model, tessellation and file-rounding
@@ -56,15 +56,15 @@ The CLI offers the same choice with `soliddraft export part.dwprt --out part.stl
 unchanged and leaves exact-geometry export tolerances unchanged. A refused mesh
 request suggests the flag and writes none of the requested files.
 
-Inspect > Check independently builds every solid-valued recipe prefix in the boundary
-model and distance field. Its report counts confirmed solid steps, identifies reference
-definitions separately, and lists each representation's refusals. Each prefix receives a
-100,000,000-unit work allowance. This is construction coverage. It does not certify sampled
-surface agreement, whole-boundary agreement or print accuracy. Reports belong to one open
-revision and become stale after edits or undo. Qualified print geometry is cached per immutable body and export controls, separately
+Inspect > [Precision](modelling.md#precision) says in its details how many of the part's
+steps the boundary model and the distance field both build. Each prefix receives a
+100,000,000-unit work allowance. This is construction coverage: it does not certify sampled
+surface agreement, whole-boundary agreement or print accuracy.
+
+Qualified print geometry is cached per immutable body and export controls, separately
 from display meshes. Repeated formats reuse that certificate. Changed geometry or
-accuracy needs a new qualification. The desktop runs these checks off the interface thread. The browser runs them
-synchronously with the same construction and per-prefix work limits.
+accuracy needs a new qualification. The desktop runs these checks off the interface thread,
+the browser on a kernel worker, with the same construction and per-prefix work limits.
 
 CLI recipe export builds the result without collecting unused replay mass or display
 summaries. It retains step build counters for STEP proof sidecars. Recipe validation
@@ -96,7 +96,7 @@ The `iges-export` application scenario builds the bracket through MCP, exports `
 
 Default STEP import keeps a source-certified result when Catallax can produce one, including certified source repairs. Otherwise it uses Catallax's default tolerant reader, including numerical bodies written by fillets. Certified is the higher label; bodies admitted through local fits are labelled Tolerant. A checked model of healed geometry does not by itself certify the original source. Local tolerances are not a whole-body deviation bound: a tolerant body's display, measurements and mass are estimates. A refused body keeps the kernel's reason in plain words.
 
-File > Import STEP reads the source and shows its repair review. Accept imports the solid with automatic repairs. A certified source repair above the automatic cap, or with no known nearest feature, asks for an allowed movement of at least the measured gap and the approver's name. Accept stays off until both are given. Decline saves an unbuilt import with the declined answer. On desktop, checking the file and building an accepted import run off the interface thread. Cancel or close either window to stop the check and leave the part unchanged. In the browser, Import STEP uploads the file for the same repair review. Open still opens saved documents.
+File > Open on a STEP file shows its solid at once when the open part is empty and the file asks nothing, with automatic repairs, and says in one notice when it is not exact. File > Import STEP, a file that asks for an approval, and a part with work in it go through the repair review. File > Import STEP reads the source and shows that review. Accept imports the solid with automatic repairs. A certified source repair above the automatic cap, or with no known nearest feature, asks for an allowed movement of at least the measured gap and the approver's name. Accept stays off until both are given. Decline saves an unbuilt import with the declined answer. On desktop, checking the file and building an accepted import run off the interface thread. Cancel or close either window to stop the check and leave the part unchanged. In the browser, Import STEP uploads the file for the same repair review. Open still opens saved documents.
 
 Default STEP imports keep each body Catallax admits independently and list refused bodies with their reasons in Import report. Admitted bodies become separate import features in one undo step. Each keeps the original bytes, their hash, admission evidence and its source selector, so reordering features cannot swap solids. Part-level limits, multi-body reviews with explicit repair answers, IGES imports and replacements remain all-or-nothing.
 
@@ -144,14 +144,15 @@ The focused rollout check is `CARGO_BUILD_JOBS=3 cargo test -p soliddraft-app --
 
 Opening a STEP file that holds an assembly makes a SolidDraft assembly. The code is `soliddraft_assembly::step`; Catallax splits the file into one single-part STEP file for each distinct part and places them, and writes the same structure back.
 
-**Opening.** File > Open, File > Import STEP, dropping the file on the window, `soliddraft asm import <file.dwasm> <file.step>` and the MCP tool `import_step_assembly {path, out, replace}` all make the assembly. A file of one part opens as before, into the review for [STEP import](#step-import), and so does a file of several products with nothing that places them, or of one part that an assembly holds once, unturned and unmoved.
+**Opening.** File > Open, File > Import STEP, dropping the file on the window, `soliddraft asm import <file.dwasm> <file.step>` and the MCP tool `import_step_assembly {path, out, replace}` all make the assembly. A file of one part opens as a part (see [STEP import](#step-import)), and so does a file of several products with nothing that places them, or of one part that an assembly holds once, unturned and unmoved.
 
 - Each distinct part becomes one `.dwprt` holding its own STEP file, imported as any part is, with automatic repairs only. Each sub-assembly becomes a `.dwasm`, and each occurrence a component with the instance's name and placement. Components get no mates: they stay where the file puts them until you move or mate them.
 - The product name names the file (cut to 120 bytes, with `_` before a name Windows keeps for a device), the product id is the part's "Part number" property, and the part's colour is its appearance. A sub-assembly's product id is kept in its `import.json`.
 - A part that cannot be read, a repair that would need approval, and a mirrored or scaled copy are left out and named in the status line and the Import report. The rest opens.
-- The assembly ends in `.dwasm`, and its files go in a new `<name>.parts` folder beside it. Nothing else is replaced, and an import that fails or is cancelled leaves nothing. The command line replaces an existing assembly only with `--replace`, the MCP tool only with `replace: true`, and the desktop after its save dialog has asked.
-- The desktop reads the file, builds the parts and writes them off the interface thread, with progress and Cancel.
-- The browser holds the documents as files handed to the page and builds each part on the kernel worker, with progress and Cancel. The downloaded assembly keeps display copies only; use Pack and Go to zip to keep the part files.
+- In the window the assembly shows at once, unsaved, and nothing is asked or written. Its parts are held in memory, where every command finds them: they are moved, hidden, mated, cut, checked, edited in context and exported like saved ones. The first save asks for one place and writes the assembly there with its files in a new `<name>.parts` folder beside it (`AssemblyDocument::save_with_members`). A save that fails leaves nothing. The browser downloads the same files as one zip, and File > Open takes that zip back.
+- Whatever deserves a word is said in one notice over the view: parts that are not exact, a part that came in as surfaces, something left out, and, for a saved assembly, a file that is missing. It covers nothing that has to be answered, and OK puts it away. A file is known again by the hash of what is in it (the `files_told` setting), so its notice does not come back.
+- The command line and the MCP tool write at once instead, to the assembly they are given. Nothing else is replaced, and an import that fails leaves nothing. The command line replaces an existing assembly only with `--replace`, the MCP tool only with `replace: true`.
+- The desktop reads the file and builds the parts off the interface thread, the browser on its kernel worker, both with progress and Cancel.
 
 **Saving as STEP.** File > Export > Export STEP AP242 on an assembly, `soliddraft asm export <file.dwasm> out.step` and `assembly_export_step {path}` write one AP242 file with one copy of each part and of each distinct sub-assembly arrangement. A part that is still exactly its import (every body of the file, each once, and nothing added) in its file's colour is written from the part's own STEP file; any other part is exported as a part is, so a part with several bodies that was edited is named and left out. Suppressed occurrences are left out, hidden ones are written and pattern members are written as occurrences. Copies of one part in different colours are written in the part's own colour. A part number is the one of the configuration placed. File > Export rebuilds and writes on a thread of its own, with progress and Cancel.
 
@@ -265,7 +266,7 @@ frames. This coverage does not promise all IGES surface and transform types.
 
 File > Import scene opens an OpenUSD file from NVIDIA Omniverse or elsewhere (`.usd`, `.usda`, `.usdc`, `.usdz`), a glTF file (`.glb`, `.gltf`), a URDF robot, an OBJ file or an STL file as an assembly. This covers what [sand3d](https://github.com/Sandflow-ai/sand3d) exports. The import reads the file's tree, names, units, up axis, transforms, materials, textures and joints where the format carries them. Every mesh arrives as a mesh reference body. Measure, mass properties, mates and drawing projection refuse one, because it has no exact solid; [Convert to solid](assemblies.md#convert-to-solid) makes it a part. A USD `BrepArray` solid arrives as a part. The code is the `soliddraft-scene` crate; the app module is `crates/soliddraft-app/src/scene_import.rs`.
 
-The import asks for the source file, then for the assembly to write. Beside that assembly it makes a folder of the same name ending in `.parts`, holding one `.dwmsh` mesh reference per distinct mesh, one part per USD solid and one sub-assembly per group in the file. The desktop reads and writes on a thread of its own, behind a window with Cancel. Files of the same names are replaced. The app then opens the assembly, and the status bar says how many bodies and joints came in and in what units.
+The import asks for the source file and shows the assembly unsaved, as [a STEP assembly](#step-assemblies) shows; its first save writes the files. The command line and MCP name the assembly to write instead. Beside it goes a folder of the same name ending in `.parts`, holding one `.dwmsh` mesh reference per distinct mesh, one part per USD solid and one sub-assembly per group in the file. The desktop reads on a thread of its own, behind a window with Cancel. The command line and MCP replace files of the same names. The status bar says how many bodies and joints came in and in what units.
 
 | Format | Tree | Units and up axis | Materials and textures | Joints |
 |---|---|---|---|---|

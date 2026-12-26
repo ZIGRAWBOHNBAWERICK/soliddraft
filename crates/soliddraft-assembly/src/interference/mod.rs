@@ -7,6 +7,7 @@
 //! motion. The check tells every overlap it knows of; a drag stops at one, and a motion lists it,
 //! from [`CLASH_MM`] on. See `docs/interference.md`.
 
+mod about;
 #[cfg(test)]
 mod agreement;
 mod certified;
@@ -22,6 +23,7 @@ pub use depth::CLASH_MM;
 pub use holes::{HoleAlignmentReport, HoleAlignmentRequest, HoleAxis, HoleOutcome, HolePair};
 pub(crate) mod geometry;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -30,7 +32,8 @@ use glam::DVec3;
 use serde::{Deserialize, Serialize};
 use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocRef, DocumentId};
 use soliddraft_kernel_api::{
-    BodyQueryRefusal, Certainty, CurveKind, EdgeId, FaceId, KernelError, Measurement, SurfaceKind, TessellationParams,
+    BodyAccuracy, BodyKind, BodyQueryRefusal, Certainty, CurveKind, EdgeId, FaceId, KernelError, Measurement,
+    SurfaceKind, TessellationParams,
 };
 
 use crate::document::AssemblyDocument;
@@ -48,11 +51,15 @@ pub const DEFAULT_CHORD_MM: f64 = 0.01;
 /// The finest and coarsest chord bounds a request may ask for, in millimetres.
 pub const CHORD_RANGE_MM: (f64, f64) = (0.001, 1.0);
 
+/// Said of a check that was stopped.
+const CHECK_CANCELLED: &str = "the check was cancelled";
+
 /// Face pairs a result names.
 const FACE_PAIRS: usize = 8;
 
 /// Which part occurrences a check compares, pair by pair.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CheckScope {
     /// Every part in the assembly.
     Assembly,
@@ -61,7 +68,7 @@ pub enum CheckScope {
 }
 
 /// What to check.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CheckRequest {
     /// Which parts.
     pub scope: CheckScope,
@@ -132,7 +139,7 @@ impl CheckRefusal {
 }
 
 /// What a pair of parts was proven to be.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     /// Proven apart.
@@ -158,7 +165,7 @@ impl Outcome {
 }
 
 /// What a clearance check proved of a pair.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClearanceOutcome {
     /// Proven farther apart than the clearance.
@@ -192,7 +199,7 @@ pub struct DistanceBounds {
 }
 
 /// Two faces whose meshes come nearest, by label.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FacePair {
     /// A face of the first part.
     pub a: String,
@@ -201,7 +208,7 @@ pub struct FacePair {
 }
 
 /// Exact touching, from a mate: two opposed faces on one proven plane, sharing a point.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Contact {
     /// The mate that holds the faces on one plane.
     pub mate: String,
@@ -214,7 +221,7 @@ pub struct Contact {
 }
 
 /// Source faces with exact shared area patches, without assuming one-to-one pairing.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ExactContactFaces {
     /// Labels of the first part's source faces.
     pub a: Vec<String>,
@@ -223,7 +230,7 @@ pub struct ExactContactFaces {
 }
 
 /// One pair of parts.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PairResult {
     /// The first part's occurrence.
     pub a: OccurrencePath,
@@ -236,37 +243,40 @@ pub struct PairResult {
     /// What was proven.
     pub outcome: Outcome,
     /// What a clearance check proved; absent for an interference check.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clearance: Option<ClearanceOutcome>,
     /// Proven bounds on the least distance between them.
     pub distance: DistanceBounds,
     /// A point proven inside both parts, for parts that interfere.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub witness: Option<[f64; 3]>,
     /// The faces whose meshes come nearest, nearest first.
     pub faces: Vec<FacePair>,
     /// Faces that exactly touch, from exact mates.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contact: Vec<Contact>,
     /// How deep parts that interfere are into each other, in millimetres: the width of the largest
     /// ball that fits in what they share, at least and at most.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub depth_mm: Option<DistanceBounds>,
     /// Exact overlap-volume enclosure, in cubic millimetres.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overlap_mm3: Option<Measurement>,
     /// Source faces carrying exact shared boundary patches.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contact_faces: Option<ExactContactFaces>,
     /// Quantities the exact check refused, with plain reasons.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exact_refused: Vec<BodyQueryRefusal>,
+    /// A part of the pair is not exact, so all of this is about: measured, not proven.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub about: bool,
     /// What was proven, in a sentence.
     pub why: String,
 }
 
 /// A part a check used, and the revision it was proven on.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CheckedPart {
     /// The occurrence.
     pub path: OccurrencePath,
@@ -278,6 +288,9 @@ pub struct CheckedPart {
     pub revision: ContentHash,
     /// Triangles in its certified mesh.
     pub triangles: usize,
+    /// It is not exact, so what is said of it is about.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub about: bool,
 }
 
 /// A part a check could not use, and why.
@@ -294,14 +307,14 @@ pub struct SkippedPart {
 }
 
 /// What a check proved. Changes nothing in the assembly.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CheckReport {
     /// `interference` or `clearance`.
-    pub kind: &'static str,
+    pub kind: Cow<'static, str>,
     /// How it was proven: `exact_and_certified_mesh`.
-    pub tier: &'static str,
+    pub tier: Cow<'static, str>,
     /// The clearance verified, for a clearance check.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clearance_mm: Option<f64>,
     /// The chord bound each mesh was proven to.
     pub chord_mm: f64,
@@ -325,19 +338,19 @@ pub struct CheckReport {
     /// Pairs whose separation, touching or overlap remains undecided.
     pub touching_or_undecided: usize,
     /// For a clearance check: pairs at or under the clearance, met, and undecided.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub below: Option<usize>,
     /// See `below`.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub met: Option<usize>,
     /// See `below`.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undecided: Option<usize>,
     /// Every pair not proven clear (or, for a clearance check, not proven to meet it),
     /// interfering pairs first.
     pub results: Vec<PairResult>,
     /// Legacy report-wide refusals. Exact refusals are attached to each pair.
-    pub refused: Vec<&'static str>,
+    pub refused: Vec<Cow<'static, str>>,
 }
 
 /// A part's certified mesh in its own frame, with its faces.
@@ -355,6 +368,10 @@ pub(crate) struct LocalMesh {
     /// How far each triangle may be from the face it stands for, with what the sweep leaves
     /// for rounding: a flat face with straight edges is its triangles.
     fine: Vec<f64>,
+    /// The part is not exact: `chord` was measured, not proven.
+    about: bool,
+    /// It is surfaces that enclose nothing.
+    hollow: bool,
     /// The mesh with its hierarchy, in the part's frame. Derived.
     solid: OnceLock<Solid>,
 }
@@ -368,7 +385,8 @@ impl LocalMesh {
         self.solid.get_or_init(|| {
             let point = |i: u32| DVec3::from_array(self.positions[i as usize].map(f64::from));
             let tris = self.indices.as_chunks::<3>().0.iter().map(|t| t.map(point)).collect();
-            Solid::new(tris, self.triangle_faces.clone(), self.chord).known_to(self.fine.clone())
+            let solid = Solid::new(tris, self.triangle_faces.clone(), self.chord).known_to(self.fine.clone());
+            solid.enclosing_nothing(self.hollow)
         })
     }
 }
@@ -414,6 +432,16 @@ impl AssemblyDocument {
     /// every pair of parts in scope. Refines certified meshes with exact queries on
     /// solids rebuilt at their pinned revisions and changes nothing.
     pub fn check_interference(&mut self, request: &CheckRequest) -> Result<CheckReport, CheckRefusal> {
+        self.check_pairs(request, &|_| {})
+    }
+
+    /// [`Self::check_interference`], telling the share of it that is done. It ends early, as a
+    /// refusal, when the thread's interrupt is stopped.
+    fn check_pairs(&mut self, request: &CheckRequest, tell: &dyn Fn(f64)) -> Result<CheckReport, CheckRefusal> {
+        let cancelled = || match crate::timeline::interrupted() {
+            true => Err(invalid(CHECK_CANCELLED)),
+            false => Ok(()),
+        };
         // Checks read the assembled positions, never the exploded view.
         self.collapse();
         let (lo, hi) = CHORD_RANGE_MM;
@@ -439,7 +467,11 @@ impl AssemblyDocument {
         // the check is not complete; it is listed as it stands, by path and cause.
         let mut skipped = unread;
         let mut solids = Vec::new();
-        for entry in entries {
+        let count = entries.len();
+        for (i, entry) in entries.into_iter().enumerate() {
+            cancelled()?;
+            // The parts' shapes are about half of it.
+            tell(0.5 * i as f64 / count as f64);
             match self.placed(&entry, request.chord) {
                 Ok(placed) => {
                     parts.push(CheckedPart {
@@ -448,6 +480,7 @@ impl AssemblyDocument {
                         document: placed.source.id.expect("a proven part has an id"),
                         revision: placed.source.pinned.clone(),
                         triangles: placed.mesh.as_ref().map_or(0, |(solid, _)| solid.count()),
+                        about: placed.about(),
                     });
                     solids.push((entry, placed));
                 }
@@ -465,6 +498,7 @@ impl AssemblyDocument {
         // how far apart it is need not be measured.
         let meshes: Vec<Option<&Solid>> = solids.iter().map(|(_, p)| p.mesh.as_ref().map(|(s, _)| s)).collect();
         let settled = clear_pairs(&meshes, request.clearance, self.options.loads_here());
+        let all = (solids.len() * solids.len().saturating_sub(1) / 2).max(1);
         for i in 0..solids.len() {
             for j in i + 1..solids.len() {
                 pairs += 1;
@@ -475,6 +509,8 @@ impl AssemblyDocument {
                     met += usize::from(request.clearance.is_some());
                     continue;
                 }
+                cancelled()?;
+                tell(0.5 + 0.5 * pairs as f64 / all as f64);
                 let (mut result, near) = mesh_pair.map_or_else(
                     || (undecided_pair(request.clearance), Vec::new()),
                     |((x, _), (y, _))| {
@@ -508,11 +544,15 @@ impl AssemblyDocument {
                 } else {
                     result.why = "The parts' material bounds do not yet settle this comparison.".into();
                 }
-                if result.outcome != Outcome::Clear || result.clearance == Some(ClearanceOutcome::Undecided) {
+                let about = a.1.about() || b.1.about();
+                if let Some(((x, _), (y, _))) = mesh_pair.filter(|_| about) {
+                    about::settle(&mut result, x, y, request.clearance);
+                } else if result.outcome != Outcome::Clear || result.clearance == Some(ClearanceOutcome::Undecided) {
                     self.exact_pair(&mut result, (&a.0, &a.1.source), (&b.0, &b.1.source), request.clearance);
                 }
-                if result.outcome == Outcome::Interferes {
-                    let thin = result.witness.is_none();
+                if result.outcome == Outcome::Interferes && !a.1.hollow() && !b.1.hollow() {
+                    // Finer meshes say no more of a part that is not exact.
+                    let thin = result.witness.is_none() && !about;
                     result.depth_mm = self.measured((&a.0, &a.1), (&b.0, &b.1), thin);
                     if let Some(depth) = result.depth_mm {
                         result.why +=
@@ -548,8 +588,8 @@ impl AssemblyDocument {
         results.sort_by(|p, q| rank(p).cmp(&rank(q)).then(p.a.cmp(&q.a)).then(p.b.cmp(&q.b)));
         let clearance = request.clearance.is_some();
         Ok(CheckReport {
-            kind: if clearance { "clearance" } else { "interference" },
-            tier: "exact_and_certified_mesh",
+            kind: if clearance { "clearance" } else { "interference" }.into(),
+            tier: "exact_and_certified_mesh".into(),
             clearance_mm: request.clearance,
             chord_mm: request.chord,
             rounding_mm: solids
@@ -709,14 +749,24 @@ impl AssemblyDocument {
             max_edge_length: 0.0,
             max_aspect_ratio: 0.0,
         };
-        let mesh = part.kernel().tessellate(body, &params).map_err(|e| {
+        let refused = |e: KernelError| {
             let code = match e {
                 KernelError::Unsupported(_) => CheckCode::UnsupportedBody,
                 _ => CheckCode::ProofUnavailable,
             };
             (code, format!("{name}: {e}"))
-        })?;
-        if mesh.unproved {
+        };
+        let kernel = part.kernel();
+        // A part that is not exact is compared by its mesh and how far that was found to stray.
+        let exact = matches!(kernel.body_accuracy(body), Ok(BodyAccuracy::Exact));
+        let measured = if exact { None } else { kernel.measured_mesh(body, &params).map_err(refused)? };
+        let about = measured.is_some();
+        let (mesh, chord) = match measured {
+            Some(sampled) => (sampled.mesh, sampled.stray_mm.unwrap_or(chord.max(about::UNMEASURED_MM))),
+            None => (kernel.tessellate(body, &params).map_err(refused)?, chord),
+        };
+        let hollow = matches!(kernel.body_kind(body), Ok(BodyKind::Sheet)) || (about && !about::closes(&mesh));
+        if mesh.unproved && !about {
             return Err((CheckCode::UnsupportedBody, format!("{name}: no exact mesh is available for this part")));
         }
         if let Some(c) = mesh.unavailable_controls.iter().find(|c| c.contains("chord")) {
@@ -745,7 +795,7 @@ impl AssemblyDocument {
                     face_names.push(part.face_name(*f));
                     faces.push((*f, label));
                     // A plane with straight edges is its triangles.
-                    fine_faces.push(least + if flat.contains(f) { 0.0 } else { chord });
+                    fine_faces.push(least + if flat.contains(f) && !about { 0.0 } else { chord });
                     faces.len() as u32 - 1
                 })
             })
@@ -759,6 +809,8 @@ impl AssemblyDocument {
             face_names,
             chord,
             fine,
+            about,
+            hollow,
             solid: OnceLock::new(),
         });
         drop(part);
@@ -918,6 +970,16 @@ impl Placed {
     fn deep(&self) -> Option<&Solid> {
         self.usual.as_ref().or(self.mesh.as_ref().map(|(solid, _)| solid))
     }
+
+    /// Whether the part is not exact.
+    fn about(&self) -> bool {
+        self.mesh.as_ref().is_some_and(|(_, mesh)| mesh.about)
+    }
+
+    /// Whether it is surfaces that enclose nothing.
+    fn hollow(&self) -> bool {
+        self.mesh.as_ref().is_some_and(|(_, mesh)| mesh.hollow)
+    }
 }
 
 fn undecided_pair(clearance: Option<f64>) -> PairResult {
@@ -936,6 +998,7 @@ fn undecided_pair(clearance: Option<f64>) -> PairResult {
         overlap_mm3: None,
         contact_faces: None,
         exact_refused: Vec::new(),
+        about: false,
         why: String::new(),
     }
 }
@@ -986,6 +1049,9 @@ fn clear_by(a: &Solid, b: &Solid, clearance: Option<f64>) -> bool {
 
 /// A point two placed solids share where they are into each other ([`depth`]).
 fn shared(a: &Solid, b: &Solid) -> Option<DVec3> {
+    if a.hollow || b.hollow {
+        return None;
+    }
     depth::shared(a, b, sweep::Map::STAY, depth::Level::Clash)
 }
 

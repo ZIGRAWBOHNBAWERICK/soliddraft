@@ -62,10 +62,10 @@ test('worker messages reach their handlers with their job ids', async () => {
   // A newer job of the same slot replaces one that has not started; other slots run.
   job(8, 'build', { job: 'build' });
   job(9, 'build', { job: 'build' });
-  job(10, 'part_proof', { job: 'part_proof', estimate: true });
+  job(10, 'precision', { job: 'precision' });
   await settle(sent, 3);
   assert.deepEqual(sent[0], { id: 8, superseded: true });
   assert.deepEqual(sent.slice(1).map((message) => message.id).sort(), [10, 9].sort());
   assert.ok(sent.slice(1).every((message) => !('early' in message)), 'only a checked build hands over early');
-  assert.deepEqual(globalThis.runs.map((run) => [run.job, run.id]).sort(), [['build', 9], ['part_proof', 10]].sort());
+  assert.deepEqual(globalThis.runs.map((run) => [run.job, run.id]).sort(), [['build', 9], ['precision', 10]].sort());
 });

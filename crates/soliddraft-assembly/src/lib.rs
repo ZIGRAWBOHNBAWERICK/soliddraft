@@ -56,6 +56,7 @@ pub mod interference;
 pub mod load;
 pub mod mass;
 pub mod mates;
+mod measure;
 pub mod mesh;
 pub mod occurrence;
 pub mod pack;

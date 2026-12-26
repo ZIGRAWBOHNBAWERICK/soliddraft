@@ -128,7 +128,7 @@ pub fn panels(tab: Tab) -> &'static [&'static str] {
         Tab::Drawing(D::View) => &["Zoom", "Sheet", "Documents", "Panels"],
         Tab::Drawing(D::Assistant) => &["Chat", "Drawing"],
         Tab::Assembly => &["Edit", "Component", "File", "View"],
-        Tab::AssemblyInspect => &["Check"],
+        Tab::AssemblyInspect => &["Measure", "Check"],
         Tab::AssemblyView => &["Orientation", "Display", "Projection", "Scene", "Panels"],
     }
 }
@@ -560,7 +560,7 @@ impl CommandSpec {
     }
 
     /// A drawing command: enabled while a drawing is open, unless `when` says more.
-    fn drawing(mut self) -> Self {
+    pub(crate) fn drawing(mut self) -> Self {
         self.workspace = Workspace::Drawing;
         self.enabled = |s| session(s).is_some();
         self
@@ -2325,18 +2325,26 @@ fn registry() -> Vec<CommandSpec> {
             .lit(|s| s.chat.book.auto_apply)
             .app_only("It sets what the app's own assistant may do this session; MCP clients and scripts run commands directly"),
         // Inspect.
-        cmd("measure", "Measure", Icon::Cad("measure"), "Measure a distance or angle between two edges or faces")
+        cmd(
+            "measure",
+            "Measure",
+            Icon::Cad("measure"),
+            "Click a face, edge or corner for its size, or two for the distance and angle between them",
+        )
             .on(Inspect, "Measure", Large)
             .run(|_| AppAction::MeasureEntity)
+            .lit(|s| s.measure.open)
             .agents(
                 Agents::Tool,
                 concat!(
-                    "Proves one scalar between two entities of the part, in the part frame, with its bounds and \
-                 certainty, without changing the part. minimum_distance (the default) is the finite minimum \
-                 between two straight edges or two parallel planar faces; point_distance joins two straight \
-                 edges' midpoints (a_point and b_point: midpoint); direction_angle is 0 or 90 degrees between \
-                 parallel or perpendicular straight edges. Other pairs are refused by name, never estimated. \
-                 distance_mm repeats a minimum distance and gap_mm a face gap. ",
+                    "Reads one scalar between two entities of the part, in the part frame, with its bounds and \
+                 certainty, without changing the part. minimum_distance (the default) is the shortest distance \
+                 between any two faces or edges; point_distance joins two straight edges' midpoints (a_point \
+                 and b_point: midpoint); direction_angle is the acute angle between two things with a \
+                 direction: a straight edge, a circle's or flat face's normal, a cylinder's or cone's axis. \
+                 certainty is exact or bounded where it is proven, with lo and hi enclosing it, and approximate \
+                 for an estimate, with its error in lo and hi. distance_mm repeats a minimum distance and \
+                 gap_mm a face gap. ",
                     names_help!()
                 ),
                 tools::measure_params,

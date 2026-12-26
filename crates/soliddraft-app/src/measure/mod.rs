@@ -1,12 +1,20 @@
-//! Proven picked quantities and tracked checks.
+//! Measuring what is picked, in a part, an assembly and a drawing, and tracked checks.
 
+pub mod answer;
+pub(crate) mod card;
+pub(crate) mod components;
 pub mod guides;
 pub mod hover;
 pub(crate) mod mass;
 pub mod panel;
 pub(crate) mod part_proof;
 pub(crate) mod registry;
+pub mod session;
+pub(crate) mod sheet;
+pub(crate) mod thing;
 pub(crate) mod tools;
+
+pub use session::{Pick, State};
 
 /// Work allowance for requested body mass properties in the desktop and its evidence captures.
 /// Half of it may go to proving an exact body's, which every other request is given too. The
@@ -69,8 +77,8 @@ pub fn pair(doc: &Document, a: Selection, b: Selection, quantity: PairQuantity) 
     Ok(source)
 }
 
-/// A pair proof with both persistent sources. `distance_mm` and `gap_mm` keep the
-/// earlier two-entity tool's fields, now carrying the proven minimum distance.
+/// A pair measured with both persistent sources. `distance_mm` and `gap_mm` keep the
+/// earlier two-entity tool's fields, now carrying the minimum distance.
 pub fn measure_pair(doc: &Document, source: &Source) -> Result<Value, String> {
     let Source::Pair { quantity, a, b } = source else { return Err("a pair needs two sources".into()) };
     let m = doc.model().measure_source(source)?;

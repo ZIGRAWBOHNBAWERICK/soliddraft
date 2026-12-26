@@ -26,6 +26,9 @@ impl SolidDraftApp {
             || self.state.palette.is_some()
             || self.state.values.has_keyboard()
             || self.state.part_number.as_ref().is_some_and(|draft| draft.has_keyboard(ctx));
+        if !typing && !egui::Popup::is_any_open(ctx) && self.preferences.is_none() {
+            crate::measure::card::keys(ctx, &mut self.state);
+        }
         let state = &self.state;
         let context = commands::Context::of(state);
         // The view-key profile's rows run first. A row that took over a command's key

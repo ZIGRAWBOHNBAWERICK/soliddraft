@@ -1586,7 +1586,9 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
         let scene = s.scene.lock().expect("the scene lock");
         texel.and_then(|t| scene.decode(t)).map(|p| p.occurrence)
     };
-    let hovered = picked(s, events.hover_texel);
+    // While Measure is open it lights the face or edge under the pointer and takes the click.
+    let measuring = state.measure.open;
+    let hovered = picked(s, events.hover_texel).filter(|_| !measuring);
     let mate_open = state.assembly.mate.open;
     let mirroring = state.assembly.part_ops.open == Some(crate::part_ops::Operation::Mirror);
     let cutting = state.assembly.cuts.open.is_some();
@@ -1597,7 +1599,7 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
     }
     let rect = s.viewport.rect;
     let mut actions = Vec::new();
-    if let Some(texel) = events.clicked_texel {
+    if let Some(texel) = events.clicked_texel.filter(|_| !measuring) {
         let row = picked(s, texel);
         // A click names the face under it; with the Mate panel open it also picks it.
         let face = texel.and_then(|t| s.scene.lock().expect("the scene lock").decode(t));
@@ -1656,6 +1658,9 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
     }
     for a in actions {
         state.push(a);
+    }
+    if measuring {
+        crate::measure::components::frame(ui, state, &events);
     }
     let dropping = ctx.input(|i| !i.raw.hovered_files.is_empty());
     if empty || dropping {

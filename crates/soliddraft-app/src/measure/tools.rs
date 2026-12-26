@@ -26,7 +26,7 @@ pub fn pair_params() -> Vec<(&'static str, Value)> {
     vec![
         ("a", string("First edge or face interface name")),
         ("b", string("Second edge or face interface name")),
-        ("quantity", optional(one_of(&QUANTITIES, "The proven scalar; minimum_distance by default"))),
+        ("quantity", optional(one_of(&QUANTITIES, "The scalar to read; minimum_distance by default"))),
         ("a_point", point_param("a")),
         ("b_point", point_param("b")),
     ]

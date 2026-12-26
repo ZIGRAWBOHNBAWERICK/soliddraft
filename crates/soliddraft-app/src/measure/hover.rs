@@ -1,9 +1,10 @@
-//! The proven midpoint target of a hovered straight edge, and the Measure panel's picks.
+//! Measure in the part's view: the midpoint a hovered straight edge offers, and the picks.
 //!
-//! The id buffer says which edge is under the pointer; the coordinate comes from the
-//! kernel's midpoint proof, never from the pick ray or a display polyline. Pixel reach
-//! only decides whether the pointer is on the target.
+//! The id buffer says which face, edge or corner is under the pointer. The midpoint comes
+//! from the kernel, never from the pick ray or a display polyline; pixel reach only decides
+//! whether the pointer is on it.
 
+use super::session::{self, Pick};
 use crate::{
     document::{Document, PickEntry, Selection},
     state::AppState,
@@ -11,81 +12,79 @@ use crate::{
     viewport::{ViewportEvents, render::Picked},
 };
 use egui::{Pos2, Stroke};
-use glam::Vec3;
 use soliddraft_kernel_api::EdgeId;
 
 /// How close the pointer must be to a midpoint, in points, to aim at it.
 const REACH: f32 = 8.0;
 
-/// A proven midpoint, cached for the geometry it was proved on.
+/// An edge's midpoint, kept for the shape it was read from.
 #[derive(Clone, Debug)]
-pub struct Proven {
+pub struct Midpoint {
     edge: EdgeId,
-    geometry: soliddraft_document::ContentHash,
+    version: (u64, u64),
     point: Option<[f64; 3]>,
 }
 
-/// One end of a Measure pick: an edge or face, or a straight edge's proven midpoint.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Pick {
-    pub selection: Selection,
-    pub midpoint: bool,
+/// The midpoint of a straight edge of the part.
+pub(super) fn midpoint_of(doc: &Document, selection: Selection) -> Option<soliddraft_kernel_api::Vec3> {
+    let Selection::Edge(edge) = selection else { return None };
+    let bodies = doc.display_body().into_iter().chain(doc.meshes.keys().copied());
+    let point = bodies.into_iter().find_map(|body| doc.kernel().edge_midpoint(body, edge).ok())?;
+    Some(point.coordinates.map(|c| c.value).into())
 }
 
-/// The proven midpoint of `edge` on the current geometry, if the edge has one.
-fn proven(cache: &mut Vec<Proven>, doc: &Document, edge: EdgeId) -> Option<[f64; 3]> {
+/// The midpoint of `edge` on the current shape, if the edge has one.
+fn midpoint(cache: &mut Vec<Midpoint>, doc: &Document, edge: EdgeId) -> Option<[f64; 3]> {
     if doc.proof_pending() || !doc.proof_state().current_proved_model() {
         return None;
     }
-    let geometry = doc.model().geometry_hash();
-    cache.retain(|p| p.geometry == geometry);
-    if let Some(p) = cache.iter().find(|p| p.edge == edge) {
-        return p.point;
+    let version = (doc.revision(), doc.mesh_version);
+    cache.retain(|m| m.version == version);
+    if let Some(m) = cache.iter().find(|m| m.edge == edge) {
+        return m.point;
     }
-    let point = super::midpoint(doc, Selection::Edge(edge)).ok().and_then(|v| {
-        let c = |i: usize| v["coordinates"][i]["value"].as_f64();
-        Some([c(0)?, c(1)?, c(2)?])
-    });
-    cache.push(Proven { edge, geometry, point });
+    let point = midpoint_of(doc, Selection::Edge(edge)).map(Into::into);
+    cache.push(Midpoint { edge, version, point });
     point
 }
 
-/// "(0, -15, 0) mm", as the panel and the hover label show a point.
+/// "(0, -15, 0) mm", as the hover label shows a point.
 pub fn format(p: [f64; 3]) -> String {
     let [x, y, z] = p.map(crate::document::fmt_mm);
     format!("({x}, {y}, {z}) mm")
 }
 
-/// Runs after the viewport each frame: aims at the hovered edge's proven midpoint while
-/// Measure is open, marks it, and records viewport clicks as Measure picks.
+/// Runs after the viewport each frame: aims at the hovered edge's midpoint while Measure is
+/// open, takes viewport clicks as picks and shows the answer.
 pub fn frame(ui: &mut egui::Ui, st: &mut AppState, events: &ViewportEvents) {
     st.measure.target = None;
-    if !st.measure.open || st.sketch.is_some() {
+    if !session::takes_clicks(st) {
         return;
     }
-    let (camera, rect) = (&st.viewport.camera, st.viewport.rect);
-    let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p));
+    let rect = st.viewport.rect;
+    let pointer = ui.input(|i| i.pointer.latest_pos()).filter(|p| rect.contains(*p));
     if let (Some(Picked::Edge(pick)), Some(pointer)) = (st.viewport.hover, pointer)
         && let Some(PickEntry::Edge(_, edge)) = st.doc.pick(pick)
-        && let Some(point) = proven(&mut st.measure.proven, &st.doc, edge)
-        && let Some(at) = camera.project(Vec3::new(point[0] as f32, point[1] as f32, point[2] as f32), rect)
+        && let Some(point) = midpoint(&mut st.measure.midpoints, &st.doc, edge)
+        && let Some(at) = st.viewport.camera.project(point.map(|c| c as f32).into(), rect)
         && at.distance(pointer) <= REACH
     {
         st.measure.target = Some((edge, point));
         mark(ui, at, point);
     }
-    let Some(clicked) = events.clicked else { return };
-    let selection = clicked.and_then(|p| match st.doc.pick(p.pick())? {
-        PickEntry::Face(_, f) => Some(Selection::Face(f)),
-        PickEntry::Edge(_, e) => Some(Selection::Edge(e)),
-        PickEntry::Vertex(..) => None,
-    });
-    let Some(selection) = selection else {
-        st.measure.picks.clear();
-        return;
-    };
-    let midpoint = st.measure.target.is_some_and(|(edge, _)| selection == Selection::Edge(edge));
-    st.measure.pick(Pick { selection, midpoint });
+    if let Some(clicked) = events.clicked {
+        match clicked.and_then(|p| super::thing::clicked(&st.doc, p.pick())) {
+            Some(selection) => {
+                let midpoint = st.measure.target.is_some_and(|(edge, _)| selection == Selection::Edge(edge));
+                let near = events.clicked_point.map(|p| p.to_array().map(f64::from).into());
+                st.measure.pick(Pick::Part { selection, midpoint, near }, pointer);
+            }
+            None => st.measure.clear(),
+        }
+    }
+    session::update(st, false);
+    let camera = st.viewport.camera.clone();
+    super::card::show(ui, st, rect, |p| camera.project(p, rect));
 }
 
 fn mark(ui: &mut egui::Ui, at: Pos2, point: [f64; 3]) {

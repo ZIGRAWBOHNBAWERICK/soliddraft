@@ -152,7 +152,7 @@ fn active_tool(state: &AppState) -> (Icon, String, String) {
         return (icon, editor.title(), "Set it up in the side panel. Enter applies it, Esc cancels".into());
     }
     if state.measure.open {
-        return (Icon::Measure, "Measure".into(), "Pick edges or faces to measure".into());
+        return (Icon::Measure, "Measure".into(), state.measure.bar());
     }
     (Icon::Glyph("cursor"), "Select".into(), "".into())
 }
@@ -238,6 +238,11 @@ fn show(ui: &mut egui::Ui, state: &mut AppState) {
         if response.clicked() {
             state.options_details = !state.options_details;
         }
+        if state.measure.open {
+            ui.separator();
+            ui.label(egui::RichText::new("Measure").family(theme::medium()).color(theme::accent()));
+            ui.add(egui::Label::new(egui::RichText::new(state.measure.bar()).color(theme::ink())).truncate());
+        }
         details_sheet(ui, state, response.rect);
         return;
     }
@@ -289,7 +294,9 @@ fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     if state.in_sketch() || state.editor.is_some() || state.measure.open {
-                        ui.label(egui::RichText::new(prompt).color(theme::muted()));
+                        let answered = state.measure.open && state.measure.answer().is_some();
+                        let ink = if answered { theme::ink() } else { theme::muted() };
+                        ui.label(egui::RichText::new(prompt).color(ink));
                     } else if let Some(selection) = state.doc.selection {
                         selection_options(ui, state, selection);
                     } else {

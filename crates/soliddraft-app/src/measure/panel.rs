@@ -1,78 +1,14 @@
-//! Picked measurement and tracked value rows in the property panel.
+//! Measure in the property panel: the answer again, Track this, and the tracked rows.
 
-use super::hover::{Pick, Proven};
+use super::session::Pick;
 use crate::{
     document::{Command, Selection},
     state::AppState,
     theme,
 };
 use serde_json::Value;
-use soliddraft_kernel_api::{EdgeId, PairQuantity};
-
-pub struct State {
-    pub open: bool,
-    cached: Option<Cached>,
-    name: String,
-    check: String,
-    error: Option<String>,
-    /// Up to two picks, in order. A third replaces the second.
-    pub picks: Vec<Pick>,
-    /// The scalar asked of two picks.
-    pub quantity: PairQuantity,
-    /// The selection seen last frame, so a selection made elsewhere restarts the picks.
-    seen: Option<Selection>,
-    /// The hovered edge's proven midpoint the pointer is on this frame.
-    pub target: Option<(EdgeId, [f64; 3])>,
-    pub(super) proven: Vec<Proven>,
-}
-
-impl Default for State {
-    fn default() -> Self {
-        Self {
-            open: false,
-            cached: None,
-            name: String::new(),
-            check: String::new(),
-            error: None,
-            picks: Vec::new(),
-            quantity: PairQuantity::MinimumDistance,
-            seen: None,
-            target: None,
-            proven: Vec::new(),
-        }
-    }
-}
-
-impl State {
-    /// Adds a viewport pick. Two midpoints ask for their distance; otherwise the minimum.
-    pub fn pick(&mut self, pick: Pick) {
-        if self.picks.len() == 2 {
-            self.picks[1] = pick;
-        } else {
-            self.picks.push(pick);
-        }
-        if let [a, b] = self.picks[..] {
-            self.quantity =
-                if a.midpoint && b.midpoint { PairQuantity::PointDistance } else { PairQuantity::MinimumDistance };
-        }
-    }
-}
-
-/// What the panel proves. Switching quantity or picks never reuses another request's number.
-#[derive(Clone, Copy, PartialEq)]
-enum Request {
-    Single(Selection),
-    Midpoint(Selection),
-    Pair(Selection, Selection, PairQuantity),
-}
-
-struct Cached {
-    request: Request,
-    geometry: soliddraft_document::ContentHash,
-    result: Result<Value, String>,
-    /// A picked midpoint's coordinates, shown beside its edge's length.
-    point: Option<Result<Value, String>>,
-}
+use soliddraft_kernel_api::PairQuantity;
+use soliddraft_model::tracked::Source;
 
 /// Failing checks use the application's error colour.
 pub fn row_color(state: &str) -> egui::Color32 {
@@ -86,44 +22,26 @@ fn number(value: &Value, unit: &Value) -> String {
     }
 }
 
-const QUANTITIES: [(PairQuantity, &str); 3] = [
-    (PairQuantity::MinimumDistance, "Minimum distance"),
-    (PairQuantity::PointDistance, "Midpoint distance"),
-    (PairQuantity::DirectionAngle, "Direction angle"),
-];
-
-/// The request the current picks make, after following a selection made elsewhere.
-fn request(state: &mut AppState) -> Option<Request> {
-    let selection = state.doc.selection;
-    let m = &mut state.measure;
-    if selection != m.seen {
-        m.seen = selection;
-        match selection {
-            Some(s @ (Selection::Edge(_) | Selection::Face(_))) => {
-                if !m.picks.iter().any(|p| p.selection == s) {
-                    m.picks = vec![Pick { selection: s, midpoint: false }];
-                }
-            }
-            _ => m.picks.clear(),
-        }
-    }
-    match m.picks[..] {
-        [a, b] => Some(Request::Pair(a.selection, b.selection, m.quantity)),
-        [a] if a.midpoint => Some(Request::Midpoint(a.selection)),
-        [a] => Some(Request::Single(a.selection)),
+/// What the picks ask for as a tracked row. Tracking needs a name that finds the source
+/// again after a rebuild; measuring does not.
+fn request(state: &AppState) -> Result<Source, String> {
+    let part = |pick: &Pick| match pick {
+        Pick::Part { selection, midpoint, .. } => Some((*selection, *midpoint)),
         _ => None,
-    }
-}
-
-fn prove(state: &AppState, request: Request) -> Result<Value, String> {
+    };
     let doc = &state.doc;
-    match request {
-        Request::Single(s) | Request::Midpoint(s) => super::measure(doc, s),
-        Request::Pair(a, b, q) => super::pair(doc, a, b, q).and_then(|source| super::measure_pair(doc, &source)),
+    match &state.measure.picks.iter().filter_map(part).collect::<Vec<_>>()[..] {
+        [(s @ (Selection::Edge(_) | Selection::Face(_)), _)] => super::source(doc, *s),
+        [(a, true), (b, true)] => super::pair(doc, *a, *b, PairQuantity::PointDistance),
+        [(a, false), (b, false)] => {
+            let angle = state.measure.track_angle;
+            super::pair(doc, *a, *b, if angle { PairQuantity::DirectionAngle } else { PairQuantity::MinimumDistance })
+        }
+        _ => Err("Track this takes faces and edges, or two midpoints".into()),
     }
 }
 
-fn track(state: &mut AppState, request: Request) {
+fn track(state: &mut AppState) {
     let name = if state.measure.name.trim().is_empty() {
         let mut n = 1;
         let values = super::values(&state.doc);
@@ -134,89 +52,53 @@ fn track(state: &mut AppState, request: Request) {
     } else {
         state.measure.name.trim().into()
     };
-    let source = match request {
-        Request::Single(s) | Request::Midpoint(s) => super::source(&state.doc, s),
-        Request::Pair(a, b, q) => super::pair(&state.doc, a, b, q),
-    };
     let check = (!state.measure.check.trim().is_empty()).then(|| state.measure.check.trim().into());
-    let result = source.and_then(|source| state.doc.apply(Command::Track { name, source, check }));
+    let result = request(state).and_then(|source| state.doc.apply(Command::Track { name, source, check }));
     state.measure.error = result.err();
 }
 
-/// How sure a measurement is, in the word every other readout uses for an estimate.
+/// What follows a number that is an estimate, in the word every other readout uses.
 fn certainty_words(certainty: &Value) -> &str {
-    match certainty.as_str().unwrap_or("") {
-        "approximate" => "estimate",
-        certainty => certainty,
-    }
+    if certainty == "approximate" { "estimate" } else { "" }
 }
 
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     if state.measure.open {
         theme::section_label(ui, "Measure");
-        if let Some(request) = request(state) {
-            let geometry = state.doc.model().geometry_hash();
-            if state.measure.cached.as_ref().is_none_or(|c| c.request != request || c.geometry != geometry)
-                || state.doc.proof_pending()
-            {
-                let result = prove(state, request);
-                let point = match request {
-                    Request::Midpoint(s) => Some(super::midpoint(&state.doc, s)),
-                    _ => None,
-                };
-                state.measure.cached = Some(Cached { request, geometry, result, point });
-            }
-            if let Request::Pair(..) = request {
-                for (i, pick) in state.measure.picks.clone().into_iter().enumerate() {
-                    let title = state.doc.describe(pick.selection).map(|d| d.title).unwrap_or_default();
-                    let point = if pick.midpoint { " midpoint" } else { "" };
-                    ui.label(format!("{}: {title}{point}", if i == 0 { "From" } else { "To" }));
+        let titles: Vec<_> = state.measure.things().map(|(thing, _)| thing.title.clone()).collect();
+        if let [from, to] = &titles[..] {
+            ui.label(format!("From: {from}"));
+            ui.label(format!("To: {to}"));
+        }
+        match state.measure.answer.clone() {
+            Some(Ok(answer)) => {
+                let along = answer.along.iter().filter(|_| state.measure.shows_along());
+                for line in answer.lines.iter().chain(along) {
+                    ui.label(format!("{}: {}", line.label, line.value));
                 }
-                ui.horizontal_wrapped(|ui| {
-                    for (q, label) in QUANTITIES {
-                        ui.selectable_value(&mut state.measure.quantity, q, label);
-                    }
-                });
-            }
-            match state.measure.cached.as_ref().and_then(|c| c.point.as_ref()) {
-                Some(Ok(point)) => {
-                    let c = |i: usize| point["coordinates"][i]["value"].as_f64().unwrap_or(f64::NAN);
-                    let how = if (0..3).all(|i| point["coordinates"][i]["certainty"] == "exact") {
-                        "exact"
-                    } else if (0..3).any(|i| point["coordinates"][i]["certainty"] == "approximate") {
-                        "approximate"
-                    } else {
-                        "bounded"
-                    };
-                    ui.label(format!("Midpoint {}, {how}", super::hover::format([c(0), c(1), c(2)])));
+                if let Some(note) = &answer.note {
+                    ui.label(egui::RichText::new(note).color(theme::muted()));
                 }
-                Some(Err(error)) => {
-                    ui.colored_label(theme::error(), crate::geometry_message::for_user(error));
+                if answer.lines.iter().any(|line| line.label == "Angle") {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut state.measure.track_angle, false, "Track the distance");
+                        ui.selectable_value(&mut state.measure.track_angle, true, "Track the angle");
+                    });
                 }
-                None => {}
-            }
-            match state.measure.cached.as_ref().map(|c| &c.result) {
-                Some(Ok(value)) => {
-                    ui.label(number(&value["value"], &value["unit"]));
-                    ui.label(certainty_words(&value["certainty"]));
-                    ui.add(egui::TextEdit::singleline(&mut state.measure.name).hint_text("Value name")).widget_info(
-                        || egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Tracked value name"),
-                    );
-                    ui.add(
-                        egui::TextEdit::singleline(&mut state.measure.check).hint_text("Optional check, e.g. < 12 mm"),
-                    )
+                ui.add(egui::TextEdit::singleline(&mut state.measure.name).hint_text("Value name"))
+                    .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Tracked value name"));
+                ui.add(egui::TextEdit::singleline(&mut state.measure.check).hint_text("Optional check, e.g. < 12 mm"))
                     .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Measurement check"));
-                    if ui.button("Track this").clicked() {
-                        track(state, request);
-                    }
+                if ui.button("Track this").clicked() {
+                    track(state);
                 }
-                Some(Err(error)) => {
-                    ui.colored_label(theme::error(), crate::geometry_message::for_user(error));
-                }
-                None => {}
             }
-        } else {
-            ui.label("Pick an edge or a face to measure, or a second one for a distance or angle.");
+            Some(Err(why)) => {
+                ui.colored_label(theme::error(), why);
+            }
+            None => {
+                ui.label(state.measure.bar());
+            }
         }
         if let Some(error) = &state.measure.error {
             ui.colored_label(theme::error(), crate::geometry_message::for_user(error));
@@ -234,7 +116,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         if tracked["state"] == "stale" {
             ui.label(format!("Stale: {}", tracked["reason"].as_str().unwrap_or("the part is still building")));
         } else {
-            ui.label(certainty_words(&tracked["certainty"]));
+            let words = certainty_words(&tracked["certainty"]);
+            if !words.is_empty() {
+                ui.label(words);
+            }
         }
         if !check.is_empty() {
             ui.colored_label(row_color(check), format!("Check: {check}"));

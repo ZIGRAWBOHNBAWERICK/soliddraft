@@ -113,6 +113,21 @@ impl DrawingSession {
         self.doc.drawing.model.id == Some(part) || self.model_target().and_then(Target::id) == Some(part)
     }
 
+    /// The edge of the open part that a view's curve draws, when the view shows the part as
+    /// it is now.
+    pub fn edge_on_part(
+        &self,
+        doc: &crate::document::Document,
+        view: soliddraft_drawing::ViewId,
+        curve: usize,
+    ) -> Option<soliddraft_kernel_api::EdgeId> {
+        let geometry = &self.doc.drawing.view(view)?.geometry;
+        let current = self.model_is(doc.model().id()) && geometry.source_digest == super::part::digest(doc).as_str();
+        let source = &geometry.curves.get(curve)?.source;
+        let edge = source.kernel_hint.filter(|_| current && source.kind == soliddraft_drawing::EntityKind::Edge)?;
+        Some(soliddraft_kernel_api::EdgeId::from_raw(edge))
+    }
+
     /// The missing reference's problem and candidates, when it is missing.
     pub fn missing(&self) -> Option<&Missing> {
         match self.link.as_ref().map(|l| &l.resolution) {

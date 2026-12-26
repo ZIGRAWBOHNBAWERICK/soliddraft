@@ -404,7 +404,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     }
 
     // Hover: the tools that pick model entities see curves only.
-    let curves_only = s.tool != DrawingTool::Select && !s.tool.is_derived();
+    let measuring = state.measure.open;
+    let curves_only = measuring || s.tool != DrawingTool::Select && !s.tool.is_derived();
     let hit = hover_pos.filter(|_| !panning).and_then(|p| hit_test(&sheet2, s.sheet(), &list, p, curves_only));
     s.hover = hit.map(|h| h.owner);
     s.hover_label = hit.and_then(|h| hover_label(s, h.owner));
@@ -495,6 +496,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         s.set_tool(DrawingTool::Select);
     }
     match s.tool.clone() {
+        // Measure takes the clicks while it is open.
+        DrawingTool::Select if measuring => {}
         DrawingTool::Select => {
             select_tool(s, &resp, hit, pointer, &mut push);
         }
@@ -638,6 +641,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
 
     for a in actions {
         state.push(a);
+    }
+    if measuring {
+        let line = hit.and_then(|h| match h.owner {
+            Owner::Curve(view, index) => Some((view, index, h.end)),
+            _ => None,
+        });
+        crate::measure::sheet::frame(ui, state, rect, line, hover_pos.filter(|_| clicked));
     }
 }
 

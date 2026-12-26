@@ -1432,7 +1432,7 @@ impl DisplayUnit {
 
 pub struct AppState {
     pub doc: Document,
-    pub measure: crate::measure::panel::State,
+    pub measure: crate::measure::State,
     pub pmi: crate::pmi::panel::State,
     pub part_check: Option<crate::part_check::Inspection>,
     pub print_check: Option<crate::print_check::Dialog>,

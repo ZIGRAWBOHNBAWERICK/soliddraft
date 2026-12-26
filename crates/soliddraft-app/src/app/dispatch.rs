@@ -567,7 +567,12 @@ impl SolidDraftApp {
             },
             AppAction::Dimension(action) => self.state.dimension(action),
             AppAction::Select(sel) => self.select(ctx, sel),
-            AppAction::MeasureEntity => self.state.measure.open = !self.state.measure.open,
+            AppAction::MeasureEntity => {
+                self.state.measure.toggle();
+                if let Some(drawing) = self.state.drawing.session.as_mut().filter(|_| self.state.measure.open) {
+                    drawing.set_tool(crate::drawing::DrawingTool::Select);
+                }
+            }
             AppAction::ShowManufacturingInformation => {
                 self.state.show_pane(crate::panels::Pane::Pmi);
                 self.state.pmi.open = crate::pmi::panel::pane_open(&self.state);

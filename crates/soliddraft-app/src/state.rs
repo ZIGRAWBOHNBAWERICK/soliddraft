@@ -1377,6 +1377,8 @@ impl SketchSession {
 pub enum NoteKind {
     Info,
     Ok,
+    /// Done, with something the user should look at.
+    Warn,
     Error,
 }
 
@@ -1459,6 +1461,8 @@ pub struct AppState {
     pub doc: Document,
     pub measure: crate::measure::panel::State,
     pub pmi: crate::pmi::panel::State,
+    /// The document the tools' picks were made in; see [`crate::picks`].
+    pub(crate) picked_in: Option<soliddraft_document::DocumentId>,
     pub part_check: Option<crate::part_check::Inspection>,
     pub draft_check: crate::plastic::check::Panel,
     pub print_check: Option<crate::print_check::Dialog>,
@@ -1750,6 +1754,7 @@ impl AppState {
             doc,
             measure: Default::default(),
             pmi: Default::default(),
+            picked_in: None,
             part_check: None,
             draft_check: Default::default(),
             print_check: None,

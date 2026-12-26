@@ -1,6 +1,6 @@
 //! Read-only queries between two placed solids owned by one kernel.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{BodyId, FaceId, Measurement};
 
@@ -16,7 +16,7 @@ pub struct PlacedBody {
 }
 
 /// One refused quantity, with a stable diagnostic code and a user-facing reason.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BodyQueryRefusal {
     /// The refused quantity.
     pub query: String,

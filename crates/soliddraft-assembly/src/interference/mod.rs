@@ -9,6 +9,7 @@
 
 #[cfg(test)]
 mod agreement;
+pub(crate) mod beside;
 mod certified;
 mod clashes;
 mod depth;
@@ -17,11 +18,13 @@ mod holes;
 pub(crate) mod motion;
 mod sweep;
 
+pub use beside::{AssemblyCheck, AssemblyChecked};
 pub use clashes::{MotionClash, MotionClashes};
 pub use depth::CLASH_MM;
 pub use holes::{HoleAlignmentReport, HoleAlignmentRequest, HoleAxis, HoleOutcome, HolePair};
 pub(crate) mod geometry;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -53,7 +56,7 @@ pub const CHORD_RANGE_MM: (f64, f64) = (0.001, 1.0);
 const FACE_PAIRS: usize = 8;
 
 /// Which part occurrences a check compares, pair by pair.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum CheckScope {
     /// Every part in the assembly.
     Assembly,
@@ -62,7 +65,7 @@ pub enum CheckScope {
 }
 
 /// What to check.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CheckRequest {
     /// Which parts.
     pub scope: CheckScope,
@@ -125,7 +128,7 @@ impl CheckCode {
 }
 
 /// A refused check. Nothing was compared.
-#[derive(Clone, Debug, PartialEq, Serialize, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, thiserror::Error)]
 #[error("{message}")]
 pub struct CheckRefusal {
     /// Why, as a code.
@@ -142,7 +145,7 @@ impl CheckRefusal {
 }
 
 /// What a pair of parts was proven to be.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     /// Proven apart.
@@ -168,7 +171,7 @@ impl Outcome {
 }
 
 /// What a clearance check proved of a pair.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClearanceOutcome {
     /// Proven farther apart than the clearance.
@@ -202,7 +205,7 @@ pub struct DistanceBounds {
 }
 
 /// Two faces whose meshes come nearest, by label.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FacePair {
     /// A face of the first part.
     pub a: String,
@@ -211,7 +214,7 @@ pub struct FacePair {
 }
 
 /// Exact touching, from a mate: two opposed faces on one proven plane, sharing a point.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Contact {
     /// The mate that holds the faces on one plane.
     pub mate: String,
@@ -224,7 +227,7 @@ pub struct Contact {
 }
 
 /// Source faces with exact shared area patches, without assuming one-to-one pairing.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ExactContactFaces {
     /// Labels of the first part's source faces.
     pub a: Vec<String>,
@@ -233,7 +236,7 @@ pub struct ExactContactFaces {
 }
 
 /// One pair of parts.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PairResult {
     /// The first part's occurrence.
     pub a: OccurrencePath,
@@ -256,7 +259,7 @@ pub struct PairResult {
     /// The faces whose meshes come nearest, nearest first.
     pub faces: Vec<FacePair>,
     /// Faces that exactly touch, from exact mates.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contact: Vec<Contact>,
     /// How deep parts that interfere are into each other, in millimetres: the width of the largest
     /// ball that fits in what they share, at least and at most.
@@ -269,14 +272,14 @@ pub struct PairResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contact_faces: Option<ExactContactFaces>,
     /// Quantities the exact check refused, with plain reasons.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exact_refused: Vec<BodyQueryRefusal>,
     /// What was proven, in a sentence.
     pub why: String,
 }
 
 /// A part a check used, and the revision it was proven on.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CheckedPart {
     /// The occurrence.
     pub path: OccurrencePath,
@@ -316,13 +319,39 @@ pub fn left_out(skipped: &[SkippedPart]) -> String {
     counts.into_iter().flatten().collect::<Vec<_>>().join(" and ")
 }
 
+/// How far a check is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckProgress {
+    /// What it is doing.
+    pub stage: CheckStage,
+    /// How many parts or pairs it is done with.
+    pub done: usize,
+    /// How many there are.
+    pub of: usize,
+}
+
+/// What a check does first and last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckStage {
+    /// Parts are read at their pinned revisions.
+    Reading,
+    /// Pairs of parts are compared.
+    Comparing,
+}
+
+/// Ends a check nobody waits for any more.
+fn stop_when_told() -> Result<(), CheckRefusal> {
+    if crate::timeline::interrupted() { Err(invalid("the check was stopped")) } else { Ok(()) }
+}
+
 /// What a check proved. Changes nothing in the assembly.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CheckReport {
     /// `interference` or `clearance`.
-    pub kind: &'static str,
+    pub kind: Cow<'static, str>,
     /// How it was proven: `exact_and_certified_mesh`.
-    pub tier: &'static str,
+    pub tier: Cow<'static, str>,
     /// The clearance verified, for a clearance check.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clearance_mm: Option<f64>,
@@ -360,7 +389,7 @@ pub struct CheckReport {
     /// interfering pairs first.
     pub results: Vec<PairResult>,
     /// Legacy report-wide refusals. Exact refusals are attached to each pair.
-    pub refused: Vec<&'static str>,
+    pub refused: Vec<String>,
 }
 
 /// A part's certified mesh in its own frame, with its faces.
@@ -437,6 +466,15 @@ impl AssemblyDocument {
     /// every pair of parts in scope. Refines certified meshes with exact queries on
     /// solids rebuilt at their pinned revisions and changes nothing.
     pub fn check_interference(&mut self, request: &CheckRequest) -> Result<CheckReport, CheckRefusal> {
+        self.check_interference_told(request, &|_| {})
+    }
+
+    /// The same, saying how far it is. It ends early once the thread's [`Interrupt`] is stopped.
+    pub(crate) fn check_interference_told(
+        &mut self,
+        request: &CheckRequest,
+        tell: &dyn Fn(CheckProgress),
+    ) -> Result<CheckReport, CheckRefusal> {
         // Checks read the assembled positions, never the exploded view.
         self.collapse();
         let (lo, hi) = CHORD_RANGE_MM;
@@ -462,7 +500,10 @@ impl AssemblyDocument {
         // the check is not complete; it is listed as it stands, by path and cause.
         let mut skipped = unread;
         let mut solids = Vec::new();
-        for entry in entries {
+        let of = entries.len();
+        for (done, entry) in entries.into_iter().enumerate() {
+            stop_when_told()?;
+            tell(CheckProgress { stage: CheckStage::Reading, done, of });
             match self.placed(&entry, request.chord) {
                 Ok(placed) => {
                     parts.push(CheckedPart {
@@ -487,10 +528,16 @@ impl AssemblyDocument {
         // A pair that is clear, and by the clearance asked for, is counted and not listed, so
         // how far apart it is need not be measured.
         let meshes: Vec<Option<&Solid>> = solids.iter().map(|(_, p)| p.mesh.as_ref().map(|(s, _)| s)).collect();
+        let of = solids.len() * solids.len().saturating_sub(1) / 2;
+        tell(CheckProgress { stage: CheckStage::Comparing, done: 0, of });
         let settled = clear_pairs(&meshes, request.clearance, self.options.loads_here());
         for i in 0..solids.len() {
             for j in i + 1..solids.len() {
+                stop_when_told()?;
                 pairs += 1;
+                if !settled[i][j - i - 1] {
+                    tell(CheckProgress { stage: CheckStage::Comparing, done: pairs - 1, of });
+                }
                 let (a, b) = (&solids[i], &solids[j]);
                 let mesh_pair = a.1.mesh.as_ref().zip(b.1.mesh.as_ref());
                 if settled[i][j - i - 1] {
@@ -577,6 +624,7 @@ impl AssemblyDocument {
                 }
             }
         }
+        stop_when_told()?;
         let rank = |r: &PairResult| match (r.clearance, r.outcome) {
             (_, Outcome::Interferes) => 0,
             (Some(ClearanceOutcome::Below), _) => 1,
@@ -585,8 +633,8 @@ impl AssemblyDocument {
         results.sort_by(|p, q| rank(p).cmp(&rank(q)).then(p.a.cmp(&q.a)).then(p.b.cmp(&q.b)));
         let clearance = request.clearance.is_some();
         Ok(CheckReport {
-            kind: if clearance { "clearance" } else { "interference" },
-            tier: "exact_and_certified_mesh",
+            kind: if clearance { "clearance" } else { "interference" }.into(),
+            tier: "exact_and_certified_mesh".into(),
             clearance_mm: request.clearance,
             chord_mm: request.chord,
             rounding_mm: solids
@@ -993,6 +1041,7 @@ fn clear_pairs(solids: &[Option<&Solid>], clearance: Option<f64>, here: bool) ->
         return (0..solids.len()).map(row).collect();
     }
     let next = AtomicUsize::new(0);
+    let wanted = soliddraft_kernel_api::Interrupt::current();
     let work = || {
         let mut done = Vec::new();
         loop {
@@ -1000,7 +1049,9 @@ fn clear_pairs(solids: &[Option<&Solid>], clearance: Option<f64>, here: bool) ->
             if i >= solids.len() {
                 return done;
             }
-            done.push((i, row(i)));
+            // A stopped check is not answered, so what it says of the rest does not matter.
+            let stopped = wanted.as_ref().is_some_and(|wanted| wanted.stopped());
+            done.push((i, if stopped { vec![false; solids.len() - i - 1] } else { row(i) }));
         }
     };
     let mut rows: Vec<(usize, Vec<bool>)> = std::thread::scope(|scope| {

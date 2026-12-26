@@ -374,6 +374,8 @@ pub struct AssemblyDocument {
     pub(crate) motion_report: Option<crate::interference::motion::MotionReport>,
     /// The search for the motion's clashes under way.
     pub(crate) clash_check: Option<crate::interference::motion::ClashCheck>,
+    /// A check of the parts where they stand, under way.
+    pub(crate) static_check: Option<crate::interference::beside::StaticCheck>,
     /// The timeline's motion being solved beside the window.
     pub(crate) solving: Option<crate::timeline::beside::Solving>,
     /// What runs motion checks, when not a thread of their own.
@@ -555,6 +557,7 @@ impl AssemblyDocument {
             motion: None,
             motion_report: None,
             clash_check: None,
+            static_check: None,
             solving: None,
             motion_host: None,
             undo: Vec::new(),

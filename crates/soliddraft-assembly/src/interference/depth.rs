@@ -817,7 +817,7 @@ fn drawn_in(shapes: &[Shape], boxes: Vec<Bounds>, share: f64, left: &mut usize) 
     let mut boxes = VecDeque::from(boxes);
     let mut open = Vec::new();
     'boxes: while let Some(mut cell) = boxes.pop_front() {
-        if *left == 0 {
+        if *left == 0 || (left.is_multiple_of(256) && crate::timeline::interrupted()) {
             boxes.push_front(cell);
             break;
         }
@@ -955,7 +955,7 @@ pub(super) fn widest(a: &Solid, b: &Solid, most: f64) -> DistanceBounds {
         }
     }
     // Where it could not tell, a little more is shown not to fit.
-    while over < none && left > 0 {
+    while over < none && left > 0 && !crate::timeline::interrupted() {
         over = (over * CLOSE * CLOSE).min(none);
         match drawn_in(&shapes, untold, over, &mut left) {
             Look::Clear => {

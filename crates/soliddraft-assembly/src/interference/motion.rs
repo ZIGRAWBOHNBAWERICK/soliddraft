@@ -2,7 +2,9 @@
 //!
 //! Both are one search ([`super::sweep`]) over a course the mates solve. Each runs on a copy of
 //! the document: on a thread of its own, or where a [`MotionHost`] runs it, which is how the
-//! browser does it on its worker. Only places the search has passed reach the live document.
+//! browser does it on its worker. Only places the search has passed reach the live document. The
+//! checks of parts that stand still run the same way ([`super::beside`]).
+use super::beside::{AssemblyCheck, AssemblyChecked};
 use super::depth::Level;
 use super::sweep::{Course, Found, Gap, Map, Part, Sample, Stretch, Through, Watch, into, search};
 use super::*;
@@ -80,6 +82,8 @@ pub(crate) enum Task {
     Clashes,
     /// The timeline's motion from frame `first` on. `from` is the one before it.
     Play { first: usize, from: Option<Box<Frame>> },
+    /// The parts where they stand.
+    Static(AssemblyCheck),
 }
 
 impl MotionTask {
@@ -89,6 +93,7 @@ impl MotionTask {
             Task::Drag { .. } => "guarded_drag",
             Task::Clashes => "motion_clashes",
             Task::Play { .. } => "motion_play",
+            Task::Static(_) => "static_check",
         }
     }
 }
@@ -116,6 +121,9 @@ pub(crate) enum Answer {
     Played {
         stopped: Option<Box<MateRefusal>>,
     },
+    /// How far a static check is. More is to come.
+    Checking(CheckProgress),
+    Checked(Box<AssemblyChecked>),
 }
 
 /// Runs motion checks where the document has no thread to run them on.
@@ -146,7 +154,7 @@ impl Job {
     /// What it tells next, once it is there: the answer, or how far it has come before that.
     /// `meshes` takes the certified meshes made for it.
     pub(crate) fn take(&self, meshes: &mut Certified) -> Option<Result<MotionAnswer, String>> {
-        const ENDED: &str = "the motion check ended without a result";
+        const ENDED: &str = "the check ended without a result";
         if let Some(hosted) = &self.hosted {
             return match hosted.try_recv() {
                 Ok(answer) => Some(answer),
@@ -316,10 +324,12 @@ impl AssemblyDocument {
             return Ok(Job { reply, hosted: Some(hosted), wanted });
         }
         if cfg!(target_arch = "wasm32") {
-            return Err("Motion checks need a browser that allows workers.".into());
+            return Err("Checking parts needs a browser that allows workers.".into());
         }
         let mut copy = self.drag_snapshot();
         copy.cancel_drag();
+        // What is rebuilt already is not rebuilt for the check.
+        copy.proofs = self.proofs.clone();
         let stop = wanted.clone();
         let work = move || {
             let tell = |answer| {
@@ -384,6 +394,10 @@ impl AssemblyDocument {
         tell: &dyn Fn(MotionAnswer),
     ) -> Result<MotionAnswer, String> {
         match &task.0 {
+            Task::Static(check) => {
+                let found = self.check_told(check, &|progress| tell(MotionAnswer(Answer::Checking(progress))));
+                Ok(MotionAnswer(Answer::Checked(Box::new(found))))
+            }
             Task::Clashes => {
                 let found = self.clashes_told(&|time| tell(MotionAnswer(Answer::Reached(time))));
                 found.map(|found| MotionAnswer(Answer::Clashes(found))).map_err(|e| e.message)

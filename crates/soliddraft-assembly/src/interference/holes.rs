@@ -1,12 +1,16 @@
 //! Static alignment of bore axes read from pinned native cylinder definitions.
 
-use super::{CheckCode, CheckRefusal, CheckRequest, CheckScope, SkippedPart, from_mate, invalid};
+use super::{
+    CheckCode, CheckProgress, CheckRefusal, CheckRequest, CheckScope, CheckStage, SkippedPart, from_mate, invalid,
+    stop_when_told,
+};
 use crate::AssemblyDocument;
 use crate::mates::{bodies::Scope, solver};
 use crate::{OccurrencePath, Placement};
 use num_rational::BigRational;
 use num_traits::Zero;
-use serde::Serialize;
+use std::borrow::Cow;
+use serde::{Deserialize, Serialize};
 use soliddraft_document::{ContentHash, DocKind, DocRef};
 use soliddraft_kernel_api::{ExactAxis, ExactSupport, SupportEntity, SurfaceKind};
 
@@ -14,7 +18,7 @@ use soliddraft_kernel_api::{ExactAxis, ExactSupport, SupportEntity, SurfaceKind}
 pub const MAX_HOLE_AXES: usize = 4096;
 
 /// Which parts to inspect and how far apart parallel hole axes may be to be listed.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HoleAlignmentRequest {
     /// Whole assembly or selected occurrences, including their descendants.
     pub scope: CheckScope,
@@ -31,7 +35,7 @@ impl Default for HoleAlignmentRequest {
 }
 
 /// One distinct internal cylindrical axis, at the revision the assembly pins.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HoleAxis {
     /// Part occurrence.
     pub path: OccurrencePath,
@@ -48,7 +52,7 @@ pub struct HoleAxis {
 }
 
 /// Whether two parallel bore axes lie on one line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HoleOutcome {
     /// The axes lie on exactly the same line.
@@ -58,7 +62,7 @@ pub enum HoleOutcome {
 }
 
 /// A pair of bore axes from different parts, within the requested deviation.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HolePair {
     /// Index of the first axis in the report's `holes` list.
     pub a: usize,
@@ -73,12 +77,12 @@ pub struct HolePair {
 }
 
 /// Read-only Hole Alignment results. This tests infinite axes, not hole diameter or fit.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HoleAlignmentReport {
     /// `hole_alignment`.
-    pub kind: &'static str,
+    pub kind: Cow<'static, str>,
     /// `exact_axes`, independent of the certified-mesh contact tier.
-    pub tier: &'static str,
+    pub tier: Cow<'static, str>,
     /// Requested maximum lateral deviation in millimetres.
     pub max_deviation_mm: f64,
     /// Number of parts whose cylinders were inspected, including parts with no holes.
@@ -149,6 +153,17 @@ impl AssemblyDocument {
         &mut self,
         request: &HoleAlignmentRequest,
     ) -> Result<HoleAlignmentReport, CheckRefusal> {
+        self.check_hole_alignment_told(request, &|_| {})
+    }
+
+    /// The same, saying how far it is. It ends early once the thread's [`Interrupt`] is stopped.
+    ///
+    /// [`Interrupt`]: soliddraft_kernel_api::Interrupt
+    pub(crate) fn check_hole_alignment_told(
+        &mut self,
+        request: &HoleAlignmentRequest,
+        tell: &dyn Fn(CheckProgress),
+    ) -> Result<HoleAlignmentReport, CheckRefusal> {
         let limit = solver::exact(request.max_deviation_mm)
             .filter(|v| *v >= BigRational::zero())
             .ok_or_else(|| invalid("a maximum hole deviation is a finite length of zero or more"))?;
@@ -164,7 +179,10 @@ impl AssemblyDocument {
         }
         let mut axes = Vec::new();
         let mut parts = 0;
-        for entry in entries {
+        let of = entries.len();
+        for (done, entry) in entries.into_iter().enumerate() {
+            stop_when_told()?;
+            tell(CheckProgress { stage: CheckStage::Reading, done, of });
             let source = (|| {
                 if self.store.get(self.table.definition(entry.row)).kind == DocKind::Mesh {
                     return Err((
@@ -195,8 +213,8 @@ impl AssemblyDocument {
             }
         }
         let mut report = HoleAlignmentReport {
-            kind: "hole_alignment",
-            tier: "exact_axes",
+            kind: "hole_alignment".into(),
+            tier: "exact_axes".into(),
             max_deviation_mm: request.max_deviation_mm,
             parts,
             holes: axes.iter().map(|a| a.info.clone()).collect(),

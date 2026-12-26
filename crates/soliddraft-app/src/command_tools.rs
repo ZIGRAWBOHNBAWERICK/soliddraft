@@ -4882,6 +4882,7 @@ fn params_json(doc: &Document, kind: &FeatureKind) -> Value {
             json!({"source":s.source.name,"sha256":s.source.sha256,"reference":true,"fitted":s.fit.is_some()})
         }
         FeatureKind::DirectFace(d) => json!({"type": "direct_face", "face": d.face, "edit": d.edit}),
+        FeatureKind::Form(f) => json!({"type": "form", "cage": f.cage}),
         FeatureKind::ImportStep(i) => {
             let mut value = json!({
             "type": match i.format { soliddraft_kernel_api::ImportFormat::Step => "import_step", soliddraft_kernel_api::ImportFormat::Iges => "import_iges", soliddraft_kernel_api::ImportFormat::Mesh => "import_mesh" }, "source_name": i.source_name, "sha256": i.sha256,

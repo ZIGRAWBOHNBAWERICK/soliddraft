@@ -1089,6 +1089,7 @@ pub(crate) fn feature_icon(kind: &FeatureKind) -> Icon {
         FeatureKind::Shape(edit) => crate::feature_forms::shape_icon(edit),
         FeatureKind::Offset(_) => Icon::Cad("srf_offset"),
         FeatureKind::ImportStep(_) | FeatureKind::Scan(_) => Icon::Import,
+        FeatureKind::Form(_) => Icon::Cad("loft"),
         FeatureKind::Lattice(_) | FeatureKind::Gyroid(_) => Icon::Cad("lattice"),
     }
 }

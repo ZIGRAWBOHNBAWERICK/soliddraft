@@ -49,6 +49,7 @@ fn feature_icon(kind: &FeatureKind) -> Icon {
         FeatureKind::ImportStep(_) => Icon::Import,
         FeatureKind::Combine { .. } => Icon::Assembly,
         FeatureKind::Scan(_) => Icon::Import,
+        FeatureKind::Form(_) => Icon::Cad("loft"),
     }
 }
 

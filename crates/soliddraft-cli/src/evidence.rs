@@ -407,6 +407,7 @@ fn references(doc: &soliddraft_model::Document) -> Value {
             | FeatureKind::ImportStep(_)
             | FeatureKind::Lattice(_)
             | FeatureKind::Gyroid(_)
+            | FeatureKind::Form(_)
             | FeatureKind::BaseFlange(_) => Vec::new(),
         };
         if refs.is_empty() {

@@ -26,10 +26,10 @@ fn enough(points: &[Vec3]) -> bool {
     false
 }
 
-/// Whether every point lies on the form.
-fn holds(form: Form, points: &[Vec3]) -> bool {
-    let size = 1.0 + form.radius().unwrap_or(0.0);
-    points.iter().all(|p| form.nearest(*p).is_some_and(|on| on.distance(*p) <= ON_FORM * size))
+/// Whether every point lies on the form, or as close as a body of this tolerance states them.
+fn holds(form: Form, points: &[Vec3], tolerance: f64) -> bool {
+    let off = tolerance.max(ON_FORM * (1.0 + form.radius().unwrap_or(0.0)));
+    points.iter().all(|p| form.nearest(*p).is_some_and(|on| on.distance(*p) <= off))
 }
 
 /// The line or circle a run of points lies on.
@@ -37,38 +37,58 @@ fn curve_through(points: &[Vec3]) -> Option<Form> {
     let (first, last) = (*points.first()?, *points.last()?);
     if let Some(direction) = (last - first).normalized() {
         let line = Form::Line { point: first, direction };
-        if holds(line, points) {
+        if holds(line, points, 0.0) {
             return Some(line);
         }
     }
-    let round = (points.len() > 3).then(|| [0, points.len() / 3, points.len() * 2 / 3].map(|i| points[i]))?;
-    circle(round).filter(|form| holds(*form, points))
+    circle(thirds(points)?).filter(|form| holds(*form, points, 0.0))
 }
 
-/// The plane or cylinder a face's sampled corners lie on. A cylinder's axis runs along one of
-/// the face's straight edges, or through the middle of a round one.
-fn surface_through(corners: &[Vec3], edges: &[Form]) -> Option<Form> {
+/// Three points of a run, a third of it apart.
+fn thirds(points: &[Vec3]) -> Option<[Vec3; 3]> {
+    (points.len() > 3).then(|| [0, points.len() / 3, points.len() * 2 / 3].map(|i| points[i]))
+}
+
+/// A circle fitted to an arc of a sixth of a turn or more is off by at most this many times
+/// what its points are.
+const FITTED: f64 = 8.0;
+
+/// The circle a run of points follows within the body's tolerance, where the run turns far
+/// enough to tell its size.
+fn circle_near(points: &[Vec3], tolerance: f64) -> Option<Form> {
+    let form = circle(thirds(points)?)?;
+    let reach = points.iter().map(|p| p.distance(points[0])).fold(0.0, f64::max);
+    (form.radius()? <= reach && holds(form, points, tolerance * FITTED)).then_some(form)
+}
+
+/// The plane or cylinder a face's sampled corners lie on. A cylinder is the one through a
+/// round edge of the face, its corners as close as the body's tolerance states them, or has
+/// its axis along a straight edge.
+fn surface_through(corners: &[Vec3], edges: &[Form], tolerance: f64) -> Option<Form> {
     let first = *corners.first().filter(|_| enough(corners))?;
     let far = |from: &dyn Fn(Vec3) -> f64| corners.iter().copied().max_by(|p, q| from(*p).total_cmp(&from(*q)));
     let second = far(&|p| p.distance(first))?;
     let third = far(&|p| (p - first).cross(second - first).length())?;
     if let Some(normal) = (second - first).cross(third - first).normalized() {
         let plane = Form::Plane { point: first, normal };
-        if holds(plane, corners) {
+        if holds(plane, corners, 0.0) {
             return Some(plane);
         }
     }
-    edges.iter().find_map(|edge| {
-        let axis = match *edge {
-            Form::Line { direction, .. } => direction,
-            Form::Circle { normal, .. } => normal,
-            _ => return None,
-        };
-        let flat = |p: Vec3| p - axis * (p - first).dot(axis);
-        let second = flat(far(&|p| flat(p).distance(first))?);
-        let third = flat(far(&|p| (flat(p) - first).cross(second - first).length())?);
-        let Form::Circle { centre, radius, .. } = circle([first, second, third])? else { return None };
-        Some(Form::Cylinder { point: centre, direction: axis, radius }).filter(|form| holds(*form, corners))
+    let through = edges.iter().find_map(|edge| {
+        let Form::Circle { centre, normal, radius } = *edge else { return None };
+        let round = Form::Cylinder { point: centre, direction: normal, radius };
+        holds(round, corners, tolerance).then_some(round)
+    });
+    through.or_else(|| {
+        edges.iter().find_map(|edge| {
+            let Form::Line { direction: axis, .. } = *edge else { return None };
+            let flat = |p: Vec3| p - axis * (p - first).dot(axis);
+            let second = flat(far(&|p| flat(p).distance(first))?);
+            let third = flat(far(&|p| (flat(p) - first).cross(second - first).length())?);
+            let Form::Circle { centre, radius, .. } = circle([first, second, third])? else { return None };
+            Some(Form::Cylinder { point: centre, direction: axis, radius }).filter(|form| holds(*form, corners, 0.0))
+        })
     })
 }
 
@@ -154,10 +174,17 @@ impl Approximate {
                 let drawn = self.edges(&options)?.into_iter().find(|line| line.edge == edge);
                 let points = drawn.map(|line| line.points).filter(|p| p.len() > 1).ok_or_else(|| undrawn("edge"))?;
                 let known = info.curve == CurveKind::Circle || enough(&points);
-                let form = curve_through(&points).filter(|_| known).unwrap_or(Form::Other);
+                let form = curve_through(&points).filter(|_| known);
+                let near = if form.is_none() { circle_near(&points, self.tolerance()) } else { None };
+                let fitted = near.is_some();
+                let form = form.or(near).unwrap_or(Form::Other);
                 let straight = matches!(form, Form::Line { .. });
                 let ends = [points[0], points[points.len() - 1]];
-                Ok(shape(MeasuredShape::segments(if straight { &ends } else { &points }), straight, form))
+                let mut shape = shape(MeasuredShape::segments(if straight { &ends } else { &points }), straight, form);
+                if fitted {
+                    shape.tolerance *= FITTED;
+                }
+                Ok(shape)
             }
             MeasuredEntity::Face(face) => {
                 let info = topology.face(face).ok_or(KernelError::UnknownFace { body, face })?;
@@ -201,7 +228,7 @@ impl Approximate {
                         let drawn = self.edges(&options)?;
                         let around = drawn.iter().filter(|line| info.edges.contains(&line.edge));
                         let edges: Vec<_> = around.filter_map(|line| curve_through(&line.points)).collect();
-                        surface_through(&corners, &edges)
+                        surface_through(&corners, &edges, self.tolerance())
                     }
                 };
                 Ok(shape(samples, straight, form.unwrap_or(Form::Other)))
@@ -238,17 +265,30 @@ mod tests {
         let ruling = curve_through(&[at(0., 0.), at(0., 9.), at(0., 40.)]).unwrap();
         assert!(matches!(ruling, Form::Line { .. }));
         for edge in [ruling, curve_through(&rim(40.)).unwrap()] {
-            let Some(Form::Cylinder { point, direction, radius }) = surface_through(&corners, &[edge]) else {
+            let Some(Form::Cylinder { point, direction, radius }) = surface_through(&corners, &[edge], 0.0) else {
                 panic!("a cylinder from {edge:?}")
             };
             assert!((radius - 5.0).abs() < 1e-9 && direction.cross(tilt).length() < 1e-9);
             assert!((point - v(4., -3., 7.)).cross(tilt).length() < 1e-9, "{point:?}");
         }
+        // One rim strays as far as the file's tolerance, as a fitted curve does.
+        let stray = |i: usize| if i % 2 == 0 { 2.5e-5 } else { -2.5e-5 };
+        let fitted: Vec<_> =
+            rim(0.).iter().enumerate().map(|(i, p)| *p + (*p - v(4., -3., 7.)) * (stray(i) / 5.0)).collect();
+        let clean = curve_through(&rim(40.)).unwrap();
+        let loose: Vec<_> = fitted.iter().copied().chain(rim(40.)).collect();
+        assert!(surface_through(&loose, &[clean], 0.0).is_none());
+        let found = surface_through(&loose, &[clean], 2.6e-5).and_then(Form::radius);
+        assert!(found.is_some_and(|radius| (radius - 5.0).abs() < 1e-9), "{found:?}");
+        assert!(curve_through(&fitted).is_none());
+        let found = circle_near(&fitted, 2.6e-5).and_then(Form::radius);
+        assert!(found.is_some_and(|radius| (radius - 5.0).abs() < 2.6e-5 * FITTED), "{found:?}");
+        assert!(circle_near(&fitted[..4], 2.6e-5).is_none(), "too short an arc to tell its size");
         let mut dented = corners.clone();
         dented[5] = dented[5] + x * 1e-3;
-        assert!(surface_through(&dented, &[ruling]).is_none());
-        assert!(surface_through(&corners[..4], &[ruling]).is_none(), "four points say too little");
-        assert!(matches!(surface_through(&rim(0.), &[]), Some(Form::Plane { .. })));
+        assert!(surface_through(&dented, &[ruling], 0.0).is_none());
+        assert!(surface_through(&corners[..4], &[ruling], 0.0).is_none(), "four points say too little");
+        assert!(matches!(surface_through(&rim(0.), &[], 0.0), Some(Form::Plane { .. })));
         assert!(curve_through(&[v(0., 0., 0.), v(1., 1., 0.), v(2., 4., 0.), v(3., 9., 0.), v(4., 16., 0.)]).is_none());
     }
 

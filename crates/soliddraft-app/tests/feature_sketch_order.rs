@@ -570,17 +570,19 @@ fn a_feature_started_in_an_open_sketch_takes_it_and_cancel_brings_it_back() {
         };
         let (seen, drawn) = (view(app), app.state().state.sketch.as_ref().unwrap().sketch.clone());
         let features = app.state().state.doc.features.len();
-        for (id, sketch_of) in [
-            ("extrude", (|p| matches!(p, EditorParams::Extrude(p) if p.sketch.is_some())) as fn(&EditorParams) -> bool),
-            ("cut", |p| matches!(p, EditorParams::Cut(_))),
-            ("revolve", |p| matches!(p, EditorParams::Revolve(_))),
-        ] {
+        for id in ["extrude", "cut", "revolve"] {
             let tile = ribbon::reveal_command(app, id);
             assert!(tile.enabled && ribbon::palette_region(app).contains(tile.rect.center()), "{id} has a card");
             ribbon::click_at(app, tile.rect.center());
             app.run_steps(60);
             assert!(!app.state().state.in_sketch(), "{id} closed the sketch");
-            assert!(params(app).is_some_and(|p| sketch_of(&p)), "{id} opened on it: {:?}", params(app));
+            let took = match params(app) {
+                Some(EditorParams::Extrude(p)) => id == "extrude" && p.sketch == Some(sketch),
+                Some(EditorParams::Cut(p)) => id == "cut" && p.sketch == sketch,
+                Some(EditorParams::Revolve(r)) => id == "revolve" && u64::from(r.sketch.0) == sketch,
+                _ => false,
+            };
+            assert!(took, "{id} opened on it: {:?}", params(app));
             case.frame(app, &format!("2-{id}"));
             // Another feature in place of this one still knows the sketch it came from.
             if id == "cut" {

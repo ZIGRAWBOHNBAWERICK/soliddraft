@@ -3789,11 +3789,11 @@ mod tests {
     fn features_built_from_a_sketch_are_offered_while_one_is_open() {
         let history = History::default();
         let sketch = Context { sketch: true, ..Default::default() };
-        let built = all().iter().filter(|c| {
-            c.action
-                .is_some_and(|run| matches!(run(&AppState::new(crate::startup::new_document())), AppAction::Profile(_)))
-        });
-        let ids: Vec<&str> = built.map(|c| c.id).collect();
+        let state = AppState::new(crate::startup::new_document());
+        let from_a_sketch = |c: &CommandSpec| {
+            c.agents == Agents::Verb && c.action.is_some_and(|run| matches!(run(&state), AppAction::Profile(_)))
+        };
+        let ids: Vec<&str> = all().iter().filter(|c| from_a_sketch(c)).map(|c| c.id).collect();
         assert_eq!(ids, ["extrude", "revolve", "sweep", "loft", "cut", "wrap", "base_flange"]);
         for id in ids {
             let command = get(id).unwrap();

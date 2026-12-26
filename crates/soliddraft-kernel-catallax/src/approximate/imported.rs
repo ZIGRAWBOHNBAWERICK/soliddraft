@@ -78,6 +78,7 @@ impl Approximate {
             face_origins,
             samples: crate::MeshCache::new(),
             topology: OnceLock::new(),
+            reading: OnceLock::new(),
             mass: OnceLock::new(),
         })
     }

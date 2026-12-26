@@ -140,4 +140,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
     if !open {
         state.part_check = None;
     }
+    if let Some(update) = update {
+        state.push(update);
+    }
 }

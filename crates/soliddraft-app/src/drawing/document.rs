@@ -203,7 +203,7 @@ impl DrawingDoc {
         } else if view.needs_inclusion_for_redraw() {
             Some(soliddraft_drawing::export::INCLUDE_FOR_REDRAW)
         } else if !view.has_saved_catallax_linework() {
-            Some("Rebuild to redraw the lines saved by an older version")
+            Some("Rebuild to redraw this view")
         } else if !view.accepts_revision(self.seen_digest.as_str())
             || !view.accepts_revision(self.drawing.model.pinned.as_str())
         {

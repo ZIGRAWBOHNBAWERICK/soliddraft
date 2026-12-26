@@ -548,7 +548,10 @@ pub(crate) fn imported_tolerance(opened: &OpenedStep, index: usize) -> f64 {
 
 /// A face or an edge the display mesh has no piece for.
 fn undrawn() -> KernelError {
-    KernelError::cannot("A face of this imported body could not be drawn", "export the file again and import that")
+    KernelError::cannot(
+        "A face or an edge of this imported body could not be drawn",
+        "export the file again and import that",
+    )
 }
 
 fn checked_topology(

@@ -136,7 +136,7 @@ fn pdf_refusal_allows_healthy_svg_before_a_later_legacy_cache_error() {
         error.contains("all.pdf: Top view:") && error.contains("the cutting plane is behind the whole body"),
         "{error}"
     );
-    assert!(error.contains("sheet-3.svg: Legacy view was drawn by an older version"), "{error}");
+    assert!(error.contains("sheet-3.svg: Legacy view must be redrawn first"), "{error}");
     assert!(error.find("all.pdf:").unwrap() < error.find("sheet-3.svg:").unwrap());
     let report: Value = serde_json::from_slice(&out.stdout).unwrap();
     let exports = report["exports"].as_array().unwrap();

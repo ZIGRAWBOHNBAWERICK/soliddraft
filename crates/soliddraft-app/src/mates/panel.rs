@@ -715,9 +715,8 @@ fn add(state: &mut AppState) {
     match refused.map_or_else(|| s.doc.accept_preview(), Err) {
         Ok(()) => {
             report(state, Ok(()), &format!("{name} added"));
-            let d = &mut state.assembly.mate;
-            d.release_picks();
-            d.tried = None;
+            release_picks(state);
+            state.assembly.mate.tried = None;
         }
         Err(r) => {
             let why = words::refused(&r, &name, state.assembly.mate.flips());
@@ -726,17 +725,30 @@ fn add(state: &mut AppState) {
     }
 }
 
+/// Lets go of the picked faces and of the face last clicked, which the next Mate would start with.
+fn release_picks(state: &mut AppState) {
+    state.assembly.mate.release_picks();
+    if let Some(s) = state.assembly.session.as_mut() {
+        s.release_face();
+    }
+}
+
 pub fn apply(state: &mut AppState, action: MateAction) {
     match action {
         MateAction::Toggle => {
             state.assembly.mate.open = !state.assembly.mate.open;
-            state.assembly.mate.release_picks();
+            let clicked = crate::assembly::clicked_face(state);
+            release_picks(state);
             if state.assembly.mate.open {
                 state.assembly.interference.open = false;
                 state.assembly.configure.open = false;
                 // A whole part shown selected would hide which of its faces is picked.
                 if let Some(s) = state.assembly.session.as_mut() {
                     s.select(None);
+                }
+                // A face clicked before Mate is its first pick.
+                if let Some((path, face)) = clicked {
+                    pick(state, path, &face);
                 }
             }
             follow(state);

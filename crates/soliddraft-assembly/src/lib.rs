@@ -92,7 +92,7 @@ pub use file::{AssemblyPackage, CopyReader, FileError, RefCopy, TruthEntries};
 pub use interference::{
     CLASH_MM, CheckCode, CheckRefusal, CheckReport, CheckRequest, CheckScope, CheckedPart, ClearanceOutcome, Contact,
     DistanceBounds, FacePair, HoleAlignmentReport, HoleAlignmentRequest, HoleAxis, HoleOutcome, HolePair, MotionClash,
-    MotionClashes, Outcome, PairResult, SkippedPart,
+    MotionClashes, Outcome, PairResult, SkippedPart, left_out,
 };
 pub use load::{LoadError, LoadEvent, OpenOptions};
 pub use mass::{MassReport, NamedPart, PartMass};

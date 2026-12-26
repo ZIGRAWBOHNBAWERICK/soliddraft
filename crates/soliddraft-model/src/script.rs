@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use soliddraft_document::StatedName;
 use soliddraft_materials::Snapshots;
 
 use crate::carry::{move_bodies, same_bodies};

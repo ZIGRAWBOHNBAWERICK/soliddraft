@@ -330,6 +330,9 @@ impl AppTools<'_> {
         if let Some(result) = crate::assembly_files::tools::run(self.state, name, input) {
             return Some(result);
         }
+        if let Some(result) = crate::renders::tools::run(self.state, name, input) {
+            return Some(result);
+        }
         if let Some(result) = crate::assembly_report::tools::run(self.state, name, input) {
             return Some(result);
         }

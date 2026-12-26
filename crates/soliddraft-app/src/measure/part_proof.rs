@@ -234,7 +234,9 @@ struct Active {
     #[cfg(not(target_arch = "wasm32"))]
     model: std::sync::Arc<model::Document>,
     #[cfg(target_arch = "wasm32")]
-    worker: crate::kernel_worker::ProofWorker,
+    worker: crate::kernel_worker::OwnWorker,
+    #[cfg(target_arch = "wasm32")]
+    part: Vec<u8>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -280,9 +282,9 @@ impl State {
         #[cfg(target_arch = "wasm32")]
         {
             let (_, part) = doc.model().snapshot().encode().map_err(|error| error.to_string())?;
-            let worker = crate::kernel_worker::ProofWorker::new(part, doc.kernel().clone())?;
-            let answer = browser_job(&worker, ctx, true)?;
-            self.active = Some(Active { phase: Phase::Estimating(answer), worker });
+            let worker = crate::kernel_worker::OwnWorker::new(doc.kernel().clone())?;
+            let answer = browser_job(&worker, &part, ctx, true)?;
+            self.active = Some(Active { phase: Phase::Estimating(answer), worker, part });
         }
         Ok(())
     }
@@ -302,7 +304,7 @@ impl State {
             })?
         };
         #[cfg(target_arch = "wasm32")]
-        let answer = browser_job(&active.worker, ctx, false)?;
+        let answer = browser_job(&active.worker, &active.part, ctx, false)?;
         active.phase = Phase::Proving(answer);
         Ok(())
     }
@@ -451,12 +453,14 @@ fn native_job<T: Send + 'static>(
 
 #[cfg(target_arch = "wasm32")]
 fn browser_job<T: serde::de::DeserializeOwned + 'static>(
-    worker: &crate::kernel_worker::ProofWorker,
+    worker: &crate::kernel_worker::OwnWorker,
+    part: &[u8],
     ctx: &egui::Context,
     estimate: bool,
 ) -> Result<Answer<T>, String> {
     let (sent, answer) = mpsc::channel();
-    worker.submit(estimate, ctx, move |value| {
+    let job = crate::kernel_worker::Job::PartProof { estimate };
+    worker.submit(part.to_vec(), &job, ctx, move |value| {
         let _ = sent.send(value.and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string())));
     })?;
     Ok(answer)

@@ -325,8 +325,9 @@ parts were going as well as where they are ([closed loops](mates.md#closed-loops
 loop stays the way round it is and goes smoothly on through a dead centre, every gear and screw
 turns as often as it has to, and the answer depends on the time alone, not on what was asked
 before. A motion that starts on a dead centre has no way it was going, and takes one of the
-ways out, always the same one. The frames solved are kept until the assembly or the keys
-change. The truth, its revision and undo do not change: `show_pose` moves only what is shown,
+ways out, always the same one. The frames solved are kept until the keys or something else
+that moves the parts change: the view, the explode steps, colours, names and what is hidden
+leave them (`moves_alike` in `timeline/beside.rs`). The truth, its revision and undo do not change: `show_pose` moves only what is shown,
 and an edit shows the assembled positions again. Where the mates let the motion go no
 further, any later time is refused with the time it stops.
 
@@ -337,8 +338,37 @@ release build on a desktop PC a crank press of five parts with a geared wheel ta
 frame, so a minute of motion takes 5 seconds. A pair of 1:40 gears whose fast one turns 40
 times a second takes 11 ms a frame, since its steps are as short as the fast gear needs.
 
+`begin_motion` solves it beside the window instead, on a thread or on the browser's worker, and
+`poll_motion` takes the frames as they are found. `cancel_motion` keeps those there are. On the
+201-part assembly of `ci/scenarios/assembly-200.json`, in a release build on a desktop PC, four
+seconds of motion take 2.2 s to solve so. The window's own work for a frame, without drawing it,
+is then 1.3 ms and at most 8 ms, and while it plays 1 ms and at most 2.1 ms
+(`tests/assembly_speed.rs`).
+
+The Motion panel (`crates/soliddraft-app/src/timeline/`) shows the timeline along the bottom of
+the window: a ruler, a row for each driven mate, one for the explode steps, one for the view,
+and the clashes beside them. Each change made in it is one undo step. Playing goes from one
+solved frame to the next, and parts that clash are coloured while the motion plays on. A clash
+is lit when it was at any time since the last picture, so none is missed in a slow window. A
+click on one in the list goes to where it begins, and a playing motion plays on from there.
+From one key of the view to the next the view turns the short way round, whichever edit made
+them neighbours. Only a script or a client can make it turn further.
+
 Frames do not ask how many freedoms the mates leave, since a mechanism passes places, such
 as a dead centre, where that has no answer.
+
+`AssemblyDocument::motion_clashes` lists every clash of the motion: which two parts go into
+each other, the faces that meet first, and the first and last time. The motion plays on
+through a clash. One that begins and ends between two frames is found as well, by the search
+guarded drags use ([how](interference.md#parts-that-move)). It follows what the mates move, not
+the steps of the exploded view. Hidden parts take part, suppressed ones do
+not, and a part that cannot be checked is named in `skipped`. Parts that only touch, as mated
+parts do, do not clash. An overlap 0.05 mm thick is always listed. A thinner one, such as a press fit,
+may not be; the [interference check](interference.md#into-each-other) lists those with their depth. Each
+time says how far off it may
+be in `within`, which is mostly well under a millisecond, and more for parts that come into
+each other slowly or were touching before. Where the mates stop the motion, the clashes up to there are listed with
+the reason in `stops`. `begin_clashes` and `poll_clashes` do the same on a thread of its own.
 
 `assembly_timeline` takes an `action`:
 
@@ -351,6 +381,7 @@ as a dead centre, where that has no answer.
 - `at` with up to 600 `times` answers every part's placement and the camera, with the point it
   stands at in `eye`.
 - `view` with a `time` shows it in the window, from the timeline's camera when it has one.
+- `clashes` lists the motion's clashes.
 - `end_view` shows the assembled positions again and leaves the camera where it is.
 
 The assistant reaches it through `assembly_parts`, whose action `timeline` takes the same

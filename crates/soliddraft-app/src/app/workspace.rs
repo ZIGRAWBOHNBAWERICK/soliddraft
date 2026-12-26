@@ -959,6 +959,8 @@ impl SolidDraftApp {
             crate::tool_palette::panel(root, &mut self.state);
             // Bottom bar (Zoo model: chips, ai, command line, physical analysis, filter, units, status).
             crate::command_line::panel(root, &mut self.state, &status);
+            // The open assembly's timeline, over that bar and as wide as the window.
+            crate::timeline::panel::panel(root, &mut self.state);
             // Slim left toggle rail (Tree, History, Values, Props, PMI + Clear).
             crate::left_bar::panel(root, &mut self.state);
             // The manufacturing form takes the viewport's face picks while its pane shows.

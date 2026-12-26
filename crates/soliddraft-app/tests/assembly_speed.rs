@@ -23,6 +23,7 @@ use soliddraft_app::app::{Automation, SolidDraftApp};
 use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::assembly::{AssemblyAction, AssemblySession};
 use soliddraft_app::state::{AppAction, AppState};
+use soliddraft_app::timeline::TimelineAction;
 use soliddraft_assembly::{OccurrencePath, Placement};
 use soliddraft_assistant::Caller;
 use soliddraft_assistant::tools::call_checked;
@@ -362,6 +363,32 @@ fn thousand(state: &mut AppState, dir: &Path) -> (PathBuf, String) {
     (root, lines.remove(0))
 }
 
+/// Plays four seconds of `mate` through the Motion panel: how long the motion takes to solve beside
+/// the window, the frames drawn meanwhile, and those drawn while it plays.
+fn play(speed: &mut Speed, mate: &str, degrees: [f64; 2]) {
+    let keys = json!([{ "time": 0, "value": degrees[0] }, { "time": 4, "value": degrees[1] }]);
+    tool(speed.state(), "assembly_timeline", json!({ "action": "set", "mate": mate, "keys": keys }));
+    let go = |action| AppAction::Assembly(AssemblyAction::Timeline(action));
+    speed.state().push(go(TimelineAction::Toggle));
+    let (t, mut meanwhile) = (Instant::now(), Vec::new());
+    while meanwhile.is_empty() || !session(&mut speed.h).doc.motion_solved().whole {
+        meanwhile.push(speed.frame());
+        std::thread::sleep(Duration::from_millis(1));
+        assert!(t.elapsed() < Duration::from_secs(600), "the motion is not solved");
+    }
+    speed.note("motion: solved beside the window", vec![t.elapsed().as_secs_f64() * 1e3], Value::Null);
+    speed.note("motion: frame while it is solved", meanwhile, Value::Null);
+    speed.state().push(go(TimelineAction::Play));
+    let mut playing = vec![speed.frame()];
+    while speed.state().assembly.timeline.is_playing() {
+        playing.push(speed.frame());
+    }
+    speed.note("motion: frame while it plays", playing, Value::Null);
+    speed.state().push(go(TimelineAction::Toggle));
+    speed.state().push(AppAction::Assembly(AssemblyAction::Undo));
+    speed.h.run_steps(2);
+}
+
 /// Drags `part` through ten places, as the pointer does, and lets go.
 fn drag(speed: &mut Speed, step: &str, part: &str, place: impl Fn(usize) -> Placement) {
     let path: OccurrencePath = part.parse().unwrap();
@@ -416,6 +443,7 @@ fn assembly_speed() {
     drag(&mut speed, "drag a crank", "9/4", |i| {
         Placement::new(DQuat::from_rotation_z((60.0 + 6.0 * (i + 1) as f64).to_radians()), DVec3::new(0.0, 0.0, 11.0))
     });
+    play(&mut speed, "Drive", [60.0, 420.0]);
     speed.reports(&root);
     speed.open("reopen", &root);
     // Through 15 parts and clear of every hole a mate holds, which a cut may not take away.

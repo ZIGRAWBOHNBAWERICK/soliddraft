@@ -243,6 +243,12 @@ impl AssemblyDocument {
         self.posed = true;
     }
 
+    /// Whether [`Self::show_pose`] has the parts elsewhere than where the assembly places them. An
+    /// edit ends that.
+    pub fn is_posed(&self) -> bool {
+        self.posed
+    }
+
     /// Puts what [`Self::show_pose`] moved back where the truth places it.
     pub fn end_pose(&mut self) {
         if self.posed {

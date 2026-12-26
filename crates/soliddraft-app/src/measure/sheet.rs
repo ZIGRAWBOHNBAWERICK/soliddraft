@@ -1,53 +1,83 @@
-//! Measuring on a drawing: the lines of a view at the model's size. Two lines of one view
-//! read as they are drawn there. Lines of two views read on the part, or on paper when the
-//! part is not open.
+//! Measuring on a drawing. A line of a view stands for an edge of the part, and the part is
+//! what is measured: a view shows an edge only as long as it looks from there. Where the edge
+//! cannot be read, because the part is not open, has moved on, or the line is no edge of it,
+//! the view itself is measured and every number says so.
 
-use super::answer::{self, Answer};
+use super::answer::{Answer, Space};
 use super::session::Pick;
-use super::thing::{self, Stand, Thing};
+use super::thing::{self, Thing};
 use crate::document::Selection;
 use crate::drawing::DrawingSession;
 use crate::state::AppState;
 use egui::{Pos2, Rect};
+use soliddraft_document::DocKind;
 use soliddraft_drawing::measure::{CurveShape, endpoint, shape_of_curve};
 use soliddraft_drawing::{Accuracy, Attach, ViewId, display, project};
-use soliddraft_kernel_api::{EdgeId, Form, MeasuredEntity, MeasuredShape, Point2, Vec3, VertexId};
+use soliddraft_kernel_api::{EdgeId, Form, MeasuredEntity, MeasuredShape, Point2, Trust, Vec3, VertexId};
+use std::sync::Arc;
 
-/// How far a view drawn from a mesh may be from the part, in model millimetres.
-const DRAWN_MM: f64 = 0.01;
 /// How closely a curve of a view is followed, in model millimetres.
 const FOLLOWED_MM: f64 = 1e-4;
+/// How far a point of a view may be from where it belongs, in view millimetres: its
+/// coordinates are kept to four places.
+const PLACED_MM: f64 = 1e-4;
+/// How far a line's end may be from the corner it stands for, in view millimetres.
+const CORNER_MM: f64 = 1e-3;
 
-/// Sheet millimetres of a view's curve, from the model millimetres it is measured in.
-struct Frame {
-    scale: f64,
-    origin: Point2,
+/// What a number read off a view leaves out.
+pub(super) const IN_VIEW: &str = "Read from this view: what runs towards you is left out";
+
+/// Where a view draws a point of the model, in view millimetres.
+fn drawn_at(s: &DrawingSession, view: ViewId, leg: u8, p: Vec3) -> Option<Point2> {
+    let place = s.doc.transforms.get(&view).copied().or(s.doc.drawing.view(view)?.geometry.transform)?;
+    Some(place.point(place.point_on_leg(leg, p)))
 }
 
-fn frame_of(s: &DrawingSession, view: ViewId, paper: bool) -> Option<Frame> {
-    let v = s.doc.drawing.view(view)?;
-    let scale = project::view_scale(&s.doc.drawing, view).ok().filter(|k| *k > 0.0)?;
-    Some(if paper { Frame { scale: 1.0, origin: v.position } } else { Frame { scale, origin: Point2::new(0.0, 0.0) } })
+/// The edge of the open part a line stands for, or the corner its picked end does.
+fn on_part(state: &AppState, view: ViewId, curve: usize, end: Option<Attach>) -> Option<Thing> {
+    let (s, doc) = (state.drawing.session.as_ref()?, &state.doc);
+    let edge = Selection::Edge(s.edge_on_part(doc, view, curve)?);
+    let c = s.doc.drawing.view(view)?.geometry.curves.get(curve)?;
+    let (body, MeasuredEntity::Edge(id)) = thing::entity_of(doc, edge)? else { return None };
+    let topology = doc.kernel().topology(body).ok()?;
+    let corners: Vec<_> = topology.edge(id)?.vertices.iter().filter_map(|v| topology.vertex(*v)).collect();
+    let circles = s.doc.circles.get(&view).map(Vec::as_slice).unwrap_or_default();
+    let shape = shape_of_curve(c, circles);
+    let corner_at = |end: Attach| {
+        let at = endpoint(c, shape, end);
+        let near = |p: Vec3| {
+            let q = drawn_at(s, view, c.source.section_leg, p)?;
+            Some((q.u - at.u).hypot(q.v - at.v)).filter(|d| *d <= CORNER_MM)
+        };
+        let near = corners.iter().filter_map(|v| Some((near(v.position)?, *v)));
+        near.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, v)| v)
+    };
+    // Where the view cuts or hides the line on its way, its end is no corner of the part.
+    if let Some(corner) = end.filter(|end| matches!(end, Attach::Start | Attach::End)).and_then(corner_at) {
+        let kernel = doc.kernel().clone();
+        return Thing::of(&kernel, body, MeasuredEntity::Vertex(corner.id), "Corner".into()).ok();
+    }
+    let mut thing = thing::of_part(doc, edge, false, None).ok()?;
+    let whole = [Attach::Start, Attach::End].into_iter().all(|end| corner_at(end).is_some());
+    if matches!(shape, CurveShape::Line { .. }) && !whole {
+        thing.remark = Some("The whole edge. The view shows part of it");
+    }
+    Some(thing)
 }
 
-/// A curve of a view, or its end, as a thing. On `paper` it is measured in sheet
-/// millimetres where it is printed.
-pub(super) fn thing(
-    state: &AppState,
-    view: ViewId,
-    curve: usize,
-    end: Option<Attach>,
-    paper: bool,
-) -> Result<Thing, String> {
+/// A line of a view, or its end, as it is drawn there, at the model's size.
+fn in_view(state: &AppState, view: ViewId, curve: usize, end: Option<Attach>) -> Result<Thing, String> {
     let gone = || "This line is no longer on the sheet".to_owned();
     let s = state.drawing.session.as_ref().ok_or_else(gone)?;
     let v = s.doc.drawing.view(view).ok_or_else(gone)?;
     let c = v.geometry.curves.get(curve).ok_or_else(gone)?;
-    let frame = frame_of(s, view, paper).ok_or_else(gone)?;
-    let at = |p: Point2| Vec3::new((p.u + frame.origin.u) / frame.scale, (p.v + frame.origin.v) / frame.scale, 0.0);
+    let scale = project::view_scale(&s.doc.drawing, view).ok().filter(|k| *k > 0.0).ok_or_else(gone)?;
+    let at = |p: Point2| Vec3::new(p.u / scale, p.v / scale, 0.0);
     let circles = s.doc.circles.get(&view).map(Vec::as_slice).unwrap_or_default();
     let drawn = shape_of_curve(c, circles);
     let edge = MeasuredEntity::Edge(EdgeId::from_raw(0));
+    let runs = display::flatten(&c.path, FOLLOWED_MM * scale);
+    let whole = runs.iter().filter(|run| run.len() > 1).count() <= 1;
     // A circle starts where its path happens to begin, which is no corner.
     let end = end.filter(|_| !matches!(drawn, CurveShape::Circle { .. }));
     let (mut shape, entity, title) = match (end, drawn) {
@@ -55,16 +85,17 @@ pub(super) fn thing(
             let entity = MeasuredEntity::Vertex(VertexId::from_raw(0));
             (MeasuredShape::point(at(endpoint(c, drawn, end))), entity, "end")
         }
+        // The gap between its pieces is no part of it.
+        _ if !whole => return Err(format!("This line is drawn in pieces. {}", why_not(state, view))),
         (_, CurveShape::Line { a, b }) => (MeasuredShape::line(at(a), at(b)).ok_or_else(gone)?, edge, "line"),
         (_, CurveShape::Circle { centre, radius }) => {
-            (MeasuredShape::arc(at(centre), Vec3::Z, Vec3::X, radius / frame.scale, 0.0, 360.0), edge, "circle")
+            (MeasuredShape::arc(at(centre), Vec3::Z, Vec3::X, radius / scale, 0.0, 360.0), edge, "circle")
         }
         (_, CurveShape::Arc { .. } | CurveShape::Other { .. }) => {
-            let followed = display::flatten(&c.path, FOLLOWED_MM * frame.scale);
-            let points: Vec<_> = followed.iter().flatten().map(|p| at(Point2::new(p.x, p.y))).collect();
+            let points: Vec<_> = runs.iter().flatten().map(|p| at(Point2::new(p.x, p.y))).collect();
             let form = match drawn {
                 CurveShape::Arc { centre, radius, .. } => {
-                    Form::Circle { centre: at(centre), normal: Vec3::Z, radius: radius / frame.scale }
+                    Form::Circle { centre: at(centre), normal: Vec3::Z, radius: radius / scale }
                 }
                 _ => Form::Other,
             };
@@ -77,58 +108,73 @@ pub(super) fn thing(
             )
         }
     };
+    shape.tolerance = PLACED_MM / scale;
     // A circle seen face-on keeps its edge's own centre and radius, whatever curve draws it.
     let known = matches!(drawn, CurveShape::Circle { .. })
         && circles.iter().any(|circle| circle.entity.same_projected_entity(&c.source));
     if c.accuracy != Accuracy::Exact && !known || v.geometry.unproved {
-        (shape.proven, shape.tolerance) = (false, DRAWN_MM);
+        shape.trust = Trust::Drawn;
     }
-    Ok(Thing::drawn(shape, entity, title.into()))
+    let mut thing = Thing::drawn(shape, entity, title.into());
+    (thing.space, thing.remark) = (Space::View, Some(IN_VIEW));
+    Ok(thing)
 }
 
-/// The answer to two picks on the sheet.
-pub(super) fn pair(state: &AppState, a: &Thing, b: &Thing) -> Result<Answer, String> {
-    let nothing = || "There is nothing to measure".to_owned();
-    let s = state.drawing.session.as_ref().ok_or_else(nothing)?;
+/// A line of a view as the thing to measure: the part's own edge or corner where it can be
+/// read, else what the view shows.
+pub(super) fn thing(state: &AppState, view: ViewId, curve: usize, end: Option<Attach>) -> Result<Thing, String> {
+    on_part(state, view, curve, end).map_or_else(|| in_view(state, view, curve, end), Ok)
+}
+
+/// What to do so that the part itself can be measured behind the lines of `view`.
+fn why_not(state: &AppState, view: ViewId) -> &'static str {
+    let Some(s) = &state.drawing.session else { return "" };
+    let digest = s.doc.drawing.view(view).map(|v| v.geometry.source_digest.as_str());
+    if s.doc.drawing.model.kind == DocKind::Assembly {
+        "Measure it in the assembly"
+    } else if !s.model_is(state.doc.model().id()) {
+        "Open the part to measure it"
+    } else if digest != Some(crate::drawing::part::digest(&state.doc).as_str()) {
+        "Rebuild the drawing to measure it"
+    } else {
+        "It is no edge of the part. Pick an edge"
+    }
+}
+
+/// The picks of a sheet as things of one space, or why they have none. Two views have no
+/// plane in common and a break leaves a stretch out: only the part knows a distance there.
+pub(super) fn together(state: &AppState, things: Vec<Arc<Thing>>) -> Result<Vec<Arc<Thing>>, String> {
+    if things.iter().all(|thing| thing.space == Space::Model) {
+        return Ok(things);
+    }
     let [Pick::Sheet { view, curve, end }, Pick::Sheet { view: other, curve: second, end: at }] =
         &state.measure.picks[..]
     else {
-        return Err(nothing());
-    };
-    let broken = |id| s.doc.drawing.view(id).is_some_and(|v| !v.geometry.breaks.is_empty());
-    let still = Stand::default();
-    if view == other && !broken(*view) {
-        let mut answer = answer::pair((a, still), (b, still), true, true).ok_or_else(nothing)?;
-        // Only straight lines have a direction in the plane of the sheet.
-        if ![a, b].iter().all(|t| matches!(t.shape.form, Form::Line { .. })) {
-            answer.lines.retain(|line| line.label != "Angle");
+        // Where a view draws a corner says nothing of where it is on the part.
+        if things.iter().any(|thing| thing.sizes.point) {
+            return Err("Click a second line or corner of this view for the distance between them".into());
         }
-        return Ok(answer);
-    }
-    // A view's break leaves a stretch out, and two views have no plane in common: the part
-    // itself knows the distance.
-    let on_part = |view: &ViewId, curve: &usize, end: &Option<Attach>| {
-        let edge = s.edge_on_part(&state.doc, *view, *curve).filter(|_| end.is_none())?;
-        thing::of_part(&state.doc, Selection::Edge(edge), false, None).ok()
+        return Ok(things);
     };
-    if let (Some(a), Some(b)) = (on_part(view, curve, end), on_part(other, second, at)) {
-        let mut answer = answer::pair((&a, still), (&b, still), true, false).ok_or_else(nothing)?;
-        // The points are in the part's space, not on the sheet.
-        answer.ends = None;
-        let measured = "Measured on the part, across both views";
-        answer.note = Some(answer.note.map_or(measured.into(), |note| format!("{note}. {measured}")));
-        return Ok(answer);
+    if view != other {
+        let unread = if things[0].space == Space::View { view } else { other };
+        return Err(format!("These are in different views. {}", why_not(state, *unread)));
     }
-    if view == other {
-        return Err("This view has a break. Measure these in a view without one".into());
+    let session = state.drawing.session.as_ref();
+    if session.and_then(|s| s.doc.drawing.view(*view)).is_none_or(|v| !v.geometry.breaks.is_empty()) {
+        return Err(format!("This view has a break. {}", why_not(state, *view)));
     }
-    let a = thing(state, *view, *curve, *end, true)?;
-    let b = thing(state, *other, *second, *at, true)?;
-    let mut answer = answer::pair((&a, still), (&b, still), true, true).ok_or_else(nothing)?;
-    answer.ends = None;
-    answer.lines.truncate(1);
-    answer.note = Some("On paper: these are in different views".into());
-    Ok(answer)
+    let flat = |curve: usize, end: Option<Attach>| in_view(state, *view, curve, end).map(Arc::new);
+    Ok(vec![flat(*curve, *end)?, flat(*second, *at)?])
+}
+
+/// Says when an answer spans two views, which only the part could give.
+pub(super) fn finish(answer: &mut Answer, picks: &[Pick]) {
+    if let [Pick::Sheet { view, .. }, Pick::Sheet { view: other, .. }] = picks
+        && view != other
+    {
+        answer.remark = Some("Measured on the part, across both views".into());
+    }
 }
 
 /// Runs after the sheet each frame while Measure is open. `hit` is the view line under the
@@ -146,22 +192,29 @@ pub(crate) fn frame(
             None => state.measure.clear(),
         }
     }
-    super::session::update(state, false);
+    super::session::update(state, ui.ctx(), false);
     let Some(s) = &state.drawing.session else { return };
     let camera = s.camera;
+    // Each thing is painted in its own view, and the distance in the first one's.
     let views: Vec<_> = state
         .measure
         .picks
         .iter()
         .map(|pick| {
-            let Pick::Sheet { view, .. } = pick else { return None };
-            Some((frame_of(s, *view, false)?.scale, s.doc.drawing.view(*view)?.position))
+            let Pick::Sheet { view, curve, .. } = pick else { return None };
+            let v = s.doc.drawing.view(*view)?;
+            let leg = v.geometry.curves.get(*curve)?.source.section_leg;
+            let place = s.doc.transforms.get(view).copied().or(v.geometry.transform);
+            Some((project::view_scale(&s.doc.drawing, *view).ok()?, v.position, place, leg))
         })
         .collect();
-    // Each thing is painted in its own view; the distance is in the first one's.
-    let onto = move |view: Option<(f64, Point2)>, p: Vec3| {
-        let (scale, origin) = view?;
-        Some(camera.to_screen(rect, Point2::new(p.x * scale + origin.u, p.y * scale + origin.v)))
+    let onto = move |view: usize, space: Space, p: Vec3| {
+        let (scale, origin, place, leg) = views.get(view).copied().flatten()?;
+        let at = match space {
+            Space::View => Point2::new(p.x * scale, p.y * scale),
+            Space::Model => place?.point(place?.point_on_leg(leg, p)),
+        };
+        Some(camera.to_screen(rect, Point2::new(at.u + origin.u, at.v + origin.v)))
     };
-    super::card::show_each(ui, state, rect, |i, p| onto(views.get(i).copied().flatten(), p));
+    super::card::show_each(ui, state, rect, onto);
 }

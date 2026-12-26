@@ -117,7 +117,7 @@ impl DrawingSession {
     }
 
     /// The edge of the open part that a view's curve draws, when the view shows the part as
-    /// it is now.
+    /// it is now. A flat pattern shows it as it was before it was folded.
     pub fn edge_on_part(
         &self,
         doc: &crate::document::Document,
@@ -125,7 +125,9 @@ impl DrawingSession {
         curve: usize,
     ) -> Option<soliddraft_kernel_api::EdgeId> {
         let geometry = &self.doc.drawing.view(view)?.geometry;
-        let current = self.model_is(doc.model().id()) && geometry.source_digest == super::part::digest(doc).as_str();
+        let current = self.model_is(doc.model().id())
+            && geometry.source_digest == super::part::digest(doc).as_str()
+            && !soliddraft_drawing::project::shows_flat_pattern(&self.doc.drawing, view);
         let source = &geometry.curves.get(curve)?.source;
         let edge = source.kernel_hint.filter(|_| current && source.kind == soliddraft_drawing::EntityKind::Edge)?;
         Some(soliddraft_kernel_api::EdgeId::from_raw(edge))

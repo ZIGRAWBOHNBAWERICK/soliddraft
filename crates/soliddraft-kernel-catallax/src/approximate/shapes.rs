@@ -151,7 +151,7 @@ impl Approximate {
             samples,
             within: if straight { 0.0 } else { chord },
             tolerance: self.tolerance(),
-            proven: false,
+            trust: Trust::Expected,
             form,
             near: None,
         };
@@ -160,7 +160,7 @@ impl Approximate {
             MeasuredEntity::Vertex(vertex) => {
                 let at = corner(&vertex)
                     .ok_or_else(|| KernelError::InvalidInput(format!("{body} has no vertex {vertex}")))?;
-                Ok(MeasuredShape { tolerance: self.tolerance(), proven: false, ..MeasuredShape::point(at) })
+                Ok(MeasuredShape { tolerance: self.tolerance(), trust: Trust::Expected, ..MeasuredShape::point(at) })
             }
             MeasuredEntity::Edge(edge) => {
                 let info = topology.edge(edge).ok_or(KernelError::UnknownEdge { body, edge })?;
@@ -245,7 +245,8 @@ impl Approximate {
             let detail = format!("{edge} is not a finite straight edge");
             return Err(crate::query_error("edge_midpoint", Refusal::new("measure.unsupported-curve", detail)));
         };
-        let middle = (*a + *b) * 0.5;
+        let (middle, off) = ((*a + *b) * 0.5, self.tolerance());
+        let estimate = |value: f64| Trust::Expected.number(value, value - off, value + off);
         Ok(PointProof { coordinates: [middle.x, middle.y, middle.z].map(estimate) })
     }
 }

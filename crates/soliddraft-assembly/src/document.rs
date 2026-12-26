@@ -2323,6 +2323,12 @@ impl AssemblyDocument {
         if let Some(e) = self.exact.get(&def) {
             return Ok(ExactInput::Built(e.clone()));
         }
+        self.exact_file(def)
+    }
+
+    /// [`AssemblyDocument::exact_input`] from the file, also where the part is built already:
+    /// what a worker with a kernel of its own is sent.
+    pub fn exact_file(&self, def: DefinitionIndex) -> Result<ExactInput, String> {
         let d = self.store.get(def);
         if d.kind == DocKind::Mesh {
             return Err(format!("{} is a mesh reference body; it has no exact solid", d.label));

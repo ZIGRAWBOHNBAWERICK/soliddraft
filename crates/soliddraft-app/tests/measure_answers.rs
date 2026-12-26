@@ -14,6 +14,7 @@ use soliddraft_app::{
     document::{Command, CutParams, Document, ExtrudeParams, PlaneKind, SketchPlane},
     drawing::DrawingAction,
     import::{Preview, Review, commit},
+    measure,
     sketch::{EntityKind, P2, Sketch},
     state::{AppAction, AppState},
 };
@@ -81,10 +82,22 @@ fn answer(h: &App<'_>) -> String {
     answer.text(m.shows_along())
 }
 
+/// Runs frames until nothing is worked out beside the window any more.
+fn worked_out(h: &mut App<'_>) {
+    let until = Instant::now() + window::HANG;
+    while h.state().state.measure.is_working() {
+        assert!(Instant::now() < until, "the answer never arrived");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+}
+
 fn part_click(h: &mut App<'_>, at: [f32; 3]) {
     let pos = window::screen_of(h, Vec3::from(at));
     window::click_at(h, pos);
     h.run_steps(3);
+    worked_out(h);
     if h.state().state.measure.answer().is_none() {
         window::snapshot(h, "answers-no-answer");
         panic!("nothing measured at {at:?}, {pos:?}: selected {:?}", h.state().state.doc.selection);
@@ -111,6 +124,23 @@ fn any_two_things_of_a_part_answer_at_the_pointer() {
     // face here needs a name of its own.
     part_click(&mut h, [15.0, 32.0, 20.0]);
     assert_eq!(answer(&h), "Area: 900 mm²");
+    // The one number there is copies from the card, and the click picks nothing under it.
+    for (at, copied) in
+        [(h.get_by_label("Copy").rect(), "Area: 900 mm²"), (h.get_by_label("900 mm²").rect(), "900 mm²")]
+    {
+        h.hover_at(at.center());
+        h.run_steps(3);
+        for pressed in [true, false] {
+            let (pos, button) = (at.center(), egui::PointerButton::Primary);
+            h.event(egui::Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE });
+            h.step();
+        }
+        let commands = &h.output().platform_output.commands;
+        let took = commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(text) if text == copied));
+        assert!(took, "{copied} was not copied");
+        h.run_steps(3);
+        assert_eq!(h.state().state.measure.picks.len(), 1, "the card took the click");
+    }
     part_click(&mut h, [15.0, 7.0, 20.0]);
     assert_eq!(answer(&h), "Distance: 10 mm\nAngle: 0°", "X, Y and Z are off between faces");
     part_click(&mut h, [30.0, 0.0, 9.0]);
@@ -186,6 +216,7 @@ fn click(h: &mut App<'_>, pos: Pos2) {
         h.run_steps(2);
     }
     h.run_steps(4);
+    worked_out(h);
 }
 
 #[test]
@@ -256,8 +287,9 @@ fn components_are_measured_where_they_stand_imported_ones_too() {
     let expected = (20.0_f64 * 20.0 + 21.0 * 21.0).sqrt();
     let shown: f64 = distance.trim_start_matches("about ").trim_end_matches(" mm").parse().unwrap();
     assert!((shown - expected).abs() < 0.05, "{distance} is not {expected}");
-    let note = h.state().state.measure.answer().unwrap().note.clone().unwrap();
+    let note = h.state().state.measure.answer().unwrap().note(false).unwrap();
     assert!(note.starts_with("About: within 0."), "{note}");
+    assert!(top.ends_with(&note), "what is copied says how close it is: {top}");
 
     // A component that moves takes its answer along.
     let path = OccurrencePath::from(ComponentId(4));
@@ -272,6 +304,7 @@ fn components_are_measured_where_they_stand_imported_ones_too() {
     placement.as_mut().unwrap().translation.z += 15.0;
     h.state_mut().state.push(AppAction::Assembly(AssemblyAction::Place(path, placement.unwrap())));
     h.run_steps(6);
+    worked_out(&mut h);
     assert_ne!(answer(&h), before, "the answer follows the part");
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -312,17 +345,86 @@ fn lines_of_a_drawing_measure_at_the_models_size() {
     sheet_click(&mut h, top, [49.0, 7.0, 20.0]);
     assert!(answer(&h).starts_with("Diameter: 8 mm"), "{}", answer(&h));
     sheet_click(&mut h, top, [20.0, 0.0, 20.0]);
-    assert_eq!(answer(&h), "Distance: 3 mm\nFrom the centre: 7 mm");
-    // A line of another view: the part knows the distance.
+    assert_eq!(answer(&h), "Distance: 3 mm\nFrom the centre: 7 mm\nAngle: 0°");
+    // The block's lower front edge in another view: 20 below the rim and 3 beside it.
     sheet_click(&mut h, front, [20.0, 0.0, 0.0]);
     let across = answer(&h);
-    assert!(across.starts_with("Distance: "), "{across}");
-    assert!(h.state().state.measure.answer().unwrap().note.is_some(), "it says how it was measured");
+    assert!(across.starts_with("Distance: 20.224 mm\nFrom the centre: 21.190 mm"), "{across}");
+    assert!(across.ends_with("Measured on the part, across both views"), "{across}");
     // The paper stays white in the dark theme, so what is drawn on it stays dark.
     h.state_mut().state.push(AppAction::SetTheme(soliddraft_app::theme::Mode::Dark));
     h.run_steps(4);
     assert!(soliddraft_app::theme::is_dark());
     window::snapshot(&mut h, "answers-drawing-dark");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+
+    // A corner is where the part has it, and two corners of two views are as far apart as on the
+    // part: 60 along, 20 down.
+    sheet_click(&mut h, top, [0.0, 0.0, 20.0]);
+    assert_eq!(answer(&h), "Point: 0, 0, 20 mm");
+    sheet_click(&mut h, front, [60.0, 0.0, 0.0]);
+    let corners = answer(&h);
+    assert!(corners.starts_with("Distance: 63.246 mm\nX: 60 mm\nY: 0 mm\nZ: 20 mm"), "{corners}");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+
+    // A pictorial view draws every edge short. The part's own length is the answer.
+    let pictorial = view(&h, "Isometric view");
+    let seen = [([25.0, 0.0, 20.0], "60 mm", 60.0), ([60.0, 0.0, 10.0], "20 mm", 20.0)];
+    for (at, length, _) in seen {
+        sheet_click(&mut h, pictorial, at);
+        assert_eq!(answer(&h), format!("Length: {length}"));
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+    }
+    window::snapshot(&mut h, "answers-drawing-isometric");
+
+    // The same view once the part has moved on: only the view can be read, and it says so. An
+    // edge along an axis looks sqrt(2/3) as long there.
+    let older = |h: &mut App<'_>, id| {
+        let session = h.state_mut().state.drawing.session.as_mut().unwrap();
+        let views = session.doc.drawing.sheets.iter_mut().flat_map(|sheet| &mut sheet.views);
+        views.into_iter().find(|v| v.id == id).unwrap().geometry.source_digest = "older".into();
+    };
+    for id in [pictorial, top] {
+        older(&mut h, id);
+    }
+    for (at, _, length) in seen {
+        sheet_click(&mut h, pictorial, at);
+        let said = answer(&h);
+        let looks = length * (2.0_f64 / 3.0).sqrt();
+        let number = said.strip_prefix("Length in this view: ").unwrap_or_else(|| panic!("{said}"));
+        let number = number.trim_start_matches("about ").split(' ').next().unwrap();
+        assert!((number.parse::<f64>().unwrap() - looks).abs() < 0.01, "{said} is not {looks}");
+        assert!(said.ends_with("what runs towards you is left out"), "{said}");
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+    }
+    // Two lines of that view, then one of it and one of another view: those have no distance.
+    sheet_click(&mut h, top, [20.0, 0.0, 20.0]);
+    sheet_click(&mut h, top, [20.0, 40.0, 20.0]);
+    let said = answer(&h);
+    assert!(said.starts_with("Distance in this view: ") && said.contains("40 mm\nAngle in this view: "), "{said}");
+    sheet_click(&mut h, front, [20.0, 0.0, 0.0]);
+    let why = h.state().state.measure.bar();
+    assert_eq!(why, "These are in different views. Rebuild the drawing to measure it");
+    window::snapshot(&mut h, "answers-drawing-older");
+    // A line a break parts in two: the gap between its pieces is no length of the part.
+    let picked = h.state().state.measure.picks[0].clone();
+    let measure::Pick::Sheet { view: of, curve, .. } = picked else { panic!("{picked:?}") };
+    {
+        let session = h.state_mut().state.drawing.session.as_mut().unwrap();
+        let mut views = session.doc.drawing.sheets.iter_mut().flat_map(|sheet| &mut sheet.views);
+        let path = &mut views.find(|v| v.id == of).unwrap().geometry.curves[curve].path;
+        path.move_to((500.0, 0.0));
+        path.line_to((510.0, 0.0));
+    }
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    sheet_click(&mut h, top, [20.0, 0.0, 20.0]);
+    let why = h.state().state.measure.bar();
+    assert_eq!(why, "This line is drawn in pieces. Rebuild the drawing to measure it");
     h.key_press(Key::Escape);
     h.key_press(Key::Escape);
     h.run_steps(3);

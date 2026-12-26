@@ -80,6 +80,9 @@ pub enum Job {
         #[serde(default)]
         kept: bool,
     },
+    /// Read what was picked to measure in an assembly, or a pair of the open part the kernel
+    /// is asked about. The bytes sent are the files of the parts it names.
+    Measure { task: crate::measure::job::Task },
     /// Make the part files of one shape of an imported scene. The bytes sent are its mesh, as
     /// `mesh.bin` holds it.
     MeshSolid { parts: soliddraft_assembly::SolidJob },
@@ -99,6 +102,7 @@ impl Job {
             Job::Script { .. } => SCRIPT,
             Job::StepPart { .. } => "step_part",
             Job::MeshSolid { .. } => "mesh_solid",
+            Job::Measure { .. } => "measure",
             Job::Motion { .. } => "motion",
         }
     }
@@ -128,6 +132,8 @@ pub struct Host {
     part: Option<(Vec<u8>, model::Document)>,
     /// The assembly whose motions it checks.
     rig: Option<soliddraft_assembly::MotionRig>,
+    /// The parts it measured last.
+    measured: crate::measure::job::Kept,
 }
 
 impl Host {
@@ -135,7 +141,7 @@ impl Host {
     /// without hand-over still answers jobs; its answers just carry no builds.
     pub fn new(kernel: Arc<dyn Kernel>) -> Self {
         let _ = kernel.keep_builds();
-        Self { kernel, part: None, rig: None }
+        Self { kernel, part: None, rig: None, measured: Default::default() }
     }
 
     /// The builds made since the last call, as bytes the page's kernel can be offered,
@@ -186,6 +192,12 @@ impl Host {
             // The page takes places and times, and none of the builds.
             let _ = self.take_hand_over();
             return serde_json::to_value(answer?).map_err(|error| error.to_string());
+        }
+        if let Job::Measure { task } = job {
+            let answer = self.measured.answer(&kernel, part, task);
+            // The page takes numbers, and none of the builds.
+            let _ = self.take_hand_over();
+            return answer;
         }
         let doc = self.open(part)?;
         match job {
@@ -275,7 +287,7 @@ impl Host {
                 let estimate = crate::measure::part_proof::estimate(doc)?;
                 serde_json::to_value(estimate).map_err(|error| error.to_string())
             }
-            Job::StepPart { .. } | Job::MeshSolid { .. } | Job::Motion { .. } => {
+            Job::StepPart { .. } | Job::MeshSolid { .. } | Job::Motion { .. } | Job::Measure { .. } => {
                 unreachable!("answered before the part is opened")
             }
             Job::PartProof { estimate: false } => {
@@ -516,6 +528,11 @@ mod browser {
     impl OwnWorker {
         pub fn new(kernel: Arc<dyn soliddraft_kernel_api::Kernel>) -> Result<Self, String> {
             Ok(Self { client: Client::start(false)?, kernel })
+        }
+
+        /// Whether it failed, so that a new one is needed.
+        pub fn stopped(&self) -> bool {
+            self.client.shared.borrow().stopped
         }
 
         pub fn submit(

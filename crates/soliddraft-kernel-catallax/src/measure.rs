@@ -167,9 +167,9 @@ fn no_angle(k: &CatallaxKernel, body: BodyId, pair: [MeasuredEntity; 2]) -> Kern
 
 fn midpoint_distance(k: &CatallaxKernel, body: BodyId, x: EdgeId, y: EdgeId) -> KernelResult<Measurement> {
     if k.approximate(body)?.is_some() {
-        let at = |edge| k.edge_midpoint(body, edge).map(|p| Vec3::from(p.coordinates.map(|c| c.value)));
-        let value = at(x)?.distance(at(y)?);
-        return Ok(Measurement { value, lo: value, hi: value, certainty: Certainty::Approximate });
+        let at = |edge| k.edge_midpoint(body, edge).map(|p| p.shape());
+        let reading = read_pair(&at(x)?, &at(y)?, None);
+        return reading.map(|r| r.distance).ok_or_else(|| refuse("measure.no-shape", "a middle is not a point".into()));
     }
     let solid = k.solid(body)?;
     let (x, y) = (native_edge(&solid, body, x)?, native_edge(&solid, body, y)?);
@@ -344,7 +344,8 @@ pub(super) fn measured_shape(
         samples,
         within,
         tolerance: 0.0,
-        proven: certified.is_ok(),
+        // The screen's mesh is made to the same chord, and nothing certifies it.
+        trust: if certified.is_ok() { Trust::Proven } else { Trust::Expected },
         form,
         near: None,
     };

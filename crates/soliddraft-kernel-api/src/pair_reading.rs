@@ -4,10 +4,16 @@
 //! One method answers every pair, in a part, across the placed parts of an assembly and on
 //! a drawing. Each thing is given as samples (triangles, or an edge's segments) with how far
 //! they may be from the thing itself, and as the plane, axis, line or circle it lies on when
-//! it has one. The samples always give a distance and its error. The carriers sharpen it.
-//! A kernel's exact answer replaces it, once the samples show that answer to be possible.
+//! it has one. The samples always give a distance and its error. The carriers sharpen it where
+//! their nearest points are shown to lie on the two things. A kernel's exact answer replaces
+//! it, once the samples show that answer to be possible.
+//!
+//! Every number leaves through [`Trust::number`], which knows how well both shapes stand for
+//! their things. No other place decides what a number may claim.
 
-use crate::{Certainty, EdgeId, FaceId, Kernel, KernelResult, Measurement, PlacedBody, Vec3, VertexId};
+use crate::{Certainty, EdgeId, FaceId, Kernel, KernelResult, Measurement, PlacedBody, PointProof, Vec3, VertexId};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// A thing on a body that can be measured.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -45,7 +51,8 @@ pub struct ExactPair {
 }
 
 /// What a thing lies on. Directions are unit vectors.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Form {
     /// A plane.
     Plane {
@@ -99,8 +106,34 @@ pub enum Form {
     Other,
 }
 
+/// How well a shape is known to stand for its thing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Trust {
+    /// It is within its stated errors: a kernel proved them.
+    Proven,
+    /// It is expected to be within its stated errors.
+    Expected,
+    /// It is a picture of the thing, and nothing states how far off it is.
+    Drawn,
+}
+
+impl Trust {
+    /// A number read from shapes trusted this far, between `lo` and `hi`. What is only
+    /// expected is an estimate, and one read off a picture claims no error, which a
+    /// [`Measurement`] says with equal ends.
+    pub fn number(self, value: f64, lo: f64, hi: f64) -> Measurement {
+        let (lo, hi) = (lo.min(value), hi.max(value));
+        match self {
+            Trust::Proven => Measurement { value, lo, hi, certainty: Certainty::Bounded },
+            Trust::Expected => Measurement { value, lo, hi, certainty: Certainty::Approximate },
+            Trust::Drawn => Measurement { value, lo: value, hi: value, certainty: Certainty::Approximate },
+        }
+    }
+}
+
 /// A thing to measure.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MeasuredShape {
     /// A face's triangles, or an edge's segments and a corner as flattened triangles.
     pub samples: Vec<[Vec3; 3]>,
@@ -108,8 +141,8 @@ pub struct MeasuredShape {
     pub within: f64,
     /// How far the thing may be from its form, in millimetres.
     pub tolerance: f64,
-    /// Whether `within` is proven rather than expected.
-    pub proven: bool,
+    /// Whether those two are proven, expected or not known.
+    pub trust: Trust,
     /// What it lies on.
     pub form: Form,
     /// Where it was picked, so a distance that is the same all along is shown there.
@@ -117,7 +150,7 @@ pub struct MeasuredShape {
 }
 
 /// What lies between two things.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PairReading {
     /// The shortest distance, in millimetres.
     pub distance: Measurement,
@@ -162,6 +195,14 @@ impl<'a> MeasuredThing<'a> {
 /// A distance known more closely than this is not worth finer samples.
 const CLOSE_MM: f64 = 5e-4;
 
+impl PairReading {
+    /// Whether a kernel that holds both things could still settle the distance: their shapes
+    /// are proven and leave it open. A kernel has nothing to add to a body it only estimates.
+    pub fn is_open(&self) -> bool {
+        self.distance.certainty == Certainty::Bounded && self.distance.hi - self.distance.lo > CLOSE_MM
+    }
+}
+
 /// Reads two things: with the kernel's exact answers when it holds both, on finer samples
 /// where those leave the distance open. `None` when one of them has no samples at all.
 pub fn read_things(a: &MeasuredThing, b: &MeasuredThing) -> Option<PairReading> {
@@ -170,7 +211,8 @@ pub fn read_things(a: &MeasuredThing, b: &MeasuredThing) -> Option<PairReading> 
         _ => None,
     };
     let reading = read_pair(&a.shape, &b.shape, exact.as_ref())?;
-    if reading.distance.hi - reading.distance.lo <= CLOSE_MM {
+    let width = |r: &PairReading| r.distance.hi - r.distance.lo;
+    if width(&reading) <= CLOSE_MM {
         return Some(reading);
     }
     let (fine_a, fine_b) = (a.finer(), b.finer());
@@ -179,7 +221,6 @@ pub fn read_things(a: &MeasuredThing, b: &MeasuredThing) -> Option<PairReading> 
     }
     let (fine_a, fine_b) = (fine_a.as_ref().unwrap_or(&a.shape), fine_b.as_ref().unwrap_or(&b.shape));
     let finer = read_pair(fine_a, fine_b, exact.as_ref()).unwrap_or(reading.clone());
-    let width = |r: &PairReading| r.distance.hi - r.distance.lo;
     Some(if width(&finer) < width(&reading) { finer } else { reading })
 }
 
@@ -188,8 +229,8 @@ const ARC_MM: f64 = 1e-5;
 
 /// The spacing of doubles, with room for the few steps a distance takes.
 const ROUNDING: f64 = 1e-13;
-/// Directions this close are parallel: a file states them to its last digit.
-const PARALLEL: f64 = 1e-7;
+/// How closely an angle is given, in degrees: less turns nothing on a part a kilometre long.
+const TURN_DEG: f64 = 1e-7;
 
 impl Form {
     fn moved(self, turn: impl Fn(Vec3) -> Vec3, shift: Vec3) -> Form {
@@ -254,6 +295,20 @@ impl Form {
     }
 }
 
+impl PointProof {
+    /// The point as a shape to measure from, off by no more than its coordinates are.
+    pub fn shape(&self) -> MeasuredShape {
+        let wide = self.coordinates.map(|c| (c.hi - c.value).max(c.value - c.lo));
+        let tolerance = Vec3::from(wide).length();
+        let trust = match self.coordinates.iter().any(|c| c.certainty == Certainty::Approximate) {
+            false => Trust::Proven,
+            true if tolerance > 0.0 => Trust::Expected,
+            true => Trust::Drawn,
+        };
+        MeasuredShape { tolerance, trust, ..MeasuredShape::point(self.coordinates.map(|c| c.value).into()) }
+    }
+}
+
 impl MeasuredShape {
     /// A corner or a picked point.
     pub fn point(at: Vec3) -> Self {
@@ -261,7 +316,7 @@ impl MeasuredShape {
             samples: vec![[at; 3]],
             within: 0.0,
             tolerance: 0.0,
-            proven: true,
+            trust: Trust::Proven,
             form: Form::Point(at),
             near: Some(at),
         }
@@ -331,6 +386,67 @@ impl MeasuredShape {
     fn extent(&self) -> f64 {
         self.samples.iter().flatten().fold(0.0, |far, p| far.max(p.length()))
     }
+
+    /// The box around it.
+    fn bounds(&self) -> (Vec3, Vec3) {
+        let first = self.samples[0][0];
+        let corners = self.samples.iter().flatten();
+        corners.fold((first, first), |(low, high), p| (each(low, *p, f64::min), each(high, *p, f64::max)))
+    }
+
+    /// The diagonal of the box around it.
+    fn span(&self) -> f64 {
+        let (low, high) = self.bounds();
+        low.distance(high)
+    }
+
+    /// How far its form's direction may be turned, in radians: what its tolerance allows over
+    /// its own size.
+    fn turn(&self) -> f64 {
+        if self.tolerance == 0.0 || self.form.direction().is_none() {
+            return 0.0;
+        }
+        (2.0 * self.tolerance / self.span()).min(std::f64::consts::FRAC_PI_2)
+    }
+
+    /// Where the samples end: the sides of its triangles no other shares, or the open ends of
+    /// a run of segments.
+    pub fn rim(&self) -> Vec<[Vec3; 2]> {
+        let key = |p: Vec3| [p.x, p.y, p.z].map(|c| (c * 1e5).round() as i64);
+        let mut met: HashMap<[[i64; 3]; 2], (u32, [Vec3; 2])> = HashMap::new();
+        let mut meet = |side: [Vec3; 2]| {
+            let mut ends = side.map(key);
+            ends.sort_unstable();
+            met.entry(ends).or_insert((0, side)).0 += 1;
+        };
+        for [a, b, c] in &self.samples {
+            if b == c {
+                meet([*a; 2]);
+                meet([*b; 2]);
+            } else {
+                [[*a, *b], [*b, *c], [*c, *a]]
+                    .into_iter()
+                    .filter(|side| key(side[0]) != key(side[1]))
+                    .for_each(&mut meet);
+            }
+        }
+        met.into_values().filter(|(count, _)| *count == 1).map(|(_, side)| side).collect()
+    }
+
+    /// Whether a point of the form lies on the thing itself. The samples may stray from the
+    /// thing sideways too, so a point closer to where they end than that is not shown to.
+    fn holds(&self, tree: &Tree, p: Vec3, rounding: f64) -> bool {
+        let off = self.within + self.tolerance + rounding * 8.0;
+        if !tree.reaches(p, off) {
+            return false;
+        }
+        // Flat samples with straight sides end where the thing does.
+        if self.within <= rounding {
+            return true;
+        }
+        let rim: Vec<Triangle> = self.rim().into_iter().map(|[a, b]| [a, b, b]).collect();
+        Tree::new(&rim).is_none_or(|rim| !rim.reaches(p, off))
+    }
 }
 
 /// Reads two things, with the kernel's exact answers where it has them. `None` when one of
@@ -338,25 +454,32 @@ impl MeasuredShape {
 pub fn read_pair(a: &MeasuredShape, b: &MeasuredShape, exact: Option<&ExactPair>) -> Option<PairReading> {
     let (ta, tb) = (Tree::new(&a.samples)?, Tree::new(&b.samples)?);
     let rounding = ROUNDING * (1.0 + a.extent() + b.extent());
+    let trust = a.trust.max(b.trust);
     let (sampled, witness) = ta.nearest(&tb);
     // The samples of a body that is not exact stray from its carriers by its tolerance too.
-    let off = |shape: &MeasuredShape| shape.within + shape.tolerance;
-    let stray = off(a) + off(b) + rounding;
-    let (lo, mut hi) = ((sampled - stray).max(0.0), sampled + stray);
-    let proven = a.proven && b.proven;
+    let tolerance = a.tolerance + b.tolerance + rounding;
+    let stray = a.within + b.within + tolerance;
+    let (mut lo, mut hi) = ((sampled - stray).max(0.0), sampled + stray);
 
     // The carriers give the points themselves, where the samples only come near them.
-    let on = |tree: &Tree, shape: &MeasuredShape, p: Vec3| tree.reaches(p, off(shape) + rounding * 8.0);
-    let sharpened = carrier_ends(a, b, witness).into_iter().find(|[p, q]| {
-        let d = p.distance(*q);
-        d >= lo - rounding && d <= hi + rounding && on(&ta, a, *p) && on(&tb, b, *q)
+    let size = |c: &Carried| c.ends[0].distance(c.ends[1]);
+    let mut carried = carrier_ends(a, b, witness);
+    carried.retain(|c| {
+        let [p, q] = c.ends;
+        (lo - rounding..=hi + rounding).contains(&size(c)) && a.holds(&ta, p, rounding) && b.holds(&tb, q, rounding)
     });
-    let ends = sharpened.unwrap_or(witness);
-    let mut value = if sharpened.is_some() { ends[0].distance(ends[1]) } else { sampled };
-    let tolerance = a.tolerance + b.tolerance + rounding;
-    if sharpened.is_some() {
-        // A pair of points on the things: no distance between them is longer than theirs.
+    let least = carried.iter().map(size).fold(f64::INFINITY, f64::min);
+    let carried = carried.into_iter().find(|c| size(c) <= least + rounding);
+    let ends = carried.as_ref().map_or(witness, |c| c.ends);
+    let mut value = sampled;
+    if let Some(c) = &carried {
+        value = size(c);
+        // No distance is longer than the one between a pair of points on the things, and none
+        // is shorter than the least between the carriers they lie on.
         hi = hi.min(value + tolerance);
+        if c.nearest {
+            lo = lo.max(value - tolerance);
+        }
     }
     value = if value <= rounding { 0.0 } else { value.clamp(lo.min(value), hi) };
 
@@ -365,74 +488,83 @@ pub fn read_pair(a: &MeasuredShape, b: &MeasuredShape, exact: Option<&ExactPair>
         let possible = d.lo <= hi + rounding && d.hi >= lo - rounding;
         (possible && (!e.may_cross || lo > 0.0 || d.hi == 0.0)).then_some(d)
     });
-    let distance = settled.unwrap_or(if proven {
-        Measurement { value, lo, hi, certainty: Certainty::Bounded }
+    let distance = settled.unwrap_or_else(|| trust.number(value, lo, hi));
+
+    Some(PairReading {
+        distance,
+        ends,
+        along: along(a, b, ends, distance.value, {
+            // How far the distance between these ends may be from the least one.
+            let miss = settled.map_or(hi - lo, |d| (ends[0].distance(ends[1]) - d.value).abs() + (d.hi - d.lo));
+            (miss, carried.is_some_and(|c| c.nearest), rounding)
+        }),
+        centre: centre_distance(a, b).map(|(value, error)| {
+            let error = error + rounding * 16.0;
+            // The kernel's answer is between endless axes. It counts where it is the same.
+            let known = exact.and_then(|e| e.centre).filter(|m| m.lo <= value + error && m.hi >= value - error);
+            known.unwrap_or_else(|| trust.number(value, (value - error).max(0.0), value + error))
+        }),
+        both_round: a.form.is_round() && b.form.is_round(),
+        angle: a.form.direction().zip(b.form.direction()).map(|((u, normal), (v, other))| {
+            let between = u.cross(v).length().atan2(u.dot(v).abs()).to_degrees();
+            let value = if normal == other { between } else { 90.0 - between };
+            let error = TURN_DEG + (a.turn() + b.turn()).to_degrees();
+            let known = exact.and_then(|e| e.angle).filter(|m| m.lo <= value + error && m.hi >= value - error);
+            known.unwrap_or_else(|| trust.number(value, (value - error).max(0.0), value + error))
+        }),
+    })
+}
+
+/// The steps along x, y and z between two ends whose distance is within `miss` of the least
+/// one. `nearest` says they are where the two carriers are nearest.
+fn along(
+    a: &MeasuredShape,
+    b: &MeasuredShape,
+    ends: [Vec3; 2],
+    distance: f64,
+    (miss, nearest, rounding): (f64, bool, f64),
+) -> [Measurement; 3] {
+    let trust = a.trust.max(b.trust);
+    let flat = |s: &MeasuredShape| matches!(s.form, Form::Plane { .. });
+    // The nearest way to a plane is along its normal. Between things that curve no tighter
+    // than r the ends lie within sqrt(2 (d + r) m) sideways of the true ones.
+    let (sideways, trust) = if miss <= rounding * 4.0 {
+        (miss, trust)
+    } else if nearest && (flat(a) || flat(b)) {
+        (miss + distance * (a.turn() + b.turn()), trust)
     } else {
-        let error = if sharpened.is_some() { tolerance } else { stray };
-        about(value, error)
-    });
-
-    // How far the true ends may lie from these, sideways of the line between them: a miss of
-    // m in a distance d between things that curve no tighter than r is sqrt(2 (d + r) m).
-    let miss = match settled {
-        Some(d) => (ends[0].distance(ends[1]) - d.value).abs() + (d.hi - d.lo),
-        None if sharpened.is_some() => tolerance,
-        None => distance.hi - distance.lo,
+        let tight = |s: &MeasuredShape| match s.form {
+            Form::Point(_) | Form::Line { .. } => Some(0.0),
+            form => form.radius(),
+        };
+        let size = [a, b].iter().map(|s| tight(s).unwrap_or_else(|| s.span())).fold(distance, f64::max);
+        // How a thing without a radius curves is not known, only its size.
+        let known = tight(a).is_some() && tight(b).is_some();
+        ((2.0 * (size + miss) * miss).sqrt(), if known { trust } else { trust.max(Trust::Expected) })
     };
-    let size = [a, b].iter().filter_map(|s| s.form.radius()).fold(distance.value, f64::max);
-    let sideways = if miss <= rounding * 4.0 { miss } else { (2.0 * (size + miss) * miss).sqrt() } + rounding;
+    let error = sideways + rounding;
     let step = ends[1] - ends[0];
-    let along = [step.x, step.y, step.z].map(|v| {
-        let v = v.abs();
-        Measurement {
-            value: if v <= rounding { 0.0 } else { v },
-            lo: (v - sideways).max(0.0),
-            hi: v + sideways,
-            certainty: if distance.certainty == Certainty::Approximate {
-                Certainty::Approximate
-            } else {
-                Certainty::Bounded
-            },
-        }
-    });
-
-    let grade = |value: f64, error: f64| {
-        if proven && tolerance <= rounding {
-            Measurement { value, lo: (value - error).max(0.0), hi: value + error, certainty: Certainty::Bounded }
-        } else {
-            about(value, error)
-        }
-    };
-    let both_round = a.form.is_round() && b.form.is_round();
-    let centre = (a.form.is_round() || b.form.is_round())
-        .then(|| {
-            exact.and_then(|e| e.centre).or_else(|| {
-                let d = centre_distance(a.form, b.form)?;
-                // Directions taken as parallel may part by that much over the parts' size.
-                Some(grade(d, tolerance + rounding * 16.0 + PARALLEL * (a.extent() + b.extent()) * 1e-2))
-            })
-        })
-        .flatten();
-    let angle = exact.and_then(|e| e.angle).or_else(|| {
-        let ((u, normal), (v, other)) = (a.form.direction()?, b.form.direction()?);
-        let between = u.cross(v).length().atan2(u.dot(v).abs()).to_degrees();
-        // Below this a turn moves nothing on a part a kilometre long.
-        Some(grade(if normal == other { between } else { 90.0 - between }, 1e-7))
-    });
-    Some(PairReading { distance, ends, along, centre, both_round, angle })
+    [step.x, step.y, step.z].map(|v| {
+        let v = if v.abs() <= rounding { 0.0 } else { v.abs() };
+        trust.number(v, (v - error).max(0.0), v + error)
+    })
 }
 
-/// An estimate with its error either side.
-fn about(value: f64, error: f64) -> Measurement {
-    Measurement { value, lo: (value - error).max(0.0), hi: value + error, certainty: Certainty::Approximate }
+/// What a centre is measured from or to.
+enum Core {
+    Point(Vec3),
+    /// An axis or a straight edge.
+    Line(Vec3, Vec3),
+    Plane(Vec3, Vec3),
 }
 
-/// The distance between an axis, centre, line or plane and another, when they have one.
-fn centre_distance(a: Form, b: Form) -> Option<f64> {
-    enum Core {
-        Point(Vec3),
-        Line(Vec3, Vec3),
-        Plane(Vec3, Vec3),
+/// The distance between centres, or from the one centre there is, with its error. Two axes are
+/// measured where the things are: over the stretch of each that both things lie along. So axes
+/// a rounding step off parallel are as far apart as parallel ones, although they meet at the
+/// end of the world, and two that cross beside their things still give the gap where they do.
+fn centre_distance(a: &MeasuredShape, b: &MeasuredShape) -> Option<(f64, f64)> {
+    if !a.form.is_round() && !b.form.is_round() {
+        return None;
     }
     let core = |form: Form| {
         Some(match form {
@@ -444,55 +576,117 @@ fn centre_distance(a: Form, b: Form) -> Option<f64> {
             Form::Other => return None,
         })
     };
-    Some(match (core(a)?, core(b)?) {
-        (Core::Point(p), Core::Point(q)) => p.distance(q),
-        (Core::Point(p), Core::Line(o, d)) | (Core::Line(o, d), Core::Point(p)) => (p - o).cross(d).length(),
-        (Core::Point(p), Core::Plane(o, n)) | (Core::Plane(o, n), Core::Point(p)) => (p - o).dot(n).abs(),
+    // The stretch of an axis the two things lie along.
+    let stretch = |o: Vec3, d: Vec3| {
+        let along = [a, b].into_iter().flat_map(|s| s.samples.iter().flatten()).map(|p| (*p - o).dot(d));
+        let (from, to) = along.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), t| (lo.min(t), hi.max(t)));
+        [o + d * from, o + d * to]
+    };
+    let length = |[p, q]: [Vec3; 2]| p.distance(q);
+    let (tolerance, turn) = (a.tolerance + b.tolerance, a.turn() + b.turn());
+    Some(match (core(a.form)?, core(b.form)?) {
+        (Core::Point(p), Core::Point(q)) => (p.distance(q), tolerance),
+        (Core::Point(p), Core::Line(o, d)) | (Core::Line(o, d), Core::Point(p)) => {
+            ((p - o).cross(d).length(), tolerance + turn * length(stretch(o, d)))
+        }
+        (Core::Point(p), Core::Plane(o, n)) | (Core::Plane(o, n), Core::Point(p)) => {
+            let height = (p - o).dot(n);
+            let aside = (p - o - n * height).length();
+            (height.abs(), tolerance + turn * aside)
+        }
         (Core::Line(o, d), Core::Line(p, e)) => {
-            let across = d.cross(e);
-            match across.normalized().filter(|_| across.length() > PARALLEL) {
-                Some(across) => (p - o).dot(across).abs(),
-                None => (p - o).cross(d).length(),
-            }
+            let (one, other) = (stretch(o, d), stretch(p, e));
+            (length(segments(one, other)), tolerance + turn * length(one).max(length(other)))
         }
         (Core::Line(o, d), Core::Plane(p, n)) | (Core::Plane(p, n), Core::Line(o, d)) => {
-            if d.dot(n).abs() > PARALLEL {
+            let [from, to] = stretch(o, d).map(|q| (q - p).dot(n));
+            let reach = length(stretch(o, d));
+            // An axis that leans on the plane by more than shows has no one distance from it.
+            let lean = (from - to).abs();
+            if lean > CLOSE_MM + turn * reach {
                 return None;
             }
-            (o - p).dot(n).abs()
+            (((from + to) / 2.0).abs(), tolerance + turn * reach + lean / 2.0)
         }
-        (Core::Plane(o, n), Core::Plane(p, m)) => {
-            if n.cross(m).length() > PARALLEL {
-                return None;
-            }
-            (p - o).dot(n).abs()
-        }
+        (Core::Plane(..), Core::Plane(..)) => return None,
     })
+}
+
+/// A pair of points on two carriers.
+struct Carried {
+    ends: [Vec3; 2],
+    /// The carriers come no nearer to each other anywhere.
+    nearest: bool,
+}
+
+/// Whether two carriers come no nearer than at `p` and `q`, where each is the other's nearest
+/// point: one is a point, both bulge towards each other or are flat, or one cylinder runs
+/// inside the other along the same way.
+fn none_nearer(a: Form, b: Form, [p, q]: [Vec3; 2], rounding: f64) -> bool {
+    let bulges = |form: Form, other: Vec3| match form {
+        Form::Plane { .. } | Form::Line { .. } | Form::Point(_) => true,
+        Form::Sphere { centre, radius } => other.distance(centre) >= radius - rounding,
+        Form::Cylinder { point, direction, radius } => (other - point).cross(direction).length() >= radius - rounding,
+        Form::Cone { .. } | Form::Circle { .. } | Form::Other => false,
+    };
+    let inside = || {
+        let (Form::Cylinder { point, direction, radius }, Form::Cylinder { point: o, direction: d, radius: r }) =
+            (a, b)
+        else {
+            return false;
+        };
+        let reach = (p - point).length() + (q - o).length();
+        let gap = (radius - r).abs() - (o - point).cross(direction).length();
+        direction.cross(d).length() * reach <= rounding && p.distance(q) <= gap + rounding * 16.0
+    };
+    matches!(a, Form::Point(_)) || matches!(b, Form::Point(_)) || (bulges(a, q) && bulges(b, p)) || inside()
 }
 
 /// Pairs of points on the two carriers that may be the nearest, best first: from where the
 /// things were picked, then from the samples' own nearest points.
-fn carrier_ends(a: &MeasuredShape, b: &MeasuredShape, witness: [Vec3; 2]) -> Vec<[Vec3; 2]> {
-    let starts = [b.near, a.near, Some(witness[1])];
-    let mut found: Vec<[Vec3; 2]> = Vec::new();
-    for start in starts.into_iter().flatten() {
+fn carrier_ends(a: &MeasuredShape, b: &MeasuredShape, witness: [Vec3; 2]) -> Vec<Carried> {
+    // The samples are often nearest at a rim, where the carriers' points are not shown to be on
+    // the things. So the middle of where the two lie side by side is tried as well, and the
+    // witness slid there along an axis.
+    let [(low_a, high_a), (low_b, high_b)] = [a.bounds(), b.bounds()];
+    let middle = (each(low_a, low_b, f64::max) + each(high_a, high_b, f64::min)) * 0.5;
+    let slid = [a.form, b.form].map(|form| {
+        let (axis, _) = form.direction().filter(|(_, normal)| !normal)?;
+        Some(witness[1] + axis * (middle - witness[1]).dot(axis))
+    });
+    // Two round things are nearest on the way between their centres, and one inside the other
+    // is slow to find by projecting.
+    let centre = |form: Form| match form {
+        Form::Cylinder { point, direction, .. } => Some(point + direction * (middle - point).dot(direction)),
+        Form::Sphere { centre, .. } | Form::Circle { centre, .. } => Some(centre),
+        _ => None,
+    };
+    let between = centre(a.form).zip(centre(b.form)).zip(b.form.radius()).and_then(|((from, to), radius)| {
+        let way = (to - from).normalized()? * radius;
+        Some([to - way, to + way])
+    });
+    let between = between.map_or([None; 2], |[one, other]| [Some(one), Some(other)]);
+    let starts = [b.near, a.near, Some(witness[1]), slid[0], slid[1], Some(middle)].into_iter().chain(between);
+    let mut found: Vec<Carried> = Vec::new();
+    for start in starts.flatten() {
         // Projecting to and fro settles where the two carriers are nearest. Between parallel
         // ones it stays beside the start.
         let mut q = start;
-        let mut ends = None;
+        let (mut settled, mut met) = (false, false);
         for _ in 0..200 {
-            let (Some(p), Some(next)) = (a.form.nearest(q), a.form.nearest(q).and_then(|p| b.form.nearest(p))) else {
-                break;
-            };
+            let Some(next) = a.form.nearest(q).and_then(|p| b.form.nearest(p)) else { break };
             let moved = next.distance(q);
-            q = next;
-            ends = Some([p, q]);
+            (q, met) = (next, true);
             if moved <= ROUNDING * (1.0 + q.length()) {
+                settled = true;
                 break;
             }
         }
         // The last step settles the first end against the second.
-        found.extend(ends.and_then(|[_, q]| Some([a.form.nearest(q)?, q])));
+        if let Some(p) = a.form.nearest(q).filter(|_| met) {
+            let rounding = ROUNDING * 16.0 * (1.0 + p.length() + q.length());
+            found.push(Carried { ends: [p, q], nearest: settled && none_nearer(a.form, b.form, [p, q], rounding) });
+        }
         // Two round things that share an axis are nearest along any radius.
         let radial = |form: Form| match form {
             Form::Cylinder { point, direction, .. } => Some(point + direction * (start - point).dot(direction)),
@@ -503,7 +697,8 @@ fn carrier_ends(a: &MeasuredShape, b: &MeasuredShape, witness: [Vec3; 2]) -> Vec
             && let (Some(p), Some(q)) = (a.form.nearest(start), b.form.nearest(start))
             && (p - axis).cross(q - axis).length() <= ROUNDING * (1.0 + axis.length() + start.length()).powi(2)
         {
-            found.push([p, q]);
+            let rounding = ROUNDING * 16.0 * (1.0 + p.length() + q.length());
+            found.push(Carried { ends: [p, q], nearest: none_nearer(a.form, b.form, [p, q], rounding) });
         }
     }
     found
@@ -685,7 +880,7 @@ mod tests {
             samples: vec![[a, b, c], [a, c, d]],
             within: 0.0,
             tolerance: 0.0,
-            proven: true,
+            trust: Trust::Proven,
             form: Form::Plane { point: a, normal: Vec3::Z },
             near: None,
         }
@@ -704,7 +899,7 @@ mod tests {
             samples,
             within: radius * (1.0 - (std::f64::consts::PI / f64::from(sides)).cos()),
             tolerance: 0.0,
-            proven: true,
+            trust: Trust::Proven,
             form: Form::Cylinder { point: v(x, 0., 0.), direction: Vec3::Z, radius },
             near: None,
         }
@@ -737,7 +932,8 @@ mod tests {
         let (a, b) = (cylinder(0., 3., 24), cylinder(20., 4., 31));
         let r = read_pair(&a, &b, None).unwrap();
         assert!((r.distance.value - 13.0).abs() < 1e-9, "{r:?}");
-        assert!(r.distance.lo > 12.8 && r.distance.hi < 13.0 + 1e-9, "only the lower bound is loose: {r:?}");
+        encloses(r.distance, 13.0, 1e-9);
+        assert!(!r.is_open(), "the carriers settle it: {r:?}");
         encloses(r.centre.unwrap(), 20.0, 1e-6);
         assert!(r.both_round);
         assert!((r.along[0].value - 13.0).abs() < 1e-6 && r.along[1].value < 1e-6, "{r:?}");
@@ -777,7 +973,7 @@ mod tests {
     #[test]
     fn an_estimate_says_so_and_carries_its_error() {
         let mut a = cylinder(0., 3., 24);
-        (a.proven, a.tolerance) = (false, 0.02);
+        (a.trust, a.tolerance) = (Trust::Expected, 0.02);
         let r = read_pair(&a, &cylinder(20., 4., 24), None).unwrap();
         assert_eq!(r.distance.certainty, Certainty::Approximate);
         encloses(r.distance, 13.0, 0.041);
@@ -789,11 +985,107 @@ mod tests {
         // The upper square has a corner 0.1 low, as a file may state it within its tolerance.
         let mut low = square(0., 6.);
         low.samples[0][1].z = 5.9;
-        (low.proven, low.tolerance) = (false, 0.1);
+        (low.trust, low.tolerance) = (Trust::Expected, 0.1);
         let r = read_pair(&square(0., 0.), &low, None).unwrap();
         assert!((r.distance.value - 6.0).abs() < 1e-9, "{r:?}");
         encloses(r.distance, 6.0, 0.21);
         assert_eq!(r.distance.certainty, Certainty::Approximate);
+    }
+
+    /// Two shafts side by side, one placed a rounding step or a hair off parallel, as mates and
+    /// composed turns leave them. Endless axes would meet far away; the shafts are 20 and 50 apart.
+    #[test]
+    fn axes_a_hair_off_parallel_are_as_far_apart_as_the_shafts() {
+        let shaft = cylinder(0., 3., 24);
+        for (turn, apart, off) in [
+            ([0.0, 0.0, 0.0, 1.0], 20.0, 1e-9),
+            ([1e-16, 0.0, 0.0, 1.0], 20.0, 1e-9),
+            ([0.0, 1e-16, 0.0, 1.0], 20.0, 1e-9),
+            // A quaternion of half the angle: 1e-6 rad towards the first shaft.
+            ([0.0, -5e-7, 0.0, 1.0], 50.0, 1.1e-5),
+            ([5e-7, 0.0, 0.0, 1.0], 50.0, 1.1e-5),
+        ] {
+            let other = shaft.placed(turn, [apart, 0., 0.]);
+            // The kernel's own answer is between endless axes.
+            let endless = Measurement { value: 0.0, lo: 0.0, hi: 0.0, certainty: Certainty::Exact };
+            for exact in [None, Some(ExactPair { centre: Some(endless), ..Default::default() })] {
+                let centre = read_pair(&shaft, &other, exact.as_ref()).unwrap().centre.unwrap();
+                assert!((centre.value - apart).abs() <= off, "{turn:?}: {centre:?} is not {apart}");
+            }
+        }
+        // Apart along their length as well: still the distance between the axes.
+        let far = read_pair(&shaft, &shaft.placed([0., 0., 0., 1.], [20., 0., 100.]), None).unwrap();
+        encloses(far.centre.unwrap(), 20.0, 1e-9);
+        // Square to each other: the axes pass 7 apart beside the second shaft.
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        let across = read_pair(&shaft, &shaft.placed([0., half, 0., half], [30., 7., 5.]), None).unwrap();
+        encloses(across.centre.unwrap(), 7.0, 1e-9);
+        // An estimate of a direction leaves the centre open by what it turns over the length.
+        let mut loose = shaft.placed([0., 0., 0., 1.], [20., 0., 0.]);
+        (loose.trust, loose.tolerance) = (Trust::Expected, 1e-3);
+        let r = read_pair(&shaft, &loose, None).unwrap();
+        assert!(r.centre.unwrap().hi - 20.0 > 1e-3 && r.angle.unwrap().hi > 1e-3, "{r:?}");
+    }
+
+    /// A corner beside a face in its plane, or a little above it: the nearest point of the plane
+    /// is off the face, by less than the face's samples may be off.
+    #[test]
+    fn a_point_just_past_a_rim_is_not_on_the_face() {
+        for trust in [Trust::Proven, Trust::Expected] {
+            for (gap, above) in [(0.009, 0.0), (0.009, 0.002), (0.0, 0.002), (0.5, 0.0)] {
+                let face = MeasuredShape { within: 0.01, trust, ..square(0., 0.) };
+                let truth = f64::hypot(gap, above);
+                let r = read_pair(&MeasuredShape::point(v(4. + gap, 2., above)), &face, None).unwrap();
+                let d = r.distance;
+                assert!(d.lo <= truth && truth <= d.hi, "{gap} {above}: {d:?} leaves {truth} out");
+                assert!(d.hi - d.value >= 0.009, "{gap} {above}: {d:?} claims more than the samples show");
+                assert_eq!(d.certainty == Certainty::Approximate, trust == Trust::Expected);
+                assert_eq!(r.is_open(), trust == Trust::Proven);
+                // A kernel's answer in that range still counts.
+                let exact = Measurement { value: truth, lo: truth, hi: truth, certainty: Certainty::Exact };
+                let exact = ExactPair { distance: Some(exact), ..Default::default() };
+                let point = MeasuredShape::point(v(4. + gap, 2., above));
+                assert_eq!(read_pair(&point, &face, Some(&exact)).unwrap().distance.value, truth);
+            }
+            // Well inside the rim the plane gives the distance to the last digit.
+            let face = MeasuredShape { within: 0.01, trust, ..square(0., 0.) };
+            let r = read_pair(&MeasuredShape::point(v(2., 2., 5.)), &face, None).unwrap();
+            encloses(r.distance, 5.0, 1e-9);
+        }
+    }
+
+    /// A pin of radius 2.9 in a bore of radius 3, 0.04 off its axis: 0.06 is left at one side.
+    #[test]
+    fn a_pin_in_a_bore_gives_the_clearance() {
+        for trust in [Trust::Proven, Trust::Expected] {
+            let mut bore = cylinder(0., 3., 90);
+            (bore.trust, bore.tolerance) = (trust, if trust == Trust::Proven { 0.0 } else { 1e-6 });
+            let r = read_pair(&bore, &cylinder(0.04, 2.9, 90), None).unwrap();
+            assert!((r.distance.value - 0.06).abs() < 1e-9, "{r:?}");
+            encloses(r.distance, 0.06, 1e-5);
+            encloses(r.centre.unwrap(), 0.04, 1e-5);
+        }
+    }
+
+    /// What is only drawn gives numbers that claim no error at all.
+    #[test]
+    fn a_picture_claims_no_error() {
+        let drawn = MeasuredShape { trust: Trust::Drawn, form: Form::Other, ..square(0., 2.) };
+        let r = read_pair(&square(0., 0.), &drawn, None).unwrap();
+        for m in std::iter::once(r.distance).chain(r.along) {
+            assert_eq!((m.certainty, m.lo, m.hi), (Certainty::Approximate, m.value, m.value), "{r:?}");
+        }
+        assert_eq!(r.distance.value, 2.0);
+        assert!(!r.is_open());
+    }
+
+    #[test]
+    fn a_shape_ends_at_its_rim() {
+        let ends = |s: &MeasuredShape| s.rim().iter().map(|[a, b]| a.distance(*b)).collect::<Vec<_>>();
+        assert_eq!(ends(&square(0., 0.)), [4.0; 4]);
+        assert_eq!(ends(&MeasuredShape::line(v(0., 0., 0.), v(3., 0., 0.)).unwrap()), [0.0; 2]);
+        assert!(ends(&MeasuredShape::arc(Vec3::ZERO, Vec3::Z, Vec3::X, 3.0, 0.0, 360.0)).is_empty());
+        assert_eq!(ends(&MeasuredShape::arc(Vec3::ZERO, Vec3::Z, Vec3::X, 3.0, 0.0, 90.0)).len(), 2);
     }
 
     #[test]

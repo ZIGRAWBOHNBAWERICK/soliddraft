@@ -1,28 +1,27 @@
-//! The body behind a component, for measuring it where it stands.
+//! What measuring a component reads: its own part's exact body.
 
 use std::sync::Arc;
 
-use soliddraft_kernel_api::{BodyId, Kernel};
+use soliddraft_kernel_api::Kernel;
 
-use crate::document::AssemblyDocument;
-use crate::mates::bodies::Scope;
+use crate::document::{AssemblyDocument, ExactInput};
 use crate::path::OccurrencePath;
+use crate::store::DefinitionIndex;
 
 impl AssemblyDocument {
-    /// The kernel and body of the part shown at `path`, at the revision the assembly shows.
-    /// `None` for a mesh, a lattice, or a part whose file cannot be read: those are measured
-    /// on what is drawn.
-    pub fn measured_body(&mut self, path: &OccurrencePath) -> Option<(Arc<dyn Kernel>, BodyId)> {
-        let source = {
-            let scope = Scope::new(self.assembly(), self.table(), self.store());
-            let source = scope.part_shown(path).ok()?;
-            self.rebased_source(&source, &scope.chain(path))
-        };
-        let part = self.proof_part(&source).ok()?;
-        let part = part.lock().expect("the part lock");
-        if part.active_field().is_some() {
-            return None;
-        }
-        Some((part.kernel().clone(), part.body()?))
+    /// What the part shown at `path` is rebuilt from, and the kernel to rebuild it on, so that
+    /// the rebuild can run beside the window. The part is as the assembly shows it, its cuts
+    /// and configuration included. `file` asks for its file even where it is built already, to
+    /// send to a worker. `None` where a component has no such part: a mesh, or a file that is
+    /// missing.
+    pub fn measured_input(
+        &self,
+        path: &OccurrencePath,
+        file: bool,
+    ) -> Option<(DefinitionIndex, ExactInput, Arc<dyn Kernel>)> {
+        let definition = self.table().definition(self.table().find(path)?);
+        let kernel = self.options.display.as_deref()?.kernel_source()?.kernel().clone();
+        let input = if file { self.exact_file(definition) } else { self.exact_input(definition) };
+        Some((definition, input.ok()?, kernel))
     }
 }

@@ -12,7 +12,7 @@ Measure is on the Inspect tab of a part and of an assembly, and on the Annotate 
 | A corner | Where it is |
 | Any two of these | The shortest distance, the angle when both have a direction, and centre to centre when both are round (or the distance from the centre when one is) |
 
-X Y Z on the card shows the distance along each axis. It starts on between two points and off for other pairs, and keeps your choice until Measure closes. Clicking a number copies it; Copy or Ctrl+C copies all that is shown. Escape drops the answer, then closes Measure. A third click replaces the second pick; a click on nothing starts again.
+X Y Z on the card shows the distance along each axis. It starts on between two points and off for other pairs, and keeps your choice until Measure closes. Clicking a number copies it; Copy or Ctrl+C copies all that is shown, with how close it is and how it was measured. After one pick, a click on the card beside its numbers and buttons goes to what is under it. Escape drops the answer, then closes Measure. A third click replaces the second pick; a click on nothing starts again.
 
 An edge clicked within eight points of its middle is measured from its midpoint, and the card says so.
 
@@ -25,15 +25,24 @@ One method reads every pair (`crates/soliddraft-kernel-api/src/pair_reading.rs`)
 1. The kernel's exact answer, where it has one: planes, cylinders, cones, spheres, tori, lines, circles and corners, trimmed as they are.
 2. Otherwise the distance between the two display meshes, sharpened onto the planes, cylinders, spheres, lines and circles they lie on. Its error is the meshes' proven distance from the faces, or an import's own tolerance. An import that writes a cylinder, circle or line as a spline is read as what its points lie on.
 
-A number that may be off by more than 0.0005 mm, or that comes from a body that is not exact, says "about", and the card says within how much. The meshes also check the exact answer. It counts only when it lies between the bounds they give, and between two parts only when they show the two faces apart: the exact query lists the points where two surfaces are nearest, and a crossing is not one of them.
+Every number carries what it is a distance between, the space it was read in and how closely it is known. Two places decide what it may claim, and no other: `Trust::number` for what a reading knows, and `Number::said` (`crates/soliddraft-app/src/measure/answer.rs`) for the words. A number that may be off by more than 0.0005 mm, or that comes from a body that is not exact, says "about". The card then says within how much, for every number it shows, or that the shape is not exact where nothing states an error.
+
+- **The nearest points.** A point of a plane or cylinder counts only where the samples show it on the face itself. Closer to the rim than the samples may be off, the samples' own distance and error stand.
+- **The kernel's answer** counts only between the bounds the meshes give, and between two parts only when they show the two faces apart: the exact query lists the points where two surfaces are nearest, and a crossing is not one of them.
+- **Centre to centre** is read where the two things are: over the stretch of each axis that both lie along. Axes that a mate left a rounding step off parallel would meet far away, and are still as far apart as the shafts. Two bores that cross give the gap where they cross.
+- **A direction** of a body with a tolerance may be turned by that tolerance over its size. The angle and the centre distance carry it.
+
+What the shapes settle shows at once. Otherwise the card shows the drawn shapes' answer, "Working it out…" and Stop, while the closer one is worked out beside the window (`crates/soliddraft-app/src/measure/job.rs`): on a thread on the desktop, in a worker of its own in the browser. Another pick, Escape or Stop ends that work.
 
 ### In an assembly
 
-Parts are measured where they stand, at the revision the assembly shows. The face or edge under the pointer lights up. It is found again on the part's own body by its shape, not its name. A mesh, a lattice or a part whose file is missing is measured on what is drawn. The answer follows a part that moves: while it is dragged from what is drawn, and exactly once it is let go.
+Parts are measured where they stand, at the revision the assembly shows. The face or edge under the pointer lights up. It is found again on the part's own body by its shape, not its name. Its part is rebuilt from its file for that, beside the window, and kept for the next pick. A mesh, a lattice or a part whose file is missing is measured on what is drawn. The answer follows a part that moves: while it is dragged from what is known, and exactly once it is let go.
 
 ### On a drawing
 
-Two lines of one view read as they are drawn there, at the model's size. Lines of two views, or of a view with a break, read on the part when it is open; the card says so. Lines of two views without the part give their distance on paper.
+A line stands for an edge of the part, and the part is measured: its length, or the distance to another line of any view, is the part's own, however short the view draws it. The end of a line is the part's corner. Where the view hides or cuts the line on its way, the whole edge is measured, and the card says so.
+
+The part has to be open and as the view shows it. Otherwise, and for an outline that is no edge, a flat pattern or a drawing of an assembly, the view itself is measured. Every number then says so, as in "Length in this view", because what runs towards the reader is left out. There is no such number between two views, across a break, or for where a corner is: the card says what to do instead.
 
 ## Mass properties
 

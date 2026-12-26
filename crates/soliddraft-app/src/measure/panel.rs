@@ -1,5 +1,6 @@
 //! Measure in the property panel: the answer again, Track this, and the tracked rows.
 
+use super::answer::What;
 use super::session::Pick;
 use crate::{
     document::{Command, Selection},
@@ -72,14 +73,14 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         }
         match state.measure.answer.clone() {
             Some(Ok(answer)) => {
-                let along = answer.along.iter().filter(|_| state.measure.shows_along());
-                for line in answer.lines.iter().chain(along) {
+                let along = state.measure.shows_along();
+                for line in answer.lines.iter().chain(answer.along.iter().filter(|_| along)) {
                     ui.label(format!("{}: {}", line.label, line.value));
                 }
-                if let Some(note) = &answer.note {
+                if let Some(note) = answer.note(along) {
                     ui.label(egui::RichText::new(note).color(theme::muted()));
                 }
-                if answer.lines.iter().any(|line| line.label == "Angle") {
+                if answer.lines.iter().any(|line| line.what == What::Angle) {
                     ui.horizontal(|ui| {
                         ui.selectable_value(&mut state.measure.track_angle, false, "Track the distance");
                         ui.selectable_value(&mut state.measure.track_angle, true, "Track the angle");

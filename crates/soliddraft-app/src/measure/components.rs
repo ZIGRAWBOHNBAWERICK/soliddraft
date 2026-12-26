@@ -1,6 +1,7 @@
 //! Measuring in an assembly: which face, edge or corner of a component is under the pointer,
 //! and the same thing on the part's own body, where it stands.
 
+use super::job::Home;
 use super::session::{Pick, Spot};
 use super::thing::{Stand, Thing, drawn_shape};
 use crate::assembly::AssemblySession;
@@ -9,7 +10,7 @@ use crate::viewport::ViewportEvents;
 use egui::{Pos2, Rect};
 use glam::DVec3;
 use soliddraft_assembly::{DisplayMesh, OccurrenceIndex, OccurrencePath};
-use soliddraft_kernel_api::{Aabb, BodyId, Kernel, MeasuredEntity, MeasuredShape, Vec3, VertexId};
+use soliddraft_kernel_api::{Aabb, BodyId, Kernel, MeasuredEntity, MeasuredShape, Vec3};
 use std::sync::Arc;
 
 /// How close the pointer must be to an edge and to a corner, in points.
@@ -72,7 +73,12 @@ fn bounds(samples: &[[Vec3; 3]]) -> Aabb {
 
 /// The body's own face, edge or corner that is drawn as `samples`. It is found by where it
 /// is, so a face no rebuild could name again is measured like any other.
-fn own_entity(kernel: &dyn Kernel, body: BodyId, spot: Spot, samples: &[[Vec3; 3]]) -> Option<MeasuredEntity> {
+pub(super) fn own_entity(
+    kernel: &dyn Kernel,
+    body: BodyId,
+    spot: Spot,
+    samples: &[[Vec3; 3]],
+) -> Option<MeasuredEntity> {
     let topology = kernel.topology(body).ok()?;
     let drawn = bounds(samples);
     let apart = |b: &Aabb| b.min.distance(drawn.min) + b.max.distance(drawn.max);
@@ -105,31 +111,36 @@ fn own_entity(kernel: &dyn Kernel, body: BodyId, spot: Spot, samples: &[[Vec3; 3
     (best.1 <= SAME_MM).then_some(best.2)
 }
 
-/// A picked spot as a thing, in the part's own frame.
-pub(super) fn thing(state: &mut AppState, path: &OccurrencePath, spot: Spot, near: Vec3) -> Result<Thing, String> {
+/// A picked spot as it is drawn, in the part's own frame.
+pub(super) fn thing(state: &AppState, path: &OccurrencePath, spot: Spot, near: Vec3) -> Result<Thing, String> {
     let gone = || "This component is no longer in the assembly".to_owned();
-    let s = state.assembly.session.as_mut().ok_or_else(gone)?;
+    let s = state.assembly.session.as_ref().ok_or_else(gone)?;
     let row = s.doc.table().find(path).ok_or_else(gone)?;
     let mesh = mesh(s, row).ok_or("This component is still loading")?;
     let samples = drawn(&mesh, spot);
     if samples.is_empty() {
         return Err("There is nothing to measure here".into());
     }
-    let (what, stand_in) = match spot {
-        Spot::Face(_) => ("face", MeasuredEntity::Face(soliddraft_kernel_api::FaceId::from_raw(0))),
-        Spot::Edge(_) => ("edge", MeasuredEntity::Edge(soliddraft_kernel_api::EdgeId::from_raw(0))),
-        Spot::Corner(_) => ("corner", MeasuredEntity::Vertex(VertexId::from_raw(0))),
+    let what = match spot {
+        Spot::Face(_) => "face",
+        Spot::Edge(_) => "edge",
+        Spot::Corner(_) => "corner",
     };
-    let title = format!("{} {what}", s.doc.label(row));
-    let own = s.doc.measured_body(path).and_then(|(kernel, body)| {
-        let entity = own_entity(&*kernel, body, spot, &samples)?;
-        Thing::of(&kernel, body, entity, title.clone()).ok()
-    });
-    let mut thing = own.unwrap_or_else(|| Thing::drawn(drawn_shape(samples, stand_in), stand_in, title));
-    if !matches!(spot, Spot::Corner(_)) {
+    let entity = spot.stand_in();
+    let mut thing = Thing::drawn(drawn_shape(samples, entity), entity, format!("{} {what}", s.doc.label(row)));
+    if !thing.sizes.point {
         thing.shape.near = Some(near);
     }
     Ok(thing)
+}
+
+/// Where a component's part is read from. A mesh, or a part whose file is missing, is only
+/// drawn.
+pub(super) fn home(state: &AppState, path: &OccurrencePath) -> Home {
+    let doc = state.assembly.session.as_ref().map(|s| &s.doc);
+    // The browser's worker has a kernel of its own, and is sent the file.
+    let input = doc.and_then(|doc| doc.measured_input(path, cfg!(target_arch = "wasm32")));
+    input.map_or(Home::Drawn, |(definition, input, kernel)| Home::Part { definition, input, kernel })
 }
 
 /// Where a ray meets a triangle, as a distance along it.
@@ -235,7 +246,7 @@ pub(crate) fn frame(ui: &mut egui::Ui, state: &mut AppState, events: &ViewportEv
         state.measure.clear();
     }
     let dragging = ui.input(|i| i.pointer.primary_down()) && events.clicked_texel.is_none();
-    super::session::update(state, dragging);
+    super::session::update(state, ui.ctx(), dragging);
     if let Some(s) = &state.assembly.session {
         let camera = s.viewport.camera.clone();
         super::card::show(ui, state, rect, |p| camera.project(p, rect));

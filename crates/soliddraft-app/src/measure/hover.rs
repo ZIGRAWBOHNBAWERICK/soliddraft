@@ -12,7 +12,7 @@ use crate::{
     viewport::{ViewportEvents, render::Picked},
 };
 use egui::{Pos2, Stroke};
-use soliddraft_kernel_api::EdgeId;
+use soliddraft_kernel_api::{EdgeId, PointProof};
 
 /// How close the pointer must be to a midpoint, in points, to aim at it.
 const REACH: f32 = 8.0;
@@ -25,12 +25,11 @@ pub struct Midpoint {
     point: Option<[f64; 3]>,
 }
 
-/// The midpoint of a straight edge of the part.
-pub(super) fn midpoint_of(doc: &Document, selection: Selection) -> Option<soliddraft_kernel_api::Vec3> {
+/// The midpoint of a straight edge of the part, with how closely it is known.
+pub(super) fn midpoint_of(doc: &Document, selection: Selection) -> Option<PointProof> {
     let Selection::Edge(edge) = selection else { return None };
     let bodies = doc.display_body().into_iter().chain(doc.meshes.keys().copied());
-    let point = bodies.into_iter().find_map(|body| doc.kernel().edge_midpoint(body, edge).ok())?;
-    Some(point.coordinates.map(|c| c.value).into())
+    bodies.into_iter().find_map(|body| doc.kernel().edge_midpoint(body, edge).ok())
 }
 
 /// The midpoint of `edge` on the current shape, if the edge has one.
@@ -43,7 +42,7 @@ fn midpoint(cache: &mut Vec<Midpoint>, doc: &Document, edge: EdgeId) -> Option<[
     if let Some(m) = cache.iter().find(|m| m.edge == edge) {
         return m.point;
     }
-    let point = midpoint_of(doc, Selection::Edge(edge)).map(Into::into);
+    let point = midpoint_of(doc, Selection::Edge(edge)).map(|p| p.coordinates.map(|c| c.value));
     cache.push(Midpoint { edge, version, point });
     point
 }
@@ -82,7 +81,7 @@ pub fn frame(ui: &mut egui::Ui, st: &mut AppState, events: &ViewportEvents) {
             None => st.measure.clear(),
         }
     }
-    session::update(st, false);
+    session::update(st, ui.ctx(), false);
     let camera = st.viewport.camera.clone();
     super::card::show(ui, st, rect, |p| camera.project(p, rect));
 }

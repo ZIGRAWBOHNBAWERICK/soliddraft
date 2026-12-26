@@ -5,6 +5,7 @@ pub(crate) mod card;
 pub(crate) mod components;
 pub mod guides;
 pub mod hover;
+pub(crate) mod job;
 pub(crate) mod mass;
 pub mod panel;
 pub(crate) mod part_proof;

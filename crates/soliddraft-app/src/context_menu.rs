@@ -390,7 +390,7 @@ pub static MENUS: [(Target, MenuSpec); 15] = [
                 group(Target::Component, &[C("assembly_edit_part"), C("assembly_open_part"), Outer]),
                 group(
                     Target::Component,
-                    &[C("assembly_mate"), ForMate, C("assembly_move"), C("assembly_set_fixed"), C("measure")],
+                    &[C("assembly_mate"), ForMate, C("assembly_move"), C("assembly_set_fixed"), C("assembly_measure")],
                 ),
                 group(
                     Target::Component,
@@ -421,7 +421,7 @@ pub static MENUS: [(Target, MenuSpec); 15] = [
             lead: &[(Target::Assembly, "insert_component")],
             groups: &[
                 group(Target::Assembly, &[C("zoom_fit"), VIEWS, DISPLAY, SCENES]),
-                group(Target::Assembly, &[C("measure"), C("assembly_show_all")]),
+                group(Target::Assembly, &[C("assembly_measure"), C("assembly_show_all")]),
                 group(Target::Assembly, &[C("mouse_buttons")]),
             ],
             quick: &[],
@@ -711,7 +711,7 @@ fn icon(state: &AppState, command: &CommandSpec) -> Mark {
         "convert_entities" => Icon::Import,
         "smart_dimension" | "show_dimensions" | "sketch_dimensions" => Icon::SmartDim,
         "normal_to" => Icon::OnPlane,
-        "measure" => Icon::Measure,
+        "measure" | "assembly_measure" => Icon::Measure,
         "rename" | "rename_body" => Icon::Text,
         "hide_body" => shown(crate::tree_visibility::active_body_shown(&state.doc)),
         "show_or_hide" => shown(crate::tree_visibility::stays_shown(state) == Some(true)),

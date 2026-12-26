@@ -4,28 +4,30 @@
 //! A pick needs no lasting name. It is the face or edge on screen now. Only Track this asks
 //! for a name, because a tracked row has to find its source again after a rebuild.
 
+use super::answer::Space;
 use crate::document::{DisplayMesh, Document, PickEntry, Selection};
+use serde::{Deserialize, Serialize};
 use soliddraft_kernel_api::{
-    BodyId, Certainty, Form, Kernel, KernelResult, MeasuredEntity, MeasuredShape, MeasuredThing, Measurement,
-    PlacedBody, PlacedEntity, Vec3,
+    BodyId, Form, Kernel, KernelResult, MeasuredEntity, MeasuredShape, MeasuredThing, Measurement, PlacedBody,
+    PlacedEntity, Trust, Vec3,
 };
-use std::collections::HashMap;
 use std::sync::Arc;
 
-/// How far a display mesh may be from the part, when nothing states it, in millimetres.
+/// How far a display mesh is taken to be from the part, in millimetres. No number states it:
+/// what is only drawn is trusted as [`Trust::Drawn`].
 const DRAWN_MM: f64 = 0.05;
 
 /// Samples this close follow a line or an arc for its length.
 const CLOSE_MM: f64 = 2e-4;
 
 /// A thing's own sizes.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Sizes {
     pub length: Option<Measurement>,
     pub area: Option<Measurement>,
     pub radius: Option<Measurement>,
-    /// Where a corner is.
-    pub point: Option<Vec3>,
+    /// It is a point: a corner, or the middle of an edge, whose length this then has too.
+    pub point: bool,
 }
 
 /// One picked thing in its own frame.
@@ -38,10 +40,14 @@ pub(crate) struct Thing {
     pub sizes: Sizes,
     /// Its rim or run, to paint.
     pub outline: Vec<[Vec3; 2]>,
+    /// The space its shape is in.
+    pub space: Space,
+    /// What its numbers alone would hide.
+    pub remark: Option<&'static str>,
 }
 
 /// Where a thing stands: turned by the quaternion [x, y, z, w], then moved.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Stand {
     pub rotation: [f64; 4],
     pub translation: [f64; 3],
@@ -56,31 +62,15 @@ impl Default for Stand {
 /// A size added up from the samples: an estimate, unless they are the thing itself. A run of
 /// chords is short of an arc they follow within w by 8/3 w² a chord.
 fn sum(shape: &MeasuredShape, parts: impl Iterator<Item = f64>) -> Measurement {
-    let close = shape.proven && shape.tolerance == 0.0 && shape.within <= CLOSE_MM;
     let (mut value, mut short) = (0.0, 0.0);
     for part in parts.filter(|part| *part > 0.0) {
         value += part;
         short += 8.0 / 3.0 * shape.within * shape.within / part;
     }
-    let error = if close { short + value * 1e-12 } else { 0.0 };
-    let certainty = if close { Certainty::Bounded } else { Certainty::Approximate };
-    Measurement { value, lo: value - error, hi: value + error, certainty }
-}
-
-/// The sides of the samples no other sample shares: the rim of a face.
-fn rim(samples: &[[Vec3; 3]]) -> Vec<[Vec3; 2]> {
-    let key = |p: Vec3| [p.x, p.y, p.z].map(|c| (c * 1e5).round() as i64);
-    let mut sides: HashMap<[[i64; 3]; 2], (u32, [Vec3; 2])> = HashMap::new();
-    for [a, b, c] in samples {
-        for side in [[*a, *b], [*b, *c], [*c, *a]] {
-            let mut ends = side.map(key);
-            ends.sort_unstable();
-            if ends[0] != ends[1] {
-                sides.entry(ends).or_insert((0, side)).0 += 1;
-            }
-        }
-    }
-    sides.into_values().filter(|(count, _)| *count == 1).map(|(_, side)| side).collect()
+    let close = shape.trust == Trust::Proven && shape.within <= CLOSE_MM;
+    let error = short + 2.0 * shape.tolerance + value * 1e-12;
+    let trust = if close { Trust::Proven } else { Trust::Drawn };
+    trust.number(value, value - error, value + error)
 }
 
 impl Thing {
@@ -112,10 +102,10 @@ impl Thing {
         let outline;
         match entity {
             MeasuredEntity::Face(_) => {
-                outline = rim(&shape.samples);
+                outline = shape.rim();
                 let area = |[a, b, c]: &[Vec3; 3]| (*b - *a).cross(*c - *a).length() / 2.0;
-                let sampled = MeasuredShape { proven: false, ..shape.clone() };
-                sizes.area = Some(sum(&sampled, shape.samples.iter().map(area)));
+                let area = shape.samples.iter().map(area).sum::<f64>();
+                sizes.area = Some(Trust::Drawn.number(area, area, area));
             }
             MeasuredEntity::Edge(_) => {
                 outline = shape.samples.iter().map(|t| [t[0], t[1]]).collect();
@@ -123,29 +113,25 @@ impl Thing {
             }
             MeasuredEntity::Vertex(_) => {
                 outline = Vec::new();
-                sizes.point = shape.samples.first().map(|t| t[0]);
+                sizes.point = true;
             }
         }
         sizes.radius = shape.form.radius().map(|value| {
             // The form is the thing's own, to a double's last digits.
             let error = shape.tolerance + value * 1e-12;
-            let certainty =
-                if shape.proven && shape.tolerance == 0.0 { Certainty::Bounded } else { Certainty::Approximate };
-            Measurement { value, lo: value - error, hi: value + error, certainty }
+            shape.trust.number(value, value - error, value + error)
         });
-        Self { title, shape, source: None, sizes, outline }
+        Self { title, shape, source: None, sizes, outline, space: Space::Model, remark: None }
     }
 
-    /// The thing where it stands, for reading a pair. `exact` leaves the kernel out when
-    /// false, as while a part is dragged.
-    pub fn placed(&self, stand: Stand, exact: bool) -> MeasuredThing<'_> {
+    /// The thing where it stands, for reading a pair with its kernel.
+    pub fn placed(&self, stand: Stand) -> MeasuredThing<'_> {
         let at = |body| PlacedBody { body, translation: stand.translation, rotation: stand.rotation };
         MeasuredThing {
             shape: self.shape.placed(stand.rotation, stand.translation),
             source: self
                 .source
                 .as_ref()
-                .filter(|_| exact)
                 .map(|(kernel, body, entity)| (&**kernel, PlacedEntity { at: at(*body), entity: *entity })),
         }
     }
@@ -162,7 +148,7 @@ pub(crate) fn of_part(
     if midpoint {
         let at = super::hover::midpoint_of(doc, selection).ok_or("This edge has no single midpoint")?;
         let entity = MeasuredEntity::Vertex(soliddraft_kernel_api::VertexId::from_raw(0));
-        let mut thing = Thing::drawn(MeasuredShape::point(at), entity, format!("{title} midpoint"));
+        let mut thing = Thing::drawn(at.shape(), entity, format!("{title} midpoint"));
         thing.sizes.length = of_part(doc, selection, false, near)?.sizes.length;
         return Ok(thing);
     }
@@ -182,7 +168,7 @@ pub(crate) fn of_part(
 }
 
 /// The kernel's body and entity for a selection.
-fn entity_of(doc: &Document, selection: Selection) -> Option<(BodyId, MeasuredEntity)> {
+pub(super) fn entity_of(doc: &Document, selection: Selection) -> Option<(BodyId, MeasuredEntity)> {
     match selection {
         Selection::Face(face) => Some((doc.named_face(face)?.body, MeasuredEntity::Face(face))),
         Selection::Edge(edge) => {
@@ -270,7 +256,7 @@ pub(crate) fn drawn_shape(samples: Vec<[Vec3; 3]>, entity: MeasuredEntity) -> Me
         // Drawn coordinates are kept in 32 bits.
         within: if flat { size * f64::from(f32::EPSILON) } else { DRAWN_MM },
         tolerance: size * f64::from(f32::EPSILON),
-        proven: false,
+        trust: Trust::Drawn,
         form: form.unwrap_or(Form::Other),
         near: None,
     }

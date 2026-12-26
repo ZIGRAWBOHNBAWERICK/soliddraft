@@ -38,7 +38,8 @@ pub use assembly_measure::{
 };
 pub use measure::{Certainty, Measurement, PairEndpoint, PairQuantity, PointProof};
 pub use pair_reading::{
-    ExactPair, Form, MeasuredEntity, MeasuredShape, MeasuredThing, PairReading, PlacedEntity, read_pair, read_things,
+    ExactPair, Form, MeasuredEntity, MeasuredShape, MeasuredThing, PairReading, PlacedEntity, Trust, read_pair,
+    read_things,
 };
 mod assembly_measure;
 mod assembly_view;

@@ -94,7 +94,28 @@ fn length(v: &RVector3) -> f64 {
 /// The number with the fewest digits within `by` of `value`.
 fn plain(value: &Rational, by: f64) -> Rational {
     let by = Rational::from_f64_exact(by).unwrap_or_else(Rational::zero);
-    Rational::simplest_between(&(value - &by), &(value + &by)).unwrap_or_else(|| value.clone())
+    let (low, high) = (value - &by, value + &by);
+    if low <= Rational::zero() && high >= Rational::zero() {
+        return Rational::zero();
+    }
+    if high < Rational::zero() { -simplest(-high, -low) } else { simplest(low, high) }
+}
+
+/// The rational with the smallest denominator from `low` to `high`, both positive: the continued
+/// fraction the two share, as far as they share it.
+fn simplest(low: Rational, high: Rational) -> Rational {
+    let whole = Rational::from_integer(low.floor());
+    let next = &whole + &Rational::one();
+    if whole == low {
+        return whole;
+    }
+    if next <= high {
+        return next;
+    }
+    match ((&low - &whole).recip(), (&high - &whole).recip()) {
+        (Some(low), Some(high)) => simplest(high, low).recip().map_or(low, |rest| &whole + &rest),
+        _ => low,
+    }
 }
 
 /// A quaternion, w first.

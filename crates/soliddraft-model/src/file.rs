@@ -361,9 +361,9 @@ impl Document {
         let holds = |needs: fn(&[Feature]) -> bool| {
             needs(&self.features) || unsaid_edits.iter().any(|edit| needs(&edit.before.features))
         };
-        let format = if holds(uses_forms) {
-            FORM_FORMAT
-        } else if holds(crate::sketch_links::needs_format) {
+        let forms = holds(uses_forms);
+        // What the features need, apart from the two newest formats, which are asked below.
+        let older = if holds(crate::sketch_links::needs_format) {
             PART_RELATIONS_FORMAT
         } else if holds(uses_thread_marks) {
             THREAD_MARK_FORMAT
@@ -400,7 +400,7 @@ impl Document {
             FORMAT
         };
         let mut recipe = Recipe {
-            format: format.into(),
+            format: String::new(),
             name: self.name.clone(),
             units: Units::Mm,
             features: self.features.clone(),
@@ -421,12 +421,16 @@ impl Document {
             script: self.filed_script(),
             unsaid_edits,
         };
-        // A tag only ever rises: a newer format reads the plastic names too.
-        if recipe.names_plastic()
-            && format_major(&recipe.format, "soliddraft-part").is_none_or(|version| version < PLASTIC_VERSION)
-        {
-            recipe.format = PLASTIC_FORMAT.into();
+        // The one place the tag is chosen: the newest format any of the content needs, newest
+        // first. A newer format reads everything an older one holds.
+        recipe.format = if forms {
+            FORM_FORMAT
+        } else if recipe.names_plastic() {
+            PLASTIC_FORMAT
+        } else {
+            older
         }
+        .into();
         recipe
     }
 

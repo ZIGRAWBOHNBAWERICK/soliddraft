@@ -770,21 +770,44 @@ the redo stack. Refusals are JSON: `refused` holds the code, with `message`, `ma
 
 ## The Mate panel
 
-The panel offers every family above except Origin, which has its own button for the selected
-component. Coincident, Distance, Parallel, Perpendicular, Concentric, Linear Coupler, Limit
-Distance and Profile Center take two picked faces, and Tangent takes the plane, then the
-cylinder or sphere. Slot takes a wall or round end of the slot, then the pin. Universal Joint
-takes the input shaft, then the output shaft. Path takes the flat face whose outline is the
-path, then a ball; a vertex is named through the MCP tool. Cam takes the cam's flat end
-face, then the roller or ball. Symmetric takes
-three: the face, its mirror image, then the symmetry plane. Angle and Limit Angle also take
-three: two directions followed by the positive reference direction. Width takes four: the groove's two,
-then the tab's. Hinge takes four too: the two axes' faces, then the two planes. Lock takes one
-face on each component. Alignment shows for the families that have one; Hinge also shows its
-planes' alignment, and Concentric, Profile Center and Slot a Lock rotation box. Width and Slot
-choose where the tab or pin sits, Limit Distance takes its least and greatest distances, and
-Linear Coupler its ratio and Reverse. The panel picks faces; edges, vertices and a coupler's
-reference components are named through the MCP tools.
+Two picks choose the mate. `mates/fit.rs` holds one function, `takes`, from a family and what its
+ends are (a plane, a centre line or a point, and whether it belongs to a curved face) to whether
+the family takes them. The solver refuses by it, and `mates_for` ranks by it what the panel
+offers, so nothing is listed that would be refused for its kind:
+
+| Picks, in either order | Chosen | Also offered |
+|---|---|---|
+| Two flat faces or planes | Coincident | Distance, Parallel, Perpendicular, Limit Distance |
+| A round face, cone, ball or round edge with one of them, a straight edge or a corner | Concentric | Tangent between curved faces, and Distance, Parallel or Perpendicular where they apply |
+| A flat face and a round face or ball | Tangent | Coincident, Distance, Limit Distance |
+| A flat face and a cone, edge or corner | Coincident | Distance, Limit Distance |
+| Straight edges and corners | Coincident | Distance, and Parallel and Perpendicular between edges |
+
+Lock is offered for every pair. "More types" lists the families that take other picks or joints. A
+pick is a face, or a round or straight edge or a corner within a few points of the pointer; a part's
+Front, Top and Right planes are in the details. What the pointer is on lights, not its part. Another
+face of a part that is picked takes the first one's place, and a pick clicked again is let go.
+
+The mate is worked out as soon as its picks are made. `AssemblyDocument::preview` runs the command
+that OK stands for on a copy of the truth and draws the parts where it puts them.
+`accept_preview` publishes that copy as one undo step. Every other edit, Cancel and Escape put
+the accepted placements back exactly. A pair that cannot be solved says why at once and draws
+nothing. The alignment starts as the one that turns the part least, and as faces meeting where
+neither turns it less; Flip changes it. A Distance starts at what it is now.
+
+A mate can put a part inside another one. `mates/reach.rs` looks at each part a preview moves:
+when it newly lies deeper in another part than its display mesh can be out by, or no straight line
+runs from it to the outside, it slides along what the mates leave free by the least that clears the
+other parts' boxes. A part that the mates place fully stays. The MCP tools do not do this.
+
+Universal Joint takes the input shaft, then the output shaft. Slot takes a wall or round end of the
+slot, then the pin. Path takes the flat face whose outline is the path, then a ball or a corner,
+then what follows it. Cam takes the cam's flat end face, then the roller, ball or corner. Symmetric
+takes the face, its mirror image, then the symmetry plane. Angle and Limit Angle take two
+directions, then the positive reference direction. Width takes the groove's two faces, then the
+tab's. Hinge takes the two axes' faces, then the two planes. Origin has its own button in the
+details. Hinge also shows its planes' alignment, and Concentric, Profile Center and Slot a Lock
+rotation box. A coupler's reference components are named through the MCP tools.
 
 The Conflicts list shows the last refusal that named mates or freedoms, from a mate command or
 from Update. It says what kind of refusal it was, lists each named mate with its family, and

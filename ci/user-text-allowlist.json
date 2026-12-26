@@ -10,6 +10,26 @@
     "why": "Saved format_overrides key of the title block's checker field; the panel labels it Checker."
   },
   {
+    "file": "crates/soliddraft-app/src/geometry_message.rs",
+    "text": "Catallax",
+    "why": "A word the message gate looks for in kernel text; never shown."
+  },
+  {
+    "file": "crates/soliddraft-app/src/geometry_message.rs",
+    "text": "Catallax's",
+    "why": "A word the message gate looks for in kernel text; never shown."
+  },
+  {
+    "file": "crates/soliddraft-app/src/geometry_message.rs",
+    "text": "Kernel",
+    "why": "A word the message gate looks for in kernel text; never shown."
+  },
+  {
+    "file": "crates/soliddraft-app/src/geometry_message.rs",
+    "text": "kernel",
+    "why": "A word the message gate looks for in kernel text; never shown."
+  },
+  {
     "file": "crates/soliddraft-app/src/kernel_worker.rs",
     "text": "mass_properties: numbers.operation-budget: {} work units exhausted",
     "why": "The code geometry_message turns into words; the panel never shows it."
@@ -32,6 +52,11 @@
   {
     "file": "crates/soliddraft-app/src/script/functions.rs",
     "text": "certif",
+    "why": "A word the script declarations leave out of command descriptions; never shown."
+  },
+  {
+    "file": "crates/soliddraft-app/src/script/functions.rs",
+    "text": "kernel",
     "why": "A word the script declarations leave out of command descriptions; never shown."
   },
   {

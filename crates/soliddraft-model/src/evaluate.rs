@@ -77,8 +77,8 @@ const PARALLEL: f64 = 1e-9;
 
 /// Why an extrusion from a curved face cannot stop at a face or the next face: a sweep
 /// from a curved start ends only at that face moved along the direction.
-const CURVED_START_LIMIT: &str = "an extrusion from a curved face goes a set length or through all for now; \
-     Up to next and Up to face cannot start on a curved face yet";
+const CURVED_START_LIMIT: &str = "Up to next and Up to face cannot start on a curved face, so choose Blind or \
+     Through all.";
 
 /// Why an extrusion from a tilted start cannot end at a face that crosses the start.
 const LIMIT_CROSSES_START: &str = "the face the extrusion ends at crosses the start, so part of the profile \
@@ -227,7 +227,7 @@ impl Document {
     /// become live before trimming, so a small budget cannot evict them during adoption.
     pub fn rebuild_reusing(&mut self, source: &Document) -> Result<(), String> {
         if self.id != source.id || !Arc::ptr_eq(&self.kernel, &source.kernel) {
-            return Err("the completed build belongs to another document or kernel".into());
+            return Err("the completed build belongs to another part".into());
         }
         if source.is_dirty() {
             return Err("the completed build still has unbuilt definitions".into());
@@ -1171,12 +1171,10 @@ impl Document {
                 EndCondition::UpToNext | EndCondition::UpToFace { .. } if curved.is_some() => {
                     failed(CURVED_START_LIMIT.into())
                 }
-                EndCondition::UpToNext if tilted.is_some() => failed(
-                    "Up to next cannot start on a plane or face that is not parallel to the sketch: \
-                     the kernel finds the next face only from a parallel start. Choose Up to face, Blind or \
-                     Through all"
-                        .into(),
-                ),
+                EndCondition::UpToNext if tilted.is_some() => failed(cannot(
+                    "Up to next cannot start on a plane or face that is not parallel to the sketch",
+                    "choose Up to face, Blind or Through all",
+                )),
                 EndCondition::UpToNext => match current {
                     Some(body) => Ok(Extent::Limit(ExtrudeLimit::UpToNext, body)),
                     None => failed("an extrusion up to the next face needs a body".into()),

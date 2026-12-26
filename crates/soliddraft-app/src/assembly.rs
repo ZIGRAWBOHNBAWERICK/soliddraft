@@ -1552,7 +1552,7 @@ fn save_subassemblies(
     if subs.is_empty() {
         return Ok((Vec::new(), state.doc.model().id()));
     }
-    Err("the browser cannot save a sub-assembly from here yet; open the sub-assembly, Update it and save it".into())
+    Err("A sub-assembly cannot be saved from here in the browser, so open it, press Update and save it.".into())
 }
 
 fn apply_save_as(state: &mut AppState) {

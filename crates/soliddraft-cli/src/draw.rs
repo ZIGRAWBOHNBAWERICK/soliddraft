@@ -24,7 +24,7 @@ use soliddraft_recipe::{Command as Step, Recipe, Shape};
 
 pub(crate) const USAGE: &str = "\
 usage: soliddraft draw <part.dwprt | recipe.json> [--template <id>] [--views <view>,...] [--dims model|none]
-                      [--hidden removed|visible] [--title <text>] [--number <text>]
+                      [--hidden removed|visible|wireframe] [--title <text>] [--number <text>]
                       [--designer <name>] [--date <yyyy-mm-dd>] [--out <file>]... [--json]
                       [derived views, view edits and annotations, below]
        soliddraft draw --update <drawing.dwdrw> [--accept] [--delete <id>]...
@@ -85,7 +85,8 @@ letter, or a view id. View edits:
                                              cut open the side left of the symmetry line
                                              through two model points, to the plane
                                              through it; flip cuts the right side
-  --display <view>:hidden=removed|visible   hidden lines
+  --display <view>:hidden=removed|visible|wireframe
+                                             hidden lines
   --display <view>:tangent=removed|phantom|visible
                                              tangent edges
 
@@ -1273,7 +1274,7 @@ fn apply_steps(drawing: &mut Drawing, part: &Part, steps: &[Step2]) -> Result<()
                     ("tangent", "visible") => display.tangent = TangentEdges::Visible,
                     _ => {
                         return Err(format!(
-                            "--display takes hidden=removed|visible or tangent=removed|phantom|visible, not {key}={value}"
+                            "--display takes hidden=removed|visible|wireframe or tangent=removed|phantom|visible, not {key}={value}"
                         ));
                     }
                 }

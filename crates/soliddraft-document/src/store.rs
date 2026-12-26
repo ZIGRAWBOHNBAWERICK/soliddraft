@@ -32,7 +32,7 @@ pub enum StoreError {
         id: DocumentId,
         /// The revision asked for.
         revision: ContentHash,
-        /// What the user can do, such as "Rebuild to use the current version".
+        /// What the user can do. A store serves every kind of document, so it names no button.
         advice: &'static str,
     },
     /// The store failed.
@@ -83,7 +83,7 @@ impl RevisionStore for CacheOnlyStore {
             store: "the cache-only store",
             id,
             revision: revision.clone(),
-            advice: "Press Rebuild to use the file as it is now.",
+            advice: "Use the file as it is now.",
         })
     }
 
@@ -104,7 +104,8 @@ mod tests {
         let (id, old, new) = (DocumentId::new(), ContentHash::of_bytes(b"1"), ContentHash::of_bytes(b"2"));
         assert!(!store.has(id, &old));
         let err = store.fetch(id, &old).unwrap_err();
-        assert!(err.to_string().contains("Rebuild"), "{err}");
+        // What takes the current file is Update in an assembly and Rebuild in a drawing.
+        assert!(err.to_string().ends_with("Use the file as it is now."), "{err}");
         store.record(id, &old, b"old bytes");
         store.record(id, &new, b"new bytes");
         assert_eq!(store.fetch(id, &old).unwrap(), b"old bytes");

@@ -1563,10 +1563,9 @@ impl AnswerBound {
 
     pub fn description(&self) -> String {
         if let Some(display) = &self.display {
-            let revision = ContentHash::of_bytes(display.definition.as_bytes());
             return format!(
-                "Kind: {}\nMeasured bound: {} mm\nRule limit: {} mm\nMeasurement: {}\nKept boundary revision: {}",
-                display.kind, display.measured_mm, display.level_mm, display.method, revision
+                "Kind: {}\nMeasured bound: {} mm\nRule limit: {} mm\nMeasurement: {}",
+                display.kind, display.measured_mm, display.level_mm, display.method
             );
         }
         format!(
@@ -6016,7 +6015,7 @@ impl Document {
             match fork.status(*id) {
                 Some(model::FeatureStatus::Ok) => {}
                 Some(model::FeatureStatus::Failed(message)) => return Err(message.clone()),
-                _ => return Err("This feature cannot be previewed yet".into()),
+                _ => return Err("This feature could not be previewed, so apply it to see it.".into()),
             }
         }
         let last = built.iter().copied().max_by_key(|id| fork.index_of(*id)).ok_or("Nothing to preview")?;

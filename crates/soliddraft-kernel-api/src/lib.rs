@@ -639,7 +639,7 @@ pub struct Wrap {
 }
 
 fn graded_thickness_unavailable() -> KernelError {
-    KernelError::Unsupported("Field-driven thickness is unavailable in this kernel.".into())
+    KernelError::Unsupported("Field-driven thickness is unavailable here.".into())
 }
 
 /// A solid made from selected faces at a constant thickness.
@@ -1386,13 +1386,18 @@ pub struct OpResult {
 /// Why a feature that reads an approximate body is refused: a backend builds only a
 /// through hole after the feature that made a body approximate, for now. The interface
 /// shows these words as they are.
-pub const AFTER_APPROXIMATE_BODY: &str = "This body is approximate: an earlier feature built it within a tolerance, \
-     and only a through hole can follow that feature so far. Add this feature before it in the history.";
+pub const AFTER_APPROXIMATE_BODY: &str = "This feature cannot follow the one that made this body approximate, so add it \
+     before that one in the history.";
 
 /// The sentence a user reads when something cannot be done: `what` cannot be done, and what
 /// to do `instead`, as in "A thin wall cannot follow a spline, so draw the path with lines and
 /// arcs." Every refusal of a shape, a size or a choice is written with this, so none can leave
 /// out either half.
+///
+/// `what` gives a cause only where the code that writes it knows the cause: from the kernel's
+/// own reason, or from the request itself. A place that several causes reach says what could
+/// not be done and nothing about why, since a wrong cause sends the user to change the wrong
+/// thing.
 pub fn cannot(what: impl std::fmt::Display, instead: impl std::fmt::Display) -> String {
     format!("{what}, so {instead}.")
 }
@@ -1568,7 +1573,7 @@ pub trait Kernel: Send + Sync {
     fn revolve(&self, tag: &OpTag, profile: BodyId, params: &Revolve) -> KernelResult<OpResult>;
     /// Retains the exact boundary of a planar face as a profile for a later operation.
     fn create_profile_from_face(&self, _tag: &OpTag, _body: BodyId, _face: FaceId) -> KernelResult<OpResult> {
-        Err(KernelError::Unsupported("This face cannot be used as a loft profile yet".into()))
+        Err(KernelError::cannot("This face cannot be used as a loft profile", "sketch the profile"))
     }
 
     /// Joins ordered profile bodies with exact ruled or smooth side faces.
@@ -2074,7 +2079,7 @@ pub trait Kernel: Send + Sync {
     /// budget runs out may be omitted. Stop promptly when `interrupt` is stopped.
     fn prove_edges(&self, body: BodyId, work_limit: u64, interrupt: &Interrupt) -> KernelResult<EdgeProofRun> {
         let _ = (body, work_limit, interrupt);
-        Err(KernelError::Unsupported("Edge precision is unavailable in this kernel".into()))
+        Err(KernelError::not_offered("Edge precision"))
     }
 
     /// Volume, area, centroid and inertia.
@@ -2183,7 +2188,7 @@ pub trait Kernel: Send + Sync {
     /// `Unsupported`.
     fn retained_bytes(&self, body: BodyId) -> KernelResult<u64> {
         let _ = body;
-        Err(KernelError::Unsupported("retained_bytes".into()))
+        Err(KernelError::not_offered("Memory use"))
     }
 
     // Drawing queries. Each has a default that reports `Unsupported`, so a backend can
@@ -2193,7 +2198,7 @@ pub trait Kernel: Send + Sync {
     /// tagged with the edge or face it comes from.
     fn view_curves(&self, body: BodyId, spec: &drawing::ViewSpec) -> KernelResult<drawing::ViewCurves> {
         let _ = (body, spec);
-        Err(KernelError::Unsupported("view_curves".into()))
+        Err(KernelError::not_offered("A drawing view"))
     }
 
     /// `body`'s exact solid for a view of several parts, or `None` when it has none, as
@@ -2205,7 +2210,7 @@ pub trait Kernel: Send + Sync {
     /// The hidden-line view of placed solids that hide each other. The solids come from
     /// [`Kernel::view_solid`] of this backend, from this session or another.
     fn assembly_view(&self, _parts: &[PlacedSolid], _spec: &drawing::ViewSpec) -> KernelResult<AssemblyViewCurves> {
-        Err(KernelError::Unsupported("assembly_view".into()))
+        Err(KernelError::not_offered("An assembly view"))
     }
 
     /// The outline of `body` seen from `direction` (towards the eye), without
@@ -2213,14 +2218,14 @@ pub trait Kernel: Send + Sync {
     /// edges the backend finds on the outline, tagged with the edge.
     fn silhouette_curves(&self, body: BodyId, direction: Vec3) -> KernelResult<Vec<drawing::ViewCurve>> {
         let _ = (body, direction);
-        Err(KernelError::Unsupported("silhouette_curves".into()))
+        Err(KernelError::not_offered("An outline"))
     }
 
     /// Where `plane` cuts `body`, each curve tagged with the face it lies on. All are
     /// marked visible.
     fn section_curves(&self, body: BodyId, plane: &Plane) -> KernelResult<Vec<drawing::ViewCurve>> {
         let _ = (body, plane);
-        Err(KernelError::Unsupported("section_curves".into()))
+        Err(KernelError::not_offered("A section"))
     }
 
     /// A section view: `body` cut by the plane through `spec.origin` facing the eye,
@@ -2237,7 +2242,7 @@ pub trait Kernel: Send + Sync {
     /// The exact geometry of an edge, from its start to its end.
     fn edge_curve(&self, body: BodyId, edge: EdgeId) -> KernelResult<drawing::Curve3> {
         let _ = (body, edge);
-        Err(KernelError::Unsupported("edge_curve".into()))
+        Err(KernelError::not_offered("An edge curve"))
     }
 
     /// The edge geometry and whether it was fitted.
@@ -2249,7 +2254,7 @@ pub trait Kernel: Send + Sync {
     /// in loop order.
     fn face_loops(&self, body: BodyId, face: FaceId) -> KernelResult<Vec<Vec<drawing::Curve3>>> {
         let _ = (body, face);
-        Err(KernelError::Unsupported("face_loops".into()))
+        Err(KernelError::not_offered("A face outline"))
     }
 
     /// Boundary loops with approximation status on each curve.
@@ -2271,7 +2276,7 @@ pub trait Kernel: Send + Sync {
     /// that cannot carry splines.
     fn lines_and_arcs(&self, curve: &drawing::Curve3, tolerance: f64) -> KernelResult<Vec<drawing::Curve3>> {
         let _ = (curve, tolerance);
-        Err(KernelError::Unsupported("lines_and_arcs".into()))
+        Err(KernelError::not_offered("A curve as lines and arcs"))
     }
 
     // Exchange.
@@ -2280,7 +2285,7 @@ pub trait Kernel: Send + Sync {
     /// default reports `Unsupported`.
     fn propose_import(&self, source: &[u8], options: &ImportOptions) -> KernelResult<ProposalSet> {
         let _ = (source, options);
-        Err(KernelError::Unsupported("propose_import".into()))
+        Err(KernelError::not_offered("File repair"))
     }
 
     /// Reads a STEP file as a body: automatic repairs and accepted decisions applied, a
@@ -2288,7 +2293,7 @@ pub trait Kernel: Send + Sync {
     /// `Unsupported`.
     fn import_step(&self, tag: &OpTag, request: &ImportStepRequest<'_>) -> KernelResult<ImportStepResult> {
         let _ = (tag, request);
-        Err(KernelError::Unsupported("import_step".into()))
+        Err(KernelError::not_offered("STEP import"))
     }
 
     /// Measures the explicitly selected source format without changing its geometry.
@@ -2393,7 +2398,7 @@ pub trait Kernel: Send + Sync {
     /// and bounds above the requested tolerance before returning any file.
     fn export_iges(&self, bodies: &[BodyId], options: &IgesOptions) -> KernelResult<IgesExport> {
         let _ = (bodies, options);
-        Err(KernelError::Unsupported("export_iges".into()))
+        Err(KernelError::not_offered("IGES export"))
     }
 
     /// Writes a solid as a STEP AP242 file, with a proven bound on the distance between
@@ -2401,7 +2406,7 @@ pub trait Kernel: Send + Sync {
     /// not hidden: the report says so and carries the backend's warning.
     fn export_step(&self, body: BodyId, options: &StepOptions) -> KernelResult<StepExport> {
         let _ = (body, options);
-        Err(KernelError::Unsupported("export_step".into()))
+        Err(KernelError::not_offered("STEP export"))
     }
 
     /// The holes, hole patterns, bosses and slots of a body, read off its faces. It
@@ -2420,7 +2425,7 @@ pub trait Kernel: Send + Sync {
     /// call with [`KernelError::InvalidInput`] naming the item.
     fn pmi_nominals(&self, body: BodyId, pmi: &pmi::Pmi<FaceId>) -> KernelResult<Vec<Vec<f64>>> {
         let _ = (body, pmi);
-        Err(KernelError::Unsupported("pmi_nominals".into()))
+        Err(KernelError::not_offered("A size from the model"))
     }
 
     /// Writes a solid as [`Kernel::export_step`] does, with its manufacturing
@@ -2434,7 +2439,7 @@ pub trait Kernel: Send + Sync {
         pmi: &pmi::PmiForStep,
     ) -> KernelResult<StepExport> {
         let _ = (body, options, pmi);
-        Err(KernelError::Unsupported("export_step_with_pmi".into()))
+        Err(KernelError::not_offered("STEP export with tolerances"))
     }
 
     /// Turns a closed triangle mesh into a solid whose faces are planes, cylinders, cones,
@@ -2442,28 +2447,28 @@ pub trait Kernel: Send + Sync {
     /// does. Refuses a mesh that bounds no solid, saying why.
     fn solid_from_mesh(&self, mesh: &SceneMesh<'_>) -> KernelResult<MeshSolid> {
         let _ = mesh;
-        Err(KernelError::Unsupported("solid_from_mesh".into()))
+        Err(KernelError::not_offered("A solid from a mesh"))
     }
 
     /// The solids of a USD `BrepArray` prim: one answer, or the reason there is none, for
     /// each boundary representation in it. Refuses a prim whose arrays do not fit together.
     fn solids_from_brep(&self, brep: &SceneBrep<'_>) -> KernelResult<Vec<Result<BrepSolid, String>>> {
         let _ = brep;
-        Err(KernelError::Unsupported("solids_from_brep".into()))
+        Err(KernelError::not_offered("A solid from faces"))
     }
 
     /// The parts and assemblies of a STEP file and where each is placed, without reading
     /// any geometry. A file of one part has that part as its root.
     fn read_step_structure(&self, source: &[u8]) -> KernelResult<StepStructure> {
         let _ = source;
-        Err(KernelError::Unsupported("read_step_structure".into()))
+        Err(KernelError::not_offered("STEP assembly import"))
     }
 
     /// Writes a structure as one AP242 file with one copy of each part. Every part
     /// supplies a STEP file of its own.
     fn write_step_structure(&self, structure: &StepStructure) -> KernelResult<Vec<u8>> {
         let _ = structure;
-        Err(KernelError::Unsupported("write_step_structure".into()))
+        Err(KernelError::not_offered("STEP assembly export"))
     }
 
     /// Reads the manufacturing information of a STEP file. Faces are named by the keys
@@ -2471,7 +2476,7 @@ pub trait Kernel: Send + Sync {
     /// backend cannot represent are listed, never guessed.
     fn read_step_pmi(&self, source: &[u8]) -> KernelResult<pmi::StepPmi> {
         let _ = source;
-        Err(KernelError::Unsupported("read_step_pmi".into()))
+        Err(KernelError::not_offered("Reading tolerances from STEP"))
     }
 
     /// Makes `edits` to the manufacturing information of a STEP file in the file's own
@@ -2482,7 +2487,7 @@ pub trait Kernel: Send + Sync {
     /// and nothing is returned.
     fn patch_step_pmi(&self, source: &[u8], edits: &[pmi::StepPmiEdit]) -> KernelResult<Vec<u8>> {
         let _ = (source, edits);
-        Err(KernelError::Unsupported("patch_step_pmi".into()))
+        Err(KernelError::not_offered("Writing tolerances to STEP"))
     }
 }
 

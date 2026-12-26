@@ -108,7 +108,7 @@ pub enum DrawingError {
     #[error("lost reference: {0}")]
     LostReference(String),
     /// The kernel failed.
-    #[error("kernel: {0}")]
+    #[error("{0}")]
     Kernel(#[from] soliddraft_kernel_api::KernelError),
     /// A named view whose drawing query failed.
     #[error("{view}: {source}")]

@@ -99,7 +99,7 @@ pub(crate) fn sheet_error(drawing: &crate::Drawing, sheet: &crate::Sheet) -> Opt
                 "Redraw it once in the drawing editor before exporting."
             };
             return Some(format!(
-                "{} has no saved Catallax line work. {guidance} Check any crop or broken-out boundary after the redraw.",
+                "{} was drawn by an older version. {guidance} Check any crop or broken-out boundary after the redraw.",
                 label()
             ));
         }

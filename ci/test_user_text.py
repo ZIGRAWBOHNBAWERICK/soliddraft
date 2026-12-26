@@ -42,6 +42,8 @@ CRATES = [
     "soliddraft-web",
 ]
 
+WORDED = [crate for crate in CRATES if not crate.startswith("soliddraft-kernel-")]
+
 BANNED = re.compile(
     r"certif|\bunprov|\bprov(?:e|ed|en|es|ing)\b|\bproofs?\b|\b(?:un)?verif|\b(?:un)?checked\b",
     re.IGNORECASE,
@@ -54,6 +56,11 @@ INTERNAL = re.compile(
     r"|\brev(?:ision)? (?:\{|[0-9a-f]{8}\b)|\bpinned (?:rev|part|version)|\bpins its\b"  # a hash
     r"|\bdigest\b",
 )
+# The geometry engine. The kernel crates name it in reasons that the app words before they
+# reach the screen (geometry_message::for_user), so the rule reads the other crates.
+ENGINE = re.compile(r"\b[Kk]ernels?\b|\bCatallax\b")
+# A refusal says what to do instead, and "yet" is no answer to that.
+YET = re.compile(r"\bnot (?:be )?supported\b.*\byet\b|\bcannot\b.*\byet\b", re.IGNORECASE)
 
 INTERNAL_FILES = re.compile(r'"[a-z_]+: |(?:face|edge|vertex|body)#|\brev(?:ision)? |\bpin(?:s|ned) |digest')
 
@@ -206,12 +213,16 @@ def matching(crates, pattern, cheap, everywhere=False):
 
 
 def open_steps(roadmap):
-    """The roadmap's numbered steps outside the phases it records as closed."""
-    steps, closed = set(), False
+    """The roadmap's numbered steps outside the phases it records as closed. A heading below a
+    closed one is closed too."""
+    steps, closed = set(), None
     for line in roadmap.splitlines():
-        if line.startswith("#"):
-            closed = "closed" in line.lower() or bool(re.match(r"## Phase [56]\b", line))
-        elif not closed and (row := re.match(r"\| (\d+\.\d+)\b", line)):
+        if heading := re.match(r"(#+) ", line):
+            level = len(heading.group(1))
+            if closed is None or level <= closed:
+                shut = "closed" in line.lower() or re.match(r"## Phase [56]\b", line)
+                closed = level if shut else None
+        elif closed is None and (row := re.match(r"\| (\d+\.\d+)\b", line)):
             steps.add(row.group(1))
     return steps
 
@@ -242,7 +253,7 @@ class UserTextTest(unittest.TestCase):
 
     def test_allowlist_entries_are_still_needed(self):
         present = {(file, text) for file, _, text in findings()}
-        internal = matching(CRATES, INTERNAL, INTERNAL_FILES)
+        internal = matching(CRATES, INTERNAL, INTERNAL_FILES) + matching(WORDED, ENGINE, ENGINE)
         present |= {(file, text) for file, _, text in internal}
         entries = json.loads(ALLOWLIST.read_text())
         for entry in entries:
@@ -263,9 +274,13 @@ class UserTextTest(unittest.TestCase):
 
     def test_no_internal_words_in_user_copy(self):
         allowed = {(entry["file"], entry["text"]) for entry in json.loads(ALLOWLIST.read_text())}
-        found = matching(CRATES, INTERNAL, INTERNAL_FILES)
+        found = matching(CRATES, INTERNAL, INTERNAL_FILES) + matching(WORDED, ENGINE, ENGINE)
         stray = [f"{file}:{line}: {text}" for file, line, text in found if (file, text) not in allowed]
-        self.assertEqual(stray, [], "user copy shows a code, an id or a revision hash; say it in plain words")
+        self.assertEqual(stray, [], "user copy shows a code, an id, a hash or the kernel; say it in plain words")
+
+    def test_a_refusal_never_answers_with_yet(self):
+        found = [f"{file}:{line}: {text}" for file, line, text in matching(CRATES, YET, re.compile(r"\byet\b"))]
+        self.assertEqual(found, [], "say what to do instead: use cannot()")
 
     def test_the_rules_catch_what_they_are_for(self):
         for text in ["Coming soon", "Wireframe · Coming soon", "Loft is coming soon.", "Pipe\n(soon)", "Soon"]:
@@ -275,7 +290,12 @@ class UserTextTest(unittest.TestCase):
         for text in ["Try again soon after the edit", "Reverse the direction", "No pinned commands", "Revision {}"]:
             self.assertNotRegex(text, SOON)
             self.assertNotRegex(text, INTERNAL)
-        self.assertEqual(open_steps("## Phase 6: a\n| 6.1 x |\n## Phase 7: b\n| 7.2 y |\n"), {"7.2"})
+        for text in ["Fillets here are not supported yet.", "This cannot be previewed yet"]:
+            self.assertRegex(text, YET)
+        self.assertNotRegex("This part is not saved yet", YET)
+        self.assertRegex("The kernel could not cut this plane.", ENGINE)
+        roadmap = "## Phase 6: a\n| 6.1 x |\n### Later\n| 6.2 x |\n## Phase 7: b\n### Old, closed\n| 7.1 y |\n### New\n| 7.2 y |\n"
+        self.assertEqual(open_steps(roadmap), {"7.2"})
 
     def test_the_scan_reads_literals_where_they_are(self):
         source = 'fn f() {\n    ui.label("Not checked here");\n    x.expect("checked above");\n' \

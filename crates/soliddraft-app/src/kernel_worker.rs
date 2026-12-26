@@ -332,8 +332,9 @@ fn sample_display_levels(model: &model::Document, curved_surfaces: Option<crate:
 fn built(doc: &model::Document, feature: model::FeatureId) -> Result<(), String> {
     match doc.status(feature) {
         Some(status) if status.is_ok() => Ok(()),
-        Some(status) => Err(format!("The kernel worker could not build the feature: {status:?}")),
-        None => Err("The kernel worker's part has no such feature".into()),
+        Some(model::FeatureStatus::Failed(why)) => Err(why.clone()),
+        Some(_) => Err("This feature could not be built, so check the features before it.".into()),
+        None => Err("This feature is no longer in the part.".into()),
     }
 }
 

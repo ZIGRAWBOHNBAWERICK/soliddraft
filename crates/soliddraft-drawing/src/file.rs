@@ -38,6 +38,9 @@ pub const FORMAT: &str = DocKind::Drawing.format();
 const FIRST_ENVELOPE_FORMAT: &str = "soliddraft-drawing/2";
 /// The format of a drawing that holds a flat pattern view.
 pub const FLAT_PATTERN_FORMAT: &str = "soliddraft-drawing/4";
+/// The format of a drawing with a wireframe view or a section that draws only the faces it
+/// cuts. It holds anything the formats before it hold.
+pub const VIEW_STYLES_FORMAT: &str = "soliddraft-drawing/5";
 /// The format of drawing files from before the envelope.
 pub const LEGACY_FORMAT: &str = "soliddraft-drawing/1";
 
@@ -110,13 +113,23 @@ fn holds_flat_pattern(drawing: &Drawing) -> bool {
     drawing.sheets.iter().flat_map(|s| &s.views).any(|v| matches!(v.kind, ViewKind::Flat { .. }))
 }
 
+fn holds_view_styles(drawing: &Drawing) -> bool {
+    drawing
+        .sheets
+        .iter()
+        .flat_map(|s| &s.views)
+        .any(|v| v.display.cut_only || v.display.hidden == crate::HiddenLines::Wireframe)
+}
+
 /// The drawing's manifest as this version writes it.
 pub fn manifest(drawing: &Drawing, meta: &FileMeta) -> Result<Manifest, DrawingError> {
     let mut m = Manifest::new(meta.id, DocKind::Drawing, drawing.semantic_hash()?);
     m.kernel = Some(meta.kernel.clone());
     m.sections = vec![Section::required(DRAWING), Section::optional(VIEWS), Section::optional(THUMBNAIL)];
     m.references = vec![drawing.model.clone()];
-    if holds_flat_pattern(drawing) {
+    if holds_view_styles(drawing) {
+        m.format = VIEW_STYLES_FORMAT.to_owned();
+    } else if holds_flat_pattern(drawing) {
         m.format = FLAT_PATTERN_FORMAT.to_owned();
     }
     Ok(m)
@@ -174,15 +187,18 @@ pub fn from_bytes(bytes: &[u8]) -> Result<(Drawing, FileMeta), DrawingError> {
         Some(m) => {
             m.check(DocKind::Drawing, &[DRAWING]).map_err(envelope)?;
             let major = format_major(&m.format, "soliddraft-drawing");
-            if !matches!(major, Some(2..=4)) {
+            if !matches!(major, Some(2..=5)) {
                 return Err(DrawingError::Format(format!(
-                    "format is {}, expected {FIRST_ENVELOPE_FORMAT}, {FORMAT} or {FLAT_PATTERN_FORMAT}",
+                    "format is {}, expected {FIRST_ENVELOPE_FORMAT}, {FORMAT}, {FLAT_PATTERN_FORMAT} or {VIEW_STYLES_FORMAT}",
                     m.format
                 )));
             }
             let drawing = Drawing::from_json(&text(&mut package, DRAWING)?.ok_or(missing(DRAWING))?)?;
             if major < Some(4) && holds_flat_pattern(&drawing) {
                 return Err(DrawingError::Format(format!("flat pattern views require {FLAT_PATTERN_FORMAT}")));
+            }
+            if major < Some(5) && holds_view_styles(&drawing) {
+                return Err(DrawingError::Format(format!("wireframe views and slices require {VIEW_STYLES_FORMAT}")));
             }
             let units = drawing.meta.units;
             let meta =
@@ -240,8 +256,30 @@ mod tests {
     use zip::write::SimpleFileOptions;
 
     fn next_format() -> String {
-        let major = format_major(FLAT_PATTERN_FORMAT, "soliddraft-drawing").unwrap();
+        let major = format_major(VIEW_STYLES_FORMAT, "soliddraft-drawing").unwrap();
         format!("soliddraft-drawing/{}", major + 1)
+    }
+
+    /// A drawing says the format its views need, so an older version refuses it as newer and
+    /// never drops the choice.
+    #[test]
+    fn view_styles_take_a_format_of_their_own() {
+        let mut d = bracket_a3();
+        let meta = FileMeta::new("fixture", Units::Millimetre);
+        let format = |d: &Drawing| manifest(d, &meta).unwrap().format;
+        assert_eq!(format(&d), FORMAT);
+        d.sheets[0].views[0].display.hidden = crate::HiddenLines::Wireframe;
+        assert_eq!(format(&d), VIEW_STYLES_FORMAT);
+        d.sheets[0].views[0].display.hidden = crate::HiddenLines::Visible;
+        d.sheets[0].views[0].display.cut_only = true;
+        let bytes = to_bytes(&d, &meta).unwrap();
+        let (back, read) = from_bytes(&bytes).unwrap();
+        assert_eq!((back, read.format.as_str()), (d.clone(), VIEW_STYLES_FORMAT));
+
+        let mut m = manifest(&d, &meta).unwrap();
+        m.format = FLAT_PATTERN_FORMAT.to_owned();
+        let older = manifest::write_package(&m, &[Entry::new(DRAWING, d.to_json().unwrap().into_bytes())]).unwrap();
+        assert!(matches!(from_bytes(&older), Err(DrawingError::Format(_))));
     }
 
     #[test]

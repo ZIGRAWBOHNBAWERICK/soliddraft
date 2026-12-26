@@ -482,7 +482,7 @@ fn view_panel(
             let state_text = if update_reason.is_some() { "needs a redraw" } else { "up to date" };
             value_row(ui, "Model", &format!("{part} ({state_text})"));
             if let Some(reason) = update_reason.filter(|reason| *reason != soliddraft_drawing::export::INCLUDE_FOR_REDRAW) {
-                hint(ui, reason);
+                hint(ui, &crate::geometry_message::for_user(reason));
             }
             let orientation = match &v.kind {
                 soliddraft_drawing::ViewKind::Base { .. } => name.trim_end_matches(" view").to_owned(),

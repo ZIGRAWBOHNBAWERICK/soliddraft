@@ -81,7 +81,7 @@ pub(super) fn view_curves(k: &CatallaxKernel, body: BodyId, spec: &ViewSpec) -> 
         };
     }
     if k.topology(body)?.kind != BodyKind::Solid {
-        return Err(KernelError::Unsupported("view_curves of a sheet body".into()));
+        return Err(KernelError::cannot("A drawing view cannot show a surface", "thicken it or pick a solid body"));
     }
     if spec.tolerance <= 0.0 && k.solid(body).is_ok_and(|solid| solid.has_splines()) {
         let spec =

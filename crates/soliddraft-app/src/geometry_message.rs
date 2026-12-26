@@ -6,29 +6,97 @@ use soliddraft_kernel_api::cannot;
 /// id, and never proof wording such as "certified" or "proved", which kernel text can carry.
 /// Every message on screen goes through here, so a reason nobody has worded yet still reads as
 /// one.
+///
+/// The kernel's own reason decides the words. A reason these words do not know gives only what
+/// could not be done, and no cause: a cause the kernel did not give may be wrong. A message that
+/// something was done is not a refusal and does not come here.
 pub fn for_user(message: &str) -> String {
     let plain = translate(message);
-    if says_proof(&plain) || shows_code(&plain) { UNAVAILABLE.into() } else { plain }
+    let raw = says_proof(&plain) || shows_code(&plain) || names_kernel(&plain) || plain.contains(" failed (status ");
+    if raw { undone(message) } else { plain }
 }
 
-/// The line for a refusal with no plainer words of its own.
-const UNAVAILABLE: &str = "This cannot be done with the selected shape, so try other faces, edges or sizes.";
+/// The line for a refusal that names neither a known reason nor what was being done.
+const UNAVAILABLE: &str = "This could not be done with this shape, so try another size or a simpler shape.";
+
+/// What could not be done, by the operations and the queries a refusal names in front of
+/// "failed", and what to try. None gives a cause.
+const UNDONE: [(&[&str], &str, &str); 25] = [
+    (&["fillet"], "This fillet cannot be made on the selected edges", "reduce the radius or select different edges"),
+    (&["chamfer"], "This chamfer cannot be made on the selected edges", "try smaller setbacks or different edges"),
+    (
+        &["extrude", "extrude_to", "extrude_from"],
+        "This extrusion could not be built",
+        "try another depth or a simpler outline",
+    ),
+    (&["revolve"], "This revolve could not be built", "try another angle or a simpler outline"),
+    (&["sweep"], "This sweep could not be built", "try a simpler profile or path"),
+    (&["loft"], "This loft could not be built", "try simpler profiles or change their order"),
+    (&["shell"], "This body cannot be hollowed", "try a thinner wall or open other faces"),
+    (&["hole"], "This hole could not be made", "try another size or place"),
+    (&["pattern"], "This pattern could not be built", "try fewer copies or another spacing"),
+    (&["mirror"], "This mirror could not be built", "try another plane"),
+    (&["draft"], "This draft could not be made", "try a smaller angle or other faces"),
+    (&["union"], "These shapes could not be joined", "try another size or place"),
+    (&["subtract", "cut"], "This shape could not be cut away", "try another size or place"),
+    (&["intersect"], "The part these shapes share could not be built", "try another size or place"),
+    (
+        &["mass_properties"],
+        "The mass properties of this body could not be calculated",
+        "try turning off its last feature",
+    ),
+    (&["edge_length"], "The length of this edge could not be measured", "pick another edge"),
+    (&["face_area"], "The area of this face could not be measured", "pick another face"),
+    (&["edge_midpoint"], "The middle of this edge could not be found", "pick another edge or its ends"),
+    (&["edge_pair", "parallel_face_to_face", "measure_pair"], NOT_TOGETHER, "pick other faces, edges or points"),
+    (
+        &["tessellate", "display_result", "approximate_display", "preview_edges", "topology"],
+        "This shape could not be displayed",
+        "try suppressing a feature",
+    ),
+    (&["view_curves", "assembly_view", "section_view"], "This view could not be drawn", "try another direction"),
+    (&["export_step"], "This shape could not be written as STEP", "export STL or try a simpler shape"),
+    (&["export_iges"], "This part could not be written as IGES", "export it as STEP"),
+    (&["import_step"], "This file could not be read", "export it again from the program that made it"),
+    (&["print_mesh", "print_faces"], "This part could not be prepared for printing", "try suppressing a feature"),
+];
+
+/// What two picked things without a measurement between them say.
+const NOT_TOGETHER: &str = "These two cannot be measured together";
+
+/// The sentence for a refusal whose reason has no words: what was being done, from the first
+/// operation `message` names.
+fn undone(message: &str) -> String {
+    let named = |name: &str| {
+        message.match_indices(name).find_map(|(at, _)| {
+            let starts = !message[..at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+            (starts && message[at + name.len()..].starts_with(" failed")).then_some(at)
+        })
+    };
+    let first = UNDONE
+        .iter()
+        .filter_map(|(names, what, instead)| Some((names.iter().filter_map(|name| named(name)).min()?, what, instead)))
+        .min_by_key(|(at, ..)| *at);
+    first.map_or_else(|| UNAVAILABLE.into(), |(_, what, instead)| cannot(what, instead))
+}
+
+/// Whether `text` names the kernel itself. A file name that holds the word does not.
+fn names_kernel(text: &str) -> bool {
+    text.split_whitespace().any(|word| {
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+        ["kernel", "Kernel", "Catallax", "Catallax's"].contains(&word)
+    })
+}
 
 /// Whether `text` shows a kernel code such as `boolean.classify-ambiguous` or an entity id such
 /// as `face#1674`. A file name such as `top-plate.step` is neither.
 fn shows_code(text: &str) -> bool {
     text.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | ':' | ';' | '"')).any(|word| {
         let word = word.trim_end_matches('.');
-        let id = word.split_once('#').is_some_and(|(kind, number)| {
+        word.split_once('#').is_some_and(|(kind, number)| {
             ["face", "edge", "vertex", "body"].contains(&kind) && number.bytes().all(|b| b.is_ascii_digit())
-        });
-        let code = word.split_once('.').is_some_and(|(family, code)| {
-            KERNEL_FAMILIES.contains(&family)
-                && code.contains('-')
-                && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
-        });
-        id || code
-    })
+        })
+    }) || KERNEL_FAMILIES.iter().any(|family| has_code(text, family))
 }
 
 /// The first words of the kernel's codes.
@@ -69,7 +137,9 @@ const KERNEL_FAMILIES: [&str; 32] = [
 
 /// Whether `text` uses proof, check or certification wording.
 fn says_proof(text: &str) -> bool {
-    let text = text.to_lowercase();
+    // A file is named as its owner chose, so its name is not wording.
+    let named = |word: &&str| !word.trim_end_matches(['.', ':', ',', ';']).contains(['.', '/', '\\']);
+    let text = text.split_whitespace().filter(named).collect::<Vec<_>>().join(" ").to_lowercase();
     text.contains("certif")
         || text.contains("proved")
         || text.contains("proven")
@@ -121,7 +191,7 @@ fn translate(message: &str) -> String {
             None => "The radius is too large for this edge. Try a smaller radius.".into(),
         };
     }
-    if message.contains("chamfer.") {
+    if has_code(message, "chamfer") {
         fn limit(text: &str) -> Option<&str> {
             let number = if let Some(rest) = text.strip_prefix("exactly ") {
                 rest.split_once(" mm")?.0
@@ -147,24 +217,28 @@ fn translate(message: &str) -> String {
     // When the exact construction and the general one both refused, the general one's
     // reason is the one that holds: the exact one may only lack a construction.
     if let Some((exact, general)) = message.split_once(NUMERICAL_REFUSED) {
+        let fillet = |why: &str| known(&format!("fillet failed: {why}")).unwrap_or_else(|| GENERIC_FILLET.into());
         // Unless the general one could not take the body in at all: then it said nothing
         // of the fillet, and the exact construction's reason is the one there is.
         if general.starts_with("features.numerical-embedding") {
-            let plain = plain_message(exact);
-            return if plain == exact { GENERIC_FILLET.into() } else { plain.into() };
+            return fillet(exact);
         }
-        let plain = plain_message(general);
         // A reason these words do not cover yet still never shows its code.
-        return if plain == general { GENERIC_FILLET.into() } else { plain.into() };
+        return fillet(general);
     }
-    plain_message(message).to_owned()
+    known(message).unwrap_or_else(|| message.to_owned())
 }
 
 /// Why a face edit on an imported solid did not heal, in the user's terms.
 fn direct_face(message: &str) -> &'static str {
     let says = |codes: &[&str]| codes.iter().any(|code| message.contains(code));
-    if says(&["direct.support-family"]) {
-        "This kind of face cannot be moved, offset or turned, so pick a flat or a round face."
+    if says(&["a turn requires a planar support"]) {
+        "Only a flat face can be turned, so pick a flat face."
+    } else if says(&["replacement preserves"]) {
+        "A face can only take the place of one of its own kind, so pick a flat face for a flat one or a round face \
+         for a round one."
+    } else if says(&["direct.support-family"]) {
+        "Only a flat or a round face can be moved or offset, so pick one of those."
     } else if says(&["direct.no-change"]) {
         "This edit leaves the face where it is. Enter a change or choose a different replacement."
     } else if says(&["direct.turn-axis"]) {
@@ -175,15 +249,22 @@ fn direct_face(message: &str) -> &'static str {
         "This change would make the face meet different faces. Try a smaller change."
     } else if says(&["direct.intersection"]) {
         "The faces around this face no longer meet after this change. Try a smaller change or another face."
-    } else if says(&["direct.hole-wall", "direct.hole-mouth"]) {
+    } else if says(&["direct.hole-wall"]) {
         "Pick a wall of the hole to remove it."
-    } else if says(&["direct.fillet-family", "direct.fillet-tangency", "direct.fillet-end"]) {
+    } else if says(&["direct.hole-mouth"]) {
+        "Only a whole hole can be removed, so pick a wall of one that is closed all round."
+    } else if says(&["direct.fillet-family"]) {
         "Pick a round face to remove its round."
+    } else if says(&["direct.fillet-tangency", "direct.fillet-end"]) {
+        "This round cannot be changed together with the faces beside it, so pick another one."
     } else if says(&["direct.body-kind", "direct.not-solid"]) {
-        "Face edits need an imported solid."
+        "The faces of this body cannot be edited, so change them in the program that made it and import it again."
+    } else if says(&["three- or four-sided"]) {
+        "Only a face with three or four sides can be removed, so pick another face."
+    } else if says(&["direct.four-sided"]) {
+        "Only a face with four separate sides can be removed, so pick another face."
     } else if says(&[
         "direct.neighbourhood",
-        "direct.four-sided",
         "direct.planar-corner",
         "direct.boundary-curve",
         "direct.side-curve",
@@ -198,7 +279,7 @@ fn direct_face(message: &str) -> &'static str {
 
 /// A fillet refused for a reason with no plainer words of its own.
 const GENERIC_FILLET: &str =
-    "This fillet cannot be made on the selected edges. Reduce the radius or select different edges.";
+    "This fillet cannot be made on the selected edges, so reduce the radius or select different edges.";
 
 /// What a refusal says before the general fillet construction's own reason.
 const NUMERICAL_REFUSED: &str = "numerical continuation refused ";
@@ -228,100 +309,93 @@ pub(crate) fn suggested_fillet_radius(message: &str, requested: f64) -> Option<f
     (radius > 0.0 && radius < limit).then_some(radius)
 }
 
-fn plain_message(message: &str) -> &str {
-    if message.contains(soliddraft_kernel_api::AFTER_APPROXIMATE_BODY) {
+/// The words for a reason the kernel gives, or `None` where these words do not know it.
+fn known(message: &str) -> Option<String> {
+    let says = |codes: &[&str]| codes.iter().any(|code| message.contains(code));
+    // Some codes come from a fillet and from other operations alike.
+    let fillet = message.contains("fillet");
+    let own = if says(&[soliddraft_kernel_api::AFTER_APPROXIMATE_BODY]) {
         soliddraft_kernel_api::AFTER_APPROXIMATE_BODY
-    } else if message.contains(soliddraft_model::AT_LIMIT_FACE) || message.contains(soliddraft_model::AT_START_FACE) {
+    } else if says(&[soliddraft_model::AT_LIMIT_FACE, soliddraft_model::AT_START_FACE]) {
         // The sweep reached the face; only joining it to the body there, or cutting it away,
         // failed.
-        "Joining or cutting along this face is not supported yet. For a boss, turn Merge result off so the new \
-         solid is a body of its own. For a cut, pick another face."
-    } else if message.contains("direct_face failed") {
+        "The shape could not be joined or cut along this face. For a boss, turn Merge result off so the new solid is \
+         a body of its own. For a cut, pick another face."
+    } else if says(&["direct_face failed"]) {
         direct_face(message)
-    } else if message.contains("fillet.unsupported-end") {
-        "Fillets ending here are not supported yet."
-    } else if message.contains("fillet.setback-too-short") {
+    } else if says(&["kernel unavailable"]) {
+        "SolidDraft can no longer build shapes, so save your work and start it again."
+    } else if says(&["(SD-DISPLAY-"]) {
+        "The curved faces of this shape could not be displayed within 0.01 mm, so try a simpler shape."
+    } else if says(&["fillet.unsupported-end"]) {
+        "The fillet cannot end where these edges end, so select different edges."
+    } else if says(&["fillet.setback-too-short"]) {
         "The setback must be greater than the fillet radius."
-    } else if message.contains("fillet.setback-too-long") {
+    } else if says(&["fillet.setback-too-long"]) {
         "The setback does not fit on the selected edges. Use a smaller setback, or shorten it on short edges."
-    } else if message.contains("fillet.unsupported-corner") {
-        "Fillets meeting at this corner are not supported yet."
-    } else if message.contains("fillet.contact-off-face") {
+    } else if says(&["fillet.unsupported-corner"]) {
+        "The fillets cannot meet at this corner, so round fewer edges."
+    } else if says(&["fillet.contact-off-face"]) {
         "The fillet would leave the selected faces. Reduce the radius or choose different edges."
-    } else if message.contains("fillet.unsupported-overflow") {
+    } else if says(&["fillet.unsupported-overflow"]) {
         overflow(message)
-    } else if message.contains("fillet.unsupported-contact") {
+    } else if says(&["fillet.unsupported-contact"]) {
         "This edge and radius cannot be rounded together. Try a smaller radius or a different edge."
-    } else if message.contains("fillet.unsupported-topology") {
+    } else if says(&["fillet.unsupported-topology"]) {
         "This selection does not define a supported sharp edge. Choose a different edge."
-    } else if message.contains("features.numerical-fillet-network")
-        || message.contains("features.numerical-fillet-closure")
-        || message.contains("fillet.numerical-chain")
-    {
-        "Rounding these edges together is not supported yet. Select different edges."
-    } else if message.contains("fillet.numerical-contact") {
+    } else if says(&[
+        "features.numerical-fillet-network",
+        "features.numerical-fillet-closure",
+        "fillet.numerical-chain",
+    ]) {
+        "The selected edges could not be rounded, so select different edges."
+    } else if says(&["fillet.numerical-contact"]) {
         "The fillet cannot roll along this edge at this radius. Try a different radius or select different edges."
-    } else if message.contains("shapes.rational-atlas") || message.contains("fillet.fitting") {
+    } else if says(&["fillet.fitting"]) || fillet && says(&["shapes.rational-atlas"]) {
         "The fillet surface could not be fitted along these edges. Try a different radius or select different edges."
-    } else if message.contains("features.numerical-") || message.contains("fillet.numerical-") {
-        "This fillet cannot be made on the selected edges. Reduce the radius or select different edges."
-    } else if message.contains("recipe.ambiguous-reference") {
+    } else if says(&["recipe.ambiguous-reference"]) {
         "This selection matches more than one edge or face. Pick the intended edge or face again."
-    } else if message.contains("draft.parallel-face-normal") {
+    } else if says(&["draft.parallel-face-normal"]) {
         "Draft cannot tilt a face that lies across the pull. Pick side faces."
-    } else if message.contains("draft.") && ["bore", "annul", "opening", "hole"].iter().any(|w| message.contains(w)) {
-        "Draft cannot tilt this body yet: it has more than one opening along the pull."
-    } else if message.contains("draft.") {
-        "Draft cannot tilt this body yet. Try other faces, or draft before the cuts."
-    } else if message.contains("mesh.precision-or-budget") {
-        "This shape could not be displayed. Try suppressing a feature."
-    } else if message.contains("approximate_display") {
+    } else if has_code(message, "draft") {
+        "Draft cannot tilt these faces, so try other faces or draft before the cuts."
+    } else if says(&["mesh.precision-or-budget"]) {
+        "This shape could not be displayed, so try suppressing a feature."
+    } else if says(&["approximate_display"]) {
         // Catallax built an approximate body but could not sample its surfaces.
         "The approximate surfaces of this shape could not be displayed. Try a different size or select \
          different edges."
-    } else if has_code(message, "measure")
-        || message.contains("distance.unsupported-envelope")
-        || message.contains("distance.cylinder-domain")
-    {
-        "This cannot be measured from what is picked, so pick flat faces, straight edges or points instead."
-    } else if has_code(message, "iges") {
+    } else if says(&["edit.work-stopgap"]) {
+        "This change took too long to build and was stopped. Try a simpler change."
+    } else if says(&["numbers.operation-budget"]) {
+        "This operation reached its calculation limit. Try a simpler shape or suppress a feature."
+    } else if says(&["measure.nonplanar-face"]) {
+        return Some(cannot(format!("{NOT_TOGETHER} because one of them is not flat"), "pick two flat faces"));
+    } else if says(&["measure.nonparallel-faces"]) {
+        return Some(cannot(format!("{NOT_TOGETHER} because they are not parallel"), "pick two parallel faces"));
+    } else if says(&["measure.unsupported-pair"]) {
+        return Some(cannot(NOT_TOGETHER, "pick other faces, edges or points"));
+    } else if says(&["iges.uncertified-model"]) {
         "This part cannot be written as IGES, so export it as STEP."
-    } else if message.contains("step.unsupported-geometry")
-        || (message.contains("export_step") && message.contains("unsupported"))
-    {
-        "This shape cannot be written as STEP, so export STL or remove the feature that shapes it."
-    } else if message.contains("numbers.geometric-gap-unproven") {
-        "The faces of this shape do not close, so try a slightly different size."
-    } else if message.contains("fillet failed") && message.contains("intersect.") {
+    } else if says(&["step.unsupported-geometry"]) {
+        "This shape cannot be written as STEP, so export STL or try a simpler shape."
+    } else if says(&["fillet failed"]) && has_code(message, "intersect") {
         // The kernel could not cut the rounded face where it meets the faces around it.
         "The fillet could not be trimmed where it meets the faces around it. Try a different radius or select \
          different edges."
-    } else if message.contains("fillet.") {
-        "This fillet cannot be made on the selected edges. Reduce the radius or select different edges."
-    } else if message.contains("edit.work-stopgap") {
-        "This change took too long to build and was stopped. Try a simpler change."
-    } else if message.contains("numbers.operation-budget") {
-        "This operation reached its calculation limit. Try a simpler shape or suppress a feature."
-    } else if message.contains("mass_properties") {
-        "These properties could not be calculated. Try again or choose another feature."
-    } else if message.contains("features.limit-missed") {
+    } else if has_code(message, "fillet") || fillet && says(&["features.numerical-"]) {
+        GENERIC_FILLET
+    } else if says(&["features.limit-missed"]) {
         "The sketch reaches past the start or limit face along the extrusion. Keep the sketch inside the face, or \
          pick a larger face."
-    } else if message.contains("features.limit-parallel") {
+    } else if says(&["features.limit-parallel"]) {
         "The extrusion runs along the limit face and never reaches it. Pick another face."
-    } else if message.contains("features.unsupported-curved-limit")
-        || message.contains("features.unsupported-limit-surface")
-    {
+    } else if says(&["features.unsupported-curved-limit", "features.unsupported-limit-surface"]) {
         "The extrusion cannot start or end on that face, so pick a flat face or give it a depth."
-    } else if message.contains("Catallax")
-        || message.contains("kernel")
-        || message.contains("intersect.")
-        || message.contains("numbers.")
-    {
-        UNAVAILABLE
     } else {
-        message
-    }
+        return None;
+    };
+    Some(own.to_owned())
 }
 
 /// `fillet.unsupported-overflow` names several refusals, and only some of them find the
@@ -339,26 +413,31 @@ fn overflow(message: &str) -> &'static str {
         "meets another corner",
         "consume a strip",
     ]) {
-        "The rounded edges run into each other. Reduce the radius or round fewer edges."
+        "The rounded edges may run into each other. Reduce the radius or round fewer edges."
     } else if says(&["reaches a neighbouring face", "intersects the blend carrier", "meets the corner's support"]) {
         "This fillet reaches another face. Reduce the radius or round fewer edges."
     } else if says(&["not proved clear", "reaches the hull", "trimmed against"]) {
         "This fillet may run into another face. Reduce the radius or round fewer edges."
     } else {
-        "This fillet would have to continue past the faces beside its edge, which is not supported yet. Reduce the \
-         radius or select different edges."
+        "This fillet would have to continue past the faces beside its edge. Reduce the radius or select different \
+         edges."
     }
 }
 
 /// Whether `message` carries a diagnostic code of `family`, such as
 /// `measure.nonplanar-face`: the family, a dot and hyphenated lowercase words. A file
-/// name such as `measure.step` is not one.
+/// name such as `measure.step` or `measure.top-view.pdf` is not one.
 fn has_code(message: &str, family: &str) -> bool {
     message.match_indices(family).any(|(at, _)| {
         let before = message[..at].chars().next_back();
         let code = message[at + family.len()..].strip_prefix('.').unwrap_or("");
-        let word: String = code.chars().take_while(|c| c.is_ascii_lowercase() || *c == '-').collect();
-        !before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') && word.contains('-') && !word.starts_with('-')
+        let end = code.find(|c: char| !c.is_ascii_lowercase() && c != '-').unwrap_or(code.len());
+        let (word, after) = code.split_at(end);
+        let goes_on = after.strip_prefix('.').is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_alphanumeric()));
+        !before.is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '/' | '\\'))
+            && word.contains('-')
+            && !word.starts_with('-')
+            && !goes_on
     })
 }
 
@@ -375,6 +454,81 @@ mod tests {
             for_user(raw),
             "The grade endpoint 9/10 is outside the supported range [-1/4, 1/4]. Choose an endpoint inside it."
         );
+    }
+
+    /// The kernel's reason decides the words. Where it gives none these words know, the
+    /// sentence says what could not be done and no cause.
+    #[test]
+    fn a_refusal_gives_a_cause_only_where_the_kernel_did() {
+        let failed = |what: &str, why: &str| for_user(&format!("{what} failed (status 0): {why}"));
+        for (what, why, says) in [
+            // Nothing was picked for the properties of a body.
+            (
+                "mass_properties",
+                "measure.unsupported-surface: trimmed rolling band",
+                "The mass properties of this body could not be calculated, so try turning off its last feature.",
+            ),
+            (
+                "mass_properties",
+                "measure.budget-exhausted: 200000 pieces",
+                "The mass properties of this body could not be calculated, so try turning off its last feature.",
+            ),
+            (
+                "face_area",
+                "measure.budget-exhausted: x",
+                "The area of this face could not be measured, so pick another face.",
+            ),
+            (
+                "parallel_face_to_face",
+                "measure.nonplanar-face: face #94 is not planar",
+                "These two cannot be measured together because one of them is not flat, so pick two flat faces.",
+            ),
+            (
+                "parallel_face_to_face",
+                "measure.irrational-plane: x",
+                "These two cannot be measured together, so pick other faces, edges or points.",
+            ),
+            // The kernel could not decide where two things meet, which says nothing of a gap.
+            (
+                "tessellate",
+                "numbers.geometric-gap-unproven: a torus meridian needs exact finite parameter roots",
+                "This shape could not be displayed, so try suppressing a feature.",
+            ),
+            (
+                "extrude",
+                "numbers.geometric-gap-unproven: finite spline endpoint order needs an exact sign",
+                "This extrusion could not be built, so try another depth or a simpler outline.",
+            ),
+            // A code fillets share with other operations is not a fillet elsewhere.
+            (
+                "union",
+                "features.numerical-embedding: an edge has no fitted curve",
+                "These shapes could not be joined, so try another size or place.",
+            ),
+            ("lattice", "lattice.new-reason: x", super::UNAVAILABLE),
+        ] {
+            assert_eq!(failed(what, why), says, "{what}: {why}");
+        }
+        for (why, says) in [
+            ("direct.support-family: a turn requires a planar support", "Only a flat face can be turned"),
+            ("direct.support-family: move requires a planar or cylindrical support", "can be moved or offset"),
+            ("direct.support-family: offset requires a planar or cylindrical support", "can be moved or offset"),
+            ("direct.support-family: replacement preserves the planar or cylindrical support family", "its own kind"),
+            ("direct.fillet-tangency: retained side-support tangency exceeds the tolerance", "This round cannot be"),
+            ("direct.hole-mouth: no complete exterior hole mouth was found", "Only a whole hole"),
+        ] {
+            let said = failed("direct_face", why);
+            assert!(said.contains(says), "{why}: {said}");
+        }
+    }
+
+    /// A file's own name is never read as a code, a proof word or the kernel.
+    #[test]
+    fn a_file_name_is_not_a_reason() {
+        for name in ["part-numbers.pdf", "numbers.top-view.pdf", "kernel-housing.step", "proof.step", "draft.step"] {
+            let said = format!("cannot read /parts/{name}: No such file or directory (os error 2)");
+            assert_eq!(for_user(&said), said);
+        }
     }
 
     /// Kernel text with proof wording that no plainer words cover never reaches the screen.
@@ -480,7 +634,7 @@ mod tests {
         }
         assert_eq!(
             for_user("fillet.unsupported-corner: equal crossing pole"),
-            "Fillets meeting at this corner are not supported yet."
+            "The fillets cannot meet at this corner, so round fewer edges."
         );
         assert_eq!(
             for_user("export_step failed: numbers.operation-budget: operation work allowance exhausted"),
@@ -549,7 +703,7 @@ mod tests {
                     features.numerical-fillet-network: exact path refused fillet.unsupported-overflow: a non-end \
                     neighbour intersects the blend carrier; numerical continuation refused \
                     features.numerical-fillet-network: the retained spline assembly needs one outer-boundary edge";
-        assert_eq!(for_user(both), "Rounding these edges together is not supported yet. Select different edges.");
+        assert_eq!(for_user(both), "The selected edges could not be rounded, so select different edges.");
         let atlas = "fillet failed in the kernel (status 0): shapes.rational-atlas-unproven: step op_96: \
                      shapes.rational-atlas-unproven: exact path refused fillet.unsupported-topology: a curved \
                      intersection fillet needs one closed ring; numerical continuation refused \
@@ -565,17 +719,14 @@ mod tests {
                           fillet.unsupported-end: an arc strip ends at a meridian only on an end plane through its \
                           ring axis; numerical continuation refused features.numerical-embedding-fit: a traced edge \
                           has no fitted curve";
-        assert_eq!(for_user(unembedded), "Fillets ending here are not supported yet.");
+        assert_eq!(for_user(unembedded), "The fillet cannot end where these edges end, so select different edges.");
         // A general reason these words do not know yet still shows no code.
         let unknown = "fillet failed in the kernel (status 0): exact path refused fillet.unsupported-topology: x; \
                        numerical continuation refused vertex.new-reason: y";
         assert_eq!(for_user(unknown), super::GENERIC_FILLET);
         for code in ["features.numerical-fillet-source", "fillet.numerical-body", "features.numerical-fillet-name"] {
             let shown = for_user(&format!("fillet failed in the kernel (status 0): {code}: detail"));
-            assert_eq!(
-                shown,
-                "This fillet cannot be made on the selected edges. Reduce the radius or select different edges."
-            );
+            assert_eq!(shown, super::GENERIC_FILLET);
         }
     }
 
@@ -595,7 +746,7 @@ mod tests {
         }
         assert_eq!(
             for_user("chamfer failed in the kernel (status 0): intersect.unsupported-pair: no coverage"),
-            super::UNAVAILABLE
+            "This chamfer cannot be made on the selected edges, so try smaller setbacks or different edges."
         );
     }
 
@@ -622,7 +773,10 @@ mod tests {
             "two blend bands are not proved apart and need trimmed continuation",
             "a junction's separation from another blend is unproved",
         ] {
-            assert_eq!(at(crossing), "The rounded edges run into each other. Reduce the radius or round fewer edges.");
+            assert_eq!(
+                at(crossing),
+                "The rounded edges may run into each other. Reduce the radius or round fewer edges."
+            );
         }
         for unproved in [
             "a face reaches the hull of the blend band and needs trimmed continuation",
@@ -644,8 +798,8 @@ mod tests {
             assert!(!shown.contains("another face"), "{nothing_reached}: {shown}");
             assert_eq!(
                 shown,
-                "This fillet would have to continue past the faces beside its edge, which is not supported yet. \
-                 Reduce the radius or select different edges."
+                "This fillet would have to continue past the faces beside its edge. Reduce the radius or select \
+                 different edges."
             );
         }
     }
@@ -669,10 +823,10 @@ mod tests {
             "measure.unsupported-curve",
             "iges.uncertified-model",
             "distance.unsupported-envelope",
-            "export_step: unsupported surface",
+            "export_step failed (status 0): unsupported surface",
             "step.unsupported-geometry",
             "numbers.geometric-gap-unproven",
-            "mass_properties failed",
+            "mass_properties failed (status 0)",
             "numbers.operation-budget",
             "kernel unavailable",
             "intersect.unsupported-pair",

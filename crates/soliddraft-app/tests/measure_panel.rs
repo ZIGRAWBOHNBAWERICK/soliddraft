@@ -251,8 +251,7 @@ fn a_pair_that_cannot_be_measured_says_what_to_pick() {
     }
     window::button(&mut h, "Inspect tab");
     window::button(&mut h, "Measure");
-    let refusals =
-        |h: &App<'_>| texts(h).iter().filter(|t| t.contains("cannot be measured from what is picked")).count();
+    let refusals = |h: &App<'_>| texts(h).iter().filter(|t| t.contains("cannot be measured together")).count();
     let before = refusals(&h);
     for name in ["Hole1 · Hole 1 wall", "Hole2 · Hole 1 wall"] {
         let selection = find_entity(&h.state().state.doc, name).unwrap();

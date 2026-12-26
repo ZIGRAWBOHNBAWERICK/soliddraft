@@ -336,7 +336,7 @@ fn match_file(doc: &Document, old: &ImportStepFeature, new: &ImportStepFeature) 
     // The transaction matches the files without repair answers, so imports whose old file
     // needed them cannot be matched faithfully yet.
     if imports.iter().any(|(_, import)| !import.decisions.is_empty()) {
-        return Err("This file's imports carry repair answers, which a whole-file replacement cannot carry yet. Nothing was changed.".into());
+        return Err("This file was imported with repairs, which replacing the whole file would lose, so import the new file instead.".into());
     }
     let solids: Vec<Option<String>> = imports.iter().map(|(_, import)| import.source_solid.clone()).collect();
     if old.format != new.format && solids.iter().any(Option::is_some) {
@@ -684,8 +684,7 @@ fn commit_file(doc: &mut Document, swap: &FileSwap, reviewed: &ImportStepFeature
     let stale = || "the part changed during the preview; review the replacement again".to_owned();
     if !reviewed.decisions.is_empty() {
         return Err(
-            "The new file needs repair answers, which a whole-file replacement cannot carry yet. Nothing was changed."
-                .into(),
+            "The new file needs repairs, which replacing the whole file cannot make, so import it instead.".into()
         );
     }
     for (id, matched) in &swap.imports {

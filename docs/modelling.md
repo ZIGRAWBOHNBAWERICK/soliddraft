@@ -816,6 +816,7 @@ part, including features that are suppressed or below the rollback bar.
 | `soliddraft-part/18` | An import that puts its solid somewhere other than where its file has it, by an exact turn and move (`pose`), as [Convert to solid](assemblies.md#convert-to-solid) makes of a mesh turned in its file. |
 | `soliddraft-part/19` | Threads on shafts and revolved cuts. A part without either keeps the format it had. |
 | `soliddraft-part/20` | Sketch relations to edges and corners of the part ([below](#sketch-relations-to-the-part)). A part without one keeps the format it had. |
+| `soliddraft-part/21` | A display state that draws hidden edges. A part without one keeps the format it had. |
 
 A sketch's projected curves are saved where the last build placed them, so a curve whose
 source is lost opens where it was last shown. Files from before that hold them where they

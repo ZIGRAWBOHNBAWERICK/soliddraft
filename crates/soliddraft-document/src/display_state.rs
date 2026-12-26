@@ -105,6 +105,11 @@ impl<T> DisplayStates<T> {
         &self.states
     }
 
+    /// Whether a state draws hidden edges, which versions before that mode cannot read.
+    pub fn draws_hidden_edges(&self) -> bool {
+        self.states.iter().any(|state| state.mode == DisplayMode::HiddenEdges)
+    }
+
     /// Each named state's visibility and appearance choices, to change them.
     pub fn views_mut(&mut self) -> impl Iterator<Item = &mut T> {
         self.states.iter_mut().map(|s| &mut s.view)

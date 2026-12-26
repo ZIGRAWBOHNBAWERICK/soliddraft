@@ -71,7 +71,7 @@ fn step_refusal(error: catallax_import::ImportRefusal) -> KernelError {
         }
         ValidationFailed { detail, .. } if detail.contains("convex planar cover") || detail.contains("not be bounded") => {
             return KernelError::Unsupported(
-                "This STEP file needs a planar repair that SolidDraft cannot make yet. Try exporting it again.".into(),
+                "This STEP file needs a repair that SolidDraft cannot make, so export it again from the program that made it.".into(),
             );
         }
         ValidationFailed { .. } | IncidenceGap { .. } | PlanarRepairNotVerified { .. } => {
@@ -159,7 +159,10 @@ pub(super) fn source_solid_names(
 
 /// An imported solid whose faces cannot be edited one by one.
 pub(super) fn fixed_faces() -> KernelError {
-    KernelError::cannot("The faces of this imported body cannot be edited", "cut or add material with a sketch instead")
+    KernelError::cannot(
+        "The faces of this imported body cannot be edited",
+        "change them in the program that made it and import it again",
+    )
 }
 
 fn refusal(format: ImportFormat, error: catallax_import::ImportRefusal) -> KernelError {
@@ -235,7 +238,7 @@ pub(super) fn propose(
                 "export the file again as one closed solid",
             ),
             ImportFormat::Iges => KernelError::InvalidInput(
-                "This IGES file needs a repair that cannot be reviewed yet. Try exporting it as a STEP solid.".into(),
+                "This IGES file needs a repair that cannot be reviewed, so export it as a STEP solid.".into(),
             ),
         });
     }
@@ -256,8 +259,7 @@ fn require_repair_format(source: ImportFormat, format: &str) -> KernelResult<()>
     match format {
         REPAIR_FORMAT | catallax_import::INCIDENCE_REPAIR_FORMAT => Ok(()),
         _ if source == ImportFormat::Iges => Err(KernelError::InvalidInput(
-            "This IGES file needs a repair record that cannot be replayed yet. Try exporting it as a STEP solid."
-                .into(),
+            "This IGES file needs a repair that cannot be repeated, so export it as a STEP solid.".into(),
         )),
         _ => Err(KernelError::cannot(
             "The repairs saved with this import cannot be read by this version",
@@ -370,7 +372,7 @@ pub(super) fn replace_file(request: &FileReplacementRequest<'_>) -> KernelResult
     };
     let outcome = replace_step_file(&recipe, &edit, &files, &mut Decider::default()).map_err(|refusal| {
         let message = match refusal.code {
-            "import.invalid-decision" => "Replacing this file needs repair answers, which file replacement cannot apply yet. Nothing was changed.",
+            "import.invalid-decision" => "The new file needs repairs, which replacing a file cannot make, so import it instead.",
             "numbers.operation-budget" | "application.work-limit" | "import.resource-limit" =>
                 "The new file could not be matched for replacement within the available work limit. Nothing was changed.",
             _ => "The new file's geometry could not be matched for replacement. Nothing was changed.",

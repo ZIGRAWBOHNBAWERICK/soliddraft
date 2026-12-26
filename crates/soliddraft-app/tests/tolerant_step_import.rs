@@ -140,7 +140,10 @@ fn a_tolerant_part_is_measured_read_and_written_as_a_mesh() {
         // A command that needs an exact body says so and what works instead, and changes nothing.
         let mirror = json!({ "plane": "right", "keep_original": false });
         let refused = tool(doc, "mirror", mirror).unwrap_err();
-        assert!(refused.contains("drill it or edit its faces instead") && doc.features.len() == 1, "{refused}");
+        assert!(
+            refused.contains("this imported body is approximate, so use an exact body") && doc.features.len() == 1,
+            "{refused}"
+        );
         for edge in summary["edges"].as_array().unwrap() {
             tool(doc, "measure_entity", json!({ "entity": edge["name"] })).unwrap();
         }
@@ -553,6 +556,26 @@ fn a_healed_import_is_measured_and_read() {
         let carriers = kernel.face_carriers(body).unwrap();
         assert!(carriers.iter().all(|c| c.on_plane.is_some() && c.normal.is_some()), "{carriers:?}");
     }
+}
+
+/// A hole an imported part cannot take says its own reason. Moving a blind hole never helps, so
+/// only a hole that is too near something is told to move.
+#[test]
+fn a_hole_refused_in_a_tolerant_part_says_the_cause_it_has() {
+    let mut doc = bored_block(include_str!("data/bored-block.step"));
+    let summary = tool(&mut doc, "feature", json!({ "name": "Import1" })).unwrap();
+    let top = summary["faces"].as_array().unwrap().iter().find(|f| f["normal"] == json!([0.0, 0.0, 1.0])).unwrap();
+    let mut refused = |more: Value| {
+        let mut input = json!({ "face": top["name"], "points": [[7.0, 5.0, 6.0]], "diameter": 2.0 });
+        input.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let why = tool(&mut doc, "hole", input.clone()).expect_err(&input.to_string());
+        soliddraft_app::geometry_message::for_user(&why)
+    };
+    let plain = "Only a plain through hole can be drilled in this imported body";
+    let blind = refused(json!({ "depth": 3.0 }));
+    assert!(blind.contains(plain) && !blind.contains("move it"), "{blind}");
+    let near = refused(json!({ "diameter": 9.0 }));
+    assert!(near.contains("too close to an edge or a corner") && near.contains("move it"), "{near}");
 }
 
 /// Moves the side facing +x out by 1 mm.

@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::assembly::AssemblyAction;
 use soliddraft_app::document::{Command, Document, ExtrudeParams, ProfileKind};
-use soliddraft_app::drawing::{DrawingAction, DrawingSel};
+use soliddraft_app::drawing::{DrawingAction, DrawingSel, DrawingTool};
 use soliddraft_app::state::AppAction;
 use soliddraft_app::theme::Mode;
 use soliddraft_app::viewport::render::DisplayMode;
@@ -171,6 +171,41 @@ fn a_part_says_what_to_do_and_offers_only_what_works() {
     }
 }
 
+/// Isolate and Show all bodies are one step each under a display state too, however many
+/// bodies the part has, and saving one that draws hidden edges says the format it needs.
+#[test]
+fn isolating_a_body_of_a_display_state_is_one_step() {
+    use soliddraft_document::display_state::{DisplayScope, DisplayState};
+    let mut doc = two_bodies();
+    for _ in 0..3 {
+        doc.new_body();
+        block(&mut doc, 8.0, 8.0, 60.0);
+    }
+    let state = DisplayState::new("Inspection".into(), DisplayScope::All, DisplayMode::HiddenEdges);
+    let mut states = doc.display_states().clone();
+    let id = state.id.clone();
+    states.put(state).unwrap();
+    states.select(None, Some(id)).unwrap();
+    doc.change_display_states(states).unwrap();
+    let mut app = launch(doc, LOOKS[0].1);
+    settle(&mut app);
+    let hidden = |app: &App| app.state().state.doc.display_state().unwrap().view.hidden.len();
+    let depth = |app: &App| app.state().state.doc.undo_depth();
+    let before = depth(&app);
+    app.state_mut().state.push(AppAction::IsolateBody);
+    settle(&mut app);
+    assert_eq!((hidden(&app), depth(&app)), (4, before + 1));
+    app.state_mut().state.push(AppAction::ShowAllBodies);
+    settle(&mut app);
+    assert_eq!((hidden(&app), depth(&app)), (0, before + 2));
+    tool(&mut app, "undo", json!({}));
+    settle(&mut app);
+    assert_eq!(hidden(&app), 4, "one undo hides them all again");
+    tool(&mut app, "undo", json!({}));
+    settle(&mut app);
+    assert_eq!(hidden(&app), 0, "one undo shows them all again");
+}
+
 #[test]
 fn an_assembly_has_no_empty_panes_and_shows_its_hidden_edges() {
     for (name, look) in LOOKS {
@@ -256,6 +291,24 @@ fn a_drawing_view_can_be_wire_or_cut_faces_only() {
             case.frame(app, "section-cut-faces");
             tool(app, "undo", json!({}));
             assert!(!section(app).display.cut_only, "the change is one undo step");
+
+            // Redrawing the cutting line takes the choice made in its panel, in one step.
+            let redraw = DrawingTool::Section { replace: Some(id) };
+            app.state_mut().state.push(AppAction::Drawing(DrawingAction::SetTool(redraw)));
+            settle(app);
+            click(app, "Slice (cut faces only)");
+            let depth = |app: &App| app.state().state.drawing.session.as_ref().unwrap().doc.undo_depth();
+            let before = depth(app);
+            let parent = section(app).parent().expect("a section has a parent");
+            for z in [10.0, 0.0] {
+                let session = app.state().state.drawing.session.as_ref().unwrap();
+                let at = session.screen_of_model(parent, soliddraft_kernel_api::Vec3::new(6.0, 0.0, z)).unwrap();
+                ribbon::click_at(app, at);
+                settle(app);
+            }
+            assert!(section(app).display.cut_only, "the redrawn section is a slice");
+            assert_eq!(depth(app), before + 1);
+            case.frame(app, "section-redrawn-as-slice");
         });
     }
 }

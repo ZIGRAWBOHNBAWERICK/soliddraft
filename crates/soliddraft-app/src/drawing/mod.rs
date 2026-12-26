@@ -794,8 +794,14 @@ impl DrawingSession {
         format!("{name} · {file}")
     }
 
+    /// Shows `text` as it is: what was done, or what to do next.
     pub fn say(&mut self, text: impl Into<String>) {
         self.message = Some((text.into(), Instant::now()));
+    }
+
+    /// Shows why something was refused, in the user's words.
+    pub fn refuse(&mut self, why: impl AsRef<str>) {
+        self.say(crate::geometry_message::for_user(why.as_ref()));
     }
 
     /// Says how a Rebuild came out: a refusal in the bar over the sheet too, where its button
@@ -832,8 +838,10 @@ impl DrawingSession {
         self.fold_cache.clear();
         self.draft.reset();
         if let DrawingTool::Section { replace: Some(id) } = self.tool
-            && let Some(ViewKind::Section { parent, flip, hatch, .. }) = self.doc.drawing.view(id).map(|v| &v.kind)
+            && let Some(section) = self.doc.drawing.view(id)
+            && let ViewKind::Section { parent, flip, hatch, .. } = &section.kind
         {
+            self.draft.cut_only = section.display.cut_only;
             self.draft.flip = *flip;
             self.draft.hatch.clone_from(hatch);
             if let Some(sheet) = project::sheet_of(&self.doc.drawing, *parent) {
@@ -1545,7 +1553,7 @@ fn review_revisions(state: &mut AppState, baseline: Option<PathBuf>) {
 /// Goes to the review comment's sheet and keeps the review open beside it.
 fn show_markup(s: &mut DrawingSession) {
     if let Err(error) = s.review_ready() {
-        s.say(error);
+        s.refuse(error);
         return;
     }
     let Some(place) = s.review.as_ref().and_then(|r| r.place()).copied() else { return };
@@ -1566,7 +1574,7 @@ fn open_model(state: &mut AppState) {
         Ok(None) => {}
         Err(e) => {
             if let Some(s) = state.drawing.session.as_mut() {
-                s.say(e);
+                s.refuse(e);
             }
         }
     }
@@ -1702,7 +1710,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
                 _ => None,
             };
             let redraw = match &cmd {
-                Command::EditView { view, kind: ViewKind::Section { .. } } => Some(*view),
+                Command::RedrawSection { view, .. } => Some(*view),
                 _ => None,
             };
             let result = run_command(state, cmd);
@@ -1713,7 +1721,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
                         if redraw.is_some() {
                             s.draft.clear_view_picks();
                         }
-                        s.say(e);
+                        s.refuse(e);
                     }
                     (Ok(()), Some(id)) => {
                         if let Some(sheet) = project::sheet_of(&s.doc.drawing, id) {
@@ -1779,7 +1787,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
                         s.selection = Some(DrawingSel::View(ViewId(id)));
                         s.say(format!("{label} view placed"));
                     }
-                    Err(error) => s.say(error),
+                    Err(error) => s.refuse(error),
                 }
             }
         }
@@ -1889,7 +1897,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
             }
             let Some(s) = state.drawing.session.as_mut() else { return };
             if let Err(error) = s.review_ready() {
-                s.say(error);
+                s.refuse(error);
                 return;
             }
             let Some(review) = s.review.as_ref() else { return };
@@ -1907,7 +1915,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
             }
             let Some(s) = state.drawing.session.as_mut() else { return };
             if let Err(error) = s.review_ready() {
-                s.say(error);
+                s.refuse(error);
                 return;
             }
             let Some(review) = s.review.as_mut() else { return };
@@ -1933,9 +1941,12 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
             if PartContext::new(&state.doc).is_none() {
                 return;
             }
-            let said = import_model_items(state).unwrap_or_else(|e| e);
+            let said = import_model_items(state);
             if let Some(s) = state.drawing.session.as_mut() {
-                s.say(said);
+                match said {
+                    Ok(said) => s.say(said),
+                    Err(why) => s.refuse(why),
+                }
             }
         }
         DrawingAction::AutoCentreMarks => {
@@ -1971,7 +1982,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
                 }
                 Some(DrawingSel::View(id)) => match s.doc.apply(Command::DeleteView { view: id }, None) {
                     Ok(()) => s.selection = None,
-                    Err(e) => s.say(e),
+                    Err(e) => s.refuse(e),
                 },
                 _ => {}
             }
@@ -1997,7 +2008,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
             let Some(s) = state.drawing.session.as_mut() else { return };
             match add_sheet(s) {
                 Ok(name) => s.say(format!("{name} added")),
-                Err(e) => s.say(e),
+                Err(e) => s.refuse(e),
             }
         }
         DrawingAction::DeleteSheet(i) => {
@@ -2006,7 +2017,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
                 s.title_draft = None;
             }
             if let Err(error) = s.commit_title_draft() {
-                s.say(error);
+                s.refuse(error);
                 return;
             }
             let name = s.doc.drawing.sheets.get(i).map(|sh| sh.name.clone()).unwrap_or_default();
@@ -2020,13 +2031,13 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
                     s.selection = None;
                     s.say(format!("{name} deleted"));
                 }
-                Err(e) => s.say(e),
+                Err(e) => s.refuse(e),
             }
         }
         DrawingAction::MoveSheet { sheet, to } => {
             let Some(s) = state.drawing.session.as_mut() else { return };
             if let Err(error) = s.commit_title_draft() {
-                s.say(error);
+                s.refuse(error);
                 return;
             }
             match s.doc.apply(Command::MoveSheet { sheet, to }, None) {
@@ -2039,7 +2050,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
                         s.sheet += 1;
                     }
                 }
-                Err(e) => s.say(e),
+                Err(e) => s.refuse(e),
             }
         }
         DrawingAction::FlipPending => tools::flip_pending(state),
@@ -2063,7 +2074,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
                     s.selection = Some(DrawingSel::View(view));
                     s.say(format!("Moved to {name}; location labels point both ways"));
                 }
-                Err(e) => s.say(e),
+                Err(e) => s.refuse(e),
             }
         }
     }
@@ -2232,7 +2243,7 @@ fn export_sheet(state: &mut AppState, format: export::Format, path: Option<PathB
             state.note(format!("Exported {}", path.display()), NoteKind::Ok);
         }
         Err(e) => {
-            s.say(e.clone());
+            s.refuse(&e);
             state.note(e, NoteKind::Error);
         }
     }
@@ -2457,10 +2468,11 @@ pub fn status(state: &AppState) -> Option<Status> {
     }
     details.push(format!("{:.1} ms", state.frame_ms));
     let message = s.message.as_ref().map(|(text, at)| StatusNote {
-        text: crate::geometry_message::for_user(text),
+        text: text.clone(),
         color: theme::muted(),
         fresh: at.elapsed() < MESSAGE_ON_BAR,
         report: false,
+        lasts: false,
     });
     let position = match s.cursor {
         Some(c) => format!("x {:.1}   y {:.1} mm", c.u, c.v),

@@ -144,6 +144,9 @@ level of detail.
   `soliddraft-assembly/11`, which earlier versions do not open; it also holds anything
   `/10` holds. A [Mate Controller](mates.md#mate-controller) alone stays in
   `mate_controller` and asks for no newer number.
+- **A display state with hidden edges.** A file with one is written as
+  `soliddraft-assembly/12`, which earlier versions do not open; it also holds anything
+  `/11` holds.
 - **Reserved.** `display_states` is kept exactly as read until its format is defined.
 
 ## Fix and float

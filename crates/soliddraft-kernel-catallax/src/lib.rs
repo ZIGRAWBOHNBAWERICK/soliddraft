@@ -519,8 +519,8 @@ impl State {
             return Err(terminal_field(body));
         }
         let stored = self.get(body)?;
-        if stored.approximate.is_some() {
-            return Err(approximate::needs_exact());
+        if let Some(body) = &stored.approximate {
+            return Err(body.needs_exact());
         }
         stored
             .solid
@@ -902,8 +902,8 @@ impl CatallaxKernel {
             approximate_of(body).is_some_and(|a| op != OpKind::Pattern || !numerical_base || !a.numerical())
         }) || inputs.iter().any(|body| approximate_of(body).is_some_and(|a| !tolerant_edit || !a.numerical()))
         {
-            let built = inputs.iter().chain(context).filter_map(approximate_of).any(|a| a.numerical());
-            return Err(if built { approximate::feature_after() } else { approximate::needs_exact() });
+            let imported = inputs.iter().chain(context).filter_map(approximate_of).find(|a| a.imported_solid());
+            return Err(imported.map_or_else(approximate::feature_after, |body| body.needs_exact()));
         }
         let approximate_parent = inputs.iter().find_map(|body| approximate_of(body).cloned());
         let mut steps = BTreeMap::new();
@@ -1036,11 +1036,13 @@ impl CatallaxKernel {
         source: &approximate::Approximate,
         params: &Hole,
     ) -> KernelResult<OpResult> {
+        source.body()?;
         // A stage of a stepped hole starts on a face of an earlier body.
-        if params.placements.iter().any(|p| p.on_face.is_some_and(|on| on.of.is_some_and(|of| of != body))) {
+        let stepped = params.placements.iter().any(|p| p.on_face.is_some_and(|on| on.of.is_some_and(|of| of != body)));
+        if stepped || !matches!(params.depth, soliddraft_kernel_api::HoleDepth::Through) || params.head.is_some() {
             return Err(KernelError::cannot(
-                "The far end of a hole in this imported body cannot be stepped",
-                "step the near end only",
+                "Only a plain through hole can be drilled in this imported body",
+                "use Through all with no steps, counterbore or countersink",
             ));
         }
         let drilled = native::Drilled::Approximate(source);
@@ -1069,14 +1071,7 @@ impl CatallaxKernel {
         let (drilled, walls) = drilled
             .map_err(|refusal| match refusal.code {
                 approximate::MISSES => KernelError::InvalidInput("The hole does not meet the part. Move it".into()),
-                "hole.numerical-tool"
-                | "hole.numerical-frame"
-                | "hole.numerical-not-clear"
-                | "hole.numerical-oblique-face"
-                | "hole.numerical-crossings" => KernelError::cannot(
-                    "This hole meets an edge or a curved face of the imported body",
-                    "move it onto a flat face, clear of the edges",
-                ),
+                code if code.starts_with("hole.numerical-") => imported_hole_refusal(&refusal),
                 _ => {
                     let refused = catallax_features::BuildError::Geometry { step: step.clone(), refusal };
                     build_error(OpKind::Hole, Error::Build(refused))
@@ -1721,6 +1716,19 @@ fn loft_fillet_refusal(error: &Error) -> Option<&'static str> {
     })
 }
 
+/// Why a plain through hole did not go into an imported body. Catallax gives one code to
+/// several causes, so its detail decides; the ones it does not tell apart give no cause.
+fn imported_hole_refusal(refusal: &catallax_numbers::Refusal) -> KernelError {
+    let (what, instead) = if refusal.detail.contains("within its tolerance of the hole") {
+        ("The hole meets or comes too close to an edge or a corner of the imported body", "move it or make it smaller")
+    } else if refusal.detail.contains("only a planar face square to the hole") {
+        ("The hole meets a face that is curved or not square to it", "move it or drill square to a flat face")
+    } else {
+        ("This hole could not be drilled in the imported body", "try another place or size")
+    };
+    KernelError::cannot(what, instead)
+}
+
 fn build_error(op: OpKind, error: Error) -> KernelError {
     if error.code() == "mesh-boolean.non-manifold" {
         return KernelError::InvalidInput(
@@ -1747,13 +1755,20 @@ fn build_error(op: OpKind, error: Error) -> KernelError {
     }
     // A sharp taper is the draft arrangement of an extrusion's sides.
     if op == OpKind::Extrude && error.code().starts_with("draft.") {
-        return if error.code().starts_with("draft.unsupported") {
-            KernelError::cannot("This outline cannot be tapered", "use a smaller angle or a simpler outline")
-        } else {
+        return if matches!(
+            error.code(),
+            "draft.reversed-solid"
+                | "draft.self-touching-shell"
+                | "draft.oblique-annulus-crossing"
+                | "draft.oblique-annulus-reversed"
+                | "draft.oblique-annulus-touching"
+        ) {
             KernelError::cannot(
                 "The sharp taper closes up or crosses itself before the end",
                 "use a smaller angle or depth",
             )
+        } else {
+            KernelError::cannot("This outline cannot be tapered", "use a smaller angle or a simpler outline")
         };
     }
     if matches!(op, OpKind::ExtrudeTo | OpKind::ExtrudeFrom | OpKind::Extrude | OpKind::Shell)
@@ -1774,7 +1789,16 @@ fn build_error(op: OpKind, error: Error) -> KernelError {
             (_, "features.unsupported-taper") => {
                 KernelError::cannot("This outline cannot be tapered", "use a smaller angle or a simpler outline")
             }
-            _ => KernelError::cannot(LIMIT_FACE.0, LIMIT_FACE.1),
+            (_, "features.unsupported-curved-limit" | "features.unsupported-limit-surface") => {
+                KernelError::cannot(LIMIT_FACE.0, LIMIT_FACE.1)
+            }
+            (OpKind::Extrude, _) => {
+                KernelError::cannot("This extrusion could not be built", "try another depth or a simpler outline")
+            }
+            _ => KernelError::cannot(
+                "The extrusion could not be built from or up to that face",
+                "pick another face or give it a depth",
+            ),
         };
     }
     if op == OpKind::Sweep {
@@ -1802,6 +1826,11 @@ fn build_error(op: OpKind, error: Error) -> KernelError {
         );
     }
     KernelError::Failed { op, code: 0, message: format!("{code}: {error}") }
+}
+
+/// A body whose coordinates a display cannot hold.
+fn too_far_to_display() -> KernelError {
+    KernelError::cannot("This shape is too far from the origin to be displayed", "move it nearer to the origin")
 }
 
 fn query_error(query: &str, error: catallax_numbers::Refusal) -> KernelError {
@@ -1865,11 +1894,10 @@ fn proven_mass(solid: &Solid) -> KernelResult<Option<MassProperties>> {
     Ok(Some(MassProperties {
         volume: convert::midpoint(&mass.volume),
         area: convert::midpoint(&mass.area),
-        centroid: mass.centroid.map(|c| Vec3::from(c.each_ref().map(convert::midpoint))).ok_or_else(|| {
-            KernelError::Unsupported(
-                "centroid of an empty body is not available in the Catallax application entry".into(),
-            )
-        })?,
+        centroid: mass
+            .centroid
+            .map(|c| Vec3::from(c.each_ref().map(convert::midpoint)))
+            .ok_or_else(|| KernelError::cannot("An empty body has no mass properties", "pick a body with material"))?,
         inertia: mass.inertia.map(|i| i.map(|row| row.each_ref().map(convert::midpoint))),
         inertia_enclosure,
         estimate: None,
@@ -1950,8 +1978,9 @@ fn survives_f32(mesh: &catallax_mesh::Mesh, options: &MeshOptions) -> KernelResu
         let rounded = p.map(|v| f64::from(v as f32));
         !rounded.iter().all(|v| v.is_finite()) || Vec3::from(*p).distance(rounded.into()) > rounding_budget
     }) {
-        return Err(KernelError::Unsupported(
-            "requested chord tolerance cannot survive f32 display rounding is not available in the Catallax application entry".into(),
+        return Err(KernelError::cannot(
+            "This shape is too far from the origin for its size to be displayed",
+            "move it nearer to the origin",
         ));
     }
     Ok(())
@@ -3229,10 +3258,7 @@ impl Kernel for CatallaxKernel {
                 return self.tessellate(body, params);
             };
             if mesh.positions.iter().flatten().any(|v| !(*v as f32).is_finite()) {
-                return Err(KernelError::Unsupported(
-                    "preview coordinates beyond f32 display range is not available in the Catallax application entry"
-                        .into(),
-                ));
+                return Err(too_far_to_display());
             }
             Ok(convert::preview(mesh, &solid.ids))
         })
@@ -4072,6 +4098,35 @@ mod tests {
         let actual = kernel.topology(body).unwrap();
         assert_eq!(area_proofs(&kernel), 5, "the fillet leaves two of the loft's side faces intact");
         assert!(serde_json::to_vec(&actual).unwrap() == serde_json::to_vec(&expected).unwrap());
+    }
+
+    /// One Catallax code covers several causes, so the detail decides, and a cause it does not
+    /// tell apart is not made up.
+    #[test]
+    fn a_hole_refused_in_an_imported_body_says_only_what_the_kernel_said() {
+        for (code, detail, says) in [
+            (
+                "hole.numerical-not-clear",
+                "edge e1 is within its tolerance of the hole, or crosses it",
+                "too close to an edge",
+            ),
+            (
+                "hole.numerical-not-clear",
+                "face f1 is not clear of the hole: only a planar face square to the hole can be drilled",
+                "curved or not square",
+            ),
+            (
+                "hole.numerical-oblique-face",
+                "face f1 is crossed at an angle: only a planar face square to the hole can be drilled",
+                "curved or not square",
+            ),
+            ("hole.numerical-frame", "the hole's radius is not rational", "could not be drilled"),
+            ("hole.numerical-not-clear", "an edge has a curve with no enclosure", "could not be drilled"),
+            ("hole.numerical-crossings", "the faces the hole crosses do not pair", "could not be drilled"),
+        ] {
+            let said = imported_hole_refusal(&catallax_numbers::Refusal::new(code, detail)).to_string();
+            assert!(said.contains(says), "{code}: {detail}: {said}");
+        }
     }
 
     #[test]

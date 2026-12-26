@@ -286,22 +286,34 @@ impl SolidDraftApp {
     /// Shows or hides one body. A display state keeps its own hidden bodies; without one the
     /// body's own view choice decides. Show clears both: a body the base view hides stays
     /// hidden under every display state until its own choice shows it again.
-    fn set_body_visible(&mut self, key: u32, show: bool) {
-        let shown = |doc: &crate::document::Document| crate::tree_visibility::body_shown_at(doc, key);
-        if let Some(mut display) = self.state.doc.display_state().cloned() {
-            let changed = if show { display.view.hidden.remove(&key) } else { display.view.hidden.insert(key) };
-            if changed {
+    /// Shows or hides `bodies`. Under a display state this is one change of the part, so one
+    /// undo takes it back whole.
+    fn set_bodies_visible(&mut self, bodies: &[(u32, bool)]) {
+        let shown = |doc: &crate::document::Document, key| crate::tree_visibility::body_shown_at(doc, key);
+        let state = self.state.doc.display_state().cloned();
+        let in_state = state.is_some();
+        if let Some(mut display) = state {
+            let before = display.view.hidden.clone();
+            for (key, show) in bodies {
+                if *show {
+                    display.view.hidden.remove(key);
+                } else {
+                    display.view.hidden.insert(*key);
+                }
+            }
+            if display.view.hidden != before {
                 let mut states = self.state.doc.display_states().clone();
                 let result = states.put(display).and_then(|_| self.state.doc.change_display_states(states));
                 if let Err(error) = result {
                     self.state.note(error, NoteKind::Error);
                 }
             }
-            if show && !shown(&self.state.doc) {
-                self.state.doc.set_view_choice(crate::document::ViewItem::Body(key), Some(true));
+        }
+        for &(key, show) in bodies {
+            // A display state hides a body itself, and only lets one show that the view shows.
+            if (show || !in_state) && shown(&self.state.doc, key) != show {
+                self.state.doc.set_view_choice(crate::document::ViewItem::Body(key), Some(show));
             }
-        } else if shown(&self.state.doc) != show {
-            self.state.doc.set_view_choice(crate::document::ViewItem::Body(key), Some(show));
         }
     }
 
@@ -891,32 +903,20 @@ impl SolidDraftApp {
                 }
                 viewport.preset = p;
             }
-            AppAction::SetBodyVisible(show) => self.set_body_visible(self.state.doc.active_body, show),
+            AppAction::SetBodyVisible(show) => self.set_bodies_visible(&[(self.state.doc.active_body, show)]),
             AppAction::IsolateBody => {
                 let kept = self.state.doc.active_body;
-                for (key, _) in self.state.doc.display_bodies() {
-                    self.set_body_visible(key, key == kept);
-                }
+                let bodies: Vec<_> =
+                    self.state.doc.display_bodies().into_iter().map(|(key, _)| (key, key == kept)).collect();
+                self.set_bodies_visible(&bodies);
             }
             AppAction::SetShown(item, show) => self.state.doc.set_view_choice(item, Some(show)),
             AppAction::ShowAllBodies => {
-                // The active display state's hidden bodies show again too.
-                if let Some(mut display) = self.state.doc.display_state().cloned()
-                    && !display.view.hidden.is_empty()
-                {
-                    display.view.hidden.clear();
-                    let mut states = self.state.doc.display_states().clone();
-                    let result = states.put(display).and_then(|_| self.state.doc.change_display_states(states));
-                    if let Err(error) = result {
-                        self.state.note(error, NoteKind::Error);
-                    }
-                }
-                let doc = &mut self.state.doc;
-                for (key, _) in doc.display_bodies() {
-                    if !crate::tree_visibility::body_shown_at(doc, key) {
-                        doc.set_view_choice(crate::document::ViewItem::Body(key), Some(true));
-                    }
-                }
+                let doc = &self.state.doc;
+                let hidden = doc.display_state().map(|state| state.view.hidden.clone()).unwrap_or_default();
+                let bodies: Vec<_> =
+                    doc.display_bodies().into_iter().map(|(key, _)| key).chain(hidden).map(|key| (key, true)).collect();
+                self.set_bodies_visible(&bodies);
             }
             AppAction::SetReferenceDisplay(display) => {
                 let _ = self.state.set_reference_display(display);

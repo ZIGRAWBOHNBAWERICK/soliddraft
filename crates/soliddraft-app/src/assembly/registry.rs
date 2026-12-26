@@ -147,7 +147,7 @@ pub(super) fn registry() -> Vec<CommandSpec> {
                 fixed_params,
             )
             .undo(Undo::Step),
-        cmd("assembly_update", "Update", Icon::Tree, "Accept the current revisions of every source together and solve the mates on them")
+        cmd("assembly_update", "Update", Icon::Tree, "Take the newest version of every part together and solve the mates on them")
             .assembly()
             .on(Tab::Assembly, "Component", Large)
             .run(|_| AppAction::Assembly(AssemblyAction::Update))

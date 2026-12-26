@@ -149,6 +149,8 @@ pub struct StatusNote {
     pub fresh: bool,
     /// The details link to the import report.
     pub report: bool,
+    /// Shows for as long as its cause lasts, so it leaves the pointer's position in its place.
+    pub lasts: bool,
 }
 
 impl StatusNote {
@@ -160,10 +162,16 @@ impl StatusNote {
             NoteKind::Error => theme::error(),
         };
         Self {
-            text: if note.plain { note.text.clone() } else { crate::geometry_message::for_user(&note.text) },
+            // A note that something was done names files and views, and gives no refusal to word.
+            text: if note.plain || note.kind == NoteKind::Ok {
+                note.text.clone()
+            } else {
+                crate::geometry_message::for_user(&note.text)
+            },
             color,
             fresh: note.at.elapsed() < NOTE_ON_BAR,
             report: note.report,
+            lasts: false,
         }
     }
 }
@@ -676,7 +684,7 @@ fn status_row(ui: &mut egui::Ui, status: &Status, messages: &std::collections::V
     if let Some(note) = status.note.as_ref().filter(|n| n.fresh) {
         let whole = ui.painter().layout_no_wrap(note.text.clone(), small.clone(), note.color).size().x;
         // A message that does not fit takes the pointer's place too while it is new.
-        if whole > left - GAP {
+        if whole > left - GAP && !note.lasts {
             position = status_text(ui, "", small.clone(), theme::muted(), 1.0);
             left = room - headline.size().x - GAP;
         }
@@ -1308,6 +1316,19 @@ mod tests {
         assert!(matches!(resolve("   ", part(), false), Typed::Nothing));
         assert!(matches!(resolve("filet", part(), false), Typed::Unknown(c) if c.iter().any(|c| c.id == "fillet")));
         assert!(matches!(resolve("model_summary", part(), false), Typed::Unknown(_)), "agent-only commands stay out");
+    }
+
+    /// Only a refusal is worded for the user. A file the user named is shown as it is named.
+    #[test]
+    fn a_note_that_something_was_done_is_shown_as_it_is() {
+        let note = |text: &str, kind| {
+            let note = Note { text: text.into(), kind, at: web_time::Instant::now(), report: false, plain: false };
+            StatusNote::of(&note).text
+        };
+        for done in ["Exported part-numbers.pdf", "Saved kernel proof 2.dwprt", "Exported numbers.top-view.pdf"] {
+            assert_eq!(note(done, NoteKind::Ok), done);
+        }
+        assert!(note("mass_properties failed (status 0): x", NoteKind::Error).starts_with("The mass properties"));
     }
 
     #[test]

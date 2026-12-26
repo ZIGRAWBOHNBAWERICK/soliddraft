@@ -373,7 +373,7 @@ impl AssemblyDocument {
         let source = display
             .as_deref()
             .and_then(|d| d.kernel_source())
-            .ok_or_else(|| unavailable("this session has no kernel to read planes from".into()))?;
+            .ok_or_else(|| unavailable("planes cannot be read from parts here".into()))?;
         let mut part = source.exact(&bytes, None).map_err(unavailable)?;
         if let Some(c) = &r.configuration {
             if !part.configuration_names().iter().any(|(id, _)| id == c) {

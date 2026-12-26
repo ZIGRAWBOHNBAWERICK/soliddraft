@@ -13,6 +13,7 @@ use crate::sketch::{
 use crate::state::{AppAction, SketchSel, SketchSession};
 use crate::theme;
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, pos2, vec2};
+use soliddraft_sketch::ModelLinkKind;
 
 const WIDTH: f32 = 340.0;
 const ROW: f32 = 28.0;
@@ -41,6 +42,15 @@ pub fn entity_name(sketch: &Sketch, id: EntityId) -> String {
     if id == ORIGIN {
         return "Origin".into();
     }
+    if let Some(link) = sketch.link_of(id).filter(|l| l.attachment) {
+        let round = sketch.entity(id).is_some_and(|e| !e.is_line() && !matches!(e.kind, EntityKind::Spline { .. }));
+        let (now, lost) = match link.kind {
+            ModelLinkKind::Corner => ("a corner of the part", "a lost corner of the part"),
+            _ if round => ("a round edge of the part", "a lost round edge of the part"),
+            _ => ("an edge of the part", "a lost edge of the part"),
+        };
+        return if link.missing.is_some() { lost } else { now }.into();
+    }
     match sketch.entity(id) {
         Some(e) => format!("{} {}", e.kind_name(), e.id),
         None => format!("missing entity {id}"),
@@ -63,6 +73,9 @@ pub fn point_name(sketch: &Sketch, p: PointRef) -> String {
         (EntityKind::Spline { .. }, i) => return format!("{owner} point {}", i + 1),
         _ => return owner,
     };
+    if sketch.is_attachment(p.entity) {
+        return format!("the {which} of {owner}");
+    }
     format!("{owner} {which}")
 }
 
@@ -86,6 +99,12 @@ pub fn title(sketch: &Sketch, c: &Constraint) -> String {
 
 /// What a constraint does, in one plain sentence that names its geometry.
 pub fn sentence(sketch: &Sketch, c: &Constraint) -> String {
+    let words = says(sketch, c);
+    let mut letters = words.chars();
+    letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
+}
+
+fn says(sketch: &Sketch, c: &Constraint) -> String {
     let e = |id: EntityId| entity_name(sketch, id);
     let p = |r: PointRef| point_name(sketch, r);
     if c.is_reference() {

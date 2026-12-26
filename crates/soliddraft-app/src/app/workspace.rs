@@ -1156,6 +1156,14 @@ impl eframe::App for SolidDraftApp {
         if self.state.poll_drag() && cfg!(target_arch = "wasm32") {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
+        // A build that lands while a sketch is open can move what the sketch follows.
+        let build = self.state.doc.displayed_revision();
+        if !self.state.doc.proof_pending()
+            && let Some(sketch) = self.state.sketch.as_mut().filter(|s| s.taken_from != build && s.at_rest())
+        {
+            sketch.taken_from = build;
+            self.sync_sketch_session();
+        }
         self.hold_close(ctx);
         if let Some(error) = self.state.mass.poll(&self.state.doc) {
             self.state.note(error, NoteKind::Error);

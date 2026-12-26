@@ -91,7 +91,7 @@ pub use reference::{
     ReferenceSlot, RepairNeeded, RepairReason, SourceFace, SourceFaces, VertexRef, face_refs,
 };
 pub use script::{Contents, Due, Outcome, PartScript, START_OVER, ScriptCall, Settled, StatedName, WholePart};
-pub use sketch_links::{LinkSource, place_link, project_context, project_curve};
+pub use sketch_links::{LinkSource, place_link, project_context, project_curve, project_point};
 pub use thread::ShaftThread;
 pub use value_expr::{Expression, FORMULA_FUNCTIONS, ValueTable, formula_error_code, names as expression_names};
 

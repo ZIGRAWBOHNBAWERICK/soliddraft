@@ -806,8 +806,10 @@ impl Sketch {
                 if !finite(*start) || !finite(*end) || !reach.is_finite() || *reach <= 0.0 {
                     return refuse("snapped line needs finite points and a positive finite reach");
                 }
-                let (a, first) = infer(self, *start, None, InferenceOptions::uniform(*reach, *start_filter), P2::dist);
-                let (b, last) = infer(self, *end, Some(a), InferenceOptions::uniform(*reach, *end_filter), P2::dist);
+                let (a, first) =
+                    infer(self, &[], *start, None, InferenceOptions::uniform(*reach, *start_filter), P2::dist);
+                let (b, last) =
+                    infer(self, &[], *end, Some(a), InferenceOptions::uniform(*reach, *end_filter), P2::dist);
                 let ids = self.add_tool_entities(vec![(EntityKind::Line { a, b }, *construction)])?;
                 apply_snaps(self, PointRef::new(ids[0], 0), &first, Some(ids[0]));
                 apply_snaps(self, PointRef::new(ids[0], 1), &last, Some(ids[0]));

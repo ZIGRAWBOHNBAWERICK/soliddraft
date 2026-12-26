@@ -123,6 +123,8 @@ pub struct AssemblyState {
     /// A drawing of the assembly being worked out on another thread.
     #[cfg(not(target_arch = "wasm32"))]
     pub drawing_job: Option<crate::assembly_files::drawing::job::DrawingJob>,
+    /// The export for Blender under way.
+    pub blender: crate::assembly_files::blender::Blender,
     /// Said once the assembly being opened is shown, in place of its component count:
     /// what a STEP file brought in and left out.
     pub(crate) opened_note: Option<(String, NoteKind)>,

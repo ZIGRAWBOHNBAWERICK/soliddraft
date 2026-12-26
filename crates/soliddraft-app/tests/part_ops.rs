@@ -373,5 +373,18 @@ fn the_assistants_change_waits_on_a_card_and_is_one_step() {
     let out = call_checked(&mut AppTools { state: &mut state }, "assembly_parts", at, &caller);
     let answer: Value = serde_json::from_str(&out.content).unwrap();
     assert_eq!(answer["moments"][0]["values"]["Gap"], 8.0, "{answer}");
+
+    // The export for Blender writes a file, so it waits on a card too.
+    let file = dir.join("pegs.glb");
+    ask(&mut state, &provider, "assembly_parts", json!({ "action": "export_glb", "path": file }));
+    let card = state.chat.book.proposals.last().expect("a card").clone();
+    assert!(card.pending() && !file.exists(), "nothing is written until it is applied");
+    assert_eq!(card.summary, format!("Export {} for Blender", file.display()));
+    // Applied by the assistant under auto-apply, it runs beside the window and then answers.
+    state.chat.book.auto_apply = true;
+    ask(&mut state, &provider, "apply", json!({ "proposal_id": card.id }));
+    assert!(std::fs::read(&file).unwrap().starts_with(b"glTF"));
+    let applied = state.chat.book.get(&card.id).unwrap();
+    assert!(matches!(applied.status, ProposalStatus::Applied { .. }), "{:?}", applied.status);
     let _ = std::fs::remove_dir_all(dir);
 }

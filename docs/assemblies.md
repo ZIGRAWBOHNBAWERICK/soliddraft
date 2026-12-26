@@ -356,6 +356,47 @@ as a dead centre, where that has no answer.
 The assistant reaches it through `assembly_parts`, whose action `timeline` takes the same
 fields in `timeline`.
 
+## Export for Blender
+
+File > Export for Blender and `assembly_export_glb {path}` write one `.glb` file
+(`crates/soliddraft-scene/src/animation.rs`). The browser downloads it. The assistant
+reaches it through `assembly_parts`, action `export_glb` with `path`. It holds:
+
+- **Parts.** One node per shown part and per sub-assembly, named as the tree names them.
+  Parts in sub-assemblies that are named alike each take their sub-assembly's name in front
+  (`Far/Pin`, `Near/Pin`). A name past the 63 bytes Blender keeps gives up the path in front
+  of it first and never the instance number. Hidden and suppressed parts are left out, and the
+  reply names how many hidden ones.
+- **Meshes and colours.** The display meshes in metres, with the colour the assembly gives an
+  occurrence, else each face's own. The points and triangles of a definition are written
+  once, however often it is placed or in how many colours.
+- **Motion.** One animation of what the timeline does, from `place_at`: 30 keys a second, a
+  key wherever a track turns a corner, and more wherever a straight line between two keys
+  would miss by more than 0.05 mm, as with a part that turns nearly half round in a
+  thirtieth of a second. A corner or the end that falls just after a thirtieth takes that
+  key's place. A key the others reproduce within 0.0005 mm is left out, and a part that never
+  moves further than that has none.
+- **Camera.** A camera where the timeline's camera track has the viewer, with the window's
+  field of view and its projection, the width of a view without perspective for a 16:9
+  picture. When such a view's zoom changes, the camera is a 2° lens standing far off, which
+  shows the same height at what it looks at: Blender 5.2 reads an animated orthographic size
+  at half.
+- **What is left out.** The reply names the parts that are see-through in their own files,
+  which are written solid as the window draws them, and those whose textures are not written.
+
+Z up becomes glTF's Y up at the one root node, so Blender shows the assembly's own
+coordinates, in metres.
+
+Blender plays the motion as soon as the file is imported. It does not take the camera or the
+length from the file: select the imported camera and choose View > Cameras > Set Active
+Object as Camera, and set the end frame to the length times the scene's frames a second. The
+reply to an export starts by saying so and gives the numbers.
+
+A time at which the mates let the motion go no further refuses the export, with that time.
+
+CI writes five assemblies and opens them in the Khronos glTF validator and in Blender
+without a window (`ci/check-blender.py`, both pinned in `ci/downloads.json`).
+
 ## Pack and Go
 
 Pack and Go copies an assembly and every document it references, at any depth, into a new

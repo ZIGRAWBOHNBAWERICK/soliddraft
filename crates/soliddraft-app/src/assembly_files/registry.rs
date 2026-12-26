@@ -39,6 +39,10 @@ fn step_params() -> Vec<(&'static str, Value)> {
     vec![("path", string("The file to write, ending in .step or .stp"))]
 }
 
+fn glb_params() -> Vec<(&'static str, Value)> {
+    vec![("path", string("The file to write, ending in .glb"))]
+}
+
 /// Asks where to write and exports there, without the window.
 fn direct(format: Format) -> AppAction {
     AppAction::Assembly(AssemblyAction::Files(FilesAction::Export(format)))
@@ -124,6 +128,19 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "Keeps names, part numbers, colours, placements and subassemblies. Suppressed occurrences are left \
              out; the reply names anything that could not be written. The assembly does not change.",
             step_params,
+        ),
+        export(
+            "assembly_export_glb",
+            "Export for Blender",
+            "Write the assembly as a .glb file with its motion, exploded steps and camera",
+        )
+        .run(|_| AppAction::Assembly(AssemblyAction::Files(FilesAction::ExportGlb)))
+        .agents(
+            Agents::Mcp,
+            "A binary glTF 2.0 file: every part that is shown, by name and in its colour, and one animation of \
+             what the timeline does. Blender plays it at once, but its camera and length must be set there by hand; \
+             the reply says how. The assembly does not change.",
+            glb_params,
         ),
         export("assembly_robot_export", "Robot export", "Check the assembly as a robot and export it")
             .on(Tab::Assembly, "File", Size::Small)

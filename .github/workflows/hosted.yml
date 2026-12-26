@@ -1444,11 +1444,21 @@ jobs:
       - run: cargo test -p soliddraft-app --test subassembly_panel -- --nocapture
       - run: cargo test -p soliddraft-app --test interference_panel -- --nocapture
       - run: cargo test -p soliddraft-app --test configuration_grid -- --nocapture
+      - name: Draw the quick renders, with their videos
+        env:
+          SOLIDDRAFT_RENDER_VIDEO: "1"
+          XDG_DATA_HOME: ${{ runner.temp }}/renders-data
+        run: cargo test -p soliddraft-app --test renders -- --nocapture
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: catallax-drawing-workspace-ubuntu-latest
           path: target/exit-test/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: renders-ubuntu-latest
+          path: target/renders/
 
   interactive-macos:
     needs: select
@@ -1488,11 +1498,21 @@ jobs:
       - run: cargo test -p soliddraft-app --test subassembly_panel -- --nocapture
       - run: cargo test -p soliddraft-app --test interference_panel -- --nocapture
       - run: cargo test -p soliddraft-app --test configuration_grid -- --nocapture
+      - name: Draw the quick renders, with their videos
+        env:
+          SOLIDDRAFT_RENDER_VIDEO: "1"
+          XDG_DATA_HOME: ${{ runner.temp }}/renders-data
+        run: cargo test -p soliddraft-app --test renders -- --nocapture
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: catallax-drawing-workspace-macos-latest
           path: target/exit-test/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: renders-macos-latest
+          path: target/renders/
 
   application-loop:
     needs: select

@@ -61,6 +61,8 @@ pub(super) struct Lines {
     pub(super) draws: Vec<Draw>,
     /// Whether this frame draws apparent contours too.
     contours: bool,
+    /// Some part's lines would not fit a buffer of the device and are not drawn.
+    pub(super) left_out: bool,
 }
 
 impl Lines {
@@ -155,7 +157,7 @@ impl Lines {
             layout: &layout,
             entries: &[wgpu::BindGroupEntry { binding: 1, resource: placed.as_entire_binding() }],
         });
-        Lines { edge, contour, placed, group, quads: None, draws: Vec::new(), contours: false }
+        Lines { edge, contour, placed, group, quads: None, draws: Vec::new(), contours: false, left_out: false }
     }
 
     /// Sets the camera: `view` from the root's frame, `origin` the scene's.
@@ -181,20 +183,24 @@ impl Lines {
             let mesh = meshes[i].as_ref().expect("the loaded standard mesh");
             let part = &mut parts[i];
             if part.edges.is_none() {
+                let lines = segments(mesh);
+                self.left_out |= too_large(device, &lines);
                 part.edges = Some(upload(
                     device,
                     "assembly definition edges",
                     wgpu::BufferUsages::VERTEX,
-                    &segments(mesh),
+                    &lines,
                     &mut uploaded,
                 ));
             }
             if contours && part.curved.is_none() {
+                let lines = curved(mesh);
+                self.left_out |= too_large(device, &lines);
                 part.curved = Some(upload(
                     device,
                     "assembly definition contours",
                     wgpu::BufferUsages::VERTEX,
-                    &curved(mesh),
+                    &lines,
                     &mut uploaded,
                 ));
             }
@@ -249,6 +255,11 @@ impl Lines {
     }
 }
 
+/// Whether `items` are more than one buffer of the device holds.
+fn too_large<T: bytemuck::Pod>(device: &wgpu::Device, items: &[T]) -> bool {
+    std::mem::size_of_val(items) as u64 > device.limits().max_buffer_size
+}
+
 /// A buffer of `items`, four vertices to a quad or six indices, and how many quads.
 /// Give it one usage: WebGL cannot bind an index buffer as vertex data.
 fn upload<T: bytemuck::Pod>(
@@ -260,7 +271,7 @@ fn upload<T: bytemuck::Pod>(
 ) -> Option<(wgpu::Buffer, u32)> {
     use wgpu::util::DeviceExt;
     let data: &[u8] = bytemuck::cast_slice(items);
-    if data.is_empty() || data.len() as u64 > device.limits().max_buffer_size {
+    if data.is_empty() || too_large(device, items) {
         return None;
     }
     *uploaded += data.len() as u64;

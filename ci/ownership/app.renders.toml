@@ -1,0 +1,6 @@
+[[areas]]
+name = "app.renders"
+owner = "core"
+crate = "soliddraft-app"
+paths = ["crates/soliddraft-app/src/renders/"]
+module = ["renders"]

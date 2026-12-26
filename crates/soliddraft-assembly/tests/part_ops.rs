@@ -1193,11 +1193,12 @@ fn names_follow_the_files_and_copies_count_for_each_part() {
     assert!(doc.undo());
     assert_eq!(labels(&doc), ["block<1>", "pin<1>", "pin<2>", "pin<3>"]);
 
-    // A name somebody gave stays; one that only numbered the old part goes with it.
+    // A name somebody gave stays; one that only numbered the old part goes with it. A
+    // renamed copy still counts, so naming one renumbers no other.
     doc.rename(b, Some("Left pin".into())).unwrap();
     doc.rename(c, Some("pin_3".into())).unwrap();
     doc.replace(b, reference(&root, &second), true).unwrap();
     doc.finish_loading();
-    assert_eq!(labels(&doc), ["block<1>", "block<2>", "Left pin", "block<3>"]);
+    assert_eq!(labels(&doc), ["block<1>", "block<2>", "Left pin", "block<4>"]);
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -272,7 +272,7 @@ mod tests {
             assert!((point - v(4., -3., 7.)).cross(tilt).length() < 1e-9, "{point:?}");
         }
         // One rim strays as far as the file's tolerance, as a fitted curve does.
-        let stray = |i: usize| if i % 2 == 0 { 2.5e-5 } else { -2.5e-5 };
+        let stray = |i: usize| if i.is_multiple_of(2) { 2.5e-5 } else { -2.5e-5 };
         let fitted: Vec<_> =
             rim(0.).iter().enumerate().map(|(i, p)| *p + (*p - v(4., -3., 7.)) * (stray(i) / 5.0)).collect();
         let clean = curve_through(&rim(40.)).unwrap();

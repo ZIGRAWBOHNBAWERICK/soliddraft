@@ -2855,14 +2855,16 @@ interface Part {
   }): Record<string, any>;
 
   /**
-   * Measure a distance or angle between two edges or faces. minimum_distance (the default) is the
-   * finite minimum between two straight edges or two parallel planar faces; point_distance joins
-   * two straight edges' midpoints (a_point and b_point: midpoint); direction_angle is 0 or 90
-   * degrees between parallel or perpendicular straight edges. Other pairs are refused by name,
-   * never estimated. distance_mm repeats a minimum distance and gap_mm a face gap. Entities are
-   * named as the interface names them: a feature by its tree name (Boss-Extrude1), a face or edge
-   * as `<feature> · <label>` (Boss-Extrude1 · End cap, Boss-Extrude1 · Edge 3), a vertex as
-   * `<feature> · Vertex <n>`.
+   * Click a face, edge or corner for its size, or two for the distance and angle between them.
+   * Reads one scalar between two entities of the part, in the part frame, with its bounds and
+   * certainty, without changing the part. minimum_distance (the default) is the shortest distance
+   * between any two faces or edges; point_distance joins two straight edges' midpoints (a_point
+   * and b_point: midpoint); direction_angle is the acute angle between two things with a
+   * direction: a straight edge, a circle's or flat face's normal, a cylinder's or cone's axis.
+   * distance_mm repeats a minimum distance and gap_mm a face gap. Entities are named as the
+   * interface names them: a feature by its tree name (Boss-Extrude1), a face or edge as `<feature>
+   * · <label>` (Boss-Extrude1 · End cap, Boss-Extrude1 · Edge 3), a vertex as `<feature> ·
+   * Vertex <n>`.
    */
   measure(input: {
     /** First edge or face interface name */
@@ -2873,7 +2875,7 @@ interface Part {
     b: string;
     /** The midpoint of edge b; point_distance needs both */
     b_point?: "midpoint";
-    /** The scalar; minimum_distance by default */
+    /** The scalar to read; minimum_distance by default */
     quantity?: "minimum_distance" | "point_distance" | "direction_angle";
   }): Record<string, any>;
 }

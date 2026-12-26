@@ -123,7 +123,7 @@ function kept(name) {
 async function main() {
   if (process.env.THEME === 'dark') {
     await page.load();
-    await page.eval(`localStorage.setItem('soliddraft-settings', JSON.stringify({ theme: 'dark' }))`);
+    await page.eval(`localStorage.setItem('soliddraft-settings', JSON.stringify({ appearance: { theme: 'dark' } }))`);
   }
   await page.load();
   await page.command('AI settings');

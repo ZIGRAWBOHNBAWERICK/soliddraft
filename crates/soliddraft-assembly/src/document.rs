@@ -2778,7 +2778,8 @@ impl AssemblyDocument {
                         let key = (definition.key.document, definition.key.revision.clone());
                         if !showable(definition) && !unshown_before.contains(&key) {
                             let file = candidate.refs.get(&i).and_then(|r| r.path.rsplit('/').next());
-                            problems.push(format!("{} cannot be shown as it is now", file.unwrap_or(&definition.label)));
+                            problems
+                                .push(format!("{} cannot be shown as it is now", file.unwrap_or(&definition.label)));
                         }
                     }
                     let mut changes =

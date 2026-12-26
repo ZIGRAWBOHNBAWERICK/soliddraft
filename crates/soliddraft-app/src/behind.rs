@@ -634,7 +634,6 @@ pub fn undo_update(state: &mut AppState, shown: Shown) {
         _ => {
             if let Some(s) = state.drawing.session.as_mut() {
                 s.doc.undo();
-                s.release_picks();
                 s.say(said);
             }
         }

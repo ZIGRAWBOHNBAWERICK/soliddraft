@@ -1067,7 +1067,7 @@ impl eframe::App for SolidDraftApp {
         self.state.viewport.overlay_input(ctx);
         self.shortcuts(ctx);
         crate::drawing::frame(&mut self.state, &mut self.dock);
-        crate::picks::follow_document(&mut self.state);
+        crate::picks::follow(&mut self.state);
         crate::assembly::frame(&mut self.state, &mut self.dock, ctx);
         crate::behind::frame(&mut self.state, &mut self.dock, ctx);
         let graphics = self.state.graphics;

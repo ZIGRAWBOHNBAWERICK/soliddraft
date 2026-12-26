@@ -167,7 +167,7 @@ pub(crate) fn rebased(
     }
     Document::check_order(&features).map_err(|e| e.to_string())?;
     Document::check_field_last(&features).map_err(|e| e.to_string())?;
-    Document::check_one_sheet(&features).map_err(|e| e.to_string())?;
+    Document::check_one_of_each(&features).map_err(|e| e.to_string())?;
 
     let mut values = now.values.with_changes(&base.values, &edited.values, &features)?;
     let features = values.validate(&features)?;

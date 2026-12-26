@@ -1056,6 +1056,67 @@ impl Document {
         Err(RepairNeeded { slot, reason, message, candidates: Vec::new() })
     }
 
+    /// The live body a stored face is on now, and the face. A name says which feature made a face
+    /// and not which body holds it, so whatever reads a finished part by its names looks in all
+    /// its bodies: this, [`Self::find_edge`] and [`Self::find_vertex`] are how.
+    pub fn find_face(&self, r: &FaceRef) -> Result<(BodyId, FaceId), RepairNeeded> {
+        self.find_on(std::slice::from_ref(r), |body| self.resolve_face(r, body))
+    }
+
+    /// The live body a stored edge is on now, and the edge.
+    pub fn find_edge(&self, r: &EdgeRef) -> Result<(BodyId, EdgeId), RepairNeeded> {
+        self.find_on(r.faces.as_slice(), |body| self.resolve_edge(r, body))
+    }
+
+    /// The live body a stored vertex is on now, and the vertex.
+    pub fn find_vertex(&self, r: &VertexRef) -> Result<(BodyId, VertexId), RepairNeeded> {
+        self.find_on(&r.faces, |body| self.resolve_vertex(r, body))
+    }
+
+    /// What `resolve` finds in the one live body that has it. `faces` are those it is named by: a
+    /// body whose exact faces carry none of a name is passed over, so it is not meshed to say so.
+    fn find_on<T>(
+        &self,
+        faces: &[FaceRef],
+        resolve: impl Fn(BodyId) -> Result<T, RepairNeeded>,
+    ) -> Result<(BodyId, T), RepairNeeded> {
+        let broken = |reason, message: &str| RepairNeeded {
+            slot: ReferenceSlot::SketchPlane,
+            reason,
+            message: message.into(),
+            candidates: Vec::new(),
+        };
+        let mut bodies: Vec<BodyId> = self.live_bodies().into_iter().map(|(_, body)| body).collect();
+        let Some(&first) = bodies.first() else {
+            return Err(broken(RepairReason::Missing, "the part has no body"));
+        };
+        if bodies.len() > 1 {
+            let names = self.name_map();
+            bodies.retain(|body| {
+                let carriers = self.unmeshed_faces(*body);
+                carriers.is_none_or(|carriers| faces.iter().all(|r| reference::carried(r, &carriers, &names)))
+            });
+            if bodies.is_empty() {
+                bodies.push(first);
+            }
+        }
+        let mut found = None;
+        let mut why: Option<RepairNeeded> = None;
+        for body in bodies {
+            match resolve(body) {
+                Ok(_) if found.is_some() => {
+                    return Err(broken(RepairReason::Ambiguous, "several bodies of the part have it"));
+                }
+                Ok(one) => found = Some((body, one)),
+                Err(repair) if repair.reason == RepairReason::Ambiguous => return Err(repair),
+                // A body that has it, only changed, says more than one that never had it.
+                Err(repair) if why.as_ref().is_none_or(|w| w.reason == RepairReason::Missing) => why = Some(repair),
+                Err(_) => {}
+            }
+        }
+        found.ok_or_else(|| why.expect("a body that does not have it says why"))
+    }
+
     /// Rounds `body` as the fillet or chamfer `b` would, given its edges resolved there,
     /// without adding a feature: what a form previews. The caller releases the result.
     pub fn round(

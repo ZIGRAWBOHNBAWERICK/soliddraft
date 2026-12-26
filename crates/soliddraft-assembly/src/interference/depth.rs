@@ -386,7 +386,10 @@ impl Local {
                 }
             }
             if let Some((_, out)) = first {
-                return out;
+                // On the way out of a body the point was in it. On the way into one it may still
+                // be in another body of the part.
+                let another = shape.solid.several && out == shape.hollow;
+                return if another { shape.holds(p) } else { out };
             }
         }
         shape.holds(p)

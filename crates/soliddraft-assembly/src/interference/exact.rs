@@ -2,9 +2,10 @@
 
 use soliddraft_kernel_api::{BodyQueryRefusal, BodyRelation, KernelError, PlacedBody};
 
+use super::material::{PlacedMaterial, relation};
 use super::{
-    AssemblyDocument, ClearanceOutcome, DistanceBounds, DocRef, Entry, ExactContactFaces, Outcome, PairResult, Placed,
-    depth,
+    AssemblyDocument, ClearanceOutcome, DEFAULT_CHORD_MM, DistanceBounds, DocRef, Entry, ExactContactFaces, Outcome,
+    PairResult, Placed, bodies_in, depth,
 };
 
 fn unavailable(error: KernelError) -> BodyQueryRefusal {
@@ -65,22 +66,27 @@ impl AssemblyDocument {
                 let document =
                     self.proof_part(source).map_err(|_| unavailable(KernelError::Unavailable(String::new())))?;
                 let part = document.lock().expect("the part lock");
-                let body = part.body().ok_or_else(|| unavailable(KernelError::Unavailable(String::new())))?;
                 let kernel = part.kernel().clone();
+                let bodies = bodies_in(&part);
                 drop(part);
+                if bodies.is_empty() {
+                    return Err(unavailable(KernelError::Unavailable(String::new())));
+                }
+                // The boxes its usual mesh gives its bodies, which say which of them can meet.
+                let mesh = self.certified_mesh(source, DEFAULT_CHORD_MM).ok().flatten();
                 let at = self.placed_world(entry.row);
-                Ok::<_, BodyQueryRefusal>((
-                    kernel,
-                    PlacedBody { body, translation: at.translation.to_array(), rotation: at.rotation.to_array() },
-                    document,
-                ))
+                let placed = bodies.into_iter().map(|body| PlacedMaterial {
+                    body: PlacedBody { body, translation: at.translation.to_array(), rotation: at.rotation.to_array() },
+                    within: mesh.as_ref().and_then(|mesh| mesh.body_box(body, &at)),
+                });
+                Ok::<_, BodyQueryRefusal>((kernel, placed.collect::<Vec<_>>(), document))
             };
             let (ka, pa, ra) = part(a)?;
             let (kb, pb, rb) = part(b)?;
             if !std::sync::Arc::ptr_eq(&ka, &kb) {
                 return Err(unavailable(KernelError::Unavailable(String::new())));
             }
-            let relation = ka.body_relation(pa, pb, clearance).map_err(unavailable)?;
+            let relation = relation(&*ka, &pa, &pb, clearance).map_err(unavailable)?;
             Ok((relation, ra, rb))
         }();
         let (relation, a, b) = match queried {

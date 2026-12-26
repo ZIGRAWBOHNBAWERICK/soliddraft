@@ -14,6 +14,7 @@ mod clashes;
 mod depth;
 mod exact;
 mod holes;
+mod material;
 pub(crate) mod motion;
 mod sweep;
 
@@ -30,7 +31,8 @@ use glam::DVec3;
 use serde::{Deserialize, Serialize};
 use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocRef, DocumentId};
 use soliddraft_kernel_api::{
-    BodyQueryRefusal, Certainty, CurveKind, EdgeId, FaceId, KernelError, Measurement, SurfaceKind, TessellationParams,
+    BodyId, BodyKind, BodyQueryRefusal, Certainty, CurveKind, EdgeId, FaceId, KernelError, Measurement, Mesh,
+    SurfaceKind, TessellationParams,
 };
 
 use crate::document::AssemblyDocument;
@@ -40,7 +42,7 @@ use crate::occurrence::{Flags, OccurrenceIndex};
 use crate::path::OccurrencePath;
 use crate::placement::Placement;
 use crate::store::LoadState;
-use geometry::Solid;
+use geometry::{Bounds, Solid};
 
 /// The chord bound asked of the kernel unless a request names another, in millimetres.
 pub const DEFAULT_CHORD_MM: f64 = 0.01;
@@ -347,6 +349,8 @@ pub(crate) struct LocalMesh {
     indices: Vec<u32>,
     /// The face index of each triangle, into `faces`.
     triangle_faces: Vec<u32>,
+    /// The part's bodies whose material this is, and the box of each.
+    bodies: Vec<(BodyId, Bounds)>,
     /// Each face's kernel id at this revision and its label.
     faces: Vec<(FaceId, String)>,
     /// Persistent display references in the same order as `faces`.
@@ -363,13 +367,33 @@ pub(crate) struct LocalMesh {
 /// coordinate kept in binary32 are ever off.
 const FLAT_MM: f64 = 5e-4;
 
+/// The bodies of a part that can be into something: its solids, or all it has when none is one. A
+/// surface beside them encloses no material.
+fn bodies_in(part: &soliddraft_model::Document) -> Vec<BodyId> {
+    let bodies: Vec<BodyId> = part.live_bodies().into_iter().map(|(_, body)| body).collect();
+    let solid = |body: &BodyId| part.kernel().body_kind(*body).is_ok_and(|kind| kind == BodyKind::Solid);
+    let solids: Vec<BodyId> = bodies.iter().copied().filter(solid).collect();
+    if solids.is_empty() { bodies } else { solids }
+}
+
 impl LocalMesh {
     fn solid(&self) -> &Solid {
         self.solid.get_or_init(|| {
             let point = |i: u32| DVec3::from_array(self.positions[i as usize].map(f64::from));
             let tris = self.indices.as_chunks::<3>().0.iter().map(|t| t.map(point)).collect();
-            Solid::new(tris, self.triangle_faces.clone(), self.chord).known_to(self.fine.clone())
+            let solid = Solid::new(tris, self.triangle_faces.clone(), self.chord).known_to(self.fine.clone());
+            solid.of_bodies(self.bodies.len() > 1)
         })
+    }
+
+    /// A box all of `body` is in where the part is placed by `at`.
+    fn body_box(&self, body: BodyId, at: &Placement) -> Option<Bounds> {
+        let (_, own) = self.bodies.iter().find(|(id, _)| *id == body)?;
+        let pick = |high: bool, axis: usize| if high { own.max[axis] } else { own.min[axis] };
+        let corner = |i: usize| at.apply(DVec3::new(pick(i & 1 != 0, 0), pick(i & 2 != 0, 1), pick(i & 4 != 0, 2)));
+        let placed = Bounds::of(&std::array::from_fn::<_, 8, _>(corner));
+        let extent = placed.min.abs().max(placed.max.abs()).max_element().max(1.0);
+        Some(placed.grown(geometry::ROUNDING * extent))
     }
 }
 
@@ -698,7 +722,10 @@ impl AssemblyDocument {
         let part = self.proof_part(r).map_err(from_mate)?;
         let part = part.lock().expect("the part lock");
         let name = crate::occurrence::label_of(r);
-        let body = part.body().ok_or((CheckCode::ProofUnavailable, format!("{name} has no body")))?;
+        let bodies = bodies_in(&part);
+        if bodies.is_empty() {
+            return Err((CheckCode::ProofUnavailable, format!("{name} has no body")));
+        }
         if part.active_field().is_some() {
             return Ok(None);
         }
@@ -709,27 +736,38 @@ impl AssemblyDocument {
             max_edge_length: 0.0,
             max_aspect_ratio: 0.0,
         };
-        let mesh = part.kernel().tessellate(body, &params).map_err(|e| {
-            let code = match e {
-                KernelError::Unsupported(_) => CheckCode::UnsupportedBody,
-                _ => CheckCode::ProofUnavailable,
-            };
-            (code, format!("{name}: {e}"))
-        })?;
-        if mesh.unproved {
-            return Err((
-                CheckCode::UnsupportedBody,
-                format!("{name}: its shape is only approximate, so it cannot be compared"),
-            ));
-        }
-        if let Some(c) = mesh.unavailable_controls.iter().find(|c| c.contains("chord")) {
-            return Err((CheckCode::UnsupportedBody, format!("{name}: the mesh chord bound is unavailable ({c})")));
+        // One mesh of all its bodies.
+        let mut mesh = Mesh::default();
+        let mut boxes = Vec::with_capacity(bodies.len());
+        for &body in &bodies {
+            let own = part.kernel().tessellate(body, &params).map_err(|e| {
+                let code = match e {
+                    KernelError::Unsupported(_) => CheckCode::UnsupportedBody,
+                    _ => CheckCode::ProofUnavailable,
+                };
+                (code, format!("{name}: {e}"))
+            })?;
+            if own.unproved {
+                return Err((
+                    CheckCode::UnsupportedBody,
+                    format!("{name}: its shape is only approximate, so it cannot be compared"),
+                ));
+            }
+            if let Some(c) = own.unavailable_controls.iter().find(|c| c.contains("chord")) {
+                return Err((CheckCode::UnsupportedBody, format!("{name}: the mesh chord bound is unavailable ({c})")));
+            }
+            let points: Vec<DVec3> = own.positions.iter().map(|p| DVec3::from_array(p.map(f64::from))).collect();
+            boxes.push((body, Bounds::of(&points).grown(chord)));
+            let first = mesh.positions.len() as u32;
+            mesh.indices.extend(own.indices.iter().map(|i| i + first));
+            mesh.positions.extend(own.positions);
+            mesh.triangle_faces.extend(own.triangle_faces);
         }
         // A body whose topology cannot be read has no face known to be flat.
-        let topology = part.kernel().topology(body).ok();
-        let edges = topology.iter().flat_map(|t| &t.edges);
+        let topologies: Vec<_> = bodies.iter().filter_map(|body| part.kernel().topology(*body).ok()).collect();
+        let edges = topologies.iter().flat_map(|t| &t.edges);
         let straight: BTreeSet<EdgeId> = edges.filter(|e| e.curve == CurveKind::Line).map(|e| e.id).collect();
-        let planes = topology.iter().flat_map(|t| &t.faces).filter(|f| f.surface == SurfaceKind::Plane);
+        let planes = topologies.iter().flat_map(|t| &t.faces).filter(|f| f.surface == SurfaceKind::Plane);
         let flat: BTreeSet<FaceId> =
             planes.filter(|f| f.edges.iter().all(|e| straight.contains(e))).map(|f| f.id).collect();
         let mut faces: Vec<(FaceId, String)> = Vec::new();
@@ -758,6 +796,7 @@ impl AssemblyDocument {
             positions: mesh.positions,
             indices: mesh.indices,
             triangle_faces,
+            bodies: boxes,
             faces,
             face_names,
             chord,
@@ -861,7 +900,7 @@ impl AssemblyDocument {
     fn face_index(&mut self, r: &DocRef, mesh: &LocalMesh, face: &soliddraft_model::FaceRef) -> Option<u32> {
         let part = self.proof_part(r).ok()?;
         let part = part.lock().ok()?;
-        let found = part.resolve_face(face, part.body()?).ok()?;
+        let (_, found) = part.find_face(face).ok()?;
         mesh.faces.iter().position(|(f, _)| *f == found).map(|i| i as u32)
     }
 }

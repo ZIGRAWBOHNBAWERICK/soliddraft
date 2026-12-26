@@ -231,7 +231,7 @@ fn only_a_part_that_holds_such_a_relation_takes_the_new_format() {
     assert_eq!(doc.truth()["format"], PART_RELATIONS_FORMAT);
     let json = doc.part_json();
     let older = json.replace(PART_RELATIONS_FORMAT, "soliddraft-part/19");
-    let refused = Document::from_part_json(&older, Arc::new(CatallaxKernel::new())).err().expect("refused");
+    let refused = Document::from_part_json(&older, Arc::new(CatallaxKernel::new())).expect_err("refused");
     assert!(refused.to_string().contains(PART_RELATIONS_FORMAT), "{refused}");
 
     // A projected edge alone is what it always was, and so is a sketch that let go.

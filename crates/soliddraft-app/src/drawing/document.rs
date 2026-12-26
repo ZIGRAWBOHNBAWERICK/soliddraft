@@ -139,6 +139,11 @@ impl DrawingDoc {
         self.stack.depth()
     }
 
+    /// See [`UndoStack::steps_back`].
+    pub fn steps_back(&self) -> u64 {
+        self.stack.steps_back()
+    }
+
     pub fn redo_label(&self) -> Option<&str> {
         self.stack.redo_name()
     }

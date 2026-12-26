@@ -380,6 +380,8 @@ pub struct AssemblyDocument {
     pub(crate) motion_host: Option<Arc<dyn crate::interference::motion::MotionHost>>,
     undo: Vec<Record>,
     redo: Vec<Record>,
+    /// See [`Self::steps_back`]. Not saved.
+    steps_back: u64,
     pub(crate) changes: Changes,
     saved: ContentHash,
     /// The display settings as last saved or opened.
@@ -557,6 +559,7 @@ impl AssemblyDocument {
             motion_host: None,
             undo: Vec::new(),
             redo: Vec::new(),
+            steps_back: 0,
             changes: Changes::default(),
             saved_settings: assembly_settings,
             saved,
@@ -1894,6 +1897,11 @@ impl AssemblyDocument {
         self.redo.len()
     }
 
+    /// How many times undo or redo put the assembly at another step of its history.
+    pub fn steps_back(&self) -> u64 {
+        self.steps_back
+    }
+
     /// The label of the step undo would revert.
     pub fn undo_label(&self) -> Option<&str> {
         self.undo.last().map(|r| r.label.as_str())
@@ -1923,6 +1931,7 @@ impl AssemblyDocument {
         let Some(r) = self.undo.pop() else { return false };
         self.apply_record(&r, true);
         self.redo.push(r);
+        self.steps_back += 1;
         true
     }
 
@@ -1932,6 +1941,7 @@ impl AssemblyDocument {
         let Some(r) = self.redo.pop() else { return false };
         self.apply_record(&r, false);
         self.undo.push(r);
+        self.steps_back += 1;
         true
     }
 

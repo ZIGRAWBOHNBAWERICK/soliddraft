@@ -192,6 +192,8 @@ const EDGES_UP_TO: usize = 10_000;
 
 /// An open assembly as the window shows it.
 pub struct AssemblySession {
+    /// This opening of the assembly: the same file opened again is another.
+    pub(crate) instance: soliddraft_document::DocumentId,
     pub doc: AssemblyDocument,
     /// The instances the renderer draws, shared with it.
     pub scene: Arc<Mutex<Scene>>,
@@ -310,6 +312,7 @@ impl AssemblySession {
         let scene = Arc::new(Mutex::new(scene));
         doc.poll(POLL_BUDGET);
         AssemblySession {
+            instance: soliddraft_document::DocumentId::new(),
             doc,
             scene,
             viewport,
@@ -562,10 +565,6 @@ pub(crate) fn step(state: &mut AppState, undo: bool) -> Option<String> {
     let done = if undo { s.doc.undo() } else { s.doc.redo() };
     if !done {
         return None;
-    }
-    crate::picks::release(state);
-    if state.assembly.session.as_ref().is_some_and(|s| state.assembly.cuts.lost_its_cut(&s.doc)) {
-        state.assembly.cuts = Default::default();
     }
     if changes.is_empty() {
         return Some(label);
@@ -984,7 +983,6 @@ fn install(state: &mut AppState, mut session: AssemblySession) {
     state.assembly.in_context = None;
     state.assembly.part_ops = Default::default();
     state.assembly.cuts = Default::default();
-    crate::picks::release(state);
     state.assembly.session = Some(session);
     state.assembly.active = true;
     state.drawing.active = false;

@@ -133,6 +133,11 @@ pub enum Generator {
     /// A face a split leaves on its plane or sheet. Every piece of it answers to this
     /// one name.
     Cut,
+    /// The smooth face of a freeform solid that follows one face of its cage.
+    Form {
+        /// The cage face's lasting number.
+        face: u64,
+    },
     /// A face of a sheet metal bend or edge flange.
     Sheet {
         /// Which face.
@@ -162,6 +167,7 @@ impl fmt::Display for Generator {
             },
             Generator::Slot { part } => write!(f, "Slot {}", part.label().to_lowercase()),
             Generator::Copy { instance } => write!(f, "Copy {} face", soliddraft_kernel_api::copy_label(*instance)),
+            Generator::Form { face } => write!(f, "Face {face}"),
             Generator::Other | Generator::Imported { .. } => f.write_str("Face"),
             Generator::OffsetFace => f.write_str("Offset face"),
             Generator::OffsetRound => f.write_str("Offset round"),

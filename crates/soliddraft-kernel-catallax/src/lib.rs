@@ -19,6 +19,7 @@ mod face_areas;
 mod face_levels;
 mod feature_pattern;
 mod field_preview;
+mod form;
 mod frames;
 pub mod gpu_preview;
 mod identity;
@@ -2060,6 +2061,14 @@ impl Kernel for CatallaxKernel {
 
     fn propose_import(&self, source: &[u8], options: &ImportOptions) -> KernelResult<ProposalSet> {
         self.observe("propose_import", || import::propose(self, ImportFormat::Step, source, options))
+    }
+
+    fn form_surface(&self, cage: &Cage) -> KernelResult<Vec<FormPatch>> {
+        form::surface(cage)
+    }
+
+    fn form_solid(&self, tag: &OpTag, cage: &Cage) -> KernelResult<OpResult> {
+        self.observe("form_solid", || form::solid(self, tag, cage))
     }
 
     fn import_step(&self, tag: &OpTag, request: &ImportStepRequest<'_>) -> KernelResult<ImportStepResult> {

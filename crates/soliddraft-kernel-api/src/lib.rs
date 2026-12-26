@@ -45,6 +45,7 @@ mod checks;
 mod edit;
 mod face_levels;
 mod field;
+mod form;
 mod geometry;
 mod gpu_preview;
 mod history;
@@ -64,6 +65,7 @@ pub use field::{
     DistanceGrade, ExactRange, ExchangedMoments, FieldMass, FieldMassAccuracy, Grade, GradeAxis, GradeFaces, GradeKind,
     GradedField, LinearGrade, PointGrade, ProxyMoments, RadialGrade, StandInExport, StandInReport,
 };
+pub use form::{CAGE_FORM, Cage, CageAxis, CageFault, CageMirror, CageRefusal, FormPatch, MOST_CAGE_FACES};
 pub use geometry::{Aabb, Plane, Point2, Vec3};
 pub use gpu_preview::GpuPreview;
 pub use history::{EntityChanges, FaceOrigin, FaceRole, HistoryRecord, HolePart, OpKind, Origin, Split};
@@ -1804,6 +1806,20 @@ pub trait Kernel: Send + Sync {
     fn draft(&self, tag: &OpTag, body: BodyId, faces: &[FaceId], params: &Draft) -> KernelResult<OpResult> {
         let _ = (tag, body, faces, params);
         Err(KernelError::Unsupported("draft".into()))
+    }
+
+    /// The smooth faces a cage makes, one for each cage face, for drawing and picking. It
+    /// builds nothing and is quick enough to call as a point is dragged.
+    fn form_surface(&self, cage: &Cage) -> KernelResult<Vec<FormPatch>> {
+        let _ = cage;
+        Err(KernelError::Unsupported("Coming soon".into()))
+    }
+
+    /// The solid a cage makes, checked. Its faces take [`FaceRole::Form`] with the cage face
+    /// each comes from. A cage that bounds no solid is refused with a [`CageRefusal`]'s words.
+    fn form_solid(&self, tag: &OpTag, cage: &Cage) -> KernelResult<OpResult> {
+        let _ = (tag, cage);
+        Err(KernelError::Unsupported("Coming soon".into()))
     }
 
     /// Whether this body can be used as the source of a terminal field.

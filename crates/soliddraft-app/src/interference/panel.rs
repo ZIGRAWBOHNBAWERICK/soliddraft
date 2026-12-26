@@ -190,7 +190,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         for part in &report.skipped {
             ui.colored_label(theme::error(), format!("Left out {}: {}", part.label, part.message));
         }
-        if report.results.is_empty() && report.pairs > 0 {
+        if report.results.is_empty() && report.complete {
             ui.label(all_clear(report));
         }
         for r in &report.results {
@@ -241,22 +241,12 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     }
 }
 
-/// What an empty result list means, with its scope: every pair, or with anything skipped,
-/// only the pairs compared, so an incomplete result never reads as a complete one.
+/// What an empty result list means when every part was compared.
 fn all_clear(report: &CheckReport) -> String {
     let pairs = plural(report.pairs, "pair", "pairs");
-    let skipped = plural(report.skipped.len(), "item", "items");
-    match (report.clearance_mm, report.complete) {
-        (Some(_), true) => format!("{pairs} compared, all meeting the clearance"),
-        (None, true) => format!("No interference: {pairs} compared, all clear"),
-        (Some(_), false) => {
-            format!(
-                "Incomplete: {pairs} compared, all meeting the clearance; {skipped} skipped, so their pairs are unknown"
-            )
-        }
-        (None, false) => {
-            format!("Incomplete: {pairs} compared, all clear; {skipped} skipped, so their pairs are unknown")
-        }
+    match report.clearance_mm {
+        Some(_) => format!("{pairs} compared, all meeting the clearance"),
+        None => format!("No interference: {pairs} compared, all clear"),
     }
 }
 
@@ -304,7 +294,7 @@ fn show_holes(ui: &mut egui::Ui, report: &HoleAlignmentReport, stale: bool, acti
         ui.colored_label(theme::error(), format!("Left out {}: {}", part.label, part.message));
     }
     if !report.complete {
-        ui.colored_label(theme::warn(), "Incomplete: the skipped parts may contain other holes");
+        ui.colored_label(theme::warn(), "The parts left out may have other holes");
     }
     if report.results.is_empty() {
         ui.label("No parallel bore-axis pairs found within the maximum deviation in the parts inspected");

@@ -528,12 +528,15 @@ pub fn bar(ui: &mut egui::Ui, s: &DrawingSession, rect: Rect, push: &mut impl Fn
             theme::warn(),
             Some((DrawingAction::Rebuild, "Rebuild")),
         ),
-        _ if s.rebuild_refusal.is_some() => {
-            ("The drawing was not rebuilt".to_owned(), String::new(), theme::warn(), None)
-        }
-        _ => return,
+        _ => match &s.rebuild_refusal {
+            Some(why) => ("The drawing was not rebuilt".to_owned(), why.clone(), theme::warn(), None),
+            None => return,
+        },
     };
-    let detail = s.rebuild_refusal.as_ref().map_or(detail, |why| format!("Not rebuilt: {why}"));
+    let detail = match &s.rebuild_refusal {
+        Some(why) if *why != detail => format!("Not rebuilt: {why}"),
+        _ => detail,
+    };
     let width = (rect.width() - 40.0).min(820.0);
     let area = Rect::from_min_size(egui::pos2(rect.center().x - width / 2.0, rect.top() + 38.0), vec2(width, 44.0));
     let bg = if colour == theme::error() { theme::error_soft() } else { theme::warn_soft() };

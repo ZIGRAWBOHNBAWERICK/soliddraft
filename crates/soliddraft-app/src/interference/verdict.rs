@@ -22,7 +22,8 @@ impl Verdict {
         let (text, kind) = match (compared, left_out) {
             (_, 0) => (found, if clean { NoteKind::Ok } else { NoteKind::Warn }),
             (0 | 1, _) => (format!("Nothing could be compared: {out} left out"), NoteKind::Warn),
-            _ => (format!("{found}. {out} left out"), NoteKind::Warn),
+            // First, so a short line never cuts it off.
+            _ => (format!("{out} left out. {found}"), NoteKind::Warn),
         };
         Verdict { text, kind }
     }
@@ -91,7 +92,7 @@ mod tests {
     fn only_a_check_of_every_part_reads_as_good_news() {
         let line = |v: Verdict| (v.text, v.kind);
         assert_eq!(line(motion(3, 0)), ("No clashes".into(), NoteKind::Ok));
-        assert_eq!(line(motion(3, 1)), ("No clashes. 1 part left out".into(), NoteKind::Warn));
+        assert_eq!(line(motion(3, 1)), ("1 part left out. No clashes".into(), NoteKind::Warn));
         assert_eq!(line(motion(0, 18)), ("Nothing could be compared: 18 parts left out".into(), NoteKind::Warn));
         assert_eq!(line(motion(1, 2)), ("Nothing could be compared: 2 parts left out".into(), NoteKind::Warn));
     }

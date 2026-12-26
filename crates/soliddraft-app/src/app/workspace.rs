@@ -205,7 +205,7 @@ impl SolidDraftApp {
         }
         let ctx = cc.egui_ctx.clone();
         let waker: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(move || ctx.request_repaint());
-        state.ai = crate::ai::Ai::load();
+        state.ai = crate::ai::Ai { quiet: !automation.connect_assistant, ..crate::ai::Ai::load() };
         if automation.connect_assistant {
             state.chat = crate::chat::ChatState::from_settings(&state.ai.settings);
         }

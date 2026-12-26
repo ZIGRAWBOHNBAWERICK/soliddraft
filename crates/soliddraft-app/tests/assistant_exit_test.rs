@@ -180,6 +180,11 @@ fn the_three_board_exchanges_with_the_mock_provider() {
 
 #[test]
 fn the_three_board_exchanges_with_the_real_model() {
+    // It spends the money of whoever's key it finds, so it runs only when asked for.
+    if std::env::var_os("SOLIDDRAFT_REAL_MODEL_TEST").is_none() {
+        eprintln!("skipped the real-model exit test: set SOLIDDRAFT_REAL_MODEL_TEST=1 to run it with your key");
+        return;
+    }
     let choice = match soliddraft_assistant::choice::choose(&Default::default()) {
         Ok(c) => c,
         Err(why) => {

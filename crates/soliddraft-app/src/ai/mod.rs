@@ -108,6 +108,9 @@ pub struct Ai {
     pub site: Option<(String, String)>,
     /// Why agents can't connect although they may.
     pub agents_trouble: Option<String>,
+    /// Asks no service anything until a person connects one: `--no-assistant`, and tests,
+    /// which must not spend a key they find on the machine.
+    pub quiet: bool,
     in_use: Option<ProviderKind>,
     replies: Vec<(ProviderKind, Receiver<Reply>)>,
     looked: bool,
@@ -271,6 +274,9 @@ impl AppState {
     /// Asks every connected service what its key opens, when the page opens.
     pub fn ai_opened(&mut self) {
         self.ai.look();
+        if self.ai.quiet {
+            return;
+        }
         for kind in self.ai.connected() {
             if self.ai.cards[&kind].models.is_empty() && self.ai.cards[&kind].standing != Standing::Checking {
                 let wake = self.chat.waker();

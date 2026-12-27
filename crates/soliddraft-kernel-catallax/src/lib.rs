@@ -186,7 +186,7 @@ impl Stored {
     }
 
     /// Whether a solid read from a CAD file is behind this body, whatever was done to it since.
-    fn from_file(&self) -> bool {
+    fn came_from_file(&self) -> bool {
         let read = [OpKind::ImportStep.name(), OpKind::ImportIges.name()];
         self.steps.values().any(|step| step["op"].as_str().is_some_and(|op| read.contains(&op)))
     }
@@ -1061,7 +1061,7 @@ impl CatallaxKernel {
         let mut parents = Vec::new();
         // A round or a bevel names its edges by the exact body, and goes on from the file itself.
         let rounds = matches!(op, OpKind::Fillet | OpKind::Chamfer);
-        let from_file = |body: &&BodyId| state.bodies.get(body).is_some_and(Stored::from_file);
+        let from_file = |body: &&BodyId| state.bodies.get(body).is_some_and(Stored::came_from_file);
         let restated = if way == Way::Within && !rounds { inputs.iter().find(from_file) } else { None };
         for body in context.iter().chain(inputs) {
             let stored = state.get(*body)?;
@@ -1252,7 +1252,7 @@ impl CatallaxKernel {
     ) -> KernelResult<OpResult> {
         let (within, opened, from_file) = {
             let state = self.state()?;
-            let from_file = bodies.iter().any(|body| state.bodies.get(body).is_some_and(Stored::from_file));
+            let from_file = bodies.iter().any(|body| state.bodies.get(body).is_some_and(Stored::came_from_file));
             let within: Vec<bool> =
                 bodies.iter().filter_map(|body| Some(state.within_tolerance(*body)?.opened_solid())).collect();
             (!within.is_empty(), within.contains(&true), from_file)

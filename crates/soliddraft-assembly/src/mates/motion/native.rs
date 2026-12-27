@@ -1,14 +1,27 @@
 //! Residuals for off-axis or algebraic analytic definitions read from the kernel.
 use super::super::bodies::Rule;
 use super::super::command::{Local, Read};
+use super::super::fit::Form;
 use super::*;
 use soliddraft_kernel_api::EnclosedSupport;
 
 #[derive(Clone, Copy)]
 pub(super) enum World<N: Number> {
-    Plane { normal: V<N>, offset: N },
-    Axis { direction: V<N>, through: V<N>, radius: Option<(N, bool)> },
-    Point { at: V<N>, radius: Option<(N, bool)> },
+    Plane {
+        normal: V<N>,
+        offset: N,
+    },
+    /// `lean` is the sine of the angle between a cone's wall and its axis.
+    Axis {
+        direction: V<N>,
+        through: V<N>,
+        radius: Option<(N, bool)>,
+        lean: Option<(N, bool)>,
+    },
+    Point {
+        at: V<N>,
+        radius: Option<(N, bool)>,
+    },
 }
 impl<N: Number> World<N> {
     pub(super) fn direction(self) -> V<N> {
@@ -32,6 +45,33 @@ impl<N: Number> World<N> {
         }
     }
 }
+/// The sine of the angle whose tangent is `gain`.
+fn sine<N: Number>(gain: N) -> N {
+    gain / (gain * gain + N::f(1.0)).sqrt()
+}
+/// How far a cone's axis leans out of a plane it touches, which holds the cone's apex and one
+/// line of its wall: in front of the plane for a peg opposed to it, or behind.
+fn cone_lean<N: Number>(b: World<N>, sign: i8) -> Option<N> {
+    let World::Axis { lean: Some((sine, outward)), .. } = b else { return None };
+    Some(if outward == (sign < 0) { sine } else { -sine })
+}
+/// Turns a cone against the plane it is to touch. Upright on it, no small turn brings it
+/// nearer, so a solve could not start.
+pub(super) fn seed_cone(reads: &[Read], rule: &Rule, poses: &mut BTreeMap<Body, Placement>, fixed: &BTreeSet<Body>) {
+    let Rule::Tangent { sign } = rule else { return };
+    let (a, b) = (world::<f64>(&reads[0], poses), world::<f64>(&reads[1], poses));
+    let (World::Plane { normal, .. }, Some(lean)) = (a, cone_lean(b, *sign)) else { return };
+    let (n, d) = (DVec3::from_array(normal), DVec3::from_array(b.direction()));
+    let side = d.reject_from(n).try_normalize().unwrap_or_else(|| n.any_orthonormal_vector());
+    let to = side * (1.0 - lean * lean).max(0.0).sqrt() + n * lean;
+    let (body, turn) = match (fixed.contains(&reads[1].body), fixed.contains(&reads[0].body)) {
+        (false, _) => (&reads[1].body, shortest_arc(d, to)),
+        (true, false) => (&reads[0].body, shortest_arc(to, d)),
+        (true, true) => return,
+    };
+    let Some(p) = poses.get_mut(body) else { return };
+    p.rotation = crate::placement::canonical((turn * p.rotation).normalize());
+}
 pub(super) fn world<N: Number>(read: &Read, poses: &BTreeMap<Body, Placement>) -> World<N> {
     let p = &poses[&read.body];
     let radius = read.radius.as_ref().and_then(|r| {
@@ -50,7 +90,8 @@ pub(super) fn world<N: Number>(read: &Read, poses: &BTreeMap<Body, Placement>) -
         }
         Local::Axis(v) => {
             let (direction, through) = axis(p, v);
-            World::Axis { direction, through, radius }
+            let lean = read.slope.as_ref().map(|(gain, outward)| (sine(N::q(gain)), *outward));
+            World::Axis { direction, through, radius, lean }
         }
         Local::Point(v) => World::Point { at: point(p, v), radius },
         Local::Native(s) => {
@@ -63,10 +104,11 @@ pub(super) fn world<N: Number>(read: &Read, poses: &BTreeMap<Body, Placement>) -
                     let through = add(rotate(p, through.each_ref().map(N::bounds)), p.translation.to_array().map(N::f));
                     World::Plane { normal, offset: dot(normal, through) }
                 }
-                EnclosedSupport::Axis { direction, through, radius_squared, outward } => {
+                EnclosedSupport::Axis { direction, through, radius_squared, outward, slope } => {
                     let direction = rotate(p, unit(direction.each_ref().map(N::bounds)));
                     let through = add(rotate(p, through.each_ref().map(N::bounds)), p.translation.to_array().map(N::f));
-                    World::Axis { direction, through, radius: radius(radius_squared, outward) }
+                    let lean = slope.as_ref().zip(*outward).map(|(s, o)| (sine(N::bounds(s)), o));
+                    World::Axis { direction, through, radius: radius(radius_squared, outward), lean }
                 }
                 EnclosedSupport::Point { at, radius_squared, outward } => {
                     let at = add(rotate(p, at.each_ref().map(N::bounds)), p.translation.to_array().map(N::f));
@@ -86,58 +128,28 @@ pub(in crate::mates) fn projection(read: &Read, at: Placement, from: DVec3) -> O
     }
     Some(dot(support.direction(), sub(support.point(), from.to_array())))
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Plane,
-    Axis,
-    Point,
-    Outline,
-    ArcSlot,
-    Other,
-}
-fn kind(r: &Read) -> Kind {
-    match &r.local {
-        Local::Plane(_) => Kind::Plane,
-        Local::Axis(_) => Kind::Axis,
-        Local::Point(_) => Kind::Point,
-        Local::Outline(_) => Kind::Outline,
-        Local::ArcSlot(_) => Kind::ArcSlot,
-        Local::Native(s) => match s.as_ref() {
-            EnclosedSupport::Plane { .. } => Kind::Plane,
-            EnclosedSupport::Axis { .. } => Kind::Axis,
-            EnclosedSupport::Point { .. } => Kind::Point,
-        },
-        _ => Kind::Other,
-    }
-}
-fn curved(r: &Read) -> bool {
-    match &r.local {
-        Local::Native(s) => matches!(
-            s.as_ref(),
-            EnclosedSupport::Axis { radius_squared: Some(_), outward: Some(_), .. }
-                | EnclosedSupport::Point { radius_squared: Some(_), outward: Some(_), .. }
-        ),
-        _ => r.radius.as_ref().is_some_and(|r| r.outward.is_some()),
-    }
-}
 pub(in crate::mates) fn native_constraint(
     mate: String,
     reads: Vec<Read>,
     rule: &Rule,
 ) -> Result<Vec<Constraint>, MateRefusal> {
-    let kinds: Vec<_> = reads.iter().map(kind).collect();
-    let directed = |k: Kind| matches!(k, Kind::Plane | Kind::Axis);
+    // What the ends are was settled before; what is left is their values and their parts.
+    let forms: Vec<Form> = reads.iter().map(Form::of).collect();
+    let apart = |a: usize, b: usize| reads[a].body != reads[b].body;
     if let Rule::Parallel { distance: Some(d), .. } = rule
-        && kinds.iter().all(|k| *k != Kind::Plane)
+        && forms.iter().all(|f| *f != Form::Plane)
         && *d < 0.0
     {
         return Err(MateRefusal {
             mates: vec![mate.clone()],
-            ..MateRefusal::new(RefusalCode::InvalidValue, "point-point and axis-axis distances are nonnegative")
+            ..MateRefusal::new(
+                RefusalCode::InvalidValue,
+                "a distance between two points or two centre lines cannot be less than zero",
+            )
         });
     }
     if let Rule::Tangent { sign } = rule
-        && reads.iter().all(curved)
+        && forms[0] != Form::Plane
     {
         let poses = reads.iter().map(|r| (r.body.clone(), Placement::IDENTITY)).collect();
         if let (Some((ra, oa)), Some((rb, ob))) =
@@ -149,45 +161,25 @@ pub(in crate::mates) fn native_constraint(
                     mates: vec![mate.clone()],
                     ..MateRefusal::new(
                         RefusalCode::UnsupportedReference,
-                        "internal Tangent requires radii known to differ; use Concentric for equal radii",
+                        "both faces are the same size, so one fits the other all round; use Concentric",
                     )
                 });
             }
         }
     }
-    let valid = match rule {
-        Rule::Mechanical { mechanism, .. } => match mechanism {
-            super::super::Mechanism::Gear => kinds == [Kind::Axis; 4],
-            super::super::Mechanism::Screw => kinds == [Kind::Axis; 2],
-            super::super::Mechanism::RackAndPinion => {
-                kinds.len() == 3 && kinds[..2] == [Kind::Axis; 2] && directed(kinds[2])
-            }
-            super::super::Mechanism::UniversalJoint => kinds == [Kind::Axis; 2] && reads[0].body != reads[1].body,
-        },
+    let fits = match rule {
+        Rule::Mechanical { mechanism, .. } => *mechanism != super::super::Mechanism::UniversalJoint || apart(0, 1),
         Rule::Angle { min, max, .. } => {
             if !min.is_finite() || !max.is_finite() || *min < -180.0 || *max > 180.0 || min > max {
                 return Err(MateRefusal {
                     mates: vec![mate.clone()],
                     ..MateRefusal::new(
                         RefusalCode::InvalidValue,
-                        "signed angular limits must be ordered within [-180,180]",
+                        "an angle is from -180 to 180 degrees, and the least is not more than the greatest",
                     )
                 });
             }
-            kinds.len() == 3 && kinds.iter().all(|k| directed(*k))
-        }
-        Rule::Parallel { distance, coincident, .. } => match kinds.as_slice() {
-            [Kind::Plane, Kind::Plane] | [Kind::Axis, Kind::Axis] => true,
-            [Kind::Plane, Kind::Axis | Kind::Point] | [Kind::Axis | Kind::Point, Kind::Plane] => distance.is_some(),
-            [Kind::Point, Kind::Point] => distance.is_some(),
-            [Kind::Axis, Kind::Point] | [Kind::Point, Kind::Axis] => *coincident,
-            _ => false,
-        },
-        Rule::Perpendicular => matches!(kinds.as_slice(), [Kind::Plane, Kind::Plane] | [Kind::Axis, Kind::Axis]),
-        Rule::Concentric { .. } => kinds.len() == 2 && kinds.iter().all(|k| matches!(k, Kind::Axis | Kind::Point)),
-        Rule::Tangent { .. } => {
-            kinds.len() == 2
-                && ((kinds[0] == Kind::Plane && curved(&reads[1])) || (curved(&reads[0]) && curved(&reads[1])))
+            true
         }
         Rule::Hinge { limits, .. } => {
             if let Some([lo, hi]) = limits
@@ -195,65 +187,47 @@ pub(in crate::mates) fn native_constraint(
             {
                 return Err(MateRefusal::new(
                     RefusalCode::InvalidValue,
-                    "hinge stops must be ordered within [-180,180]",
+                    "a stop is from -180 to 180 degrees, and the least is not more than the greatest",
                 ));
             }
-            kinds == [Kind::Axis, Kind::Axis, Kind::Plane, Kind::Plane]
+            true
         }
-        Rule::Symmetric { .. } => {
-            kinds.len() == 3 && kinds[2] == Kind::Plane && kinds[0] == kinds[1] && kinds[0] != Kind::Other
-        }
-        Rule::Coupler { .. } => kinds.len() == 2 && kinds.iter().all(|k| directed(*k)),
-        Rule::Limit { .. } => matches!(
-            kinds.as_slice(),
-            [Kind::Plane, Kind::Plane | Kind::Axis | Kind::Point] | [Kind::Axis | Kind::Point, Kind::Plane]
-        ),
         Rule::Width { mode, .. } => {
             if !matches!(mode, WidthMode::Centered) {
                 return Err(MateRefusal {
                     mates: vec![mate.clone()],
                     ..MateRefusal::new(
                         RefusalCode::UnsupportedReference,
-                        "Width between nonparallel faces supports Centered for now",
+                        "the faces of this groove or tab are not parallel, so the tab can only be centred",
                     )
                 });
             }
-            kinds == [Kind::Plane; 4]
-                && reads[0].body == reads[1].body
-                && reads[2].body == reads[3].body
-                && reads[0].body != reads[2].body
+            !apart(0, 1) && !apart(2, 3) && apart(0, 2)
         }
-        Rule::Path { mode, follow, up } => {
+        Rule::Path { mode, .. } => {
             super::outline::check_position(&mate, &reads[0], mode, "path")?;
-            let steered = 2 + usize::from(follow.is_some()) + usize::from(up.is_some());
-            kinds.len() == steered
-                && kinds[..2] == [Kind::Outline, Kind::Point]
-                && reads[0].body != reads[1].body
-                && kinds[2..].iter().all(|k| directed(*k))
-                && reads[2..].iter().all(|r| r.body == reads[1].body)
+            apart(0, 1) && reads[2..].iter().all(|r| r.body == reads[1].body)
         }
-        Rule::Cam { .. } => {
-            kinds.len() == 2
-                && kinds[0] == Kind::Outline
-                && reads[0].body != reads[1].body
-                && (kinds[1] == Kind::Point || (kinds[1] == Kind::Axis && curved(&reads[1])))
-        }
+        Rule::Cam { .. } => apart(0, 1),
         Rule::Slot { mode, .. } => {
-            let arc = kinds == [Kind::ArcSlot, Kind::Axis] && reads[0].body != reads[1].body;
-            if arc {
+            // Only a curved slot is solved here; a straight one takes a pin along its own axis.
+            let curved = matches!(reads[0].local, Local::ArcSlot(_)) && apart(0, 1);
+            if curved {
                 super::outline::check_position(&mate, &reads[0], mode, "slot")?;
             }
-            arc
+            curved
         }
-        Rule::Profile { .. } => false,
+        _ => true,
     };
-    if !valid {
+    if !fits {
+        // The kinds are right, so what is wrong is which parts they are on.
+        let on = match rule {
+            Rule::Width { .. } => "the groove's two faces are on one part and the tab's two on another",
+            _ => "it is between two different parts",
+        };
         return Err(MateRefusal {
-            mates: vec![mate],
-            ..MateRefusal::new(
-                RefusalCode::UnsupportedReference,
-                "this mate does not accept the selected native support kinds",
-            )
+            mates: vec![mate.clone()],
+            ..MateRefusal::new(RefusalCode::UnsupportedReference, format!("{mate}: {on}"))
         });
     }
     Ok(vec![Constraint::Motion { mate, relation: Box::new(Relation::Native { reads, rule: Box::new(rule.clone()) }) }])
@@ -548,6 +522,11 @@ pub(super) fn residual<N: Number>(
         Rule::Limit { sign, min, max } => from_plane(out, a, b, *sign, N::f(*min), Some(N::f(*max)), rank),
         Rule::Tangent { sign } => {
             if let World::Plane { normal, offset } = a {
+                if let Some(lean) = cone_lean(b, *sign) {
+                    scalar(out, dot(normal, b.direction()) - lean, true);
+                    scalar(out, dot(normal, b.point()) - offset, false);
+                    return;
+                }
                 let Some((r, outward)) = b.radius() else {
                     scalar(out, N::f(f64::NAN), false);
                     return;
@@ -635,7 +614,7 @@ pub(super) fn residual<N: Number>(
             let sign = N::f(if *reverse { 1.0 } else { -1.0 });
             scalar(out, N::q(&ratio[0]) * slide(1, b) + sign * N::q(&ratio[1]) * slide(0, a) - N::q(offset), false);
         }
-        Rule::Profile { .. } | Rule::Slot { .. } | Rule::Path { .. } | Rule::Cam { .. } => {
+        Rule::Picked(_) | Rule::Profile { .. } | Rule::Slot { .. } | Rule::Path { .. } | Rule::Cam { .. } => {
             scalar(out, N::f(f64::NAN), false)
         }
     }

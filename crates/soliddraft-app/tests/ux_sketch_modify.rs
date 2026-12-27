@@ -177,7 +177,8 @@ fn polygon_extend_and_trim_by_pointer_make_a_profile_that_extrudes() {
         assert_eq!(session(app).tool, Tool::Polygon);
         assert!(ribbon::reveal_command(app, "sketch_polygon").selected, "the tile is lit");
 
-        assert_eq!(session(app).tool, Tool::Polygon, "inspecting the tile keeps the tool active");
+        // The tile is a row of the More menu at this width, and the menu lies over the origin.
+        ribbon::close_menu(app);
         assert_eq!(session(app).tool, Tool::Polygon, "inspecting the tile keeps the tool active");
         sketch_click(app, P2::ZERO);
         assert_eq!(session(app).pending.len(), 1, "the centre is placed");

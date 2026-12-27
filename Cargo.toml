@@ -20,6 +20,7 @@ members = [
     "crates/soliddraft-scene",
     "crates/soliddraft-script",
     "crates/soliddraft-video",
+    "crates/soliddraft-form",
 ]
 
 [workspace.package]
@@ -36,6 +37,7 @@ soliddraft-assistant = { path = "crates/soliddraft-assistant" }
 soliddraft-document = { path = "crates/soliddraft-document" }
 soliddraft-drawing = { path = "crates/soliddraft-drawing" }
 soliddraft-exchange = { path = "crates/soliddraft-exchange" }
+soliddraft-form = { path = "crates/soliddraft-form" }
 soliddraft-kernel-api = { path = "crates/soliddraft-kernel-api" }
 soliddraft-kernel-catallax = { path = "crates/soliddraft-kernel-catallax" }
 soliddraft-materials = { path = "crates/soliddraft-materials" }

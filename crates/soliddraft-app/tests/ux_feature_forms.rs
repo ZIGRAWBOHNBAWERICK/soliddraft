@@ -525,7 +525,10 @@ fn enter_accepts_a_form_from_any_field_and_space_ticks() {
         press(app, Key::Tab);
         press(app, Key::Enter);
         assert_eq!(made(app), (25.0, None));
+        // Undone, the extrude gives its sketch back: select it for the next one.
         ribbon::run_command(app, "undo");
+        let sketch = app.state().state.doc.features[0].id;
+        app.state_mut().state.doc.selection = Some(Selection::Feature(sketch));
         settle(app);
 
         depth(app, "25");

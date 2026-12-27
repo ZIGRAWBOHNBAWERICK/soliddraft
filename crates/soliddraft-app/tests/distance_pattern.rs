@@ -187,7 +187,8 @@ fn field(app: &mut ribbon::App, label: &str, value: &str) {
     app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     app.get_by_label(label).type_text(value);
     app.run_steps(3);
-    app.key_press(egui::Key::Enter);
+    // Enter would accept the form: leave the field, as a click elsewhere does.
+    app.ctx.memory_mut(|m| m.focused().into_iter().for_each(|id| m.surrender_focus(id)));
     app.run_steps(4);
 }
 #[test]

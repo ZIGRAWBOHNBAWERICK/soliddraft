@@ -461,9 +461,6 @@ fn relation_rows_and_glyphs_highlight_owners_without_selecting_geometry() {
     theme::set_mode(&app.ctx, theme::Mode::Light);
     app.run_steps(12);
     let window = ribbon::window(&app);
-    if app.query_all(By::new().role(egui::accesskit::Role::Button).label("Relations")).next().is_none() {
-        ribbon::click_button(&mut app, "Constrain group", window);
-    }
     ribbon::click_button(&mut app, "Relations", window);
     app.get_by_label("Show all relations").click();
     app.run_steps(6);

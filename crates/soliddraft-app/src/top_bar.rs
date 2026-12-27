@@ -261,16 +261,19 @@ impl OpenParts {
         self.tell(state);
     }
 
-    /// Makes the parked part `id` the active one, whatever the window shows: one open copy by its
-    /// instance, or the copy of that document changed last. A document the part in front holds
-    /// stays as it is, so asking twice does not go to and fro between two copies of it.
+    /// Makes the part `id` the active one, whatever the window shows: one open copy by its
+    /// instance, or the copy of that document changed last, which the one in front may be.
     pub fn bring_forward(&mut self, id: DocumentId, state: &mut AppState) {
-        if state.doc.instance() == id || state.doc.model().id() == id {
+        if state.doc.instance() == id {
             return;
         }
         let named = |p: &&ParkedPart| p.open.instance == id || p.open.document.id == id;
         let parked = self.before.iter().chain(&self.after).filter(named);
-        let Some(instance) = parked.max_by_key(|p| p.doc.changed()).map(|p| p.open.instance) else { return };
+        let Some(latest) = parked.max_by_key(|p| p.doc.changed()) else { return };
+        if state.doc.model().id() == id && state.doc.changed() >= latest.doc.changed() {
+            return;
+        }
+        let instance = latest.open.instance;
         if let Some(index) = self.index_of(instance, &state.doc) {
             self.swap_in(index, state);
         }

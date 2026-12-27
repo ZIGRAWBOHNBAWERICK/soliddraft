@@ -261,7 +261,7 @@ fn parts_that_read_alike_are_told_apart_outside_the_tree() {
     assert_eq!(doc.listed_names(&cubes), ["pair<1> / cube<1>", "pair<2> / cube<1>"]);
     assert_eq!(doc.listed_label(rows[1]), "pair<2> / cube<1>");
     // The assembly's own components keep their names, and a path that names nothing is written out.
-    let gone: OccurrencePath = format!("{one}/{one}").parse().unwrap();
+    let gone: OccurrencePath = format!("{one}/999").parse().unwrap();
     assert_eq!(doc.listed_names([&path(one), &gone]), ["pair<1>".to_owned(), gone.to_string()]);
 }
 

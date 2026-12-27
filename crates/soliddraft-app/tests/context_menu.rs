@@ -859,7 +859,9 @@ fn the_assembly_menu_acts_on_what_is_chosen() {
         assert_eq!(session(app).selected.as_ref(), Some(&sub));
         right_click_part(app, nested);
         assert_eq!(session(app).selected.as_ref(), Some(&sub), "a right-click lets go of the sub-assembly");
-        let part = label(app, &copy);
+        // The menu is not the tree: it says which of the two parts of that name it is.
+        let part = session(app).doc.listed_names([&copy]).remove(0);
+        assert_ne!(part, label(app, &copy));
         assert_eq!(rows(app)[..3], ["Start sketch".to_owned(), format!("Edit {part}"), format!("Open {part}")]);
         assert!(["Make flexible", "Fix", "Replace…", "Delete"].iter().all(|row| has(app, row)), "{:?}", rows(app));
         case.frame(app, "sub-assembly");

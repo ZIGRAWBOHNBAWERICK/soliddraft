@@ -493,8 +493,11 @@ impl SolidDraftApp {
             AppAction::Assembly(a) => crate::assembly::apply(&mut self.state, &mut self.dock, a),
             AppAction::OpenComponentPart(path) => {
                 use crate::assembly::{AssemblyAction, ComponentPart};
-                // A part that already waits in a tab comes forward as it is.
-                if let Some(id) = crate::assembly::component_document(&self.state, &path) {
+                // A part that already waits in a tab comes forward as it is. One the tab in front
+                // holds stays there, though another tab holds it too.
+                if let Some(id) = crate::assembly::component_document(&self.state, &path)
+                    && id != self.state.doc.model().id()
+                {
                     self.open_parts.bring_forward(id, &mut self.state);
                 }
                 match crate::assembly::component_part(&self.state, &path) {

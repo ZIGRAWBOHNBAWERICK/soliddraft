@@ -1126,6 +1126,18 @@ fn edges_between<'a>(
     Ok((sets, found.into_values().collect()))
 }
 
+/// Whether `edge` is the closed circle an arc was part of. Arcs that end at no face but their own
+/// two are one circle parted at the seams of its faces, and another build of the same step can
+/// leave it whole: a hole in an imported part once had its wall in four. Each arc meant the rim.
+fn whole_circle_of(arc: &EdgeFingerprint, edge: &EdgeInfo) -> bool {
+    let closed = edge.vertices.len() < 2 && edge.curve == CurveKind::Circle && arc.curve == CurveKind::Circle;
+    let centre = (edge.bbox.min + edge.bbox.max) * 0.5;
+    let radius = edge.length / std::f64::consts::TAU;
+    // Both are measured on what is drawn, which cuts the corners of a circle.
+    let drawn = 0.02 + 1e-3 * radius;
+    closed && arc.length < edge.length && (arc.midpoint.distance(centre) - radius).abs() <= drawn
+}
+
 pub(crate) fn resolve_edge(r: &EdgeRef, view: &View, names: &NameMap) -> Result<EdgeId, Unresolved> {
     let (sets, found) = edges_between(r, view, names)?;
     let label = format!(
@@ -1149,6 +1161,12 @@ pub(crate) fn resolve_edge(r: &EdgeRef, view: &View, names: &NameMap) -> Result<
             .collect();
         if let [edge] = unchanged.as_slice() {
             return Ok(edge.id);
+        }
+        if let [whole] = found.as_slice()
+            && r.piece.is_none()
+            && whole_circle_of(&r.fingerprint, whole)
+        {
+            return Ok(whole.id);
         }
         return Err(Unresolved {
             reason: RepairReason::Ambiguous,

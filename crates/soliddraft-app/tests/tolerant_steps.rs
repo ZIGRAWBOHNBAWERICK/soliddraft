@@ -257,3 +257,53 @@ fn what_cannot_be_done_on_a_tolerant_part_says_so() {
     }
     part.is("refusals", WHOLE);
 }
+
+/// A part the app saved when a hole in an import was a step of its own kind, and left each wall in
+/// four, opens with the same shape, names and colours. Every name of a face, a side or a rim that
+/// it could keep finds what it named.
+#[test]
+fn a_part_saved_with_holes_in_an_import_opens_as_it_was() {
+    let saved = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/imported-holes-0.11.2.dwprt");
+    let doc = soliddraft_app::file::open(saved.as_ref(), soliddraft_app::startup::kernel(), None).unwrap();
+    let part = Part { doc, book: ProposalBook::default() };
+    part.sound("opened");
+    let facts: Value = serde_json::from_str(include_str!("data/imported-holes-0.11.2.json")).unwrap();
+    part.is("opened", WHOLE - 2.0 * 6.0 * PI - 2.25 * 6.0 * PI);
+    assert!((part.volume() - facts["volume"].as_f64().unwrap()).abs() < 1e-2);
+
+    let mut areas = std::collections::BTreeMap::<String, [f64; 2]>::new();
+    for face in facts["faces"].as_array().unwrap() {
+        areas.entry(face["name"].as_str().unwrap().into()).or_default()[0] += face["area"].as_f64().unwrap();
+    }
+    for face in part.faces() {
+        let named = part.doc.named_face(face.id).unwrap();
+        areas.entry(format!("{}·{}", named.feature, named.label)).or_default()[1] += face.area;
+    }
+    assert!(areas.values().all(|[then, now]| (then - now).abs() < 0.05), "{areas:?}");
+
+    let model = part.doc.model();
+    let table = model.appearance_table(None);
+    let coloured = |colour: Srgb| part.faces().into_iter().filter(|f| table.of(f.id).base_color == colour).count();
+    assert!(table.lost.is_empty());
+    assert_eq!((coloured(Srgb::new(20, 20, 200)), coloured(Srgb::new(200, 20, 20))), (1, 1));
+
+    let topology = part.doc.kernel().topology(part.body()).unwrap();
+    for face in facts["faces"].as_array().unwrap().iter().filter(|face| !face["reference"].is_null()) {
+        let reference = serde_json::from_value(face["reference"].clone()).unwrap();
+        let found = model.resolve_face(&reference, part.body()).unwrap();
+        assert!((topology.face(found).unwrap().area - face["area"].as_f64().unwrap()).abs() < 0.01, "{face}");
+    }
+    for edge in facts["edges"].as_array().unwrap() {
+        let reference = serde_json::from_value(edge["reference"].clone()).unwrap();
+        let found = model.resolve_edge(&reference, part.body()).unwrap_or_else(|why| panic!("{edge}: {why:?}"));
+        let found = topology.edge(found).unwrap();
+        let at: [f64; 3] = serde_json::from_value(edge["at"].clone()).unwrap();
+        let middle = (found.bbox.min + found.bbox.max) * 0.5;
+        let near = if found.vertices.len() < 2 {
+            (Vec3::from(at).distance(middle) - found.length / (2.0 * PI)).abs()
+        } else {
+            Vec3::from(at).distance(found.midpoint)
+        };
+        assert!(near < 0.03, "{edge} is {found:?}");
+    }
+}

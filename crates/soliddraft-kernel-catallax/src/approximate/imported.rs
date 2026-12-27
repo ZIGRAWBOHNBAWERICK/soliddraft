@@ -427,12 +427,13 @@ fn topology_of(this: &Approximate, opened: &OpenedStep, index: usize) -> KernelR
         let length = points.windows(2).map(|points| points[0].distance(points[1])).sum();
         edges.push(EdgeInfo {
             id: this.edges[&edge.name],
-            curve: match edge.curve {
+            curve: match &edge.curve {
+                catallax_import::Curve::Retained(kept) => written::curve(kept.source(), kept.entity(), &mut dec),
                 catallax_import::Curve::Line(..) => CurveKind::Line,
                 catallax_import::Curve::Circle(..) => CurveKind::Circle,
                 catallax_import::Curve::Ellipse(..) => CurveKind::Ellipse,
                 catallax_import::Curve::BSpline(..) => CurveKind::Spline,
-                catallax_import::Curve::Hyperbola(..) | catallax_import::Curve::Retained(..) => CurveKind::Other,
+                catallax_import::Curve::Hyperbola(..) => CurveKind::Other,
             },
             length,
             midpoint: along(&points, length / 2.0),

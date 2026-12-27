@@ -699,14 +699,16 @@ impl Approximate {
                 "A surface body encloses no volume, so it has no mass properties.".into(),
             ));
         }
+        // The faces of a file can stand apart by its tolerance. Outlines would count that gap as
+        // material, and the walk over the faces brings each side onto its edge.
+        if self.opened_solid() {
+            return self.measure_faces();
+        }
         if let Some(mass) = self.fitted_mass() {
             return Ok(shown(mass, true));
         }
         if let Some(measured) = self.measure_outlines() {
             return Ok(measured);
-        }
-        if self.opened_solid() {
-            return self.measure_faces();
         }
         match self.measure_faces() {
             // A body a feature built always has its display's numbers, which stray from its

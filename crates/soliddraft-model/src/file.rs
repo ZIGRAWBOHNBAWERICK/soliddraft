@@ -374,14 +374,17 @@ impl Document {
 
     fn recipe(&self) -> Recipe {
         let mut recipe = self.content();
-        if recipe.format != HIDDEN_EDGES_FORMAT && recipe.names_plastic() {
+        // Newest first: a newer format reads everything an older one holds.
+        if recipe.names_form() {
+            recipe.format = FORM_FORMAT.into();
+        } else if recipe.format != HIDDEN_EDGES_FORMAT && recipe.names_plastic() {
             recipe.format = PLASTIC_FORMAT.into();
         }
         recipe
     }
 
     /// The recipe with a format that leaves out whether it names anything of the plastic part
-    /// tools. To tell that takes writing all of it out once more, and a hash does not count the
+    /// tools or a freeform shape. To tell that takes writing all of it out once more, and a hash does not count the
     /// format.
     fn content(&self) -> Recipe {
         let cut_faces_named =
@@ -391,8 +394,9 @@ impl Document {
             needs(&self.features) || unsaid_edits.iter().any(|edit| needs(&edit.before.features))
         };
         let hidden_edges = self.materials.display_states.draws_hidden_edges();
-        // What the features need, apart from the newest formats, which are asked below.
-        let older = if holds(crate::sketch_links::needs_format) {
+        let format = if hidden_edges {
+            HIDDEN_EDGES_FORMAT
+        } else if holds(crate::sketch_links::needs_format) {
             PART_RELATIONS_FORMAT
         } else if holds(uses_thread_marks) {
             THREAD_MARK_FORMAT
@@ -428,8 +432,8 @@ impl Document {
         } else {
             FORMAT
         };
-        let mut recipe = Recipe {
-            format: String::new(),
+        Recipe {
+            format: format.into(),
             name: self.name.clone(),
             units: Units::Mm,
             features: self.features.clone(),
@@ -449,20 +453,7 @@ impl Document {
             opposite_of: self.opposite_of.clone(),
             script: self.filed_script(),
             unsaid_edits,
-        };
-        // The one place the tag is chosen: the newest format any of the content needs, newest
-        // first. A newer format reads everything an older one holds.
-        recipe.format = if recipe.names_form() {
-            FORM_FORMAT
-        } else if hidden_edges {
-            HIDDEN_EDGES_FORMAT
-        } else if recipe.names_plastic() {
-            PLASTIC_FORMAT
-        } else {
-            older
         }
-        .into();
-        recipe
     }
 
     /// The part's `part.json`: features, parameters and references, no kernel state.

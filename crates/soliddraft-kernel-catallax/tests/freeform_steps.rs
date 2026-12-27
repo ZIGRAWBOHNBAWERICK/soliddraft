@@ -56,7 +56,8 @@ fn tool(k: &CatallaxKernel, on: Plane, size: [f64; 2], depth: f64) -> BodyId {
 #[test]
 fn an_exact_import_takes_a_cut_that_has_no_exact_construction() {
     let recipe = json!({"format":catallax_recipe::FORMAT_V6, "name":"ring", "result":"ring",
-        "steps":[{"id":"ring","op":"torus","major":"5","minor":"1"}]});
+        "steps":[{"id":"ring","op":"torus","major":"5","minor":"1",
+            "pose":{"rotation":["1","0","0","0"],"translation":["0","0","0"]}}]});
     let recipe = catallax_recipe::Recipe::parse(&recipe.to_string()).unwrap();
     let mut dec = catallax_numbers::Decider::default();
     let app = catallax_app::build_incremental_without_display(&recipe, None, &mut dec).unwrap();

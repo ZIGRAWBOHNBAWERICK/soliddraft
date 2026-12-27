@@ -1087,7 +1087,13 @@ fn owner_pocket_rim_at_r2_takes_a_through_hole_along_its_length() {
         hole
     };
 
-    let kept = part.doc().model().part_json();
+    // Undo keeps the number the next feature gets, and everything else goes back.
+    let content = |part: &Part| {
+        let mut content = part.doc().model().truth();
+        content.as_object_mut().unwrap().remove("next_feature");
+        content
+    };
+    let kept = content(&part);
     let blind = part.tool("hole", drill(Some(10.0)));
     assert!(!blind.is_error, "a blind hole: {}", blind.content);
     standing(&part, OWNER_FACES + 6 + 2, "a wall and a floor");
@@ -1095,7 +1101,7 @@ fn owner_pocket_rim_at_r2_takes_a_through_hole_along_its_length() {
     assert!((removed - 90.0 * std::f64::consts::PI).abs() < 0.5, "the blind hole removed {removed}");
     let undone = part.tool("undo", json!({}));
     assert!(!undone.is_error, "undo: {}", undone.content);
-    assert_eq!(part.doc().model().part_json(), kept, "undo left the part changed");
+    assert_eq!(content(&part), kept, "undo left the part changed");
     standing(&part, OWNER_FACES + 6, "after the blind hole was undone");
 
     let drilled = part.tool("hole", drill(None));

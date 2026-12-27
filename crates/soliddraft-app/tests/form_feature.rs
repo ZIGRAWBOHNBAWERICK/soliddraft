@@ -276,7 +276,7 @@ fn a_shape_takes_a_cut_a_hole_and_a_round_and_they_follow_its_cage() {
     let square = json!({"shape":"rectangle","center":[0,0,8],"width":420,"height":420});
     call(&mut doc, "sketch", json!({"plane":"top","offset":8,"shapes":[square]}));
     let sketch = doc.features.last().unwrap().name.clone();
-    call(&mut doc, "cut", json!({"sketch":sketch,"through_all":true,"depth":1}));
+    call(&mut doc, "cut", json!({"sketch":sketch,"through_all":true,"depth":1,"flip":false}));
     assert!((volume(&doc) / 147_520.47 - 1.0).abs() < 1e-6, "{}", volume(&doc));
 
     let base = doc.kernel().topology(doc.display_body().unwrap()).unwrap();

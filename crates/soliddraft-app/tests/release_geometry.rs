@@ -589,14 +589,14 @@ fn ridealong_material_mass_and_face_accuracy_survive_reopen() {
     let (_, steel) = catalog.material(&soliddraft_materials::MaterialId("steel-generic".into())).unwrap();
     state.doc.set_material(Some(steel.clone()), catalog.default_appearance_of(steel).cloned()).unwrap();
     let mass = state.doc.model().mass(None).unwrap();
-    assert!((mass.mass_kg - 14400.0 * 7900e-9).abs() < 1e-10);
+    assert!((mass.kg - 14400.0 * 7900e-9).abs() < 1e-10);
     let reopened = soliddraft_model::Document::from_bytes(
         &state.doc.model().to_bytes().unwrap(),
         soliddraft_app::startup::kernel(),
     )
     .unwrap();
     assert_eq!(reopened.material(None).unwrap().id, steel.id);
-    assert!((reopened.mass(None).unwrap().mass_kg - mass.mass_kg).abs() < 1e-10);
+    assert!((reopened.mass(None).unwrap().kg - mass.kg).abs() < 1e-10);
     state.doc.undo().unwrap();
     assert!(state.doc.model().mass(None).is_err());
     state.doc.redo().unwrap();

@@ -91,7 +91,7 @@ fn volume(doc: &Document) -> f64 {
     let check = doc.kernel().validate(body).unwrap();
     assert!(check.valid && check.kind == BodyKind::Solid, "{:?}", check.issues);
     assert_eq!(doc.kernel().body_accuracy(body).unwrap(), BodyAccuracy::Exact);
-    doc.kernel().mass_properties(body).unwrap().volume
+    doc.kernel().mass_properties(body).unwrap().volume.without_mark()
 }
 
 #[track_caller]

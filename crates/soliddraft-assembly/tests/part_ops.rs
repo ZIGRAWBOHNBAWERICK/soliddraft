@@ -129,7 +129,7 @@ fn volume(doc: &mut AssemblyDocument) -> f64 {
     let source = KernelSource::new(kernel());
     let report = doc.mass_report(&source, &|k, b| k.mass_properties(b).map_err(|e| e.to_string()));
     assert!(report.left_out.is_empty(), "{:?}", report.left_out);
-    report.volume_mm3
+    report.volume_mm3.without_mark()
 }
 
 /// The world boxes of every part occurrence under `path`, as min and max corners rounded

@@ -14,7 +14,8 @@
 
 use std::collections::HashMap;
 
-use serde::ser::{Serialize, SerializeMap, Serializer};
+use serde::Serialize;
+use serde::ser::{SerializeMap, Serializer};
 use soliddraft_document::DocKind;
 use soliddraft_kernel_api::{Amount, BodyAccuracy, BodyId, BodyKind, Kernel, MassProperties};
 use soliddraft_materials::mass::{self, Mass, Placed, Unknown};

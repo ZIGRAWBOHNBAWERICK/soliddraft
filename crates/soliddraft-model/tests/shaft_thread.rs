@@ -75,7 +75,7 @@ fn screw() -> (Document, FeatureId) {
 }
 
 fn volume(d: &Document) -> f64 {
-    d.kernel().mass_properties(d.body().unwrap()).unwrap().volume
+    d.kernel().mass_properties(d.body().unwrap()).unwrap().volume.without_mark()
 }
 
 fn callouts(d: &Document) -> Vec<(String, Option<String>)> {

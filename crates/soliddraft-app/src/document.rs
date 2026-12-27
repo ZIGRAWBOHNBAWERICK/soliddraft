@@ -7861,7 +7861,7 @@ mod tests {
     }
 
     fn volume(d: &Document) -> f64 {
-        d.kernel().mass_properties(d.display_body().unwrap()).unwrap().volume
+        d.kernel().mass_properties(d.display_body().unwrap()).unwrap().volume.without_mark()
     }
 
     /// A change still building says which part the view shows. A part still building since it was

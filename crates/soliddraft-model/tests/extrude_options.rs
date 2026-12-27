@@ -63,7 +63,7 @@ fn blind(depth: f64) -> EndCondition {
 }
 
 fn volume(doc: &Document) -> f64 {
-    doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume
+    doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume.without_mark()
 }
 
 /// The lowest and highest planar faces facing down and up, by their centroids: exact,
@@ -476,7 +476,7 @@ fn a_tilted_plane_or_another_bodys_face_starts_a_new_body() {
     };
     let in_body = |d: &Document, key: u32| {
         let body = d.live_bodies().into_iter().find(|(body, _)| *body == key).unwrap().1;
-        d.kernel().mass_properties(body).unwrap().volume
+        d.kernel().mass_properties(body).unwrap().volume.without_mark()
     };
     let e =
         own(&mut d, extrude(s, ExtrudeOp::Boss, blind(5.0), false, from_surface(PlaneRef::Feature { feature: plane })));
@@ -714,7 +714,7 @@ fn a_curved_start_on_another_body_makes_a_new_body() {
     all_ok(&d);
     let in_body = |d: &Document, key: u32| {
         let body = d.live_bodies().into_iter().find(|(body, _)| *body == key).unwrap().1;
-        d.kernel().mass_properties(body).unwrap().volume
+        d.kernel().mass_properties(body).unwrap().volume.without_mark()
     };
     close(in_body(&d, 1), 360.0, "a new body 5 mm each side of the rod's top");
     close(in_body(&d, 0), ROD, "the rod is untouched");
@@ -775,7 +775,7 @@ fn spline_and_dome_faces_start_extrusions() {
     all_ok(&d);
     let in_body = |d: &Document, key: u32| {
         let body = d.live_bodies().into_iter().find(|(body, _)| *body == key).unwrap().1;
-        d.kernel().mass_properties(body).unwrap().volume
+        d.kernel().mass_properties(body).unwrap().volume.without_mark()
     };
     close(in_body(&d, 1), 64.0, "a 4 x 4 boss 4 mm out of the spline roof");
     close(in_body(&d, 0), before, "the roof is untouched");
@@ -874,7 +874,7 @@ fn live(doc: &Document, key: u32) -> soliddraft_kernel_api::BodyId {
 /// The volume and centre of mass of body `key`.
 fn mass(doc: &Document, key: u32) -> (f64, Vec3) {
     let m = doc.kernel().mass_properties(live(doc, key)).unwrap();
-    (m.volume, m.centroid)
+    (m.volume.without_mark(), m.centroid)
 }
 
 /// How far above the slope, measured straight up, a plane `offset` mm off it lies: the
@@ -1098,7 +1098,7 @@ fn reopens(doc: &Document) {
     let volumes = |d: &Document| {
         d.live_bodies()
             .into_iter()
-            .map(|(key, body)| (key, d.kernel().mass_properties(body).unwrap().volume))
+            .map(|(key, body)| (key, d.kernel().mass_properties(body).unwrap().volume.without_mark()))
             .collect::<Vec<_>>()
     };
     let (before, after) = (volumes(doc), volumes(&back));
@@ -1218,7 +1218,7 @@ fn up_to_a_spline_face_follows_it() {
     all_ok(&d);
     let in_body = |d: &Document, key: u32| {
         let body = d.live_bodies().into_iter().find(|(body, _)| *body == key).unwrap().1;
-        d.kernel().mass_properties(body).unwrap().volume
+        d.kernel().mass_properties(body).unwrap().volume.without_mark()
     };
     // 6 mm deep times the gap from 30 mm down to the roof over -3 <= x <= 3.
     close(in_body(&d, 1), 6.0 * (15.0 * 6.0 + 2.0 * 27.0 / 60.0), "the column from 30 mm down to the roof");
@@ -1251,7 +1251,7 @@ fn both_directions_and_a_new_body_stop_on_a_curved_face() {
     all_ok(&d);
     let in_body = |d: &Document, key: u32| {
         let body = d.live_bodies().into_iter().find(|(body, _)| *body == key).unwrap().1;
-        d.kernel().mass_properties(body).unwrap().volume
+        d.kernel().mass_properties(body).unwrap().volume.without_mark()
     };
     close(in_body(&d, 1), column, "a new body from 30 mm down to the rod");
     close(in_body(&d, 0), ROD, "the rod is untouched");

@@ -95,7 +95,7 @@ fn a_material_gives_mass_and_its_default_appearance() {
     assert_eq!(m.name, "Aluminium 6061-T6");
     let mass = d.mass(None).unwrap();
     // 12 000 mm³ at 2713 kg/m³.
-    assert!((mass.mass_kg - 12000.0 * 2713.0 * 1e-9).abs() < 1e-9, "{}", mass.mass_kg);
+    assert!((mass.kg - 12000.0 * 2713.0 * 1e-9).abs() < 1e-9, "{}", mass.kg);
     assert!(mass.centre_mm[0].abs() < 1e-6 && (mass.centre_mm[2] - 5.0).abs() < 1e-6, "{:?}", mass.centre_mm);
     assert_eq!(d.part_appearance(None).id.as_str(), "aluminium-brushed");
     assert_eq!(d.undo_label(), Some("set material Aluminium 6061-T6"));

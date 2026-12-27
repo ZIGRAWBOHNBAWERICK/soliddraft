@@ -157,7 +157,7 @@ impl Part {
 
     fn volume(&self) -> f64 {
         let doc = self.doc();
-        doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume
+        doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark()
     }
 
     /// Checks the finished part as a user meets it: one closed solid, every earlier face

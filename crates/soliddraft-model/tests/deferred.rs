@@ -32,7 +32,7 @@ fn add(doc: &mut Document, depth: f64) -> FeatureId {
 }
 
 fn volume(doc: &Document) -> f64 {
-    doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume
+    doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume.without_mark()
 }
 
 #[test]

@@ -435,7 +435,7 @@ fn a_face_takes_the_colour_of_most_of_its_area() {
 fn the_slab_takes_features(st: &mut AppState, file: &Path) {
     let volume = |st: &AppState| {
         let part = st.doc.model();
-        part.kernel().mass_properties(part.live_bodies()[0].1).unwrap().volume
+        part.kernel().mass_properties(part.live_bodies()[0].1).unwrap().volume.without_mark()
     };
     let faces = |st: &AppState| {
         let part = st.doc.model();

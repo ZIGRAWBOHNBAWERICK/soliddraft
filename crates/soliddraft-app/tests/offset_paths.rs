@@ -58,7 +58,7 @@ fn checked(doc: &Document) {
 }
 
 fn volume(doc: &Document) -> f64 {
-    doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume
+    doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark()
 }
 
 /// The part writes as one STEP solid within tolerance.

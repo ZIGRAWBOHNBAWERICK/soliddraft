@@ -326,7 +326,7 @@ fn feature_status(harness: &App<'_>, name: &str) -> FeatureStatus {
 fn volume(harness: &App<'_>) -> f64 {
     let doc = &harness.state().state.doc;
     let body = doc.display_body().expect("a body");
-    doc.kernel().mass_properties(body).unwrap().volume
+    doc.kernel().mass_properties(body).unwrap().volume.without_mark()
 }
 
 #[test]

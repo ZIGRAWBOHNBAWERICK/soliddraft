@@ -16,7 +16,7 @@ fn block(k: &CatallaxKernel, tag: &str, w: f64, h: f64, z0: f64, d: f64) -> Body
 }
 
 fn volume(k: &CatallaxKernel, body: BodyId) -> f64 {
-    k.mass_properties(body).unwrap().volume
+    k.mass_properties(body).unwrap().volume.without_mark()
 }
 
 fn roles(r: &OpResult) -> Vec<FaceRole> {

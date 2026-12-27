@@ -240,7 +240,7 @@ fn bracket_volume(t: f64) -> f64 {
 }
 
 fn volume(doc: &Document) -> f64 {
-    doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume
+    doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume.without_mark()
 }
 
 fn report(doc: &Document) -> String {

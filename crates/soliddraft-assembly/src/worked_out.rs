@@ -29,7 +29,7 @@ use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocRef, Documen
 use crate::configuration::configured_truth;
 use crate::document::AssemblyDocument;
 use crate::file::{AssemblyPackage, TruthEntries};
-use crate::load::{Lookup, OpenOptions};
+use crate::load::Lookup;
 use crate::occurrence::label_of;
 use crate::path::Step;
 use crate::schema::Assembly;
@@ -73,8 +73,10 @@ impl WorkedOut {
 /// Why it is not certain that a sub-assembly shows its parts where they belong.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unsettled {
-    /// Parts it depends on cannot be read. The others are where they belong unless it says that
-    /// they are where they last were.
+    /// Some of its parts cannot be read. What is mated to those or follows them is as it was, and
+    /// the rest is where it belongs.
+    Partly(String),
+    /// For want of parts that cannot be read, all of them are where they last were.
     Unread(String),
     /// Its mates cannot all hold, so its parts are where they last were.
     Refused(String),
@@ -83,7 +85,7 @@ pub enum Unsettled {
 impl fmt::Display for Unsettled {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Unsettled::Unread(why) => f.write_str(why),
+            Unsettled::Partly(why) | Unsettled::Unread(why) => f.write_str(why),
             Unsettled::Refused(why) => write!(f, "{why}. Its parts show where they last were"),
         }
     }
@@ -224,19 +226,19 @@ impl Said {
     fn unread(&self, parts: BTreeSet<String>, kept: bool) -> Unsettled {
         let label = &self.label;
         let parts = parts.into_iter().collect::<Vec<_>>().join(", ");
-        Unsettled::Unread(match (self.reads_parts, kept) {
-            (false, _) => {
-                format!("{label} may show its parts where they last were, because this view does not read part files")
-            }
-            (true, true) => format!(
+        match (self.reads_parts, kept) {
+            (false, _) => Unsettled::Unread(format!(
+                "{label} may show its parts where they last were, because this view does not read part files"
+            )),
+            (true, true) => Unsettled::Partly(format!(
                 "{parts} in {label} cannot be read, so what is mated to it or follows it stays as it was; put the file \
                  back and press Update"
-            ),
-            (true, false) => format!(
+            )),
+            (true, false) => Unsettled::Unread(format!(
                 "{label} shows its parts where they last were, because {parts} cannot be read; put the file back and \
                  press Update"
-            ),
-        })
+            )),
+        }
     }
 }
 
@@ -268,7 +270,7 @@ fn work_out(
         return (None, Some(said.refused(why)));
     }
     // A sub-assembly inside it that may not be where it belongs leaves this one so too.
-    let inside = doc.doubts().into_iter().next().map(|(_, why)| Unsettled::Unread(why));
+    let inside = doc.doubts().into_iter().next().map(|(_, why)| Unsettled::Partly(why));
     let unsettled = if missed.is_empty() { inside } else { Some(said.unread(missed, true)) };
     let mut truth = doc.assembly().clone();
     // It is still the document its file holds, saved in the configuration it was.

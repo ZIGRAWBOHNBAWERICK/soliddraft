@@ -907,27 +907,24 @@ impl AssemblyDocument {
     /// refuses. Gives those kept, by the part that is why.
     fn hold_unread(&mut self, problem: &mut Problem) -> Result<BTreeMap<String, BTreeSet<String>>, MateRefusal> {
         let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        let mut now: Option<BTreeMap<Body, Placement>> = None;
         for mate in std::mem::take(&mut problem.mates) {
             let Some((part, refusal)) = self.unread_end(&mate) else {
                 problem.mates.push(mate);
                 continue;
             };
-            let kept = match self.accepted_mates() {
-                None => None,
-                Some((held, false)) => held.keeping(&mate, None),
-                // Where the parts of another document start is what it has for them, which must
-                // be where the mate held here.
-                Some((held, true)) => {
-                    let now = now.get_or_insert_with(|| {
-                        let mut now = problem.bodies.clone();
-                        problem.ties.spread(&mut now);
-                        now
-                    });
-                    held.keeping(&mate, Some(&*now))
-                }
-            };
-            let Some(kept) = kept else { return Err(named(refusal, mate.name())) };
+            let mut now = problem.bodies.clone();
+            problem.ties.spread(&mut now);
+            // Where the parts of another document start is what it has for them, which must be
+            // where the mate held here.
+            let kept = self.accepted_mates().and_then(|(held, other)| held.keeping(&mate, &now, other));
+            let Some((kept, starts)) = kept else { return Err(named(refusal, mate.name())) };
+            for (body, at) in starts {
+                let (mover, at) = match problem.ties.0.get(&body) {
+                    Some((mover, relative)) => (mover.clone(), at.compose(&relative.inverse())),
+                    None => (body, at),
+                };
+                problem.bodies.insert(mover, at);
+            }
             out.entry(part).or_default().insert(mate.name().to_owned());
             problem.mates.extend(kept);
         }

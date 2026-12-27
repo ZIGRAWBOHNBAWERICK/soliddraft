@@ -656,6 +656,8 @@ fn a_configuration_left_long_ago_is_worked_out_from_the_parts() {
     );
     near(world(&mut late, &[l, b]), [3.0, 0.0, 77.0]);
     assert!(matches!(unsettled(&late)[..], [Unsettled::Unread(_)]));
+    let check = late.check_interference(&CheckRequest::default()).unwrap_err();
+    assert!(check.message.contains("where its parts sit is not certain"), "{}", check.message);
     late.save(None).unwrap();
 
     // What was worked out before needs none of the files.
@@ -933,11 +935,15 @@ fn an_unrelated_missing_part_leaves_the_rest_worked_out() {
     let mut back = AssemblyDocument::open(&top_file, options()).unwrap();
     for (doc, path) in [(&mut middle, vec![s, b]), (&mut top, vec![m, s, b]), (&mut back, vec![m, s, b])] {
         near(world(doc, &path), [0.0, 0.0, 19.0]);
-        assert!(matches!(&unsettled(doc)[..], [Unsettled::Unread(_)]), "{:?}", unsettled(doc));
+        assert!(unsettled(doc).iter().all(|u| matches!(u, Unsettled::Partly(_))), "{:?}", unsettled(doc));
+        assert_eq!(doc.doubts().len(), 1);
         let step = write_step(doc, &KernelSource::new(kernel())).unwrap();
         assert!(step.notes.iter().any(|(_, why)| why.contains("d in rig")), "{:?}", step.notes);
+        // The parts that are where they belong are compared, and the missing one is listed.
         let check = doc.check_interference(&CheckRequest::default()).unwrap();
-        assert!(!check.complete && check.skipped[0].message.contains("not certain"), "{:?}", check.skipped);
+        assert_eq!((check.complete, check.skipped.len()), (false, 1), "{:?}", check.skipped);
+        assert!(check.pairs > 0);
+        assert_eq!(check.skipped[0].path.steps().last(), component_path(d).steps().first());
     }
 
     // A view that reads no part files says that, and not that a file is gone.

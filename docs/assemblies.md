@@ -235,7 +235,8 @@ it as they read any assembly. Every other configuration keeps its own state in i
   named and nothing moves.
 - Where any of this leaves a doubt (`AssemblyDocument::doubts`), the tree, the notice over the
   assembly and its drawing, `soliddraft asm info` and `asm tree`, and the notes of an export say
-  so, and an interference check lists the sub-assembly as left out. Such an answer is kept for
+  so. An interference check compares the parts that are where they belong, and lists a
+  sub-assembly whose parts are all where they last were as left out. Such an answer is kept for
   the session, never in a file, and Update works it out again.
 - Every other edit changes the active configuration. Deleting a component takes it out of
   every configuration, and Undo brings it back.

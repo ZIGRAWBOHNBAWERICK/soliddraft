@@ -273,7 +273,12 @@ pub(crate) struct Held {
     mates: Vec<Gathered>,
     worlds: BTreeMap<Body, Placement>,
     left: Arc<Vec<Left>>,
+    /// The parts of mates that are suppressed.
+    out: BTreeSet<Body>,
 }
+
+/// What keeps the parts of a mate together, and where those of them start that come back.
+pub(super) type Keeping = (Vec<Gathered>, Vec<(Body, Placement)>);
 
 /// A mate that was left out when a part it ties was suppressed, and where it held its parts
 /// then. That it holds with them so to each other stays true of those faces at those revisions,
@@ -309,28 +314,32 @@ impl Held {
     }
 
     /// What keeps the parts of `mate` together as they are here; `None` when it asks something
-    /// new, or, with `now`, when its parts are not as they are here.
-    pub(super) fn keeping(&self, mate: &Gathered, now: Option<&BTreeMap<Body, Placement>>) -> Option<Vec<Gathered>> {
-        let (held, now) = match self.mates.iter().any(|m| m.asks_as(mate)) {
-            true => (&self.worlds, now),
-            false => (&self.left.iter().find(|l| l.mate.asks_as(mate))?.worlds, None),
+    /// new, or, with `same`, when they are not so to each other `now`. A part that was suppressed
+    /// goes back to where the mate had it from the others.
+    pub(super) fn keeping(&self, mate: &Gathered, now: &BTreeMap<Body, Placement>, same: bool) -> Option<Keeping> {
+        let known = self.mates.iter().any(|m| m.asks_as(mate));
+        let held = match known {
+            true => &self.worlds,
+            false => &self.left.iter().find(|l| l.mate.asks_as(mate))?.worlds,
         };
         let mut bodies = mate.bodies();
-        bodies.sort();
+        // Those that stayed come first: the others are placed from them.
+        bodies.sort_by_key(|b| (self.out.contains(*b), *b));
         bodies.dedup();
         let (first, rest) = bodies.split_first()?;
         let between =
             |worlds: &BTreeMap<Body, Placement>, b: &Body| Some(worlds.get(*first)?.inverse().compose(worlds.get(b)?));
         let keep = |b: &&Body| {
             let relative = between(held, b)?;
-            if let Some(now) = now
-                && !together(&between(now, b)?, &relative)
-            {
+            if known && same && !together(&between(now, b)?, &relative) {
                 return None;
             }
             Some(Gathered::Held { mate: mate.name().to_owned(), a: (*first).clone(), b: (*b).clone(), relative })
         };
-        rest.iter().map(keep).collect()
+        let kept = rest.iter().map(keep).collect::<Option<Vec<Gathered>>>()?;
+        let back = rest.iter().filter(|b| !known && self.out.contains(**b));
+        let starts = back.map(|b| Some(((*b).clone(), now.get(*first)?.compose(&between(held, b)?))));
+        Some((kept, starts.collect::<Option<_>>()?))
     }
 }
 
@@ -810,10 +819,19 @@ impl AssemblyDocument {
         let scope = Scope::new(&self.assembly, &self.table, &self.store);
         let read = self.gather_in(&scope, true).or_else(|_| self.gather(&scope));
         let left = self.left_mates.clone();
-        let Ok(problem) = read else { return Held { mates: Vec::new(), worlds: BTreeMap::new(), left } };
+        let mut out = BTreeSet::new();
+        for (prefix, holder) in scope.structure(true).0 {
+            for mate in holder.known_mates().filter(|m| scope.left_out(&prefix, m)) {
+                let ends = mate.ends().into_iter().map(|e| under(&prefix, e.path));
+                out.extend(ends.filter(|path| {
+                    self.table.find(path).is_none_or(|row| self.table.flags(row).has(Flags::SUPPRESSED))
+                }));
+            }
+        }
+        let Ok(problem) = read else { return Held { mates: Vec::new(), worlds: BTreeMap::new(), left, out } };
         let mut worlds = problem.bodies;
         problem.ties.spread(&mut worlds);
-        Held { mates: problem.mates, worlds, left }
+        Held { mates: problem.mates, worlds, left, out }
     }
 
     /// Runs `work`, which may suppress parts, and remembers the mates that leave with them.

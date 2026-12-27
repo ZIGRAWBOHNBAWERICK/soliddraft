@@ -428,7 +428,9 @@ fn a_drawing_and_an_export_have_a_sub_assembly_as_its_mates_put_it_now() {
     // Placed anew while the block is missing: the window, the drawing and the tools say so.
     let block_bytes = std::fs::read(&block_file).unwrap();
     std::fs::remove_file(&block_file).unwrap();
-    s.call("assembly_show_part", json!({}));
+    // Started again: a session keeps the parts it has read.
+    s.state = AppState::new(board_bracket());
+    s.call("open", json!({ "path": plate_file }));
     s.call("make_assembly", json!({}));
     s.call("assembly_save", json!({ "path": s.path("doubt.dwasm") }));
     let placed = s.insert(&sub, [100.0, 0.0, 0.0]);

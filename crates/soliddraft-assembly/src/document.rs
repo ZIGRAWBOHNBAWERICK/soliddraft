@@ -795,10 +795,13 @@ impl AssemblyDocument {
             if flags.has(Flags::REMOVED) || flags.has(Flags::SUPPRESSED) {
                 continue;
             }
+            // One that is in doubt for what is inside it says the same as that.
             if let Some(why) = &self.store.get(i).unsettled
                 && said.insert(i)
+                && let why = why.to_string()
+                && !out.iter().any(|(_, known)| *known == why)
             {
-                out.push((self.label(row), why.to_string()));
+                out.push((self.label(row), why));
             }
         }
         out

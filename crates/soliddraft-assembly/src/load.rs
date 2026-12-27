@@ -89,6 +89,9 @@ impl OpenOptions {
     }
 }
 
+/// A sub-assembly's structure, the document and revision it is, and its file.
+type Below = (Arc<Assembly>, (DocumentId, ContentHash), Option<PathBuf>);
+
 /// Where the loader looks for display copies and referenced documents.
 pub(crate) struct Lookup {
     /// Assembly files whose copies are searched, the root's first.
@@ -281,11 +284,7 @@ impl Lookup {
 
     /// The sub-assembly `r` names as the file at `holder` holds it: its structure, what and at which
     /// revision it is, and its file.
-    pub fn below(
-        &self,
-        r: &DocRef,
-        holder: Option<&Path>,
-    ) -> Option<(Arc<Assembly>, (DocumentId, ContentHash), Option<PathBuf>)> {
+    pub fn below(&self, r: &DocRef, holder: Option<&Path>) -> Option<Below> {
         let reference = Lookup::from_anywhere(r, holder);
         let fetched = self.fetch_structure(&reference).ok()?;
         let at = (reference.id?, fetched.revision(&reference));

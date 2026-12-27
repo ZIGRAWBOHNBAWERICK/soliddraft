@@ -921,7 +921,9 @@ fn bracket_d3_sections_details_sheets_and_symbols() {
 
     // 6. A revision row through the revision table panel, and a revision symbol on the
     // boss.
-    click_button(&mut harness, "Revision table");
+    // Run by id: the drawing's tree has a row of the same name.
+    harness.state_mut().state.run_command(soliddraft_app::commands::get("drawing_revision_table").unwrap());
+    harness.run_steps(8);
     assert_eq!(session(&harness).selection, Some(DrawingSel::Revisions));
     type_field(&mut harness, "Description field", "Added section A-A and detail B");
     type_field(&mut harness, "Approved field", "PP");

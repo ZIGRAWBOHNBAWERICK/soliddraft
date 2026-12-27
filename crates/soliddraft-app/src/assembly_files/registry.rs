@@ -2,7 +2,7 @@
 
 use crate::assembly::AssemblyAction;
 use crate::assembly_files::FilesAction;
-use crate::commands::{Agents, CommandSpec, Size, Tab, Undo};
+use crate::commands::{Agents, CommandSpec, Rank, Tab, Undo};
 use crate::icons::Icon;
 use crate::state::AppAction;
 use serde_json::Value;
@@ -81,7 +81,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             Icon::Cad("drawing"),
             "Make a drawing of the assembly with a bill of materials and balloons",
         )
-        .on(Tab::Assembly, "File", Size::Small)
+        .on(Tab::Assembly, "File", Rank::Often)
         .run(|_| AppAction::Assembly(AssemblyAction::Files(FilesAction::MakeDrawing)))
         .agents(
             Agents::Mcp,
@@ -97,7 +97,6 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             Icon::Save,
             "Copy the assembly and every file it references into one new folder",
         )
-        .on(Tab::Assembly, "File", Size::Small)
         .run(|_| AppAction::Assembly(AssemblyAction::Files(FilesAction::PackAndGo)))
         .agents(
             Agents::Mcp,
@@ -120,7 +119,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             Icon::Import,
             "Write the assembly as STEP AP242, each part once and each occurrence placed",
         )
-        .on(Tab::Assembly, "File", Size::Small)
+        .on(Tab::Assembly, "File", Rank::Sometimes)
         .run(|_| AppAction::Assembly(AssemblyAction::Files(FilesAction::ExportStep)))
         .when(|s| s.assembly.is_active())
         .agents(
@@ -143,7 +142,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             glb_params,
         ),
         export("assembly_robot_export", "Robot export", "Check the assembly as a robot and export it")
-            .on(Tab::Assembly, "File", Size::Small)
+            .on(Tab::Assembly, "File", Rank::Rare)
             .run(|_| AppAction::Assembly(AssemblyAction::Files(FilesAction::RobotExport)))
             .app_only("It opens a window; agents use assembly_robot, assembly_set_collision and the exports"),
         export("assembly_robot", "Robot model", "Report the assembly's links, joints, collision shapes and checks")

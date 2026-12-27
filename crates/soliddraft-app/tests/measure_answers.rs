@@ -308,6 +308,147 @@ fn components_are_measured_where_they_stand_imported_ones_too() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Two sketches on the top plane, each extruded; the second joins or stands alone.
+fn sketched(st: &mut AppState, bodies: &[(Value, f64)], joined: bool, to: &std::path::Path) {
+    for (i, (shapes, depth)) in bodies.iter().enumerate() {
+        tool(st, "sketch", json!({ "plane": "top", "shapes": shapes }));
+        let sketch = format!("Sketch{}", i + 1);
+        tool(st, "extrude", json!({ "sketch": sketch, "depth": depth, "flip": false, "merge": i == 0 || joined }));
+    }
+    tool(st, "save", json!({ "path": to }));
+}
+
+fn pick_words(h: &mut App<'_>, at: [f32; 3]) -> String {
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assembly_click(h, at);
+    answer(h)
+}
+
+/// A part of two bodies, a pin with 0.02 around it in a block's hole, and two shafts of which
+/// one leans a degree on the other: each click reads the body it is on, and a centre line says
+/// what it is between.
+#[test]
+fn a_click_reads_the_body_under_it_and_askew_axes_say_so() {
+    let _gpu = gpu_lock();
+    let Some(mut h) = window::window(soliddraft_app::startup::new_document(), "answers-bodies") else { return };
+    let dir = std::env::temp_dir().join(format!("soliddraft-measure-bodies-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let round = |diameter: f64| json!({ "shape": "circle", "center": [0, 0, 0], "diameter": diameter });
+    let block = json!({ "shape": "rectangle", "center": [0, 0, 0], "width": 40, "height": 40 });
+    {
+        let st = &mut h.state_mut().state;
+        let file = |name: &str| dir.join(format!("{name}.dwprt"));
+        let pinned = [(json!([block, round(10.0)]), 10.0), (json!([round(9.96)]), 10.0)];
+        sketched(st, &pinned, false, &file("pinned"));
+        tool(st, "make_assembly", json!({}));
+        tool(st, "assembly_save", json!({ "path": dir.join("rig.dwasm") }));
+        for (name, diameter, length) in [("short", 6.0, 10.0), ("long", 8.0, 200.0)] {
+            tool(st, "new_part", json!({}));
+            sketched(st, &[(json!([round(diameter)]), length)], true, &file(name));
+        }
+        tool(st, "show_assembly", json!({}));
+        let half = 0.5_f64.to_radians();
+        let leaning = [0.0, -half.sin(), 0.0, half.cos()];
+        for (name, x, rotation) in [("short", 60.0, [0.0, 0.0, 0.0, 1.0]), ("long", 80.0, leaning)] {
+            let placement = json!({ "translation": [x, 0, 0], "rotation": rotation });
+            tool(st, "insert_component", json!({ "paths": [file(name)], "placement": placement }));
+        }
+        st.push(AppAction::Assembly(AssemblyAction::Show));
+    }
+    load(&mut h);
+    h.state_mut().state.push(AppAction::Assembly(AssemblyAction::ZoomFit));
+    h.run_steps(8);
+    window::button(&mut h, "Inspect tab");
+    button(&mut h, "Measure");
+
+    // The pin's flat end: a disc of 77.9 mm², not the hole around it.
+    let disc = pick_words(&mut h, [0.0, 0.0, 10.0]);
+    assert_eq!(disc, "Area: 77.913 mm²", "pi times 4.98 squared");
+    window::snapshot(&mut h, "answers-pin");
+    assert_eq!(pick_words(&mut h, [15.0, -15.0, 10.0]), "Area: 1521.460 mm²", "1600 less the hole");
+
+    // One degree is not parallel: the lines meet, far above both shafts.
+    let camera = |h: &App<'_>, at: Vec3| {
+        let s = h.state().state.assembly.session.as_ref().unwrap();
+        (s.viewport.camera.eye() - at).normalize()
+    };
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    for (x, radius, z) in [(60.0, 3.0, 5.0), (79.0, 4.0, 60.0)] {
+        let middle = Vec3::new(x, 0.0, z);
+        let to = camera(&h, middle);
+        let side = Vec3::new(to.x, to.y, 0.0).normalize() * radius;
+        assembly_click(&mut h, (middle + side).to_array());
+    }
+    let said = answer(&h);
+    assert!(said.contains("\nBetween the axis lines: 0 mm\nAngle: 1°"), "{said}");
+    assert!(!said.contains("Centre to centre"), "{said}");
+    window::snapshot(&mut h, "answers-askew");
+
+    // In inches, copy and all.
+    h.state_mut().state.display_unit = soliddraft_app::state::DisplayUnit::In;
+    h.run_steps(3);
+    worked_out(&mut h);
+    let said = answer(&h);
+    assert!(said.contains("\nBetween the axis lines: 0 in\nAngle: 1°") && !said.contains("mm"), "{said}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A T from the front, a bar of 60 x 10 on a stem of 30 x 10, extruded 12: from above, the
+/// bar's top edge lies over the stem's foot and the bar's two undersides. The line that is seen
+/// is the 60 long one, wherever it is clicked, in a section and a detail as well.
+#[test]
+fn the_edge_in_front_is_measured_wherever_its_line_is_clicked() {
+    let _gpu = gpu_lock();
+    let mut doc = Document::new("Tee", Arc::new(soliddraft_kernel_catallax::CatallaxKernel::new()));
+    let plane = SketchPlane::Reference { plane: PlaneKind::Front, offset: 0.0 };
+    let sketch = doc.apply(Command::AddSketch { plane }).unwrap().unwrap();
+    let mut tee = Sketch::new();
+    let points = [(15., 0.), (45., 0.), (45., 10.), (60., 10.), (60., 20.), (0., 20.), (0., 10.), (15., 10.)]
+        .map(|(u, v)| P2::new(u, v));
+    for i in 0..points.len() {
+        tee.add(EntityKind::Line { a: points[i], b: points[(i + 1) % points.len()] }, false);
+    }
+    doc.apply(Command::EditSketch { id: sketch, sketch: tee }).unwrap();
+    let params = ExtrudeParams { sketch: Some(sketch), depth: 12.0, ..Default::default() };
+    doc.apply(Command::AddExtrude { params, via_assistant: false }).unwrap();
+    doc.selection = None;
+    let body = doc.model().body().unwrap();
+    let bbox = doc.kernel().topology(body).unwrap().bbox;
+    let Some(mut h) = window::window(doc, "answers-tee") else { return };
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::D);
+    h.run_steps(4);
+    h.state_mut().state.push(AppAction::Drawing(DrawingAction::CreateDrawing));
+    window::settle(&mut h);
+    h.state_mut().state.run_command(soliddraft_app::commands::get("drawing_measure").unwrap());
+    h.run_steps(4);
+    let top = {
+        let s = h.state().state.drawing.session.as_ref().unwrap();
+        let named = |v: &&soliddraft_drawing::View| {
+            soliddraft_drawing::project::view_label_in(&s.doc.drawing, s.sheet(), v) == "Top view"
+        };
+        s.sheet().views.iter().find(named).unwrap().id
+    };
+    let click_at = |h: &mut App<'_>, p: [f64; 3]| {
+        let at = h.state().state.drawing.session.as_ref().unwrap().screen_of_model(top, p.into()).unwrap();
+        click(h, at);
+    };
+    for y in [bbox.min.y, bbox.max.y] {
+        for x in [5.0, 22.0, 30.0, 52.0] {
+            click_at(&mut h, [x, y, 20.0]);
+            assert_eq!(answer(&h), "Length: 60 mm", "at {x}, {y}");
+            h.key_press(Key::Escape);
+            h.run_steps(3);
+        }
+    }
+    window::snapshot(&mut h, "answers-tee");
+    // From that edge to the far one: at the top of the bar, 12 apart.
+    click_at(&mut h, [5.0, bbox.min.y, 20.0]);
+    click_at(&mut h, [30.0, bbox.max.y, 20.0]);
+    assert_eq!(answer(&h), "Distance: 12 mm\nAngle: 0°");
+}
+
 #[test]
 fn lines_of_a_drawing_measure_at_the_models_size() {
     let _gpu = gpu_lock();

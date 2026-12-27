@@ -2,15 +2,15 @@
 //! part, the assembly and the drawing share it, so they answer alike.
 
 use super::answer::{self, Answer};
-use super::job::{self, Home, Job, Look, Side};
+use super::job::{self, Home, Job, Look, Picture, Side};
 use super::thing::{self, Stand, Thing};
 use super::{components, sheet};
 use crate::document::Selection;
-use crate::state::AppState;
+use crate::state::{AppState, DisplayUnit};
 use egui::Pos2;
 use serde::{Deserialize, Serialize};
-use soliddraft_assembly::{KernelSource, OccurrencePath};
-use soliddraft_drawing::{Attach, ViewId};
+use soliddraft_assembly::{DisplayMesh, KernelSource, OccurrencePath};
+use soliddraft_drawing::{Attach, EntityRef, ViewId};
 use soliddraft_kernel_api::{EdgeId, FaceId, MeasuredEntity, PairReading, Vec3, VertexId, read_pair};
 use std::sync::Arc;
 
@@ -21,8 +21,8 @@ pub enum Spot {
     Face(u32),
     /// An edge, by its place in the display mesh.
     Edge(u32),
-    /// A corner, in the part's own frame.
-    Corner(Vec3),
+    /// A corner: the first or the `last` end of the edge at that place, in the part's own frame.
+    Corner { edge: u32, last: bool, at: Vec3 },
 }
 
 impl Spot {
@@ -31,7 +31,7 @@ impl Spot {
         match self {
             Self::Face(_) => MeasuredEntity::Face(FaceId::from_raw(0)),
             Self::Edge(_) => MeasuredEntity::Edge(EdgeId::from_raw(0)),
-            Self::Corner(_) => MeasuredEntity::Vertex(VertexId::from_raw(0)),
+            Self::Corner { .. } => MeasuredEntity::Vertex(VertexId::from_raw(0)),
         }
     }
 }
@@ -42,10 +42,10 @@ pub enum Pick {
     /// A face, edge or corner of the open part, or a straight edge's midpoint.
     Part { selection: Selection, midpoint: bool, near: Option<Vec3> },
     /// A face, edge or corner of a component. `near` is where it was clicked, in the part's
-    /// own frame.
-    Component { path: OccurrencePath, spot: Spot, near: Vec3 },
-    /// A line of a drawing view, or one of its ends.
-    Sheet { view: ViewId, curve: usize, end: Option<Attach> },
+    /// own frame, and `name` the face's lasting name, or empty.
+    Component { path: OccurrencePath, spot: Spot, name: String, near: Vec3 },
+    /// A line of a drawing view, or one of its ends, and the edge of the model it is drawn for.
+    Sheet { view: ViewId, curve: usize, end: Option<Attach>, source: Box<EntityRef> },
 }
 
 impl Pick {
@@ -70,6 +70,7 @@ struct Read {
     picks: Vec<Pick>,
     versions: Vec<[u64; 3]>,
     stands: Vec<Stand>,
+    unit: DisplayUnit,
     quick: bool,
 }
 
@@ -80,6 +81,11 @@ pub struct State {
     pub picks: Vec<Pick>,
     held: Vec<Held>,
     read: Option<Read>,
+    /// The components' pictures the picks were read from. A picture kept here keeps its address,
+    /// which is what its version is.
+    pictures: Vec<Arc<DisplayMesh>>,
+    /// What finds the edge or corner under the pointer in an assembly.
+    pub(super) aimers: super::aim::Aimers,
     pub(super) answer: Option<Result<Answer, String>>,
     /// What is still being worked out beside the window. Its answer takes the shown one's place.
     working: Option<Job>,
@@ -119,6 +125,7 @@ impl State {
     pub fn clear(&mut self) {
         self.picks.clear();
         self.held.clear();
+        self.pictures.clear();
         (self.read, self.answer, self.at, self.error) = (None, None, None, None);
         self.working = None;
     }
@@ -219,6 +226,31 @@ fn follow_selection(state: &mut AppState) {
     }
 }
 
+/// Keeps each pick on what it was made on when its picture is another than it was: the same face
+/// by its lasting name, the line of the same edge. Whether every pick could be kept. A place in
+/// a list says nothing across a change.
+fn follow_changes(state: &mut AppState) -> bool {
+    let Some(read) = &state.measure.read else { return true };
+    let mut picks = state.measure.picks.clone();
+    for (i, pick) in picks.iter_mut().enumerate() {
+        let known = read.picks.get(i) == Some(&*pick);
+        if !known || read.versions[i] == version(state, pick) {
+            continue;
+        }
+        let kept = match pick {
+            // The part's own faces and edges keep their ids from build to build.
+            Pick::Part { .. } => true,
+            Pick::Component { path, spot, name, .. } => components::again(state, path, spot, name),
+            Pick::Sheet { view, curve, source, .. } => sheet::again(state, *view, curve, source),
+        };
+        if !kept {
+            return false;
+        }
+    }
+    state.measure.picks = picks;
+    true
+}
+
 /// Works out the answer to the picks. Runs once a frame in every workspace; it reads
 /// nothing again until a pick, the shape or a placement changes. What is drawn answers at
 /// once. What needs a part built or the kernel asked is worked out beside the window.
@@ -245,7 +277,7 @@ pub(crate) fn update(state: &mut AppState, ctx: &egui::Context, dragging: bool) 
             drawing && state.drawing.session.as_ref().is_some_and(|s| s.sheet().view(*view).is_some())
         }
     };
-    if !state.measure.picks.iter().all(here) {
+    if !state.measure.picks.iter().all(here) || !follow_changes(state) {
         state.measure.clear();
     }
     let picks = state.measure.picks.clone();
@@ -255,7 +287,13 @@ pub(crate) fn update(state: &mut AppState, ctx: &egui::Context, dragging: bool) 
     }
     let versions: Vec<_> = picks.iter().map(|pick| version(state, pick)).collect();
     let stands: Vec<_> = picks.iter().map(|pick| components::stand(state, pick)).collect();
-    let mut read = Read { picks: picks.clone(), versions: versions.clone(), stands: stands.clone(), quick: false };
+    let mut read = Read {
+        picks: picks.clone(),
+        versions: versions.clone(),
+        stands: stands.clone(),
+        unit: state.display_unit,
+        quick: false,
+    };
     if state.measure.read.as_ref() == Some(&read) {
         if let Some(job) = &state.measure.working {
             let look = job.look();
@@ -282,14 +320,19 @@ pub(crate) fn update(state: &mut AppState, ctx: &egui::Context, dragging: bool) 
                 Pick::Part { selection, midpoint, near } => {
                     (thing::of_part(&state.doc, *selection, *midpoint, *near)?, true)
                 }
-                Pick::Component { path, spot, near } => (components::thing(state, path, *spot, *near)?, false),
-                Pick::Sheet { view, curve, end } => (sheet::thing(state, *view, *curve, *end)?, true),
+                Pick::Component { path, spot, near, .. } => (components::thing(state, path, *spot, *near)?, false),
+                Pick::Sheet { view, curve, end, .. } => (sheet::thing(state, *view, *curve, *end)?, true),
             };
             Ok(Held { pick: pick.clone(), version: *version, thing: Arc::new(thing), settled })
         })
         .collect();
     state.measure.held = looked.iter().flatten().cloned().collect();
     state.measure.read = Some(read);
+    let pictures = picks.iter().filter_map(|pick| match pick {
+        Pick::Component { path, .. } => components::picture(state, path),
+        _ => None,
+    });
+    state.measure.pictures = pictures.collect();
     let mut things = Vec::new();
     for held in looked {
         match held {
@@ -321,9 +364,10 @@ pub(crate) fn update(state: &mut AppState, ctx: &egui::Context, dragging: bool) 
 
 /// Shows the answer to the things as they are known.
 fn say(state: &mut AppState, things: &[Arc<Thing>], stands: &[Stand], reading: Option<&PairReading>) {
+    let unit = state.display_unit;
     let mut answer = match (things, reading) {
-        ([one], _) => Ok(answer::single(one, stands[0])),
-        ([a, b], Some(reading)) => Ok(answer::pair(a, b, reading)),
+        ([one], _) => Ok(answer::single(one, stands[0], unit)),
+        ([a, b], Some(reading)) => Ok(answer::pair(a, b, reading, unit)),
         _ => Err("There is nothing to measure".to_owned()),
     };
     if let (Ok(answer), true) = (&mut answer, state.drawing.is_active()) {
@@ -359,13 +403,16 @@ fn ask(
                 (None, Pick::Component { path, .. }) => components::home(state, path),
                 _ => Home::Drawn,
             };
-            let spot = match (pick, &thing.source) {
-                (Pick::Component { spot, .. }, _) => *spot,
-                (_, Some((_, _, MeasuredEntity::Face(_)))) => Spot::Face(0),
-                (_, Some((_, _, MeasuredEntity::Edge(_)))) => Spot::Edge(0),
-                _ => Spot::Corner(thing.shape.samples[0][0]),
+            let picture = match pick {
+                Pick::Component { path, spot, name, .. } => Picture {
+                    spot: *spot,
+                    samples: components::picture(state, path)
+                        .map_or(Vec::new(), |mesh| components::drawn(&mesh, *spot)),
+                    name: name.clone(),
+                },
+                _ => Picture { spot: Spot::Face(0), samples: Vec::new(), name: String::new() },
             };
-            Side { home, spot, thing: thing.clone(), stand: *stand }
+            Side { home, picture, thing: thing.clone(), stand: *stand }
         })
         .collect();
     if sides.iter().all(|side| matches!(side.home, Home::Drawn)) {
@@ -396,8 +443,21 @@ fn take(state: &mut AppState, look: Look) {
             session.doc.keep_exact(*definition, part.clone(), &KernelSource::new(kernel.clone()));
         }
     }
-    for (held, thing) in state.measure.held.iter_mut().zip(&found.things) {
+    // Keeping a part may have drawn it anew. The things are on its own body now, so the picks
+    // stay on them.
+    let versions: Vec<_> = state.measure.picks.iter().map(|pick| version(state, pick)).collect();
+    for ((held, thing), version) in state.measure.held.iter_mut().zip(&found.things).zip(&versions) {
         (held.thing, held.settled) = (thing.clone(), true);
+        if thing.source.is_some() {
+            held.version = *version;
+        }
+    }
+    if let Some(read) = &mut state.measure.read {
+        for ((known, version), thing) in read.versions.iter_mut().zip(versions).zip(&found.things) {
+            if thing.source.is_some() {
+                *known = version;
+            }
+        }
     }
     let stands = state.measure.read.as_ref().map(|read| read.stands.clone()).unwrap_or_default();
     say(state, &found.things, &stands, found.reading.as_ref());

@@ -6,17 +6,15 @@
 use super::answer::{Answer, Space};
 use super::session::Pick;
 use super::thing::{self, Thing};
-use crate::document::Selection;
+use crate::document::{Document, Selection};
 use crate::drawing::DrawingSession;
 use crate::state::AppState;
 use egui::{Pos2, Rect};
 use soliddraft_document::DocKind;
 use soliddraft_drawing::measure::{CurveShape, endpoint, shape_of_curve};
 use soliddraft_drawing::project::{self, ViewTransform};
-use soliddraft_drawing::{Accuracy, Attach, Drawing, View, ViewId, ViewKind, display};
-use soliddraft_kernel_api::{
-    EdgeId, EdgeInfo, Form, MeasuredEntity, MeasuredShape, Point2, Topology, Trust, Vec3, VertexId,
-};
+use soliddraft_drawing::{Accuracy, Attach, Curve2, EntityRef, ViewId, display};
+use soliddraft_kernel_api::{EdgeId, Form, MeasuredEntity, MeasuredShape, Point2, Trust, Vec3, VertexId};
 use std::sync::Arc;
 
 /// How closely a curve of a view is followed, in model millimetres.
@@ -36,57 +34,116 @@ fn drawn_at(s: &DrawingSession, view: ViewId, leg: u8, p: Vec3) -> Option<Point2
     Some(place.point(place.point_on_leg(leg, p)))
 }
 
-/// Whether a view, or one it is made from, has part of the model cut away.
-fn is_cut(drawing: &Drawing, view: ViewId) -> bool {
-    let up = |v: &&View| v.parent().and_then(|parent| drawing.view(parent));
-    std::iter::successors(drawing.view(view), up)
-        .take(17)
-        .any(|v| matches!(v.kind, ViewKind::Section { .. }) || v.half.is_some() || !v.broken_out.is_empty())
+/// How deep an edge lies where a view draws it at `q`, towards the eye: the nearest to it of the
+/// places it passes there. `None` where it does not.
+fn depth_at(shape: &MeasuredShape, place: &ViewTransform, leg: u8, q: Point2) -> Option<f64> {
+    let near = CORNER_MM + (shape.within + shape.tolerance) * place.scale;
+    let drawn = |p: Vec3| {
+        let p = place.point_on_leg(leg, p);
+        (place.point(p), place.frame.depth(p))
+    };
+    let depths = shape.samples.iter().filter_map(|[a, b, _]| {
+        let ((a, from), (b, to)) = (drawn(*a), drawn(*b));
+        let (u, v) = (b.u - a.u, b.v - a.v);
+        let square = u * u + v * v;
+        // A piece that runs towards the eye is a point there, and its nearer end is seen.
+        if square <= near * near {
+            return ((q.u - a.u).hypot(q.v - a.v) <= near).then_some(from.max(to));
+        }
+        let t = (((q.u - a.u) * u + (q.v - a.v) * v) / square).clamp(0.0, 1.0);
+        let off = (a.u + u * t - q.u).hypot(a.v + v * t - q.v);
+        (off <= near).then_some(from + (to - from) * t)
+    });
+    depths.reduce(f64::max)
 }
 
-/// Of the edges a view draws over one another where it draws `edge`, the one in front: a
-/// block's upper rim hides its lower one from above, and it is the upper one that is seen.
-fn in_front(topology: &Topology, edge: EdgeId, place: &ViewTransform) -> Option<EdgeId> {
-    let near = |a: f64, b: f64| (a - b).abs() <= CORNER_MM;
-    let at = |p: Vec3| place.point(p);
-    // Where it is drawn: its ends, and the box around it as it looks from there.
-    let drawn = |e: &EdgeInfo| {
-        let ends: Vec<_> = e.vertices.iter().filter_map(|v| Some(at(topology.vertex(*v)?.position))).collect();
-        let (low, high) = (e.bbox.min, e.bbox.max);
-        let corners = (0..8).map(|i| {
-            let pick = |bit: u8, a: f64, b: f64| if i & bit == 0 { a } else { b };
-            at(Vec3::new(pick(1, low.x, high.x), pick(2, low.y, high.y), pick(4, low.z, high.z)))
-        });
-        let around = corners.fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, p| {
-            [b[0].min(p.u), b[1].min(p.v), b[2].max(p.u), b[3].max(p.v)]
-        });
-        (ends, around)
+/// Where a path comes nearest to a point, and how near.
+fn nearest(path: &kurbo::BezPath, p: Point2) -> Option<(f64, Point2)> {
+    use kurbo::{ParamCurve, ParamCurveNearest};
+    let p = kurbo::Point::new(p.u, p.v);
+    let near = path.segments().map(|s| {
+        let near = s.nearest(p, 1e-9);
+        (near.distance_sq.sqrt(), s.eval(near.t))
+    });
+    near.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(d, q)| (d, Point2::new(q.x, q.y)))
+}
+
+/// The line that is seen where the pointer is on a view's line `curve`, and its end within
+/// `reach` of the pointer. Edges that lie behind one another are drawn as lines over one
+/// another, and the one in front is seen: the view keeps every edge that is left in it, in a
+/// section or a detail too. `pointer` and `reach` are in the view's millimetres. Without the
+/// part nobody knows which is in front, and the longest is what the eye sees.
+pub(crate) fn seen(
+    s: &DrawingSession,
+    doc: &Document,
+    view: ViewId,
+    curve: usize,
+    pointer: Point2,
+    reach: f64,
+) -> Option<(usize, Option<Attach>)> {
+    let v = s.doc.drawing.view(view)?;
+    let curves = &v.geometry.curves;
+    let (_, q) = nearest(&curves.get(curve)?.path, pointer)?;
+    let here = |i: &usize| nearest(&curves[*i].path, q).is_some_and(|(d, _)| d <= CORNER_MM);
+    let over: Vec<usize> = (0..curves.len()).filter(here).collect();
+    let front = if over.len() > 1 {
+        let place = s.doc.transforms.get(&view).copied().or(v.geometry.transform);
+        let depth = |i: usize| {
+            let edge = s.edge_on_part(doc, view, i)?;
+            let (body, entity) = thing::entity_of(doc, Selection::Edge(edge))?;
+            let shape = doc.kernel().measured_shape(body, entity, false).ok()?;
+            depth_at(&shape, place.as_ref()?, curves[i].source.section_leg, q)
+        };
+        let depths: Vec<_> = over.iter().map(|i| (*i, depth(*i))).collect();
+        let deepest = depths.iter().filter_map(|(_, d)| *d).reduce(f64::max);
+        let long = |i: &usize| kurbo::Shape::perimeter(&curves[*i].path, 1e-3);
+        match deepest {
+            // Pieces of one edge, or edges that meet there, are as deep: the visible one, and
+            // of those the one the pointer was on.
+            Some(front) => {
+                let level = depths.iter().filter(|(_, d)| d.is_some_and(|d| d >= front - CORNER_MM)).map(|(i, _)| *i);
+                level.max_by_key(|i| (curves[*i].visible, *i == curve))?
+            }
+            None => over
+                .iter()
+                .copied()
+                .filter(|i| curves[*i].visible == curves[curve].visible)
+                .max_by(|a, b| long(a).total_cmp(&long(b)))?,
+        }
+    } else {
+        curve
     };
-    let own = topology.edge(edge)?;
-    let (ends, around) = drawn(own);
-    let same = |e: &&EdgeInfo| {
-        let (others, box_) = drawn(e);
-        e.curve == own.curve
-            && others.len() == ends.len()
-            && around.iter().zip(box_).all(|(a, b)| near(*a, b))
-            && ends.iter().all(|p| others.iter().any(|q| near(p.u, q.u) && near(p.v, q.v)))
-    };
-    let depth = |e: &EdgeInfo| place.frame.depth(e.bbox.center());
-    let front = topology.edges.iter().filter(same).max_by(|a, b| depth(a).total_cmp(&depth(b)))?;
-    Some(if depth(front) > depth(own) + CORNER_MM { front.id } else { edge })
+    let circles = s.doc.circles.get(&view).map(Vec::as_slice).unwrap_or_default();
+    let shape = shape_of_curve(&curves[front], circles);
+    let end = [Attach::Start, Attach::End].into_iter().find(|end| {
+        let at = endpoint(&curves[front], shape, *end);
+        (at.u - pointer.u).hypot(at.v - pointer.v) <= reach
+    });
+    Some((front, end))
+}
+
+/// Finds a pick again among the lines of its view: the one that is drawn for the same edge.
+pub(super) fn again(state: &AppState, view: ViewId, curve: &mut usize, source: &EntityRef) -> bool {
+    let session = state.drawing.session.as_ref();
+    let Some(v) = session.and_then(|s| s.doc.drawing.view(view)) else { return false };
+    let same = |c: &Curve2| c.source == *source;
+    if v.geometry.curves.get(*curve).is_some_and(same) {
+        return true;
+    }
+    let mut found = v.geometry.curves.iter().enumerate().filter(|(_, c)| same(c));
+    let (Some((at, _)), None) = (found.next(), found.next()) else { return false };
+    *curve = at;
+    true
 }
 
 /// The edge of the open part a line stands for, or the corner its picked end does.
 fn on_part(state: &AppState, view: ViewId, curve: usize, end: Option<Attach>) -> Option<Thing> {
     let (s, doc) = (state.drawing.session.as_ref()?, &state.doc);
-    let named = s.edge_on_part(doc, view, curve)?;
+    let id = s.edge_on_part(doc, view, curve)?;
     let c = s.doc.drawing.view(view)?.geometry.curves.get(curve)?;
-    let (body, _) = thing::entity_of(doc, Selection::Edge(named))?;
-    let topology = doc.kernel().topology(body).ok()?;
-    let place = s.doc.transforms.get(&view).copied().or(s.doc.drawing.view(view)?.geometry.transform);
-    let front = place.filter(|_| c.visible && !is_cut(&s.doc.drawing, view));
-    let id = front.and_then(|place| in_front(&topology, named, &place)).unwrap_or(named);
     let edge = Selection::Edge(id);
+    let (body, _) = thing::entity_of(doc, edge)?;
+    let topology = doc.kernel().topology(body).ok()?;
     let corners: Vec<_> = topology.edge(id)?.vertices.iter().filter_map(|v| topology.vertex(*v)).collect();
     let circles = s.doc.circles.get(&view).map(Vec::as_slice).unwrap_or_default();
     let shape = shape_of_curve(c, circles);
@@ -196,7 +253,7 @@ pub(super) fn together(state: &AppState, things: Vec<Arc<Thing>>) -> Result<Vec<
     if things.iter().all(|thing| thing.space == Space::Model) {
         return Ok(things);
     }
-    let [Pick::Sheet { view, curve, end }, Pick::Sheet { view: other, curve: second, end: at }] =
+    let [Pick::Sheet { view, curve, end, .. }, Pick::Sheet { view: other, curve: second, end: at, .. }] =
         &state.measure.picks[..]
     else {
         // Where a view draws a corner says nothing of where it is on the part.
@@ -222,7 +279,7 @@ pub(super) fn finish(answer: &mut Answer, picks: &[Pick]) {
     if let [Pick::Sheet { view, .. }, Pick::Sheet { view: other, .. }] = picks
         && view != other
     {
-        answer.remark = Some("Measured on the part, across both views".into());
+        answer.remark(Some("Measured on the part, across both views"));
     }
 }
 
@@ -237,7 +294,13 @@ pub(crate) fn frame(
 ) {
     if let Some(at) = clicked {
         match hit {
-            Some((view, curve, end)) => state.measure.pick(Pick::Sheet { view, curve, end }, Some(at)),
+            Some((view, curve, end)) => {
+                let session = state.drawing.session.as_ref();
+                let line = session.and_then(|s| s.doc.drawing.view(view)?.geometry.curves.get(curve));
+                if let Some(source) = line.map(|c| Box::new(c.source.clone())) {
+                    state.measure.pick(Pick::Sheet { view, curve, end, source }, Some(at));
+                }
+            }
             None => state.measure.clear(),
         }
     }

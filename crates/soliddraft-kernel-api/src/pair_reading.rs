@@ -162,6 +162,9 @@ pub struct PairReading {
     pub centre: Option<Measurement>,
     /// Whether both are round.
     pub both_round: bool,
+    /// `centre` is between two lines that are not parallel: the axes, or an axis and a straight
+    /// edge, without end. They are nearest where neither thing need be.
+    pub askew: bool,
     /// The acute angle in degrees, when both have a direction.
     pub angle: Option<Measurement>,
 }
@@ -231,6 +234,9 @@ const ARC_MM: f64 = 1e-5;
 const ROUNDING: f64 = 1e-13;
 /// How closely an angle is given, in degrees: less turns nothing on a part a kilometre long.
 const TURN_DEG: f64 = 1e-7;
+/// Two directions this close, in radians, count as one: mates and files state them no closer,
+/// and it moves the end of a metre of shaft by a tenth of a micrometre, less than is shown.
+const ALIGNED: f64 = 1e-7;
 
 impl Form {
     fn moved(self, turn: impl Fn(Vec3) -> Vec3, shift: Vec3) -> Form {
@@ -440,8 +446,8 @@ impl MeasuredShape {
         if !tree.reaches(p, off) {
             return false;
         }
-        // Flat samples with straight sides end where the thing does.
-        if self.within <= rounding {
+        // Flat samples with straight sides end where the thing does, if its own body is exact.
+        if self.within + self.tolerance <= rounding {
             return true;
         }
         let rim: Vec<Triangle> = self.rim().into_iter().map(|[a, b]| [a, b, b]).collect();
@@ -489,6 +495,7 @@ pub fn read_pair(a: &MeasuredShape, b: &MeasuredShape, exact: Option<&ExactPair>
         (possible && (!e.may_cross || lo > 0.0 || d.hi == 0.0)).then_some(d)
     });
     let distance = settled.unwrap_or_else(|| trust.number(value, lo, hi));
+    let centre = centre_distance(a, b);
 
     Some(PairReading {
         distance,
@@ -498,9 +505,11 @@ pub fn read_pair(a: &MeasuredShape, b: &MeasuredShape, exact: Option<&ExactPair>
             let miss = settled.map_or(hi - lo, |d| (ends[0].distance(ends[1]) - d.value).abs() + (d.hi - d.lo));
             (miss, carried.is_some_and(|c| c.nearest), rounding)
         }),
-        centre: centre_distance(a, b).map(|(value, error)| {
+        askew: centre.is_some_and(|c| c.askew),
+        centre: centre.map(|Centre { value, error, .. }| {
             let error = error + rounding * 16.0;
-            // The kernel's answer is between endless axes. It counts where it is the same.
+            // The kernel takes axes a rounding step off parallel for crossing ones. Its answer
+            // counts where it is the same.
             let known = exact.and_then(|e| e.centre).filter(|m| m.lo <= value + error && m.hi >= value - error);
             known.unwrap_or_else(|| trust.number(value, (value - error).max(0.0), value + error))
         }),
@@ -558,11 +567,20 @@ enum Core {
     Plane(Vec3, Vec3),
 }
 
-/// The distance between centres, or from the one centre there is, with its error. Two axes are
-/// measured where the things are: over the stretch of each that both things lie along. So axes
-/// a rounding step off parallel are as far apart as parallel ones, although they meet at the
-/// end of the world, and two that cross beside their things still give the gap where they do.
-fn centre_distance(a: &MeasuredShape, b: &MeasuredShape) -> Option<(f64, f64)> {
+/// The distance between two centres.
+#[derive(Clone, Copy)]
+struct Centre {
+    value: f64,
+    error: f64,
+    /// It is between two lines that are not parallel.
+    askew: bool,
+}
+
+/// The distance between centres, or from the one centre there is. Two axes are parallel or not
+/// by the angle between them and how well each direction is known. Parallel ones are as far
+/// apart as the perpendicular gap, give or take the angle over their length. Others are as far
+/// apart as the two lines, wherever those are nearest.
+fn centre_distance(a: &MeasuredShape, b: &MeasuredShape) -> Option<Centre> {
     if !a.form.is_round() && !b.form.is_round() {
         return None;
     }
@@ -576,40 +594,47 @@ fn centre_distance(a: &MeasuredShape, b: &MeasuredShape) -> Option<(f64, f64)> {
             Form::Other => return None,
         })
     };
-    // The stretch of an axis the two things lie along.
-    let stretch = |o: Vec3, d: Vec3| {
-        let along = [a, b].into_iter().flat_map(|s| s.samples.iter().flatten()).map(|p| (*p - o).dot(d));
+    // The middle of the stretch of an axis its own thing lies along.
+    let middle = |s: &MeasuredShape, o: Vec3, d: Vec3| {
+        let along = s.samples.iter().flatten().map(|p| (*p - o).dot(d));
         let (from, to) = along.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), t| (lo.min(t), hi.max(t)));
-        [o + d * from, o + d * to]
+        o + d * ((from + to) / 2.0)
     };
-    let length = |[p, q]: [Vec3; 2]| p.distance(q);
+    // From one end of either thing to the other: no direction is followed further.
+    let [(low_a, high_a), (low_b, high_b)] = [a.bounds(), b.bounds()];
+    let reach = each(low_a, low_b, f64::min).distance(each(high_a, high_b, f64::max));
     let (tolerance, turn) = (a.tolerance + b.tolerance, a.turn() + b.turn());
-    Some(match (core(a.form)?, core(b.form)?) {
-        (Core::Point(p), Core::Point(q)) => (p.distance(q), tolerance),
+    let straight = |value: f64, turned: f64| Some(Centre { value, error: tolerance + turned * reach, askew: false });
+    match (core(a.form)?, core(b.form)?) {
+        (Core::Point(p), Core::Point(q)) => straight(p.distance(q), 0.0),
         (Core::Point(p), Core::Line(o, d)) | (Core::Line(o, d), Core::Point(p)) => {
-            ((p - o).cross(d).length(), tolerance + turn * length(stretch(o, d)))
+            straight((p - o).cross(d).length(), turn)
         }
         (Core::Point(p), Core::Plane(o, n)) | (Core::Plane(o, n), Core::Point(p)) => {
-            let height = (p - o).dot(n);
-            let aside = (p - o - n * height).length();
-            (height.abs(), tolerance + turn * aside)
+            straight((p - o).dot(n).abs(), turn)
         }
         (Core::Line(o, d), Core::Line(p, e)) => {
-            let (one, other) = (stretch(o, d), stretch(p, e));
-            (length(segments(one, other)), tolerance + turn * length(one).max(length(other)))
-        }
-        (Core::Line(o, d), Core::Plane(p, n)) | (Core::Plane(p, n), Core::Line(o, d)) => {
-            let [from, to] = stretch(o, d).map(|q| (q - p).dot(n));
-            let reach = length(stretch(o, d));
-            // An axis that leans on the plane by more than shows has no one distance from it.
-            let lean = (from - to).abs();
-            if lean > CLOSE_MM + turn * reach {
-                return None;
+            let across = d.cross(e);
+            let angle = across.length();
+            if angle <= ALIGNED + turn {
+                let (from, to) = (middle(a, o, d), middle(b, p, e));
+                return straight((to - from).cross(d).length(), angle + turn);
             }
-            (((from + to) / 2.0).abs(), tolerance + turn * reach + lean / 2.0)
+            // How far along the lines they are nearest is how far their directions are followed.
+            let away = reach.max((p - o).length() / angle);
+            let value = (p - o).dot(across).abs() / angle;
+            Some(Centre { value, error: tolerance + (turn + ROUNDING) * away, askew: true })
         }
-        (Core::Plane(..), Core::Plane(..)) => return None,
-    })
+        (Core::Line(o, d), Core::Plane(p, n)) => {
+            let lean = d.dot(n).abs();
+            (lean <= ALIGNED + turn).then(|| straight((middle(a, o, d) - p).dot(n).abs(), lean + turn))?
+        }
+        (Core::Plane(p, n), Core::Line(o, d)) => {
+            let lean = d.dot(n).abs();
+            (lean <= ALIGNED + turn).then(|| straight((middle(b, o, d) - p).dot(n).abs(), lean + turn))?
+        }
+        (Core::Plane(..), Core::Plane(..)) => None,
+    }
 }
 
 /// A pair of points on two carriers.
@@ -992,53 +1017,106 @@ mod tests {
         assert_eq!(r.distance.certainty, Certainty::Approximate);
     }
 
+    /// The gap between two endless lines, one through `o` along `d`, the other through `p` along `e`.
+    fn between_lines(o: Vec3, d: Vec3, p: Vec3, e: Vec3) -> f64 {
+        let across = d.cross(e);
+        (p - o).dot(across).abs() / across.length()
+    }
+
     /// Two shafts side by side, one placed a rounding step or a hair off parallel, as mates and
-    /// composed turns leave them. Endless axes would meet far away; the shafts are 20 and 50 apart.
+    /// composed turns leave them. Endless axes would meet far away; the shafts are 20 apart.
     #[test]
-    fn axes_a_hair_off_parallel_are_as_far_apart_as_the_shafts() {
+    fn axes_no_one_can_tell_from_parallel_are_as_far_apart_as_the_shafts() {
         let shaft = cylinder(0., 3., 24);
-        for (turn, apart, off) in [
-            ([0.0, 0.0, 0.0, 1.0], 20.0, 1e-9),
-            ([1e-16, 0.0, 0.0, 1.0], 20.0, 1e-9),
-            ([0.0, 1e-16, 0.0, 1.0], 20.0, 1e-9),
-            // A quaternion of half the angle: 1e-6 rad towards the first shaft.
-            ([0.0, -5e-7, 0.0, 1.0], 50.0, 1.1e-5),
-            ([5e-7, 0.0, 0.0, 1.0], 50.0, 1.1e-5),
-        ] {
-            let other = shaft.placed(turn, [apart, 0., 0.]);
-            // The kernel's own answer is between endless axes.
-            let endless = Measurement { value: 0.0, lo: 0.0, hi: 0.0, certainty: Certainty::Exact };
-            for exact in [None, Some(ExactPair { centre: Some(endless), ..Default::default() })] {
-                let centre = read_pair(&shaft, &other, exact.as_ref()).unwrap().centre.unwrap();
-                assert!((centre.value - apart).abs() <= off, "{turn:?}: {centre:?} is not {apart}");
+        // The kernel's own answer is between endless axes.
+        let endless = Measurement { value: 0.0, lo: 0.0, hi: 0.0, certainty: Certainty::Exact };
+        let kernel = ExactPair { centre: Some(endless), ..Default::default() };
+        for turn in [[0., 0., 0., 1.], [1e-16, 0., 0., 1.], [0., 1e-16, 0., 1.], [0., -3e-8, 0., 1.]] {
+            for along in [0.0, 100.0] {
+                let other = shaft.placed(turn, [20., 0., along]);
+                for exact in [None, Some(&kernel)] {
+                    let r = read_pair(&shaft, &other, exact).unwrap();
+                    encloses(r.centre.unwrap(), 20.0, 3e-5);
+                    assert!((r.centre.unwrap().value - 20.0).abs() < 1e-5 && !r.askew, "{turn:?}: {r:?}");
+                }
             }
         }
-        // Apart along their length as well: still the distance between the axes.
-        let far = read_pair(&shaft, &shaft.placed([0., 0., 0., 1.], [20., 0., 100.]), None).unwrap();
-        encloses(far.centre.unwrap(), 20.0, 1e-9);
-        // Square to each other: the axes pass 7 apart beside the second shaft.
-        let half = std::f64::consts::FRAC_1_SQRT_2;
-        let across = read_pair(&shaft, &shaft.placed([0., half, 0., half], [30., 7., 5.]), None).unwrap();
-        encloses(across.centre.unwrap(), 7.0, 1e-9);
-        // An estimate of a direction leaves the centre open by what it turns over the length.
-        let mut loose = shaft.placed([0., 0., 0., 1.], [20., 0., 0.]);
+        // A direction known only roughly may be parallel at an angle that shows.
+        let mut loose = shaft.placed([0., 5e-5, 0., 1.], [20., 0., 0.]);
         (loose.trust, loose.tolerance) = (Trust::Expected, 1e-3);
         let r = read_pair(&shaft, &loose, None).unwrap();
-        assert!(r.centre.unwrap().hi - 20.0 > 1e-3 && r.angle.unwrap().hi > 1e-3, "{r:?}");
+        assert!(!r.askew && r.centre.unwrap().hi - 20.0 > 1e-3 && r.angle.unwrap().hi > 1e-3, "{r:?}");
+        encloses(r.centre.unwrap(), 20.0, 0.02);
+    }
+
+    /// Axes that are not parallel: the gap between the lines, however long either shaft is, and
+    /// never one of the gaps on the way there.
+    #[test]
+    fn askew_axes_give_the_gap_between_the_lines_whatever_the_lengths() {
+        let degree = 1_f64.to_radians();
+        // Tilted about the y axis towards the first, and with its foot 5 to the side.
+        let turn = [0.0, -(degree / 2.0).sin(), 0.0, (degree / 2.0).cos()];
+        let tilted = v(-degree.sin(), 0., degree.cos());
+        for (long, other) in [(1.0, 1.0), (1.0, 20.0), (20.0, 1.0), (10.0, 10.0)] {
+            for aside in [0.0, 5.0] {
+                let stretch = |s: &MeasuredShape, by: f64| {
+                    let samples = s.samples.iter().map(|t| t.map(|p| v(p.x, p.y, p.z * by))).collect();
+                    MeasuredShape { samples, ..s.clone() }
+                };
+                let a = stretch(&cylinder(0., 3., 24), long);
+                let b = stretch(&cylinder(0., 4., 24), other).placed(turn, [20., aside, 0.]);
+                let truth = between_lines(Vec3::ZERO, Vec3::Z, v(20., aside, 0.), tilted);
+                assert!((truth - aside).abs() < 1e-12, "the lines pass {aside} apart: {truth}");
+                let r = read_pair(&a, &b, None).unwrap();
+                assert!(r.askew, "one degree is not parallel");
+                encloses(r.centre.unwrap(), aside, 1e-6);
+            }
+        }
+        // Square to each other, passing 7 apart beside the second shaft.
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        let shaft = cylinder(0., 3., 24);
+        let across = read_pair(&shaft, &shaft.placed([0., half, 0., half], [30., 7., 5.]), None).unwrap();
+        encloses(across.centre.unwrap(), 7.0, 1e-9);
+        assert!(across.askew && across.both_round);
+        // An edge at 45 degrees whose line passes 5 from the axis, and one whose line meets it.
+        for aside in [5.0, 0.0] {
+            let edge = MeasuredShape::line(v(20., -aside, 0.), v(30., -aside, 10.)).unwrap();
+            let r = read_pair(&shaft, &edge, None).unwrap();
+            encloses(r.centre.unwrap(), aside, 1e-9);
+            assert!(r.askew && !r.both_round, "{r:?}");
+        }
+    }
+
+    /// A shaft beside a wall it leans on: no one distance, unless the lean cannot be told.
+    #[test]
+    fn an_axis_that_leans_on_a_plane_has_no_distance_from_it() {
+        let mut wall = square(0., 0.);
+        wall.samples = vec![[v(9., -9., -9.), v(9., 9., -9.), v(9., 0., 30.)]];
+        wall.form = Form::Plane { point: v(9., 0., 0.), normal: Vec3::X };
+        let shaft = cylinder(0., 3., 24);
+        let at = |turn: f64| read_pair(&shaft.placed([0., turn, 0., 1.], [0.; 3]), &wall, None).unwrap().centre;
+        encloses(at(0.0).unwrap(), 9.0, 1e-9);
+        encloses(at(1e-9).unwrap(), 9.0, 1e-6);
+        assert!(at(1e-3).is_none());
     }
 
     /// A corner beside a face in its plane, or a little above it: the nearest point of the plane
     /// is off the face, by less than the face's samples may be off.
     #[test]
     fn a_point_just_past_a_rim_is_not_on_the_face() {
-        for trust in [Trust::Proven, Trust::Expected] {
-            for (gap, above) in [(0.009, 0.0), (0.009, 0.002), (0.0, 0.002), (0.5, 0.0)] {
-                let face = MeasuredShape { within: 0.01, trust, ..square(0., 0.) };
+        // By how closely it is drawn, and by its body's own tolerance, as an import's flat face
+        // with straight sides.
+        let faces = [(Trust::Proven, 0.01, 0.0), (Trust::Expected, 0.01, 0.0), (Trust::Expected, 0.0, 0.01)];
+        for (trust, within, tolerance) in faces {
+            for (gap, above) in [(0.009, 0.0), (0.005, 0.0), (0.009, 0.002), (0.0, 0.002), (0.5, 0.0)] {
+                let face = MeasuredShape { within, tolerance, trust, ..square(0., 0.) };
                 let truth = f64::hypot(gap, above);
                 let r = read_pair(&MeasuredShape::point(v(4. + gap, 2., above)), &face, None).unwrap();
                 let d = r.distance;
                 assert!(d.lo <= truth && truth <= d.hi, "{gap} {above}: {d:?} leaves {truth} out");
-                assert!(d.hi - d.value >= 0.009, "{gap} {above}: {d:?} claims more than the samples show");
+                // The face itself may end that much sooner.
+                let furthest = f64::hypot(gap + 0.01, above);
+                assert!(d.hi >= furthest - 1e-3, "{gap} {above}: {d:?} claims more than the samples show");
                 assert_eq!(d.certainty == Certainty::Approximate, trust == Trust::Expected);
                 assert_eq!(r.is_open(), trust == Trust::Proven);
                 // A kernel's answer in that range still counts.
@@ -1048,9 +1126,9 @@ mod tests {
                 assert_eq!(read_pair(&point, &face, Some(&exact)).unwrap().distance.value, truth);
             }
             // Well inside the rim the plane gives the distance to the last digit.
-            let face = MeasuredShape { within: 0.01, trust, ..square(0., 0.) };
+            let face = MeasuredShape { within, tolerance, trust, ..square(0., 0.) };
             let r = read_pair(&MeasuredShape::point(v(2., 2., 5.)), &face, None).unwrap();
-            encloses(r.distance, 5.0, 1e-9);
+            encloses(r.distance, 5.0, 2.0 * tolerance + 1e-9);
         }
     }
 

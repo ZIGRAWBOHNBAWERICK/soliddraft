@@ -61,8 +61,9 @@ pub(super) fn glow(
     let painter = ui.painter().with_clip_rect(rect);
     let colour = theme::highlight();
     match spot {
-        Spot::Corner(_) => {
-            if let Some(p) = project(single(placed[0][0])) {
+        Spot::Corner { at, .. } => {
+            let at = MeasuredShape::point(at).placed(stand.rotation, stand.translation).samples[0][0];
+            if let Some(p) = project(single(at)) {
                 painter.circle(p, 5.0, theme::hud_bg(), Stroke::new(2.0, colour));
             }
         }

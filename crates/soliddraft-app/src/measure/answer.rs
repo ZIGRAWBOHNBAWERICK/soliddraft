@@ -5,10 +5,8 @@
 //! only place that does, so no number loses its "about" or its space on the way.
 
 use super::thing::{Sizes, Stand, Thing};
+use crate::state::DisplayUnit;
 use soliddraft_kernel_api::{Certainty, Form, Measurement, PairReading, Trust, Vec3};
-
-/// Closer than this a number is not worth calling "about": it is past the digits shown.
-const SHOWN: f64 = 5e-4;
 
 /// What a number is a size of, or a distance between.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +17,10 @@ pub enum What {
     Centres,
     /// From the one centre there is to the other thing.
     FromCentre,
+    /// Between the lines two axes lie on, which are not parallel.
+    AxisLines,
+    /// Between the lines an axis and a straight edge lie on, which are not parallel.
+    AxisToEdge,
     Angle,
     Diameter,
     Radius,
@@ -51,6 +53,8 @@ impl What {
             (Space::Model, Self::Distance) => "Distance",
             (Space::Model, Self::Centres) => "Centre to centre",
             (Space::Model, Self::FromCentre) => "From the centre",
+            (Space::Model, Self::AxisLines) => "Between the axis lines",
+            (Space::Model, Self::AxisToEdge) => "Axis line to edge line",
             (Space::Model, Self::Angle) => "Angle",
             (Space::Model, Self::Diameter) => "Diameter",
             (Space::Model, Self::Radius) => "Radius",
@@ -64,6 +68,8 @@ impl What {
             (Space::View, Self::Distance) => "Distance in this view",
             (Space::View, Self::Centres) => "Centres in this view",
             (Space::View, Self::FromCentre) => "Centre in this view",
+            (Space::View, Self::AxisLines) => "Axis lines in this view",
+            (Space::View, Self::AxisToEdge) => "Axis to edge in this view",
             (Space::View, Self::Angle) => "Angle in this view",
             (Space::View, Self::Diameter) => "Diameter in this view",
             (Space::View, Self::Radius) => "Radius in this view",
@@ -74,19 +80,29 @@ impl What {
         }
     }
 
-    fn unit(self) -> &'static str {
+    /// How many of its millimetres, or square ones, make one of the unit it is shown in, the
+    /// unit's name and how many places it is shown to. A degree is a degree.
+    fn unit(self, unit: DisplayUnit) -> (f64, String, usize) {
+        // Three places of a millimetre, and as fine or finer in the larger units.
+        let places = match unit {
+            DisplayUnit::Mm => 3,
+            DisplayUnit::Cm | DisplayUnit::In => 4,
+            DisplayUnit::M | DisplayUnit::Ft | DisplayUnit::Yd => 6,
+        };
+        let size = unit.mm_per_unit();
         match self {
-            Self::Angle => "°",
-            Self::Area => "mm²",
-            _ => "mm",
+            Self::Angle => (1.0, "°".into(), 3),
+            Self::Area => (size * size, format!("{}²", unit.short()), places),
+            _ => (size, unit.short().into(), places),
         }
     }
 }
 
 /// How far a number that says "about" may be off.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum About {
-    Within(f64),
+    /// By this much, in this unit.
+    Within(f64, String),
     /// Nothing states it.
     Unknown,
 }
@@ -118,7 +134,8 @@ pub struct Answer {
     pub points: bool,
 }
 
-/// A number with all it takes to believe it.
+/// A number with all it takes to believe it. Its size is in millimetres, square ones or
+/// degrees, whatever unit it is shown in.
 #[derive(Clone, Copy, Debug)]
 struct Number {
     what: What,
@@ -127,46 +144,54 @@ struct Number {
 }
 
 impl Number {
-    fn said(self) -> Line {
+    fn said(self, unit: DisplayUnit) -> Line {
         let Self { what, space, size } = self;
-        let about = about(&size);
-        let (unit, prefix) = (what.unit(), if about.is_some() { "about " } else { "" });
-        let gap = if unit == "°" { "" } else { " " };
-        let value = format!("{prefix}{}{gap}{unit}", digits(size.value, about));
+        let (scale, name, places) = what.unit(unit);
+        let about = about(&size, scale, &name, places);
+        let prefix = if about.is_some() { "about " } else { "" };
+        let gap = if what == What::Angle { "" } else { " " };
+        let value = format!("{prefix}{}{gap}{name}", digits(size.value / scale, about.as_ref(), places));
         Line { what, label: what.label(space), value, about }
     }
 }
 
-/// How far a number may be off, when the number shown may not be the true one.
-fn about(m: &Measurement) -> Option<About> {
-    let error = (m.hi - m.value).max(m.value - m.lo).max(0.0);
+/// How far a number may be off in the unit it is shown in, when the number shown may not be
+/// the true one: it is an estimate, or it is off by more than half its last place.
+fn about(m: &Measurement, scale: f64, unit: &str, places: usize) -> Option<About> {
+    let error = (m.hi - m.value).max(m.value - m.lo).max(0.0) / scale;
     match m.certainty {
         // An estimate between equal ends is one whose error nobody knows.
         Certainty::Approximate if error == 0.0 => Some(About::Unknown),
-        Certainty::Approximate => Some(About::Within(error)),
-        _ => (error > SHOWN).then_some(About::Within(error)),
+        Certainty::Approximate => Some(About::Within(error, unit.into())),
+        _ => (error > last(places) / 2.0).then(|| About::Within(error, unit.into())),
     }
 }
 
-/// A number with the digits that mean something: three places, or fewer when the number is
+/// One in the last of `places`.
+fn last(places: usize) -> f64 {
+    10_f64.powi(-(places as i32))
+}
+
+/// A number with the digits that mean something: `most` places, or fewer when the number is
 /// not known that closely.
-fn digits(value: f64, about: Option<About>) -> String {
+fn digits(value: f64, about: Option<&About>, most: usize) -> String {
     let places = match about {
-        Some(About::Unknown) => 2,
-        Some(About::Within(error)) if error > SHOWN => (-error.log10()).ceil().clamp(0.0, 3.0) as usize,
-        _ => 3,
-    };
+        Some(About::Unknown) => most - 1,
+        Some(About::Within(error, _)) if *error > last(most) / 2.0 => (-error.log10()).ceil().max(0.0) as usize,
+        _ => most,
+    }
+    .min(most);
     let text = format!("{value:.places$}");
     // Only zeros that are true are dropped: 12.0004 stays 12.000.
-    let round = places < 3 || text.parse::<f64>().is_ok_and(|shown| (shown - value).abs() < 1e-6);
+    let round = places < most || text.parse::<f64>().is_ok_and(|shown| (shown - value).abs() < last(most) * 1e-3);
     let text = if round && text.contains('.') { text.trim_end_matches('0').trim_end_matches('.') } else { &text };
     if text == "-0" { "0".into() } else { text.replace('-', "−") }
 }
 
 /// An error to two digits, never less than it is.
 fn rounded_up(error: f64) -> String {
-    let error = error.max(1e-6);
-    let places = (1.0 - error.log10().floor()).clamp(0.0, 6.0) as usize;
+    let error = error.max(1e-7);
+    let places = (1.0 - error.log10().floor()).clamp(0.0, 7.0) as usize;
     let step = 10_f64.powi(places as i32);
     // Less than a billionth of a step over is the last bit of the double, not an error.
     let text = format!("{:.places$}", (error * step - 1e-9).ceil() / step);
@@ -178,16 +203,13 @@ fn rounded_up(error: f64) -> String {
 fn how_close<'a>(lines: impl Iterator<Item = &'a Line>) -> Option<String> {
     let (mut within, mut unknown): (Vec<(&str, f64)>, Vec<&str>) = Default::default();
     for line in lines {
-        match line.about {
+        match &line.about {
             None => {}
             Some(About::Unknown) => unknown.push(line.label),
-            Some(About::Within(error)) => {
-                let unit = line.what.unit();
-                match within.iter_mut().find(|(known, _)| *known == unit) {
-                    Some((_, widest)) => *widest = widest.max(error),
-                    None => within.push((unit, error)),
-                }
-            }
+            Some(About::Within(error, unit)) => match within.iter_mut().find(|(known, _)| *known == unit.as_str()) {
+                Some((_, widest)) => *widest = widest.max(*error),
+                None => within.push((unit.as_str(), *error)),
+            },
         }
     }
     const NOT_EXACT: &str = "read from a shape that is not exact";
@@ -208,11 +230,11 @@ fn twice(m: Measurement) -> Measurement {
 }
 
 /// The sizes of one thing. A round thing leads with its diameter.
-pub(crate) fn single(thing: &Thing, stand: Stand) -> Answer {
+pub(crate) fn single(thing: &Thing, stand: Stand, unit: DisplayUnit) -> Answer {
     let Sizes { length, area, radius, point } = &thing.sizes;
     let space = thing.space;
     let mut answer = Answer { space, remark: thing.remark.map(Into::into), ..Answer::default() };
-    let mut say = |what, size: Measurement| answer.lines.push(Number { what, space, size }.said());
+    let mut say = |what, size: Measurement| answer.lines.push(Number { what, space, size }.said(unit));
     if let Some(r) = radius {
         say(What::Diameter, twice(*r));
         say(What::Radius, *r);
@@ -227,29 +249,35 @@ pub(crate) fn single(thing: &Thing, stand: Stand) -> Answer {
         let shape = thing.placed(stand).shape;
         if let Form::Point(p) = shape.form {
             let what = if length.is_some() { What::Midpoint } else { What::Point };
-            answer.lines.push(place(what, space, p, shape.trust, shape.tolerance));
+            answer.lines.push(place(what, space, p, (shape.trust, shape.tolerance), unit));
         }
     }
     answer
 }
 
 /// Where a point is: three numbers that are as close as one another.
-fn place(what: What, space: Space, p: Vec3, trust: Trust, off: f64) -> Line {
-    let size = |value: f64| trust.number(value, value - off, value + off);
-    let about = about(&size(p.x));
-    let [x, y, z] = [p.x, p.y, p.z].map(|value| digits(value, about));
+fn place(what: What, space: Space, p: Vec3, (trust, off): (Trust, f64), unit: DisplayUnit) -> Line {
+    let (scale, name, places) = what.unit(unit);
+    let about = about(&trust.number(p.x, p.x - off, p.x + off), scale, &name, places);
+    let [x, y, z] = [p.x, p.y, p.z].map(|value| digits(value / scale, about.as_ref(), places));
     let prefix = if about.is_some() { "about " } else { "" };
-    Line { what, label: what.label(space), value: format!("{prefix}{x}, {y}, {z} mm"), about }
+    Line { what, label: what.label(space), value: format!("{prefix}{x}, {y}, {z} {name}"), about }
 }
 
 /// What lies between two things of one space, as it was read.
-pub(crate) fn pair(a: &Thing, b: &Thing, r: &PairReading) -> Answer {
+pub(crate) fn pair(a: &Thing, b: &Thing, r: &PairReading, unit: DisplayUnit) -> Answer {
     let space = a.space;
     let flat = space == Space::View;
-    let say = |what, size: &Measurement| Number { what, space, size: *size }.said();
+    let say = |what, size: &Measurement| Number { what, space, size: *size }.said(unit);
     let mut lines = vec![say(What::Distance, &r.distance)];
     if let Some(centre) = &r.centre {
-        lines.push(say(if r.both_round { What::Centres } else { What::FromCentre }, centre));
+        let what = match (r.both_round, r.askew) {
+            (true, false) => What::Centres,
+            (false, false) => What::FromCentre,
+            (true, true) => What::AxisLines,
+            (false, true) => What::AxisToEdge,
+        };
+        lines.push(say(what, centre));
     }
     // In the plane of a view only straight lines have a direction.
     let turned = !flat || [a, b].iter().all(|t| matches!(t.shape.form, Form::Line { .. }));
@@ -259,26 +287,32 @@ pub(crate) fn pair(a: &Thing, b: &Thing, r: &PairReading) -> Answer {
     let along = [What::X, What::Y, What::Z].into_iter().zip(&r.along).take(if flat { 2 } else { 3 });
     // An edge clicked at its middle is measured from there, which the number alone hides.
     let middles = [a, b].iter().filter(|t| t.sizes.point && t.sizes.length.is_some()).count();
-    let remarks = [
-        match middles {
-            0 => None,
-            1 => Some("From the middle of the edge"),
-            _ => Some("Between the middles of two edges"),
-        },
-        flat.then_some(super::sheet::IN_VIEW),
-    ];
-    let remark = remarks.into_iter().flatten().collect::<Vec<_>>().join(". ");
-    Answer {
+    let mut answer = Answer {
         lines,
         along: along.map(|(what, m)| say(what, m)).collect(),
-        remark: Some(remark).filter(|remark| !remark.is_empty()),
+        remark: None,
         ends: Some(r.ends),
         space,
         points: [a, b].iter().all(|t| matches!(t.shape.form, Form::Point(_))),
-    }
+    };
+    answer.remark(match middles {
+        0 => None,
+        1 => Some("From the middle of the edge"),
+        _ => Some("Between the middles of two edges"),
+    });
+    // What each of the two would say alone holds for the pair.
+    answer.remark(a.remark);
+    answer.remark(b.remark.filter(|remark| a.remark != Some(remark)));
+    answer
 }
 
 impl Answer {
+    /// Adds to how it was measured.
+    pub(crate) fn remark(&mut self, more: Option<&str>) {
+        let Some(more) = more else { return };
+        self.remark = Some(self.remark.take().map_or(more.into(), |said| format!("{said}. {more}")));
+    }
+
     /// The numbers shown.
     fn shown(&self, along: bool) -> impl Iterator<Item = &Line> {
         self.lines.iter().chain(self.along.iter().filter(move |_| along))
@@ -325,21 +359,21 @@ mod tests {
             (m(17.326_4, 0.4, Approximate), What::Distance, "about 17.3 mm"),
             (m(-3.25, 0.0, Exact), What::Distance, "−3.25 mm"),
         ] {
-            assert_eq!(Number { what, space: Space::Model, size }.said().value, shown);
+            assert_eq!(Number { what, space: Space::Model, size }.said(DisplayUnit::Mm).value, shown);
         }
     }
 
     #[test]
     fn a_note_covers_every_number_that_says_about() {
         use Certainty::{Approximate, Exact};
-        let line = |what, size| Number { what, space: Space::Model, size }.said();
+        let line = |what, size| Number { what, space: Space::Model, size }.said(DisplayUnit::Mm);
         let note = |lines: &[Line]| how_close(lines.iter());
         let distance = line(What::Distance, m(17.3, 0.02, Approximate));
         assert_eq!(note(std::slice::from_ref(&distance)).unwrap(), "About: within 0.02 mm");
         let centre = line(What::Centres, m(17.3, 0.0312, Approximate));
         let angle = line(What::Angle, m(12.0, 0.1, Approximate));
         assert_eq!(note(&[distance.clone(), centre, angle]).unwrap(), "About: within 0.032 mm and 0.1°");
-        assert_eq!(note(&[line(What::Distance, m(6.0, 1e-9, Approximate))]).unwrap(), "About: within 0.000001 mm");
+        assert_eq!(note(&[line(What::Distance, m(6.0, 1e-9, Approximate))]).unwrap(), "About: within 0.0000001 mm");
         let area = line(What::Area, m(6.0, 0.0, Approximate));
         assert_eq!(note(std::slice::from_ref(&area)).unwrap(), "About: read from a shape that is not exact");
         assert_eq!(note(&[distance, area]).unwrap(), "About: within 0.02 mm. Area read from a shape that is not exact");
@@ -349,12 +383,38 @@ mod tests {
         }
     }
 
+    /// In the part's own unit, "about" and its error with it. 25.4 mm to the inch.
+    #[test]
+    fn numbers_are_in_the_parts_own_unit() {
+        use Certainty::{Approximate, Exact};
+        let said = |what, size| Number { what, space: Space::Model, size }.said(DisplayUnit::In);
+        assert_eq!(said(What::Distance, m(38.1, 0.0, Exact)).value, "1.5 in");
+        assert_eq!(said(What::Distance, m(10.0, 0.0, Exact)).value, "0.3937 in");
+        assert_eq!(said(What::Area, m(645.16, 0.0, Exact)).value, "1 in²");
+        assert_eq!(said(What::Angle, m(30.0, 0.0, Exact)).value, "30°");
+        // Off by 0.0254 mm is off by a thousandth.
+        let close = said(What::Distance, m(38.1, 0.0254, Approximate));
+        assert_eq!(close.value, "about 1.5 in");
+        assert_eq!(how_close([&close].into_iter()).unwrap(), "About: within 0.001 in");
+        let corner = Vec3::new(25.4, 0.0, -12.7);
+        let point = place(What::Point, Space::Model, corner, (Trust::Proven, 0.0), DisplayUnit::In);
+        assert_eq!(point.value, "1, 0, −0.5 in");
+    }
+
     /// A number read off a view never passes for the part's own.
     #[test]
     fn a_number_of_a_view_says_so() {
-        for what in
-            [What::Distance, What::Centres, What::FromCentre, What::Angle, What::Diameter, What::Radius, What::Length]
-        {
+        for what in [
+            What::Distance,
+            What::Centres,
+            What::FromCentre,
+            What::Angle,
+            What::Diameter,
+            What::Radius,
+            What::Length,
+            What::AxisLines,
+            What::AxisToEdge,
+        ] {
             assert!(what.label(Space::View).ends_with("in this view"), "{what:?}");
             assert_ne!(what.label(Space::View), what.label(Space::Model));
         }

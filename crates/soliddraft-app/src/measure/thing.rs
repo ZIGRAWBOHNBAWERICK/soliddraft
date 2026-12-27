@@ -176,17 +176,15 @@ pub(super) fn entity_of(doc: &Document, selection: Selection) -> Option<(BodyId,
             let shown = doc.display_body().into_iter().chain(doc.meshes.keys().copied());
             Some((shown.into_iter().find(holds)?, MeasuredEntity::Edge(edge)))
         }
+        // The body whose corner of that number is drawn right there: the picture of a corner is
+        // its vertex to the bit.
         Selection::Vertex(key) => {
-            let p = doc.vertex_position(key)?;
-            let at = Vec3::new(f64::from(p.x), f64::from(p.y), f64::from(p.z));
+            let drawn = doc.vertex_position(key)?;
             let bodies = doc.display_body().into_iter().chain(doc.meshes.keys().copied());
             bodies.into_iter().find_map(|body| {
                 let topology = doc.kernel().topology(body).ok()?;
-                let nearest = topology
-                    .vertices
-                    .iter()
-                    .min_by(|a, b| a.position.distance(at).total_cmp(&b.position.distance(at)))?;
-                (nearest.position.distance(at) < 1e-3).then_some((body, MeasuredEntity::Vertex(nearest.id)))
+                let (vertex, at) = *crate::document::corners(&topology).get(key.index as usize)?;
+                (at == drawn).then_some((body, MeasuredEntity::Vertex(vertex)))
             })
         }
         _ => None,

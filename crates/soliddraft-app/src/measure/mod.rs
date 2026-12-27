@@ -1,5 +1,6 @@
 //! Measuring what is picked, in a part, an assembly and a drawing, and tracked checks.
 
+mod aim;
 pub mod answer;
 pub(crate) mod card;
 pub(crate) mod components;

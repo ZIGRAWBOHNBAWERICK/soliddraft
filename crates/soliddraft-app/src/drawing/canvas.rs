@@ -410,6 +410,16 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let measuring = state.measure.open;
     let curves_only = measuring || s.tool != DrawingTool::Select && !s.tool.is_derived();
     let hit = hover_pos.filter(|_| !panning).and_then(|p| hit_test(&sheet2, s.sheet(), &list, p, curves_only));
+    // Measure takes the line that is seen there, and it is the one lit.
+    let hit = hit.map(|hit| match (hit.owner, hover_pos) {
+        (Owner::Curve(view, curve), Some(p)) if measuring => {
+            let pointer = to_view(s, view, s.camera.to_sheet(rect, p));
+            let reach = f64::from((HIT_PX + 1.0) / s.camera.ppm);
+            let seen = crate::measure::sheet::seen(s, doc, view, curve, pointer, reach);
+            seen.map_or(hit, |(curve, end)| Hit { owner: Owner::Curve(view, curve), end, ..hit })
+        }
+        _ => hit,
+    });
     s.hover = hit.map(|h| h.owner);
     s.hover_label = hit.and_then(|h| hover_label(s, h.owner));
 

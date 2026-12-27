@@ -41,16 +41,16 @@ fn clear_bench(mode: Mode) -> ClearBench {
             id: "clear_bench",
             dark_chrome: false,
             panel: [0xff, 0xff, 0xff, 255],
-            ribbon: [0xf5, 0xf7, 0xfa, 255],
+            ribbon: [0xf6, 0xf8, 0xfa, 255],
             accent: [0x1d, 0x52, 0xd6, 255],
         },
         // Clear Bench Dark: slate panels, a darker strip and a pale blue accent.
         Mode::Dark => ClearBench {
             id: "clear-bench-dark",
             dark_chrome: true,
-            panel: [0x22, 0x2b, 0x39, 255],
-            ribbon: [0x1e, 0x25, 0x31, 255],
-            accent: [0x91, 0xba, 0xff, 255],
+            panel: [0x1d, 0x23, 0x2d, 255],
+            ribbon: [0x18, 0x1d, 0x26, 255],
+            accent: [0x82, 0xae, 0xff, 255],
         },
     }
 }

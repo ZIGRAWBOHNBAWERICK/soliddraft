@@ -115,8 +115,9 @@ fn a_number_is_typed_at_one_spot_with_the_same_keys() {
         });
     }
     // The mate's box, which mate_by_picking.rs types in, is laid out by the same bar.
-    // A long name in the box moves its digits a little; the box itself stays.
-    assert!(spots.iter().all(|spot| spot.distance(spots[0]) < 30.0), "one spot: {spots:?}");
+    // A long name in the box moves its digits inside it; the box itself, 208 wide, stays.
+    let one = |spot: &egui::Pos2| (spot.y - spots[0].y).abs() < 2.0 && (spot.x - spots[0].x).abs() < 60.0;
+    assert!(spots.iter().all(one), "one spot: {spots:?}");
 }
 
 /// Every feature form that has a main value shows it in the box and in the panel.

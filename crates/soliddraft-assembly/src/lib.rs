@@ -56,6 +56,8 @@ pub mod interference;
 pub mod load;
 pub mod mass;
 pub mod mates;
+mod measure;
+pub mod members;
 pub mod mesh;
 pub mod occurrence;
 pub mod pack;
@@ -90,22 +92,24 @@ pub use document::{
 };
 pub use file::{AssemblyPackage, CopyReader, FileError, RefCopy, TruthEntries};
 pub use interference::{
-    CLASH_MM, CheckCode, CheckRefusal, CheckReport, CheckRequest, CheckScope, CheckedPart, ClearanceOutcome, Contact,
-    DistanceBounds, FacePair, HoleAlignmentReport, HoleAlignmentRequest, HoleAxis, HoleOutcome, HolePair, MotionClash,
-    MotionClashes, Outcome, PairResult, SkippedPart, left_out,
+    AssemblyCheck, AssemblyChecked, CLASH_MM, CheckCode, CheckProgress, CheckRefusal, CheckReport, CheckRequest,
+    CheckScope, CheckStage, CheckedPart, ClearanceOutcome, Contact, DistanceBounds, FacePair, HoleAlignmentReport,
+    HoleAlignmentRequest, HoleAxis, HoleOutcome, HolePair, MotionClash, MotionClashes, Outcome, PairResult,
+    SkippedPart, left_out,
 };
 pub use load::{LoadError, LoadEvent, OpenOptions};
 pub use mass::{MassReport, NamedPart, PartMass};
 pub use mates::controller::DrivableMate;
 pub use mates::{
-    Alignment, BoundedProof, ControllerPosition, EndView, EndpointSelector, Entity, FaceEndpoint, FaceSelector,
-    FreeMotion, GeneratorChoice, Mate, MateEdit, MateEntry, MateId, MateRefusal, MateValue, PartEndpoint, PartPlane,
-    PathOptions, PlaneMeasurement, PlaneProof, ProofIdentity, RefusalCode, SlotConstraint, SlotInput, SolverState,
-    SolverStatus, Steer, StoredPiece, StoredSpline, StoredSupport, StoredTurn, SupportProof, WidthConstraint,
-    WidthInput, controller_values,
+    Aim, Alignment, BoundedProof, ControllerPosition, EndView, EndpointSelector, Entity, FaceEndpoint, FaceSelector,
+    FreeMotion, Freedom, GeneratorChoice, Mate, MateEdit, MateEntry, MateId, MateRefusal, MateValue, PartEndpoint,
+    PartPlane, PathOptions, PlaneMeasurement, PlaneProof, ProofIdentity, Pull, Pulls, RefusalCode, SlotConstraint,
+    SlotInput, SolverState, SolverStatus, Steer, StoredPiece, StoredSpline, StoredSupport, StoredTurn, SupportProof,
+    WidthConstraint, WidthInput, controller_values,
 };
 pub use mates::{Kinematics, Motion, Relative, SlideCoupling, Stop, mate_axis};
 pub use mates::{PairMate, PickKind, Reach, Reference, flips, mates_for, nearest_alignment};
+pub use members::{HeldMember, MemberFiles};
 pub use mesh::{DisplayMesh, MeshBounds, MeshFace, SharedMesh};
 pub use occurrence::{Counts, Flags, OccurrenceIndex, OccurrenceTable};
 pub use pack::{

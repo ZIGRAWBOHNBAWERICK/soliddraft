@@ -9,6 +9,9 @@
 //! variant and one `AssemblyState` field in `state.rs`.
 
 mod aimed;
+mod grab;
+mod handle;
+pub(crate) mod members;
 pub(crate) mod tools;
 
 pub(crate) use aimed::{
@@ -69,13 +72,15 @@ pub enum AssemblyAction {
     Choose(OccurrencePath),
     /// Moves an occurrence to a placement relative to the assembly that contains it.
     Place(OccurrencePath, Placement),
+    /// Takes the part the handle is on to where its number is this, as far as the mates let it come.
+    MoveBy(f64),
     Show,
     ShowPart,
     /// Opens a component's part for editing in place: the given one, or the selected one.
     EditPartInContext(Option<OccurrencePath>),
     /// Edits the part in place and starts a sketch on the flat face the last click met.
     Sketch,
-    /// Shows the selected component's placement, ready for typing.
+    /// Shows the selected component's placement, ready for typing, and a handle on it to drag.
     Move,
     /// Ends editing a part in context and shows the assembly.
     ExitInContext,
@@ -159,6 +164,10 @@ pub struct AssemblyState {
     /// open documents, their bytes held in the revision store, because the page has no
     /// folder to find them in.
     pub held: Vec<soliddraft_document::OpenDocument>,
+    /// The held documents that are in no file of the user's yet: see [`members`].
+    pub(crate) unsaved: std::collections::BTreeSet<soliddraft_document::DocumentId>,
+    /// The assembly just opened from a file is looked over for files that were not found.
+    pub(crate) look_for_missing: bool,
     /// Files uploaded together that hold more than one assembly, by name and bytes, kept
     /// until the visitor chooses which assembly opens.
     pub choice: Option<Vec<(String, Vec<u8>)>>,
@@ -172,6 +181,8 @@ pub struct AssemblyState {
     pub timeline: crate::timeline::Draft,
     /// Who waits for a motion's clashes.
     pub clashes: crate::interference::motion::Waiting,
+    /// Who waits for a check of the parts where they stand.
+    pub checks: crate::interference::Checks,
     /// The Configurations panel's fields.
     pub configure: crate::configurations::Draft,
     /// The mass properties and bill of materials panel.
@@ -207,7 +218,41 @@ pub struct AssemblyState {
     pub context_note: Option<(String, NoteKind)>,
 }
 
+/// What a move of a part keeps clear of, as the Placement panel has it.
+#[derive(Clone, Copy)]
+struct Checks {
+    collision: bool,
+    clearance: Option<f64>,
+    push: bool,
+}
+
+impl Checks {
+    /// Starts moving what is at `path`.
+    fn begin(self, doc: &mut AssemblyDocument, path: OccurrencePath) -> Result<(), soliddraft_assembly::EditError> {
+        if self.push {
+            doc.begin_dynamic_drag(path, self.clearance)
+        } else if self.collision || self.clearance.is_some() {
+            doc.begin_guarded_drag(path, self.clearance)
+        } else {
+            doc.begin_drag(path)
+        }
+    }
+}
+
 impl AssemblyState {
+    /// Whether the pointer holds a part.
+    pub(crate) fn holding(&self) -> bool {
+        self.session.as_ref().is_some_and(AssemblySession::holding)
+    }
+
+    fn checks(&self) -> Checks {
+        Checks {
+            collision: self.collision_drag,
+            clearance: self.dynamic_clearance.then_some(self.clearance_mm),
+            push: self.physical_dynamics,
+        }
+    }
+
     /// True while the assembly tab is the document being worked on.
     pub fn is_active(&self) -> bool {
         self.active && self.session.is_some()
@@ -262,6 +307,12 @@ pub struct AssemblySession {
     contacts: Vec<LitFace>,
     /// A Mate Controller animation under way.
     pub animation: Option<ControllerAnimation>,
+    /// The primary button, held down in the view.
+    grab: Option<grab::Grab>,
+    /// The arrows and arcs Move puts on the selected part.
+    pub(crate) handle: Option<handle::Handle>,
+    /// A step of a drag took longer than a frame, so drags are solved beside the window.
+    slow: bool,
     /// How long the last Update took, or before one how long the parts took to load.
     pub(crate) update_took: Option<Duration>,
     /// When the parts being loaded began to.
@@ -382,6 +433,9 @@ impl AssemblySession {
             pointed: None,
             contacts: Vec::new(),
             animation: None,
+            grab: None,
+            handle: None,
+            slow: false,
             update_took: None,
             loads_since: Some(web_time::Instant::now()),
         }
@@ -445,7 +499,7 @@ impl AssemblySession {
     /// The name the tab and the tree show, with a dot for unsaved edits.
     pub fn title(&self) -> String {
         let name = self.doc.name();
-        if self.doc.is_dirty() { format!("{name} •") } else { name.to_owned() }
+        if self.doc.is_unsaved() { format!("{name} •") } else { name.to_owned() }
     }
 
     /// The selected occurrence's row, if it is still there.
@@ -461,7 +515,7 @@ impl AssemblySession {
     }
 
     /// The box around everything loaded, in the assembly's frame.
-    fn bounds(&self) -> Option<(glam::Vec3, glam::Vec3)> {
+    pub(crate) fn bounds(&self) -> Option<(glam::Vec3, glam::Vec3)> {
         let b = self.doc.table().bounds(OccurrenceIndex::ROOT);
         (!b.is_empty()).then(|| (b.min.as_vec3(), b.max.as_vec3()))
     }
@@ -475,7 +529,8 @@ impl AssemblySession {
             self.update_took = Some(since.elapsed());
         }
         self.doc.poll_drag();
-        if self.doc.dragging() && self.draft.as_ref().is_some_and(|d| Some(&d.path) != self.selected.as_ref()) {
+        let previewed = self.doc.dragging() && !self.doc.drag_released();
+        if previewed && self.draft.as_ref().is_some_and(|d| Some(&d.path) != self.selected.as_ref()) {
             self.doc.cancel_drag();
         }
         self.contacts = self
@@ -509,7 +564,11 @@ impl AssemblySession {
         // The fields follow the selection, and its placement after an undo or a move.
         let local = selected.map(|r| (self.doc.table().path(r), self.doc.placed_local(r)));
         self.draft = match (local, self.draft.take()) {
-            (Some((path, p)), Some(d)) if d.path == path && (d.source == p || self.doc.dragging()) => Some(d),
+            (Some((path, p)), Some(d))
+                if d.path == path && (d.source == p || self.doc.dragging() && !self.holding()) =>
+            {
+                Some(d)
+            }
             (Some((path, p)), _) => Some(PlacementDraft::of(path, &p)),
             (None, _) => None,
         };
@@ -811,13 +870,19 @@ pub(crate) fn update_sources(
     Ok(report)
 }
 
-/// Holds the files an operation made for a page without folders, and downloads them.
+/// Holds the files an operation made for an assembly without a folder. A page downloads them.
 pub(crate) fn keep_files(state: &mut AppState, files: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
+    let on_page = cfg!(target_arch = "wasm32");
     for (path, bytes) in files {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        hold_all(state, &[(name, bytes.clone())]);
-        if cfg!(target_arch = "wasm32") {
+        let file = [(name, bytes.clone())];
+        if on_page {
+            hold_all(state, &file);
             crate::platform::write_file(path, bytes)?;
+        } else if members::no_folder(state) {
+            members::hold_new(state, &file);
+        } else {
+            hold_all(state, &file);
         }
     }
     Ok(())
@@ -843,14 +908,24 @@ pub fn frame(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
     if dock.find_tab(&Tab::Assembly).is_none() {
         state.assembly.active = false;
     }
-    let opened = state.assembly.opening.as_ref().map(|(path, opening)| (path.clone(), opening.try_take()));
+    // One that would lose something is not replaced without a question. The other waits for it.
+    let waits = state.assembly.opening.is_some() && {
+        use crate::top_bar::{After, CloseTarget, ask_before_closing};
+        ask_before_closing(state, CloseTarget::Assembly, After::Open)
+    };
+    let opening = state.assembly.opening.as_ref().filter(|_| !waits);
+    let opened = opening.map(|(path, opening)| (path.clone(), opening.try_take()));
     match opened {
         Some((path, Some(Ok((doc, scene))))) => {
             state.assembly.opening = None;
             let n = doc.assembly().components.len();
             show(state, dock, AssemblySession::new(doc, scene));
-            crate::file::remember(&path);
-            state.recent = crate::file::recent();
+            // One that is in no file yet cannot be opened again from the recent list.
+            if state.assembly.session.as_ref().is_some_and(|s| s.doc.path().is_some()) {
+                crate::file::remember(&path);
+                state.recent = crate::file::recent();
+                state.assembly.look_for_missing = true;
+            }
             match state.assembly.opened_note.take() {
                 // Something left out: the note links to the Import report.
                 Some((note, NoteKind::Info)) => state.note_import(note, NoteKind::Info),
@@ -872,6 +947,9 @@ pub fn frame(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
         s.doc.set_motion_host(std::sync::Arc::new(crate::kernel_worker::MotionWorkers::new(ctx.clone(), kernel)));
     }
     crate::timeline::frame(state, ctx);
+    if crate::interference::poll(state) {
+        ctx.request_repaint_after(Duration::from_millis(50));
+    }
     crate::mates::follow(state);
     if let Some(s) = state.assembly.session.as_mut() {
         s.update();
@@ -1063,6 +1141,7 @@ fn install(state: &mut AppState, mut session: AssemblySession) {
     state.assembly.opening = None;
     state.assembly.form = crate::subassembly::Draft::default();
     crate::interference::motion::stop(state, crate::interference::motion::Asker::Panel);
+    crate::interference::beside::stop(state, crate::interference::motion::Asker::Panel);
     state.assembly.timeline = state.assembly.timeline.for_another();
     state.assembly.last_open.clear();
     state.assembly.last_part = None;
@@ -1070,6 +1149,7 @@ fn install(state: &mut AppState, mut session: AssemblySession) {
     state.assembly.in_context = None;
     state.assembly.part_ops = Default::default();
     state.assembly.cuts = Default::default();
+    state.assembly.keep_unsaved_of(&session.doc);
     state.assembly.session = Some(session);
     state.assembly.active = true;
     state.drawing.active = false;
@@ -1121,6 +1201,19 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
 fn act(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAction) {
     // Any assembly change may move a face an in-context reference follows.
     state.assembly.context_check = true;
+    // A drag let go is part of what the action finds, but a click does not wait for it.
+    let looks = matches!(
+        action,
+        AssemblyAction::Select(_)
+            | AssemblyAction::Choose(_)
+            | AssemblyAction::Show
+            | AssemblyAction::ShowPart
+            | AssemblyAction::Move
+            | AssemblyAction::ZoomFit
+    );
+    if !looks && let Some(s) = state.assembly.session.as_mut() {
+        s.doc.settle_drag();
+    }
     match action {
         AssemblyAction::New => {
             let session = new_session(state, new_name(state));
@@ -1176,8 +1269,10 @@ fn act(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAction) 
             // The panels that take the placement fields' room.
             (a.mate.open, a.form.open, a.interference.open, a.configure.open) = (false, false, false, false);
             (a.report.open, a.part_ops.open, a.cuts.open) = (None, None, None);
+            let push = a.physical_dynamics;
             if let Some(s) = a.session.as_mut() {
                 s.type_placement = true;
+                s.show_handle(true, push);
             }
             if !state.pane_shown(crate::panels::Pane::Props) {
                 state.options_details = true;
@@ -1282,7 +1377,17 @@ fn act(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAction) 
             }
         }
         AssemblyAction::Files(action) => {
-            let drawing = action == crate::assembly_files::FilesAction::MakeDrawing;
+            use crate::assembly_files::FilesAction;
+            let drawing = action == FilesAction::MakeDrawing;
+            // These refer to the assembly's file, so one that has none yet is saved first.
+            let needs_file =
+                matches!(action, FilesAction::MakeDrawing | FilesAction::PackAndGo | FilesAction::PackAndGoZip);
+            if needs_file && members::no_folder(state) && !cfg!(target_arch = "wasm32") {
+                apply(state, dock, AssemblyAction::SaveAs);
+                if members::no_folder(state) {
+                    return state.note("Save the assembly to go on: this refers to its file", NoteKind::Info);
+                }
+            }
             crate::assembly_files::apply(state, action);
             if drawing && state.drawing.active {
                 crate::drawing::show_drawing_tab(dock);
@@ -1308,7 +1413,7 @@ fn act(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAction) 
         AssemblyAction::Save(path) => save(state, path),
         AssemblyAction::SaveAs => {
             let Some(s) = state.assembly.session.as_ref() else { return };
-            let name = format!("{}.{ASSEMBLY_EXTENSION}", s.doc.name());
+            let name = format!("{}.{ASSEMBLY_EXTENSION}", members::offered_name(&s.doc));
             if let Some(path) =
                 crate::platform::save_path("Save assembly", "SolidDraft assembly", ASSEMBLY_EXTENSION, &name)
             {
@@ -1338,16 +1443,10 @@ fn act(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAction) 
             }
         }
         AssemblyAction::Place(path, placement) => {
+            let checks = state.assembly.checks();
             let Some(s) = state.assembly.session.as_mut() else { return };
-            let clearance = state.assembly.dynamic_clearance.then_some(state.assembly.clearance_mm);
-            let begin = if state.assembly.physical_dynamics {
-                s.doc.begin_dynamic_drag(path, clearance)
-            } else if state.assembly.collision_drag || state.assembly.dynamic_clearance {
-                s.doc.begin_guarded_drag(path, clearance)
-            } else {
-                s.doc.begin_drag(path)
-            };
-            let result = begin
+            let result = checks
+                .begin(&mut s.doc, path)
                 .map_err(|e| e.to_string())
                 .and_then(|_| s.doc.preview_drag(placement).map_err(|e| e.to_string()))
                 .and_then(|_| s.doc.commit_drag().map_err(|e| e.to_string()));
@@ -1357,6 +1456,13 @@ fn act(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAction) 
             match result {
                 Ok(()) => state.note("Moved", NoteKind::Ok),
                 Err(e) => state.note(e.to_string(), NoteKind::Error),
+            }
+        }
+        AssemblyAction::MoveBy(value) => {
+            let checks = state.assembly.checks();
+            let Some(s) = state.assembly.session.as_mut() else { return };
+            if let Some((said, kind)) = s.move_by(value, &checks) {
+                state.note(said, kind);
             }
         }
         AssemblyAction::Undo | AssemblyAction::Redo => {
@@ -1531,48 +1637,25 @@ fn readable(refusal: &str) -> String {
 
 fn save(state: &mut AppState, path: Option<PathBuf>) {
     match save_file(state, path) {
-        Ok(Some(saved)) => state.note(format!("Saved {}", saved.display()), NoteKind::Ok),
+        Ok(Some((saved, parts))) => state.note(members::saved_words(&saved, parts), NoteKind::Ok),
         Ok(None) => {}
         Err(e) => state.note(e, NoteKind::Error),
     }
 }
 
-/// Saves the open assembly to `path`, or to its own file. `None` when there is nothing
-/// to save, or no file yet and Save As was asked for instead.
-fn save_file(state: &mut AppState, path: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
-    let Some(s) = state.assembly.session.as_mut() else { return Ok(None) };
+/// Saves the open assembly to `path`, or to its own file, and says how many files went with
+/// it. `None` when there is nothing to save, or no file yet and Save As was asked for
+/// instead.
+fn save_file(state: &mut AppState, path: Option<PathBuf>) -> Result<Option<(PathBuf, usize)>, String> {
+    let Some(s) = state.assembly.session.as_ref() else { return Ok(None) };
     if path.is_none() && s.doc.path().is_none() {
         apply_save_as(state);
         return Ok(None);
     }
-    // The browser downloads the file and keeps it for the recent list.
-    let mut written = None;
-    let saved = if cfg!(target_arch = "wasm32") {
-        s.doc.save_with(path.as_deref(), |path, bytes| {
-            crate::platform::write_file(path, bytes).map_err(std::io::Error::other)?;
-            written = Some(bytes.to_vec());
-            Ok(())
-        })
-    } else {
-        s.doc.save(path.as_deref())
-    };
-    match saved {
-        Ok(saved) => {
-            if let Some(bytes) = written.or_else(|| std::fs::read(&saved).ok()) {
-                state.revisions.record(s.doc.id(), &s.doc.revision(), &bytes);
-                #[cfg(target_arch = "wasm32")]
-                crate::documents_browser::remember(
-                    &saved.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-                    DocKind::Assembly,
-                    &bytes,
-                );
-            }
-            crate::file::remember(&saved);
-            state.recent = crate::file::recent();
-            Ok(Some(saved))
-        }
-        Err(e) => Err(format!("cannot save the assembly: {e}")),
-    }
+    let saved = members::save(state, path.as_deref())?;
+    crate::file::remember(&saved.0);
+    state.recent = crate::file::recent();
+    Ok(Some(saved))
 }
 
 /// The component Edit part opens when none is named: the part the last click in the
@@ -1618,7 +1701,7 @@ pub(crate) fn save_chain(state: &mut AppState, own: &OccurrencePath) -> Result<(
     keep_files(state, &report.files)?;
     refresh(state);
     match save_file(state, None)? {
-        Some(saved) => written.push(saved),
+        Some((saved, _)) => written.push(saved),
         None => return Err("the assembly has no file yet; choose where to save it".into()),
     }
     Ok((written, notes))
@@ -1743,24 +1826,36 @@ fn plural(n: usize) -> &'static str {
 
 /// The assembly tab: the viewport with the assembly's parts.
 pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
+    let checks = state.assembly.checks();
+    let picking =
+        state.assembly.cuts.open.is_some() || state.assembly.part_ops.open == Some(crate::part_ops::Operation::Mirror);
+    // A panel that takes faces or parts has the pointer to itself.
+    let allowed = !picking && !state.assembly.mate.open && !state.assembly.form.open && !state.measure.open;
     let nav = &state.navigation;
     let Some(s) = state.assembly.session.as_mut() else { return };
     let ctx = ui.ctx().clone();
+    let area = s.viewport.assembly_area(ui);
+    if !allowed {
+        s.show_handle(false, checks.push);
+    }
+    let (taken, said) = s.follow_pointer(ui, &area, &grab::Rules { allowed, checks });
+    if s.holding() {
+        state.assembly.timeline.selected = None;
+    }
     let frame = s.frame(&ctx, state.graphics_device.display_budget);
-    let hover_label = s.shown.1.as_ref().and_then(|p| s.doc.table().find(p)).map(|r| s.doc.label(r));
-    let hover_label = s.pointed.take().or(hover_label);
+    let hover_label = s.pointed.take().or_else(|| s.pointer_label(ui, allowed));
     let empty = s.components().is_empty();
-    let picking =
-        state.assembly.cuts.open.is_some() || state.assembly.part_ops.open == Some(crate::part_ops::Operation::Mirror);
     // While a click picks for a panel, a right-click must not change what the panel is for.
     s.viewport.context_menus = !picking;
-    let events = s.viewport.show_assembly(ui, frame, hover_label.as_deref(), nav);
+    let events = s.viewport.show_assembly(ui, &area, frame, hover_label.as_deref(), nav, taken);
     #[cfg(target_arch = "wasm32")]
     crate::web::show_assembly_view(&s.viewport.camera, s.viewport.rect);
     let picked = |s: &AssemblySession, texel: Option<[u32; 2]>| {
         let scene = s.scene.lock().expect("the scene lock");
         texel.and_then(|t| scene.decode(t)).map(|p| p.occurrence)
     };
+    // While Measure is open it lights the face or edge under the pointer and takes the click.
+    let measuring = state.measure.open;
     let mate_open = state.assembly.mate.open;
     let mirroring = state.assembly.part_ops.open == Some(crate::part_ops::Operation::Mirror);
     let cutting = state.assembly.cuts.open.is_some();
@@ -1776,7 +1871,7 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
             }
         }
     };
-    let taking = mate_open || mirroring || cutting;
+    let taking = !measuring && (mate_open || mirroring || cutting);
     let pointer = s.viewport.pointer.filter(|_| taking);
     let front = if pointer.is_some() { on(s, events.hover_texel, pointer).first().copied() } else { None };
     let held = || state.assembly.mate.picks().filter(|_| mate_open);
@@ -1784,14 +1879,14 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
     s.scene.lock().expect("the scene lock").set_lit([&s.lights[..], &s.contacts].concat());
     crate::mates::pick::paint(ui.painter(), s, rect, held(), front);
     s.pointed = front.map(|front| crate::mates::pick::words(s, front));
-    let hovered = picked(s, events.hover_texel).filter(|_| !taking);
+    let hovered = picked(s, events.hover_texel).filter(|_| !taking && !measuring);
     let hovered_path = hovered.map(|r| s.doc.table().path(r));
     if hovered_path != s.shown.1 {
         s.scene.lock().expect("the scene lock").set_hover(s.doc.table(), hovered);
         s.shown.1 = hovered_path;
     }
     let mut actions = Vec::new();
-    if let Some(texel) = events.clicked_texel {
+    if let Some(texel) = events.clicked_texel.filter(|_| !measuring) {
         let row = picked(s, texel);
         // A click names the face under it; with the Mate panel open it also picks it.
         let face = texel.and_then(|t| s.scene.lock().expect("the scene lock").decode(t));
@@ -1848,6 +1943,7 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
         None => crate::context_menu::Target::Assembly,
     };
     crate::part_ops::preview::paint(ui, &mut state.assembly.part_ops, s, rect);
+    s.paint_handle(ui, checks.push, &mut actions);
     if let Some(v) = events.set_view {
         s.viewport.camera.set_view(v);
     }
@@ -1863,8 +1959,15 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
     for a in actions {
         state.push(a);
     }
+    if let Some((text, kind)) = said {
+        state.note(text, kind);
+    }
+    crate::precision::mark(ui, state);
     if let Some(response) = &events.context_response {
         crate::context_menu::show_at(state, response, target, None, events.context_position, events.context_ring);
+    }
+    if measuring {
+        crate::measure::components::frame(ui, state, &events);
     }
     crate::behind::show(ui, state, Shown::Assembly, rect);
     let dropping = ctx.input(|i| !i.raw.hovered_files.is_empty());
@@ -2108,8 +2211,8 @@ pub(crate) enum ComponentPart {
     Current,
     #[cfg(not(target_arch = "wasm32"))]
     File(PathBuf),
-    #[cfg(target_arch = "wasm32")]
-    Upload(String, Vec<u8>),
+    /// Held for the session: its name and bytes.
+    Held(String, Vec<u8>),
 }
 
 pub(crate) fn component_part(state: &AppState, path: &OccurrencePath) -> Result<ComponentPart, String> {
@@ -2124,6 +2227,10 @@ pub(crate) fn component_part(state: &AppState, path: &OccurrencePath) -> Result<
     }
     if state.doc.dirty {
         return Err("Save the open part before opening a different component.".into());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some((name, bytes)) = reference.id.and_then(|id| members::unsaved_part(state, id)) {
+        return Ok(ComponentPart::Held(name, bytes));
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -2153,7 +2260,7 @@ pub(crate) fn component_part(state: &AppState, path: &OccurrencePath) -> Result<
             .and_then(|doc| doc.path.as_ref())
             .and_then(|path| path.file_name())
             .map_or_else(|| reference.path.clone(), |name| name.to_string_lossy().into_owned());
-        Ok(ComponentPart::Upload(name, bytes))
+        Ok(ComponentPart::Held(name, bytes))
     }
 }
 
@@ -2542,19 +2649,18 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
             });
         });
         let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
-        if cancel && s.doc.dragging() {
+        if cancel && s.doc.dragging() && !s.doc.drag_released() {
             s.doc.cancel_drag();
             s.draft = None;
             return;
         }
         if started
-            && let Err(e) = if *physical_dynamics {
-                s.doc.begin_dynamic_drag(draft.path.clone(), dynamic_clearance.then_some(*clearance_mm))
-            } else if *collision_drag || *dynamic_clearance {
-                s.doc.begin_guarded_drag(draft.path.clone(), dynamic_clearance.then_some(*clearance_mm))
-            } else {
-                s.doc.begin_drag(draft.path.clone())
-            }
+            && let Err(e) = (Checks {
+                collision: *collision_drag,
+                clearance: dynamic_clearance.then_some(*clearance_mm),
+                push: *physical_dynamics,
+            })
+            .begin(&mut s.doc, draft.path.clone())
         {
             ui.colored_label(theme::muted(), e.to_string());
         }

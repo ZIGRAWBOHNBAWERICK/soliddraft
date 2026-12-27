@@ -26,6 +26,9 @@ impl SolidDraftApp {
             || self.state.palette.is_some()
             || self.state.values.has_keyboard()
             || self.state.part_number.as_ref().is_some_and(|draft| draft.has_keyboard(ctx));
+        if !typing && !egui::Popup::is_any_open(ctx) && self.preferences.is_none() {
+            crate::measure::card::keys(ctx, &mut self.state);
+        }
         let state = &self.state;
         let context = commands::Context::of(state);
         // The view-key profile's rows run first. A row that took over a command's key
@@ -42,6 +45,7 @@ impl SolidDraftApp {
             .into_iter()
             .filter(|(_, k)| !(k.key == Key::Escape && (popup || state.palette.is_some())))
             .filter(|(_, k)| !(state.viewport.moving_dimension() && k.key == Key::Escape))
+            .filter(|(_, k)| !(state.assembly.holding() && k.key == Key::Escape))
             .filter(|(c, k)| (!typing || k.fires_while_typing()) && (c.is_enabled(state) || (c.hint)(state).is_some()))
             .filter(|(c, k)| !superseded.contains(&(c.id, k.key)))
             .collect();
@@ -150,7 +154,6 @@ impl SolidDraftApp {
 
     pub(super) fn dialogs(&mut self, ctx: &egui::Context) {
         crate::shortcut_menu::teach(&mut self.state);
-        crate::part_check::show(ctx, &mut self.state);
         crate::plastic::check::window(ctx, &mut self.state);
         crate::print_check::show(ctx, &mut self.state);
         #[cfg(not(target_arch = "wasm32"))]
@@ -199,6 +202,7 @@ impl SolidDraftApp {
         crate::renders::window(ctx, &mut self.state);
         crate::assembly_files::blender::window(ctx, &mut self.state);
         crate::import::report::window(ctx, &mut self.state);
+        crate::file_notice::show(ctx, &mut self.state);
         crate::scan::window(ctx, &mut self.state);
         crate::recovery::window(ctx, &mut self.state);
         #[cfg(target_arch = "wasm32")]

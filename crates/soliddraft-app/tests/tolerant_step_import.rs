@@ -135,8 +135,12 @@ fn a_tolerant_part_is_measured_read_and_written_as_a_mesh() {
         assert_eq!(thickness["certainty"], "approximate", "{thickness}");
         assert!((thickness["distance_mm"].as_f64().unwrap() - 6.0).abs() < 1e-9, "{thickness}");
         let side = faces.iter().find(|f| f["normal"] == json!([1.0, 0.0, 0.0])).unwrap()["name"].clone();
-        let refused = tool(doc, "measure", json!({ "a": top, "b": side })).unwrap_err();
-        assert!(!refused.contains("exact body"), "two faces at an angle have no gap: {refused}");
+        // The two meet at an edge, and stand square to each other.
+        let meet = tool(doc, "measure", json!({ "a": top, "b": side })).unwrap();
+        assert!(meet["certainty"] == "approximate" && meet["distance_mm"].as_f64().unwrap() < 1e-9, "{meet}");
+        let square = json!({ "a": top, "b": side, "quantity": "direction_angle" });
+        let square = tool(doc, "measure", square).unwrap();
+        assert!((square["value"].as_f64().unwrap() - 90.0).abs() < 1e-6, "{square}");
         // A command that needs an exact body says so and what works instead, and changes nothing.
         let mirror = json!({ "plane": "right", "keep_original": false });
         let refused = tool(doc, "mirror", mirror).unwrap_err();
@@ -556,6 +560,29 @@ fn a_healed_import_is_measured_and_read() {
         let carriers = kernel.face_carriers(body).unwrap();
         assert!(carriers.iter().all(|c| c.on_plane.is_some() && c.normal.is_some()), "{carriers:?}");
     }
+}
+
+/// A straight edge its file writes as a spline is the line its control points lie on.
+#[test]
+fn a_straight_spline_edge_of_an_import_has_a_direction() {
+    let line = "#35=LINE('',#34,#33);";
+    let spline = "#35=B_SPLINE_CURVE_WITH_KNOTS('',1,(#34,#9001),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,16.),.UNSPECIFIED.);\n\
+                  #9001=CARTESIAN_POINT('',(-10.,-8.,0.));";
+    let source = include_str!("data/bored-block.step");
+    assert!(source.contains(line));
+    let doc = bored_block(&source.replace(line, spline));
+    let (kernel, body) = (doc.kernel(), doc.display_body().unwrap());
+    let edges = kernel.topology(body).unwrap().edges;
+    let along = |x: f64| edges.iter().find(|e| e.midpoint.distance(Vec3::new(x, 0.0, 0.0)) < 1e-3).unwrap();
+    assert_ne!(along(-10.0).curve, soliddraft_kernel_api::CurveKind::Line);
+    let pair = [along(-10.0).id, along(10.0).id].map(PairEndpoint::Edge);
+    let read = |quantity| kernel.measure_pair(body, pair[0], pair[1], quantity).unwrap();
+    assert!(read(PairQuantity::DirectionAngle).value < 1e-9);
+    let gap = read(PairQuantity::MinimumDistance);
+    assert!((gap.value - 20.0).abs() < 1e-9 && gap.hi - gap.lo < 0.02, "{gap:?}");
+    // It has a middle like any straight edge.
+    let middle = kernel.edge_midpoint(body, along(-10.0).id).unwrap().coordinates.map(|c| c.value);
+    assert!(Vec3::from(middle).distance(Vec3::new(-10.0, 0.0, 0.0)) < 1e-9, "{middle:?}");
 }
 
 /// A hole an imported part cannot take says its own reason. Moving a blind hole never helps, so

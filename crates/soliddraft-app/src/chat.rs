@@ -184,6 +184,12 @@ impl ToolHost for AssistantTools<'_> {
                 Err(e) => ToolOutput::error(e),
             };
         }
+        // So are the parts compared where they stand.
+        if let Some(check) = crate::interference::tools::wanted(name, &input) {
+            let started =
+                check.and_then(|check| crate::interference::beside::start(self.state, Asker::Assistant, check));
+            return started.map_or_else(ToolOutput::error, |()| ToolOutput::later());
+        }
         // A conversion runs beside the window, where the user can stop it.
         if let Some(started) = crate::part_ops::tools::start_for_assistant(self.state, name, &input, caller) {
             return match started {
@@ -261,11 +267,13 @@ impl ToolHost for AssistantTools<'_> {
         crate::script::job::poll(self.state);
         crate::to_solid::poll(self.state);
         crate::interference::motion::poll(self.state);
+        crate::interference::poll(self.state);
         crate::assembly_files::blender::poll(self.state);
         let assembly = &mut self.state.assembly;
         let made = self.state.script.answer.take().or_else(|| assembly.solids.answer.take());
         let made = made.or_else(|| assembly.blender.answer.take());
-        made.or_else(|| assembly.clashes.take(Asker::Assistant))
+        let made = made.or_else(|| assembly.clashes.take(Asker::Assistant));
+        made.or_else(|| assembly.checks.take(Asker::Assistant))
     }
 }
 
@@ -482,6 +490,7 @@ impl AppState {
             crate::script::job::stop_for_assistant(self);
             crate::to_solid::stop_for_assistant(self);
             crate::interference::motion::stop(self, Asker::Assistant);
+            crate::interference::beside::stop(self, Asker::Assistant);
             crate::assembly_files::blender::stop_for_assistant(self);
             self.chat.end_stream();
             self.chat.messages.push(ChatMessage::new(Role::System, "Stopped."));

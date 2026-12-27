@@ -161,7 +161,7 @@ fn parts_apart_are_clear_on_their_pinned_revisions() {
     let mut rig = rig("apart", 10.0);
     let before = rig.doc.assembly().clone();
     let report = rig.check(None);
-    assert_eq!((report.kind, report.tier), ("interference", "exact_and_certified_mesh"));
+    assert_eq!((&*report.kind, &*report.tier), ("interference", "exact_and_certified_mesh"));
     assert_eq!((report.pairs, report.clear, report.interferes, report.touching_or_undecided), (1, 1, 0, 0));
     assert!(report.results.is_empty() && report.complete && report.skipped.is_empty());
     assert_eq!(report.parts.len(), 2);
@@ -193,7 +193,7 @@ fn an_exact_coincident_mate_is_exact_touching() {
     // underside [-7, 13] x [2, 12].
     assert!((-7.0..=13.0).contains(&contact.point[0]) && (2.0..=12.0).contains(&contact.point[1]));
     assert_eq!((r.distance.lo, r.distance.hi), (0.0, Some(0.0)));
-    assert!(r.why.contains("exact solids touch"), "{}", r.why);
+    assert!(r.why.ends_with(" touch and do not overlap."), "{}", r.why);
     assert_eq!(r.overlap_mm3.unwrap().hi, 0.0);
     assert!(!r.contact_faces.as_ref().unwrap().a.is_empty());
     assert!(r.exact_refused.is_empty());

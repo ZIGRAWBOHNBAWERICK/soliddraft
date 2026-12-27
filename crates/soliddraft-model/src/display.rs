@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 
 use soliddraft_document::hash::canonical_json;
 use soliddraft_document::manifest::Package;
-use soliddraft_kernel_api::{EdgeId, FaceId, KernelResult};
+use soliddraft_kernel_api::{BodyId, EdgeId, FaceId, KernelResult};
 use soliddraft_tessellation::mesh::display_mesh;
 use soliddraft_tessellation::{DisplayMesh, Level, Levels, Quality};
 
@@ -49,6 +49,17 @@ pub struct DisplayData {
     pub made_by: String,
 }
 
+/// A display mesh that knows what it draws.
+#[derive(Clone, Debug, Default)]
+pub struct Drawn {
+    /// The mesh, as [`Document::display_data`] makes it.
+    pub mesh: DisplayMesh,
+    /// The body and face each of its faces draws.
+    pub faces: Vec<(BodyId, FaceId)>,
+    /// The body and edge each of its lines draws.
+    pub edges: Vec<(BodyId, EdgeId)>,
+}
+
 impl Document {
     /// The part's persistent name for a face of its body: its face reference as
     /// canonical JSON, or empty when the model cannot name it.
@@ -60,6 +71,20 @@ impl Document {
     /// faces named by persistent reference and edges sampled along their curves. `None`
     /// without a body.
     pub fn display_data(&self, quality: &Quality, levels: &[Level]) -> Option<KernelResult<Vec<DisplayData>>> {
+        let named = |(level, drawn, made_by): (Level, Drawn, String)| DisplayData { level, mesh: drawn.mesh, made_by };
+        Some(self.draw(quality, levels)?.map(|levels| levels.into_iter().map(named).collect()))
+    }
+
+    /// The display mesh at `level` of `quality` with the body and face or edge behind each of
+    /// its faces and lines. The same part is always drawn the same, to the bit, so a face
+    /// drawn earlier or read from a file is known here by its own triangles.
+    pub fn drawn(&self, quality: &Quality, level: Level) -> Option<KernelResult<Drawn>> {
+        let first = |levels: Vec<(Level, Drawn, String)>| levels.into_iter().next().map(|(_, drawn, _)| drawn);
+        Some(self.draw(quality, &[level])?.map(|levels| first(levels).unwrap_or_default()))
+    }
+
+    /// Draws every live body at `levels`, with what made each.
+    fn draw(&self, quality: &Quality, levels: &[Level]) -> Option<KernelResult<Vec<(Level, Drawn, String)>>> {
         let bodies = self.live_bodies();
         if bodies.is_empty() {
             return None;
@@ -77,15 +102,14 @@ impl Document {
             let styles = styled.then(|| self.appearance_table(self.active_configuration()));
             let mut out: Vec<_> = levels
                 .iter()
-                .map(|level| DisplayData {
-                    level: *level,
-                    mesh: DisplayMesh::default(),
-                    made_by: format!(
+                .map(|level| {
+                    let made_by = format!(
                         "{} {} {level} {} {geometry}",
                         backend.name,
                         backend.version,
                         all.key(*level).describe()
-                    ),
+                    );
+                    (*level, Drawn::default(), made_by)
                 })
                 .collect();
             for (_, body) in bodies {
@@ -100,17 +124,19 @@ impl Document {
                 let names = self.body_face_refs(&topology).into_iter().map(written_name);
                 let names: HashMap<FaceId, String> = topology.faces.iter().map(|face| face.id).zip(names).collect();
                 let meshes = self.kernel.preview_levels(body, &params)?;
-                for ((data, mesh), p) in out.iter_mut().zip(meshes).zip(&params) {
-                    let edges = self.kernel.preview_edges(body, p).unwrap_or_default();
+                for (((_, data, _), mesh), p) in out.iter_mut().zip(meshes).zip(&params) {
+                    let mut edges = self.kernel.preview_edges(body, p).unwrap_or_default();
+                    edges.retain(|e| !seams.contains(&e.edge));
+                    data.edges.extend(edges.iter().map(|e| (body, e.edge)));
                     let polylines = edges
                         .iter()
-                        .filter(|e| !seams.contains(&e.edge))
                         .map(|e| e.points.iter().map(|q| [q.x as f32, q.y as f32, q.z as f32]).collect())
                         .collect();
                     let mut faces = Vec::new();
                     let mut mesh = display_mesh(
                         &mesh,
                         |f| {
+                            data.faces.push((body, f));
                             if let Some(table) = &styles {
                                 let look = table.of(f);
                                 let c = look.base_color;
@@ -135,8 +161,11 @@ impl Document {
                     data.mesh.edges.extend(mesh.edges);
                 }
             }
-            for data in &mut out {
-                data.mesh = data.mesh.canonical();
+            for (_, data, _) in &mut out {
+                let (mesh, faces, edges) = data.mesh.canonical_order();
+                data.mesh = mesh;
+                data.faces = faces.into_iter().map(|i| data.faces[i]).collect();
+                data.edges = edges.into_iter().map(|i| data.edges[i]).collect();
             }
             Ok(out)
         })())

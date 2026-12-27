@@ -110,71 +110,92 @@ fn combined(row: &[(usize, f64)], top: &[(usize, f64)], factor: f64) -> Row {
 type Block = [[f64; MOTIONS]; MOTIONS];
 type Six = [f64; MOTIONS];
 const ZERO: Block = [[0.0; MOTIONS]; MOTIONS];
-/// An eliminated body, the inverse of its block, and its blocks to the bodies left.
-type Eliminated = (usize, Block, Vec<(usize, Block)>);
 
-/// Solves `(JᵀJ + damping I) x = -Jᵀr` for the rows `rows` of J with the residuals
-/// `residuals`. `None` when it cannot be solved.
-pub(super) fn normal_step(bodies: usize, rows: &[Row], residuals: &[f64], damping: f64) -> Option<Vec<f64>> {
-    let mut diagonal = vec![ZERO; bodies];
-    let mut right = vec![[0.0; MOTIONS]; bodies];
-    // The blocks between two bodies, kept both ways round.
-    let mut across: Vec<BTreeMap<usize, Block>> = vec![BTreeMap::new(); bodies];
-    for (row, r) in rows.iter().zip(residuals) {
-        for &(i, v) in row {
-            let (a, k) = (i / MOTIONS, i % MOTIONS);
-            right[a][k] -= v * r;
-            for &(j, w) in row {
-                let (b, l) = (j / MOTIONS, j % MOTIONS);
-                let block = if a == b { &mut diagonal[a] } else { across[a].entry(b).or_insert(ZERO) };
-                block[k][l] += v * w;
-            }
-        }
-    }
-    for block in &mut diagonal {
-        for (k, line) in block.iter_mut().enumerate() {
-            line[k] += damping;
-        }
-    }
-    let ties = (0..bodies).flat_map(|a| across[a].keys().map(move |b| vec![a, *b]).collect::<Vec<_>>());
-    let sequence = order(bodies, ties.collect::<Vec<_>>());
-    let mut eliminated: Vec<Eliminated> = Vec::with_capacity(bodies);
-    for body in sequence {
-        let inverse = inverted(&diagonal[body])?;
-        let around: Vec<(usize, Block)> = std::mem::take(&mut across[body]).into_iter().collect();
-        for (a, _) in &around {
-            across[*a].remove(&body);
-        }
-        for (a, to) in &around {
-            // The block from `a` to `body` is the transpose of the one kept here.
-            let through = product(&transposed(to), &inverse);
-            for k in 0..MOTIONS {
-                right[*a][k] -= (0..MOTIONS).map(|l| through[k][l] * right[body][l]).sum::<f64>();
-            }
-            for (b, onward) in &around {
-                let change = product(&through, onward);
-                let block = if a == b { &mut diagonal[*a] } else { across[*a].entry(*b).or_insert(ZERO) };
-                for (line, by) in block.iter_mut().zip(&change) {
-                    for (v, d) in line.iter_mut().zip(by) {
-                        *v -= d;
-                    }
+/// An eliminated body.
+struct Eliminated {
+    body: usize,
+    /// The inverse of its block.
+    inverse: Block,
+    /// The bodies left that it is tied to, its block to each, and what takes it off them.
+    around: Vec<(usize, Block, Block)>,
+}
+
+/// `JᵀJ + damping I` for the rows of J, broken down to solve for any right side.
+pub(super) struct Normal(Vec<Eliminated>);
+
+impl Normal {
+    /// `None` when it cannot be solved.
+    pub(super) fn new(bodies: usize, rows: &[Row], damping: f64) -> Option<Normal> {
+        let mut diagonal = vec![ZERO; bodies];
+        // The blocks between two bodies, kept both ways round.
+        let mut across: Vec<BTreeMap<usize, Block>> = vec![BTreeMap::new(); bodies];
+        for row in rows {
+            for &(i, v) in row {
+                let (a, k) = (i / MOTIONS, i % MOTIONS);
+                for &(j, w) in row {
+                    let (b, l) = (j / MOTIONS, j % MOTIONS);
+                    let block = if a == b { &mut diagonal[a] } else { across[a].entry(b).or_insert(ZERO) };
+                    block[k][l] += v * w;
                 }
             }
         }
-        eliminated.push((body, inverse, around));
-    }
-    let mut x: Vec<Six> = vec![[0.0; MOTIONS]; bodies];
-    for (body, inverse, around) in eliminated.into_iter().rev() {
-        let mut rest = right[body];
-        for (other, block) in &around {
-            for (k, v) in rest.iter_mut().enumerate() {
-                *v -= (0..MOTIONS).map(|l| block[k][l] * x[*other][l]).sum::<f64>();
+        for block in &mut diagonal {
+            for (k, line) in block.iter_mut().enumerate() {
+                line[k] += damping;
             }
         }
-        x[body] = std::array::from_fn(|k| (0..MOTIONS).map(|l| inverse[k][l] * rest[l]).sum());
+        let ties = (0..bodies).flat_map(|a| across[a].keys().map(move |b| vec![a, *b]).collect::<Vec<_>>());
+        let sequence = order(bodies, ties.collect::<Vec<_>>());
+        let mut eliminated: Vec<Eliminated> = Vec::with_capacity(bodies);
+        for body in sequence {
+            let inverse = inverted(&diagonal[body])?;
+            let tied: Vec<(usize, Block)> = std::mem::take(&mut across[body]).into_iter().collect();
+            for (a, _) in &tied {
+                across[*a].remove(&body);
+            }
+            let mut around = Vec::with_capacity(tied.len());
+            for (a, to) in &tied {
+                // The block from `a` to `body` is the transpose of the one kept here.
+                let through = product(&transposed(to), &inverse);
+                for (b, onward) in &tied {
+                    let change = product(&through, onward);
+                    let block = if a == b { &mut diagonal[*a] } else { across[*a].entry(*b).or_insert(ZERO) };
+                    for (line, by) in block.iter_mut().zip(&change) {
+                        for (v, d) in line.iter_mut().zip(by) {
+                            *v -= d;
+                        }
+                    }
+                }
+                around.push((*a, *to, through));
+            }
+            eliminated.push(Eliminated { body, inverse, around });
+        }
+        Some(Normal(eliminated))
     }
-    let x: Vec<f64> = x.into_iter().flatten().collect();
-    x.iter().all(|v| v.is_finite()).then_some(x)
+
+    /// What it takes to `right`. `None` when that is no number.
+    pub(super) fn solve(&self, right: &[f64]) -> Option<Vec<f64>> {
+        let mut right: Vec<Six> = right.as_chunks::<MOTIONS>().0.to_vec();
+        for Eliminated { body, around, .. } in &self.0 {
+            for (a, _, through) in around {
+                for k in 0..MOTIONS {
+                    right[*a][k] -= (0..MOTIONS).map(|l| through[k][l] * right[*body][l]).sum::<f64>();
+                }
+            }
+        }
+        let mut x: Vec<Six> = vec![[0.0; MOTIONS]; right.len()];
+        for Eliminated { body, inverse, around } in self.0.iter().rev() {
+            let mut rest = right[*body];
+            for (other, block, _) in around {
+                for (k, v) in rest.iter_mut().enumerate() {
+                    *v -= (0..MOTIONS).map(|l| block[k][l] * x[*other][l]).sum::<f64>();
+                }
+            }
+            x[*body] = std::array::from_fn(|k| (0..MOTIONS).map(|l| inverse[k][l] * rest[l]).sum());
+        }
+        let x: Vec<f64> = x.into_iter().flatten().collect();
+        x.iter().all(|v| v.is_finite()).then_some(x)
+    }
 }
 
 fn transposed(a: &Block) -> Block {
@@ -239,7 +260,13 @@ mod tests {
         twice.push(rows[7].clone());
         assert_eq!(rank(&twice, bodies, 1e-9), (bodies - 1) * MOTIONS);
         let residuals: Vec<f64> = (0..rows.len()).map(|i| ((i * 7) % 11) as f64 - 5.0).collect();
-        let x = normal_step(bodies, &rows, &residuals, 1e-3).unwrap();
+        let mut right = vec![0.0; bodies * MOTIONS];
+        for (row, r) in rows.iter().zip(&residuals) {
+            for (c, v) in row {
+                right[*c] -= v * r;
+            }
+        }
+        let x = Normal::new(bodies, &rows, 1e-3).unwrap().solve(&right).unwrap();
         // The gradient of |Jx + r|² + damping |x|² is zero.
         let mut gradient: Vec<f64> = x.iter().map(|v| v * 1e-3).collect();
         for (row, r) in rows.iter().zip(&residuals) {

@@ -163,6 +163,17 @@ pub(super) struct Node {
     pub count: u32,
 }
 
+/// What is known of the inside of a mesh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Inside {
+    /// It closes around material.
+    Known,
+    /// It is surfaces, which enclose nothing.
+    Nothing,
+    /// It stands for a solid and does not close, so what is inside cannot be told.
+    Unknown,
+}
+
 /// A placed solid: its certified mesh in the root's frame.
 pub(crate) struct Solid {
     tris: Vec<[DVec3; 3]>,
@@ -185,6 +196,8 @@ pub(crate) struct Solid {
     order: Vec<u32>,
     /// The first triangle of each connected piece of the mesh, in triangle order.
     pieces: Vec<u32>,
+    /// What is known of its inside.
+    pub inside: Inside,
 }
 
 /// What two solids' meshes say near each other.
@@ -220,6 +233,7 @@ impl Solid {
             rounding: ROUNDING * extent,
             nodes: Vec::new(),
             pieces: Vec::new(),
+            inside: Inside::Known,
         };
         solid.pieces = pieces(&solid.tris);
         if !solid.tris.is_empty() {
@@ -237,10 +251,16 @@ impl Solid {
         Solid { fine, coarsest, ..self }
     }
 
+    /// This mesh with what is known of its inside.
+    pub fn with_inside(self, inside: Inside) -> Solid {
+        Solid { inside, ..self }
+    }
+
     /// This solid placed by `at`.
     pub fn placed(&self, at: &crate::placement::Placement) -> Solid {
         let tris = self.tris.iter().map(|t| t.map(|p| at.apply(p))).collect();
-        Solid::new(tris, self.faces.clone(), self.chord).known_to(self.fine.clone())
+        let placed = Solid::new(tris, self.faces.clone(), self.chord).known_to(self.fine.clone());
+        Solid { inside: self.inside, ..placed }
     }
 
     /// How far triangle `i` may be from the face it stands for.
@@ -313,7 +333,7 @@ impl Solid {
     }
 
     /// The widest distance enclosure this mesh's queries keep without exact arithmetic.
-    fn tight(&self) -> f64 {
+    pub(super) fn tight(&self) -> f64 {
         TIGHT * self.rounding
     }
 
@@ -405,10 +425,13 @@ impl Solid {
     /// That number is how often the mesh's bodies hold the point, so where two bodies of a part
     /// share space it is inside, as it is in either alone. Each crossing is decided exactly. A ray through an edge or a corner, along a triangle's
     /// plane, or from a point on a triangle says nothing and the next direction is tried;
-    /// `None` when every direction did.
+    /// `None` when every direction did, and for any point near a mesh whose inside is unknown.
     pub fn contains(&self, p: DVec3) -> Option<bool> {
-        if self.nodes.is_empty() || !self.bounds.holds(p) {
+        if self.inside == Inside::Nothing || self.nodes.is_empty() || !self.bounds.holds(p) {
             return Some(false);
+        }
+        if self.inside == Inside::Unknown {
+            return None;
         }
         // Fixed directions with no simple ratio between their components, so that axis
         // aligned meshes never hold them in a plane of their edges.
@@ -492,7 +515,14 @@ pub(crate) fn near(a: &Solid, b: &Solid, cutoff: f64) -> Near {
     let tight = a.tight().min(b.tight());
     let mut best = f64::INFINITY;
     let mut stack = vec![(0u32, 0u32)];
+    let mut looked = 0_u32;
     while let Some((i, j)) = stack.pop() {
+        looked = looked.wrapping_add(1);
+        if looked.is_multiple_of(4096) && crate::timeline::interrupted() {
+            // Nobody waits for the answer: it is as if nothing were settled.
+            out.lower = 0.0;
+            break;
+        }
         let (na, nb) = (&a.nodes[i as usize], &b.nodes[j as usize]);
         // A lower bound on every pair below: past `best`, none can be nearest or lower
         // the least lower bound, which is at most `best`.
@@ -542,7 +572,13 @@ pub(crate) fn apart(a: &Solid, b: &Solid, reach: f64) -> bool {
     }
     let tight = a.tight().min(b.tight());
     let mut stack = vec![(0u32, 0u32)];
+    let mut looked = 0_u32;
     while let Some((i, j)) = stack.pop() {
+        looked = looked.wrapping_add(1);
+        if looked.is_multiple_of(4096) && crate::timeline::interrupted() {
+            // Nobody waits for the answer: it is as if nothing were settled.
+            return false;
+        }
         let (na, nb) = (&a.nodes[i as usize], &b.nodes[j as usize]);
         if na.bounds.distance(&nb.bounds) > reach {
             continue;
@@ -709,7 +745,7 @@ pub(crate) fn closed_solids(tris: &[[DVec3; 3]], faces: impl Iterator<Item = std
 /// The edges of a set of triangles that only one of them has: the boundary of the
 /// region they cover. Shared vertices are placed by the same arithmetic, so they match
 /// bit for bit.
-fn boundary(tris: &[[DVec3; 3]]) -> Vec<[DVec3; 2]> {
+pub(super) fn boundary(tris: &[[DVec3; 3]]) -> Vec<[DVec3; 2]> {
     use std::collections::BTreeMap;
     /// An edge by its ends' bits, lower end first.
     type EdgeKey = ([u64; 3], [u64; 3]);

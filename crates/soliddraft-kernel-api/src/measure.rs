@@ -13,13 +13,13 @@ pub enum Certainty {
     Exact,
     /// A nonzero enclosure, rounded outward at the interface.
     Bounded,
-    /// An estimate on a body built within a stated tolerance. No bound is claimed:
-    /// `lo` and `hi` equal `value`.
+    /// An estimate. No bound is claimed: `lo` and `hi` hold the expected error of a pair's
+    /// distance, and equal `value` where none is known.
     Approximate,
 }
 
-/// A measured quantity. Bounded endpoints enclose the kernel's rational interval; an
-/// approximate one claims no bound.
+/// A measured quantity. Bounded endpoints enclose the true value; an approximate one claims
+/// no bound.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Measurement {
     /// Nearest double of the enclosure midpoint.

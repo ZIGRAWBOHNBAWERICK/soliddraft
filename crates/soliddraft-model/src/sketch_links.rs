@@ -244,7 +244,7 @@ impl Document {
             return Ok(vec![project_point(at, &plane)]);
         }
         let names = self.name_map();
-        let view = View { topology: &topology };
+        let view = View::new(&topology);
         let curves = match source {
             LinkSource::Corner(_) => unreachable!("a corner is a point"),
             LinkSource::Edge(r) => {

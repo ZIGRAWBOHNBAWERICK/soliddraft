@@ -74,7 +74,7 @@ fn has_row(h: &App<'_>, name: &str) -> bool {
 fn label(h: &App<'_>, path: &str) -> String {
     let s = session(h);
     let row = s.doc.table().find(&path.parse().unwrap()).unwrap_or_else(|| panic!("no occurrence {path}"));
-    s.doc.label(row)
+    s.doc.tree_label(row)
 }
 
 #[test]
@@ -121,7 +121,7 @@ fn imported_scenes_open_named_and_upright_in_the_window() {
     let cabinet = table.find(&"2/2/2".parse().unwrap()).expect("the cabinet");
     let b = table.bounds(cabinet);
     assert!((b.min.z).abs() < 0.01 && (b.max.z - 850.0).abs() < 0.01, "{b:?}");
-    assert_eq!(s.doc.label(cabinet), "cabinet");
+    assert_eq!(s.doc.tree_label(cabinet), "cabinet");
     snapshot(&mut h, "1-washer-glb");
 
     // The SimReady box from binary USD.

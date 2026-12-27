@@ -7,6 +7,8 @@
 //! (`M6x1-6H` in a hole, `M8x1.25-6g` on a shaft), and a STEP file carries the designation
 //! on the cylinder's diameter.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 use soliddraft_kernel_api::{
     BodyId, CurveKind, EdgeId, EnclosedSupport, ExactSupport, FaceId, HoleDepth, HoleHead, HolePart, SupportEntity,
@@ -476,7 +478,7 @@ impl Document {
     }
 
     /// The part's bodies with their faces: the one body, or each of several.
-    fn body_views(&self) -> Vec<(BodyId, Topology)> {
+    fn body_views(&self) -> Vec<(BodyId, Arc<Topology>)> {
         self.live_bodies().into_iter().filter_map(|(_, body)| Some((body, self.view_of(body).ok()?))).collect()
     }
 
@@ -487,15 +489,15 @@ impl Document {
         placement: usize,
         entry: Vec3,
         direction: Vec3,
-        bodies: &[(BodyId, Topology)],
+        bodies: &[(BodyId, Arc<Topology>)],
         names: &reference::NameMap,
     ) -> Option<Drilled> {
         let wall = self.hole_wall(feature, placement);
         let (body, topology, faces) = bodies.iter().find_map(|(body, topology)| {
-            let faces = reference::resolve_faces(&wall, &View { topology }, names).ok()?;
+            let faces = reference::resolve_faces(&wall, &View::new(topology), names).ok()?;
             (!faces.is_empty()).then_some((*body, topology, faces))
         })?;
-        let view = View { topology };
+        let view = View::new(topology);
         // Where the hole starts now: the top of what is left of its near stages, its head
         // and its wall.
         let stack = match &feature.kind {
@@ -557,7 +559,7 @@ impl Document {
             .map_or_else(Vec::new, |body| self.hole_extents_on(id, &[body]))
     }
 
-    fn hole_extents_on(&self, id: FeatureId, bodies: &[(BodyId, Topology)]) -> Vec<Option<HoleExtent>> {
+    fn hole_extents_on(&self, id: FeatureId, bodies: &[(BodyId, Arc<Topology>)]) -> Vec<Option<HoleExtent>> {
         let Some(feature) = self.feature(id) else { return Vec::new() };
         let FeatureKind::Hole(hole) = &feature.kind else { return Vec::new() };
         let Some((entries, direction)) = self.hole_axes(feature, hole) else { return Vec::new() };
@@ -653,17 +655,17 @@ impl Document {
         &self,
         feature: &Feature,
         marked: &ShaftThread,
-        bodies: &[(BodyId, Topology)],
+        bodies: &[(BodyId, Arc<Topology>)],
         names: &NameMap,
     ) -> Option<ThreadedWall> {
         // The edge is where the feature found it. A later one may have taken it away.
         let (_, before) = self.bodies_before(feature.id).into_iter().find(|(key, _)| *key == feature.body)?;
         let topology = self.view_of(before).ok()?;
-        let edge = reference::resolve_edge(&marked.edge, &View { topology: &topology }, names).ok()?;
+        let edge = reference::resolve_edge(&marked.edge, &View::new(&topology), names).ok()?;
         let shaft = self.shaft_at(before, &topology, edge).ok()?;
         let wall = marked.wall()?;
         let (body, topology, faces) = bodies.iter().find_map(|(body, topology)| {
-            let faces = reference::resolve_faces(wall, &View { topology }, names).ok()?;
+            let faces = reference::resolve_faces(wall, &View::new(topology), names).ok()?;
             (!faces.is_empty()).then_some((*body, topology, faces))
         })?;
         // A collar or a groove leaves pieces of the same wall beyond it and behind the edge.
@@ -699,7 +701,7 @@ impl Document {
     pub fn shaft_beside(&self, edge: &EdgeRef) -> Option<(f64, f64)> {
         let names = self.name_map();
         self.body_views().into_iter().find_map(|(body, topology)| {
-            let edge = reference::resolve_edge(edge, &View { topology: &topology }, &names).ok()?;
+            let edge = reference::resolve_edge(edge, &View::new(&topology), &names).ok()?;
             let shaft = self.shaft_at(body, &topology, edge).ok()?;
             Some((shaft.radius * 2.0, shaft.length))
         })
@@ -753,10 +755,11 @@ impl Document {
             Ok(topology) => topology,
             Err(error) => return Built::failed(current, error.to_string()),
         };
-        let edge = match reference::resolve_edge(&marked.edge, &View { topology: &topology }, &self.name_map()) {
+        let view = View::new(&topology);
+        let edge = match reference::resolve_edge(&marked.edge, &view, &self.name_map()) {
             Ok(edge) => edge,
             Err(lost) => {
-                let repair = lost.into_repair(ReferenceSlot::Edge { index: 0 });
+                let repair = lost.into_repair(ReferenceSlot::Edge { index: 0 }, &view);
                 return Built::pass(FeatureStatus::RepairNeeded(vec![repair]), current);
             }
         };

@@ -6,6 +6,7 @@
 //! browser on its kernel worker, one shape at a time; nothing in the assembly changes until all
 //! are made. A tool call does the same work before it answers.
 
+use crate::windows::Place;
 use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
@@ -154,7 +155,8 @@ pub(crate) fn panel(ui: &mut egui::Ui, state: &mut AppState) {
             solids.found = Some((revision, find(session, &solids.paths)));
         }
         for path in &solids.paths {
-            let name = session.doc.table().find(path).map_or_else(|| path.to_string(), |row| session.doc.label(row));
+            let name =
+                session.doc.table().find(path).map_or_else(|| path.to_string(), |row| session.doc.listed_label(row));
             ui.label(name);
         }
         ui.add_space(4.0);
@@ -431,7 +433,7 @@ fn progress(ctx: &egui::Context, state: &mut AppState) {
         let words = crate::step_assembly::progress(job.next, total, look.map_or("", |look| look.name.as_str()));
         let mut open = true;
         let mut cancel = false;
-        egui::Window::new("Converting to solid").collapsible(false).open(&mut open).show(ctx, |ui| {
+        egui::Window::new("Converting to solid").collapsible(false).in_middle(ctx).open(&mut open).show(ctx, |ui| {
             ui.label(words);
             let button = ui.button("Cancel");
             #[cfg(target_arch = "wasm32")]
@@ -520,7 +522,7 @@ fn report(ctx: &egui::Context, state: &mut AppState) {
     let Some(outcome) = &state.assembly.solids.result else { return };
     let mut open = true;
     let mut close = false;
-    egui::Window::new("Converted to solid").collapsible(false).open(&mut open).show(ctx, |ui| {
+    egui::Window::new("Converted to solid").collapsible(false).in_middle(ctx).open(&mut open).show(ctx, |ui| {
         ui.set_max_width(460.0);
         egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
             // Parts of one shape differ in name only, so what came out is said once.
@@ -677,7 +679,7 @@ mod tests {
         let session = state.assembly.session.as_ref().unwrap();
         let table = session.doc.table();
         let mut rows = (1..table.len() as u32).map(soliddraft_assembly::OccurrenceIndex);
-        let ring = table.path(rows.find(|row| session.doc.label(*row) == "ring").unwrap());
+        let ring = table.path(rows.find(|row| session.doc.tree_label(*row) == "ring").unwrap());
         let input = serde_json::json!({ "action": "to_solid", "paths": [ring.to_string()] });
         let caller = soliddraft_assistant::Caller::Assistant { prompt: "p".into(), model: "m".into() };
         let card = propose(&mut state, "assembly_parts", &input, &caller).unwrap().unwrap();

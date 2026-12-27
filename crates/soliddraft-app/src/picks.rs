@@ -47,6 +47,7 @@ fn release(state: &mut AppState) {
         s.release_face();
     }
     assembly.mate.release_picks();
+    assembly.screws.release_picks();
     if let Some(session) = assembly.session.as_mut() {
         assembly.part_ops.release_picks(session);
         assembly.cuts.release_picks(&mut session.doc);

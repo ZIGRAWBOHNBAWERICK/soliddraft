@@ -1,0 +1,6 @@
+[[areas]]
+name = "app.windows"
+owner = "core"
+crate = "soliddraft-app"
+paths = ["crates/soliddraft-app/src/windows.rs"]
+module = ["windows"]

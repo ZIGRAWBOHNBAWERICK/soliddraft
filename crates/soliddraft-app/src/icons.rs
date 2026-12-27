@@ -127,6 +127,8 @@ pub enum Icon {
     SnapHook,
     /// A hexagon with its bore, for Standard part.
     StandardPart,
+    /// A screw above the hole it goes in, for Screws.
+    Screws,
     /// A label laid round a rod, for Wrap.
     Wrap,
     /// A closed boundary with a patch spanning it, for Fill.
@@ -815,6 +817,12 @@ fn paint_drawn(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
             // A hexagon nut face on.
             g.closed(p, &[(5.0, 2.8), (11.0, 2.8), (14.0, 8.0), (11.0, 13.2), (5.0, 13.2), (2.0, 8.0)]);
             g.circle(p, 8.0, 8.0, 2.8);
+        }
+        Icon::Screws => {
+            g.closed(p, &[(4.5, 1.5), (11.5, 1.5), (11.5, 4.5), (4.5, 4.5)]);
+            g.line(p, &[(6.5, 4.5), (6.5, 10.5), (9.5, 10.5), (9.5, 4.5)]);
+            g.line(p, &[(1.5, 8.0), (4.5, 8.0), (4.5, 14.0), (1.5, 14.0)]);
+            g.line(p, &[(14.5, 8.0), (11.5, 8.0), (11.5, 14.0), (14.5, 14.0)]);
         }
         Icon::Thread => {
             // A shaft on end, with the turns of its thread across it.

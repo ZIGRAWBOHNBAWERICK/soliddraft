@@ -358,6 +358,17 @@ impl Document {
     }
 
     fn recipe(&self) -> Recipe {
+        let mut recipe = self.content();
+        if recipe.format != HIDDEN_EDGES_FORMAT && recipe.names_plastic() {
+            recipe.format = PLASTIC_FORMAT.into();
+        }
+        recipe
+    }
+
+    /// The recipe with a format that leaves out whether it names anything of the plastic part
+    /// tools. To tell that takes writing all of it out once more, and a hash does not count the
+    /// format.
+    fn content(&self) -> Recipe {
         let cut_faces_named =
             self.stored_face_refs().iter().any(|(_, r)| r.generator == crate::reference::Generator::Cut);
         let unsaid_edits = self.unsaid();
@@ -402,7 +413,7 @@ impl Document {
         } else {
             FORMAT
         };
-        let mut recipe = Recipe {
+        Recipe {
             format: format.into(),
             name: self.name.clone(),
             units: Units::Mm,
@@ -423,11 +434,7 @@ impl Document {
             opposite_of: self.opposite_of.clone(),
             script: self.filed_script(),
             unsaid_edits,
-        };
-        if recipe.format != HIDDEN_EDGES_FORMAT && recipe.names_plastic() {
-            recipe.format = PLASTIC_FORMAT.into();
         }
-        recipe
     }
 
     /// The part's `part.json`: features, parameters and references, no kernel state.
@@ -440,10 +447,15 @@ impl Document {
         serde_json::to_value(self.recipe()).expect("a recipe always serialises")
     }
 
+    /// The truth to hash, whose format may be another than [`Self::truth`] gives.
+    pub(crate) fn hashed_truth(&self) -> Value {
+        serde_json::to_value(self.content()).expect("a recipe always serialises")
+    }
+
     /// The part's revision: BLAKE3 over its canonical truth, unsaved edits included.
     /// Equal while nothing about the part changed; a drawing or assembly pins it.
     pub fn semantic_hash(&self) -> ContentHash {
-        as_stated(revision_hash(self.truth()), &self.stated_revision)
+        as_stated(revision_hash(self.hashed_truth()), &self.stated_revision)
     }
 
     /// The hash of what decides the part's shape: the truth without the part's and
@@ -452,7 +464,7 @@ impl Document {
     /// and the unused feature-id counter. Renaming a feature changes
     /// the semantic hash and not this one.
     pub fn geometry_hash(&self) -> ContentHash {
-        shape_hash(&self.truth())
+        shape_hash(self.hashed_truth())
     }
 
     /// The part's manifest as this version writes it.
@@ -532,7 +544,7 @@ impl Document {
             return Ok(());
         }
         for (_, body) in self.live_bodies() {
-            if self.kernel.topology(body).is_err() {
+            if self.kernel.shared_topology(body).is_err() {
                 let last = self.features.iter().rev().find(|f| self.body_after(f.id) == Some(body));
                 return Err(FileError::WouldNotOpen(format!(
                     "the body {} makes cannot be shown, so the part would open without it. Change or suppress that feature, then save",
@@ -682,7 +694,7 @@ impl Document {
         if reads_files(&doc.features) {
             // The records of earlier parts counted in their revision. The part has not
             // changed, so what pins that revision still finds it.
-            let now = revision_hash(doc.truth());
+            let now = revision_hash(doc.hashed_truth());
             doc.stated_revision = (now != m.semantic_hash).then_some((now, m.semantic_hash));
         }
         if let Ok(Some(text)) = package.read_text(settings::ENTRY) {
@@ -887,7 +899,7 @@ impl Document {
         if reads_files(&doc.features)
             && doc.opposite_of.as_ref().is_some_and(|of| of.generated == unrecorded_hash(probe))
         {
-            let generated = unrecorded_hash(doc.truth());
+            let generated = unrecorded_hash(doc.hashed_truth());
             doc.opposite_of.iter_mut().for_each(|of| of.generated = generated.clone());
         }
         // Without edits it does not say, the script describes this part.
@@ -919,7 +931,7 @@ impl Shown {
     }
 
     fn of(doc: &Document) -> Shown {
-        let counts = |body| doc.kernel.topology(body).ok().map(|t| (t.faces.len(), t.edges.len()));
+        let counts = |body| doc.kernel.shared_topology(body).ok().map(|t| (t.faces.len(), t.edges.len()));
         Shown {
             built: Shown::built(doc, usize::MAX),
             bodies: doc.live_bodies().into_iter().map(|(key, body)| (key, counts(body))).collect(),
@@ -1256,7 +1268,7 @@ fn part_manifest(
     let mut m = Manifest::new(id, DocKind::Part, revision_hash(truth.clone()));
     m.kernel = Some(format!("{} {}", backend.name, backend.version));
     m.format = truth.get("format").and_then(Value::as_str).unwrap_or(FORMAT).to_owned();
-    m.geometry_hash = Some(shape_hash(truth));
+    m.geometry_hash = Some(shape_hash(truth.clone()));
     m.sections = vec![Section::required(PART)];
     if readings {
         m.sections.push(Section::required(READINGS));
@@ -1309,10 +1321,10 @@ fn has_extended_styles(materials: &PartMaterials) -> bool {
             .any(|material| !material.description.is_empty() || material.damping_ratio.is_some())
 }
 
-fn shape_hash(truth: &Value) -> ContentHash {
-    let mut truth = soliddraft_document::hash::without_format(truth);
+fn shape_hash(mut truth: Value) -> ContentHash {
     if let Value::Object(map) = &mut truth {
         for key in [
+            "format",
             "name",
             "datum_names",
             "material",

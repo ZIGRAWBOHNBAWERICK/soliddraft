@@ -104,9 +104,10 @@ pub struct SidePanes {
 }
 
 impl Default for SidePanes {
-    /// D1 Clear Bench default: Browser (`Tree`) + `History` stacked cleanly.
+    /// The Browser alone, as SolidWorks has one feature tree: History lists the same features
+    /// again, so it opens from the rail when its playback is wanted.
     fn default() -> Self {
-        Self { tree: true, history: true, values: false, props: false, pmi: false }
+        Self { tree: true, history: false, values: false, props: false, pmi: false }
     }
 }
 

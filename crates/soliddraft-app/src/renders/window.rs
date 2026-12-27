@@ -1,5 +1,6 @@
 //! The File menu's "Export picture or video" window.
 
+use crate::windows::Place;
 use soliddraft_video::Status;
 
 use super::{Format, Kind, Shot};
@@ -74,7 +75,7 @@ pub(super) fn dialog(ctx: &egui::Context, state: &mut AppState) {
     }
     let busy = super::exporting(state);
     let (mut open, mut export, mut closed) = (true, false, false);
-    egui::Window::new(TITLE).collapsible(false).resizable(false).open(&mut open).show(ctx, |ui| {
+    egui::Window::new(TITLE).collapsible(false).resizable(false).in_middle(ctx).open(&mut open).show(ctx, |ui| {
         crate::form_keys::form(ui, |ui, accept| {
             ui.set_max_width(380.0);
             ui.horizontal(|ui| {

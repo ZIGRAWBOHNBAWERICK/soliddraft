@@ -171,6 +171,21 @@ fn keeping(ui: &mut Ui, add: impl FnOnce(&mut Ui, &Typed) -> Response) -> Respon
     let now = (response.has_focus() || response.lost_focus()) && typing(ui.ctx());
     let kept = now || (typed.before && !response.gained_focus());
     ui.data_mut(|d| d.insert_temp(key, kept));
+    if response.has_focus() {
+        let (key, pass) = (id.with("focused"), ui.ctx().cumulative_pass_nr());
+        let last: Option<u64> = ui.data(|d| d.get_temp(key));
+        // Typing replaces the number, however the field came by the keyboard. egui does this for a
+        // click and the Tab key, not for a field the app gives it to.
+        if !now
+            && last.is_none_or(|last| last + 1 < pass)
+            && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id)
+        {
+            let all = egui::text::CCursor::new(typed.shown.borrow().chars().count());
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::default(), all)));
+            state.store(ui.ctx(), id);
+        }
+        ui.data_mut(|d| d.insert_temp(key, pass));
+    }
     response
 }
 

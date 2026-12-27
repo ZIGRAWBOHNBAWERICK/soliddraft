@@ -191,7 +191,7 @@ pub(crate) fn words(s: &AssemblySession, under: Under) -> String {
         Under::Edge { row, .. } => (row, "edge".into()),
         Under::Corner { row, .. } => (row, "corner".into()),
     };
-    format!("{} · {what}", s.doc.label(row))
+    format!("{} · {what}", s.doc.listed_label(row))
 }
 
 /// The faces to light for what is held and what is under the pointer.

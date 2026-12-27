@@ -45,6 +45,13 @@ fn harness() -> App<'static> {
         .build_eframe(|cc| SolidDraftApp::new(cc, soliddraft_app::startup::demo_document(), Automation::default()))
 }
 
+/// The app started again, which holds no part: New part keeps the one that was open in its tab.
+fn restarted() -> App<'static> {
+    let mut harness = harness();
+    harness.run_steps(6);
+    harness
+}
+
 fn save(harness: &mut App<'_>, name: &str) {
     let image = harness.render().expect("render");
     let path = out_dir().join(format!("{name}.png"));
@@ -171,7 +178,7 @@ fn drawing_opens_pinned_rebuilds_repairs_and_lists_locations() {
 
     // 3. Forget the part, open the drawing: it shows the pinned revision, loads its part
     //    and marks the newer version; nothing is rebuilt by itself.
-    push(&mut harness, AppAction::NewPart);
+    harness = restarted();
     push(&mut harness, AppAction::Open(Some(drawing_file.clone())));
     settle(&mut harness);
     assert!(harness.state().state.drawing.is_active());
@@ -215,7 +222,7 @@ fn drawing_opens_pinned_rebuilds_repairs_and_lists_locations() {
 
     // 5. Move the part away and put a different part under its name: the drawing opens
     //    with the repair dialog, listing the impostor as a candidate.
-    push(&mut harness, AppAction::NewPart);
+    harness = restarted();
     std::fs::rename(&part_file, elsewhere.join("bracket.dwprt")).unwrap();
     let mut other = soliddraft_app::startup::demo_document();
     soliddraft_app::file::save(&mut other, &part_file).unwrap();
@@ -271,7 +278,7 @@ fn drawing_opens_pinned_rebuilds_repairs_and_lists_locations() {
 
     // 8. Move the part again, outside the drawing's folder. The drawing opens with the
     //    dialog; a search folder added from it finds the part by id, and the dialog goes.
-    push(&mut harness, AppAction::NewPart);
+    harness = restarted();
     std::fs::rename(elsewhere.join("bracket.dwprt"), archive.join("bracket.dwprt")).unwrap();
     push(&mut harness, AppAction::Open(Some(drawing_file.clone())));
     settle(&mut harness);

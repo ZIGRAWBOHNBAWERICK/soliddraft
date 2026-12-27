@@ -6,6 +6,8 @@
 //! saved. [`Catalog::match_material`](crate::Catalog::match_material) says when a copy
 //! differs from its library, and updating it is the user's choice.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::{Deserialize, Serialize};
 
 use crate::appearance::{Appearance, AppearanceId};
@@ -31,12 +33,12 @@ impl Snapshots {
 
     /// The copy of a material.
     pub fn material(&self, id: &MaterialId) -> Option<&Material> {
-        self.materials.iter().find(|m| &m.id == id)
+        self.materials.binary_search_by(|m| m.id.cmp(id)).ok().map(|i| &self.materials[i])
     }
 
     /// The copy of an appearance.
     pub fn appearance(&self, id: &AppearanceId) -> Option<&Appearance> {
-        self.appearances.iter().find(|a| &a.id == id)
+        self.appearances.binary_search_by(|a| a.id.cmp(id)).ok().map(|i| &self.appearances[i])
     }
 
     /// Stores a copy of a material, replacing any copy with its id.
@@ -55,6 +57,13 @@ impl Snapshots {
         }
     }
 
+    /// Stores a copy of each appearance, the last of an id replacing any before it.
+    pub fn put_appearances<'a>(&mut self, appearances: impl IntoIterator<Item = &'a Appearance>) {
+        let last: BTreeMap<&AppearanceId, &Appearance> = appearances.into_iter().map(|a| (&a.id, a)).collect();
+        self.appearances.extend(last.into_values().cloned());
+        self.normalise();
+    }
+
     /// Drops the copies nothing uses any more. A kept material's default appearance is
     /// kept with it, since a part of that material with no appearance of its own shows
     /// it.
@@ -63,11 +72,11 @@ impl Snapshots {
         materials: impl IntoIterator<Item = &'a MaterialId>,
         appearances: impl IntoIterator<Item = &'a AppearanceId>,
     ) {
-        let materials: Vec<&MaterialId> = materials.into_iter().collect();
-        self.materials.retain(|m| materials.contains(&&m.id));
-        let mut keep: Vec<&AppearanceId> = appearances.into_iter().collect();
+        let materials: BTreeSet<&MaterialId> = materials.into_iter().collect();
+        self.materials.retain(|m| materials.contains(&m.id));
+        let mut keep: BTreeSet<&AppearanceId> = appearances.into_iter().collect();
         keep.extend(self.materials.iter().filter_map(|m| m.default_appearance.as_ref()));
-        self.appearances.retain(|a| keep.contains(&&a.id));
+        self.appearances.retain(|a| keep.contains(&a.id));
     }
 
     /// Sorts both lists by id and drops repeated ids, keeping the last copy: what a

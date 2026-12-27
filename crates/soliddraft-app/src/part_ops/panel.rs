@@ -323,7 +323,7 @@ pub(super) fn pick_face(state: &mut AppState, path: OccurrencePath, name: &str) 
         .assembly
         .session
         .as_ref()
-        .and_then(|s| s.doc.table().find(&path).map(|row| s.doc.label(row)))
+        .and_then(|s| s.doc.table().find(&path).map(|row| s.doc.listed_label(row)))
         .unwrap_or_else(|| path.to_string());
     match picked(name).and_then(|face| {
         let words = match &face {
@@ -388,7 +388,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             }
         };
         let name_of = |session: &AssemblySession, c: ComponentId| {
-            session.doc.table().find(&c.into()).map_or_else(|| c.to_string(), |row| session.doc.label(row))
+            session.doc.table().find(&c.into()).map_or_else(|| c.to_string(), |row| session.doc.listed_label(row))
         };
         for c in &chosen {
             ui.label(name_of(session, *c));
@@ -498,7 +498,7 @@ fn choice_row(
     inside: bool,
 ) {
     let path = session.doc.table().path(row);
-    let name = session.doc.label(row);
+    let name = session.doc.listed_label(row);
     let mut choice = draft.choice(&path, inside);
     let was = choice;
     ui.push_id(&path, |ui| {
@@ -604,7 +604,7 @@ fn follow_fields(ui: &mut egui::Ui, draft: &mut Draft, session: &mut AssemblySes
         .components()
         .into_iter()
         .filter(|r| !session.doc.table().flags(*r).has(Flags::ASSEMBLY))
-        .map(|r| (session.doc.table().step(r).component, session.doc.label(r)))
+        .map(|r| (session.doc.table().step(r).component, session.doc.listed_label(r)))
         .filter(|(c, _)| !chosen.contains(c))
         .collect();
     let name = |c: Option<ComponentId>| {

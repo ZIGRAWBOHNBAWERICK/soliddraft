@@ -465,6 +465,27 @@ pub(crate) fn parameter_on_drawn_edge(
     parameter_near(curve, model, Some(xf.frame.direction))
 }
 
+/// How near an edge a point lies on it, in millimetres.
+pub(crate) const ON_EDGE: f64 = 1e-3;
+
+/// A model point as a place on an edge, which then follows the edge: its position along it,
+/// and how far off it stands when it is not on it.
+pub(crate) fn place_by_edge(curve: &Curve3, at: Vec3) -> Attach {
+    let Some(mut t) = parameter_near(curve, at, None) else { return Attach::Point { at } };
+    // The parameter is read off a sampled curve: step it to the foot on the curve itself.
+    for _ in 0..4 {
+        let (lo, hi) = ((t - 1e-6).max(0.0), (t + 1e-6).min(1.0));
+        let along = (curve.point_at(hi) - curve.point_at(lo)) * (1.0 / (hi - lo));
+        let step = (at - curve.point_at(t)).dot(along) / along.dot(along);
+        if !step.is_finite() {
+            break;
+        }
+        t = (t + step).clamp(0.0, 1.0);
+    }
+    let off = at - curve.point_at(t);
+    if off.length() <= ON_EDGE { Attach::EdgeParameter { t } } else { Attach::Beside { t, off } }
+}
+
 pub(crate) fn parameter_near(curve: &Curve3, point: Vec3, direction: Option<Vec3>) -> Option<f64> {
     let flatten = |v: Vec3| direction.map_or(v, |n| v - n * v.dot(n));
     let samples = curve.sample_params(1e-4);

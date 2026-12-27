@@ -107,10 +107,10 @@ impl From<BTreeMap<Body, Placement>> for Went {
 fn squared(v: &[f64]) -> f64 {
     norm_squared(v)
 }
-fn times(rates: &[sparse::Row], way: &[f64]) -> Vec<f64> {
+pub(super) fn times(rates: &[sparse::Row], way: &[f64]) -> Vec<f64> {
     rates.iter().map(|row| row.iter().map(|(column, rate)| rate * way[*column]).sum()).collect()
 }
-fn plus(a: &[f64], b: &[f64], times: f64) -> Way {
+pub(super) fn plus(a: &[f64], b: &[f64], times: f64) -> Way {
     a.iter().zip(b).map(|(a, b)| a + b * times).collect()
 }
 

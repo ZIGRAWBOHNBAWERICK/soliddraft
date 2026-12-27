@@ -1,6 +1,8 @@
 //! Conversion of Catallax names, exact definitions and certified display data.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::Hash;
+use std::sync::OnceLock;
 
 use crate::AppBody;
 use catallax_recipe::{Origin, Role};
@@ -8,7 +10,7 @@ use catallax_shapes::{CurveKind as CatCurve, Surface, SurfaceKind as CatSurface}
 use catallax_topology::Sense;
 use soliddraft_kernel_api::*;
 
-use crate::identity::{FaceKey, Keys, NamedEdgeKey, VertexKey, same_surface};
+use crate::identity::{FaceKey, Keys, NamedEdgeKey, Told, VertexKey, same_surface};
 use crate::query_error;
 
 type CatFace = catallax_topology::FaceId;
@@ -32,13 +34,66 @@ pub(super) struct Ids {
     edge_names: BTreeMap<EdgeId, String>,
     edge_origins: BTreeMap<EdgeId, [soliddraft_kernel_api::Origin; 2]>,
     vertex_names: BTreeMap<VertexId, String>,
+    by_origin: Index<FaceId>,
+    by_edge_name: Index<EdgeId>,
+    by_vertex_name: Index<VertexId>,
+    by_face_origins: Index<CatFace>,
+}
+
+/// The entities of a body by something that tells them apart, listed the first time one is
+/// asked for: a body can have a hundred thousand, and each entity of the next body asks.
+struct Index<I>(OnceLock<(Vec<I>, Lookup)>);
+
+impl<I> Default for Index<I> {
+    fn default() -> Self {
+        Index(OnceLock::new())
+    }
+}
+
+impl<I: Copy> Index<I> {
+    /// Those of `items` that may have this key, in their order. The caller compares them.
+    fn find<'a, 'k, K, L, F>(&'a self, key: &K, items: F) -> impl Iterator<Item = I> + use<'a, 'k, I, K, L, F>
+    where
+        K: Hash + ?Sized + 'k,
+        L: Iterator<Item = (I, &'k K)>,
+        F: FnOnce() -> L,
+    {
+        let (ids, places) = self.0.get_or_init(|| {
+            let (ids, keys): (Vec<I>, Vec<&K>) = items().unzip();
+            let places = Lookup::new(keys.into_iter().enumerate().map(|(place, key)| (key, place)));
+            (ids, places)
+        });
+        places.places(key).map(|place| ids[place])
+    }
 }
 
 /// Each entity's exact identity key, by interface id.
 struct IdKeys {
-    faces: BTreeMap<FaceId, FaceKey>,
-    edges: BTreeMap<EdgeId, NamedEdgeKey>,
-    vertices: BTreeMap<VertexId, VertexKey>,
+    faces: Keyed<FaceId, FaceKey>,
+    edges: Keyed<EdgeId, NamedEdgeKey>,
+    vertices: Keyed<VertexId, VertexKey>,
+}
+
+/// Exact keys by id, and where the ones that may equal a key are.
+struct Keyed<I, K> {
+    keys: BTreeMap<I, K>,
+    places: Index<I>,
+}
+
+impl<I: Copy + Ord, K: Told> Keyed<I, K> {
+    fn new(keys: BTreeMap<I, K>) -> Self {
+        Keyed { keys, places: Index::default() }
+    }
+
+    /// The first entity with this exact key.
+    fn same(&self, key: &K) -> Option<I> {
+        let told: OnceLock<Vec<K::By>> = OnceLock::new();
+        let items = || {
+            let told = told.get_or_init(|| self.keys.values().map(Told::by).collect());
+            self.keys.keys().copied().zip(told)
+        };
+        self.places.find(&key.by(), items).find(|id| self.keys[id].same(key))
+    }
 }
 
 /// Gives each Catallax entity of a new body its interface id.
@@ -53,31 +108,28 @@ struct ByKey<'a> {
     keys: Keys,
     parents: Vec<&'a IdKeys>,
     next: &'a mut u64,
-    found: IdKeys,
+    found: (BTreeMap<FaceId, FaceKey>, BTreeMap<EdgeId, NamedEdgeKey>, BTreeMap<VertexId, VertexKey>),
 }
 
 impl Assign for ByKey<'_> {
     fn face(&mut self, face: CatFace) -> FaceId {
         let key = self.keys.faces.remove(&face).expect("every named face has a key");
-        let parents = self.parents.iter().map(|p| &p.faces).collect::<Vec<_>>();
-        let id = assign(&key, FaceKey::same, &parents, self.next, FaceId::from_raw);
-        self.found.faces.insert(id, key);
+        let id = assign(&key, self.parents.iter().map(|p| &p.faces), self.next, FaceId::from_raw);
+        self.found.0.insert(id, key);
         id
     }
 
     fn edge(&mut self, edge: CatEdge) -> EdgeId {
         let key = self.keys.edges.remove(&edge).expect("every named edge has a key");
-        let parents = self.parents.iter().map(|p| &p.edges).collect::<Vec<_>>();
-        let id = assign(&key, NamedEdgeKey::same, &parents, self.next, EdgeId::from_raw);
-        self.found.edges.insert(id, key);
+        let id = assign(&key, self.parents.iter().map(|p| &p.edges), self.next, EdgeId::from_raw);
+        self.found.1.insert(id, key);
         id
     }
 
     fn vertex(&mut self, vertex: CatVertex) -> VertexId {
         let key = self.keys.vertices.remove(&vertex).expect("every named vertex has a key");
-        let parents = self.parents.iter().map(|p| &p.vertices).collect::<Vec<_>>();
-        let id = assign(&key, VertexKey::same, &parents, self.next, VertexId::from_raw);
-        self.found.vertices.insert(id, key);
+        let id = assign(&key, self.parents.iter().map(|p| &p.vertices), self.next, VertexId::from_raw);
+        self.found.2.insert(id, key);
         id
     }
 }
@@ -125,14 +177,13 @@ impl Assign for Handed<'_> {
     }
 }
 
-fn assign<I: Copy + Ord, K>(
+fn assign<'a, I: Copy + Ord + 'a, K: Told + 'a>(
     key: &K,
-    same: impl Fn(&K, &K) -> bool,
-    parents: &[&BTreeMap<I, K>],
+    mut parents: impl Iterator<Item = &'a Keyed<I, K>>,
     next: &mut u64,
     wrap: impl Fn(u64) -> I,
 ) -> I {
-    if let Some(id) = parents.iter().flat_map(|p| p.iter()).find_map(|(id, value)| same(value, key).then_some(*id)) {
+    if let Some(id) = parents.find_map(|parent| parent.same(key)) {
         return id;
     }
     *next += 1;
@@ -171,10 +222,12 @@ impl Ids {
             keys: Keys::new(app),
             parents: parents.iter().map(|p| p.keys()).collect(),
             next,
-            found: IdKeys { faces: BTreeMap::new(), edges: BTreeMap::new(), vertices: BTreeMap::new() },
+            found: (BTreeMap::new(), BTreeMap::new(), BTreeMap::new()),
         };
         let ids = Self::assigned(app, parents, tags, selected_edges, &mut by_key, None);
-        let _ = ids.keys.set(by_key.found);
+        let (faces, edges, vertices) = by_key.found;
+        let keys = IdKeys { faces: Keyed::new(faces), edges: Keyed::new(edges), vertices: Keyed::new(vertices) };
+        let _ = ids.keys.set(keys);
         ids
     }
 
@@ -210,6 +263,10 @@ impl Ids {
             edge_names: BTreeMap::new(),
             edge_origins: BTreeMap::new(),
             vertex_names: BTreeMap::new(),
+            by_origin: Index::default(),
+            by_edge_name: Index::default(),
+            by_vertex_name: Index::default(),
+            by_face_origins: Index::default(),
         };
         for face in app.names.faces.keys() {
             let origins = app.names.faces[face].clone();
@@ -256,6 +313,7 @@ impl Ids {
     /// Gives an imported body's faces the keys `keys` maps theirs to. Later features read
     /// the names of the faces they keep from here, so they carry the new keys too.
     pub fn rename_imported(&mut self, keys: &BTreeMap<String, String>) {
+        self.by_face_origins = Index::default();
         let origins = self.face_origins.values_mut().flatten();
         let origins = origins.chain(self.named.values_mut());
         for origin in origins.chain(self.edge_origins.values_mut().flatten()) {
@@ -267,27 +325,40 @@ impl Ids {
         }
     }
 
+    /// The faces that carry a Catallax origin, in the order of their ids.
+    fn faces_from<'a>(&'a self, origin: &'a Origin) -> impl Iterator<Item = FaceId> + 'a {
+        let items = || self.origins.iter().flat_map(|(id, origins)| origins.iter().map(|origin| (*id, origin)));
+        self.by_origin.find(origin, items).filter(move |id| self.origins[id].contains(origin))
+    }
+
+    /// The faces with exactly these origins, in the order of their handles.
+    pub fn faces_with<'a>(
+        &'a self,
+        origins: &'a [soliddraft_kernel_api::Origin],
+    ) -> impl Iterator<Item = CatFace> + 'a {
+        let items = || self.faces.iter().map(|(face, id)| (*face, self.face_origins[id].as_slice()));
+        self.by_face_origins.find(origins, items).filter(move |face| self.face_origins[&self.faces[face]] == origins)
+    }
+
+    /// The edges with this name, in the order of their ids.
+    fn edges_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = EdgeId> + 'a {
+        let items = || self.edge_names.iter().map(|(id, name)| (*id, name.as_str()));
+        self.by_edge_name.find(name, items).filter(move |id| self.edge_names[id] == *name)
+    }
+
     /// The exact identity keys, computed from the body the first time they are needed.
     fn keys(&self) -> &IdKeys {
         self.keys.get_or_init(|| {
             let app = self.source.as_ref().expect("ids without keys keep their body");
             let mut keys = Keys::new(app);
+            let faces = self.faces.iter().map(|(cat, id)| (*id, keys.faces.remove(cat).expect("a key per face")));
+            let edges = self.edges.iter().map(|(cat, id)| (*id, keys.edges.remove(cat).expect("a key per edge")));
+            let vertices =
+                self.vertices.iter().map(|(cat, id)| (*id, keys.vertices.remove(cat).expect("a key per vertex")));
             IdKeys {
-                faces: self
-                    .faces
-                    .iter()
-                    .map(|(cat, id)| (*id, keys.faces.remove(cat).expect("a key per face")))
-                    .collect(),
-                edges: self
-                    .edges
-                    .iter()
-                    .map(|(cat, id)| (*id, keys.edges.remove(cat).expect("a key per edge")))
-                    .collect(),
-                vertices: self
-                    .vertices
-                    .iter()
-                    .map(|(cat, id)| (*id, keys.vertices.remove(cat).expect("a key per vertex")))
-                    .collect(),
+                faces: Keyed::new(faces.collect()),
+                edges: Keyed::new(edges.collect()),
+                vertices: Keyed::new(vertices.collect()),
             }
         })
     }
@@ -297,34 +368,28 @@ impl Ids {
         // the face it tilts. Elsewhere a new support means a new face.
         let tilts = op == OpKind::Draft;
         let keys = self.keys();
-        let faces = changes(
-            self.faces.values().copied(),
-            parents.iter().flat_map(|p| p.faces.values().copied()),
-            |old, new| {
-                parents.iter().any(|p| {
-                    p.origins.get(&old).is_some_and(|os| self.origins[&new].iter().any(|o| os.contains(o)))
-                        && (tilts
-                            || p.keys()
-                                .faces
-                                .get(&old)
-                                .is_some_and(|k| same_surface(&k.support, &keys.faces[&new].support)))
-                })
-            },
-        );
-        let edges = changes(
-            self.edges.values().copied(),
-            parents.iter().flat_map(|p| p.edges.values().copied()),
-            |old, new| {
-                self.edge_names
-                    .get(&new)
-                    .is_some_and(|name| parents.iter().any(|p| p.edge_names.get(&old) == Some(name)))
-            },
-        );
-        let vertices = changes(
-            self.vertices.values().copied(),
-            parents.iter().flat_map(|p| p.vertices.values().copied()),
-            |_, _| false,
-        );
+        let faces =
+            changes(self.faces.values().copied(), parents.iter().flat_map(|p| p.faces.values().copied()), |old| {
+                let mut from = Vec::new();
+                for p in parents {
+                    let Some(origins) = p.origins.get(&old) else { continue };
+                    let kept = |new: &FaceId| {
+                        let key = p.keys().faces.keys.get(&old);
+                        tilts || key.is_some_and(|k| same_surface(&k.support, &keys.faces.keys[new].support))
+                    };
+                    from.extend(origins.iter().flat_map(|origin| self.faces_from(origin)).filter(kept));
+                }
+                from
+            });
+        let edges =
+            changes(self.edges.values().copied(), parents.iter().flat_map(|p| p.edges.values().copied()), |old| {
+                let names = parents.iter().filter_map(|p| p.edge_names.get(&old));
+                names.flat_map(|name| self.edges_named(name)).collect()
+            });
+        let vertices =
+            changes(self.vertices.values().copied(), parents.iter().flat_map(|p| p.vertices.values().copied()), |_| {
+                Vec::new()
+            });
         let face_roles = self.face_roles(&faces.created, tag, op, step);
         HistoryRecord { seq, tag: tag.clone(), op, faces, edges, vertices, face_roles }
     }
@@ -407,18 +472,19 @@ impl Ids {
     }
 }
 
+/// `descendants` are the entities of the new body that come from an old one.
 fn changes<I: Copy + Ord>(
     now: impl Iterator<Item = I>,
     before: impl Iterator<Item = I>,
-    descendant: impl Fn(I, I) -> bool,
+    descendants: impl Fn(I) -> Vec<I>,
 ) -> EntityChanges<I> {
     let now: BTreeSet<_> = now.collect();
     let before: BTreeSet<_> = before.collect();
-    let new: Vec<_> = now.difference(&before).copied().collect();
     let mut out = EntityChanges::default();
     let mut children = BTreeSet::new();
     for old in before.difference(&now) {
-        let into: Vec<_> = new.iter().copied().filter(|n| descendant(*old, *n)).collect();
+        let into: BTreeSet<_> = descendants(*old).into_iter().filter(|new| !before.contains(new)).collect();
+        let into = Vec::from_iter(into);
         if into.is_empty() {
             out.deleted.push(*old);
         } else {
@@ -426,7 +492,7 @@ fn changes<I: Copy + Ord>(
             out.split.push(Split { from: *old, into });
         }
     }
-    out.created = new.into_iter().filter(|n| !children.contains(n)).collect();
+    out.created = now.difference(&before).copied().filter(|n| !children.contains(n)).collect();
     out
 }
 
@@ -508,10 +574,7 @@ fn face_role(role: &Role, parents: &[&Ids], selected_edges: &[EdgeId]) -> Option
             .map(|placement| FaceRole::Hole { placement, part: hole_part(*part) }),
         Role::Blend { edge } | Role::Bevel { edge } => {
             let name = serde_json::to_string(edge).expect("edge name serializes");
-            let candidates: BTreeSet<_> = parents
-                .iter()
-                .flat_map(|p| p.edge_names.iter().filter_map(|(id, n)| (*n == name).then_some(*id)))
-                .collect();
+            let candidates: BTreeSet<_> = parents.iter().flat_map(|p| p.edges_named(&name)).collect();
             // A shared origin pair names both generators. Keep the caller's selected
             // edge as the blend source instead of taking the first matching handle.
             let selected: Vec<_> = candidates.iter().filter(|id| selected_edges.contains(id)).copied().collect();
@@ -527,10 +590,7 @@ fn face_role(role: &Role, parents: &[&Ids], selected_edges: &[EdgeId]) -> Option
         // They are offsets of the input, never blends.
         Role::Round { edge } => {
             let name = serde_json::to_string(edge).expect("edge name serializes");
-            let candidates: BTreeSet<_> = parents
-                .iter()
-                .flat_map(|p| p.edge_names.iter().filter_map(|(id, n)| (*n == name).then_some(*id)))
-                .collect();
+            let candidates: BTreeSet<_> = parents.iter().flat_map(|p| p.edges_named(&name)).collect();
             match candidates.len() {
                 1 => candidates.first().map(|edge| FaceRole::ShellRound { edge: *edge }),
                 _ => None,
@@ -538,10 +598,7 @@ fn face_role(role: &Role, parents: &[&Ids], selected_edges: &[EdgeId]) -> Option
         }
         Role::Rim { edge } => {
             let name = serde_json::to_string(edge).expect("edge name serializes");
-            let candidates: BTreeSet<_> = parents
-                .iter()
-                .flat_map(|p| p.edge_names.iter().filter_map(|(id, n)| (*n == name).then_some(*id)))
-                .collect();
+            let candidates: BTreeSet<_> = parents.iter().flat_map(|p| p.edges_named(&name)).collect();
             (candidates.len() == 1).then(|| FaceRole::Rim { edge: *candidates.first().unwrap() })
         }
         Role::RoundCorner { vertex } => parent_vertex(vertex, parents).map(|vertex| FaceRole::ShellCorner { vertex }),
@@ -561,17 +618,20 @@ fn face_role(role: &Role, parents: &[&Ids], selected_edges: &[EdgeId]) -> Option
 /// that face. One the interface has no name for comes after them.
 fn parent_face(of: &Origin, parents: &[&Ids]) -> Option<(FaceId, u32)> {
     parents.iter().find_map(|parent| {
-        let (face, _) = parent.origins.iter().find(|(_, origins)| origins.contains(of))?;
-        let named = &parent.face_origins[face];
+        let face = parent.faces_from(of).next()?;
+        let named = &parent.face_origins[&face];
         let place = parent.named.get(of).and_then(|of| named.iter().position(|origin| origin == of));
-        Some((*face, place.unwrap_or(named.len()) as u32))
+        Some((face, place.unwrap_or(named.len()) as u32))
     })
 }
 
 /// The input vertex a Catallax vertex name stands for.
 fn parent_vertex(vertex: &catallax_recipe::VertexName, parents: &[&Ids]) -> Option<VertexId> {
     let name = serde_json::to_string(vertex).expect("vertex name serializes");
-    parents.iter().find_map(|p| p.vertex_names.iter().find_map(|(id, n)| (*n == name).then_some(*id)))
+    parents.iter().find_map(|p| {
+        let items = || p.vertex_names.iter().map(|(id, name)| (*id, name));
+        p.by_vertex_name.find(&name, items).find(|id| p.vertex_names[id] == name)
+    })
 }
 
 fn hole_part(part: catallax_recipe::HolePart) -> HolePart {
@@ -944,13 +1004,14 @@ fn topology_view(
             vertices: vertices.into_iter().collect(),
         });
     }
+    let mut ending = ending_at(&edges);
     let vertices: Vec<_> = ids
         .vertices
         .iter()
         .map(|(v, id)| VertexInfo {
             id: *id,
             position: model.geom().approx_point(model.vertex(*v).point).into(),
-            edges: edges.iter().filter(|e| e.vertices.contains(id)).map(|e| e.id).collect(),
+            edges: ending.remove(id).unwrap_or_default(),
         })
         .collect();
     let measured = if proven {
@@ -976,7 +1037,19 @@ fn topology_view(
         vertices,
         bbox,
         display_chord_height,
+        index: Default::default(),
     })
+}
+
+/// The edges that end at each vertex, in their order.
+pub(super) fn ending_at(edges: &[EdgeInfo]) -> HashMap<VertexId, Vec<EdgeId>> {
+    let mut ending: HashMap<VertexId, Vec<EdgeId>> = HashMap::new();
+    for edge in edges {
+        for vertex in &edge.vertices {
+            ending.entry(*vertex).or_default().push(edge.id);
+        }
+    }
+    ending
 }
 
 /// The exact facts of [`topology`]'s faces, read from the model with no mesh.

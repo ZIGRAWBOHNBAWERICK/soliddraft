@@ -201,7 +201,7 @@ fn the_selected_body_shows_its_feature_dimensions() {
 }
 
 #[test]
-fn a_sketch_dimension_of_the_body_edits_in_its_sketch() {
+fn a_sketch_dimension_of_the_body_is_typed_where_it_is() {
     if !gpu_available() {
         eprintln!("no GPU adapter; skipping");
         return;
@@ -240,9 +240,12 @@ fn a_sketch_dimension_of_the_body_edits_in_its_sketch() {
     let DimensionTarget::Sketch { constraint, .. } = sketch_dims[0].target else { unreachable!() };
     double_click(&mut harness, sketch_dims[0].rect.center());
     save(&mut harness, "sketch-dimension-editing");
-    let session = harness.state().state.sketch.as_ref().expect("the double-click opens the sketch");
-    assert_eq!(session.feature, sketch_id);
-    assert_eq!(session.dim_edit.as_ref().map(|e| e.constraint), Some(constraint));
+    let state = &harness.state().state;
+    assert!(state.sketch.is_none(), "the sketch is not opened");
+    let edit = state.dimension_edit.as_ref().expect("the value is typed where it is");
+    let feature = soliddraft_model::FeatureId(sketch_id as u32);
+    let input = soliddraft_model::values::Input::Dimension { feature, constraint };
+    assert_eq!(edit.values.iter().map(|typed| &typed.input).collect::<Vec<_>>(), [&input]);
 }
 
 /// A feature's own dimensions leave out a sketch that only happens to be shown: the

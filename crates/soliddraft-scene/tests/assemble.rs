@@ -26,10 +26,10 @@ fn tree(doc: &AssemblyDocument) -> BTreeMap<String, (DocKind, [DVec3; 2])> {
     let table = doc.table();
     let mut out = BTreeMap::new();
     for row in (1..table.len() as u32).map(OccurrenceIndex) {
-        let mut names = vec![doc.label(row)];
+        let mut names = vec![doc.tree_label(row)];
         let mut at = table.parent(row);
         while let Some(p) = at.filter(|p| *p != OccurrenceIndex::ROOT) {
-            names.push(doc.label(p));
+            names.push(doc.tree_label(p));
             at = table.parent(p);
         }
         names.reverse();
@@ -440,10 +440,10 @@ fn hidden(doc: &AssemblyDocument) -> BTreeMap<String, bool> {
     let table = doc.table();
     let mut out = BTreeMap::new();
     for row in (1..table.len() as u32).map(OccurrenceIndex) {
-        let mut names = vec![doc.label(row)];
+        let mut names = vec![doc.tree_label(row)];
         let mut at = table.parent(row);
         while let Some(p) = at.filter(|p| *p != OccurrenceIndex::ROOT) {
-            names.push(doc.label(p));
+            names.push(doc.tree_label(p));
             at = table.parent(p);
         }
         names.reverse();

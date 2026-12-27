@@ -13,6 +13,8 @@ publish.workspace = true
 contract = []
 # A kernel that writes down the work asked of it, for tests and application-loop bundles.
 counting = []
+# Counts comparisons of ids and origins. For tests alone: it slows every comparison.
+comparisons = []
 
 [dependencies]
 serde.workspace = true

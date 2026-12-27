@@ -404,7 +404,9 @@ pub struct Model {
 }
 
 impl Model {
-    /// A model known only by its id, as typed or as saved before the list was read.
+    /// A model known only by its id, as typed or as saved before the list was read. It is taken
+    /// to see pictures only when every model of its family does: one that cannot would refuse
+    /// the whole request.
     pub fn known(kind: ProviderKind, id: &str) -> Self {
         let api = match kind {
             ProviderKind::Anthropic | ProviderKind::OpenRouter => Api::Messages,
@@ -413,13 +415,20 @@ impl Model {
             ProviderKind::OpenCode | ProviderKind::Other | ProviderKind::Site => Api::Chat,
         };
         let other = kind == ProviderKind::Other;
+        let sees = match kind {
+            ProviderKind::Anthropic | ProviderKind::OpenAi | ProviderKind::Gemini | ProviderKind::Site => true,
+            ProviderKind::OpenCode | ProviderKind::OpenRouter => {
+                ["claude", "gpt-", "gemini"].iter().any(|family| id.contains(family)) && !id.contains("gpt-oss")
+            }
+            ProviderKind::Other => false,
+        };
         let model = Self {
             id: id.to_owned(),
             name: id.to_owned(),
             api,
             output: None,
             effort: !other,
-            images: !other,
+            images: sees,
             created: 0,
         };
         Self { effort: model.effort && !model.is_early_claude(), ..model }
@@ -609,6 +618,16 @@ mod tests {
         assert_eq!((go[0].id.as_str(), go[0].sent_id(), go[0].is_go()), ("opencode-go/kimi-k3", "kimi-k3", true));
         assert_eq!(ProviderKind::OpenCode.read_models(&list, false).len(), 4, "Zen's free models answer only OpenCode");
         assert_eq!(ProviderKind::OpenCode.base(Api::Chat, true, ""), "https://opencode.ai/inference/go/openai/v1");
+    }
+
+    #[test]
+    fn a_model_known_by_its_id_sees_only_when_its_family_does() {
+        let sees = |kind, id| Model::known(kind, id).images;
+        assert!(sees(ProviderKind::OpenRouter, "openai/gpt-6.3-astra") && sees(ProviderKind::Anthropic, "claude-x"));
+        assert!(
+            !sees(ProviderKind::OpenRouter, "deepseek/deepseek-v4") && !sees(ProviderKind::OpenCode, "opencode-go/x")
+        );
+        assert!(!sees(ProviderKind::OpenRouter, "openai/gpt-oss-120b") && !sees(ProviderKind::Other, "llama"));
     }
 
     #[test]

@@ -37,6 +37,7 @@ fn main() {}
 fn main() -> eframe::Result {
     soliddraft_app::script::serve_when_asked();
     soliddraft_assistant::live::allow();
+    soliddraft_app::ai::agents::keep_token();
     soliddraft_app::ai::agents::link_when_asked();
     env_logger::init();
     soliddraft_app::startup::load_reference_files();

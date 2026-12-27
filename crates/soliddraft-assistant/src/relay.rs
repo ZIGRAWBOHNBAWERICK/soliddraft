@@ -39,19 +39,32 @@ impl RelayLine {
 }
 
 /// How long the model may say nothing before an empty line asks whether the client is there.
-const QUIET: Duration = Duration::from_secs(5);
+const QUIET: Duration = Duration::from_secs(2);
 
 /// Runs `request` on `provider` and writes each line of the reply with `write`, which
-/// returns `false` once the client has gone; the request then stops.
+/// returns `false` once the client has gone; the request then stops. `write` has to pass each
+/// line on at once, or a client that has gone is never noticed.
+///
+/// A failure leaves here only in the words made for the person: the service's own answer can
+/// hold the site's key.
 pub fn serve(provider: Arc<dyn Provider>, request: ChatRequest, write: &mut dyn FnMut(&str) -> bool) {
     let (tx, lines) = channel();
     let (events, stop) = (tx.clone(), Stop::default());
+    let words = provider.clone();
+    let told = move |error: ProviderError| match error {
+        ProviderError::Cancelled => ProviderError::Cancelled,
+        error => {
+            let said = words.explain(&error);
+            log::warn!("the site's AI did not answer: {said}");
+            ProviderError::Told(said)
+        }
+    };
     provider.start(
         request,
         Delivery {
             on_event: Box::new(move |event| events.send(RelayLine::Event(event)).is_ok()),
             on_done: Box::new(move |result| {
-                let _ = tx.send(result.map_or_else(RelayLine::Error, RelayLine::Done));
+                let _ = tx.send(result.map_or_else(|error| RelayLine::Error(told(error)), RelayLine::Done));
             }),
             stop: stop.clone(),
         },
@@ -61,7 +74,7 @@ pub fn serve(provider: Arc<dyn Provider>, request: ChatRequest, write: &mut dyn 
             Ok(line) => Some(line),
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => {
-                Some(RelayLine::Error(ProviderError::Protocol("the reply ended early".into())))
+                Some(RelayLine::Error(ProviderError::Told("The answer ended early. Try again.".into())))
             }
         };
         let last = matches!(line, Some(RelayLine::Done(_) | RelayLine::Error(_)));
@@ -151,6 +164,6 @@ mod tests {
             true
         });
         assert_eq!(lines.len(), 1);
-        assert!(matches!(RelayLine::decode(&lines[0]), Ok(RelayLine::Error(ProviderError::Protocol(_)))));
+        assert!(matches!(RelayLine::decode(&lines[0]), Ok(RelayLine::Error(ProviderError::Told(_)))));
     }
 }

@@ -2,6 +2,7 @@
 //! makes of the reply. The replies are the streams each service documents, cut anywhere.
 
 use serde_json::{Value, json};
+use soliddraft_assistant::connect::Why;
 use soliddraft_assistant::formats::Api;
 use soliddraft_assistant::provider::read_recorded;
 use soliddraft_assistant::tools::schema::{integer, object};
@@ -96,7 +97,7 @@ fn a_tool_turn_is_the_same_on_every_service() {
         });
         service::send_to(Some(url));
         let key = ApiKey::new("sk-test-0123456789");
-        let model = Model::known(kind, id);
+        let model = Model { images: kind != ProviderKind::Other, ..Model::known(kind, id) };
         let provider = Arc::new(HttpProvider::new(kind, key, model, ""));
         let mut host = Counter(Vec::new());
         let mut talk = Conversation::new(provider, host.tools(), ConversationConfig::new("You count."));
@@ -250,7 +251,8 @@ fn a_conversation_goes_on_with_another_service() {
 #[test]
 fn connecting_says_what_a_key_opens_or_what_is_wrong() {
     let _alone = alone();
-    let ask = |kind, key: &str, wanted| http::finish(connect::connect(kind, ApiKey::new(key), "", wanted, true));
+    let ask =
+        |kind, key: &str, wanted| http::finish(connect::connect(kind, ApiKey::new(key), "", wanted, Why::Connect));
     let models = |ids: &[&str]| {
         json!({ "data": ids.iter().map(|id| json!({"id": id, "created": 1})).collect::<Vec<_>>() }).to_string()
     };
@@ -271,7 +273,7 @@ fn connecting_says_what_a_key_opens_or_what_is_wrong() {
     let good = ask(ProviderKind::OpenAi, "good", None).unwrap();
     assert_eq!((good.model.unwrap().id.as_str(), good.trouble, good.models.len()), ("gpt-6.3-astra", None, 2));
     let before = seen.lock().unwrap().len();
-    http::finish(connect::connect(ProviderKind::OpenAi, ApiKey::new("good"), "", None, false)).unwrap();
+    http::finish(connect::connect(ProviderKind::OpenAi, ApiKey::new("good"), "", None, Why::Look)).unwrap();
     let looked = seen.lock().unwrap()[before..].iter().all(|(head, _)| head.starts_with("get"));
     assert!(looked, "opening the page costs nothing");
     let kept = ask(ProviderKind::OpenAi, "good", Some(Model::known(ProviderKind::OpenAi, "gpt-6-luna"))).unwrap();
@@ -290,7 +292,8 @@ fn connecting_says_what_a_key_opens_or_what_is_wrong() {
     let asked: Vec<Value> = seen.lock().unwrap().iter().map(|(_, b)| b.clone()).filter(|b| !b.is_null()).collect();
     assert!(asked.iter().all(|b| b["tools"].as_array().is_some_and(|t| t.len() == 1)), "{asked:?}");
     let nothing =
-        http::finish(connect::connect(ProviderKind::Other, None, "http://127.0.0.1:9/v1", None, true)).unwrap_err();
+        http::finish(connect::connect(ProviderKind::Other, None, "http://127.0.0.1:9/v1", None, Why::Connect))
+            .unwrap_err();
     assert!(nothing.contains("Nothing answers at http://127.0.0.1:9/v1"), "{nothing}");
     assert!(
         connect::at_a_glance(ProviderKind::OpenAi, "sk-ant-api03-x").unwrap().contains("Paste it on the Claude card")
@@ -303,7 +306,8 @@ fn connecting_says_what_a_key_opens_or_what_is_wrong() {
 #[test]
 fn a_key_does_not_cross_the_internet_unencrypted() {
     let address = "http://llm.example.com/v1";
-    let said = http::finish(connect::connect(ProviderKind::Other, ApiKey::new("k"), address, None, true)).unwrap_err();
+    let said =
+        http::finish(connect::connect(ProviderKind::Other, ApiKey::new("k"), address, None, Why::Connect)).unwrap_err();
     assert!(said.contains("https://"), "{said}");
     // Settings written by hand get no further.
     let mut request = http::HttpRequest::get(format!("{address}/models"));
@@ -315,7 +319,9 @@ fn a_key_does_not_cross_the_internet_unencrypted() {
 #[test]
 fn an_address_is_found_or_named_as_wrong() {
     let _alone = alone();
-    let ask = |address: &str, wanted| http::finish(connect::connect(ProviderKind::Other, None, address, wanted, true));
+    let ask = |address: &str, wanted| {
+        http::finish(connect::connect(ProviderKind::Other, None, address, wanted, Why::Connect))
+    };
     let missing = || (404, "404 page not found".to_owned());
     let (url, _) = stand_in(move |head, _| match head {
         _ if head.starts_with("get /v1/models ") => (200, json!({"data": [{"id": "qwen"}]}).to_string()),
@@ -357,7 +363,7 @@ fn a_model_that_cannot_use_tools_is_named_when_it_connects() {
         }
         _ => (200, recorded("chat-local-done")),
     });
-    let found = http::finish(connect::connect(ProviderKind::Other, None, &url, None, true)).unwrap();
+    let found = http::finish(connect::connect(ProviderKind::Other, None, &url, None, Why::Connect)).unwrap();
     assert!(found.trouble.unwrap().contains("can't use tools"));
 }
 
@@ -541,4 +547,80 @@ fn stopping_ends_the_request_wherever_it_is() {
     std::thread::sleep(Duration::from_millis(2500));
     assert_eq!(seen.lock().unwrap().len(), 1, "a stopped request is not sent again");
     service::send_to(None);
+}
+
+/// Looking at a list changes nothing the person chose, also when the list lacks it: services
+/// take ids they do not list.
+#[test]
+fn a_chosen_model_stays_until_the_person_changes_it() {
+    let _alone = alone();
+    let (url, seen) = stand_in(|head, _| {
+        let row = |id: &str, day: i64| json!({"id": id, "name": id, "created": day, "endpoints": ["/api/v1/messages"], "supported_parameters": ["tools"]});
+        let list = json!({"data": [row("anthropic/claude-opus-5.6", 1), row("openai/gpt-6.3-astra", 2)]});
+        (200, if head.starts_with("get") { list.to_string() } else { recorded("messages-done") })
+    });
+    service::send_to(Some(url));
+    let ask = |id: Option<&str>, why| {
+        let wanted = id.map(|id| Model::known(ProviderKind::OpenRouter, id));
+        http::finish(connect::connect(ProviderKind::OpenRouter, ApiKey::new("k"), "", wanted, why)).unwrap()
+    };
+    let mine = Some("openai/gpt-6.3-astra:nitro");
+    let looked = ask(mine, Why::Look);
+    assert_eq!(looked.model.unwrap().id, mine.unwrap());
+    assert!(looked.trouble.unwrap().contains("isn't in this service's list"));
+    assert!(seen.lock().unwrap().iter().all(|(head, _)| head.starts_with("get")), "looking asks no model");
+    // Asked for, it is tried, and there is nothing to say when it answers.
+    let checked = ask(mine, Why::Check);
+    assert_eq!((checked.model.unwrap().id.as_str(), checked.trouble), (mine.unwrap(), None));
+    // A new key, or no choice yet, gets a good first one.
+    for found in [ask(mine, Why::Connect), ask(None, Why::Look)] {
+        assert_eq!((found.model.unwrap().id.as_str(), found.trouble), ("anthropic/claude-opus-5.6", None));
+    }
+    service::send_to(None);
+}
+
+/// Pieces of one call belong together also when each carries an id of its own.
+#[test]
+fn a_call_whose_pieces_change_their_id_keeps_its_input() {
+    let piece = |id: &str, function: Value| json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": id, "function": function}]}}]});
+    let pieces = [
+        piece("a", json!({"name": "add", "arguments": "{\"n\""})),
+        piece("b", json!({"arguments": ": 2}"})),
+        piece("c", json!({"name": "add", "arguments": "{}"})),
+        json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
+    ];
+    let stream: String = pieces.iter().map(|piece| format!("data: {piece}\n\n")).collect();
+    let read = read_recorded(Api::Chat, stream.as_bytes(), &mut |_| true).unwrap();
+    let inputs: Vec<&Value> = read.content.iter().map(|b| &b["input"]).collect();
+    assert_eq!(inputs, [&json!({"n": 2}), &json!({})], "a piece that names a tool again begins another call");
+}
+
+/// A service may repeat the key in what it says. A site's visitors see only our words.
+#[test]
+fn a_site_s_key_does_not_reach_its_visitors() {
+    let _alone = alone();
+    let secret = "sk-made-up-operator-secret-0123456789";
+    for (status, code) in [(401, "invalid_api_key"), (400, "bad_header"), (403, "forbidden")] {
+        let (url, _) = stand_in(move |_, _| {
+            (status, json!({"error": {"code": code, "message": format!("Refused: {secret}.")}}).to_string())
+        });
+        service::send_to(Some(url));
+        let model = Model::known(ProviderKind::OpenAi, "gpt-6.3-astra");
+        let provider = Arc::new(HttpProvider::new(ProviderKind::OpenAi, ApiKey::new(secret), model, ""));
+        let chat = wire::ChatRequest {
+            system: "s".into(),
+            tools: Vec::new(),
+            messages: vec![Message::user_text(&["hi"])],
+            effort: wire::Effort::Low,
+            max_tokens: 100,
+        };
+        let mut lines = Vec::new();
+        relay::serve(provider, chat, &mut |line| {
+            lines.push(line.to_owned());
+            true
+        });
+        service::send_to(None);
+        let said = lines.concat();
+        assert!(said.contains("ChatGPT") && !said.contains("operator-secret"), "{status}: {said}");
+    }
 }

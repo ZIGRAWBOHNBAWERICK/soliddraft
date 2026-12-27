@@ -136,8 +136,10 @@ impl Reader {
             None if name.is_none() => self.calls.len().checked_sub(1),
             None => None,
         };
-        // Some services give every call the same place, and tell them apart by id.
-        let same = |i: &usize| id.is_none_or(|id| self.response.content[self.calls[*i].1.block]["id"] == id);
+        // Some services give every call the same place, and tell them apart by id. Only a piece
+        // that names a tool begins one: the rest go on, whatever id they carry.
+        let same =
+            |i: &usize| name.is_none() || id.is_none_or(|id| self.response.content[self.calls[*i].1.block]["id"] == id);
         if let Some(at) = at.filter(same) {
             return Some((at, false));
         }

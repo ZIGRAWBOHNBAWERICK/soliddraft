@@ -1,5 +1,6 @@
 //! No test sees a person's key or reaches a service, unless it is told to.
 
+use soliddraft_assistant::choice::Given;
 use soliddraft_assistant::http::{self, HttpRequest};
 use soliddraft_assistant::{ApiKey, AssistantSettings, KeySource, NoProvider, ProviderKind, choice, key, live};
 use std::path::{Path, PathBuf};
@@ -54,10 +55,14 @@ fn a_test_sees_no_key_and_reaches_no_service_unless_told_to() {
             assert_eq!(used(&settings), ("a-made-up-key".into(), given, "http://127.0.0.1:9/v1".into()));
             // A key given in the app is used in place of the environment's, and goes to the
             // service itself and not where the environment sends its own key.
-            settings.own.insert(ProviderKind::OpenAi);
+            settings.own.insert(ProviderKind::OpenAi, Given::Card);
             assert!(settings.access(ProviderKind::OpenAi).is_none());
             key::accept(ProviderKind::OpenAi, &made_up);
             assert_eq!(used(&settings), ("another-made-up-key".into(), KeySource::Session, String::new()));
+            // One given on the command line is for where the environment sends the requests.
+            settings.own.insert(ProviderKind::OpenAi, Given::Kept);
+            let at = "http://127.0.0.1:9/v1".to_owned();
+            assert_eq!(used(&settings), ("another-made-up-key".into(), KeySource::Session, at));
         }
         _ => {
             again("untold", None);

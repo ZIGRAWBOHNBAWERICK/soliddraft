@@ -402,3 +402,26 @@ fn json_text(path: &std::path::Path) -> String {
     let quoted = serde_json::to_string(path).unwrap();
     quoted[1..quoted.len() - 1].to_owned()
 }
+
+/// An agent that was set up for `--http` finds the same address the next day.
+#[test]
+fn the_http_address_is_the_same_in_every_run() {
+    let config = std::env::temp_dir().join(format!("soliddraft-mcp-http-{}", soliddraft_document::DocumentId::new()));
+    let key = || {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_soliddraft"))
+            .args(["mcp", "--http", "0"])
+            .env("SOLIDDRAFT_CONFIG_DIR", &config)
+            .stdin(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start soliddraft mcp");
+        let lines = BufReader::new(child.stderr.take().unwrap()).lines().map_while(Result::ok);
+        let address = lines.into_iter().find_map(|l| l.split_once("/mcp/").map(|(_, key)| key.trim().to_owned()));
+        let _ = child.kill();
+        let _ = child.wait();
+        address.expect("it prints its address")
+    };
+    let first = key();
+    assert_eq!((first.len(), key()), (32, first.clone()));
+    let _ = std::fs::remove_dir_all(config);
+}

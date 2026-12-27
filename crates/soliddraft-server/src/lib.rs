@@ -9,13 +9,12 @@ use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 use serde_json::json;
 use soliddraft_assistant::Provider;
 use soliddraft_assistant::relay;
 use soliddraft_assistant::wire::ChatRequest;
-use tiny_http::{Header, Method, Request, Response, StatusCode};
+use tiny_http::{HTTPVersion, Header, Method, Request, Response, StatusCode};
 
 /// Largest request body accepted, in bytes.
 const MAX_BODY: u64 = 64 << 20;
@@ -287,55 +286,27 @@ fn assistant(shared: &Shared, mut request: Request) {
             return;
         }
     };
-    // The provider writes lines into a channel on its own thread; the response reads them
-    // out as the body, chunk by chunk, so each event reaches the browser as it happens.
-    let (tx, rx) = sync_channel::<Vec<u8>>(256);
-    std::thread::Builder::new()
-        .name("assistant-relay".into())
-        .spawn(move || {
-            relay::serve(provider, chat, &mut |line| send_line(&tx, line));
-        })
-        .expect("spawn the assistant relay");
-    let response = Response::new(
-        StatusCode(200),
-        vec![header("Content-Type", "application/x-ndjson"), header("Cache-Control", "no-store")],
-        LineStream { rx, current: Vec::new(), offset: 0 },
-        None,
-        None,
+    // Each line goes out as it is written. A buffered response would hold the words back until
+    // the end, and never find out that the visitor has gone.
+    let chunked = *request.http_version() >= HTTPVersion(1, 1);
+    let mut writer = request.into_writer();
+    let mut send = |bytes: &[u8]| writer.write_all(bytes).and_then(|()| writer.flush());
+    let coding = if chunked { "Transfer-Encoding: chunked\r\n" } else { "" };
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nCache-Control: no-store\r\nX-Accel-Buffering: no\r\n\
+         Connection: close\r\n{coding}\r\n"
     );
-    if let Err(e) = request.respond(response) {
+    if let Err(e) = send(head.as_bytes()) {
         log::debug!("assistant reply: the client went away: {e}");
+        return;
     }
-}
-
-fn send_line(tx: &SyncSender<Vec<u8>>, line: &str) -> bool {
-    let mut bytes = line.as_bytes().to_vec();
-    bytes.push(b'\n');
-    tx.send(bytes).is_ok()
-}
-
-/// The lines of a relayed reply as a byte stream. Ends when the relay thread does.
-struct LineStream {
-    rx: Receiver<Vec<u8>>,
-    current: Vec<u8>,
-    offset: usize,
-}
-
-impl Read for LineStream {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        while self.offset == self.current.len() {
-            match self.rx.recv() {
-                Ok(next) => {
-                    self.current = next;
-                    self.offset = 0;
-                }
-                Err(_) => return Ok(0),
-            }
-        }
-        let n = buf.len().min(self.current.len() - self.offset);
-        buf[..n].copy_from_slice(&self.current[self.offset..self.offset + n]);
-        self.offset += n;
-        Ok(n)
+    relay::serve(provider, chat, &mut |line| {
+        let line = format!("{line}\n");
+        let piece = if chunked { format!("{:x}\r\n{line}\r\n", line.len()) } else { line };
+        send(piece.as_bytes()).is_ok()
+    });
+    if chunked {
+        let _ = send(b"0\r\n\r\n");
     }
 }
 

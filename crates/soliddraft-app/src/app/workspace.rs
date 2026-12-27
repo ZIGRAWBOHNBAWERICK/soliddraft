@@ -215,6 +215,7 @@ impl SolidDraftApp {
                 Ok(url) => {
                     log::info!("MCP server at {url}");
                     eprintln!("SolidDraft MCP server: {url}");
+                    state.ai.one_run = state.chat.mcp.as_ref().map(|mcp| mcp.server.addr().port());
                 }
                 Err(e) => state.note(e, NoteKind::Error),
             }

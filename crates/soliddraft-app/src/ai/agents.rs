@@ -4,7 +4,7 @@
 use crate::state::AppState;
 use std::path::Path;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::time::Duration;
 
 /// Where the open app answers agents, unless a port was asked for.
@@ -47,13 +47,20 @@ fn address() -> String {
     soliddraft_assistant::mcp::address(port(), &token())
 }
 
+static KEPT: AtomicBool = AtomicBool::new(false);
+
+/// Uses the token of this installation. A program that lets agents in calls it when it starts;
+/// a test does not, and leaves nothing on the computer.
+pub fn keep_token() {
+    KEPT.store(true, Ordering::Relaxed);
+}
+
 /// The end of the address an agent is given, which no other program on the computer knows. It
-/// is made once for each installation. A process that is not the person's own app gets one
-/// that lasts as long as it runs.
+/// is made once for each installation, or for this process when it does not [`keep_token`].
 pub fn token() -> String {
     static TOKEN: OnceLock<String> = OnceLock::new();
     let kept = || {
-        if !soliddraft_assistant::live::allowed() {
+        if !KEPT.load(Ordering::Relaxed) {
             return new_token();
         }
         let folder = crate::file::config_dir().ok_or_else(|| std::io::Error::other("no settings folder"));

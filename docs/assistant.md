@@ -109,7 +109,7 @@ An address for Other may lack the `/v1` at its end: the app looks there too and 
 
 What went wrong is decided by the service's error code, then by the HTTP status. The words of the message count only where neither says it (`trouble.rs`): a rate limit often mentions billing.
 
-The first model is the newest one of a family that suits the work (`first_choices` in `service.rs`): Claude Opus, GPT Astra, Gemini Helium, Kimi on Go. A model chosen by hand stays chosen while the service lists it. The first service connected is the one in use; a later one waits until it is chosen.
+The first model is the newest one of a family that suits the work (`first_choices` in `service.rs`): Claude Opus, GPT Astra, Gemini Helium, Kimi on Go. A model that was chosen stays chosen. When the service's list lacks it, the card says so and the model is still used, since services take ids they do not list. The first service connected is the one in use; a later one waits until it is chosen.
 
 Changing the service or the model keeps the conversation. The words, the tool calls and their results go to the new model. Sealed thinking and signatures, which only the old model can read, stay behind. Each call gets a new id of nine letters and digits, since every service has its own rule for them. The conversation also waits while no service is connected. A change to a service that is not in use leaves a running answer alone.
 
@@ -138,13 +138,13 @@ A site that lends its own AI shows as "This site's AI", and answers visitors who
 
 ### Which one is used
 
-`SOLIDDRAFT_PROVIDER` (`anthropic`, `openai`, `gemini`, `opencode`, `openrouter` or `other`) first, then the one chosen in the app, then the first with a key: Claude, OpenRouter, ChatGPT, Gemini, OpenCode, Other. A service chosen by name does not fall back to another. `SOLIDDRAFT_MODEL` comes before the model chosen in the app. The choice is saved under `assistant` in `settings.json`, which never holds a key.
+`SOLIDDRAFT_PROVIDER` (`anthropic`, `openai`, `gemini`, `opencode`, `openrouter` or `other`) first, then the one chosen in the app, then the first with a key: Claude, OpenRouter, ChatGPT, Gemini, OpenCode, Other. A service chosen by name does not fall back to another. When a variable decides, the page and the panel's menu say so. `SOLIDDRAFT_MODEL` comes before the model chosen in the app. The choice is saved under `assistant` in `settings.json`, which never holds a key.
 
 ## API keys
 
 The key accepted on a card is the key that is used, until the person disconnects. It is kept in the OS keychain (Secret Service on Linux, Keychain on macOS, Credential Manager on Windows) under service `soliddraft`, user `<service>-api-key`. When the keychain refuses a key, the key works until the app closes and the card says so. Disconnect deletes the keychain entry.
 
-A service the person has neither connected nor disconnected in the app takes its key from the environment: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENCODE_API_KEY` or `OPENROUTER_API_KEY`. `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` and `OPENROUTER_BASE_URL` say where that key goes, and the card names the address. They never change where a key given in the app goes. `assistant.own` in `settings.json` lists the services decided in the app, and `assistant.keyless` says that Other was connected without a key and gets none. `SOLIDDRAFT_OTHER_API_KEY` counts only for an address written into `settings.json` by hand.
+A service the person has neither connected nor disconnected in the app takes its key from the environment: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENCODE_API_KEY` or `OPENROUTER_API_KEY`. `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL` and `OPENROUTER_BASE_URL` say where that key goes, and the card names the address. They never change where a key given on a card goes: that one is for the service itself. `assistant.own` in `settings.json` says for each service whether its key was given on its `card` or `kept` with `soliddraft key set`, and `assistant.keyless` says that Other was connected without a key and gets none. `SOLIDDRAFT_OTHER_API_KEY` counts only for an address written into `settings.json` by hand.
 
 Existing Draftwell settings still work. When a SolidDraft config file is absent, the app
 reads its counterpart in the old `draftwell` config directory. New settings go into
@@ -165,13 +165,13 @@ printf %s "$KEY" | soliddraft key set gemini
 soliddraft key status
 ```
 
-`soliddraft key set` counts as given in the app, so that key is used in place of one in the environment. `soliddraft key status` says where each key comes from and which service and model the assistant uses, without printing a key. `soliddraft key delete gemini` removes the entry, and a key in the environment counts again.
+A key given with `soliddraft key set` is used in place of one in the environment, and goes where the `*_BASE_URL` variables send the service's requests, as does a key kept by an earlier version. `soliddraft key status` says where each key comes from and which service and model the assistant uses, without printing a key. `soliddraft key delete gemini` removes the entry, and a key in the environment counts again.
 
 A key goes only to its own service, and a reply that points elsewhere is not followed. It never appears in logs: its type prints as `<redacted>`, and the request header is marked sensitive. The page shows its last four characters. An error that repeats the key is shown without it. `--no-assistant` keeps the assistant off even when a key exists.
 
 ## MCP
 
-"Let agents use the open app" in Preferences, AI serves MCP at `http://127.0.0.1:47811/mcp/<key>` while the app is open, and is remembered. Copy beside an agent copies what to tell it and turns this on. `--mcp [PORT]` does the same for one run, and what Copy gives then leads to that port.
+"Let agents use the open app" in Preferences, AI serves MCP at `http://127.0.0.1:47811/mcp/<key>` while the app is open, and is remembered. Copy beside an agent copies what to tell it and turns this on. `--mcp [PORT]` does the same for one run. The page says so, what Copy gives then leads to that port, and copying does not let agents in for good.
 
 The server is on loopback only, which every program and every account on the computer can reach. So the address ends in a key that is made once for each installation and checked on every request. It is in `agent-key` in the settings folder, which only the person's own account may read; a client may also send it as `Authorization: Bearer <key>`. An agent that comes without it gets a 403 that says what to do, and its light says so for ten minutes. Requests whose `Origin` is not local are refused as well.
 
@@ -190,7 +190,7 @@ Claude Desktop starts its servers itself, and adds an address only when it can r
 
 The server gives each client a session id at `initialize`. A client that holds its event stream open, or was heard from within a minute, is connected, and its light is on. The id starts with the client's name, so a client that stays open while the app restarts is known again.
 
-The headless command line serves a new part over stdio, or over HTTP with `--http PORT`, at the address it prints with a key made for that run:
+The headless command line serves a new part over stdio, or over HTTP with `--http PORT`, at the address it prints, which has the same key as the app's:
 
 ```sh
 claude mcp add soliddraft -- soliddraft mcp --demo

@@ -23,6 +23,17 @@ pub struct Found {
     pub address: String,
 }
 
+/// Why a service is asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// A new key: pick a model it opens and try it, which can cost a little.
+    Connect,
+    /// The person asked to try again, with the model they have.
+    Check,
+    /// Only to see the list. Nothing that costs is asked, and nothing the person chose changes.
+    Look,
+}
+
 /// Something about a key that shows before any request is made.
 pub fn at_a_glance(kind: ProviderKind, key: &str) -> Option<String> {
     let key = key.trim();
@@ -45,14 +56,14 @@ pub fn unsafe_address(address: &str) -> Option<String> {
     (!address.is_empty() && in_the_open(address) == Some(Place::Internet)).then(|| http::UNENCRYPTED.to_owned())
 }
 
-/// Tries a key: lists the models, picks one and, with `ask`, asks it something small, which
-/// can cost a little. `address` is as [`HttpProvider::new`] takes it. The error is for the person.
+/// Asks a service what a key opens. A model is picked when the key is new or none was chosen;
+/// one the person has stays, also when the list lacks it. `address` is as [`HttpProvider::new`] takes it. The error is for the person.
 pub async fn connect(
     kind: ProviderKind,
     key: Option<ApiKey>,
     address: &str,
     wanted: Option<Model>,
-    ask: bool,
+    why: Why,
 ) -> Result<Found, String> {
     let key = key.as_ref();
     if key.is_some()
@@ -89,14 +100,18 @@ pub async fn connect(
             models.extend(kind.read_models(&list, go));
         }
     }
-    let listed = |m: &Model| models.iter().find(|l| l.id == m.id).cloned();
-    let model = match wanted.filter(|m| !m.id.is_empty()) {
-        Some(m) if models.is_empty() => Some(m),
-        Some(m) => listed(&m).or_else(|| kind.best_of(&models).cloned()),
-        None => kind.best_of(&models).cloned(),
-    };
+    let wanted = wanted.filter(|m| !m.id.is_empty());
+    let listed = wanted.as_ref().and_then(|m| models.iter().find(|l| l.id == m.id)).cloned();
+    let stays = models.is_empty() || why != Why::Connect;
+    let unlisted = listed.is_none() && !models.is_empty();
+    let model = listed.or(wanted.filter(|_| stays));
+    let unlisted = unlisted && model.is_some();
+    let model = model.or_else(|| kind.best_of(&models).cloned());
     let trouble = match &model {
-        Some(_) if !ask => None,
+        Some(model) if why == Why::Look => {
+            let said = || format!("{} isn't in this service's list. If it doesn't answer, choose another.", model.name);
+            unlisted.then(said)
+        }
         Some(model) => {
             let provider = HttpProvider::new(kind, key.cloned(), model.clone(), &address);
             match provider.try_out().await {

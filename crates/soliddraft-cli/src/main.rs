@@ -586,6 +586,7 @@ fn mcp(args: &[String]) -> ExitCode {
             }
         },
         Some(port) => {
+            soliddraft_app::ai::agents::keep_token();
             let (server, calls) = match HttpServer::start(port, &soliddraft_app::ai::agents::token(), None) {
                 Ok(s) => s,
                 Err(e) => {
@@ -614,9 +615,16 @@ fn mcp(args: &[String]) -> ExitCode {
 /// Notes whether the key kept here is the one to use for a service, or the environment's.
 fn decide(kind: soliddraft_assistant::ProviderKind, here: bool) {
     let mut settings = soliddraft_app::settings::assistant();
-    let changed = if here { settings.own.insert(kind) } else { settings.own.remove(&kind) };
+    let before = settings.clone();
+    if here {
+        settings.own.insert(kind, soliddraft_assistant::choice::Given::Kept);
+    } else {
+        settings.own.remove(&kind);
+    }
     settings.keyless &= kind != soliddraft_assistant::ProviderKind::Other;
-    if changed && let Err(why) = soliddraft_app::settings::save_assistant(&settings) {
+    if settings != before
+        && let Err(why) = soliddraft_app::settings::save_assistant(&settings)
+    {
         eprintln!("key: the choice was not saved: {why}");
     }
 }

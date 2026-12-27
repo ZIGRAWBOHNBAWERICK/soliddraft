@@ -6,6 +6,7 @@ use crate::icons::{self, Icon};
 use crate::preferences::{Change, Preferences};
 use crate::theme;
 use egui::{Align, Align2, Button, Color32, CornerRadius, Key, Layout, RichText, Sense, Stroke, StrokeKind, Ui, vec2};
+use soliddraft_assistant::choice::Fixed;
 use soliddraft_assistant::key::{ApiKey, KeySource};
 use soliddraft_assistant::{Model, ProviderKind};
 use std::collections::BTreeMap;
@@ -32,8 +33,13 @@ pub struct Page {
     models: BTreeMap<ProviderKind, Model>,
     in_use: Option<ProviderKind>,
     site: Option<(String, String)>,
+    /// Whether agents may come in now: because the person said so, or for this run.
     agents: bool,
     agents_trouble: Option<String>,
+    /// The port of a run that was started to let agents in.
+    one_run: Option<u16>,
+    /// What the environment decides in place of the person.
+    fixed: Fixed,
     lights: Lights,
     /// The card that is open for its key.
     open: Option<ProviderKind>,
@@ -41,8 +47,8 @@ pub struct Page {
     address: String,
     /// The key field takes the keyboard when a card opens.
     focus: bool,
-    filter: String,
-    named: String,
+    /// What is typed in the open list of models.
+    typed: String,
     copied: Option<(&'static str, f64)>,
     /// The page scrolls to the agents.
     jump: bool,
@@ -50,7 +56,7 @@ pub struct Page {
 
 impl Page {
     /// Brings the page up to date with the app.
-    pub fn follow(&mut self, ai: &Ai, lights: Lights) {
+    pub fn follow(&mut self, ai: &Ai, lights: Lights, serving: bool) {
         let connected = |cards: &BTreeMap<_, Card>, k| cards.get(&k).is_some_and(Card::connected);
         // A card that has just connected closes.
         if let Some(open) = self.open
@@ -64,7 +70,12 @@ impl Page {
         self.models.clone_from(&ai.settings.models);
         self.in_use = ai.in_use();
         self.site.clone_from(&ai.site);
-        self.agents = ai.settings.agents;
+        self.agents = ai.settings.agents || serving;
+        self.one_run = ai.one_run.filter(|_| serving && !ai.settings.agents);
+        self.fixed.clone_from(&ai.fixed);
+        if let (Some(kind), Some(id)) = (self.in_use, &ai.fixed.model) {
+            self.models.insert(kind, Model::known(kind, id));
+        }
         self.agents_trouble.clone_from(&ai.agents_trouble);
         self.lights = lights;
     }
@@ -96,8 +107,13 @@ pub(crate) fn show(p: &mut Preferences, ui: &mut Ui) {
         page.jump |= jump.clicked();
     });
     ui.add_space(8.0);
+    let free = !page.fixed.service;
+    if let Some(said) = page.fixed.says() {
+        ui.horizontal(|ui| trouble(ui, &said));
+        ui.add_space(6.0);
+    }
     if let Some((name, model)) = page.site.clone() {
-        site_card(ui, page.in_use == Some(ProviderKind::Site), &name, &model, &mut acts);
+        site_card(ui, page.in_use == Some(ProviderKind::Site), free, &name, &model, &mut acts);
     }
     for kind in ProviderKind::ALL {
         let lit = lit.as_deref() == Some(kind.id());
@@ -224,7 +240,7 @@ fn about(kind: ProviderKind) -> &'static str {
     }
 }
 
-fn site_card(ui: &mut Ui, chosen: bool, name: &str, model: &str, acts: &mut Vec<Act>) {
+fn site_card(ui: &mut Ui, chosen: bool, free: bool, name: &str, model: &str, acts: &mut Vec<Act>) {
     frame(false, chosen).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -238,13 +254,16 @@ fn site_card(ui: &mut Ui, chosen: bool, name: &str, model: &str, acts: &mut Vec<
                     muted(ui, &format!("Ready to use · {name} {model}, provided by this site"));
                 });
             });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| use_button(ui, ProviderKind::Site, chosen, acts));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                use_button(ui, ProviderKind::Site, chosen, free, acts);
+            });
         });
     });
     ui.add_space(6.0);
 }
 
-fn use_button(ui: &mut Ui, kind: ProviderKind, chosen: bool, acts: &mut Vec<Act>) {
+/// Says that a service is in use, or puts it in use when the person is `free` to choose.
+fn use_button(ui: &mut Ui, kind: ProviderKind, chosen: bool, free: bool, acts: &mut Vec<Act>) {
     if chosen {
         let (rect, pill) = ui.allocate_exact_size(vec2(62.0, 26.0), Sense::hover());
         pill.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{kind} is in use")));
@@ -252,8 +271,8 @@ fn use_button(ui: &mut Ui, kind: ProviderKind, chosen: bool, acts: &mut Vec<Act>
         ui.painter().text(rect.center(), Align2::CENTER_CENTER, "In use", theme::font_medium(11.5), theme::on_accent());
         return;
     }
-    let button = ui.add(Button::new("Use this one"));
-    button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Use {kind}")));
+    let button = ui.add_enabled(free, Button::new("Use this one"));
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, free, format!("Use {kind}")));
     drawn(format!("Use {kind}"), &button);
     if button.clicked() {
         acts.push(Act::Use(kind));
@@ -279,7 +298,7 @@ fn service_card(ui: &mut Ui, page: &mut Page, kind: ProviderKind, lit: bool, act
                             ui.spacing_mut().item_spacing.x = 4.0;
                             let trouble = matches!(card.standing, Standing::Trouble(_));
                             dot(ui, if trouble { theme::warn() } else { theme::ok() });
-                            muted(ui, &connected(*source, tail));
+                            muted(ui, &connected(*source, card.at.as_deref(), tail));
                         });
                     }
                     None => muted(ui, about(kind)),
@@ -295,7 +314,7 @@ fn service_card(ui: &mut Ui, page: &mut Page, kind: ProviderKind, lit: bool, act
                     if off.on_hover_text("Forget the key on this device").clicked() {
                         acts.push(Act::Disconnect(kind));
                     }
-                    use_button(ui, kind, chosen, acts);
+                    use_button(ui, kind, chosen, !page.fixed.service, acts);
                     model_picker(ui, page, kind, &card, acts);
                 } else if !shut {
                     let checking = card.standing == Standing::Checking;
@@ -345,13 +364,13 @@ fn service_card(ui: &mut Ui, page: &mut Page, kind: ProviderKind, lit: bool, act
     }
 }
 
-fn connected(source: KeySource, tail: &str) -> String {
+fn connected(source: KeySource, at: Option<&str>, tail: &str) -> String {
+    let at = at.map(|host| format!(" at {host}")).unwrap_or_default();
     match source {
-        KeySource::Environment(kind) if tail.is_empty() => format!("Connected · key from {}", kind.key_var()),
-        KeySource::Environment(kind) => format!("Connected at {tail} · key from {}", kind.key_var()),
-        KeySource::NotNeeded => "Connected · no key needed".into(),
-        KeySource::Session => format!("Connected until you close it · key {tail}"),
-        KeySource::Device => format!("Connected · key {tail}"),
+        KeySource::Environment(kind) => format!("Connected{at} · key from {}", kind.key_var()),
+        KeySource::NotNeeded => format!("Connected{at} · no key needed"),
+        KeySource::Session => format!("Connected{at} until you close it · key {tail}"),
+        KeySource::Device => format!("Connected{at} · key {tail}"),
     }
 }
 
@@ -451,6 +470,7 @@ fn connect_form(ui: &mut Ui, page: &mut Page, kind: ProviderKind, card: &Card, a
 /// The model in use on a service, and a list of the others to choose from.
 fn model_picker(ui: &mut Ui, page: &mut Page, kind: ProviderKind, card: &Card, acts: &mut Vec<Act>) {
     let model = page.models.get(&kind).cloned().unwrap_or_else(|| kind.default_model());
+    let fixed = page.in_use == Some(kind) && page.fixed.model.is_some();
     let checking = card.standing == Standing::Checking;
     let name = match model.name.as_str() {
         "" => "Name a model",
@@ -470,24 +490,49 @@ fn model_picker(ui: &mut Ui, page: &mut Page, kind: ProviderKind, card: &Card, a
     drawn(format!("{kind} model"), &button);
     egui::Popup::menu(&button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         ui.set_width(300.0);
-        if card.models.is_empty() && kind == ProviderKind::Other {
-            muted(ui, "This service doesn't list its models. Type the name of one.");
-            let field = ui.add(egui::TextEdit::singleline(&mut page.named).desired_width(f32::INFINITY));
-            field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Model name"));
-            field.request_focus();
-            if ui.input(|i| i.key_pressed(Key::Enter)) && !page.named.trim().is_empty() {
-                acts.push(Act::Model(kind, Model::known(kind, page.named.trim())));
-                acts.push(Act::Check(kind));
-                ui.close();
-            }
-            return;
-        }
-        if let Some(chosen) = model_list(ui, &card.models, &model.id, &mut page.filter) {
-            acts.push(Act::Model(kind, chosen));
-            page.filter.clear();
+        if fixed {
+            muted(ui, "SOLIDDRAFT_MODEL decides the model on this computer.");
+        } else if let Some(chosen) = choose_model(ui, kind, card, &model.id, &mut page.typed) {
+            acts.extend(chosen);
+            page.typed.clear();
             ui.close();
         }
     });
+}
+
+/// The models of a service to choose from, or a field for a name when it lists none. Returns
+/// what to do once one is chosen.
+pub(super) fn choose_model(
+    ui: &mut Ui,
+    kind: ProviderKind,
+    card: &Card,
+    chosen: &str,
+    typed: &mut String,
+) -> Option<Vec<Act>> {
+    match card.models.as_deref() {
+        None if matches!(card.standing, Standing::Trouble(_)) => {
+            muted(ui, "The list didn't come. The service's card in Preferences, AI says why.");
+            None
+        }
+        None => {
+            muted(ui, "The list is on its way.");
+            None
+        }
+        Some([]) if kind == ProviderKind::Other => {
+            muted(ui, "This service doesn't list its models. Type the name of one.");
+            let field = ui.add(egui::TextEdit::singleline(typed).desired_width(f32::INFINITY));
+            field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Model name"));
+            field.request_focus();
+            let name = Some(typed.trim()).filter(|name| !name.is_empty() && ui.input(|i| i.key_pressed(Key::Enter)))?;
+            // Nobody has said that it exists, so it is tried at once.
+            Some(vec![Act::Model(kind, Model::known(kind, name)), Act::Check(kind)])
+        }
+        Some([]) => {
+            muted(ui, "This key opens no model the assistant can use.");
+            None
+        }
+        Some(models) => model_list(ui, models, chosen, typed).map(|model| vec![Act::Model(kind, model)]),
+    }
 }
 
 /// The arrow at the end of a button that opens a list.
@@ -497,11 +542,7 @@ pub(super) fn down(ui: &Ui, button: &egui::Response, ink: Color32) {
 }
 
 /// A list of models with a search field once it is long. Returns the one clicked.
-pub(super) fn model_list(ui: &mut Ui, models: &[Model], chosen: &str, filter: &mut String) -> Option<Model> {
-    if models.is_empty() {
-        muted(ui, "The list is on its way.");
-        return None;
-    }
+fn model_list(ui: &mut Ui, models: &[Model], chosen: &str, filter: &mut String) -> Option<Model> {
     if models.len() > 8 {
         let field = ui.add(egui::TextEdit::singleline(filter).hint_text("Find a model").desired_width(f32::INFINITY));
         field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Find a model"));
@@ -572,6 +613,10 @@ fn agents(ui: &mut Ui, page: &mut Page, lit: bool, acts: &mut Vec<Act>) {
                 }
             });
         });
+        if let Some(port) = page.one_run {
+            let said = "On for this run, which was started to let agents in. A line copied now leads to port";
+            muted(ui, &format!("{said} {port}, so it works in runs started the same way."));
+        }
         if let Some(said) = &page.agents_trouble {
             ui.horizontal(|ui| trouble(ui, said));
         }

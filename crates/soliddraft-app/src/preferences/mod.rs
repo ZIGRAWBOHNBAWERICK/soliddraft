@@ -789,7 +789,7 @@ pub fn window(ctx: &egui::Context, prefs: &mut Option<Preferences>, state: &mut 
         if !std::mem::replace(&mut p.ai_open, true) {
             state.ai_opened();
         }
-        p.ai.follow(&state.ai, state.agent_lights());
+        p.ai.follow(&state.ai, state.agent_lights(), state.chat.mcp.is_some());
         // The lights change when an agent comes or goes, which nothing else on screen does.
         ctx.request_repaint_after(std::time::Duration::from_secs(2));
     } else {

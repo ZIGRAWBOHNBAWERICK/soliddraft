@@ -8,7 +8,7 @@ use crate::key::{self, ApiKey, KeySource};
 use crate::provider::{HttpProvider, Provider};
 use crate::service::{Model, ProviderKind};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -28,16 +28,27 @@ pub struct AssistantSettings {
     /// Where [`ProviderKind::Other`] answers.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub address: String,
-    /// Services whose key the person decides about in the app: each one connected or
-    /// disconnected there. A key the environment holds for them is left alone.
-    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
-    pub own: BTreeSet<ProviderKind>,
+    /// Services whose key was given here, and how. A key the environment holds for them is left
+    /// alone.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub own: BTreeMap<ProviderKind, Given>,
     /// Whether [`ProviderKind::Other`] was connected without a key. It then gets none, whatever
     /// key turns up for it later.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub keyless: bool,
     /// Whether agents on this computer may use the open app.
     pub agents: bool,
+}
+
+/// How a service's key was given, which decides where it goes: to whom the person gave it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Given {
+    /// On the service's card, or taken away there. It is for the service itself.
+    Card,
+    /// With `soliddraft key set`, beside the environment. It goes where that sends the service's
+    /// requests, as a key kept by an earlier version does.
+    Kept,
 }
 
 /// The settings as any version saved them.
@@ -47,7 +58,7 @@ struct Saved {
     provider: Option<ProviderKind>,
     models: BTreeMap<ProviderKind, Model>,
     address: String,
-    own: BTreeSet<ProviderKind>,
+    own: BTreeMap<ProviderKind, Given>,
     keyless: bool,
     agents: bool,
     /// Before there were more services, each had a model id of its own.
@@ -74,8 +85,9 @@ pub struct Access {
     pub key: Option<ApiKey>,
     /// Where it came from.
     pub source: KeySource,
-    /// Where it goes: the address of [`ProviderKind::Other`], or one the environment gives
-    /// with its key. Empty for a service's own address.
+    /// Where it goes: the address of [`ProviderKind::Other`], or one the environment gives in
+    /// place of the service's own, unless the key was given on the card. Empty for a service's
+    /// own address.
     pub address: String,
 }
 
@@ -96,18 +108,18 @@ impl AssistantSettings {
         if !usable || kind == ProviderKind::Site {
             return None;
         }
-        let own = self.own.contains(&kind);
-        let found = if other && self.keyless { None } else { find(kind, !own) };
+        let given = self.own.get(&kind);
+        let found = if other && self.keyless { None } else { find(kind, given.is_none()) };
         let (key, source) = match found {
             Some((key, source)) => (Some(key), source),
             // A key that was given and is gone is not the same as none needed.
-            None if other && (self.keyless || !own) => (None, KeySource::NotNeeded),
+            None if other && (self.keyless || given.is_none()) => (None, KeySource::NotNeeded),
             None => return None,
         };
-        let address = match source {
+        let address = match given {
             _ if other => self.address.clone(),
-            KeySource::Environment(_) => kind.environment_address(),
-            _ => String::new(),
+            Some(Given::Card) => String::new(),
+            Some(Given::Kept) | None => kind.environment_address(),
         };
         Some(Access { key, source, address })
     }
@@ -165,6 +177,34 @@ impl fmt::Display for NoProvider {
                 write!(f, "{PROVIDER_VAR} is {name:?}, which is not a service. Use one of {}.", ids.join(", "))
             }
         }
+    }
+}
+
+/// What the environment decides in place of the person.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fixed {
+    /// `SOLIDDRAFT_PROVIDER` names the service.
+    pub service: bool,
+    /// The model `SOLIDDRAFT_MODEL` names, for whichever service is in use.
+    pub model: Option<String>,
+}
+
+impl Fixed {
+    /// What the environment decides now.
+    pub fn read() -> Self {
+        let set = |var| crate::environment::var(var).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+        Self { service: set(PROVIDER_VAR).is_some(), model: set(MODEL_VAR) }
+    }
+
+    /// Why something cannot be chosen, for the person.
+    pub fn says(&self) -> Option<String> {
+        let (vars, what) = match (self.service, &self.model) {
+            (true, Some(_)) => (format!("{PROVIDER_VAR} and {MODEL_VAR} are"), "the service and the model"),
+            (true, None) => (format!("{PROVIDER_VAR} is"), "the service"),
+            (false, Some(_)) => (format!("{MODEL_VAR} is"), "the model"),
+            (false, None) => return None,
+        };
+        Some(format!("{vars} set on this computer and decides {what}. A choice made here counts once that is gone."))
     }
 }
 
@@ -242,11 +282,11 @@ mod tests {
             |s: &AssistantSettings, kind| s.access_with(kind, both).and_then(|a| a.key).map(|k| k.expose().to_owned());
         let mut s = AssistantSettings::default();
         assert_eq!(used(&s, ProviderKind::OpenAi).unwrap(), "from-the-environment");
-        s.own.insert(ProviderKind::OpenAi);
+        s.own.insert(ProviderKind::OpenAi, Given::Card);
         assert_eq!(used(&s, ProviderKind::OpenAi).unwrap(), "typed-on-the-card");
         // An address connected without a key gets none, whatever turns up for it.
         s.address = "http://localhost:11434/v1".into();
-        s.own.insert(ProviderKind::Other);
+        s.own.insert(ProviderKind::Other, Given::Card);
         s.keyless = true;
         let access = s.access_with(ProviderKind::Other, both).unwrap();
         assert_eq!((access.key, access.source), (None, KeySource::NotNeeded));
@@ -255,6 +295,15 @@ mod tests {
         assert!(s.access_with(ProviderKind::Other, |_, _| None).is_none());
         let back: AssistantSettings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back, s);
+    }
+
+    #[test]
+    fn what_the_environment_decides_is_named() {
+        assert_eq!(Fixed::default().says(), None);
+        let service = Fixed { service: true, model: None };
+        assert!(service.says().unwrap().starts_with("SOLIDDRAFT_PROVIDER is set"));
+        let both = Fixed { service: true, model: Some("m".into()) };
+        assert!(both.says().unwrap().contains("the service and the model"));
     }
 
     #[test]
@@ -296,7 +345,7 @@ mod tests {
         let e = choose_with(&s, Some("bedrock".into()), None, keys(&ProviderKind::ALL)).unwrap_err();
         assert!(matches!(e, NoProvider::UnknownProvider(_)));
         // Disconnecting works for a key the environment holds too.
-        let s = AssistantSettings { own: [ProviderKind::Anthropic].into(), ..Default::default() };
+        let s = AssistantSettings { own: [(ProviderKind::Anthropic, Given::Card)].into(), ..Default::default() };
         assert_eq!(choose_with(&s, None, None, keys(&ProviderKind::ALL)).unwrap().kind, ProviderKind::OpenRouter);
     }
 

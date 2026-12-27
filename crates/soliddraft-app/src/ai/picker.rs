@@ -1,6 +1,6 @@
 //! The AI in use, at the top of the assistant panel, and the menu that changes it.
 
-use super::page::{down, model_list};
+use super::page::{choose_model, down};
 use super::{Act, Standing};
 use crate::chat::Link;
 use crate::state::AppState;
@@ -36,7 +36,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     };
     let busy = state.chat.busy();
     let filter_id = button.id.with("filter");
-    let mut act = None;
+    let mut acts = Vec::new();
     let button = button.on_hover_text("The AI that answers, and its model");
     egui::Popup::menu(&button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         ui.set_width(300.0);
@@ -44,28 +44,33 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             ui.label(RichText::new("Wait for the answer, or stop it, to change the AI.").color(theme::muted()));
             return;
         }
+        if let Some(said) = state.ai.fixed.says() {
+            ui.add(egui::Label::new(RichText::new(said).size(12.0).color(theme::muted())).wrap());
+            ui.separator();
+        }
         let mut kinds = state.ai.connected();
         kinds.extend(state.ai.site.as_ref().map(|_| ProviderKind::Site));
         for kind in kinds {
             let row = Button::selectable(kind == in_use, kind.label()).min_size(vec2(ui.available_width(), 24.0));
-            let row = ui.add(row);
+            let row = ui.add_enabled(kind == in_use || !state.ai.fixed.service, row);
             #[cfg(target_arch = "wasm32")]
             crate::web::show_control(format!("Switch to {kind}"), row.rect);
             if row.clicked() && kind != in_use {
-                act = Some(Act::Use(kind));
+                acts.push(Act::Use(kind));
                 ui.close();
             }
         }
-        if let Some(card) = state.ai.cards.get(&in_use) {
+        if let Some(card) = state.ai.cards.get(&in_use).filter(|_| state.ai.fixed.model.is_none()) {
             ui.separator();
             ui.label(RichText::new(format!("{in_use} model")).size(11.0).color(theme::muted()));
-            if card.models.is_empty() && !matches!(card.standing, Standing::Checking | Standing::Trouble(_)) {
-                act = Some(Act::Look(in_use));
+            // Asked once: a service that lists nothing has answered too.
+            if card.models.is_none() && card.standing == Standing::Quiet {
+                acts.push(Act::Look(in_use));
             }
             let mut filter: String = ui.data(|d| d.get_temp(filter_id)).unwrap_or_default();
             let chosen = state.ai.settings.model(in_use).id;
-            if let Some(model) = model_list(ui, &card.models, &chosen, &mut filter) {
-                act = Some(Act::Model(in_use, model));
+            if let Some(chosen) = choose_model(ui, in_use, card, &chosen, &mut filter) {
+                acts.extend(chosen);
                 filter.clear();
                 ui.close();
             }
@@ -76,13 +81,13 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         #[cfg(target_arch = "wasm32")]
         crate::web::show_control("AI settings", settings.rect);
         if settings.clicked() {
-            act = Some(Act::Open);
+            acts.push(Act::Open);
             ui.close();
         }
     });
-    if let Some(act) = act {
+    for act in acts {
         // The next thing typed is for the assistant.
-        state.command_line.focus_requested = matches!(act, Act::Use(_) | Act::Model(..));
+        state.command_line.focus_requested |= matches!(act, Act::Use(_) | Act::Model(..));
         state.ai(act);
     }
 }

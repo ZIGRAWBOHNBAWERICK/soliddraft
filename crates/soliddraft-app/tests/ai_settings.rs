@@ -18,7 +18,7 @@ use soliddraft_assistant::mcp::HttpClient;
 use soliddraft_assistant::{ProviderKind, key, service};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 const CLAUDE_KEY: &str = "sk-ant-api03-a-good-key-for-claude-7Qx2";
 const GEMINI_KEY: &str = "AIzaSy-a-good-key-for-gemini-m4Rk";
@@ -108,7 +108,12 @@ fn services() -> (String, Seen) {
     (url, seen)
 }
 
-fn serve(mut connection: TcpStream, seen: &Seen) {
+fn serve(connection: TcpStream, seen: &Seen) {
+    reply(connection, seen, answer);
+}
+
+/// Reads one request, notes it, and answers it.
+fn reply(mut connection: TcpStream, seen: &Seen, answer: impl Fn(&str, &Value) -> (u16, String)) {
     let mut reader = BufReader::new(connection.try_clone().unwrap());
     let mut head = String::new();
     loop {
@@ -130,7 +135,10 @@ fn serve(mut connection: TcpStream, seen: &Seen) {
 }
 
 fn launch(width: f32, mode: theme::Mode) -> App {
-    let automation = Automation { theme: Some(mode), ..Automation::default() };
+    launch_with(width, Automation { theme: Some(mode), ..Automation::default() })
+}
+
+fn launch_with(width: f32, automation: Automation) -> App {
     let mut app = Harness::builder()
         .with_size(vec2(width, 900.0))
         .with_pixels_per_point(1.0)
@@ -182,8 +190,15 @@ fn picture(app: &mut App, name: &str) {
     }
 }
 
+/// The settings folder, the keys and the services' address are the whole process's.
+fn alone() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[test]
 fn an_ai_is_connected_switched_and_disconnected_in_the_window() {
+    let _alone = alone();
     let dir = std::env::temp_dir().join(format!("soliddraft-ai-settings-{}", std::process::id()));
     let looks = [
         ("1440-light", 1440.0, theme::Mode::Light),
@@ -366,7 +381,7 @@ fn connect_and_use(app: &mut App, look: &str, seen: &Seen) {
     app.run_steps(4);
     app.state_mut().state.ai(Act::Open);
     wait(app, "the lists arrive", |app| {
-        app.state().state.ai.cards.get(&ProviderKind::Gemini).is_some_and(|c| !c.models.is_empty())
+        app.state().state.ai.cards.get(&ProviderKind::Gemini).is_some_and(|c| c.models.is_some())
     });
     assert!(app.state().state.chat.busy(), "the answer is still on its way");
     wait(app, "the answer", |app| !app.state().state.chat.busy());
@@ -391,4 +406,64 @@ fn connect_and_use(app: &mut App, look: &str, seen: &Seen) {
     assert_eq!(ask(app, "do you remember?"), "Done: 2.");
     let last = seen.lock().unwrap().last().unwrap().1.to_string();
     assert!(last.contains("do you remember?") && last.contains("how many?"), "{last}");
+}
+
+/// A service that lists no models has answered: the panel's menu asks it once, offers a field for
+/// a name, and tries that name. And a run started with `--mcp` shows the agent that comes.
+#[test]
+fn a_service_without_a_list_is_asked_once_and_a_run_for_agents_shows_them() {
+    let _alone = alone();
+    let dir = std::env::temp_dir().join(format!("soliddraft-ai-no-list-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    soliddraft_app::file::set_config_dir(Some(dir.clone()));
+    key::use_vault(Some(Arc::new(key::Memory::default())));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/v1", listener.local_addr().unwrap());
+    let seen = Seen::default();
+    let kept = seen.clone();
+    std::thread::spawn(move || {
+        for connection in listener.incoming() {
+            reply(connection.unwrap(), &kept, |head, body| match body {
+                _ if head.starts_with("get") => (404, "404 page not found".into()),
+                body if body["model"].is_string() => (200, stream("chat-local-done")),
+                _ => (400, json!({"error": {"message": "messages is required"}}).to_string()),
+            });
+        }
+    });
+    let mut app = launch(1440.0, theme::Mode::Light);
+    app.state_mut().state.ai(Act::Connect { kind: ProviderKind::Other, key: None, address });
+    wait(&mut app, "it connects", |app| app.state().state.ai.in_use() == Some(ProviderKind::Other));
+    ribbon::type_command(&mut app, "ai");
+    app.run_steps(8);
+    let picker = app.get_by_label_contains("AI in use:").rect().center();
+    ribbon::click_at(&mut app, picker);
+    app.run_steps(8);
+    let before = seen.lock().unwrap().len();
+    for _ in 0..60 {
+        app.run_steps(2);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(seen.lock().unwrap().len(), before, "an open menu asks nothing more");
+    app.get_by_label("Model name").type_text("mine");
+    app.run_steps(2);
+    app.key_press(Key::Enter);
+    wait(&mut app, "the name is tried", |_| seen.lock().unwrap().iter().any(|(_, body)| body["model"] == "mine"));
+    wait(&mut app, "it is in use", |app| app.query_by_label("AI in use: Other · mine").is_some());
+    drop(app);
+
+    let automation = Automation { mcp_port: Some(0), connect_assistant: true, ..Automation::default() };
+    let mut app = launch_with(1440.0, automation);
+    let server = app.state().state.chat.mcp.as_ref().expect("--mcp lets agents in").server.url();
+    let agent = std::thread::spawn(move || HttpClient::connect(&server, "claude-code").map(|(client, _)| client));
+    app.state_mut().state.ai(Act::Open);
+    wait(&mut app, "its light turns on", |app| shows(app, "Claude Code is connected"));
+    assert!(shows(&app, "On for this run"));
+    click(&mut app, "Copy for Codex");
+    assert!(!settings::assistant().agents, "copying in such a run does not let agents in for good");
+    let _ = agent.join().unwrap().unwrap();
+    drop(app);
+    key::use_vault(None);
+    soliddraft_app::file::set_config_dir(None);
+    let _ = std::fs::remove_dir_all(dir);
 }

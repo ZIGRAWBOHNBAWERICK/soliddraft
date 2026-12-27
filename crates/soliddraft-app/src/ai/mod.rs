@@ -12,8 +12,8 @@ pub mod picker;
 
 use crate::chat::ChatState;
 use crate::state::{AppState, NoteKind};
-use soliddraft_assistant::choice::Access;
-use soliddraft_assistant::connect::{self, Found};
+use soliddraft_assistant::choice::{Access, Fixed, Given};
+use soliddraft_assistant::connect::{self, Found, Why};
 use soliddraft_assistant::key::{self, ApiKey, KeySource};
 /// For the web app's start, which does not know the assistant's own crate.
 pub use soliddraft_assistant::live::allow as allow_services;
@@ -69,31 +69,21 @@ pub enum Standing {
 /// One service, as the page shows it.
 #[derive(Clone, Debug, Default)]
 pub struct Card {
-    /// Where its key comes from, when it is connected, with the key's last characters or, for a
-    /// key from the environment, the address it goes to in place of the service's own.
+    /// Where its key comes from and the key's last characters, when it is connected.
     pub access: Option<(KeySource, String)>,
+    /// Where it goes in place of the service's own address, when the environment says so.
+    pub at: Option<String>,
     /// What to know about its address.
     pub warning: Option<&'static str>,
     pub standing: Standing,
-    /// The models its key opens, once the service has been asked.
-    pub models: Arc<[Model]>,
+    /// The models its key opens. `None` until the service has answered; empty when it lists none.
+    pub models: Option<Arc<[Model]>>,
 }
 
 impl Card {
     pub fn connected(&self) -> bool {
         self.access.is_some()
     }
-}
-
-/// Why a service is asked.
-#[derive(Clone, Copy, PartialEq)]
-enum Why {
-    /// A new key: keep it when it is good.
-    Connect,
-    /// The person asked to try again.
-    Check,
-    /// The page or the picker opened. The model itself is not asked, since that can cost.
-    Look,
 }
 
 /// What a service said, on its way to the interface. A key it was tried with comes along: it is
@@ -131,6 +121,10 @@ pub struct Ai {
     pub site: Option<(String, String)>,
     /// Why agents can't connect although they may.
     pub agents_trouble: Option<String>,
+    /// The port asked for when the app was started, which lets agents in for this run.
+    pub one_run: Option<u16>,
+    /// What the environment decides in place of the person.
+    pub fixed: Fixed,
     in_use: Option<ProviderKind>,
     asking: Vec<Asking>,
     /// Keys on their way to the device, and what it says.
@@ -143,7 +137,7 @@ pub struct Ai {
 impl Ai {
     /// The AI as the settings have it.
     pub fn load() -> Self {
-        Self { settings: crate::settings::assistant(), site: site(), ..Self::default() }
+        Self { settings: crate::settings::assistant(), site: site(), fixed: Fixed::read(), ..Self::default() }
     }
 
     /// Reads which services have a key.
@@ -154,17 +148,18 @@ impl Ai {
             let keeping = self.keeping.iter().any(|(k, _)| *k == kind);
             let card = self.cards.entry(kind).or_default();
             card.warning = None;
+            card.at = None;
             card.access = access.map(|Access { key, source, address }| {
+                if kind != ProviderKind::Other && !address.is_empty() {
+                    card.at = Some(host(&address));
+                }
                 if key.is_some() && in_the_open(&address) == Some(Place::Near) {
                     card.warning = Some(NEAR);
                 }
                 let tail = key.map(|k| k.masked()).unwrap_or_default();
-                match source {
-                    KeySource::Environment(_) => (source, host(&address)),
-                    // It is on its way there.
-                    KeySource::Session if keeping => (KeySource::Device, tail),
-                    _ => (source, tail),
-                }
+                // One that is on its way to the device counts as there.
+                let there = source == KeySource::Session && keeping;
+                (if there { KeySource::Device } else { source }, tail)
             });
         }
         self.in_use = self.choose();
@@ -211,7 +206,7 @@ impl Ai {
         self.asking.push(Asking { kind, reply, stop: stop.clone() });
         self.card(kind).standing = Standing::Checking;
         http::run(move || async move {
-            let asked = connect::connect(kind, key.clone(), &address, wanted, why != Why::Look);
+            let asked = connect::connect(kind, key.clone(), &address, wanted, why);
             let Some(found) = stop.or(asked).await else { return };
             let _ = tx.send(Reply { found, why, key });
             if let Some(wake) = wake {
@@ -297,7 +292,7 @@ impl AppState {
         let forgotten = key::forget(kind);
         let settings = &mut self.ai.settings;
         // A key the environment gives can't be deleted from here; the service is left out.
-        settings.own.insert(kind);
+        settings.own.insert(kind, Given::Card);
         settings.models.remove(&kind);
         if kind == ProviderKind::Other {
             settings.address.clear();
@@ -344,7 +339,7 @@ impl AppState {
     pub fn ai_opened(&mut self) {
         self.ai.look();
         for kind in self.ai.connected() {
-            if self.ai.cards[&kind].models.is_empty() && self.ai.cards[&kind].standing != Standing::Checking {
+            if self.ai.cards[&kind].models.is_none() && self.ai.cards[&kind].standing != Standing::Checking {
                 let wake = self.chat.waker();
                 self.ai.ask_again(kind, Why::Look, wake);
             }
@@ -406,7 +401,7 @@ impl AppState {
         }
         if why == Why::Connect {
             // From now on the key that was just tried is the one used, whatever others there are.
-            settings.own.insert(kind);
+            settings.own.insert(kind, Given::Card);
             if kind == ProviderKind::Other {
                 settings.address = found.address;
                 settings.keyless = key.is_none();
@@ -422,7 +417,7 @@ impl AppState {
                 self.ai.keep(kind, key, wake);
             }
         }
-        self.ai.card(kind).models = found.models.into();
+        self.ai.card(kind).models = Some(found.models.into());
         self.ai.card(kind).standing = found.trouble.map_or(Standing::Quiet, Standing::Trouble);
         self.ai.look();
         if why == Why::Connect {

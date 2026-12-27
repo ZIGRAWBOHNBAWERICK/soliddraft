@@ -49,6 +49,9 @@ pub enum ProviderError {
     /// The stream did not follow the protocol.
     #[error("unexpected response: {0}")]
     Protocol(String),
+    /// A site's server says what went wrong with its AI, in words for the person.
+    #[error("{0}")]
+    Told(String),
     /// The caller stopped the request.
     #[error("stopped")]
     Cancelled,

@@ -323,7 +323,25 @@ fn known(message: &str) -> Option<String> {
     let says = |codes: &[&str]| codes.iter().any(|code| message.contains(code));
     // Some codes come from a fillet and from other operations alike.
     let fillet = message.contains("fillet");
-    let own = if says(&[soliddraft_kernel_api::AFTER_APPROXIMATE_BODY]) {
+    let own = if says(&[
+        "field.print-unresolved",
+        "field.print-budget",
+        "field.print-grid",
+        "field.print-vertices",
+        "print.brep-accuracy",
+        "print.brep-encoding-topology",
+    ]) {
+        "The requested accuracy could not be reached within the calculation limits, so ask for a coarser accuracy."
+    } else if says(&["print.brep-topology", "field.print-topology"]) {
+        "SolidDraft could not build a closed, sound print surface from this part, so try another size."
+    } else if says(&["field.print-disconnected"]) {
+        "The print output has disconnected pieces, so edit the part before exporting."
+    } else if says(&["distance.planar-domain"]) {
+        return Some(cannot(
+            "A shape with curved faces, or an import with features added, cannot be filled this way",
+            "use a shape with flat faces only",
+        ));
+    } else if says(&[soliddraft_kernel_api::AFTER_APPROXIMATE_BODY]) {
         soliddraft_kernel_api::AFTER_APPROXIMATE_BODY
     } else if says(&[soliddraft_model::AT_LIMIT_FACE, soliddraft_model::AT_START_FACE]) {
         // The sweep reached the face; only joining it to the body there, or cutting it away,

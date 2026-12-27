@@ -117,7 +117,7 @@ impl AssemblyDocument {
                 continue;
             }
             report.parts += 1;
-            report.volume_mm3 = report.volume_mm3 + part.volume_mm3;
+            report.volume_mm3 += part.volume_mm3;
             if let Some(estimate) = part.volume_mm3.estimate() {
                 // "estimate, within about 0.2%" reads on from "estimates".
                 let words = estimate.words();
@@ -226,7 +226,7 @@ fn measure_part(part: &PartDocument, measure: &Measure<'_>) -> Result<Measured, 
         }
         let approximate = kernel.body_accuracy(body).is_ok_and(|a| a != BodyAccuracy::Exact);
         properties.volume = properties.volume.doubted(approximate);
-        volume = volume + properties.volume;
+        volume += properties.volume;
         match mass::of_body(&properties, part.body_material(key, part.active_configuration())) {
             Ok(mass) => masses.push(mass),
             Err(why) => unknown = Some(why),

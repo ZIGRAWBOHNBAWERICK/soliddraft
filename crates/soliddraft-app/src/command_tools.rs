@@ -5841,11 +5841,7 @@ mod tests {
         ] {
             let m = call_checked(&mut tools, "measure", json!({ "a": a, "b": b }), &mcp);
             assert!(m.is_error, "{a} to {b} answered without a proof: {}", m.content);
-            assert!(
-                m.content.contains("could not be measured") && m.content.contains("work limit reached"),
-                "{}",
-                m.content
-            );
+            assert!(m.content.contains("cannot be measured"), "{}", m.content);
         }
         // A feature has no proven pair quantity; it is refused before any proof.
         let m =

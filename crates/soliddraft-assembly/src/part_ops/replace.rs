@@ -85,6 +85,9 @@ impl AssemblyDocument {
             let was_rigid = c.rigid;
             c.source = source;
             c.rigid = assembly && (was_rigid || old.kind != DocKind::Assembly);
+            if !same_document {
+                c.number = None;
+            }
         }
         // What each configuration shows of the replaced components is matched the same way.
         let states = truth.configurations.iter_mut().filter_map(|c| c.state.as_mut());

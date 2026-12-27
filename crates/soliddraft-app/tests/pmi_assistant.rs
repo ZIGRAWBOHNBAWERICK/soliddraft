@@ -65,7 +65,7 @@ fn mcp(state: &mut AppState, tool: &str, input: Value) -> Value {
 fn headless_and_assistant_reject_an_invalid_position_edit() {
     let provider = Arc::new(MockProvider::new(Vec::new()));
     let mut st = AppState::new(board_bracket());
-    st.chat = ChatState::connected(provider.clone(), "mock provider");
+    st.chat = ChatState::connected(provider.clone());
     let recognised = mcp(&mut st, "pmi_recognise", json!({}));
     let hole = recognised["features"].as_array().unwrap().iter().find(|f| f["kind"] == "hole").unwrap();
     mcp(&mut st, "pmi_answer", json!({"accept": "all"}));
@@ -104,7 +104,7 @@ fn headless_and_assistant_reject_an_invalid_position_edit() {
 fn position_tool_refuses_incomplete_and_conflicting_intent() {
     let provider = Arc::new(MockProvider::new(Vec::new()));
     let mut st = AppState::new(board_bracket());
-    st.chat = ChatState::connected(provider.clone(), "mock provider");
+    st.chat = ChatState::connected(provider.clone());
     let recognised = mcp(&mut st, "pmi_recognise", json!({}));
     let feature = recognised["features"].as_array().unwrap().iter().find(|f| f["kind"] == "hole").unwrap();
     mcp(&mut st, "pmi_answer", json!({"accept":"all"}));
@@ -158,7 +158,7 @@ fn position_tool_refuses_incomplete_and_conflicting_intent() {
 fn typed_gdt_requires_human_apply_even_with_auto_apply() {
     let provider = Arc::new(MockProvider::new(Vec::new()));
     let mut st = AppState::new(board_bracket());
-    st.chat = ChatState::connected(provider.clone(), "mock provider");
+    st.chat = ChatState::connected(provider.clone());
     let recognised = mcp(&mut st, "pmi_recognise", json!({}));
     let feature = recognised["features"].as_array().unwrap().iter().find(|f| f["kind"] == "hole").unwrap();
     let mut direct = AppState::new(board_bracket());
@@ -204,7 +204,7 @@ fn the_assistant_drives_the_manufacturing_information_tools() {
     std::fs::create_dir_all(&dir).unwrap();
     let provider = Arc::new(MockProvider::new(Vec::new()));
     let mut st = AppState::new(board_bracket());
-    st.chat = ChatState::connected(provider.clone(), "mock provider");
+    st.chat = ChatState::connected(provider.clone());
 
     // Reading: recognition and the interview change nothing.
     let read = exchange(
@@ -312,7 +312,7 @@ fn the_assistant_drives_the_manufacturing_information_tools() {
 fn apply_refuses_a_card_the_part_has_outgrown() {
     let provider = Arc::new(MockProvider::new(Vec::new()));
     let mut st = AppState::new(board_bracket());
-    st.chat = ChatState::connected(provider.clone(), "mock provider");
+    st.chat = ChatState::connected(provider.clone());
     let answered = exchange(
         &mut st,
         &provider,
@@ -368,7 +368,7 @@ fn the_package_card_writes_where_it_says() {
     std::fs::create_dir_all(&dir).unwrap();
     let provider = Arc::new(MockProvider::new(Vec::new()));
     let mut st = AppState::new(board_bracket());
-    st.chat = ChatState::connected(provider.clone(), "mock provider");
+    st.chat = ChatState::connected(provider.clone());
     mcp(&mut st, "pmi_answer", json!({ "accept": "all", "material": "6061-T6" }));
 
     let step = dir.join("bracket.step");
@@ -416,7 +416,7 @@ fn a_card_applies_only_in_the_part_it_was_made_for() {
     std::fs::create_dir_all(&dir).unwrap();
     let provider = Arc::new(MockProvider::new(Vec::new()));
     let mut st = AppState::new(board_bracket());
-    st.chat = ChatState::connected(provider.clone(), "mock provider");
+    st.chat = ChatState::connected(provider.clone());
     let found = mcp(&mut st, "pmi_recognise", json!({}));
     let hole = found["features"].as_array().unwrap().iter().find(|f| f["kind"] == "hole").expect("the bore is a hole");
     let finish = json!({ "kind": "finish", "name": "Bore finish", "faces": hole["faces"], "roughness": "Ra 1.6" });

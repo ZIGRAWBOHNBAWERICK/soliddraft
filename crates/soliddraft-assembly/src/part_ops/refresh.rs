@@ -142,7 +142,11 @@ impl AssemblyDocument {
         }
         let id = identify(bytes)?.id;
         let kernel = self.kernel_source()?.kernel().clone();
-        let made = PartDocument::opposite_hand(&source, kernel, r.path, Some(id)).map_err(invalid)?;
+        let mut made = PartDocument::opposite_hand(&source, kernel, r.path, Some(id)).map_err(invalid)?;
+        // Written again where it is, it stays the file it was.
+        if let Some(called) = soliddraft_document::stated_name(std::io::Cursor::new(bytes)) {
+            made.set_saved_as(&called.name);
+        }
         let made = made.to_bytes().map_err(|e| invalid(e.to_string()))?;
         self.write_again(file, bytes, made, done)?;
         Ok(Some(id))
@@ -200,7 +204,9 @@ impl AssemblyDocument {
         }
         r.path = std::path::absolute(&source).unwrap_or(source).to_string_lossy().replace('\\', "/");
         let parts = parts.into_values().collect();
-        let made = from.opposite_assembly(OccurrenceIndex::ROOT, &r, file, &inner, &mut making, Some(id), parts);
+        let called = soliddraft_document::stated_name(std::io::Cursor::new(bytes));
+        let row = OccurrenceIndex::ROOT;
+        let made = from.opposite_assembly(row, &r, file, &inner, &mut making, Some(id), parts, called);
         let made = match made {
             Ok(made) => made,
             Err(e) => {

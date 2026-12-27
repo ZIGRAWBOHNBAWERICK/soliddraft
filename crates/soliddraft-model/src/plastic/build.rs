@@ -330,7 +330,7 @@ impl Document {
                     built
                 })?;
                 if own.normal.cross(pull.normal).length() > SQUARE {
-                    return Err(failed("Coming soon"));
+                    return Err(failed("This face is not parallel to the parting plane, so pick one that is."));
                 }
                 let frame = Plane { normal: pull.normal * own.normal.dot(pull.normal).signum(), ..pull };
                 let up = (own.origin - frame.origin).dot(frame.normal);
@@ -470,7 +470,7 @@ impl Document {
         self.plastic(f, current, self.site(lip.parting, &start, lip.draft_deg, current), |site, work| {
             let (body, face) = site.face.ok_or_else(|| KernelError::InvalidInput("Pick a face for the lip.".into()))?;
             let loops = self.kernel.face_loops(body, face)?;
-            let Some((outline, holes)) = Outline::of(&loops, &site.plane) else { return refuse("Coming soon") };
+            let Some((outline, holes)) = Outline::of(&loops, &site.plane) else { return refuse(NO_OUTLINE) };
             // A groove takes the lip with room all round, and starts above the face.
             let room = if lip.groove { lip.clearance + lean(site.draft, LIFT) } else { 0.0 };
             let span = if lip.groove { (LIFT, -(lip.height + lip.clearance + LIFT)) } else { (0.0, lip.height) };
@@ -506,6 +506,8 @@ impl Document {
     }
 }
 
+const NO_OUTLINE: &str =
+    "A lip cannot follow the outline of this face, so pick a face with only straight and circular edges.";
 const IN_PART: &str = "A wall takes in only a part of the rib's end. Move or lower the rib, or let it end as drawn.";
 
 /// How one end of a rib is made.

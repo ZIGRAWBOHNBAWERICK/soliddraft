@@ -158,11 +158,12 @@ const PART_RELATIONS_VERSION: u32 = 20;
 /// reader knows none of those names.
 pub const PLASTIC_FORMAT: &str = "soliddraft-part/21";
 const PLASTIC_VERSION: u32 = 21;
-/// The number below the freeform format belongs to a change this version does not have. It
-/// does not read it. Drop this when that change is here.
-const RESERVED_VERSION: u32 = 22;
+/// Parts with a display state that draws hidden edges require this version, which also reads
+/// everything before it. An older reader does not know that way of drawing.
+pub const HIDDEN_EDGES_FORMAT: &str = "soliddraft-part/22";
+const HIDDEN_EDGES_VERSION: u32 = 22;
 /// Parts with a freeform solid, or a name of one of its faces, require this version, which
-/// also reads everything before it but format 22. An older reader does not know a cage.
+/// also reads everything before it. An older reader does not know a cage.
 pub const FORM_FORMAT: &str = "soliddraft-part/23";
 const FORM_VERSION: u32 = 23;
 /// Development builds wrote extrusion options, the first part options or Hole Wizard
@@ -197,7 +198,7 @@ pub enum FileError {
     Json(#[from] serde_json::Error),
     /// The format tag is not one this version reads.
     #[error(
-        "the file {}, this version reads {FORM_FORMAT}, {PLASTIC_FORMAT}, {PART_RELATIONS_FORMAT}, {THREAD_MARK_FORMAT}, {IMPORT_POSE_FORMAT}, {READINGS_FORMAT}, {IN_CONTEXT_FORMAT}, {SCRIPT_FORMAT}, {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
+        "the file {}, this version reads {FORM_FORMAT}, {HIDDEN_EDGES_FORMAT}, {PLASTIC_FORMAT}, {PART_RELATIONS_FORMAT}, {THREAD_MARK_FORMAT}, {IMPORT_POSE_FORMAT}, {READINGS_FORMAT}, {IN_CONTEXT_FORMAT}, {SCRIPT_FORMAT}, {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
         found_tag(.found)
     )]
     Format {
@@ -337,6 +338,7 @@ pub struct Snapshot {
     view: PartView,
     backend: BackendInfo,
     stated_revision: Option<(ContentHash, ContentHash)>,
+    called: Option<crate::StatedName>,
 }
 
 impl Snapshot {
@@ -346,6 +348,7 @@ impl Snapshot {
         let truth = serde_json::to_value(&self.recipe)?;
         let mut m = part_manifest(self.id, &self.backend, &truth, self.readings.is_some(), &self.settings, &self.view);
         m.semantic_hash = as_stated(m.semantic_hash, &self.stated_revision);
+        m.called.clone_from(&self.called);
         let mut entries = vec![Entry::new(PART, (serde_json::to_string_pretty(&self.recipe)? + "\n").into_bytes())];
         entries.extend(readings_entry(self.readings.as_ref())?);
         entries.extend(optional_entries(&self.settings, &self.view)?);
@@ -365,6 +368,7 @@ impl Document {
             view: self.view.clone(),
             backend: self.kernel.backend(),
             stated_revision: self.stated_revision.clone(),
+            called: self.called_in(None),
         }
     }
 
@@ -375,7 +379,8 @@ impl Document {
         let holds = |needs: fn(&[Feature]) -> bool| {
             needs(&self.features) || unsaid_edits.iter().any(|edit| needs(&edit.before.features))
         };
-        // What the features need, apart from the two newest formats, which are asked below.
+        let hidden_edges = self.materials.display_states.draws_hidden_edges();
+        // What the features need, apart from the newest formats, which are asked below.
         let older = if holds(crate::sketch_links::needs_format) {
             PART_RELATIONS_FORMAT
         } else if holds(uses_thread_marks) {
@@ -438,6 +443,8 @@ impl Document {
         // first. A newer format reads everything an older one holds.
         recipe.format = if recipe.names_form() {
             FORM_FORMAT
+        } else if hidden_edges {
+            HIDDEN_EDGES_FORMAT
         } else if recipe.names_plastic() {
             PLASTIC_FORMAT
         } else {
@@ -481,6 +488,7 @@ impl Document {
         let readings = self.readings.to_value(&self.features).is_some();
         let mut m = part_manifest(self.id, &self.kernel.backend(), &self.truth(), readings, &self.settings, &self.view);
         m.semantic_hash = as_stated(m.semantic_hash, &self.stated_revision);
+        m.called = self.called_in(extras.saved_as);
         if self.saves_display_data(extras) {
             m.sections.push(Section::optional(display::FOLDER));
         }
@@ -488,6 +496,17 @@ impl Document {
             m.sections.push(Section::optional(manifest::THUMBNAIL));
         }
         m
+    }
+
+    /// What a file of the part says it is called, saved as `stem` or, written again where
+    /// it is, as it was saved before. A standard part states its name and size whoever
+    /// writes the file; a save under another name takes that name instead.
+    pub(crate) fn called_in(&self, stem: Option<&str>) -> Option<crate::StatedName> {
+        let stated = self.script().and_then(crate::PartScript::stated_name);
+        match stem.or_else(|| self.called.as_ref().map(|called| called.name.as_str())) {
+            Some(stem) => Some(stated.filter(|s| s.names_file(stem)).unwrap_or_else(|| crate::StatedName::saved(stem))),
+            None => stated,
+        }
     }
 
     /// True when saving writes display data: the settings ask for it, the save does not
@@ -683,6 +702,7 @@ impl Document {
             doc.readings = Readings::from_value(serde_json::from_str(&text)?, &doc.features)?;
         }
         doc.id = m.id;
+        doc.called.clone_from(&m.called);
         if reads_files(&doc.features) {
             // The records of earlier parts counted in their revision. The part has not
             // changed, so what pins that revision still finds it.
@@ -727,7 +747,7 @@ impl Document {
     ) -> Result<Document, FileError> {
         let probe: Value = serde_json::from_str(text)?;
         let found = probe.get("format").and_then(|f| f.as_str()).unwrap_or_default().to_string();
-        let known = |m: &u32| (1..=newest).contains(m) && *m != RESERVED_VERSION;
+        let known = |m: &u32| (1..=newest).contains(m);
         let Some(version) = format_major(&found, "soliddraft-part").filter(known) else {
             return Err(FileError::Format { found });
         };
@@ -840,6 +860,9 @@ impl Document {
             return Err(FileError::Invalid(format!(
                 "parting planes, what stands on them and driven tapers require {PLASTIC_FORMAT} or later"
             )));
+        }
+        if version < HIDDEN_EDGES_VERSION && materials.display_states.draws_hidden_edges() {
+            return Err(FileError::Invalid(format!("display states with hidden edges require {HIDDEN_EDGES_FORMAT}")));
         }
         if version < FORM_VERSION && names_form {
             return Err(FileError::Invalid(format!("freeform shapes require {FORM_FORMAT} or later")));
@@ -1246,6 +1269,9 @@ pub struct Extras<'a> {
     /// Leave out the display meshes whatever the settings say, for a quick copy such as
     /// autosave's recovery copy. The part opens from it with a rebuild.
     pub no_display_data: bool,
+    /// The name the file is saved under, without its extension, for the manifest to hold
+    /// ([`StatedName`](crate::StatedName)). `None` for bytes that are no file of a name.
+    pub saved_as: Option<&'a str>,
 }
 
 fn part_manifest(
@@ -1363,7 +1389,7 @@ impl Document {
     /// Restores a journal's starting part without reading any user file.
     pub fn from_journal_state(state: &serde_json::Value, kernel: Arc<dyn Kernel>) -> Result<Self, String> {
         if state["backend"] != serde_json::to_value(kernel.backend()).map_err(|e| e.to_string())? {
-            return Err("journal kernel backend or version differs from this build".into());
+            return Err("the kept history was written by another version".into());
         }
         let mut doc = Self::from_part_json_unbuilt(&state["part"].to_string(), kernel).map_err(|e| e.to_string())?;
         doc.id = serde_json::from_value(state["id"].clone()).map_err(|e| e.to_string())?;

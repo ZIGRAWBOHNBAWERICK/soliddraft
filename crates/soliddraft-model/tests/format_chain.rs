@@ -157,9 +157,6 @@ fn historical_format_four_opens_and_incompatible_tags_are_refused() {
         let old = json.replace(HOLE_WIZARD_FORMAT, tag);
         assert!(matches!(Document::from_part_json(&old, kernel()), Err(FileError::Invalid(_))), "{tag}");
     }
-    // The number kept for a change this version does not have is refused as a newer one is.
-    let kept = json.replace(HOLE_WIZARD_FORMAT, "soliddraft-part/22");
-    assert!(matches!(Document::from_part_json(&kept, kernel()), Err(FileError::Format { .. })));
     let next = format!("soliddraft-part/{}", NEWEST_FORMAT + 1);
     let later = json.replace(HOLE_WIZARD_FORMAT, &next);
     let Err(error) = Document::from_part_json(&later, kernel()) else { panic!("{next} opened") };

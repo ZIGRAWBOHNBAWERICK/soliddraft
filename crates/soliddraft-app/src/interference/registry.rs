@@ -41,7 +41,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "assembly_check_hole_alignment",
             "Check hole alignment",
             Icon::Cad("interference"),
-            "Compare internal cylinder axes on the pinned parts without moving them",
+            "Compare the axes of holes in different parts without moving them",
         )
         .agents(Agents::Mcp, "Exact coaxial or parallel offset axes within max_deviation; unsupported cylinders are listed as unchecked. Does not test diameter or fit.", hole_params),
         row(

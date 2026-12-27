@@ -1,0 +1,6 @@
+[[areas]]
+name = "app.behind"
+owner = "core"
+crate = "soliddraft-app"
+paths = ["crates/soliddraft-app/src/behind.rs", "crates/soliddraft-app/src/behind/"]
+module = ["behind"]

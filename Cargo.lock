@@ -6316,6 +6316,7 @@ name = "soliddraft-assistant"
 version = "0.11.2"
 dependencies = [
  "apple-native-keyring-store",
+ "js-sys",
  "keyring-core",
  "log",
  "proptest",
@@ -6323,6 +6324,10 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tokio",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
  "windows-native-keyring-store",
  "zbus-secret-service-keyring-store",
 ]
@@ -6453,7 +6458,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "soliddraft-form",
  "soliddraft-kernel-api",
  "soliddraft-model",
  "soliddraft-recipe",

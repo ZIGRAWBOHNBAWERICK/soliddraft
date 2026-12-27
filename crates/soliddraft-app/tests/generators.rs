@@ -286,6 +286,7 @@ fn a_placed_standard_part_keeps_the_size_it_is_pinned_at() {
     tool(&mut state, "set_value", json!({ "name": "diameter", "expression": "12" }));
     tool(&mut state, "save", json!({ "path": file }));
     // Another part placed reads the structure again, with the washer's file a size on.
+    state.assembly.active = true;
     place(&mut state, "bolt", 2);
     assert_eq!(parts_list(&mut state)[0], row("Plain washer M8", "Plain washer.dwprt", 1));
     let doc = &state.assembly.session.as_ref().unwrap().doc;

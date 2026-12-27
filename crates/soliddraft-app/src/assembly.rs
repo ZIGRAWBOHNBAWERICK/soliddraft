@@ -1891,6 +1891,7 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
     if measuring {
         crate::measure::components::frame(ui, state, &events);
     }
+    crate::configurations::handles::show(ui, state);
     crate::behind::show(ui, state, Shown::Assembly, rect);
     let dropping = ctx.input(|i| !i.raw.hovered_files.is_empty());
     if empty || dropping {

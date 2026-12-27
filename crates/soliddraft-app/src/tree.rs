@@ -87,9 +87,23 @@ pub fn part_menu(response: &egui::Response, state: &mut AppState) {
     });
 }
 
+/// What changes how the model is shown, at the foot of a tree: out of the list of what the
+/// model is made of.
+pub(crate) fn view_settings(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let most = ui.available_height() * 0.6;
+    egui::Panel::bottom(ui.id().with("view settings"))
+        .resizable(false)
+        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 6)))
+        .show(ui, |ui| egui::ScrollArea::vertical().max_height(most).show(ui, add));
+}
+
 /// The feature tree body without the standalone header (used inside the D1 Browser pane).
 pub fn show_contents(ui: &mut egui::Ui, state: &mut AppState) {
     let mut actions = Vec::new();
+    view_settings(ui, |ui| {
+        crate::display_states::show_part(ui, state);
+        crate::properties::appearances(ui, state);
+    });
     egui::ScrollArea::vertical().id_salt("tree").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(4.0);
         crate::in_context::tree_banner(ui, state);
@@ -582,9 +596,6 @@ pub fn show_contents(ui: &mut egui::Ui, state: &mut AppState) {
         if let Some(t) = bar_target {
             actions.push(AppAction::Command(Command::Rollback(if t >= feature_count { None } else { Some(t) })));
         }
-        ui.add_space(6.0);
-        crate::display_states::show_part(ui, state);
-        crate::properties::appearances(ui, state);
     });
     for a in actions {
         state.push(a);

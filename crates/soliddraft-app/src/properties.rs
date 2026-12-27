@@ -1566,7 +1566,7 @@ pub(crate) fn appearances(ui: &mut egui::Ui, state: &mut AppState) {
         Display(DisplayStateId, String),
     }
 
-    ui.collapsing("Appearances", |ui| {
+    ui.collapsing("Appearance overrides", |ui| {
         let data = state.doc.model().materials();
         let mut rows = Vec::new();
         for assignment in &data.appearances {

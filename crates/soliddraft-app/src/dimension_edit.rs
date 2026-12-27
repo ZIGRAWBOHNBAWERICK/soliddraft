@@ -1,14 +1,20 @@
-//! Editing a feature's dimension where the viewport shows it. A double-click on a solid
-//! or on its feature's tree row shows the dimensions that build it; a double-click on a
-//! value of a blind extrude types over that one value, and Enter rebuilds the same
-//! feature as one undo step. Escape, or a click elsewhere, leaves the part as it was.
+//! Editing a dimension where the viewport shows it. A double-click on a solid or on its
+//! feature's tree row shows the dimensions that build it; a double-click on any of them, a
+//! sketch's or a feature's own, types over that value there, and Enter rebuilds as one undo
+//! step. Escape, or a click elsewhere, leaves the part as it was.
 //!
-//! The typed text stays here until it is a positive finite length, so a refused value
-//! never reaches the document. Other features keep their side editor and sketch
-//! dimensions keep the sketch's own value editor.
+//! The value is the one the part's parameter table holds for that dimension, so a formula or
+//! a shared value works here as it does there. The typed text stays here until it reads as
+//! a value, so a refused one never reaches the document.
 
 use crate::document::{EndKind, FeatureId, FeatureKind, FeatureStatus, ProfileKind, Selection, fmt_mm};
 use crate::state::{AppAction, AppState, NoteKind};
+use crate::viewport::dimensions::DimensionTarget;
+use soliddraft_model::params::Parameter;
+use soliddraft_model::values::Input;
+use soliddraft_model::view::{AnnotationKey, AnnotationValue};
+
+use crate::document::Command;
 
 /// The lengths the side panel's fields take, in millimetres.
 const SMALLEST: f64 = 0.01;
@@ -25,6 +31,17 @@ pub enum FeatureField {
 }
 
 impl FeatureField {
+    /// The extrusion field a table value is, if it is one.
+    fn of(input: Input) -> Option<FeatureField> {
+        match input {
+            Input::Depth { .. } => Some(FeatureField::Depth),
+            Input::Parameter { parameter: Parameter::Width, .. } => Some(FeatureField::Width),
+            Input::Parameter { parameter: Parameter::Height, .. } => Some(FeatureField::Height),
+            Input::Parameter { parameter: Parameter::Diameter, .. } => Some(FeatureField::Diameter),
+            _ => None,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             FeatureField::Width => "Width",
@@ -62,43 +79,101 @@ impl FeatureField {
     }
 }
 
-/// A value being typed at its dimension in the viewport.
-#[derive(Clone, Debug, PartialEq)]
-pub struct DimensionEdit {
-    pub feature: FeatureId,
-    pub field: FeatureField,
-    pub text: String,
-    /// The text the field opened with: Enter on it changes nothing.
-    pub opened_with: String,
-    /// Why the last typed value was refused.
-    pub error: Option<String>,
-    /// The field takes the keyboard and selects its text on the next frame.
-    pub focus: bool,
-    /// The document revision the value was read from.
-    pub revision: u64,
-}
-
-impl DimensionEdit {
-    /// The text as a length to apply, why it cannot be one, or `None` when Enter has
-    /// nothing to do.
-    pub fn typed(&self) -> Result<Option<f64>, String> {
-        if self.text.trim() == self.opened_with {
-            return Ok(None);
-        }
-        parse_length(&self.text).map(Some)
+/// The values a painted dimension stands for, as the parameter table names them: the one it
+/// shows, or two for a head's diameter and depth. `field` is a built-in profile's size or an
+/// extrusion's depth. None for one the table does not hold, which its own editor changes.
+pub fn inputs(key: AnnotationKey, field: Option<FeatureField>) -> Vec<Input> {
+    let feature = key.feature;
+    let of = |parameter| Input::Parameter { feature, parameter };
+    match field {
+        Some(FeatureField::Width) => return vec![of(Parameter::Width)],
+        Some(FeatureField::Height) => return vec![of(Parameter::Height)],
+        Some(FeatureField::Diameter) => return vec![of(Parameter::Diameter)],
+        Some(FeatureField::Depth) | None => {}
+    }
+    match key.value {
+        AnnotationValue::Sketch(constraint) => vec![Input::Dimension { feature, constraint }],
+        AnnotationValue::Depth => vec![Input::Depth { feature }, of(Parameter::Depth)],
+        AnnotationValue::Angle => vec![of(Parameter::Angle), of(Parameter::Draft)],
+        AnnotationValue::Radius => vec![of(Parameter::Radius)],
+        AnnotationValue::Distance => vec![of(Parameter::Distance), of(Parameter::Offset)],
+        AnnotationValue::Thickness => vec![of(Parameter::Thickness)],
+        AnnotationValue::Diameter => vec![of(Parameter::Diameter)],
+        AnnotationValue::Counterbore => vec![of(Parameter::HeadDiameter), of(Parameter::HeadDepth)],
+        AnnotationValue::Countersink => vec![of(Parameter::HeadDiameter), of(Parameter::HeadAngle)],
+        AnnotationValue::Count => vec![of(Parameter::Count)],
+        AnnotationValue::Spacing => vec![of(Parameter::Spacing)],
+        AnnotationValue::Tip => Vec::new(),
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// One value being typed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Typed {
+    pub input: Input,
+    /// The parameter table's row and column.
+    pub name: String,
+    configuration: String,
+    pub label: String,
+    /// `mm`, `deg`, or empty for a count.
+    pub unit: String,
+    pub text: String,
+    /// The text the field opened with: Enter on it changes nothing.
+    pub opened_with: String,
+}
+
+impl Typed {
+    /// The text as a value to apply, why it cannot be one, or `None` when Enter has nothing
+    /// to do.
+    pub fn typed(&self) -> Result<Option<String>, String> {
+        let text = self.text.trim();
+        if text == self.opened_with {
+            return Ok(None);
+        }
+        // A formula is the parameter table's to judge.
+        if text.starts_with('=') {
+            return Ok(Some(text.to_owned()));
+        }
+        let signed = matches!(self.input, Input::Parameter { parameter: Parameter::Offset, .. });
+        match self.unit.as_str() {
+            "mm" if !signed => parse_length(text).map(|mm| Some(mm.to_string())),
+            unit => {
+                let number = ["mm", "deg", "°"].iter().fold(text, |text, unit| text.trim_end_matches(unit)).trim();
+                let value = number.parse::<f64>().ok().filter(|v| v.is_finite());
+                let what = match unit {
+                    "deg" => "Enter an angle in degrees",
+                    "mm" => "Enter a number in mm",
+                    _ => "Enter a number",
+                };
+                value.map(|v| Some(v.to_string())).ok_or_else(|| what.to_owned())
+            }
+        }
+    }
+}
+
+/// A dimension being typed over in the viewport.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DimensionEdit {
+    pub key: AnnotationKey,
+    pub values: Vec<Typed>,
+    /// Why the last typed value was refused.
+    pub error: Option<String>,
+    /// The field takes the keyboard and selects its text on the next frame.
+    pub focus: Option<usize>,
+    /// The document revision the values were read from.
+    pub revision: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum DimensionAction {
     /// Shows the dimensions that build the body.
     Show,
     /// Selects a feature and shows its own dimensions and its sketch's.
     ShowFeature(FeatureId),
-    /// Opens a value for typing at its dimension.
-    Open { feature: FeatureId, field: FeatureField },
-    /// Applies a typed value, as one undo step.
-    Commit(f64),
+    /// Opens a painted dimension's values for typing where it is.
+    Open { key: AnnotationKey, inputs: Vec<Input>, otherwise: DimensionTarget },
+    /// Applies the typed value at this place in the list, as one undo step.
+    Commit(usize),
     /// Closes the value with nothing applied.
     Cancel,
     /// Commits one model-space annotation placement.
@@ -159,20 +234,13 @@ impl AppState {
                 self.doc.selection = Some(Selection::Feature(id));
                 self.viewport.dimensions_of = Some(id);
             }
-            DimensionAction::Open { feature, field } => {
-                let Some(value) = self.doc.feature(feature).and_then(|f| field.get(&f.kind)) else { return };
-                let text = fmt_mm(value);
-                self.dimension_edit = Some(DimensionEdit {
-                    feature,
-                    field,
-                    opened_with: text.clone(),
-                    text,
-                    error: None,
-                    focus: true,
-                    revision: self.doc.revision(),
-                });
+            DimensionAction::Open { key, inputs, otherwise } => {
+                self.open_dimension(key, &inputs);
+                if self.dimension_edit.as_ref().is_none_or(|edit| edit.key != key) {
+                    self.push(AppAction::EditDimension(otherwise));
+                }
             }
-            DimensionAction::Commit(value) => self.commit_dimension(value),
+            DimensionAction::Commit(at) => self.commit_dimension(at),
             DimensionAction::Cancel => self.dimension_edit = None,
             DimensionAction::Move { key, position } => {
                 if let Err(error) = self.doc.move_annotation(key, position) {
@@ -182,38 +250,84 @@ impl AppState {
         }
     }
 
-    /// Applies the value through the same command the side editor uses. A refusal stays
-    /// at the field, which keeps its text. The body, or the one feature whose dimensions
-    /// were shown, stays selected, so the rebuilt dimensions stay on screen.
-    fn commit_dimension(&mut self, value: f64) {
+    fn open_dimension(&mut self, key: AnnotationKey, inputs: &[Input]) {
+        self.dimension_edit = None;
+        let table = self.doc.model().values_table();
+        let column = table.active;
+        let Some(configuration) = table.columns.get(column) else { return };
+        let rows = table.groups.iter().flat_map(|group| &group.rows);
+        let values: Vec<Typed> = inputs
+            .iter()
+            .filter_map(|input| {
+                let row = rows.clone().find(|row| row.input == Some(*input))?;
+                let value = row.values.get(column).copied().flatten()?;
+                // A formula shows itself, as it does in the table.
+                let formula = row.cells.get(column).and_then(Option::as_deref).filter(|c| c.starts_with('='));
+                let text = formula.map_or_else(|| fmt_mm(value), str::to_owned);
+                Some(Typed {
+                    input: *input,
+                    name: row.name.clone(),
+                    configuration: configuration.clone(),
+                    label: row.label.clone(),
+                    unit: row.unit.clone(),
+                    opened_with: text.clone(),
+                    text,
+                })
+            })
+            .collect();
+        if !values.is_empty() {
+            self.dimension_edit =
+                Some(DimensionEdit { key, values, error: None, focus: Some(0), revision: self.doc.revision() });
+        }
+    }
+
+    /// Applies the value through the same command the side editor uses, or else the parameter
+    /// table's. A refusal stays at the field, which keeps its text. The body, or the one
+    /// feature whose dimensions were shown, stays selected, so the rebuilt dimensions stay
+    /// on screen.
+    fn commit_dimension(&mut self, at: usize) {
         let Some(edit) = &self.dimension_edit else { return };
-        let (id, field) = (edit.feature, edit.field);
-        let command = self
-            .doc
-            .feature(id)
-            .filter(|f| field.get(&f.kind).is_some())
-            .and_then(|f| crate::drag::edit_command(id, field.with(&f.kind, value)));
-        let Some(command) = command else {
-            self.dimension_edit = None;
-            return;
+        let Some(typed) = edit.values.get(at) else { return };
+        let Ok(Some(text)) = typed.typed() else { return };
+        let id = crate::document::app_id(edit.key.feature);
+        // An extrusion's own sizes rebuild off the interface thread, as its drag does.
+        let field = FeatureField::of(typed.input).filter(|_| !text.starts_with('='));
+        let scalar = field.zip(text.parse::<f64>().ok()).and_then(|(field, value)| {
+            let f = self.doc.feature(id).filter(|f| field.get(&f.kind).is_some())?;
+            crate::drag::edit_command(id, field.with(&f.kind, value))
+        });
+        let command = scalar.unwrap_or_else(|| Command::SetValueCell {
+            configuration: typed.configuration.clone(),
+            name: typed.name.clone(),
+            expression: Some(text.clone()),
+        });
+        let said = match typed.unit.as_str() {
+            "mm" => format!("{} {text} mm", typed.label),
+            "deg" => format!("{} {text}°", typed.label),
+            _ => format!("{} {text}", typed.label),
         };
         if let Some(drag) = self.drag_preview.take() {
             drag.cancel(&mut self.doc);
         }
         // A value opened from one feature's dimensions keeps that feature's set on screen.
-        let one_feature = self.doc.selection == Some(Selection::Feature(id)) && self.viewport.dimensions_of == Some(id);
+        let one_feature =
+            self.viewport.dimensions_of.is_some_and(|of| self.doc.selection == Some(Selection::Feature(of)));
+        let shown = self.viewport.dimensions_of;
         match self.doc.apply_interactive(command) {
             Ok(_) => {
                 self.dimension_edit = None;
-                self.doc.selection = Some(if one_feature { Selection::Feature(id) } else { Selection::Body });
+                self.doc.selection = match shown.filter(|_| one_feature) {
+                    Some(of) => Some(Selection::Feature(of)),
+                    None => Some(Selection::Body),
+                };
                 let (kind, ending) =
                     if self.doc.proof_pending() { (NoteKind::Info, " requested") } else { (NoteKind::Ok, "") };
-                self.note(format!("{} {} mm{ending}", field.label(), fmt_mm(value)), kind);
+                self.note(format!("{said}{ending}"), kind);
             }
             Err(message) => {
                 if let Some(edit) = self.dimension_edit.as_mut() {
-                    edit.error = Some(message);
-                    edit.focus = true;
+                    edit.error = Some(crate::values_tab::plain(&message));
+                    edit.focus = Some(at);
                     edit.revision = self.doc.revision();
                 }
             }

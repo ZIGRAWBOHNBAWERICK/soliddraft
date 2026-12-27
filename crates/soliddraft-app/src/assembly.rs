@@ -1949,6 +1949,10 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
     let mut actions = Vec::new();
     let mut error = None;
     let mut right_clicked = None;
+    crate::tree::view_settings(ui, |ui| {
+        error = crate::display_states::show_assembly(ui, s).err();
+        assembly_appearances(ui, s, &mut actions);
+    });
     egui::ScrollArea::vertical().id_salt("assembly_tree").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(4.0);
         let selected = s.selected_row();
@@ -2082,8 +2086,6 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                     });
                 }
             });
-        error = crate::display_states::show_assembly(ui, s).err();
-        assembly_appearances(ui, s, &mut actions);
     });
     let at = right_clicked.and_then(|(path, at)| {
         s.aim_at_row(path);
@@ -2241,7 +2243,7 @@ fn root_component(path: &OccurrencePath) -> Option<soliddraft_assembly::Componen
 }
 
 fn assembly_appearances(ui: &mut egui::Ui, session: &AssemblySession, actions: &mut Vec<AppAction>) {
-    ui.collapsing("Appearances", |ui| {
+    ui.collapsing("Appearance overrides", |ui| {
         let assembly = session.doc.assembly();
         let display = assembly.viewport_state().map(|state| &state.id);
         let choices: Vec<_> =

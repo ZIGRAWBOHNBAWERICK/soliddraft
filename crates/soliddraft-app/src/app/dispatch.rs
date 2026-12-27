@@ -699,6 +699,15 @@ impl SolidDraftApp {
             AppAction::EditDimension(target) => match target {
                 DimensionTarget::Feature(id) => self.dispatch_editor(ctx, EditorAction::EditFeature(id)),
                 DimensionTarget::Sketch { sketch, constraint } => {
+                    let measured = self
+                        .state
+                        .doc
+                        .feature(sketch)
+                        .and_then(|f| f.sketch())
+                        .is_some_and(|s| s.sketch.constraint(constraint).is_some_and(|c| c.is_reference()));
+                    if measured {
+                        return self.state.note("A measured dimension: change a driving one", NoteKind::Info);
+                    }
                     self.apply(ctx, AppAction::EditSketch(sketch));
                     if crate::sketch_values::links(self.state.doc.model(), sketch).contains_key(&constraint) {
                         if let Some(s) = self.state.sketch.as_mut() {

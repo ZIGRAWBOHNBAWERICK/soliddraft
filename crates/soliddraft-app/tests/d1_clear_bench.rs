@@ -90,8 +90,11 @@ fn d1_stacked_side_column_history_rollback_and_all_off_clear() {
     let case = ribbon::case("d1-side-column");
     let mut app = ribbon::app(soliddraft_app::startup::demo_document());
     case.run(&mut app, |app| {
-        // Default D1 Clear Bench opens Browser (Tree) + History stacked in one column.
+        // A first run shows the Browser alone; History opens under it from the rail.
         assert!(app.state().state.pane_shown(Pane::Tree));
+        assert!(!app.state().state.pane_shown(Pane::History));
+        app.get_by_label("History").click();
+        app.run_steps(6);
         assert!(app.state().state.pane_shown(Pane::History));
         assert!(!app.state().state.pane_shown(Pane::Values));
         assert!(!app.state().state.pane_shown(Pane::Props));

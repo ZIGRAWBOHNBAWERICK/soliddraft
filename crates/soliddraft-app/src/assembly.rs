@@ -1950,10 +1950,14 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
     let mut actions = Vec::new();
     let mut error = None;
     let mut right_clicked = None;
-    crate::tree::view_settings(ui, |ui| {
+    let footed = crate::tree::has_foot(ui);
+    let mut settings = |ui: &mut egui::Ui, s: &mut AssemblySession, actions: &mut Vec<AppAction>| {
         error = crate::display_states::show_assembly(ui, s).err();
-        assembly_appearances(ui, s, &mut actions);
-    });
+        assembly_appearances(ui, s, actions);
+    };
+    if footed {
+        crate::tree::view_settings(ui, |ui| settings(ui, s, &mut actions));
+    }
     egui::ScrollArea::vertical().id_salt("assembly_tree").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(4.0);
         let selected = s.selected_row();
@@ -2087,6 +2091,10 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                     });
                 }
             });
+        if !footed {
+            ui.add_space(6.0);
+            settings(ui, s, &mut actions);
+        }
     });
     let at = right_clicked.and_then(|(path, at)| {
         s.aim_at_row(path);

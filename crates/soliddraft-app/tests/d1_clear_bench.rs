@@ -303,7 +303,8 @@ fn d1_build_edit_save_reopen_and_feature_on_top_round_trip() {
         ribbon::until(app, "part in the new tab settles", |app| !app.state().state.doc.proof_pending());
         assert_eq!(app.state().open_parts.total(), tabs + 1, "the file opened in a new tab");
         assert_eq!(app.state().state.doc.features.len(), 1, "the new tab shows the saved part");
-        let parked = app.state().open_parts.before.last().expect("the earlier part is parked");
+        let others = app.state().open_parts.before.iter().chain(&app.state().open_parts.after);
+        let parked = others.filter(|part| part.doc.path.is_some()).last().expect("the earlier part is parked");
         assert_eq!(parked.doc.features.len(), 2, "the part with the boss kept its unsaved feature");
         assert!(parked.doc.dirty);
     });

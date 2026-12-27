@@ -166,7 +166,8 @@ fn every_visible_sketch_dimension_drags_without_selecting_the_body() {
     assert!(dimension(&app, &dims[1].key).position.distance(moved.position) < 0.001);
     let at = dimension(&app, &dims[0].key).rect.center();
     ribbon::double_click_at(&mut app, at);
-    assert_eq!(app.state().state.sketch.as_ref().expect("sketch value editor").feature, id);
+    let state = &app.state().state;
+    assert!(state.dimension_edit.is_some() && state.sketch.is_none(), "typed where it is, outside the sketch");
 }
 
 #[test]

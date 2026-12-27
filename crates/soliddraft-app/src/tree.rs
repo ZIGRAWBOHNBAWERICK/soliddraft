@@ -87,6 +87,15 @@ pub fn part_menu(response: &egui::Response, state: &mut AppState) {
     });
 }
 
+/// The least height of a tree that spares its foot for the view settings. A shorter one, as
+/// under a feature's form, keeps them at the end of its list, or they would push it out of sight.
+const FOOTED_FROM: f32 = 360.0;
+
+/// Whether this tree has a foot for [`view_settings`].
+pub(crate) fn has_foot(ui: &egui::Ui) -> bool {
+    ui.available_height() >= FOOTED_FROM
+}
+
 /// What changes how the model is shown, at the foot of a tree: out of the list of what the
 /// model is made of.
 pub(crate) fn view_settings(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
@@ -101,10 +110,14 @@ pub(crate) fn view_settings(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) 
 /// The feature tree body without the standalone header (used inside the D1 Browser pane).
 pub fn show_contents(ui: &mut egui::Ui, state: &mut AppState) {
     let mut actions = Vec::new();
-    view_settings(ui, |ui| {
+    let footed = has_foot(ui);
+    let settings = |ui: &mut egui::Ui, state: &mut AppState| {
         crate::display_states::show_part(ui, state);
         crate::properties::appearances(ui, state);
-    });
+    };
+    if footed {
+        view_settings(ui, |ui| settings(ui, state));
+    }
     egui::ScrollArea::vertical().id_salt("tree").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(4.0);
         crate::in_context::tree_banner(ui, state);
@@ -596,6 +609,10 @@ pub fn show_contents(ui: &mut egui::Ui, state: &mut AppState) {
         }
         if let Some(t) = bar_target {
             actions.push(AppAction::Command(Command::Rollback(if t >= feature_count { None } else { Some(t) })));
+        }
+        if !footed {
+            ui.add_space(6.0);
+            settings(ui, state);
         }
     });
     for a in actions {

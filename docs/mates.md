@@ -251,7 +251,9 @@ A placement asks for six numbers and a pointer has two or three. A crank asked t
 turn can do neither, so a drag in the view does not ask for a placement. It takes hold of a point
 of the part and asks for that point to come under the pointer, on the line the viewer sees it on, or
 for how the part should turn about it
-(`Pull`, `AssemblyDocument::pull_drag`). The mates are equations that hold all the way:
+(`Pull`, `AssemblyDocument::pull_drag`). A turn says how far round as well as where it ends, and is
+followed in steps of an eighth of a turn. So 240 degrees go the way they were asked, a full turn
+takes what is geared to the part along, and a part held at a stop is not brought round from behind. The mates are equations that hold all the way:
 
 1. The rates of the mates at the pose give the ways they leave open
    (`crates/soliddraft-assembly/src/mates/motion/pull.rs`). The step is the one along those ways
@@ -268,8 +270,9 @@ for how the part should turn about it
    point to first order. There the loop goes on the way it was going, and either way when it was
    drawn in line and has not moved.
 
-The final pose is proved as every other one is. `drag_is_free` says whether the mates leave the part
-any way to go at all, which is what the view says of a part that stays. When a step takes longer
+The final pose is proved as every other one is. `pulls` says what came of it: whether the mates leave
+the part what was asked, only something else or nothing at all, and why a pull was refused. The view
+says that of a part that stays. When a step takes longer
 than a frame the rest of the drag is solved beside the window (`drag_beside`): on a thread, or on the
 browser's motion worker. While that worker still reads the assembly the window solves on.
 
@@ -277,6 +280,9 @@ The first solve after opening rebuilds the parts to read the faces their mates a
 far longer than a frame. Such a drag is left to the thread or the worker from its first step
 (`solve_reads_parts`), and the answer brings what was read, so letting go does not wait for it
 either.
+
+A drag that was let go is final. While its last step is still being solved the parts follow, and
+whatever comes next, an edit, an undo or a save, first keeps it (`settle_drag`).
 
 ## Mechanical motion
 

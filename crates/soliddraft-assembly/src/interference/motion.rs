@@ -378,7 +378,13 @@ impl AssemblyDocument {
     pub fn poll_drag(&mut self) {
         let Some(mut motion) = self.motion.take() else { return };
         if let Some(answer) = motion.job.as_ref().and_then(|job| job.take(&mut self.certified)) {
-            (motion.job, motion.asking) = (None, None);
+            motion.job = None;
+            if answer.is_err() && motion.release {
+                // The last step of a drag is not lost with the host that had it.
+                self.motion = Some(motion);
+                return self.settle_drag();
+            }
+            motion.asking = None;
             self.heed(&mut motion, answer);
         }
         if motion.job.is_none() {

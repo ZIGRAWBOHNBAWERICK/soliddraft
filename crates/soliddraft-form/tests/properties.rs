@@ -2,7 +2,7 @@
 //! and done again to the same cage.
 
 use proptest::prelude::*;
-use soliddraft_form::{Axis, Cage, Edit, Num, Pull, Selection};
+use soliddraft_form::{Axis, Cage, Edit, Num, Pull, Refusal, Selection};
 
 /// An edit before it is known what cage it meets: picks are taken round the cage's size.
 #[derive(Clone, Debug)]
@@ -96,7 +96,22 @@ proptest! {
         for step in &steps {
             let edit = edit(&cage, step);
             let before = text(&cage);
-            let Ok(after) = cage.apply(&edit) else { continue };
+            let after = match cage.apply(&edit) {
+                Ok(after) => after,
+                Err(refusal) => {
+                    // An edit is refused for what it asks, never because a tool built a
+                    // broken cage. A pull can ask for too many faces at a point, and a
+                    // mirror can be asked of two sides that differ.
+                    let asked = match &refusal {
+                        Refusal::Edit(_) => true,
+                        Refusal::PointFaces { .. } => matches!(edit, Edit::PullOut { .. }),
+                        Refusal::Mirror { .. } => matches!(edit, Edit::Mirror { on: true, .. }),
+                        _ => false,
+                    };
+                    prop_assert!(asked, "{:?}: {}", &edit, refusal);
+                    continue;
+                }
+            };
             // Reading the file checks every rule again, mirrors included.
             let read: Cage = serde_json::from_str(&text(&after)).unwrap();
             prop_assert_eq!(&read, &after, "{:?}", &edit);

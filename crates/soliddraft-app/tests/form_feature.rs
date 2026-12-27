@@ -65,13 +65,6 @@ fn edge_along(cage: &Value, axis: usize) -> [u64; 2] {
     [cage["point_ids"][0].as_u64().unwrap(), cage["point_ids"][other].as_u64().unwrap()]
 }
 
-fn statuses(doc: &mut Document) -> Vec<String> {
-    let summary = call(doc, "model_summary", json!({}));
-    let bad = |f: &&Value| f["status"] != "ok";
-    let said = |f: &Value| format!("{}: {}", f["name"].as_str().unwrap(), f["status"].as_str().unwrap());
-    summary["features"].as_array().unwrap().iter().filter(bad).map(said).collect()
-}
-
 #[test]
 fn a_cage_edit_is_saved_reopened_and_undone_and_a_loop_keeps_every_name() {
     let mut doc = Document::new("Form", kernel());

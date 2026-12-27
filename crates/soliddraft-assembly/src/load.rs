@@ -161,7 +161,7 @@ impl Lookup {
         }
         let in_file = |path: &Path| of(std::io::BufReader::new(std::fs::File::open(path).ok()?), id, &r.pinned);
         let here = (!r.path.is_empty()).then(|| PathBuf::from(&r.path));
-        let mut found = here.as_deref().and_then(&in_file).map(|read| (read, here.clone(), None));
+        let mut found = here.as_deref().and_then(in_file).map(|read| (read, here.clone(), None));
         if found.is_none()
             && let Some(bytes) = self.revisions.as_ref().and_then(|store| store.fetch(id, &r.pinned).ok())
         {

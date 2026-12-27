@@ -57,7 +57,8 @@ fn number(app: &mut App, index: usize, text: &str) {
     ribbon::double_click_at(app, controls[index].center());
     app.key_press_modifiers(Modifiers::COMMAND, Key::A);
     app.event(egui::Event::Text(text.into()));
-    app.key_press(Key::Enter);
+    app.run_steps(2);
+    ribbon::leave_field(app);
     app.run_steps(5);
 }
 

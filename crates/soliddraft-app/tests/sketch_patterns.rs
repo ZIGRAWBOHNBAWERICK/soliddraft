@@ -62,9 +62,7 @@ fn number(app: &mut App, label: &str, value: f64) {
     app.key_press_modifiers(Modifiers::COMMAND, Key::A);
     app.event(egui::Event::Text(value.to_string()));
     app.run_steps(2);
-    // Enter would apply the tool.
-    let typed = app.ctx.memory(|m| m.focused()).expect("the field has the keyboard");
-    app.ctx.memory_mut(|m| m.surrender_focus(typed));
+    ribbon::leave_field(app);
     app.run_steps(6);
     assert!(app.state().state.sketch.is_some(), "stayed in sketch after {label}");
     let m = &session(app).modify;

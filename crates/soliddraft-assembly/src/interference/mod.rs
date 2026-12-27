@@ -47,6 +47,7 @@ use crate::occurrence::{Flags, OccurrenceIndex};
 use crate::path::OccurrencePath;
 use crate::placement::Placement;
 use crate::store::LoadState;
+use crate::worked_out::Unsettled;
 use exact::{ExactRelation, refine};
 use geometry::{Bounds, Inside, Solid};
 
@@ -779,7 +780,11 @@ impl AssemblyDocument {
                 (Some(_), LoadState::Stale) => Some(format!(
                     "the version this assembly was saved with could not be read, so where its parts sit is not known{cause}"
                 )),
-                _ => None,
+                // Where only what depends on an unread part is in doubt, that part is listed itself.
+                (Some(_), _) => match &def.unsettled {
+                    None | Some(Unsettled::Partly(_)) => None,
+                    Some(why) => Some(format!("where its parts sit is not certain: {why}")),
+                },
             }
         };
         // Down from the root, an occurrence's own hidden or suppressed flag is trusted only

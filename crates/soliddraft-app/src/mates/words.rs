@@ -87,7 +87,9 @@ pub(crate) fn refused(refusal: &MateRefusal, name: &str, flips: bool) -> String 
             "One of the picked faces could not be found again on its part. Pick it again.".into()
         }
         C::ProofUnavailable => {
-            "The shape of one of these parts could not be read. Update the assembly and try again.".into()
+            "The shape of one of these parts could not be read. Put its file back if it was moved, or Update the \
+             assembly if it has changed, and try again."
+                .into()
         }
         _ => sentence(refusal.message.strip_prefix(&format!("{name}: ")).unwrap_or(&refusal.message)),
     }

@@ -12,7 +12,7 @@
 //! point comes from [`Kernel::entity_support`](soliddraft_kernel_api::Kernel::entity_support),
 //! which reads the native definition exactly or refuses.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use num_rational::BigRational;
@@ -319,6 +319,13 @@ pub(crate) struct Proofs {
     parts: HashMap<PartKey, Arc<Mutex<PartDocument>>>,
     supports: HashMap<PlaneKey, SupportProof>,
     shapes: HashMap<ShapeKey, Shape>,
+    /// Why a part could not be read, so that a drag does not look for its file at every step.
+    /// Forgotten whenever an operation starts: the file may be back.
+    pub unread: HashMap<PartKey, MateRefusal>,
+    /// The parts that could not be read, by name, in the operation under way. What looks for a
+    /// file again does not forget them: the operation puts them in its own result
+    /// ([`AssemblyDocument::noting_missed`]).
+    pub missed: BTreeSet<String>,
     /// How many parts were rebuilt for proofs.
     pub built: usize,
 }
@@ -374,6 +381,16 @@ impl AssemblyDocument {
         })
     }
 
+    /// What `work` gives, with the parts it could not read. An operation inside another keeps
+    /// its own list and adds to the outer one.
+    pub(crate) fn noting_missed<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> (T, BTreeSet<String>) {
+        let outer = std::mem::take(&mut self.proofs.missed);
+        let out = work(self);
+        let missed = self.proofs.missed.clone();
+        self.proofs.missed.extend(outer);
+        (out, missed)
+    }
+
     pub(crate) fn proof_part(&mut self, r: &DocRef) -> Result<Arc<Mutex<PartDocument>>, MateRefusal> {
         let id = r.id.ok_or_else(|| unavailable("the reference has no document id".into()))?;
         let key = (id, r.pinned.clone(), r.configuration.clone());
@@ -385,6 +402,27 @@ impl AssemblyDocument {
             self.keep_proof_part(key, part.clone());
             return Ok(part);
         }
+        if let Some(refusal) = self.proofs.unread.get(&key).cloned() {
+            self.proofs.missed.insert(self.source_name(r));
+            return Err(refusal);
+        }
+        let read = self.read_proof_part(r);
+        match &read {
+            Ok(part) => {
+                self.keep_proof_part(key, part.clone());
+                self.proofs.built += 1;
+            }
+            Err(refusal) if refusal.code == RefusalCode::ProofUnavailable => {
+                self.proofs.missed.insert(self.source_name(r));
+                self.proofs.unread.insert(key, refusal.clone());
+            }
+            Err(_) => {}
+        }
+        read
+    }
+
+    /// The part `r` pins, rebuilt from its file.
+    fn read_proof_part(&self, r: &DocRef) -> Result<Arc<Mutex<PartDocument>>, MateRefusal> {
         // A revision the assembly's cuts made is the pinned file with their features added.
         let (mut file, mut cuts) = (r.clone(), None);
         if let Some(cut) = self.cut_revisions.lock().expect("the revisions lock").get(&r.pinned) {
@@ -408,10 +446,7 @@ impl AssemblyDocument {
         if let Some(features) = cuts {
             apply_features(&mut part, &features);
         }
-        let part = Arc::new(Mutex::new(part));
-        self.keep_proof_part(key, part.clone());
-        self.proofs.built += 1;
-        Ok(part)
+        Ok(Arc::new(Mutex::new(part)))
     }
 
     fn keep_proof_part(&mut self, key: PartKey, part: Arc<Mutex<PartDocument>>) {

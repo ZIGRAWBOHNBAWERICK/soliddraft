@@ -915,8 +915,17 @@ and pose together. A face whose feature is gone refuses Update even when a new f
 identical box with the same label, because the reference is to the feature, not the shape.
 
 A proof needs the pinned revision's bytes. They come from the file while it is at that
-revision, otherwise from the session's revision store. A file opened after its part moved on
-still shows, solves nothing and reports `proof_unavailable` per mate until Update.
+revision, otherwise from the session's revision store. A part whose file is missing or has moved
+on still shows, and its measurements report `proof_unavailable` until the file is back or Update.
+
+A solve does not wait for such a part. A mate that reads it still holds as long as its parts stay
+as they are to each other, so the solve keeps them so and solves every other mate as usual: what is
+mated to the part goes where it goes. The status says which part cannot be read and which mates are
+kept. A mate is kept only while it asks the same of the same faces at the same revisions as when it
+was accepted. A new mate on the part, another value for one, a new revision of the part at its other
+end, or a configuration that has the two elsewhere refuses as `proof_unavailable`, naming the
+mate, and changes nothing. When a part mated to it was suppressed in this session and comes back,
+it goes where the mate last held it.
 
 ## Limits for later batches
 

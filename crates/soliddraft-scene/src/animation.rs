@@ -159,7 +159,7 @@ impl Export {
     pub fn new(doc: &mut AssemblyDocument, lens: Lens) -> Result<Export, String> {
         doc.finish_loading();
         let timeline = doc.timeline().clone();
-        let mut notes = Vec::new();
+        let mut notes: Vec<String> = doc.doubts().into_iter().map(|(name, why)| format!("{name}: {why}")).collect();
         let name = doc.name().to_owned();
         let tree = Tree::of(&name, &doc.placed_occurrences(), !timeline.camera.is_empty(), &mut notes);
         if tree.parts.is_empty() {

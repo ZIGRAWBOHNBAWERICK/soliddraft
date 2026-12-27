@@ -13,6 +13,7 @@ use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
 use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::assembly::AssemblyAction;
+use soliddraft_app::behind::Shown;
 use soliddraft_app::document::{Command, Document, ExtrudeParams, ProfileKind};
 use soliddraft_app::state::AppAction;
 use soliddraft_assistant::{Caller, tools::call_checked};
@@ -345,7 +346,11 @@ fn precision_measures_an_assembly_part_by_part_and_can_be_cancelled() {
     };
     app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Delete(Some(first))));
     app.run_steps(6);
-    assert!(says(&app, "The assembly changed since this was measured."));
+    assert!(says(&app, "The assembly has changed. These results are of it as it was."));
+    app.state_mut().state.push(AppAction::BringUpToDate(Shown::Precision));
+    app.run_steps(4);
+    ribbon::until(&mut app, "the new measurement", |app| says(app, "Disc is not exact: its faces meet to within"));
+    assert!(!says(&app, "These results are of it as it was."));
 }
 
 #[test]
@@ -362,5 +367,11 @@ fn precision_says_a_part_made_here_is_exact_and_which_steps_two_methods_build() 
     assert_eq!(app.state().state.doc.model().part_json(), before, "it measures and changes nothing");
     app.state_mut().state.push(AppAction::Undo);
     app.run_steps(5);
-    assert!(says(&app, "The part changed since this was measured."));
+    assert!(says(&app, "This report is of the part as it was."));
+    app.state_mut().state.push(AppAction::Redo);
+    app.run_steps(5);
+    app.state_mut().state.push(AppAction::BringUpToDate(Shown::Precision));
+    app.run_steps(4);
+    ribbon::until(&mut app, "the new measurement", |app| says(app, "This part is exact."));
+    assert!(!says(&app, "This report is of the part as it was."));
 }

@@ -143,7 +143,7 @@ fn changing_the_part_prevents_saving_an_earlier_checked_export() {
     settle(&mut app);
     app.state_mut().state.push(AppAction::Command(Command::Rollback(Some(0))));
     app.run_steps(4);
-    assert!(app.query_by_label("The part changed. Close this report and export again.").is_some());
+    assert!(app.query_by_label_contains("This report is of the part as it was.").is_some());
     assert!(app.query_all_by_role_and_label(Role::Button, "Save export").next().is_none());
     assert!(!path.exists());
 }

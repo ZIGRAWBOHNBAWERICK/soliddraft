@@ -14,7 +14,7 @@ pub use profile::ProfileAction;
 use crate::document::{Command, Document, FeatureKind, Reference, Selection, SketchPlane};
 use crate::file;
 use crate::panels::{Layout, Side};
-use crate::state::{AppAction, EditorParams, FeatureEditor, NoteKind, ProfileFeature, SketchSession};
+use crate::state::{AppAction, EditorParams, FeatureEditor, LeftSketch, NoteKind, ProfileFeature, SketchSession};
 use crate::theme;
 use crate::viewport::dimensions::DimensionTarget;
 use crate::viewport::render::{DisplayMode, Picked};
@@ -57,6 +57,14 @@ fn order_sheet_title_edits(actions: &mut Vec<AppAction>) {
     actions.extend(edits);
     actions.retain(|action| title_sheet(action).flatten().is_none_or(|sheet| !deleted.contains(&sheet)));
     actions.extend(rest);
+}
+
+/// A form OK closed, with what it takes to open it again as it was.
+struct Reopen {
+    target: Option<crate::document::FeatureId>,
+    params: EditorParams,
+    then_feature: Option<ProfileFeature>,
+    left_sketch: Option<LeftSketch>,
 }
 
 impl SolidDraftApp {
@@ -129,9 +137,20 @@ impl SolidDraftApp {
         Some(e)
     }
 
-    /// Opens an editor; an existing feature is shown as the body before it.
+    /// Closes the open form without applying it. The sketch that was left for it opens again.
+    /// Returns whether a form was open.
+    pub(super) fn leave_editor(&mut self) -> bool {
+        let Some(editor) = self.close_editor() else { return false };
+        if let Some(left) = editor.left_sketch {
+            self.reopen_sketch(left);
+        }
+        true
+    }
+
+    /// Opens an editor; an existing feature is shown as the body before it. A form opened in
+    /// place of another one takes over the sketch that was left for it.
     pub(super) fn open_editor(&mut self, target: Option<crate::document::FeatureId>, params: EditorParams) {
-        self.close_editor();
+        let left_sketch = self.close_editor().and_then(|e| e.left_sketch);
         self.state.chat.preview = None;
         let saved = self.state.doc.rollback;
         if let Some(id) = target
@@ -143,7 +162,9 @@ impl SolidDraftApp {
             self.state.doc.rollback = Some(i);
             let _ = self.state.doc.rebuild();
         }
-        self.state.editor = Some(FeatureEditor::new(target, params, saved));
+        let mut editor = FeatureEditor::new(target, params, saved);
+        editor.left_sketch = left_sketch;
+        self.state.editor = Some(editor);
         self.state.ribbon_tab = crate::state::RibbonTab::Solid;
     }
 
@@ -162,14 +183,11 @@ impl SolidDraftApp {
     /// Opens the form OK closed again, with the values it had and why they were refused.
     /// The reason shows in the form's message area, not the status bar, and is no
     /// diagnostic: the shape is unsupported, nothing went wrong.
-    fn refuse(
-        &mut self,
-        (target, params, then): (Option<crate::document::FeatureId>, EditorParams, Option<ProfileFeature>),
-        why: String,
-    ) {
+    fn refuse(&mut self, Reopen { target, params, then_feature, left_sketch }: Reopen, why: String) {
         self.open_editor(target, params);
         if let Some(editor) = self.state.editor.as_mut() {
-            editor.then_feature = then;
+            editor.then_feature = then_feature;
+            editor.left_sketch = left_sketch;
             editor.refuse(why);
         }
     }
@@ -218,6 +236,43 @@ impl SolidDraftApp {
             Some(DepthView::Oblique(from)) => camera.look_from("Oblique", from),
             None => {}
         }
+    }
+
+    /// Closes the open sketch and selects it, so a feature started next takes it.
+    fn close_sketch(&mut self) -> Option<SketchSession> {
+        let session = self.state.sketch.take()?;
+        self.restore_rollback(&session);
+        self.state.viewport.camera.orthographic = session.was_orthographic;
+        self.state.ribbon_tab = crate::state::RibbonTab::Solid;
+        self.state.doc.selection = Some(Selection::Feature(session.feature));
+        Some(session)
+    }
+
+    /// Starts a feature that is built from a sketch. An open sketch closes first and the
+    /// feature starts on it; Cancel on the feature's form opens the sketch again.
+    fn start_from_sketch(&mut self, action: ProfileAction) {
+        if self.state.in_sketch() && crate::commands::no_profile(&self.state).is_some() {
+            return;
+        }
+        let camera = self.state.viewport.camera.clone();
+        let left = self.close_sketch().map(|session| LeftSketch { session, camera });
+        self.dispatch_profile(action);
+        if let (Some(left), Some(editor)) = (left, self.state.editor.as_mut()) {
+            editor.left_sketch = Some(left);
+        }
+    }
+
+    /// Opens the sketch that was left for a form again: the same tool, view and half-drawn shape.
+    pub(super) fn reopen_sketch(&mut self, left: LeftSketch) {
+        let LeftSketch { mut session, camera } = left;
+        self.open_sketch(session.feature);
+        let Some(opened) = self.state.sketch.take() else { return };
+        session.plane = opened.plane;
+        session.was_orthographic = opened.was_orthographic;
+        session.restore_rollback = opened.restore_rollback;
+        self.state.sketch = Some(session);
+        self.state.viewport.camera = camera;
+        self.sync_sketch_session();
     }
 
     pub(super) fn open_sketch(&mut self, id: crate::document::FeatureId) {
@@ -283,6 +338,39 @@ impl SolidDraftApp {
         acc
     }
 
+    /// Shows or hides `bodies`. A display state keeps its own hidden bodies, and changing it is
+    /// one change of the part, so one undo takes it back whole. Without one each body's own view
+    /// choice decides. Show clears both: a body the base view hides stays hidden under every
+    /// display state until its own choice shows it again.
+    fn set_bodies_visible(&mut self, bodies: &[(u32, bool)]) {
+        let shown = |doc: &crate::document::Document, key| crate::tree_visibility::body_shown_at(doc, key);
+        let state = self.state.doc.display_state().cloned();
+        let in_state = state.is_some();
+        if let Some(mut display) = state {
+            let before = display.view.hidden.clone();
+            for (key, show) in bodies {
+                if *show {
+                    display.view.hidden.remove(key);
+                } else {
+                    display.view.hidden.insert(*key);
+                }
+            }
+            if display.view.hidden != before {
+                let mut states = self.state.doc.display_states().clone();
+                let result = states.put(display).and_then(|_| self.state.doc.change_display_states(states));
+                if let Err(error) = result {
+                    self.state.note(error, NoteKind::Error);
+                }
+            }
+        }
+        for &(key, show) in bodies {
+            // A display state hides a body itself, and only lets one show that the view shows.
+            if (show || !in_state) && shown(&self.state.doc, key) != show {
+                self.state.doc.set_view_choice(crate::document::ViewItem::Body(key), Some(show));
+            }
+        }
+    }
+
     pub(super) fn apply(&mut self, ctx: &egui::Context, action: AppAction) {
         match action {
             AppAction::Command(mut cmd) => {
@@ -346,6 +434,17 @@ impl SolidDraftApp {
                 crate::top_bar::CloseTarget::Assembly,
                 crate::top_bar::After::Run(Box::new(AppAction::Assembly(a.clone()))),
             ) => {}
+            AppAction::BringUpToDate(shown) => crate::behind::bring(&mut self.state, shown),
+            AppAction::UpdateByItself(shown) => crate::behind::bring_by_itself(&mut self.state, shown),
+            AppAction::WriteOver(shown) => crate::behind::write_over(&mut self.state, shown),
+            AppAction::BringPartForward(id) => self.open_parts.bring_forward(id, &mut self.state),
+            AppAction::SavePart(id) => {
+                self.open_parts.bring_forward(id, &mut self.state);
+                self.apply(ctx, AppAction::Save);
+            }
+            AppAction::OpenSubassembly(shown, path) => crate::behind::open_subassembly(&mut self.state, shown, &path),
+            AppAction::UndoUpdate(shown) => crate::behind::undo_update(&mut self.state, shown),
+            AppAction::CloseNotice(shown) => crate::behind::close(&mut self.state, shown),
             AppAction::Assembly(crate::assembly::AssemblyAction::FromPart) => {
                 // The assembly references the part's file, so the part is saved first.
                 if self.state.doc.dirty || self.state.doc.path.is_none() {
@@ -359,27 +458,32 @@ impl SolidDraftApp {
                 let Some(path) = path else {
                     return self.state.note("Select a component to edit its part in context", NoteKind::Info);
                 };
+                // What an earlier request still waited for goes with it.
+                (self.state.assembly.entering, self.state.assembly.sketch_on) = (None, None);
                 self.apply(ctx, AppAction::OpenComponentPart(path.clone()));
-                if matches!(crate::assembly::component_part(&self.state, &path), Ok(ComponentPart::Current)) {
-                    if let Err(e) = crate::in_context::enter(&mut self.state, &path) {
-                        self.state.note(e, NoteKind::Error);
-                        self.apply(ctx, AppAction::Assembly(AssemblyAction::Show));
+                match crate::assembly::component_part(&self.state, &path) {
+                    Ok(ComponentPart::Current) => {
+                        if let Err(e) = crate::in_context::enter(&mut self.state, &path) {
+                            self.state.note(e, NoteKind::Error);
+                            self.apply(ctx, AppAction::Assembly(AssemblyAction::Show));
+                        }
                     }
-                } else if cfg!(target_arch = "wasm32") {
                     // The page opens the part's bytes a frame or more later.
-                    self.state.assembly.entering = Some(path);
+                    Ok(_) if cfg!(target_arch = "wasm32") => self.state.assembly.entering = Some(path),
+                    // It did not open, with the reason said.
+                    _ => {}
                 }
             }
             AppAction::Assembly(crate::assembly::AssemblyAction::Sketch) => {
                 let Some((path, face)) = crate::assembly::flat_face(&self.state) else {
                     return self.state.note("Click a flat face of a part first", NoteKind::Info);
                 };
-                self.state.assembly.sketch_on = Some((path.clone(), face));
-                self.apply(ctx, AppAction::Assembly(crate::assembly::AssemblyAction::EditPartInContext(Some(path))));
-                // Refused, with the reason said: nothing waits for the part.
-                if self.state.assembly.in_context.is_none() && self.state.assembly.entering.is_none() {
-                    self.state.assembly.sketch_on = None;
-                }
+                let edit = crate::assembly::AssemblyAction::EditPartInContext(Some(path.clone()));
+                self.apply(ctx, AppAction::Assembly(edit));
+                // Refused, with the reason said: no sketch waits for the part.
+                let assembly = &mut self.state.assembly;
+                let edited = assembly.in_context.as_ref().map(|c| &c.path).or(assembly.entering.as_ref());
+                assembly.sketch_on = (edited == Some(&path)).then_some((path, face));
             }
             #[cfg(not(target_arch = "wasm32"))]
             AppAction::Assembly(crate::assembly::AssemblyAction::Files(
@@ -435,7 +539,11 @@ impl SolidDraftApp {
                 if let Some(drag) = self.state.drag_preview.take() {
                     drag.cancel(&mut self.state.doc);
                 }
-                self.close_editor();
+                // An open form was begun last, so it is all that is taken back. The step before
+                // it can be a stroke of the sketch it was started from, which nobody sees go.
+                if self.leave_editor() {
+                    return;
+                }
                 match self.state.doc.undo_interactive() {
                     Ok(l) => self.state.note(format!("Undid {l}"), NoteKind::Info),
                     Err(e) => self.state.note(e, NoteKind::Error),
@@ -452,7 +560,7 @@ impl SolidDraftApp {
                 if let Some(drag) = self.state.drag_preview.take() {
                     drag.cancel(&mut self.state.doc);
                 }
-                self.close_editor();
+                self.leave_editor();
                 match self.state.doc.redo_interactive() {
                     Ok(l) => self.state.note(format!("Redid {l}"), NoteKind::Info),
                     Err(e) => self.state.note(e, NoteKind::Error),
@@ -517,7 +625,12 @@ impl SolidDraftApp {
                         }
                     }
                     Ok(None) => {}
-                    Err(e) => self.state.note(e, NoteKind::Error),
+                    Err(e) => {
+                        if let Some(left) = closed.and_then(|editor| editor.left_sketch) {
+                            self.reopen_sketch(left);
+                        }
+                        self.state.note(e, NoteKind::Error);
+                    }
                 }
             }
             AppAction::EditSketch(id) => {
@@ -537,10 +650,7 @@ impl SolidDraftApp {
                     self.dispatch_hole(HoleAction::ClosePositionSketch);
                     return;
                 }
-                let Some(session) = self.state.sketch.take() else { return };
-                self.restore_rollback(&session);
-                self.state.viewport.camera.orthographic = session.was_orthographic;
-                self.state.ribbon_tab = crate::state::RibbonTab::Solid;
+                let Some(session) = self.close_sketch() else { return };
                 let id = session.feature;
                 let empty = self.state.doc.feature(id).and_then(|f| f.sketch()).is_some_and(|s| s.sketch.is_empty());
                 if empty && self.state.doc.consumer_of(id).is_none() {
@@ -553,12 +663,11 @@ impl SolidDraftApp {
                     }
                     return;
                 }
-                self.state.doc.selection = Some(Selection::Feature(id));
                 if let Some(feature) = session.then_feature {
                     self.apply(ctx, feature.start());
                 }
             }
-            AppAction::Profile(action) => self.dispatch_profile(action),
+            AppAction::Profile(action) => self.start_from_sketch(action),
             AppAction::Body(action) => self.dispatch_body(action),
             AppAction::Hole(action) => self.dispatch_hole(action),
             AppAction::Editor(action) => self.dispatch_editor(ctx, action),
@@ -877,56 +986,28 @@ impl SolidDraftApp {
             AppAction::SetPreset(p) => {
                 let viewport = self.state.active_viewport_mut();
                 // Realistic leaves edges off; switching to or from it moves the shaded
-                // modes along, and a wireframe stays a wireframe.
-                if p.shows_edges() != viewport.preset.shows_edges() && viewport.display != DisplayMode::Wireframe {
+                // modes along; a wireframe and hidden edges stay as they are.
+                if p.shows_edges() != viewport.preset.shows_edges()
+                    && !matches!(viewport.display, DisplayMode::Wireframe | DisplayMode::HiddenEdges)
+                {
                     viewport.display = if p.shows_edges() { DisplayMode::ShadedWithEdges } else { DisplayMode::Shaded };
                 }
                 viewport.preset = p;
             }
-            AppAction::SetBodyVisible(show) => {
-                // A display state keeps its own hidden bodies; without one the body's own view
-                // choice decides. Show clears both: a body the base view hides stays hidden
-                // under every display state until its own choice shows it again.
-                if let Some(mut display) = self.state.doc.display_state().cloned() {
-                    let key = self.state.doc.active_body;
-                    let changed = if show { display.view.hidden.remove(&key) } else { display.view.hidden.insert(key) };
-                    if changed {
-                        let mut states = self.state.doc.display_states().clone();
-                        let result = states.put(display).and_then(|_| self.state.doc.change_display_states(states));
-                        if let Err(error) = result {
-                            self.state.note(error, NoteKind::Error);
-                        }
-                    }
-                    let doc = &mut self.state.doc;
-                    if show && !crate::tree_visibility::body_shown(doc) {
-                        doc.set_view_choice(crate::document::ViewItem::Body(doc.active_body), Some(true));
-                    }
-                } else {
-                    let doc = &mut self.state.doc;
-                    if crate::tree_visibility::body_shown(doc) != show {
-                        doc.set_view_choice(crate::document::ViewItem::Body(doc.active_body), Some(show));
-                    }
-                }
+            AppAction::SetBodyVisible(show) => self.set_bodies_visible(&[(self.state.doc.active_body, show)]),
+            AppAction::IsolateBody => {
+                let kept = self.state.doc.active_body;
+                let bodies: Vec<_> =
+                    self.state.doc.display_bodies().into_iter().map(|(key, _)| (key, key == kept)).collect();
+                self.set_bodies_visible(&bodies);
             }
             AppAction::SetShown(item, show) => self.state.doc.set_view_choice(item, Some(show)),
             AppAction::ShowAllBodies => {
-                // The active display state's hidden bodies show again too.
-                if let Some(mut display) = self.state.doc.display_state().cloned()
-                    && !display.view.hidden.is_empty()
-                {
-                    display.view.hidden.clear();
-                    let mut states = self.state.doc.display_states().clone();
-                    let result = states.put(display).and_then(|_| self.state.doc.change_display_states(states));
-                    if let Err(error) = result {
-                        self.state.note(error, NoteKind::Error);
-                    }
-                }
-                let doc = &mut self.state.doc;
-                for (key, _) in doc.display_bodies() {
-                    if !crate::tree_visibility::body_shown_at(doc, key) {
-                        doc.set_view_choice(crate::document::ViewItem::Body(key), Some(true));
-                    }
-                }
+                let doc = &self.state.doc;
+                let hidden = doc.display_state().map(|state| state.view.hidden.clone()).unwrap_or_default();
+                let bodies: Vec<_> =
+                    doc.display_bodies().into_iter().map(|(key, _)| key).chain(hidden).map(|key| (key, true)).collect();
+                self.set_bodies_visible(&bodies);
             }
             AppAction::SetReferenceDisplay(display) => {
                 let _ = self.state.set_reference_display(display);
@@ -962,15 +1043,15 @@ impl SolidDraftApp {
                 camera.orthographic = !camera.orthographic;
             }
             AppAction::PreviewProposal(id) => {
-                self.close_editor();
+                self.leave_editor();
                 self.state.preview_proposal(&id);
             }
             AppAction::ApplyProposal(id) => {
-                self.close_editor();
+                self.leave_editor();
                 self.state.apply_proposal(&id);
             }
             AppAction::UndoProposal(id) => {
-                self.close_editor();
+                self.leave_editor();
                 self.state.undo_proposal(&id);
                 self.sync_sketch_session();
             }
@@ -1476,7 +1557,7 @@ pub(super) fn selection_of(doc: &Document, picked: Picked) -> Option<Selection> 
 }
 
 /// Why sketch `id` cannot start another feature: the feature that already uses it.
-fn sketch_in_use(doc: &Document, id: crate::document::FeatureId) -> Option<String> {
+pub(crate) fn sketch_in_use(doc: &Document, id: crate::document::FeatureId) -> Option<String> {
     let user = doc.feature(doc.consumer_of(id)?)?;
     let sketch = doc.feature(id).map_or("The sketch", |f| f.name.as_str());
     Some(format!("{sketch} is already used by {}; pick another sketch or draw a new one", user.name))

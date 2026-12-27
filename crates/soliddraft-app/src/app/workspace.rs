@@ -1092,6 +1092,7 @@ impl eframe::App for SolidDraftApp {
         crate::drawing::frame(&mut self.state, &mut self.dock);
         crate::picks::follow(&mut self.state);
         crate::assembly::frame(&mut self.state, &mut self.dock, ctx);
+        crate::behind::frame(&mut self.state, &mut self.dock, ctx);
         let graphics = self.state.graphics;
         let tier = self.state.graphics_device.tier;
         let frame_ms = self.state.frame_ms;

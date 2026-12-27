@@ -4,8 +4,8 @@
 use glam::DVec3;
 use soliddraft_assembly::bvh::Ray;
 use soliddraft_assembly::{
-    Aabb, Assembly, AssemblyDocument, AssemblyPackage, DisplayMesh, Instance, OccurrencePath, OpenOptions, Placement,
-    RefCopy, Scene, Step,
+    Aabb, Assembly, AssemblyDocument, AssemblyPackage, DisplayMesh, Instance, Light, OccurrencePath, OpenOptions,
+    Placement, RefCopy, Scene, Step,
 };
 use soliddraft_document::{ContentHash, DocKind, DocRef, DocumentId};
 use soliddraft_materials::{Appearance, Srgb};
@@ -416,19 +416,21 @@ fn deleting_a_coloured_component_takes_its_colours_along() {
 }
 
 #[test]
-fn contact_face_highlights_survive_moves_and_clear_without_editing_appearance() {
+fn lit_faces_survive_moves_and_clear_without_editing_appearance() {
     let mut doc = sample();
     let mut scene = Scene::new(&mut doc);
     let path: OccurrencePath = "3".parse().unwrap();
     let row = doc.table().find(&path).unwrap();
-    scene.set_contact_faces(doc.table(), &[(row, 2)]);
-    let contact = |scene: &Scene| scene.instances().iter().find(|i| i.row == row.0).unwrap().flags >> 4;
-    assert_eq!(contact(&scene), 3);
+    let instance = |scene: &Scene| *scene.instances().iter().find(|i| i.row == row.0).unwrap();
+    let before = instance(&scene);
+    let lit = vec![(row, 2, Light::Picked), (row, 1, Light::Hovered)];
+    scene.set_lit(lit.clone());
+    assert_eq!((scene.lit(), instance(&scene)), (&lit[..], before));
     doc.move_by(&[path], &Placement::translation(DVec3::Z)).unwrap();
     scene.update(&mut doc);
-    assert_eq!(contact(&scene), 3);
-    scene.set_contact_faces(doc.table(), &[]);
-    assert_eq!(contact(&scene), 0);
+    assert_eq!(scene.lit(), lit);
+    scene.set_lit(Vec::new());
+    assert!(scene.lit().is_empty());
 }
 
 #[test]
@@ -448,7 +450,17 @@ fn a_display_state_saves_occurrence_colours_and_visibility_without_changing_geom
     let mut states = doc.assembly().viewport_states.clone();
     states.put(state).unwrap();
     states.select(None, Some(id.clone())).unwrap();
+    // Hidden edges need a format of their own; every older way of drawing keeps the one it had.
+    let mut lined = states.clone();
+    lined.put(DisplayState::new("Lines".into(), DisplayScope::All, DisplayMode::HiddenEdges)).unwrap();
+    let format = |doc: &AssemblyDocument| {
+        let bytes = doc.assembly().to_bytes(DocumentId::new(), None, &[]).unwrap();
+        AssemblyPackage::from_bytes(bytes).unwrap().manifest().format.clone()
+    };
+    doc.change_viewport_states(lined).unwrap();
+    assert_eq!(format(&doc), soliddraft_assembly::schema::HIDDEN_EDGES_FORMAT);
     doc.change_viewport_states(states).unwrap();
+    assert_eq!(format(&doc), soliddraft_assembly::schema::MODES_FORMAT, "it places a rigid sub-assembly too");
     doc.set_colour(std::slice::from_ref(&left), Some(red.clone())).unwrap();
     doc.set_hidden(std::slice::from_ref(&right), true).unwrap();
     let scene = Scene::new(&mut doc);
@@ -510,9 +522,15 @@ fn isolating_a_nested_part_hides_everything_beside_it_at_every_level() {
             .collect();
         assert_eq!(shown, ["23/2"]);
         assert!(doc.undo());
-        assert_eq!(doc.hidden(), [before], "one step back is as it was");
+        assert_eq!(doc.hidden(), std::slice::from_ref(&before), "one step back is as it was");
         let hidden = doc.hidden();
         doc.set_hidden(&hidden, false).unwrap();
         assert!(doc.hidden().is_empty());
+
+        // The sub-assembly and one of its parts: it stays whole.
+        doc.isolate(&[before.clone(), plate.clone()]).unwrap();
+        let hidden = doc.hidden();
+        assert!(!hidden.is_empty() && hidden.iter().all(|path| !path.starts_with(&before)), "{hidden:?}");
+        assert!(doc.undo());
     }
 }

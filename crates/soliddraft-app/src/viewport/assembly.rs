@@ -118,7 +118,12 @@ struct Globals {
     view_proj: [[f32; 4]; 4],
     eye: [f32; 4],
     selection_color: [f32; 4],
+    /// Each lit face: its occurrence's row plus one, its index plus one and its light.
+    lit: [[u32; 4]; MAX_LIT],
 }
+
+/// How many faces are lit at once: what a tool holds, what is under the pointer, and contacts.
+const MAX_LIT: usize = 16;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
@@ -869,11 +874,14 @@ impl AssemblyRenderer {
         if frame.display != super::render::DisplayMode::Shaded {
             self.part_lines.resize_with(self.standard.len(), PartLines::default);
             let draws = scene.draws(|d| self.standard.get(d.0 as usize).is_some_and(Option::is_some));
-            let contours = frame.display == super::render::DisplayMode::ShadedWithEdges;
-            uploaded += self.lines.prepare(device, &mut self.part_lines, &self.standard, draws, contours);
+            uploaded += self.lines.prepare(device, &mut self.part_lines, &self.standard, draws, frame.display);
             self.lines.set_camera(queue, input.view.as_dmat4(), frame.eye, origin);
         } else {
             self.lines.draws.clear();
+        }
+        let mut lit = [[0; 4]; MAX_LIT];
+        for (slot, (row, face, light)) in lit.iter_mut().zip(scene.lit()) {
+            *slot = [row.0 + 1, face + 1, *light as u32, 0];
         }
         drop(scene);
         let relative = frame.view_proj * DMat4::from_translation(origin);
@@ -886,6 +894,7 @@ impl AssemblyRenderer {
                 view_proj: vp.to_cols_array_2d(),
                 eye: [eye.x as f32, eye.y as f32, eye.z as f32, 1.0],
                 selection_color: super::render::Controls::color_uniform(input.controls.selection_color),
+                lit,
             }),
         );
         self.culling = false;

@@ -10,6 +10,11 @@ identifiers and codes (a literal with no spaces that holds one of _ - . : / {), 
 read by index, and the arguments of calls whose text is for agents, logs, files or
 matching (see SKIPPED_CALLS). What remains and still reads as an identifier is listed in
 user-text-allowlist.json with the reason it is not user copy.
+
+Two more rules are the owner's of 26 Dec 2026. Nothing on screen says "Coming soon" unless
+coming-soon.json ties that text to an open step of ROADMAP.md: a shape, size or choice that
+cannot be done says so and what to do instead (soliddraft_kernel_api::cannot). And no message
+shows an internal word: a refusal code, an entity id such as face#12, or a revision hash.
 """
 
 import collections
@@ -21,6 +26,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ALLOWLIST = ROOT / "ci" / "user-text-allowlist.json"
+COMING_SOON = ROOT / "ci" / "coming-soon.json"
+ROADMAP = ROOT / "ROADMAP.md"
 
 # Crates whose strings can reach the screen: the app itself, and the model, assembly,
 # drawing, exchange and kernel crates whose messages the app shows as they are.
@@ -29,16 +36,34 @@ CRATES = [
     "soliddraft-assembly",
     "soliddraft-drawing",
     "soliddraft-exchange",
+    "soliddraft-form",
     "soliddraft-kernel-api",
     "soliddraft-kernel-catallax",
     "soliddraft-model",
     "soliddraft-web",
 ]
 
+WORDED = [crate for crate in CRATES if not crate.startswith("soliddraft-kernel-")]
+
 BANNED = re.compile(
     r"certif|\bunprov|\bprov(?:e|ed|en|es|ing)\b|\bproofs?\b|\b(?:un)?verif|\b(?:un)?checked\b",
     re.IGNORECASE,
 )
+
+SOON = re.compile(r"\bcoming[ -]soon\b|\(soon\)|^soon$", re.IGNORECASE)
+INTERNAL = re.compile(
+    r"^[a-z]+(?:_[a-z]+)+: "  # a refusal code in front of its message
+    r"|\b(?:face|edge|vertex|body)#[0-9{]"  # an entity id
+    r"|\brev(?:ision)? (?:\{|[0-9a-f]{8}\b)|\bpinned (?:rev|part|version)|\bpins its\b"  # a hash
+    r"|\bdigest\b",
+)
+# The geometry engine. The kernel crates name it in reasons that the app words before they
+# reach the screen (geometry_message::for_user), so the rule reads the other crates.
+ENGINE = re.compile(r"\b[Kk]ernels?\b|\bCatallax\b")
+# A refusal says what to do instead, and "yet" is no answer to that.
+YET = re.compile(r"\bnot (?:be )?supported\b.*\byet\b|\bcannot\b.*\byet\b", re.IGNORECASE)
+
+INTERNAL_FILES = re.compile(r'"[a-z_]+: |(?:face|edge|vertex|body)#|\brev(?:ision)? |\bpin(?:s|ned) |digest')
 
 # Calls and macros whose string arguments are never drawn: agent and MCP descriptions and
 # schemas, MCP and probe JSON, panics and assertions, logs, file writers, thread names,
@@ -165,6 +190,44 @@ def skipped(frames):
     return False
 
 
+def sources(crates):
+    """Yields (path, source) for every file of `crates` that is not a test module."""
+    for crate in crates:
+        base = ROOT / "crates" / crate / "src"
+        for path in sorted(base.rglob("*.rs")):
+            if path.name != "tests.rs" and "tests" not in path.relative_to(base).parts:
+                yield path, path.read_text(encoding="utf-8")
+
+
+def matching(crates, pattern, cheap, everywhere=False):
+    """(file, line, text) of every literal that `pattern` finds. `cheap` says which files are
+    worth reading; `everywhere` reads the text for agents, logs and files too."""
+    found = []
+    for path, source in sources(crates):
+        if not cheap.search(source):
+            continue
+        for offset, text, frames in literals(source):
+            if pattern.search(text) and (everywhere or not (IDENTIFIER.match(text) or skipped(frames))):
+                line = source.count("\n", 0, offset) + 1
+                found.append((str(path.relative_to(ROOT)), line, " ".join(text.split())))
+    return found
+
+
+def open_steps(roadmap):
+    """The roadmap's numbered steps outside the phases it records as closed. A heading below a
+    closed one is closed too."""
+    steps, closed = set(), None
+    for line in roadmap.splitlines():
+        if heading := re.match(r"(#+) ", line):
+            level = len(heading.group(1))
+            if closed is None or level <= closed:
+                shut = "closed" in line.lower() or re.match(r"## Phase [56]\b", line)
+                closed = level if shut else None
+        elif closed is None and (row := re.match(r"\| (\d+\.\d+)\b", line)):
+            steps.add(row.group(1))
+    return steps
+
+
 @functools.cache
 def findings():
     found = []
@@ -191,11 +254,49 @@ class UserTextTest(unittest.TestCase):
 
     def test_allowlist_entries_are_still_needed(self):
         present = {(file, text) for file, _, text in findings()}
+        internal = matching(CRATES, INTERNAL, INTERNAL_FILES) + matching(WORDED, ENGINE, ENGINE)
+        present |= {(file, text) for file, _, text in internal}
         entries = json.loads(ALLOWLIST.read_text())
         for entry in entries:
             self.assertTrue(entry.get("why"), f"{entry} gives no reason")
         stale = [entry for entry in entries if (entry["file"], entry["text"]) not in present]
         self.assertEqual(stale, [], "these allowlist entries match nothing; remove them")
+
+    def test_coming_soon_is_said_only_of_open_roadmap_steps(self):
+        crates = sorted(path.name for path in (ROOT / "crates").iterdir() if (path / "src").is_dir())
+        entries = json.loads(COMING_SOON.read_text())
+        steps = open_steps(ROADMAP.read_text(encoding="utf-8"))
+        for entry in entries:
+            self.assertIn(entry.get("step"), steps, f"{entry} names no open step of ROADMAP.md")
+        said = {(file, text) for file, _, text in matching(crates, SOON, re.compile("soon", re.IGNORECASE), True)}
+        listed = {(entry["file"], entry["text"]) for entry in entries}
+        self.assertEqual(sorted(said - listed), [], "say what cannot be done and what to do instead: use cannot()")
+        self.assertEqual(sorted(listed - said), [], "these coming-soon.json entries match nothing; remove them")
+
+    def test_no_internal_words_in_user_copy(self):
+        allowed = {(entry["file"], entry["text"]) for entry in json.loads(ALLOWLIST.read_text())}
+        found = matching(CRATES, INTERNAL, INTERNAL_FILES) + matching(WORDED, ENGINE, ENGINE)
+        stray = [f"{file}:{line}: {text}" for file, line, text in found if (file, text) not in allowed]
+        self.assertEqual(stray, [], "user copy shows a code, an id, a hash or the kernel; say it in plain words")
+
+    def test_a_refusal_never_answers_with_yet(self):
+        found = [f"{file}:{line}: {text}" for file, line, text in matching(CRATES, YET, re.compile(r"\byet\b"))]
+        self.assertEqual(found, [], "say what to do instead: use cannot()")
+
+    def test_the_rules_catch_what_they_are_for(self):
+        for text in ["Coming soon", "Wireframe · Coming soon", "Loft is coming soon.", "Pipe\n(soon)", "Soon"]:
+            self.assertRegex(text, SOON)
+        for text in ["unsupported_reference: Concentric1", "face#1674 is lost", "at rev {}", "by recipe digest"]:
+            self.assertRegex(text, INTERNAL)
+        for text in ["Try again soon after the edit", "Reverse the direction", "No pinned commands", "Revision {}"]:
+            self.assertNotRegex(text, SOON)
+            self.assertNotRegex(text, INTERNAL)
+        for text in ["Fillets here are not supported yet.", "This cannot be previewed yet"]:
+            self.assertRegex(text, YET)
+        self.assertNotRegex("This part is not saved yet", YET)
+        self.assertRegex("The kernel could not cut this plane.", ENGINE)
+        roadmap = "## Phase 6: a\n| 6.1 x |\n### Later\n| 6.2 x |\n## Phase 7: b\n### Old, closed\n| 7.1 y |\n### New\n| 7.2 y |\n"
+        self.assertEqual(open_steps(roadmap), {"7.2"})
 
     def test_the_scan_reads_literals_where_they_are(self):
         source = 'fn f() {\n    ui.label("Not checked here");\n    x.expect("checked above");\n' \

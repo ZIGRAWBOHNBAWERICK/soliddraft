@@ -72,12 +72,6 @@ pub(crate) fn feature_after() -> KernelError {
     KernelError::Unsupported(AFTER_APPROXIMATE_BODY.into())
 }
 
-/// What an imported body that is not exact cannot do yet: whatever Catallax has no
-/// construction for on such a body.
-pub(crate) fn not_yet() -> KernelError {
-    KernelError::Unsupported("Coming soon".into())
-}
-
 fn entity_ids<'a, I: Copy>(
     keys: impl Iterator<Item = &'a String>,
     before: Option<&BTreeMap<String, I>>,
@@ -113,6 +107,19 @@ fn changes<I: Copy>(
 }
 
 impl Approximate {
+    /// What a command that reads an exact body says of this one. The body knows whether a
+    /// file or an earlier feature made it approximate, and the caller does not.
+    pub(crate) fn needs_exact(&self) -> KernelError {
+        if self.imported_solid() {
+            KernelError::cannot("This needs an exact body and this imported body is approximate", "use an exact body")
+        } else {
+            KernelError::cannot(
+                "This needs an exact body and an earlier feature made this one approximate",
+                "turn that feature off or use another body",
+            )
+        }
+    }
+
     /// Keeps the numerical parent's ids by definition key and names new faces through
     /// the exact parents and tags. A blend names the picked edge among `selected_edges`
     /// when two edges share its name.
@@ -204,7 +211,7 @@ impl Approximate {
             },
             Geometry::Imported { opened, index } => match opened.body(*index) {
                 Some(catallax_import::tolerant::opened::BodyView::Numerical(body)) => Ok(body),
-                _ => Err(not_yet()),
+                _ => Err(self.needs_exact()),
             },
         }
     }
@@ -241,9 +248,12 @@ impl Approximate {
             Geometry::Direct(solid) => Ok(Arc::clone(solid)),
             Geometry::Imported { opened, index } => DirectSolid::from_opened(Arc::clone(opened), *index, dec)
                 .map(Arc::new)
-                .map_err(|_| crate::gap("Editing this imported solid")),
+                .map_err(|_| crate::import::fixed_faces()),
             // Faces of a drilled import are still imported faces; editing them waits.
-            Geometry::Numerical(_) if self.imported_solid() => Err(not_yet()),
+            Geometry::Numerical(_) if self.imported_solid() => Err(KernelError::cannot(
+                "The faces of an imported body cannot be edited after it is drilled",
+                "move the face edit above the hole in the history",
+            )),
             Geometry::Sheet(_) | Geometry::Numerical(_) => {
                 Err(KernelError::InvalidInput("Pick a face on an imported STEP body".into()))
             }
@@ -394,7 +404,7 @@ impl Approximate {
     /// Resolves a picked edge against the numerical definition, not against a
     /// replay of its exact ancestors.
     pub(crate) fn edge_ref(&self, body: BodyId, edge: EdgeId) -> KernelResult<catallax_recipe::EdgeRef> {
-        let Geometry::Numerical(outcome) = &self.geometry else { return Err(not_yet()) };
+        let Geometry::Numerical(outcome) = &self.geometry else { return Err(self.needs_exact()) };
         let definition = outcome.body().definition();
         let index = definition
             .edges

@@ -18,14 +18,12 @@ use soliddraft_document::{ContentHash, DocumentId, Resolution, Resolver, Target,
 use std::path::{Path, PathBuf};
 
 /// What the link was resolved from. The link is refreshed when any of it changed.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 struct LinkKey {
+    /// The active part tab and how far it is built.
     part: DocumentId,
     mesh_version: u64,
-    part_path: Option<PathBuf>,
-    /// Whether the open part has unsaved changes: a Rebuild that must open another part
-    /// waits for them.
-    part_unsaved: bool,
+    parts: Vec<soliddraft_document::OpenDocument>,
     drawing_path: Option<PathBuf>,
     model_id: Option<DocumentId>,
     model_path: String,
@@ -35,6 +33,8 @@ struct LinkKey {
     /// unsaved edits and its file. Saving it at a new revision keeps its id and path.
     assembly: Option<(DocumentId, ContentHash, bool, Option<PathBuf>)>,
     locations: u64,
+    /// The changes found on the disk.
+    files: u64,
 }
 
 /// The resolver's last answer for the drawing's model.
@@ -172,10 +172,9 @@ impl DrawingSession {
 fn key(state: &AppState) -> Option<LinkKey> {
     let s = state.drawing.session.as_ref()?;
     Some(LinkKey {
-        part: state.doc.model().id(),
+        part: state.doc.instance(),
         mesh_version: state.doc.mesh_version,
-        part_path: state.doc.path.clone(),
-        part_unsaved: state.doc.dirty,
+        parts: state.open_parts().into_iter().map(|part| part.document).collect(),
         drawing_path: s.doc.path.clone(),
         model_id: s.doc.drawing.model.id,
         model_path: s.doc.drawing.model.path.clone(),
@@ -190,22 +189,17 @@ fn key(state: &AppState) -> Option<LinkKey> {
             None
         },
         locations: state.locations_epoch,
+        files: state.behind.files_changed(),
     })
 }
 
-/// The resolver for the open drawing: the open part first, then the drawing's stored
+/// The resolver for the open drawing: the open parts first, then the drawing's stored
 /// path, then the drawing's folder and the File locations search folders.
 pub fn resolver(state: &AppState) -> Option<Resolver> {
     let session = state.drawing.session.as_ref()?;
-    let part = soliddraft_document::OpenDocument {
-        id: state.doc.model().id(),
-        kind: soliddraft_document::DocKind::Part,
-        path: state.doc.path.clone(),
-        revision: super::part::digest(&state.doc),
-    };
     Some(
         Resolver::new(session.doc.path.as_deref())
-            .with_open([part])
+            .with_open(state.open_parts().into_iter().map(|part| part.document))
             .with_search_folders(crate::settings::file_locations().search_folders()),
     )
 }
@@ -224,7 +218,6 @@ pub fn refresh(state: &mut AppState) {
     }
     let Some(resolution) = super::resolve_model(state) else { return };
     let Some(session) = state.drawing.session.as_mut() else { return };
-    let before = session.link_state();
     match &resolution {
         Resolution::Found(t) => {
             if let Some(now) = t.revision() {
@@ -235,11 +228,7 @@ pub fn refresh(state: &mut AppState) {
         Resolution::Missing(_) => session.doc.seen_digest = session.doc.drawing.model.pinned.clone(),
     }
     session.link = Some(ModelLink { resolution, key });
-    session.rebuild_refusal = None;
     let now = session.link_state();
-    if now != before {
-        session.marker_dismissed = false;
-    }
     // A repair dialog whose reference resolved (a search folder was added) is done.
     let words = session.found_words();
     if now != LinkState::Missing && state.drawing.repair.as_ref().is_some_and(|d| !d.replace) {
@@ -311,7 +300,6 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
     let missing = session.missing().cloned();
     let model_id = model.id;
     let model_path = model.path.clone();
-    let pinned = model.pinned.short().to_owned();
     egui::Window::new(title)
         .collapsible(false)
         .resizable(false)
@@ -346,11 +334,11 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
                 ui.label(egui::RichText::new(problem_words(m)).size(11.5).color(theme::ink()));
                 let searched = match &drawing_dir {
                     Some(d) => format!(
-                        "Not found by id in {} or the search folders. The drawing keeps showing rev {pinned}.",
+                        "Not found by id in {} or the search folders. The drawing keeps what it shows.",
                         d.display()
                     ),
                     None => {
-                        format!("The drawing is not saved, so there is no folder to search. It keeps rev {pinned}.")
+                        "The drawing is not saved, so there is no folder to search. It keeps what it shows.".to_owned()
                     }
                 };
                 ui.label(egui::RichText::new(searched).size(11.0).color(theme::muted()));
@@ -488,11 +476,7 @@ fn candidate_card(
                     }
                 });
             });
-            ui.label(
-                egui::RichText::new(format!("{shown} · rev {}", c.identity.revision.short()))
-                    .size(11.0)
-                    .color(theme::muted()),
-            );
+            ui.label(egui::RichText::new(shown).size(11.0).color(theme::muted()));
         })
         .response
         .rect;
@@ -501,94 +485,16 @@ fn candidate_card(
     ui.painter().rect_filled(bar, CornerRadius { nw: 7, sw: 7, ne: 0, se: 0 }, bar_colour);
 }
 
-/// The reference bar over the sheet while the part moved on or cannot be found: the
-/// SolidWorks message bar for an out-of-date drawing, with Rebuild or Repair.
-pub fn bar(ui: &mut egui::Ui, s: &DrawingSession, rect: Rect, push: &mut impl FnMut(DrawingAction)) {
-    let part = &s.doc.drawing.meta.title;
-    let pinned = s.doc.drawing.model.pinned.short();
-    let (head, detail, colour, action) = match (s.link_state(), s.doc.rebuild_guidance()) {
-        (LinkState::Missing, _) => (
-            format!("{part} not found"),
-            format!("Not at {}, not found by id. The sheet shows rev {pinned}.", s.doc.drawing.model.path),
-            theme::error(),
-            Some((DrawingAction::ShowRepair { replace: false }, "Repair…")),
-        ),
-        (_, Some(guidance)) => ("A view is excluded from updates".to_owned(), guidance.to_owned(), theme::warn(), None),
-        (LinkState::Newer { now }, _) => (
-            format!("Newer version of {part} available"),
-            format!("The sheet shows rev {pinned}; the part is at rev {} ({}).", now.short(), s.found_words()),
-            theme::warn(),
-            Some((DrawingAction::Rebuild, "Rebuild")),
-        ),
-        _ if s.doc.is_stale() => (
-            format!("Newer version of {part} available"),
-            format!("The sheet shows rev {pinned}; the open part moved on."),
-            theme::warn(),
-            Some((DrawingAction::Rebuild, "Rebuild")),
-        ),
-        _ if !s.is_up_to_date() => (
-            "The drawing needs a rebuild".to_owned(),
-            format!("Some saved views could not be updated to rev {pinned}."),
-            theme::warn(),
-            Some((DrawingAction::Rebuild, "Rebuild")),
-        ),
-        _ => match &s.rebuild_refusal {
-            Some(why) => ("The drawing was not rebuilt".to_owned(), why.clone(), theme::warn(), None),
-            None => return,
-        },
-    };
-    let detail = match &s.rebuild_refusal {
-        Some(why) if *why != detail => format!("Not rebuilt: {why}"),
-        _ => detail,
-    };
-    let width = (rect.width() - 40.0).min(820.0);
-    let area = Rect::from_min_size(egui::pos2(rect.center().x - width / 2.0, rect.top() + 38.0), vec2(width, 44.0));
-    let bg = if colour == theme::error() { theme::error_soft() } else { theme::warn_soft() };
-    ui.scope_builder(
-        egui::UiBuilder::new().max_rect(area).layout(egui::Layout::left_to_right(egui::Align::Center)),
-        |ui| {
-            let painter = ui.painter();
-            painter.rect(
-                area,
-                CornerRadius::same(8),
-                bg,
-                Stroke::new(1.0, colour.gamma_multiply(0.5)),
-                egui::StrokeKind::Inside,
-            );
-            let icon = Rect::from_center_size(egui::pos2(area.left() + 18.0, area.center().y), vec2(14.0, 14.0));
-            icons::paint(painter, Icon::Warning, icon, colour);
-            ui.add_space(30.0);
-            ui.vertical(|ui| {
-                ui.set_max_width(area.width() - 150.0);
-                ui.add_space(5.0);
-                let head = egui::RichText::new(head).family(theme::semibold()).size(12.0).color(theme::ink());
-                ui.add(egui::Label::new(head).truncate());
-                let line = egui::Label::new(egui::RichText::new(&detail).size(11.5).color(theme::ink())).truncate();
-                ui.add(line).on_hover_text(detail);
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(8.0);
-                if ui
-                    .add(egui::Button::new(egui::RichText::new("×").size(13.0)).frame(false))
-                    .on_hover_text("Hide until the state changes")
-                    .clicked()
-                {
-                    push(DrawingAction::DismissMarker);
-                }
-                if let Some((action, label)) = action {
-                    let button = egui::Button::new(egui::RichText::new(label).color(theme::on_accent())).fill(colour);
-                    if ui.add(button).clicked() {
-                        push(action);
-                    }
-                }
-            });
-        },
-    );
-}
-
 /// The Model reference PropertyManager: the part, its file, how it was found, the
 /// pinned and current revisions, and the commands that act on the reference.
-pub fn panel(ui: &mut egui::Ui, s: &DrawingSession, part_open: bool, actions: &mut Vec<DrawingAction>) {
+/// `below` is what changed under the assembly it draws.
+pub fn panel(
+    ui: &mut egui::Ui,
+    s: &DrawingSession,
+    below: Option<&str>,
+    part_open: bool,
+    actions: &mut Vec<DrawingAction>,
+) {
     let model = &s.doc.drawing.model;
     let value_row = |ui: &mut egui::Ui, label: &str, value: &str| {
         ui.horizontal(|ui| {
@@ -612,9 +518,13 @@ pub fn panel(ui: &mut egui::Ui, s: &DrawingSession, part_open: bool, actions: &m
         let (status, colour) = match &state {
             LinkState::Unknown => ("Not resolved yet".to_owned(), theme::muted()),
             LinkState::Current if !s.is_up_to_date() => ("The drawing needs a rebuild".to_owned(), theme::warn()),
-            LinkState::Current => ("Up to date".to_owned(), theme::ok()),
-            LinkState::Newer { now } => (format!("Newer version available · rev {}", now.short()), theme::warn()),
-            LinkState::Unverified => ("Not a SolidDraft document; no revision to compare".to_owned(), theme::muted()),
+            LinkState::Current => {
+                below.map_or(("Up to date".to_owned(), theme::ok()), |b| (b.to_owned(), theme::warn()))
+            }
+            LinkState::Newer { .. } => ("Newer version available".to_owned(), theme::warn()),
+            LinkState::Unverified => {
+                ("Not a SolidDraft document, so changes in it do not show here".to_owned(), theme::muted())
+            }
             LinkState::Missing => ("Not found".to_owned(), theme::error()),
         };
         ui.label(egui::RichText::new(status).family(theme::semibold()).size(12.5).color(colour));
@@ -622,18 +532,6 @@ pub fn panel(ui: &mut egui::Ui, s: &DrawingSession, part_open: bool, actions: &m
         value_row(ui, "Part", &s.doc.drawing.meta.title);
         value_row(ui, "File", &model.path);
         value_row(ui, "Found", &s.found_words());
-        value_row(ui, "Pinned", &format!("rev {}", model.pinned.short()));
-        let current = match &state {
-            LinkState::Newer { now } => format!("rev {}", now.short()),
-            LinkState::Current => format!("rev {} (same)", model.pinned.short()),
-            _ => "unknown".to_owned(),
-        };
-        value_row(ui, "Current", &current);
-        if let Some(id) = model.id {
-            value_row(ui, "Id", &id.to_string());
-        } else {
-            value_row(ui, "Id", "unbound: bound at the next Rebuild or save");
-        }
         if let Some(t) = s.model_target()
             && let Some(p) = &t.new_path
         {

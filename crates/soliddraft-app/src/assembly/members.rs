@@ -176,7 +176,7 @@ pub(crate) fn open_zip(state: &mut AppState, name: &str, bytes: &[u8]) -> Result
         _ => {
             top.append(&mut rest);
             if !top.iter().any(|(file, _)| super::is_assembly(file)) {
-                return Err(format!("{name} holds no SolidDraft assembly"));
+                return Err(format!("{name} holds no SolidDraft assembly. Choose a zip that SolidDraft saved."));
             }
             super::open_uploaded(state, top);
         }

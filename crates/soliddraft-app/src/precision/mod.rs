@@ -45,10 +45,12 @@ impl Subject {
     fn of(state: &AppState) -> Subject {
         match state.assembly.session.as_ref().filter(|_| state.assembly.is_active()) {
             Some(s) => Subject::Assembly { document: s.doc.id(), revision: s.doc.revision() },
-            None => {
-                Subject::Part { document: state.doc.instance(), revision: state.doc.revision(), edits: state.doc.edits }
-            }
+            None => Subject::part(&state.doc),
         }
+    }
+
+    fn part(doc: &crate::document::Document) -> Subject {
+        Subject::Part { document: doc.instance(), revision: doc.revision(), edits: doc.edits }
     }
 }
 
@@ -125,6 +127,27 @@ pub(crate) struct State {
 }
 
 impl State {
+    pub fn of_assembly(&self) -> bool {
+        matches!(self.subject, Some(Subject::Assembly { .. }))
+    }
+
+    /// The open copy of the part this is an answer about and its name, and whether it is of
+    /// `doc` as it was.
+    pub fn of_part(&self, doc: &crate::document::Document) -> Option<(DocumentId, &str, bool)> {
+        let Some(Subject::Part { document, .. }) = self.subject else { return None };
+        let name = self.answer()?.first()?.name.as_str();
+        Some((document, name, self.subject != Some(Subject::part(doc))))
+    }
+
+    /// The revision of the assembly this is an answer about.
+    pub fn measured_at(&self) -> Option<&ContentHash> {
+        self.answer()?;
+        match &self.subject {
+            Some(Subject::Assembly { revision, .. }) => Some(revision),
+            _ => None,
+        }
+    }
+
     pub fn running(&self) -> bool {
         self.run.as_ref().is_some_and(|run| !run.on_steps)
     }
@@ -197,13 +220,19 @@ pub(crate) fn toggle(state: &mut AppState, ctx: &egui::Context) {
 }
 
 fn start(state: &mut AppState, ctx: &egui::Context) {
-    let subject = Subject::of(state);
-    state.precision = State { open: true, subject: Some(subject), ..State::default() };
-    let begun = pieces(state).and_then(|pieces| begin(state, pieces, ctx));
-    match begun {
-        Ok(run) => state.precision.run = Some(run),
-        Err(why) => state.precision.message = Some(why),
+    if let Err(why) = measure_again(state, ctx) {
+        let subject = Some(Subject::of(state));
+        state.precision = State { open: true, subject, message: Some(why), ..State::default() };
     }
+}
+
+/// Measures what is on screen in place of the answer there is, which stays when that cannot
+/// begin.
+pub(crate) fn measure_again(state: &mut AppState, ctx: &egui::Context) -> Result<(), String> {
+    let pieces = pieces(state)?;
+    let run = Some(begin(state, pieces, ctx)?);
+    state.precision = State { open: true, subject: Some(Subject::of(state)), run, ..State::default() };
+    Ok(())
 }
 
 /// The distinct parts on screen.
@@ -220,7 +249,7 @@ fn pieces(state: &mut AppState) -> Result<Vec<Piece>, String> {
             configuration: None,
             cuts: Default::default(),
         });
-        return Ok(vec![Piece { name: state.doc.name.clone(), count: 1, path: None, source: Ok(source) }]);
+        return Ok(vec![Piece { name: state.doc.shown_name(), count: 1, path: None, source: Ok(source) }]);
     }
     let s = state.assembly.session.as_mut().ok_or("No assembly is open.")?;
     s.doc.finish_loading();
@@ -249,7 +278,9 @@ fn pieces(state: &mut AppState) -> Result<Vec<Piece>, String> {
     let pieces = shown.into_iter().map(|(definition, count, path)| {
         let of = s.doc.store().get(definition);
         let source = match of.kind {
-            soliddraft_document::DocKind::Mesh => Err("It is a mesh, which has no exact shape to measure.".into()),
+            soliddraft_document::DocKind::Mesh => {
+                Err("It is a mesh, which has no exact shape to measure. Convert it to a solid first.".into())
+            }
             _ => s.doc.exact_file(definition).map(Source::File),
         };
         Piece { name: of.label.clone(), count, path: Some(path), source }

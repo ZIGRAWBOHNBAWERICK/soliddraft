@@ -26,7 +26,7 @@ pub(crate) fn estimate(estimate: Option<MassEstimate>) -> &'static str {
 
 /// Why there are no properties, in the user's words.
 pub(crate) fn refusal(error: &str) -> String {
-    crate::geometry_message::for_user(error.strip_prefix("unsupported: ").unwrap_or(error))
+    crate::geometry_message::for_user(error)
 }
 
 /// Enough for every feature row of a long tree and a few earlier revisions.

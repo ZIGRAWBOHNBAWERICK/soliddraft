@@ -1,6 +1,7 @@
 //! The Precision window, and the mark on the model where the part is off most.
 
 use super::{CANCELLED, Measured, Run, State, Subject, poll, start, words};
+use crate::behind::{Shown, banner};
 use crate::state::AppState;
 use crate::theme;
 use egui::{Align2, Color32, Pos2, Rect, Stroke, vec2};
@@ -16,8 +17,8 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut AppState) {
     if !super::shown(state) {
         return;
     }
-    let subject = Subject::of(state);
-    let stale = state.precision.subject.as_ref() != Some(&subject);
+    let behind = crate::behind::notice(state, Shown::Precision);
+    let mut update = None;
     let view = view(state);
     let (mut open, mut again, mut cancel, mut show) = (true, false, false, false);
     egui::Window::new("Precision")
@@ -38,20 +39,17 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut AppState) {
             if let Some(message) = &p.message {
                 ui.label(message);
             }
-            if stale {
-                let what = if matches!(subject, Subject::Part { .. }) { "part" } else { "assembly" };
-                ui.colored_label(theme::warn(), format!("The {what} changed since this was measured."));
-            }
+            update = banner::inline(ui, behind.as_ref());
             if let Some(sentence) = p.headline() {
                 ui.label(egui::RichText::new(sentence).font(theme::font_semibold(13.5)));
-                show = answer(ui, p, stale);
+                show = answer(ui, p, behind.is_some());
             }
-            if stale || p.message.is_some() {
+            if p.message.is_some() {
                 again = ui.button("Measure again").clicked();
             }
         });
     #[cfg(target_arch = "wasm32")]
-    crate::web::show_precision(shown(&state.precision, stale));
+    crate::web::show_precision(shown(&state.precision, behind.is_some()));
     if cancel {
         state.precision.run = None;
         state.precision.measured.clear();
@@ -59,6 +57,9 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut AppState) {
     }
     if again {
         start(state, ctx);
+    }
+    if let Some(update) = update {
+        state.push(update);
     }
     if show {
         look_at(state);

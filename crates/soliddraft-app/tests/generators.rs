@@ -723,6 +723,82 @@ fn a_bearing_is_mated_checked_listed_and_drawn_as_one_part() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// A part of two blocks, 40 x 20 x 10 and 10 x 10 x 20 beside it, goes everywhere whole: weighed, cut
+/// by a section, drawn exploded, patterned, mirrored to an opposite hand, checked and exported.
+#[test]
+fn a_part_of_two_blocks_is_weighed_drawn_copied_and_exported_whole() {
+    let folder = std::env::temp_dir().join(format!("soliddraft-two-blocks-{}", std::process::id()));
+    let block = |x: f64, size: [f64; 2], depth: f64| {
+        let [width, height] = size;
+        format!(
+            "part.sketch({{ plane: \"top\", shapes: [{{ shape: \"rectangle\", center: [{x}, 0], width: {width}, height: {height} }}] }});\npart.extrude({{ sketch: \"previous\", depth: {depth}, flip: false, merge: false }});\n"
+        )
+    };
+    let two = format!("version(1);\n{}{}", block(0.0, [40.0, 20.0], 10.0), block(40.0, [10.0, 10.0], 20.0));
+    let (mut state, paths) = assembled(&folder, &[("two", "two", two)]);
+    let mut dock = egui_dock::DockState::new(vec![Tab::Viewport]);
+    let at = Placement::translation(glam::DVec3::new(100.0, 0.0, 0.0));
+    assembly::apply(&mut state, &mut dock, AssemblyAction::Place(paths[0].clone(), at));
+    let path = paths[0].to_string();
+    let volume = |state: &mut AppState| {
+        let report = tool(state, "assembly_mass_properties", json!({}))["mass_properties"].clone();
+        assert_eq!(report["left_out"], json!([]), "{report}");
+        report["volume_mm3"].as_f64().unwrap()
+    };
+    close(volume(&mut state), 10_000.0, "both blocks");
+
+    // A section along both cuts both.
+    assembly::apply(&mut state, &mut dock, AssemblyAction::Save(None));
+    let made = tool(&mut state, "assembly_make_drawing", json!({ "views": ["top"] }));
+    let top = made["drawing"]["sheets"][0]["views"][0]["id"].clone();
+    let along = json!({ "view": top, "through": [100, 0, 5], "direction": "horizontal", "flip": false });
+    tool(&mut state, "drawing_section", along);
+    let drawing = folder.join("cut.dwdrw");
+    tool(&mut state, "drawing_save", json!({ "path": drawing }));
+    let (cut, _) = soliddraft_drawing::file::read(&drawing).unwrap();
+    assert_eq!(cut.sheets[0].views.last().unwrap().geometry.hatch.len(), 2, "both blocks are hatched");
+    tool(&mut state, "drawing_close", json!({}));
+    tool(&mut state, "show_assembly", json!({}));
+
+    // Exploded, both blocks move together: 65 wide and 20 high from the front.
+    let step = json!({ "paths": [path], "direction": [0, 0, 1], "distance": 30 });
+    tool(&mut state, "assembly_explode_step", step);
+    assembly::apply(&mut state, &mut dock, AssemblyAction::Save(None));
+    let made = tool(&mut state, "assembly_make_drawing", json!({ "views": ["front"], "exploded": true }));
+    let drawing = folder.join("exploded.dwdrw");
+    tool(&mut state, "drawing_save", json!({ "path": drawing }));
+    let (apart, _) = soliddraft_drawing::file::read(&drawing).unwrap();
+    let [x0, y0, x1, y1] = apart.sheets[0].views[0].geometry.bbox;
+    assert!(((x1 - x0) / (y1 - y0) - 65.0 / 20.0).abs() < 1e-3, "{made}");
+    tool(&mut state, "drawing_close", json!({}));
+    tool(&mut state, "show_assembly", json!({}));
+
+    let row = json!({ "paths": [path], "kind": "linear", "direction": [0, 1, 0], "spacing": 40, "count": 2 });
+    tool(&mut state, "assembly_pattern", row);
+    let hand = tool(&mut state, "assembly_mirror", json!({ "paths": [path], "plane": "right", "as": "opposite" }));
+    assert_eq!(hand["added"].as_array().unwrap().len(), 1, "{hand}");
+    close(volume(&mut state), 30_000.0, "the part, its copy and its opposite hand");
+    let report = tool(&mut state, "assembly_check_interference", json!({}))["report"].clone();
+    clear(&report, 3, "the copies");
+
+    // One mesh each for the part and its opposite hand, of twelve triangles a block.
+    let glb = folder.join("two.glb");
+    tool(&mut state, "assembly_export_glb", json!({ "path": glb }));
+    let bytes = std::fs::read(&glb).unwrap();
+    let length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let scene: Value = serde_json::from_slice(&bytes[20..20 + length]).unwrap();
+    let corners: u64 = (scene["meshes"].as_array().unwrap().iter())
+        .flat_map(|mesh| mesh["primitives"].as_array().unwrap())
+        .filter(|p| p["mode"].as_u64().is_none_or(|mode| mode == 4))
+        .map(|p| scene["accessors"][p["indices"].as_u64().unwrap() as usize]["count"].as_u64().unwrap())
+        .sum();
+    assert_eq!(corners, 2 * 2 * 36, "{scene}");
+    tool(&mut state, "assembly_export_urdf", json!({ "path": folder.join("robot/two.urdf") }));
+    let step = tool(&mut state, "assembly_export_step", json!({ "path": folder.join("two.step") }));
+    assert_eq!((&step["problems"], &step["occurrences"]), (&json!([]), &json!(3)), "{step}");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// Puts each part at its angle about Z and its place along X, and says which pairs clash.
 fn clashes(state: &mut AppState, places: &[(&soliddraft_assembly::OccurrencePath, f64, glam::DVec3)]) -> Value {
     let mut dock = egui_dock::DockState::new(vec![Tab::Viewport]);

@@ -161,7 +161,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     if state.measure.open {
         theme::section_label(ui, "Measure");
         if let Some(request) = request(state) {
-            let geometry = state.doc.model().geometry_hash();
+            let geometry = state.doc.geometry_digest();
             if state.measure.cached.as_ref().is_none_or(|c| c.request != request || c.geometry != geometry)
                 || state.doc.proof_pending()
             {

@@ -7,8 +7,8 @@ mod support;
 use std::sync::Arc;
 
 use soliddraft_drawing::assembly::{
-    AssemblyModel, BomRow, NewAssemblyDrawing, make_assembly_drawing, new_assembly_detail, new_assembly_projected,
-    new_assembly_section, update_assembly_drawing,
+    AssemblyModel, BomRow, NewAssemblyDrawing, as_part, make_assembly_drawing, new_assembly_detail,
+    new_assembly_projected, new_assembly_section, update_assembly_drawing,
 };
 use soliddraft_drawing::display::{Item, Owner, layout_sheet};
 use soliddraft_drawing::file::{FileMeta, from_bytes, to_bytes};
@@ -17,7 +17,7 @@ use soliddraft_drawing::project;
 use soliddraft_drawing::{
     AlignAxis, Anchor, Annotation, AnnotationKind, AnnotationState, Attach, Boundary, Command, ContentHash, CurveKind,
     DimValue, Dimension, DimensionKind, DocKind, DocRef, DocumentId, Drawing, DrawingMeta, FoldDirection,
-    LinearOrientation, Rigid, Scale, TableKind, Template, Units, ViewKind, apply,
+    LinearOrientation, PartIndex, Rigid, Scale, TableKind, Template, Units, ViewKind, apply, derived,
 };
 use soliddraft_kernel_api::Vec3;
 use soliddraft_kernel_api::drawing::StandardView;
@@ -453,14 +453,19 @@ fn a_balloon_leader_lands_on_a_visible_stretch_of_its_edge() {
 }
 
 /// A part drawn by its own view, as every box here is, is named when that view left lines
-/// undecided: they are drawn as visible, so the part shows see-through.
+/// undecided. What they hide behind is then measured on meshes, so the part is not drawn
+/// see-through.
 #[test]
-fn a_part_whose_own_view_left_lines_undecided_is_named() {
+fn a_part_whose_own_view_left_lines_undecided_is_named_and_not_see_through() {
     let mut k = BoxKernel::new();
     k.undecided = true;
     let first = model(b"r1", vec![base(&k)]);
-    drawing_of(&first, "iso-a3", vec![StandardView::Isometric], None);
+    let drawing = drawing_of(&first, "iso-a3", vec![StandardView::Isometric], None);
     assert_eq!(first.views.incomplete(), ["Part<2>"]);
+    // Three edges of a box lie behind it.
+    let curves = &drawing.sheets[0].views[0].geometry.curves;
+    assert_eq!(curves.iter().filter(|c| !c.visible).count(), 3);
+    assert!(curves.iter().all(|c| !c.uncertain && c.accuracy == soliddraft_drawing::Accuracy::Approximate));
 }
 
 /// A box's edges along one axis are as long as each other. A balloon stays on whichever of
@@ -773,4 +778,30 @@ fn an_assembly_drawings_dimension_follows_its_part_and_is_marked_when_its_edge_g
     }
     assert!(matches!(width(&rebuild(&drawing, &at(b"r6", 10.0))).1, AnnotationState::Ok));
     assert!(matches!(width(&rebuild(&drawing, &at(b"r7", -30.0))).1, AnnotationState::Dangling { .. }));
+}
+
+/// An auxiliary view is square to an edge of a part, which moves with the part though nothing
+/// names it. The assembly still updates, each time the part moves.
+#[test]
+fn an_assembly_drawings_auxiliary_view_follows_the_part_its_edge_is_on() {
+    let k = BoxKernel::new();
+    let first = model(b"r1", vec![base(&k), post(&k, "3", 10.0)]);
+    let mut drawing = drawing_of(&first, "iso-a3", vec![StandardView::Front], None);
+    let front = drawing.sheets[0].views[0].clone();
+    let side = Vec3::new(10.0, 20.0, 40.0);
+    let curve = front.geometry.curves.iter().find(|c| c.source.fingerprint.point.distance(side) < 1e-6);
+    let edge = curve.expect("the post's edge").source.clone();
+    let bodies = first.bodies(false).unwrap();
+    let part = as_part(&first, &bodies);
+    let index = PartIndex::build(&part).unwrap();
+    let (mut view, _) = derived::new_auxiliary(&drawing, &part, &index, 0, front.id, edge, false, None).unwrap();
+    view.placed = front.placed.clone();
+    let id = view.id;
+    apply(&mut drawing, &Command::PlaceView { sheet: 0, view }).unwrap();
+    for (revision, x) in [(b"r2", 45.0), (b"r3", -30.0)] {
+        let next = later(&first, revision, vec![base(&k), post(&k, "3", x)]);
+        drawing = update_assembly_drawing(&drawing, &next).unwrap();
+        let ViewKind::Auxiliary { edge, .. } = &drawing.view(id).unwrap().kind else { unreachable!() };
+        assert_eq!(edge.fingerprint.point, Vec3::new(x, 20.0, 40.0));
+    }
 }

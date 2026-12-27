@@ -1607,13 +1607,13 @@ fn a_rebuilt_hole_spacing_follows_holes_that_move_across_it_or_turn() {
     rebuild(&mut drawing, &doc);
     assert_eq!((place(&drawing, moved), place(&drawing, control)), (moved_at_first, control_at_first));
 
-    // The lower pair moves 8 mm across the measured direction. Its spacing is drawn again
-    // on the moved rims; the upper pair's is the annotation it was.
+    // The lower pair moves 8 mm across the measured direction. Its spacing goes with the rims
+    // it is on, and both are the annotations they were.
     move_lower(&mut doc, P2::new(25.0, 31.0), P2::new(115.0, 31.0));
     rebuild(&mut drawing, &doc);
     shows(&drawing, moved, LinearOrientation::Horizontal, 90.0, [[29.5, 31.0], [119.5, 31.0]]);
     shows(&drawing, control, LinearOrientation::Horizontal, 90.0, [[29.5, 67.0], [119.5, 67.0]]);
-    assert_ne!(place(&drawing, moved), moved_at_first, "the moved spacing is drawn again");
+    assert_eq!(place(&drawing, moved), moved_at_first, "the spacing goes with its holes");
     assert_eq!(place(&drawing, control), control_at_first, "the unchanged spacing stays");
 
     // Centre to centre, then the second lower hole moves above the first: the spacing

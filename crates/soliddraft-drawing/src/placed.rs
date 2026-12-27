@@ -10,11 +10,11 @@
 //!
 //! A part with no exact solid, such as an approximate body, is drawn by its own view, and
 //! so are all parts when the kernel cannot view them together; a section cuts each part
-//! alone. Where such a part hides another or is hidden, the visibility is measured
-//! against the parts' meshes: certified meshes for an exported view, the screen's meshes
-//! for a preview. A view where that measurement decided a curve carries the code
-//! [`PART_VISIBILITY`] and is labelled approximate, as a view is whose cuts or
-//! visibility the kernel measured.
+//! alone. Where such a part hides another or is hidden, and where the kernel left a line
+//! undecided, the visibility is measured against the parts' meshes: certified meshes for
+//! an exported view, the screen's meshes for a preview. A view where that measurement
+//! decided a curve carries the code [`PART_VISIBILITY`] and is labelled approximate, as a
+//! view is whose cuts or visibility the kernel measured.
 //!
 //! Entities get ids of their own. The parts' history comes back with each tag prefixed
 //! by its component, so a name in the drawing says which component an entity is on:
@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use soliddraft_kernel_api::drawing::mesh_hlr::MeshOccluder;
+use soliddraft_kernel_api::drawing::section::cut_and_cap;
 use soliddraft_kernel_api::drawing::{
     Curve3, CurveSource, CutRegion, SectionSpec, SectionView, ViewCurve, ViewCurves, ViewFrame, ViewSpec, sheet_bounds,
 };
@@ -59,16 +60,36 @@ impl Rigid {
     /// No movement.
     pub const IDENTITY: Rigid = Rigid { rotation: [0.0, 0.0, 0.0, 1.0], translation: Vec3::ZERO };
 
+    /// Where the rotation takes each axis of the part.
+    ///
+    /// A stored quaternion is only as long as one to the last digit, and a formula that takes
+    /// it for a unit one leaves that digit in every direction: a face seen edge on is then
+    /// seen from a hair to one side, which costs a view far more work. So each entry is
+    /// divided by the squared length, as the kernel reads the same quaternion, and squares
+    /// are taken off each other in pairs. A turn that takes an axis onto an axis then does so
+    /// exactly, whatever other turn it was made from.
+    fn axes(&self) -> [Vec3; 3] {
+        let [x, y, z, w] = self.rotation;
+        let n = x * x + y * y + z * z + w * w;
+        let along = |a: f64, b: f64, c: f64, d: f64| ((a * a - b * b) + (c * c - d * d)) / n;
+        let across = |a: f64, b: f64| 2.0 * (a + b) / n;
+        [
+            Vec3::new(along(w, y, x, z), across(x * y, w * z), across(x * z, -(w * y))),
+            Vec3::new(across(x * y, -(w * z)), along(w, x, y, z), across(y * z, w * x)),
+            Vec3::new(across(x * z, w * y), across(y * z, -(w * x)), along(w, x, z, y)),
+        ]
+    }
+
     /// A direction turned by the rotation.
     pub fn rotate(&self, v: Vec3) -> Vec3 {
-        let [x, y, z, w] = self.rotation;
-        turn(Vec3::new(x, y, z), w, v)
+        let [x, y, z] = self.axes();
+        x * v.x + y * v.y + z * v.z
     }
 
     /// A direction turned back into the part's frame.
     pub fn unrotate(&self, v: Vec3) -> Vec3 {
-        let [x, y, z, w] = self.rotation;
-        turn(Vec3::new(-x, -y, -z), w, v)
+        let [x, y, z] = self.axes();
+        Vec3::new(x.dot(v), y.dot(v), z.dot(v))
     }
 
     /// A point of the part in the assembly.
@@ -119,12 +140,6 @@ impl Rigid {
         }
         mesh
     }
-}
-
-/// `v` turned by the unit quaternion with vector part `q` and scalar part `w`.
-fn turn(q: Vec3, w: f64, v: Vec3) -> Vec3 {
-    let t = q.cross(v) * 2.0;
-    v + t * w + q.cross(t)
 }
 
 /// One part of an assembly as a drawing sees it. A part of several bodies is one of these for each
@@ -202,9 +217,9 @@ struct Together {
     /// where it hides them.
     member: Vec<bool>,
     /// For each part, its curves in the assembly's frame, sourced by the part's own ids.
+    /// `None` for a part left to a view of its own.
     curves: Vec<Option<Vec<ViewCurve>>>,
     approximate: Vec<String>,
-    incomplete: Vec<usize>,
 }
 
 /// An assembly's parts as a read-only [`DrawingGeometry`]. See the module documentation.
@@ -212,6 +227,8 @@ pub struct PlacedBodies<'k> {
     views: ViewCache,
     parts: Vec<PlacedPart<'k>>,
     faces: Vec<(usize, FaceId)>,
+    /// The box of each of `faces` in its part's own frame.
+    face_boxes: Vec<Aabb>,
     edges: Vec<(usize, EdgeId)>,
     face_ids: Vec<HashMap<FaceId, FaceId>>,
     edge_ids: Vec<HashMap<EdgeId, EdgeId>>,
@@ -232,6 +249,7 @@ impl<'k> PlacedBodies<'k> {
             views: ViewCache::default(),
             parts: Vec::new(),
             faces: Vec::new(),
+            face_boxes: Vec::new(),
             edges: Vec::new(),
             face_ids: Vec::new(),
             edge_ids: Vec::new(),
@@ -259,6 +277,7 @@ impl<'k> PlacedBodies<'k> {
             let mut faces = HashMap::new();
             for f in &topology.faces {
                 out.faces.push((i, f.id));
+                out.face_boxes.push(f.bbox);
                 faces.insert(f.id, FaceId::from_raw(out.faces.len() as u64));
             }
             let mut edges = HashMap::new();
@@ -423,7 +442,9 @@ impl<'k> PlacedBodies<'k> {
             .collect()
     }
 
-    /// Splits each part's visible curves where another part hides them. `limit` is the
+    /// Splits each part's visible curves where another part hides them, and a curve the
+    /// kernel left undecided where any part does, its own included: drawn as visible it
+    /// would show the part see-through. `limit` is the
     /// depth of a section's cutting plane: nothing nearer the eye than it hides anything.
     /// Parts marked in `gone` hide nothing. `known(j, i)` says part `i`'s curves already
     /// account for part `j`. Returns the curves, whether a mesh decided any, and whether a
@@ -446,20 +467,34 @@ impl<'k> PlacedBodies<'k> {
         let overlaps = |a: &[f64; 4], b: &[f64; 4]| {
             a[0] <= b[2] + margin && b[0] <= a[2] + margin && a[1] <= b[3] + margin && b[1] <= a[3] + margin
         };
-        let hides = |j: usize, i: usize| {
-            if j == i || gone[j] || known(j, i) {
+        let covers = |j: usize, i: usize| {
+            if j == i || gone[j] {
                 return false;
             }
             let (Some(a), Some(b)) = (&boxes[i], &boxes[j]) else { return false };
             let front = limit.map_or(depths[j].1, |l| depths[j].1.min(l));
             overlaps(a, b) && front > depths[i].0
         };
+        let undecided: Vec<bool> = curves.iter().map(|c| c.iter().any(|c| c.uncertain)).collect();
         let mut occluders: HashMap<usize, MeshOccluder> = HashMap::new();
+        // What a part with undecided curves hides of itself: closed where a section cuts it,
+        // since the cut face hides what lies behind it.
+        let mut own: HashMap<usize, MeshOccluder> = HashMap::new();
         let mut unproved = false;
         for j in 0..n {
-            if (0..n).any(|i| hides(j, i)) {
-                let (mesh, chord) = self.occluder_mesh(j, spec)?;
-                unproved |= mesh.unproved;
+            let others = (0..n).any(|i| covers(j, i) && (undecided[i] || !known(j, i)));
+            if !others && !undecided[j] {
+                continue;
+            }
+            let (mesh, chord) = self.occluder_mesh(j, spec)?;
+            unproved |= mesh.unproved;
+            if undecided[j] {
+                let cut = limit
+                    .filter(|l| depths[j].1 > *l)
+                    .map(|l| cut_and_cap(&mesh, frame.direction * l, frame.direction, self.boxes[j].diagonal()));
+                own.insert(j, MeshOccluder::new(cut.transpose()?.as_ref().unwrap_or(&mesh), frame, chord));
+            }
+            if others {
                 occluders.insert(j, MeshOccluder::new(&mesh, frame, chord));
             }
         }
@@ -467,8 +502,16 @@ impl<'k> PlacedBodies<'k> {
         let mut measured = false;
         let mut out = Vec::new();
         for (i, part_curves) in curves.into_iter().enumerate() {
-            let front: Vec<&MeshOccluder> = (0..n).filter(|&j| hides(j, i)).map(|j| &occluders[&j]).collect();
+            // Each with the depth nothing nearer the eye than hides: the cut has done that to
+            // the part's own.
+            let front = |undecided: bool| -> Vec<(&MeshOccluder, Option<f64>)> {
+                let others = (0..n).filter(|&j| covers(j, i) && (undecided || !known(j, i)));
+                let others = others.map(|j| (&occluders[&j], limit));
+                others.chain(own.get(&i).filter(|_| undecided).map(|own| (own, None))).collect()
+            };
+            let (settled, open) = (front(false), if undecided[i] { front(true) } else { Vec::new() });
             for curve in part_curves {
+                let front = if curve.uncertain { &open } else { &settled };
                 if !curve.visible || front.is_empty() {
                     out.push(curve);
                     continue;
@@ -476,7 +519,7 @@ impl<'k> PlacedBodies<'k> {
                 measured = true;
                 let hidden = |t: f64| {
                     let p = curve.curve.point_at(t);
-                    front.iter().any(|o| o.hides(frame, p, limit))
+                    front.iter().any(|(o, limit)| o.hides(frame, p, *limit))
                 };
                 let samples = ((curve.curve.length() / step).ceil() as usize).clamp(1, 20_000);
                 let mut cuts = vec![0.0];
@@ -502,12 +545,7 @@ impl<'k> PlacedBodies<'k> {
                 }
                 cuts.push(1.0);
                 if states.len() == 1 {
-                    out.push(ViewCurve {
-                        visible: !states[0],
-                        uncertain: !states[0] && curve.uncertain,
-                        approximate: true,
-                        ..curve
-                    });
+                    out.push(ViewCurve { visible: !states[0], uncertain: false, approximate: true, ..curve });
                     continue;
                 }
                 for (k, h) in states.iter().enumerate() {
@@ -519,7 +557,7 @@ impl<'k> PlacedBodies<'k> {
                         curve: curve.curve.between(t0, t1),
                         source: curve.source,
                         visible: !h,
-                        uncertain: !h && curve.uncertain,
+                        uncertain: false,
                         smooth: curve.smooth,
                         approximate: true,
                     });
@@ -549,18 +587,10 @@ impl<'k> PlacedBodies<'k> {
             Err(e) if Interrupt::current().is_some_and(|i| i.stopped()) => return Err(e),
             Err(_) => return Ok(None),
         };
-        let mut out = Together {
-            member: vec![false; n],
-            curves: vec![None; n],
-            approximate: view.approximate,
-            incomplete: Vec::new(),
-        };
+        let mut out = Together { member: vec![false; n], curves: vec![None; n], approximate: view.approximate };
         for (i, instance) in members.into_iter().zip(view.instances) {
             out.member[i] = true;
             out.curves[i] = instance.curves;
-            if instance.incomplete {
-                out.incomplete.push(i);
-            }
         }
         Ok(Some(out))
     }
@@ -601,10 +631,11 @@ impl<'k> PlacedBodies<'k> {
         }
         let n = self.parts.len();
         let together = if spec.preview { None } else { self.together(spec)? };
-        let (member, mut exact, mut codes, mut incomplete) = match together {
-            Some(t) => (t.member, t.curves, t.approximate, t.incomplete),
-            None => (vec![false; n], vec![None; n], Vec::new(), Vec::new()),
+        let (member, mut exact, mut codes) = match together {
+            Some(t) => (t.member, t.curves, t.approximate),
+            None => (vec![false; n], vec![None; n], Vec::new()),
         };
+        let mut incomplete = Vec::new();
         let drawn: Vec<bool> = exact.iter().map(Option::is_some).collect();
         let mut curves = Vec::with_capacity(n);
         let (mut unproved, mut catallax) = (false, true);
@@ -618,13 +649,12 @@ impl<'k> PlacedBodies<'k> {
             unproved |= view.unproved;
             catallax &= view.catallax;
             merge_codes(&mut codes, view.approximate);
-            // A view of its own that left lines undecided shows the part see-through, so
-            // the part is named as well. A named part is marked approximate, as the note
-            // about it says.
-            if view.curves.iter().any(|c| c.uncertain) {
+            // Lines this view left undecided are settled on meshes below. The part is named,
+            // and marked approximate as the note about it says.
+            let short = view.curves.iter().any(|c| c.uncertain);
+            if short {
                 incomplete.push(i);
             }
-            let short = incomplete.contains(&i);
             let placed = view.curves.into_iter().map(|c| self.place(i, c));
             curves.push(placed.map(|c| ViewCurve { approximate: c.approximate || short, ..c }).collect());
         }
@@ -686,6 +716,9 @@ impl<'k> PlacedBodies<'k> {
             unproved |= view.unproved;
             catallax &= view.catallax;
             merge_codes(&mut codes, view.approximate);
+            if view.curves.iter().any(|c| c.uncertain) {
+                self.views.lock().incomplete.insert(part.label.clone());
+            }
             curves.push(view.curves.into_iter().map(|c| self.place(i, c)).collect());
         }
         if gone.iter().all(|g| *g) {
@@ -916,6 +949,13 @@ impl DrawingGeometry for PlacedBodies<'_> {
     fn occlusion_mesh(&self, params: &TessellationParams, preview: bool) -> KernelResult<Mesh> {
         self.meshes(|p| p.geometry.occlusion_mesh(params, preview))
     }
+
+    fn face_box(&self, face: &FaceInfo) -> (Rigid, Aabb) {
+        match self.face_of(face.id) {
+            Some((part, _)) => (self.parts[part].placement, self.face_boxes[face.id.raw() as usize - 1]),
+            None => (Rigid::IDENTITY, face.bbox),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -931,6 +971,47 @@ mod tests {
         let back = at.unapply(p);
         assert!(back.distance(Vec3::X) < 1e-12, "{back:?}");
         assert!(at.unrotate(at.rotate(Vec3::Z)).distance(Vec3::Z) < 1e-12);
+    }
+
+    /// A turn that takes the axes onto the axes does so to the last digit, whatever it was made
+    /// from, for a direction along an axis, one at equal angles to them and any other: the
+    /// kernel then sees a turned part exactly as it sees the part itself.
+    #[test]
+    fn turns_onto_the_axes_are_exact() {
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        let mut turns: Vec<[f64; 4]> = Vec::new();
+        for a in 0..4 {
+            turns.push(std::array::from_fn(|k| f64::from(k == a)));
+            for b in a + 1..4 {
+                for sign in [1.0, -1.0] {
+                    turns.push(std::array::from_fn(|k| if k == a { h } else { sign * h * f64::from(k == b) }));
+                }
+            }
+        }
+        for signs in 0..8 {
+            turns.push(std::array::from_fn(|k| if k < 3 && signs >> k & 1 == 1 { -0.5 } else { 0.5 }));
+        }
+        assert_eq!(turns.len(), 24);
+        let sizes = |v: Vec3| {
+            let mut sizes = [v.x.abs(), v.y.abs(), v.z.abs()];
+            sizes.sort_by(f64::total_cmp);
+            sizes
+        };
+        let third = 1.0 / 3.0_f64.sqrt();
+        for rotation in turns {
+            let at = Rigid { rotation, ..Rigid::IDENTITY };
+            for v in [-Vec3::Y, Vec3::Z, Vec3::new(third, -third, third), Vec3::new(0.1, 0.7, -0.3)] {
+                assert_eq!(sizes(at.unrotate(v)), sizes(v), "{rotation:?} {v:?}");
+                assert_eq!(at.rotate(at.unrotate(v)), v, "{rotation:?}");
+            }
+        }
+        // A bolt laid along Y and then turned by any angle about it is still seen end on.
+        for degrees in [17.0_f64, 60.0, 144.0] {
+            let (s, c) = (degrees.to_radians() / 2.0).sin_cos();
+            let at = Rigid { rotation: [h * c, h * s, -(h * s), h * c], ..Rigid::IDENTITY };
+            let seen = at.unrotate(-Vec3::Y);
+            assert_eq!((seen.x, seen.y, seen.z.abs()), (0.0, 0.0, 1.0), "{degrees}: {seen:?}");
+        }
     }
 
     #[test]

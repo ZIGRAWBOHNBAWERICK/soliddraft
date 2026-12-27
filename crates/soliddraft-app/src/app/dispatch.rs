@@ -1288,12 +1288,8 @@ impl SolidDraftApp {
                     }
                     _ => {
                         self.show_part_workspace();
-                        if self.open_parts.bring_file_forward(&path, &mut self.state) {
-                            let name = self.state.doc.file_name();
-                            self.state.note(format!("{name} is open, with changes not saved"), NoteKind::Info);
-                        } else {
-                            self.open_part_file(&path);
-                        }
+                        self.open_parts.bring_file_forward(&path, &mut self.state);
+                        self.open_part_file(&path);
                     }
                 }
             }

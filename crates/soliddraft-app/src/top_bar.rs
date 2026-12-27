@@ -178,16 +178,15 @@ impl OpenParts {
         }
     }
 
-    /// Brings the tab that holds the file at `path` to the front. True when it has unsaved
-    /// changes, which reading the file again would lose.
-    pub fn bring_file_forward(&mut self, path: &std::path::Path, state: &mut AppState) -> bool {
-        let holds = |doc: &Document| doc.path.as_deref() == Some(path);
+    /// Brings a tab that holds the file at `path` unchanged to the front, so opening it
+    /// again reads it there. A tab with unsaved changes stays as it is, the file beside it.
+    pub fn bring_file_forward(&mut self, path: &std::path::Path, state: &mut AppState) {
+        let holds = |doc: &Document| !doc.dirty && doc.path.as_deref() == Some(path);
         if !holds(&state.doc)
             && let Some(id) = self.before.iter().chain(&self.after).find(|p| holds(&p.doc)).map(|p| p.doc.instance())
         {
             self.bring_forward(id, state);
         }
-        holds(&state.doc) && state.doc.dirty
     }
 
     /// A new part for New part: the blank one the window starts with while nothing was done

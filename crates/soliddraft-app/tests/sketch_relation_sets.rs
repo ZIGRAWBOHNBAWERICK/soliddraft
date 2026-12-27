@@ -43,11 +43,12 @@ fn open(app: &mut App) {
     app.run_steps(4);
     assert!(session(app).relations_open);
 }
+/// The Relations menu, which is 220 wide. The options panel beside it has buttons of the same names.
 fn menu(app: &App) -> Rect {
     let control = ribbon::painted(app).into_iter().find(|p| p.text == "Show all relations").unwrap();
     Rect::from_min_max(
         control.rect.left_top() - egui::vec2(8.0, 8.0),
-        control.rect.left_top() + egui::vec2(260.0, 500.0),
+        control.rect.left_top() + egui::vec2(200.0, 500.0),
     )
 }
 fn proof(app: &mut App, name: &str) {

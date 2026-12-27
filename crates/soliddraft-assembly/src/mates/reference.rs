@@ -319,6 +319,8 @@ pub(crate) struct Proofs {
     parts: HashMap<PartKey, Arc<Mutex<PartDocument>>>,
     supports: HashMap<PlaneKey, SupportProof>,
     shapes: HashMap<ShapeKey, Shape>,
+    /// The round holes of the parts asked for.
+    pub bores: crate::fasteners::Bores,
     /// Why a part could not be read, so that a drag does not look for its file at every step.
     /// Forgotten whenever an operation starts: the file may be back.
     pub unread: HashMap<PartKey, MateRefusal>,

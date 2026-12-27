@@ -201,7 +201,7 @@ pub(crate) fn takes_clicks(state: &AppState) -> bool {
 fn other_tool(state: &AppState) -> bool {
     if state.assembly.is_active() {
         let a = &state.assembly;
-        a.mate.open || a.part_ops.open.is_some() || a.cuts.open.is_some()
+        a.mate.open || a.part_ops.open.is_some() || a.cuts.open.is_some() || a.screws.open
     } else if state.drawing.is_active() {
         state.drawing.session.as_ref().is_some_and(|s| s.tool != crate::drawing::DrawingTool::Select)
     } else {

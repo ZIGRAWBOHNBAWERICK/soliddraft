@@ -157,7 +157,7 @@ fn solids_of(mesh: &DisplayMesh) -> Vec<Solid> {
 /// How far the flat triangles of a mesh cut inside the curved surface they stand for, in
 /// millimetres: the height of an arc over its chord, from how far the surface turns along each
 /// side of a triangle.
-fn flattened(mesh: &DisplayMesh, triangle: usize) -> f64 {
+pub(crate) fn flattened(mesh: &DisplayMesh, triangle: usize) -> f64 {
     let corners = [0, 1, 2].map(|k| mesh.indices[triangle * 3 + k] as usize);
     let side = |a: usize, b: usize| {
         let at = |i: usize| Vec3::from_array(mesh.positions[i]);

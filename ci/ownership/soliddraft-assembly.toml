@@ -61,6 +61,13 @@ paths = ["crates/soliddraft-assembly/src/part_ops/"]
 module = ["part_ops"]
 
 [[areas]]
+name = "assembly.fasteners"
+owner = "core"
+crate = "soliddraft-assembly"
+paths = ["crates/soliddraft-assembly/src/fasteners/"]
+module = ["fasteners"]
+
+[[areas]]
 name = "assembly.cuts"
 owner = "core"
 crate = "soliddraft-assembly"

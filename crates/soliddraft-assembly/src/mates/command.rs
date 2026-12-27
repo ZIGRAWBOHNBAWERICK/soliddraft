@@ -2347,6 +2347,46 @@ impl AssemblyDocument {
         })
     }
 
+    /// Adds a Concentric (`true`) or a Coincident mate for each pair of faces to this
+    /// document, a candidate whose parts are already where the mates hold them and which the
+    /// caller solves.
+    pub(crate) fn add_mates_in_place(&mut self, pairs: &[(bool, [EndpointSelector; 2])]) -> Result<(), MateRefusal> {
+        let mut truth = self.assembly.clone();
+        let mut next = [1, 1];
+        for (concentric, [a, b]) in pairs {
+            let (a, b) = (self.endpoint(&truth, a)?, self.endpoint(&truth, b)?);
+            let prefix = if *concentric { "Concentric" } else { "Coincident" };
+            let number = &mut next[usize::from(*concentric)];
+            let name = loop {
+                let name = format!("{prefix}{number}");
+                *number += 1;
+                if !truth.known_mates().any(|m| m.name() == name) {
+                    break name;
+                }
+            };
+            let id = MateId(truth.take_id());
+            let make = |alignment, a: FaceEndpoint, b: FaceEndpoint| {
+                let name = name.clone();
+                if *concentric {
+                    return Mate::Concentric { id, name, a, b, alignment: Some(alignment), lock_rotation: None };
+                }
+                let (a, b, picked) = fit::stored_as_picked(a, b, true);
+                Mate::Coincident { id, name, a, b, alignment, picked }
+            };
+            let mut mate = make(Alignment::Aligned, a.clone(), b.clone());
+            let ways = fit::directions(&mate, |path| Scope::new(&truth, &self.table, &self.store).world(path));
+            if let [p, q] = ways[..]
+                && p.dot(q) < 0.0
+            {
+                mate = make(Alignment::Opposed, a, b);
+            }
+            mate.store_what_it_reads();
+            truth.mates.push(MateEntry::Known(mate));
+        }
+        self.assembly = truth.into();
+        Ok(())
+    }
+
     /// Adds the mate `make` builds between two faces of different components.
     fn mate_between(
         &mut self,

@@ -453,19 +453,43 @@ impl<'k> PartIndex<'k> {
         }
     }
 
-    /// The place on a face nearest a point seen along `toward`: a fraction of the face's box
-    /// along each axis of its part, so that it stays at that part of the face while the face
-    /// moves, turns and changes size. A view does not say how deep the point lies, so it is
-    /// taken level with the middle of the face.
+    /// The place on a face of a point seen along `toward`: a fraction of the face's box along
+    /// each axis of its part, so that it stays at that part of the face while the face moves,
+    /// turns and changes size. A view does not say how deep the point lies. It is taken level
+    /// with the middle of the face, or as near to that as the line of sight is in the box, so
+    /// that the place is always seen where the point was.
     pub(crate) fn place_on_face(&self, face: FaceId, seen: Vec3, toward: Vec3) -> Option<[f64; 3]> {
         let (at, bounds) = self.faces.iter().find(|f| f.id == face)?.bounds;
-        let middle = at.apply(bounds.center());
-        let toward = toward.normalized()?;
-        let p = at.unapply(seen + toward * (middle - seen).dot(toward));
-        let along =
-            |p: f64, lo: f64, hi: f64| if hi - lo > 1e-9 { ((p - lo) / (hi - lo)).clamp(0.0, 1.0) } else { 0.5 };
-        let (lo, hi) = (bounds.min, bounds.max);
-        Some([along(p.x, lo.x, hi.x), along(p.y, lo.y, hi.y), along(p.z, lo.z, hi.z)])
+        let (from, sight) = (at.unapply(seen), at.unrotate(toward).normalized()?);
+        let middle = (bounds.center() - from).dot(sight);
+        let axes = |v: Vec3| [v.x, v.y, v.z];
+        let (p, d, lo, hi) = (axes(from), axes(sight), axes(bounds.min), axes(bounds.max));
+        // The stretch of the line of sight that is in the box.
+        let (mut near, mut far) = (f64::NEG_INFINITY, f64::INFINITY);
+        for k in (0..3).filter(|&k| d[k].abs() > 1e-9) {
+            let (a, b) = ((lo[k] - UNMOVED - p[k]) / d[k], (hi[k] + UNMOVED - p[k]) / d[k]);
+            (near, far) = (near.max(a.min(b)), far.min(a.max(b)));
+        }
+        let depth = if near <= far {
+            middle.clamp(near, far)
+        } else {
+            // It passes the box by: where it comes nearest.
+            let off = |t: f64| -> f64 {
+                (0..3).map(|k| (p[k] + d[k] * t - (p[k] + d[k] * t).clamp(lo[k], hi[k])).powi(2)).sum()
+            };
+            let reach = bounds.diagonal() + (from + sight * middle).distance(bounds.center());
+            let (mut a, mut b) = (middle - reach, middle + reach);
+            for _ in 0..100 {
+                let third = (b - a) / 3.0;
+                if off(a + third) <= off(b - third) { b -= third } else { a += third }
+            }
+            (a + b) / 2.0
+        };
+        let place = |k: usize| {
+            let size = hi[k] - lo[k];
+            if size > 1e-9 { ((p[k] + d[k] * depth - lo[k]) / size).clamp(0.0, 1.0) } else { 0.5 }
+        };
+        Some([place(0), place(1), place(2)])
     }
 
     /// The model point at a place on a face ([`PartIndex::place_on_face`]).

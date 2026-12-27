@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 use soliddraft_kernel_api::drawing::{SectionSpec, SectionView, ViewCurve, ViewCurves, ViewSpec, mesh_hlr};
 use soliddraft_kernel_api::{
-    Aabb, BodyId, EdgeId, EdgePolyline, FaceCarrier, FaceInfo, HistoryRecord, Kernel, KernelError, KernelResult, Mesh,
-    Origin, TessellationParams, Topology, ViewSolid,
+    Aabb, BodyId, EdgeId, EdgePolyline, FaceCarrier, FaceInfo, HistoryRecord, Kernel, KernelError, KernelResult,
+    MadeSides, Mesh, Origin, TessellationParams, Topology, ViewSolid,
 };
 
 use crate::placed::Rigid;
@@ -74,6 +74,12 @@ pub trait DrawingGeometry: Send + Sync {
     fn origin_name(&self, origin: &Origin) -> Option<String> {
         origin.lasting_name()
     }
+
+    /// The numbers behind the names of its swept sides, which the drawing keeps for the next
+    /// build. `None` for geometry that has none.
+    fn made_sides(&self) -> Option<&MadeSides> {
+        None
+    }
 }
 
 impl<T: DrawingGeometry + ?Sized> DrawingGeometry for &T {
@@ -119,6 +125,10 @@ impl<T: DrawingGeometry + ?Sized> DrawingGeometry for &T {
 
     fn origin_name(&self, origin: &Origin) -> Option<String> {
         (**self).origin_name(origin)
+    }
+
+    fn made_sides(&self) -> Option<&MadeSides> {
+        (**self).made_sides()
     }
 }
 
@@ -166,6 +176,10 @@ impl<T: DrawingGeometry + ?Sized> DrawingGeometry for Arc<T> {
     fn origin_name(&self, origin: &Origin) -> Option<String> {
         (**self).origin_name(origin)
     }
+
+    fn made_sides(&self) -> Option<&MadeSides> {
+        (**self).made_sides()
+    }
 }
 
 impl<T: DrawingGeometry + ?Sized> DrawingGeometry for Box<T> {
@@ -211,6 +225,10 @@ impl<T: DrawingGeometry + ?Sized> DrawingGeometry for Box<T> {
 
     fn origin_name(&self, origin: &Origin) -> Option<String> {
         (**self).origin_name(origin)
+    }
+
+    fn made_sides(&self) -> Option<&MadeSides> {
+        (**self).made_sides()
     }
 }
 
@@ -282,6 +300,8 @@ pub struct NamedBody<'k> {
     pub body: KernelBody<'k>,
     /// The names, by the origin the kernel gives a face.
     pub names: HashMap<Origin, String>,
+    /// The numbers behind the names of its swept sides.
+    pub sides: MadeSides,
 }
 
 impl DrawingGeometry for NamedBody<'_> {
@@ -323,5 +343,9 @@ impl DrawingGeometry for NamedBody<'_> {
 
     fn origin_name(&self, origin: &Origin) -> Option<String> {
         self.names.get(origin).cloned().or_else(|| origin.lasting_name())
+    }
+
+    fn made_sides(&self) -> Option<&MadeSides> {
+        Some(&self.sides)
     }
 }

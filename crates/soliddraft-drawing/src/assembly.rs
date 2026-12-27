@@ -581,17 +581,19 @@ fn follow(
     index: &PartIndex<'_>,
     ctx: &ViewContext,
     symbols: &Symbols,
+    shown: Option<&ViewTransform>,
 ) {
     // A flat pattern is drawn in its part's own plane, wherever the part stands.
     if ctx.unfolded.is_some() {
-        crate::update::re_resolve(a, index, ctx, symbols, part);
+        crate::update::re_resolve(a, index, ctx, symbols, part, shown);
         return;
     }
     // A marked note has not been read since: only what is still just where it left it.
     let marked = matches!(a.state, AnnotationState::Dangling { .. });
     let measured = crate::update::is_measured(a);
+    let shown = crate::update::shown_ends(a, shown);
     let (mut lost, mut causes) = (Vec::new(), Vec::new());
-    for (i, anchor) in a.anchors.iter_mut().enumerate() {
+    for (i, (anchor, mut seen)) in a.anchors.iter_mut().zip(shown).enumerate() {
         let component = component_of(&anchor.entity.feature).unwrap_or_default().to_owned();
         let at = now.get(&component);
         let what = match anchor.entity.kind {
@@ -607,6 +609,7 @@ fn follow(
         if let Some((to, from)) = moved {
             let carry = |p| to.apply(from.unapply(p));
             anchor.entity.fingerprint.point = carry(anchor.entity.fingerprint.point);
+            seen = seen.map(carry);
             match &mut anchor.attach {
                 Attach::Point { at } => *at = carry(*at),
                 Attach::Beside { off, .. } => *off = to.rotate(from.unrotate(*off)),
@@ -626,6 +629,9 @@ fn follow(
                 });
             }
             Resolution::Found(found) => {
+                if let Some(seen) = seen {
+                    crate::update::settle_shown(anchor, seen, found, index, ctx);
+                }
                 let at = anchor.entity.fingerprint.point;
                 let still = index.entity_ref(found).is_some_and(|e| e.fingerprint.point.distance(at) <= UNMOVED);
                 if ((marked || moved.is_none()) && !still)
@@ -638,7 +644,7 @@ fn follow(
         }
     }
     if lost.is_empty() {
-        crate::update::re_resolve(a, index, ctx, symbols, part);
+        crate::update::re_resolve(a, index, ctx, symbols, part, None);
     } else {
         causes.dedup();
         a.state = AnnotationState::Dangling { lost, cause: causes.join("; ") };
@@ -656,6 +662,16 @@ pub fn update_assembly_drawing(drawing: &Drawing, model: &AssemblyModel<'_>) -> 
     let mut out = drawing.clone();
     if let Some(r) = &model.reference {
         out.model.pinned = r.pinned.clone();
+    }
+    // The edge an auxiliary view is square to moves with its part, as a note's does.
+    for view in out.sheets.iter_mut().flat_map(|s| &mut s.views).filter(|v| !v.excluded_from_update) {
+        if let ViewKind::Auxiliary { edge, .. } = &mut view.kind
+            && let Some(component) = component_of(&edge.feature)
+            && let Some(from) = view.placed.get(component)
+            && let Some(to) = model.places(view.exploded).get(component)
+        {
+            edge.fingerprint.point = to.apply(from.unapply(edge.fingerprint.point));
+        }
     }
     let item_of: BTreeMap<&str, u32> =
         model.parts.iter().zip(&model.items).map(|(p, i)| (p.component.as_str(), *i)).collect();
@@ -686,7 +702,12 @@ pub fn update_assembly_drawing(drawing: &Drawing, model: &AssemblyModel<'_>) -> 
         with_part(model, exploded, |part, index| {
             let mut memo = Contexts::new();
             for &id in &ids {
-                project::compute_in(drawing, part, index, id, &mut memo)?;
+                project::compute_in(&out, part, index, id, &mut memo)?;
+            }
+            for &id in &ids {
+                if let Some(view) = out.view_mut(id) {
+                    crate::update::renew_edge(&mut view.kind, index, &memo);
+                }
             }
             let now = model.places(exploded);
             for sheet in &mut out.sheets {
@@ -696,7 +717,8 @@ pub fn update_assembly_drawing(drawing: &Drawing, model: &AssemblyModel<'_>) -> 
                         continue;
                     }
                     if let Some((view, ctx)) = drawing.view(a.view).zip(memo.get(&a.view)) {
-                        follow(a, &view.placed, &now, model, part, index, ctx, symbols);
+                        let shown = view.geometry.transform.as_ref();
+                        follow(a, &view.placed, &now, model, part, index, ctx, symbols, shown);
                     }
                 }
             }

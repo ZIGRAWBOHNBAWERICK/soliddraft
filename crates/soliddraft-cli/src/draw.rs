@@ -18,9 +18,9 @@ use soliddraft_drawing::{
     Template, TitleCell, UndoStack, UpdateReport, ViewId, annotate, derived, display, project,
 };
 use soliddraft_kernel_api::drawing::StandardView;
-use soliddraft_kernel_api::{BooleanOp, Kernel, Point2, Vec3};
+use soliddraft_kernel_api::{BooleanOp, Kernel, MadeSides, Point2, Vec3};
 use soliddraft_kernel_catallax::CatallaxKernel;
-use soliddraft_recipe::{Command as Step, Recipe, Shape};
+use soliddraft_recipe::{Command as Step, NamedBuild, Recipe, Shape};
 
 pub(crate) const USAGE: &str = "\
 usage: soliddraft draw <part.dwprt | recipe.json> [--template <id>] [--views <view>,...] [--dims model|none]
@@ -608,7 +608,7 @@ struct LocationOut {
 fn create(o: &Options) -> Result<(), String> {
     let source_path = PathBuf::from(o.source.as_deref().expect("parse checks"));
     let template = Template::by_id(&o.template).ok_or(format!("unknown template {}", o.template))?;
-    with_part(&source_path, o.kernel_log.as_deref(), |part, source| {
+    with_part(&source_path, o.kernel_log.as_deref(), &MadeSides::default(), |part, source| {
         let stem = source_path.file_stem().and_then(|s| s.to_str()).unwrap_or("drawing").to_owned();
         let outs = if o.outs.is_empty() {
             [file::EXTENSION, "svg", "pdf", "dxf"].iter().map(|e| format!("{stem}.{e}")).collect()
@@ -709,10 +709,11 @@ pub(crate) struct Source {
 }
 
 /// Opens the part file at `path` (or replays the recipe there) on the Catallax kernel and
-/// runs `f` on the part.
+/// runs `f` on the part. `known` numbers a recipe's sides as the drawing has them.
 fn with_part<R>(
     path: &Path,
     kernel_log: Option<&Path>,
+    known: &MadeSides,
     f: impl FnOnce(&Part<'_>, &Source) -> Result<R, String>,
 ) -> Result<R, String> {
     let kernel = std::sync::Arc::new(if kernel_log.is_some() {
@@ -740,7 +741,7 @@ fn with_part<R>(
             let value: serde_json::Value =
                 serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
             let revision = ContentHash::of_json(&value);
-            let (part, body, backend) = build(&kernel, &recipe, path, revision.clone())?;
+            let (part, body, backend) = build(&kernel, &recipe, path, revision.clone(), known)?;
             let source = Source { id: None, revision, name: recipe.name.clone(), backend };
             let out = f(&part, &source);
             let _ = kernel.release(body);
@@ -806,7 +807,8 @@ fn update(o: &Options) -> Result<(), String> {
         }
     };
     let source_path = target.path().expect("a file was found").to_path_buf();
-    with_part(&source_path, o.kernel_log.as_deref(), |part, source| {
+    let known = drawing.made_sides.clone();
+    with_part(&source_path, o.kernel_log.as_deref(), &known, |part, source| {
         let mut stack = soliddraft_drawing::UndoStack::new();
         let report = stack
             .run(&mut drawing, &Command::UpdateFromModel, Some(part))
@@ -1352,9 +1354,10 @@ fn build<'k>(
     recipe: &Recipe,
     path: &Path,
     revision: ContentHash,
+    known: &MadeSides,
 ) -> Result<(Part<'k>, soliddraft_kernel_api::BodyId, String), String> {
-    let (report, body, names) =
-        soliddraft_recipe::build_named(kernel, recipe).map_err(|e| format!("{}: {e}", path.display()))?;
+    let NamedBuild { report, body, names, sides } =
+        soliddraft_recipe::build_named(kernel, recipe, known).map_err(|e| format!("{}: {e}", path.display()))?;
     let backend = format!("{} {}", report.backend.name, report.backend.version);
     // The CLI only writes files, so its views come from the certified mesh.
     let dimensions = feature_dimensions(recipe);
@@ -1362,6 +1365,7 @@ fn build<'k>(
         geometry: Box::new(soliddraft_drawing::NamedBody {
             body: soliddraft_drawing::KernelBody::new(kernel, body),
             names,
+            sides,
         }),
         digest: revision,
         dimensions,

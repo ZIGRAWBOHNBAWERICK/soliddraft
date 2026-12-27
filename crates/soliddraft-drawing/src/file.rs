@@ -134,17 +134,19 @@ fn holds_view_styles(drawing: &Drawing) -> bool {
 
 fn holds_places(drawing: &Drawing) -> bool {
     let made = |r: &EntityRef| matches!(r.model, Some(ModelEntity::MadeEdge(_) | ModelEntity::MadeFace(_)));
-    drawing.sheets.iter().any(|s| {
-        let anchors = s.annotations.iter().flat_map(|a| &a.anchors);
-        let views = s.views.iter();
-        anchors
-            .into_iter()
-            .any(|a| matches!(a.attach, Attach::Beside { .. } | Attach::OnFace { .. }) || made(&a.entity))
-            || views.into_iter().any(|v| {
-                matches!(&v.kind, ViewKind::Auxiliary { edge, .. } if made(edge))
-                    || v.geometry.curves.iter().any(|c| made(&c.source))
-            })
-    })
+    let numbered = !drawing.made_sides.is_empty();
+    numbered
+        || drawing.sheets.iter().any(|s| {
+            let anchors = s.annotations.iter().flat_map(|a| &a.anchors);
+            let views = s.views.iter();
+            anchors
+                .into_iter()
+                .any(|a| matches!(a.attach, Attach::Beside { .. } | Attach::OnFace { .. }) || made(&a.entity))
+                || views.into_iter().any(|v| {
+                    matches!(&v.kind, ViewKind::Auxiliary { edge, .. } if made(edge))
+                        || v.geometry.curves.iter().any(|c| made(&c.source))
+                })
+        })
 }
 
 /// The drawing's manifest as this version writes it.

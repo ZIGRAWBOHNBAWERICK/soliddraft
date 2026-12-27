@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use soliddraft_kernel_api::Point2;
+use soliddraft_kernel_api::{Point2, Vec3};
 
 use crate::annotation::{Annotation, AnnotationKind, AnnotationState, Attach, DimValue};
 use crate::entity::{EntityKind, EntityRef};
@@ -109,6 +109,7 @@ pub fn update_from_model(drawing: &mut Drawing, part: &Part) -> Result<UpdateRep
     };
     let mut contexts = Contexts::new();
     let previous = saved_broken_transforms(drawing);
+    let shown = shown_transforms(drawing);
     let mut ids: Vec<ViewId> = drawing.sheets.iter().flat_map(|s| &s.views).map(|v| v.id).collect();
     ids.sort_by_key(|&id| {
         std::iter::successors(drawing.view(id), |view| view.geometry_parent().and_then(|parent| drawing.view(parent)))
@@ -160,6 +161,9 @@ pub fn update_from_model(drawing: &mut Drawing, part: &Part) -> Result<UpdateRep
     for id in ids {
         remap_parent(drawing, id, &previous, &contexts);
         follow_parent(drawing, id, &contexts);
+        if let Some(view) = drawing.view_mut(id) {
+            renew_edge(&mut view.kind, &index, &contexts);
+        }
     }
     let made_from_part = drawing.sheets.iter().position(|sheet| sheet.annotations.iter().any(|a| a.source.is_some()));
     let failed = |id| report.dangling_views.iter().any(|failure| failure.view == id);
@@ -171,7 +175,7 @@ pub fn update_from_model(drawing: &mut Drawing, part: &Part) -> Result<UpdateRep
             if failed(a.view) || sheet.views.iter().any(|v| v.id == a.view && v.excluded_from_update) {
                 continue;
             }
-            if let Some(change) = re_resolve(a, &index, ctx, &symbols, part) {
+            if let Some(change) = re_resolve(a, &index, ctx, &symbols, part, shown.get(&a.view)) {
                 report.changed.push(change);
             }
         }
@@ -232,6 +236,18 @@ pub(crate) fn follow_parent(drawing: &mut Drawing, id: ViewId, contexts: &Contex
     project::reproject_parent_marks(&mut view.kind, pctx);
 }
 
+/// Names the edge an auxiliary view is square to as the part has it now, as an annotation's
+/// edges are when they are read: a drawing from before an edge had a name has one from then on.
+pub(crate) fn renew_edge(kind: &mut ViewKind, index: &PartIndex, contexts: &Contexts) {
+    let ViewKind::Auxiliary { parent, edge, .. } = kind else { return };
+    if let Some(ctx) = contexts.get(parent)
+        && let Resolution::Found(found) = project::resolve_in_view(index, ctx, edge)
+        && let Some(now) = index.entity_ref(found)
+    {
+        *edge = EntityRef { section_leg: edge.section_leg, ..now };
+    }
+}
+
 /// Points an auxiliary view at another edge, the repair for a lost reference edge, and
 /// remakes its line work.
 pub fn reattach_view(drawing: &mut Drawing, part: &Part, id: ViewId, entity: EntityRef) -> Result<(), DrawingError> {
@@ -273,6 +289,12 @@ fn saved_broken_transforms(drawing: &Drawing) -> project::Transforms {
         .filter(|view| !view.geometry.breaks.is_empty())
         .filter_map(|view| Some((view.id, view.geometry.transform?)))
         .collect()
+}
+
+/// How each view was drawn when it was saved, to read where a note was shown in it.
+fn shown_transforms(drawing: &Drawing) -> project::Transforms {
+    let views = drawing.sheets.iter().flat_map(|sheet| &sheet.views);
+    views.filter_map(|view| Some((view.id, view.geometry.transform?))).collect()
 }
 
 fn remap_parent(drawing: &mut Drawing, id: ViewId, previous: &project::Transforms, contexts: &Contexts) {
@@ -370,13 +392,17 @@ fn regenerate(
     for child in descendants {
         remap_parent(&mut staged, child, &previous, &contexts);
         follow_parent(&mut staged, child, &contexts);
+        if let Some(view) = staged.view_mut(child).filter(|_| ids.contains(&child)) {
+            renew_edge(&mut view.kind, &index, &contexts);
+        }
     }
+    let shown = shown_transforms(drawing);
     for sheet in &mut staged.sheets {
         refresh_hole_tables(sheet, &index, &contexts, |view| ids.contains(&view));
         let symbols = &library::template(sheet.template.as_str()).style_file().symbols;
         for a in sheet.annotations.iter_mut().filter(|a| ids.contains(&a.view)) {
             let context = &contexts[&a.view];
-            re_resolve(a, &index, context, symbols, part);
+            re_resolve(a, &index, context, symbols, part, shown.get(&a.view));
         }
     }
     if part.digest == staged.model.pinned {
@@ -463,6 +489,64 @@ pub(crate) fn settle_place(
     place.is_some()
 }
 
+/// Whether an annotation points at a place on an edge or face that it says nothing else about.
+fn is_leader(a: &Annotation) -> bool {
+    use AnnotationKind as Kind;
+    let by_shape =
+        matches!(a.body, Kind::CentreMark | Kind::Centreline | Kind::DatumTarget { .. } | Kind::Balloon { .. });
+    // What shows an item of the part is placed from the item.
+    !is_measured(a) && !by_shape && a.source.is_none()
+}
+
+/// Where the ends of a leader were shown when they are saved only as the middle of their edge or
+/// face, which is not where the window put them on a round one. `was` is how the view was drawn
+/// then. `None` for an end that says where it is, or that was shown at the middle, and for one
+/// that has been marked since, whose view may have changed.
+pub(crate) fn shown_ends(a: &Annotation, was: Option<&project::ViewTransform>) -> Vec<Option<Vec3>> {
+    let read = is_leader(a) && !matches!(a.state, AnnotationState::Dangling { .. });
+    let shown = |anchor: &crate::Anchor| {
+        let xf = was.filter(|_| read && is_middle(anchor.attach))?.in_leg(anchor.entity.section_leg);
+        let middle = xf.point(anchor.entity.fingerprint.point);
+        let off = (middle.u - anchor.cached.u).hypot(middle.v - anchor.cached.v);
+        (anchor.entity.kind == EntityKind::Face || off > SHOWN).then(|| xf.unproject(anchor.cached))
+    };
+    a.anchors.iter().map(shown).collect()
+}
+
+/// How near a point is to a line for a leader to be on it, in millimetres on the sheet.
+const SHOWN: f64 = 0.01;
+
+fn is_middle(attach: Attach) -> bool {
+    matches!(attach, Attach::Mid | Attach::Silhouette)
+}
+
+/// Gives a leader's end the place where it was shown, `seen` ([`shown_ends`]), on the edge or
+/// face it is on.
+pub(crate) fn settle_shown(
+    anchor: &mut crate::Anchor,
+    seen: Vec3,
+    found: Entity,
+    index: &PartIndex,
+    ctx: &ViewContext,
+) {
+    let Entity::Edge(edge) = found else {
+        anchor.attach = Attach::Point { at: seen };
+        return;
+    };
+    let (Some(curve), Some(now)) = (index.edge_curve(edge), index.entity_ref(found)) else { return };
+    let (was, now) = (anchor.entity.fingerprint, now.fingerprint);
+    let grown = if was.size > 0.0 { now.size / was.size } else { 1.0 };
+    let at = now.point + (seen - was.point) * grown;
+    let toward = ctx.xf.in_leg(anchor.entity.section_leg).frame.direction;
+    if let Some(t) = project::parameter_near(curve, at, Some(toward)) {
+        let miss = at - curve.point_at(t);
+        // An edge that has changed its shape keeps its middle.
+        if (miss - toward * miss.dot(toward)).length() * ctx.xf.scale <= SHOWN {
+            anchor.attach = Attach::EdgeParameter { t };
+        }
+    }
+}
+
 /// Whether a note reads a number from where its ends are.
 pub(crate) fn is_measured(a: &Annotation) -> bool {
     matches!(a.body, AnnotationKind::Dimension(_) | AnnotationKind::DimensionSet(_))
@@ -485,29 +569,37 @@ fn resolve_anchor(index: &PartIndex, ctx: &ViewContext, anchor: &crate::Anchor) 
     resolved
 }
 
-/// Re-resolves one annotation; returns the change when its displayed value moved.
+/// Re-resolves one annotation; returns the change when its displayed value moved. `was` is how
+/// its view was drawn when its ends were last read.
 pub(crate) fn re_resolve(
     a: &mut Annotation,
     index: &PartIndex,
     ctx: &ViewContext,
     symbols: &Symbols,
     part: &Part,
+    was: Option<&project::ViewTransform>,
 ) -> Option<ChangedValue> {
     if a.anchors.is_empty() {
         return None;
     }
     let index = &*index.in_view(ctx);
-    let (stated, measured) = (stated_by_coordinates(a), is_measured(a));
+    let (stated, measured, leader) = (stated_by_coordinates(a), is_measured(a), is_leader(a));
+    let shown = shown_ends(a, was);
     let found: Vec<Result<Entity, String>> = a
         .anchors
         .iter_mut()
-        .map(|anchor| {
-            if !stated
-                && let Resolution::Found(e) = project::resolve_in_view(index, ctx, &anchor.entity)
-                && !settle_place(anchor, e, index, ctx, measured)
-            {
-                let what = if anchor.entity.kind == EntityKind::Face { "face" } else { "edge" };
-                return Err(format!("the {what} of {} {MOVED}", feature_name(&anchor.entity)));
+        .zip(shown)
+        .map(|(anchor, seen)| {
+            if !stated && let Resolution::Found(e) = project::resolve_in_view(index, ctx, &anchor.entity) {
+                if let Some(seen) = seen {
+                    settle_shown(anchor, seen, e, index, ctx);
+                }
+                let face = matches!(e, Entity::Face(_));
+                // The middle of a face is on none of its outlines: it does not say which.
+                if (leader && face && is_middle(anchor.attach)) || !settle_place(anchor, e, index, ctx, measured) {
+                    let what = if anchor.entity.kind == EntityKind::Face { "face" } else { "edge" };
+                    return Err(format!("the {what} of {} {MOVED}", feature_name(&anchor.entity)));
+                }
             }
             match resolve_anchor(index, ctx, anchor) {
                 Resolution::Found(e) => Ok(e),

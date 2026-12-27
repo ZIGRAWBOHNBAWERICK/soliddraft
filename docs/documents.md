@@ -511,10 +511,21 @@ and marks one whose edge or face has changed too much since to say where it was.
 target stays at its coordinates, because the part states them.
 
 A part's document names its edges and faces. A recipe has no document: there a face is named by
-the step and the part of it that made the face, such as `plate/side 0.2`, and an edge by the two
-faces it lies between (`crates/soliddraft-kernel-api/src/made.rs`). An edge or face with no name
-of its own is read only while it is where and as it was, and marked otherwise. It is never
-matched to the nearest one.
+the step and the part of it that made the face, such as `plate/end cap`, and an edge by the two
+faces it lies between (`crates/soliddraft-kernel-api/src/made.rs`). A face swept from a sketch is
+named by a number that its segment gets when it is first seen, such as `plate/side 7`. The drawing
+keeps these numbers with the sketch they were given in, and never gives one twice.
+
+The next build carries the numbers over by shape, not by where a loop or segment is listed
+(`made_sides.rs` beside it). So the holes can be listed in another order, and one can be added or
+taken out. A hole is still the same one when only its size or only its place has changed, and an
+edge of the outline when it is on the same line or between the same neighbours. When more than one
+answer fits, as when two like holes in one sketch have passed each other, neither keeps its number
+and the notes on them are marked. Give holes that move about on their own their own steps: a step's
+name is always theirs.
+
+An edge or face with no name of its own is read only while it is where and as it was, and marked
+otherwise. It is never matched to the nearest one.
 
 ### Drawing views
 

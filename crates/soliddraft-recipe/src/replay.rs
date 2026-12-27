@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use soliddraft_kernel_api::{
-    BackendInfo, BodyId, BodyKind, EdgeId, EntityChanges, Extrude, FaceId, HistoryRecord, Kernel, KernelError,
-    MadeNames, OpKind, OpResult, OpTag, Origin, Profile, Revolve, Vec3,
+    BackendInfo, BodyId, BodyKind, EdgeId, EntityChanges, Extrude, FaceId, FaceRole, HistoryRecord, Kernel,
+    KernelError, MadeNames, MadeSides, OpKind, OpResult, OpTag, Origin, Profile, Revolve, Vec3,
 };
 
 use crate::digest::digest;
@@ -214,26 +214,47 @@ pub fn replay(kernel: &dyn Kernel, recipe: &Recipe) -> Result<ReplayReport, Reci
 /// Replays a recipe like [`replay`] but keeps the result body, which the caller then
 /// owns and releases. Every other body the replay creates is released.
 pub fn build(kernel: &dyn Kernel, recipe: &Recipe) -> Result<(ReplayReport, BodyId), RecipeError> {
-    let (report, _, body) = build_with_report(kernel, recipe, true, false)?;
+    let (report, _, body) = build_with_report(kernel, recipe, true, None)?;
     Ok((report.expect("replay report requested"), body))
 }
 
-/// The names of the faces a recipe's steps made from faces, edges or corners of the body
-/// before, by the origin the kernel gives them: a fillet's face is named by the edge it
-/// rounds. [`Origin::lasting_name`] names the others.
+/// The names of the faces a recipe's steps made from a segment of a profile, or from a face, an
+/// edge or a corner of the body before, by the origin the kernel gives them: a fillet's face is
+/// named by the edge it rounds. [`Origin::lasting_name`] names the others.
 pub type FaceNames = HashMap<Origin, String>;
 
+/// A body with the names of its faces.
+#[derive(Debug)]
+pub struct NamedBuild {
+    /// What each step did.
+    pub report: ReplayReport,
+    /// The body, which the caller owns and releases.
+    pub body: BodyId,
+    /// The names.
+    pub names: FaceNames,
+    /// The numbers behind the names of swept sides, for the next build.
+    pub sides: MadeSides,
+}
+
 /// [`build`] with the names of the faces it makes, for a drawing that must find them again
-/// when the recipe has changed.
-pub fn build_named(kernel: &dyn Kernel, recipe: &Recipe) -> Result<(ReplayReport, BodyId, FaceNames), RecipeError> {
-    let (report, run, body) = build_with_report(kernel, recipe, true, true)?;
-    Ok((report.expect("replay report requested"), body, run.names.unwrap_or_default()))
+/// when the recipe has changed. `known` is what the build that the drawing shows gave as its
+/// [`NamedBuild::sides`], and empty for a new drawing.
+pub fn build_named(kernel: &dyn Kernel, recipe: &Recipe, known: &MadeSides) -> Result<NamedBuild, RecipeError> {
+    let names = Names { faces: FaceNames::new(), sides: known.clone() };
+    let (report, run, body) = build_with_report(kernel, recipe, true, Some(names))?;
+    let Names { faces: names, sides } = run.names.expect("names requested");
+    Ok(NamedBuild { report: report.expect("replay report requested"), body, names, sides })
+}
+
+struct Names {
+    faces: FaceNames,
+    sides: MadeSides,
 }
 
 /// Builds and retains only the result body, without unrequested display or mass summaries.
 /// Expected refusals still check that their inputs remain unchanged.
 pub fn build_body(kernel: &dyn Kernel, recipe: &Recipe) -> Result<BodyId, RecipeError> {
-    build_with_report(kernel, recipe, false, false).map(|(_, _, body)| body)
+    build_with_report(kernel, recipe, false, None).map(|(_, _, body)| body)
 }
 
 /// Measured build work per recipe step. `None` means the kernel did not provide a counter.
@@ -241,23 +262,17 @@ pub type StepWork = BTreeMap<String, Option<u64>>;
 
 /// Builds the result and retains step work for export evidence, without summary queries.
 pub fn build_body_with_work(kernel: &dyn Kernel, recipe: &Recipe) -> Result<(BodyId, StepWork), RecipeError> {
-    build_with_report(kernel, recipe, false, false).map(|(_, run, body)| (body, run.step_work))
+    build_with_report(kernel, recipe, false, None).map(|(_, run, body)| (body, run.step_work))
 }
 
 fn build_with_report<'k>(
     kernel: &'k dyn Kernel,
     recipe: &Recipe,
     summaries: bool,
-    named: bool,
+    names: Option<Names>,
 ) -> Result<(Option<ReplayReport>, Run<'k>, BodyId), RecipeError> {
     check(recipe)?;
-    let mut run = Run {
-        kernel,
-        bodies: BTreeMap::new(),
-        profiles: BTreeMap::new(),
-        step_work: BTreeMap::new(),
-        names: named.then(FaceNames::new),
-    };
+    let mut run = Run { kernel, bodies: BTreeMap::new(), profiles: BTreeMap::new(), step_work: BTreeMap::new(), names };
     let result = run.all(recipe, summaries).map(|report| (report, run.body(&recipe.result)));
     let keep = result.as_ref().ok().map(|(_, body)| *body);
     for body in run.bodies.values() {
@@ -274,13 +289,29 @@ struct Run<'k> {
     profiles: BTreeMap<String, (OpTag, Profile)>,
     step_work: StepWork,
     /// The names of the faces so far, when they are asked for.
-    names: Option<FaceNames>,
+    names: Option<Names>,
 }
 
 impl Run<'_> {
-    /// Names the faces step `id` made from the body before it, while that body is there.
+    /// Names the faces step `id` made from its profile, or from the body before it while that
+    /// body is there.
     fn name_faces(&mut self, id: &str, command: &Command, record: &HistoryRecord) -> Result<(), RecipeError> {
-        let Some(names) = &self.names else { return Ok(()) };
+        if let Command::Extrude { profile, .. } | Command::Revolve { profile, .. } = command
+            && let Some(names) = &mut self.names
+            && let Some((_, profile)) = self.profiles.get(profile)
+        {
+            names.sides.take(id, profile);
+            for (loop_index, one) in profile.loops().enumerate() {
+                for segment in 0..one.0.len() {
+                    let role = FaceRole::Side { loop_index: loop_index as u32, segment: segment as u32, path: None };
+                    if let Some(name) = names.sides.name(id, loop_index, segment) {
+                        names.faces.insert(Origin { tag: record.tag.clone(), role }, name);
+                    }
+                }
+            }
+            return Ok(());
+        }
+        let Some(Names { faces: names, .. }) = &self.names else { return Ok(()) };
         let origins = record.face_roles.iter().map(|made| Origin { tag: record.tag.clone(), role: made.role.clone() });
         let origins: Vec<Origin> = origins.filter(|origin| origin.lasting_name().is_none()).collect();
         let Some(input) = command.inputs().first().copied().filter(|_| !origins.is_empty()) else { return Ok(()) };
@@ -294,7 +325,9 @@ impl Run<'_> {
                 Some((origin, name))
             })
             .collect();
-        self.names.get_or_insert_default().extend(made);
+        if let Some(names) = &mut self.names {
+            names.faces.extend(made);
+        }
         Ok(())
     }
 

@@ -4,8 +4,10 @@
 //! reports as its [origins](crate::FaceInfo::origins), and an edge by the two faces it lies
 //! between. Neither says where the face or edge is, so the names hold while the body changes
 //! size. A role that points at another face or edge by its id, as a fillet's face at the edge
-//! it rounds, is named by that one's name in turn: ids last no longer than a session. This is
-//! the rule a part document names by; that one also knows its sketches.
+//! it rounds, is named by that one's name in turn: ids last no longer than a session. A role that
+//! only counts, as the third segment of the second loop, is named by [`MadeSides`](crate::MadeSides):
+//! what is counted changes places when the list does. This is the rule a part document names by;
+//! there the counting is by its sketch's own ids.
 //!
 //! A name is given only where it finds its one face or edge, and finds nothing where it could
 //! mean several.
@@ -19,7 +21,7 @@ use crate::{CurveKind, EdgeId, FaceId, FaceRole, Origin, SurfaceKind, Topology, 
 /// A face, by what made it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MadeFace {
-    /// The operation and its part, such as `base/side 0.2`.
+    /// The operation and its part, such as `base/end cap`.
     pub face: String,
     /// Its surface, which must not change.
     pub surface: SurfaceKind,
@@ -42,23 +44,21 @@ pub struct MadeEdge {
 
 impl Origin {
     /// The origin in words that mean the same in every build, or `None` when its role points
-    /// at another face, edge or vertex by its id.
+    /// at another face, edge or vertex by its id, only says where in a list its maker is, or
+    /// does not say what made it.
     pub fn lasting_name(&self) -> Option<String> {
         let role = match &self.role {
             FaceRole::Region => "region".to_owned(),
             FaceRole::StartCap => "start cap".to_owned(),
             FaceRole::EndCap => "end cap".to_owned(),
-            FaceRole::Side { loop_index, segment, path: None } => format!("side {loop_index}.{segment}"),
-            FaceRole::Side { loop_index, segment, path: Some(path) } => {
-                format!("side {loop_index}.{segment} along {path}")
-            }
             FaceRole::Envelope { path } => format!("join at {path}"),
-            FaceRole::Hole { placement, part } => format!("hole {placement} {}", part.label().to_lowercase()),
-            FaceRole::FeatureCopy { instance, source } => format!("copy {instance} of {source}"),
             FaceRole::Imported { key } => format!("imported {key}"),
-            FaceRole::Other => "face".to_owned(),
             FaceRole::Cut => "cut".to_owned(),
-            FaceRole::Blend { .. }
+            FaceRole::Side { .. }
+            | FaceRole::Hole { .. }
+            | FaceRole::FeatureCopy { .. }
+            | FaceRole::Other
+            | FaceRole::Blend { .. }
             | FaceRole::Corner { .. }
             | FaceRole::Offset { .. }
             | FaceRole::ShellRound { .. }

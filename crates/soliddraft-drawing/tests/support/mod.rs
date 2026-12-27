@@ -374,6 +374,14 @@ impl DrawingGeometry for BoxGeometry<'_> {
     fn occlusion_mesh(&self, _params: &TessellationParams, _preview: bool) -> KernelResult<Mesh> {
         self.kernel.mesh_of(self.body)
     }
+
+    /// Each side of a box is always the one that faces the same way.
+    fn origin_name(&self, origin: &Origin) -> Option<String> {
+        match &origin.role {
+            FaceRole::Side { segment, .. } => Some(format!("{}/side {segment}", origin.tag.as_str())),
+            _ => origin.lasting_name(),
+        }
+    }
 }
 
 fn corner(b: &BoxBody, i: usize) -> Vec3 {

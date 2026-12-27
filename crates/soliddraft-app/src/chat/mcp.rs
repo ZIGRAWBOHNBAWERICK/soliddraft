@@ -53,6 +53,8 @@ enum Step {
     Save,
     /// The timeline's motion is being followed.
     Motion,
+    /// The parts are being compared where they stand.
+    Check,
 }
 
 impl Step {
@@ -64,6 +66,7 @@ impl Step {
             Self::Script => state.script.answer.is_none(),
             Self::Save => job::busy(state),
             Self::Motion => state.assembly.clashes.waits(Asker::Client),
+            Self::Check => state.assembly.checks.waits(Asker::Client),
         }
     }
 }
@@ -91,6 +94,11 @@ impl ToolHost for Starting<'_> {
             _ if crate::interference::motion::asks(name, &input) => {
                 Some((crate::interference::motion::start(self.state, Asker::Client), Step::Motion))
             }
+            // The browser has no such client: its calls are answered here and now.
+            _ if !cfg!(target_arch = "wasm32") => crate::interference::tools::wanted(name, &input).map(|check| {
+                let start = |check| crate::interference::beside::start(self.state, Asker::Client, check);
+                (check.and_then(start), Step::Check)
+            }),
             _ => None,
         };
         match started {
@@ -182,6 +190,7 @@ impl McpEndpoint {
     pub(super) fn service(&mut self, state: &mut AppState) -> bool {
         self.poll_drawing(state);
         crate::interference::motion::poll(state);
+        crate::interference::poll(state);
         self.poll_waiting(state);
         while self.waiting.is_empty()
             && let Ok(call) = self.calls.try_recv()
@@ -216,9 +225,14 @@ impl McpEndpoint {
                     self.ran(request, out, state);
                     continue;
                 }
-                Step::Motion => {
+                Step::Motion | Step::Check => {
                     let stopped = || ToolOutput::error("The check was stopped.");
-                    let out = state.assembly.clashes.take(Asker::Client).unwrap_or_else(stopped);
+                    let assembly = &mut state.assembly;
+                    let out = match call {
+                        Step::Motion => assembly.clashes.take(Asker::Client),
+                        _ => assembly.checks.take(Asker::Client),
+                    };
+                    let out = out.unwrap_or_else(stopped);
                     self.ran(request, out, state);
                     continue;
                 }

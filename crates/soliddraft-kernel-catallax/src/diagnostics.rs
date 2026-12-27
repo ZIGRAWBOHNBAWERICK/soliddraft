@@ -339,7 +339,7 @@ mod relation_tests {
         let first = PlacedBody { body, translation: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0] };
         let second = PlacedBody { translation: [0.0, 0.0, 9.0], ..first };
         full.take_diagnostics().unwrap();
-        assert!(full.body_relation(first, second, None).unwrap().contact.is_ok());
+        assert!(full.body_relation(first, second, None, 0.0).unwrap().contact.is_ok());
         let log = full.take_diagnostics().unwrap();
         let calls = log["calls"].as_array().unwrap();
         let call = calls.iter().find(|c| c["operation"] == "body_relation" && c["nested"] == false).unwrap();
@@ -349,7 +349,7 @@ mod relation_tests {
 
         let mut limited = CatallaxKernel::with_diagnostics(work + 1);
         std::mem::swap(&mut full.state, &mut limited.state);
-        let result = limited.body_relation(first, second, None).unwrap();
+        let result = limited.body_relation(first, second, None, 0.0).unwrap();
         let overlap = result.overlap.unwrap();
         assert_eq!(overlap.positive, Some(true));
         assert!(overlap.volume.lo <= 1200.0 && overlap.volume.hi >= 1200.0);

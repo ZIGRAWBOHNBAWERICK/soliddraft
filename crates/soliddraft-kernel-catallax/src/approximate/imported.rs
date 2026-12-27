@@ -78,6 +78,7 @@ impl Approximate {
             face_origins,
             samples: crate::MeshCache::new(),
             topology: OnceLock::new(),
+            reading: OnceLock::new(),
             mass: OnceLock::new(),
         })
     }
@@ -224,6 +225,48 @@ pub(crate) fn model_surfaces(
         surfaces.insert(key(face), cover::Surface::new(cover::Source::Read(Box::new(surface)), along, dec)?);
     }
     Ok(surfaces)
+}
+
+/// Whether an edge is straight by the curve the body keeps for it, a line or a spline that is
+/// one. A file is read as one of several kinds of body, whichever its faces allow.
+pub(super) fn straight(opened: &OpenedStep, index: usize, key: &str) -> bool {
+    let (import, body) = match opened.body(index) {
+        Some(BodyView::Tolerant { import, body }) => (import, body),
+        Some(BodyView::Certified { model, body }) => {
+            let edge = model.edges_of_body(body).into_iter().find(|edge| entity_key(edge.index()) == key);
+            return edge.is_some_and(|edge| in_line(model.geom().curve(model.edge(edge).curve)));
+        }
+        Some(BodyView::Numerical(body)) => return straight_edge(body, key),
+        _ => return false,
+    };
+    let edges = import.bodies()[body].definition().edges();
+    match edges.iter().find(|edge| edge.name == key).map(|edge| &edge.curve) {
+        Some(catallax_import::Curve::Line(..)) => true,
+        Some(catallax_import::Curve::BSpline(spline)) => {
+            let point = |p: &[Rational; 3]| Vec3::from(p.each_ref().map(Rational::to_f64_nearest));
+            written::in_line(&spline.geometry.controls().iter().map(point).collect::<Vec<_>>())
+        }
+        Some(catallax_import::Curve::Retained(kept)) => {
+            written::straight(kept.source(), kept.entity(), &mut Decider::default())
+        }
+        _ => false,
+    }
+}
+
+/// Whether the edge of a numerical body is straight.
+pub(super) fn straight_edge(body: &NumericalBody, key: &str) -> bool {
+    body.definition().edges.iter().find(|edge| edge.key == key).is_some_and(|edge| in_line(&edge.curve))
+}
+
+fn in_line(curve: &catallax_shapes::Curve) -> bool {
+    match curve {
+        catallax_shapes::Curve::Line(_) => true,
+        catallax_shapes::Curve::BSpline(spline) => {
+            let controls: Result<Vec<_>, _> = spline.controls().map(convert::position).collect();
+            controls.is_ok_and(|controls| written::in_line(&controls))
+        }
+        _ => false,
+    }
 }
 
 /// Whether the body is a checked model of healed geometry.

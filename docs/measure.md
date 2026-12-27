@@ -1,10 +1,61 @@
 # Measure and track
 
+## Measure
+
+Measure is on the Inspect tab of a part and of an assembly, and on the Annotate tab of a drawing. It is also in the right-click menu of a face, an edge, a component, a view and an empty sheet or assembly. Click one thing for its size, or two for what lies between them. The answer shows beside the click and in the bar above the view.
+
+| Clicked | Answer |
+|---|---|
+| A flat or free-form face | Area |
+| A round face | Diameter, radius and area |
+| An edge | Length; a circle or an arc leads with its diameter |
+| A corner | Where it is |
+| Any two of these | The shortest distance, the angle when both have a direction, and centre to centre when both are round (or the distance from the centre when one is). Axes that are not parallel give the distance between the axis lines |
+
+X Y Z on the card shows the distance along each axis. It starts on between two points and off for other pairs, and keeps your choice until Measure closes. Clicking a number copies it; Copy or Ctrl+C copies all that is shown, with how close it is and how it was measured. Lengths and areas are in the unit the part is shown in, copied ones too. After one pick, a click on the card beside its numbers and buttons goes to what is under it. Escape drops the answer, then closes Measure. A third click replaces the second pick; a click on nothing starts again.
+
+An edge clicked within eight points of its middle is measured from its midpoint, and the card says so.
+
+A pick is the face, edge or corner on screen. It needs no lasting name, so a face that a later feature split is measured like any other. Only Track this needs a name, because a tracked row must find its source again after a rebuild.
+
+A pick follows a change by what it is, or it goes. In a part it is found again by the part's own name for it. A component's face or edge is found by the very triangles or segments it was drawn with, or a face by its name. A line of a drawing is the line of the same edge. A place in a list, or lying near, counts for nothing.
+
+### Exact and about
+
+One method reads every pair (`crates/soliddraft-kernel-api/src/pair_reading.rs`):
+
+1. The kernel's exact answer, where it has one: planes, cylinders, cones, spheres, tori, lines, circles and corners, trimmed as they are.
+2. Otherwise the distance between the two display meshes, sharpened onto the planes, cylinders, spheres, lines and circles they lie on. Its error is the meshes' proven distance from the faces, or an import's own tolerance. An import that writes a cylinder, circle or line as a spline is read as what its points lie on.
+
+Every number carries what it is a distance between, the space it was read in and how closely it is known. Two places decide what it may claim, and no other: `Trust::number` for what a reading knows, and `Number::said` (`crates/soliddraft-app/src/measure/answer.rs`) for the words. A number that may be off by more than half its last place (0.0005 mm, or 0.00005 in), or that comes from a body that is not exact, says "about". The card then says within how much, for every number it shows, or that the shape is not exact where nothing states an error.
+
+- **The nearest points.** A point of a plane or cylinder counts only where the samples show it on the face itself. Closer to the rim than the samples may be off, the samples' own distance and error stand.
+- **The kernel's answer** counts only between the bounds the meshes give, and between two parts only when they show the two faces apart: the exact query lists the points where two surfaces are nearest, and a crossing is not one of them.
+- **Centre to centre.** Two axes are parallel or not by the angle between them and how well each direction is known. Parallel ones are as far apart as the perpendicular gap, and the angle times the length of the two things is added to its error. So a mate that left an axis a rounding step off changes nothing. Axes that are not parallel have no one gap: the card gives the distance between the two endless lines and calls it "Between the axis lines", or "Axis line to edge line" when one is a straight edge. An axis that leans on a flat face has no distance from it.
+- **The rim** of a face or the end of an edge is known as closely as its samples and its body's tolerance together. A point nearer the rim than that may lie past it, and the error says so.
+- **A direction** of a body with a tolerance may be turned by that tolerance over its size. The angle and the centre distance carry it.
+
+What the shapes settle shows at once. Otherwise the card shows the drawn shapes' answer, "Working it out…" and Stop, while the closer one is worked out beside the window (`crates/soliddraft-app/src/measure/job.rs`): on a thread on the desktop, in a worker of its own in the browser. Another pick, Escape or Stop ends that work.
+
+### In an assembly
+
+Parts are measured where they stand, at the revision the assembly shows. The face, edge or corner under the pointer lights up. An edge or corner of any part within a few points is taken before a face, also from just outside the part's outline, unless something hides it. Triangles and lines are kept in a tree of boxes for that, made beside the window for a large mesh (`crates/soliddraft-app/src/measure/aim.rs`).
+
+Its part is rebuilt from its file to read it, beside the window, and kept for the next pick. The rebuilt part is drawn again with the body and face behind each piece (`Document::drawn`). The same part is always drawn the same, to the bit, so the piece with the very same triangles is the one that was clicked, however close another body lies. A picture that an older build saved may differ. A face is then known by its lasting name, and an edge stays as it is drawn, which says "about". A mesh, a lattice or a part whose file is missing is measured on what is drawn. The answer follows a part that moves: while it is dragged from what is known, and exactly once it is let go.
+
+### On a drawing
+
+A line stands for an edge of the part, and the part is measured: its length, or the distance to another line of any view, is the part's own, however short the view draws it. The end of a line is the part's corner. Where edges lie over one another, the one that is seen where the pointer is counts, and it lights up: what a section cuts first, then the edge nearest the eye there. That holds in section and detail views too. Where the view hides or cuts the line on its way, the whole edge is measured, and the card says so, with one pick or two.
+
+The part has to be open and as the view shows it. Otherwise, and for an outline that is no edge, a flat pattern or a drawing of an assembly, the view itself is measured. Every number then says so, as in "Length in this view", because what runs towards the reader is left out. There is no such number between two views, across a break, or for where a corner is: the card says what to do instead.
+
+## Mass properties
+
 Inspect > Mass props calculates the selected feature's properties on a desktop worker. The viewport stays interactive while the result is pending. The properties panel then shows volume, area, centre of mass and mass from the assigned material's density. Without a material or density, mass stays unknown. Editing or opening another part cannot attach an old refusal to the new revision. A new request uses its cached answer immediately or replaces the queued request. One calculation runs at a time; the latest request waits visibly while an active calculation finishes within its work limit. The browser measures in its kernel worker.
 
 On a part whose shape is approximate, such as an imported STEP file that is not exact, every volume, area, mass, centre of mass and inertia says it is an estimate. The label travels with the numbers (`MassProperties::estimate`, `Mass::estimate`), so the panels, the assistant and command line answers, the assembly report formulas that read `Mass` or `Volume` and script measurements all have it. Robot export writes mass into its files and names each link whose numbers are estimates. The drawings, bill of materials and inspection sheet show none of these numbers today.
 
-Distances between straight edges and between parallel flat faces of such a part, and its edge midpoints, come from its own faces and vertices. They are labelled approximate and carry no bound.
+Distances on such a part, and its edge midpoints, come from its own faces and vertices. They are labelled approximate, with the expected error either side.
 
 A body the app builds within a tolerance, and an imported one whose faces are of the same kinds, is measured over its faces and their outlines (`crates/soliddraft-kernel-catallax/src/approximate/outlines.rs`). Volume, centre of mass, inertia and area are integrals over the faces by the divergence theorem, taken in each face's own two parameters and carried to its outline by Green's theorem, piece by piece between the knots of a spline. No point is searched for, so a freeform body answers in well under a second. Over a closed body the face normals integrate to nothing; where they do not, or a face has no formula, the body is measured as below. The stated error is what is left of the normals, the body's tolerance over its area and what a curved outline followed to 0.0001 mm leaves out.
 
@@ -14,9 +65,11 @@ Every request, from the window, the assistant, the command line or a formula, ha
 
 On 303 public STEP files, walking every triangle measured 279, and against OpenCASCADE the worst of those volumes was off by 0.07%, where the triangles alone were off by up to 60%. A deck of 1.5 million triangles and a cord anchor with costly surfaces, both refused for lack of allowance then, are measured from a sample in about 4 s in a release build, within 0.002% of OpenCASCADE.
 
-Open Inspect > Measure and pick an edge or face. The panel shows the kernel's proven length in mm or area in mm2 and labels it exact or bounded. A bounded result carries an enclosure. The MCP `measure_entity` tool returns its outward-rounded endpoints, part frame and geometry hash.
+## Track this
 
-Enter a value name, or leave it blank for an automatic name, then press Track this. An optional check takes `<`, `<=`, `>` or `>=` and one limit. Bare limits use the measured unit. Length limits also accept the value model's length units. A check passes or fails only when the whole enclosure proves that answer. Otherwise it is unknown.
+The MCP `measure_entity` tool returns one edge's length or face's area with its outward-rounded endpoints, part frame and geometry hash.
+
+With Measure open on a part, Details shows the answer again with Track this. Enter a value name, or leave it blank for an automatic name, then press Track this. An optional check takes `<`, `<=`, `>` or `>=` and one limit. Bare limits use the measured unit. Length limits also accept the value model's length units. A check passes or fails only when the whole enclosure proves that answer. Otherwise it is unknown.
 
 Tracked rows follow persistent geometry references through edits and feature renames. Each accepted rebuild re-proves the requested quantities. A missing source, pending proof or kernel refusal marks its row stale and its check unknown. The last measured number stays visible for that session. A stale row never blocks the edit or save. Reopening re-proves the definitions; a source still missing has no cached number.
 
@@ -30,19 +83,17 @@ MCP example:
 
 Pass that object to `track`; pass only `entity` to `measure_entity`. `model_summary.values` reports the row's current source label, certainty, bounds, frame, proof geometry, stale reason and check state.
 
-## Pairs and midpoints
+## Pairs in tools and tracked rows
 
-With Measure open, hover a straight edge: within eight points of its midpoint the viewport marks the proven midpoint and labels its part-frame coordinates. The id buffer chooses the edge; the coordinate is the kernel's arc-length midpoint proof, never the pick ray or a display polyline. Click there to pick the point, or anywhere else on an edge or face to pick the entity. A single midpoint pick shows the coordinates beside the edge's length.
+A tracked row and the MCP `measure` tool read one scalar between two faces or edges:
 
-A second pick proves one scalar between the two, in the part frame, and a third replaces the second. Choose the quantity in the panel:
-
-| Quantity | Supported pair | Result |
+| Quantity | Pair | Result |
 |---|---|---|
-| Minimum distance | Two finite straight edges; two parallel planar faces of the part | The finite minimum, respecting trims and holes. Never a supporting-plane gap alone |
-| Midpoint distance | Two straight edges | The distance between their proven midpoints |
-| Direction angle | Two straight edges proven parallel or perpendicular | Exactly 0 or 90 deg, ignoring edge orientation |
+| `minimum_distance` | Any two faces or edges | The shortest distance, respecting trims and holes |
+| `point_distance` | Two straight edges | The distance between their midpoints |
+| `direction_angle` | Two things with a direction | The acute angle: a straight edge's direction, a circle's or flat face's normal, a cylinder's or cone's axis |
 
-Other pairs are refused by name and never estimated: `measure.unsupported-pair` for a mixed or mismatched pair, `measure.unsupported-curve` for a curved edge (including a closed rim's midpoint), `measure.nonparallel-faces`, `measure.nonplanar-face`, `measure.angle-domain` for an oblique angle, `measure.degenerate-edge`, and `measure.bounds-incomplete` for a proof with accuracy marks or no converged upper bound. Kernel causes such as work exhaustion stay in the message.
+`certainty` is `exact` or `bounded` where the value is proven, with `lo` and `hi` around it, and `approximate` for an estimate, with its expected error in them. A check on an estimate passes only when the whole range does. A request that makes no sense is refused by name: `measure.unsupported-pair` for points that do not suit the quantity, `measure.unsupported-curve` for the midpoint of a curved edge, `measure.angle-domain` when one of the two has no direction.
 
 Track this saves a pair as one row: its quantity and both persistent references, with any midpoint selectors. The row's unit follows the quantity, mm or deg; an angle check takes a degree limit, and a bare limit on an angle row is in degrees. Either end going missing, as when a fillet removes an edge, makes the row stale with `measure.unresolved-reference` and the end's name; no nearby edge takes its place. A stale pair names both ends as they were defined. Undo, save and reopen keep the definitions; proofs are always fresh.
 
@@ -58,7 +109,7 @@ While drawing, the sketcher snaps to points, line midpoints, level or plumb alig
 
 Centreline in the Sketch tab's Draw group starts a construction line chain directly. Its preview and placed guides are dashed, use the usual line snaps and retain their relations, but do not enter profiles. It preserves the Draw construction preference used by Line and the other drawing tools. X toggles selected entities between construction and profile geometry while retaining their constraints. Construction flags persist in saved sketches; the drawing preference lasts for the edit session.
 
-Other frames, oblique angles, curved pairs, cross-component picks and row removal remain follow-up work.
+Other frames, tracked rows across components and row removal remain follow-up work.
 
 The pre-tracked-values fixture `crates/soliddraft-model/tests/fixtures/bracket-inch.dwprt` is copied from the `application-loop` artifact of hosted run 41034351115 on V1 merge 2 merge commit `aec6be4bc0aacc7369a1f8b778f6c3b6f9aa9fa0`. Its recorded hashes are checked without regenerating it.
 

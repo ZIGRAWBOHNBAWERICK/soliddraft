@@ -1744,9 +1744,12 @@ fn build_error(op: OpKind, error: Error) -> KernelError {
     if op == OpKind::Form {
         return form::refusal(&error);
     }
-    // A step that has no construction yet on a body built within a tolerance.
+    // A step that has no construction on a body built within a tolerance.
     if ["features.tolerant", "boolean.tolerant"].iter().any(|unbuilt| error.code().starts_with(unbuilt)) {
-        return KernelError::InvalidInput("Coming soon".into());
+        return KernelError::cannot(
+            "This step does not work on a freeform shape or a body built within a tolerance",
+            "use an exact body",
+        );
     }
     if error.code() == "mesh-boolean.non-manifold" {
         return KernelError::InvalidInput(
@@ -2174,8 +2177,16 @@ impl Kernel for CatallaxKernel {
         })
     }
 
-    fn body_relation(&self, a: PlacedBody, b: PlacedBody, clearance: Option<f64>) -> KernelResult<BodyRelation> {
-        self.observe("body_relation", || RequestPolicy::Query.run(|| body_relation::relation(self, a, b, clearance)).0)
+    fn body_relation(
+        &self,
+        a: PlacedBody,
+        b: PlacedBody,
+        clearance: Option<f64>,
+        contact: f64,
+    ) -> KernelResult<BodyRelation> {
+        self.observe("body_relation", || {
+            RequestPolicy::Query.run(|| body_relation::relation(self, a, b, clearance, contact)).0
+        })
     }
 
     fn propose_import(&self, source: &[u8], options: &ImportOptions) -> KernelResult<ProposalSet> {
@@ -2478,8 +2489,12 @@ impl Kernel for CatallaxKernel {
         })
     }
 
-    fn piece_spans(&self, body: BodyId, direction: Vec3) -> KernelResult<Vec<(f64, f64)>> {
-        self.observe("piece_spans", || pieces::spans(self, body, direction))
+    fn piece_ends(&self, body: BodyId, direction: Vec3) -> KernelResult<Vec<[Vec3; 2]>> {
+        self.observe("piece_ends", || pieces::ends(self, body, direction))
+    }
+
+    fn pieces_holding(&self, body: BodyId, inner: BodyId) -> KernelResult<Vec<Option<usize>>> {
+        self.observe("pieces_holding", || pieces::holding(self, body, inner))
     }
 
     fn extrude_tapered(&self, tag: &OpTag, profile: BodyId, distance: f64, angle: f64) -> KernelResult<OpResult> {
@@ -3187,6 +3202,13 @@ impl Kernel for CatallaxKernel {
         })
     }
 
+    fn measured_mesh(&self, body: BodyId, params: &TessellationParams) -> KernelResult<Option<SampledMesh>> {
+        self.observe("tessellate", || match self.approximate(body)? {
+            Some(approximate) => approximate.export_mesh(&options(params)?, params.chord_height).map(Some),
+            None => Ok(None),
+        })
+    }
+
     fn export_field_stl_at(&self, body: BodyId, accuracy_mm: f64) -> KernelResult<FieldExport> {
         self.observe_export("export_field_stl", || {
             self.field(body)?.ok_or(KernelError::UnknownBody(body))?.export_at(Some(accuracy_mm))
@@ -3496,6 +3518,12 @@ impl Kernel for CatallaxKernel {
         })
     }
 
+    fn edge_gaps(&self, body: BodyId) -> KernelResult<Vec<EdgeGap>> {
+        self.observe("edge_gaps", || {
+            self.approximate(body)?.map_or(Ok(Vec::new()), |approximate| approximate.edge_gaps())
+        })
+    }
+
     fn mass_properties(&self, body: BodyId) -> KernelResult<MassProperties> {
         self.observe("mass_properties", || {
             if self.field(body)?.is_some() {
@@ -3678,7 +3706,7 @@ impl Kernel for CatallaxKernel {
     }
 
     fn edge_midpoint(&self, body: BodyId, edge: EdgeId) -> KernelResult<PointProof> {
-        self.observe("edge_midpoint", || match self.imported_approximate(body)? {
+        self.observe("edge_midpoint", || match self.approximate(body)? {
             Some(approximate) => approximate.edge_midpoint(body, edge),
             None => measure::edge_midpoint(self, body, edge),
         })
@@ -3691,20 +3719,19 @@ impl Kernel for CatallaxKernel {
         b: PairEndpoint,
         quantity: PairQuantity,
     ) -> KernelResult<Measurement> {
-        self.observe("measure_pair", || match self.imported_approximate(body)? {
-            Some(approximate) => approximate.measure_pair(body, a, b, quantity),
-            None => match measure::measure_pair(self, body, a, b, quantity) {
-                Err(KernelError::QueryFailed { message, .. })
-                    if ["measure.nonparallel-faces", "measure.angle-domain"]
-                        .iter()
-                        .any(|code| message.starts_with(code))
-                        && self.read_from_file(body)? =>
-                {
-                    approximate::measure_import_pair(self, body, a, b, quantity)
-                }
-                answer => answer,
-            },
+        self.observe("measure_pair", || measure::measure_pair(self, body, a, b, quantity))
+    }
+
+    fn measured_shape(&self, body: BodyId, entity: MeasuredEntity, fine: bool) -> KernelResult<MeasuredShape> {
+        self.observe("measured_shape", || match self.approximate(body)? {
+            Some(_) if fine => Err(KernelError::Unsupported("finer samples of an approximate body".into())),
+            Some(approximate) => approximate.measured_shape(body, entity),
+            None => measure::measured_shape(self, body, entity, fine),
         })
+    }
+
+    fn exact_pair(&self, a: PlacedEntity, b: PlacedEntity) -> KernelResult<ExactPair> {
+        self.observe("exact_pair", || measure::exact_pair(self, a, b))
     }
 
     fn face_support_plane(&self, body: BodyId, face: FaceId) -> KernelResult<ExactAxisPlane> {

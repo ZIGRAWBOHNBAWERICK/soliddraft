@@ -122,7 +122,7 @@ fn path(curve: &Curve) -> Path {
     read().unwrap_or(Path::Other)
 }
 
-fn vec(p: &R3) -> Vec3 {
+pub(super) fn vec(p: &R3) -> Vec3 {
     Vec3::from(p.each_ref().map(Rational::to_f64_nearest))
 }
 
@@ -155,8 +155,16 @@ fn source_carrier(surface: &catallax_import::Surface) -> Carrier {
 }
 
 impl Approximate {
-    /// The body's faces, edges and vertices by its own definition.
-    pub(super) fn reading(&self) -> KernelResult<Reading> {
+    /// The body's faces, edges and vertices by its own definition, read once.
+    pub(super) fn reading(&self) -> KernelResult<Arc<Reading>> {
+        if let Some(reading) = self.reading.get() {
+            return Ok(reading.clone());
+        }
+        let reading = Arc::new(self.read()?);
+        Ok(self.reading.get_or_init(|| reading).clone())
+    }
+
+    fn read(&self) -> KernelResult<Reading> {
         // A healed body is its checked model, whose entities the interface ids are keyed by.
         if let Geometry::Imported { opened, index } = &self.geometry
             && let Some(catallax_import::tolerant::opened::BodyView::Certified { model, body }) = opened.body(*index)
@@ -207,7 +215,7 @@ impl Approximate {
 
     /// The features the finder reads on the body's own definition.
     pub(crate) fn recognise(&self) -> KernelResult<recognition::Recognised> {
-        self.reading()?.recognise(&self.faces)
+        self.read()?.recognise(&self.faces)
     }
 }
 
@@ -447,14 +455,6 @@ impl Reading {
             }
         }
         self.vertices.iter_mut().for_each(turn);
-    }
-
-    /// The planar support of a face: a point on it and its unit outward normal.
-    pub(super) fn plane(&self, key: &str) -> Option<(Vec3, Vec3)> {
-        let face = self.faces.iter().find(|face| face.key == key)?;
-        let Carrier::Plane { point, normal } = &face.carrier else { return None };
-        let normal = vec(normal).normalized()?;
-        Some((vec(point), if face.same_sense { normal } else { -normal }))
     }
 
     /// The body as a model whose near-equal carriers are equal, and its faces in order.

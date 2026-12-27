@@ -18,16 +18,16 @@ use soliddraft_kernel_api::*;
 use crate::{RequestPolicy, convert};
 
 mod cover;
+mod gaps;
 mod imported;
 mod mesh;
 mod outlines;
-mod pairs;
 mod reading;
+mod shapes;
 mod written;
 
 pub(crate) use cover::{WALK_WORK, measure as measure_on_faces};
 pub(crate) use imported::{earlier_faces, faces_from_checkpoint, imported_tolerance, listed_faces, model_surfaces};
-pub(crate) use pairs::measure_import_pair;
 pub(crate) use reading::recognise_import;
 
 enum Geometry {
@@ -58,6 +58,7 @@ pub(crate) struct Approximate {
     // Only answers are kept. A refusal may be the caller's allowance running out, and the
     // next caller, with a fresh one, must get the answer and not that refusal again.
     topology: OnceLock<Topology>,
+    reading: OnceLock<Arc<reading::Reading>>,
     // A measurement's refusal is kept too, when the caller had the whole allowance: the
     // next would be refused the same, after the same work.
     mass: OnceLock<KernelResult<Arc<cover::Measured>>>,
@@ -173,6 +174,7 @@ impl Approximate {
             face_origins,
             samples: crate::MeshCache::new(),
             topology: OnceLock::new(),
+            reading: OnceLock::new(),
             mass: OnceLock::new(),
         }
     }
@@ -193,6 +195,7 @@ impl Approximate {
             face_origins: BTreeMap::new(),
             samples: crate::MeshCache::new(),
             topology: OnceLock::new(),
+            reading: OnceLock::new(),
             mass: OnceLock::new(),
         }
     }
@@ -305,6 +308,7 @@ impl Approximate {
             face_origins,
             samples: crate::MeshCache::new(),
             topology: OnceLock::new(),
+            reading: OnceLock::new(),
             mass: OnceLock::new(),
         }
     }

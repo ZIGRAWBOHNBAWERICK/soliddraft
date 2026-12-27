@@ -47,7 +47,8 @@ pub enum Shown {
     Motion,
     Mass,
     Bill,
-    PartCheck,
+    /// How precise the part or the assembly was measured to be.
+    Precision,
     PrintCheck,
 }
 
@@ -55,7 +56,8 @@ impl Shown {
     /// Whether it shows the open assembly, and so its parts as the assembly has them.
     fn is_of_assembly(self, state: &AppState) -> bool {
         match self {
-            Shown::Part | Shown::PartCheck | Shown::PrintCheck => false,
+            Shown::Part | Shown::PrintCheck => false,
+            Shown::Precision => state.precision.of_assembly(),
             Shown::Drawing => draws_open_assembly(state),
             _ => true,
         }
@@ -89,17 +91,15 @@ struct Subject {
 
 fn subject(state: &AppState, shown: Shown) -> Option<Subject> {
     Some(match shown {
-        Shown::Part | Shown::PartCheck | Shown::PrintCheck => {
-            Subject { id: state.doc.model().id(), instance: state.doc.instance() }
-        }
         Shown::Drawing => {
             let s = state.drawing.session.as_ref()?;
             Subject { id: s.doc.id, instance: s.instance }
         }
-        _ => {
+        _ if shown.is_of_assembly(state) => {
             let s = state.assembly.session.as_ref()?;
             Subject { id: s.doc.id(), instance: s.instance }
         }
+        _ => Subject { id: state.doc.model().id(), instance: state.doc.instance() },
     })
 }
 
@@ -276,16 +276,16 @@ fn draws_open_assembly(state: &AppState) -> bool {
 /// What `shown` has as it was, by name. `None` when it shows everything as it is.
 fn old(state: &AppState, shown: Shown) -> Option<String> {
     match shown {
-        Shown::Part | Shown::PartCheck | Shown::PrintCheck => {
-            let old = state.doc.view_notice().is_some() || newer_part(state).is_some();
-            old.then(|| state.doc.shown_name())
-        }
         Shown::Drawing => {
             let s = state.drawing.session.as_ref()?;
             let old = !s.is_up_to_date() || matches!(s.link_state(), LinkState::Newer { .. });
             below_drawing(state).or_else(|| old.then(|| s.doc.drawing.meta.title.clone()))
         }
-        _ => moved_in(state).names(),
+        _ if shown.is_of_assembly(state) => moved_in(state).names(),
+        _ => {
+            let old = state.doc.view_notice().is_some() || newer_part(state).is_some();
+            old.then(|| state.doc.shown_name())
+        }
     }
 }
 
@@ -537,9 +537,9 @@ fn of_another_part(state: &AppState, shown: Shown, of: DocumentId, name: &str) -
 /// Results are behind when what they were worked out from has changed, or shows its own parts
 /// as they were.
 fn results(state: &AppState, shown: Shown) -> Option<Notice> {
-    if matches!(shown, Shown::PartCheck | Shown::PrintCheck) {
+    if !shown.is_of_assembly(state) {
         let (of, name, old) = match shown {
-            Shown::PartCheck => state.part_check.as_ref()?.of(&state.doc),
+            Shown::Precision => state.precision.of_part(&state.doc)?,
             _ => state.print_check.as_ref()?.of(&state.doc),
         };
         if of != state.doc.instance() {
@@ -555,6 +555,7 @@ fn results(state: &AppState, shown: Shown) -> Option<Notice> {
         Shown::Holes => at(state.assembly.interference.hole_report.as_ref().map(|(_, at)| at)),
         Shown::Motion => crate::timeline::clashes_are_old(state),
         Shown::Mass => at(state.assembly.report.measured_at()),
+        Shown::Precision => at(state.precision.measured_at()),
         // The bill is read again whenever the assembly changes.
         _ => Some(false),
     }?;
@@ -688,7 +689,7 @@ fn through(state: &mut AppState, shown: Shown, asked: Asked) -> Result<bool, Str
         update_assembly(state, None)?;
     }
     let checked = match shown {
-        Shown::PartCheck => state.part_check.as_ref().map(|check| check.of(&state.doc).0),
+        Shown::Precision => state.precision.of_part(&state.doc).map(|(of, ..)| of),
         Shown::PrintCheck => state.print_check.as_ref().map(|check| check.of(&state.doc).0),
         _ => None,
     };
@@ -707,11 +708,7 @@ fn through(state: &mut AppState, shown: Shown, asked: Asked) -> Result<bool, Str
             }
         }
         Shown::Mass => crate::assembly_report::measure(state)?,
-        Shown::PartCheck => {
-            state.export_ready()?;
-            state.part_check = None;
-            crate::part_check::start(state, &ctx);
-        }
+        Shown::Precision => crate::precision::measure_again(state, &ctx)?,
         Shown::PrintCheck => {
             state.export_ready()?;
             if let Some((format, path)) = state.print_check.take().map(crate::print_check::Dialog::file) {

@@ -1661,9 +1661,11 @@
       "arguments": {
         "a": "Boss-Extrude1 \u00b7 Edge 4",
         "b": "Cut-Extrude1 \u00b7 Edge 1",
-        "quantity": "minimum_distance"
+        "quantity": "point_distance",
+        "a_point": "midpoint",
+        "b_point": "midpoint"
       },
-      "label": "T6 refused E0/rim minimum",
+      "label": "T6 refused E0/rim midpoints",
       "refused": "measure.unsupported-curve",
       "same_geometry_as_step": 7,
       "checks": [
@@ -1695,7 +1697,9 @@
         "name": "rim_gap",
         "entity": "Boss-Extrude1 \u00b7 Edge 4",
         "entity_b": "Cut-Extrude1 \u00b7 Edge 1",
-        "quantity": "minimum_distance"
+        "quantity": "point_distance",
+        "a_point": "midpoint",
+        "b_point": "midpoint"
       },
       "label": "T6 refused E0/rim Track",
       "refused": "measure.unsupported-curve",

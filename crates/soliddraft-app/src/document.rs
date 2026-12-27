@@ -2846,6 +2846,9 @@ impl Document {
         );
         let mut last = self.digest.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some((_, digest)) = last.as_ref().filter(|(at, _)| *at == key) {
+            // The desktop's tests check this. The browser checks drive a debug build too, and there
+            // hashing the file an imported part holds, every frame, leaves no time to take a click.
+            #[cfg(not(target_arch = "wasm32"))]
             debug_assert_eq!(*digest, model.semantic_hash(), "the part changed without counting an edit");
             return digest.clone();
         }

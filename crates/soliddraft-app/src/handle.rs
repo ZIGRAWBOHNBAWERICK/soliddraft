@@ -219,7 +219,7 @@ impl Handle {
         };
         let scale = middle.distance(side);
         let (line, by) = (tip - middle, pointer - press);
-        if !(scale > 0.0) {
+        if scale.is_nan() || scale <= 0.0 {
             return 0.0;
         }
         if line.length() < 0.2 * scale {

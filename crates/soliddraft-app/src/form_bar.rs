@@ -173,6 +173,7 @@ pub(crate) fn show_with_error_action<K: Copy + Eq + Hash + std::fmt::Debug>(
         state.reset();
         state.key = Some(form.key);
     }
+    crate::form_keys::form(ui);
     let available = ui.available_rect_before_wrap();
     // The title tile fits its text, within 12% of the bar, so short titles leave room for fields.
     let title_text = ui.painter().layout_no_wrap(form.title.into(), theme::font_medium(12.0), theme::ink()).size().x;
@@ -308,6 +309,7 @@ pub(crate) fn show_with_error_action<K: Copy + Eq + Hash + std::fmt::Debug>(
                     .inner_margin(12)
                     .show(ui, |ui| {
                         ui.set_width(width - 24.0);
+                        crate::form_keys::form(ui);
                         // The area keeps last frame's size, which would hold the sheet at
                         // that height when a field (Draft's angle) appears: let it grow to
                         // its content up to the room below the bar.

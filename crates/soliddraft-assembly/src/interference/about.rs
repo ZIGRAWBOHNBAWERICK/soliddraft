@@ -60,8 +60,7 @@ enum Met {
 ///
 /// - all three corners within the margin of one triangle of the solid: so is the whole piece,
 ///   since the distance from a triangle is convex;
-/// - farther than the margin from every triangle: the piece is all inside or all outside, and one
-///   corner says which;
+/// - apart from every triangle: the piece is all inside or all outside, and a corner says which;
 /// - else its middle may be a point inside, or it is divided.
 fn pierced(sheet: &Solid, solid: &Solid, margin: f64) -> Met {
     let tight = sheet.tight().min(solid.tight());
@@ -86,13 +85,18 @@ fn pierced(sheet: &Solid, solid: &Solid, margin: f64) -> Met {
         if near.iter().any(|t| piece.iter().all(|p| within(*p, t))) {
             continue;
         }
-        if near.iter().all(|t| certified::triangles(&piece, t, tight, margin.next_up()).lo > margin) {
-            match solid.contains(piece[0]) {
-                Some(true) => return Met::Through(piece[0]),
-                Some(false) => {}
-                None => unsure = true,
+        let gap = near.iter().map(|t| certified::triangles(&piece, t, tight, margin.next_up()).lo);
+        let gap = gap.fold(f64::INFINITY, f64::min);
+        if gap > 0.0 {
+            match piece.iter().find_map(|p| solid.contains(*p)) {
+                Some(true) if gap > margin => return Met::Through(piece[0]),
+                Some(true) => {}
+                Some(false) => continue,
+                None => {
+                    unsure = true;
+                    continue;
+                }
             }
-            continue;
         }
         let [a, b, c] = piece;
         let middle = (a + b + c) / 3.0;

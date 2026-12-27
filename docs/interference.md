@@ -114,7 +114,8 @@ two insides:
 | Surfaces and a solid | A point of the surfaces that is deeper in the solid than the margin. Each triangle is divided until every piece is near one triangle of the solid, all outside, or holds such a point, so it does not matter where the corners are. |
 | Surfaces and surfaces | An edge of one that goes through the other from farther than the margin on one side to farther than that on the other, away from its rim. One that goes less far leaves the pair undecided. |
 
-A part that is surfaces encloses nothing, so no point is inside it. A part that should be a solid
+A part that is surfaces encloses nothing, so no point is inside it. The exact queries are about
+solids, so a pair with exact surfaces in it that they leave open is settled this way too. A part that should be a solid
 and whose mesh does not close has an unknown inside: it interferes where something goes through its
 faces, it is clear where nothing comes into its box, and else it is undecided. Drags and motions
 take parts that are not exact with the same meshes, and leave both kinds out.

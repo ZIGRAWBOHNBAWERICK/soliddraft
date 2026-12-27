@@ -264,8 +264,8 @@ fn a_surface_through_a_part_is_a_clash_and_never_a_clean_check() {
         rows.iter().find(|r| named(r, a) && named(r, b)).unwrap_or_else(|| panic!("no {a} and {b}: {report}"))
     };
     assert_eq!(row("Disc", "Skin")["outcome"], "interferes", "{report}");
-    assert_ne!(row("Block", "Skin")["outcome"], "touching", "{report}");
-    eprintln!("{} / {}", row("Block", "Skin"), row("Block", "On"));
+    assert_eq!(row("Block", "Skin")["outcome"], "interferes", "{report}");
+    assert_eq!(row("Block", "On")["outcome"], "touching", "{report}");
 }
 
 #[test]

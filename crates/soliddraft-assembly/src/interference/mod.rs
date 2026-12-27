@@ -584,13 +584,22 @@ impl AssemblyDocument {
                 } else {
                     result.why = "The parts' material bounds do not yet settle this comparison.".into();
                 }
-                if let Some(((x, _), (y, _))) = mesh_pair.filter(|_| about) {
-                    about::settle(&mut result, x, y, request.clearance);
+                let settle = |result: &mut PairResult| {
+                    if let Some(((x, _), (y, _))) = mesh_pair {
+                        about::settle(result, x, y, request.clearance);
+                    }
+                };
+                if about {
+                    settle(&mut result);
                 } else if result.outcome != Outcome::Clear || result.clearance == Some(ClearanceOutcome::Undecided) {
                     let said = exact.unwrap_or_else(|| {
                         self.exact_relation((&a.0, &a.1.source), (&b.0, &b.1.source), request.clearance)
                     });
                     refine(&mut result, said, request.clearance);
+                    // The exact queries are about solids. Of surfaces the meshes say more.
+                    if result.outcome == Outcome::TouchingOrUndecided && (a.1.hollow() || b.1.hollow()) {
+                        settle(&mut result);
+                    }
                 }
                 if result.outcome == Outcome::Interferes && !request.outcome_only && !a.1.hollow() && !b.1.hollow() {
                     // Finer meshes say no more of a part that is not exact.

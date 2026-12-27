@@ -53,6 +53,7 @@ pub use controller::{ControllerPosition, controller_values};
 pub use fit::{PairMate, PickKind, Reference, flips, mates_for, nearest_alignment};
 pub use motion::BoundedProof;
 pub use reach::Reach;
+pub(crate) use reach::{ReachAsk, Reached, Solids};
 pub use reference::{EndpointSelector, FaceSelector, GeneratorChoice, PlaneProof, SupportProof};
 pub use solver::{FreeMotion, SolverState, SolverStatus};
 

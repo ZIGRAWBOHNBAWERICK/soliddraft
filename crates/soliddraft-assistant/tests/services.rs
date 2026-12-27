@@ -564,16 +564,16 @@ fn a_chosen_model_stays_until_the_person_changes_it() {
         let wanted = id.map(|id| Model::known(ProviderKind::OpenRouter, id));
         http::finish(connect::connect(ProviderKind::OpenRouter, ApiKey::new("k"), "", wanted, why)).unwrap()
     };
-    let mine = Some("openai/gpt-6.3-astra:nitro");
-    let looked = ask(mine, Why::Look);
-    assert_eq!(looked.model.unwrap().id, mine.unwrap());
+    let mine = "openai/gpt-6.3-astra:nitro";
+    let looked = ask(Some(mine), Why::Look);
+    assert_eq!(looked.model.unwrap().id, mine);
     assert!(looked.trouble.unwrap().contains("isn't in this service's list"));
     assert!(seen.lock().unwrap().iter().all(|(head, _)| head.starts_with("get")), "looking asks no model");
     // Asked for, it is tried, and there is nothing to say when it answers.
-    let checked = ask(mine, Why::Check);
-    assert_eq!((checked.model.unwrap().id.as_str(), checked.trouble), (mine.unwrap(), None));
+    let checked = ask(Some(mine), Why::Check);
+    assert_eq!((checked.model.unwrap().id.as_str(), checked.trouble), (mine, None));
     // A new key, or no choice yet, gets a good first one.
-    for found in [ask(mine, Why::Connect), ask(None, Why::Look)] {
+    for found in [ask(Some(mine), Why::Connect), ask(None, Why::Look)] {
         assert_eq!((found.model.unwrap().id.as_str(), found.trouble), ("anthropic/claude-opus-5.6", None));
     }
     service::send_to(None);

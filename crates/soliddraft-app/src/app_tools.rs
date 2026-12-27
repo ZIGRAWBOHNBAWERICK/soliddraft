@@ -1062,6 +1062,7 @@ impl AppTools<'_> {
                 None => self.part().call(name, input, caller),
             },
         };
+        self.state.doc.check_digests_again();
         if out.is_error && out.content.contains("(SD-DISPLAY-") {
             self.state.doc.record_display_refusal(out.content.clone());
         }

@@ -87,6 +87,7 @@ impl SolidDraftApp {
                 }
             }
             self.apply(ctx, action);
+            self.state.doc.check_digests_again();
         }
     }
 

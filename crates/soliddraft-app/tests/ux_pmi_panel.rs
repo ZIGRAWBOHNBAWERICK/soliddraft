@@ -155,13 +155,24 @@ fn first_hit(triangles: &[([Vec3; 3], u32)], origin: Vec3, along: Vec3) -> Optio
         .min_by(|x, y| x.0.total_cmp(&y.0))
 }
 
-/// Turns of the part from which nothing hides `world` on `face`, nearest the face's
-/// outward normal there first.
+/// How near an edge takes a click from the face beside it, in points, with a little over.
+const EDGE_TAKES: f32 = 6.0;
+
+/// Points all round a click, at the distance from which an edge would take it.
+fn round_a_click() -> impl Iterator<Item = egui::Vec2> {
+    (0..12).map(|step| EDGE_TAKES * egui::Vec2::angled(step as f32 * std::f32::consts::TAU / 12.0))
+}
+
+/// Turns of the part from which nothing hides `world` on `face` and the face is wide enough
+/// there to click clear of its edges, nearest the face's outward normal there first.
 fn sightlines(app: &App, face: FaceId, world: Vec3) -> Vec<Look> {
     let Some(pick) = app.state().state.doc.pick_of_face(face) else {
         return Vec::new();
     };
     let triangles = triangles(app);
+    let viewport = &app.state().state.viewport;
+    // The part is fitted to the view from every side, so this is near enough for all of them.
+    let scale = viewport.camera.mm_per_point(viewport.rect.height());
     let normal = triangles
         .iter()
         .filter(|(_, p)| *p == pick)
@@ -188,16 +199,18 @@ fn sightlines(app: &App, face: FaceId, world: Vec3) -> Vec<Look> {
             let (y, p) = (yaw.to_radians(), pitch.to_radians());
             let from = Vec3::new(p.cos() * y.cos(), p.cos() * y.sin(), p.sin());
             let reach = 1000.0;
-            first_hit(&triangles, world + from * reach, -from)
-                .is_some_and(|(t, hit)| hit == pick && (t - reach).abs() < 0.5)
+            let right = Vec3::new(-y.sin(), y.cos(), 0.0);
+            let up = from.cross(right);
+            let on_face = |to: Vec3| first_hit(&triangles, to + from * reach, -from).filter(|(_, hit)| *hit == pick);
+            on_face(world).is_some_and(|(t, _)| (t - reach).abs() < 0.5)
+                && round_a_click().all(|at| on_face(world + (right * at.x + up * at.y) * scale).is_some())
         })
         .map(|(_, yaw, pitch)| Look::Turned(yaw, pitch))
-        .take(3)
         .collect()
 }
 
-/// Whether `world` is on screen and the display mesh's nearest triangle under it, along
-/// the camera's ray, belongs to `face`.
+/// Whether `world` is on screen and the display mesh's nearest triangle under it and all
+/// round it, along the camera's rays, belongs to `face`.
 fn shown(app: &App, face: FaceId, world: Vec3) -> bool {
     let state = &app.state().state;
     let (camera, rect) = (&state.viewport.camera, state.viewport.rect);
@@ -207,8 +220,11 @@ fn shown(app: &App, face: FaceId, world: Vec3) -> bool {
     let Some(pick) = state.doc.pick_of_face(face) else {
         return false;
     };
-    let (origin, along) = camera.ray(at, rect);
-    first_hit(&triangles(app), origin, along).is_some_and(|(_, hit)| hit == pick)
+    let triangles = triangles(app);
+    std::iter::once(egui::Vec2::ZERO).chain(round_a_click()).all(|off| {
+        let (origin, along) = camera.ray(at + off, rect);
+        first_hit(&triangles, origin, along).is_some_and(|(_, hit)| hit == pick)
+    })
 }
 
 /// Möller-Trumbore: the distance along the ray to the triangle, if it is hit.
@@ -255,8 +271,8 @@ fn find(app: &mut App, target: &Target) -> Pos2 {
             return at;
         }
     }
-    // Directly: for a point of the face, a direction the display mesh shows it from,
-    // turned to and clicked once.
+    // Directly: for a point of the face, a direction the display mesh shows it from clear of
+    // its edges, turned to and clicked once.
     for &world in &target.points {
         for way in sightlines(app, target.face, world) {
             look(app, way);

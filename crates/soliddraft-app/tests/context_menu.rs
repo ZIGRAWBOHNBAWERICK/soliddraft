@@ -880,7 +880,7 @@ fn the_assembly_menu_acts_on_what_is_chosen() {
         app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Choose(sub.clone())));
         app.run_steps(4);
         right_click_part(app, nested);
-        let both = ["Mate", "Fix", "Hide", "Isolate", "Colour", "More part actions", "Delete"];
+        let both = ["Mate", "Fix", "Measure", "Hide", "Isolate", "Colour", "More part actions", "Delete"];
         assert_eq!(rows(app), both);
         case.frame(app, "two-chosen");
         open_beside(app, "Colour");

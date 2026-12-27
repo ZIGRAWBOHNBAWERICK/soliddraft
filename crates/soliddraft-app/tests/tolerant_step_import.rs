@@ -580,6 +580,9 @@ fn a_straight_spline_edge_of_an_import_has_a_direction() {
     assert!(read(PairQuantity::DirectionAngle).value < 1e-9);
     let gap = read(PairQuantity::MinimumDistance);
     assert!((gap.value - 20.0).abs() < 1e-9 && gap.hi - gap.lo < 0.02, "{gap:?}");
+    // It has a middle like any straight edge.
+    let middle = kernel.edge_midpoint(body, along(-10.0).id).unwrap().coordinates.map(|c| c.value);
+    assert!(Vec3::from(middle).distance(Vec3::new(-10.0, 0.0, 0.0)) < 1e-9, "{middle:?}");
 }
 
 /// A hole an imported part cannot take says its own reason. Moving a blind hole never helps, so

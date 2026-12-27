@@ -132,14 +132,14 @@ impl Approximate {
         }
     }
 
-    /// Whether an edge is straight, by its kind or by what its file writes.
+    /// Whether an edge is straight, by its kind or by the curve the body keeps for it.
     fn straight(&self, edge: &EdgeInfo) -> bool {
-        let written = || {
-            let Geometry::Imported { opened, index } = &self.geometry else { return false };
-            let key = self.edges.iter().find_map(|(key, id)| (*id == edge.id).then_some(key));
-            key.is_some_and(|key| imported::straight(opened, *index, key))
+        let kept = |key: &String| match &self.geometry {
+            Geometry::Imported { opened, index } => imported::straight(opened, *index, key),
+            _ => self.body().is_ok_and(|body| imported::straight_edge(body, key)),
         };
-        edge.curve == CurveKind::Line || written()
+        let key = || self.edges.iter().find_map(|(key, id)| (*id == edge.id).then_some(key));
+        edge.curve == CurveKind::Line || key().is_some_and(kept)
     }
 
     pub(crate) fn measured_shape(&self, body: BodyId, entity: MeasuredEntity) -> KernelResult<MeasuredShape> {
@@ -241,7 +241,7 @@ impl Approximate {
         let topology = self.topology()?;
         let info = topology.edge(edge).ok_or(KernelError::UnknownEdge { body, edge })?;
         let ends: Vec<_> = info.vertices.iter().filter_map(|id| topology.vertex(*id).map(|v| v.position)).collect();
-        let (CurveKind::Line, [a, b]) = (info.curve, &ends[..]) else {
+        let (true, [a, b]) = (self.straight(info), &ends[..]) else {
             let detail = format!("{edge} is not a finite straight edge");
             return Err(crate::query_error("edge_midpoint", Refusal::new("measure.unsupported-curve", detail)));
         };

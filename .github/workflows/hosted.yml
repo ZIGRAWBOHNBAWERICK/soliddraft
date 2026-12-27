@@ -527,6 +527,9 @@ jobs:
         with:
           name: bracket-export
           path: ${{ runner.temp }}/bracket-export
+      - uses: ./.github/actions/download
+        with:
+          set: sfa
       - name: Install the NIST STEP File Analyzer and its STEP toolkit
         run: python ci/check-step-sfa.py install "$RUNNER_TEMP/sfa"
       # Every file is read before the step fails, and each reading is kept, so one run

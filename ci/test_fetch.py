@@ -66,6 +66,20 @@ class Downloads(unittest.TestCase):
         self.assertEqual(fetch.fetch(self.url, self.digest, self.directory).read_bytes(), Server.body)
         self.assertEqual(Server.asked, 5)
 
+    def test_a_source_that_refuses_or_fails_gives_way_to_the_next_at_once(self):
+        mirror = self.url.replace('127.0.0.1', 'localhost')
+        for answer in (403, 503):
+            Server.answers, Server.asked = [answer], 0
+            self.assertEqual(fetch.download(self.url, 'tool', self.digest, [mirror]), Server.body)
+            self.assertEqual(Server.asked, 2)
+        fetch.time.sleep.assert_not_called()
+        # The refusing source is not asked again; the busy one is, until the attempts run out.
+        Server.answers, Server.asked = [403] + [503] * 9, 0
+        with self.assertRaisesRegex(SystemExit, 'could not download tool from 127.0.0.1: HTTP 403; '
+                                    'from localhost: HTTP 503, after 7 attempts'):
+            fetch.download(self.url, 'tool', self.digest, [mirror])
+        self.assertEqual(Server.asked, 8)
+
     def test_an_api_rate_limit_is_waited_out_for_as_long_as_it_says(self):
         limited = urllib.error.HTTPError(self.url, 403, 'rate limit', {'Retry-After': '7'}, None)
         with mock.patch('urllib.request.urlopen', side_effect=[limited, io.BytesIO(Server.body)]):
@@ -125,6 +139,17 @@ class Installs(unittest.TestCase):
                       mock.patch.dict(os.environ, SOLIDDRAFT_DOWNLOADS=str(self.directory / 'cache'))):
             patch.start()
             self.addCleanup(patch.stop)
+
+    def test_a_cached_set_is_named_by_its_own_files_alone(self):
+        def pins(own, other, **more):
+            return json.dumps({'set': [{'url': 'https://one.invalid/a.zip', 'sha256': own * 64, **more}],
+                               'other': [{'url': 'https://one.invalid/b.zip', 'sha256': other * 64}]})
+        keys = []
+        for text in (pins('1', '2'), pins('1', '3', mirrors=['https://two.invalid/a.zip']), pins('4', '2')):
+            (self.directory / 'downloads.json').write_text(text)
+            keys.append(fetch.key('set'))
+        self.assertEqual(keys[0], keys[1])
+        self.assertNotEqual(keys[0], keys[2])
 
     @unittest.skipIf(shutil.which('npm') is None, 'npm is not installed')
     def test_npm_installs_a_lockfile_from_the_cache_without_its_registry(self):

@@ -457,6 +457,27 @@ impl Solid {
         })
     }
 
+    /// Whether any triangle is on the way from `p` to `q`.
+    pub fn stops(&self, p: DVec3, q: DVec3) -> bool {
+        let mut stack: Vec<u32> = if self.nodes.is_empty() { Vec::new() } else { vec![0] };
+        while let Some(i) = stack.pop() {
+            let node = &self.nodes[i as usize];
+            if !node.bounds.hit_by(p, q) {
+                continue;
+            }
+            if node.count == 0 {
+                stack.extend([node.left, node.right]);
+            } else if self
+                .leaf(node)
+                .iter()
+                .any(|t| certified::crossing(p, q, &self.tris[*t as usize]) != Crossing::Miss)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// How often the mesh goes round `p`, counted on the way to `q` outside it.
     fn winding(&self, p: DVec3, q: DVec3) -> Option<i32> {
         let mut times = 0;
@@ -665,6 +686,60 @@ fn pieces(tris: &[[DVec3; 3]]) -> Vec<u32> {
         }
     }
     (0..tris.len() as u32).filter(|t| parent[*t as usize] == *t).collect()
+}
+
+/// The closed solids of a mesh that lists its faces body by body, each by its triangles: a solid ends
+/// where every edge so far has been walked both ways. A wall that looks inward is a cavity of the
+/// solid around it. What never closes stays together.
+pub(crate) fn closed_solids(tris: &[[DVec3; 3]], faces: impl Iterator<Item = std::ops::Range<usize>>) -> Vec<Vec<u32>> {
+    use std::collections::HashMap;
+    let key = |p: DVec3| (p + DVec3::ZERO).to_array().map(f64::to_bits);
+    let mut walked: HashMap<([u64; 3], [u64; 3]), i32> = HashMap::new();
+    let mut shells: Vec<Vec<u32>> = Vec::new();
+    let mut shell = Vec::new();
+    for face in faces {
+        for t in face {
+            shell.push(t as u32);
+            for k in 0..3 {
+                let (p, q) = (key(tris[t][k]), key(tris[t][(k + 1) % 3]));
+                if p == q {
+                    continue;
+                }
+                let (edge, way) = if p < q { ((p, q), 1) } else { ((q, p), -1) };
+                let times = walked.entry(edge).or_insert(0);
+                *times += way;
+                if *times == 0 {
+                    walked.remove(&edge);
+                }
+            }
+        }
+        if walked.is_empty() && !shell.is_empty() {
+            shells.push(std::mem::take(&mut shell));
+        }
+    }
+    if !shell.is_empty() {
+        shells.push(shell);
+    }
+    let volume = |shell: &[u32]| -> f64 {
+        shell.iter().map(|t| tris[*t as usize]).map(|[a, b, c]| a.dot(b.cross(c))).sum::<f64>() / 6.0
+    };
+    let bounds = |shell: &[u32]| shell.iter().fold(Bounds::EMPTY, |b, t| b.union(Bounds::of(&tris[*t as usize])));
+    let (mut solids, cavities): (Vec<Vec<u32>>, Vec<Vec<u32>>) = shells.into_iter().partition(|s| volume(s) >= 0.0);
+    for cavity in cavities {
+        let inner = bounds(&cavity);
+        let around = |s: &Vec<u32>| {
+            let outer = bounds(s);
+            outer.holds(inner.min) && outer.holds(inner.max)
+        };
+        let least = (0..solids.len())
+            .filter(|i| around(&solids[*i]))
+            .min_by(|i, j| volume(&solids[*i]).total_cmp(&volume(&solids[*j])));
+        match least {
+            Some(i) => solids[i].extend(cavity),
+            None => solids.push(cavity),
+        }
+    }
+    solids
 }
 
 /// The edges of a set of triangles that only one of them has: the boundary of the
@@ -928,6 +1003,28 @@ mod tests {
             let mid = (t[0] + t[1] + t[2]) / 3.0;
             assert!(normal(t).dot(mid - centre) > 0.0, "{t:?} faces inward");
         }
+    }
+
+    #[test]
+    fn a_mesh_of_several_bodies_comes_apart_into_closed_solids() {
+        // A block with a cavity, one that lies against it, and one that shares space with that.
+        let blocks = [([0.0; 3], [10.0; 3]), ([2.0; 3], [4.0; 3]), ([10.0, 0.0, 0.0], [20.0, 10.0, 10.0])];
+        let (mut tris, mut faces) = (Vec::new(), Vec::new());
+        for (which, (lo, hi)) in blocks.into_iter().chain([([15.0, 0.0, 0.0], [25.0, 10.0, 10.0])]).enumerate() {
+            let (mut own, _) = cuboid(DVec3::from_array(lo), DVec3::from_array(hi));
+            if which == 1 {
+                own.iter_mut().for_each(|t| t.swap(1, 2));
+            }
+            for side in own.chunks(2) {
+                faces.push(tris.len()..tris.len() + 2);
+                tris.extend(side);
+            }
+        }
+        let solids = closed_solids(&tris, faces.iter().cloned());
+        assert_eq!(solids.iter().map(Vec::len).collect::<Vec<_>>(), [24, 12, 12]);
+        // One that is not closed keeps all that follows it.
+        let solids = closed_solids(&tris, faces.into_iter().skip(1));
+        assert_eq!(solids.len(), 1);
     }
 
     #[test]

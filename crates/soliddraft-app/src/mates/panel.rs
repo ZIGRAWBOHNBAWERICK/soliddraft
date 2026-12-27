@@ -308,9 +308,17 @@ impl Draft {
         [&self.a, &self.b, &self.c, &self.d].into_iter().flatten()
     }
 
-    /// Lets go of every pick, and of the type and settings that were chosen for them. What the
-    /// panel holds for the whole assembly stays.
+    /// Lets go of every pick, and of the type that was chosen for them. What was typed stays.
     pub(crate) fn release_picks(&mut self) {
+        self.slots().into_iter().for_each(|s| *s = None);
+        self.by_hand = false;
+        self.family = Family::Coincident;
+        (self.error, self.conflict) = (None, None);
+    }
+
+    /// Starts on another mate: no picks, and none of the last one's settings. What the panel
+    /// holds for the whole assembly stays.
+    fn start_afresh(&mut self) {
         let old = std::mem::take(self);
         *self = Draft {
             open: old.open,
@@ -458,6 +466,8 @@ pub enum MateAction {
     TakePlane(OccurrencePath, DatumPlane),
     /// Lets go of the pick in this place.
     LetGo(usize),
+    /// Makes the mate one of this type.
+    Choose(Family),
     Clear,
     /// Adds the drafted mate between the picked faces.
     Add,
@@ -496,8 +506,7 @@ pub(crate) fn report(state: &mut AppState, done: Result<(), MateRefusal>, said: 
         Ok(()) => {
             state.assembly.mate.error = None;
             state.assembly.mate.conflict = None;
-            let reached = state.assembly.session.as_ref().and_then(|s| words::reached(&s.doc));
-            state.note(reached.map_or_else(|| said.to_owned(), |r| format!("{said}. {r}")), NoteKind::Ok);
+            state.note(said.to_owned(), NoteKind::Ok);
         }
         Err(r) => {
             let why = words::unchanged(&r);
@@ -517,6 +526,14 @@ fn pick(state: &mut AppState, path: OccurrencePath, name: &str) {
     take(state, MatePick::face(path, name).into_iter().collect());
 }
 
+/// Reads what is held where it is now: it may have moved since it was picked. Whatever goes by
+/// where the picks are starts here.
+fn read_again(d: &mut Draft, doc: &mut AssemblyDocument) {
+    for held in d.slots().into_iter().flatten() {
+        held.reference = doc.pick_reference(&held.selector()).ok().or(held.reference);
+    }
+}
+
 /// Holds the first of `offered` that a mate can use. Nothing is offered for a click on what no
 /// mate could find again.
 fn take(state: &mut AppState, offered: Vec<MatePick>) {
@@ -526,10 +543,7 @@ fn take(state: &mut AppState, offered: Vec<MatePick>) {
             Some("This face could not be found again after a change to its part, so it cannot be mated.".into());
         return;
     }
-    // What is held may have moved since it was picked.
-    for held in state.assembly.mate.slots().into_iter().flatten() {
-        held.reference = s.doc.pick_reference(&held.selector()).ok().or(held.reference);
-    }
+    read_again(&mut state.assembly.mate, &mut s.doc);
     let mut refused = None;
     let found = offered.into_iter().find_map(|mut pick| match s.doc.pick_reference(&pick.selector()) {
         Ok(reference) => {
@@ -557,12 +571,24 @@ fn take(state: &mut AppState, offered: Vec<MatePick>) {
 pub(crate) fn follow(state: &mut AppState) {
     let open = state.assembly.mate.open && state.assembly.is_active();
     let Some(s) = state.assembly.session.as_mut() else { return };
+    s.doc.set_reach_beside(true);
+    if s.doc.poll_reach() && open && s.doc.previewed() {
+        // A part that ends up where it cannot be taken hold of is said before OK.
+        let stuck = !s.doc.reach().stuck.is_empty();
+        state.assembly.mate.error = words::reached(&s.doc).filter(|_| stuck);
+    }
     if !open {
         if s.doc.previewed() {
             s.doc.cancel_drag();
         }
         state.assembly.mate.tried = None;
-    } else if !s.doc.is_loading() && !s.doc.dragging() {
+    } else if !s.doc.is_loading()
+        && !s.doc.dragging()
+        && !s.doc.is_exploded()
+        && (s.doc.previewed() || !s.doc.reach_pending())
+    {
+        // An exploded view stays as it is looked at, and the parts the last mate moved come to rest
+        // first. OK works the mate out all the same.
         work_out(state, false);
     }
 }
@@ -598,9 +624,7 @@ fn work_out(state: &mut AppState, named: bool) {
         d.error = Some(words::refused(r, &name, d.flips()));
         d.conflict = (!r.mates.is_empty() || !r.free.is_empty()).then(|| r.clone());
     } else {
-        // A part that ends up where it cannot be taken hold of is said before OK.
-        let stuck = !s.doc.reach().stuck.is_empty();
-        (d.error, d.conflict) = (words::reached(&s.doc).filter(|_| stuck), None);
+        (d.error, d.conflict) = (None, None);
     }
     d.tried = Some(Tried { asks, name, refused });
 }
@@ -715,7 +739,7 @@ fn add(state: &mut AppState) {
     match refused.map_or_else(|| s.doc.accept_preview(), Err) {
         Ok(()) => {
             report(state, Ok(()), &format!("{name} added"));
-            release_picks(state);
+            finish(state);
             state.assembly.mate.tried = None;
         }
         Err(r) => {
@@ -725,9 +749,10 @@ fn add(state: &mut AppState) {
     }
 }
 
-/// Lets go of the picked faces and of the face last clicked, which the next Mate would start with.
-fn release_picks(state: &mut AppState) {
-    state.assembly.mate.release_picks();
+/// Ends with a mate, made or not, and lets go of the face last clicked, which the next Mate
+/// would start with.
+fn finish(state: &mut AppState) {
+    state.assembly.mate.start_afresh();
     if let Some(s) = state.assembly.session.as_mut() {
         s.release_face();
     }
@@ -737,19 +762,20 @@ pub fn apply(state: &mut AppState, action: MateAction) {
     match action {
         MateAction::Toggle => {
             state.assembly.mate.open = !state.assembly.mate.open;
-            let clicked = crate::assembly::clicked_face(state);
-            release_picks(state);
             if state.assembly.mate.open {
                 state.assembly.interference.open = false;
                 state.assembly.configure.open = false;
+                state.assembly.mate.start_afresh();
+                // A face clicked before Mate is its first pick.
+                if let Some((path, face)) = crate::assembly::clicked_face(state) {
+                    pick(state, path, &face);
+                }
                 // A whole part shown selected would hide which of its faces is picked.
                 if let Some(s) = state.assembly.session.as_mut() {
                     s.select(None);
                 }
-                // A face clicked before Mate is its first pick.
-                if let Some((path, face)) = clicked {
-                    pick(state, path, &face);
-                }
+            } else {
+                finish(state);
             }
             follow(state);
         }
@@ -757,11 +783,18 @@ pub fn apply(state: &mut AppState, action: MateAction) {
         MateAction::Take(offered) => take(state, offered),
         MateAction::TakePlane(path, plane) => take(state, vec![MatePick::plane(path, plane)]),
         MateAction::LetGo(i) => {
+            let Some(s) = state.assembly.session.as_mut() else { return };
+            read_again(&mut state.assembly.mate, &mut s.doc);
             if let Some(pick) = state.assembly.mate.slots()[i].clone() {
                 state.assembly.mate.hold(pick);
             }
         }
-        MateAction::Clear => state.assembly.mate.release_picks(),
+        MateAction::Choose(family) => {
+            let Some(s) = state.assembly.session.as_mut() else { return };
+            read_again(&mut state.assembly.mate, &mut s.doc);
+            choose_family(&mut state.assembly.mate, family);
+        }
+        MateAction::Clear => state.assembly.mate.start_afresh(),
         MateAction::Add => add(state),
         MateAction::AddOrigin(component) => {
             let name = next_name(&state.assembly, "Origin");
@@ -773,12 +806,12 @@ pub fn apply(state: &mut AppState, action: MateAction) {
             let (name, expression) =
                 (state.assembly.mate.value_name.clone(), state.assembly.mate.value_expression.clone());
             let Some(s) = state.assembly.session.as_mut() else { return };
-            let done = s.doc.in_window(|doc| doc.set_value(name.trim(), &expression));
+            let done = s.doc.set_value(name.trim(), &expression);
             report(state, done, "Value set");
         }
         MateAction::Drive(mate, expression) => {
             let Some(s) = state.assembly.session.as_mut() else { return };
-            let done = s.doc.in_window(|doc| doc.drive_mate(&mate, &expression, true));
+            let done = s.doc.drive_mate(&mate, &expression, true);
             report(state, done, "Mate driven");
         }
         MateAction::Delete(mate) => {
@@ -788,7 +821,7 @@ pub fn apply(state: &mut AppState, action: MateAction) {
         }
         MateAction::Flip(mate, to) => {
             let Some(s) = state.assembly.session.as_mut() else { return };
-            let done = s.doc.in_window(|doc| doc.edit_mates(&[(mate, MateEdit::Alignment(to))]));
+            let done = s.doc.edit_mates(&[(mate, MateEdit::Alignment(to))]);
             report(state, done, "Mate flipped");
         }
         MateAction::Dismiss => state.assembly.mate.conflict = None,
@@ -815,7 +848,7 @@ pub fn apply(state: &mut AppState, action: MateAction) {
                 draft.error = Some("Each value is a number: millimetres, degrees or percent".into());
                 return;
             };
-            let done = s.doc.in_window(|doc| doc.apply_controller_values(&values));
+            let done = s.doc.apply_controller_values(&values);
             if done.is_ok() {
                 s.animation = None;
                 draft.clear_controller_values();
@@ -830,7 +863,7 @@ pub fn apply(state: &mut AppState, action: MateAction) {
         }
         MateAction::ControllerApply(name) => {
             let Some(s) = state.assembly.session.as_mut() else { return };
-            let done = s.doc.in_window(|doc| doc.apply_controller_position(&name));
+            let done = s.doc.apply_controller_position(&name);
             if done.is_ok() {
                 s.animation = None;
                 state.assembly.mate.clear_controller_values();
@@ -939,27 +972,27 @@ fn choose_family(draft: &mut Draft, family: Family) {
 
 /// The list of types: those the picks can take, the likely one first, and the rest behind
 /// "More types".
-fn type_list(ui: &mut egui::Ui, draft: &mut Draft) {
+fn type_list(ui: &mut egui::Ui, draft: &Draft, actions: &mut Vec<MateAction>) {
     let chosen = draft.by_hand || draft.missing().is_none();
     let text = if chosen { draft.family.label() } else { "Set by the picks" };
-    let entry = |ui: &mut egui::Ui, draft: &mut Draft, family: Family| {
+    let mut entry = |ui: &mut egui::Ui, family: Family| {
         let entry = ui.selectable_label(chosen && draft.family == family, family.label());
         #[cfg(target_arch = "wasm32")]
         crate::web::show_control(format!("Mate type: {}", family.label()), entry.rect);
         if entry.clicked() {
-            choose_family(draft, family);
+            actions.push(MateAction::Choose(family));
             ui.close();
         }
     };
     let list =
         egui::ComboBox::from_id_salt("mate_family").selected_text(text).width(132.0).height(320.0).show_ui(ui, |ui| {
             for family in draft.offered() {
-                entry(ui, draft, family);
+                entry(ui, family);
             }
             ui.separator();
             let more = ui.menu_button("More types", |ui| {
                 for family in &Family::ALL[Family::EVERYDAY..] {
-                    entry(ui, draft, *family);
+                    entry(ui, *family);
                 }
             });
             #[cfg(target_arch = "wasm32")]
@@ -1057,7 +1090,7 @@ pub fn show_suite(ui: &mut egui::Ui, state: &mut AppState) {
         |ui, key| {
             match key {
                 Key::Details => details(ui, state),
-                Key::Type => type_list(ui, &mut state.assembly.mate),
+                Key::Type => type_list(ui, &state.assembly.mate, &mut actions),
                 Key::Picks => return pick_list(ui, state, &mut actions),
                 Key::Alignment => {
                     let flip = ui.button("Flip").on_hover_text("Turn the part the other way round");
@@ -1447,7 +1480,7 @@ fn details(ui: &mut egui::Ui, state: &mut AppState) {
         match s.animate() {
             Ok(true) => {}
             Ok(false) => d.error = None,
-            Err(e) => d.error = Some(e.message),
+            Err(e) => d.error = Some(words::unchanged(&e)),
         }
     }
     ui.label(match solver["state"].as_str() {

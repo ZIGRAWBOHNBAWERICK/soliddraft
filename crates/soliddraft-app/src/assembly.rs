@@ -13,8 +13,8 @@ pub(crate) mod members;
 pub(crate) mod tools;
 
 pub(crate) use aimed::{
-    aimed, aimed_at, aimed_kind, aims_at_mesh, all_hidden, clicked_face, colour_panel, configuration_panel,
-    configurations, flat_face, moves,
+    aimed_alone, aimed_at, aimed_part, all_hidden, any_drawn, clicked_face, colour_panel, configuration_panel,
+    configurations, fits, flat_face, held, part_inside,
 };
 
 use crate::app::Tab;
@@ -84,7 +84,7 @@ pub enum AssemblyAction {
     Redo,
     ZoomFit,
     /// Edits the appearance of a component.
-    SetColour(OccurrencePath, Option<soliddraft_materials::Appearance>),
+    SetColour(Vec<OccurrencePath>, Option<soliddraft_materials::Appearance>),
     /// Hides or shows a component.
     SetHidden(OccurrencePath, bool),
     /// Hides or shows the chosen components.
@@ -394,7 +394,7 @@ impl AssemblySession {
             .collect();
         if shown >= seconds {
             self.animation = None;
-            let done = self.doc.finish_motion(&keys);
+            let done = self.doc.in_window(|doc| doc.finish_motion(&keys));
             self.doc.end_pose();
             return done.map(|()| false);
         }
@@ -870,7 +870,16 @@ pub fn frame(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
     crate::mates::follow(state);
     if let Some(s) = state.assembly.session.as_mut() {
         s.update();
-        if s.doc.is_loading() || s.doc.drag_pending() || s.doc.clashes_pending() {
+        // Said here for every command that places parts, after what the command says itself.
+        if s.doc.take_reach_news()
+            && let Some(said) = crate::mates::reached(&s.doc)
+        {
+            let just_now = state.note.as_ref().filter(|n| n.at.elapsed() < Duration::from_secs(1));
+            let said = just_now.map_or_else(|| said.clone(), |n| format!("{}. {said}", n.text.trim_end_matches('.')));
+            state.note(said, NoteKind::Info);
+        }
+        let Some(s) = state.assembly.session.as_mut() else { return };
+        if s.doc.is_loading() || s.doc.drag_pending() || s.doc.clashes_pending() || s.doc.reach_pending() {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
     }
@@ -981,6 +990,7 @@ pub fn shown(state: &AppState) -> serde_json::Value {
             "error": state.assembly.mate.error,
             "type": state.assembly.mate.family.label(),
             "shown": s.doc.previewed(),
+            "settled": !s.doc.reach_pending(),
         },
         "held": held,
         "choosing": choosing,
@@ -1084,6 +1094,19 @@ fn new_session(state: &AppState, name: String) -> AssemblySession {
 }
 
 pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAction) {
+    // Whoever is at the window has to take hold of the parts afterwards, whichever command places
+    // them. What tools and scripts do does not come this way.
+    let window = |state: &mut AppState, on| {
+        if let Some(s) = state.assembly.session.as_mut() {
+            s.doc.set_in_window(on);
+        }
+    };
+    window(state, true);
+    act(state, dock, action);
+    window(state, false);
+}
+
+fn act(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAction) {
     // Any assembly change may move a face an in-context reference follows.
     state.assembly.context_check = true;
     match action {
@@ -1097,9 +1120,9 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
             Ok(()) => show_tab(dock),
             Err(e) => state.note(e, NoteKind::Info),
         },
-        AssemblyAction::SetColour(path, appearance) => {
+        AssemblyAction::SetColour(paths, appearance) => {
             if let Some(s) = state.assembly.session.as_mut()
-                && let Err(error) = s.doc.set_colour(&[path], appearance)
+                && let Err(error) = s.doc.set_colour(&paths, appearance)
             {
                 state.note(error.to_string(), crate::state::NoteKind::Error);
             }
@@ -1468,7 +1491,8 @@ fn put(
 ) -> Result<OccurrencePath, String> {
     // Beside what is there: the part's own box comes from its saved display data.
     s.doc.finish_loading();
-    let there = s.doc.table().bounds(OccurrenceIndex::ROOT);
+    // Where it is, not where a mate that is not accepted shows it.
+    let there = s.doc.placed_bounds(OccurrenceIndex::ROOT);
     let at = if s.components().is_empty() || there.is_empty() {
         DVec3::ZERO
     } else {
@@ -1764,7 +1788,7 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
     if events.context_position.is_some() {
         let met = events.context_texel.and_then(|t| s.scene.lock().expect("the scene lock").decode(t));
         let met = met.map(|met| s.doc.selection(&met));
-        s.aim(met);
+        s.aim_in_view(met);
         state.assembly.timeline.selected = None;
     }
     let target = match s.selected {
@@ -1989,7 +2013,7 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
         assembly_appearances(ui, s, &mut actions);
     });
     let at = right_clicked.and_then(|(path, at)| {
-        s.aim(path.map(|path| soliddraft_assembly::Selection { path, face: None }));
+        s.aim_at_row(path);
         at
     });
     let target = match s.selected {
@@ -2166,7 +2190,7 @@ fn assembly_appearances(ui: &mut egui::Ui, session: &AssemblySession, actions: &
                     ui.colored_label(egui::Color32::from_rgb(c.r, c.g, c.b), "●");
                     ui.label(format!("{} · Component · {name} · {scope}", appearance.name));
                     if in_state.map(|state| &state.id) == display && ui.small_button("Remove colour").clicked() {
-                        actions.push(AppAction::Assembly(AssemblyAction::SetColour(path.clone(), None)));
+                        actions.push(AppAction::Assembly(AssemblyAction::SetColour(vec![path.clone()], None)));
                     }
                 })
             });
@@ -2174,7 +2198,6 @@ fn assembly_appearances(ui: &mut egui::Ui, session: &AssemblySession, actions: &
     });
 }
 
-/// Deletes the assembly's own components at `paths` as one undo step.
 /// The components chosen in the tree, or the one selected.
 pub(crate) fn picked(state: &AppState) -> Vec<OccurrencePath> {
     let Some(s) = state.assembly.session.as_ref() else { return Vec::new() };
@@ -2217,6 +2240,7 @@ pub(crate) fn set_fixed(state: &mut AppState, paths: &[OccurrencePath], fixed: b
     Ok(())
 }
 
+/// Deletes the assembly's own components at `paths` as one undo step.
 pub(crate) fn delete_components(state: &mut AppState, paths: &[OccurrencePath]) -> Result<(), String> {
     let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
     let ids = paths

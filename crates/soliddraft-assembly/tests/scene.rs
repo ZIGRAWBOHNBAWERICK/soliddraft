@@ -512,9 +512,15 @@ fn isolating_a_nested_part_hides_everything_beside_it_at_every_level() {
             .collect();
         assert_eq!(shown, ["23/2"]);
         assert!(doc.undo());
-        assert_eq!(doc.hidden(), [before], "one step back is as it was");
+        assert_eq!(doc.hidden(), std::slice::from_ref(&before), "one step back is as it was");
         let hidden = doc.hidden();
         doc.set_hidden(&hidden, false).unwrap();
         assert!(doc.hidden().is_empty());
+
+        // The sub-assembly and one of its parts: it stays whole.
+        doc.isolate(&[before.clone(), plate.clone()]).unwrap();
+        let hidden = doc.hidden();
+        assert!(!hidden.is_empty() && hidden.iter().all(|path| !path.starts_with(&before)), "{hidden:?}");
+        assert!(doc.undo());
     }
 }

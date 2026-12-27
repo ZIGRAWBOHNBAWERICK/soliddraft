@@ -1,7 +1,7 @@
 //! Configuration and exploded view command registry rows.
 
 use crate::assembly::AssemblyAction;
-use crate::commands::{Agents, CommandSpec, Size, Tab, Undo};
+use crate::commands::{Agents, CommandSpec, Rank, Tab, Undo};
 use crate::configurations::ConfigureAction;
 use crate::icons::Icon;
 use crate::state::AppAction;
@@ -75,7 +75,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             Icon::Config,
             "Keep named states of the assembly and an exploded view in each",
         )
-        .on(Tab::Assembly, "Component", Size::Small)
+        .on(Tab::Assembly, "Component", Rank::Often)
         .run(|_| AppAction::Assembly(AssemblyAction::Configure(ConfigureAction::Toggle)))
         .lit(|s| s.assembly.configure.open)
         .agents(
@@ -90,11 +90,18 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             Icon::Cad("explode"),
             "Show the exploded view, or the assembled positions again",
         )
-        .on(Tab::Assembly, "View", Size::Large)
-        .on(Tab::AssemblyView, "Display", Size::Small)
+        .on(Tab::Assembly, "View", Rank::Core)
+        .on(Tab::AssemblyView, "Display", Rank::Often)
         .run(|s| {
-            let on = s.assembly.session.as_ref().is_some_and(|x| x.doc.is_exploded());
-            AppAction::Assembly(AssemblyAction::Configure(ConfigureAction::Explode(!on)))
+            let session = s.assembly.session.as_ref();
+            let on = session.is_some_and(|x| x.doc.is_exploded());
+            // With nothing to show yet, the panel that makes the exploded view opens.
+            let none = session.is_some_and(|x| x.doc.assembly().explode.is_empty());
+            AppAction::Assembly(AssemblyAction::Configure(if none && !s.assembly.configure.open {
+                ConfigureAction::Toggle
+            } else {
+                ConfigureAction::Explode(!on)
+            }))
         })
         .lit(|s| s.assembly.session.as_ref().is_some_and(|x| x.doc.is_exploded()))
         .agents(

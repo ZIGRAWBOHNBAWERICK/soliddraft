@@ -3713,11 +3713,28 @@ impl Kernel for CatallaxKernel {
     }
 
     fn entity_support(&self, body: BodyId, entity: SupportEntity) -> KernelResult<ExactSupport> {
-        self.observe("entity_support", || assembly_measure::entity_support(self, body, entity))
+        self.observe("entity_support", || {
+            // What a file states to its last digit is read as such, not as exact.
+            if let (Some(_), SupportEntity::Face(_)) = (self.imported_approximate(body)?, entity) {
+                return Err(KernelError::Unsupported("exact support of an imported body that is not exact".into()));
+            }
+            assembly_measure::entity_support(self, body, entity)
+        })
     }
 
     fn entity_support_enclosed(&self, body: BodyId, entity: SupportEntity) -> KernelResult<EnclosedSupport> {
-        self.observe("entity_support_enclosed", || assembly_measure::enclosed_support(self, body, entity))
+        self.observe("entity_support_enclosed", || {
+            let stated = match (self.imported_approximate(body)?, entity) {
+                (Some(imported), SupportEntity::Face(face)) => imported.face_support(body, face),
+                _ => assembly_measure::enclosed_support(self, body, entity),
+            };
+            match (stated, entity) {
+                (Err(refused), SupportEntity::Face(face)) if self.read_from_file(body)? => {
+                    approximate::drawn_support(self, body, face).ok_or(refused)
+                }
+                (stated, _) => stated,
+            }
+        })
     }
 
     fn history(&self, body: BodyId) -> KernelResult<Vec<HistoryRecord>> {
@@ -3894,12 +3911,12 @@ impl Kernel for CatallaxKernel {
     fn recognise(&self, body: BodyId) -> KernelResult<soliddraft_kernel_api::recognition::Recognised> {
         self.observe("recognise", || {
             if let Some(approximate) = self.imported_approximate(body)? {
-                return approximate.recognise();
+                return approximate.recognise(self, body);
             }
             let solid = self.solid(body)?;
             let built = solid.app.checkpoint.built();
             if self.read_from_file(body)? {
-                return approximate::recognise_import(&built.model, built.result, &solid.ids.faces);
+                return approximate::recognise_import(self, body, &built.model, built.result, &solid.ids);
             }
             recognition::recognise(&built.model, built.result, &solid.ids.faces)
         })

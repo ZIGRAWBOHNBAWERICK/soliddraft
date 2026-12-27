@@ -1222,6 +1222,48 @@ Tools: `assembly_hole_series`, `assembly_cut`, `assembly_suppress_cut`,
 `assembly_delete_cut` and `assembly_write_holes`; the assistant reaches them through
 `assembly_parts`.
 
+## Screws in holes
+
+**Screws** (Component) puts a standard screw in each picked hole. A click takes a hole by its
+wall or its rim, and a second click on it takes it out. A pick brings the holes that go with it:
+those as wide that open on the same face, and those its hole feature, pattern or sketch repeats
+at. **Take the whole pattern** turns that off. The view draws each screw's outline before it is
+placed.
+
+**What is read.** The holes are the feature finder's (`Kernel::recognise`), so one made by a
+feature, by a hole series of the assembly or in an imported part is the same thing, on parts
+that are not exact too. From the picked hole its axis is followed through every part shown,
+both ways, until a part is in the way. The holes on that line say what the screw is:
+
+- **Size and hold.** A thread the part marks is taken first. Then the widths are read: a last
+  hole as wide as a coarse thread is cut in (from its minor diameter to the 6H limit of
+  ISO 965-1), with clearance before it, holds the screw. Otherwise the largest size whose
+  ISO 273 clearance holes have that width goes through, and a nut holds it. A single hole right
+  through that is a tap drill and no clearance hole is taken as tapped. A fine thread is
+  refused, as the standard screws have the coarse one.
+- **Head side.** The side the hole was picked from, unless only the other one leads to a thread
+  or has a face to sit on. The head sits on the outermost flat face it bears on all round and
+  has room on: outside a chamfer, or on the floor of a counterbore. The first screw that fits
+  is offered, so a counterbore gets the socket head.
+- **Length.** The next ISO 888 length that goes through what the screw passes, with the
+  washers, and then one diameter into the thread, or through the nut and two pitches out of it.
+  In a blind thread it is at the most as long as the thread is deep, and the panel says when
+  less than one diameter holds. A screw does not reach into a part ahead.
+
+Holes that look alike get one choice of kind, size, hold and length; what does not fit is not
+listed. Washers go under the head and under the nut when asked for. Holes that get no screw say
+why, such as one that has its screw already.
+
+**What is made.** Each different part is made once by its [standard part](modelling.md#standard-parts)
+script, or taken from the assembly when it is there, and saved beside it. The screw, or the
+washer under it, is held by a Concentric mate to the hole's wall and a Coincident one to the
+face it sits on; a screw on a washer is held to the washer. The turn about the axis stays free.
+These are ordinary mates, so the screws follow when a part changes; their length does not.
+Everything is one undo step.
+
+The code is `soliddraft_assembly::fasteners` and `crates/soliddraft-app/src/screws/`. The tool
+is `assembly_screws`; the assistant reaches it through `assembly_parts`.
+
 ## Rebuild
 
 `AssemblyDocument::rebuild` implements the app's explicit Update. It resolves every
@@ -1553,6 +1595,8 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
   references from, so the app hands the loader each inserted file's bytes through its
   revision store (`AssemblyDocument::new_with` with `OpenOptions::revisions`). The first
   save stores every reference relative to the new file.
+- **Screws** (Component) puts standard screws in picked holes; see
+  [Screws in holes](#screws-in-holes).
 - **Standard part** (Component) makes a screw, nut, washer, ball bearing, spur gear, splined
   shaft or hub, belt pulley or timing belt from its sizes, saves it beside the assembly and
   places it; see [modelling.md](modelling.md#standard-parts). An assembly that is not saved

@@ -319,6 +319,8 @@ pub(crate) struct Proofs {
     parts: HashMap<PartKey, Arc<Mutex<PartDocument>>>,
     supports: HashMap<PlaneKey, SupportProof>,
     shapes: HashMap<ShapeKey, Shape>,
+    /// The round holes of the parts asked for.
+    pub bores: crate::fasteners::Bores,
     /// How many parts were rebuilt for proofs.
     pub built: usize,
 }

@@ -15,7 +15,7 @@ pub mod sizes;
 
 use std::path::{Path, PathBuf};
 
-use soliddraft_document::DocumentId;
+use soliddraft_document::{DocRef, DocumentId};
 use soliddraft_script::Failure;
 
 use crate::document::Document;
@@ -38,12 +38,18 @@ pub struct Generator {
 }
 
 /// Every generator, in the order the form lists them.
-pub static GENERATORS: [Generator; 9] = [
+pub static GENERATORS: [Generator; 10] = [
     Generator {
         id: "bolt",
         title: "Hexagon head screw",
         standard: "ISO 4017",
         source: include_str!("../../generators/bolt.ts"),
+    },
+    Generator {
+        id: "cap_screw",
+        title: "Socket head screw",
+        standard: "ISO 4762",
+        source: include_str!("../../generators/cap-screw.ts"),
     },
     Generator {
         id: "nut",
@@ -132,6 +138,8 @@ pub(crate) enum Into {
     Tab,
     /// The open assembly, which this is.
     Assembly(DocumentId),
+    /// The holes the screws panel has picked in this assembly ([`crate::screws`]).
+    Holes(DocumentId),
 }
 
 impl Into {
@@ -169,20 +177,37 @@ pub fn place(state: &mut AppState) {
     state.generators.panel.failed = started.err();
 }
 
+/// The part the script of `generator` made, under the script's name.
+fn named(state: &AppState, generator: &Generator, tried: &Tried) -> Result<Document, String> {
+    let mut part = empty(state, generator.title);
+    script::apply(&mut part, tried, &format!("{}.ts", generator.id), &format!("Make {}", generator.title), false)?;
+    Ok(part)
+}
+
+/// The part `source`, the script of `generator` at some sizes, makes, before returning: for a
+/// tool call. A page cannot run a script itself.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn make_now(state: &AppState, generator: &Generator, source: &str) -> Result<Document, String> {
+    let empty = empty(state, generator.title);
+    let how = script::How { fresh: true, quiet: true, ..script::How::default() };
+    let tried = script::attempt(&empty, source, how, &script::alike(&empty), &|| false);
+    named(state, generator, &tried.map_err(|failure| failure.message)?)
+}
+
 /// Takes what the script of a standard part came to: puts the part where it goes, or says in
 /// the form why there is none.
 pub(crate) fn ended(state: &mut AppState, placing: &Placing, tried: Result<Tried, Failure>) {
-    let done = tried.map_err(|failure| failure.message).and_then(|tried| {
-        let mut part = empty(state, placing.generator.title);
-        let (file, label) = (format!("{}.ts", placing.generator.id), format!("Make {}", placing.generator.title));
-        script::apply(&mut part, &tried, &file, &label, false)?;
-        match placing.into {
-            Into::Tab => {
-                state.generators.made = Some(Box::new(part));
-                Ok(())
-            }
-            Into::Assembly(id) => insert(state, id, &part),
+    let part = tried.map_err(|failure| failure.message).and_then(|tried| named(state, placing.generator, &tried));
+    if let Into::Holes(id) = placing.into {
+        return crate::screws::made(state, id, part);
+    }
+    let done = part.and_then(|part| match placing.into {
+        Into::Tab => {
+            state.generators.made = Some(Box::new(part));
+            Ok(())
         }
+        Into::Assembly(id) => insert(state, id, &part),
+        Into::Holes(_) => Ok(()),
     });
     match done {
         Ok(()) => state.generators.panel.close(),
@@ -200,24 +225,36 @@ fn free_path(folder: &Path, name: &str, taken: impl Fn(&Path) -> bool) -> PathBu
     std::iter::once(file(name)).chain(numbered).find(|path| !taken(path)).expect("names do not run out")
 }
 
-/// Saves the part beside the assembly and places it there. An assembly that is in no file yet
-/// holds the part until it is saved. The page has no folder: there the file downloads too.
-fn insert(state: &mut AppState, assembly: DocumentId, part: &Document) -> Result<(), String> {
+/// Saves a new part beside the open assembly, which has to be `assembly`, for it to place. An
+/// assembly that is in no file yet holds the part until it is saved. The page has no folder:
+/// there the file downloads too.
+pub(crate) fn keep(state: &mut AppState, assembly: DocumentId, part: &Document) -> Result<(DocRef, Vec<u8>), String> {
     let session = state.assembly.session.as_ref().filter(|session| session.doc.id() == assembly);
     let session = session.ok_or("Its assembly was closed before the part was made, so it was not placed.")?;
     let bytes = part.model().to_bytes().map_err(|error| error.to_string())?;
-    let Some(folder) = session.doc.path().and_then(Path::parent).filter(|_| !cfg!(target_arch = "wasm32")) else {
-        let name = crate::assembly::members::free_name(state, &part.file_name());
-        if cfg!(target_arch = "wasm32") {
-            crate::platform::write_file(Path::new(&name), &bytes)?;
-        } else {
-            crate::assembly::members::hold_new(state, &[(name.clone(), bytes.clone())]);
+    let path = match session.doc.path().and_then(Path::parent).filter(|_| !cfg!(target_arch = "wasm32")) {
+        Some(folder) => {
+            let path = free_path(folder, &part.file_name(), Path::exists);
+            crate::platform::write_file(&path, &bytes)?;
+            path
         }
-        crate::assembly::insert_bytes(state, vec![(name, bytes)]);
-        return Ok(());
+        None => {
+            let name = crate::assembly::members::free_name(state, &part.file_name());
+            let files = [(name.clone(), bytes.clone())];
+            if cfg!(target_arch = "wasm32") {
+                crate::platform::write_file(Path::new(&name), &bytes)?;
+                crate::assembly::hold_all(state, &files);
+            } else {
+                crate::assembly::members::hold_new(state, &files);
+            }
+            name.into()
+        }
     };
-    let path = free_path(folder, &part.file_name(), Path::exists);
-    crate::platform::write_file(&path, &bytes)?;
-    crate::assembly::insert_file(state, path);
-    Ok(())
+    Ok((crate::assembly::reference(state, &path, &bytes)?, bytes))
+}
+
+/// Saves the part beside the assembly and places it there.
+fn insert(state: &mut AppState, assembly: DocumentId, part: &Document) -> Result<(), String> {
+    let (document, bytes) = keep(state, assembly, part)?;
+    crate::assembly::place_there(state, document, &bytes)
 }

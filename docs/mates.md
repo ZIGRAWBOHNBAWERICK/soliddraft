@@ -63,7 +63,11 @@ radians. These are residual bounds at the stored pose, not an exact-coincidence 
 bound on distance to a unique solution. Free motions may leave many valid solutions.
 
 The bounded solver reads Catallax's analytic definitions, never display centroids or mesh
-vertices. Off-axis or algebraic plane normals, axis directions, explicit points and radii
+vertices. On an imported part that is not exact it reads the flat and round faces as the file
+states them, and a face the file writes as a spline by the plane or cylinder its points lie on
+(`crates/soliddraft-kernel-catallax/src/approximate/shapes.rs`), as Measure and the hole finder
+do; how far such a part's faces lie from one another is the part's tolerance and no part of the
+proof. Its edges and corners are not taken. Off-axis or algebraic plane normals, axis directions, explicit points and radii
 come as rational enclosures. Its quaternion transform includes the stored binary64
 components and their normalization. Outward-rounded arithmetic checks the final pose before
 commit, including frame composition for nested occurrences. A successful numerical iteration

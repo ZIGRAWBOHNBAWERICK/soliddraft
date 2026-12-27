@@ -8,8 +8,8 @@ use catallax_numbers::{Decider, Outcome, Real, StrictSign};
 use catallax_shapes::{Circle, Curve, Plane, Point3, Surface, Vector3};
 use catallax_topology::{CoedgeId, EdgeId, FaceId, Loop, Model, Sense};
 use soliddraft_kernel_api::recognition::{
-    Channel, ChannelSection, CompoundHead, CompoundHole, EdgeTreatment, EdgeTreatmentKind, HoleEnd, HoleStageFound,
-    Recess, Recognised, StageFound, SteppedHole,
+    Channel, ChannelSection, CompoundHead, CompoundHole, EdgeTreatment, EdgeTreatmentKind, Hole, HoleEnd,
+    HoleStageFound, Recess, Recognised, StageFound, SteppedHole,
 };
 use soliddraft_kernel_api::{FaceId as AppFace, Vec3};
 
@@ -88,6 +88,7 @@ pub(super) fn recognise(model: &Model, ids: &BTreeMap<FaceId, AppFace>, dec: &mu
         .into_iter()
         .filter_map(|(p, h, f)| (uses[p] == 1 && uses[h] == 1 && !staged.contains(&h)).then_some(f))
         .collect();
+    out.holes = rounds.iter().filter_map(|round| query.plain_hole(round)).collect();
     out
 }
 
@@ -324,6 +325,33 @@ impl Query<'_> {
             aperture = Some(inner);
         }
         aperture
+    }
+
+    /// To be removed with the Catallax that finds these itself (docs/needs-catallax.md).
+    ///
+    /// A cylinder between two flat faces, at least one of which it opens onto. Each end is
+    /// judged by the way its circle runs round the face, which needs no other edge of the face
+    /// to say so. Heads and stages are cylinders of this kind too; whoever asks leaves them out.
+    fn plain_hole(&mut self, round: &Round) -> Option<Hole> {
+        let Surface::Cylinder(cylinder) = self.surface(round.faces[0]) else { return None };
+        let radius = root(&cylinder.radius_sq)?;
+        let (mut opens_onto, mut bottoms) = (Vec::new(), Vec::new());
+        for rim in &round.rims {
+            let face = only(&rim.neighbors)?;
+            let (_, normal) = self.plane(face)?;
+            let side = if self.aperture(face, rim, &normal)? { &mut opens_onto } else { &mut bottoms };
+            side.push(self.id(face));
+        }
+        let [a, b] = &round.rims;
+        let depth = length(&a.circle.center.minus(&b.circle.center));
+        (!opens_onto.is_empty()).then(|| Hole {
+            faces: round.faces.iter().map(|&f| self.id(f)).collect(),
+            diameter: 2.0 * radius,
+            through: bottoms.is_empty(),
+            depth,
+            opens_onto,
+            bottoms,
+        })
     }
 
     fn compound_hole(

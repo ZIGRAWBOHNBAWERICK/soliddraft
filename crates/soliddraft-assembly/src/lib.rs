@@ -15,6 +15,8 @@
 //!   over time, and where they all are at any time of it.
 //! - **Interference** ([`interference`]): Interference Detection and Clearance
 //!   Verification between placed parts, proven on certified meshes.
+//! - **Fasteners** ([`fasteners`]): the standard screw for each picked hole, and putting
+//!   them in, mated.
 //! - **Reports**: the bill of materials ([`bom`]) and the mass properties of the whole
 //!   assembly ([`mass`]).
 //! - **Paths** ([`path`]): component, pattern and source ids, and occurrence paths made
@@ -51,6 +53,7 @@ pub mod configuration;
 mod configure;
 pub mod cuts;
 pub mod document;
+pub mod fasteners;
 pub mod file;
 pub mod interference;
 pub mod load;

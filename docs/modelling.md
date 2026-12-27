@@ -836,6 +836,7 @@ sizes:
 | Part | Standard | Sizes |
 | --- | --- | --- |
 | Hexagon head screw | ISO 4017 | M3 to M24, any length from 4 to 200 |
+| Socket head screw | ISO 4762 | M3 to M24, any length from 4 to 200 |
 | Hexagon nut | ISO 4032 | M3 to M24 |
 | Plain washer | ISO 7089 | M3 to M24 |
 | Ball bearing | ISO 15, 62 series | bore 10 to 50 |
@@ -846,7 +847,8 @@ sizes:
 
 A size that its standard lists is a list, any other is a number. In a part the new part opens
 in a tab. In an assembly it is saved beside the assembly and placed in it; the browser
-downloads it.
+downloads it. **Screws** puts screws, washers and nuts where they go, in picked holes:
+[Screws in holes](assemblies.md#screws-in-holes).
 
 A screw's thread and a nut's are marks, as a tapped hole has: the shank and the hole stay
 plain. A bearing's inside is the generator's own, since ISO 15 sets only the outer sizes:

@@ -28,6 +28,13 @@ pub(crate) struct Preview {
     pub(crate) shown: Vec<(OccurrencePath, Placement)>,
 }
 
+impl Preview {
+    /// The assembly as it is shown.
+    pub(crate) fn candidate(&self) -> &Assembly {
+        &self.candidate
+    }
+}
+
 impl AssemblyDocument {
     /// Runs `make`, a command that adds a mate, and shows what it would do without doing it.
     /// It is proved and solved as it is when it is accepted, so what it refuses here it refuses
@@ -53,6 +60,13 @@ impl AssemblyDocument {
         self.preview = Some(Preview { label: label.to_owned(), base: self.assembly.clone(), candidate, status, shown });
     }
 
+    /// Shows `candidate` in place of what `shown` shows, of the same mate.
+    pub(crate) fn show_instead(&mut self, shown: Preview, candidate: Assembly) {
+        self.preview = None;
+        self.restore_drag_rows(&shown.shown);
+        self.show_preview(&shown.label, candidate, shown.status);
+    }
+
     /// Accepts the mate that is shown, as one undo step: just what the preview shows.
     pub fn accept_preview(&mut self) -> Result<(), MateRefusal> {
         let shown = self.preview.take().ok_or_else(|| MateRefusal::invalid("no mate is shown to accept"))?;
@@ -64,7 +78,7 @@ impl AssemblyDocument {
         if !self.publish(&shown.label, shown.candidate)? {
             self.solver_status = Some(shown.status);
         }
-        self.found(reach);
+        self.add_reach(reach);
         Ok(())
     }
 
@@ -255,6 +269,9 @@ impl AssemblyDocument {
         self.collapse();
         self.motion = None;
         self.motion_report = None;
+        if self.preview.is_some() {
+            self.forget_reach();
+        }
         let shown = self.preview.take().map(|p| p.shown).into_iter().chain(self.drag.take().map(|d| d.shown));
         for rows in shown.collect::<Vec<_>>() {
             self.restore_drag_rows(&rows);
@@ -287,6 +304,8 @@ impl AssemblyDocument {
         let status = self.verify_problem(self.gather(&Scope::new(&drag.candidate, &self.table, &self.store))?)?;
         if drag.candidate != self.assembly {
             let report = self.motion_report.take();
+            // It stays where it was put by hand.
+            self.forget_reach();
             if !self.publish("Drag component", drag.candidate)? {
                 self.solver_status = Some(status);
             }

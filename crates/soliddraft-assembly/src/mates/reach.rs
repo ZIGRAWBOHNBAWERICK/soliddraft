@@ -13,40 +13,51 @@
 //! edit of the mates or values, a mate that is shown, a motion that is kept, Update, another
 //! configuration, a replaced part. Two parts are compared as a pair, so one that was in another
 //! already hides nothing new, and what slides along with a part goes as one with it.
+//!
+//! Whether two parts share space is asked of their meshes as solids, as a guarded drag asks it
+//! ([`sunk`]), and each mesh is made ready for that once. It is asked beside the window's thread
+//! ([`AssemblyDocument::poll_reach`]), on the way guarded drags go.
 
-use std::cell::OnceCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
 
 use glam::{DVec3, Vec3};
 
+use serde::{Deserialize, Serialize};
+use soliddraft_model::ValueTable;
+
 use super::bodies::{self, Scope};
 use super::fit::directions;
+use super::{MateEntry, MateId, MateRefusal};
 use crate::bvh::{Ray, ray_box};
 use crate::document::AssemblyDocument;
 use crate::interference::geometry::Solid;
+use crate::interference::motion::{Answer, MotionAnswer, Task};
+use crate::interference::{CLASH_MM, sunk};
 use crate::mesh::{DisplayMesh, MeshBounds, SharedMesh};
 use crate::occurrence::OccurrenceIndex;
 use crate::path::OccurrencePath;
 use crate::placement::{Aabb, Placement};
 use crate::schema::Assembly;
+use crate::timeline::{Frame, interrupted};
 
 /// How far under its own surface a line of sight starts, in millimetres: a face that lies on
 /// another part's face is then behind it.
 const UNDER: f64 = 0.01;
 /// The most triangles of a part that are looked at.
 const SPOTS: usize = 128;
-/// How deep one part goes into another before the two are said to fill the same space, in
-/// millimetres, over what flat triangles are out by on their curved faces.
-const INTO: f64 = 0.05;
+/// What a flat triangle is allowed at least, in millimetres: two parts are into each other from the
+/// overlap a guarded drag stops at.
+const ALLOWED: f64 = 0.5 * CLASH_MM;
 
 /// How many slides are worked out for one part before it is said to have no way out.
 const TRIES: usize = 24;
-/// How much more of a part has to lie in others than before to be deeper in them.
+/// How much deeper two parts that were into each other have to be than before, as a share of it.
 const DEEPER: f64 = 0.1;
 
 /// What became of the parts the last edit of the mates would have left where nobody could take
 /// hold of them.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Reach {
     /// Moved on, clear of the others.
     pub cleared: Vec<OccurrencePath>,
@@ -54,6 +65,34 @@ pub struct Reach {
     pub stuck: Vec<OccurrencePath>,
     /// Left inside or behind others, where the command put them: it did not come from the window.
     pub buried: Vec<OccurrencePath>,
+    /// Where the parts were before the edit, while it is still to be found out what it buried.
+    #[serde(skip)]
+    from: Option<Poses>,
+    /// Whether nothing is to be moved clear, only told of.
+    #[serde(skip)]
+    still: bool,
+}
+
+/// Where parts are, by occurrence.
+type Poses = Vec<(OccurrencePath, Placement)>;
+
+/// Asks what mates buried, of a copy of the document before they did: the mates and values that
+/// placed the parts, where they put them and where the parts were.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ReachAsk {
+    mates: Vec<MateEntry>,
+    unresolved: Vec<MateId>,
+    values: ValueTable,
+    at: Frame,
+    from: Poses,
+    still: bool,
+}
+
+/// What came of it, and where the parts are then.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Reached {
+    at: Frame,
+    reach: Reach,
 }
 
 impl Reach {
@@ -62,31 +101,47 @@ impl Reach {
     }
 }
 
-/// How what moves together lies among the other parts.
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Buried {
-    /// Each part of it with each other part that fills space it does too, and the share of the
-    /// one, or of the other, that does.
-    inside: Vec<([OccurrenceIndex; 2], f64)>,
-    /// It shows from no side.
-    hidden: bool,
-}
-
-impl Buried {
-    fn deeper_than(&self, before: &Buried) -> bool {
-        let was = |pair: &[OccurrenceIndex; 2]| before.inside.iter().find(|(p, _)| p == pair).map(|(_, share)| *share);
-        let entered = self.inside.iter().any(|(pair, now)| was(pair).is_none_or(|was| *now > was + DEEPER));
-        entered || (self.hidden && !before.hidden)
-    }
-}
-
 /// A part as a candidate places it.
 struct Placed {
     row: OccurrenceIndex,
+    path: OccurrencePath,
     at: Placement,
     bounds: Aabb,
     mesh: SharedMesh,
-    solid: OnceCell<Solid>,
+}
+
+/// The parts' display meshes as solids in their own frames, each made once: making one takes far
+/// longer than asking it.
+#[derive(Clone, Default)]
+pub(crate) struct Solids(Arc<Mutex<HashMap<usize, (SharedMesh, Arc<Solid>)>>>);
+
+impl Solids {
+    fn of(&self, mesh: &SharedMesh) -> Arc<Solid> {
+        // The mesh is kept with its solid, so its address stays its own.
+        let key = Arc::as_ptr(mesh) as usize;
+        let known = |all: &HashMap<usize, (SharedMesh, Arc<Solid>)>| all.get(&key).map(|(_, solid)| solid.clone());
+        if let Some(solid) = known(&self.0.lock().expect("the solids")) {
+            return solid;
+        }
+        let solid = Arc::new(solid_of(mesh));
+        self.0.lock().expect("the solids").insert(key, (mesh.clone(), solid.clone()));
+        solid
+    }
+
+    /// Lets go of those no part shows any more.
+    fn keep_shown(&self) {
+        self.0.lock().expect("the solids").retain(|_, (mesh, _)| Arc::strong_count(mesh) > 1);
+    }
+}
+
+fn solid_of(mesh: &DisplayMesh) -> Solid {
+    let corner = |i: u32| Vec3::from_array(mesh.positions[i as usize]).as_dvec3();
+    let triangles: Vec<_> = mesh.indices.as_chunks::<3>().0.iter().map(|t| t.map(corner)).collect();
+    let out = |t| flattened(mesh, t).max(0.0) + ALLOWED;
+    let allowed: Vec<f64> = (0..triangles.len()).map(|t| if out(t).is_finite() { out(t) } else { ALLOWED }).collect();
+    let most = allowed.iter().copied().fold(ALLOWED, f64::max);
+    let faces = vec![0; triangles.len()];
+    Solid::new(triangles, faces, most).known_to(allowed)
 }
 
 /// How far the flat triangles of a mesh cut inside the curved surface they stand for, in
@@ -104,13 +159,6 @@ fn flattened(mesh: &DisplayMesh, triangle: usize) -> f64 {
 }
 
 impl Placed {
-    /// Whether it stands in the way of the line from `from` along `way`.
-    fn blocks(&self, from: DVec3, way: DVec3) -> bool {
-        let back = self.at.inverse();
-        ray_box(&Ray { origin: from, direction: way }, &self.bounds).is_some()
-            && self.mesh.ray(back.apply(from).as_vec3(), back.rotate(way).as_vec3()).is_some()
-    }
-
     /// Points spread over its surface, each with the way out of its material there.
     fn spots(&self) -> impl Iterator<Item = (DVec3, DVec3)> + '_ {
         let mesh = &self.mesh;
@@ -128,35 +176,6 @@ impl Placed {
             Some((self.at.apply((a + b + c) / 3.0), self.at.rotate(out)))
         })
     }
-
-    /// The share of it that lies deeper in `other` than flat triangles can be out by.
-    fn enters(&self, other: &Placed) -> f64 {
-        let deep = INTO + self.solid().chord + other.solid().chord;
-        let back = other.at.inverse();
-        let (mut all, mut within) = (0.0, 0.0);
-        for (at, _) in self.spots() {
-            all += 1.0;
-            let p = back.apply(at);
-            if other.bounds.contains(at)
-                && other.solid().contains(p) == Some(true)
-                && other.solid().surface_distance(p, deep) >= deep
-            {
-                within += 1.0;
-            }
-        }
-        if all > 0.0 { within / all } else { 0.0 }
-    }
-
-    /// Its mesh to measure in, in the part's frame, and how far that is from its true surface.
-    fn solid(&self) -> &Solid {
-        self.solid.get_or_init(|| {
-            let mesh = &self.mesh;
-            let corner = |i: u32| Vec3::from_array(mesh.positions[i as usize]).as_dvec3();
-            let triangles = mesh.indices.as_chunks::<3>().0.iter().map(|t| t.map(corner)).collect();
-            let flat = (0..mesh.triangle_count()).map(|t| flattened(mesh, t)).filter(|v| v.is_finite());
-            Solid::new(triangles, vec![0; mesh.triangle_count()], flat.fold(0.0, f64::max))
-        })
-    }
 }
 
 /// Every way along the edges, face diagonals and body diagonals of a cube.
@@ -166,22 +185,6 @@ fn ways_round() -> impl Iterator<Item = DVec3> {
         .into_iter()
         .flat_map(move |x| steps.into_iter().flat_map(move |y| steps.into_iter().map(move |z| DVec3::new(x, y, z))));
     all.filter_map(DVec3::try_normalize)
-}
-
-/// How `own` lies among `others`.
-fn buried(own: &[&Placed], others: &[&Placed]) -> Buried {
-    let round = own.iter().fold(Aabb::EMPTY, |b, p| b.union(&p.bounds));
-    let near: Vec<&Placed> = others.iter().copied().filter(|o| o.bounds.intersects(&round)).collect();
-    if near.is_empty() {
-        return Buried::default();
-    }
-    let pairs = own.iter().flat_map(|part| near.iter().map(move |o| (part, o)));
-    let shares = pairs.map(|(part, o)| ([part.row, o.row], part.enters(o).max(o.enters(part))));
-    let inside = shares.filter(|(_, share)| *share > 0.0).collect();
-    let hidden = |from: DVec3, way: DVec3| others.iter().any(|o| o.blocks(from, way));
-    let shows =
-        |(at, out): (DVec3, DVec3)| std::iter::once(out).chain(ways_round()).any(|way| !hidden(at - out * UNDER, way));
-    Buried { inside, hidden: !own.iter().any(|part| part.spots().any(shows)) }
 }
 
 /// How far `b` reaches along `way`.
@@ -217,19 +220,61 @@ impl AssemblyDocument {
             .map(OccurrenceIndex)
             .filter(|row| self.table.flags(*row).drawn_part())
             .filter_map(|row| {
-                let at = scope.world(&self.table.path(row))?;
+                let path = self.table.path(row);
+                let at = scope.world(&path)?;
                 let mesh = self.store.get(self.table.definition(row)).mesh.clone()?;
                 let still = at == self.table.world(row);
                 let bounds = if still { self.table.bounds(row) } else { mesh.bounds().placed(&at) };
-                Some(Placed { row, at, bounds, mesh, solid: OnceCell::new() })
+                Some(Placed { row, path, at, bounds, mesh })
             })
             .collect()
     }
 
-    /// How what moves with `mover` lies among the rest of `parts`.
-    fn lies_among(&self, parts: &[Placed], mover: &OccurrencePath) -> Buried {
-        let (own, others): (Vec<_>, Vec<_>) = parts.iter().partition(|p| self.table.path(p.row).starts_with(mover));
-        if own.is_empty() { Buried::default() } else { buried(&own, &others) }
+    /// Whether what moves with `mover` is worse off in `now` than it was in `was`: into a part it was
+    /// not in, or deeper in one it was, or hidden from every side where it was not. Two parts that
+    /// moved as one are not asked about, whatever they share.
+    fn worse(&self, was: &[Placed], now: &[Placed], mover: &OccurrencePath) -> bool {
+        let (own, others): (Vec<&Placed>, Vec<&Placed>) = now.iter().partition(|p| p.path.starts_with(mover));
+        let pairs = own.iter().flat_map(|a| others.iter().map(move |b| (*a, *b)));
+        let near = pairs.filter(|(a, b)| a.bounds.intersects(&b.bounds));
+        near.into_iter().any(|(a, b)| self.deeper(was, a, b)) || (self.hides(now, mover) && !self.hides(was, mover))
+    }
+
+    /// Whether `a` and `b` share space they did not in `was`, or are deeper into each other.
+    fn deeper(&self, was: &[Placed], a: &Placed, b: &Placed) -> bool {
+        let old = |p: &Placed| was.binary_search_by_key(&p.row, |w| w.row).ok().map(|i| &was[i]);
+        let old = old(a).zip(old(b));
+        let seen = |a: &Placed, b: &Placed| a.at.inverse().compose(&b.at);
+        if old.is_some_and(|(x, y)| still(&seen(x, y), &seen(a, b))) {
+            return false;
+        }
+        let (sa, sb) = (self.reach_solids.of(&a.mesh), self.reach_solids.of(&b.mesh));
+        let Some(now) = sunk((&sa, &a.at), (&sb, &b.at)) else { return false };
+        let old = old.filter(|(x, y)| x.bounds.intersects(&y.bounds));
+        let before = old.and_then(|(x, y)| sunk((&sa, &x.at), (&sb, &y.at)));
+        before.is_none_or(|before| now > before * (1.0 + DEEPER) + ALLOWED)
+    }
+
+    /// Whether what moves with `mover` shows from no side.
+    fn hides(&self, parts: &[Placed], mover: &OccurrencePath) -> bool {
+        let (own, others): (Vec<&Placed>, Vec<&Placed>) = parts.iter().partition(|p| p.path.starts_with(mover));
+        let round = own.iter().fold(Aabb::EMPTY, |b, p| b.union(&p.bounds));
+        if own.is_empty() || !others.iter().any(|o| o.bounds.intersects(&round)) {
+            return false;
+        }
+        let far = parts.iter().fold(Aabb::EMPTY, |b, p| b.union(&p.bounds)).diagonal() + 1.0;
+        let stops = |from: DVec3, way: DVec3| {
+            others.iter().any(|o| {
+                ray_box(&Ray { origin: from, direction: way }, &o.bounds).is_some() && {
+                    let back = o.at.inverse();
+                    self.reach_solids.of(&o.mesh).stops(back.apply(from), back.apply(from + way * far))
+                }
+            })
+        };
+        let shows = |(at, out): (DVec3, DVec3)| {
+            std::iter::once(out).chain(ways_round()).any(|way| !stops(at - out * UNDER, way))
+        };
+        !own.iter().any(|part| part.spots().any(shows))
     }
 
     /// What the last edit of the mates did to keep parts where they can be taken hold of. A mate
@@ -253,12 +298,138 @@ impl AssemblyDocument {
         self.in_window = on;
     }
 
+    /// Has what edits at the window bury found out and moved clear beside this thread, by
+    /// [`Self::poll_reach`]: comparing the parts can take long. The edit shows at once.
+    pub fn set_reach_beside(&mut self, on: bool) {
+        self.reach_beside = on;
+    }
+
     /// Adds what an edit did to keep parts where they can be taken hold of.
-    pub(crate) fn found(&mut self, reach: Reach) {
+    pub(crate) fn add_reach(&mut self, reach: Reach) {
         self.reach_news |= !self.previewing && !reach.is_empty();
         self.reach.cleared.extend(reach.cleared);
         self.reach.stuck.extend(reach.stuck);
         self.reach.buried.extend(reach.buried);
+        if reach.from.is_some() {
+            self.reach_turn += 1;
+            // Where they were before the first of several edits is how they were put there.
+            self.reach.still &= self.reach.from.is_some();
+            self.reach.still |= reach.still;
+            self.reach.from = self.reach.from.take().or(reach.from);
+        }
+    }
+
+    /// Forgets what the last edit did, and what is still to be found out about it.
+    pub(crate) fn forget_reach(&mut self) {
+        (self.reach, self.reach_news) = Default::default();
+        self.reach_turn += 1;
+    }
+
+    /// The same before another edit: what an earlier one buried is still to be found out.
+    pub(crate) fn restart_reach(&mut self) {
+        let (from, still) = (self.reach.from.take(), self.reach.still);
+        self.forget_reach();
+        (self.reach.from, self.reach.still) = (from, still);
+    }
+
+    /// Whether [`Self::poll_reach`] has an answer to come.
+    pub fn reach_pending(&self) -> bool {
+        self.reach.from.is_some() && !self.posed_otherwise()
+    }
+
+    /// Whether the view has the parts elsewhere for now: they are compared when that ends.
+    fn posed_otherwise(&self) -> bool {
+        self.drag.is_some() || self.exploded || self.posed
+    }
+
+    /// Finds out beside this thread what the last edit at the window buried, and moves it clear once
+    /// that is known: in what is shown, or in the edit's own undo step. True when it was.
+    pub fn poll_reach(&mut self) -> bool {
+        if let Some((turn, job)) = &self.reach_job {
+            let Some(answer) = job.take(&mut self.certified) else { return false };
+            let asked = *turn == self.reach_turn;
+            self.reach_job = None;
+            if asked && self.reach_pending() {
+                self.take_reached(match answer {
+                    Ok(MotionAnswer(Answer::Reach(reached))) => Some(*reached),
+                    _ => None,
+                });
+                return true;
+            }
+        }
+        if !self.reach_pending() || self.is_loading() {
+            return false;
+        }
+        let Some(ask) = self.reach_ask() else { return false };
+        // A host takes the document once for all that is asked of it, such as each letter typed.
+        let revision = self.revision();
+        let mut rig = self.reach_rig.take().filter(|(of, _)| *of == revision).map(|(_, rig)| rig);
+        let started = self.start_check(Task::Reach(Box::new(ask.clone())), &mut rig);
+        self.reach_rig = rig.map(|rig| (revision, rig));
+        match started {
+            Ok(job) => {
+                self.reach_job = Some((self.reach_turn, job));
+                false
+            }
+            // Without a thread or a worker to do it, here.
+            Err(_) => {
+                let reached = self.reached(&ask).ok();
+                self.take_reached(reached);
+                true
+            }
+        }
+    }
+
+    fn reach_ask(&self) -> Option<ReachAsk> {
+        let placed = self.preview.as_ref().map_or(&*self.assembly, |p| p.candidate());
+        let mut base = self.assembly.clone();
+        base.mates.clone_from(&placed.mates);
+        Some(ReachAsk {
+            mates: placed.mates.clone(),
+            unresolved: placed.unresolved_mates.clone(),
+            values: placed.values.clone(),
+            at: Frame::of(&base, placed, Vec::new()),
+            from: self.reach.from.clone()?,
+            still: self.reach.still,
+        })
+    }
+
+    /// Answers `ask`, here and now.
+    pub(crate) fn reached(&mut self, ask: &ReachAsk) -> Result<Reached, MateRefusal> {
+        let mut asked = self.assembly.clone();
+        asked.mates.clone_from(&ask.mates);
+        asked.unresolved_mates.clone_from(&ask.unresolved);
+        asked.values.clone_from(&ask.values);
+        let start = ask.at.onto(&asked)?;
+        let (clear, reach) = self.compared(start.clone(), &ask.from, !ask.still);
+        Ok(Reached { at: Frame::of(&start, &clear, Vec::new()), reach })
+    }
+
+    /// Takes the answer: nothing when it could not be found out.
+    fn take_reached(&mut self, reached: Option<Reached>) {
+        self.reach.from = None;
+        let Some(Reached { at, mut reach }) = reached else { return };
+        if !reach.cleared.is_empty() && self.move_clear(&at).is_err() {
+            reach.stuck.append(&mut reach.cleared);
+        }
+        self.add_reach(reach);
+    }
+
+    /// Moves the parts where `at` has them, in the mate that is shown or in the last undo step.
+    fn move_clear(&mut self, at: &Frame) -> Result<(), MateRefusal> {
+        if let Some(shown) = self.preview.clone() {
+            let mut clear = at.onto(shown.candidate())?;
+            self.refresh_mechanical(&mut clear, None)?;
+            self.show_instead(shown, clear);
+            return Ok(());
+        }
+        let mut clear = at.onto(&self.assembly)?;
+        self.refresh_mechanical(&mut clear, None)?;
+        let status = self.solver_status.clone();
+        if !self.publish_with_last(clear)? {
+            self.solver_status = status;
+        }
+        Ok(())
     }
 
     /// Whether [`Self::reach`] has something of an edit that was not told yet. Asking tells it.
@@ -269,21 +440,30 @@ impl AssemblyDocument {
     /// `candidate`, which mates have placed, with each part they buried brought out again where
     /// they leave it a way.
     pub(crate) fn within_reach(&mut self, candidate: Assembly) -> (Assembly, Reach) {
-        let parts = self.placed_parts(&candidate);
         // How a part lay before is how it was put there.
-        let before = self.placed_parts(&self.assembly);
+        let from: Poses = self.placed_parts(&self.assembly).into_iter().map(|p| (p.path, p.at)).collect();
+        if !(self.in_window && self.reach_beside) {
+            return self.compared(candidate, &from, self.in_window && !self.reach_still);
+        }
+        let parts = self.placed_parts(&candidate);
+        let news = !moved(&placed_at(&parts, &from), &parts).is_empty();
+        let reach = Reach { from: news.then_some(from), still: self.reach_still, ..Reach::default() };
+        (candidate, reach)
+    }
+
+    /// The same found out here, with the parts at `from` before. Without `slide` it only tells.
+    fn compared(&mut self, candidate: Assembly, from: &Poses, slide: bool) -> (Assembly, Reach) {
+        let parts = self.placed_parts(&candidate);
+        let before = placed_at(&parts, from);
         let movers = self.movers_of(&candidate, &moved(&before, &parts));
+        self.reach_solids.keep_shown();
         let mut reach = Reach::default();
         let (mut out, mut parts) = (candidate, parts);
         for mover in movers {
-            let now = self.lies_among(&parts, &mover);
-            if now == Buried::default() {
+            if !self.worse(&before, &parts, &mover) {
                 continue;
             }
-            if !now.deeper_than(&self.lies_among(&before, &mover)) {
-                continue;
-            }
-            if !self.in_window {
+            if !slide {
                 reach.buried.push(mover);
                 continue;
             }
@@ -386,7 +566,7 @@ impl AssemblyDocument {
             whole: bool,
         }
         let own: BTreeSet<OccurrenceIndex> =
-            parts.iter().map(|p| p.row).filter(|row| self.table.path(*row).starts_with(mover)).collect();
+            parts.iter().filter(|p| p.path.starts_with(mover)).map(|p| p.row).collect();
         let far = |way: DVec3, along: &BTreeSet<OccurrenceIndex>, whole: bool| {
             let boxes = |of: &dyn Fn(&OccurrenceIndex) -> bool| -> Vec<Aabb> {
                 parts.iter().filter(|p| of(&p.row)).map(|p| p.bounds).collect()
@@ -402,6 +582,9 @@ impl AssemblyDocument {
         let mut tries: Vec<Try> =
             self.slides(from, mover).into_iter().filter_map(|way| aim(way, tied.clone(), false)).collect();
         for _ in 0..TRIES {
+            if interrupted() {
+                return None;
+            }
             let next = (0..tries.len()).min_by(|a, b| tries[*a].far.total_cmp(&tries[*b].far))?;
             let Try { way, far, along, whole } = tries.swap_remove(next);
             let Some(wish) = self.slid(from, mover, way * far) else { continue };
@@ -415,10 +598,8 @@ impl AssemblyDocument {
                 }
             }
             let fine = self.movers_of(&wish, &came).iter().all(|m| {
-                let now = self.lies_among(&there, m);
                 // One the edit buried itself has its own turn.
-                let of_its_own = || m != mover && !now.deeper_than(&self.lies_among(parts, m));
-                !now.deeper_than(&self.lies_among(before, m)) || of_its_own()
+                !self.worse(before, &there, m) || (m != mover && !self.worse(parts, &there, m))
             });
             if fine {
                 return Some(wish);
@@ -431,11 +612,24 @@ impl AssemblyDocument {
     }
 }
 
+/// `parts` where they were by `from`, those that were there.
+fn placed_at(parts: &[Placed], from: &Poses) -> Vec<Placed> {
+    let from: HashMap<&OccurrencePath, &Placement> = from.iter().map(|(path, at)| (path, at)).collect();
+    let was = parts.iter().filter_map(|p| {
+        let at = **from.get(&p.path)?;
+        let bounds = if at == p.at { p.bounds } else { p.mesh.bounds().placed(&at) };
+        Some(Placed { row: p.row, path: p.path.clone(), at, bounds, mesh: p.mesh.clone() })
+    });
+    was.collect()
+}
+
 /// The parts that are elsewhere in `now` than in `was`.
 fn moved(was: &[Placed], now: &[Placed]) -> BTreeSet<OccurrenceIndex> {
-    let still = |a: &Placement, b: &Placement| {
-        a.translation.distance(b.translation) <= 1e-9 && 1.0 - a.rotation.dot(b.rotation).abs() <= 1e-15
-    };
     let old: BTreeMap<OccurrenceIndex, Placement> = was.iter().map(|p| (p.row, p.at)).collect();
     now.iter().filter(|p| old.get(&p.row).is_none_or(|at| !still(at, &p.at))).map(|p| p.row).collect()
+}
+
+/// Whether two placements are one, but for rounding.
+fn still(a: &Placement, b: &Placement) -> bool {
+    a.translation.distance(b.translation) <= 1e-9 && 1.0 - a.rotation.dot(b.rotation).abs() <= 1e-15
 }

@@ -433,6 +433,27 @@ impl Solid {
         })
     }
 
+    /// Whether any triangle is on the way from `p` to `q`.
+    pub fn stops(&self, p: DVec3, q: DVec3) -> bool {
+        let mut stack: Vec<u32> = if self.nodes.is_empty() { Vec::new() } else { vec![0] };
+        while let Some(i) = stack.pop() {
+            let node = &self.nodes[i as usize];
+            if !node.bounds.hit_by(p, q) {
+                continue;
+            }
+            if node.count == 0 {
+                stack.extend([node.left, node.right]);
+            } else if self
+                .leaf(node)
+                .iter()
+                .any(|t| certified::crossing(p, q, &self.tris[*t as usize]) != Crossing::Miss)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     fn parity(&self, p: DVec3, q: DVec3) -> Option<bool> {
         let mut inside = false;
         let mut stack = vec![0u32];

@@ -31,7 +31,7 @@ use crate::annotation::{Anchor, Annotation, AnnotationKind, AnnotationState, Att
 use crate::entity::{EntityKind, EntityRef};
 use crate::ids::{AnnotationId, ViewId};
 use crate::library::Symbols;
-use crate::part::{Entity, Part, PartIndex, PartSource, Requirements, Resolution, round};
+use crate::part::{MOVED, Part, PartIndex, PartSource, Requirements, Resolution, UNMOVED, round};
 use crate::placed::{PlacedBodies, PlacedPart, Rigid, ViewCache, component_of};
 use crate::project::{self, Contexts, ViewContext, ViewTransform};
 use crate::sheet::{Scale, Table, TableKind};
@@ -41,8 +41,6 @@ use crate::{ContentHash, DocRef, Drawing, DrawingError, DrawingMeta};
 
 /// Stretches whose lengths differ by less than this fraction are as long as each other.
 const LEVEL_LENGTHS: f64 = 1e-3;
-/// How near a balloon's point is to a stretch it is on, in millimetres.
-const ON_EDGE: f64 = 1e-3;
 
 /// One row of a bill of materials.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -508,7 +506,7 @@ fn attach_point(
 
 /// Whether `p` is on `curve`.
 fn on_curve(curve: &Curve3, p: Vec3) -> bool {
-    project::parameter_near(curve, p, None).is_some_and(|t| curve.point_at(t).distance(p) <= ON_EDGE)
+    project::parameter_near(curve, p, None).is_some_and(|t| curve.point_at(t).distance(p) <= project::ON_EDGE)
 }
 
 /// Puts a balloon for every BOM row that no balloon on `view` points at, outside the
@@ -570,10 +568,6 @@ fn add_balloons(drawing: &mut Drawing, model: &AssemblyModel<'_>, view: ViewId) 
     Ok(())
 }
 
-/// How near an edge or face must be to where a note left it to be the same one, when
-/// nothing says where its part stood, in millimetres.
-const UNMOVED: f64 = 1e-3;
-
 /// Carries a dimension, or another note on edges and faces, along with its parts and reads
 /// it again. `was` is where the view had each part and `now` where it has them. A note
 /// whose edge or face cannot be found is marked and kept.
@@ -612,8 +606,10 @@ fn follow(
         if let Some((to, from)) = moved {
             let carry = |p| to.apply(from.unapply(p));
             anchor.entity.fingerprint.point = carry(anchor.entity.fingerprint.point);
-            if let Attach::Point { at } = &mut anchor.attach {
-                *at = carry(*at);
+            match &mut anchor.attach {
+                Attach::Point { at } => *at = carry(*at),
+                Attach::Beside { off, .. } => *off = to.rotate(from.unrotate(*off)),
+                _ => {}
             }
         }
         let named = model.parts.iter().find(|p| p.component == component);
@@ -621,28 +617,18 @@ fn follow(
         match project::resolve_in_view(index, ctx, &anchor.entity) {
             Resolution::Lost(_) => {
                 lost.push(i);
-                causes.push(format!("{name} no longer has the {what} this was on"));
+                // What its part gives no name is found only where and as it was.
+                causes.push(match anchor.entity.model {
+                    Some(_) => format!("{name} no longer has the {what} this was on"),
+                    None => format!("{name} {MOVED}"),
+                });
             }
             Resolution::Found(found) => {
-                let fresh = index.entity_ref(found).map(|e| e.fingerprint);
-                let (at, size) = (anchor.entity.fingerprint.point, anchor.entity.fingerprint.size);
-                let still = fresh.is_some_and(|f| f.point.distance(at) <= UNMOVED);
-                // What its part gives no name was found by place alone, which another edge
-                // can take: it is read only where and as it was.
-                let unnamed = anchor.entity.model.is_none();
-                let as_was = still && (!unnamed || fresh.is_some_and(|f| (f.size - size).abs() <= UNMOVED));
-                // A point picked along an edge or face stays where it was put: it is read
-                // only while its edge still passes through it, or its face has not moved.
-                let off = match (anchor.attach, found) {
-                    (Attach::Point { at }, Entity::Edge(edge)) => {
-                        !index.edge_curve(edge).is_some_and(|c| on_curve(c, at))
-                    }
-                    (Attach::Point { .. }, Entity::Face(_)) => !still,
-                    _ => false,
-                };
-                if off || ((marked || moved.is_none() || unnamed) && !as_was) {
+                let at = anchor.entity.fingerprint.point;
+                let still = index.entity_ref(found).is_some_and(|e| e.fingerprint.point.distance(at) <= UNMOVED);
+                if ((marked || moved.is_none()) && !still) || !crate::update::settle_place(anchor, found, index, ctx) {
                     lost.push(i);
-                    causes.push(format!("{name} has moved or changed since this was placed; place it again"));
+                    causes.push(format!("{name} {MOVED}"));
                 }
             }
         }

@@ -412,7 +412,7 @@ fn save_plate(path: &std::path::Path, w: f64, holes: [(f64, f64); 2]) {
     doc.save(path).unwrap();
 }
 
-/// A plate's width between its left and right edges, the same from a free point on the right
+/// A plate's width between its left and right edges, the same from a point along the right
 /// edge, the distance between its two like holes and the second hole's diameter, as the
 /// plate is resized, its holes pass each other and another part replaces it.
 #[test]
@@ -499,8 +499,8 @@ fn dimensions_stay_on_their_own_edges_when_the_part_changes() {
                 _ => None,
             })
             .collect();
-        // The point the second width was taken from is no longer on its edge: it is marked.
-        let expected = [(width, false), (40.0, true), (apart, false), (diameter, false)];
+        // The point the second width is taken from goes with its edge.
+        let expected = [(width, false), (width, false), (apart, false), (diameter, false)];
         assert_eq!(read, expected, "width {width}");
     }
 }
@@ -568,7 +568,7 @@ fn parts_of_an_assembly_hide_each_other_exactly() {
 fn costly_parts_keep_their_hidden_lines_in_an_assembly_view() {
     use soliddraft_drawing::placed::{PlacedBodies, PlacedPart, ViewCache};
     use soliddraft_drawing::{DrawingGeometry, Rigid};
-    use soliddraft_kernel_api::drawing::{CurveSource, StandardView, ViewSpec};
+    use soliddraft_kernel_api::drawing::{CurveSource, SectionSpec, StandardView, ViewSpec};
     use soliddraft_kernel_api::{
         BodyId, Extrude, Kernel, Loop, OpTag, PlacedSolid, Plane, Point2, Profile, Revolve, Segment, Vec3,
     };
@@ -616,6 +616,36 @@ fn costly_parts_keep_their_hidden_lines_in_an_assembly_view() {
     };
     check("Shaft", shaft, 90.0);
 
+    // Behind a section that cuts only a block beside it, the turned shaft is drawn by its own
+    // view, which sees it as exactly as the view of all the parts does.
+    let section =
+        k.create_body_from_profile(&tag("square"), &Profile::rectangle(Plane::XY, Point2::new(0.0, 0.0), 20.0, 20.0));
+    let block = k.extrude(&tag("block"), section.unwrap().body, &Extrude { distance: 20.0, direction: None }).unwrap();
+    let centre = Vec3::new(400.0, 200.0, 100.0);
+    let named = ViewCache::default();
+    let bodies = PlacedBodies::new(vec![
+        PlacedPart::from_kernel(&k, block.body, Rigid { translation: centre, ..Rigid::IDENTITY }, "2", "Block<1>"),
+        PlacedPart::from_kernel(
+            &k,
+            shaft,
+            Rigid { rotation: [h, 0.0, 0.0, h], translation: Vec3::new(0.0, 160.0, 0.0) },
+            "3",
+            "Shaft<1>",
+        ),
+    ]);
+    let bodies = bodies.unwrap().cached_in(named.clone());
+    let view = ViewSpec::standard(StandardView::Isometric);
+    let origin = centre + Vec3::new(0.0, 0.0, 10.0);
+    let cut = bodies.section_view(&SectionSpec { view, origin, along: None }).unwrap();
+    assert_eq!((cut.regions.len(), named.incomplete()), (1, Vec::new()));
+    let shaft_lines = cut.curves.curves.iter().filter(|c| {
+        let CurveSource::Edge(edge) = c.source else { return false };
+        bodies.edge_of(edge).is_some_and(|(part, _)| part == 1)
+    });
+    let (visible, hidden): (Vec<_>, Vec<_>) = shaft_lines.partition(|c| c.visible);
+    assert!(!visible.is_empty() && hidden.len() > 100, "{} visible, {} hidden", visible.len(), hidden.len());
+    assert!(visible.iter().chain(&hidden).all(|c| !c.approximate), "a turned part behind a section is exact");
+
     // The plate's face list alone is past what a rebuild may spend, so no drawing can
     // hold it: it is checked on the kernel's view of the placed solids.
     let mut face = Profile::rectangle(Plane::XY, Point2::new(0.0, 0.0), 155.0, 155.0);
@@ -631,7 +661,6 @@ fn costly_parts_keep_their_hidden_lines_in_an_assembly_view() {
     for copies in 1..=2 {
         let view = k.assembly_view(&placed[..copies], &ViewSpec::standard(StandardView::Isometric)).unwrap();
         for (copy, instance) in view.instances.into_iter().enumerate() {
-            assert!(!instance.incomplete, "plate x{copies}: copy {copy} is incomplete");
             let curves = instance.curves.expect("the view's own curves");
             assert!(curves.iter().all(|c| !c.uncertain), "plate x{copies}: copy {copy} has undecided lines");
             assert!(curves.iter().filter(|c| !c.visible).count() > 100, "plate x{copies}: copy {copy} see-through");

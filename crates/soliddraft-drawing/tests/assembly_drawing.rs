@@ -453,14 +453,19 @@ fn a_balloon_leader_lands_on_a_visible_stretch_of_its_edge() {
 }
 
 /// A part drawn by its own view, as every box here is, is named when that view left lines
-/// undecided: they are drawn as visible, so the part shows see-through.
+/// undecided. What they hide behind is then measured on meshes, so the part is not drawn
+/// see-through.
 #[test]
-fn a_part_whose_own_view_left_lines_undecided_is_named() {
+fn a_part_whose_own_view_left_lines_undecided_is_named_and_not_see_through() {
     let mut k = BoxKernel::new();
     k.undecided = true;
     let first = model(b"r1", vec![base(&k)]);
-    drawing_of(&first, "iso-a3", vec![StandardView::Isometric], None);
+    let drawing = drawing_of(&first, "iso-a3", vec![StandardView::Isometric], None);
     assert_eq!(first.views.incomplete(), ["Part<2>"]);
+    // Three edges of a box lie behind it.
+    let curves = &drawing.sheets[0].views[0].geometry.curves;
+    assert_eq!(curves.iter().filter(|c| !c.visible).count(), 3);
+    assert!(curves.iter().all(|c| !c.uncertain && c.accuracy == soliddraft_drawing::Accuracy::Approximate));
 }
 
 /// A box's edges along one axis are as long as each other. A balloon stays on whichever of

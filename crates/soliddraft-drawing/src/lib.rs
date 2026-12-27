@@ -59,7 +59,7 @@ pub use annotation::{
 };
 pub use command::{Command, UndoStack, apply, apply_with, next_letter};
 pub use entity::{EntityKind, EntityRef, Fingerprint, ModelEntity};
-pub use geometry::{DrawingGeometry, KernelBody};
+pub use geometry::{DrawingGeometry, KernelBody, NamedBody};
 pub use ids::{AnnotationId, SHEET, TemplateId, ViewId};
 pub use layout::{MadeDrawing, NewDrawing, default_views, make_drawing};
 pub use model_items::{ImportReport, ModelDimension, ModelMeasure};

@@ -376,3 +376,180 @@ fn bracket_drawing_exports_and_follows_the_part() {
     assert_eq!(after.sheets[0].annotations.len(), drawing.sheets[0].annotations.len() - 1);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A plate with two like holes and one rounded corner, as a recipe.
+fn strip(width: f64, first: f64, second: f64, round: f64) -> Value {
+    let base = serde_json::json!({ "base": "XY", "origin": [0, 0, -1] });
+    let hole = |name: &str, x: f64, target: &str| {
+        let (sketch, tool) = (format!("{name}_sketch"), format!("{name}_tool"));
+        [
+            serde_json::json!({ "id": sketch, "op": "profile", "plane": base,
+                "circle": { "center": [x, 20], "radius": 4 } }),
+            serde_json::json!({ "id": tool, "op": "extrude", "profile": sketch, "distance": 12 }),
+            serde_json::json!({ "id": name, "op": "boolean", "kind": "subtract", "target": target, "tool": tool }),
+        ]
+    };
+    let mut steps = vec![
+        serde_json::json!({ "id": "sketch", "op": "profile", "plane": "XY",
+            "rectangle": { "center": [width / 2.0, 20], "width": width, "height": 40 } }),
+        serde_json::json!({ "id": "plate", "op": "extrude", "profile": "sketch", "distance": 10 }),
+    ];
+    steps.extend(hole("one", first, "plate"));
+    steps.extend(hole("two", second, "one"));
+    steps.push(serde_json::json!({ "id": "round", "op": "fillet", "body": "two",
+        "edges": { "nearest": [width, 40, 5] }, "radius": round }));
+    serde_json::json!({ "format": "soliddraft-recipe/1", "name": "strip", "steps": steps, "result": "round" })
+}
+
+/// A recipe's plate gets longer, its two like holes pass each other and its corner gets a
+/// larger round. The distance between the holes is still from the one to the other; a note a
+/// quarter along an edge, one a third along the round and one beside an edge keep their
+/// places on them. No note says where on the sheet it was: each is found by what the recipe's
+/// steps made.
+#[test]
+fn notes_on_a_recipes_drawing_keep_their_places_on_its_edges() {
+    use soliddraft_drawing::{AnnotationKind, Attach, ViewId};
+    use soliddraft_kernel_api::Vec3;
+
+    let dir = std::env::temp_dir().join(format!("soliddraft-draw-places-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let recipe = dir.join("strip.json");
+    // A third of the way round a corner of radius `r`, on the top face.
+    let on_round = |width: f64, r: f64| {
+        let (sin, cos) = 30.0_f64.to_radians().sin_cos();
+        Vec3::new(width - r + r * cos, 40.0 - r + r * sin, 10.0)
+    };
+    std::fs::write(&recipe, strip(100.0, 20.0, 70.0, 6.0).to_string()).unwrap();
+    let at = on_round(100.0, 6.0);
+    let finish = format!("top:{},{},10:Ra 1.6", at.x, at.y);
+    soliddraft(
+        &dir,
+        &[
+            "draw",
+            "strip.json",
+            "--views",
+            "top",
+            "--dims",
+            "none",
+            "--out",
+            "strip.dwdrw",
+            "--chain",
+            "top:h:20,20,10;70,20,10",
+            "--datum",
+            "top:25,0,10:A",
+            "--finish",
+            &finish,
+            "--revision-symbol",
+            "top:50,3,10:B",
+        ],
+    );
+    let path = dir.join("strip.dwdrw");
+    let placed = |drawing: &Drawing, want: [Vec3; 3]| {
+        let sheet = &drawing.sheets[0];
+        let xf = drawing.view(ViewId(1)).unwrap().geometry.transform.unwrap();
+        let find = |wanted: fn(&AnnotationKind) -> bool| sheet.annotations.iter().find(|a| wanted(&a.body)).unwrap();
+        let notes = [
+            find(|b| matches!(b, AnnotationKind::Datum { .. })),
+            find(|b| matches!(b, AnnotationKind::SurfaceFinish { .. })),
+            find(|b| matches!(b, AnnotationKind::RevisionSymbol { .. })),
+        ];
+        for (note, want) in notes.iter().zip(want) {
+            assert_eq!(note.state, AnnotationState::Ok);
+            let (got, want) = (note.anchors[0].cached, xf.point(want));
+            assert!((got.u - want.u).hypot(got.v - want.v) < 1e-3, "{:?}: {got:?}, not {want:?}", note.body);
+        }
+        let set = find(|b| matches!(b, AnnotationKind::DimensionSet(_)));
+        let AnnotationKind::DimensionSet(values) = &set.body else { unreachable!() };
+        assert!(!matches!(set.state, AnnotationState::Dangling { .. }), "{:?}", set.state);
+        (values.values.clone(), notes.map(|note| note.anchors[0].attach))
+    };
+    let (drawing, meta) = file::read(&path).unwrap();
+    assert_eq!(meta.format, file::PLACES_FORMAT);
+    let (apart, places) = placed(&drawing, [Vec3::new(25.0, 0.0, 10.0), at, Vec3::new(50.0, 3.0, 10.0)]);
+    assert_eq!(apart, [50.0]);
+    assert!(matches!(places, [Attach::EdgeParameter { .. }, Attach::EdgeParameter { .. }, Attach::Beside { .. }]));
+
+    std::fs::write(&recipe, strip(160.0, 90.0, 70.0, 9.0).to_string()).unwrap();
+    soliddraft(&dir, &["draw", "--update", "strip.dwdrw"]);
+    let (drawing, _) = file::read(&path).unwrap();
+    let want = [Vec3::new(40.0, 0.0, 10.0), on_round(160.0, 9.0), Vec3::new(80.0, 3.0, 10.0)];
+    let (apart, _) = placed(&drawing, want);
+    assert_eq!(apart, [20.0]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A leader on the outline of a round part has no edge to be on. It stays on that side of the
+/// round face, as far up it, when the part gets wider and taller.
+#[test]
+fn a_leader_on_a_round_outline_keeps_its_place_on_the_face() {
+    use soliddraft_drawing::measure::retained_leader;
+    use soliddraft_drawing::{
+        Annotation, AnnotationKind, Attach, ContentHash, CurveKind, DocKind, DocRef, DocumentId, HiddenLines,
+        NamedBody, NewDrawing, Part, PartIndex, Template, ViewId, make_drawing, update_from_model,
+    };
+    use soliddraft_kernel_api::Vec3;
+    use soliddraft_kernel_api::drawing::StandardView;
+    use soliddraft_kernel_catallax::CatallaxKernel;
+
+    let kernel = CatallaxKernel::new();
+    let pin = |radius: f64, height: f64| {
+        let recipe = serde_json::json!({ "format": "soliddraft-recipe/1", "name": "pin", "steps": [
+            { "id": "sketch", "op": "profile", "plane": "XY", "circle": { "center": [0, 0], "radius": radius } },
+            { "id": "pin", "op": "extrude", "profile": "sketch", "distance": height },
+        ], "result": "pin" });
+        let recipe = soliddraft_recipe::parse(&recipe.to_string()).unwrap();
+        let (_, body, names) = soliddraft_recipe::build_named(&kernel, &recipe).unwrap();
+        Part {
+            geometry: Box::new(NamedBody { body: soliddraft_drawing::KernelBody::new(&kernel, body), names }),
+            digest: ContentHash::of_bytes(format!("{radius} {height}").as_bytes()),
+            dimensions: Vec::new(),
+            namer: None,
+            preview: false,
+            source: Default::default(),
+            requirements: Default::default(),
+        }
+    };
+    let part = pin(10.0, 40.0);
+    let new = NewDrawing {
+        views: vec![StandardView::Front],
+        template: Template::by_id("iso-a3").unwrap(),
+        model: DocRef::new(DocumentId::new(), DocKind::Part, "pin.json", ContentHash::of_bytes(b"")),
+        meta: Default::default(),
+        hidden: HiddenLines::Removed,
+        model_items: false,
+        centre_marks: false,
+        requirements: false,
+        scale: None,
+    };
+    let mut drawing = make_drawing(&part, &new).unwrap().drawing;
+    let index = PartIndex::build(&part).unwrap();
+    let view = drawing.view(ViewId(1)).unwrap();
+    let xf = view.geometry.transform.unwrap();
+    // The right outline, seen from the front.
+    let at = xf.point(Vec3::new(10.0, 0.0, 30.0));
+    let outline = view.geometry.curves.iter().find(|c| {
+        let mut points = c.path.elements().iter().filter_map(|e| e.end_point());
+        c.kind == CurveKind::Silhouette && points.all(|p| (p.x - at.u).abs() < 1e-6)
+    });
+    let anchor = retained_leader(outline.expect("an outline"), &xf, Some(&index), at).unwrap();
+    assert!(matches!(anchor.attach, Attach::OnFace { .. }), "{anchor:?}");
+    let id = drawing.next_annotation_id();
+    let annotation = Annotation {
+        id,
+        view: ViewId(1),
+        body: AnnotationKind::Note { text: "Grind".into(), leader: Vec::new() },
+        anchors: vec![anchor],
+        placement: Point2::new(30.0, 30.0),
+        style: Default::default(),
+        state: AnnotationState::Ok,
+        source: None,
+    };
+    apply(&mut drawing, &soliddraft_drawing::Command::AddAnnotation { annotation }).unwrap();
+    update_from_model(&mut drawing, &pin(16.0, 60.0)).unwrap();
+    let note = drawing.annotation(id).unwrap();
+    assert_eq!(note.state, AnnotationState::Ok);
+    let xf = drawing.view(ViewId(1)).unwrap().geometry.transform.unwrap();
+    let (got, want) = (note.anchors[0].cached, xf.point(Vec3::new(16.0, 0.0, 45.0)));
+    assert!((got.u - want.u).hypot(got.v - want.v) < 1e-3, "{got:?}, not {want:?}");
+}

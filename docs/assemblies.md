@@ -523,11 +523,14 @@ assembly is one Catallax view of all the placed solids (`assembly_view`), so par
 each other by the same rules a part hides itself, and each part's own view is worked out
 once however often it is placed (`crates/soliddraft-drawing/src/placed.rs`). The views of a
 new drawing or a rebuild are worked out side by side, one thread each. Hidden lines
-are dashed or left out by the view's setting. A line that could not be decided is drawn
-and labelled approximate. A part whose lines could not all be worked out is named in the
-status line, and `asm drawing` prints it (`incomplete` with `--json`). Each placed part is
-allowed the work its own part view gets; a part the view still runs short for is drawn by
-its own view and named the same way, as is any part whose own view left lines undecided.
+are dashed or left out by the view's setting. Each placed part is allowed the work its own
+part view gets; a part the view still runs short for is drawn by its own view, as is one
+behind a section that does not cut it. That view looks along the direction the part's turn
+gives, which is exact for every turn that takes an axis onto an axis, so a turned part costs
+no more than one that is not. Where the kernel leaves a line undecided, what hides it is
+measured on meshes and the line is labelled approximate, so no part is drawn see-through. A
+part whose own view left lines undecided is named in the status line, and `asm drawing`
+prints it (`incomplete` with `--json`).
 
 A part of several bodies is drawn body by body at the part's one path and place, so its bodies hide
 each other, and it has one row in the bill of materials and one balloon. A surface beside its
@@ -575,9 +578,10 @@ updates keeps its line work, its balloons and its notes.
 Dimensions, and other notes on edges and faces, move with their parts on Rebuild and are
 read again; a dimension whose value changed is marked as changed. An edge or face is found
 by its part's own name for it, as on a part drawing, so a note stays on it while the part
-changes size. One whose edge or face is gone, or whose part is no longer in the assembly,
-is kept and marked. So is one taken from a free point that its edge no longer passes
-through, and one on an edge or face with no such name that is not where and as it was.
+changes size. A point along an edge, beside one or on a face
+[keeps its place there](documents.md#notes-on-edges-and-faces). One whose edge or face is
+gone, or whose part is no longer in the assembly, is kept and marked. So is one on an edge or
+face with no such name that is not where and as it was.
 Each view records where it shows each part (`placed`). A drawing saved before views did
 keeps only the notes whose edges have not moved, and marks the others to be placed again.
 

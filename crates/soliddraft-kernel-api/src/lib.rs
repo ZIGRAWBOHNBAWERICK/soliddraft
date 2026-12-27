@@ -59,6 +59,7 @@ mod ids;
 mod iges;
 mod import;
 mod interrupt;
+mod made;
 mod profile;
 pub mod scan;
 mod scene_solid;
@@ -85,6 +86,7 @@ pub use import::{
     question_index,
 };
 pub use interrupt::{Interrupt, Registration, Stopper};
+pub use made::{MadeEdge, MadeFace, MadeNames};
 pub use profile::{BezierControls, Loop, PROFILE_JOIN_TOLERANCE, Profile, ProfileError, Segment};
 pub use scene_solid::{
     BrepSolid, BrepValues, FittedFaces, MeshSolid, ReplacedTriangles, SceneBrep, SceneMesh, SolidSource, StayedFlat,

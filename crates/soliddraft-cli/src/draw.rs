@@ -1353,12 +1353,16 @@ fn build<'k>(
     path: &Path,
     revision: ContentHash,
 ) -> Result<(Part<'k>, soliddraft_kernel_api::BodyId, String), String> {
-    let (report, body) = soliddraft_recipe::build(kernel, recipe).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (report, body, names) =
+        soliddraft_recipe::build_named(kernel, recipe).map_err(|e| format!("{}: {e}", path.display()))?;
     let backend = format!("{} {}", report.backend.name, report.backend.version);
     // The CLI only writes files, so its views come from the certified mesh.
     let dimensions = feature_dimensions(recipe);
     let part = Part {
-        geometry: Box::new(soliddraft_drawing::KernelBody::new(kernel, body)),
+        geometry: Box::new(soliddraft_drawing::NamedBody {
+            body: soliddraft_drawing::KernelBody::new(kernel, body),
+            names,
+        }),
         digest: revision,
         dimensions,
         namer: None,

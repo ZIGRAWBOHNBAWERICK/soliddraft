@@ -2,18 +2,20 @@
 //! name its line. The engine's own stack traces place only calls and throws, so a program
 //! stopped in a loop, or a process or worker ended from outside, would name the wrong line.
 //!
-//! A record goes before each statement, before each test and update of a loop, and into the
-//! concise body of an arrow function. After a call of the program's own code returns, the
-//! record goes back to the statement that called. Records add no lines to what the engine's
-//! traces map back to.
+//! A record goes before each statement. The test and update of a loop and the concise body of
+//! an arrow function get one too when they call something; without a call they are part of the
+//! statement or loop already recorded, and a record would only slow the loop. After a call of
+//! the program's own code returns, the record goes back to the statement that called. Records
+//! add no lines to what the engine's traces map back to.
 
 use oxc_allocator::{Allocator, ArenaVec};
+use oxc_ast::AstKind;
 use oxc_ast::ast::{
     Argument, ArrowFunctionBody, ArrowFunctionExpression, ChainElement, DoWhileStatement, Expression, ForInStatement,
     ForOfStatement, ForStatement, IfStatement, MemberExpression, Program, Statement, WhileStatement, WithStatement,
 };
 use oxc_ast::builder::AstBuilder;
-use oxc_ast_visit::{VisitMut, walk_mut};
+use oxc_ast_visit::{Visit, VisitMut, walk_mut};
 use oxc_span::{GetSpan, SPAN, Span};
 
 /// `__sd_at(line)`: the program is in the statement on `line`.
@@ -22,6 +24,23 @@ pub(crate) const AT: &str = "__sd_at";
 pub(crate) const TOP: &str = "__sd_top";
 /// `__sd_back(value, line)`: back in the statement on `line`, with `value`.
 pub(crate) const BACK: &str = "__sd_back";
+
+/// Whether an expression runs code that is not written in it.
+struct Calls(bool);
+
+impl<'a> Visit<'a> for Calls {
+    fn enter_node(&mut self, kind: AstKind<'a>) {
+        self.0 |= matches!(
+            kind,
+            AstKind::CallExpression(_)
+                | AstKind::NewExpression(_)
+                | AstKind::TaggedTemplateExpression(_)
+                | AstKind::AwaitExpression(_)
+                | AstKind::YieldExpression(_)
+                | AstKind::SpreadElement(_)
+        );
+    }
+}
 
 /// Adds the records to a program whose types are gone.
 pub(crate) struct Steps<'a> {
@@ -68,10 +87,12 @@ impl<'a> Steps<'a> {
         std::mem::replace(expression, Expression::new_void_0(SPAN, &self.builder))
     }
 
-    /// `(__sd_at(line), expression)`, with the line it is written on.
+    /// `(__sd_at(line), expression)`, with the line it is written on, when it calls something.
     fn marked(&mut self, expression: &mut Expression<'a>) {
         let span = expression.span();
-        if span.is_empty() {
+        let mut calls = Calls(false);
+        calls.visit_expression(expression);
+        if span.is_empty() || !calls.0 {
             return self.visit_expression(expression);
         }
         let line = self.line_of(span);
@@ -117,13 +138,6 @@ impl<'a> Steps<'a> {
         let mut list = ArenaVec::new_in(&self.allocator);
         list.push(one);
         *body = Statement::new_block_statement(span, list, &self.builder);
-    }
-
-    /// Records, at the start of each turn, a loop that has no test to record it.
-    fn each_turn(&mut self, body: &mut Statement<'a>, line: u32) {
-        if let Statement::BlockStatement(block) = body {
-            block.body.insert(0, self.mark(AT, line));
-        }
     }
 
     /// Whether, once it is done, the record may be somewhere in the program's own code.
@@ -236,15 +250,12 @@ impl<'a> VisitMut<'a> for Steps<'a> {
     }
 
     fn visit_do_while_statement(&mut self, it: &mut DoWhileStatement<'a>) {
-        let line = self.line;
         self.block(&mut it.body);
         self.visit_statement(&mut it.body);
-        self.each_turn(&mut it.body, line);
         self.marked(&mut it.test);
     }
 
     fn visit_for_statement(&mut self, it: &mut ForStatement<'a>) {
-        let line = self.line;
         self.block(&mut it.body);
         if let Some(init) = &mut it.init {
             self.visit_for_statement_init(init);
@@ -256,23 +267,16 @@ impl<'a> VisitMut<'a> for Steps<'a> {
             self.marked(test);
         }
         self.visit_statement(&mut it.body);
-        if it.test.is_none() {
-            self.each_turn(&mut it.body, line);
-        }
     }
 
     fn visit_for_in_statement(&mut self, it: &mut ForInStatement<'a>) {
-        let line = self.line;
         self.block(&mut it.body);
         walk_mut::walk_for_in_statement(self, it);
-        self.each_turn(&mut it.body, line);
     }
 
     fn visit_for_of_statement(&mut self, it: &mut ForOfStatement<'a>) {
-        let line = self.line;
         self.block(&mut it.body);
         walk_mut::walk_for_of_statement(self, it);
-        self.each_turn(&mut it.body, line);
     }
 
     fn visit_with_statement(&mut self, it: &mut WithStatement<'a>) {

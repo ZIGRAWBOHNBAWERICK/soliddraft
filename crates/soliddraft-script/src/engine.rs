@@ -172,17 +172,20 @@ impl Clock {
         }
     }
 
-    /// Whether to stop. The line a program past its time is told is where the time went: its
-    /// statement when that one step took half the time or more, and otherwise the loop it
-    /// is going round.
-    fn over(&self) -> bool {
-        let own = self.own();
+    /// Whether to stop, `own` being the program's time. The line a program past its time is
+    /// told is where the time went: its statement when that one step took half the time or
+    /// more, and otherwise the loop it is going round.
+    fn over_at(&self, own: Duration) -> bool {
         if self.stopped.get().is_none() && own > self.limits.time {
             let one_step = own.saturating_sub(self.step.get().1) >= self.limits.time / 2;
             let turning = |line| self.program.loop_round(line).filter(|_| !one_step);
             self.stop(TIME, self.line().map(|line| turning(line).unwrap_or(line)));
         }
         self.stopped.get().is_some()
+    }
+
+    fn over(&self) -> bool {
+        self.over_at(self.own())
     }
 
     fn failure(&self) -> Option<Failure> {
@@ -511,10 +514,11 @@ fn prepare<'js, H: Host + 'static>(
         let (calls, clock) = (calls.clone(), clock.clone());
         Function::new(ctx.clone(), move |ctx: Ctx<'_>, line: u32| {
             // Before the program moves on, so a stop names the step the time went in.
-            if clock.over() {
+            let own = clock.own();
+            if clock.over_at(own) {
                 return Err(Exception::throw_message(&ctx, "The script was stopped."));
             }
-            let (was, _) = clock.step.replace((line, clock.own()));
+            let (was, _) = clock.step.replace((line, own));
             if top {
                 clock.top.set(line);
             }

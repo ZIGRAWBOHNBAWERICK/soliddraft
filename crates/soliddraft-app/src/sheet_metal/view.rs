@@ -102,7 +102,7 @@ fn paint(painter: &egui::Painter, rect: Rect, pattern: &FlatPattern) {
     let [across, up] = pattern.size;
     let size = |v: f64| format!("{} mm", soliddraft_model::sketch::fmt_value((v * 1000.0).round() / 1000.0));
     // The height is written beside the pattern, so the left margin is as wide as it is.
-    let height = painter.layout_no_wrap(size(up), theme::font(11.0), theme::muted()).size().x;
+    let height = painter.layout_no_wrap(size(up), theme::font(theme::text::SMALL), theme::muted()).size().x;
     let left = (height + 16.0).max(36.0);
     let inner = Rect::from_min_max(rect.min + vec2(left, 36.0), rect.max - vec2(36.0, 36.0));
     let scale = (f64::from(inner.width()) / across).min(f64::from(inner.height()) / up);

@@ -465,23 +465,28 @@ fn the_edge_in_front_is_measured_wherever_its_line_is_clicked() {
     window::settle(&mut h);
     h.state_mut().state.run_command(soliddraft_app::commands::get("drawing_measure").unwrap());
     h.run_steps(4);
-    let top = {
+    let view = |h: &App<'_>, name: &str| {
         let s = h.state().state.drawing.session.as_ref().unwrap();
         let named = |v: &&soliddraft_drawing::View| {
-            soliddraft_drawing::project::view_label_in(&s.doc.drawing, s.sheet(), v) == "Top view"
+            soliddraft_drawing::project::view_label_in(&s.doc.drawing, s.sheet(), v) == name
         };
-        s.sheet().views.iter().find(named).unwrap().id
+        s.sheet().views.iter().find(named).unwrap_or_else(|| panic!("no {name}")).id
     };
-    let click_at = |h: &mut App<'_>, p: [f64; 3]| {
-        let at = h.state().state.drawing.session.as_ref().unwrap().screen_of_model(top, p.into()).unwrap();
+    let click_in = |h: &mut App<'_>, name: &str, p: [f64; 3]| {
+        let view = view(h, name);
+        let at = h.state().state.drawing.session.as_ref().unwrap().screen_of_model(view, p.into()).unwrap();
         click(h, at);
+    };
+    let click_at = |h: &mut App<'_>, p: [f64; 3]| click_in(h, "Top view", p);
+    let escape = |h: &mut App<'_>| {
+        h.key_press(Key::Escape);
+        h.run_steps(3);
     };
     for y in [bbox.min.y, bbox.max.y] {
         for x in [5.0, 22.0, 30.0, 52.0] {
             click_at(&mut h, [x, y, 20.0]);
             assert_eq!(answer(&h), "Length: 60 mm", "at {x}, {y}");
-            h.key_press(Key::Escape);
-            h.run_steps(3);
+            escape(&mut h);
         }
     }
     window::snapshot(&mut h, "answers-tee");
@@ -489,6 +494,34 @@ fn the_edge_in_front_is_measured_wherever_its_line_is_clicked() {
     click_at(&mut h, [5.0, bbox.min.y, 20.0]);
     click_at(&mut h, [30.0, bbox.max.y, 20.0]);
     assert_eq!(answer(&h), "Distance: 12 mm\nAngle: 0°");
+    escape(&mut h);
+
+    // Magnified, the same line is still the bar's, and the card says the detail shows a part.
+    let centre = [5.0, bbox.min.y, 20.0];
+    let st = &mut h.state_mut().state;
+    tool(st, "drawing_detail", json!({ "view": "Top view", "center": centre, "radius": 4, "factor": 2 }));
+    // Cut through the bar, the outline of the cut lies over the same undersides and foot.
+    let through = [30.0, (bbox.min.y + bbox.max.y) / 2.0, 15.0];
+    let cut = json!({ "view": "Front view", "through": through, "direction": "horizontal", "flip": false });
+    tool(st, "drawing_section", cut);
+    window::settle(&mut h);
+    let labels = {
+        let s = h.state().state.drawing.session.as_ref().unwrap();
+        let views =
+            s.sheet().views.iter().map(|v| soliddraft_drawing::project::view_label_in(&s.doc.drawing, s.sheet(), v));
+        views.collect::<Vec<_>>()
+    };
+    let named = |what: &str| labels.iter().find(|label| label.starts_with(what)).expect("the new view").clone();
+    click_in(&mut h, &named("Detail"), [6.0, bbox.min.y, 20.0]);
+    assert_eq!(answer(&h), "Length: 60 mm\nThe whole edge. The view shows part of it");
+    window::snapshot(&mut h, "answers-tee-detail");
+    escape(&mut h);
+    for x in [5.0, 30.0] {
+        click_in(&mut h, &named("Section"), [x, bbox.min.y, 15.0]);
+        assert!(answer(&h).starts_with("Length in this view: 60 mm"), "at {x}: {}", answer(&h));
+        escape(&mut h);
+    }
+    window::snapshot(&mut h, "answers-tee-section");
 }
 
 /// What an answer says after `label`: the number, and by how much it may be off.

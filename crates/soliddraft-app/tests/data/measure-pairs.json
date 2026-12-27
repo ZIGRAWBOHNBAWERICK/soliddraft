@@ -864,19 +864,19 @@
    "centre": null
   },
   {
-   "name": "right view slanted back, front view slanted left",
+   "name": "left view slanted back, front view slanted right",
    "views": [
-    "Right view",
+    "Left view",
     "Front view"
    ],
    "clicks": [
     [
-     11.84245948869755,
+     -11.84245948869755,
      7.84245948869755,
      4.32
     ],
     [
-     -11.84245948869755,
+     11.84245948869755,
      -7.84245948869755,
      4.32
     ]

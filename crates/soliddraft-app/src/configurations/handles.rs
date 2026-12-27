@@ -51,7 +51,14 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState) {
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
         let width = if resp.hovered() || resp.dragged() { 3.5 } else { 2.0 };
         painter.arrow(at, along, Stroke::new(width, colour));
-        let from = ui.input(|i| i.pointer.press_origin());
+        // The pointer's own record of the press is gone on the frame it lets go.
+        let held = resp.id.with("pressed");
+        if resp.drag_started()
+            && let Some(from) = ui.input(|i| i.pointer.press_origin())
+        {
+            ui.data_mut(|d| d.insert_temp(held, from));
+        }
+        let from = ui.data(|d| d.get_temp::<egui::Pos2>(held));
         let to = resp.interact_pointer_pos();
         if let Some((from, to)) = from.zip(to).filter(|_| resp.dragged() || resp.drag_stopped()) {
             // Along the arrow on the screen, turned into millimetres along the axis, to the half.

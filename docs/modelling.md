@@ -71,10 +71,8 @@ An extrusion or cut has these choices besides its end and depth:
   to face and Direction 2 work from it. A curved face starts each line of the profile
   where it first crosses the face along the first direction, and the end is the face
   moved the depth along that direction. This works on the round face of a rod made from
-  one circle, on a revolved dome or cone, and on spline faces. On the wall of a spline
-  extrusion a profile of straight lines can also join the part or cut it along that
-  face; on other spline faces use Merge result off. Starting a round profile on a
-  spline face is coming soon. Flip turns
+  one circle, on a revolved dome or cone, and on spline faces with Merge result off:
+  joining the new solid along the spline face is refused with the reason. Flip turns
   the direction, so the crossing may change. Blind, Through all and Direction 2 work from
   a curved face. A face or vertex of another body works as a start when Merge result is
   off.
@@ -87,10 +85,8 @@ An extrusion or cut has these choices besides its end and depth:
   as the wall of a spline extrusion or the side of a loft. The face may lie on another
   body, so a new body with Merge result off can grow up to a face of the part. A profile
   that reaches past the face is refused with the reason, as are a ring (torus) face and the
-  tip of a cone. With a profile of straight lines the new solid can join the
-  part, or cut it, along the wall of a spline extrusion. With a round profile, or along
-  another spline face, joining and cutting are refused with the reason; with Merge result
-  off the new solid is a body of its own.
+  tip of a cone. Joining the new solid to the part along a spline face, or cutting along
+  one, is refused with the reason; with Merge result off the new solid is a body of its own.
 - Flip direction turns the first direction round. An offset start turns with it.
 - Merge result joins an extrusion or revolve to the body it grows from. Off makes it the
   first feature of a new body. Turning it on again moves it back into the body of the

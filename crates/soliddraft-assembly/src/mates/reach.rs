@@ -113,13 +113,16 @@ struct Placed {
 /// The parts' display meshes as solids in their own frames, each made once: making one takes far
 /// longer than asking it.
 #[derive(Clone, Default)]
-pub(crate) struct Solids(Arc<Mutex<HashMap<usize, (SharedMesh, Arc<Solid>)>>>);
+pub(crate) struct Solids(Arc<Mutex<Ready>>);
+
+/// Each mesh and its solid, by the mesh's address.
+type Ready = HashMap<usize, (SharedMesh, Arc<Solid>)>;
 
 impl Solids {
     fn of(&self, mesh: &SharedMesh) -> Arc<Solid> {
         // The mesh is kept with its solid, so its address stays its own.
         let key = Arc::as_ptr(mesh) as usize;
-        let known = |all: &HashMap<usize, (SharedMesh, Arc<Solid>)>| all.get(&key).map(|(_, solid)| solid.clone());
+        let known = |all: &Ready| all.get(&key).map(|(_, solid)| solid.clone());
         if let Some(solid) = known(&self.0.lock().expect("the solids")) {
             return solid;
         }

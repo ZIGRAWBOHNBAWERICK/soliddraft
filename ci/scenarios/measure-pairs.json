@@ -3495,7 +3495,7 @@
         },
         {
           "pointer": "/summary/values/1/tracked/reason",
-          "contains": "measure.unresolved-reference"
+          "contains": "no edge is left between"
         },
         {
           "pointer": "/summary/values/1/tracked/sources",

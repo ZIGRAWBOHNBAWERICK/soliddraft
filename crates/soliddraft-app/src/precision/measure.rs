@@ -113,7 +113,7 @@ impl Size {
     /// This many of them.
     pub fn times(self, count: usize) -> Size {
         let n = count as f64;
-        Size { volume: self.volume * n, area: self.area * n, ..self }
+        Size { volume: self.volume * n, area: self.area * n }
     }
 }
 

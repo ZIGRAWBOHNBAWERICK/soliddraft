@@ -367,7 +367,9 @@ fn known(message: &str) -> Option<String> {
          a body of its own. For a cut, pick another face."
     } else if says(&["direct_face failed"]) {
         direct_face(message)
-    } else if says(&["kernel unavailable"]) {
+    } else if says(&["kernel unavailable"]) && !shows_code(message) {
+        // A refusal can come as "unavailable" too, such as a used-up work allowance. Its
+        // own code then says what happened.
         "SolidDraft can no longer build shapes, so save your work and start it again."
     } else if says(&["(SD-DISPLAY-"]) {
         "The curved faces of this shape could not be displayed within 0.01 mm, so try a simpler shape."

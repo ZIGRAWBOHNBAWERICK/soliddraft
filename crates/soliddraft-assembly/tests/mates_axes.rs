@@ -686,6 +686,65 @@ fn every_mate_edit_keeps_parts_where_they_can_be_taken_hold_of() {
     assert_eq!((r.doc.reach().stuck.clone(), r.doc.reach().cleared.len()), (vec![b.into()], 0));
 }
 
+/// An overlap is found by the space two parts share, wherever that is on them, and one that was there
+/// hides no new one. Found out beside the window it comes to the same, in the same undo step.
+#[test]
+fn a_new_overlap_is_found_wherever_it_is() {
+    // A small part stands in B already, and stays in it.
+    for (name, plate, pin) in [("pin", 6.0, true), ("post", 30.0, false), ("wide-post", 200.0, false)] {
+        for beside in [false, true] {
+            let mut r = rig(
+                &format!("overlap-{name}-{beside}"),
+                |path| if pin { new_block_with_bore(path) } else { new_block(path, 20.0, 20.0, 50.0) },
+                |path| new_block(path, plate, plate, 4.0),
+            );
+            let b = r.b;
+            r.doc.move_to(&[(b.into(), Placement::translation(DVec3::new(-10.0, 0.0, 60.0)))]).unwrap();
+            if pin {
+                let file = r.dir.join("pin.dwprt");
+                new_block(&file, 2.0, 2.0, 2.0);
+                let at = Placement::translation(DVec3::new(-10.0, 0.0, 61.0));
+                r.doc.insert(reference(&r.root, &file), at).unwrap();
+                r.doc.finish_loading();
+            }
+            r.doc.set_reach_beside(beside);
+            let settle = |doc: &mut AssemblyDocument| {
+                assert_eq!(doc.reach_pending(), beside);
+                while doc.reach_pending() {
+                    doc.poll_reach();
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            };
+            let (top, under) = (picked(r.a, r.pa.plane([0.0, 0.0, 1.0])), picked(b, r.pb.plane([0.0, 0.0, -1.0])));
+            let (start, steps) = (r.placement(b), r.doc.undo_depth());
+            let row = r.doc.table().find(&b.into()).unwrap();
+            r.doc.preview(|d| d.mate_distance("H", &top, &under, "-2 mm", Alignment::Opposed, false)).unwrap();
+            settle(&mut r.doc);
+            let shown = r.doc.table().world(row);
+            assert_eq!((r.doc.reach().cleared.as_slice(), r.placement(b)), (&[b.into()][..], start), "{name}");
+            let [x, y] = if pin { [23.0, 18.0] } else { [(plate + 20.0) / 2.0; 2] };
+            let at = shown.translation;
+            assert!(at.x.abs() >= x - 1e-6 || at.y.abs() >= y - 1e-6, "{name}: {at}");
+            r.doc.accept_preview().unwrap();
+            assert_eq!((r.placement(b), r.doc.undo_depth()), (shown, steps + 1));
+
+            // A change to a mate that is there is one step too, with what it moves clear.
+            assert!(r.doc.undo());
+            r.doc.mate_distance("H", &top, &under, "1 mm", Alignment::Opposed, false).unwrap();
+            let (before, steps) = (r.placement(b), r.doc.undo_depth());
+            r.doc.in_window(|d| d.edit_mates(&[("H".into(), MateEdit::Distance("-2 mm".into()))])).unwrap();
+            settle(&mut r.doc);
+            let after = r.placement(b);
+            assert_eq!((r.doc.reach().cleared.as_slice(), r.doc.undo_depth()), (&[b.into()][..], steps + 1), "{name}");
+            assert!(after.translation.x != before.translation.x || after.translation.y != before.translation.y);
+            assert!(r.doc.undo());
+            assert_eq!(r.placement(b), before);
+            assert!(r.doc.redo());
+            assert_eq!(r.placement(b), after);
+        }
+    }
+}
+
 /// Parts that slide along with one go as one with it: they are not in its way, and they are clear
 /// too in the end. What was in another part already, and still is, hides nothing new.
 #[test]
@@ -947,4 +1006,12 @@ fn a_cone_lies_on_a_flat_face_along_its_wall() {
     }
     let refused = r.doc.mate_coincident("C", &wall, &top, Alignment::Aligned, false).unwrap_err();
     assert!(refused.message.contains("Tangent"), "{refused}");
+    // Only a mate that reads the cone's slope keeps it: an older version reads the others.
+    let bore = r.bore();
+    let kept = |doc: &AssemblyDocument| serde_json::to_string(&doc.assembly().mates).unwrap();
+    r.doc.mate_concentric("C", &bore, &wall, Alignment::Aligned, false, false).unwrap();
+    assert!(!kept(&r.doc).contains("slope"), "{}", kept(&r.doc));
+    r.doc.delete_mate("C").unwrap();
+    r.doc.mate_tangent("T", &wall, &top, Alignment::Opposed, false).unwrap();
+    assert!(kept(&r.doc).contains("slope"));
 }

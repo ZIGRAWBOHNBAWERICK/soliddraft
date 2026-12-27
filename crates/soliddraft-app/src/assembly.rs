@@ -884,7 +884,7 @@ pub fn frame(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
             state.note(said, NoteKind::Info);
         }
         let Some(s) = state.assembly.session.as_mut() else { return };
-        if s.doc.is_loading() || s.doc.drag_pending() || s.doc.clashes_pending() {
+        if s.doc.is_loading() || s.doc.drag_pending() || s.doc.clashes_pending() || s.doc.reach_pending() {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
     }
@@ -1002,6 +1002,7 @@ pub fn shown(state: &AppState) -> serde_json::Value {
             "error": state.assembly.mate.error,
             "type": state.assembly.mate.family.label(),
             "shown": s.doc.previewed(),
+            "settled": !s.doc.reach_pending(),
         },
         "held": held,
         "choosing": choosing,

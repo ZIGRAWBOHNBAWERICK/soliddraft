@@ -571,12 +571,24 @@ fn take(state: &mut AppState, offered: Vec<MatePick>) {
 pub(crate) fn follow(state: &mut AppState) {
     let open = state.assembly.mate.open && state.assembly.is_active();
     let Some(s) = state.assembly.session.as_mut() else { return };
+    s.doc.set_reach_beside(true);
+    if s.doc.poll_reach() && open && s.doc.previewed() {
+        // A part that ends up where it cannot be taken hold of is said before OK.
+        let stuck = !s.doc.reach().stuck.is_empty();
+        state.assembly.mate.error = words::reached(&s.doc).filter(|_| stuck);
+    }
     if !open {
         if s.doc.previewed() {
             s.doc.cancel_drag();
         }
         state.assembly.mate.tried = None;
-    } else if !s.doc.is_loading() && !s.doc.dragging() {
+    } else if !s.doc.is_loading()
+        && !s.doc.dragging()
+        && !s.doc.is_exploded()
+        && (s.doc.previewed() || !s.doc.reach_pending())
+    {
+        // An exploded view stays as it is looked at, and the parts the last mate moved come to rest
+        // first. OK works the mate out all the same.
         work_out(state, false);
     }
 }
@@ -612,9 +624,7 @@ fn work_out(state: &mut AppState, named: bool) {
         d.error = Some(words::refused(r, &name, d.flips()));
         d.conflict = (!r.mates.is_empty() || !r.free.is_empty()).then(|| r.clone());
     } else {
-        // A part that ends up where it cannot be taken hold of is said before OK.
-        let stuck = !s.doc.reach().stuck.is_empty();
-        (d.error, d.conflict) = (words::reached(&s.doc).filter(|_| stuck), None);
+        (d.error, d.conflict) = (None, None);
     }
     d.tried = Some(Tried { asks, name, refused });
 }

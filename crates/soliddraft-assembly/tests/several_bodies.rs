@@ -267,6 +267,20 @@ fn a_buried_face_hides_no_overlap() {
     }
 }
 
+/// A mate that puts a part in another is told of when what they share lies against a buried face.
+#[test]
+fn a_mate_that_sinks_a_part_beside_a_buried_face_is_told_of() {
+    let rail = [block(50.0, [200.0, 30.0], -5.0, 20.0), block(50.0, [200.0, 30.0], -5.0, 5.0)];
+    // It sticks out of the rail on both sides, so only the space they share says so.
+    let bar = [block(0.0, [20.0, 60.0], 0.0, 6.0)];
+    let mut r = rig("sunk", &[(&rail, 0.0), (&bar, 300.0)], false);
+    let ends = [0, 1].map(|i| r.end(i, FaceSelector::Plane("Right plane".into())));
+    r.doc.mate_coincident("In", &ends[0], &ends[1], Alignment::Aligned, false).unwrap();
+    assert!(r.at(1).length() < 1e-9, "{}", r.at(1));
+    assert_eq!(r.doc.reach().buried, [r.ids[1].into()]);
+    r.done();
+}
+
 /// Slides `slider` 100 mm along `rail` in a second and says from when to when they clash.
 fn slid(name: &str, rail: &[Block], slider: &[Block]) -> Vec<(f64, f64)> {
     let mut r = rig(name, &[(rail, 0.0), (slider, 0.0)], false);

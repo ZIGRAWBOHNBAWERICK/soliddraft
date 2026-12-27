@@ -99,9 +99,9 @@ pub use mass::{MassReport, NamedPart, PartMass};
 pub use mates::controller::DrivableMate;
 pub use mates::{
     Aim, Alignment, BoundedProof, ControllerPosition, EndView, EndpointSelector, Entity, FaceEndpoint, FaceSelector,
-    FreeMotion, GeneratorChoice, Mate, MateEdit, MateEntry, MateId, MateRefusal, MateValue, PartEndpoint, PartPlane,
-    PathOptions, PlaneMeasurement, PlaneProof, ProofIdentity, Pull, RefusalCode, SlotConstraint, SlotInput,
-    SolverState, SolverStatus, Steer, StoredPiece, StoredSpline, StoredSupport, StoredTurn, SupportProof,
+    FreeMotion, Freedom, GeneratorChoice, Mate, MateEdit, MateEntry, MateId, MateRefusal, MateValue, PartEndpoint,
+    PartPlane, PathOptions, PlaneMeasurement, PlaneProof, ProofIdentity, Pull, Pulls, RefusalCode, SlotConstraint,
+    SlotInput, SolverState, SolverStatus, Steer, StoredPiece, StoredSpline, StoredSupport, StoredTurn, SupportProof,
     WidthConstraint, WidthInput, controller_values,
 };
 pub use mates::{Kinematics, Motion, Relative, SlideCoupling, Stop, mate_axis};

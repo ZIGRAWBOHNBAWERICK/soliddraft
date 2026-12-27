@@ -193,6 +193,49 @@ fn a_left_drag_that_turns_the_view_keeps_doing_so() {
     });
 }
 
+/// A press at `from` that is still held, with two fingers down.
+fn touch(app: &mut App, id: u64, phase: egui::TouchPhase, pos: Pos2) {
+    let (device_id, id) = (egui::TouchDeviceId(1), egui::TouchId(id));
+    app.event(egui::Event::Touch { device_id, id, phase, pos, force: None });
+}
+
+/// Two fingers are the view's, though the first goes on as the button: a part under them stays, and
+/// one a finger was moving goes back.
+#[test]
+fn two_fingers_on_a_part_leave_it() {
+    with_pair("part-drag-touch", |app, _| {
+        app.state_mut().state.navigation.preset_id = "fusion".into();
+        let (start, depth) = (placed(app, 1), session(app).doc.undo_depth());
+        let from = on_screen(app, start.apply(DVec3::new(12.0, 5.0, 20.0)));
+        for moved_first in [false, true] {
+            app.hover_at(from);
+            app.run_steps(12);
+            touch(app, 1, egui::TouchPhase::Start, from);
+            button(app, from, true, Modifiers::NONE);
+            app.run_steps(3);
+            if moved_first {
+                touch(app, 1, egui::TouchPhase::Move, from + vec2(40.0, 0.0));
+                app.event(egui::Event::PointerMoved(from + vec2(40.0, 0.0)));
+                app.run_steps(6);
+                settle(app);
+                assert_ne!(placed(app, 1), start);
+            }
+            touch(app, 2, egui::TouchPhase::Start, from + vec2(80.0, 60.0));
+            app.run_steps(2);
+            for n in 1..=6 {
+                let at = from + vec2(40.0 + 8.0 * n as f32, 0.0);
+                touch(app, 1, egui::TouchPhase::Move, at);
+                app.event(egui::Event::PointerMoved(at));
+                app.run_steps(2);
+            }
+            touch(app, 2, egui::TouchPhase::End, from + vec2(80.0, 60.0));
+            touch(app, 1, egui::TouchPhase::End, from);
+            release(app, from);
+            assert_eq!((placed(app, 1), session(app).doc.undo_depth()), (start, depth));
+        }
+    });
+}
+
 /// Move puts a handle on the part. An arrow goes along its axis alone, and its field takes a
 /// number, each as one undo step.
 #[test]
@@ -236,8 +279,89 @@ fn the_handle_moves_along_one_axis_and_takes_a_number() {
         case.frame(app, "typed");
         assert_eq!(placed(app, 1).translation, start.translation + DVec3::X * 25.0);
         assert_eq!(session(app).doc.undo_depth(), depth + 2);
+        // Escape puts the part back and the number with it.
+        let grab = on_screen(app, placed(app, 1).apply(DVec3::new(0.0, 0.0, 10.0))) + along * 60.0;
+        drag(app, grab, grab + along * 50.0, Modifiers::NONE);
+        assert_ne!(placed(app, 1).translation, start.translation + DVec3::X * 25.0);
+        app.key_press(Key::Escape);
+        app.run_steps(4);
+        release(app, grab);
+        assert_eq!(placed(app, 1).translation, start.translation + DVec3::X * 25.0);
+        assert_eq!(number(app, "Move along X by"), "25 mm");
+        act(app, AssemblyAction::Undo);
+        act(app, AssemblyAction::Undo);
+        assert_eq!((placed(app, 1), number(app, "Move along X by")), (start, "0 mm".to_owned()));
         act(app, AssemblyAction::Select(None));
         app.run_steps(4);
         assert!(app.query_by_label("Move along X by").is_none(), "it goes with the selection");
+    });
+}
+
+/// What the field `name` says.
+fn number(app: &App, name: &str) -> String {
+    use egui_kittest::kittest::NodeT;
+    app.get_by_label(name).accesskit_node().value().unwrap_or_default()
+}
+
+fn typed(app: &mut App, name: &str, value: &str) {
+    app.get_by_label(name).focus();
+    app.run_steps(2);
+    app.get_by_label(name).type_text(value);
+    app.run_steps(2);
+    app.key_press(Key::Enter);
+    app.run_steps(6);
+    ribbon::until(app, "the move to be kept", |app| !session(app).doc.dragging());
+    app.run_steps(2);
+}
+
+/// On a part of a rigid sub-assembly the handle moves the sub-assembly, by as much as the pointer
+/// went or as was typed, however often the pointer is heard of.
+#[test]
+fn the_handle_on_a_part_of_a_sub_assembly_moves_it_as_far_as_asked() {
+    with_pair("part-handle-inside", |app, case| {
+        app.state_mut().state.navigation.preset_id = "fusion".into();
+        let inside = case.path("pair.dwasm");
+        act(app, AssemblyAction::Save(Some(inside.clone())));
+        act(app, AssemblyAction::New);
+        act(app, AssemblyAction::Insert(Some(vec![inside])));
+        ribbon::until(app, "the pair to load", |app| {
+            let s = session(app);
+            !s.doc.is_loading() && s.components().len() == 1
+        });
+        act(app, AssemblyAction::SetFixed(Some(component(app, 0)), false));
+        act(app, AssemblyAction::ZoomFit);
+        app.run_steps(40);
+        let start = placed(app, 0);
+        let leaf = |app: &App| {
+            let table = session(app).doc.table();
+            table.children(session(app).components()[0]).nth(1).unwrap()
+        };
+        let part = session(app).doc.table().path(leaf(app));
+        act(app, AssemblyAction::Select(Some(part)));
+        act(app, AssemblyAction::Move);
+        app.run_steps(6);
+        let middle = session(app).doc.table().world(leaf(app)).apply(DVec3::new(0.0, 0.0, 10.0));
+        let (o, x) = (on_screen(app, middle), on_screen(app, middle + DVec3::X * 20.0));
+        let along = (x - o).normalized();
+        let from = o + along * 60.0;
+        let to = from + along * 60.0;
+        drag(app, from, to, Modifiers::NONE);
+        let far = placed(app, 0).translation.x - start.translation.x;
+        let seen = on_screen(app, middle + DVec3::X * far) - o;
+        assert!((seen.length() - 60.0).abs() < 3.0, "it went {far} mm, which is {seen}");
+        for n in 0..10 {
+            app.event(egui::Event::PointerMoved(to + vec2(0.2 * (n % 2) as f32, 0.0)));
+            app.run_steps(2);
+        }
+        settle(app);
+        let still = placed(app, 0).translation.x - start.translation.x;
+        assert!((still - far).abs() < 0.5, "it runs away under a still pointer: {far} to {still}");
+        release(app, to);
+        for (say, goes) in [("25", 25.0), ("25", 25.0), ("-10", -10.0)] {
+            typed(app, "Move along X by", say);
+            let went = placed(app, 0).translation - start.translation;
+            assert!(went.distance(DVec3::X * goes) < 1e-9, "{say}: {went}");
+            assert_eq!(number(app, "Move along X by"), format!("{say} mm"));
+        }
     });
 }

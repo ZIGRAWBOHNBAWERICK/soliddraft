@@ -10,13 +10,13 @@
 //! the view by dragging with the same button, only the part already selected is taken, so a drag
 //! that starts anywhere else still moves the view. A press that does not move stays a click.
 
-use super::handle::Arm;
+use super::handle::{Along, Arm};
 use super::{AssemblySession, Checks};
 use crate::navigation::{self, NAV_DRAG_THRESHOLD};
 use crate::state::NoteKind;
 use egui::{Key, PointerButton, Pos2, Response, Ui};
 use glam::{DQuat, DVec3, Vec3};
-use soliddraft_assembly::{OccurrenceIndex, OccurrencePath, Pull};
+use soliddraft_assembly::{Freedom, OccurrenceIndex, OccurrencePath, Pull};
 use std::time::Duration;
 
 /// How far a part turns for each point the pointer moves, in radians.
@@ -38,8 +38,11 @@ pub(super) enum Grab {
 
 pub(super) struct Leaving {
     name: String,
-    /// Whether it was asked to go some way along an axis, which its mates may not have.
+    /// Whether it was turned, and whether it was asked to go anywhere.
+    turns: bool,
     asked: bool,
+    /// The handle's move, when that took it.
+    along: Option<Along>,
     /// The undo steps there were before.
     depth: usize,
 }
@@ -58,6 +61,7 @@ pub(super) struct Held {
     /// The point taken hold of, in the part's frame.
     grip: DVec3,
     hand: Hand,
+    press: Pos2,
     /// Where the pointer and the eye were at the last step.
     last: Option<(Pos2, Vec3)>,
 }
@@ -66,15 +70,20 @@ enum Hand {
     Point,
     /// About the grip, from this rotation in the assembly's frame.
     Turn {
-        press: Pos2,
         start: DQuat,
     },
-    /// Along an arm of the handle, from how far it had taken the part before.
-    Arm {
-        arm: Arm,
-        press: Pos2,
-        began: f64,
-    },
+    /// Along an arm of the handle.
+    Arm(Along),
+}
+
+impl Hand {
+    fn turns(&self) -> bool {
+        match self {
+            Hand::Point => false,
+            Hand::Turn { .. } => true,
+            Hand::Arm(along) => along.turns(),
+        }
+    }
 }
 
 /// What the rest of the window asks of a drag.
@@ -90,6 +99,15 @@ impl AssemblySession {
         matches!(self.grab, Some(Grab::Held(_)))
     }
 
+    /// What the handle moves along now, or has just let go.
+    pub(super) fn along(&self) -> Option<&Along> {
+        match &self.grab {
+            Some(Grab::Held(Held { hand: Hand::Arm(along), .. })) => Some(along),
+            Some(Grab::Leaving(left)) => left.along.as_ref(),
+            _ => None,
+        }
+    }
+
     /// Follows the primary button in the view, before the view reads it. Returns whether the
     /// button is this gesture's and not the view's, and what there is to say.
     pub(super) fn follow_pointer(
@@ -98,17 +116,31 @@ impl AssemblySession {
         response: &Response,
         rules: &Rules,
     ) -> (bool, Option<(String, NoteKind)>) {
-        let (pressed, down, others, pointer, modifiers) = ui.input(|i| {
+        let (pressed, down, others, pointer, modifiers, fingers) = ui.input(|i| {
             (
                 i.pointer.button_pressed(PointerButton::Primary),
                 i.pointer.primary_down(),
                 i.pointer.secondary_down() || i.pointer.middle_down(),
                 i.pointer.latest_pos(),
                 i.modifiers,
+                i.multi_touch().is_some(),
             )
         });
         self.viewport.press_pick = None;
+        // Two fingers turn, move and zoom the view, though the first still counts as the button.
+        if fingers {
+            match self.grab.take() {
+                Some(Grab::Held(_)) => {
+                    self.doc.cancel_drag();
+                    self.draft = None;
+                    self.refresh_scene();
+                }
+                Some(Grab::Leaving(left)) => self.grab = Some(Grab::Leaving(left)),
+                _ => {}
+            }
+        }
         if pressed
+            && !fingers
             && !others
             && self.grab.is_none()
             && !self.doc.dragging()
@@ -202,20 +234,14 @@ impl AssemblySession {
             return Err(why.to_owned());
         }
         let table = self.doc.table();
-        let leaf = table.path(row);
-        let mut top = row;
-        while let Some(parent) = table.parent(top).filter(|p| *p != OccurrenceIndex::ROOT) {
-            top = parent;
-        }
-        let whole = table.path(top);
-        // What pushes others is one of the assembly's own components.
-        let (path, row) = if rules.checks.push { (whole.clone(), top) } else { (leaf, row) };
+        let whole = self.taken(row, true).0;
+        let (path, row) = self.taken(row, rules.checks.push);
         let from = self.met(row, press.at);
         let at = table.world(row);
         let name = self.doc.label(self.doc.table().find(&self.doc.mover(&path)).unwrap_or(row));
         let (grip, hand) = if press.turn {
             let middle = self.doc.table().bounds(row).center();
-            (at.inverse().apply(middle), Hand::Turn { press: press.at, start: at.rotation })
+            (at.inverse().apply(middle), Hand::Turn { start: at.rotation })
         } else {
             (at.inverse().apply(from), Hand::Point)
         };
@@ -226,7 +252,17 @@ impl AssemblySession {
         }
         self.take(path, &rules.checks)?;
         self.draft = None;
-        Ok(Held { name, grip, hand, last: None })
+        Ok(Held { name, grip, hand, press: press.at, last: None })
+    }
+
+    /// What a drag of the part at `row` takes hold of. What pushes others is one of the assembly's
+    /// own components.
+    pub(super) fn taken(&self, mut row: OccurrenceIndex, push: bool) -> (OccurrencePath, OccurrenceIndex) {
+        let table = self.doc.table();
+        while push && let Some(parent) = table.parent(row).filter(|p| *p != OccurrenceIndex::ROOT) {
+            row = parent;
+        }
+        (table.path(row), row)
     }
 
     /// Starts moving what is at `path` by one of the handle's arms.
@@ -235,13 +271,11 @@ impl AssemblySession {
             return Err(why.to_owned());
         }
         self.choose_arm(arm, false);
-        let handle = self.handle.as_ref().ok_or("Choose Move again")?;
-        let (path, began) = (handle.path.clone(), handle.reached(arm));
-        let name = self.selected_row().map(|row| self.doc.label(row)).unwrap_or_default();
+        let (path, along) = self.handle_moves().zip(self.measure(arm, Some(press))).ok_or("Choose Move again")?;
+        let name = self.doc.table().find(&path).map(|row| self.doc.label(row)).unwrap_or_default();
         self.take(path, &rules.checks)?;
         self.draft = None;
-        let hand = Hand::Arm { arm, press, began };
-        Ok(Held { name, grip: DVec3::ZERO, hand, last: None })
+        Ok(Held { name, grip: DVec3::ZERO, hand: Hand::Arm(along), press, last: None })
     }
 
     fn take(&mut self, path: OccurrencePath, checks: &Checks) -> Result<(), String> {
@@ -291,14 +325,14 @@ impl AssemblySession {
             held.last = Some((pointer, eye));
             let began = web_time::Instant::now();
             // A place the mates refuse leaves the parts where they were shown.
-            let _ = match held.hand {
-                Hand::Arm { arm, press, began } => self.pull_arm(arm, press, pointer, began),
-                Hand::Turn { press, start } => {
+            let _ = match &mut held.hand {
+                Hand::Arm(along) => self.pull_arm(along, held.press, pointer),
+                Hand::Turn { start } => {
                     let camera = &self.viewport.camera;
-                    let by = (pointer - press) * TURN_PER_POINT as f32;
-                    let turn = |axis: Vec3, by: f32| DQuat::from_axis_angle(axis.as_dvec3().normalize(), by.into());
-                    let turned = turn(camera.up(), by.x) * turn(camera.right(), by.y) * start;
-                    self.doc.pull_drag(Pull::turn(held.grip, turned.normalize()))
+                    let by = pointer - held.press;
+                    let turn = |axis: Vec3, by: f32| axis.as_dvec3().normalize() * (f64::from(by) * TURN_PER_POINT);
+                    let by = [turn(camera.up(), by.x), turn(camera.right(), by.y)];
+                    self.doc.pull_drag(Pull::turn(held.grip, *start, [DVec3::ZERO; 2], by))
                 }
                 Hand::Point => {
                     let (from, along) = self.viewport.camera.ray(pointer, self.viewport.rect);
@@ -315,42 +349,57 @@ impl AssemblySession {
             self.refresh_scene();
             return (Some(Grab::Held(held)), true, None);
         }
-        let asked = match held.hand {
-            Hand::Arm { began, .. } => self.arm_value() != began,
-            _ => false,
+        let left = Leaving {
+            name: held.name,
+            turns: held.hand.turns(),
+            asked: pointer.is_some_and(|p| p.distance(held.press) > NAV_DRAG_THRESHOLD),
+            along: if let Hand::Arm(along) = held.hand { Some(along) } else { None },
+            depth: self.doc.undo_depth(),
         };
-        let (next, said) = self.let_go(held.name, asked);
+        let (next, said) = self.let_go(left);
         self.draft = None;
         self.refresh_scene();
-        if let Some(handle) = self.handle.as_mut() {
-            handle.settle();
-        }
         (next, true, said)
     }
 
-    /// Keeps where the drag of `name` has come, and says so once its last step is solved.
-    fn let_go(&mut self, name: String, asked: bool) -> (Option<Grab>, Option<(String, NoteKind)>) {
-        let depth = self.doc.undo_depth();
+    /// Keeps where the drag has come, and says so once its last step is solved.
+    fn let_go(&mut self, left: Leaving) -> (Option<Grab>, Option<(String, NoteKind)>) {
         if let Err(e) = self.doc.commit_drag() {
             self.doc.cancel_drag();
-            return (None, Some((e.to_string(), NoteKind::Error)));
+            return (None, Some((e.message, NoteKind::Error)));
         }
-        self.left(Leaving { name, asked, depth })
+        self.left(left)
     }
 
     fn left(&mut self, left: Leaving) -> (Option<Grab>, Option<(String, NoteKind)>) {
         if self.doc.dragging() {
             return (Some(Grab::Leaving(left)), None);
         }
-        let Leaving { name, asked, depth } = left;
-        let said = if self.doc.drag_is_free() == Some(false) {
-            Some((held_still(&name), NoteKind::Info))
-        } else if self.doc.undo_depth() > depth {
-            Some((format!("Moved {name}"), NoteKind::Ok))
+        if let Some(along) = &left.along {
+            self.leave_handle(along);
+        }
+        (None, self.outcome(&left))
+    }
+
+    /// What came of a drag, in a line. Nothing when it was not asked to go anywhere.
+    fn outcome(&self, left: &Leaving) -> Option<(String, NoteKind)> {
+        let Leaving { name, turns, asked, depth, .. } = left;
+        if self.doc.undo_depth() > *depth {
+            return Some((format!("Moved {name}"), NoteKind::Ok));
+        }
+        let pulls = self.doc.pulls();
+        let why = if let Some(why) = &pulls.refused {
+            why.clone()
+        } else if let Some(why) = kept(name, *turns, pulls.freedom) {
+            why
+        } else if !asked {
+            return None;
+        } else if self.doc.drag_report().is_some_and(|report| report.stopped) {
+            format!("{name} cannot go further: another part is in the way")
         } else {
-            asked.then(|| (format!("{name} cannot move that way: its mates hold it"), NoteKind::Info))
+            format!("{name} cannot go further that way")
         };
-        (None, said)
+        Some((why, NoteKind::Info))
     }
 
     /// Moves what is at `path` by `pull`, as one undo step: a number typed at the handle. Returns
@@ -358,16 +407,20 @@ impl AssemblySession {
     pub(super) fn pull_once(
         &mut self,
         path: OccurrencePath,
+        along: Along,
         pull: Pull,
         checks: &Checks,
     ) -> Option<(String, NoteKind)> {
         let name = self.doc.table().find(&path).map(|row| self.doc.label(row)).unwrap_or_default();
-        let pulled = self.take(path, checks);
-        if let Err(why) = pulled.and_then(|()| self.doc.pull_drag(pull).map_err(|e| e.to_string())) {
-            self.doc.cancel_drag();
-            return Some((why, NoteKind::Error));
+        if let Err(why) = self.take(path, checks) {
+            return Some((why, NoteKind::Info));
         }
-        let (next, said) = self.let_go(name, true);
+        if let Err(e) = self.doc.pull_drag(pull) {
+            self.doc.cancel_drag();
+            return Some((e.message, NoteKind::Error));
+        }
+        let (turns, depth) = (along.turns(), self.doc.undo_depth());
+        let (next, said) = self.let_go(Leaving { name, turns, asked: true, along: Some(along), depth });
         self.grab = next;
         said
     }
@@ -380,11 +433,12 @@ impl AssemblySession {
     /// What the view says of the part under the pointer, or of the one it holds.
     pub(super) fn pointer_label(&self, ui: &Ui, allowed: bool) -> Option<String> {
         if let Some(Grab::Held(held)) = &self.grab {
-            return Some(match held.hand {
-                _ if self.doc.drag_is_free() == Some(false) => held_still(&held.name),
-                Hand::Point => format!("Moving {}", held.name),
-                Hand::Turn { .. } => format!("Turning {}", held.name),
-                Hand::Arm { .. } => self.handle.as_ref()?.says(),
+            let name = &held.name;
+            let why = kept(name, held.hand.turns(), self.doc.pulls().freedom);
+            return why.or_else(|| match held.hand {
+                Hand::Point => Some(format!("Moving {name}")),
+                Hand::Turn { .. } => Some(format!("Turning {name}")),
+                Hand::Arm(_) => self.handle_says(),
             });
         }
         let path = self.shown.1.as_ref()?;
@@ -401,6 +455,12 @@ impl AssemblySession {
     }
 }
 
-fn held_still(name: &str) -> String {
-    format!("{name} cannot move: its mates hold it")
+/// Why a part stays, when its mates leave nothing of what is asked.
+fn kept(name: &str, turns: bool, freedom: Option<Freedom>) -> Option<String> {
+    match freedom? {
+        Freedom::None => Some(format!("{name} cannot move: its mates hold it")),
+        Freedom::Other if turns => Some(format!("{name} cannot turn that way: its mates hold it")),
+        Freedom::Other => Some(format!("{name} cannot move that way: its mates hold it")),
+        Freedom::Asked => None,
+    }
 }

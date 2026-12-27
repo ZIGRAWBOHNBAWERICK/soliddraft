@@ -372,8 +372,8 @@ pub struct AssemblyDocument {
     pub(crate) explode_moved: Vec<(OccurrenceIndex, Placement)>,
     pub(crate) motion: Option<crate::interference::motion::Motion>,
     pub(crate) motion_report: Option<crate::interference::motion::MotionReport>,
-    /// Whether the mates let what is dragged, or was last, move at all, once that is known.
-    pub(crate) drag_free: Option<bool>,
+    /// How the pulls of the drag, or of the last one, have gone.
+    pub(crate) pulls: crate::mates::Pulls,
     /// The search for the motion's clashes under way.
     pub(crate) clash_check: Option<crate::interference::motion::ClashCheck>,
     /// The timeline's motion being solved beside the window.
@@ -556,7 +556,7 @@ impl AssemblyDocument {
             played: None,
             motion: None,
             motion_report: None,
-            drag_free: None,
+            pulls: Default::default(),
             clash_check: None,
             solving: None,
             motion_host: None,
@@ -866,10 +866,10 @@ impl AssemblyDocument {
         self.assembly.revision().clone()
     }
 
-    /// True when there are edits since the last save or open, display settings
-    /// included.
+    /// True when there are edits since the last save or open, display settings and a drag let go
+    /// but still being solved included.
     pub fn is_dirty(&self) -> bool {
-        *self.assembly.revision() != self.saved || self.assembly.settings != self.saved_settings
+        self.drag_released() || *self.assembly.revision() != self.saved || self.assembly.settings != self.saved_settings
     }
 
     /// The display settings: a quality for every part, and components shown at their
@@ -2216,6 +2216,7 @@ impl AssemblyDocument {
         path: Option<&Path>,
         write: impl FnOnce(&Path, &[u8]) -> Result<(), FileError>,
     ) -> Result<PathBuf, FileError> {
+        self.settle_drag();
         let path = match path.or(self.path.as_deref()) {
             Some(p) => soliddraft_document::kind::saved_path(p, DocKind::Assembly),
             None => return Err(FileError::Io(std::io::Error::other("the assembly has no file yet; name one"))),

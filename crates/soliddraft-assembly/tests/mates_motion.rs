@@ -1381,7 +1381,7 @@ fn a_flexible_sub_assembly_stays_put_while_a_part_in_it_can_move() {
 /// rest is solved, as one undo step; what is held whole says that it is.
 #[test]
 fn a_pulled_part_turns_on_its_hinge_here_and_away_from_the_window() {
-    use soliddraft_assembly::Pull;
+    use soliddraft_assembly::{Freedom, Pull};
     let mut r = rig("pull", Profile::Circle);
     hinge(&mut r.doc, "Hinge", r.a, r.b);
     let (path, depth) = (occurrence(r.b), r.doc.undo_depth());
@@ -1398,7 +1398,7 @@ fn a_pulled_part_turns_on_its_hinge_here_and_away_from_the_window() {
             r.doc.pull_drag(Pull::point(grip, start.apply(grip).lerp(quarter, part))).unwrap();
             wait_motion(&mut r.doc);
         }
-        assert_eq!(r.doc.drag_is_free(), Some(true));
+        assert_eq!(r.doc.pulls().freedom, Some(Freedom::Asked));
         assert_eq!(r.doc.undo_depth(), depth, "nothing is kept before the release");
         r.doc.commit_drag().unwrap();
         wait_motion(&mut r.doc);
@@ -1421,7 +1421,7 @@ fn a_pulled_part_turns_on_its_hinge_here_and_away_from_the_window() {
     opened.begin_drag(path.clone()).unwrap();
     opened.drag_beside();
     opened.pull_drag(Pull::point(grip, quarter)).unwrap();
-    assert_eq!((world(&opened, &path), opened.drag_is_free()), (start, None), "it does not wait for the answer");
+    assert_eq!((world(&opened, &path), opened.pulls().freedom), (start, None), "it does not wait for the answer");
     wait_motion(&mut opened);
     opened.commit_drag().unwrap();
     assert_eq!((opened.parts_rebuilt_for_proofs(), opened.solve_reads_parts()), (0, false));
@@ -1429,7 +1429,106 @@ fn a_pulled_part_turns_on_its_hinge_here_and_away_from_the_window() {
     assert!(end.rotation.dot(ends[0].rotation).abs() > 1.0 - 1e-9, "{end:?}");
     r.doc.begin_drag(occurrence(r.a)).unwrap();
     r.doc.pull_drag(Pull::point(DVec3::ZERO, DVec3::X * 30.0)).unwrap();
-    assert_eq!(r.doc.drag_is_free(), Some(false));
+    assert_eq!(r.doc.pulls().freedom, Some(Freedom::None));
     r.doc.cancel_drag();
+    // What can turn but not go up is held only against that.
+    r.doc.begin_drag(path.clone()).unwrap();
+    r.doc.pull_drag(Pull::turn(DVec3::ZERO, start.rotation, [DVec3::ZERO; 2], [DVec3::X, DVec3::ZERO])).unwrap();
+    assert_eq!(r.doc.pulls().freedom, Some(Freedom::Other));
+    r.doc.cancel_drag();
+    std::fs::remove_dir_all(r.dir).unwrap();
+}
+
+/// A drag that was let go is kept, whatever comes before its last step is solved: another drag, an
+/// edit, an undo, which takes back the drag alone, or a save.
+#[test]
+fn a_released_drag_is_never_lost() {
+    use soliddraft_assembly::Pull;
+    let mut r = rig("released", Profile::Circle);
+    hinge(&mut r.doc, "Hinge", r.a, r.b);
+    let (path, depth) = (occurrence(r.b), r.doc.undo_depth());
+    let start = world(&r.doc, &path);
+    let let_go = |doc: &mut AssemblyDocument| {
+        doc.begin_drag(path.clone()).unwrap();
+        doc.drag_beside();
+        for turn in [0.2, 0.9] {
+            let turn = [DVec3::Z * turn, DVec3::ZERO];
+            doc.pull_drag(Pull::turn(DVec3::ZERO, start.rotation, [DVec3::ZERO; 2], turn)).unwrap();
+        }
+        doc.commit_drag().unwrap();
+        assert!(doc.drag_released() && doc.is_dirty());
+    };
+    let turned = |at: Placement| at.rotation.angle_between(start.rotation);
+    let_go(&mut r.doc);
+    r.doc.cancel_drag();
+    assert_eq!((r.doc.undo_depth(), r.doc.drag_released()), (depth + 1, false));
+    assert!((turned(world(&r.doc, &path)) - 0.9).abs() < 1e-6);
+    assert!(r.doc.undo());
+
+    let_go(&mut r.doc);
+    assert!(r.doc.undo());
+    assert_eq!((r.doc.undo_depth(), world(&r.doc, &path)), (depth, start));
+
+    let_go(&mut r.doc);
+    r.doc.begin_drag(path.clone()).unwrap();
+    assert!((turned(world(&r.doc, &path)) - 0.9).abs() < 1e-6);
+    r.doc.cancel_drag();
+    assert_eq!(r.doc.undo_depth(), depth + 1);
+    assert!(r.doc.undo());
+
+    let_go(&mut r.doc);
+    r.doc.save(None).unwrap();
+    assert!(!r.doc.is_dirty());
+    let opened = AssemblyDocument::open(&r.file, options()).unwrap();
+    assert!((turned(world(&opened, &path)) - 0.9).abs() < 1e-6);
+    std::fs::remove_dir_all(r.dir).unwrap();
+}
+
+/// A turn goes the way it is asked, however wide: between stops past half a turn, all the way round
+/// with what is geared to it, and never back from a stop it is held at. Here and away from the
+/// window.
+#[test]
+fn a_wide_turn_goes_the_way_it_is_asked() {
+    use soliddraft_assembly::Pull;
+    let mut r = rig("wide-turn", Profile::Circle);
+    hinge(&mut r.doc, "Hinge", r.a, r.b);
+    let path = occurrence(r.b);
+    let angle = |doc: &AssemblyDocument| {
+        let x = world(doc, &path).rotation * DVec3::X;
+        x.y.atan2(x.x).to_degrees()
+    };
+    let turn = |doc: &mut AssemblyDocument, degrees: f64, beside: bool| {
+        let from = world(doc, &path).rotation;
+        doc.begin_drag(path.clone()).unwrap();
+        if beside {
+            doc.drag_beside();
+        }
+        let by = [DVec3::Z * degrees.to_radians(), DVec3::ZERO];
+        doc.pull_drag(Pull::turn(DVec3::ZERO, from, [DVec3::ZERO; 2], by)).unwrap();
+        doc.commit_drag().unwrap();
+        wait_motion(doc);
+    };
+    let first = angle(&r.doc);
+    turn(&mut r.doc, -140.0 - first, false);
+    assert!((angle(&r.doc) + 140.0).abs() < 1e-6, "{}", angle(&r.doc));
+    r.doc.edit_mates(&[("Hinge".into(), MateEdit::AngleLimits([-150.0, 150.0]))]).unwrap();
+    for beside in [false, true] {
+        turn(&mut r.doc, 240.0, beside);
+        assert!((angle(&r.doc) - 100.0).abs() < 1e-4, "{}", angle(&r.doc));
+        turn(&mut r.doc, 500.0, beside);
+        assert!((angle(&r.doc) - 150.0).abs() < 1e-3, "it stays at its stop: {}", angle(&r.doc));
+        turn(&mut r.doc, -290.0, beside);
+        assert!((angle(&r.doc) + 140.0).abs() < 1e-3, "{}", angle(&r.doc));
+    }
+    std::fs::remove_dir_all(r.dir).unwrap();
+    let mut r = rig("wide-screw", Profile::Circle);
+    r.doc.mate_concentric("C", &cylinder(r.a), &cylinder(r.b), Alignment::Aligned, false, false).unwrap();
+    r.doc.mate_screw("S", "C", 8.0, false, false).unwrap();
+    let begun = world(&r.doc, &path).translation.z;
+    for (n, beside) in [(1, false), (2, true)] {
+        turn(&mut r.doc, 360.0, beside);
+        let risen = world(&r.doc, &path).translation.z - begun;
+        assert!((risen - 8.0 * f64::from(n)).abs() < 1e-4, "{n} turns took it up {risen}");
+    }
     std::fs::remove_dir_all(r.dir).unwrap();
 }

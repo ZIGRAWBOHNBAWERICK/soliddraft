@@ -608,7 +608,7 @@ fn pulled(mut pose: Poses, mated: &Mated, body: &Body, start: DVec3, target: Pla
 mod tests {
     use super::super::pull::pulled;
     use super::*;
-    use crate::mates::pull::Pull;
+    use crate::mates::pull::{Freedom, Pull};
     use crate::path::ComponentId;
 
     fn body(i: u32) -> Body {
@@ -788,8 +788,8 @@ mod tests {
     }
 
     fn pull(at: Went, links: &[Constraint], which: u32, by: Pull) -> Went {
-        let (went, free) = pulled(&at.poses, &Mated::free(links), &body(which), &by, &at.heading).unwrap();
-        assert!(free, "{by:?}");
+        let (went, left) = pulled(&at.poses, &Mated::free(links), &body(which), &by, &at.heading).unwrap();
+        assert_eq!(left, Freedom::Asked, "{by:?}");
         assert!(certify(&went.poses, &Mated::free(links)).is_ok());
         went
     }
@@ -890,11 +890,12 @@ mod tests {
         let from = seen.apply(grip) - line[0];
         assert!(from.cross(line[1].normalize()).length() < 1e-6, "{seen:?}");
         assert!(seen.translation.z.abs() < 1e-9 && (seen.rotation - start[&body(2)].rotation).length() < 1e-6);
-        let tilted = DQuat::from_rotation_z(1.7) * DQuat::from_rotation_x(0.1);
-        let spun = pull(start.clone().into(), &links, 2, Pull::turn(grip, tilted)).poses[&body(2)];
+        let turn = [DVec3::Z * 1.7, DVec3::X * 0.1];
+        let tilted = Pull::turn(grip, DQuat::IDENTITY, [DVec3::ZERO; 2], turn);
+        let spun = pull(start.clone().into(), &links, 2, tilted).poses[&body(2)];
         assert!(spun.apply(grip).distance(held) < 1e-3, "about the point held: {spun:?}");
         assert!((spun.rotation * DVec3::X).y > 0.98, "{spun:?}");
-        let (went, free) = pulled(
+        let (went, left) = pulled(
             &start,
             &Mated::free(&links),
             &body(1),
@@ -902,7 +903,7 @@ mod tests {
             &Heading::default(),
         )
         .unwrap();
-        assert!(!free);
+        assert_eq!(left, Freedom::None);
         near(&went.poses, &start);
     }
 

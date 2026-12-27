@@ -3,11 +3,11 @@
 
 use super::{AssemblyAction, AssemblySession};
 use crate::document::AxisKind;
-use crate::state::AppAction;
+use crate::state::{AppAction, NoteKind};
 use crate::theme;
 use egui::{Align2, Color32, CornerRadius, Pos2, Stroke, Ui, vec2};
 use glam::{DQuat, DVec3};
-use soliddraft_assembly::{AssemblyDocument, MateRefusal, OccurrenceIndex, OccurrencePath, Placement, Pull};
+use soliddraft_assembly::{Aim, MateRefusal, OccurrenceIndex, OccurrencePath, Placement, Pull};
 
 /// How long an arrow is, and how far out an arc is, in points.
 const ARROW: f32 = 76.0;
@@ -16,6 +16,8 @@ const ARC: f32 = 50.0;
 const REACH: f32 = 7.0;
 /// An arrow that points at the viewer is too short to take hold of.
 const SHORTEST: f32 = 14.0;
+/// The field shows four decimals: a number typed within half the last is the one it had.
+const SHOWN: f64 = 5e-5;
 
 /// One way the handle moves the part.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,86 +53,59 @@ impl Arm {
     }
 }
 
+/// The handle on the selected part. It moves what a drag of that part takes: the part itself, or
+/// the rigid sub-assembly it is in.
 pub(crate) struct Handle {
-    pub(super) path: OccurrencePath,
-    /// The part's middle, in its own frame.
+    /// The part selected, and what moves.
+    path: OccurrencePath,
+    moves: OccurrencePath,
+    /// The selected part's middle, in the frame of what moves.
     middle: DVec3,
-    /// Where the part was, in what holds it, when the arm was chosen, and where it is now.
+    /// Where that was, in what holds it, when the arm was chosen: the number counts from there.
     base: Placement,
-    now: Placement,
     arm: Option<Arm>,
-    /// How far it is from `base` along the arm, and what its field says.
-    value: f64,
+    /// Where the handle left it, and its number there. The turn it says may be more than one round,
+    /// which the pose alone does not tell.
+    left: Option<(Placement, f64)>,
+    /// What the field says, and whether it is being typed in.
     typed: f64,
+    editing: bool,
     /// The field takes the keyboard when it next shows.
     focus: bool,
-    /// The part was let go: where it came is read once that is solved.
-    settling: bool,
 }
 
-impl Handle {
-    pub(super) fn new(doc: &AssemblyDocument, path: OccurrencePath) -> Option<Handle> {
-        let row = doc.table().find(&path)?;
-        let bounds = doc.table().bounds(row);
-        let world = doc.table().world(row);
-        let middle = if bounds.is_empty() { DVec3::ZERO } else { world.inverse().apply(bounds.center()) };
-        let base = doc.placed_local(row);
-        let (value, typed) = (0.0, 0.0);
-        Some(Handle { path, middle, base, now: base, arm: None, value, typed, focus: false, settling: false })
+/// A move along an arm, with everything it is measured by as it was at the press: the drag moves
+/// the part and what holds it.
+#[derive(Clone, Copy)]
+pub(super) struct Along {
+    arm: Arm,
+    /// The part's middle in its own frame, and it and the axis in the assembly's.
+    grip: DVec3,
+    centre: DVec3,
+    axis: DVec3,
+    /// The number where it began.
+    began: f64,
+    /// For a turn, the rotation the number counts from.
+    from: DQuat,
+    /// Of an arrow, how far along the pointer was. Of an arc, how far round it has come since.
+    pointer: f64,
+    /// Points of the screen for a millimetre there.
+    scale: f32,
+}
+
+impl Along {
+    pub(super) fn turns(&self) -> bool {
+        self.arm.turns
     }
 
-    pub(super) fn settle(&mut self) {
-        self.settling = true;
-    }
-
-    /// Where the part's middle is in the assembly's frame.
-    pub(super) fn middle(&self, doc: &AssemblyDocument) -> Option<DVec3> {
-        Some(doc.table().world(doc.table().find(&self.path)?).apply(self.middle))
-    }
-
-    /// `base` moved by `value` along `arm`.
-    fn placed(&self, arm: Arm, value: f64) -> Placement {
-        let along = arm.along();
-        if !arm.turns {
-            return Placement { translation: self.base.translation + along * value, ..self.base };
+    /// The pull that takes the part to where the number is `value`.
+    fn pull(&self, value: f64) -> Pull {
+        if self.arm.turns {
+            let turn = |degrees: f64| [self.axis * degrees.to_radians(), DVec3::ZERO];
+            Pull::turn(self.grip, self.from, turn(self.began), turn(value))
+        } else {
+            Pull::point(self.grip, self.centre + self.axis * (value - self.began))
         }
-        let turn = DQuat::from_axis_angle(along, value.to_radians());
-        let middle = self.base.apply(self.middle);
-        Placement::new(turn * self.base.rotation, middle + turn * (self.base.translation - middle))
-    }
-
-    /// What brings the part from `base` by `value` along `arm`: its middle to a point, or a turn about
-    /// it. No more than that is asked, so a crank turns about its own pin.
-    fn pull(&self, doc: &AssemblyDocument, arm: Arm, value: f64) -> Option<Pull> {
-        let table = doc.table();
-        let parent = table.parent(table.find(&self.path)?).unwrap_or(OccurrenceIndex::ROOT);
-        let to = table.world(parent).compose(&self.placed(arm, value));
-        Some(if arm.turns {
-            Pull::turn(self.middle, to.rotation)
-        } else {
-            Pull::point(self.middle, to.apply(self.middle))
-        })
-    }
-
-    /// How far `now` is from `base` along `arm`: the turn nearest `value`.
-    pub(super) fn reached(&self, arm: Arm) -> f64 {
-        let along = arm.along();
-        let far = if arm.turns {
-            let q = self.now.rotation * self.base.rotation.inverse();
-            let turn = (2.0 * q.xyz().dot(along).atan2(q.w)).to_degrees();
-            turn + ((self.value - turn) / 360.0).round() * 360.0
-        } else {
-            (self.now.apply(self.middle) - self.base.apply(self.middle)).dot(along)
-        };
-        // Rounding is not something the part did.
-        let tidy = (far * 1e6).round() / 1e6;
-        if (far - tidy).abs() < 1e-9 { tidy } else { far }
-    }
-
-    pub(super) fn says(&self) -> String {
-        let Some(arm) = self.arm else { return "Drag an arrow or an arc".to_owned() };
-        let gap = if arm.turns { "" } else { " " };
-        format!("{} {}{gap}{}", arm.name(), crate::document::fmt_mm(self.value), arm.unit())
     }
 }
 
@@ -139,44 +114,160 @@ struct Drawn {
     middle: Pos2,
     /// The points of each arm in [`Arm::ALL`]'s order; none for one that cannot be taken.
     arms: [Vec<Pos2>; 6],
-    /// Points of the screen for a millimetre at the middle.
-    scale: f32,
+}
+
+fn says(arm: Option<Arm>, value: f64) -> String {
+    let Some(arm) = arm else { return "Drag an arrow or an arc".to_owned() };
+    let gap = if arm.turns { "" } else { " " };
+    format!("{} {}{gap}{}", arm.name(), crate::document::fmt_mm(value), arm.unit())
 }
 
 impl AssemblySession {
-    /// Puts the handle on the selected part, or takes it away.
-    pub(super) fn show_handle(&mut self, on: bool) {
-        self.handle = self.selected.clone().filter(|_| on).and_then(|path| Handle::new(&self.doc, path));
+    /// Puts the handle on the selected part, or takes it away. `push` is whether a drag pushes.
+    pub(super) fn show_handle(&mut self, on: bool, push: bool) {
+        self.handle = self.selected.clone().filter(|_| on).and_then(|path| self.new_handle(path, push));
     }
 
-    /// Keeps the handle on its part: it goes with the selection, and an undo or another edit
-    /// starts its number again.
-    fn follow_handle(&mut self) {
+    fn new_handle(&self, path: OccurrencePath, push: bool) -> Option<Handle> {
+        let table = self.doc.table();
+        let row = table.find(&path)?;
+        let moves = self.doc.mover(&self.taken(row, push).0);
+        let moved = table.find(&moves)?;
+        let bounds = table.bounds(row);
+        let world = table.world(moved);
+        let centre = if bounds.is_empty() { table.world(row).translation } else { bounds.center() };
+        let (middle, base) = (world.inverse().apply(centre), self.doc.placed_local(moved));
+        Some(Handle { path, moves, middle, base, arm: None, left: None, typed: 0.0, editing: false, focus: false })
+    }
+
+    /// Keeps the handle on its part and goes with the selection.
+    fn follow_handle(&mut self, push: bool) {
         let Some(mut handle) = self.handle.take() else { return };
-        let Some(row) = self.doc.table().find(&handle.path) else { return };
         if self.selected.as_ref() != Some(&handle.path) || self.doc.is_exploded() || self.doc.is_posed() {
             return;
         }
-        if !self.doc.dragging() {
-            let now = self.doc.placed_local(row);
-            if std::mem::take(&mut handle.settling) {
-                handle.now = now;
-                handle.value = handle.arm.map_or(0.0, |arm| handle.reached(arm));
-                handle.typed = handle.value;
-            } else if handle.now != now {
-                (handle.base, handle.now) = (now, now);
-                (handle.value, handle.typed) = (0.0, 0.0);
-            }
+        let row = self.doc.table().find(&handle.path);
+        let Some(moves) = row.map(|row| self.doc.mover(&self.taken(row, push).0)) else { return };
+        if moves != handle.moves {
+            self.handle = self.new_handle(handle.path, push);
+            return;
+        }
+        if !handle.editing && !self.doc.drag_released() {
+            handle.typed = self.number(&handle);
         }
         self.handle = Some(handle);
+    }
+
+    /// How far what `handle` moves is along `arm` from where the number counts. A drag by the handle
+    /// was followed to `followed`.
+    fn reached(&self, handle: &Handle, arm: Arm, followed: Option<f64>) -> f64 {
+        let Some(row) = self.doc.table().find(&handle.moves) else { return 0.0 };
+        let (now, base, along) = (self.doc.placed_local(row), &handle.base, arm.along());
+        let far = if arm.turns {
+            // As far round as the drag was followed, else as the handle left it.
+            let near = match (followed, handle.left) {
+                (Some(followed), _) => followed,
+                (None, Some((left, value))) if left == now => return value,
+                (None, _) => 0.0,
+            };
+            let q = now.rotation * base.rotation.inverse();
+            let turn = (2.0 * q.xyz().dot(along).atan2(q.w)).to_degrees();
+            turn + ((near - turn) / 360.0).round() * 360.0
+        } else {
+            (now.apply(handle.middle) - base.apply(handle.middle)).dot(along)
+        };
+        // Rounding is not something the part did.
+        let tidy = (far * 1e6).round() / 1e6;
+        if (far - tidy).abs() < 1e-7 { tidy } else { far }
+    }
+
+    /// The number a drag along `along` was followed to.
+    fn followed(&self, along: &Along) -> f64 {
+        match self.doc.pulls().asked.map(|pull| pull.to) {
+            Some(Aim::Turn { by: [by, _], .. }) => DVec3::from_array(by).dot(along.axis).to_degrees(),
+            _ => along.began,
+        }
+    }
+
+    fn number(&self, handle: &Handle) -> f64 {
+        let followed = self.along().map(|along| self.followed(along));
+        handle.arm.map_or(0.0, |arm| self.reached(handle, arm, followed))
+    }
+
+    /// Remembers where the drag along `along` left the part.
+    pub(super) fn leave_handle(&mut self, along: &Along) {
+        let Some(mut handle) = self.handle.take() else { return };
+        if handle.arm == Some(along.arm)
+            && let Some(row) = self.doc.table().find(&handle.moves)
+        {
+            let value = self.reached(&handle, along.arm, Some(self.followed(along)));
+            handle.left = Some((self.doc.placed_local(row), value));
+        }
+        self.handle = Some(handle);
+    }
+
+    pub(super) fn handle_says(&self) -> Option<String> {
+        let handle = self.handle.as_ref()?;
+        Some(says(handle.arm, self.number(handle)))
+    }
+
+    /// The path a drag by the handle takes.
+    pub(super) fn handle_moves(&self) -> Option<OccurrencePath> {
+        self.handle.as_ref().map(|handle| handle.moves.clone())
+    }
+
+    /// What a move along `arm` is measured by, from where the part is now.
+    pub(super) fn measure(&self, arm: Arm, press: Option<Pos2>) -> Option<Along> {
+        let handle = self.handle.as_ref()?;
+        let (table, view) = (self.doc.table(), &self.viewport);
+        let row = table.find(&handle.moves)?;
+        let frame = table.world(table.parent(row).unwrap_or(OccurrenceIndex::ROOT));
+        let (now, began) = (self.doc.placed_local(row), self.reached(handle, arm, None));
+        // Counted from where the number does, so that a round number is a round placement. A part
+        // that was moved some other way since goes on from where it is.
+        let counted = if arm.turns {
+            let turned = DQuat::from_axis_angle(arm.along(), began.to_radians()) * handle.base.rotation;
+            if turned.angle_between(now.rotation) < 1e-6 {
+                handle.base.rotation
+            } else {
+                DQuat::from_axis_angle(arm.along(), -began.to_radians()) * now.rotation
+            }
+        } else {
+            now.rotation
+        };
+        let centre = frame.apply(now.apply(handle.middle));
+        let screen = |p: DVec3| view.camera.project(p.as_vec3(), view.rect);
+        let scale =
+            screen(centre + view.camera.right().as_dvec3()).zip(screen(centre)).map_or(1.0, |(a, b)| a.distance(b));
+        let along = Along {
+            arm,
+            grip: handle.middle,
+            centre,
+            axis: frame.rotate(arm.along()),
+            began,
+            from: frame.rotation * counted,
+            pointer: 0.0,
+            scale,
+        };
+        let pointer = press.filter(|_| !arm.turns).map_or(0.0, |press| self.on_axis(&along, press).unwrap_or(0.0));
+        Some(Along { pointer, ..along })
+    }
+
+    /// How far along the axis of `along` is nearest to what is seen at `at`, from its centre.
+    fn on_axis(&self, along: &Along, at: Pos2) -> Option<f64> {
+        let (eye, sight) = self.viewport.camera.ray(at, self.viewport.rect);
+        let (eye, sight) = (eye.as_dvec3(), sight.as_dvec3().normalize());
+        let (between, slant) = (along.centre - eye, along.axis.dot(sight));
+        let across = 1.0 - slant * slant;
+        (across > 1e-4).then(|| (slant * between.dot(sight) - between.dot(along.axis)) / across)
     }
 
     fn drawn_handle(&self) -> Option<Drawn> {
         let handle = self.handle.as_ref()?;
         let (view, table) = (&self.viewport, self.doc.table());
-        let parent = table.parent(table.find(&handle.path)?).unwrap_or(OccurrenceIndex::ROOT);
-        let frame = table.world(parent);
-        let centre = handle.middle(&self.doc)?;
+        let row = table.find(&handle.moves)?;
+        let frame = table.world(table.parent(row).unwrap_or(OccurrenceIndex::ROOT));
+        let centre = table.world(row).apply(handle.middle);
         let screen = |p: DVec3| view.camera.project(p.as_vec3(), view.rect);
         let middle = screen(centre)?;
         let scale = screen(centre + view.camera.right().as_dvec3())?.distance(middle);
@@ -201,7 +292,7 @@ impl AssemblySession {
             let long = points.first().zip(points.last()).map_or(0.0, |(a, b)| a.distance(*b));
             if i < 3 && long < SHORTEST { Vec::new() } else { points }
         });
-        Some(Drawn { middle, arms, scale })
+        Some(Drawn { middle, arms })
     }
 
     /// The arm of the handle at `at`.
@@ -222,56 +313,40 @@ impl AssemblySession {
     /// Makes `arm` the one the field is for. Its number starts at where the part is. A click asks
     /// for the keyboard; after a drag the shortcuts keep it.
     pub(super) fn choose_arm(&mut self, arm: Arm, focus: bool) {
-        let Some(row) = self.selected_row() else { return };
+        let Some(row) = self.handle_moves().and_then(|moves| self.doc.table().find(&moves)) else { return };
         let now = self.doc.placed_local(row);
         if let Some(handle) = self.handle.as_mut() {
             if handle.arm != Some(arm) {
-                (handle.arm, handle.base, handle.now) = (Some(arm), now, now);
-                (handle.value, handle.typed) = (0.0, 0.0);
+                (handle.arm, handle.base, handle.left, handle.typed) = (Some(arm), now, None, 0.0);
             }
             handle.focus = focus;
         }
     }
 
-    /// Takes the part along `arm` by as much as the pointer went from `press`, in steps a little
+    /// Takes the part along `along` by as much as the pointer went from `press`, in steps a little
     /// finer than the screen shows.
-    pub(super) fn pull_arm(&mut self, arm: Arm, press: Pos2, pointer: Pos2, began: f64) -> Result<(), MateRefusal> {
-        let Some(drawn) = self.drawn_handle() else { return Ok(()) };
-        let facing = self.viewport.camera.forward().as_dvec3();
-        let Some(handle) = self.handle.as_mut() else { return Ok(()) };
-        let by = if arm.turns {
-            let table = self.doc.table();
-            let parent = table.find(&handle.path).and_then(|row| table.parent(row)).unwrap_or(OccurrenceIndex::ROOT);
-            let axis = table.world(parent).rotate(arm.along());
-            let (a, b) = (press - drawn.middle, pointer - drawn.middle);
-            let turned = (a.x * b.y - a.y * b.x).atan2(a.dot(b)).to_degrees();
+    pub(super) fn pull_arm(&mut self, along: &mut Along, press: Pos2, pointer: Pos2) -> Result<(), MateRefusal> {
+        let by = if along.arm.turns {
+            let view = &self.viewport;
+            let Some(centre) = view.camera.project(along.centre.as_vec3(), view.rect) else { return Ok(()) };
+            let (a, b) = (press - centre, pointer - centre);
+            let turned = f64::from((a.x * b.y - a.y * b.x).atan2(a.dot(b)).to_degrees());
             // The screen's y runs down, so a turn clockwise there is one about the line of sight.
-            let turned = f64::from(turned) * if axis.dot(facing) >= 0.0 { 1.0 } else { -1.0 };
-            turned.round()
+            let turned = if along.axis.dot(view.camera.forward().as_dvec3()) >= 0.0 { turned } else { -turned };
+            // On from where it was, so that it goes round as often as the pointer does.
+            along.pointer = turned + ((along.pointer - turned) / 360.0).round() * 360.0;
+            along.pointer.round()
         } else {
-            let line = &drawn.arms[Arm::ALL.iter().position(|a| *a == arm).unwrap_or(0)];
-            let (Some(from), Some(to)) = (line.first(), line.last()) else { return Ok(()) };
-            let along = *to - *from;
-            // The arrow is drawn from 0.18 of its length on.
-            let long = f64::from(ARROW / drawn.scale) * 0.82;
-            let far = f64::from((pointer - press).dot(along) / along.length_sq()) * long;
-            let step = 10.0_f64.powf((f64::from(2.0 / drawn.scale)).log10().floor());
-            (far / step).round() * step
+            let Some(far) = self.on_axis(along, pointer) else { return Ok(()) };
+            let step = 10.0_f64.powf((f64::from(2.0 / along.scale)).log10().floor());
+            ((far - along.pointer) / step).round() * step
         };
-        handle.value = began + by;
-        handle.typed = handle.value;
-        let pull = handle.pull(&self.doc, arm, handle.value);
-        pull.map_or(Ok(()), |pull| self.doc.pull_drag(pull))
-    }
-
-    /// How far the arm in use has taken the part, as its number says.
-    pub(super) fn arm_value(&self) -> f64 {
-        self.handle.as_ref().map_or(0.0, |handle| handle.value)
+        self.doc.pull_drag(along.pull(along.began + by))
     }
 
     /// Draws the handle and its field.
-    pub(super) fn paint_handle(&mut self, ui: &Ui, actions: &mut Vec<AppAction>) {
-        self.follow_handle();
+    pub(super) fn paint_handle(&mut self, ui: &Ui, push: bool, actions: &mut Vec<AppAction>) {
+        self.follow_handle(push);
         let idle = !self.holding();
         if idle && ui.input(|i| i.key_pressed(egui::Key::Escape)) && ui.memory(|m| m.focused().is_none()) {
             self.handle = None;
@@ -346,16 +421,22 @@ impl AssemblySession {
                                 field.request_focus();
                             }
                             // A number counts once the field lets go of it.
-                            submit = idle && !field.dragged() && !field.has_focus() && handle.typed != handle.value;
+                            let busy = field.dragged() || field.has_focus();
+                            submit = idle && handle.editing && !busy;
+                            handle.editing = busy;
                         });
                     });
             });
-        if submit {
-            handle.value = handle.typed;
-            handle.settle();
-            if let Some(pull) = handle.pull(&self.doc, arm, handle.typed) {
-                actions.push(AppAction::Assembly(AssemblyAction::Pull(handle.path.clone(), pull)));
-            }
+        let typed = handle.typed;
+        if submit && let Some(along) = self.measure(arm, None).filter(|along| (along.began - typed).abs() > SHOWN) {
+            actions.push(AppAction::Assembly(AssemblyAction::MoveBy(typed)));
         }
+    }
+
+    /// Takes the part to where the number of the handle's arm is `value`.
+    pub(super) fn move_by(&mut self, value: f64, checks: &super::Checks) -> Option<(String, NoteKind)> {
+        let arm = self.handle.as_ref()?.arm?;
+        let along = self.measure(arm, None)?;
+        self.pull_once(self.handle_moves()?, along, along.pull(value), checks)
     }
 }

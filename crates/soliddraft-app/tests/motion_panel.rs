@@ -749,6 +749,38 @@ fn a_crank_taken_with_the_pointer_takes_its_slider_along() {
             app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Undo));
             app.run_steps(6);
 
+            // Dragged, it turns by as much as the pointer goes round where the handle was, however
+            // often the pointer is heard of.
+            let view = &session(app).viewport;
+            let centre = view.camera.project(middle.as_vec3(), view.rect).unwrap();
+            let mut ends = Vec::new();
+            for events in [1, 4, 48] {
+                let round = |n: usize| {
+                    let turn = egui::emath::Rot2::from_angle(90_f32.to_radians() * n as f32 / events as f32);
+                    centre + turn * (arc - centre)
+                };
+                let press = |pos, pressed| egui::Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                };
+                app.hover_at(arc);
+                app.run_steps(4);
+                app.event(press(arc, true));
+                app.run_steps(3);
+                for n in 1..=events {
+                    app.event(egui::Event::PointerMoved(round(n)));
+                    app.run_steps(2);
+                    ribbon::until(app, "the turn to be solved", |app| !session(app).doc.drag_pending());
+                }
+                let_go(app, round(events));
+                ends.push(turned(app));
+                app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Undo));
+                app.run_steps(6);
+            }
+            assert!(ends.iter().all(|end| ((end - 180.0).abs() - 90.0).abs() < 1.0), "{ends:?}");
+
             // As another program would send it.
             let call = |app: &mut App, name: &str, input: serde_json::Value| {
                 let mut tools = soliddraft_app::app_tools::AppTools { state: &mut app.state_mut().state };

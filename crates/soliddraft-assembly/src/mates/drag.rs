@@ -44,6 +44,7 @@ impl AssemblyDocument {
 
     /// The state a drag keeps.
     fn start_preview(&mut self, path: OccurrencePath) -> Result<(), EditError> {
+        self.settle_drag();
         self.collapse();
         self.finish_loading();
         if self.drag.is_some() {
@@ -56,7 +57,7 @@ impl AssemblyDocument {
             return Err(EditError::NoOccurrence(path));
         }
         self.motion_report = None;
-        self.drag_free = None;
+        self.pulls = Default::default();
         self.drag = Some(Drag {
             path: self.mover(&path),
             held: path,
@@ -195,8 +196,10 @@ impl AssemblyDocument {
         drag.candidate = candidate;
     }
 
-    /// Restores the accepted pose and discards the preview, preserving undo and redo.
+    /// Restores the accepted pose and discards the preview, preserving undo and redo. A drag that
+    /// was let go is no preview any more: it is kept.
     pub fn cancel_drag(&mut self) {
+        self.settle_drag();
         // Every edit starts here, and edits act on the assembled positions.
         self.collapse();
         self.motion = None;

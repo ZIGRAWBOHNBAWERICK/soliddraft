@@ -43,10 +43,55 @@ pub enum Aim {
         /// The way the viewer looks.
         facing: [f64; 3],
     },
-    /// The part turns to this rotation in the assembly's frame, x, y, z, w. The point taken
-    /// hold of stays where it is as far as the part can turn about it.
-    Turn([f64; 4]),
+    /// The part turns, about axes of the assembly's frame. The point taken hold of stays where it is
+    /// as far as the part can turn about it. How far round is said too, so more than half a turn
+    /// goes the way it was asked, and takes what is geared to it along.
+    Turn {
+        /// The rotation it is counted from, x, y, z, w.
+        from: [f64; 4],
+        /// How far it had come when it was taken hold of, as `by` is given.
+        since: [[f64; 3]; 2],
+        /// Two turns from there, the second made first: each an axis times radians.
+        by: [[f64; 3]; 2],
+    },
 }
+
+/// What the mates leave of a pull.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Freedom {
+    /// The part cannot move at all.
+    None,
+    /// It can move, but nothing of what is asked.
+    Other,
+    /// It can move as it is asked, some of the way at least.
+    Asked,
+}
+
+/// How the pulls of a drag, or of the last one, have gone.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pulls {
+    /// As far as the last one was followed.
+    pub asked: Option<Pull>,
+    /// What the mates leave of them, once one was solved.
+    pub freedom: Option<Freedom>,
+    /// Why the last one was refused, when it was.
+    pub refused: Option<String>,
+}
+
+/// Where a pull has come.
+pub(crate) struct Pulled {
+    pub candidate: Assembly,
+    pub freedom: Freedom,
+    pub asked: Option<Pull>,
+}
+
+/// The most a turn goes at once: less than half a turn, which has two ways round.
+const STEP: f64 = std::f64::consts::FRAC_PI_4;
+/// A part that falls this far behind a turn is held, and is not asked for more.
+const BEHIND: f64 = std::f64::consts::FRAC_PI_2;
+/// The most a part is turned by one pull.
+const TURNS: f64 = 100.0;
 
 impl Pull {
     /// Brings `grip` to `point`.
@@ -61,9 +106,44 @@ impl Pull {
         Pull { grip: grip.to_array(), to: Aim::Line { from, along, facing } }
     }
 
-    /// Turns the part to `rotation` about `grip`.
-    pub fn turn(grip: DVec3, rotation: DQuat) -> Pull {
-        Pull { grip: grip.to_array(), to: Aim::Turn(rotation.to_array()) }
+    /// Turns the part about `grip` from the rotation `from`: by `by[1]`, then by `by[0]`, each an
+    /// axis times radians. It has come `since` already.
+    pub fn turn(grip: DVec3, from: DQuat, since: [DVec3; 2], by: [DVec3; 2]) -> Pull {
+        let [since, by] = [since, by].map(|turns| turns.map(|v| v.to_array()));
+        Pull { grip: grip.to_array(), to: Aim::Turn { from: from.to_array(), since, by } }
+    }
+
+    /// The rotation a turn ends at.
+    pub(crate) fn rotation(&self) -> Option<DQuat> {
+        let Aim::Turn { from, by, .. } = self.to else { return None };
+        let [last, first] = by.map(|v| DQuat::from_scaled_axis(DVec3::from_array(v)));
+        Some(last * first * DQuat::from_array(from))
+    }
+
+    /// The pulls that lead here from `last`, as far as this drag was followed: a wide turn in steps
+    /// that each have one way round.
+    fn steps(&self, last: Option<&Pull>) -> Vec<Pull> {
+        let Aim::Turn { from, since, by } = self.to else { return vec![*self] };
+        let begin = match last.map(|last| last.to) {
+            Some(Aim::Turn { from: before, by, .. }) if before == from => by,
+            _ => since,
+        };
+        let far = |a: &[f64; 3], b: &[f64; 3]| DVec3::from_array(*a).distance(DVec3::from_array(*b));
+        let count = (begin.iter().zip(&by).map(|(a, b)| far(a, b)).sum::<f64>() / STEP).ceil().max(1.0) as usize;
+        let part = |n: usize| {
+            let share = n as f64 / count as f64;
+            let by = [0, 1].map(|i| DVec3::from_array(begin[i]).lerp(DVec3::from_array(by[i]), share).to_array());
+            Pull { to: Aim::Turn { from, since, by }, ..*self }
+        };
+        (1..count).map(part).chain([*self]).collect()
+    }
+
+    /// How far a part that has the rotation `at` is behind this turn, in radians.
+    fn behind(&self, at: DQuat) -> f64 {
+        self.rotation().map_or(0.0, |to| {
+            let turn = to * at.inverse();
+            2.0 * turn.xyz().length().atan2(turn.w.abs())
+        })
     }
 
     pub(crate) fn grip(&self) -> DVec3 {
@@ -77,9 +157,15 @@ impl Pull {
                 let [from, along, facing] = [from, along, facing].map(DVec3::from_array);
                 from.is_finite() && along.normalize_or_zero().dot(facing.normalize_or_zero()).abs() > 1e-3
             }
-            Aim::Turn(q) => {
-                let q = DQuat::from_array(q);
-                q.is_finite() && (q.length_squared() - 1.0).abs() <= 1e-8
+            Aim::Turn { from, since, by } => {
+                let q = DQuat::from_array(from);
+                let turns = [since[0], since[1], by[0], by[1]].map(|v| DVec3::from_array(v).length());
+                let fine = turns.iter().all(|turn| turn.is_finite());
+                if fine && turns.iter().any(|turn| *turn > TURNS * std::f64::consts::TAU) {
+                    let message = format!("A part turns by {TURNS} turns at most at once");
+                    return Err(MateRefusal::new(RefusalCode::InvalidValue, message));
+                }
+                fine && q.is_finite() && (q.length_squared() - 1.0).abs() <= 1e-8
             }
         };
         if fine && self.grip().is_finite() {
@@ -95,7 +181,10 @@ impl Pull {
     fn through(&self, relative: &Placement) -> Pull {
         let grip = relative.apply(self.grip()).to_array();
         let to = match self.to {
-            Aim::Turn(q) => Aim::Turn((DQuat::from_array(q) * relative.rotation.inverse()).to_array()),
+            Aim::Turn { from, since, by } => {
+                let from = (DQuat::from_array(from) * relative.rotation.inverse()).to_array();
+                Aim::Turn { from, since, by }
+            }
             to => to,
         };
         Pull { grip, to }
@@ -113,17 +202,17 @@ impl Pull {
                 let across = DMat3::IDENTITY - DMat3::from_cols(slant * facing.x, slant * facing.y, slant * facing.z);
                 Some((across * (from - grip), across))
             }
-            Aim::Turn(_) => None,
+            Aim::Turn { .. } => None,
         }
     }
 
     /// Where a part at `at` goes when nothing holds it.
     pub(crate) fn placed(&self, at: &Placement) -> Placement {
-        let Aim::Turn(q) = self.to else {
+        let Some(rotation) = self.rotation() else {
             let by = self.offset(at).map_or(DVec3::ZERO, |(by, _)| by);
             return Placement { translation: at.translation + by, ..*at };
         };
-        let turned = Placement::new(DQuat::from_array(q), DVec3::ZERO);
+        let turned = Placement::new(rotation, DVec3::ZERO);
         Placement { translation: at.apply(self.grip()) - turned.apply(self.grip()), ..turned }
     }
 }
@@ -136,26 +225,64 @@ impl AssemblyDocument {
         let drag = self.drag.as_ref().ok_or_else(|| MateRefusal::invalid("no component drag is active"))?;
         if self.motion.as_ref().is_none_or(|m| !m.answers()) {
             let before = drag.candidate.clone();
-            let (candidate, free) = self.pull_solved(&before, &pull)?;
-            self.drag_moves(free);
-            self.show_drag_candidate(candidate);
+            let last = self.pulls.asked;
+            let done = self.pull_along(before, &pull, last.as_ref(), |_, _, there| Ok((there, false)));
+            self.pulls.refused = done.as_ref().err().map(|refusal| refusal.message.clone());
+            let done = done?;
+            self.pull_went(Some(done.freedom), done.asked);
+            self.show_drag_candidate(done.candidate);
         }
         if self.motion.is_some() { self.queue_motion(Wish::Pull(pull)) } else { Ok(()) }
     }
 
-    /// Whether the mates let what the drag holds, or the last one held, move at all, once a pull
-    /// was solved.
-    pub fn drag_is_free(&self) -> Option<bool> {
-        self.drag_free
+    /// How the pulls of the active drag, or of the last one, have gone.
+    pub fn pulls(&self) -> &Pulls {
+        &self.pulls
     }
 
-    pub(crate) fn drag_moves(&mut self, free: bool) {
-        self.drag_free = Some(free || self.drag_free == Some(true));
+    /// Takes in what a solved pull found.
+    pub(crate) fn pull_went(&mut self, freedom: Option<Freedom>, asked: Option<Pull>) {
+        self.pulls.freedom = self.pulls.freedom.max(freedom);
+        self.pulls.asked = asked.or(self.pulls.asked);
     }
 
-    /// Where the drag goes from `before` for `pull`, and whether the part has any way to go.
-    /// Shows nothing.
-    pub(crate) fn pull_solved(&mut self, before: &Assembly, pull: &Pull) -> Result<(Assembly, bool), MateRefusal> {
+    /// Follows `pull` from `before`, where the drag was followed to `last`. `check` has each step's
+    /// two ends and says where it ends, and whether something stopped it there. Shows nothing.
+    pub(crate) fn pull_along(
+        &mut self,
+        before: Assembly,
+        pull: &Pull,
+        last: Option<&Pull>,
+        mut check: impl FnMut(&mut Self, Assembly, Assembly) -> Result<(Assembly, bool), MateRefusal>,
+    ) -> Result<Pulled, MateRefusal> {
+        let held = self.drag.as_ref().ok_or_else(|| MateRefusal::invalid("no component drag is active"))?.held.clone();
+        let mut went = Pulled { candidate: before, freedom: Freedom::None, asked: last.copied() };
+        for (n, step) in pull.steps(last).into_iter().enumerate() {
+            let solved = self.pull_solved(&went.candidate, &step).and_then(|(there, freedom)| {
+                let (there, stopped) = check(self, went.candidate.clone(), there)?;
+                Ok((there, freedom, stopped))
+            });
+            let (candidate, freedom, stopped) = match solved {
+                Ok(solved) => solved,
+                // As far as it came before that.
+                Err(_) if n > 0 => break,
+                Err(refusal) => return Err(refusal),
+            };
+            let at = Scope::new(&candidate, &self.table, &self.store).world(&held);
+            (went.candidate, went.freedom) = (candidate, went.freedom.max(freedom));
+            if at.is_none_or(|at| step.behind(at.rotation) > BEHIND) {
+                break;
+            }
+            went.asked = Some(step);
+            if stopped {
+                break;
+            }
+        }
+        Ok(went)
+    }
+
+    /// Where the drag goes from `before` for `pull`, and what the mates leave of it. Shows nothing.
+    fn pull_solved(&mut self, before: &Assembly, pull: &Pull) -> Result<(Assembly, Freedom), MateRefusal> {
         let drag = self.drag.as_ref().ok_or_else(|| MateRefusal::invalid("no component drag is active"))?;
         if drag.base != self.assembly {
             return Err(MateRefusal::invalid("the assembly changed during the drag; cancel and start again"));
@@ -173,10 +300,10 @@ impl AssemblyDocument {
         if !mated {
             let start = self.drag_frames(before)?[0];
             let wish = start.inverse().compose(&pull.placed(&at));
-            return Ok((self.drag_solved(before, wish, &[])?, true));
+            return Ok((self.drag_solved(before, wish, &[])?, Freedom::Asked));
         }
-        let free = Cell::new(false);
-        let solved = self.solve_drag_truth(before, before, &path, Wanted::Pull { pull: &pull, free: &free })?;
-        Ok((self.drag_accepted(before.clone(), solved)?, free.get()))
+        let freedom = Cell::new(Freedom::None);
+        let solved = self.solve_drag_truth(before, before, &path, Wanted::Pull { pull: &pull, freedom: &freedom })?;
+        Ok((self.drag_accepted(before.clone(), solved)?, freedom.get()))
     }
 }

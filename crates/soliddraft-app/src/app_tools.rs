@@ -1046,6 +1046,12 @@ impl ToolHost for AppTools<'_> {
 impl AppTools<'_> {
     /// Runs a tool and leaves the part's script as it is.
     pub(crate) fn run_tool(&mut self, name: &str, input: Value, caller: &Caller) -> ToolOutput {
+        // A drag let go is part of what any tool but the drags' own finds.
+        if !matches!(name, "assembly_drag" | "assembly_physical_dynamics")
+            && let Some(s) = self.state.assembly.session.as_mut()
+        {
+            s.doc.settle_drag();
+        }
         let opening_part = name == "open"
             && DocKind::of_path(std::path::Path::new(input["path"].as_str().unwrap_or_default()))
                 == Some(DocKind::Part);

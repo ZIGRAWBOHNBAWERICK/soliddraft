@@ -70,8 +70,8 @@ pub enum AssemblyAction {
     Choose(OccurrencePath),
     /// Moves an occurrence to a placement relative to the assembly that contains it.
     Place(OccurrencePath, Placement),
-    /// Pulls an occurrence as far as its mates let it come.
-    Pull(OccurrencePath, soliddraft_assembly::Pull),
+    /// Takes the part the handle is on to where its number is this, as far as the mates let it come.
+    MoveBy(f64),
     Show,
     ShowPart,
     /// Opens a component's part for editing in place: the given one, or the selected one.
@@ -483,7 +483,8 @@ impl AssemblySession {
     fn update(&mut self) {
         self.doc.poll(POLL_BUDGET);
         self.doc.poll_drag();
-        if self.doc.dragging() && self.draft.as_ref().is_some_and(|d| Some(&d.path) != self.selected.as_ref()) {
+        let previewed = self.doc.dragging() && !self.doc.drag_released();
+        if previewed && self.draft.as_ref().is_some_and(|d| Some(&d.path) != self.selected.as_ref()) {
             self.doc.cancel_drag();
         }
         let contact_faces: Vec<_> = self
@@ -1097,6 +1098,19 @@ fn new_session(state: &AppState, name: String) -> AssemblySession {
 pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAction) {
     // Any assembly change may move a face an in-context reference follows.
     state.assembly.context_check = true;
+    // A drag let go is part of what the action finds, but a click does not wait for it.
+    let looks = matches!(
+        action,
+        AssemblyAction::Select(_)
+            | AssemblyAction::Choose(_)
+            | AssemblyAction::Show
+            | AssemblyAction::ShowPart
+            | AssemblyAction::Move
+            | AssemblyAction::ZoomFit
+    );
+    if !looks && let Some(s) = state.assembly.session.as_mut() {
+        s.doc.settle_drag();
+    }
     match action {
         AssemblyAction::New => {
             let session = new_session(state, new_name(state));
@@ -1152,9 +1166,10 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
             // The panels that take the placement fields' room.
             (a.mate.open, a.form.open, a.interference.open, a.configure.open) = (false, false, false, false);
             (a.report.open, a.part_ops.open, a.cuts.open) = (None, None, None);
+            let push = a.physical_dynamics;
             if let Some(s) = a.session.as_mut() {
                 s.type_placement = true;
-                s.show_handle(true);
+                s.show_handle(true, push);
             }
             if !state.pane_shown(crate::panels::Pane::Props) {
                 state.options_details = true;
@@ -1335,10 +1350,10 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
                 Err(e) => state.note(e.to_string(), NoteKind::Error),
             }
         }
-        AssemblyAction::Pull(path, pull) => {
+        AssemblyAction::MoveBy(value) => {
             let checks = state.assembly.checks();
             let Some(s) = state.assembly.session.as_mut() else { return };
-            if let Some((said, kind)) = s.pull_once(path, pull, &checks) {
+            if let Some((said, kind)) = s.move_by(value, &checks) {
                 state.note(said, kind);
             }
         }
@@ -1703,7 +1718,7 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
     let ctx = ui.ctx().clone();
     let area = s.viewport.assembly_area(ui);
     if !allowed {
-        s.show_handle(false);
+        s.show_handle(false, checks.push);
     }
     let (taken, said) = s.follow_pointer(ui, &area, &grab::Rules { allowed, checks });
     if s.holding() {
@@ -1787,7 +1802,7 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
         None => crate::context_menu::Target::Assembly,
     };
     crate::part_ops::preview::paint(ui, &mut state.assembly.part_ops, s, rect);
-    s.paint_handle(ui, &mut actions);
+    s.paint_handle(ui, checks.push, &mut actions);
     if let Some(v) = events.set_view {
         s.viewport.camera.set_view(v);
     }
@@ -2476,7 +2491,7 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
             });
         });
         let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
-        if cancel && s.doc.dragging() {
+        if cancel && s.doc.dragging() && !s.doc.drag_released() {
             s.doc.cancel_drag();
             s.draft = None;
             return;

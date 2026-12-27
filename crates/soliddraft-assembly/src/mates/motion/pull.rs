@@ -14,7 +14,7 @@
 //! Steps are short, so a loop stays the way round it is, and where both ways along a loop come
 //! nearer, as at a dead centre, it goes on the way it was going ([`super::heading`]).
 
-use super::super::pull::{Aim, Pull};
+use super::super::pull::{Freedom, Pull};
 use super::heading::{Way, gone, moved, plus, times, turning};
 use super::track::{Poses, STRIDE, TURN, apart, pinned, spread};
 use super::*;
@@ -49,8 +49,8 @@ struct Step {
 
 /// How far `at` is from what `pull` asks: millimetres, or radians times `reach`.
 fn gap(pull: &Pull, at: &Placement, reach: f64) -> DVec3 {
-    let Aim::Turn(to) = pull.to else { return pull.offset(at).map_or(DVec3::ZERO, |(by, _)| by) };
-    let turn = (DQuat::from_array(to) * at.rotation.inverse()).normalize();
+    let Some(to) = pull.rotation() else { return pull.offset(at).map_or(DVec3::ZERO, |(by, _)| by) };
+    let turn = (to * at.rotation.inverse()).normalize();
     let turn = if turn.w < 0.0 { -turn } else { turn };
     let sine = turn.xyz().length();
     let long = if sine > 0.0 { 2.0 * libm::atan2(sine, turn.w) / sine } else { 2.0 };
@@ -107,6 +107,19 @@ fn open_turns(pose: &Poses, mated: &Mated) -> Vec<Way> {
         }
     }
     out
+}
+
+/// Whether the mates let `body` move at all at `pose`.
+fn moves(pose: &Poses, mated: &Mated, body: &Body) -> bool {
+    let Some(index) = pose.keys().position(|b| b == body) else { return false };
+    let Some(rows) = rows_at(pose, mated, 1.0) else { return false };
+    let Some(held) = LeastSquares::new(pose.len(), &rows, HELD) else { return false };
+    let first = index * sparse::MOTIONS;
+    (first..first + sparse::MOTIONS).any(|column| {
+        let mut row = vec![0.0; pose.len() * sparse::MOTIONS];
+        row[column] = 1.0;
+        left_free(&held, &row).is_some_and(|way| way[column] > 1e-6)
+    })
 }
 
 /// The step from `pose` towards what `pull` asks of `body`.
@@ -173,14 +186,14 @@ fn toward(pose: &Poses, mated: &Mated, body: &Body, pull: &Pull) -> Option<Step>
 }
 
 /// Pulls `body` from `bodies`, where the mates hold, as near what `pull` asks as they let it
-/// come, going on from where `heading` says. Says too whether it has any way to go.
+/// come, going on from where `heading` says. Says too what they leave of that.
 pub(in crate::mates) fn pulled(
     bodies: &Poses,
     mated: &Mated,
     body: &Body,
     pull: &Pull,
     heading: &Heading,
-) -> Result<(Went, bool), MateRefusal> {
+) -> Result<(Went, Freedom), MateRefusal> {
     let own = parts(bodies, mated, true).into_iter().find(|(b, _)| b.contains_key(body));
     let (start, which) = own.ok_or_else(|| MateRefusal::invalid(format!("no occurrence at {body}")))?;
     let mut cs = chosen(mated.constraints, &which);
@@ -206,7 +219,7 @@ pub(in crate::mates) fn pulled(
             let mut guess = moved(&pose, way, times);
             // A turn takes the point held along an arc and the way is straight, so on a wide turn
             // the point would creep off by a little at every step.
-            if matches!(pull.to, Aim::Turn(_))
+            if pull.rotation().is_some()
                 && let Some(at) = guess.get_mut(body)
             {
                 let [x, y, z, a, b, c] = way.as_chunks::<6>().0[index];
@@ -269,7 +282,14 @@ pub(in crate::mates) fn pulled(
             break;
         }
     }
+    let freedom = if free {
+        Freedom::Asked
+    } else if moves(&pose, &mated.with(&cs), body) {
+        Freedom::Other
+    } else {
+        Freedom::None
+    };
     let mut poses = bodies.clone();
     poses.extend(pose);
-    Ok((Went { heading: newer.at(&poses), poses }, free))
+    Ok((Went { heading: newer.at(&poses), poses }, freedom))
 }

@@ -16,7 +16,7 @@ use soliddraft_model::ValueTable;
 use crate::document::{AssemblyDocument, EditError, Edited, key_of};
 use crate::mates::bodies::{End, Gathered, Problem, Rule, Scope, Ties, same};
 use crate::mates::motion::{self, DistanceEntity, Groups, Heading, Mated, Relation, Went};
-use crate::mates::pull::Pull;
+use crate::mates::pull::{Freedom, Pull};
 use crate::mates::reference::{Shape, ShapeKind};
 use crate::mates::solver::{
     self, Along, Body, Constraint, FreeMotion, LocalAxis, LocalPlane, LocalPoint, LocalSlot, Mirrored, Slide,
@@ -145,8 +145,8 @@ pub enum WidthInput {
 pub(crate) enum Wanted<'a> {
     /// To be where the truth it is solved on has it. It was at `previous`.
     Place { previous: Placement },
-    /// To come where it is pulled. `free` is set when the mates leave it any way to go.
-    Pull { pull: &'a Pull, free: &'a Cell<bool> },
+    /// To come where it is pulled. `freedom` is told what the mates leave of that.
+    Pull { pull: &'a Pull, freedom: &'a Cell<Freedom> },
 }
 
 /// What a solve found.
@@ -962,10 +962,10 @@ impl AssemblyDocument {
             let (constraints, _) = p.beside(hold);
             match wanted {
                 Wanted::Place { previous } => p.dragged(&constraints, &held, path, previous, &before.heading),
-                Wanted::Pull { pull, free } => {
+                Wanted::Pull { pull, freedom } => {
                     let mated = p.holding(&constraints, false);
-                    let (went, moves) = motion::pulled(&held, &mated, path, pull, &before.heading)?;
-                    free.set(free.get() || moves);
+                    let (went, left) = motion::pulled(&held, &mated, path, pull, &before.heading)?;
+                    freedom.set(freedom.get().max(left));
                     Ok(went)
                 }
             }
@@ -976,8 +976,8 @@ impl AssemblyDocument {
         let within = within.filter(|went| gives(&went.poses));
         let along = || {
             let went = p.along(&held, path, wish?).filter(gives).map(Went::from)?;
-            if let Wanted::Pull { free, .. } = wanted {
-                free.set(true);
+            if let Wanted::Pull { freedom, .. } = wanted {
+                freedom.set(Freedom::Asked);
             }
             Some(went)
         };

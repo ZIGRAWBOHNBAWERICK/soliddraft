@@ -49,7 +49,7 @@ use crate::placement::Placement;
 pub use command::{MateEdit, PathOptions, PlaneMeasurement, ProofIdentity, SlotInput, WidthInput};
 pub use controller::{ControllerPosition, controller_values};
 pub use motion::BoundedProof;
-pub use pull::{Aim, Pull};
+pub use pull::{Aim, Freedom, Pull, Pulls};
 pub(crate) use reference::Known;
 pub use reference::{EndpointSelector, FaceSelector, GeneratorChoice, PlaneProof, SupportProof};
 pub use solver::{FreeMotion, SolverState, SolverStatus};

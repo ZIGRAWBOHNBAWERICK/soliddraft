@@ -135,7 +135,7 @@ fn finish(result: Result<bool, String>) -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(e) => {
-            eprintln!("soliddraft doc: {e}");
+            eprintln!("soliddraft doc: {}", crate::said(&e));
             ExitCode::FAILURE
         }
     }

@@ -149,6 +149,11 @@ quality `soliddraft quality --help` describes the quality command: a part's
 asm     `soliddraft asm --help` describes the assembly commands.
 ";
 
+/// Why something was not done, in the words the window uses.
+pub(crate) fn said(why: &dyn std::fmt::Display) -> String {
+    soliddraft_app::geometry_message::for_user(&why.to_string())
+}
+
 fn main() -> ExitCode {
     soliddraft_app::script::serve_when_asked();
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -275,7 +280,7 @@ fn replay(args: &[String]) -> ExitCode {
             Ok(r) => print_report(file, &r, steps),
             Err(e) => {
                 ok = false;
-                eprintln!("{file}: {e}");
+                eprintln!("{file}: {}", crate::said(&e));
             }
         }
     }
@@ -324,7 +329,7 @@ fn print_report(file: &str, r: &ReplayReport, steps: bool) {
                     s.id, profile.loops, profile.tags
                 ),
                 StepOutcome::ExpectedError { error } => {
-                    println!("  {:<14} {:<9} failed as expected, inputs unchanged: {error}", s.id, s.op.name())
+                    println!("  {:<14} {:<9} failed as expected, inputs unchanged: {}", s.id, s.op.name(), said(&error))
                 }
             }
         }
@@ -343,7 +348,7 @@ fn status_text(status: &FeatureStatus) -> (&'static str, String) {
             "repair_needed",
             repairs.iter().map(|r| format!("{}: {}", r.slot, r.message)).collect::<Vec<_>>().join("; "),
         ),
-        FeatureStatus::Failed(message) => ("failed", message.clone()),
+        FeatureStatus::Failed(message) => ("failed", said(message)),
     }
 }
 
@@ -371,7 +376,7 @@ fn part(args: &[String]) -> ExitCode {
             Ok(d) => d,
             Err(e) => {
                 ok = false;
-                eprintln!("{file}: {e}");
+                eprintln!("{file}: {}", crate::said(&e));
                 continue;
             }
         };
@@ -389,10 +394,10 @@ fn part(args: &[String]) -> ExitCode {
         // An approximate part that cannot be measured closely enough is still a sound part.
         let approximate = doc.body().is_some_and(|b| kernel.body_accuracy(b).is_ok_and(|a| a != BodyAccuracy::Exact));
         let unmeasured = match &body {
-            Some(Err(KernelError::Unsupported(why))) if approximate => Some(why.clone()),
+            Some(Err(KernelError::Unsupported(why))) if approximate => Some(said(why)),
             Some(Err(e)) => {
                 ok = false;
-                eprintln!("{file}: {e}");
+                eprintln!("{file}: {}", crate::said(&e));
                 None
             }
             _ => None,
@@ -436,7 +441,7 @@ fn part(args: &[String]) -> ExitCode {
             }
             match (doc.material(None), doc.mass(None)) {
                 (Some(m), Ok(mass)) => println!("  material: {}, mass {}", m.name, mass.kg.text(6, "kg")),
-                (Some(m), Err(e)) => println!("  material: {}, mass unknown ({e})", m.name),
+                (Some(m), Err(e)) => println!("  material: {}, mass unknown ({})", m.name, said(&e)),
                 (None, _) => println!("  material: not set"),
             }
         }

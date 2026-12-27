@@ -367,7 +367,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(e) => {
-            eprintln!("soliddraft asm: {e}");
+            eprintln!("soliddraft asm: {}", crate::said(&e));
             ExitCode::FAILURE
         }
     }

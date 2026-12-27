@@ -326,7 +326,7 @@ fn tokenize(text: &str) -> Result<Vec<&str>, String> {
                 at += 1;
             }
         } else if formula && bytes[at] == b'#' {
-            at += excel::error_literal(&text[at..]).ok_or("unsupported character in expression")?.len();
+            at += excel::error_literal(&text[at..]).ok_or("a character that cannot be used in a formula")?.len();
         } else if formula && b"\"&:;{}[]'$!".contains(&bytes[at]) {
             return Err(excel::unsupported(bytes[at]).into());
         } else if formula && matches!(bytes[at], b'<' | b'>') {
@@ -338,7 +338,7 @@ fn tokenize(text: &str) -> Result<Vec<&str>, String> {
         } else if b"+-*/()".contains(&bytes[at]) || formula && b"=^%,".contains(&bytes[at]) {
             at += 1;
         } else {
-            return Err("unsupported character in expression".into());
+            return Err("a character that cannot be used in a formula".into());
         }
         out.push(&text[start..at]);
     }
@@ -674,7 +674,7 @@ impl ValueTable {
     /// Parses `text` against this table.
     pub fn parse(&self, text: &str) -> Result<Expression, String> {
         if text.starts_with('=') {
-            return Err("unsupported character in expression".into());
+            return Err("a character that cannot be used in a formula".into());
         }
         parse(text, &|token| self.id_of(token).map(Expr::Ref).ok_or_else(|| format!("unknown value {token}")))
     }

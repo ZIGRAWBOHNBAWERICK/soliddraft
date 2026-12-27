@@ -26,7 +26,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     match pollster::block_on(capture(part, png)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("screenshot: {e}");
+            eprintln!("screenshot: {}", crate::said(&e));
             ExitCode::FAILURE
         }
     }

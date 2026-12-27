@@ -572,7 +572,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("soliddraft draw: {e}");
+            eprintln!("soliddraft draw: {}", crate::said(&e));
             ExitCode::FAILURE
         }
     }

@@ -118,7 +118,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     match export(&a) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("{e}");
+            eprintln!("{}", crate::said(&e));
             ExitCode::FAILURE
         }
     }

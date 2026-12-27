@@ -84,7 +84,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     match quality(&a) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("soliddraft quality: {e}");
+            eprintln!("soliddraft quality: {}", crate::said(&e));
             ExitCode::FAILURE
         }
     }

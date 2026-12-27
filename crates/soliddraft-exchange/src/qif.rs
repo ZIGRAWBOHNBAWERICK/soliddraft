@@ -349,7 +349,7 @@ fn characteristic_tag(row: &Row<'_>) -> Result<&'static str, &'static str> {
                 GdtCharacteristic::Position => Ok("Position"),
                 GdtCharacteristic::Flatness if !diametrical && row.frame.is_empty() => Ok("Flatness"),
                 GdtCharacteristic::Perpendicularity if !row.frame.is_empty() => Ok("Perpendicularity"),
-                _ => Err("unsupported geometric tolerance"),
+                _ => Err("a geometric tolerance that QIF cannot hold"),
             }
         }
         Requirement::RoughnessAverage { limit_um } if limit_um.is_finite() && limit_um > 0.0 => Ok("SurfaceTexture"),

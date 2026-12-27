@@ -102,7 +102,7 @@ pub fn run(args: &[String]) -> ExitCode {
     match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{error}");
+            eprintln!("{}", crate::said(&error));
             ExitCode::FAILURE
         }
     }

@@ -157,7 +157,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     let built = match load(&o.file, &kernel) {
         Ok(b) => b,
         Err(e) => {
-            eprintln!("{}: {e}", o.file);
+            eprintln!("{}: {}", o.file, crate::said(&e));
             return ExitCode::FAILURE;
         }
     };
@@ -175,7 +175,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         let (curves, regions) = match result {
             Ok(c) => c,
             Err(e) => {
-                eprintln!("{}: view {name}: {e}", o.file);
+                eprintln!("{}: view {name}: {}", o.file, crate::said(&e));
                 ok = false;
                 continue;
             }
@@ -187,7 +187,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             let (drawing, quality) = svg(&curves, regions.as_deref().unwrap_or(&[]), &frame);
             svg_approximate = quality;
             if let Err(e) = std::fs::write(&path, drawing) {
-                eprintln!("{path}: {e}");
+                eprintln!("{path}: {}", crate::said(&e));
                 ok = false;
             }
         }
@@ -235,7 +235,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     }) {
         Ok(()) => {}
         Err(error) => {
-            eprintln!("view diagnostics: {error}");
+            eprintln!("view diagnostics: {}", crate::said(&error));
             ok = false;
         }
     }

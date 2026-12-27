@@ -3867,7 +3867,7 @@ pub(crate) fn status_text(doc: &Document, id: FeatureId) -> String {
         Some((FeatureStatus::AnsweredWithinBound(bound), _)) => {
             format!("{}: {}", crate::document::WITHIN_BOUND_LABEL, bound.description())
         }
-        Some((FeatureStatus::Error(e), _)) => format!("error: {e}"),
+        Some((FeatureStatus::Error(e), _)) => format!("error: {}", crate::geometry_message::for_user(e)),
         Some((FeatureStatus::NeedsRepair(items), _)) => format!(
             "needs repair: {} no longer resolve{}",
             items.iter().map(|i| i.label.as_str()).collect::<Vec<_>>().join(", "),
@@ -5396,7 +5396,8 @@ impl ToolHost for CommandTools<'_> {
                 image: picture.map(|png| soliddraft_assistant::tools::base64(&png)),
                 ..ToolOutput::json(&v)
             },
-            Err(e) => ToolOutput::error(e),
+            // A tool refuses in the words the window uses.
+            Err(e) => ToolOutput::error(crate::geometry_message::for_user(&e)),
         }
     }
 }

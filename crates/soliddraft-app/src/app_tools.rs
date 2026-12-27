@@ -1055,7 +1055,7 @@ impl AppTools<'_> {
         let opening_part = name == "open"
             && DocKind::of_path(std::path::Path::new(input["path"].as_str().unwrap_or_default()))
                 == Some(DocKind::Part);
-        let out = match name {
+        let mut out = match name {
             // A copy in another file is a save in that file, as in the app.
             "save_as" => self.part().call("save", input, caller),
             _ => match self.run(name, &input) {
@@ -1066,6 +1066,10 @@ impl AppTools<'_> {
         };
         if out.is_error && out.content.contains("(SD-DISPLAY-") {
             self.state.doc.record_display_refusal(out.content.clone());
+        }
+        // A tool refuses in the words the window uses.
+        if out.is_error {
+            out.content = crate::geometry_message::for_user(&out.content);
         }
         if opening_part && !out.is_error {
             self.state.assembly.active = false;
@@ -1103,7 +1107,7 @@ impl AppTools<'_> {
     /// preview, and the drawing follows its part.
     pub(crate) fn followed(&mut self, mut out: ToolOutput, followed: Result<Option<String>, String>) -> ToolOutput {
         match followed {
-            Err(why) if !out.is_error => out = ToolOutput::error(why),
+            Err(why) if !out.is_error => out = ToolOutput::error(crate::geometry_message::for_user(&why)),
             // What the script works out from the changed size changed as well.
             Ok(Some(told)) if !out.is_error => {
                 if let Ok(Value::Object(mut answer)) = serde_json::from_str(&out.content) {

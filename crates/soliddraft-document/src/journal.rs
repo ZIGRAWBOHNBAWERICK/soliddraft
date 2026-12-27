@@ -299,7 +299,7 @@ fn read_from(mut reader: impl BufRead) -> Result<Vec<Record>, String> {
     reader.read_until(b'\n', &mut line).map_err(|e| e.to_string())?;
     let header: Value = serde_json::from_slice(&line).map_err(|e| e.to_string())?;
     if header["format"] != "soliddraft-journal/1" {
-        return Err("unsupported command journal".into());
+        return Err("this command journal cannot be read by this version".into());
     }
     let mut records = Vec::new();
     loop {

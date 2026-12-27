@@ -12,7 +12,11 @@ use soliddraft_kernel_api::cannot;
 /// something was done is not a refusal and does not come here.
 pub fn for_user(message: &str) -> String {
     let plain = translate(message);
-    let raw = says_proof(&plain) || shows_code(&plain) || names_kernel(&plain) || plain.contains(" failed (status ");
+    let raw = says_proof(&plain)
+        || shows_code(&plain)
+        || names_kernel(&plain)
+        || wording(&plain).contains("unsupported")
+        || plain.contains(" failed (status ");
     if raw { undone(message) } else { plain }
 }
 
@@ -135,11 +139,16 @@ const KERNEL_FAMILIES: [&str; 32] = [
     "topology",
 ];
 
+/// `text` without its file names, in lower case. A file is named as its owner chose, so its
+/// name is not wording.
+fn wording(text: &str) -> String {
+    let named = |word: &&str| !word.trim_end_matches(['.', ':', ',', ';']).contains(['.', '/', '\\']);
+    text.split_whitespace().filter(named).collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
 /// Whether `text` uses proof, check or certification wording.
 fn says_proof(text: &str) -> bool {
-    // A file is named as its owner chose, so its name is not wording.
-    let named = |word: &&str| !word.trim_end_matches(['.', ':', ',', ';']).contains(['.', '/', '\\']);
-    let text = text.split_whitespace().filter(named).collect::<Vec<_>>().join(" ").to_lowercase();
+    let text = wording(text);
     text.contains("certif")
         || text.contains("proved")
         || text.contains("proven")

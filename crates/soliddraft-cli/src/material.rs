@@ -120,7 +120,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(e) => {
-            eprintln!("soliddraft material: {e}");
+            eprintln!("soliddraft material: {}", crate::said(&e));
             ExitCode::FAILURE
         }
     }

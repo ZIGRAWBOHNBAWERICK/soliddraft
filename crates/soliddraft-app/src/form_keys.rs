@@ -113,7 +113,7 @@ pub(crate) fn tab(ctx: &Context) {
     }) else {
         return;
     };
-    let Drawn { forms, values, number_box, twin } = keys(ctx, |k| k.last.clone());
+    let Drawn { forms, values, number_box, twin, .. } = keys(ctx, |k| k.last.clone());
     let in_number_box = number_box.is_some_and(|(id, _)| id == focused);
     let place = if in_number_box { twin } else { Some(focused) };
     let Some(at) = values.iter().position(|id| Some(*id) == place) else { return };

@@ -516,7 +516,7 @@ fn enter_accepts_a_form_from_any_field_and_space_ticks() {
         let depth = |app: &mut App, text: &str| {
             ribbon::run_command(app, "extrude");
             settle(app);
-            click_panel(app, "Depth value");
+            click(app, "Depth value");
             type_in(app, text);
         };
 
@@ -534,7 +534,7 @@ fn enter_accepts_a_form_from_any_field_and_space_ticks() {
         assert!(drafted(app), "Space ticks");
         case.frame(app, "draft-ticked");
         // With Draft on, Tab goes from Depth to its angle and Shift+Tab back.
-        click_panel(app, "Depth value");
+        click(app, "Depth value");
         press(app, Key::Tab);
         type_in(app, "5");
         app.key_press_modifiers(egui::Modifiers::SHIFT, Key::Tab);

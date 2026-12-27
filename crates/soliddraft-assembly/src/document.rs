@@ -309,7 +309,7 @@ pub(crate) struct Truth {
 }
 
 impl Truth {
-    fn revision(&self) -> &ContentHash {
+    pub(crate) fn revision(&self) -> &ContentHash {
         self.revision.get_or_init(|| self.assembly.semantic_hash())
     }
 }
@@ -717,7 +717,7 @@ impl AssemblyDocument {
 
     /// The sub-assembly `id` with `truth` as its own, as the file at `path` would open, its
     /// copies looked for in `packages`.
-    pub(crate) fn placed(
+    pub(crate) fn from_placement(
         id: DocumentId,
         truth: Assembly,
         path: Option<&Path>,

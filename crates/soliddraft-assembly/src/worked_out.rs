@@ -161,8 +161,8 @@ fn work_out(
         ))
     };
     let options = OpenOptions { check_freshness: false, ..lookup.options() };
-    let mut doc =
-        AssemblyDocument::placed(id, read.clone(), path, packages, options).map_err(|e| refused(e.to_string()))?;
+    let mut doc = AssemblyDocument::from_placement(id, read.clone(), path, packages, options)
+        .map_err(|e| refused(e.to_string()))?;
     match doc.activate_configuration(row) {
         Ok(done) if done.unread.is_empty() => {}
         Ok(done) => return Err(unread(done.unread.into_iter().collect())),

@@ -213,10 +213,10 @@ fn near(found: f64, wanted: f64, what: &str) {
 }
 
 /// Where the panel's button `name` is. A mate's row in the tree has the mate's name too, and is
-/// left of the panel.
+/// above the panel and its menus.
 fn middle(app: &App, name: &str) -> Pos2 {
     let named = app.get_all_by_role_and_label(egui::accesskit::Role::Button, name).map(|n| n.rect().center());
-    named.max_by(|a, b| a.x.total_cmp(&b.x)).unwrap()
+    named.max_by(|a, b| a.y.total_cmp(&b.y)).unwrap()
 }
 
 fn click(app: &mut App, name: &str) {

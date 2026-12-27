@@ -88,7 +88,7 @@ fn the_bracket_in_light_and_dark() {
         let style = harness.ctx.global_style();
         assert_eq!(style.visuals.dark_mode, expected.dark_chrome);
         assert_eq!(style.visuals.panel_fill.to_array(), expected.panel);
-        assert_eq!(style.visuals.widgets.inactive.corner_radius, egui::CornerRadius::same(6));
+        assert_eq!(style.visuals.widgets.inactive.corner_radius, egui::CornerRadius::same(4));
         let image = harness.render().expect("Clear Bench renders");
         // The tool strip's own ground shows in the gap between two of its cards.
         let start = harness.get_by_label("Start sketch").rect();

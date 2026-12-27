@@ -72,7 +72,8 @@ the right, and its digits are the largest text of the bar.
 - While a dimension is typed, it is highlighted in the view.
 
 The keys are the same in every form: Enter accepts from anywhere in it, Escape cancels, Tab
-goes from value to value starting at the number box, and Space ticks a tick box. A size
+goes from value to value starting at the number box, and Space ticks a tick box. Until a
+number is begun in the box, a letter still chooses a tool or a view. A size
 being drawn is not typed at the pointer.
 
 A mate keeps its other fields on the bar after the number box, with OK and Cancel at the

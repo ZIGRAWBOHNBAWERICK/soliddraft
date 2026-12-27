@@ -193,6 +193,15 @@ fn sketch_keys_follow_every_preset_and_keep_custom_bindings() {
                 assert_eq!(app.state().state.sketch.as_ref().unwrap().tool, tool, "{preset:?}: {key:?}");
             }
         }
+        // Offset's number box has the keyboard. Once a number is begun in it, a letter is typed.
+        app.key_press(Key::O);
+        app.run_steps(8);
+        app.event(egui::Event::Text("5".into()));
+        app.run_steps(4);
+        app.key_press(Key::M);
+        app.run_steps(8);
+        assert_eq!(app.state().state.sketch.as_ref().unwrap().tool, Tool::Offset, "typing keeps the tool");
+        app.ctx.memory_mut(|m| m.stop_text_input());
         app.state_mut().state.shortcuts.assign("sketch_move", KeyChord::plain(Key::B)).unwrap();
         app.key_press(Key::L);
         app.run_steps(8);

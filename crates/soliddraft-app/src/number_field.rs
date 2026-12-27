@@ -413,7 +413,11 @@ fn keeping(ui: &mut Ui, add: impl FnOnce(&mut Ui, &Typed) -> Response) -> Respon
         before: ui.data(|d| d.get_temp(key)).unwrap_or(false),
     };
     let response = add(ui, &typed);
-    crate::form_keys::value(ui.ctx(), response.id, bar(ui).is_some());
+    let in_bar = bar(ui).is_some();
+    crate::form_keys::value(ui.ctx(), response.id, in_bar);
+    if in_bar {
+        crate::form_keys::digits(ui.ctx(), response.id);
+    }
     let now = (response.has_focus() || response.lost_focus()) && typing(ui.ctx());
     let kept = now || (typed.before && !response.gained_focus());
     ui.data_mut(|d| d.insert_temp(key, kept));

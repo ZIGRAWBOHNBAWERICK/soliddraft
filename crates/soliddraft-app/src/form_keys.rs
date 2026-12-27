@@ -14,6 +14,8 @@ struct Drawn {
     /// value.
     number_box: Option<(Id, usize)>,
     twin: Option<Id>,
+    /// The number box, when it takes a plain number and no words.
+    digits: Option<Id>,
 }
 
 #[derive(Clone, Default)]
@@ -23,6 +25,8 @@ struct Keys {
     last: Drawn,
     /// The widget with keyboard focus, when it is a tick box.
     tick: Option<Id>,
+    /// Tab went to the panel's twin of the number box, and goes on from there.
+    onward: bool,
 }
 
 fn keys<R>(ctx: &Context, f: impl FnOnce(&mut Keys) -> R) -> R {
@@ -45,6 +49,21 @@ pub(crate) fn value(ctx: &Context, id: Id, in_bar: bool) {
             k.now.values.push(id);
         }
     });
+}
+
+/// Notes the number box of a plain number.
+pub(crate) fn digits(ctx: &Context, id: Id) {
+    keys(ctx, |k| k.now.digits = Some(id));
+}
+
+/// Whether the keyboard is in a number box that nothing was typed in yet: its whole number is
+/// selected. A letter is no part of a number, so it still does what it does without the box.
+pub(crate) fn untyped(ctx: &Context) -> bool {
+    let Some(focused) = ctx.memory(|m| m.focused()) else { return false };
+    keys(ctx, |k| k.last.digits == Some(focused))
+        && egui::text_edit::TextEditState::load(ctx, focused)
+            .and_then(|state| state.cursor.char_range())
+            .is_some_and(|range| !range.is_empty() && range.as_sorted_char_range().start.0 == 0)
 }
 
 /// Draws the panel's field for the value that the bar's number box also types.
@@ -84,6 +103,9 @@ pub(crate) fn accepts(ctx: &Context) -> bool {
 /// the last one, Tab goes on as egui has it, to the other controls. Call before the form
 /// is drawn.
 pub(crate) fn tab(ctx: &Context) {
+    if keys(ctx, |k| std::mem::take(&mut k.onward)) {
+        ctx.memory_mut(|m| m.move_focus(FocusDirection::Next));
+    }
     let Some(focused) = ctx.memory(|m| m.focused()) else { return };
     let Some(back) = ctx.input(|i| {
         let plain = !i.modifiers.command && !i.modifiers.alt;
@@ -108,8 +130,15 @@ pub(crate) fn tab(ctx: &Context) {
             m.request_focus(next);
         });
     } else if let Some(twin) = twin.filter(|_| in_number_box) {
-        // egui goes on from the panel's field for the same value, to the control beside it.
-        ctx.memory_mut(|m| m.request_focus(twin));
+        // On from the panel's field for the same value, to the control beside it. egui leaves a
+        // widget only when it had the keyboard in the frame before, so that takes one more.
+        ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab));
+        ctx.memory_mut(|m| {
+            m.move_focus(FocusDirection::None);
+            m.request_focus(twin);
+        });
+        keys(ctx, |k| k.onward = true);
+        ctx.request_repaint();
     }
 }
 

@@ -39,7 +39,8 @@ desktop and in the browser.
   states (`{ "name": "Plain washer", "size": "M8" }`). While the file keeps that name, the
   part is called by both: "Plain washer M8".
 - A number in brackets after that name is not part of it. A browser that saves the same file
-  twice writes "Bracket (2).dwprt", and the part is still "Bracket". Saving it again where it
+  twice writes "Bracket (2).dwprt", or in Firefox "Bracket(2).dwprt", and the part is still
+  "Bracket". Saving it again where it
   is keeps the name; a file the user names "Bracket (2)" is called that.
 - A file under any other name is called by that name. Files written before `called` existed
   are called by their file names.

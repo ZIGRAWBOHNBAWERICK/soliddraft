@@ -1220,6 +1220,14 @@ fn names_follow_the_files_and_copies_count_for_each_part() {
     doc.finish_loading();
     assert_eq!(labels(&doc), ["block<1>", "block<2>", "Left pin", "pin_3"]);
 
+    // Every browser's bracketed number is left out; anything else was typed, and stays.
+    let block = soliddraft_document::StatedName::saved("block");
+    for (stem, called) in
+        [("block(1)", "block"), ("block (1)", "block"), ("block-2", "block-2"), ("block  (1)", "block  (1)")]
+    {
+        assert_eq!(block.base_of(stem), called);
+    }
+
     // Whoever writes a file again says the name it was saved under.
     let stated = |path: &std::path::Path| {
         soliddraft_document::stated_name(std::fs::File::open(path).unwrap()).map(|called| called.name)

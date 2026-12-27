@@ -61,7 +61,7 @@ pub enum EnvelopeError {
 /// name when a size changes, so a standard part's file is called by the name alone and the
 /// part by both for as long as its file still has that name. A number in brackets that a
 /// browser or a file manager put after the name, to keep two files apart, is not part of
-/// it: a part downloaded again as "Bracket (2)" is still "Bracket". A file called anything
+/// it: a part downloaded again as "Bracket (2)" or "Bracket(2)" is still "Bracket". A file called anything
 /// else was named by the user, and so is the document. This follows from the manifest and
 /// the file each time, so undo, redo and a file renamed elsewhere need nothing of their
 /// own.
@@ -111,8 +111,10 @@ impl StatedName {
     /// Whether a file called `stem` still has this name, with the number that tells two files
     /// of one name apart or without.
     pub fn names_file(&self, stem: &str) -> bool {
+        // Chromium writes " (2)" and Firefox "(2)".
         let number = |rest: &str| {
-            let digits = rest.strip_prefix(" (").and_then(|rest| rest.strip_suffix(')'));
+            let rest = rest.strip_prefix(' ').unwrap_or(rest);
+            let digits = rest.strip_prefix('(').and_then(|rest| rest.strip_suffix(')'));
             digits.is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
         };
         stem.strip_prefix(&self.name).is_some_and(|rest| rest.is_empty() || number(rest))

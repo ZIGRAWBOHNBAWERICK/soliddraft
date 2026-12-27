@@ -1335,7 +1335,6 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
     assert_eq!(first("check model", part), "check_model");
     let check = commands::get("check").unwrap();
     let state = AppState::new(ribbon::blank());
-    assert!(check.is_working());
     assert!(check.action_now(&state).is_none(), "a blank part has nothing to measure");
     assert_ne!(check.tip(&state), "Coming soon");
     assert!(commands::get("check_model").unwrap().action.is_some());

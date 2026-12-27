@@ -109,14 +109,22 @@ impl RibLine {
             Ok(ends.into_iter().map(|[low, high]| (low.dot(run) - origin, high.dot(run) - origin)).collect())
         };
 
+        let nothing = Ok([End::Square { beyond: 0.0, hidden: false }; 2]);
+        let outline = self.outline(whole.0, whole.1);
+        let bar = work.taper(site, self.spot(), outline, Vec::new(), (0.0, self.height), "rib.reach")?.body;
+        // The part itself is large, so it is asked once. All else is told from what lies in the bar.
+        let Some(inside) = work.apart(BooleanOp::Intersect, bar, work.body, "rib.inside")? else {
+            work.used(bar);
+            return nothing;
+        };
         let half = BLADE.min((self.foot / 2.0 - lean(site.draft, self.height)) / 2.0);
         let blade = rectangle((whole.0 + 5.0, whole.1 - 5.0), (-half, half));
         let blade = work.leaning(site, self.spot(), (blade, Vec::new()), (0.0, self.height), 0.0, "rib.blade")?.body;
-        let Some(met) = work.apart(BooleanOp::Intersect, blade, work.body, "rib.met")? else {
-            work.used(blade);
-            return Ok([End::Square { beyond: 0.0, hidden: false }; 2]);
+        let Some(met) = work.apart(BooleanOp::Intersect, blade, inside, "rib.met")? else {
+            [blade, inside, bar].into_iter().for_each(|body| work.used(body));
+            return nothing;
         };
-        let open = work.apart(BooleanOp::Subtract, blade, work.body, "rib.open")?.ok_or_else(coming_soon)?;
+        let open = work.apart(BooleanOp::Subtract, blade, inside, "rib.open")?.ok_or_else(coming_soon)?;
         work.used(blade);
         let (material, rooms) = (stretches(met)?, stretches(open)?);
         work.used(met);
@@ -147,14 +155,12 @@ impl RibLine {
             walls[way].filter(|wall| !rooms.iter().any(|room| before(way, *room, *wall) && behind(way, *room, *wall)))
         });
         if shut == [None; 2] {
-            work.used(open);
+            [open, inside, bar].into_iter().for_each(|body| work.used(body));
             return Ok(ends);
         }
 
-        let outline = self.outline(whole.0, whole.1);
-        let bar = work.taper(site, self.spot(), outline, Vec::new(), (0.0, self.height), "rib.reach")?.body;
-        let gaps = work.apart(BooleanOp::Subtract, bar, work.body, "rib.gaps")?.ok_or_else(coming_soon)?;
-        work.used(bar);
+        let gaps = work.apart(BooleanOp::Subtract, bar, inside, "rib.gaps")?.ok_or_else(coming_soon)?;
+        [inside, bar].into_iter().for_each(|body| work.used(body));
         let holding: Option<Vec<usize>> = kernel.pieces_holding(gaps, open)?.into_iter().collect();
         let holding = holding.ok_or_else(coming_soon)?;
         work.used(open);

@@ -2,9 +2,11 @@
 //! joined to the part or cut from it.
 //!
 //! The sizes a user types hold at the foot, on the start's plane, and every tool narrows
-//! from there by the draft. A tool that joins starts on the exact plane of the face it
-//! stands on, so the two meet without a gap at any tilt. A tool that cuts starts a little
-//! above and is that much wider there, so no face of it lies in a face of the part.
+//! from there by the draft. A tool starts on the exact plane of the face it stands on or cuts
+//! into, so the two meet without a gap at any tilt and the edges there are the ones drawn. An
+//! edge the kernel finds itself, where a round side runs through a face, is far costlier on a
+//! tilted plane: measuring a part with such a groove took it 130 seconds, and now takes one.
+//! Only a boss's hole and a window start in the open, off every face.
 //!
 //! Every tool meets the part under one rule, in [`Work::join`] and [`Work::cut`]: neither may
 //! leave a piece apart from the rest, and a cut takes material away and is open where it says.
@@ -24,7 +26,7 @@ use crate::evaluate::{Built, feature_error, number};
 use crate::feature::{Feature, FeatureId, FeatureKind, SketchPlane};
 use crate::reference::{Generator, ReferenceSlot};
 
-/// How far above its start a cutting tool begins, in millimetres.
+/// How far off the part a boss's hole and a window begin or end, in millimetres.
 const LIFT: f64 = 1.0;
 /// Two normals are parallel below this sine.
 const SQUARE: f64 = 1e-9;
@@ -475,9 +477,9 @@ impl Document {
             let (body, face) = site.face.ok_or_else(|| KernelError::InvalidInput("Pick a face for the lip.".into()))?;
             let loops = self.kernel.face_loops(body, face)?;
             let Some((outline, holes)) = Outline::of(&loops, &site.plane) else { return refuse("Coming soon") };
-            // A groove takes the lip with room all round, and starts above the face.
-            let room = if lip.groove { lip.clearance + lean(site.draft, LIFT) } else { 0.0 };
-            let span = if lip.groove { (LIFT, -(lip.height + lip.clearance + LIFT)) } else { (0.0, lip.height) };
+            // A groove takes the lip with room all round.
+            let room = if lip.groove { lip.clearance } else { 0.0 };
+            let span = (0.0, if lip.groove { -(lip.height + lip.clearance) } else { lip.height });
             if lip.width + 2.0 * room <= 2.0 * lean(site.draft, span.1.abs()) {
                 return refuse("The draft closes the lip before its end. Make it wider or lower.");
             }
@@ -551,11 +553,7 @@ impl Band {
         }
 
         // The face without `near` all round, less the face without `far` all round. What is
-        // taken away starts and ends past the lip and leans the other way.
-        let (from, height) = self.span;
-        let way = height.signum();
-        let past = |by: f64| (from - way * by, height + 2.0 * way * by);
-        let shift = |by: f64| lean(site.draft, by);
+        // taken away leans the other way.
         let empty = |error: KernelError| match error {
             KernelError::Unsupported(why) if why == NOTHING_LEFT => KernelError::InvalidInput(NO_ROOM.into()),
             other => other,
@@ -576,27 +574,21 @@ impl Band {
         work.name(&made[0], 0, |role| (*role == FaceRole::EndCap).then_some(end));
         let mut tool = made[0].body;
         for (i, hole) in holes.iter().enumerate() {
-            let round = fits(hole.inset(shift(LIFT) - self.near))?.to_loop(false);
-            let away = work.leaning(
-                site,
-                Spot::START,
-                (round, Vec::new()),
-                past(LIFT),
-                -site.draft,
-                &format!("lip.round{i}"),
-            )?;
+            let round = fits(hole.inset(-self.near))?.to_loop(false);
+            let away =
+                work.leaning(site, Spot::START, (round, Vec::new()), self.span, -site.draft, &format!("lip.round{i}"))?;
             name(work, &away, false);
             tool = work.combine(BooleanOp::Subtract, tool, away.body, &format!("lip.clear{i}")).map_err(empty)?;
             made.push(away);
         }
-        let middle = fits(outline.inset(self.far + shift(LIFT)))?.to_loop(false);
-        let middle = work.leaning(site, Spot::START, (middle, Vec::new()), past(LIFT), -site.draft, "lip.inner")?;
+        let middle = fits(outline.inset(self.far))?.to_loop(false);
+        let middle = work.leaning(site, Spot::START, (middle, Vec::new()), self.span, -site.draft, "lip.inner")?;
         name(work, &middle, true);
         let mut inside = middle.body;
         made.push(middle);
         for (i, hole) in holes.iter().enumerate() {
-            let round = fits(hole.inset(-self.far - shift(2.0 * LIFT)))?.to_loop(false);
-            let kept = work.taper(site, Spot::START, round, Vec::new(), past(2.0 * LIFT), &format!("lip.behind{i}"))?;
+            let round = fits(hole.inset(-self.far))?.to_loop(false);
+            let kept = work.taper(site, Spot::START, round, Vec::new(), self.span, &format!("lip.behind{i}"))?;
             name(work, &kept, true);
             inside =
                 work.combine(BooleanOp::Subtract, inside, kept.body, &format!("lip.behind{i}.cut")).map_err(empty)?;

@@ -658,8 +658,7 @@ fn a_rib_fills_the_room_up_to_a_wall_that_leans_or_curves_away() {
     }
 }
 
-#[test]
-fn a_window_goes_through_a_curved_wall_at_any_angle() {
+fn a_window_goes_through_a_curved_wall_at_any_angle(draft: f64, tilt: f64) {
     // The hook's window: 3 wide with 0.1 room all round, from 0.1 under the catch to 0.1 over the lead-in.
     let windows = |parting: FeatureId, places: &[(f64, f64, f64)]| {
         let start = PlasticStart::Parting { flip: false };
@@ -681,32 +680,50 @@ fn a_window_goes_through_a_curved_wall_at_any_angle() {
         let (s, c) = angle.to_radians().sin_cos();
         (u + r * c, v + r * s, angle)
     };
-    for (draft, tilt) in [(0.0, 0.0), (1.0, 0.0), (3.0, 0.0), (1.0, 12.0)] {
-        let t = tan(draft);
-        let tilted = || PartingFeature { tilt_x_deg: tilt, tilt_y_deg: -tilt / 2.0, ..on_top(draft, 2.0) };
-        // Three hooks a third of a turn apart, first along an axis and then not.
-        for first in [0.0, 45.0, 77.7] {
-            let (mut doc, parting) = part("Round", tilted());
-            wall(&mut doc, parting, 25.0, (ExtrudeOp::Boss, false), round(80.0));
-            wall(&mut doc, parting, 23.0, (ExtrudeOp::Cut, false), round(76.0));
-            let places = [0.0, 120.0, 240.0].map(|on| at((0.0, 0.0), 37.0, first + on));
-            adds(&mut doc, windows(parting, &places), -3.0 * taken(38.0, 40.0, t));
-        }
-        // Through the round corner of the housing, and at 20 degrees partly through its flat side,
-        // from where the hook stands clear of the wall at every draft.
-        for angle in [20.0, 30.0, 45.0, 60.0] {
-            let (mut doc, parting) = part("Housing", tilted());
-            wall(&mut doc, parting, 25.0, (ExtrudeOp::Boss, false), rounded(100.0, 60.0, 6.0));
-            wall(&mut doc, parting, 23.0, (ExtrudeOp::Cut, false), rounded(96.0, 56.0, 4.0));
-            let kind = windows(parting, &[at((44.0, 24.0), 2.9, angle)]);
-            if angle == 20.0 {
-                let added = try_add(&mut doc, kind).unwrap();
-                assert!((-9.0..-7.0).contains(&added), "{added}");
-            } else {
-                adds(&mut doc, kind, -taken(4.0, 6.0, t));
-            }
+    let t = tan(draft);
+    let tilted = || PartingFeature { tilt_x_deg: tilt, tilt_y_deg: -tilt / 2.0, ..on_top(draft, 2.0) };
+    // Three hooks a third of a turn apart, first along an axis and then not.
+    for first in [0.0, 45.0, 77.7] {
+        let (mut doc, parting) = part("Round", tilted());
+        wall(&mut doc, parting, 25.0, (ExtrudeOp::Boss, false), round(80.0));
+        wall(&mut doc, parting, 23.0, (ExtrudeOp::Cut, false), round(76.0));
+        let places = [0.0, 120.0, 240.0].map(|on| at((0.0, 0.0), 37.0, first + on));
+        adds(&mut doc, windows(parting, &places), -3.0 * taken(38.0, 40.0, t));
+    }
+    // Through the round corner of the housing, and at 20 degrees partly through its flat side,
+    // from where the hook stands clear of the wall at every draft.
+    for angle in [20.0, 30.0, 45.0, 60.0] {
+        let (mut doc, parting) = part("Housing", tilted());
+        wall(&mut doc, parting, 25.0, (ExtrudeOp::Boss, false), rounded(100.0, 60.0, 6.0));
+        wall(&mut doc, parting, 23.0, (ExtrudeOp::Cut, false), rounded(96.0, 56.0, 4.0));
+        let kind = windows(parting, &[at((44.0, 24.0), 2.9, angle)]);
+        if angle == 20.0 {
+            let added = try_add(&mut doc, kind).unwrap();
+            assert!((-9.0..-7.0).contains(&added), "{added}");
+        } else {
+            adds(&mut doc, kind, -taken(4.0, 6.0, t));
         }
     }
+}
+
+#[test]
+fn a_window_goes_through_a_curved_wall_without_draft() {
+    a_window_goes_through_a_curved_wall_at_any_angle(0.0, 0.0);
+}
+
+#[test]
+fn a_window_goes_through_a_curved_wall_with_a_little_draft() {
+    a_window_goes_through_a_curved_wall_at_any_angle(1.0, 0.0);
+}
+
+#[test]
+fn a_window_goes_through_a_curved_wall_with_more_draft() {
+    a_window_goes_through_a_curved_wall_at_any_angle(3.0, 0.0);
+}
+
+#[test]
+fn a_window_goes_through_a_curved_wall_on_a_tilted_plane() {
+    a_window_goes_through_a_curved_wall_at_any_angle(1.0, 12.0);
 }
 
 #[test]
@@ -1046,61 +1063,111 @@ fn the_least_lean_of_a_curved_wall_is_found_between_the_corners_of_its_display()
     }
 }
 
-#[test]
-fn a_rectangular_housing_and_its_lid_build_at_any_tilt() {
-    // Tilted both ways, the sketch frame of a face is turned against the parting plane's by an
-    // angle no two decimals share, and so is everything placed in it.
+/// A parting plane tilted about both its axes, and how far it lies from the Top plane. The
+/// sketch frame of a face is turned against the parting plane's by an angle no two decimals
+/// share, and so is everything placed in it.
+type Tilt = (f64, f64, f64);
+const TILTS: [Tilt; 2] = [(12.0, -7.0, 0.0), (-31.0, 44.0, 3.7)];
+
+fn tilted((x, y, offset): Tilt) -> PartingFeature {
+    let plane = SketchPlane::Datum { datum: DatumPlane::Top, offset };
+    PartingFeature { tilt_x_deg: x, tilt_y_deg: y, plane, ..on_top(1.0, 2.0) }
+}
+
+/// The face looking along the pull times `sense`, `up` it from the parting plane.
+fn face_up(doc: &Document, parting: FeatureId, sense: f64, up: f64) -> FaceRef {
+    let pull = doc.reference_plane(parting).unwrap();
+    let normal = pull.normal * sense;
+    face(doc, normal, (pull.origin + pull.normal * up).dot(normal))
+}
+
+/// A place on the parting plane, as the sketch frame of the face has it.
+fn placed(doc: &Document, parting: FeatureId, face: &FaceRef, (u, v): (f64, f64)) -> (f64, f64) {
+    let pull = doc.reference_plane(parting).unwrap();
+    let own = doc.plane_of(&PlaneRef::Face { face: face.clone() }, doc.body().unwrap()).unwrap();
+    let p = pull.to_world(soliddraft_kernel_api::Point2::new(u, v)) - own.origin;
+    (p.dot(own.x_dir), p.dot(own.y_dir()))
+}
+
+/// What is left of the outline of the housing and lid moved in by `b`.
+fn moved_in(b: f64) -> f64 {
+    (100.0 - 2.0 * b) * (60.0 - 2.0 * b) - (4.0 - PI) * (6.0 - b).powi(2)
+}
+
+fn tilted_housing(tilt: Tilt) -> (Document, FeatureId) {
+    let (mut doc, parting) = part("Housing", tilted(tilt));
+    wall(&mut doc, parting, 25.0, (ExtrudeOp::Boss, false), rounded(100.0, 60.0, 6.0));
+    wall(&mut doc, parting, 23.0, (ExtrudeOp::Cut, false), rounded(96.0, 56.0, 4.0));
+    (doc, parting)
+}
+
+fn a_tilted_lid_takes_its_lip_and_bosses(tilt: Tilt) {
     let t = tan(1.0);
-    for (x, y, offset) in [(12.0, -7.0, 0.0), (-31.0, 44.0, 3.7)] {
-        let tilted = |wall: f64| PartingFeature {
-            tilt_x_deg: x,
-            tilt_y_deg: y,
-            plane: SketchPlane::Datum { datum: DatumPlane::Top, offset },
-            ..on_top(1.0, wall)
-        };
-        let whole = |b: f64| (100.0 - 2.0 * b) * (60.0 - 2.0 * b) - (4.0 - PI) * (6.0 - b).powi(2);
-        let face_of = |doc: &Document, parting: FeatureId, sense: f64, up: f64| {
-            let pull = doc.reference_plane(parting).unwrap();
-            let normal = pull.normal * sense;
-            face(doc, normal, (pull.origin + pull.normal * up).dot(normal))
-        };
-        // Places on the parting plane, as the sketch frame of the face has them.
-        let placed = |doc: &Document, parting: FeatureId, face: &FaceRef, (u, v): (f64, f64)| {
-            let pull = doc.reference_plane(parting).unwrap();
-            let own = doc.plane_of(&PlaneRef::Face { face: face.clone() }, doc.body().unwrap()).unwrap();
-            let p = pull.to_world(soliddraft_kernel_api::Point2::new(u, v)) - own.origin;
-            (p.dot(own.x_dir), p.dot(own.y_dir()))
-        };
+    let (mut lid, parting) = part("Lid", tilted(tilt));
+    wall(&mut lid, parting, 2.0, (ExtrudeOp::Boss, true), rounded(100.0, 60.0, 6.0));
+    let inner = face_up(&lid, parting, 1.0, 0.0);
+    let ring = summed(1.5, |z| moved_in(2.1 + t * z) - moved_in(3.1 - t * z));
+    adds(&mut lid, lip(parting, inner.clone(), None, false), ring);
+    lid.undo().unwrap();
+    let start = PlasticStart::Face { face: inner.clone() };
+    let at = placed(&lid, parting, &inner, (5.0, 10.0));
+    // Concentric with a corner of the lid.
+    let corner = placed(&lid, parting, &inner, (44.0, 24.0));
+    let posts = 2.0 * (cone(3.0, 8.0, t) - cone(1.25, 6.0, t));
+    adds(&mut lid, boss(parting, &start, &[at, corner], (6.0, 8.0), Some((2.5, 6.0))), posts);
+}
 
-        let (mut lid, parting) = part("Lid", tilted(2.0));
-        wall(&mut lid, parting, 2.0, (ExtrudeOp::Boss, true), rounded(100.0, 60.0, 6.0));
-        let inner = face_of(&lid, parting, 1.0, 0.0);
-        let ring = summed(1.5, |z| whole(2.1 + t * z) - whole(3.1 - t * z));
-        adds(&mut lid, lip(parting, inner.clone(), None, false), ring);
-        lid.undo().unwrap();
-        let start = PlasticStart::Face { face: inner.clone() };
-        let at = placed(&lid, parting, &inner, (5.0, 10.0));
-        // Concentric with a corner of the lid.
-        let corner = placed(&lid, parting, &inner, (44.0, 24.0));
-        let posts = 2.0 * (cone(3.0, 8.0, t) - cone(1.25, 6.0, t));
-        adds(&mut lid, boss(parting, &start, &[at, corner], (6.0, 8.0), Some((2.5, 6.0))), posts);
-
-        let (mut doc, parting) = part("Housing", tilted(2.0));
-        wall(&mut doc, parting, 25.0, (ExtrudeOp::Boss, false), rounded(100.0, 60.0, 6.0));
-        wall(&mut doc, parting, 23.0, (ExtrudeOp::Cut, false), rounded(96.0, 56.0, 4.0));
-        let floor = face_of(&doc, parting, -1.0, 23.0);
-        let line = [(0.0, -20.0), (0.0, 20.0)].map(|p| placed(&doc, parting, &floor, p));
-        let wide = |h: f64| 1.2 - 2.0 * t * h;
-        let across = summed(12.0, |h| wide(h) * (56.0 - 2.0 * t * (23.0 - h)));
-        adds(&mut doc, rib(parting, &PlasticStart::Face { face: floor.clone() }, line, 12.0), across);
-        // One that slants, beside it.
-        let (from, to) = ((10.0, -20.0), (22.0, 20.0));
+fn a_tilted_housing_takes_ribs(tilt: Tilt) {
+    let t = tan(1.0);
+    let (mut doc, parting) = tilted_housing(tilt);
+    let floor = face_up(&doc, parting, -1.0, 23.0);
+    let start = PlasticStart::Face { face: floor.clone() };
+    let wide = |h: f64| 1.2 - 2.0 * t * h;
+    // One straight across and one that slants, beside it.
+    for (from, to) in [((0.0, -20.0), (0.0, 20.0)), ((10.0, -20.0), (22.0, 20.0))] {
         let slope = f64::hypot(to.0 - from.0, to.1 - from.1) / (to.1 - from.1);
         let line = [from, to].map(|p| placed(&doc, parting, &floor, p));
-        let slanted = summed(12.0, |h| slope * wide(h) * (56.0 - 2.0 * t * (23.0 - h)));
-        adds(&mut doc, rib(parting, &PlasticStart::Face { face: floor }, line, 12.0), slanted);
-        let rim = face_of(&doc, parting, -1.0, 0.0);
-        let groove = -summed(1.6, |z| whole(0.4 + t * z) - whole(1.6 - t * z));
-        adds(&mut doc, lip(parting, rim, Some(0.5), true), groove);
+        let across = summed(12.0, |h| slope * wide(h) * (56.0 - 2.0 * t * (23.0 - h)));
+        adds(&mut doc, rib(parting, &start, line, 12.0), across);
     }
+}
+
+fn a_tilted_housing_takes_a_groove(tilt: Tilt) {
+    let t = tan(1.0);
+    let (mut doc, parting) = tilted_housing(tilt);
+    let rim = face_up(&doc, parting, -1.0, 0.0);
+    let groove = -summed(1.6, |z| moved_in(0.4 + t * z) - moved_in(1.6 - t * z));
+    adds(&mut doc, lip(parting, rim, Some(0.5), true), groove);
+}
+
+// One test for each, so that none runs for minutes.
+
+#[test]
+fn a_tilted_lid_takes_its_lip_and_bosses_at_one_tilt() {
+    a_tilted_lid_takes_its_lip_and_bosses(TILTS[0]);
+}
+
+#[test]
+fn a_tilted_lid_takes_its_lip_and_bosses_at_another() {
+    a_tilted_lid_takes_its_lip_and_bosses(TILTS[1]);
+}
+
+#[test]
+fn a_tilted_housing_takes_ribs_at_one_tilt() {
+    a_tilted_housing_takes_ribs(TILTS[0]);
+}
+
+#[test]
+fn a_tilted_housing_takes_ribs_at_another() {
+    a_tilted_housing_takes_ribs(TILTS[1]);
+}
+
+#[test]
+fn a_tilted_housing_takes_a_groove_at_one_tilt() {
+    a_tilted_housing_takes_a_groove(TILTS[0]);
+}
+
+#[test]
+fn a_tilted_housing_takes_a_groove_at_another() {
+    a_tilted_housing_takes_a_groove(TILTS[1]);
 }

@@ -662,6 +662,7 @@ fn a_part_in_an_assembly_has_one_menu_and_sketches_on_the_face_clicked() {
             "Mate",
             "Move",
             "Fix",
+            "Measure",
             "Hide",
             "Isolate",
             "Colour",

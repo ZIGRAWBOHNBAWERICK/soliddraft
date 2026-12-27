@@ -9,7 +9,7 @@ use super::session::Spot;
 use super::thing::{Sizes, Stand, Thing};
 use serde::{Deserialize, Serialize};
 use soliddraft_assembly::{DefinitionIndex, ExactInput, KernelSource};
-use soliddraft_kernel_api::{BodyId, Kernel, MeasuredEntity, MeasuredShape, PairReading, Vec3, read_things};
+use soliddraft_kernel_api::{BodyId, Kernel, MeasuredShape, PairReading, Vec3, read_things};
 use soliddraft_model::Document as Part;
 use std::sync::{Arc, Mutex, mpsc};
 
@@ -113,7 +113,7 @@ pub(super) struct Job {
 /// What a look at a [`Job`] gives.
 pub(super) enum Look {
     Working,
-    Found(Found),
+    Found(Box<Found>),
     /// It ended without an answer.
     Ended,
 }
@@ -121,7 +121,7 @@ pub(super) enum Look {
 impl Job {
     pub fn look(&self) -> Look {
         match self.answer.try_recv() {
-            Ok(found) => Look::Found(found),
+            Ok(found) => Look::Found(Box::new(found)),
             Err(mpsc::TryRecvError::Empty) => Look::Working,
             Err(mpsc::TryRecvError::Disconnected) => Look::Ended,
         }
@@ -131,7 +131,7 @@ impl Job {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn first_look(&self) -> Look {
         match self.answer.recv_timeout(std::time::Duration::from_millis(30)) {
-            Ok(found) => Look::Found(found),
+            Ok(found) => Look::Found(Box::new(found)),
             Err(mpsc::RecvTimeoutError::Timeout) => Look::Working,
             Err(mpsc::RecvTimeoutError::Disconnected) => Look::Ended,
         }
@@ -215,14 +215,20 @@ struct Told {
 
 /// The parts a worker built for its last questions.
 #[derive(Default)]
-pub(crate) struct Kept(Vec<((TaskPart, Vec<u8>), Arc<Mutex<Part>>)>);
+pub(crate) struct Kept(Vec<KeptPart>);
+
+struct KeptPart {
+    asked: TaskPart,
+    file: Vec<u8>,
+    part: Arc<Mutex<Part>>,
+}
 
 impl Kept {
     /// How many parts are kept.
     const PARTS: usize = 4;
 
     fn part(&mut self, kernel: &Arc<dyn Kernel>, wanted: &TaskPart, bytes: &[u8]) -> Result<Arc<Mutex<Part>>, String> {
-        let known = self.0.iter().position(|((part, file), _)| part == wanted && file == bytes);
+        let known = self.0.iter().position(|kept| kept.asked == *wanted && kept.file == bytes);
         if let Some(at) = known {
             let kept = self.0.remove(at);
             self.0.push(kept);
@@ -236,9 +242,9 @@ impl Kept {
             if self.0.len() == Self::PARTS {
                 self.0.remove(0);
             }
-            self.0.push(((wanted.clone(), bytes.to_vec()), part));
+            self.0.push(KeptPart { asked: wanted.clone(), file: bytes.to_vec(), part });
         }
-        Ok(self.0.last().expect("the part was just kept").1.clone())
+        Ok(self.0.last().expect("the part was just kept").part.clone())
     }
 
     /// The worker's half: answers `task` on `kernel`, with the parts' files in `files`.
@@ -389,7 +395,7 @@ pub(super) fn end() {}
 mod tests {
     use super::*;
     use crate::document::{Command, ExtrudeParams, ProfileKind};
-    use soliddraft_kernel_api::{Certainty, SurfaceKind};
+    use soliddraft_kernel_api::{Certainty, MeasuredEntity, SurfaceKind};
 
     /// A shaft of radius 4 and length 30 as a part file, and its side as it is drawn.
     fn shaft() -> (Vec<u8>, Thing) {

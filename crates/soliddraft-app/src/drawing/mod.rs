@@ -1702,13 +1702,16 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
             }
             state.editor = None;
             state.drawing.new = Some(NewDrawing::new());
+            // The choice is in the options sheet, so it opens with the question.
+            state.options_details = true;
             state.note("Choose the template and the views, then Create drawing", NoteKind::Info);
         }
-        DrawingAction::CancelNewDrawing => state.drawing.new = None,
+        DrawingAction::CancelNewDrawing => (state.drawing.new, state.options_details) = (None, false),
         DrawingAction::CreateDrawing => {
             let Some(new) = state.drawing.new.clone() else { return };
             match create_drawing(state, &new) {
                 Ok(session) => {
+                    state.options_details = false;
                     let n = session.doc.drawing.sheets[0].views.iter().filter(|v| v.is_printed()).count();
                     state.drawing.tree_hidden = false;
                     state.drawing.session = Some(session);

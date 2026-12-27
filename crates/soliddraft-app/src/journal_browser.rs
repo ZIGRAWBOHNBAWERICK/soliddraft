@@ -182,6 +182,8 @@ pub fn window(ctx: &egui::Context, app: &mut crate::state::AppState) {
                         Ok(()) => {
                             state.offers.retain(|offer| offer != &id);
                             state.error = None;
+                            // With nothing left to offer there is nothing to stand over.
+                            state.show = !state.offers.is_empty();
                         }
                         Err(error) => state.error = Some(error),
                     }

@@ -184,15 +184,14 @@ fn drawing_opens_pinned_rebuilds_repairs_and_lists_locations() {
         assert!(s.doc.last_update.is_none(), "no rebuild by itself");
         assert_eq!(s.marker().map(|m| m.0), Some("Newer version available".to_owned()));
     }
-    let banner = "bracket has changed. The drawing shows it as it was.";
-    let said = soliddraft_app::behind::notice(&harness.state().state, soliddraft_app::behind::Shown::Drawing);
-    assert_eq!(said.map(|notice| notice.text()).as_deref(), Some(banner));
-    assert!(
-        harness.query_by_role_and_label(egui::accesskit::Role::Label, banner).is_some(),
-        "the banner is not on screen; sheet shown: {}, part tree shown: {}",
-        harness.query_by_label("Sheet properties").is_some(),
-        harness.query_by_label("Origin, planes and axes").is_some(),
-    );
+    // The part kept in its tab may still be building the change, and the banner waits for it.
+    let started = std::time::Instant::now();
+    while harness.state().state.doc.proof_pending() {
+        assert!(started.elapsed().as_secs() < 60, "the part never finished building");
+        harness.step();
+    }
+    settle(&mut harness);
+    harness.get_by_role_and_label(egui::accesskit::Role::Label, "bracket has changed. The drawing shows it as it was.");
     harness.get_by_role_and_label(egui::accesskit::Role::Button, "Update");
     save(&mut harness, "r01-newer-version");
     drawing(&mut harness, DrawingAction::Select(Some(DrawingSel::Model)));

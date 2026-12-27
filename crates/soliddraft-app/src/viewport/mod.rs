@@ -137,8 +137,9 @@ pub struct Overlay<'a> {
     pub ghost: Option<(Arc<DisplayMesh>, bool)>,
     /// A body drawn in place of the document's while a feature is previewed.
     pub preview: Option<Arc<DisplayMesh>>,
-    /// The rest of an assembly, dimmed, while the part is edited in its context.
-    pub context: Option<Arc<DisplayMesh>>,
+    /// What stands around the shape being worked on, dimmed: the rest of an assembly while a
+    /// part is edited in its context, and the part's own bodies behind a freeform shape.
+    pub context: Vec<Arc<DisplayMesh>>,
     /// The open sketch, which takes the pointer.
     pub sketch: Option<&'a mut SketchSession>,
     /// The freeform shape being pulled, which takes the pointer too.
@@ -260,6 +261,8 @@ pub struct ViewportState {
     annotation_drag: Option<annotation_drag::AnnotationDrag>,
     /// Turns the pointer, the wheel and held keys into camera moves, by the user's preset.
     pub router: Router,
+    /// Two fingers have moved the view. Until all of them let go, none pulls, draws or picks.
+    fingers: bool,
     pick: Arc<Mutex<PickSample>>,
     cube_hover: Option<StandardView>,
     navigation_bar: navigation_bar::NavigationBar,
@@ -316,6 +319,7 @@ impl Default for ViewportState {
             pmi_callouts: Vec::new(),
             annotation_drag: None,
             router: Router::new(&NavigationSettings::new(crate::settings::InstallKind::Existing), false),
+            fingers: false,
             pick: Arc::new(Mutex::new(PickSample::default())),
             cube_hover: None,
             navigation_bar: navigation_bar::NavigationBar::default(),
@@ -579,13 +583,7 @@ impl ViewportState {
         // so the renderer decides what to upload by comparing versions.
         // A hidden body leaves the scene and the pick pass; the version changed with it.
         // A body is drawn unless its own view choice or the active display state hides it.
-        let hidden = doc.hidden_display_bodies();
-        let shown: Vec<_> = doc
-            .meshes
-            .iter()
-            .filter(|(id, _)| !visible.hidden_bodies.contains(id) && !hidden.contains(id))
-            .map(|(id, mesh)| (*id, mesh.clone()))
-            .collect();
+        let shown: Vec<_> = visible.meshes(doc).map(|(id, mesh)| (id, mesh.clone())).collect();
         // The shader compares face pick ids; edges and vertices are highlighted by the painter.
         let hover_id = match self.hover {
             Some(Picked::Face(p)) if pick_filter.faces => p,
@@ -672,7 +670,7 @@ impl ViewportState {
         if let Some(session) = sketch {
             // A drag the navigation preset claimed (Shift+left pans in the legacy preset)
             // moves the camera and selects nothing.
-            if self.router.dragging() {
+            if self.moving_view() {
                 session.selection_box = None;
             }
             session.part.shown = crate::sketcher::part::Shown {
@@ -703,7 +701,10 @@ impl ViewportState {
             ui.ctx().request_repaint();
         }
         if let Some(form) = form {
-            crate::form::run(ui, form, &self.camera, rect, &response, self.router.dragging(), self.dark_scene());
+            if self.fingers {
+                form.cancel_drag();
+            }
+            crate::form::run(ui, form, &self.camera, rect, &response, self.moving_view(), self.dark_scene());
         }
         if scene.axes.contains(&true) {
             self.paint_origin_axes(&painter, scene.reach, rect, scene.axes);
@@ -1112,7 +1113,7 @@ impl ViewportState {
             cursor_px,
             meshes: (NO_PART, Vec::new()),
             ghost: None,
-            context: None,
+            context: Vec::new(),
             preview: None,
             threads: None,
             preview_pickable: false,
@@ -1147,8 +1148,11 @@ impl ViewportState {
         self.router.configure(nav, mac);
         self.router.context = if sketching { NavContext::Sketch } else { NavContext::Model };
         let hovered = response.hovered();
-        let events =
-            ui.input(|i| crate::navigation::gather(&i.events, i.time, |p| hovered && rect.contains(p), hovered));
+        let events = if self.move_by_fingers(ui, rect) {
+            Vec::new()
+        } else {
+            ui.input(|i| crate::navigation::gather(&i.events, i.time, |p| hovered && rect.contains(p), hovered))
+        };
         let pointer = ui.input(|i| i.pointer.hover_pos());
         let mut routed: Vec<_> = events.into_iter().map(|e| self.router.handle(e)).collect();
         // A release outside the window may never arrive; the buttons egui sees down decide.
@@ -1168,6 +1172,28 @@ impl ViewportState {
             ui.ctx().request_repaint();
         }
         fit
+    }
+
+    /// Two fingers zoom about the place between them and carry the view along. Says whether
+    /// the fingers down now belong to such a move, the last one to let go included.
+    fn move_by_fingers(&mut self, ui: &egui::Ui, rect: Rect) -> bool {
+        let (touch, held) =
+            ui.input(|i| (i.multi_touch(), i.any_touches() || i.pointer.any_down() || i.pointer.any_released()));
+        self.fingers = held && (self.fingers || touch.is_some_and(|touch| rect.contains(touch.center_pos)));
+        if let Some(touch) = touch.filter(|_| self.fingers) {
+            let at = touch.center_pos;
+            let ndc =
+                ((at.x - rect.left()) / rect.width() * 2.0 - 1.0, 1.0 - (at.y - rect.top()) / rect.height() * 2.0);
+            self.camera.zoom(touch.zoom_delta, Some(ndc), rect.width() / rect.height().max(1.0));
+            self.camera.pan(touch.translation_delta.x, touch.translation_delta.y, rect.height());
+            ui.ctx().request_repaint();
+        }
+        self.fingers
+    }
+
+    /// Whether the pointer or the fingers are moving the camera, so they mean nothing else.
+    fn moving_view(&self) -> bool {
+        self.router.dragging() || self.fingers
     }
 
     /// A Fillet or Chamfer preview's label over the top of the view, and its picked edges

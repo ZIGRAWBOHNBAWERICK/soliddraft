@@ -57,6 +57,7 @@ pub mod journal;
 #[cfg(target_arch = "wasm32")]
 pub mod journal_browser;
 pub mod kernel_worker;
+pub mod leaving;
 pub mod left_bar;
 pub mod locations;
 mod loft_panel;

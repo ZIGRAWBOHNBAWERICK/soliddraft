@@ -4,7 +4,7 @@ use super::{Reopen, SolidDraftApp};
 use crate::document::{Command, DraftParams, FeatureId, FeatureKind, FeatureStatus, HoleParams, Selection};
 use crate::shaft_thread::ThreadForm;
 use crate::sheet_metal::form::{EdgeFlangeForm, PICK_AN_EDGE, fit_to_sketch};
-use crate::state::{AppAction, EditorParams, NoteKind};
+use crate::state::{AppAction, EditorParams, FeatureEditor, NoteKind};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum EditorAction {
@@ -24,6 +24,10 @@ impl SolidDraftApp {
     pub(super) fn dispatch_editor(&mut self, ctx: &egui::Context, action: EditorAction) {
         match action {
             EditorAction::EditFeature(id) => {
+                // The form that is open on it stays as it is.
+                if self.state.editor.as_ref().is_some_and(|form| form.target == Some(id)) {
+                    return;
+                }
                 let Some(f) = self.state.doc.feature(id) else { return };
                 let params = match &f.kind {
                     FeatureKind::Combine { operation, tool } => {
@@ -102,14 +106,12 @@ impl SolidDraftApp {
                 self.state.doc.selection = Some(Selection::Feature(id));
             }
             EditorAction::Commit => {
-                // A refused size stays open for correction: OK cannot apply the last
+                // A refused number stays open for correction: OK cannot apply the last
                 // accepted one in its place.
-                if self
-                    .state
-                    .editor
-                    .as_ref()
-                    .is_some_and(|e| e.feedback.size.is_some() || e.feedback.second_size.is_some())
-                {
+                if let Some(why) = self.state.editor.as_ref().and_then(FeatureEditor::unmet) {
+                    if let Some(why) = why.map(str::to_owned) {
+                        self.state.note(why, NoteKind::Error);
+                    }
                     return;
                 }
                 if let Some(why) = self
@@ -154,6 +156,7 @@ impl SolidDraftApp {
                     params: e.params.clone(),
                     then_feature: e.then_feature,
                     left_sketch: e.left_sketch,
+                    opened: e.opened,
                 };
                 let cmd = match (e.target, e.params) {
                     (target, EditorParams::Loft(l)) => match target {
@@ -373,6 +376,7 @@ impl SolidDraftApp {
                                 params: editor.params,
                                 then_feature: editor.then_feature,
                                 left_sketch: editor.left_sketch,
+                                opened: editor.opened,
                             },
                             format!(
                                 "The suggested radius could not build. {}",

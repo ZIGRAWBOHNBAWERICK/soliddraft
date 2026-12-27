@@ -582,7 +582,7 @@ impl ChamferParams {
 }
 
 /// Which tab is active in the Hole Wizard property panel.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HoleWizardTab {
     /// Hole type, standard, size, fit, end condition, options, tolerances.
     #[default]
@@ -592,7 +592,7 @@ pub enum HoleWizardTab {
 }
 
 /// Which geometric pick the Hole Wizard is currently awaiting from the viewport.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HolePickTarget {
     /// Pick a planar target face for Up To Surface / Offset From Surface.
     Surface,
@@ -602,7 +602,7 @@ pub enum HolePickTarget {
 
 /// A target end condition chosen before its target was picked. The panel keeps showing
 /// the chosen mode, and OK is refused, until a pick in the viewport resolves it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum UnresolvedEnd {
     UpToVertex,
     UpToSurface,
@@ -640,7 +640,7 @@ impl UnresolvedEnd {
 }
 
 /// Inline draft parameters for creating a linear point pattern in the position sketch.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HoleLinearPatternDraft {
     pub count_x: u32,
     pub spacing_x: f64,
@@ -655,7 +655,7 @@ impl Default for HoleLinearPatternDraft {
 }
 
 /// Inline draft parameters for creating a circular bolt-circle pattern in the position sketch.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HoleCircularPatternDraft {
     pub center_u: f64,
     pub center_v: f64,
@@ -671,7 +671,7 @@ impl Default for HoleCircularPatternDraft {
 }
 
 /// A hole's parameters as its editor holds them: the face may not be picked yet.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HoleParams {
     pub face: Option<FaceRef>,
     /// Centres in the face's sketch frame.
@@ -1053,7 +1053,7 @@ impl HoleParams {
 }
 
 /// A draft's parameters as its editor holds them.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DraftParams {
     pub faces: Vec<FaceRef>,
     pub neutral: model::PlaneRef,
@@ -1457,7 +1457,7 @@ impl FeatureKind {
 }
 
 /// Whether a reference names a plane, face or edge.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RefKind {
     Plane,
     /// A planar face.
@@ -1494,7 +1494,7 @@ impl EntityRef {
 }
 
 /// A reference the rebuild could not resolve.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RepairItem {
     /// Index into the feature's references: 0 for a sketch plane, the edge's
     /// position for a fillet or chamfer.

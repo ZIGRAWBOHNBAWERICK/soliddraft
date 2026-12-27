@@ -278,7 +278,8 @@ There is no mode for points, edges or faces: a click takes the one under the poi
 point before an edge before a face, and only what the viewer can see. Shift-click adds or
 takes away, a double-click on an edge takes its loop, and a drag over empty space takes
 what the box covers, right through the shape. Dragging a thing moves it straight out or
-in. Alt or Ctrl held while pulling a face adds faces behind it; Pull out in the panel does
+in. Picked things that look one way move that way together; of faces that look different
+ways, such as the front and the back, each goes along its own normal. Alt or Ctrl held while pulling a face adds faces behind it; Pull out in the panel does
 the same for one pull. Add loop shows the new loop dashed under the pointer before the
 click. The mirrors repeat every change on the other side, whose picks show paler.
 
@@ -288,7 +289,12 @@ every moment of a pull, so nothing changes on Finish. Escape puts an unfinished 
 then puts the tool down, then lets go of the picks. It never closes the shape: Finish or
 Enter keeps it and Cancel leaves the part as it was. Undo steps through the shape's own
 changes while it is open, and Finish is one step of the part. A pull and the number typed
-after it are one change.
+after it are one change. A typed number that cannot be done stays in its field with the
+reason, and Finish waits until it is put right. The part's other bodies, and the assembly
+around it, stay in the view, dimmed.
+
+Two fingers zoom and carry the view, here and wherever the view is shown. While they are
+down nothing is pulled, drawn or picked, and what the first finger began is taken back.
 
 `handle.rs` is the app's one move handle: an arrow along each axis, an arc about each, a
 square on each arrow that scales along it and a square across from them that scales evenly.

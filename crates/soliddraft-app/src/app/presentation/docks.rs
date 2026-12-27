@@ -486,12 +486,14 @@ impl TabViewer for Panels<'_> {
                     st.selection_filter()
                 };
                 st.viewport.context_menus = true;
-                // The part a freeform shape joins stays behind it, dimmed.
-                let context = if forming.is_some() {
-                    st.doc.meshes.values().next().cloned()
-                } else {
-                    crate::in_context::mesh(st)
-                };
+                // The assembly around the part, and the part's own bodies behind a freeform
+                // shape, are dimmed.
+                let mut context: Vec<_> = crate::in_context::mesh(st).into_iter().collect();
+                if forming.is_some() {
+                    let mut bodies: Vec<_> = visible.meshes(&st.doc).collect();
+                    bodies.sort_by_key(|(body, _)| *body);
+                    context.extend(bodies.into_iter().map(|(_, mesh)| mesh.clone()));
+                }
                 let (form, editor) = match st.editor.as_mut() {
                     Some(FeatureEditor { params: EditorParams::Form(form), .. }) => (Some(&mut **form), None),
                     editor => (None, editor.map(|e| &*e)),

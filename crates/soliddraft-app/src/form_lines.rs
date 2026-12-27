@@ -151,7 +151,7 @@ fn lengths(values: [f64; 3]) -> Result<[Num; 3], String> {
 
 /// An angle, a factor or a fraction, to nine decimals.
 fn exact(value: f64) -> Result<Num, String> {
-    Num::parse(&format!("{value:.9}")).ok_or_else(|| "That number is too large.".to_owned())
+    Num::nearest(value).ok_or_else(|| "That number is too large.".to_owned())
 }
 
 impl FormLine {

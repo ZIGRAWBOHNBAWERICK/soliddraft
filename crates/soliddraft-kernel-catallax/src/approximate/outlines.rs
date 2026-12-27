@@ -536,6 +536,28 @@ mod tests {
         close(faces.values().map(|(area, _)| area).sum(), mass.area, 1e-9 * mass.area, "the faces' areas");
     }
 
+    /// One outline once round a pole does not tell on which side of it the face lies, so such a
+    /// face is left to the walk over the display.
+    #[test]
+    fn an_outline_once_round_a_pole_is_not_read() {
+        use catallax_mesh::float::{DisplayEdgeUse, DisplayFrame, DisplayLoop, DisplayTrimSample};
+        let frame = DisplayFrame { origin: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], z: [0.0, 0.0, 1.0] };
+        let tilted = |step: usize| {
+            let turn = step as f64 / 32.0;
+            DisplayTrimSample { point: step, uv: [turn, 0.1 + 0.03 * (turn * TAU).cos()] }
+        };
+        let around = DisplayEdgeUse { edge: 0, samples: (0..=32).map(tilted).collect() };
+        let cap = DisplayFace {
+            face: "cap".to_owned(),
+            reversed: false,
+            surface: DisplaySurface::Sphere { frame, radius: 10.0 },
+            bounds: [[0.0, 1.0], [-0.25, 0.25]],
+            periods: [Some(1.0), None],
+            loops: vec![DisplayLoop { uses: vec![around], vertex: None }],
+        };
+        assert!(over(&cap, Vec3::ZERO, &mut 0).is_none());
+    }
+
     /// The palm stone of the freeform plan, six spline faces. Its volume was worked out there
     /// by another program, and the stone is the same on both sides of every axis.
     #[test]

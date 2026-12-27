@@ -204,6 +204,7 @@ impl SolidDraftApp {
         crate::file_notice::show(ctx, &mut self.state);
         crate::scan::window(ctx, &mut self.state);
         crate::recovery::window(ctx, &mut self.state);
+        crate::leaving::question(ctx, &mut self.state);
         #[cfg(target_arch = "wasm32")]
         crate::journal_browser::window(ctx, &mut self.state);
     }

@@ -222,6 +222,14 @@ pub enum AppAction {
     UpdateByItself(crate::behind::Shown),
     /// Writes the files Update left alone, as they were changed since they were written.
     WriteOver(crate::behind::Shown),
+    /// Shows the tab of this open copy of a part.
+    ShowPart(soliddraft_document::DocumentId),
+    /// Opens a new part in a tab of its own.
+    NewPartTab,
+    /// Shows the part that was read while an open form held work, now that it may take its place.
+    ShowOpened,
+    /// Answers the question about the open form.
+    Leave(crate::leaving::Answer),
     /// Makes this part, or this open copy of one, the active one without leaving what the window
     /// shows.
     BringPartForward(soliddraft_document::DocumentId),
@@ -335,6 +343,16 @@ pub struct FeatureEditor {
     pub show_preview: bool,
     /// The extrusion or cut the preview built, kept for OK.
     prepared: Option<PreparedForm>,
+    /// What the form said, and its Merge result, before the user did anything in it. None in a
+    /// form that was opened again with work already in it.
+    pub(crate) opened: Option<(EditorParams, bool)>,
+    /// The command that opened the form may still fill it in, such as with what was selected.
+    pub(crate) opening: bool,
+    /// The user gave its work up for the command that runs now.
+    pub(crate) given_up: bool,
+    /// How many changes autosave has seen, and the form at the last of them.
+    pub(crate) changes: u64,
+    counted: Option<EditorParams>,
 }
 
 /// An extrusion or cut form's OK as one edit: the command that adds its feature or edits
@@ -369,7 +387,7 @@ impl PreparedForm {
 }
 
 /// A feature built from one sketch. Starting one with no sketch selected asks for it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ProfileFeature {
     Extrude,
     Cut,
@@ -405,7 +423,7 @@ impl ProfileFeature {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum EditorParams {
     Extrude(ExtrudeParams),
     Revolve(soliddraft_model::RevolveFeature),
@@ -450,8 +468,20 @@ pub enum EditorParams {
     },
 }
 
+impl EditorParams {
+    /// Whether both would make the same feature. What is picked in a freeform shape and how it
+    /// is looked at makes no difference to it.
+    fn same_work(&self, other: &EditorParams) -> bool {
+        match (self, other) {
+            (EditorParams::Form(a), EditorParams::Form(b)) => a.cage() == b.cage(),
+            _ => self == other,
+        }
+    }
+}
+
 impl FeatureEditor {
     pub fn new(target: Option<FeatureId>, params: EditorParams, saved_rollback: Option<usize>) -> Self {
+        let opened = Some((params.clone(), true));
         Self {
             target,
             params,
@@ -470,7 +500,49 @@ impl FeatureEditor {
             merge: true,
             show_preview: true,
             prepared: None,
+            opened,
+            opening: true,
+            given_up: false,
+            changes: 0,
+            counted: None,
         }
+    }
+
+    /// Whether the user has done something in the form that no document has yet. A form that
+    /// only asks for a plane or a sketch holds nothing.
+    pub fn holds_work(&self) -> bool {
+        if self.given_up || self.opening || matches!(self.params, EditorParams::PickPlane | EditorParams::PickSketch(_))
+        {
+            return false;
+        }
+        let same = |(params, merge): &(EditorParams, bool)| *merge == self.merge && params.same_work(&self.params);
+        !self.opened.as_ref().is_some_and(same)
+    }
+
+    /// The command that opened the form is done: what the form says now is where the user
+    /// starts from.
+    pub(crate) fn settle(&mut self) {
+        if std::mem::take(&mut self.opening) {
+            self.opened = Some((self.params.clone(), self.merge));
+        }
+    }
+
+    /// Counts a change since the last look, for autosave.
+    pub(crate) fn count_change(&mut self) {
+        if self.holds_work() && !self.counted.as_ref().is_some_and(|last| last.same_work(&self.params)) {
+            self.counted = Some(self.params.clone());
+            self.changes += 1;
+        }
+    }
+
+    /// Why a number in the form is not one it can be finished with. OK waits until it is put
+    /// right: it cannot apply the last good one in its place.
+    pub(crate) fn unmet(&self) -> Option<Option<&str>> {
+        if self.feedback.size.is_some() || self.feedback.second_size.is_some() {
+            return Some(None);
+        }
+        let EditorParams::Form(form) = &self.params else { return None };
+        form.unmet().map(Some)
     }
 
     /// The build the preview prepared, while the part and its rollback are as they were
@@ -1681,6 +1753,8 @@ pub struct AppState {
     /// A document tab the user is closing with unsaved changes, while Save, Discard or
     /// Cancel is asked.
     pub closing: Option<crate::top_bar::Closing>,
+    /// A command that would leave the open form's work behind, while the user is asked.
+    pub leaving: Option<crate::leaving::Leaving>,
     actions: Vec<AppAction>,
     /// The recent-files writes this session started are on disk when it is gone.
     _finish_recent: crate::file::FinishRecent,
@@ -1921,6 +1995,7 @@ impl AppState {
             drawing_after_open: false,
             open_in_new_tab: false,
             closing: None,
+            leaving: None,
             actions: Vec::new(),
             _finish_recent: crate::file::FinishRecent,
         }
@@ -2096,6 +2171,16 @@ impl AppState {
     /// Says that `what` applies but was not kept, and for how long it lasts.
     fn not_kept(&mut self, what: &str, why: &crate::settings::NotKept) {
         self.note(format!("{what} not saved: {why}. {}", crate::settings::store::lasts()), NoteKind::Error);
+    }
+
+    /// Whether the open form has something that is not in the part.
+    pub fn form_holds_work(&self) -> bool {
+        self.editor.as_ref().is_some_and(FeatureEditor::holds_work)
+    }
+
+    /// Whether the active part, or the form open on it, has something its file does not.
+    pub fn part_unsaved(&self) -> bool {
+        self.doc.dirty || self.form_holds_work()
     }
 
     /// Ends the part's editor and sketch session before another part takes the active

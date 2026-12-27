@@ -217,6 +217,13 @@ impl OpenParts {
         self.tell(state);
     }
 
+    /// Switches to the tab of the open part `instance`.
+    pub fn show(&mut self, instance: DocumentId, state: &mut AppState, dock: &mut DockState<Tab>) {
+        if let Some(index) = self.index_of(instance, &state.doc) {
+            self.activate(index, state, dock);
+        }
+    }
+
     /// Makes the parked part `id` the active one, whatever the window shows: one open copy by its
     /// instance, or the copy of that document changed last.
     pub fn bring_forward(&mut self, id: DocumentId, state: &mut AppState) {
@@ -306,7 +313,11 @@ impl OpenParts {
             state.display_unit = prev.unit;
             return false;
         }
-        // Last part tab closed: switch to Assembly or Drawing if open, else Start page.
+        // Last part tab closed: what it held goes, and a blank part stands in for it. Switch to
+        // Assembly or Drawing if open, else Start page.
+        state.end_document_views();
+        state.doc = crate::startup::new_document();
+        self.blank = Some(state.doc.instance());
         if state.assembly.session.is_some() {
             crate::assembly::show_tab(dock);
             state.assembly.active = true;
@@ -487,7 +498,8 @@ fn unsaved(state: &AppState, open_parts: &OpenParts, target: CloseTarget) -> Opt
     match target {
         CloseTarget::Part(instance) => {
             let doc = open_parts.part(open_parts.index_of(instance, &state.doc)?, &state.doc)?;
-            doc.dirty.then(|| part_tab_title(doc))
+            let form = instance == state.doc.instance() && state.form_holds_work();
+            (doc.dirty || form).then(|| part_tab_title(doc))
         }
         _ => unsaved_document(state, target),
     }
@@ -505,6 +517,21 @@ pub(crate) fn ask_before_closing(state: &mut AppState, target: CloseTarget, afte
         }
         None => false,
     }
+}
+
+/// Asks about the first open document that quitting would lose changes of, an open form's work
+/// included. The answer quits again, which asks about the next. Returns true while it asks.
+pub(crate) fn ask_before_quitting(state: &mut AppState, open_parts: &OpenParts) -> bool {
+    let parts = (0..open_parts.total()).filter_map(|index| open_parts.part(index, &state.doc));
+    let mut targets: Vec<CloseTarget> = parts.map(|part| CloseTarget::Part(part.instance())).collect();
+    targets.extend([CloseTarget::Assembly, CloseTarget::Drawing]);
+    let first = targets.into_iter().find_map(|target| Some((target, unsaved(state, open_parts, target)?)));
+    let Some((target, title)) = first else { return false };
+    let after = After::Run(Box::new(AppAction::Quit));
+    if state.closing.as_ref().is_none_or(|c| (c.target, &c.after) != (target, &after)) {
+        state.closing = Some(Closing { target, title, saving: false, after });
+    }
+    true
 }
 
 /// Closes a document tab, or asks first when it holds unsaved changes.
@@ -623,8 +650,14 @@ fn close_question(ctx: &egui::Context, state: &mut AppState, dock: &mut DockStat
         Some(CloseChoice::Save) => {
             let save = match closing.target {
                 CloseTarget::Part(instance) => {
+                    if instance == state.doc.instance() && state.form_holds_work() {
+                        // What is saved has the open form's work in it.
+                        state.push(AppAction::Editor(crate::app::EditorAction::Commit));
+                    }
                     // Save writes the active part: a part waiting in its tab comes forward.
-                    if let Some(index) = open_parts.index_of(instance, &state.doc) {
+                    if let Some(index) = open_parts.index_of(instance, &state.doc)
+                        && instance != state.doc.instance()
+                    {
                         open_parts.activate(index, state, dock);
                     }
                     AppAction::Save
@@ -1013,6 +1046,7 @@ fn document_tabs(ui: &mut egui::Ui, state: &mut AppState, dock: &mut DockState<T
     let parts = if open_parts.blank_is_hidden(state) { Vec::new() } else { open_parts.list(&state.doc) };
     for (title, dirty, is_current, idx) in parts {
         let active = part_active && is_current;
+        let dirty = dirty || is_current && state.form_holds_work();
         match tab_pill(ui, idx, Icon::Extrude, &title, dirty, active) {
             TabClick::Select => action = Some(TabAction::SelectPart(idx)),
             TabClick::Close => action = Some(TabAction::ClosePart(idx)),
@@ -1099,12 +1133,16 @@ fn document_tabs(ui: &mut egui::Ui, state: &mut AppState, dock: &mut DockState<T
         });
 
     if new_part_tab {
-        open_parts.open_new_part(state, dock);
+        state.push(AppAction::NewPartTab);
     }
 
     if let Some(act) = action {
         match act {
-            TabAction::SelectPart(idx) => open_parts.activate(idx, state, dock),
+            TabAction::SelectPart(idx) => {
+                if let Some(instance) = open_parts.part(idx, &state.doc).map(Document::instance) {
+                    state.push(AppAction::ShowPart(instance));
+                }
+            }
             TabAction::ClosePart(idx) => {
                 if let Some(instance) = open_parts.part(idx, &state.doc).map(Document::instance) {
                     request_close(CloseTarget::Part(instance), state, dock, open_parts);

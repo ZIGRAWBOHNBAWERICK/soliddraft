@@ -73,6 +73,51 @@ fn drag(app: &mut App, from: Pos2, to: Pos2, modifiers: Modifiers, during: impl 
     settle(app);
 }
 
+/// A pinch: two fingers from `from` to `to`, the first of them the one egui takes for the pointer.
+fn pinch(app: &mut App, from: [Pos2; 2], to: [Pos2; 2]) {
+    let touch = |phase, finger: usize, pos| egui::Event::Touch {
+        device_id: egui::TouchDeviceId(1),
+        id: egui::TouchId(finger as u64),
+        phase,
+        pos,
+        force: None,
+    };
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    app.event(touch(egui::TouchPhase::Start, 0, from[0]));
+    app.event(egui::Event::PointerMoved(from[0]));
+    app.event(button(from[0], true));
+    app.step();
+    // The first finger has moved a little before the second comes down.
+    let first = from[0].lerp(to[0], 0.2);
+    app.event(touch(egui::TouchPhase::Move, 0, first));
+    app.event(egui::Event::PointerMoved(first));
+    app.step();
+    app.event(touch(egui::TouchPhase::Start, 1, from[1]));
+    app.step();
+    for i in 3..=10 {
+        for finger in [0, 1] {
+            let pos = from[finger].lerp(to[finger], i as f32 / 10.0);
+            app.event(touch(egui::TouchPhase::Move, finger, pos));
+            if finger == 0 {
+                app.event(egui::Event::PointerMoved(pos));
+            }
+        }
+        app.step();
+    }
+    app.event(touch(egui::TouchPhase::End, 1, to[1]));
+    app.step();
+    app.event(touch(egui::TouchPhase::End, 0, to[0]));
+    app.event(button(to[0], false));
+    app.event(egui::Event::PointerGone);
+    app.step();
+    settle(app);
+}
+
 fn picks(items: impl IntoIterator<Item = Item>) -> BTreeSet<Item> {
     items.into_iter().collect()
 }
@@ -235,4 +280,83 @@ fn a_box_is_pulled_grown_mirrored_and_finished() {
         settle(app);
         assert_eq!(form(app).cage(), &cage);
     });
+}
+
+#[test]
+fn numbers_and_pulls_do_what_they_say() {
+    let mut app = launch(ribbon::plate(), STANDARD);
+    ribbon::run_command(&mut app, "freeform");
+    settle(&mut app);
+    let start = form(&mut app).cage().clone();
+
+    // Two fingers move the view and leave the shape alone.
+    let middle_of_view = ux_tools::viewport(&app).center();
+    let apart = |by: f32| [middle_of_view - vec2(by, 0.0), middle_of_view + vec2(by, 0.0)];
+    let distance = app.state().state.viewport.camera.distance;
+    pinch(&mut app, apart(40.0), apart(120.0));
+    assert_eq!(form(&mut app).cage(), &start, "a pinch pulls nothing");
+    assert!(form(&mut app).picks().is_empty(), "and picks nothing");
+    let closer = app.state().state.viewport.camera.distance;
+    assert!(closer < distance * 0.7, "it brings the view closer: {distance} to {closer}");
+    pinch(&mut app, apart(120.0), apart(40.0));
+
+    // Faces that look opposite ways go apart, each along its own normal.
+    let facing = |form: &FormEditor, way: Vec3| {
+        let ids = form.cage().face_ids().to_vec();
+        let edge = middle(form, furthest(form, way)).dot(way);
+        ids.into_iter().filter(|id| (middle(form, *id).dot(way) - edge).abs() < 0.01).collect::<Vec<u32>>()
+    };
+    let front = facing(form(&mut app), -Vec3::Y);
+    let back = facing(form(&mut app), Vec3::Y);
+    assert_eq!((front.len(), back.len()), (4, 4));
+    form(&mut app).pick(front.iter().chain(&back).map(|id| Item::Face(*id)), false);
+    settle(&mut app);
+    let (from, far) = (middle(form(&mut app), front[0]), middle(form(&mut app), back[0]));
+    let nearest = furthest(form(&mut app), Vec3::new(0.3, -1.0, 0.4));
+    assert!(front.contains(&nearest));
+    let held = middle(form(&mut app), nearest);
+    let (press, out) = (ux_tools::screen(&app, held), ux_tools::screen(&app, held - Vec3::Y * 12.0));
+    drag(&mut app, press, out, Modifiers::NONE, |_| {});
+    ribbon::type_field(&mut app, "Pull by", "15");
+    settle(&mut app);
+    close(f64::from(from.y - middle(form(&mut app), front[0]).y), 15.0, "the front goes forward");
+    close(f64::from(middle(form(&mut app), back[0]).y - far.y), 15.0, "and the back goes back");
+    ux_tools::undo(&mut app);
+    assert_eq!(form(&mut app).cage(), &start);
+
+    // A percentage counts to its last digit.
+    let all: Vec<Item> = form(&mut app).cage().face_ids().iter().map(|id| Item::Face(*id)).collect();
+    let middle_of_shape = ux_tools::screen(&app, Vec3::ZERO);
+    for turn in 0..24 {
+        // The square that scales evenly stands clear of the arrows, wherever they point.
+        form(&mut app).pick(all.clone(), false);
+        settle(&mut app);
+        let way = egui::Vec2::angled(turn as f32 * std::f32::consts::TAU / 24.0);
+        ribbon::click_at(&mut app, middle_of_shape + way * 32.0);
+        settle(&mut app);
+        if app.query_by_label("Scale evenly by").is_some() {
+            break;
+        }
+    }
+    ribbon::type_field(&mut app, "Scale evenly by", "33.35");
+    settle(&mut app);
+    close(size(&mut app, 0), 20.01, "33.35 % of 60 mm");
+    ux_tools::undo(&mut app);
+
+    // A number that cannot be done stays to be put right, and Finish waits for it.
+    ribbon::click_button(&mut app, "Ring", ribbon::feature_panel(&app));
+    settle(&mut app);
+    let ring = form(&mut app).cage().clone();
+    ribbon::type_field(&mut app, "Width", "90");
+    settle(&mut app);
+    assert_eq!(form(&mut app).cage(), &ring);
+    assert!(form(&mut app).refusal().is_some_and(|why| why.contains("half the outside")));
+    let features = app.state().state.doc.features.len();
+    ribbon::click_button(&mut app, "Finish", ribbon::feature_panel(&app));
+    settle(&mut app);
+    assert_eq!(app.state().state.doc.features.len(), features, "nothing was saved in its place");
+    ribbon::type_field(&mut app, "Width", "30");
+    settle(&mut app);
+    assert!(form(&mut app).refusal().is_none());
+    assert_ne!(form(&mut app).cage(), &ring);
 }

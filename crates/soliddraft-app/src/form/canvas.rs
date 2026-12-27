@@ -147,19 +147,21 @@ fn begin_drag(form: &mut FormEditor, seen: &Seen, handle: Option<&Handle>, press
     if let Some(arm) = handle.and_then(|handle| handle.arm_at(press)) {
         form.begin(Way::Arm(arm), grows(modifiers));
         form.drag = Some(Drag::Pull { press });
-    } else if handle.is_some_and(|handle| handle.at_middle(press))
-        && let Some(out) = form.out()
-    {
-        // The middle pulls all that is picked, even where only empty space is behind it.
-        form.begin(Way::Out(out), grows(modifiers));
-        form.drag = Some(Drag::Pull { press });
-    } else if let Some(item) = seen.item_at(form, press) {
-        if !form.picks.contains(&item) {
+        return;
+    }
+    let item = seen.item_at(form, press);
+    // The middle pulls all that is picked, even where only empty space is behind it.
+    let middle = handle.is_some_and(|handle| handle.at_middle(press));
+    if middle || item.is_some() {
+        if let Some(item) = item.filter(|item| !middle && !form.picks.contains(item)) {
             form.pick([item], adds);
         }
-        if let Some(out) = form.out() {
-            form.begin(Way::Out(out), grows(modifiers));
+        let held = item.filter(|item| form.picks.contains(item));
+        if let Some(way) = form.out(held) {
+            form.begin(way, grows(modifiers));
             form.drag = Some(Drag::Pull { press });
+        } else {
+            form.refusal = Some("This has no way out of the shape to pull it. Use the handle".to_owned());
         }
     } else {
         form.drag = Some(Drag::Box { from: press, adds });
@@ -177,14 +179,14 @@ fn pull(form: &mut FormEditor, camera: &Camera, rect: Rect, press: Pos2, at: Pos
     step.grows |= grows(modifiers) && faces;
     let grew = step.grows != grew;
     let value = match step.way {
-        Way::Out(direction) => Handle::straight(step.stand.middle, direction, camera, rect, press, at),
+        Way::Out { along, .. } => Handle::straight(step.stand.middle, along, camera, rect, press, at),
         Way::Arm(arm) => {
             let Some(handle) = Handle::new(&step.stand, &arms, camera, rect) else { return };
             handle.pulled(arm, press, at)
         }
     };
     if value != step.value || grew {
-        form.pull_to(value);
+        form.pull_to(value, false);
     }
 }
 
@@ -334,7 +336,7 @@ fn paint_handle(
     let Some(step) = form.step.as_mut() else { return };
     let (name, unit, color) = match step.way {
         Way::Arm(arm) => arm.field(),
-        Way::Out(_) => ("Pull".to_owned(), " mm", theme::ink()),
+        Way::Out { .. } => ("Pull".to_owned(), " mm", theme::ink()),
     };
     let name = if step.grows { format!("{name}, adding faces") } else { name };
     let at = handle.beside();
@@ -344,7 +346,7 @@ fn paint_handle(
     form.typing |= typing || focus;
     if submit {
         let value = form.step.as_ref().map_or(0.0, |step| step.typed);
-        form.pull_to(value);
+        form.pull_to(value, true);
         form.keep();
         ui.ctx().request_repaint();
     }

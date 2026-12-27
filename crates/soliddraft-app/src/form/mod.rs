@@ -94,6 +94,12 @@ impl Start {
     pub const RING: Start = Start::Ring { outside: 80.0, width: 20.0, height: 20.0, around: 8 };
 
     fn cage(&self, kernel: &dyn Kernel) -> Result<Cage, String> {
+        if let Start::Ring { outside, width, .. } = *self
+            && outside > 0.0
+            && width * 2.0 >= outside
+        {
+            return Err("The width must be less than half the outside, or the ring has no hole.".to_owned());
+        }
         let (cage, wanted) = match *self {
             Start::Box { size, faces } => {
                 let size = numbers(size)?;
@@ -116,15 +122,19 @@ impl Start {
 enum Way {
     /// By a part of the handle.
     Arm(Arm),
-    /// Straight out of the shape, in this direction.
-    Out(DVec3),
+    /// Straight out of the shape. The pointer pulls along `along`.
+    Out {
+        along: DVec3,
+        /// Each picked face goes along its own normal, as they do not all look one way.
+        apart: bool,
+    },
 }
 
 impl Way {
     fn rest(self) -> f64 {
         match self {
             Way::Arm(arm) => arm.rest(),
-            Way::Out(_) => 0.0,
+            Way::Out { .. } => 0.0,
         }
     }
 }
@@ -144,6 +154,8 @@ struct Step {
     focus: bool,
     /// The shape's undo has it.
     kept: bool,
+    /// The number typed could not be done, so the shape has not got it.
+    refused: bool,
 }
 
 /// What the pointer is doing with its button down.
@@ -156,11 +168,16 @@ enum Drag {
 }
 
 /// The open freeform editor.
-#[derive(Clone, Debug, PartialEq)]
+///
+/// Kept in a recovery copy it is its cage: the picks and the shape's own undo start over.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(from = "soliddraft_model::FormFeature", into = "soliddraft_model::FormFeature")]
 pub struct FormEditor {
     cage: Cage,
     /// The shape's sizes, until the first change to a new form.
     start: Option<Start>,
+    /// Sizes typed for the start that could not be made, so the shape has not got them.
+    asked: Option<Start>,
     undo: Vec<Cage>,
     redo: Vec<Cage>,
     picks: Picks,
@@ -179,12 +196,30 @@ pub struct FormEditor {
     shown: Option<surface::Shown>,
 }
 
+impl From<soliddraft_model::FormFeature> for FormEditor {
+    fn from(form: soliddraft_model::FormFeature) -> Self {
+        Self::of(form.cage)
+    }
+}
+
+impl From<FormEditor> for soliddraft_model::FormFeature {
+    fn from(form: FormEditor) -> Self {
+        form.feature()
+    }
+}
+
 fn said(refusal: Refusal) -> String {
     refusal.to_string()
 }
 
+/// A length, to a thousandth of a millimetre.
 fn number(value: f64) -> Result<Num, String> {
     Num::round(value).ok_or_else(|| "That number is too large.".to_owned())
+}
+
+/// An angle or a factor, as it was typed.
+fn exact(value: f64) -> Result<Num, String> {
+    Num::nearest(value).ok_or_else(|| "That number is too large.".to_owned())
 }
 
 fn numbers(values: [f64; 3]) -> Result<[Num; 3], String> {
@@ -205,6 +240,7 @@ impl FormEditor {
         Self {
             cage,
             start: None,
+            asked: None,
             undo: Vec::new(),
             redo: Vec::new(),
             picks: Picks::new(),
@@ -240,6 +276,19 @@ impl FormEditor {
     /// Why the last change was not made.
     pub fn refusal(&self) -> Option<&str> {
         self.refusal.as_deref()
+    }
+
+    /// Why a number on screen is not the shape's: it was typed and could not be done. Finish
+    /// waits until it is put right or another change takes its place.
+    pub(crate) fn unmet(&self) -> Option<&str> {
+        let unmet = self.asked.is_some() || self.step.as_ref().is_some_and(|step| step.refused);
+        self.refusal.as_deref().filter(|_| unmet)
+    }
+
+    /// Lets go of a refused number: the fields show what the shape has.
+    fn forget_refused(&mut self) {
+        self.refusal = None;
+        self.asked = None;
     }
 
     /// The body's lowest and highest point on each axis, as the view last had it.
@@ -343,17 +392,31 @@ impl FormEditor {
         arms
     }
 
-    /// The direction out of the shape where something is picked.
-    fn out(&self) -> Option<DVec3> {
-        let faces: Vec<usize> = self
-            .picks
-            .iter()
-            .filter_map(|item| if let Item::Face(id) = item { self.cage.face_index(*id) } else { None })
-            .collect();
-        let points = self.picked_points();
-        let around = |f: &usize| self.cage.faces()[*f].iter().any(|p| points.contains(p));
-        let faces = if faces.is_empty() { (0..self.cage.faces().len()).filter(around).collect() } else { faces };
-        faces.into_iter().map(|f| self.facing(f)).sum::<DVec3>().try_normalize()
+    /// The way out of the shape at an item, as long as twice the area of the faces there.
+    fn out_at(&self, item: Item) -> DVec3 {
+        let at = match item {
+            Item::Face(id) => self.cage.face_index(id).into_iter().collect(),
+            _ => {
+                let points = self.points_of(item);
+                let touches = |f: &usize| self.cage.faces()[*f].iter().any(|p| points.contains(p));
+                (0..self.cage.faces().len()).filter(touches).collect::<Vec<usize>>()
+            }
+        };
+        at.into_iter().map(|f| self.facing(f)).sum()
+    }
+
+    /// The way straight out of the shape for a pull that takes hold of `held`. Picked things
+    /// that all look one way move that way together. Of faces that look different ways each
+    /// goes along its own normal, and the pointer pulls along that of the held one.
+    fn out(&self, held: Option<Item>) -> Option<Way> {
+        let ways: Vec<DVec3> = self.picks.iter().map(|item| self.out_at(*item)).collect();
+        let together = ways.iter().sum::<DVec3>().try_normalize();
+        let one = |along: &DVec3| ways.iter().all(|way| way.normalize_or_zero().dot(*along) > 1e-3);
+        if let Some(along) = together.filter(one) {
+            return Some(Way::Out { along, apart: false });
+        }
+        let along = self.out_at(held.or_else(|| self.picks.first().copied())?).try_normalize()?;
+        Some(Way::Out { along, apart: !self.picked_faces().is_empty() })
     }
 
     fn picked_faces(&self) -> Vec<u32> {
@@ -363,11 +426,12 @@ impl FormEditor {
     /// Starts a pull, or chooses a part of the handle to type a number for.
     fn begin(&mut self, way: Way, grows: bool) {
         let Some(stand) = self.stand() else { return };
-        self.refusal = None;
+        self.forget_refused();
         let grows = (grows || self.tool == FormTool::PullOut) && !self.picked_faces().is_empty();
         let value = way.rest();
         let before = self.cage.clone();
-        self.step = Some(Step { before, way, stand, grows, value, typed: value, focus: false, kept: false });
+        let (focus, kept, refused) = (false, false, false);
+        self.step = Some(Step { before, way, stand, grows, value, typed: value, focus, kept, refused });
     }
 
     /// The cage of a step pulled to `value`.
@@ -375,8 +439,14 @@ impl FormEditor {
         if value == step.way.rest() {
             return Ok(step.before.clone());
         }
-        if step.grows && matches!(step.way, Way::Out(_)) {
-            let edit = Edit::PullOut { faces: self.picked_faces(), by: Pull::Along(number(value)?) };
+        let own = match step.way {
+            Way::Out { .. } if step.grows => {
+                Some(Edit::PullOut { faces: self.picked_faces(), by: Pull::Along(number(value)?) })
+            }
+            Way::Out { apart: true, .. } => Some(Edit::PushOut { faces: self.picked_faces(), by: number(value)? }),
+            _ => None,
+        };
+        if let Some(edit) = own {
             return step.before.apply(&edit).map_err(said);
         }
         let mut before = step.before.clone();
@@ -390,36 +460,43 @@ impl FormEditor {
         let about = None;
         let along = |direction: DVec3| numbers((direction * value).to_array());
         let edit = match step.way {
-            Way::Out(direction) => Edit::Move { select, by: along(direction)? },
+            Way::Out { along: direction, .. } => Edit::Move { select, by: along(direction)? },
             Way::Arm(Arm::Move(axis)) => Edit::Move { select, by: along(step.stand.axis(axis))? },
             Way::Arm(Arm::Turn(axis)) => {
                 // Only the direction counts, so its digits are kept by its length.
                 let axis = numbers((step.stand.axis(axis) * 1e6).to_array())?;
-                Edit::Turn { select, axis, degrees: number(value)?, about }
+                Edit::Turn { select, axis, degrees: exact(value)?, about }
             }
             Way::Arm(Arm::Scale(axis)) => {
                 let mut factors = [Num::ONE; 3];
-                factors[axis as usize] = number(value / 100.0)?;
+                factors[axis as usize] = exact(value / 100.0)?;
                 Edit::Scale { select, factors, about }
             }
-            Way::Arm(Arm::Even) => Edit::Scale { select, factors: [number(value / 100.0)?; 3], about },
+            Way::Arm(Arm::Even) => Edit::Scale { select, factors: [exact(value / 100.0)?; 3], about },
         };
         before.apply(&edit).map_err(said)
     }
 
     /// Takes the step to `value`. What cannot be done leaves the shape as it was before this
-    /// call and says why.
-    fn pull_to(&mut self, value: f64) {
+    /// call and says why: a pull then stops at the last number that could, and a typed one
+    /// stays in its field to be put right.
+    fn pull_to(&mut self, value: f64, typed: bool) {
         let Some(step) = self.step.as_ref() else { return };
-        match self.pulled(step, value) {
+        let pulled = self.pulled(step, value);
+        let Some(step) = self.step.as_mut() else { return };
+        step.refused = typed && pulled.is_err();
+        match pulled {
             Ok(cage) => {
+                (step.value, step.typed) = (value, value);
                 self.cage = cage;
                 self.refusal = None;
             }
-            Err(why) => self.refusal = Some(why),
-        }
-        if let Some(step) = self.step.as_mut() {
-            (step.value, step.typed) = (value, value);
+            Err(why) => {
+                if typed {
+                    (step.value, step.typed) = (value, value);
+                }
+                self.refusal = Some(why);
+            }
         }
     }
 
@@ -443,7 +520,7 @@ impl FormEditor {
     /// Makes one whole edit.
     fn edit(&mut self, edit: &Edit) -> bool {
         self.step = None;
-        self.refusal = None;
+        self.forget_refused();
         match self.cage.apply(edit) {
             Ok(cage) if cage == self.cage => true,
             Ok(cage) => {
@@ -466,10 +543,13 @@ impl FormEditor {
                 let view = self.view;
                 *self = Self::of(cage);
                 self.view = view;
+                self.start = Some(start);
             }
-            Err(why) => self.refusal = Some(why),
+            Err(why) => {
+                self.refusal = Some(why);
+                self.asked = Some(start);
+            }
         }
-        self.start = Some(start);
     }
 
     fn mirrored(&self, axis: Axis) -> bool {
@@ -507,7 +587,7 @@ impl FormEditor {
     /// Picks `items`: instead of what was picked, or each in or out of it.
     pub fn pick(&mut self, items: impl IntoIterator<Item = Item>, adds: bool) {
         self.step = None;
-        self.refusal = None;
+        self.forget_refused();
         if !adds {
             self.picks.clear();
         }
@@ -522,7 +602,7 @@ impl FormEditor {
     fn settle(&mut self) {
         self.step = None;
         self.drag = None;
-        self.refusal = None;
+        self.forget_refused();
         let cage = &self.cage;
         self.picks.retain(|item| match *item {
             Item::Point(id) => cage.point_index(id).is_some(),
@@ -550,7 +630,8 @@ impl FormEditor {
         true
     }
 
-    fn cancel_drag(&mut self) {
+    /// Takes back what a drag began, as when a second finger makes it a move of the view.
+    pub(crate) fn cancel_drag(&mut self) {
         if let Some(Drag::Pull { .. }) = self.drag.take()
             && let Some(step) = self.step.take()
         {

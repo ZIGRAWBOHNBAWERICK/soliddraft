@@ -81,7 +81,7 @@ impl Look {
             cursor_px: None,
             meshes: (0, Vec::new()),
             ghost: None,
-            context: None,
+            context: Vec::new(),
             preview: None,
             threads: None,
             preview_pickable: false,

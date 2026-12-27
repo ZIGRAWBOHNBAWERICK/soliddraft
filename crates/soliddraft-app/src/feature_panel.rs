@@ -225,7 +225,10 @@ fn header(
                 actions.push(AppAction::Editor(crate::app::EditorAction::Commit));
             }
         }
-        if action_button(ui, Icon::Close, "Cancel", false).on_hover_text("Cancel (Esc)").clicked() {
+        // Escape steps back inside a freeform shape and never closes it.
+        let form = matches!(state.editor.as_ref().map(|e| &e.params), Some(crate::state::EditorParams::Form(_)));
+        let tip = if form { "Cancel: leave the part as it was" } else { "Cancel (Esc)" };
+        if action_button(ui, Icon::Close, "Cancel", false).on_hover_text(tip).clicked() {
             actions.push(AppAction::Editor(crate::app::EditorAction::Cancel));
         }
         if let Some(editor) = state.editor.as_mut().filter(|e| !matches!(e.params, crate::state::EditorParams::Form(_)))

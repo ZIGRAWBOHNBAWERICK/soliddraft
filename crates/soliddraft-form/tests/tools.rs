@@ -295,6 +295,29 @@ fn pulled(cage: &Cage, faces: Vec<u32>, by: Pull) -> Cage {
 }
 
 #[test]
+fn faces_that_point_opposite_ways_are_pushed_apart() {
+    let cage = Cage::box_cage(point("40", "40", "40"), [2, 2, 2]).unwrap();
+    let on = |cage: &Cage, side: &str| {
+        let corner = |p: &u32| cage.points()[*p as usize][0] == num(side);
+        let faces = cage.faces().iter().zip(cage.face_ids());
+        faces.filter(|(face, _)| face.iter().all(corner)).map(|(_, id)| *id).collect::<Vec<u32>>()
+    };
+    let both = [on(&cage, "-20"), on(&cage, "20")].concat();
+    let wide = cage.apply(&Edit::PushOut { faces: both, by: num("5") }).unwrap();
+    assert_eq!((wide.faces().len(), wide.points().len()), (cage.faces().len(), cage.points().len()));
+    assert_eq!((on(&wide, "-25").len(), on(&wide, "25").len()), (4, 4));
+    // All of them at once: every side goes out by as much, which pulling out cannot do.
+    let all = cage.face_ids().to_vec();
+    let grown = cage.apply(&Edit::PushOut { faces: all.clone(), by: num("5") }).unwrap();
+    assert!(has(&grown, "25", "25", "25") && has(&grown, "-25", "0", "0"));
+    assert!(cage.apply(&Edit::PullOut { faces: all, by: Pull::Along(num("5")) }).is_err());
+    // A kept mirror stays exact, and one side brings the other.
+    let kept = cage.apply(&Edit::Mirror { axis: Axis::X, on: true }).unwrap();
+    let one = kept.apply(&Edit::PushOut { faces: on(&kept, "20"), by: num("5") }).unwrap();
+    assert_eq!((on(&one, "-25").len(), on(&one, "25").len()), (4, 4));
+}
+
+#[test]
 fn a_loop_lands_where_it_is_asked() {
     let cage = cube("40");
     let ends = [id_at(&cage, "-20", "-20", "-20"), id_at(&cage, "20", "-20", "-20")];

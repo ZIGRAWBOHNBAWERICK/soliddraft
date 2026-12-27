@@ -58,6 +58,7 @@ enum Job {
         snapshot: Box<soliddraft_model::file::Snapshot>,
         name: String,
         path: Option<PathBuf>,
+        open_form: Option<serde_json::Value>,
     },
     Drawing {
         drawing: Box<soliddraft_drawing::Drawing>,
@@ -97,11 +98,13 @@ trait Shelf {
 fn perform(job: Job, shelf: &impl Shelf) -> Option<Report> {
     let copy = job.copy_token();
     let message = match job {
-        Job::Part { snapshot, name, path, .. } => snapshot
+        Job::Part { snapshot, name, path, open_form, .. } => snapshot
             .encode()
             .map_err(|e| e.to_string())
             .and_then(|(manifest, bytes)| {
-                let record = Record::new(manifest.id, DocKind::Part, &name, path.as_deref(), manifest.semantic_hash);
+                let mut record =
+                    Record::new(manifest.id, DocKind::Part, &name, path.as_deref(), manifest.semantic_hash);
+                record.open_form = open_form;
                 shelf.put(&record, &bytes)
             })
             .err()
@@ -199,11 +202,13 @@ pub struct Recovery {
 
 impl Recovery {
     /// Looks at the open part and drawing after a frame: counts their edits, writes a
-    /// copy of each that is due and deletes the copy of one that was saved or closed.
+    /// copy of each that is due and deletes the copy of one that was saved or closed. `form`
+    /// is the form open on the part when it holds work: its changes count as the part's.
     /// Returns how long until the next copy is due, so an idle app can wake for it.
     pub fn tick(
         &mut self,
         part: &Document,
+        form: Option<&crate::state::FeatureEditor>,
         drawing: Option<&DrawingDoc>,
         kernel: &str,
         now: Instant,
@@ -215,10 +220,13 @@ impl Recovery {
         let policy = self.policy;
         let mut jobs = Vec::new();
         let id = part.model().id();
-        if watch(&mut self.part, DocKind::Part, Some((id, part.edits, part.dirty)), &policy, now, &mut jobs) {
+        let edits = part.edits + form.map_or(0, |form| form.changes);
+        let unsaved = part.dirty || form.is_some();
+        if watch(&mut self.part, DocKind::Part, Some((id, edits, unsaved)), &policy, now, &mut jobs) {
             jobs.push(Job::Part {
                 id,
-                edits: part.edits,
+                edits,
+                open_form: form.and_then(crate::leaving::KeptForm::of),
                 snapshot: Box::new(part.model().snapshot()),
                 name: part.name.clone(),
                 path: part.path.clone(),
@@ -462,7 +470,10 @@ fn move_offer(copy: &RecoveryCopy, offered: &Path) -> std::io::Result<()> {
         Err(error) => Err(std::io::Error::other(error.to_string())),
     };
     let same = |record: &Record| {
-        record.id == copy.record.id && record.kind == copy.record.kind && record.revision == copy.record.revision
+        record.id == copy.record.id
+            && record.kind == copy.record.kind
+            && record.revision == copy.record.revision
+            && record.open_form == copy.record.open_form
     };
     let mut to = offered.join(copy.file.file_name().unwrap_or_default());
     let mut there = existing(&to)?;

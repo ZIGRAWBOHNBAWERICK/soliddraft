@@ -367,7 +367,8 @@ fn a_change_made_on_the_disk_is_noticed() {
     tool(&mut app, "open", json!({ "path": sheet }));
     settle(&mut app);
     // The drawing opened its assembly, which the user closes.
-    app.query_all_by_label_contains(".dwasm").last().expect("the tab's Close button").click();
+    let close = |label: &str| label.starts_with("Close ") && label.ends_with(".dwasm");
+    app.query_all_by(|node| node.label().is_some_and(|label| close(&label))).next().expect("Close on its tab").click();
     settle(&mut app);
     assert!(app.state().state.assembly.session.is_none());
     assert_eq!(said(&app, Shown::Drawing), None);

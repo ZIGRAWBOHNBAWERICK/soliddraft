@@ -4,6 +4,7 @@ mod heading;
 mod interval;
 mod native;
 mod outline;
+mod pull;
 mod track;
 use super::bodies::Ties;
 use super::solver::{
@@ -19,6 +20,7 @@ use num_rational::BigRational;
 use num_traits::Zero;
 pub(crate) use outline::Foot;
 pub(super) use outline::outline_side;
+pub(super) use pull::pulled;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 pub(super) use track::{dragged, followed};
@@ -80,15 +82,43 @@ pub(crate) enum DistanceEntity {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Relation {
-    Rotation { body: Body, rotation: DQuat },
-    Native { reads: Vec<super::command::Read>, rule: Box<super::bodies::Rule> },
-    Angle { a: Body, b: Body, reference: Body, directions: [[i8; 3]; 3], min: f64, max: f64, limit: bool },
-    Separation { a: Body, b: Body, ends: Box<[DistanceEntity; 2]>, distance: BigRational, parallel: Option<i8> },
+    Rotation {
+        body: Body,
+        rotation: DQuat,
+    },
+    /// `b` stays where it is in `a`'s frame. Unlike a lock it is a pose read back from two
+    /// placements, so it holds within the bound here and not as fractions.
+    Together {
+        a: Body,
+        b: Body,
+        relative: Placement,
+    },
+    Native {
+        reads: Vec<super::command::Read>,
+        rule: Box<super::bodies::Rule>,
+    },
+    Angle {
+        a: Body,
+        b: Body,
+        reference: Body,
+        directions: [[i8; 3]; 3],
+        min: f64,
+        max: f64,
+        limit: bool,
+    },
+    Separation {
+        a: Body,
+        b: Body,
+        ends: Box<[DistanceEntity; 2]>,
+        distance: BigRational,
+        parallel: Option<i8>,
+    },
 }
 impl Relation {
     pub fn bodies(&self) -> Vec<&Body> {
         match self {
             Self::Rotation { body, .. } => vec![body],
+            Self::Together { a, b, .. } => vec![a, b],
             Self::Native { reads, rule } => {
                 let mut bodies: Vec<_> = reads.iter().map(|r| &r.body).collect();
                 if let super::bodies::Rule::Mechanical { reference: Some(body), .. } = rule.as_ref() {
@@ -231,6 +261,12 @@ fn turn<N: Number>(out: &mut Vec<Row<N>>, a: &Placement, b: &Placement, relative
         vector(out, sub(rotate(b, direction(v)), rotate(a, rotate(&rel, direction(v)))), true);
     }
 }
+/// `b` at `relative` in `a`'s frame.
+fn together<N: Number>(out: &mut Vec<Row<N>>, a: &Placement, b: &Placement, relative: &Placement) {
+    let target = add(a.translation.to_array().map(N::f), rotate(a, relative.translation.to_array().map(N::f)));
+    vector(out, sub(b.translation.to_array().map(N::f), target), false);
+    turn(out, a, b, relative.rotation);
+}
 fn slide<N: Number>(s: &Slide, poses: &BTreeMap<Body, Placement>) -> N {
     let p = &poses[&s.body];
     let n = rotate(p, direction(s.direction));
@@ -296,13 +332,7 @@ fn residual<N: Number>(c: &Constraint, poses: &BTreeMap<Body, Placement>, rank: 
                 turn(&mut out, at, p, DQuat::IDENTITY);
             }
         }
-        Constraint::Lock { a, b, relative, .. } => {
-            let (pa, pb) = (&poses[a], &poses[b]);
-            let target =
-                add(pa.translation.to_array().map(N::f), rotate(pa, relative.translation.to_array().map(N::f)));
-            vector(&mut out, sub(pb.translation.to_array().map(N::f), target), false);
-            turn(&mut out, pa, pb, relative.rotation);
-        }
+        Constraint::Lock { a, b, relative, .. } => together(&mut out, &poses[a], &poses[b], relative),
         Constraint::Turn { a, b, relative, .. } => turn(&mut out, &poses[a], &poses[b], *relative),
         Constraint::Parallel { a, b, plane_a, plane_b, sign, along, .. } => {
             let (na, oa) = plane::<N>(&poses[a], plane_a);
@@ -434,6 +464,7 @@ fn residual<N: Number>(c: &Constraint, poses: &BTreeMap<Body, Placement>, rank: 
         }
         Constraint::Motion { relation, .. } => match relation.as_ref() {
             Relation::Rotation { body, rotation } => turn(&mut out, &Placement::IDENTITY, &poses[body], *rotation),
+            Relation::Together { a, b, relative } => together(&mut out, &poses[a], &poses[b], relative),
             Relation::Native { reads, rule } => native::residual(&mut out, reads, rule, poses, rank),
             Relation::Separation { a, b, ends, distance: d, parallel } => {
                 if let [DistanceEntity::Axis(u), DistanceEntity::Axis(v)] = ends.as_ref() {
@@ -697,30 +728,57 @@ pub(super) fn jacobian(
     }
     rows
 }
-fn linear(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
-    let n = b.len();
-    for k in 0..n {
-        let pivot = (k..n).max_by(|i, j| a[*i][k].abs().total_cmp(&a[*j][k].abs()))?;
-        if !a[pivot][k].is_finite() || a[pivot][k].abs() < 1e-20 {
-            return None;
-        }
-        a.swap(k, pivot);
-        b.swap(k, pivot);
-        let pivot_tail = a[k][k + 1..].to_vec();
-        for i in k + 1..n {
-            let factor = a[i][k] / a[k][k];
-            for (value, pivot) in a[i][k + 1..].iter_mut().zip(&pivot_tail) {
-                *value -= factor * pivot;
-            }
-            b[i] -= factor * b[k];
-        }
-    }
-    let mut x = vec![0.0; n];
-    for i in (0..n).rev() {
-        x[i] = (b[i] - (i + 1..n).map(|j| a[i][j] * x[j]).sum::<f64>()) / a[i][i];
-    }
-    Some(x)
+/// A square matrix broken down by elimination, to solve for any right side.
+struct Dense {
+    /// The rows after it, each with the factors it was cleared by before its diagonal.
+    a: Vec<Vec<f64>>,
+    /// The row each step took as its own.
+    pivots: Vec<usize>,
 }
+
+impl Dense {
+    fn new(mut a: Vec<Vec<f64>>) -> Option<Dense> {
+        let n = a.len();
+        let mut pivots = Vec::with_capacity(n);
+        for k in 0..n {
+            let pivot = (k..n).max_by(|i, j| a[*i][k].abs().total_cmp(&a[*j][k].abs()))?;
+            if !a[pivot][k].is_finite() || a[pivot][k].abs() < 1e-20 {
+                return None;
+            }
+            a.swap(k, pivot);
+            pivots.push(pivot);
+            let (above, below) = a.split_at_mut(k + 1);
+            let top = &above[k];
+            for row in below {
+                let factor = row[k] / top[k];
+                for (value, pivot) in row[k + 1..].iter_mut().zip(&top[k + 1..]) {
+                    *value -= factor * pivot;
+                }
+                row[k] = factor;
+            }
+        }
+        Some(Dense { a, pivots })
+    }
+
+    fn solve(&self, mut b: Vec<f64>) -> Vec<f64> {
+        let n = b.len();
+        for (k, pivot) in self.pivots.iter().enumerate() {
+            b.swap(k, *pivot);
+        }
+        for k in 0..n {
+            let taken = b[k];
+            for (row, value) in self.a.iter().zip(&mut b).skip(k + 1) {
+                *value -= row[k] * taken;
+            }
+        }
+        let mut x = vec![0.0; n];
+        for i in (0..n).rev() {
+            x[i] = (b[i] - (i + 1..n).map(|j| self.a[i][j] * x[j]).sum::<f64>()) / self.a[i][i];
+        }
+        x
+    }
+}
+
 fn advance(
     movers: &BTreeMap<&Body, usize>,
     poses: &BTreeMap<Body, Placement>,
@@ -774,6 +832,10 @@ fn seed(poses: &BTreeMap<Body, Placement>, mated: &Mated) -> BTreeMap<Body, Plac
             let (a, b, relative) = match c {
                 Constraint::Lock { a, b, relative, .. } => (a, b, relative.rotation),
                 Constraint::Turn { a, b, relative, .. } => (a, b, *relative),
+                Constraint::Motion { relation, .. } => match relation.as_ref() {
+                    Relation::Together { a, b, relative } => (a, b, relative.rotation),
+                    _ => continue,
+                },
                 _ => continue,
             };
             if let Some(rotation) = held.get(a).copied()
@@ -866,7 +928,7 @@ fn seed(poses: &BTreeMap<Body, Placement>, mated: &Mated) -> BTreeMap<Body, Plac
                 }
             }
             Constraint::Motion { relation, .. } => match relation.as_ref() {
-                Relation::Rotation { .. } => {}
+                Relation::Rotation { .. } | Relation::Together { .. } => {}
                 Relation::Angle { a, b, reference, directions, min, max, limit } => {
                     let n = out[reference].rotation * DVec3::from_array(directions[2].map(|x| x as f64));
                     let project = |v: DVec3| (v - n * v.dot(n)).normalize();
@@ -1039,15 +1101,51 @@ const DENSE: usize = 16;
 
 /// The least motion of `bodies` movers that takes `r` off the rows `j`.
 fn least_squares(bodies: usize, j: &[sparse::Row], r: &[f64], damping: f64) -> Option<Vec<f64>> {
-    if bodies <= DENSE { dense_step(bodies * 6, j, r, damping) } else { sparse::normal_step(bodies, j, r, damping) }
+    LeastSquares::new(bodies, j, damping)?.solve(r)
 }
 
-fn dense_step(n: usize, j: &[sparse::Row], r: &[f64], damping: f64) -> Option<Vec<f64>> {
+/// Rows broken down once, for the least motions that take any residuals off them.
+struct LeastSquares<'a> {
+    rows: &'a [sparse::Row],
+    width: usize,
+    normal: Normal,
+}
+
+enum Normal {
+    Dense(Dense),
+    Sparse(sparse::Normal),
+}
+
+impl<'a> LeastSquares<'a> {
+    fn new(bodies: usize, rows: &'a [sparse::Row], damping: f64) -> Option<LeastSquares<'a>> {
+        let width = bodies * sparse::MOTIONS;
+        let normal = if bodies <= DENSE {
+            Normal::Dense(Dense::new(dense(width, rows, damping))?)
+        } else {
+            Normal::Sparse(sparse::Normal::new(bodies, rows, damping)?)
+        };
+        Some(LeastSquares { rows, width, normal })
+    }
+
+    fn solve(&self, r: &[f64]) -> Option<Vec<f64>> {
+        let mut right = vec![0.0; self.width];
+        for (row, r) in self.rows.iter().zip(r) {
+            for &(i, v) in row {
+                right[i] -= v * r;
+            }
+        }
+        match &self.normal {
+            Normal::Dense(normal) => Some(normal.solve(right)),
+            Normal::Sparse(normal) => normal.solve(&right),
+        }
+    }
+}
+
+/// `JᵀJ + damping I` for the rows `j` of J.
+fn dense(n: usize, j: &[sparse::Row], damping: f64) -> Vec<Vec<f64>> {
     let mut a = vec![vec![0.0; n]; n];
-    let mut b = vec![0.0; n];
-    for (row, r) in j.iter().zip(r) {
+    for row in j {
         for (at, &(i, v)) in row.iter().enumerate() {
-            b[i] -= v * r;
             for &(k, w) in &row[..=at] {
                 a[i.max(k)][i.min(k)] += v * w;
             }
@@ -1061,7 +1159,7 @@ fn dense_step(n: usize, j: &[sparse::Row], r: &[f64], damping: f64) -> Option<Ve
         }
         row[i] += damping;
     }
-    linear(a, b)
+    a
 }
 
 /// Which mates keep `mated` from holding, and by how much: a smallest set that has no pose

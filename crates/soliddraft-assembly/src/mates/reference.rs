@@ -12,12 +12,12 @@
 //! point comes from [`Kernel::entity_support`](soliddraft_kernel_api::Kernel::entity_support),
 //! which reads the native definition exactly or refuses.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use num_rational::BigRational;
 use num_traits::{Signed, Zero};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocRef, DocumentId};
 use soliddraft_kernel_api::{
     Axis, BodyId, CurveKind, EdgeId, ExactAxisPlane, ExactRadius, ExactRational, ExactSupport, FaceId, KernelError,
@@ -112,7 +112,7 @@ pub struct PlaneProof {
 }
 
 /// What a face, edge, vertex or reference plane supports, proven on one revision of a part.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SupportProof {
     /// The part.
     pub document: DocumentId,
@@ -155,7 +155,7 @@ impl SupportProof {
 
 /// A profile proven on one revision of a part: the centre of a planar face's outline, a
 /// rectangle, a regular polygon or a circle, or of a circular edge, with its plane.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ProfileProof {
     /// The plane's outward normal, or a circular edge's direction.
     pub normal: [i8; 3],
@@ -167,14 +167,14 @@ pub(crate) struct ProfileProof {
     pub sides: Option<u32>,
     /// A polygon's edge directions, for lining two up: from corners the sketch placed, so
     /// read as doubles.
-    pub edges: Vec<glam::DVec3>,
+    pub edges: Vec<[f64; 3]>,
     /// The entity's label at that revision.
     pub label: String,
 }
 
 /// A straight slot proven on one revision of a part: two parallel walls closed by two round
 /// ends.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct SlotProof {
     /// The direction the round ends' axes run: the first end's cylinder's own.
     pub depth: [i8; 3],
@@ -187,7 +187,7 @@ pub(crate) struct SlotProof {
 }
 
 /// One piece of an outline: a line or an arc from `from` to the next piece's `from`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct OutlinePiece {
     /// Where it starts: a corner of the outline.
     pub from: [BigRational; 3],
@@ -200,7 +200,7 @@ pub(crate) struct OutlinePiece {
 
 /// The outline of a planar face read exactly, as a Path or a Cam reads it: its plane and
 /// its pieces in order round it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct OutlineProof {
     /// The plane's outward normal, each component -1, 0 or 1.
     pub normal: [i8; 3],
@@ -214,7 +214,7 @@ pub(crate) struct OutlineProof {
 
 /// An arc slot read exactly: its walls' common axis, its centre line's radius and its round
 /// ends, the slot running anticlockwise about `depth` from the first end to the second.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ArcSlotProof {
     /// The axes' direction, each component -1, 0 or 1.
     pub depth: [i8; 3],
@@ -231,7 +231,7 @@ pub(crate) struct ArcSlotProof {
 }
 
 /// What a Profile Center, a Slot, a Path or a Cam reads of a face or edge.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) enum Shape {
     Profile(ProfileProof),
     Slot(SlotProof),
@@ -240,7 +240,7 @@ pub(crate) enum Shape {
 }
 
 /// Which shape to read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) enum ShapeKind {
     Profile,
     Slot,
@@ -299,7 +299,7 @@ impl Shape {
 }
 
 /// What a proof is of on its part.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 enum Proved {
     Face(FeatureId, Generator, u32, SourceFaces),
     Datum(DatumPlane),
@@ -319,8 +319,39 @@ pub(crate) struct Proofs {
     parts: HashMap<PartKey, Arc<Mutex<PartDocument>>>,
     supports: HashMap<PlaneKey, SupportProof>,
     shapes: HashMap<ShapeKey, Shape>,
+    /// The round holes of the parts asked for.
+    pub bores: crate::fasteners::Bores,
+    /// Why a part could not be read, so that a drag does not look for its file at every step.
+    /// Forgotten whenever an operation starts: the file may be back.
+    pub unread: HashMap<PartKey, MateRefusal>,
+    /// The parts that could not be read, by name, in the operation under way. What looks for a
+    /// file again does not forget them: the operation puts them in its own result
+    /// ([`AssemblyDocument::noting_missed`]).
+    pub missed: BTreeSet<String>,
     /// How many parts were rebuilt for proofs.
     pub built: usize,
+}
+
+/// What was proved, without the rebuilt parts: another copy of the document takes it as its own,
+/// since a proof is of a revision, whichever reads it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Known {
+    supports: Vec<(PlaneKey, SupportProof)>,
+    shapes: Vec<(ShapeKey, Shape)>,
+}
+
+impl Proofs {
+    pub(crate) fn known(&self) -> Known {
+        Known {
+            supports: self.supports.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            shapes: self.shapes.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        }
+    }
+
+    pub(crate) fn learn(&mut self, known: Known) {
+        self.supports.extend(known.supports);
+        self.shapes.extend(known.shapes);
+    }
 }
 
 fn unavailable(message: String) -> MateRefusal {
@@ -352,6 +383,16 @@ impl AssemblyDocument {
         })
     }
 
+    /// What `work` gives, with the parts it could not read. An operation inside another keeps
+    /// its own list and adds to the outer one.
+    pub(crate) fn noting_missed<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> (T, BTreeSet<String>) {
+        let outer = std::mem::take(&mut self.proofs.missed);
+        let out = work(self);
+        let missed = self.proofs.missed.clone();
+        self.proofs.missed.extend(outer);
+        (out, missed)
+    }
+
     pub(crate) fn proof_part(&mut self, r: &DocRef) -> Result<Arc<Mutex<PartDocument>>, MateRefusal> {
         let id = r.id.ok_or_else(|| unavailable("the reference has no document id".into()))?;
         let key = (id, r.pinned.clone(), r.configuration.clone());
@@ -363,6 +404,27 @@ impl AssemblyDocument {
             self.keep_proof_part(key, part.clone());
             return Ok(part);
         }
+        if let Some(refusal) = self.proofs.unread.get(&key).cloned() {
+            self.proofs.missed.insert(self.source_name(r));
+            return Err(refusal);
+        }
+        let read = self.read_proof_part(r);
+        match &read {
+            Ok(part) => {
+                self.keep_proof_part(key, part.clone());
+                self.proofs.built += 1;
+            }
+            Err(refusal) if refusal.code == RefusalCode::ProofUnavailable => {
+                self.proofs.missed.insert(self.source_name(r));
+                self.proofs.unread.insert(key, refusal.clone());
+            }
+            Err(_) => {}
+        }
+        read
+    }
+
+    /// The part `r` pins, rebuilt from its file.
+    fn read_proof_part(&self, r: &DocRef) -> Result<Arc<Mutex<PartDocument>>, MateRefusal> {
         // A revision the assembly's cuts made is the pinned file with their features added.
         let (mut file, mut cuts) = (r.clone(), None);
         if let Some(cut) = self.cut_revisions.lock().expect("the revisions lock").get(&r.pinned) {
@@ -386,10 +448,7 @@ impl AssemblyDocument {
         if let Some(features) = cuts {
             apply_features(&mut part, &features);
         }
-        let part = Arc::new(Mutex::new(part));
-        self.keep_proof_part(key, part.clone());
-        self.proofs.built += 1;
-        Ok(part)
+        Ok(Arc::new(Mutex::new(part)))
     }
 
     fn keep_proof_part(&mut self, key: PartKey, part: Arc<Mutex<PartDocument>>) {
@@ -1085,7 +1144,9 @@ fn profile_of(
             }
             let edges = sides
                 .iter()
-                .map(|e| glam::DVec3::from_array(e.each_ref().map(crate::mates::solver::nearest)).normalize())
+                .map(|e| {
+                    glam::DVec3::from_array(e.each_ref().map(crate::mates::solver::nearest)).normalize().to_array()
+                })
                 .collect();
             Ok(ProfileProof { normal, offset, centre, sides: Some(n as u32), edges, label })
         }

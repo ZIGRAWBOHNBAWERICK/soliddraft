@@ -236,6 +236,13 @@ fn bracket_sections_details_and_sheets() {
     let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&recipe).unwrap()).unwrap();
     let plate = v["steps"].as_array_mut().unwrap().iter_mut().find(|s| s["id"] == "plate").unwrap();
     plate["distance"] = 12.into();
+    // The holes are drilled deeper too, so that they still go through.
+    for tool in v["steps"].as_array_mut().unwrap() {
+        let id = tool["id"].as_str().unwrap();
+        if id.starts_with("hole") && id.ends_with("_tool") {
+            tool["distance"] = 14.into();
+        }
+    }
     std::fs::write(&recipe, serde_json::to_string_pretty(&v).unwrap()).unwrap();
     let report: Value =
         serde_json::from_str(&soliddraft(&dir, &["draw", "--update", "two.dwdrw", "--out", "two.svg", "--json"]))

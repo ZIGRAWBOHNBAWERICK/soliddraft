@@ -687,6 +687,10 @@ impl Kernel for Counting {
         self.inner.topology(body)
     }
 
+    fn shared_topology(&self, body: BodyId) -> KernelResult<Arc<Topology>> {
+        self.inner.shared_topology(body)
+    }
+
     fn face_carriers(&self, body: BodyId) -> KernelResult<Vec<FaceCarrier>> {
         self.inner.face_carriers(body)
     }

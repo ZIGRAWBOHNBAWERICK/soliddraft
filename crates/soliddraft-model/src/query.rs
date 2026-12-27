@@ -6,6 +6,8 @@
 //! merged with another feature's, still belongs to the feature that made it, and the
 //! same query finds the same entities after an earlier feature changes.
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 use soliddraft_kernel_api::{Aabb, BodyId, CurveKind, EdgeId, FaceId, SurfaceKind, Topology, Vec3};
 
@@ -100,7 +102,9 @@ impl Document {
         let mut found = Vec::new();
         for (_, body) in self.live_bodies() {
             let Ok(topology) = self.view_of(body) else { continue };
-            let made = query.feature.map(|f| reference::faces_of_feature(f, &View { topology: &topology }, &names));
+            let made: Option<HashSet<FaceId>> = query
+                .feature
+                .map(|f| reference::faces_of_feature(f, &View::new(&topology), &names).into_iter().collect());
             for face in &topology.faces {
                 let faces = |side: Side| face.normal.is_some_and(|n| n.dot(side.direction()) > 1.0 - 1e-9);
                 if made.as_ref().is_none_or(|made| made.contains(&face.id))
@@ -119,7 +123,7 @@ impl Document {
         self.live_bodies().into_iter().find_map(|(_, body)| {
             let topology = self.view_of(body).ok()?;
             let info = topology.edge(edge)?;
-            Some((info.faces.to_vec(), reference::end_faces(info, &View { topology: &topology })))
+            Some((info.faces.to_vec(), reference::end_faces(info, &View::new(&topology))))
         })
     }
 
@@ -129,7 +133,9 @@ impl Document {
         let mut found = Vec::new();
         for (_, body) in self.live_bodies() {
             let Ok(topology) = self.view_of(body) else { continue };
-            let made = query.feature.map(|f| reference::faces_of_feature(f, &View { topology: &topology }, &names));
+            let made: Option<HashSet<FaceId>> = query
+                .feature
+                .map(|f| reference::faces_of_feature(f, &View::new(&topology), &names).into_iter().collect());
             // A round wall can come in halves: two faces of one origin, with a seam between.
             // Two flat faces of one origin are pieces of a divided face, and the edge between
             // them is one the part really has.
@@ -158,7 +164,7 @@ impl Document {
                         .map_or_else(|| side.reach(&edge.bbox), |height| (height, height))
                 });
                 if !seam(&edge.faces)
-                    && made.as_ref().is_none_or(|made| made.iter().any(around))
+                    && made.as_ref().is_none_or(|made| edge.faces.iter().any(|face| made.contains(face)))
                     && query.face.as_ref().is_none_or(around)
                     && query.curve.is_none_or(|curve| curve == edge.curve)
                     && query.along.is_none_or(straight_along)
@@ -201,7 +207,7 @@ impl Document {
         let [a, b] = faces.each_ref().map(|query| self.find_faces(query));
         let ([a], [b]) = (&a[..], &b[..]) else { return None };
         let around = |face: &FaceId| self.find_edges(&EdgeQuery { face: Some(*face), ..EdgeQuery::default() });
-        let other = around(b);
+        let other: HashSet<EdgeId> = around(b).into_iter().collect();
         let shared: Vec<EdgeId> = around(a).into_iter().filter(|edge| other.contains(edge)).collect();
         if let [edge] = shared[..] { Some(edge) } else { None }
     }

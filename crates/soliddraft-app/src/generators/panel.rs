@@ -10,6 +10,9 @@ use crate::number_field::NumberField;
 use crate::script::job;
 use crate::state::AppState;
 
+/// The parts that go in a hole, which the Screws panel puts there mated.
+const FASTENERS: [&str; 4] = ["bolt", "cap_screw", "nut", "washer"];
+
 /// What the form holds between frames.
 pub struct Panel {
     /// Whether it is on screen.
@@ -86,7 +89,7 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut AppState) {
     let into = Into::now(state);
     let view = state.active_viewport().rect;
     let panel = &mut state.generators.panel;
-    let (mut open, mut asked, mut picked) = (true, false, panel.generator);
+    let (mut open, mut asked, mut picked, mut screws) = (true, false, panel.generator, false);
     let form = egui::Window::new("Standard part").collapsible(false).resizable(false).beside(ctx, view).open(&mut open);
     form.show(ctx, |ui| {
         // Tall enough for every generator: a list that scrolls hides its last ones.
@@ -120,11 +123,19 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut AppState) {
         #[cfg(target_arch = "wasm32")]
         crate::web::show_control("Place standard part", button.rect);
         asked = button.clicked();
+        if into != Into::Tab && FASTENERS.contains(&panel.generator.id) {
+            screws = ui.link("Put screws in holes instead").clicked();
+        }
     });
     if picked.id != panel.generator.id {
         panel.pick(picked);
     }
-    panel.open = open;
+    panel.open = open && !screws;
+    if screws {
+        // The panel is shown, also when it was open and is asked for once more.
+        state.assembly.screws = Default::default();
+        crate::screws::apply(state, crate::screws::ScrewAction::Open);
+    }
     if asked {
         super::place(state);
     }

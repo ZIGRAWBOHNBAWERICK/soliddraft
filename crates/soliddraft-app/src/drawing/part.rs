@@ -78,7 +78,9 @@ impl<'a> PartContext<'a> {
             || match &entity.model {
                 Some(ModelEntity::Edge(e)) => Some(u64::from(e.faces[0].feature.0)),
                 Some(ModelEntity::Face(f)) => Some(u64::from(f.feature.0)),
-                None => soliddraft_model::feature_of_tag(&entity.feature).map(|f| u64::from(f.0)),
+                Some(ModelEntity::MadeEdge(_) | ModelEntity::MadeFace(_)) | None => {
+                    soliddraft_model::feature_of_tag(&entity.feature).map(|f| u64::from(f.0))
+                }
             },
         )?;
         match self.doc.feature(id) {
@@ -156,6 +158,7 @@ impl Namer for PartContext<'_> {
         let found = match r.model.as_ref()? {
             ModelEntity::Edge(e) => self.doc.model().resolve_edge(e, self.body).map(Entity::Edge),
             ModelEntity::Face(f) => self.doc.model().resolve_face(f, self.body).map(Entity::Face),
+            ModelEntity::MadeEdge(_) | ModelEntity::MadeFace(_) => return None,
         };
         Some(match found {
             Ok(e) => Resolution::Found(e),

@@ -27,13 +27,14 @@ pub use command::hinge_angle_at;
 pub(crate) mod controller;
 pub(crate) mod drag;
 mod kinematics;
+pub(crate) mod pull;
 pub use kinematics::{Kinematics, Motion, Relative, SlideCoupling, Stop, mate_axis};
 mod mechanical;
 pub use mechanical::Mechanism;
 mod between;
 mod fit;
 mod motion;
-mod reach;
+pub(crate) mod reach;
 mod reference;
 pub(crate) mod solver;
 mod sparse;
@@ -52,8 +53,10 @@ pub use command::{MateEdit, PathOptions, PlaneMeasurement, ProofIdentity, SlotIn
 pub use controller::{ControllerPosition, controller_values};
 pub use fit::{PairMate, PickKind, Reference, flips, mates_for, nearest_alignment};
 pub use motion::BoundedProof;
+pub use pull::{Aim, Freedom, Pull, Pulls};
 pub use reach::Reach;
 pub(crate) use reach::{ReachAsk, Reached, Solids};
+pub(crate) use reference::Known;
 pub use reference::{EndpointSelector, FaceSelector, GeneratorChoice, PlaneProof, SupportProof};
 pub use solver::{FreeMotion, SolverState, SolverStatus};
 

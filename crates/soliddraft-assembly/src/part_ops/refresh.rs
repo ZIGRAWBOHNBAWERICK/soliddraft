@@ -175,9 +175,18 @@ impl AssemblyDocument {
         if let Some(wanted) = &of.configuration {
             let gone = || invalid("its source no longer has the configuration it was mirrored in");
             let id = wanted.0.parse::<u32>().map_err(|_| gone())?;
-            from.assembly.activate_configuration(id).map_err(|_| gone())?;
-            from.reflatten();
-            from.finish_loading();
+            if !from.assembly.configurations.iter().any(|c| c.id == id) {
+                return Err(gone());
+            }
+            let shown = from.activate_configuration(id)?;
+            // Made now it would be recorded as made from the source as it is, half of it old.
+            if !shown.unread.is_empty() {
+                return Err(invalid(format!("{} cannot be read", shown.unread.join(", "))));
+            }
+            done.notes.extend(shown.messages().into_iter().map(|said| format!("{}: {said}", name(file))));
+        }
+        if let Some((_, why)) = from.doubts().into_iter().next() {
+            return Err(invalid(why));
         }
         let (kept, gone): (Vec<OppositePart>, Vec<OppositePart>) =
             of.parts.iter().cloned().partition(|p| !from.is_gone(&p.path));

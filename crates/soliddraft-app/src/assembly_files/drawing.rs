@@ -98,6 +98,7 @@ impl Namer for PartNames {
         let found = match r.model.as_ref()? {
             ModelEntity::Edge(e) => document.find_edge(e).map(|(_, edge)| Entity::Edge(edge)),
             ModelEntity::Face(f) => document.find_face(f).map(|(_, face)| Entity::Face(face)),
+            ModelEntity::MadeEdge(_) | ModelEntity::MadeFace(_) => return None,
         };
         Some(found.map_or_else(|repair| Resolution::Lost(repair.message), Resolution::Found))
     }

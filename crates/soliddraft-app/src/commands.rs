@@ -3187,6 +3187,7 @@ fn registry() -> Vec<CommandSpec> {
     .chain(crate::timeline::registry::commands())
     // Last, so its tile does not fold away one that was there before.
     .chain(crate::generators::registry::commands())
+    .chain(crate::screws::registry::commands())
     .collect()
 }
 

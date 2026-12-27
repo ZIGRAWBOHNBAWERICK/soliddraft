@@ -2,8 +2,8 @@
 
 use catallax_app::queries;
 use catallax_measure::{Accuracy, Enclosure, distance::PreparedFace};
-use catallax_numbers::{Answer, Outcome, Rational, Real, Refusal, StrictSign};
-use catallax_shapes::{Isometry, Pose, RVector3, Rotation, distance::Options};
+use catallax_numbers::{Answer, MarkLog, Outcome, Rational, Real, Refusal, StrictSign};
+use catallax_shapes::{Curve, Isometry, Pose, RVector3, Rotation, distance::Options};
 use catallax_topology::{BodyId as NativeBodyId, Model, transformed_body};
 use serde_json::json;
 use soliddraft_kernel_api::*;
@@ -14,6 +14,20 @@ fn calculation_limit(code: &str) -> bool {
     code.contains("budget") || code.contains("work-limit") || code.contains("deadline")
 }
 
+/// The code of a pair one of whose bodies cannot be put where it stands: see [`movable`].
+const UNMOVABLE: &str = "body-relation.unmovable";
+
+/// Whether Catallax can move a body, or copy it. Its isometry has no answer for the curve where a round
+/// wall meets a spline face, and stops the whole program there where it should refuse.
+///
+/// Goes with the engine that moves that curve (Catallax fm/cx-round-on-spline-wall): once it is pinned,
+/// take out this function, [`UNMOVABLE`] and every place that asks, which are `placed_bodies` and
+/// `relation` here, and `State::copyable`, `Stored::round_outline` and `extrude_from` in `lib.rs`.
+pub(super) fn movable(model: &Model, body: NativeBodyId) -> bool {
+    let fixed = |curve: &Curve| matches!(curve, Curve::PatchSection(_) | Curve::PatchPair(_));
+    model.edges_of_body(body).into_iter().all(|edge| !fixed(model.geom().curve(model.edge(edge).curve)))
+}
+
 fn refused(query: &str, code: &str) -> BodyQueryRefusal {
     let reason = if calculation_limit(code) {
         "The check reached its calculation limit."
@@ -21,6 +35,8 @@ fn refused(query: &str, code: &str) -> BodyQueryRefusal {
         "A lattice or gyroid part's material lies on its beams or sheet, not in the whole region its solid outlines."
     } else if code == "app.relation-construction-bound" {
         "The parts are too close to decide given the shape's fitting tolerance."
+    } else if code == UNMOVABLE {
+        "A round wall of one part ends on a spline face, which the check does not cover."
     } else if code == "body-relation.marked" {
         "The check returned an approximation or an unresolved accuracy bound."
     } else if code.contains("distance") || code.contains("surface") || code.contains("curve") {
@@ -87,6 +103,12 @@ pub(super) fn placed_bodies(
 ) -> KernelResult<(Model, [NativeBodyId; 2])> {
     let Operands { mut model, bodies, .. } = operands(k, a.body, b.body)?;
     let motions = [isometry(a.rotation, a.translation)?, isometry(b.rotation, b.translation)?];
+    if !bodies.iter().all(|body| movable(&model, *body)) {
+        return Err(KernelError::cannot(
+            "A part whose round wall ends on a spline face cannot be measured exactly where it stands",
+            "measure it in its own window",
+        ));
+    }
     let bodies = std::array::from_fn(|i| transformed_body(&mut model, bodies[i], &motions[i], Clone::clone));
     Ok((model, bodies))
 }
@@ -257,6 +279,18 @@ fn exceeds(
     answer("Clearance", within).map(|within| within.then_some(false))
 }
 
+/// Whether a contact holds only to within the bound of a fitted face that meets the other solid
+/// there. A bound past the `contact` tolerance leaves the pair open: the solids meant may be apart,
+/// or into each other, by more than counts as touching.
+fn holds_within(marks: &MarkLog, contact: f64) -> Result<bool, Refusal> {
+    let Some(mark) = marks.iter().find(|mark| mark.code == queries::CONTACT_WITHIN) else { return Ok(false) };
+    if Rational::from_f64_exact(contact).is_some_and(|contact| mark.bound <= contact) {
+        return Ok(true);
+    }
+    let bound = mark.bound.to_f64_nearest();
+    Err(Refusal::new("app.relation-construction-bound", format!("the faces that meet are known to within {bound} mm")))
+}
+
 fn zero_gap(clearance: Option<f64>) -> BodyDistance {
     BodyDistance {
         distance: measurement(&Enclosure { lo: Rational::zero(), hi: Rational::zero() }, false),
@@ -291,17 +325,19 @@ pub(super) fn relation(
         return Err(KernelError::InvalidInput("A clearance must be a finite length of zero or more".into()));
     }
     let Operands { mut model, bodies, bounds } = operands(k, a.body, b.body)?;
+    let unsettled = |code| BodyRelation {
+        overlap: Err(refused("Overlap volume", code)),
+        contact: Err(refused("Contact faces", code)),
+        gap: clearance.map(|_| Err(refused("Minimum distance", code))),
+        by_tolerance: false,
+    };
     let bounds = match bounds {
         Ok(bounds) => bounds,
-        Err(refusal) => {
-            return Ok(BodyRelation {
-                overlap: Err(refused("Overlap volume", refusal.code)),
-                contact: Err(refused("Contact faces", refusal.code)),
-                gap: clearance.map(|_| Err(refused("Minimum distance", refusal.code))),
-                by_tolerance: false,
-            });
-        }
+        Err(refusal) => return Ok(unsettled(refusal.code)),
     };
+    if !bodies.iter().all(|body| movable(&model, *body)) {
+        return Ok(unsettled(UNMOVABLE));
+    }
     let sources = [a.body, b.body];
     let motions = [a, b].map(|placed| isometry(placed.rotation, placed.translation));
     let [first, second] = motions;
@@ -329,6 +365,10 @@ pub(super) fn relation(
         Err(Refusal::new("numbers.operation-budget", "operation work allowance exhausted"))
     } else {
         related
+    };
+    let (related, by_tolerance) = match related.and_then(|r| Ok((holds_within(&r.marks, contact)?, r))) {
+        Ok((within, answer)) => (Ok(answer), within),
+        Err(refusal) => (Err(refusal), false),
     };
     // Solids a proved gap keeps apart share no face, so the imprint is not run.
     let apart = related.as_ref().is_ok_and(|r| matches!(r.value, queries::BodyRelation::Clear { .. }));
@@ -398,14 +438,15 @@ pub(super) fn relation(
             (refused_overlap, gap)
         }
     };
-    // The pinned Catallax decides a contact at a tolerance of nothing. The one that takes
-    // `contact` answers whether it was needed.
-    Ok(BodyRelation { overlap, contact, gap, by_tolerance: false })
+    // Catallax places both solids exactly as given. Two that rounding leaves a hair apart, or into
+    // each other, are told so until its relation takes `contact` as well.
+    Ok(BodyRelation { overlap, contact, gap, by_tolerance })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use catallax_numbers::{BoundKind, Mark};
     use soliddraft_kernel_api::contract;
 
     thread_local! {
@@ -434,6 +475,23 @@ mod tests {
             *gap = enclosure;
         }
         answer
+    }
+
+    #[test]
+    fn a_contact_on_a_fitted_face_counts_as_touching_only_within_the_tolerance() {
+        let known = |bound: Option<&str>, contact: f64| {
+            let mut marks = MarkLog::default();
+            if let Some(bound) = bound {
+                let bound = Rational::parse(bound).unwrap();
+                marks.push(Mark::new(queries::CONTACT_WITHIN, BoundKind::Distance, bound, "a fitted face"));
+            }
+            holds_within(&marks, contact).map_err(|refusal| refusal.code)
+        };
+        assert_eq!(known(None, 0.0), Ok(false), "every face that meets is exact");
+        assert_eq!(known(Some("0.0000001"), CONTACT_MM), Ok(true));
+        for (bound, contact) in [("0.00001", CONTACT_MM), ("0.0000001", 0.0)] {
+            assert_eq!(known(Some(bound), contact), Err("app.relation-construction-bound"), "{bound} at {contact}");
+        }
     }
 
     #[test]

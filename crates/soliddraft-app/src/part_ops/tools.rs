@@ -23,6 +23,8 @@ const NAMES: [&str; 5] =
 /// What `assembly_parts` does with its `cut` object ([`crate::assembly_cuts`]).
 /// What `assembly_parts` does with its `timeline` object ([`crate::mates`]).
 const TIMELINE_ACTION: &str = "timeline";
+/// What `assembly_parts` does with its `screws` object ([`crate::screws`]).
+const SCREWS_ACTION: &str = "screws";
 const CUT_ACTIONS: [&str; 5] = ["hole_series", "cut", "delete_cut", "suppress_cut", "write_holes"];
 
 fn vector(what: &str) -> Value {
@@ -103,6 +105,7 @@ const ACTIONS: [&str; 11] = [
 pub(crate) fn parts_params() -> Vec<(&'static str, Value)> {
     let mut actions = ACTIONS.to_vec();
     actions.extend(CUT_ACTIONS);
+    actions.push(SCREWS_ACTION);
     actions.push(TIMELINE_ACTION);
     let mut params = vec![
         ("action", one_of(&actions, "What to do. Give only that action's fields")),
@@ -135,6 +138,7 @@ pub(crate) fn parts_params() -> Vec<(&'static str, Value)> {
         }
     }
     params.push(("cut", optional(crate::assembly_cuts::tools::fields())));
+    params.push(("screws", optional(crate::screws::tools::fields())));
     params.push(("timeline", optional(object(&crate::mates::timeline_params()))));
     params
 }
@@ -151,12 +155,15 @@ pub(crate) fn unfolded(name: &str, input: &Value) -> Result<(String, Value), Str
     if CUT_ACTIONS.contains(&action) {
         return Ok((format!("assembly_{action}"), fields.remove("cut").unwrap_or_else(|| json!({}))));
     }
+    if action == SCREWS_ACTION {
+        return Ok((crate::screws::tools::NAME.into(), fields.remove("screws").unwrap_or_else(|| json!({}))));
+    }
     if action == TIMELINE_ACTION {
         return Ok(("assembly_timeline".into(), fields.remove("timeline").unwrap_or_else(|| json!({}))));
     }
     if !ACTIONS.contains(&action) {
         let others = CUT_ACTIONS.join(", ");
-        return Err(format!("action is one of {}, {others} or {TIMELINE_ACTION}", ACTIONS.join(", ")));
+        return Err(format!("action is one of {}, {others}, {SCREWS_ACTION} or {TIMELINE_ACTION}", ACTIONS.join(", ")));
     }
     let mut one_path = || {
         let paths = fields.remove("paths").unwrap_or_default();
@@ -448,6 +455,9 @@ fn execute(state: &mut AppState, name: &str, input: &Value) -> Result<Value, Str
     if crate::assembly_cuts::tools::NAMES.contains(&name.as_str()) {
         return crate::assembly_cuts::tools::execute(state, &name, &input);
     }
+    if name == crate::screws::tools::NAME {
+        return crate::screws::tools::execute(state, &input);
+    }
     let done = crate::mates::tools::run(state, &name, &input);
     if let Some(done) = done.or_else(|| crate::interference::tools::run(state, &name, &input)) {
         return done;
@@ -590,6 +600,9 @@ fn card(state: &mut AppState, name: &str, input: &Value) -> Result<Card, String>
     }
     if crate::assembly_cuts::tools::NAMES.contains(&name.as_str()) {
         return crate::assembly_cuts::tools::card(state, &name, &input);
+    }
+    if name == crate::screws::tools::NAME {
+        return crate::screws::tools::card(state, &input);
     }
     let input = &input;
     match name.as_str() {

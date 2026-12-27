@@ -11,14 +11,15 @@ crates write their files through it.
 |---|---|---|---|---|
 | Part | `.dwprt` | `.dwpart` | `part.json` | [`soliddraft-part/2` through `/8`](modelling.md#native-files) |
 | Assembly | `.dwasm` | | `assembly.json` | [`soliddraft-assembly/1` through `/8`, `/10` to `/12`](assemblies.md#assemblyjson) |
-| Drawing | `.dwdrw` | `.dwdrawing` | `drawing.json` | `soliddraft-drawing/3`, `/4` or `/5` |
+| Drawing | `.dwdrw` | `.dwdrawing` | `drawing.json` | `soliddraft-drawing/3` through `/6` |
 | Mesh reference | `.dwmsh` | | `mesh.json` | `soliddraft-mesh/1` |
 
 Drawing format 3 carries hole tables, chamfer angles, four-anchor centrelines, weld
 symbols and thread sources. Format 2 drawings still open and save as format 3. A drawing
 with a [flat pattern view](modelling.md#flat-pattern-on-a-drawing) is format 4, and one with
-a wireframe view or a section that draws only its cut faces is format 5. Older versions
-refuse both as newer; other drawings stay format 3.
+a wireframe view or a section that draws only its cut faces is format 5. One with a note at a
+place on a face or beside an edge is format 6, as is any drawing of a recipe. Older versions
+refuse these as newer; other drawings stay format 3.
 
 A file under an old extension opens, and saving it writes the current name beside it. The
 old file stays where it was. Assemblies and mesh references are described in
@@ -504,6 +505,34 @@ and JSON reports still go to stdout.
   folder, Add file, a typed path, Remove, Move up and Move down. Built-in content is
   listed read-only above the user's entries. Search folders apply when the page is saved;
   templates, sheet formats and styles are read when the app starts.
+
+### Notes on edges and faces
+
+A dimension or note is on an edge or a face of the part, by name, and at a place on it. The
+place is one of the edge's ends, its middle or centre, a position along it (kept as a fraction
+of its length), a position along it and a distance off it, or a position on a face (kept as
+fractions of the face's box along the part's axes). So a point put a quarter along an edge is
+still a quarter along it when the part has changed, wherever that now is. A drawing saved
+before places were kept has points by their coordinates. The next Rebuild gives each its place,
+and marks one whose edge or face has changed too much since to say where it was. Only a datum
+target stays at its coordinates, because the part states them.
+
+A part's document names its edges and faces. A recipe has no document: there a face is named by
+the step and the part of it that made the face, such as `plate/end cap`, and an edge by the two
+faces it lies between (`crates/soliddraft-kernel-api/src/made.rs`). A face swept from a sketch is
+named by a number that its segment gets when it is first seen, such as `plate/side 7`. The drawing
+keeps these numbers with the sketch they were given in, and never gives one twice.
+
+The next build carries the numbers over by shape, not by where a loop or segment is listed
+(`made_sides.rs` beside it). So the holes can be listed in another order, and one can be added or
+taken out. A hole is still the same one when only its size or only its place has changed, and an
+edge of the outline when it is on the same line or between the same neighbours. When more than one
+answer fits, as when two like holes in one sketch have passed each other, neither keeps its number
+and the notes on them are marked. Give holes that move about on their own their own steps: a step's
+name is always theirs.
+
+An edge or face with no name of its own is read only while it is where and as it was, and marked
+otherwise. It is never matched to the nearest one.
 
 ### Drawing views
 

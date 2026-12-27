@@ -84,7 +84,7 @@ impl StepPlan {
     pub fn read(doc: &mut AssemblyDocument) -> StepPlan {
         doc.finish_loading();
         let mut reader = Reader {
-            plan: StepPlan { nodes: Vec::new(), notes: Vec::new() },
+            plan: StepPlan { nodes: Vec::new(), notes: doc.doubts() },
             parts: HashMap::new(),
             colours: HashMap::new(),
         };

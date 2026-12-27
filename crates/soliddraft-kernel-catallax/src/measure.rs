@@ -236,7 +236,7 @@ fn native(
 pub(super) fn exact_pair(k: &CatallaxKernel, a: PlacedEntity, b: PlacedEntity) -> KernelResult<ExactPair> {
     let (first, second) = (k.solid(a.at.body)?, k.solid(b.at.body)?);
     if k.field(a.at.body)?.is_some() || k.field(b.at.body)?.is_some() {
-        return Err(crate::approximate::not_yet());
+        return Err(KernelError::cannot("The faces of a lattice have no exact distance", "pick faces of another body"));
     }
     let together = a.at.body == b.at.body && a.at.translation == b.at.translation && a.at.rotation == b.at.rotation;
     let (mut model, bodies) = if together {

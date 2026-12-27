@@ -118,6 +118,7 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Component>, BinaryError> {
             suppressed: flags & SUPPRESSED != 0,
             rigid: flags & RIGID != 0,
             fixed: flags & FIXED != 0,
+            number: None,
         });
     }
     Ok(out)

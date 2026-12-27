@@ -153,8 +153,8 @@ fn check_interference_and_clearance_from_the_panel() {
         (3, 1, 1, 0, 1)
     );
     assert!(has(&h, "3 pairs: 1 interfering, 1 touching, 0 undecided, 1 clear"), "{:?}", texts(&h));
-    assert!(has(&h, "a<2> and b<4> touch and do not overlap."), "{:?}", texts(&h));
-    assert!(has(&h, "a<2> and b<5> overlap: they share 100 mm³, about 1 mm thick at its thickest."), "{:?}", texts(&h));
+    assert!(has(&h, "a<1> and b<1> touch and do not overlap."), "{:?}", texts(&h));
+    assert!(has(&h, "a<1> and b<2> overlap: they share 100 mm³, about 1 mm thick at its thickest."), "{:?}", texts(&h));
     snapshot(&mut h, "1-interference");
 
     // The tools give the same report.
@@ -224,7 +224,12 @@ fn check_interference_and_clearance_from_the_panel() {
         tool(st, "assembly_delete_mate", json!({ "mate": "Sink" }));
     }
     settle(&mut h);
-    assert!(has(&h, "The assembly changed since this check"), "{:?}", texts(&h));
+    assert!(has(&h, "The assembly has changed. These results are of it as it was."), "{:?}", texts(&h));
+    // The banner's button checks again; the ribbon has one of the same name.
+    h.state_mut().state.assembly.interference.clearance = "12 mm".into();
+    h.get_all_by_role_and_label(egui::accesskit::Role::Button, "Update").last().unwrap().click();
+    settle(&mut h);
+    assert!(!has(&h, "The assembly has changed"), "{:?}", texts(&h));
 
     // A long check leaves the window free: it says how far it is, and Cancel stops it.
     let long = std::sync::Arc::new(Long::default());
@@ -327,5 +332,5 @@ fn check_hole_alignment_from_the_panel() {
         tool(st, "insert_component", json!({ "paths": [a], "placement": { "translation": [0, 0, 20] } }));
     }
     settle(&mut h);
-    assert!(has(&h, "The assembly changed since this check"));
+    assert!(has(&h, "The assembly has changed. These results are of it as it was."));
 }

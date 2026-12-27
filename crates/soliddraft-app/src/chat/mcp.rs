@@ -175,7 +175,8 @@ impl DrawingJob {
 
 impl McpEndpoint {
     pub(super) fn start(port: u16, waker: Option<Arc<dyn Fn() + Send + Sync>>) -> Result<Self, String> {
-        let (server, calls) = HttpServer::start(port, waker.clone()).map_err(|e| format!("MCP server: {e}"))?;
+        let token = crate::ai::agents::token();
+        let (server, calls) = HttpServer::start(port, &token, waker.clone()).map_err(|e| format!("MCP server: {e}"))?;
         Ok(Self {
             server,
             calls,
@@ -305,6 +306,7 @@ impl McpEndpoint {
     }
 
     fn drive(&mut self, mut request: Request, state: &mut AppState) {
+        self.session.set_client(request.call.client.as_deref().unwrap_or("agent"));
         while let Some(message) = request.next().cloned() {
             let calls = message.get("id").is_some() && message["method"] == "tools/call";
             if calls && sync::writes(state) {
@@ -450,14 +452,14 @@ mod tests {
     }
 
     fn queued(endpoint: &McpEndpoint, message: Value) -> (Request, std::thread::JoinHandle<Value>) {
-        let addr = endpoint.server.addr();
+        let (addr, token) = (endpoint.server.addr(), crate::ai::agents::token());
         let client = std::thread::spawn(move || {
             let mut stream = TcpStream::connect(addr).unwrap();
             stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let body = message.to_string();
             write!(
                 stream,
-                "POST /mcp HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                "POST /mcp/{token} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
                 body.len()
             )
             .unwrap();

@@ -57,7 +57,7 @@ fn view_curves_impl(kernel: &dyn Kernel, body: BodyId, spec: &ViewSpec, renderin
         spec.frame().ok_or_else(|| KernelError::InvalidInput("view direction is zero or parallel to up".into()))?;
     let topology = kernel.topology(body)?;
     if topology.kind == BodyKind::Sheet {
-        return Err(KernelError::Unsupported("view_curves of a sheet body".into()));
+        return Err(KernelError::cannot("A drawing view cannot show a surface", "thicken it or pick a solid body"));
     }
     let size = topology.bbox.diagonal().max(1.0);
     let chord = if spec.tolerance > 0.0 { spec.tolerance } else { 2e-5 * size };

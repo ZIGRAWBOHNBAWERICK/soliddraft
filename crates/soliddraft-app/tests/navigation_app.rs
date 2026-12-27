@@ -1141,7 +1141,6 @@ fn preferences_does_not_disturb_existing_settings() {
     assert!(app.query_by_label("Recover documents").is_some(), "the recovery window opens");
     app.state_mut().state.run_command(command("provider_settings"));
     app.run_steps(4);
-    assert!(app.state().state.provider_dialog.is_some(), "the Assistant settings open");
-    assert!(app.query_by_label("Assistant settings").is_some());
+    assert_eq!(app.state().preferences.as_ref().unwrap().page, soliddraft_app::preferences::AI);
     app.render().expect("the last frame renders");
 }

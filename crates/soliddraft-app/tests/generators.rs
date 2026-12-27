@@ -125,7 +125,32 @@ fn proven(id: &str, values: Sizes, bodies: usize, wanted: f64, within: f64) -> (
     assert!(estimated || listed.iter().all(|body| body["estimate"].is_null()), "{id} {values:?}: {report}");
     assert!(state.doc.model().script().is_some(), "{id} keeps its script");
     let step = exported(&mut state, id, values);
+    drawn_and_reopened(&state, id, values);
     (state, step)
+}
+
+/// The one size that cannot be drawn: the engine's display mesher finds the boundary lines of the
+/// inner ring crossing at its accuracy, so the part shows nothing and cannot be saved.
+const UNDRAWN: (&str, &[(&str, f64)]) = ("bearing", &[("bore", 50.0)]);
+
+/// Every body of the part is drawn, and the saved file opens again with all of them.
+fn drawn_and_reopened(state: &AppState, id: &str, values: Sizes) {
+    let saved = state.doc.model().to_bytes();
+    if (id, values) == UNDRAWN {
+        // Both fail once the engine draws it: then take the exception out.
+        let why = state.doc.display_failure();
+        assert!(why.is_some_and(|why| why.contains("boundary polylines cross")), "{id} {values:?} draws now: {why:?}");
+        assert!(saved.is_err(), "{id} {values:?} saves now");
+        return;
+    }
+    assert_eq!(state.doc.display_failure(), None, "{id} {values:?}");
+    for (_, body) in state.doc.model().live_bodies() {
+        let drawn = state.doc.meshes.get(&body).is_some_and(|mesh| !mesh.indices.is_empty());
+        assert!(drawn, "{id} {values:?}: a body is not drawn");
+    }
+    let saved = saved.unwrap_or_else(|error| panic!("{id} {values:?}: {error}"));
+    let lost = state.doc.model().open_check().problem(&saved, soliddraft_app::startup::kernel());
+    assert_eq!(lost, None, "{id} {values:?}");
 }
 
 /// A hexagon with a cone of 30 degrees on both faces: what a nut is before its hole.
@@ -490,6 +515,7 @@ fn the_largest_pulley_and_belt_save_as_step() {
         let mut state = state();
         script::build(&mut state.doc, &sized(id, &values)).unwrap_or_else(|failure| panic!("{id}: {failure}"));
         exported(&mut state, id, &values);
+        drawn_and_reopened(&state, id, &values);
     }
 }
 
@@ -508,6 +534,7 @@ fn every_standard_part_is_made_from_the_form() {
             std::thread::sleep(Duration::from_millis(5));
         }
         eprintln!("{} placed in {:.1} s", generator.id, began.elapsed().as_secs_f64());
+        drawn_and_reopened(&state, generator.id, &[]);
     }
 }
 
@@ -1035,8 +1062,10 @@ fn the_name_the_parts_list_and_the_drawing_follow_the_size_until_the_user_rename
     let title = |state: &AppState| state.drawing.session.as_ref().unwrap().doc.drawing.meta.title.clone();
     assert_eq!(title(&state), "Plain washer M8");
 
+    state.drawing.session.as_mut().unwrap().doc.drawing.settings.automatic_update = false;
     tool(&mut state, "set_value", json!({ "name": "diameter", "expression": "12" }));
     assert_eq!((state.doc.name.as_str(), state.doc.file_name().as_str()), ("Plain washer M12", "Plain washer"));
+    assert_eq!(title(&state), "Plain washer M8", "the title waits for the views");
     state.doc.undo().unwrap();
     assert_eq!(state.doc.name, "Plain washer M8");
     state.doc.redo().unwrap();
@@ -1044,7 +1073,7 @@ fn the_name_the_parts_list_and_the_drawing_follow_the_size_until_the_user_rename
     let drawn = tool(&mut state, "drawing_rebuild", json!({}));
     assert_eq!(title(&state), "Plain washer M12", "{drawn}");
     let sheet = &state.drawing.session.as_ref().unwrap().doc.drawing.sheets[0];
-    assert!(!sheet.format_overrides.contains_key("title") && sheet.title_bindings["title"] == "Name", "{drawn}");
+    assert!(!sheet.format_overrides.contains_key("title"), "{drawn}");
     tool(&mut state, "assembly_update", json!({}));
     assert_eq!(parts_list(&mut state), [row("Plain washer M12", "Plain washer.dwprt", 1)]);
 
@@ -1052,6 +1081,24 @@ fn the_name_the_parts_list_and_the_drawing_follow_the_size_until_the_user_rename
     soliddraft_app::file::save(&mut state.doc, &folder.join("Spacer.dwprt")).unwrap();
     tool(&mut state, "set_value", json!({ "name": "diameter", "expression": "10" }));
     assert_eq!(state.doc.name, "Spacer");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn a_placed_standard_part_keeps_the_size_it_is_pinned_at() {
+    let folder = std::env::temp_dir().join(format!("soliddraft-pinned-washer-{}", std::process::id()));
+    let mut state = washers(&folder, 1);
+    let file = folder.join("Plain washer.dwprt");
+    tool(&mut state, "open", json!({ "path": file }));
+    tool(&mut state, "set_value", json!({ "name": "diameter", "expression": "12" }));
+    tool(&mut state, "save", json!({ "path": file }));
+    // Another part placed reads the structure again, with the washer's file a size on.
+    state.assembly.active = true;
+    place(&mut state, "bolt", 2);
+    assert_eq!(parts_list(&mut state)[0], row("Plain washer M8", "Plain washer.dwprt", 1));
+    let doc = &state.assembly.session.as_ref().unwrap().doc;
+    let washer = doc.table().children(soliddraft_assembly::OccurrenceIndex::ROOT).next().unwrap();
+    assert_eq!(doc.label(washer), "Plain washer M8<1>");
     std::fs::remove_dir_all(&folder).unwrap();
 }
 

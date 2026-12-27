@@ -161,6 +161,9 @@ pub struct Document {
     /// The revision this version gave the part on opening and the one its file states,
     /// when an earlier version counted something else in it.
     pub(crate) stated_revision: Option<(soliddraft_document::ContentHash, soliddraft_document::ContentHash)>,
+    /// What the file the part came from says it was saved as, so that whoever writes that
+    /// file again says it too: see [`soliddraft_document::StatedName`]. Outside the truth.
+    pub(crate) called: Option<soliddraft_document::StatedName>,
     /// What the readers made of the files the part holds, and the names of those files'
     /// faces: kept in the file's `readings.json`, outside the part's truth and hashes.
     pub(crate) readings: crate::import_record::Readings,
@@ -227,6 +230,7 @@ impl Document {
             pmi: crate::pmi::PartPmi::default(),
             opposite_of: None,
             stated_revision: None,
+            called: None,
             readings: Default::default(),
             settings: Settings::default(),
             view: PartView::default(),
@@ -256,6 +260,12 @@ impl Document {
     /// Gives the part a new id, for Save as copy: the copy is a different document.
     pub fn new_identity(&mut self) {
         self.id = DocumentId::new();
+        self.called = None;
+    }
+
+    /// Says the part's file is now saved as `stem`, its name without the extension.
+    pub fn set_saved_as(&mut self, stem: &str) {
+        self.called = self.called_in(Some(stem));
     }
 
     /// The part's name.
@@ -392,7 +402,11 @@ impl Document {
                 .map_err(|e| e.to_string())?;
                 let mut left_out = on_body.left_out;
                 let stated = on_body.pmi.items.iter().take(on_body.items);
-                left_out.extend(stated.map(|item| (item.id.clone(), "Coming soon".to_owned())));
+                let why = soliddraft_kernel_api::cannot(
+                    "The STEP file of this body cannot hold tolerances and notes",
+                    soliddraft_kernel_api::pmi::KEEP_ON_DRAWING,
+                );
+                left_out.extend(stated.map(|item| (item.id.clone(), why.clone())));
                 out.pmi = Some(soliddraft_exchange::PmiExported { items: 0, left_out, views: Vec::new() });
                 Ok(out)
             }
@@ -410,7 +424,7 @@ impl Document {
         let live = self.live_bodies();
         let several = live.len() > 1 && format == soliddraft_exchange::Format::Step;
         if live.len() > 1 && !several && format != soliddraft_exchange::Format::Iges {
-            return Err("Several-body export is coming soon. Combine the bodies before exporting.".into());
+            return Err(crate::one_body("exported", "combine them first or export STEP or IGES"));
         }
         let mut tolerance = self.settings.export;
         if let Some(mm) = accuracy_mm {
@@ -474,8 +488,7 @@ impl Document {
         colour: Option<[f64; 3]>,
     ) -> Result<(soliddraft_kernel_api::StepStructure, soliddraft_kernel_api::StepReport), String> {
         if !self.pmi.is_empty() || !self.thread_items().is_empty() {
-            let why = "Several-body export with manufacturing information is coming soon.";
-            return Err(why.into());
+            return Err(crate::one_body("exported with its manufacturing information", "combine them first"));
         }
         self.every_feature_built()?;
         let bodies: Vec<_> = self

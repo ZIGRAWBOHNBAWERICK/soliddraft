@@ -76,7 +76,7 @@ impl FormCode {
 
 /// A refused formation: its code, what to tell the user, and what caused it.
 #[derive(Clone, Debug, PartialEq, Serialize, thiserror::Error)]
-#[error("{}: {message}", code.as_str())]
+#[error("{message}")]
 pub struct FormRefusal {
     /// The kind of refusal.
     #[serde(rename = "refused")]

@@ -479,7 +479,7 @@ fn appearance_from(all: &Value) -> Appearance {
 /// How documents are protected: autosave's interval and edit count, where recovery
 /// copies go, and how many backups a save keeps and where. The `documents` key of the
 /// settings.
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct DocumentSettings {
     pub autosave: AutosavePolicy,
@@ -487,6 +487,20 @@ pub struct DocumentSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recovery_folder: Option<PathBuf>,
     pub backups: Backups,
+    /// An open assembly takes in a part by itself once an edit of it is saved, as a drawing
+    /// follows its part by the drawing's own setting.
+    pub update_assemblies: bool,
+}
+
+impl Default for DocumentSettings {
+    fn default() -> Self {
+        DocumentSettings {
+            autosave: AutosavePolicy::default(),
+            recovery_folder: None,
+            backups: Backups::default(),
+            update_assemblies: true,
+        }
+    }
 }
 
 impl DocumentSettings {
@@ -783,7 +797,8 @@ mod tests {
         std::fs::write(&file, r#"{"theme":"dark"}"#).unwrap();
         assert_eq!(assistant_from(&store.load()), AssistantSettings::default());
         let mut s = AssistantSettings { provider: Some(ProviderKind::OpenRouter), ..Default::default() };
-        s.set_model(ProviderKind::OpenRouter, "anthropic/claude-fable-5.1");
+        let model = soliddraft_assistant::Model::known(ProviderKind::OpenRouter, "anthropic/claude-fable-5.2");
+        s.models.insert(ProviderKind::OpenRouter, model);
         save_section_to(&store, "assistant", &s).unwrap();
         assert_eq!(assistant_from(&store.load()), s);
         let all: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();

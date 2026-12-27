@@ -783,15 +783,44 @@ fn spline_and_dome_faces_start_extrusions() {
     assert_eq!(back.part_json(), d.part_json(), "the truth round-trips");
     assert_eq!(back.geometry_hash(), d.geometry_hash());
     all_ok(&back);
-    // Joined to the roof, the union along the spline face is refused, and says it failed
-    // along the start face.
+    // Joined to the roof, the two are one body along the spline face. By hand: the roof is 20 mm
+    // of a 20 x 10 rectangle with the 2/3 x 20 x 5 under the parabola z = 15 - x^2 / 20 on it, and
+    // the boss adds 4 x 4 x 4. Under the boss the face is 4 mm deep and as long as the parabola
+    // from -2 to 2; all of it is as long as from -10 to 10.
     let merged = add(&mut d, extrude(s, ExtrudeOp::Boss, blind(4.0), false, from));
-    match d.status(merged) {
-        Some(FeatureStatus::Failed(message)) => {
-            assert!(message.contains("intersect.") && message.ends_with(soliddraft_model::AT_START_FACE), "{message}")
-        }
-        other => panic!("refused with the reason: {other:?}"),
+    assert_eq!(d.status(merged), Some(&FeatureStatus::Ok));
+    close(in_body(&d, 0), 16000.0 / 3.0 + 64.0, "the roof with the boss on it");
+    // The parabola's length from -x to x, its slope being x / 10.
+    let length = |x: f64| x * (1.0 + x * x / 100.0).sqrt() + 10.0 * (x / 10.0).asinh();
+    let (under_boss, whole) = (4.0 * length(2.0), 20.0 * length(10.0));
+    let body = d.live_bodies().into_iter().find(|(body, _)| *body == 0).unwrap().1;
+    let mut faces: Vec<(String, f64)> = d
+        .kernel()
+        .topology(body)
+        .unwrap()
+        .faces
+        .iter()
+        .map(|face| (d.face_label(face.id).expect("every face is named").text, face.area))
+        .collect();
+    faces.sort_by(|a, b| a.0.cmp(&b.0));
+    let wanted = [
+        ("Boss-Extrude1 · End cap", 20.0 * 10.0 + 200.0 / 3.0),
+        ("Boss-Extrude1 · Side of 4", whole - under_boss),
+        ("Boss-Extrude1 · Side of line 1", 200.0),
+        ("Boss-Extrude1 · Side of line 2", 400.0),
+        ("Boss-Extrude1 · Side of line 3", 200.0),
+        ("Boss-Extrude1 · Start cap", 20.0 * 10.0 + 200.0 / 3.0),
+        ("Boss-Extrude3 · End cap", under_boss),
+        ("Boss-Extrude3 · Side of line 1", 16.0),
+        ("Boss-Extrude3 · Side of line 2", 16.0),
+        ("Boss-Extrude3 · Side of line 3", 16.0),
+        ("Boss-Extrude3 · Side of line 4", 16.0),
+    ];
+    assert_eq!(faces.iter().map(|face| face.0.as_str()).collect::<Vec<_>>(), wanted.map(|face| face.0));
+    for ((name, area), (_, hand)) in faces.iter().zip(wanted) {
+        close(*area, hand, name);
     }
+    reopens(&d);
     // A boss starts on a dome and on a cone alike, 6 by 6 and 5 mm out of each.
     let dome = |s: &mut Sketch| {
         s.add(EntityKind::Line { a: P2::new(0.0, 20.0), b: P2::new(0.0, 0.0) }, false);

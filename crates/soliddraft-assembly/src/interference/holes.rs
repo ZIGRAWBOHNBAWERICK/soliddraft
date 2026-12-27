@@ -280,7 +280,7 @@ impl AssemblyDocument {
             (part.kernel().clone(), part.solid_bodies())
         };
         if bodies.is_empty() {
-            return Err((CheckCode::ProofUnavailable, "the pinned part has no solid body".into()));
+            return Err((CheckCode::ProofUnavailable, "the part has no solid body".into()));
         }
         let mut round = Vec::new();
         for body in bodies {

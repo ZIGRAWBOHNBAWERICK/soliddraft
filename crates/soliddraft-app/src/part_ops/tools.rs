@@ -712,7 +712,9 @@ fn in_window(state: &mut AppState, call: &ProposedCall, asked: AskedBy) -> Optio
     let (one, input) = unfolded(&call.tool, &call.input).ok()?;
     if one == "assembly_export_glb" {
         let path = input["path"].as_str().ok_or_else(|| "export_glb names the file in path".to_owned());
-        return Some(path.and_then(|path| crate::assembly_files::blender::begin(state, path.into(), asked)));
+        return Some(path.and_then(|path| {
+            crate::assembly_files::blender::begin(state, path.into(), asked, crate::behind::Over::named())
+        }));
     }
     if one != "assembly_to_solid" {
         return None;

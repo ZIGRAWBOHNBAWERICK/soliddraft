@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use soliddraft_document::resolve::{Resolution, Resolver, repin};
-use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocRef, DocumentId, OpenDocument};
+use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocRef, DocumentId, OpenDocument, StatedName};
 use soliddraft_materials::{Appearance, Snapshots};
 use soliddraft_model::file::PartIdentity;
 use soliddraft_model::{Document as PartDocument, Feature, ValueTable};
@@ -240,6 +240,7 @@ pub(crate) struct TruthImage {
     pub(crate) cuts: Option<Vec<crate::cuts::AssemblyCut>>,
     /// The bill's recorded item numbers, when the edit recorded more.
     item_numbers: Option<Vec<ItemNumber>>,
+    numbers_used: Option<BTreeMap<DocumentId, u32>>,
     /// The whole truth, for an edit that can touch any of it: a part operation.
     pub(crate) whole: Option<Box<Assembly>>,
     pub(crate) next_id: u32,
@@ -345,6 +346,8 @@ pub struct AssemblyDocument {
     /// an entry never goes stale.
     shown_configurations: HashMap<DefinitionKey, Option<Arc<ShownConfiguration>>>,
     pub(crate) path: Option<PathBuf>,
+    /// What its file is called, once it has one: see [`AssemblyDocument::name`].
+    called: Option<String>,
     pub(crate) id: DocumentId,
     pub(crate) assembly: Truth,
     /// Files whose display copies the document can carry into its own on save: the
@@ -558,6 +561,22 @@ impl AssemblyDocument {
         doc
     }
 
+    /// A document built beside this one, a copy of it or a candidate for it. Where it
+    /// stands for this document's own file it is called what this one is called.
+    fn beside(
+        &self,
+        path: Option<PathBuf>,
+        id: DocumentId,
+        truth: Assembly,
+        packages: Vec<AssemblyPackage>,
+    ) -> AssemblyDocument {
+        let called =
+            if id == self.id && path == self.path { self.called.clone() } else { path.as_deref().map(stem_of) };
+        let mut doc = Self::from_parts(path, id, truth, packages, self.options.clone());
+        doc.called = called;
+        doc
+    }
+
     fn from_parts(
         path: Option<PathBuf>,
         id: DocumentId,
@@ -569,6 +588,7 @@ impl AssemblyDocument {
         let saved = assembly.semantic_hash();
         AssemblyDocument {
             path,
+            called: None,
             id,
             assembly: assembly.into(),
             packages,
@@ -676,8 +696,14 @@ impl AssemblyDocument {
         let assembly = (**package.assembly()).clone();
         let mut doc =
             AssemblyDocument::from_parts(path.map(Path::to_path_buf), package.id(), assembly, Vec::new(), options);
+        doc.called = path.map(|path| {
+            let stem = stem_of(path);
+            package.manifest().called.as_ref().map_or_else(|| stem.clone(), |stated| stated.base_of(&stem))
+        });
         let mut lookup = Lookup::new(&package, path, &doc.options);
         doc.restructure(&mut lookup)?;
+        // A file from before components kept their numbers gets them here, once.
+        doc.give_numbers();
         doc.start_loading(lookup);
         Ok(doc)
     }
@@ -957,9 +983,28 @@ impl AssemblyDocument {
         OpenDocument { id: self.id, kind: DocKind::Assembly, path: self.path.clone(), revision: self.revision() }
     }
 
-    /// The label the tree shows for an occurrence: the component's name, or its
-    /// source's file name with its id ("bolt<12>"); a pattern member adds its index.
+    /// What the document `r` names is called, as this assembly shows it; as its file where
+    /// it shows none of it.
+    pub(crate) fn source_name(&self, r: &DocRef) -> String {
+        let shown = |d: &crate::store::Definition| Some(d.key.document) == r.id && d.key.revision == r.pinned;
+        self.store.iter().find(|(_, d)| shown(d)).map_or_else(|| label_of(r), |(_, d)| d.label.clone())
+    }
+
+    /// What the assembly is called: as its file, once it has one (see
+    /// [`StatedName`](soliddraft_document::StatedName)), and until then the name it was
+    /// made with, such as "Assembly1". Tabs, trees, title blocks, lists and exports all
+    /// read this.
+    pub fn name(&self) -> &str {
+        self.called.as_deref().unwrap_or(&self.assembly.name)
+    }
+
+    /// The label the tree shows for an occurrence: the component's name, or what its
+    /// document is called with its number among those of that name ("bolt<2>"); a pattern
+    /// member adds its index.
     pub fn label(&self, i: OccurrenceIndex) -> String {
+        if i == OccurrenceIndex::ROOT {
+            return self.name().to_owned();
+        }
         Scope::new(&self.assembly, &self.table, &self.store).label(i)
     }
 
@@ -1079,6 +1124,7 @@ impl AssemblyDocument {
             configured: None,
             cuts: None,
             item_numbers: None,
+            numbers_used: None,
             whole: None,
             next_id: self.assembly.next_id,
         }
@@ -1101,6 +1147,53 @@ impl AssemblyDocument {
         }
     }
 
+    /// Gives each component of the root made since the last call its number, kept from
+    /// then on: the next one no copy of its part ever had, passing over a number another
+    /// component of its name holds. True when any was given. Numbers are outside the
+    /// revision, so an assembly numbered on opening has no unsaved change.
+    fn give_numbers(&mut self) -> bool {
+        let mut used = self.assembly.numbers_used.clone();
+        let mut taken: HashMap<&str, HashSet<u32>> = HashMap::new();
+        let mut unnumbered = Vec::new();
+        for row in self.table.children(OccurrenceIndex::ROOT).filter(|r| self.table.step(*r).member.is_none()) {
+            let id = self.table.step(row).component;
+            let Some(component) = self.assembly.component(id) else { continue };
+            let Some(source) = self.assembly.source(component.source) else { continue };
+            let Some(document) = source.document.id else { continue };
+            let name = self.store.get(self.table.definition(row)).label.as_str();
+            match component.number {
+                Some(number) => {
+                    taken.entry(name).or_default().insert(number);
+                    let highest = used.entry(document).or_default();
+                    *highest = number.max(*highest);
+                }
+                None => unnumbered.push((id, document, name)),
+            }
+        }
+        unnumbered.sort_unstable();
+        let mut given = Vec::with_capacity(unnumbered.len());
+        for (id, document, name) in unnumbered {
+            let highest = used.entry(document).or_default();
+            let taken = taken.entry(name).or_default();
+            *highest += 1;
+            while !taken.insert(*highest) {
+                *highest += 1;
+            }
+            given.push((id, *highest));
+        }
+        let changed = !given.is_empty() || used != self.assembly.numbers_used;
+        for (id, number) in given {
+            if let Some(component) = self.assembly.component_mut(id) {
+                component.number = Some(number);
+            }
+        }
+        if changed {
+            self.assembly.numbers_used = used;
+            self.table.forget_numbers();
+        }
+        changed
+    }
+
     /// Takes the truth now as the undo step `label`, once what follows from it is worked out:
     /// the parts as the cuts leave them and the mated parts where the mates put them
     /// ([`AssemblyDocument::settle`]). Every change to the truth ends here. One whose cuts and
@@ -1110,6 +1203,10 @@ impl AssemblyDocument {
         self.solver_status = None;
         self.restart_reach();
         let settled = self.settle(&mut edited);
+        let used = self.assembly.numbers_used.clone();
+        if self.give_numbers() {
+            edited.before.numbers_used = Some(used);
+        }
         let Edited { before, rows: rows_before, removed, files } = edited;
         let after = self.reimage(&before);
         let rows_after = rows_before.iter().filter_map(|r| Some(self.row_state(self.table.find(&r.path)?))).collect();
@@ -1288,6 +1385,7 @@ impl AssemblyDocument {
             configured: like.configured.as_ref().map(|_| Configured::of(&self.assembly)),
             cuts: like.cuts.as_ref().map(|_| self.assembly.cuts.clone()),
             item_numbers: like.item_numbers.as_ref().map(|_| self.assembly.item_numbers.clone()),
+            numbers_used: like.numbers_used.as_ref().map(|_| self.assembly.numbers_used.clone()),
             whole: like.whole.as_ref().map(|_| Box::new(self.assembly.clone())),
             next_id: self.assembly.next_id,
         }
@@ -1760,7 +1858,7 @@ impl AssemblyDocument {
                 let file = self.definition_configurations(self.table.definition(row)).map_err(EditError::Invalid)?;
                 Ok(file.choices)
             }
-            _ => Err(EditError::Invalid(format!("{} has no configurations", label_of(&document)))),
+            _ => Err(EditError::Invalid(format!("{} has no configurations", self.source_name(&document)))),
         }
     }
 
@@ -2112,6 +2210,9 @@ impl AssemblyDocument {
         if let Some(configured) = &image.configured {
             configured.restore(&mut self.assembly);
         }
+        if let Some(used) = &image.numbers_used {
+            self.assembly.numbers_used.clone_from(used);
+        }
         for (id, c) in &image.components {
             self.assembly.components.retain(|x| x.id != *id);
             if let Some(c) = c {
@@ -2359,7 +2460,15 @@ impl AssemblyDocument {
         }
         self.finish_loading();
         let copies = self.copies();
-        let written = self.assembly.to_bytes(self.id, None, &copies).and_then(|bytes| {
+        // Saved again where it is, a copy the browser numbered keeps its own name; a file
+        // the user names is called that.
+        let stem = stem_of(&path);
+        let called = self
+            .called
+            .clone()
+            .filter(|c| self.path.as_ref() == Some(&path) && StatedName::saved(c).names_file(&stem))
+            .unwrap_or(stem);
+        let written = self.assembly.to_bytes_called(self.id, None, &copies, &called).and_then(|bytes| {
             write(&path, &bytes)?;
             Ok(bytes)
         });
@@ -2392,6 +2501,7 @@ impl AssemblyDocument {
         self.saved = self.revision();
         self.saved_settings = self.assembly.settings.clone();
         self.path = Some(path.clone());
+        self.called = Some(called);
         // The saved file now holds every copy shown: read them from it first. The files
         // read before stay behind it, so undoing a Rebuild still finds the old copies.
         if let Ok(p) = AssemblyPackage::from_bytes(bytes) {
@@ -2518,7 +2628,8 @@ impl AssemblyDocument {
     /// store, so a pin stays provable after the file moves on.
     pub(crate) fn revision_bytes(&self, r: &DocRef) -> Result<Vec<u8>, String> {
         let id = r.id.ok_or("the reference has no document id")?;
-        let on_disk = match self.resolver().resolve(r) {
+        let resolved = self.resolver().resolve(r);
+        let on_disk = match &resolved {
             Resolution::Found(t) if t.revision() == Some(&r.pinned) => t.path().and_then(|p| std::fs::read(p).ok()),
             _ => None,
         };
@@ -2529,19 +2640,13 @@ impl AssemblyDocument {
             }
             return Ok(bytes);
         }
-        match &self.options.revisions {
-            Some(store) => {
-                let bytes = store.fetch(id, &r.pinned).map_err(|e| e.to_string())?;
-                if !load::matches_reference(&bytes, r) {
-                    return Err("the stored revision is not the referenced document".into());
-                }
-                Ok(bytes)
-            }
-            None => Err(format!(
-                "revision {} of {} is not available; Rebuild to use the current version",
-                r.pinned.short(),
-                label_of(r)
-            )),
+        let kept = self.options.revisions.as_ref().map(|store| store.fetch(id, &r.pinned));
+        match kept {
+            Some(Ok(bytes)) if load::matches_reference(&bytes, r) => Ok(bytes),
+            Some(Ok(_)) => Err("the stored version is not the part this assembly uses".into()),
+            Some(Err(soliddraft_document::StoreError::Failed(why))) => Err(why),
+            _ if resolved.target().is_some() => Err(load::older_version(&self.source_name(r))),
+            _ => Err(load::not_found(r)),
         }
     }
 
@@ -2667,6 +2772,25 @@ impl AssemblyDocument {
         }
     }
 
+    /// Where the documents this assembly places are stored, those inside its sub-assemblies
+    /// included, for a caller that watches the files.
+    pub fn source_files(&self) -> Vec<PathBuf> {
+        let mut refs: Vec<DefinitionIndex> = self.refs.keys().copied().filter(|i| *i != self.root).collect();
+        refs.sort_by_key(|i| self.depth(*i));
+        let mut at: HashMap<DefinitionIndex, PathBuf> = self.path.iter().map(|p| (self.root, p.clone())).collect();
+        for i in refs {
+            let parent = self.parents.get(&i).copied().unwrap_or(self.root);
+            if let Some(file) = at.get(&parent).map(|holder| self.refs[&i].stored_path(holder)) {
+                at.insert(i, file);
+            }
+        }
+        at.remove(&self.root);
+        let mut files: Vec<PathBuf> = at.into_values().collect();
+        files.sort();
+        files.dedup();
+        files
+    }
+
     /// How many assemblies hold a definition's reference, the root's own sources being 1.
     fn depth(&self, mut i: DefinitionIndex) -> usize {
         let mut depth = 0;
@@ -2681,13 +2805,7 @@ impl AssemblyDocument {
     }
 
     pub(crate) fn drag_snapshot(&self) -> AssemblyDocument {
-        let mut doc = Self::from_parts(
-            self.path.clone(),
-            self.id,
-            self.assembly.clone(),
-            self.packages.clone(),
-            self.options.clone(),
-        );
+        let mut doc = self.beside(self.path.clone(), self.id, self.assembly.clone(), self.packages.clone());
         doc.store = self.store.clone();
         doc.table = self.table.clone();
         doc.root = self.root;
@@ -2733,7 +2851,7 @@ impl AssemblyDocument {
     ) -> Result<AssemblyDocument, LoadError> {
         let mut packages = extra;
         packages.extend(self.packages.iter().cloned());
-        let mut candidate = AssemblyDocument::from_parts(path, id, truth, packages.clone(), self.options.clone());
+        let mut candidate = self.beside(path, id, truth, packages.clone());
         // Meshes already loaded are kept for the definitions the candidate still shows.
         candidate.store = self.store.clone();
         self.share_reach(&mut candidate);
@@ -2913,7 +3031,7 @@ impl AssemblyDocument {
         for source in &mut proposed.sources {
             let r = &mut source.document;
             let before = r.pinned.clone();
-            let label = label_of(r);
+            let label = self.source_name(r);
             if only.is_some_and(|ids| !r.id.is_some_and(|id| ids.contains(&id))) {
                 let after = before.clone();
                 report.sources.push(SourceReport {
@@ -2933,7 +3051,7 @@ impl AssemblyDocument {
                     (if r.pinned == before { RefChange::Unchanged } else { RefChange::Updated }, moved)
                 }
                 Resolution::Missing(_) => {
-                    problems.push(format!("{}: missing", r.path));
+                    problems.push(format!("{} cannot be found", r.path));
                     (RefChange::Missing, None)
                 }
             };
@@ -2958,13 +3076,7 @@ impl AssemblyDocument {
             None => HashSet::new(),
         };
         if problems.is_empty() {
-            let mut candidate = AssemblyDocument::from_parts(
-                self.path.clone(),
-                self.id,
-                proposed,
-                self.packages.clone(),
-                self.options.clone(),
-            );
+            let mut candidate = self.beside(self.path.clone(), self.id, proposed, self.packages.clone());
             candidate.store = self.store.clone();
             self.share_reach(&mut candidate);
             candidate.cut_revisions = self.cut_revisions.clone();
@@ -2984,8 +3096,9 @@ impl AssemblyDocument {
                         }
                         let key = (definition.key.document, definition.key.revision.clone());
                         if !showable(definition) && !unshown_before.contains(&key) {
-                            let label = candidate.refs.get(&i).map(|r| r.path.as_str()).unwrap_or(&definition.label);
-                            problems.push(format!("{label}: cannot be shown at the proposed revision"));
+                            let file = candidate.refs.get(&i).and_then(|r| r.path.rsplit('/').next());
+                            problems
+                                .push(format!("{} cannot be shown as it is now", file.unwrap_or(&definition.label)));
                         }
                     }
                     let mut changes =
@@ -3012,7 +3125,7 @@ impl AssemblyDocument {
             }
         }
         if !problems.is_empty() {
-            report.refusal = Some(format!("Update refused: {}; the accepted revisions are kept", problems.join("; ")));
+            report.refusal = Some(format!("{}. Nothing was changed.", problems.join("; ")));
             for source in &mut report.sources {
                 source.after = source.before.clone();
                 source.moved = None;
@@ -3026,6 +3139,44 @@ impl AssemblyDocument {
         report.elapsed = started.elapsed();
         report
     }
+}
+
+/// What [`look_below`] found.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LookedBelow {
+    /// The first document that has moved on from the revision shown, by name.
+    pub changed: Option<String>,
+    /// The files of the documents placed.
+    pub files: Vec<PathBuf>,
+}
+
+/// Reads whether the documents placed by the assembly in `file`, and inside its sub-assemblies,
+/// have moved on from the revisions it shows. None of them is opened.
+pub fn look_below(file: &Path, open: &[OpenDocument], search: &[PathBuf]) -> Result<LookedBelow, FileError> {
+    let mut found = LookedBelow::default();
+    let mut pending = vec![file.to_path_buf()];
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    while let Some(holder) = pending.pop() {
+        if !seen.insert(holder.clone()) {
+            continue;
+        }
+        let package = AssemblyPackage::open(&holder)?;
+        let resolver = Resolver::new(Some(&holder)).with_search_folders(search).with_open(open.iter().cloned());
+        let placed: HashSet<SourceId> =
+            package.assembly().components.iter().filter(|c| !c.suppressed).map(|c| c.source).collect();
+        for r in package.assembly().sources.iter().filter(|s| placed.contains(&s.id)).map(|s| &s.document) {
+            let (freshness, at) = load::freshness_of(resolver.resolve(r), r);
+            if matches!(freshness, crate::Freshness::NewerAvailable { .. }) {
+                found.changed.get_or_insert_with(|| label_of(r));
+            }
+            let at = at.unwrap_or_else(|| r.stored_path(&holder));
+            if r.kind == DocKind::Assembly && at.exists() {
+                pending.push(at.clone());
+            }
+            found.files.push(at);
+        }
+    }
+    Ok(found)
 }
 
 /// Whether a definition can be shown at its revision.
@@ -3109,6 +3260,11 @@ fn split_owners<'a>(paths: impl Iterator<Item = &'a OccurrencePath>) -> (Vec<Com
     ovs.sort();
     ovs.dedup();
     (comps, ovs)
+}
+
+/// A file's name without its extension.
+fn stem_of(path: &Path) -> String {
+    path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 fn log_problem(message: &str) {

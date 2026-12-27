@@ -51,9 +51,7 @@ impl<'a> PartContext<'a> {
     /// The part as `soliddraft-drawing` takes it for Catallax line work.
     pub fn part(&self) -> Part<'_> {
         let mut properties = self.doc.model().resolved_properties();
-        if self.doc.named_by_script() {
-            properties.entry(soliddraft_drawing::PART_NAME.to_owned()).or_insert_with(|| super::part_title(&self.name));
-        }
+        properties.entry(soliddraft_drawing::PART_NAME.to_owned()).or_insert_with(|| self.name.clone());
         Part {
             geometry: Box::new(KernelBody::new(self.kernel.as_ref(), self.body)),
             digest: self.digest.clone(),
@@ -440,9 +438,9 @@ pub fn hole_callout(ctx: &PartContext<'_>, circle: &CircleInfo, projected: &Proj
     ctx.hole_callout(circle, projected, symbols).unwrap_or_default()
 }
 
-/// The part's revision: its semantic hash, equal while nothing about the part changed.
+/// The part's revision, as documents that show it pin it.
 pub fn digest(doc: &Document) -> ContentHash {
-    doc.model().semantic_hash()
+    doc.digest()
 }
 
 /// The dimensions the part's features define, for Model items: each extrusion's depth

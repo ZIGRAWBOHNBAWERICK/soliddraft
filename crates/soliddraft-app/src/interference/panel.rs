@@ -1,6 +1,7 @@
 //! The Interference panel: which parts, interference or a clearance, and the results of the
 //! last check, pair by pair. It runs the same check as the MCP tools.
 
+use crate::behind::{Shown, banner};
 use crate::interference::motion::Asker;
 use crate::interference::tools::length;
 use crate::interference::verdict::{self, plural};
@@ -95,7 +96,7 @@ pub fn apply(state: &mut AppState, action: InterferenceAction) {
 }
 
 /// Starts the check the panel describes. [`take`] has its answer.
-fn check(state: &mut AppState) -> Result<(), String> {
+pub(crate) fn check(state: &mut AppState) -> Result<(), String> {
     let d = &state.assembly.interference;
     let s = state.assembly.session.as_ref().ok_or("no assembly is open")?;
     let scope = if d.chosen_only { CheckScope::Occurrences(s.chosen.clone()) } else { CheckScope::Assembly };
@@ -165,9 +166,14 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         return;
     }
     let mut actions = Vec::new();
+    let shown = match state.assembly.interference.mode {
+        Mode::HoleAlignment => Shown::Holes,
+        _ => Shown::Interference,
+    };
+    let behind = crate::behind::notice(state, shown);
+    let mut update = None;
     let Some(s) = state.assembly.session.as_ref() else { return };
     let chosen = s.chosen.len();
-    let revision = s.doc.revision();
     let running = state.assembly.checks.runs().then(|| progress(s.doc.check_progress()));
     let waits = state.assembly.checks.waits(Asker::Panel);
     let d = &mut state.assembly.interference;
@@ -212,15 +218,15 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         ui.colored_label(theme::error(), e);
     }
     if d.mode == Mode::HoleAlignment {
-        if let Some((report, at)) = &d.hole_report {
-            show_holes(ui, report, *at != revision, &mut actions);
+        if let Some((report, _)) = &d.hole_report {
+            theme::section_label(ui, "Hole results");
+            update = banner::inline(ui, behind.as_ref());
+            show_holes(ui, report, &mut actions);
         }
-    } else if let Some((report, at)) = &d.report {
+    } else if let Some((report, _)) = &d.report {
         ui.add_space(6.0);
         theme::section_label(ui, "Results");
-        if *at != revision {
-            ui.colored_label(theme::warn(), "The assembly changed since this check; check again");
-        }
+        update = banner::inline(ui, behind.as_ref());
         let said = verdict::of_check(report);
         ui.colored_label(said.colour(), said.text);
         let about = report.parts.iter().filter(|part| part.about).count();
@@ -254,6 +260,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     for a in actions {
         apply(state, a);
     }
+    if let Some(update) = update {
+        state.push(update);
+    }
 }
 
 /// The faces two parts touch at, when one of each is known.
@@ -276,11 +285,7 @@ fn all_clear(report: &CheckReport) -> String {
     }
 }
 
-fn show_holes(ui: &mut egui::Ui, report: &HoleAlignmentReport, stale: bool, actions: &mut Vec<InterferenceAction>) {
-    theme::section_label(ui, "Hole results");
-    if stale {
-        ui.colored_label(theme::warn(), "The assembly changed since this check; check again");
-    }
+fn show_holes(ui: &mut egui::Ui, report: &HoleAlignmentReport, actions: &mut Vec<InterferenceAction>) {
     let said = verdict::of_holes(report);
     ui.colored_label(said.colour(), said.text);
     ui.label(format!(

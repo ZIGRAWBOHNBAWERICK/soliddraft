@@ -39,9 +39,8 @@ pub(crate) fn summary(state: &mut AppState) -> Option<Value> {
     refresh(state);
     let s = state.assembly.session.as_mut()?;
     s.doc.finish_loading();
-    // A loader may have reported file freshness while the open part was edited.
-    let part = state.assembly.last_part.clone().into_iter().collect();
-    s.doc.refresh_references(part);
+    // A loader may have reported file freshness while an open part was edited.
+    s.doc.refresh_references(state.assembly.last_open.clone());
     let components: Vec<_> = s.components().into_iter().map(|row| {
         let definition = s.doc.table().definition(row);
         let configuration = s.doc.shown_configuration(definition).map(|shown| shown.name.clone());
@@ -68,7 +67,7 @@ pub(crate) fn summary(state: &mut AppState) -> Option<Value> {
     let (mates, values, solver) = crate::mates::tools::rows(s);
     let occurrences = occurrences(s);
     let mut out = json!({
-        "active": state.assembly.active, "name": s.doc.assembly().name, "path": s.doc.path(),
+        "active": state.assembly.active, "name": s.doc.name(), "path": s.doc.path(),
         "revision": s.doc.revision(), "geometry_hash": s.doc.assembly().geometry_hash(), "dirty": s.doc.is_dirty(), "undo": s.doc.undo_label(),
         "components": components, "occurrences": occurrences, "mates": mates, "values": values, "solver": solver,
         "patterns": s.doc.assembly().patterns, "cuts": cuts(&s.doc), "unresolved_mates": unresolved(&s.doc),
@@ -305,7 +304,7 @@ pub(crate) fn run(state: &mut AppState, name: &str, input: &Value) -> Option<Res
             .and_then(|paths| delete_components(state, &paths))
             .map(|()| json!({ "assembly": summary(state) })),
         "assembly_set_fixed" => set_fixed_tool(state, input).map(|()| json!({ "assembly": summary(state) })),
-        "assembly_update" => update(state)
+        "assembly_update" => update_sources(state, None)
             .map(|report| {
                 let nested = state.assembly.session.as_ref().map(nested_newer).unwrap_or_default();
                 json!({

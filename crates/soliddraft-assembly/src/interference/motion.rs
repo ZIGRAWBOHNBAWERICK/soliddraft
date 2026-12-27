@@ -438,7 +438,7 @@ impl AssemblyDocument {
                 return Err(CANCELLED.into());
             }
             let found = self.part_mesh(row, &path, &label, request.chord).and_then(|(_, mesh)| {
-                let mesh = mesh.filter(|mesh| mesh.bodies.iter().all(|body| body.inside == Inside::Known));
+                let mesh = mesh.filter(|mesh| mesh.inside() == Inside::Known);
                 mesh.ok_or_else(|| (CheckCode::UnsupportedBody, format!("{label} has no solid shape to check")))
             });
             match found {

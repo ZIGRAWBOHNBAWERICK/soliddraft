@@ -120,6 +120,7 @@ fn view_dot<'a>(
 }
 
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
+    let below = crate::behind::below(state);
     let Some(s) = state.drawing.session.as_mut() else { return };
     let (head, header) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
     let title = if s.doc.dirty { format!("{} •", s.title()) } else { s.title() };
@@ -134,8 +135,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         (format!("{dangling} dangling"), theme::error())
     } else if changed > 0 {
         (format!("{changed} changed"), theme::warn())
+    } else if let Some(changed) = &below {
+        (changed.clone(), theme::warn())
     } else {
-        (format!("Up to date · rev {}", s.doc.drawing.model.pinned.short()), theme::ok())
+        ("Up to date".to_owned(), theme::ok())
     };
     let status = ui.painter().layout_no_wrap(status, theme::font_medium(11.0), colour);
     let status_left = head.right() - 12.0 - status.size().x;
@@ -181,19 +184,20 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         {
             let model = &s.doc.drawing.model;
             let file = model.path.rsplit('/').next().unwrap_or(&model.path).to_owned();
-            let sub = format!("rev {}", model.pinned.short());
             let state = s.link_state();
             let (dot, tip) = match (&state, s.doc.rebuild_guidance()) {
                 (LinkState::Missing, _) => (Dot::Error, "Not found: select for the repair".to_owned()),
                 (_, Some(guidance)) => (Dot::Warn, guidance.into()),
-                (LinkState::Newer { now }, _) => (
-                    Dot::Warn,
-                    format!("Newer version available (rev {}): Rebuild brings the views to it", now.short()),
-                ),
+                (LinkState::Newer { .. }, _) => {
+                    (Dot::Warn, "Newer version available: Rebuild brings the views to it".to_owned())
+                }
                 _ if s.doc.is_stale() => (Dot::Warn, "The open part moved on: Rebuild brings the views to it".into()),
                 _ if !s.is_up_to_date() => (Dot::Warn, "Some views need a rebuild".into()),
+                (LinkState::Current, _) if below.is_some() => (Dot::Warn, below.clone().unwrap_or_default()),
                 (LinkState::Current, _) => (Dot::Ok, format!("Up to date · {}", s.found_words())),
-                (LinkState::Unverified, _) => (Dot::None, "Not a SolidDraft document; no revision to compare".into()),
+                (LinkState::Unverified, _) => {
+                    (Dot::None, "Not a SolidDraft document, so changes in it do not show here".into())
+                }
                 (LinkState::Unknown, _) => (Dot::None, "Not resolved yet".into()),
             };
             let r = row(
@@ -203,7 +207,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     chevron: None,
                     icon: Icon::Extrude,
                     name: &file,
-                    sub: &sub,
+                    sub: "",
                     selected: selection == Some(DrawingSel::Model),
                     dim: false,
                     dot,
@@ -378,8 +382,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     right_clicked = Some((si, DrawingSel::View(id), r.interact_pointer_pos()));
                 }
                 if open && depth == 2 {
-                    let reference = format!("{model} rev {}", super::document::DrawingDoc::view_revision(v));
-                    let tip = update_reason.unwrap_or("The part revision this view shows");
+                    let reference = model.to_string();
+                    let tip = update_reason.unwrap_or("The part this view shows");
                     row(
                         ui,
                         RowSpec {

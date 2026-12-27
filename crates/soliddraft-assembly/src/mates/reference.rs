@@ -374,7 +374,7 @@ impl AssemblyDocument {
         let source = display
             .as_deref()
             .and_then(|d| d.kernel_source())
-            .ok_or_else(|| unavailable("this session has no kernel to read planes from".into()))?;
+            .ok_or_else(|| unavailable("planes cannot be read from parts here".into()))?;
         let mut part = source.exact(&bytes, None).map_err(unavailable)?;
         if let Some(c) = &r.configuration {
             if !part.configuration_names().iter().any(|(id, _)| id == c) {
@@ -857,7 +857,9 @@ fn feature_plane(part: &PartDocument, id: FeatureId, depth: usize) -> Result<([i
     if let FeatureKind::Parting(parting) = &feature.kind
         && (parting.tilt_x_deg != 0.0 || parting.tilt_y_deg != 0.0)
     {
-        return Err(MateRefusal::new(RefusalCode::UnsupportedPlane, "Coming soon".to_owned()));
+        let what = format!("{} is tilted and cannot be mated", feature.name);
+        let instead = "mate a face or a plane that is not tilted";
+        return Err(MateRefusal::new(RefusalCode::UnsupportedPlane, soliddraft_kernel_api::cannot(what, instead)));
     }
     if feature.suppressed || part.reference_plane(id).is_none() {
         return Err(gone(format!("reference plane {} is not built", feature.name)));

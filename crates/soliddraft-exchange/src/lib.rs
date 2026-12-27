@@ -350,7 +350,8 @@ pub fn step_bodies(
     let mut ids = HashSet::from([part_number.to_owned()]);
     for (body, body_name) in bodies {
         // A product's id is what other programs take for its part number. It says the part and
-        // the body, so that no two products share one, in this file or in an assembly's.
+        // the body, and is numbered when two bodies would say the same. An assembly's writer
+        // does the same across its parts.
         let said =
             if body_name.starts_with(part_number) { body_name.clone() } else { format!("{part_number} {body_name}") };
         let numbered = (2..).map(|n| format!("{said} {n}"));

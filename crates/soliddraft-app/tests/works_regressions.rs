@@ -49,6 +49,7 @@ fn app_with(doc: soliddraft_app::document::Document) -> App {
 
 fn request(app: &mut App, name: &str, arguments: Value) -> (Value, Duration) {
     let addr = app.state().state.chat.mcp.as_ref().unwrap().server.addr();
+    let token = soliddraft_app::ai::agents::token();
     let message = json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":name,"arguments":arguments}});
     let started = Instant::now();
     let client = std::thread::spawn(move || {
@@ -57,7 +58,7 @@ fn request(app: &mut App, name: &str, arguments: Value) -> (Value, Duration) {
         let body = message.to_string();
         write!(
             stream,
-            "POST /mcp HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            "POST /mcp/{token} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
         )
         .unwrap();

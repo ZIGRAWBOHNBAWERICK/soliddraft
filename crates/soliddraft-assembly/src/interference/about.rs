@@ -225,39 +225,41 @@ fn meet(a: &Solid, b: &Solid, margin: f64) -> Met {
     }
 }
 
-/// The same of two parts of these bodies: through when any two are, and touching when no two are left open.
-fn met(a: &[&Solid], b: &[&Solid]) -> Met {
-    let mut all = Met::Touch;
-    for (x, y) in a.iter().flat_map(|x| b.iter().map(move |y| (x, y))) {
-        let margin = certified::add_up(x.slack(), y.slack());
-        let found = if super::geometry::apart(x, y, margin) {
-            // Two that stay apart say nothing of the others, unless one is inside the other.
-            let corners = |s: &Solid| s.pieces().iter().map(|t| s.triangle(*t)[0]).collect::<Vec<_>>();
-            let of = [(corners(x), y), (corners(y), x)];
-            let inside = of.iter().flat_map(|(corners, other)| corners.iter().map(|p| (*p, other.contains(*p))));
-            match inside.filter(|(_, inside)| *inside != Some(false)).max_by_key(|(_, inside)| inside.is_some()) {
-                None => continue,
-                Some((at, Some(_))) => Met::Through(at),
-                Some((_, None)) => Met::Open,
+/// Whether a piece of one of two bodies whose surfaces do not meet lies inside the other.
+fn nested(a: &Solid, b: &Solid) -> Met {
+    let mut met = Met::Touch;
+    for (one, other) in [(a, b), (b, a)] {
+        for piece in one.pieces() {
+            let at = one.triangle(*piece)[0];
+            match other.contains(at) {
+                Some(true) => return Met::Through(at),
+                Some(false) => {}
+                None => met = Met::Open,
             }
-        } else {
-            meet(x, y, margin)
-        };
+        }
+    }
+    met
+}
+
+/// What two parts of these bodies are to each other: what any two of them are. The searches hold
+/// for one body at a time, and each pair has its own margin.
+fn joined(a: &[&Solid], b: &[&Solid]) -> Met {
+    let mut met = Met::Touch;
+    for (x, y) in a.iter().flat_map(|x| b.iter().map(move |y| (*x, *y))) {
+        let margin = certified::add_up(x.slack(), y.slack());
+        let found = if super::geometry::apart(x, y, margin) { nested(x, y) } else { meet(x, y, margin) };
         match found {
             Met::Through(at) => return Met::Through(at),
-            Met::Open => all = Met::Open,
+            Met::Open => met = Met::Open,
             Met::Touch => {}
         }
     }
-    all
+    met
 }
 
 /// Settles what [`super::compare`] left open of a pair with a part that is not exact, and
 /// says that all of it is about. Nothing is said to touch by default: what no search settled
-/// stays undecided.
-///
-/// Each part comes with its bodies: how deep parts are into each other is asked of closed solids, one
-/// body against another, as bodies of one part may touch or share space.
+/// stays undecided. Each part is given whole, and by its bodies.
 pub(super) fn settle(
     result: &mut PairResult,
     (a, a_bodies): (&Solid, &[&Solid]),
@@ -268,18 +270,20 @@ pub(super) fn settle(
     let margin = certified::add_up(a.slack(), b.slack());
     let names = format!("{} and {}", result.a_label, result.b_label);
     if result.outcome == Outcome::TouchingOrUndecided && result.distance.hi.is_some() {
-        let lies_in =
-            |s: &Solid, other: &Solid| s.pieces().iter().any(|t| other.contains(s.triangle(*t)[0]) == Some(true));
         let surfaces = [a, b].iter().filter(|s| s.inside == Inside::Nothing).count();
         if super::geometry::apart(a, b, margin) {
-            if lies_in(a, b) || lies_in(b, a) {
-                result.outcome = Outcome::Interferes;
-                result.why = format!("One of {names} lies inside the other.");
-            } else {
-                result.why = format!("Whether {names} overlap is not known: one may lie inside the other.");
+            match joined(a_bodies, b_bodies) {
+                Met::Through(_) => {
+                    result.outcome = Outcome::Interferes;
+                    result.why = format!("One of {names} lies inside the other.");
+                }
+                Met::Touch => result.outcome = Outcome::Clear,
+                Met::Open => {
+                    result.why = format!("Whether {names} overlap is not known: one may lie inside the other.");
+                }
             }
         } else {
-            match met(a_bodies, b_bodies) {
+            match joined(a_bodies, b_bodies) {
                 Met::Through(at) => {
                     result.outcome = Outcome::Interferes;
                     result.witness = Some(at.to_array());
@@ -324,7 +328,7 @@ pub(super) fn settle(
 #[cfg(test)]
 mod tests {
     use super::super::geometry::tests_support::{block, boxes};
-    use super::super::shared;
+    use super::super::material::shared;
     use super::*;
 
     const CHORD: f64 = 0.01;
@@ -343,10 +347,24 @@ mod tests {
         Solid::new(tris, vec![0; whole.count() - 1], CHORD).with_inside(Inside::Unknown)
     }
 
+    /// All of a part's bodies in one mesh, as a check has them.
+    fn whole(bodies: &[&Solid]) -> Solid {
+        let triangles = |s: &Solid| (0..s.count() as u32).map(|t| s.triangle(t)).collect::<Vec<_>>();
+        let tris: Vec<_> = bodies.iter().flat_map(|s| triangles(s)).collect();
+        let alike = bodies.iter().all(|s| s.inside == bodies[0].inside);
+        let faces = vec![0; tris.len()];
+        Solid::new(tris, faces, CHORD).with_inside(if alike { bodies[0].inside } else { Inside::Unknown })
+    }
+
     fn check(a: &Solid, b: &Solid, clearance: Option<f64>) -> PairResult {
+        check_parts(&[a], &[b], clearance)
+    }
+
+    fn check_parts(a: &[&Solid], b: &[&Solid], clearance: Option<f64>) -> PairResult {
         let both = [(a, b), (b, a)].map(|(a, b)| {
-            let mut result = super::super::compare(a, b, || shared(a, b), clearance).0;
-            settle(&mut result, (a, &[a]), (b, &[b]), clearance);
+            let (all_a, all_b) = (whole(a), whole(b));
+            let mut result = super::super::compare(&all_a, &all_b, || shared(a, b), clearance).0;
+            settle(&mut result, (&all_a, a), (&all_b, b), clearance);
             result
         });
         assert_eq!(both[0].outcome, both[1].outcome, "{both:#?}");
@@ -422,5 +440,28 @@ mod tests {
         assert_eq!(r.outcome, Outcome::TouchingOrUndecided, "{r:#?}");
         assert_eq!(r.clearance, Some(ClearanceOutcome::Undecided), "{r:#?}");
         assert_eq!(outcome(&a, &solid([30.0, 5.0, 5.0], 10.0)), Outcome::Clear);
+    }
+
+    #[test]
+    fn a_body_that_does_not_close_leaves_the_others_of_its_part_decided() {
+        let solid = |at: [f64; 3], size: [f64; 3]| block(at, std::array::from_fn(|i| at[i] + size[i]), CHORD);
+        let (first, lapped) = (solid([0.0; 3], [10.0; 3]), solid([5.0, 0.0, 0.0], [10.0; 3]));
+        let torn = torn([40.0, 0.0, 0.0], [60.0, 20.0, 20.0], 0);
+        let part = [&first, &lapped, &torn];
+        let says = |other: &Solid, clearance| {
+            let r = check_parts(&part, &[other], clearance);
+            (r.outcome, r.clearance)
+        };
+        // Between them, in the box around the part.
+        let between = solid([20.0, 2.0, 2.0], [10.0, 4.0, 4.0]);
+        assert_eq!(says(&between, None), (Outcome::Clear, None));
+        assert_eq!(says(&between, Some(4.0)), (Outcome::Clear, Some(ClearanceOutcome::Met)));
+        assert_eq!(says(&between, Some(6.0)), (Outcome::Clear, Some(ClearanceOutcome::Below)));
+        // Against a whole body, through it, and all inside where two share space.
+        assert_eq!(says(&solid([15.0, 2.0, 2.0], [5.0; 3]), None).0, Outcome::Touching);
+        assert_eq!(says(&solid([12.0, 2.0, 2.0], [9.0, 0.015, 4.0]), None).0, Outcome::Interferes);
+        assert_eq!(says(&solid([6.0, 2.0, 2.0], [2.0; 3]), None).0, Outcome::Interferes);
+        // Inside the one that does not close.
+        assert_eq!(says(&solid([45.0, 5.0, 5.0], [5.0; 3]), None).0, Outcome::TouchingOrUndecided);
     }
 }

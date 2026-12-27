@@ -375,7 +375,7 @@ async function chosenAssembly(v, saved, files, placed) {
 // blocks deleted, so the output block (component 7) turns freely and carries the output
 // shaft on its hinge.
 const BEARING = '7';
-// The note shows a refusal as its code, then its message.
+// The note shows a refusal's message, without its code.
 const REFUSAL = 'a universal joint locks with its shafts at right angles; set the shafts at another angle';
 
 // Types `degrees` into the placement field `name` of the selected component, and Enter.

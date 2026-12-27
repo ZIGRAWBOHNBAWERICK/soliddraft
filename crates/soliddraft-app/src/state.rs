@@ -1672,6 +1672,10 @@ pub struct AppState {
     pub start: Option<crate::start_page::StartPage>,
     /// New drawing asked for a part file: once it opens, the drawing setup starts.
     pub drawing_after_open: bool,
+    /// Nothing reads it, since every part that opens keeps what was open. fm/sd-form-editor
+    /// clears it where the user stays in an open form, so it stays until both are merged and
+    /// goes with that line.
+    pub open_in_new_tab: bool,
     /// A document tab the user is closing with unsaved changes, while Save, Discard or
     /// Cancel is asked.
     pub closing: Option<crate::top_bar::Closing>,
@@ -1913,6 +1917,7 @@ impl AppState {
             recovery: None,
             start: None,
             drawing_after_open: false,
+            open_in_new_tab: false,
             closing: None,
             actions: Vec::new(),
             _finish_recent: crate::file::FinishRecent,

@@ -317,7 +317,12 @@ impl OpenParts {
     /// Closes the part tab at `index`. Returns true if no other open document remains
     /// (caller should open the Start page).
     pub fn close(&mut self, index: usize, state: &mut AppState, dock: &mut DockState<Tab>) -> bool {
+        let in_front = index == self.before.len();
         let last = self.close_tab(index, state, dock);
+        // A blank part left standing in does not take over the view of the one that was closed.
+        if in_front && self.blank == Some(state.doc.instance()) {
+            state.viewport = fresh_view(state);
+        }
         self.tell(state);
         last
     }
@@ -357,7 +362,6 @@ impl OpenParts {
         state.end_document_views();
         state.doc = crate::startup::new_document();
         self.blank = Some(state.doc.instance());
-        state.viewport = fresh_view(state);
         if state.assembly.session.is_some() {
             crate::assembly::show_tab(dock);
             state.assembly.active = true;

@@ -381,14 +381,8 @@ immutable snapshot of the document data. A writer thread hashes, serializes and 
 it without display meshes or the drawing's thumbnail. A part snapshot holds no kernel
 bodies, build cache or undo history. The copy is written atomically and never touches
 the user's file.
-Saving a document, or closing it, deletes its copy; quitting deletes the session folder.
-Copies are kept of the part in front and of the open drawing. New and Open keep a changed
-part in its own tab, so nothing is dropped, but a part waiting there has no copy until it
-is in front again.
-
-Unsaved work is not dropped without a question. Save, Discard or Cancel is asked before a
-tab closes, before another drawing or assembly takes the place of an unsaved one, however
-it arrives, and before quitting, once for each document with changes.
+Saving a document, or replacing it with New or Open, deletes its copy; quitting deletes
+the session folder.
 
 A recovery copy, `<id>.dwprt.recovery` or `<id>.dwdrw.recovery`, is a zip of
 `recovery.json` (`soliddraft-recovery/1`: id, kind, name, the file's path, when it was
@@ -403,6 +397,12 @@ and revision need no recovery and are deleted. Damaged copies are reported once 
 `recovery/damaged/`. A restored document opens with unsaved changes at its old path, and
 its copy stays protected until it is saved. Offers left undecided stay for the next
 start.
+
+New and Open keep a changed part in its own tab rather than replace it. Copies are kept of
+the part in front and of the open drawing, so a part waiting in its tab has none until it is
+in front again. Unsaved work is not dropped without a question: Save, Discard or Cancel is
+asked before a tab closes, before another drawing or assembly takes the place of an unsaved
+one, however it arrives, and before quitting, once for each document with changes.
 
 The settings file holds the policy under `documents`:
 

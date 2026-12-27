@@ -1029,6 +1029,8 @@ impl SolidDraftApp {
     /// the first close waits for it. Closing again quits at once. An assembly that would lose
     /// something is asked about first: no recovery copy is kept of one.
     fn hold_close(&mut self, ctx: &egui::Context) {
+        // The browser asks in its own words. It keeps copies of unsaved parts and drawings for
+        // the next visit, but none of an assembly, and a form's last changes may not be in one.
         #[cfg(target_arch = "wasm32")]
         crate::web::ask_before_leaving(self.state.assembly.session.as_ref().is_some_and(|s| s.doc.is_unsaved()));
         // A run that closes the window itself has nobody to ask.

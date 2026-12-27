@@ -468,7 +468,7 @@ impl Document {
         }
         let mut masses = Vec::with_capacity(bodies.len());
         for (key, body) in bodies {
-            let props = self.kernel.mass_properties(body).map_err(|e| MassError::Kernel(e.reason()))?;
+            let props = self.kernel.mass_properties(body).map_err(|e| MassError::Kernel(e.to_string()))?;
             let mass = soliddraft_materials::mass::of_body(&props, self.body_material(key, configuration))
                 .map_err(MassError::Unknown)?;
             masses.push(mass);

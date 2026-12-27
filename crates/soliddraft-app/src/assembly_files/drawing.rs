@@ -44,10 +44,10 @@ struct Gathered {
     view: BomView,
 }
 
-/// One shown part occurrence with its exact body.
+/// One shown part occurrence with its exact bodies.
 struct ExactPart {
     kernel: Arc<dyn Kernel>,
-    body: BodyId,
+    bodies: Vec<BodyId>,
     shown: ShownPart,
 }
 
@@ -55,8 +55,8 @@ struct ExactPart {
 /// them: a note on the assembly's drawing stays on its edge while the part changes.
 struct PartNames {
     document: Arc<Mutex<PartDocument>>,
-    body: BodyId,
-    topology: Topology,
+    /// Of each of its bodies.
+    topologies: Vec<Topology>,
 }
 
 impl PartNames {
@@ -67,7 +67,7 @@ impl PartNames {
 
 impl Namer for PartNames {
     fn edge_ref(&self, id: EdgeId) -> Option<EntityRef> {
-        let edge = self.topology.edges.iter().find(|e| e.id == id)?;
+        let edge = self.topologies.iter().flat_map(|t| &t.edges).find(|e| e.id == id)?;
         let document = self.document();
         let name = document.edge_ref(id).ok()?;
         let feature = name.faces[0].feature;
@@ -79,7 +79,7 @@ impl Namer for PartNames {
     }
 
     fn face_ref(&self, id: FaceId) -> Option<EntityRef> {
-        let face = self.topology.faces.iter().find(|f| f.id == id)?;
+        let face = self.topologies.iter().flat_map(|t| &t.faces).find(|f| f.id == id)?;
         let document = self.document();
         let name = document.face_ref(id).ok()?;
         let role = format!("{} · {}", document.feature(name.feature)?.name, name.generator);
@@ -96,8 +96,8 @@ impl Namer for PartNames {
     fn resolve(&self, r: &EntityRef) -> Option<Resolution> {
         let document = self.document();
         let found = match r.model.as_ref()? {
-            ModelEntity::Edge(e) => document.resolve_edge(e, self.body).map(Entity::Edge),
-            ModelEntity::Face(f) => document.resolve_face(f, self.body).map(Entity::Face),
+            ModelEntity::Edge(e) => document.find_edge(e).map(|(_, edge)| Entity::Edge(edge)),
+            ModelEntity::Face(f) => document.find_face(f).map(|(_, face)| Entity::Face(face)),
         };
         Some(found.map_or_else(|repair| Resolution::Lost(repair.message), Resolution::Found))
     }
@@ -124,28 +124,31 @@ impl ExactParts {
             .iter()
             .filter_map(|(definition, document)| {
                 let part = self.parts.iter().find(|p| p.shown.definition == *definition)?;
-                let topology = part.kernel.topology(part.body).ok()?;
-                let names = PartNames { document: document.clone(), body: part.body, topology };
+                let topologies =
+                    part.bodies.iter().map(|body| part.kernel.topology(*body).ok()).collect::<Option<_>>()?;
+                let names = PartNames { document: document.clone(), topologies };
                 Some((*definition, Arc::new(names)))
             })
             .collect();
+        // Every body of a part is drawn as that part: at its path and place, under its item.
+        let bodies: Vec<(&ExactPart, BodyId)> =
+            self.parts.iter().flat_map(|part| part.bodies.iter().map(move |body| (part, *body))).collect();
         AssemblyModel {
             reference: Some(self.reference.clone()),
-            parts: self
-                .parts
+            parts: bodies
                 .iter()
-                .map(|p| {
+                .map(|(p, body)| {
                     let s = &p.shown;
                     let (path, label) = (s.path.clone(), s.label.clone());
-                    let part = PlacedPart::from_kernel(p.kernel.as_ref(), p.body, s.placement, path, label);
+                    let part = PlacedPart::from_kernel(p.kernel.as_ref(), *body, s.placement, path, label);
                     match names.get(&s.definition) {
                         Some(names) => part.named_by(names.clone()),
                         None => part,
                     }
                 })
                 .collect(),
-            items: self.parts.iter().map(|p| p.shown.item).collect(),
-            exploded: if self.exploded { self.parts.iter().map(|p| p.shown.exploded).collect() } else { Vec::new() },
+            items: bodies.iter().map(|(p, _)| p.shown.item).collect(),
+            exploded: if self.exploded { bodies.iter().map(|(p, _)| p.shown.exploded).collect() } else { Vec::new() },
             bom: self.bom.clone(),
             views: Default::default(),
             bom_view: recorded(self.view).to_owned(),
@@ -201,7 +204,7 @@ fn gather(doc: &mut AssemblyDocument, view: BomView, drawn: Option<&DocRef>) -> 
     let name = match (doc.path(), drawn) {
         (Some(path), _) => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
         (None, Some(drawn)) => drawn.path.clone(),
-        (None, None) => return Err("save the assembly first: its drawing refers to its file".into()),
+        (None, None) => return Err("A drawing needs the assembly's file, so save the assembly first.".into()),
     };
     let reference = DocRef::new(doc.id(), DocKind::Assembly, name, doc.revision());
     let bill = doc.bom(view);
@@ -271,7 +274,7 @@ impl Gathered {
         let mut parts = Vec::new();
         for shown in &self.parts {
             let failed = |e: &str| format!("{}: {e}", shown.label);
-            let (kernel, body) = match built.get(&shown.definition) {
+            let (kernel, bodies): (Arc<dyn Kernel>, Vec<BodyId>) = match built.get(&shown.definition) {
                 Some(known) => Clone::clone(known),
                 None => {
                     let input = self.inputs.iter().find(|(definition, _)| *definition == shown.definition);
@@ -279,15 +282,18 @@ impl Gathered {
                     let exact = input.build(&source).map_err(|e| failed(&e))?;
                     let found = {
                         let part = exact.lock().map_err(|_| failed("the part is unavailable"))?;
-                        let body = part.body().ok_or_else(|| failed("the part has no body"))?;
-                        (part.kernel().clone(), body)
+                        let bodies = part.solid_bodies();
+                        if bodies.is_empty() {
+                            return Err(failed("the part has no body"));
+                        }
+                        (part.kernel().clone(), bodies)
                     };
                     documents.push((shown.definition, exact));
                     built.insert(shown.definition, found.clone());
                     found
                 }
             };
-            parts.push(ExactPart { kernel, body, shown: shown.clone() });
+            parts.push(ExactPart { kernel, bodies, shown: shown.clone() });
         }
         Ok(ExactParts {
             reference: self.reference.clone(),
@@ -351,7 +357,7 @@ fn prepare_drawing(state: &mut AppState, request: &AssemblyDrawingRequest) -> Re
     if parts.parts.is_empty() {
         return Err("the assembly shows no parts to draw".into());
     }
-    let name = s.doc.assembly().name.clone();
+    let name = s.doc.name().to_owned();
     let new = NewAssemblyDrawing {
         template: library::template(&request.template).template(),
         meta: DrawingMeta {
@@ -381,7 +387,9 @@ struct Made {
 fn draw(making: &Making) -> Result<Made, String> {
     let exact = making.parts.build()?;
     let model = exact.model();
-    let drawing = assembly::make_assembly_drawing(&model, &making.new).map_err(|e| e.to_string())?;
+    let mut drawing = assembly::make_assembly_drawing(&model, &making.new).map_err(|e| e.to_string())?;
+    // The title follows the assembly's name. One typed over it stays.
+    drawing.source_properties.insert(soliddraft_drawing::PART_NAME.to_owned(), making.new.meta.title.clone());
     let (incomplete, rows) = (model.views.incomplete(), model.bom.len());
     drop(model);
     Ok(Made { exact, drawing, incomplete, rows })
@@ -405,6 +413,7 @@ fn show_made(state: &mut AppState, making: &Making, made: Made) -> String {
         exact.keep(&mut a.doc);
     }
     let mut doc = DrawingDoc::new(drawing);
+    doc.named_after(&making.name);
     doc.touch();
     let session = DrawingSession::new(doc);
     state.assembly.active = false;
@@ -435,7 +444,11 @@ pub fn make_drawing(state: &mut AppState, request: &AssemblyDrawingRequest) -> R
 pub(crate) fn start_drawing(state: &mut AppState, request: &AssemblyDrawingRequest) -> Result<(), String> {
     #[cfg(target_arch = "wasm32")]
     {
+        let began = web_time::Instant::now();
         let said = make_drawing(state, request)?;
+        if let Some(session) = state.drawing.session.as_mut() {
+            session.redraw_took = Some(began.elapsed());
+        }
         state.note(said, crate::state::NoteKind::Ok);
         Ok(())
     }
@@ -491,6 +504,13 @@ fn show_update(state: &mut AppState, made: Made) -> Result<String, String> {
     let dangling = next.annotations_needing_attention().count();
     d.doc.apply(Command::UpdateFromAssembly { drawing: Box::new(next) }, None)?;
     d.doc.seen_digest = d.doc.drawing.model.pinned.clone();
+    let to_look_at = match dangling {
+        0 => String::new(),
+        1 => "1 annotation needs a look".to_owned(),
+        n => format!("{n} annotations need a look"),
+    };
+    let detail = format!("{to_look_at}{}", incomplete_note(&incomplete));
+    crate::behind::drew(state, detail.trim_start_matches(" · ").to_owned());
     Ok(format!(
         "Updated from the assembly · {rows} BOM rows · {dangling} annotation{} to check{}",
         if dangling == 1 { "" } else { "s" },
@@ -506,11 +526,19 @@ pub fn update(state: &mut AppState) -> Result<String, String> {
     show_update(state, made)
 }
 
-/// [`update`] for the window, off the interface thread outside the browser.
-pub(crate) fn start_update(state: &mut AppState) -> Result<String, String> {
+/// [`update`] for the window, off the interface thread outside the browser: `false` while it
+/// goes on, which then tells [`crate::behind::brought`] how it came out.
+pub(crate) fn start_update(state: &mut AppState, asked: crate::behind::Asked) -> Result<bool, String> {
     #[cfg(target_arch = "wasm32")]
     {
-        update(state)
+        let _ = asked;
+        let began = web_time::Instant::now();
+        let said = update(state)?;
+        if let Some(session) = state.drawing.session.as_mut() {
+            session.redraw_took = Some(began.elapsed());
+            session.say(said);
+        }
+        Ok(true)
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -519,13 +547,14 @@ pub(crate) fn start_update(state: &mut AppState) -> Result<String, String> {
             let made = redraw(&updating);
             Box::new(move |state: &mut AppState| {
                 let said = made.and_then(|made| show_update(state, made));
-                if let Some(session) = state.drawing.session.as_mut() {
-                    session.rebuilt(said.clone());
+                if let (Ok(said), Some(session)) = (&said, state.drawing.session.as_mut()) {
+                    session.say(said.clone());
                 }
+                crate::behind::brought(state, crate::behind::Shown::Drawing, said.clone().map(drop), asked);
                 said
             })
         })?;
-        Ok("Rebuilding the assembly drawing…".into())
+        Ok(false)
     }
 }
 

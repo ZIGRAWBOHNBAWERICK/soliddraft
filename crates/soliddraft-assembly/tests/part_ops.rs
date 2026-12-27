@@ -1147,3 +1147,107 @@ fn collision_choices_follow_patterns_and_replacements() {
     assert_eq!(doc.collision_shape(&path(s)), None);
     assert_eq!(doc.collision_shape(&copy(1)), None);
 }
+
+fn labels(doc: &AssemblyDocument) -> Vec<String> {
+    doc.table().children(OccurrenceIndex::ROOT).map(|row| doc.label(row)).collect()
+}
+
+/// Names follow the files: copies count for each part and keep their numbers, the assembly
+/// takes its file's name, a copy a browser numbered keeps the name it was saved under
+/// however it is written again, and Replace takes the new part's name while a stored name
+/// stays. Mates hold ids through all of it.
+#[test]
+fn names_follow_the_files_and_copies_count_for_each_part() {
+    let dir = folder("names");
+    let (block_file, pin) = (dir.join("block.dwprt"), dir.join("pin.dwprt"));
+    block(&block_file, 40.0, 30.0, 10.0);
+    cylinder(&pin, 8.0, 20.0);
+    // A browser's second download of a part saved as "block".
+    let second = dir.join("block (13).dwprt");
+    let mut saved = Document::from_bytes(&std::fs::read(&block_file).unwrap(), kernel()).unwrap();
+    let extras = soliddraft_model::file::Extras { saved_as: Some("block"), ..Default::default() };
+    std::fs::write(&second, saved.to_bytes_with(&extras).unwrap()).unwrap();
+    saved.new_identity();
+
+    let root = dir.join("bench.dwasm");
+    let mut doc = AssemblyDocument::new_with("Assembly1", options());
+    assert_eq!(doc.name(), "Assembly1");
+    doc.save(Some(&root)).unwrap();
+    assert_eq!((doc.name(), doc.label(OccurrenceIndex::ROOT)), ("bench", "bench".to_owned()));
+
+    let first = doc.insert(reference(&root, &block_file), Placement::IDENTITY).unwrap();
+    let a = doc.insert(reference(&root, &pin), at(0.0, 0.0, 30.0)).unwrap();
+    let b = doc.insert(reference(&root, &pin), at(20.0, 0.0, 30.0)).unwrap();
+    let c = doc.insert(reference(&root, &pin), at(40.0, 0.0, 30.0)).unwrap();
+    assert_eq!(labels(&doc), ["block<1>", "pin<1>", "pin<2>", "pin<3>"]);
+    doc.mate_coincident(
+        "seat",
+        &face(first, GeneratorChoice::EndCap, None),
+        &face(b, GeneratorChoice::StartCap, None),
+        Alignment::Opposed,
+        false,
+    )
+    .unwrap();
+
+    // A copy keeps its number for life: a delete moves none, the file holds them, and no
+    // later copy takes one that was used.
+    doc.delete(&[a]).unwrap();
+    assert_eq!(labels(&doc), ["block<1>", "pin<2>", "pin<3>"]);
+    doc.save(None).unwrap();
+    assert_eq!(labels(&AssemblyDocument::open(&root, options()).unwrap()), ["block<1>", "pin<2>", "pin<3>"]);
+    let d = doc.insert(reference(&root, &pin), at(60.0, 0.0, 30.0)).unwrap();
+    doc.delete(&[d]).unwrap();
+    doc.insert(reference(&root, &pin), at(60.0, 0.0, 30.0)).unwrap();
+    assert_eq!(labels(&doc), ["block<1>", "pin<2>", "pin<3>", "pin<5>"]);
+    assert!(doc.undo() && doc.undo() && doc.undo() && doc.undo());
+    assert_eq!(labels(&doc), ["block<1>", "pin<1>", "pin<2>", "pin<3>"]);
+
+    // A file from before components kept numbers gets them on opening, unchanged otherwise.
+    let mut bare = doc.assembly().clone();
+    bare.numbers_used.clear();
+    bare.components.iter_mut().for_each(|c| c.number = None);
+    let old = dir.join("old.dwasm");
+    bare.save(&old, doc.id(), None, &[]).unwrap();
+    let opened = AssemblyDocument::open(&old, options()).unwrap();
+    assert!(!opened.is_dirty() && opened.assembly().components.iter().all(|c| c.number.is_some()));
+    assert_eq!(opened.revision(), bare.semantic_hash());
+    assert_eq!(labels(&opened), ["block<1>", "pin<1>", "pin<2>", "pin<3>"]);
+
+    // A stored name stays, whatever it looks like; the others take the new part's.
+    doc.rename(b, Some("Left pin".into())).unwrap();
+    doc.rename(c, Some("pin_3".into())).unwrap();
+    doc.replace(b, reference(&root, &second), true).unwrap();
+    doc.finish_loading();
+    assert_eq!(labels(&doc), ["block<1>", "block<2>", "Left pin", "pin_3"]);
+
+    // Every browser's bracketed number is left out; anything else was typed, and stays.
+    let block = soliddraft_document::StatedName::saved("block");
+    for (stem, called) in
+        [("block(1)", "block"), ("block (1)", "block"), ("block-2", "block-2"), ("block  (1)", "block  (1)")]
+    {
+        assert_eq!(block.base_of(stem), called);
+    }
+
+    // Whoever writes a file again says the name it was saved under.
+    let stated = |path: &std::path::Path| {
+        soliddraft_document::stated_name(std::fs::File::open(path).unwrap()).map(|called| called.name)
+    };
+    doc.save(None).unwrap();
+    let numbered = dir.join("bench (2).dwasm");
+    std::fs::copy(&root, &numbered).unwrap();
+    let into = dir.join("packed");
+    let request = soliddraft_assembly::PackRequest {
+        root: numbered,
+        into: into.clone(),
+        prefix: String::new(),
+        suffix: String::new(),
+        flatten: false,
+        search: Vec::new(),
+    };
+    soliddraft_assembly::pack_and_go(&request, None).unwrap();
+    assert_eq!(stated(&into.join("bench (2).dwasm")).as_deref(), Some("bench"));
+    let rewritten = dir.join("rewritten.dwprt");
+    Document::from_bytes(&std::fs::read(&second).unwrap(), kernel()).unwrap().save(&rewritten).unwrap();
+    assert_eq!(stated(&rewritten).as_deref(), Some("block"));
+    let _ = std::fs::remove_dir_all(dir);
+}

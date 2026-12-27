@@ -53,6 +53,9 @@
       "web"
     ],
     "ci/cargo-cache.sh": [],
+    "ci/test_pages.py": [
+      "lint"
+    ],
     "ci/deploy-pages.sh": [
       "lint",
       "package-web"
@@ -165,6 +168,9 @@
       "lint"
     ],
     "ci/test_glyphs.py": [
+      "lint"
+    ],
+    "ci/coming-soon.json": [
       "lint"
     ],
     "ci/user-text-allowlist.json": [

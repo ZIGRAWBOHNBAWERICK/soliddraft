@@ -76,7 +76,7 @@ pub struct Pulls {
     /// What the mates leave of them, once one was solved.
     pub freedom: Option<Freedom>,
     /// Why the last one was refused, when it was.
-    pub refused: Option<String>,
+    pub refused: Option<MateRefusal>,
 }
 
 /// Where a pull has come.
@@ -227,7 +227,7 @@ impl AssemblyDocument {
             let before = drag.candidate.clone();
             let last = self.pulls.asked;
             let done = self.pull_along(before, &pull, last.as_ref(), |_, _, there| Ok((there, false)));
-            self.pulls.refused = done.as_ref().err().map(|refusal| refusal.message.clone());
+            self.pulls.refused = done.as_ref().err().cloned();
             let done = done?;
             self.pull_went(Some(done.freedom), done.asked);
             self.show_drag_candidate(done.candidate);

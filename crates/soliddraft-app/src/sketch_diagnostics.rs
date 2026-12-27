@@ -212,9 +212,9 @@ pub fn panel(
     ui.label(
         egui::RichText::new(
             if report.usage==Usage::Diagnostics {
-                "Read-only warnings. Intentional open paths may be valid. Not automatic repair or a kernel check."
+                "Read-only warnings. Intentional open paths may be valid. Nothing here is repaired or built."
             } else {
-                "Profile preflight only. The feature preview reports depth, direction, intersection and kernel problems. Other feature types have no preflight."
+                "This looks at the profile only. The feature preview says when the depth, the direction or the shape cannot be built."
             },
         )
         .size(11.0)

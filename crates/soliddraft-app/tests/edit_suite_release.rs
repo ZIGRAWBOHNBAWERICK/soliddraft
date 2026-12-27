@@ -394,10 +394,8 @@ fn suite(doc: Document) -> App {
 fn ai_overlays_the_viewport_counts_turns_and_collapses_after_thirty_idle_seconds() {
     let case = ribbon::case("edit-suite-ai");
     let mut app = suite(ribbon::plate());
-    app.state_mut().state.chat = ChatState::connected(
-        Arc::new(MockProvider::new(vec![MockTurn::text("The plate is ready.")])),
-        "test assistant",
-    );
+    app.state_mut().state.chat =
+        ChatState::connected(Arc::new(MockProvider::new(vec![MockTurn::text("The plate is ready.")])));
     case.run(&mut app, |app| {
         let viewport = app.state().state.viewport.rect;
         ribbon::type_command(app, "ai");

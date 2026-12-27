@@ -1,27 +1,32 @@
 version(1);
-// A straight-sided splined shaft: ISO 14, light series, for a hub that slides.
+// A straight-sided splined shaft: ISO 14, for a hub that slides.
 const bore = size("bore", 26, { choices: [23, 26, 28, 32, 36, 42, 46, 52, 56, 62], label: "Inside diameter" });
+const series = size("series", 1, { choices: [1, 2], label: "Series, 1 light or 2 medium" });
 const length = size("length", 40, { min: 5, max: 500, label: "Length" });
 
-// The number of splines, the outside diameter and the width of a spline, by bore: ISO 14,
-// light series.
-const series: Record<number, [number, number, number]> = {
-  23: [6, 26, 6],
-  26: [6, 30, 6],
-  28: [6, 32, 7],
-  32: [8, 36, 6],
-  36: [8, 40, 7],
-  42: [8, 46, 8],
-  46: [8, 50, 9],
-  52: [8, 58, 10],
-  56: [8, 62, 10],
-  62: [8, 68, 12],
+// The number of splines, the outside diameter in the light and in the medium series and the
+// width of a spline, by bore: ISO 14. Every number agrees in the standard's own sample pages
+// (ISO 14:1978 and 1982, iTeh) and in RoyMech.
+const splined: Record<number, [number, number, number, number]> = {
+  23: [6, 26, 28, 6],
+  26: [6, 30, 32, 6],
+  28: [6, 32, 34, 7],
+  32: [8, 36, 38, 6],
+  36: [8, 40, 42, 7],
+  42: [8, 46, 48, 8],
+  46: [8, 50, 54, 9],
+  52: [8, 58, 60, 10],
+  56: [8, 62, 65, 10],
+  62: [8, 68, 72, 12],
 };
-const [splines, major, key] = series[bore]!;
+const [splines, light, medium, key] = splined[bore]!;
+const major = series === 1 ? light : medium;
 // What a table by ranges gives for a dimension: each range is said by its upper end.
 const by = (across: number, ranges: [number, number][]) => ranges.find(([upTo]) => across <= upTo)![1];
 
 // The middle of each tolerance of ISO 286: the bore f7, the outside a11 and the splines d10.
+// f7, the upper deviation of d and the IT grades agree in the tables of RoyMech, Machining
+// Charts and cncvia. The upper deviation of a is from RoyMech alone, in its a12 column.
 const d = bore - by(bore, [[30, 0.0305], [50, 0.0375], [80, 0.045]]);
 const D = major - by(major, [[30, 0.365], [40, 0.39], [50, 0.4], [65, 0.435], [80, 0.455]]);
 const w = key - by(key, [[6, 0.054], [10, 0.069], [18, 0.085]]);
@@ -41,11 +46,16 @@ const flanks = Array.from({ length: splines }, (_, i) => {
   return [point(-w / 2, d / 2, turn), point(-w / 2, D / 2, turn), point(w / 2, D / 2, turn), point(w / 2, d / 2, turn)];
 });
 const center = { u: 0, v: 0 };
-const outline = flanks.flatMap(([a, b, c, e], i) => [
-  { type: "line", a, b },
-  { type: "arc", center, start: b, end: c },
-  { type: "line", a: c, b: e },
-  { type: "arc", center, start: e, end: flanks[(i + 1) % splines]![0] },
-]);
-part.draw({ plane: "top", entities: outline.map((kind, i) => ({ id: i + 1, kind })) });
+// A face is named by the number of the curve it comes from, so each number says the same thing
+// at every size: spline s has 100 * (s + 1) and on: its two flanks, its top and the root
+// after it.
+const outline = flanks.flatMap(([a, b, c, e], i) =>
+  [
+    { type: "line", a, b },
+    { type: "arc", center, start: b, end: c },
+    { type: "line", a: c, b: e },
+    { type: "arc", center, start: e, end: flanks[(i + 1) % splines]![0] },
+  ].map((kind, piece) => ({ id: 100 * (i + 1) + 1 + piece, kind })),
+);
+part.draw({ plane: "top", entities: outline });
 part.rename({ feature: part.extrude({ sketch: "previous", depth: length, flip: false }).feature!, name: "Splines" });

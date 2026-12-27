@@ -483,7 +483,7 @@ fn the_assistants_script_runs_beside_the_window_and_stops_with_its_answer() {
             ),
             MockTurn::text("Done."),
         ]);
-        ChatState::connected(std::sync::Arc::new(provider), "mock provider")
+        ChatState::connected(std::sync::Arc::new(provider))
     };
     state.chat = turns(FLANGE);
     state.chat.draft = "a flange".into();

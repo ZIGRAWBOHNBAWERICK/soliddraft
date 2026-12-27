@@ -125,7 +125,7 @@ pub fn by_half_space<K: Kernel + ?Sized>(k: &K, body: BodyId, spec: &SectionSpec
     let n = frame.direction;
     let original = k.topology(body)?;
     if original.kind != crate::BodyKind::Solid {
-        return Err(KernelError::Unsupported("section_view of a sheet body".into()));
+        return Err(KernelError::cannot("A section cannot cut a surface", "thicken it or pick a solid body"));
     }
     let bbox = original.bbox;
     let corners: Vec<Vec3> = (0..8)
@@ -303,7 +303,7 @@ pub fn by_mesh_slice(kernel: &dyn Kernel, body: BodyId, spec: &SectionSpec) -> K
     }
     let topology = kernel.topology(body)?;
     if topology.kind != crate::BodyKind::Solid {
-        return Err(KernelError::Unsupported("section_view of a sheet body".into()));
+        return Err(KernelError::cannot("A section cannot cut a surface", "thicken it or pick a solid body"));
     }
     let n = frame.direction;
     let at = spec.origin.dot(n);

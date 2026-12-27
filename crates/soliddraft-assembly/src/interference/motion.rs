@@ -138,7 +138,7 @@ pub(crate) enum Answer {
         freedom: Option<Freedom>,
         asked: Option<Pull>,
         /// Why it goes nowhere, when it was refused.
-        refused: Option<String>,
+        refused: Option<Box<MateRefusal>>,
         /// What was read of the parts, when the document has not.
         known: Option<Box<Known>>,
     },
@@ -417,14 +417,14 @@ impl AssemblyDocument {
                 // The first one of a drag solved here meanwhile is behind what is shown.
                 let live = self.drag.as_ref().filter(|live| motion.answers() && live.base == self.assembly);
                 if refused.is_some() {
-                    self.motion_report = refused.clone().and_then(|error| motion.refused(error));
+                    self.motion_report = refused.as_ref().and_then(|refusal| motion.refused(refusal.message.clone()));
                 } else if let Some(Ok(candidate)) = live.map(|live| at.onto(&live.base)) {
                     self.show_drag_candidate(candidate);
                     self.motion_report = report;
                     self.pull_went(freedom, asked);
                 }
                 if motion.answers() {
-                    self.pulls.refused = refused;
+                    self.pulls.refused = refused.map(|refusal| *refusal);
                 }
                 motion.warm = true;
             }
@@ -556,10 +556,10 @@ impl AssemblyDocument {
                         let at = Box::new(Frame::of(&base, &candidate, Vec::new()));
                         Answer::Drag { at, report, freedom, asked, refused: None, known }
                     }
-                    Err(why) if crate::timeline::interrupted() => return Err(why),
+                    Err(why) if crate::timeline::interrupted() => return Err(why.message),
                     // The mates' answer all the same, and not a check that failed.
                     Err(why) => {
-                        let (at, refused) = (at.clone(), Some(why));
+                        let (at, refused) = (at.clone(), Some(Box::new(why)));
                         Answer::Drag { at, report: None, freedom: None, asked: None, refused, known }
                     }
                 };
@@ -576,18 +576,17 @@ impl AssemblyDocument {
         target: &Wish,
         last: Option<&Pull>,
         guard: Option<Guard>,
-    ) -> Result<Checked, String> {
-        let said = |e: MateRefusal| e.to_string();
+    ) -> Result<Checked, MateRefusal> {
         let mut report = None;
         let mut check = |doc: &mut AssemblyDocument, start: Assembly, wish: Placement| {
             let Guard { clearance, push } = guard.expect("a guarded drag");
-            let (there, found) = follow(doc, start, wish, clearance, push)?;
+            let (there, found) = follow(doc, start, wish, clearance, push).map_err(MateRefusal::invalid)?;
             let stopped = found.stopped;
             report = Some(found);
-            Ok::<_, String>((there, stopped))
+            Ok::<_, MateRefusal>((there, stopped))
         };
         let (candidate, freedom, asked) = match target {
-            Wish::Place(place) if guard.is_none() => (self.drag_solved(&start, *place, &[]).map_err(said)?, None, None),
+            Wish::Place(place) if guard.is_none() => (self.drag_solved(&start, *place, &[])?, None, None),
             Wish::Place(place) => (check(self, start, *place)?.0, None, None),
             Wish::Pull(pull) => {
                 let went = self.pull_along(start, pull, last, |doc, start, there| {
@@ -595,17 +594,16 @@ impl AssemblyDocument {
                         return Ok((there, false));
                     }
                     let wish = doc.drag_position(&there)?;
-                    check(doc, start, wish).map_err(MateRefusal::invalid)
-                });
-                let went = went.map_err(|e| e.message)?;
+                    check(doc, start, wish)
+                })?;
                 (went.candidate, Some(went.freedom), went.asked)
             }
         };
         Ok(Checked { candidate, report, freedom, asked })
     }
 
-    /// The parts of the assembly that have a certified mesh, hidden ones too, and why the others
-    /// have none.
+    /// The bodies of the assembly's parts that have a certified mesh, hidden ones too, part by
+    /// part, and why the other parts have none.
     pub(super) fn moving_parts(&mut self) -> Result<(Vec<Part>, Vec<SkippedPart>), String> {
         let request = CheckRequest { include_hidden: true, ..CheckRequest::default() };
         let (entries, mut skipped) = self.scope_parts(&request).map_err(|e| e.to_string())?;
@@ -618,7 +616,16 @@ impl AssemblyDocument {
                 mesh.ok_or_else(|| (CheckCode::UnsupportedBody, format!("{label} has no solid shape to check")))
             });
             match found {
-                Ok(mesh) => parts.push(Part { mover: self.mover(&path), path, label, mesh }),
+                Ok(mesh) => {
+                    let mover = self.mover(&path);
+                    parts.extend((0..mesh.bodies.len()).map(|body| Part {
+                        path: path.clone(),
+                        label: label.clone(),
+                        mover: mover.clone(),
+                        mesh: mesh.clone(),
+                        body,
+                    }));
+                }
                 Err((code, message)) => skipped.push(SkippedPart { path, label, code, message, assembly: false }),
             }
         }
@@ -651,7 +658,7 @@ impl AssemblyDocument {
 
 pub(super) const CANCELLED: &str = "the motion was cancelled";
 
-/// Every pair of parts that can move against each other.
+/// Every pair of bodies that can move against each other: never two of one part.
 pub(super) fn pairs(parts: &[Part]) -> Vec<[usize; 2]> {
     let all = (0..parts.len()).flat_map(|i| (i + 1..parts.len()).map(move |j| [i, j]));
     all.filter(|[i, j]| parts[*i].mover != parts[*j].mover).collect()

@@ -21,7 +21,7 @@ use crate::mates::{
     WidthConstraint,
 };
 use crate::occurrence::{Flags, OccurrenceIndex, OccurrenceTable};
-use crate::path::{OccurrencePath, Step};
+use crate::path::{ComponentId, OccurrencePath, Step};
 use crate::placement::Placement;
 use crate::schema::Assembly;
 use crate::store::DefinitionStore;
@@ -363,11 +363,21 @@ impl<'a> Scope<'a> {
                 .and_then(|p| self.store.get(p).assembly.clone())
                 .and_then(|a| a.component(step.component).and_then(|c| c.name.clone()))
         };
-        let base = named.unwrap_or_else(|| format!("{}<{}>", def.label, step.component));
+        let base = named.unwrap_or_else(|| format!("{}<{}>", def.label, self.number(i)));
         match step.member {
             None => base,
             Some((_, index)) => format!("{base} #{index}"),
         }
+    }
+
+    /// The occurrence's number among the components of its name in the assembly holding it.
+    pub(crate) fn number(&self, i: OccurrenceIndex) -> u32 {
+        let holder = |parent: OccurrenceIndex| match parent {
+            OccurrenceIndex::ROOT => Some(self.truth),
+            _ => self.store.get(self.table.definition(parent)).assembly.as_deref(),
+        };
+        let kept = |parent, component: ComponentId| holder(parent)?.component(component)?.number;
+        self.table.number(i, |d| &self.store.get(d).label, kept)
     }
 
     /// What the tree calls the occurrence at `path`.

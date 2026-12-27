@@ -365,7 +365,7 @@ impl AssemblySession {
     fn let_go(&mut self, left: Leaving) -> (Option<Grab>, Option<(String, NoteKind)>) {
         if let Err(e) = self.doc.commit_drag() {
             self.doc.cancel_drag();
-            return (None, Some((e.message, NoteKind::Error)));
+            return (None, Some((crate::mates::unchanged(&e), NoteKind::Error)));
         }
         self.left(left)
     }
@@ -388,7 +388,7 @@ impl AssemblySession {
         }
         let pulls = self.doc.pulls();
         let why = if let Some(why) = &pulls.refused {
-            why.clone()
+            crate::mates::unchanged(why)
         } else if let Some(why) = kept(name, *turns, pulls.freedom) {
             why
         } else if !asked {
@@ -416,7 +416,7 @@ impl AssemblySession {
         }
         if let Err(e) = self.doc.pull_drag(pull) {
             self.doc.cancel_drag();
-            return Some((e.message, NoteKind::Error));
+            return Some((crate::mates::unchanged(&e), NoteKind::Error));
         }
         let (turns, depth) = (along.turns(), self.doc.undo_depth());
         let (next, said) = self.let_go(Leaving { name, turns, asked: true, along: Some(along), depth });

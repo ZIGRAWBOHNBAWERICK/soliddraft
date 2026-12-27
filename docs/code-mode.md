@@ -75,6 +75,24 @@ A question can find more edges once the part changes. `between` always means the
 
 A point of a `sketch` or a `hole` is `[x, y, z]` in the part or `[u, v]` on the plane or face. `[u, v]` stays with the plane when an earlier size moves it.
 
+## Numbers that keep a face its name
+
+A face made from a drawn curve is named by the curve's `id` in `part.draw`. Mates, drawings, colours and later features keep that name, not the face's place. So when a script draws a different number of curves at different sizes, the `id` has to say what the curve is, not where it came in the list:
+
+- A face that means the same thing has the same `id` at every size. A bore drawn after twenty teeth, at the next free number, gets another number with twenty-one, and a mate on it then holds some other face.
+- An `id` is never given to another thing at another size. When its curve is gone, what named it asks to be repaired.
+- Give what there is one of a number of its own, and number what repeats by which one it is and which piece of it. In the spur gear the bore is 1 and tooth `t` holds `100 * (t + 1)` and on.
+- Draw a face in the same number of pieces at every size.
+
+```ts
+const outline: { id: number; kind: object }[] = [];
+for (let tooth = 0; tooth < teeth; tooth++) {
+  flanks(tooth).forEach((kind, piece) => outline.push({ id: 100 * (tooth + 1) + piece, kind }));
+}
+outline.push({ id: 1, kind: bore });
+part.draw({ plane: "top", entities: outline });
+```
+
 ## Sizes and the version
 
 `size(name, number, { min, max, choices, label })` makes a named value in the part and returns the number. A number outside its limits is refused, and so is one that is not in `choices`, the list of a standard's sizes. Sizes go at the top, each once, with the name and number written in the call, so the app can find and change the number. A number that is worked out, or `size` under another name, is refused.

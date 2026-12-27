@@ -642,7 +642,7 @@
         },
         {
           "pointer": "/summary/assembly/name",
-          "same_as_step": 16
+          "equals": "rig"
         },
         {
           "pointer": "/summary/assembly/dirty",

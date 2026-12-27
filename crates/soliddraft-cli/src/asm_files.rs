@@ -215,7 +215,7 @@ pub(crate) fn drawing(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> 
         }
         let new = NewAssemblyDrawing {
             template: soliddraft_drawing::library::template(template).template(),
-            meta: soliddraft_drawing::DrawingMeta { title: doc.assembly().name.clone(), ..Default::default() },
+            meta: soliddraft_drawing::DrawingMeta { title: doc.name().to_owned(), ..Default::default() },
             views: if exploded {
                 vec![StandardView::Isometric]
             } else {

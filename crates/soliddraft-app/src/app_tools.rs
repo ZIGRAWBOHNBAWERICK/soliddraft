@@ -477,7 +477,7 @@ impl AppTools<'_> {
             crate::assembly::tools::open(self.state, file)?;
             self.state.assembly.active = false;
             self.state.drawing.active = true;
-            return Ok(self.state.assembly.session.as_ref().map(|a| a.doc.assembly().name.clone()).unwrap_or_default());
+            return Ok(self.state.assembly.session.as_ref().map(|a| a.doc.name().to_owned()).unwrap_or_default());
         }
         if let Some(file) = drawing::model_to_open(self.state)? {
             let caller = Caller::Mcp { client: "drawing".into() };
@@ -981,8 +981,8 @@ impl AppTools<'_> {
         if path.extension().is_none_or(|e| !e.eq_ignore_ascii_case(format.extension())) {
             return Err(format!("the path must end in .{}", format.extension()));
         }
-        let s = self.state.drawing.session.as_mut().ok_or_else(|| NO_DRAWING.to_owned())?;
-        let written = drawing::write_sheet(s, format, &path)?;
+        self.session()?;
+        let written = drawing::write_sheet(self.state, format, &path, &crate::behind::Over::named())?;
         Ok(json!({
             "exported": path,
             "views": written.views,

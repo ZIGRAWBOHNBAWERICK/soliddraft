@@ -1,6 +1,7 @@
 //! Parameters and configurations, shared by the dock and the expanded view.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::config_tabs::{self, TabEvent};
 use crate::document::Command;
@@ -90,7 +91,7 @@ pub enum ValuesAction {
 /// The tab's session state. Document truth stays in the part.
 #[derive(Clone, Debug, Default)]
 pub struct ValuesTab {
-    table: Option<((u64, u64), ValuesTable)>,
+    table: Option<((u64, u64), Arc<ValuesTable>)>,
     /// The open copy of the part the rows and drafts belong to.
     document: Option<soliddraft_document::DocumentId>,
     /// The open copy and revision a table file was asked for.
@@ -151,7 +152,7 @@ impl ValuesTab {
 
 /// The part's table, made again only when the part changes. Rows, drafts and refusals
 /// belong to one open copy of the part: a second tab of the same file starts clean.
-fn table(state: &mut AppState) -> ValuesTable {
+fn table(state: &mut AppState) -> Arc<ValuesTable> {
     let document = state.doc.instance();
     if state.values.document != Some(document) {
         state.values.table = None;
@@ -169,7 +170,7 @@ fn table(state: &mut AppState) -> ValuesTable {
     match &state.values.table {
         Some((r, t)) if *r == revision => t.clone(),
         _ => {
-            let t = state.doc.model().values_table();
+            let t = Arc::new(state.doc.model().values_table());
             state.values.completions = completions(&t);
             state.values.table = Some((revision, t.clone()));
             t
@@ -859,7 +860,7 @@ fn remember_formula(tab: &mut ValuesTab, key: &Field, text: &str) {
 /// is found again by its configuration; one whose configuration is gone gives way to the
 /// new global's formula.
 fn insert_function(state: &mut AppState, name: &str) {
-    let columns = table(state).columns;
+    let columns = table(state).columns.clone();
     let tab = &mut state.values;
     let last = tab.last_formula.take().and_then(|last| {
         let field = match last.field.column() {
@@ -1192,7 +1193,7 @@ fn run(state: &mut AppState, key: Field, command: Command) -> bool {
         state.values.errors.insert(key, reason.to_owned());
         return false;
     }
-    let columns = table(state).columns;
+    let columns = table(state).columns.clone();
     match state.doc.apply(command) {
         Ok(_) => {
             state.values.drafts.remove(&key);
@@ -1296,7 +1297,7 @@ pub fn apply(state: &mut AppState, action: ValuesAction) {
                 Edit::Delete { configuration } => Some(configuration.clone()),
                 _ => None,
             };
-            let columns = table(state).columns;
+            let columns = table(state).columns.clone();
             state.values.message = if let Some(reason) = busy(state) {
                 Some(reason.into())
             } else {
@@ -1350,7 +1351,7 @@ pub fn apply(state: &mut AppState, action: ValuesAction) {
 }
 
 fn commit(state: &mut AppState, key: Field, text: String) {
-    let columns = table(state).columns;
+    let columns = table(state).columns.clone();
     match key.clone() {
         Field::Cell(name, c) | Field::Shown(name, c) => {
             let configuration = columns.get(c).cloned().unwrap_or_else(|| DEFAULT_ROW.to_owned());

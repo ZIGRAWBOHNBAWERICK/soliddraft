@@ -490,21 +490,21 @@ mod tests {
     #[test]
     fn a_built_body_has_the_numbers_of_the_exact_one() {
         let k = crate::CatallaxKernel::new();
-        let tag = OpTag::new;
         let rise = |height: f64| Extrude { distance: height, direction: None };
-        let sketch = |name: &str, profile: Profile| k.create_body_from_profile(&tag(name), &profile).unwrap().body;
+        let sketch =
+            |name: &str, profile: Profile| k.create_body_from_profile(&OpTag::new(name), &profile).unwrap().body;
         let block = sketch("p", Profile::rectangle(Plane::XY, Point2::new(20.0, 15.0), 40.0, 30.0));
-        let block = k.extrude(&tag("block"), block, &rise(10.0)).unwrap().body;
+        let block = k.extrude(&OpTag::new("block"), block, &rise(10.0)).unwrap().body;
         let top = Plane::XY.with_origin(Vec3::new(20.0, 15.0, 10.0));
         let boss = sketch("q", Profile::circle(top, Point2::new(0.0, 0.0), 8.0));
-        let boss = k.extrude(&tag("boss"), boss, &rise(12.0)).unwrap().body;
-        let joined = k.boolean(&tag("joined"), BooleanOp::Union, block, boss).unwrap();
+        let boss = k.extrude(&OpTag::new("boss"), boss, &rise(12.0)).unwrap().body;
+        let joined = k.boolean(&OpTag::new("joined"), BooleanOp::Union, block, boss).unwrap();
         let meets = joined.record.edges.created.clone();
-        let rounded = k.fillet(&tag("meets"), joined.body, &meets, 2.0).unwrap().body;
+        let rounded = k.fillet(&OpTag::new("meets"), joined.body, &meets, 2.0).unwrap().body;
         let upright = k.topology(rounded).unwrap().edges;
         let upright: Vec<EdgeId> = upright.iter().filter(|e| (e.midpoint.z - 5.0).abs() < 1e-9).map(|e| e.id).collect();
         assert_eq!(upright.len(), 4);
-        let rounded = k.fillet(&tag("sides"), rounded, &upright, 3.0).unwrap().body;
+        let rounded = k.fillet(&OpTag::new("sides"), rounded, &upright, 3.0).unwrap().body;
         let exact = k.mass_properties(rounded).unwrap();
 
         let solid = k.solid(rounded).unwrap();

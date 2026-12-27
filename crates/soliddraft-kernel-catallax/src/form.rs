@@ -58,7 +58,7 @@ fn checked(cage: &Cage) -> KernelResult<FormCage> {
 }
 
 fn places(cage: &Cage) -> Vec<[f64; 3]> {
-    cage.points().iter().map(|point| point.map(soliddraft_form::Num::to_f64)).collect()
+    cage.points().iter().map(|point| point.map(|v| v.to_f64())).collect()
 }
 
 /// The cage's checked solid: the recipe step `form`.

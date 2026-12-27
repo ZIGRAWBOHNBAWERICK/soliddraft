@@ -835,7 +835,10 @@ mod tests {
         let near = note("a.step", &was, &read("two", measured(1023.0, 10.03, 0.01))).unwrap();
         assert!(!near.changed && near.message.contains("matches the saved one to within 0.04 mm"), "{near:?}");
         let volume = note("a.step", &was, &read("two", measured(1025.0, 10.0, 0.01))).unwrap();
-        assert!(volume.changed && volume.message.contains("was 1000 mm³ and is now 1025 mm³"), "{volume:?}");
+        assert!(
+            volume.changed && volume.message.contains("was 1000 mm³ (estimate) and is now 1025 mm³ (estimate)"),
+            "{volume:?}"
+        );
         let reach = note("a.step", &was, &read("two", measured(1000.0, 10.05, 0.01))).unwrap();
         assert!(reach.changed && reach.message.contains("along X"), "{reach:?}");
         // 2.1 mm over 600 mm² is more than the cube holds, so it does not excuse a third of it.

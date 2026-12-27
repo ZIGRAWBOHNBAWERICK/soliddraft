@@ -175,8 +175,8 @@ fn build(a: &Args) -> Result<Vec<Export>, String> {
         None => {
             let text = std::fs::read_to_string(&a.input).map_err(|e| at(e.to_string()))?;
             let recipe = soliddraft_recipe::parse(&text).map_err(|e| at(e.to_string()))?;
-            let (body, work_by_step) =
-                soliddraft_recipe::build_body_with_work(kernel.as_ref(), &recipe).map_err(|e| at(e.to_string()))?;
+            let (body, work_by_step) = soliddraft_recipe::build_body_with_work(kernel.as_ref(), &recipe)
+                .map_err(|e| at(crate::recipe_refusal(e)))?;
             let tolerance = ExportTolerance {
                 chord_height: a.accuracy_mm.unwrap_or(ExportTolerance::default().chord_height),
                 ..ExportTolerance::default()

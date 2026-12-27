@@ -35,7 +35,7 @@ use crate::drawing::document::DrawingDoc;
 use crate::drawing::part::PartContext;
 use crate::drawing::reference::LinkState;
 use crate::drawing::{self, DrawingSession, NewDrawing};
-use crate::geometry_message::refusal;
+use crate::geometry_message::{drawing_refusal, refusal};
 use crate::state::AppState;
 
 const NO_DRAWING: &str = "no drawing is open: make_drawing makes one of the part, and open opens a .dwdrw file";
@@ -762,12 +762,12 @@ impl AppTools<'_> {
             }
             let sheet = project::sheet_of(&session.doc.drawing, parent).ok_or(NO_DRAWING)?;
             let part = ctx.part();
-            let index = PartIndex::build(&part).map_err(refusal)?;
+            let index = PartIndex::build(&part).map_err(drawing_refusal)?;
             let drawing = &session.doc.drawing;
             let line = derived::cutting_line(drawing, &part, &index, parent, Vec3::new(x, y, z), horizontal)
-                .map_err(|e| format!("Section: {}", refusal(e)))?;
+                .map_err(|e| format!("Section: {}", drawing_refusal(e)))?;
             let (view, vctx) = derived::new_section(drawing, &part, &index, sheet, parent, line, flip, None)
-                .map_err(|e| format!("Section: {}", refusal(e)))?;
+                .map_err(|e| format!("Section: {}", drawing_refusal(e)))?;
             let id = view.id;
             session.doc.remember(id, &vctx.projected);
             (sheet, view, id)
@@ -862,9 +862,9 @@ impl AppTools<'_> {
             let ctx = PartContext::new(&self.state.doc).ok_or("The part has no body; extrude something first")?;
             let session = self.state.drawing.session.as_ref().ok_or_else(|| NO_DRAWING.to_owned())?;
             let part = ctx.part();
-            let index = PartIndex::build(&part).map_err(refusal)?;
+            let index = PartIndex::build(&part).map_err(drawing_refusal)?;
             let drawing = &session.doc.drawing;
-            let bends = derived::context(drawing, &part, &index, view).map_err(refusal)?.bend_rows()?;
+            let bends = derived::context(drawing, &part, &index, view).map_err(drawing_refusal)?.bend_rows()?;
             let (page, shown) = drawing.sheets.get(sheet).zip(drawing.view(view)).ok_or("no such view")?;
             let position = table_home(page, shown, bend_table_size(bends.len()));
             soliddraft_drawing::Table::bend(position, view, bends)
@@ -911,9 +911,9 @@ impl AppTools<'_> {
             let ctx = PartContext::new(&st.doc).ok_or("The part has no body; extrude something first")?;
             let session = st.drawing.session.as_mut().ok_or_else(|| NO_DRAWING.to_owned())?;
             let part = ctx.part();
-            let index = PartIndex::build(&part).map_err(refusal)?;
+            let index = PartIndex::build(&part).map_err(drawing_refusal)?;
             let (view, vctx) =
-                make(&session.doc.drawing, &part, &index).map_err(|e| format!("{what}: {}", refusal(e)))?;
+                make(&session.doc.drawing, &part, &index).map_err(|e| format!("{what}: {}", drawing_refusal(e)))?;
             let id = view.id;
             session.doc.remember(id, &vctx.projected);
             (view, id)
@@ -1059,7 +1059,7 @@ impl AppTools<'_> {
         let opening_part = name == "open"
             && DocKind::of_path(std::path::Path::new(input["path"].as_str().unwrap_or_default()))
                 == Some(DocKind::Part);
-        let mut out = match name {
+        let out = match name {
             // A copy in another file is a save in that file, as in the app.
             "save_as" => self.part().call("save", input, caller),
             _ => match self.run(name, &input) {

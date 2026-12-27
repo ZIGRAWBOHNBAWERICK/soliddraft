@@ -150,6 +150,17 @@ quality `soliddraft quality --help` describes the quality command: a part's
 asm     `soliddraft asm --help` describes the assembly commands.
 ";
 
+/// What a recipe refused, with the kernel's reason in the user's words. The step it names
+/// stays.
+pub(crate) fn recipe_refusal(error: soliddraft_recipe::RecipeError) -> String {
+    use soliddraft_recipe::RecipeError;
+    match error {
+        RecipeError::StepFailed { step, error } => format!("step {step} failed: {}", refusal(error)),
+        RecipeError::Query { step, error } => format!("query on step {step} failed: {}", refusal(error)),
+        other => other.to_string(),
+    }
+}
+
 fn main() -> ExitCode {
     soliddraft_app::script::serve_when_asked();
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -270,7 +281,7 @@ fn replay(args: &[String]) -> ExitCode {
         let report = std::fs::read_to_string(file)
             .map_err(|e| e.to_string())
             .and_then(|text| soliddraft_recipe::parse(&text).map_err(|e| e.to_string()))
-            .and_then(|recipe| soliddraft_recipe::replay(&kernel, &recipe).map_err(refusal));
+            .and_then(|recipe| soliddraft_recipe::replay(&kernel, &recipe).map_err(recipe_refusal));
         match report {
             Ok(r) if json => println!("{}", serde_json::to_string(&r).expect("reports serialise")),
             Ok(r) => print_report(file, &r, steps),

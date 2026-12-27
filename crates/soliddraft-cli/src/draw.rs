@@ -1,7 +1,8 @@
 //! `soliddraft draw`: a drawing of a part or a recipe's result without a window, and its
 //! Rebuild when the part changes.
 
-use soliddraft_app::geometry_message::refusal;
+use crate::recipe_refusal;
+use soliddraft_app::geometry_message::{drawing_refusal, refusal};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -649,7 +650,7 @@ fn create(o: &Options) -> Result<(), String> {
             requirements: false,
             scale: None,
         };
-        let made = soliddraft_drawing::make_drawing(part, &new).map_err(refusal)?;
+        let made = soliddraft_drawing::make_drawing(part, &new).map_err(drawing_refusal)?;
         let (mut drawing, import) = (made.drawing, made.import);
         apply_steps(&mut drawing, part, &o.steps)?;
         let outputs = write_outputs(&drawing, &outs, &source.backend);
@@ -811,7 +812,7 @@ fn update(o: &Options) -> Result<(), String> {
         let mut stack = soliddraft_drawing::UndoStack::new();
         let report = stack
             .run(&mut drawing, &Command::UpdateFromModel, Some(part))
-            .map_err(refusal)?
+            .map_err(drawing_refusal)?
             .expect("an update reports");
         rebind(&mut drawing.model, &target);
         // A drawing from before the envelope is saved under the current name beside it.
@@ -1175,7 +1176,7 @@ fn ensure_sheet(stack: &mut UndoStack, drawing: &mut Drawing, part: &Part, n: us
             name: format!("Sheet{}", drawing.sheets.len() + 1),
             template: drawing.sheets[0].template.clone(),
         };
-        stack.run(drawing, &c, Some(part)).map_err(refusal)?;
+        stack.run(drawing, &c, Some(part)).map_err(drawing_refusal)?;
     }
     Ok(())
 }
@@ -1183,9 +1184,9 @@ fn ensure_sheet(stack: &mut UndoStack, drawing: &mut Drawing, part: &Part, n: us
 /// Makes the derived views, view edits and annotations the command line asks for, in
 /// order, through the drawing's commands.
 fn apply_steps(drawing: &mut Drawing, part: &Part, steps: &[Step2]) -> Result<(), String> {
-    let index = PartIndex::build(part).map_err(refusal)?;
+    let index = PartIndex::build(part).map_err(drawing_refusal)?;
     let mut stack = UndoStack::new();
-    let err = |e: soliddraft_drawing::DrawingError| refusal(e);
+    let err = drawing_refusal;
     let sheet_for = |drawing: &Drawing, parent: ViewId, asked: Option<usize>| {
         asked.unwrap_or_else(|| project::sheet_of(drawing, parent).unwrap_or(0))
     };
@@ -1355,7 +1356,7 @@ fn build<'k>(
     revision: ContentHash,
 ) -> Result<(Part<'k>, soliddraft_kernel_api::BodyId, String), String> {
     let (report, body) =
-        soliddraft_recipe::build(kernel, recipe).map_err(|e| format!("{}: {}", path.display(), refusal(e)))?;
+        soliddraft_recipe::build(kernel, recipe).map_err(|e| format!("{}: {}", path.display(), recipe_refusal(e)))?;
     let backend = format!("{} {}", report.backend.name, report.backend.version);
     // The CLI only writes files, so its views come from the certified mesh.
     let dimensions = feature_dimensions(recipe);

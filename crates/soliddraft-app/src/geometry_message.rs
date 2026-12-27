@@ -38,6 +38,14 @@ pub fn refusal(why: impl std::fmt::Display) -> String {
     }
 }
 
+/// [`refusal`] for a drawing's: a view's name stays in front of the reason.
+pub fn drawing_refusal(error: soliddraft_drawing::DrawingError) -> String {
+    match error {
+        soliddraft_drawing::DrawingError::ViewRefused { view, source } => format!("{view}: {}", refusal(source)),
+        other => refusal(other),
+    }
+}
+
 /// The line for a refusal that names neither a known reason nor what was being done.
 const UNAVAILABLE: &str = "This could not be done with this shape, so try another size or a simpler shape.";
 

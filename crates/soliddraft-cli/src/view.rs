@@ -142,7 +142,7 @@ fn load(file: &str, kernel: &Arc<CatallaxKernel>) -> Result<Loaded, String> {
     }
     let text = std::fs::read_to_string(file).map_err(refusal)?;
     let recipe = soliddraft_recipe::parse(&text).map_err(refusal)?;
-    let (report, body) = soliddraft_recipe::build(kernel.as_ref(), &recipe).map_err(refusal)?;
+    let (report, body) = soliddraft_recipe::build(kernel.as_ref(), &recipe).map_err(crate::recipe_refusal)?;
     Ok(Loaded { name: report.recipe, backend: report.backend, body, _part: None })
 }
 

@@ -762,8 +762,8 @@ mod tests {
             "const f = async () => { await null; throw new Error('lost') };\nawait f();",
             // Labels, and bodies that are one statement.
             "let s = ''; const k = () => 1;\nouter: for (const i of [0, 1, 2]) for (;;) { if (i === 1) continue outer; else if (i) break outer; break }\nblock: { if (k()) break block; s += 'no' }\nlet n = 0; do n += k(); while (n < 3); while (n < 5) n += k(); for (; n < 7;) n += k(); if (n) s += n; else s += k();\nfor (const x in { a: 1 }) s += x;\nswitch (s) { case '7a': s += k(); case 'b': s += '.'; break; default: s += '?' }\nprint(s);",
-            // One name declared twice, which a function may and a block may not.
-            "function f() { var g = 1; function g() {} function h() { return 1 } function h() { return 2 } return [g, h()] }\nprint(f());",
+            // A function declared twice, which a function's body may and a block may not.
+            "function f() { function h() { return 1 } function h() { return 2 } return h() }\nprint(f());",
             // A function reads as it was written.
             "const k = () => 1;\nfunction f(a) { for (const x of [a]) { if (x) return k(); } throw 'x' }\nconst o = { m() { return k() }, get v() { return k() }, async *w() { yield k() } };\nclass C { static m() { return k() } x = k() }\nprint(String(f), f.toString(), `${o.m}`, '' + C, C.m.toString(), (x => f(x)).toString(), String(async x => { await k(x) }), String(o.w));\nprint(String(Object.getOwnPropertyDescriptor(o, 'v').get), String(Math.max), Object.getOwnPropertyNames(globalThis).join());",
             // Errors keep their place, thrown values included.

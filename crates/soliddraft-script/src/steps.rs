@@ -99,15 +99,17 @@ impl Recorded {
 }
 
 /// Adds the records to `code`, JavaScript as printed from a program without its types.
-/// `None` if it cannot be read back, which would be a fault of the printer.
-pub(crate) fn record(code: &str, names: &Names) -> Option<Recorded> {
+/// `written` gives the line of the program for a line and column of `code`, all from 1.
+/// `None` if `code` cannot be read back, which would be a fault of the printer.
+pub(crate) fn record(code: &str, names: &Names, written: &dyn Fn(u32, u32) -> u32) -> Option<Recorded> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, code, SourceType::mjs()).parse();
     if parsed.diagnostics.errors().next().is_some() {
         return None;
     }
     let ends = code.bytes().enumerate().filter(|(_, byte)| *byte == b'\n').map(|(at, _)| at as u32).collect();
-    let mut steps = Steps { code, names, ends, pieces: Vec::new(), silent: false, framed: false, suspends: false };
+    let mut steps =
+        Steps { code, names, written, ends, pieces: Vec::new(), silent: false, framed: false, suspends: false };
     steps.visit_program(&parsed.program);
     let mut pieces = steps.pieces;
     // Stable, so pieces for one place stay in the order they were found: outer ones open
@@ -215,7 +217,8 @@ fn runs(statement: &Statement<'_>) -> bool {
 struct Steps<'s> {
     code: &'s str,
     names: &'s Names,
-    /// Where each line ends, in bytes.
+    written: &'s dyn Fn(u32, u32) -> u32,
+    /// Where each line of `code` ends, in bytes.
     ends: Vec<u32>,
     /// Each piece to put in, by where.
     pieces: Vec<(u32, String)>,
@@ -228,8 +231,11 @@ struct Steps<'s> {
 }
 
 impl Steps<'_> {
+    /// The line of the program that is at `at` in `code`.
     fn line(&self, at: u32) -> u32 {
-        1 + self.ends.partition_point(|end| *end < at) as u32
+        let before = self.ends.partition_point(|end| *end < at);
+        let start = before.checked_sub(1).map_or(0, |last| self.ends[last] + 1);
+        (self.written)(before as u32 + 1, at - start + 1)
     }
 
     fn put(&mut self, at: u32, piece: String) {

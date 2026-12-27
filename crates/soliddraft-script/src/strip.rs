@@ -80,13 +80,10 @@ pub struct Stripped {
 impl Stripped {
     /// The line as written of a place the engine names, all from 1.
     pub fn written_line(&self, line: u32, column: u32) -> Option<u32> {
-        // A line with nothing on it, such as a comment, stands for the next one.
-        let pieces = self.lines.get(line.checked_sub(1)? as usize..)?.iter().find(|pieces| !pieces.is_empty())?;
         // The records add no lines, so only the column is moved by them.
-        let start = *self.starts.get(line as usize - 1)?;
+        let start = *self.starts.get(line.checked_sub(1)? as usize)?;
         let column = self.recorded.without(start + column.saturating_sub(1)) - self.recorded.without(start);
-        let piece = pieces.iter().rev().find(|(start, _)| *start <= column).or_else(|| pieces.first())?;
-        Some(piece.1 + 1)
+        written(&self.lines, line, column + 1)
     }
 
     /// Where a call of `name` stands that came with `tag`, or without one from `line`.
@@ -116,6 +113,15 @@ impl Stripped {
         });
         plain.map_or(text, str::to_owned)
     }
+}
+
+/// The line as written of a place in the printed code, all from 1, by the printer's `lines`.
+fn written(lines: &[Vec<(u32, u32)>], line: u32, column: u32) -> Option<u32> {
+    // A line with nothing on it, such as a comment, stands for the next one.
+    let pieces = lines.get(line.checked_sub(1)? as usize..)?.iter().find(|pieces| !pieces.is_empty())?;
+    let column = column.saturating_sub(1);
+    let piece = pieces.iter().rev().find(|(start, _)| *start <= column).or_else(|| pieces.first())?;
+    Some(piece.1 + 1)
 }
 
 pub(crate) fn line_at(source: &str, offset: u32) -> u32 {
@@ -280,8 +286,9 @@ pub fn strip(source: &str) -> Result<Stripped, Failure> {
         }
     }
     let names = Names::unused_in(&printed.code);
-    let recorded =
-        steps::record(&printed.code, &names).ok_or_else(|| Failure::new("The script can't be read here.", None))?;
+    let line_of = |line, column| written(&lines, line, column).unwrap_or(line);
+    let recorded = steps::record(&printed.code, &names, &line_of)
+        .ok_or_else(|| Failure::new("The script can't be read here.", None))?;
     let starts = std::iter::once(0).chain(recorded.code.match_indices('\n').map(|(at, _)| at as u32 + 1)).collect();
     Ok(Stripped { code: printed.code, recorded, names, starts, version: version(source), lines, calls })
 }

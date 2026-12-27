@@ -96,8 +96,7 @@ impl SolidDraftApp {
     #[cfg(target_arch = "wasm32")]
     fn needs_exact(&self, action: &AppAction) -> bool {
         match action {
-            AppAction::CheckPart
-            | AppAction::DraftCheck
+            AppAction::DraftCheck
             | AppAction::Export { .. }
             | AppAction::ExportFlatDxf { .. }
             | AppAction::ManufacturingPackage
@@ -427,6 +426,14 @@ impl SolidDraftApp {
                 self.apply(ctx, AppAction::Assembly(crate::assembly::AssemblyAction::Redo));
             }
             AppAction::Drawing(a) => crate::drawing::apply(&mut self.state, &mut self.dock, ctx, a),
+            // The open assembly gives way to these: one that would lose something is asked about.
+            AppAction::Assembly(
+                a @ (crate::assembly::AssemblyAction::New | crate::assembly::AssemblyAction::FromPart),
+            ) if crate::top_bar::ask_before_closing(
+                &mut self.state,
+                crate::top_bar::CloseTarget::Assembly,
+                crate::top_bar::After::Run(Box::new(AppAction::Assembly(a.clone()))),
+            ) => {}
             AppAction::BringUpToDate(shown) => crate::behind::bring(&mut self.state, shown),
             AppAction::UpdateByItself(shown) => crate::behind::bring_by_itself(&mut self.state, shown),
             AppAction::WriteOver(shown) => crate::behind::write_over(&mut self.state, shown),
@@ -496,8 +503,7 @@ impl SolidDraftApp {
                         }
                         self.opened(opened);
                     }
-                    #[cfg(target_arch = "wasm32")]
-                    Ok(ComponentPart::Upload(name, bytes)) => {
+                    Ok(ComponentPart::Held(name, bytes)) => {
                         self.apply(ctx, AppAction::Assembly(AssemblyAction::ShowPart));
                         self.open_bytes(&name, &bytes);
                     }
@@ -1099,7 +1105,7 @@ impl SolidDraftApp {
                 let path = path.or_else(|| crate::platform::open_path("Import STEP", "STEP", &["step", "stp"]));
                 if let Some(path) = path {
                     #[cfg(not(target_arch = "wasm32"))]
-                    crate::import::start_step_open(ctx, &mut self.state, path);
+                    crate::import::start_step_open(ctx, &mut self.state, path, false);
                     #[cfg(target_arch = "wasm32")]
                     match crate::import::Preview::read(&self.state.doc, &path) {
                         Ok(preview) => self.state.import_dialog = Some(preview),
@@ -1226,20 +1232,10 @@ impl SolidDraftApp {
                     )
                 });
                 let Some(path) = path else { return };
-                let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Imported");
-                let default = format!("{stem}.{}", soliddraft_document::kind::ASSEMBLY_EXTENSION);
-                let Some(out) = crate::platform::save_path(
-                    "Save the imported assembly",
-                    "SolidDraft assembly",
-                    soliddraft_document::kind::ASSEMBLY_EXTENSION,
-                    &default,
-                ) else {
-                    return;
-                };
                 #[cfg(not(target_arch = "wasm32"))]
-                crate::step_assembly::import_scene(ctx, &mut self.state, path, out);
+                crate::step_assembly::import_scene(ctx, &mut self.state, path);
                 #[cfg(target_arch = "wasm32")]
-                let _ = (path, out);
+                let _ = path;
             }
             AppAction::Open(path) => {
                 let path = path
@@ -1258,13 +1254,16 @@ impl SolidDraftApp {
                         self.state.open_in_new_tab = false;
                         self.apply(ctx, AppAction::Assembly(crate::assembly::AssemblyAction::Open(path)));
                     }
-                    // A STEP file of one part is reviewed for import; an assembly opens
-                    // as one.
+                    // A STEP file shows at once: a part in the empty part, an assembly as
+                    // one. A part with work in it is not added to without a review.
                     None if crate::step_assembly::is_step(&path) => {
                         self.state.open_in_new_tab = false;
                         crate::drawing::show_part_tab(&mut self.dock);
                         self.state.drawing.active = false;
                         self.state.assembly.active = false;
+                        #[cfg(not(target_arch = "wasm32"))]
+                        crate::import::start_step_open(ctx, &mut self.state, path, true);
+                        #[cfg(target_arch = "wasm32")]
                         self.apply(ctx, AppAction::ImportStep(Some(path)));
                     }
                     _ => {
@@ -1298,6 +1297,17 @@ impl SolidDraftApp {
             }
             AppAction::Save => match self.state.doc.path.clone() {
                 Some(p) => self.apply(ctx, AppAction::SaveAs(Some(p))),
+                // A part of an assembly that is in no file yet gets its file with the
+                // assembly's: one folder is asked for, once.
+                None if !cfg!(target_arch = "wasm32")
+                    && crate::assembly::members::open_part_is_unsaved(&self.state) =>
+                {
+                    self.apply(ctx, AppAction::Assembly(crate::assembly::AssemblyAction::SaveAs));
+                    // That wrote the part as it was last saved in the assembly.
+                    if let Some(path) = self.state.doc.path.clone().filter(|_| self.state.doc.dirty) {
+                        self.apply(ctx, AppAction::SaveAs(Some(path)));
+                    }
+                }
                 None => self.apply(ctx, AppAction::SaveAs(None)),
             },
             AppAction::SaveAs(path) => {
@@ -1341,7 +1351,7 @@ impl SolidDraftApp {
                     Err(e) => self.state.note(e, NoteKind::Error),
                 }
             }
-            AppAction::CheckPart => crate::part_check::start(&mut self.state, ctx),
+            AppAction::Precision => crate::precision::toggle(&mut self.state, ctx),
             AppAction::DraftCheck => crate::plastic::check::toggle(&mut self.state),
             AppAction::ExportFlatDxf { path } => {
                 let path = path.or_else(|| {

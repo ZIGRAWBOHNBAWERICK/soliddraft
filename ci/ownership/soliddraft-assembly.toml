@@ -24,6 +24,7 @@ paths = [
   "crates/soliddraft-assembly/src/step/",
   "crates/soliddraft-assembly/src/bom.rs",
   "crates/soliddraft-assembly/src/mass.rs",
+  "crates/soliddraft-assembly/src/members.rs",
   "crates/soliddraft-assembly/src/simulation.rs",
   "crates/soliddraft-assembly/src/timeline.rs",
   "crates/soliddraft-assembly/src/timeline/"

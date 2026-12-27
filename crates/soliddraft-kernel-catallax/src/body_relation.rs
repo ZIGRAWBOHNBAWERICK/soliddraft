@@ -61,10 +61,6 @@ fn measurement(e: &Enclosure, marked: bool) -> Measurement {
     }
 }
 
-fn motion(body: PlacedBody) -> KernelResult<Isometry> {
-    isometry(body.rotation, body.translation)
-}
-
 /// The exact motion of a placement: rotation quaternion [x, y, z, w], then translation.
 pub(super) fn isometry(rotation: [f64; 4], translation: [f64; 3]) -> KernelResult<Isometry> {
     let exact =
@@ -90,7 +86,7 @@ pub(super) fn placed_bodies(
     b: PlacedBody,
 ) -> KernelResult<(Model, [NativeBodyId; 2])> {
     let Operands { mut model, bodies, .. } = operands(k, a.body, b.body)?;
-    let motions = [motion(a)?, motion(b)?];
+    let motions = [isometry(a.rotation, a.translation)?, isometry(b.rotation, b.translation)?];
     let bodies = std::array::from_fn(|i| transformed_body(&mut model, bodies[i], &motions[i], Clone::clone));
     Ok((model, bodies))
 }
@@ -286,7 +282,11 @@ pub(super) fn relation(
     a: PlacedBody,
     b: PlacedBody,
     clearance: Option<f64>,
+    contact: f64,
 ) -> KernelResult<BodyRelation> {
+    if !(contact.is_finite() && contact >= 0.0) {
+        return Err(KernelError::InvalidInput("A contact tolerance must be a finite length of zero or more".into()));
+    }
     if clearance.is_some_and(|c| !c.is_finite() || c < 0.0) {
         return Err(KernelError::InvalidInput("A clearance must be a finite length of zero or more".into()));
     }
@@ -298,11 +298,14 @@ pub(super) fn relation(
                 overlap: Err(refused("Overlap volume", refusal.code)),
                 contact: Err(refused("Contact faces", refusal.code)),
                 gap: clearance.map(|_| Err(refused("Minimum distance", refusal.code))),
+                by_tolerance: false,
             });
         }
     };
     let sources = [a.body, b.body];
-    let motions = [motion(a)?, motion(b)?];
+    let motions = [a, b].map(|placed| isometry(placed.rotation, placed.translation));
+    let [first, second] = motions;
+    let motions = [first?, second?];
     let placed_bounds =
         bounds.map(|bounds| std::array::from_fn::<_, 2, _>(|i| bounds[i].placed(&mut model, &motions[i])));
     let [a, b] = placed_bounds.map_or_else(
@@ -395,7 +398,9 @@ pub(super) fn relation(
             (refused_overlap, gap)
         }
     };
-    Ok(BodyRelation { overlap, contact, gap })
+    // The pinned Catallax decides a contact at a tolerance of nothing. The one that takes
+    // `contact` answers whether it was needed.
+    Ok(BodyRelation { overlap, contact, gap, by_tolerance: false })
 }
 
 #[cfg(test)]
@@ -443,7 +448,7 @@ mod tests {
                 for (threshold, expected) in [(1.0, Some(false)), (0.99, None)] {
                     NATIVE_ENCLOSURE.set(Some(enclosure.clone()));
                     FACE_UPPER_FLOOR.set(floor.clone());
-                    let result = k.body_relation(first, second, Some(threshold));
+                    let result = k.body_relation(first, second, Some(threshold), 0.0);
                     FACE_UPPER_FLOOR.set(None);
                     let result = result.unwrap();
                     assert_eq!(result.overlap.unwrap().positive, Some(false));
@@ -462,7 +467,7 @@ mod tests {
         let body = contract::block(&k);
         let Operands { mut model, bodies: [a, b], .. } = operands(&k, body, body).unwrap();
         let placed = PlacedBody { body, translation: [0.0, 0.0, 11.0], rotation: [0.0, 0.0, 0.0, 1.0] };
-        let b = transformed_body(&mut model, b, &motion(placed).unwrap(), Clone::clone);
+        let b = transformed_body(&mut model, b, &isometry(placed.rotation, placed.translation).unwrap(), Clone::clone);
         let clearance = Rational::from_i64(1);
         let enclosure = Enclosure { lo: Rational::parse("0.9").unwrap(), hi: Rational::parse("1.1").unwrap() };
         for bodies in [[a, b], [b, a]] {

@@ -95,8 +95,8 @@ mod tests {
 
     fn holes(parts: usize, skipped: Vec<SkippedPart>) -> Verdict {
         of_holes(&HoleAlignmentReport {
-            kind: "hole_alignment",
-            tier: "exact_axes",
+            kind: "hole_alignment".into(),
+            tier: "exact_axes".into(),
             max_deviation_mm: 0.5,
             parts,
             holes: Vec::new(),

@@ -154,7 +154,9 @@ pub fn open_document(title: &str, filter: &str, extensions: &[&str]) -> Option<P
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (title, filter);
-        crate::web::upload(extensions, true, Purpose::Open);
+        // An assembly saved here with its parts comes back as the zip it was saved in.
+        let extensions: Vec<&str> = extensions.iter().copied().chain(["zip"]).collect();
+        crate::web::upload(&extensions, true, Purpose::Open);
         None
     }
 }

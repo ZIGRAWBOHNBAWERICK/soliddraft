@@ -9,7 +9,6 @@ pub mod hover;
 pub(crate) mod job;
 pub(crate) mod mass;
 pub mod panel;
-pub(crate) mod part_proof;
 pub(crate) mod registry;
 pub mod session;
 pub(crate) mod sheet;

@@ -817,7 +817,7 @@ fn drawn_in(shapes: &[Shape], boxes: Vec<Bounds>, share: f64, left: &mut usize) 
     let mut boxes = VecDeque::from(boxes);
     let mut open = Vec::new();
     'boxes: while let Some(mut cell) = boxes.pop_front() {
-        if *left == 0 {
+        if *left == 0 || (left.is_multiple_of(256) && crate::timeline::interrupted()) {
             boxes.push_front(cell);
             break;
         }
@@ -913,6 +913,30 @@ pub(super) fn shared(a: &Solid, b: &Solid, at: Map, level: Level) -> Option<DVec
     }
 }
 
+/// A point of either solid that is farther inside the other than `margin`, however thin its own
+/// solid is there: a foil through a block holds no ball that shows it. What is left open is only
+/// what the search could not settle.
+pub(super) fn sunk(a: &Solid, b: &Solid, margin: f64) -> Look {
+    /// How far the solid that may be thin is drawn in, as a share of the margin.
+    const THIN: f64 = 0.05;
+    let drawn = |s: &Solid, by: f64| s.placed(&Placement::IDENTITY).known_to(vec![by; s.count()]);
+    let mut open = Vec::new();
+    for (thin, thick) in [(a, b), (b, a)] {
+        let (thin, thick) = (drawn(thin, THIN * margin), drawn(thick, margin));
+        let shapes = [Shape::standing(&thin, Map::STAY), Shape::standing(&thick, Map::STAY)];
+        let mut most = STANDING;
+        match drawn_in(&shapes, everywhere(&shapes), 1.0, &mut most) {
+            Look::At(p, rest) => return Look::At(p, rest),
+            Look::Clear => {}
+            // A box too small to divide holds nothing deeper by more than its size.
+            Look::Open(rest) => {
+                open.extend(rest.into_iter().filter(|b| (b.max - b.min).max_element() > SMALL * margin))
+            }
+        }
+    }
+    if open.is_empty() { Look::Clear } else { Look::Open(open) }
+}
+
 /// How wide a ball of that volume is: none that fits in the volume is wider.
 pub(super) fn ball_of(volume: f64) -> f64 {
     (volume.max(0.0) * 6.0 / std::f64::consts::PI).cbrt() * (1.0 + 1e-12)
@@ -955,7 +979,7 @@ pub(super) fn widest(a: &Solid, b: &Solid, most: f64) -> DistanceBounds {
         }
     }
     // Where it could not tell, a little more is shown not to fit.
-    while over < none && left > 0 {
+    while over < none && left > 0 && !crate::timeline::interrupted() {
         over = (over * CLOSE * CLOSE).min(none);
         match drawn_in(&shapes, untold, over, &mut left) {
             Look::Clear => {

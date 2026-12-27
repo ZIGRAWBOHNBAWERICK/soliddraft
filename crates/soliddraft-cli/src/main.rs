@@ -151,7 +151,7 @@ asm     `soliddraft asm --help` describes the assembly commands.
 
 /// Why something was not done, in the words the window uses.
 pub(crate) fn said(why: &dyn std::fmt::Display) -> String {
-    soliddraft_app::geometry_message::for_user(&why.to_string())
+    soliddraft_app::geometry_message::for_tool(&why.to_string())
 }
 
 fn main() -> ExitCode {

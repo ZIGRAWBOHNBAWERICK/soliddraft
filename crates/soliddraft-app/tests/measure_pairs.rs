@@ -101,7 +101,7 @@ fn pair_proofs_pending_refused_and_late_do_not_lie() {
     let r = row(&doc);
     assert_eq!(r["tracked"]["state"], "stale");
     encloses(&r, 1125.0);
-    assert!(r["tracked"]["reason"].as_str().unwrap().contains("measure.bounds-incomplete"), "{r}");
+    assert!(r["tracked"]["reason"].as_str().unwrap().contains("could not be measured"), "{r}");
     assert_eq!(r["tracked"]["check"]["state"], "unknown");
     assert_ne!(r["tracked"]["geometry"], serde_json::json!(doc.model().geometry_hash()));
     assert_ne!(late["geometry"], serde_json::json!(doc.model().geometry_hash()), "the late reply is not current");

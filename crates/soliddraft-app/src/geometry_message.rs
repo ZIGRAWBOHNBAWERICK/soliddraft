@@ -20,6 +20,23 @@ pub fn for_user(message: &str) -> String {
     if raw { undone(message) } else { plain }
 }
 
+/// [`for_user`] for a tool's answer and the command line. A refusal that opens by naming what
+/// could not be measured keeps that opening, so whoever asked knows which of the things it
+/// named is meant, and only the reason after it is reworded.
+pub fn for_tool(message: &str) -> String {
+    // The document writes this code in front of a sentence of its own.
+    if let Some(said) = message.strip_prefix("measure.unresolved-reference: ") {
+        return for_user(said);
+    }
+    match message.split_once(": ") {
+        Some((head, why)) if head.ends_with(" could not be measured") && for_user(why) != why => match for_user(why) {
+            words if words == UNAVAILABLE => format!("{head}, so pick other faces, edges or points."),
+            words => format!("{head}. {words}"),
+        },
+        _ => for_user(message),
+    }
+}
+
 /// The line for a refusal that names neither a known reason nor what was being done.
 const UNAVAILABLE: &str = "This could not be done with this shape, so try another size or a simpler shape.";
 

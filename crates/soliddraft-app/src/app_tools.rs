@@ -1069,7 +1069,7 @@ impl AppTools<'_> {
         }
         // A tool refuses in the words the window uses.
         if out.is_error {
-            out.content = crate::geometry_message::for_user(&out.content);
+            out.content = crate::geometry_message::for_tool(&out.content);
         }
         if opening_part && !out.is_error {
             self.state.assembly.active = false;
@@ -1107,7 +1107,7 @@ impl AppTools<'_> {
     /// preview, and the drawing follows its part.
     pub(crate) fn followed(&mut self, mut out: ToolOutput, followed: Result<Option<String>, String>) -> ToolOutput {
         match followed {
-            Err(why) if !out.is_error => out = ToolOutput::error(crate::geometry_message::for_user(&why)),
+            Err(why) if !out.is_error => out = ToolOutput::error(crate::geometry_message::for_tool(&why)),
             // What the script works out from the changed size changed as well.
             Ok(Some(told)) if !out.is_error => {
                 if let Ok(Value::Object(mut answer)) = serde_json::from_str(&out.content) {

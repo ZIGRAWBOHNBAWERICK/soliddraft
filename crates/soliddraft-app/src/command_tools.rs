@@ -5397,7 +5397,7 @@ impl ToolHost for CommandTools<'_> {
                 ..ToolOutput::json(&v)
             },
             // A tool refuses in the words the window uses.
-            Err(e) => ToolOutput::error(crate::geometry_message::for_user(&e)),
+            Err(e) => ToolOutput::error(crate::geometry_message::for_tool(&e)),
         }
     }
 }
@@ -5841,7 +5841,7 @@ mod tests {
         ] {
             let m = call_checked(&mut tools, "measure", json!({ "a": a, "b": b }), &mcp);
             assert!(m.is_error, "{a} to {b} answered without a proof: {}", m.content);
-            assert!(m.content.contains("cannot be measured"), "{}", m.content);
+            assert!(m.content.contains("could not be measured") && !m.content.contains("status"), "{}", m.content);
         }
         // A feature has no proven pair quantity; it is refused before any proof.
         let m =

@@ -110,6 +110,11 @@ pub fn midpoint(doc: &Document, selection: Selection) -> Result<Value, String> {
 /// App labels follow resolved references through feature renames and reordered edges.
 pub fn values(doc: &Document) -> Value {
     let mut values = doc.model().values_summary();
+    for row in values.as_array_mut().into_iter().flatten() {
+        if let Some(reason) = row["tracked"]["reason"].as_str() {
+            row["tracked"]["reason"] = crate::geometry_message::for_tool(reason).into();
+        }
+    }
     if let Some(body) = doc.model().body() {
         let title = |s: Selection| doc.describe(s).map(|i| i.title);
         for row in doc.model().tracked() {

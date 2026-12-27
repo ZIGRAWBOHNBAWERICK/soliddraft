@@ -151,7 +151,10 @@ fn wait(app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     app.render().unwrap().save(std::env::temp_dir().join("ai-settings-failure.png")).unwrap();
-    panic!("never: {what}");
+    let chat = &app.state().state.chat;
+    let said: Vec<_> = chat.messages.iter().rev().take(4).map(|m| (m.role, m.text.as_str())).collect();
+    let focused = app.query_by_label("Command line").map(|line| (line.is_focused(), line.value()));
+    panic!("never: {what}; busy {}, last {said:?}, command line {focused:?}", chat.busy());
 }
 
 fn click(app: &mut App, label: &str) {

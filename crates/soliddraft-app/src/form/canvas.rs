@@ -68,7 +68,11 @@ pub(crate) fn run(
     }
     if response.clicked() && !moving {
         let at = response.interact_pointer_pos();
-        let arm = at.and_then(|at| handle.as_ref()?.arm_at(at));
+        let item = at.and_then(|at| seen.item_at(form, at));
+        // The first click of two brings the handle up under the pointer, so the second still
+        // means the edge.
+        let twice = response.double_clicked() && matches!(item, Some(Item::Edge(_)));
+        let arm = at.filter(|_| !twice).and_then(|at| handle.as_ref()?.arm_at(at));
         if adding {
             if let Some((edit, _)) = at.and_then(|at| loop_at(form, &seen, at)) {
                 form.edit(&edit);
@@ -79,7 +83,6 @@ pub(crate) fn run(
                 step.focus = true;
             }
         } else {
-            let item = at.and_then(|at| seen.item_at(form, at));
             let adds = modifiers.shift || modifiers.command;
             match item {
                 Some(Item::Edge(ends)) if response.double_clicked() => {

@@ -1,0 +1,6 @@
+name: Runner disk
+description: Make room on a GitHub-hosted Linux machine for a job that builds the workspace, and print disk space at its start and end
+runs:
+  using: node24
+  main: run.js
+  post: run.js

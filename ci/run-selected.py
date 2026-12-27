@@ -4,6 +4,7 @@ import argparse
 import json
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -61,6 +62,12 @@ def scenario_paths(plan, root):
     return paths
 
 
+def show_free(path, stage):
+    """Says how much room is left, so that a build's growth is seen before it fails."""
+    disk = shutil.disk_usage(path)
+    print(f'Disk space {stage}: {disk.free / 1e9:.1f} GB free of {disk.total / 1e9:.1f} GB', flush=True)
+
+
 def build_shards(plan, listing, directory, output):
     from balance import binary_partition, inventory, matcher, read_timings
     items = inventory(listing)
@@ -89,6 +96,7 @@ def build_shards(plan, listing, directory, output):
             return result.returncode
         records.append({'partition': index, 'binaries': len(binaries),
                         'tests': len(chosen), 'bytes': archive.stat().st_size})
+        show_free(folder, f'after archive {index} of {count}')
     print(json.dumps({'archive_partitions': records, 'total_bytes': sum(r['bytes'] for r in records)}), flush=True)
     with output.open('a') as stream:
         stream.write(f'count={count}\npartitions={json.dumps(list(range(1, count + 1)))}\n')
@@ -106,6 +114,7 @@ def run(args):
         if result.returncode:
             print(result.stderr, file=sys.stderr)
             return result.returncode
+        show_free(ROOT, 'after the build')
         live = json.loads(result.stdout)
         count = live['test-count']
         if type(count) is not int or count <= 0:

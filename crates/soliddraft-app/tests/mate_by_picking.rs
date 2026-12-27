@@ -139,11 +139,11 @@ impl Bench {
         self.clicks += 1;
         ribbon::click_at(&mut self.app, at);
         self.app.run_steps(6);
-        self.settle();
+        self.come_to_rest();
     }
 
     /// Waits until what the mates bury is found out and moved clear.
-    fn settle(&mut self) {
+    fn come_to_rest(&mut self) {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(120);
         while self.session().doc.reach_pending() {
             assert!(std::time::Instant::now() < until, "the parts never came to rest");

@@ -125,7 +125,32 @@ fn proven(id: &str, values: Sizes, bodies: usize, wanted: f64, within: f64) -> (
     assert!(estimated || listed.iter().all(|body| body["estimate"].is_null()), "{id} {values:?}: {report}");
     assert!(state.doc.model().script().is_some(), "{id} keeps its script");
     let step = exported(&mut state, id, values);
+    drawn_and_reopened(&state, id, values);
     (state, step)
+}
+
+/// The one size that cannot be drawn: the engine's display mesher finds the boundary lines of the
+/// inner ring crossing at its accuracy, so the part shows nothing and cannot be saved.
+const UNDRAWN: (&str, &[(&str, f64)]) = ("bearing", &[("bore", 50.0)]);
+
+/// Every body of the part is drawn, and the saved file opens again with all of them.
+fn drawn_and_reopened(state: &AppState, id: &str, values: Sizes) {
+    let saved = state.doc.model().to_bytes();
+    if (id, values) == UNDRAWN {
+        // Both fail once the engine draws it: then take the exception out.
+        let why = state.doc.display_failure();
+        assert!(why.is_some_and(|why| why.contains("boundary polylines cross")), "{id} {values:?} draws now: {why:?}");
+        assert!(saved.is_err(), "{id} {values:?} saves now");
+        return;
+    }
+    assert_eq!(state.doc.display_failure(), None, "{id} {values:?}");
+    for (_, body) in state.doc.model().live_bodies() {
+        let drawn = state.doc.meshes.get(&body).is_some_and(|mesh| !mesh.indices.is_empty());
+        assert!(drawn, "{id} {values:?}: a body is not drawn");
+    }
+    let saved = saved.unwrap_or_else(|error| panic!("{id} {values:?}: {error}"));
+    let lost = state.doc.model().open_check().problem(&saved, soliddraft_app::startup::kernel());
+    assert_eq!(lost, None, "{id} {values:?}");
 }
 
 /// A hexagon with a cone of 30 degrees on both faces: what a nut is before its hole.
@@ -490,6 +515,7 @@ fn the_largest_pulley_and_belt_save_as_step() {
         let mut state = state();
         script::build(&mut state.doc, &sized(id, &values)).unwrap_or_else(|failure| panic!("{id}: {failure}"));
         exported(&mut state, id, &values);
+        drawn_and_reopened(&state, id, &values);
     }
 }
 
@@ -508,6 +534,7 @@ fn every_standard_part_is_made_from_the_form() {
             std::thread::sleep(Duration::from_millis(5));
         }
         eprintln!("{} placed in {:.1} s", generator.id, began.elapsed().as_secs_f64());
+        drawn_and_reopened(&state, generator.id, &[]);
     }
 }
 

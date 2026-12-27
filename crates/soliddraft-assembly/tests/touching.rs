@@ -17,8 +17,10 @@ use soliddraft_model::{
     SketchPlane,
 };
 
-/// A part: outlines on the top plane, each extruded from a height.
-fn part(kernel: &Arc<dyn Kernel>, steps: &[(&dyn Fn(&mut Sketch), f64, f64)]) -> Document {
+/// An outline on the top plane, the height it starts at and how far it is extruded.
+type Step<'a> = (&'a dyn Fn(&mut Sketch), f64, f64);
+
+fn part(kernel: &Arc<dyn Kernel>, steps: &[Step]) -> Document {
     let mut doc = Document::new("Part", kernel.clone());
     for (draw, from, height) in steps {
         let mut sketch = Sketch::new();

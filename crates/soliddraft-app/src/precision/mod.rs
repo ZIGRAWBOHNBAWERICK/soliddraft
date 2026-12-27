@@ -449,7 +449,7 @@ mod tests {
         };
         let kind = CutKind::HoleSeries {
             size: "M6".into(),
-            fit: soliddraft_model::HoleFit::Normal,
+            fit: soliddraft_model::hole_wizard::HoleFit::Normal,
             last: LastHole::Tapped,
             class: None,
             depth: None,

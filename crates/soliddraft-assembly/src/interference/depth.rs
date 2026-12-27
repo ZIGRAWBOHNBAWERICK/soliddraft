@@ -924,13 +924,13 @@ pub(super) fn sunk(a: &Solid, b: &Solid, margin: f64) -> Look {
     for (thin, thick) in [(a, b), (b, a)] {
         let (thin, thick) = (drawn(thin, THIN * margin), drawn(thick, margin));
         let shapes = [Shape::standing(&thin, Map::STAY), Shape::standing(&thick, Map::STAY)];
-        let mut left = STANDING;
-        match drawn_in(&shapes, everywhere(&shapes), 1.0, &mut left) {
+        let mut most = STANDING;
+        match drawn_in(&shapes, everywhere(&shapes), 1.0, &mut most) {
             Look::At(p, rest) => return Look::At(p, rest),
             Look::Clear => {}
             // A box too small to divide holds nothing deeper by more than its size.
-            Look::Open(left) => {
-                open.extend(left.into_iter().filter(|b| (b.max - b.min).max_element() > SMALL * margin))
+            Look::Open(rest) => {
+                open.extend(rest.into_iter().filter(|b| (b.max - b.min).max_element() > SMALL * margin))
             }
         }
     }

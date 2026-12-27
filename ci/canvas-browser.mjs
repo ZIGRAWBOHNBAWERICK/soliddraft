@@ -108,6 +108,11 @@ export class CanvasBrowser {
         if (m.error) reject(new Error(`${m.error.message} ${m.error.data || ''}`)); else resolve(m.result);
       } else if (m.method) {
         this.events.push(m);
+        // The page asks before it goes while an assembly is unsaved. A check that loads the
+        // site again means to leave it.
+        if (m.method === 'Page.javascriptDialogOpening' && m.params.type === 'beforeunload') {
+          this.send('Page.handleJavaScriptDialog', { accept: true }, m.sessionId).catch(() => {});
+        }
       }
     };
     return this;

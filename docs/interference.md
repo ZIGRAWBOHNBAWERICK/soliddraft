@@ -344,7 +344,11 @@ the overlap of their boxes gives the upper bound. The pair shows as interfering 
 if the interval misses the requested accuracy. For separation, Catallax proves a positive
 gap with a pruned minimum-distance search. It searches only after proving empty overlap,
 so containment is never mistaken for a gap. A proved zero gap after an empty overlap is
-touching. A refusal leaves the pair unresolved when no proof settles whether the bodies
+touching. Before any Boolean, Catallax looks at the places where the two boundaries meet and can
+show there that the solids share nothing, so parts whose rounds no Boolean cuts are settled too.
+Where a fitted face is among those that meet, the contact holds to within that face's bound: the
+pair is `touching` with `by_tolerance` when the bound is within the contact tolerance, and stays
+unresolved otherwise. A refusal leaves the pair unresolved when no proof settles whether the bodies
 are separate. When separation is already proved, the pair stays clear and a refused
 clearance comparison is reported as undecided. Contact faces retain their source names
 in two lists because clipped patches do not necessarily pair one to one. Edge and point

@@ -2,7 +2,7 @@
 
 use catallax_app::queries;
 use catallax_measure::{Accuracy, Enclosure, distance::PreparedFace};
-use catallax_numbers::{Answer, Outcome, Rational, Real, Refusal, StrictSign};
+use catallax_numbers::{Answer, MarkLog, Outcome, Rational, Real, Refusal, StrictSign};
 use catallax_shapes::{Isometry, Pose, RVector3, Rotation, distance::Options};
 use catallax_topology::{BodyId as NativeBodyId, Model, transformed_body};
 use serde_json::json;
@@ -257,6 +257,18 @@ fn exceeds(
     answer("Clearance", within).map(|within| within.then_some(false))
 }
 
+/// Whether a contact holds only to within the bound of a fitted face that meets the other solid
+/// there. A bound past the `contact` tolerance leaves the pair open: the solids meant may be apart,
+/// or into each other, by more than counts as touching.
+fn holds_within(marks: &MarkLog, contact: f64) -> Result<bool, Refusal> {
+    let Some(mark) = marks.iter().find(|mark| mark.code == queries::CONTACT_WITHIN) else { return Ok(false) };
+    if Rational::from_f64_exact(contact).is_some_and(|contact| mark.bound <= contact) {
+        return Ok(true);
+    }
+    let bound = mark.bound.to_f64_nearest();
+    Err(Refusal::new("app.relation-construction-bound", format!("the faces that meet are known to within {bound} mm")))
+}
+
 fn zero_gap(clearance: Option<f64>) -> BodyDistance {
     BodyDistance {
         distance: measurement(&Enclosure { lo: Rational::zero(), hi: Rational::zero() }, false),
@@ -330,6 +342,10 @@ pub(super) fn relation(
     } else {
         related
     };
+    let (related, by_tolerance) = match related.and_then(|r| Ok((holds_within(&r.marks, contact)?, r))) {
+        Ok((within, answer)) => (Ok(answer), within),
+        Err(refusal) => (Err(refusal), false),
+    };
     // Solids a proved gap keeps apart share no face, so the imprint is not run.
     let apart = related.as_ref().is_ok_and(|r| matches!(r.value, queries::BodyRelation::Clear { .. }));
     let contact = if apart {
@@ -398,14 +414,15 @@ pub(super) fn relation(
             (refused_overlap, gap)
         }
     };
-    // The pinned Catallax decides a contact at a tolerance of nothing. The one that takes
-    // `contact` answers whether it was needed.
-    Ok(BodyRelation { overlap, contact, gap, by_tolerance: false })
+    // Catallax places both solids exactly as given. Two that rounding leaves a hair apart, or into
+    // each other, are told so until its relation takes `contact` as well.
+    Ok(BodyRelation { overlap, contact, gap, by_tolerance })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use catallax_numbers::{BoundKind, Mark};
     use soliddraft_kernel_api::contract;
 
     thread_local! {
@@ -434,6 +451,23 @@ mod tests {
             *gap = enclosure;
         }
         answer
+    }
+
+    #[test]
+    fn a_contact_on_a_fitted_face_counts_as_touching_only_within_the_tolerance() {
+        let known = |bound: Option<&str>, contact: f64| {
+            let mut marks = MarkLog::default();
+            if let Some(bound) = bound {
+                let bound = Rational::parse(bound).unwrap();
+                marks.push(Mark::new(queries::CONTACT_WITHIN, BoundKind::Distance, bound, "a fitted face"));
+            }
+            holds_within(&marks, contact).map_err(|refusal| refusal.code)
+        };
+        assert_eq!(known(None, 0.0), Ok(false), "every face that meets is exact");
+        assert_eq!(known(Some("0.0000001"), CONTACT_MM), Ok(true));
+        for (bound, contact) in [("0.00001", CONTACT_MM), ("0.0000001", 0.0)] {
+            assert_eq!(known(Some(bound), contact), Err("app.relation-construction-bound"), "{bound} at {contact}");
+        }
     }
 
     #[test]

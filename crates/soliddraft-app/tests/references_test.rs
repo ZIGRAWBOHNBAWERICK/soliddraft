@@ -184,11 +184,15 @@ fn drawing_opens_pinned_rebuilds_repairs_and_lists_locations() {
         assert!(s.doc.last_update.is_none(), "no rebuild by itself");
         assert_eq!(s.marker().map(|m| m.0), Some("Newer version available".to_owned()));
     }
-    // The part is still open in its tab, and the drawing is called after it.
-    let title = session(&harness).doc.drawing.meta.title.clone();
-    assert_eq!(title, harness.state().state.doc.name);
-    let banner = format!("{title} has changed. The drawing shows it as it was.");
-    harness.get_by_role_and_label(egui::accesskit::Role::Label, &banner);
+    let banner = "bracket has changed. The drawing shows it as it was.";
+    let said = soliddraft_app::behind::notice(&harness.state().state, soliddraft_app::behind::Shown::Drawing);
+    assert_eq!(said.map(|notice| notice.text()).as_deref(), Some(banner));
+    assert!(
+        harness.query_by_role_and_label(egui::accesskit::Role::Label, banner).is_some(),
+        "the banner is not on screen; sheet shown: {}, part tree shown: {}",
+        harness.query_by_label("Sheet properties").is_some(),
+        harness.query_by_label("Origin, planes and axes").is_some(),
+    );
     harness.get_by_role_and_label(egui::accesskit::Role::Button, "Update");
     save(&mut harness, "r01-newer-version");
     drawing(&mut harness, DrawingAction::Select(Some(DrawingSel::Model)));

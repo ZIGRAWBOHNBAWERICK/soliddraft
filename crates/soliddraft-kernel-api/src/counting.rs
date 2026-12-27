@@ -704,8 +704,12 @@ impl Kernel for Counting {
         self.inner.pieces(body)
     }
 
-    fn piece_spans(&self, body: BodyId, direction: Vec3) -> KernelResult<Vec<(f64, f64)>> {
-        self.inner.piece_spans(body, direction)
+    fn piece_ends(&self, body: BodyId, direction: Vec3) -> KernelResult<Vec<[Vec3; 2]>> {
+        self.inner.piece_ends(body, direction)
+    }
+
+    fn pieces_holding(&self, body: BodyId, inner: BodyId) -> KernelResult<Vec<Option<usize>>> {
+        self.inner.pieces_holding(body, inner)
     }
 
     fn measured_topology(&self, body: BodyId) -> KernelResult<Topology> {

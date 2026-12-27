@@ -64,7 +64,7 @@ pub use request::{
 };
 
 /// The pinned Catallax application entry revision.
-pub const CATALLAX_REVISION: &str = "b053f9b276281c8ad33c3cf114ce7f2637d93325";
+pub const CATALLAX_REVISION: &str = "f03ebacdcf5f06be1e5690bae2bb9d8a7eefa31b";
 
 /// An in-process Catallax backend. There is no global kernel state or kernel thread.
 #[derive(Default)]
@@ -2463,8 +2463,12 @@ impl Kernel for CatallaxKernel {
         })
     }
 
-    fn piece_spans(&self, body: BodyId, direction: Vec3) -> KernelResult<Vec<(f64, f64)>> {
-        self.observe("piece_spans", || pieces::spans(self, body, direction))
+    fn piece_ends(&self, body: BodyId, direction: Vec3) -> KernelResult<Vec<[Vec3; 2]>> {
+        self.observe("piece_ends", || pieces::ends(self, body, direction))
+    }
+
+    fn pieces_holding(&self, body: BodyId, inner: BodyId) -> KernelResult<Vec<Option<usize>>> {
+        self.observe("pieces_holding", || pieces::holding(self, body, inner))
     }
 
     fn extrude_tapered(&self, tag: &OpTag, profile: BodyId, distance: f64, angle: f64) -> KernelResult<OpResult> {

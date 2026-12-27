@@ -143,7 +143,7 @@ fn interference_clearance_and_hole_alignment_application_loops() {
 }
 
 #[test]
-fn p3_copies_report_overlap_and_touching_end_to_end() {
+fn p3_copies_report_proved_overlap_and_unresolved_tangency() {
     let dir = std::env::temp_dir().join(format!("soliddraft-p3-interference-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut state = AppState::new(soliddraft_app::startup::new_document());
@@ -180,18 +180,16 @@ fn p3_copies_report_overlap_and_touching_end_to_end() {
     let assembly = &mut state.assembly.session.as_mut().unwrap().doc;
     let second = assembly.assembly().components.last().unwrap().id;
     let path = soliddraft_assembly::OccurrencePath::root().child(soliddraft_assembly::Step::component(second));
-    // The same pair end to end: two flat sides meet, and the rounds beside them stay clear.
-    let end_to_end = soliddraft_assembly::Placement::translation(glam::DVec3::new(40.0, 0.0, 0.0));
-    assembly.move_to(&[(path, end_to_end)]).unwrap();
+    // The same pair touching end to end: the Boolean refuses the fillets' torus pairs and
+    // nothing settles the pair, which must stay open and never read as clear.
+    let tangent = soliddraft_assembly::Placement::translation(glam::DVec3::new(40.0, 0.0, 0.0));
+    assembly.move_to(&[(path, tangent)]).unwrap();
     let (error, result) = call(&mut state, "assembly_check_interference", json!({}));
     assert!(!error, "{result}");
     assert_eq!(result["report"]["clear"], 0, "{result}");
     let pair = &result["report"]["results"][0];
-    assert_eq!(pair["outcome"], "touching", "{pair}");
-    assert_eq!(pair["overlap_mm3"]["hi"], 0.0, "{pair}");
-    assert_eq!(pair["contact_faces"]["a"].as_array().unwrap().len(), 1, "{pair}");
-    assert_eq!(pair["contact_faces"]["b"].as_array().unwrap().len(), 1, "{pair}");
-    assert!(pair["exact_refused"].is_null(), "{pair}");
+    assert_eq!(pair["outcome"], "touching_or_undecided", "{pair}");
+    assert!(pair["exact_refused"].as_array().unwrap().iter().any(|r| r["query"] == "Overlap volume"), "{pair}");
     drop(state);
     std::fs::remove_dir_all(dir).unwrap();
 }

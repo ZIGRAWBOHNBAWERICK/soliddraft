@@ -44,8 +44,8 @@ impl SolidDraftApp {
         let letters = typing && free && crate::form_keys::untyped(ctx);
         let letter = |key: Key, modifiers: egui::Modifiers| {
             letters
-                && ('A'..='Z').contains(&key.name().chars().next().unwrap_or(' '))
                 && key.name().len() == 1
+                && key.name().starts_with(|c: char| c.is_ascii_uppercase())
                 && !modifiers.command
                 && !modifiers.ctrl
                 && !modifiers.alt

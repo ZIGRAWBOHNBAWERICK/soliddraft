@@ -159,10 +159,10 @@ fn placed(state: &AppState) -> BTreeMap<String, (soliddraft_document::DocKind, [
         if table.flags(row).has(soliddraft_assembly::Flags::REMOVED) || kind == soliddraft_document::DocKind::Assembly {
             continue;
         }
-        let mut names = vec![doc.label(row)];
+        let mut names = vec![doc.tree_label(row)];
         let mut at = row;
         while let Some(up) = table.parent(at).filter(|up| *up != soliddraft_assembly::OccurrenceIndex::ROOT) {
-            names.push(doc.label(up));
+            names.push(doc.tree_label(up));
             at = up;
         }
         names.reverse();
@@ -182,7 +182,7 @@ fn path_of(state: &AppState, name: &str) -> String {
     let table = doc.table();
     let mut rows = table.subtree(soliddraft_assembly::OccurrenceIndex::ROOT).into_iter().skip(1);
     let leaf = |r: &soliddraft_assembly::OccurrenceIndex| {
-        !table.flags(*r).has(soliddraft_assembly::Flags::ASSEMBLY) && doc.label(*r) == name
+        !table.flags(*r).has(soliddraft_assembly::Flags::ASSEMBLY) && doc.tree_label(*r) == name
     };
     table.path(rows.find(leaf).unwrap_or_else(|| panic!("no {name}"))).to_string()
 }

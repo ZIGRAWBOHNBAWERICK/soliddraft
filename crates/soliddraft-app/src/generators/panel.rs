@@ -1,5 +1,6 @@
 //! The form that places a standard part: which one, and its sizes.
 
+use crate::windows::Place;
 use egui::{Button, ComboBox, RichText, Ui};
 
 use super::sizes::Size;
@@ -86,14 +87,10 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut AppState) {
     }
     let busy = job::busy(state);
     let into = Into::now(state);
+    let view = state.active_viewport().rect;
     let panel = &mut state.generators.panel;
     let (mut open, mut asked, mut picked, mut screws) = (true, false, panel.generator, false);
-    let form = egui::Window::new("Standard part")
-        .collapsible(false)
-        .resizable(false)
-        .pivot(egui::Align2::CENTER_CENTER)
-        .default_pos(ctx.content_rect().center())
-        .open(&mut open);
+    let form = egui::Window::new("Standard part").collapsible(false).resizable(false).beside(ctx, view).open(&mut open);
     form.show(ctx, |ui| {
         // Tall enough for every generator: a list that scrolls hides its last ones.
         let shown = ComboBox::from_id_salt("standard_part").width(220.0).height(400.0);

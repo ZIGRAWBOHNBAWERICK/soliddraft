@@ -406,7 +406,8 @@ fn plan_diameter(
 }
 
 /// Places the planned dimensions: linear ones stacked outside their view, shorter spans
-/// nearer the outline; diameters on a diagonal leader away from the view's centre, with
+/// nearer the outline; diameters on a diagonal leader away from the view's centre, out past
+/// the outline so a value never reads as that of whatever it would stand beside, with
 /// concentric circles taking different diagonals.
 fn place(drawing: &mut Drawing, sheet: usize, index: &PartIndex, plans: Vec<Plan>) {
     let mut stacks: BTreeMap<(ViewId, u8, i8), Vec<usize>> = BTreeMap::new();
@@ -445,8 +446,15 @@ fn place(drawing: &mut Drawing, sheet: usize, index: &PartIndex, plans: Vec<Plan
         let order = [outward, (outward.0, -outward.1), (-outward.0, outward.1), (-outward.0, -outward.1)];
         let dir = order.into_iter().find(|d| !taken.contains(d)).unwrap_or(outward);
         taken.push(dir);
-        let reach = p.radius + 8.0;
         let s = std::f64::consts::FRAC_1_SQRT_2;
+        let outline = drawing.view(p.view).map(|v| v.geometry.bbox);
+        // How far along the diagonal the outline is, on whichever side is met first.
+        let out = outline.map_or(0.0, |[x0, y0, x1, y1]| {
+            let across = if dir.0 > 0.0 { x1 - p.centre.u } else { p.centre.u - x0 };
+            let up = if dir.1 > 0.0 { y1 - p.centre.v } else { p.centre.v - y0 };
+            across.min(up) / s
+        });
+        let reach = (p.radius + 8.0).max(out + 6.0);
         placement[i] = Point2::new(
             crate::part::round(p.centre.u + dir.0 * reach * s),
             crate::part::round(p.centre.v + dir.1 * reach * s),

@@ -7,6 +7,7 @@ use crate::commands;
 use crate::panels::Side;
 use crate::state::{AppState, EditorParams, NoteKind};
 use crate::theme;
+use crate::windows::Place;
 use egui::Key;
 
 use super::workspace::SolidDraftApp;
@@ -165,21 +166,28 @@ impl SolidDraftApp {
         if st.show_shortcuts {
             let shortcuts = st.shortcuts.clone();
             let mut open = true;
-            egui::Window::new("Keyboard shortcuts").collapsible(false).resizable(false).open(&mut open).show(
-                ctx,
-                |ui| {
+            egui::Window::new("Keyboard shortcuts")
+                .collapsible(false)
+                .resizable(false)
+                .in_middle(ctx)
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    // As tall as the list wants, and no taller than the room under the title.
+                    let room = crate::windows::below_menu(ui.ctx()).height() - 60.0;
                     egui::ScrollArea::vertical()
-                        .min_scrolled_height(600.0)
-                        .max_height(640.0)
+                        .min_scrolled_height(room.min(600.0))
+                        .max_height(room.min(640.0))
                         .show(ui, |ui| shortcuts_grid(ui, &shortcuts, st));
-                },
-            );
+                });
             st.show_shortcuts = open;
         }
         if st.show_about {
-            egui::Window::new("About SolidDraft").collapsible(false).resizable(false).open(&mut st.show_about).show(
-                ctx,
-                |ui| {
+            egui::Window::new("About SolidDraft")
+                .collapsible(false)
+                .resizable(false)
+                .in_middle(ctx)
+                .open(&mut st.show_about)
+                .show(ctx, |ui| {
                     ui.label(egui::RichText::new("SolidDraft").family(theme::semibold()).size(16.0));
                     ui.label("A parametric CAD application written in Rust.");
                     ui.label(
@@ -190,8 +198,7 @@ impl SolidDraftApp {
                         ))
                         .color(theme::muted()),
                     );
-                },
-            );
+                });
         }
         crate::drawing::reference::window(ctx, &mut self.state);
         crate::locations::window(ctx, &mut self.state);

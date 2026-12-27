@@ -1,6 +1,7 @@
 //! The Draft check window: the faces of the part coloured by whether they lean enough from the
 //! pull, and a list of those that do not. It asks the same question as the `draft_check` tool.
 
+use crate::windows::Place;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -124,9 +125,8 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
     let own = state.doc.model().parting().map(|(_, parting)| parting.draft_deg);
     let mut open = true;
     let mut picked = None;
-    // It opens over the view, clear of the ribbon and the tree.
-    let corner = state.viewport.rect.left_top() + egui::vec2(12.0, 12.0);
-    egui::Window::new("Draft check").open(&mut open).default_pos(corner).default_width(360.0).show(ctx, |ui| {
+    let view = state.viewport.rect;
+    egui::Window::new("Draft check").open(&mut open).beside(ctx, view).default_width(360.0).show(ctx, |ui| {
         let Some(own) = own else {
             ui.label("Add a parting plane first. It says which way the mould opens.");
             return;

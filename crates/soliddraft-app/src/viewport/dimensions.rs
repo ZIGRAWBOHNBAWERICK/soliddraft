@@ -1,12 +1,11 @@
 //! The dimensions that build the selected body, drawn where they act, the way CAD
 //! applications show a feature's dimensions on selection: every dimension of the
 //! sketches the body's features consume, on their planes, and each feature's own values
-//! (depth, angle, radius, count and so on) at the feature. Double-clicking one edits it:
-//! a sketch dimension in its sketch's value editor, an extrude's sizes and depth in a
-//! field right there, and other feature values in the feature's editor.
+//! (depth, angle, radius, count and so on) at the feature. Double-clicking one types over it
+//! in a field right there ([`crate::dimension_edit`]).
 
 use super::camera::Camera;
-use crate::dimension_edit::{DimensionAction, DimensionEdit, FeatureField};
+use crate::dimension_edit::{DimensionAction, DimensionEdit, FeatureField, Typed};
 use crate::document::{
     DisplayMesh, Document, EndKind, Feature, FeatureId, FeatureKind, FeatureStatus, ProfileKind, Selection, fmt_mm,
 };
@@ -25,10 +24,9 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 /// What double-clicking a shown dimension edits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DimensionTarget {
-    /// A dimension of a sketch, edited in the sketch.
+    /// A dimension of a sketch; a measured one says it is, and is changed by none.
     Sketch { sketch: FeatureId, constraint: ConstraintId },
-    /// A value of a feature, edited in the feature's editor unless the shown dimension
-    /// names its [`FeatureField`], which types it in place.
+    /// A value of a feature. One the parameter table does not hold opens its editor.
     Feature(FeatureId),
 }
 
@@ -56,16 +54,8 @@ pub struct ShownDimension {
 impl ShownDimension {
     /// What a double-click on the value does.
     pub fn edit_action(&self) -> AppAction {
-        match (self.target, self.field) {
-            (DimensionTarget::Feature(feature), Some(field)) => {
-                AppAction::Dimension(DimensionAction::Open { feature, field })
-            }
-            (target, _) => AppAction::EditDimension(target),
-        }
-    }
-
-    pub fn is_field(&self, feature: FeatureId, field: FeatureField) -> bool {
-        self.target == DimensionTarget::Feature(feature) && self.field == Some(field)
+        let inputs = crate::dimension_edit::inputs(self.key, self.field);
+        AppAction::Dimension(DimensionAction::Open { key: self.key, inputs, otherwise: self.target })
     }
 
     /// Names the painted value for assistive tools and automation.
@@ -488,9 +478,9 @@ fn paint_depth(
     Some((Rect::from_center_size(at, size + vec2(12.0, 6.0)), witness, world))
 }
 
-/// The field where a value is typed, over its dimension in the viewport. It stays inside
-/// `view`, on a short leader when that moves it off the dimension, and a refused value
-/// says why right under it. Enter submits; Escape or a click elsewhere gives up.
+/// The fields where a dimension's values are typed, over it in the viewport. They stay inside
+/// `view`, on a short leader when that moves them off the dimension, and a refused value
+/// says why right under them. Enter submits; Escape or a click elsewhere gives up.
 pub fn value_editor(
     ui: &egui::Ui,
     painter: &egui::Painter,
@@ -499,9 +489,11 @@ pub fn value_editor(
     edit: &mut DimensionEdit,
     actions: &mut Vec<AppAction>,
 ) {
-    /// About the field's size, to centre it on the dimension.
+    /// About one field's size, to centre it on the dimension.
     const SIZE: egui::Vec2 = vec2(110.0, 30.0);
-    let mut submitted = false;
+    let mut submitted = None;
+    let (mut left, mut held) = (false, false);
+    let (count, focus) = (edit.values.len(), edit.focus.take());
     let area = egui::Area::new(egui::Id::new("dimension_value"))
         .order(egui::Order::Foreground)
         .fixed_pos(at.center() - SIZE / 2.0)
@@ -514,31 +506,42 @@ pub fn value_editor(
                 .shadow(ui.style().visuals.popup_shadow)
                 .inner_margin(egui::Margin::symmetric(8, 5))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let field = egui::TextEdit::singleline(&mut edit.text)
-                            .id(egui::Id::new("dimension_value_text"))
-                            .desired_width(60.0)
-                            .font(theme::font_medium(12.5))
-                            .show(ui);
-                        let resp = field.response.response;
-                        let name = format!("{} dimension value", edit.field.label());
-                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, name.clone()));
-                        if edit.focus {
-                            edit.focus = false;
-                            resp.request_focus();
-                            let mut state = field.state;
-                            let all = egui::text::CCursorRange::select_all(&field.galley);
-                            state.cursor.set_char_range(Some(all));
-                            state.store(ui.ctx(), resp.id);
-                        }
-                        ui.label(egui::RichText::new("mm").size(11.0).italics().color(theme::muted()));
-                        if resp.lost_focus() {
-                            submitted = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                            if !submitted {
-                                actions.push(AppAction::Dimension(DimensionAction::Cancel));
+                    for (i, value) in edit.values.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            let Typed { label, unit, text, .. } = value;
+                            // Two values at one dimension are told apart by their names.
+                            if count > 1 {
+                                ui.label(egui::RichText::new(label.as_str()).size(11.0).color(theme::muted()));
                             }
-                        }
-                    });
+                            let field = egui::TextEdit::singleline(text)
+                                .id(egui::Id::new(("dimension_value_text", i)))
+                                .desired_width(60.0)
+                                .font(theme::font_medium(12.5))
+                                .show(ui);
+                            let resp = field.response.response;
+                            let name = format!("{label} dimension value");
+                            resp.widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, name.clone())
+                            });
+                            if focus == Some(i) {
+                                resp.request_focus();
+                                let mut state = field.state;
+                                let all = egui::text::CCursorRange::select_all(&field.galley);
+                                state.cursor.set_char_range(Some(all));
+                                state.store(ui.ctx(), resp.id);
+                            }
+                            let unit = if unit == "deg" { "°" } else { unit.as_str() };
+                            ui.label(egui::RichText::new(unit).size(11.0).italics().color(theme::muted()));
+                            held |= resp.has_focus() || resp.gained_focus();
+                            if resp.lost_focus() {
+                                if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                    submitted = Some(i);
+                                } else {
+                                    left = true;
+                                }
+                            }
+                        });
+                    }
                     if let Some(error) = &edit.error {
                         ui.add(
                             egui::Label::new(egui::RichText::new(error).size(11.0).color(theme::error()))
@@ -547,15 +550,10 @@ pub fn value_editor(
                     }
                 });
         });
-    if submitted {
-        match edit.typed() {
-            Ok(Some(value)) => actions.push(AppAction::Dimension(DimensionAction::Commit(value))),
-            Ok(None) => actions.push(AppAction::Dimension(DimensionAction::Cancel)),
-            Err(message) => {
-                edit.error = Some(message);
-                edit.focus = true;
-            }
-        }
+    if let Some(i) = submitted {
+        actions.push(AppAction::Dimension(DimensionAction::Commit(i)));
+    } else if left && !held && focus.is_none() {
+        actions.push(AppAction::Dimension(DimensionAction::Cancel));
     }
     if !area.response.rect.contains(at.center()) {
         let end = area.response.rect.clamp(at.center());

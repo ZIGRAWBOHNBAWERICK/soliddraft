@@ -399,6 +399,12 @@ and revision need no recovery and are deleted. Damaged copies are reported once 
 its copy stays protected until it is saved. Offers left undecided stay for the next
 start.
 
+New and Open keep a changed part in its own tab rather than replace it. Copies are kept of
+the part in front and of the open drawing, so a part waiting in its tab has none until it is
+in front again. Unsaved work is not dropped without a question: Save, Discard or Cancel is
+asked before a tab closes, before another drawing or assembly takes the place of an unsaved
+one, however it arrives, and before quitting, once for each document with changes.
+
 The settings file holds the policy under `documents`:
 
 ```json
@@ -418,7 +424,8 @@ running autosave follows a change at once.
 
 The browser build keeps no backups: its files are downloads. Its autosave keeps the same
 recovery copies in the browser's own storage (`docs/web.md`), and closing the tab with
-unsaved work keeps them for the next visit.
+unsaved work keeps them for the next visit. The browser asks before the page is left while
+an assembly, or a part waiting in its tab, has changes no copy holds.
 
 ## Start page
 
@@ -464,8 +471,8 @@ and JSON reports still go to stdout.
   once (`crates/soliddraft-app/src/drawing/reference.rs`), in the
   order above, and the answer is kept until something it was made from changes: the open
   part and its revision, either file's path, the stored reference or File locations.
-  When the part is a file and the part tab holds nothing unsaved, the part opens in the
-  part tab too. That is first contact: the drawing keeps its views and marks the newer
+  When the part is a file, it opens in a part tab too, its own when the tab in front holds
+  other work; a part already open comes forward as it is. That is first contact: the drawing keeps its views and marks the newer
   version instead of updating by itself. Edits to the open part
   from then on follow the drawing's automatic update setting, as before.
 - **Newer version available.** When the part's revision is not the pinned one, the

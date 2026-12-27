@@ -791,6 +791,7 @@ impl AssemblyDocument {
         // while every assembly above it is known at its pin, since an unknown one supplied
         // the flag. The first unknown assembly on the way is listed instead.
         let mut unread: BTreeMap<OccurrenceIndex, String> = BTreeMap::new();
+        let names = self.listed_labels();
         let mut parts = Vec::new();
         for row in rows {
             let mut chain = vec![row];
@@ -815,14 +816,14 @@ impl AssemblyDocument {
                 }
             }
             if in_scope && !self.table.flags(row).has(Flags::ASSEMBLY) {
-                parts.push(Entry { row, path: self.table.path(row), label: self.label(row) });
+                parts.push(Entry { row, path: self.table.path(row), label: names[row.0 as usize].clone() });
             }
         }
         let unread = unread
             .into_iter()
             .map(|(row, message)| SkippedPart {
                 path: self.table.path(row),
-                label: self.label(row),
+                label: names[row.0 as usize].clone(),
                 code: CheckCode::ProofUnavailable,
                 message,
                 assembly: true,

@@ -240,6 +240,32 @@ fn replace_keeps_the_mates_that_find_their_face_and_lists_the_rest() {
 /// A sub-assembly of two 10 mm cubes 20 apart, placed at x = 100: rigid and flexible, it
 /// is patterned, mirrored both ways and replaced.
 #[test]
+fn parts_that_read_alike_are_told_apart_outside_the_tree() {
+    let dir = folder("listed");
+    let cube = dir.join("cube.dwprt");
+    block(&cube, 10.0, 10.0, 10.0);
+    let pair_file = dir.join("pair.dwasm");
+    let mut pair = assembly(&pair_file);
+    let inside = pair.insert(reference(&pair_file, &cube), Placement::IDENTITY).unwrap();
+    pair.finish_loading();
+    pair.save(None).unwrap();
+
+    let root = dir.join("rig.dwasm");
+    let mut doc = assembly(&root);
+    let one = doc.insert(reference(&root, &pair_file), Placement::IDENTITY).unwrap();
+    let two = doc.insert(reference(&root, &pair_file), at(40.0, 0.0, 0.0)).unwrap();
+    doc.finish_loading();
+    let cubes: Vec<OccurrencePath> = [one, two].map(|s| format!("{s}/{inside}").parse().unwrap()).into();
+    let rows = cubes.iter().map(|path| doc.table().find(path).unwrap()).collect::<Vec<_>>();
+    assert_eq!(rows.iter().map(|row| doc.tree_label(*row)).collect::<Vec<_>>(), ["cube<1>", "cube<1>"]);
+    assert_eq!(doc.listed_names(&cubes), ["pair<1> / cube<1>", "pair<2> / cube<1>"]);
+    assert_eq!(doc.listed_label(rows[1]), "pair<2> / cube<1>");
+    // The assembly's own components keep their names, and a path that names nothing is written out.
+    let gone: OccurrencePath = format!("{one}/999").parse().unwrap();
+    assert_eq!(doc.listed_names([&path(one), &gone]), ["pair<1>".to_owned(), gone.to_string()]);
+}
+
+#[test]
 fn the_operations_work_on_rigid_and_flexible_subassemblies() {
     let dir = folder("subassembly");
     let (cube, post, ground) = (dir.join("cube.dwprt"), dir.join("post.dwprt"), dir.join("ground.dwprt"));
@@ -1149,7 +1175,7 @@ fn collision_choices_follow_patterns_and_replacements() {
 }
 
 fn labels(doc: &AssemblyDocument) -> Vec<String> {
-    doc.table().children(OccurrenceIndex::ROOT).map(|row| doc.label(row)).collect()
+    doc.table().children(OccurrenceIndex::ROOT).map(|row| doc.tree_label(row)).collect()
 }
 
 /// Names follow the files: copies count for each part and keep their numbers, the assembly
@@ -1173,7 +1199,7 @@ fn names_follow_the_files_and_copies_count_for_each_part() {
     let mut doc = AssemblyDocument::new_with("Assembly1", options());
     assert_eq!(doc.name(), "Assembly1");
     doc.save(Some(&root)).unwrap();
-    assert_eq!((doc.name(), doc.label(OccurrenceIndex::ROOT)), ("bench", "bench".to_owned()));
+    assert_eq!((doc.name(), doc.tree_label(OccurrenceIndex::ROOT)), ("bench", "bench".to_owned()));
 
     let first = doc.insert(reference(&root, &block_file), Placement::IDENTITY).unwrap();
     let a = doc.insert(reference(&root, &pin), at(0.0, 0.0, 30.0)).unwrap();

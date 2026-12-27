@@ -10,6 +10,7 @@ use crate::icons::{self, Icon};
 use crate::state::{AppAction, AppState, NoteKind};
 use crate::theme;
 use crate::viewport::ViewportState;
+use crate::windows::Place;
 use egui::{Align2, Color32, CornerRadius, Rect, RectAlign, Sense, Stroke, StrokeKind, pos2, vec2};
 use egui_dock::DockState;
 use soliddraft_document::DocumentId;
@@ -160,6 +161,54 @@ impl OpenParts {
         out
     }
 
+    /// Puts `doc` in front of the part tabs without closing anything. It takes the place of the
+    /// blank part the window starts with, or of an unchanged copy of its own file, which it
+    /// reloads; else it takes a tab of its own, so no work is lost and no document inherits
+    /// another's view.
+    pub fn arrive(&mut self, state: &mut AppState, doc: Document) {
+        // An open sketch or editor ends first, however the part arrives, and puts back the
+        // rollback it set for its view. No caller does it.
+        state.end_document_views();
+        let replaces_blank = self.retire_blank(&state.doc) || untouched(&state.doc);
+        let reloads = !state.doc.dirty && state.doc.path.is_some() && state.doc.path == doc.path;
+        if reloads {
+            state.doc = doc;
+        } else if replaces_blank {
+            state.viewport = fresh_view(state);
+            state.doc = doc;
+        } else {
+            self.park_active(state, doc);
+        }
+    }
+
+    /// Brings a tab that holds the file at `path` unchanged to the front, so opening it
+    /// again reads it there. A tab with unsaved changes stays as it is, the file beside it.
+    pub fn bring_file_forward(&mut self, path: &std::path::Path, state: &mut AppState) {
+        let holds = |doc: &Document| !doc.dirty && doc.path.as_deref() == Some(path);
+        if !holds(&state.doc)
+            && let Some(id) = self.before.iter().chain(&self.after).find(|p| holds(&p.doc)).map(|p| p.doc.instance())
+        {
+            self.bring_forward(id, state);
+        }
+    }
+
+    /// A new part for New part: the blank one the window starts with while nothing was done
+    /// with it, else a blank one in a tab of its own.
+    pub fn new_part(&mut self, state: &mut AppState, dock: &mut DockState<Tab>) {
+        state.end_document_views();
+        if self.blank == Some(state.doc.instance()) && untouched(&state.doc) {
+            self.blank = None;
+            state.viewport = fresh_view(state);
+            state.doc = crate::startup::new_document();
+            crate::drawing::show_part_tab(dock);
+            state.drawing.active = false;
+            state.assembly.active = false;
+            state.note("New part", NoteKind::Info);
+        } else {
+            self.open_new_part(state, dock);
+        }
+    }
+
     /// Parks the currently active part and activates a fresh blank part in a new tab.
     pub fn open_new_part(&mut self, state: &mut AppState, dock: &mut DockState<Tab>) {
         // A blank part with no tab is the new part.
@@ -196,6 +245,9 @@ impl OpenParts {
     /// Tells the documents that show these parts which are open beside the active one.
     fn tell(&self, state: &mut AppState) {
         state.parked = self.before.iter().chain(&self.after).map(|p| p.open.clone()).collect();
+        // The browser keeps no recovery copy of a waiting part, so leaving the page asks.
+        #[cfg(target_arch = "wasm32")]
+        crate::web::keep_for_waiting_parts(self.before.iter().chain(&self.after).any(|p| p.doc.dirty));
     }
 
     /// Parks the active part and its view, and makes `new_doc` the active part in a new
@@ -203,22 +255,15 @@ impl OpenParts {
     /// rollback it set for its view, so the parked part keeps the rollback the user left.
     pub fn park_active(&mut self, state: &mut AppState, new_doc: Document) {
         state.end_document_views();
-        let mut new_viewport = ViewportState::default();
-        new_viewport.appearance = state.appearance.clone();
-        new_viewport.preset = state.viewport.preset;
-        new_viewport.references = state.viewport.references;
-        new_viewport.grid_style = state.viewport.grid_style;
-        new_viewport.scene = state.viewport.scene;
-        new_viewport.display = state.viewport.display;
-        new_viewport.camera.fit_framed(None);
-
+        let new_viewport = fresh_view(state);
         self.before.push(Self::take_active(state, new_doc, new_viewport));
         self.before.append(&mut self.after);
         self.tell(state);
     }
 
     /// Makes the parked part `id` the active one, whatever the window shows: one open copy by its
-    /// instance, or the copy of that document changed last.
+    /// instance, or the parked copy of that document changed last. A caller that asks for a
+    /// document the tab in front may already hold looks there first.
     pub fn bring_forward(&mut self, id: DocumentId, state: &mut AppState) {
         let named = |p: &&ParkedPart| p.open.instance == id || p.open.document.id == id;
         let parked = self.before.iter().chain(&self.after).filter(named);
@@ -269,7 +314,12 @@ impl OpenParts {
     /// Closes the part tab at `index`. Returns true if no other open document remains
     /// (caller should open the Start page).
     pub fn close(&mut self, index: usize, state: &mut AppState, dock: &mut DockState<Tab>) -> bool {
+        let in_front = index == self.before.len();
         let last = self.close_tab(index, state, dock);
+        // A blank part left standing in does not take over the view of the one that was closed.
+        if in_front && self.blank == Some(state.doc.instance()) {
+            state.viewport = fresh_view(state);
+        }
         self.tell(state);
         last
     }
@@ -289,8 +339,7 @@ impl OpenParts {
         }
         // Closing the currently active part tab.
         if let Some(next) = (!self.after.is_empty()).then(|| self.after.remove(0)) {
-            state.editor = None;
-            state.sketch = None;
+            state.end_document_views();
             state.doc = next.doc;
             state.viewport = next.viewport;
             state.viewport.appearance = state.appearance.clone();
@@ -298,15 +347,18 @@ impl OpenParts {
             return false;
         }
         if let Some(prev) = self.before.pop() {
-            state.editor = None;
-            state.sketch = None;
+            state.end_document_views();
             state.doc = prev.doc;
             state.viewport = prev.viewport;
             state.viewport.appearance = state.appearance.clone();
             state.display_unit = prev.unit;
             return false;
         }
-        // Last part tab closed: switch to Assembly or Drawing if open, else Start page.
+        // Last part tab closed: what it held goes, and a blank part stands in for it. Switch to
+        // Assembly or Drawing if open, else Start page.
+        state.end_document_views();
+        state.doc = crate::startup::new_document();
+        self.blank = Some(state.doc.instance());
         if state.assembly.session.is_some() {
             crate::assembly::show_tab(dock);
             state.assembly.active = true;
@@ -319,6 +371,20 @@ impl OpenParts {
         }
         true
     }
+}
+
+/// The view a document that was not shown before starts with: the window's choices of how
+/// things are drawn, and a camera of its own.
+fn fresh_view(state: &AppState) -> ViewportState {
+    let mut view = ViewportState::default();
+    view.appearance = state.appearance.clone();
+    view.preset = state.viewport.preset;
+    view.references = state.viewport.references;
+    view.grid_style = state.viewport.grid_style;
+    view.scene = state.viewport.scene;
+    view.display = state.viewport.display;
+    view.camera.fit_framed(None);
+    view
 }
 
 /// True for a part nothing was ever done with.
@@ -456,7 +522,7 @@ pub struct Closing {
 pub enum After {
     Nothing,
     Run(Box<AppAction>),
-    /// The assembly that is being opened in its place.
+    /// The assembly or drawing that is waiting to take its place.
     Open,
 }
 
@@ -507,6 +573,21 @@ pub(crate) fn ask_before_closing(state: &mut AppState, target: CloseTarget, afte
     }
 }
 
+/// Asks about the first open document that quitting would lose changes of, an open form's work
+/// included. The answer quits again, which asks about the next. Returns true while it asks.
+pub(crate) fn ask_before_quitting(state: &mut AppState, open_parts: &OpenParts) -> bool {
+    let parts = (0..open_parts.total()).filter_map(|index| open_parts.part(index, &state.doc));
+    let mut targets: Vec<CloseTarget> = parts.map(|part| CloseTarget::Part(part.instance())).collect();
+    targets.extend([CloseTarget::Assembly, CloseTarget::Drawing]);
+    let first = targets.into_iter().find_map(|target| Some((target, unsaved(state, open_parts, target)?)));
+    let Some((target, title)) = first else { return false };
+    let after = After::Run(Box::new(AppAction::Quit));
+    if state.closing.as_ref().is_none_or(|c| (c.target, &c.after) != (target, &after)) {
+        state.closing = Some(Closing { target, title, saving: false, after });
+    }
+    true
+}
+
 /// Closes a document tab, or asks first when it holds unsaved changes.
 fn request_close(target: CloseTarget, state: &mut AppState, dock: &mut DockState<Tab>, open_parts: &mut OpenParts) {
     match unsaved(state, open_parts, target) {
@@ -553,7 +634,10 @@ fn close_for(closing: Closing, state: &mut AppState, dock: &mut DockState<Tab>, 
 
 /// Leaves the document open, and what waited for it undone.
 fn keep_open(state: &mut AppState) {
-    if state.closing.take().is_some_and(|closing| closing.after == After::Open) {
+    let Some(closing) = state.closing.take().filter(|closing| closing.after == After::Open) else { return };
+    if closing.target == CloseTarget::Drawing {
+        state.drawing.waiting = None;
+    } else {
         state.assembly.opening = None;
         state.assembly.opened_note = None;
     }
@@ -1089,8 +1173,6 @@ fn document_tabs(ui: &mut egui::Ui, state: &mut AppState, dock: &mut DockState<T
             }
             ui.separator();
             if ui.button("Open existing file…").clicked() {
-                // A part opened from here takes a new tab; the active part stays open.
-                state.open_in_new_tab = true;
                 if let Some(cmd) = commands::get("open") {
                     state.run_command(cmd);
                 }
@@ -1208,6 +1290,7 @@ pub fn dialogs(ctx: &egui::Context, state: &mut AppState) {
     if state.show_design_properties {
         let mut open = true;
         egui::Window::new("Design properties")
+            .in_middle(ctx)
             .collapsible(false)
             .resizable(false)
             .default_width(360.0)
@@ -1261,6 +1344,7 @@ pub fn dialogs(ctx: &egui::Context, state: &mut AppState) {
     if state.show_customize_bar {
         let mut open = true;
         egui::Window::new("Customize app bar")
+            .in_middle(ctx)
             .collapsible(false)
             .resizable(false)
             .default_width(360.0)

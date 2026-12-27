@@ -8,6 +8,7 @@
 //! it is reattached, deleted or kept as a note. Nothing is removed by an update.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 use soliddraft_kernel_api::{Point2, Vec3};
 
@@ -116,6 +117,7 @@ pub fn update_from_model(drawing: &mut Drawing, part: &Part) -> Result<UpdateRep
             .take(17)
             .count()
     });
+    let outlines = outlines(drawing);
     for &id in &ids {
         let view = drawing.view(id).expect("listed");
         if view.excluded_from_update {
@@ -158,6 +160,7 @@ pub fn update_from_model(drawing: &mut Drawing, part: &Part) -> Result<UpdateRep
         }
         report.projections.push((id, ctx.projected.clone()));
     }
+    keep_clear(drawing, &outlines);
     for id in ids {
         remap_parent(drawing, id, &previous, &contexts);
         follow_parent(drawing, id, &contexts);
@@ -205,6 +208,34 @@ pub fn update_from_model(drawing: &mut Drawing, part: &Part) -> Result<UpdateRep
     drawing.refused_views.clone_from(&report.dangling_views);
     drawing.accept_source(part);
     Ok(report)
+}
+
+/// Every view's outline as it is drawn now.
+pub(crate) fn outlines(drawing: &Drawing) -> BTreeMap<ViewId, [f64; 4]> {
+    drawing.sheets.iter().flat_map(|sheet| &sheet.views).map(|view| (view.id, view.geometry.bbox)).collect()
+}
+
+/// What stands off a view's outline keeps its distance from it when the outline grows or
+/// shrinks, so no dimension, note or balloon ends up inside the part it stood beside.
+pub(crate) fn keep_clear(drawing: &mut Drawing, was: &BTreeMap<ViewId, [f64; 4]>) {
+    let now = outlines(drawing);
+    for a in drawing.sheets.iter_mut().flat_map(|sheet| &mut sheet.annotations) {
+        let (Some(was), Some(now)) = (was.get(&a.view), now.get(&a.view)) else { continue };
+        a.placement = carried(a.placement, *was, *now);
+    }
+}
+
+/// Where a note at `at` stands once the outline `was` has become `now`: a side it stood beyond
+/// takes it along.
+fn carried(mut at: Point2, was: [f64; 4], now: [f64; 4]) -> Point2 {
+    for (value, low, high) in [(&mut at.u, 0, 2), (&mut at.v, 1, 3)] {
+        if *value < was[low] {
+            *value += now[low] - was[low];
+        } else if *value > was[high] {
+            *value += now[high] - was[high];
+        }
+    }
+    at
 }
 
 /// `text` with a capital at its start.
@@ -960,4 +991,18 @@ pub fn edge_near(part: &Part, at: soliddraft_kernel_api::Vec3) -> Result<EntityR
     let (id, _) =
         crate::annotate::nearest_edge(&index, at).ok_or(DrawingError::BadRequest("the part has no edges".into()))?;
     index.edge_ref(id).ok_or(DrawingError::BadRequest("edge vanished".into()))
+}
+
+#[cfg(test)]
+mod keep_clear_tests {
+    use super::*;
+
+    #[test]
+    fn a_dimension_outside_a_view_that_grows_stays_outside() {
+        let (was, now) = ([-50.0, -10.0, 50.0, 10.0], [-70.0, -10.0, 70.0, 10.0]);
+        // Right of the outline, by the same 10 mm after it grows; one inside stays put.
+        assert_eq!(carried(Point2::new(60.0, 0.0), was, now), Point2::new(80.0, 0.0));
+        assert_eq!(carried(Point2::new(-60.0, 20.0), was, now), Point2::new(-80.0, 20.0));
+        assert_eq!(carried(Point2::new(5.0, 0.0), was, now), Point2::new(5.0, 0.0));
+    }
 }

@@ -121,7 +121,7 @@ impl AssemblyDocument {
             let row = self.row(path)?;
             let inside: Vec<_> = self.table.subtree(row).into_iter().filter(is_mesh).collect();
             if inside.is_empty() {
-                notes.push(format!("{} is a part with real faces already.", self.label(row)));
+                notes.push(format!("{} is a part with real faces already.", self.listed_label(row)));
             }
             rows.extend(inside);
         }

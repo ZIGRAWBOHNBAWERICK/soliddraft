@@ -1,6 +1,7 @@
 //! Review print evidence before writing a mesh. Coarser accuracy requires a new choice.
 
 use crate::state::{AppState, NoteKind};
+use crate::windows::Place;
 use soliddraft_exchange::{Export, Format, Report};
 use soliddraft_model::FeatureKind;
 use std::{path::PathBuf, sync::mpsc};
@@ -116,101 +117,112 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
     let mut save = false;
     let mut coarser = None;
     let mut cancel = false;
-    egui::Window::new("Print check").open(&mut open).default_width(540.0).show(ctx, |ui| {
-        #[cfg(target_arch = "wasm32")]
-        crate::web::show_print_check(serde_json::json!({
-            "format": dialog.format.name(),
-            "route": if dialog.field_route { "distance field" } else { "boundary model" },
-            "requested_mm": dialog.requested_mm,
-            "state": match &dialog.result {
-                _ if stale => "stale",
-                None => "checking",
-                Some(Err(_)) => "refused",
-                Some(Ok(_)) => "checked",
-            },
-            "message": match &dialog.result {
-                Some(Err(error)) => refusal_message(error),
-                Some(Ok(output)) => output.report.summary(),
-                None => String::new(),
-            },
-        }));
-        ui.label(format!("{} export to {}", dialog.format.name(), dialog.path.display()));
-        if stale {
-            update = crate::behind::banner::inline(ui, behind.as_ref());
-            return;
-        }
-        ui.label(format!("Print route: {}", if dialog.field_route { "distance field" } else { "boundary model" }));
-        ui.label(format!("Requested accuracy: {} mm", dialog.requested_mm));
-        if dialog.accuracy_mm != dialog.requested_mm {
-            ui.label(format!("Coarser choice: {} mm. This allows more deviation from the part.", dialog.accuracy_mm));
-        }
-        match &dialog.result {
-            None => {
-                ui.spinner();
-                ui.label("Checking print accuracy...");
+    egui::Window::new("Print check").beside(ctx, state.viewport.rect).open(&mut open).default_width(540.0).show(
+        ctx,
+        |ui| {
+            #[cfg(target_arch = "wasm32")]
+            crate::web::show_print_check(serde_json::json!({
+                "format": dialog.format.name(),
+                "route": if dialog.field_route { "distance field" } else { "boundary model" },
+                "requested_mm": dialog.requested_mm,
+                "state": match &dialog.result {
+                    _ if stale => "stale",
+                    None => "checking",
+                    Some(Err(_)) => "refused",
+                    Some(Ok(_)) => "checked",
+                },
+                "message": match &dialog.result {
+                    Some(Err(error)) => refusal_message(error),
+                    Some(Ok(output)) => output.report.summary(),
+                    None => String::new(),
+                },
+            }));
+            ui.label(format!("{} export to {}", dialog.format.name(), dialog.path.display()));
+            if stale {
+                update = crate::behind::banner::inline(ui, behind.as_ref());
+                return;
             }
-            Some(Err(error)) => {
-                ui.label(format!("Export refused: {}", refusal_message(error)));
-                ui.label("No file has been written.");
-                // Only accuracy and refinement refusals may offer a coarser request.
-                if can_coarsen(error) {
-                    let mm = dialog.accuracy_mm * 2.0;
-                    if mm.is_finite()
-                        && mm > dialog.accuracy_mm
-                        && ui.button(format!("Try coarser accuracy ({mm} mm)")).clicked()
-                    {
-                        coarser = Some(mm);
-                    }
-                    ui.label("A coarser accuracy is calculated again. No file is written until you accept a result.");
+            ui.label(format!("Print route: {}", if dialog.field_route { "distance field" } else { "boundary model" }));
+            ui.label(format!("Requested accuracy: {} mm", dialog.requested_mm));
+            if dialog.accuracy_mm != dialog.requested_mm {
+                ui.label(format!(
+                    "Coarser choice: {} mm. This allows more deviation from the part.",
+                    dialog.accuracy_mm
+                ));
+            }
+            match &dialog.result {
+                None => {
+                    ui.spinner();
+                    ui.label("Checking print accuracy...");
                 }
-            }
-            Some(Ok(output)) => {
-                ui.label(output.report.summary());
-                match &output.report {
-                    Report::Mesh(report) => {
-                        if let Some(check) = &report.print_check {
+                Some(Err(error)) => {
+                    ui.label(format!("Export refused: {}", refusal_message(error)));
+                    ui.label("No file has been written.");
+                    // Only accuracy and refinement refusals may offer a coarser request.
+                    if can_coarsen(error) {
+                        let mm = dialog.accuracy_mm * 2.0;
+                        if mm.is_finite()
+                            && mm > dialog.accuracy_mm
+                            && ui.button(format!("Try coarser accuracy ({mm} mm)")).clicked()
+                        {
+                            coarser = Some(mm);
+                        }
+                        ui.label(
+                            "A coarser accuracy is calculated again. No file is written until you accept a result.",
+                        );
+                    }
+                }
+                Some(Ok(output)) => {
+                    ui.label(output.report.summary());
+                    match &output.report {
+                        Report::Mesh(report) => {
+                            if let Some(check) = &report.print_check {
+                                ui.label(format!(
+                                    "Accuracy: {} mm",
+                                    soliddraft_exchange::bound_mm(check.certified_accuracy_mm)
+                                ));
+                                ui.label(format!(
+                                    "Model: {} mm; meshing: {} mm; file rounding: {} mm",
+                                    soliddraft_exchange::bound_mm(check.model_bound_mm),
+                                    soliddraft_exchange::bound_mm(check.tessellation_bound_mm),
+                                    soliddraft_exchange::bound_mm(check.rounding_bound_mm)
+                                ));
+                            } else {
+                                ui.label("No print accuracy report is available for this model.");
+                            }
+                        }
+                        Report::FieldMesh(report) => {
                             ui.label(format!(
                                 "Accuracy: {} mm",
-                                soliddraft_exchange::bound_mm(check.certified_accuracy_mm)
+                                soliddraft_exchange::bound_mm(report.deviation_bound_mm)
                             ));
+                            ui.label(format!("Minimum detail kept: {} mm", report.minimum_detail_mm));
                             ui.label(format!(
-                                "Model: {} mm; meshing: {} mm; file rounding: {} mm",
-                                soliddraft_exchange::bound_mm(check.model_bound_mm),
-                                soliddraft_exchange::bound_mm(check.tessellation_bound_mm),
-                                soliddraft_exchange::bound_mm(check.rounding_bound_mm)
+                                "Closed surface: {}. Self-intersection excluded: {}. Connected: {}.",
+                                report.closed, report.non_self_intersecting, report.connected
                             ));
-                        } else {
-                            ui.label("No print accuracy report is available for this model.");
                         }
+                        _ => {}
                     }
-                    Report::FieldMesh(report) => {
-                        ui.label(format!("Accuracy: {} mm", soliddraft_exchange::bound_mm(report.deviation_bound_mm)));
-                        ui.label(format!("Minimum detail kept: {} mm", report.minimum_detail_mm));
-                        ui.label(format!(
-                            "Closed surface: {}. Self-intersection excluded: {}. Connected: {}.",
-                            report.closed, report.non_self_intersecting, report.connected
-                        ));
+                    let button = ui.button("Save export");
+                    #[cfg(target_arch = "wasm32")]
+                    crate::web::show_control("Save export", button.rect);
+                    if button.clicked() {
+                        save = true;
                     }
-                    _ => {}
-                }
-                let button = ui.button("Save export");
-                #[cfg(target_arch = "wasm32")]
-                crate::web::show_control("Save export", button.rect);
-                if button.clicked() {
-                    save = true;
                 }
             }
-        }
-        if let Some(error) = &dialog.write_error {
-            ui.label(error);
-        }
-        let button = ui.button("Cancel");
-        #[cfg(target_arch = "wasm32")]
-        crate::web::show_control("Print check: Cancel", button.rect);
-        if button.clicked() {
-            cancel = true;
-        }
-    });
+            if let Some(error) = &dialog.write_error {
+                ui.label(error);
+            }
+            let button = ui.button("Cancel");
+            #[cfg(target_arch = "wasm32")]
+            crate::web::show_control("Print check: Cancel", button.rect);
+            if button.clicked() {
+                cancel = true;
+            }
+        },
+    );
     if let Some(mm) = coarser {
         dialog.request(state, Some(mm), ctx);
     }

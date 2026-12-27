@@ -90,7 +90,7 @@ impl Sheet2<'_> {
                         self.painter.extend(shapes);
                     }
                     _ => {
-                        for poly in polys {
+                        for poly in polys.into_iter().flat_map(unfolded) {
                             if poly.len() >= 2 {
                                 self.painter.add(egui::Shape::line(poly, stroke));
                             }
@@ -1697,5 +1697,39 @@ fn palette(
     );
     if changed {
         push(DrawingAction::Command(Command::EditDimension { annotation: id, dimension: edited }));
+    }
+}
+
+/// The polyline in pieces that never turn straight back. A circle seen edge-on is a line run
+/// there and back, and egui's join at such a turn draws it twice as wide, tapering away.
+fn unfolded(poly: Vec<Pos2>) -> Vec<Vec<Pos2>> {
+    let mut pieces: Vec<Vec<Pos2>> = vec![Vec::with_capacity(poly.len())];
+    let mut last: Option<egui::Vec2> = None;
+    for point in poly {
+        let piece = pieces.last_mut().expect("there is always a piece");
+        if let Some(&from) = piece.last() {
+            if from == point {
+                continue;
+            }
+            let heading = (point - from).normalized();
+            if last.is_some_and(|last| last.dot(heading) < -0.999) {
+                pieces.push(vec![from]);
+            }
+            last = Some(heading);
+        }
+        pieces.last_mut().expect("there is always a piece").push(point);
+    }
+    pieces
+}
+
+#[cfg(test)]
+mod unfolded_tests {
+    use egui::pos2;
+
+    #[test]
+    fn a_line_run_there_and_back_is_cut_at_the_turn() {
+        let (a, b, c, d) = (pos2(0.0, 0.0), pos2(10.0, 0.0), pos2(4.0, 0.0), pos2(4.0, 5.0));
+        assert_eq!(super::unfolded(vec![a, b, b, c, d]), [vec![a, b], vec![b, c, d]]);
+        assert_eq!(super::unfolded(vec![a, b, d]), [vec![a, b, d]]);
     }
 }

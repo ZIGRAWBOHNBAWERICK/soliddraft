@@ -402,11 +402,12 @@ impl AssemblyDocument {
     /// The parts a screw can meet, with what is needed to look for them.
     fn parts_shown(&self) -> Vec<Shown> {
         let there = self.placed_occurrences().into_iter();
+        let labels = self.listed_labels();
         there
             .filter(|o| o.is_active_leaf() && !o.is_hidden())
             .filter_map(|o| {
                 let row = self.table.find(&o.path)?;
-                let label = self.label(row);
+                let label = labels[row.0 as usize].clone();
                 Some(Shown { path: o.path, row, world: self.checked_world(row), label })
             })
             .collect()

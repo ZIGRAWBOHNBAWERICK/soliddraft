@@ -169,7 +169,9 @@ pub(super) fn registry() -> Vec<CommandSpec> {
             .when(|s| {
                 crate::timeline::registry::has_selection(s)
                     || s.assembly.session.as_ref().is_some_and(|s| s.selected.is_some())
+                        && crate::assembly::changed_elsewhere(s).is_none()
             })
+            .hint(crate::assembly::changed_elsewhere)
             .agents(Agents::Mcp, "Only the assembly's own components; delete their mates first.", delete_params)
             .undo(Undo::Step),
         cmd("assembly_set_fixed", "Fix", Icon::Origin, "Fix the selected components in place, or float them")
@@ -180,7 +182,10 @@ pub(super) fn registry() -> Vec<CommandSpec> {
                 let picked = crate::assembly::picked(s);
                 !picked.is_empty() && picked.iter().all(crate::assembly::fixable)
             })
-            .hint(|s| crate::assembly::picked(s).is_empty().then(|| "Select a component".to_owned()))
+            .hint(|s| {
+                let none = crate::assembly::picked(s).is_empty().then(|| "Select a component".to_owned());
+                none.or_else(|| crate::assembly::changed_elsewhere(s))
+            })
             .agents(
                 Agents::Mcp,
                 "A fixed component does not move by drag, mates or the solver. The first component of an assembly \

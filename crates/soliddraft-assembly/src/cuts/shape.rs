@@ -1087,6 +1087,7 @@ impl AssemblyDocument {
     /// Works out every active cut.
     fn plan(&mut self) -> Plan {
         let mut plan = Plan::default();
+        let names = self.listed_labels();
         for scoped in self.scoped_cuts() {
             let own = scoped.under.is_root();
             let mut said: Vec<(OccurrencePath, Option<CutRole>, Option<String>)> = Vec::new();
@@ -1146,7 +1147,8 @@ impl AssemblyDocument {
             }
             if own {
                 for (path, role, problem) in said {
-                    let label = self.name_at(&path);
+                    let row = self.table().find(&path);
+                    let label = row.map_or_else(|| self.name_at(&path), |row| names[row.0 as usize].clone());
                     plan.states.push(CutPartState { cut: scoped.cut.id, path, label, role, problem });
                 }
             }

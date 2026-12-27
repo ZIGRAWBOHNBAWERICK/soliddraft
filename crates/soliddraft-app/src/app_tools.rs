@@ -483,6 +483,10 @@ impl AppTools<'_> {
             return Ok(self.state.assembly.session.as_ref().map(|a| a.doc.name().to_owned()).unwrap_or_default());
         }
         if let Some(file) = drawing::model_to_open(self.state)? {
+            // A tool's part takes the place of the open one, so unsaved work holds it back.
+            if self.state.doc.dirty {
+                return Err(format!("{} has unsaved changes; the drawing's part was not opened", self.state.doc.name));
+            }
             let caller = Caller::Mcp { client: "drawing".into() };
             let out = self.part().call("open", json!({ "path": file }), &caller);
             if out.is_error {
@@ -495,8 +499,7 @@ impl AppTools<'_> {
     fn new_part(&mut self) -> Result<Value, String> {
         let st = &mut *self.state;
         let kernel = st.doc.kernel().clone();
-        st.editor = None;
-        st.sketch = None;
+        st.end_document_views();
         st.chat.preview = None;
         st.drag_preview = None;
         st.assembly.active = false;

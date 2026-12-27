@@ -428,7 +428,7 @@ impl AssemblySession {
                     });
             });
         let typed = handle.typed;
-        if submit && let Some(along) = self.measure(arm, None).filter(|along| (along.began - typed).abs() > SHOWN) {
+        if submit && self.measure(arm, None).is_some_and(|along| (along.began - typed).abs() > SHOWN) {
             actions.push(AppAction::Assembly(AssemblyAction::MoveBy(typed)));
         }
     }

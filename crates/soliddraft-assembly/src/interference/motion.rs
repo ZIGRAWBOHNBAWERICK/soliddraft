@@ -85,7 +85,14 @@ pub(crate) enum Task {
     /// Take what is dragged as far towards `target` as the mates let it, and as nothing meets when
     /// there is a guard. `last` is how far a pull was followed to `at`. `unread` asks for what was
     /// read of the parts too.
-    Drag { held: OccurrencePath, at: Box<Frame>, target: Wish, last: Option<Pull>, guard: Option<Guard>, unread: bool },
+    Drag {
+        held: OccurrencePath,
+        at: Box<Frame>,
+        target: Box<Wish>,
+        last: Option<Box<Pull>>,
+        guard: Option<Guard>,
+        unread: bool,
+    },
     /// Every clash of the timeline's motion.
     Clashes,
     /// The timeline's motion from frame `first` on. `from` is the one before it.
@@ -136,7 +143,7 @@ pub(crate) enum Answer {
         report: Option<MotionReport>,
         /// What the mates leave of a pull, and as far as it was followed.
         freedom: Option<Freedom>,
-        asked: Option<Pull>,
+        asked: Option<Box<Pull>>,
         /// Why it goes nowhere, when it was refused.
         refused: Option<Box<MateRefusal>>,
         /// What was read of the parts, when the document has not.
@@ -421,7 +428,7 @@ impl AssemblyDocument {
                 } else if let Some(Ok(candidate)) = live.map(|live| at.onto(&live.base)) {
                     self.show_drag_candidate(candidate);
                     self.motion_report = report;
-                    self.pull_went(freedom, asked);
+                    self.pull_went(freedom, asked.map(|pull| *pull));
                 }
                 if motion.answers() {
                     self.pulls.refused = refused.map(|refusal| *refusal);
@@ -442,8 +449,8 @@ impl AssemblyDocument {
         Ok(Task::Drag {
             held: drag.held.clone(),
             at: Box::new(Frame::of(&drag.base, &drag.candidate, Vec::new())),
-            target,
-            last: self.pulls.asked,
+            target: Box::new(target),
+            last: self.pulls.asked.map(Box::new),
             guard: motion.guard,
             unread: motion.unread,
         })
@@ -548,12 +555,13 @@ impl AssemblyDocument {
                 let start = at.onto(&base).map_err(|e| e.to_string())?;
                 self.cancel_drag();
                 self.begin_drag(held.clone()).map_err(|e| e.to_string())?;
-                let done = self.drag_checked(start, target, last.as_ref(), *guard);
+                let done = self.drag_checked(start, target, last.as_deref(), *guard);
                 self.cancel_drag();
                 let known = unread.then(|| Box::new(self.proofs.known()));
                 let answer = match done {
                     Ok(Checked { candidate, report, freedom, asked }) => {
                         let at = Box::new(Frame::of(&base, &candidate, Vec::new()));
+                        let asked = asked.map(Box::new);
                         Answer::Drag { at, report, freedom, asked, refused: None, known }
                     }
                     Err(why) if crate::timeline::interrupted() => return Err(why.message),

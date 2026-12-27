@@ -43,7 +43,7 @@ struct Step {
     /// How far it takes what is asked, and what is then missing, in millimetres.
     gains: f64,
     misses: f64,
-    /// Whether anything moves what is asked at all.
+    /// Whether anything moves the numbers asked for at all, whichever way.
     free: bool,
 }
 
@@ -204,13 +204,17 @@ pub(in crate::mates) fn pulled(
     let (begun, asked) = (held(&start), left(&start));
     let index = start.keys().position(|b| b == body).expect("the body pulled is among its own");
     let mut going = heading.way(&start);
-    let (mut pose, mut free, mut length) = (start, false, 1.0_f64);
+    let (mut pose, mut length) = (start, 1.0_f64);
+    // Whether it goes as it is asked, and whether it could go some other way.
+    let (mut goes, mut free) = (false, false);
     let mut newer = Heading::default();
     for _ in 0..STEPS {
         let far = left(&pose);
         let own = mated.with(&cs);
         let Some(step) = toward(&pose, &own, body, pull) else { break };
         free |= step.free;
+        // There already, it is asked for nothing it could not do.
+        goes |= if far <= STILL { step.free } else { step.gains > 1e-3 * far };
         if far <= THERE {
             break;
         }
@@ -268,7 +272,7 @@ pub(in crate::mates) fn pulled(
                 let next = gone_by(way, times)?;
                 // One that leaves the part where it is, such as a pin that spins in it, is no way
                 // of its own.
-                free |= held(&next).distance(held(&pose)) > STILL;
+                goes |= held(&next).distance(held(&pose)) > STILL;
                 (left(&next) < far).then_some(next)
             })
         });
@@ -282,9 +286,9 @@ pub(in crate::mates) fn pulled(
             break;
         }
     }
-    let freedom = if free {
+    let freedom = if goes {
         Freedom::Asked
-    } else if moves(&pose, &mated.with(&cs), body) {
+    } else if free || moves(&pose, &mated.with(&cs), body) {
         Freedom::Other
     } else {
         Freedom::None

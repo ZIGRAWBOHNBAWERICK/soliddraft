@@ -347,8 +347,14 @@ fn the_handle_on_a_part_of_a_sub_assembly_moves_it_as_far_as_asked() {
         let to = from + along * 60.0;
         drag(app, from, to, Modifiers::NONE);
         let far = placed(app, 0).translation.x - start.translation.x;
-        let seen = on_screen(app, middle + DVec3::X * far) - o;
-        assert!((seen.length() - 60.0).abs() < 3.0, "it went {far} mm, which is {seen}");
+        // What was under the pointer on the arrow still is.
+        let (mut near, mut beyond) = (0.0, 40.0);
+        for _ in 0..40 {
+            let half = f64::midpoint(near, beyond);
+            if (on_screen(app, middle + DVec3::X * half) - o).length() < 60.0 { near = half } else { beyond = half }
+        }
+        let now = on_screen(app, middle + DVec3::X * (near + far));
+        assert!(now.distance(to) < 1.5, "it went {far} mm, which is at {now} and not {to}");
         for n in 0..10 {
             app.event(egui::Event::PointerMoved(to + vec2(0.2 * (n % 2) as f32, 0.0)));
             app.run_steps(2);

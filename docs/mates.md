@@ -824,9 +824,14 @@ in another than its display mesh can be out by, or no straight line runs from it
 slides along what the mates leave free by the least that clears the other parts' boxes. Parts that
 slide along with it count as one with it, and none of them may end up worse than it was. Where the
 mates leave no way out it stays. A part moved by hand stays where it is put, and so do parts that cuts
-moved: those are only told of. The window says what moved and what is left inside. A tool or a script gets just the placement its
-command asks for, so the same commands always give the same assembly; `note` in its answer or in
-`model_summary` says what the last command buried.
+moved: those are only told of. The window says what moved and what is left inside. A tool or a script
+gets just the placement its command asks for, so the same commands always give the same assembly;
+`note` in its answer or in `model_summary` says what the last command buried.
+
+Whether two parts share space is asked of their meshes as solids, by the search guarded drags use, and
+each mesh is made ready for that once. At the window a mate shows as soon as it is solved. The
+comparing runs beside it, on a thread or the browser's worker (`poll_reach`), and what then moves
+clear belongs to the edit's own undo step.
 
 Universal Joint takes the input shaft, then the output shaft. Slot takes a wall or round end of the
 slot, then the pin. Path takes the flat face whose outline is the path, then a ball or a corner,

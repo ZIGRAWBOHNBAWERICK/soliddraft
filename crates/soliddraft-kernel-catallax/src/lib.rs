@@ -156,7 +156,8 @@ impl Stored {
             "steps":self.steps.values().collect::<Vec<_>>(), "result":self.result})
     }
 
-    /// Whether a profile has an arc, a circle or an ellipse in its outline.
+    /// Whether a profile has an arc, a circle or an ellipse in its outline. Goes with
+    /// [`body_relation::movable`].
     fn round_outline(&self) -> bool {
         let round = |segment: &Value| !matches!(segment["type"].as_str(), Some("line" | "bezier"));
         let loops = self.steps.values().filter(|step| step["id"] == self.result).map(|step| &step["loops"]);
@@ -587,7 +588,7 @@ impl State {
         self.solid(body)
     }
 
-    /// Checks that a pattern or a mirror can copy a body: see [`body_relation::movable`].
+    /// Checks that a pattern or a mirror can copy a body. Goes with [`body_relation::movable`].
     fn copyable(&self, body: BodyId) -> KernelResult<()> {
         let solid = self.feature_solid(body)?;
         let built = solid.app.checkpoint.built();
@@ -2973,7 +2974,7 @@ impl Kernel for CatallaxKernel {
                 return Err(KernelError::InvalidInput("extrude_from needs a profile".into()));
             }
             let solid = state.feature_solid(target)?;
-            // The far cap is a moved copy of the start, edges and all: see `body_relation::movable`.
+            // The far cap is a moved copy of the start, edges and all. Goes with `body_relation::movable`.
             let model = &solid.app.checkpoint.built().model;
             let surface = model.geom().surface(model.face(solid.cat_face(start, target)?).surface);
             if convert::surface_kind(surface) == SurfaceKind::Spline && state.get(profile)?.round_outline() {

@@ -19,6 +19,10 @@ const UNMOVABLE: &str = "body-relation.unmovable";
 
 /// Whether Catallax can move a body, or copy it. Its isometry has no answer for the curve where a round
 /// wall meets a spline face, and stops the whole program there where it should refuse.
+///
+/// Goes with the engine that moves that curve (Catallax fm/cx-round-on-spline-wall): once it is pinned,
+/// take out this function, [`UNMOVABLE`] and every place that asks, which are `placed_bodies` and
+/// `relation` here, and `State::copyable`, `Stored::round_outline` and `extrude_from` in `lib.rs`.
 pub(super) fn movable(model: &Model, body: NativeBodyId) -> bool {
     let fixed = |curve: &Curve| matches!(curve, Curve::PatchSection(_) | Curve::PatchPair(_));
     model.edges_of_body(body).into_iter().all(|edge| !fixed(model.geom().curve(model.edge(edge).curve)))

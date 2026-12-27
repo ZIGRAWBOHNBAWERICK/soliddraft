@@ -855,7 +855,8 @@ fn spline_and_dome_faces_start_extrusions() {
 }
 
 /// A round wall that meets a spline face ends on a curve that cannot be moved or copied yet. What would
-/// move it is refused with the reason, and the extrusion up to the face is not.
+/// move it is refused with the reason, and the extrusion up to the face is not. With the engine of Catallax
+/// fm/cx-round-on-spline-wall these build: then expect the volumes here and not the refusals.
 #[test]
 fn a_round_wall_on_a_spline_face_is_built_where_it_stands_and_never_moved() {
     let centre = P2::new(0.0, -10.0);

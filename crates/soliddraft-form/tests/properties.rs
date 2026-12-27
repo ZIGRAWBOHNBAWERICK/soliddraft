@@ -76,6 +76,59 @@ fn text(cage: &Cage) -> String {
     serde_json::to_string(cage).unwrap()
 }
 
+/// A divided box sheared so that its faces stay flat and its corners are not square.
+fn leaning(divisions: [u32; 3], lean: [i32; 2]) -> Cage {
+    let size = [Num::from(40), Num::from(30), Num::from(20)];
+    let mut cage = Cage::box_cage(size, divisions).unwrap();
+    for (index, &id) in cage.point_ids().to_vec().iter().enumerate() {
+        let [x, y, z] = cage.points()[index].map(Num::to_f64);
+        let at =
+            [x + z * f64::from(lean[0]) / 4.0, y + z * f64::from(lean[1]) / 4.0, z].map(|v| Num::round(v).unwrap());
+        cage = cage.apply(&Edit::Place { point: id, at }).unwrap();
+    }
+    cage
+}
+
+fn unit_normal(cage: &Cage, face: usize) -> [f64; 3] {
+    let [a, b, c, d] = cage.faces()[face].map(|p| cage.points()[p as usize].map(Num::to_f64));
+    let (u, v): ([f64; 3], [f64; 3]) = (std::array::from_fn(|i| c[i] - a[i]), std::array::from_fn(|i| d[i] - b[i]));
+    let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    let length = n.iter().map(|v| v * v).sum::<f64>().sqrt();
+    n.map(|v| v / length)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    #[test]
+    fn no_pulled_face_moves_less_than_the_distance(
+        divisions in prop::array::uniform3(1u32..3),
+        lean in prop::array::uniform2(-4i32..5),
+        chosen in prop::collection::vec(any::<bool>(), 24),
+        distance in 1i32..15,
+    ) {
+        let cage = leaning(divisions, lean);
+        let picked: Vec<usize> = (0..cage.faces().len()).filter(|&f| chosen[f % chosen.len()]).collect();
+        prop_assume!(!picked.is_empty() && picked.len() < cage.faces().len());
+        let faces = picked.iter().map(|&f| cage.face_ids()[f]).collect();
+        let by = Pull::Along(Num::from(distance));
+        let after = cage.apply(&Edit::PullOut { faces, by }).unwrap();
+        for &face in &picked {
+            let normal = unit_normal(&cage, face);
+            for k in 0..4 {
+                let from = cage.points()[cage.faces()[face][k] as usize].map(Num::to_f64);
+                let to = after.points()[after.faces()[face][k] as usize].map(Num::to_f64);
+                let gone: f64 = (0..3).map(|i| (to[i] - from[i]) * normal[i]).sum();
+                prop_assert!(gone > f64::from(distance) - 0.002, "face {face}: {gone}");
+                // Square corners, and boxes leaning one way, meet their planes exactly.
+                if lean[0] == 0 || lean[1] == 0 {
+                    prop_assert!(gone < f64::from(distance) + 0.002, "face {face}: {gone}");
+                }
+            }
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(384))]
 

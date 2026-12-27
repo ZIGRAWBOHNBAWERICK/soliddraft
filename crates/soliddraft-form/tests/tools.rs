@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
-use soliddraft_form::{Axis, Cage, Edit, Num, Point, Pull, Selection};
+use soliddraft_form::{Axis, Cage, Edit, Num, Point, Pull, Refusal, Selection};
 
 fn num(text: &str) -> Num {
     Num::parse(text).unwrap()
@@ -267,4 +267,206 @@ fn the_file_form_is_the_shared_one_and_each_rule_refuses() {
     let lopsided = refused(&|file| file["points"][0][0] = json!("-1.5"));
     assert!(lopsided.starts_with("The two sides of the mirror do not match"));
     assert!(refused(&|file| file["creases"] = json!([])).contains("unknown field"));
+}
+
+fn has(cage: &Cage, x: &str, y: &str, z: &str) -> bool {
+    cage.points().contains(&point(x, y, z))
+}
+
+fn id_at(cage: &Cage, x: &str, y: &str, z: &str) -> u32 {
+    let position = cage.points().iter().position(|&p| p == point(x, y, z)).unwrap();
+    cage.point_ids()[position]
+}
+
+fn points(ids: Vec<u32>) -> Selection {
+    Selection { points: ids, ..Selection::default() }
+}
+
+/// The ids of the faces that lie flat where the coordinate on `axis` has this value.
+fn faces_at(cage: &Cage, axis: usize, value: &str) -> Vec<u32> {
+    (0..cage.faces().len())
+        .filter(|&f| cage.faces()[f].iter().all(|&p| cage.points()[p as usize][axis] == num(value)))
+        .map(|f| cage.face_ids()[f])
+        .collect()
+}
+
+fn pulled(cage: &Cage, faces: Vec<u32>, by: Pull) -> Cage {
+    cage.apply(&Edit::PullOut { faces, by }).unwrap()
+}
+
+#[test]
+fn a_loop_lands_where_it_is_asked() {
+    let cage = cube("40");
+    let ends = [id_at(&cage, "-20", "-20", "-20"), id_at(&cage, "20", "-20", "-20")];
+    let cut = cage.apply(&Edit::AddLoop { edge: ends, at: num("0.25") }).unwrap();
+    for (y, z) in [("-20", "-20"), ("20", "-20"), ("-20", "20"), ("20", "20")] {
+        assert!(has(&cut, "-10", y, z));
+    }
+    // With the mirror the loop comes on both sides.
+    let both = cage
+        .apply(&Edit::Mirror { axis: Axis::X, on: true })
+        .unwrap()
+        .apply(&Edit::AddLoop { edge: ends, at: num("0.25") })
+        .unwrap();
+    assert_eq!(both.points().len(), 16);
+    assert!(has(&both, "-10", "20", "20") && has(&both, "10", "20", "20"));
+}
+
+#[test]
+fn turn_and_scale_land_where_they_are_asked() {
+    let cage = cube("40");
+    let corner = id_at(&cage, "20", "20", "20");
+    // Counter-clockwise seen from above: cos 30 and sin 30 of (20, 20).
+    let turned = cage
+        .apply(&Edit::Turn {
+            select: points(vec![corner]),
+            axis: point("0", "0", "1"),
+            degrees: num("30"),
+            about: Some(point("0", "0", "0")),
+        })
+        .unwrap();
+    assert!(has(&turned, "7.321", "27.321", "20"));
+    let top = Selection { faces: faces_at(&cage, 2, "20"), ..Selection::default() };
+    let scaled = cage.apply(&Edit::Scale { select: top, factors: point("0.5", "0.25", "1"), about: None }).unwrap();
+    assert!(has(&scaled, "10", "5", "20") && has(&scaled, "-10", "-5", "20"));
+    assert!(has(&scaled, "20", "20", "-20"));
+}
+
+/// Two mirrors together keep the turn about the third axis, which a move would not.
+#[test]
+fn a_turn_under_two_mirrors_keeps_what_both_sides_can_make() {
+    let mut cage = Cage::box_cage(point("40", "40", "40"), [2, 2, 1]).unwrap();
+    for axis in [Axis::X, Axis::Y] {
+        cage = cage.apply(&Edit::Mirror { axis, on: true }).unwrap();
+    }
+    let opposite = vec![id_at(&cage, "20", "20", "20"), id_at(&cage, "-20", "-20", "20")];
+    let turned = cage
+        .apply(&Edit::Turn { select: points(opposite), axis: point("0", "0", "1"), degrees: num("10"), about: None })
+        .unwrap();
+    for (x, y) in [("16.223", "23.169"), ("-16.223", "23.169"), ("16.223", "-23.169"), ("-16.223", "-23.169")] {
+        assert!(has(&turned, x, y, "20"), "{x} {y}");
+    }
+}
+
+#[test]
+fn a_pull_by_a_distance_takes_every_face_that_far_along_its_own_normal() {
+    let cube = cube("40");
+    // Two sides facing each other and the one between them.
+    let three = [faces_at(&cube, 0, "20"), faces_at(&cube, 1, "20"), faces_at(&cube, 0, "-20")].concat();
+    let out = pulled(&cube, three, Pull::Along(num("10")));
+    assert!(has(&out, "30", "30", "20") && has(&out, "-30", "30", "-20"));
+    assert!(has(&out, "30", "-20", "20") && has(&out, "-30", "-20", "-20"));
+    // Everything but the top: the body grows on five sides.
+    let five = [
+        faces_at(&cube, 0, "20"),
+        faces_at(&cube, 0, "-20"),
+        faces_at(&cube, 1, "20"),
+        faces_at(&cube, 1, "-20"),
+        faces_at(&cube, 2, "-20"),
+    ]
+    .concat();
+    let out = pulled(&cube, five, Pull::Along(num("10")));
+    assert!(has(&out, "30", "30", "-30") && has(&out, "-30", "-30", "-30") && has(&out, "30", "30", "20"));
+    // A band all round, which points no one way.
+    let band =
+        [faces_at(&cube, 0, "20"), faces_at(&cube, 0, "-20"), faces_at(&cube, 1, "20"), faces_at(&cube, 1, "-20")]
+            .concat();
+    let out = pulled(&cube, band, Pull::Along(num("10")));
+    assert!(has(&out, "30", "30", "-20") && has(&out, "-30", "-30", "20"));
+    // By a vector everything moves together.
+    let out = pulled(&cube, faces_at(&cube, 2, "20"), Pull::By(point("1", "2", "3")));
+    assert!(has(&out, "21", "22", "23") && has(&out, "-19", "-18", "23"));
+}
+
+#[test]
+fn a_mirror_does_not_change_where_a_pulled_face_goes() {
+    let cage = Cage::box_cage(point("40", "40", "40"), [2, 1, 1]).unwrap();
+    let end = faces_at(&cage, 0, "20");
+    let top_on_that_side = faces_at(&cage, 2, "20")
+        .into_iter()
+        .filter(|&id| {
+            let face = cage.faces()[cage.face_index(id).unwrap()];
+            face.iter().any(|&p| cage.points()[p as usize][0] == num("20"))
+        })
+        .collect::<Vec<_>>();
+    let pick = [end, top_on_that_side].concat();
+    let plain = pulled(&cage, pick.clone(), Pull::Along(num("10")));
+    assert!(has(&plain, "30", "20", "30") && has(&plain, "30", "20", "-20") && has(&plain, "0", "20", "30"));
+    let mirrored = cage.apply(&Edit::Mirror { axis: Axis::X, on: true }).unwrap();
+    let both = pulled(&mirrored, pick, Pull::Along(num("10")));
+    for x in ["30", "-30"] {
+        assert!(has(&both, x, "20", "30") && has(&both, x, "20", "-20"));
+    }
+    assert!(has(&both, "0", "20", "30"));
+}
+
+#[test]
+fn a_size_that_rounds_to_nothing_is_refused() {
+    let tiny = point("0.0004", "0.0004", "0.0004");
+    assert!(matches!(Cage::box_cage(tiny, [1, 1, 1]), Err(Refusal::Edit(_))));
+    assert!(matches!(Cage::ring(num("10.0001"), num("10"), num("5"), 8, [1, 1]), Err(Refusal::Edit(_))));
+    let cage = cube("40");
+    let resize = Edit::Resize { body: [[-20.0, 20.0]; 3], to: [Some(num("0.0001")), None, None] };
+    assert!(matches!(cage.apply(&resize), Err(Refusal::Edit(_))));
+    let edge = [id_at(&cage, "-20", "-20", "-20"), id_at(&cage, "20", "-20", "-20")];
+    let at_the_end = Edit::AddLoop { edge, at: num("0.000000001") };
+    assert!(matches!(cage.apply(&at_the_end), Err(Refusal::Edit(_))));
+}
+
+/// Bounds read off a surface carry noise, and the cage must stay the same on both sides.
+#[test]
+fn a_resize_from_noisy_bounds_keeps_a_symmetric_cage_symmetric() {
+    for steps in 1..200 {
+        let size = Num::round(f64::from(steps) / 1000.0 + 0.067).unwrap();
+        let resize = Edit::Resize {
+            body: [[-4.197_530_864_2 - 1e-13, 4.197_530_864_2], [-4.0, 4.0], [-4.0, 4.0]],
+            to: [Some(size), None, None],
+        };
+        let resized = cube("10").apply(&resize).unwrap();
+        let mirror = Edit::Mirror { axis: Axis::X, on: true };
+        assert!(resized.apply(&mirror).is_ok(), "{size}");
+    }
+}
+
+#[test]
+fn reading_a_file_gives_the_refusal_with_its_code_and_ids() {
+    let cage = cube("2").apply(&Edit::Mirror { axis: Axis::X, on: true }).unwrap();
+    assert_eq!(Cage::from_json(&cage.to_json()), Ok(cage.clone()));
+    let file = written(&cage);
+    let read = |change: &dyn Fn(&mut Value)| {
+        let mut file = file.clone();
+        change(&mut file);
+        Cage::from_json(&file.to_string())
+    };
+    let triangle = read(&|file| {
+        file["faces"][2].as_array_mut().unwrap().pop();
+    })
+    .unwrap_err();
+    assert_eq!((triangle.code(), &triangle), (Some("form.face-sides"), &Refusal::FaceSides { faces: vec![3] }));
+    let open = read(&|file| {
+        file["faces"].as_array_mut().unwrap().pop();
+        file["face_ids"].as_array_mut().unwrap().pop();
+        file.as_object_mut().unwrap().remove("mirror");
+    })
+    .unwrap_err();
+    assert_eq!(open.code(), Some("form.not-closed"));
+    // Pairs that disagree, and points left out of every pair.
+    let twice = read(&|file| file["mirror"][0]["points"] = json!([[0, 1], [0, 2]])).unwrap_err();
+    assert_eq!(twice.code(), Some("form.mirror"));
+    assert_eq!(twice, Refusal::Mirror { points: (1..=8).collect() });
+    let some = read(&|file| {
+        file["mirror"][0]["points"].as_array_mut().unwrap().truncate(2);
+    })
+    .unwrap_err();
+    assert!(matches!(&some, Refusal::Mirror { points } if points.len() == 4), "{some:?}");
+    // A longer decimal is rounded to the grid; a length too large says so.
+    let long = read(&|file| {
+        file.as_object_mut().unwrap().remove("mirror");
+        file["points"][0][0] = json!("-1.0000000000000002");
+        file["points"][0][1] = json!("-33.333333333333333e-2");
+    })
+    .unwrap();
+    assert_eq!(long.points()[0][..2], [num("-1"), num("-0.333333333")]);
+    let far = read(&|file| file["points"][0][0] = json!("2e7")).unwrap_err();
+    assert!(far.to_string().contains("more than ten million millimetres"), "{far}");
 }

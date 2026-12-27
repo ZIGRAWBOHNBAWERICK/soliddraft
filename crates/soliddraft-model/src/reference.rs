@@ -790,12 +790,50 @@ impl<'a> View<'a> {
 pub(crate) struct Unresolved {
     pub reason: RepairReason,
     pub message: String,
-    pub candidates: Vec<Candidate>,
+    pub candidates: Candidates,
+}
+
+/// What a broken reference could be pointed at. Ranking goes through the whole body, and most of
+/// those who ask only want to know that this body has not got it, so it waits for a repair.
+#[derive(Debug)]
+pub(crate) enum Candidates {
+    /// These, in this order.
+    Listed(Vec<Candidate>),
+    /// The faces most like the fingerprint, of these or of all.
+    Faces(FaceFingerprint, Option<Vec<FaceId>>),
+    /// The edges most like the fingerprint, of these or of all.
+    Edges(EdgeFingerprint, Option<Vec<EdgeId>>),
+}
+
+impl Candidates {
+    fn edges(fingerprint: &EdgeFingerprint, edges: &[&EdgeInfo]) -> Self {
+        Candidates::Edges(fingerprint.clone(), Some(edges.iter().map(|edge| edge.id).collect()))
+    }
+
+    /// How many there are, which takes no ranking.
+    pub fn count(&self, view: &View) -> usize {
+        match self {
+            Candidates::Listed(listed) => listed.len(),
+            Candidates::Faces(_, of) => of.as_ref().map_or(view.topology.faces.len(), Vec::len).min(CANDIDATES),
+            Candidates::Edges(_, of) => of.as_ref().map_or(view.topology.edges.len(), Vec::len).min(CANDIDATES),
+        }
+    }
+
+    fn ranked(self, view: &View) -> Vec<Candidate> {
+        match self {
+            Candidates::Listed(listed) => listed,
+            Candidates::Faces(like, Some(of)) => ranked_faces(&like, of.into_iter(), view),
+            Candidates::Faces(like, None) => ranked_faces(&like, view.topology.faces.iter().map(|f| f.id), view),
+            Candidates::Edges(like, Some(of)) => ranked_edges(&like, of.into_iter(), view),
+            Candidates::Edges(like, None) => ranked_edges(&like, view.topology.edges.iter().map(|e| e.id), view),
+        }
+    }
 }
 
 impl Unresolved {
-    pub fn into_repair(self, slot: ReferenceSlot) -> RepairNeeded {
-        RepairNeeded { slot, reason: self.reason, message: self.message, candidates: self.candidates }
+    /// The repair to ask for, with the best candidates in the body the reference was looked up in.
+    pub fn into_repair(self, slot: ReferenceSlot, view: &View) -> RepairNeeded {
+        RepairNeeded { slot, reason: self.reason, message: self.message, candidates: self.candidates.ranked(view) }
     }
 }
 
@@ -859,7 +897,7 @@ fn face_set(r: &FaceRef, view: &View, names: &NameMap) -> Result<Vec<FaceId>, Un
     let missing = |message: String| Unresolved {
         reason: RepairReason::Missing,
         message,
-        candidates: ranked_faces(&r.fingerprint, view.topology.faces.iter().map(|f| f.id), view),
+        candidates: Candidates::Faces(r.fingerprint.clone(), None),
     };
     if names.get(r.feature).is_none() {
         return Err(missing(format!("{} is not built before this feature", r.feature)));
@@ -877,7 +915,7 @@ fn face_set(r: &FaceRef, view: &View, names: &NameMap) -> Result<Vec<FaceId>, Un
         return Err(Unresolved {
             reason: RepairReason::Mismatch { detail: detail.into() },
             message: format!("the {} #{} of {}: {detail}", r.generator, r.ordinal + 1, r.feature),
-            candidates: vec![Candidate::Face(meant)],
+            candidates: Candidates::Listed(vec![Candidate::Face(meant)]),
         });
     }
     Ok(present)
@@ -916,7 +954,7 @@ pub(crate) fn resolve_face(r: &FaceRef, view: &View, names: &NameMap) -> Result<
         return Err(Unresolved {
             reason: RepairReason::Ambiguous,
             message: format!("the {} of {} was split into {} faces", r.generator, r.feature, set.len()),
-            candidates: ranked_faces(&r.fingerprint, set.into_iter(), view),
+            candidates: Candidates::Faces(r.fingerprint.clone(), Some(set)),
         });
     }
     let face = view.topology.face(set[0]).expect("face_set returns faces of the topology");
@@ -924,7 +962,7 @@ pub(crate) fn resolve_face(r: &FaceRef, view: &View, names: &NameMap) -> Result<
         return Err(Unresolved {
             reason: RepairReason::Mismatch { detail: detail.clone() },
             message: format!("the {} of {}: {detail}", r.generator, r.feature),
-            candidates: vec![Candidate::Face(face.id)],
+            candidates: Candidates::Listed(vec![Candidate::Face(face.id)]),
         });
     }
     Ok(face.id)
@@ -948,7 +986,7 @@ pub(crate) fn resolve_plane(r: &FaceRef, view: &View, names: &NameMap) -> Result
         Some(detail) => Err(Unresolved {
             reason: RepairReason::Mismatch { detail: detail.clone() },
             message: format!("the {} of {}: {detail}", r.generator, r.feature),
-            candidates: ranked_faces(&r.fingerprint, set.into_iter(), view),
+            candidates: Candidates::Faces(r.fingerprint.clone(), Some(set)),
         }),
         None if set.len() > 1 && !coplanar => Err(Unresolved {
             reason: RepairReason::Ambiguous,
@@ -958,7 +996,7 @@ pub(crate) fn resolve_plane(r: &FaceRef, view: &View, names: &NameMap) -> Result
                 r.feature,
                 set.len()
             ),
-            candidates: ranked_faces(&r.fingerprint, set.into_iter(), view),
+            candidates: Candidates::Faces(r.fingerprint.clone(), Some(set)),
         }),
         None => Ok(first.id),
     }
@@ -1005,7 +1043,7 @@ pub(crate) fn resolve_faces(r: &FaceRef, view: &View, names: &NameMap) -> Result
         return Err(Unresolved {
             reason: RepairReason::Mismatch { detail: detail.clone() },
             message: format!("the {} of {}: {detail}", r.generator, r.feature),
-            candidates: ranked_faces(&r.fingerprint, set.into_iter(), view),
+            candidates: Candidates::Faces(r.fingerprint.clone(), Some(set)),
         });
     }
     Ok(fits)
@@ -1032,12 +1070,11 @@ fn edges_between<'a>(
     view: &View<'a>,
     names: &NameMap,
 ) -> Result<(Vec<Vec<FaceId>>, Vec<&'a EdgeInfo>), Unresolved> {
-    let all_edges = || view.topology.edges.iter().map(|e| e.id);
     let sides = [face_set(&r.faces[0], view, names), face_set(&r.faces[1], view, names)];
     let mut sets = Vec::new();
     for (side, fr) in sides.into_iter().zip(r.faces.iter()) {
         let set = side.map_err(|u| Unresolved {
-            candidates: ranked_edges(&r.fingerprint, all_edges(), view),
+            candidates: Candidates::Edges(r.fingerprint.clone(), None),
             message: format!("its face: {}", u.message),
             ..u
         })?;
@@ -1048,7 +1085,7 @@ fn edges_between<'a>(
             return Err(Unresolved {
                 reason: RepairReason::Mismatch { detail: detail.clone() },
                 message: format!("its face, the {} of {}: {detail}", fr.generator, fr.feature),
-                candidates: ranked_edges(&r.fingerprint, all_edges(), view),
+                candidates: Candidates::Edges(r.fingerprint.clone(), None),
             });
         }
         sets.push(fits);
@@ -1064,7 +1101,6 @@ fn edges_between<'a>(
 }
 
 pub(crate) fn resolve_edge(r: &EdgeRef, view: &View, names: &NameMap) -> Result<EdgeId, Unresolved> {
-    let all_edges = || view.topology.edges.iter().map(|e| e.id);
     let (sets, found) = edges_between(r, view, names)?;
     let label = format!(
         "{} of {} and {} of {}",
@@ -1091,21 +1127,21 @@ pub(crate) fn resolve_edge(r: &EdgeRef, view: &View, names: &NameMap) -> Result<
         return Err(Unresolved {
             reason: RepairReason::Ambiguous,
             message: "The selected edge or its adjacent faces changed. Pick the edge again.".into(),
-            candidates: ranked_edges(&r.fingerprint, found.iter().map(|edge| edge.id), view),
+            candidates: Candidates::edges(&r.fingerprint, &found),
         });
     }
     match found.as_slice() {
         [] => Err(Unresolved {
             reason: RepairReason::Missing,
             message: format!("no edge is left between the {label}"),
-            candidates: ranked_edges(&r.fingerprint, all_edges(), view),
+            candidates: Candidates::Edges(r.fingerprint.clone(), None),
         }),
         [e] if r.piece.is_none() && e.curve != r.fingerprint.curve => {
             let detail = format!("the edge became {:?} instead of {:?}", e.curve, r.fingerprint.curve);
             Err(Unresolved {
                 reason: RepairReason::Mismatch { detail: detail.clone() },
                 message: format!("the edge between the {label}: {detail}"),
-                candidates: vec![Candidate::Edge(e.id)],
+                candidates: Candidates::Listed(vec![Candidate::Edge(e.id)]),
             })
         }
         [e] if r.piece.is_none() => Ok(e.id),
@@ -1114,7 +1150,7 @@ pub(crate) fn resolve_edge(r: &EdgeRef, view: &View, names: &NameMap) -> Result<
                 return Err(Unresolved {
                     reason: RepairReason::Ambiguous,
                     message: format!("{} edges lie between the {label}", candidates.len()),
-                    candidates: ranked_edges(&r.fingerprint, candidates.iter().map(|edge| edge.id), view),
+                    candidates: Candidates::edges(&r.fingerprint, candidates),
                 });
             };
             resolve_piece(r, piece, candidates, &label, view, names)
@@ -1134,7 +1170,7 @@ fn resolve_piece(
     view: &View,
     names: &NameMap,
 ) -> Result<EdgeId, Unresolved> {
-    let ranked = |edges: &[&EdgeInfo]| ranked_edges(&r.fingerprint, edges.iter().map(|edge| edge.id), view);
+    let ranked = |edges: &[&EdgeInfo]| Candidates::edges(&r.fingerprint, edges);
     let mut left = narrow_by_ends(&piece.ends, candidates.to_vec(), view, names)?;
     if left.is_empty() {
         return Err(Unresolved {
@@ -1150,7 +1186,7 @@ fn resolve_piece(
         return Err(Unresolved {
             reason: RepairReason::Ambiguous,
             message: format!("{} edges between the {label} end at the faces it ended at", left.len()),
-            candidates: left.iter().map(|edge| Candidate::Edge(edge.id)).collect(),
+            candidates: Candidates::Listed(left.iter().map(|edge| Candidate::Edge(edge.id)).collect()),
         });
     }
     match left.as_slice() {
@@ -1160,7 +1196,7 @@ fn resolve_piece(
             Err(Unresolved {
                 reason: RepairReason::Mismatch { detail: detail.clone() },
                 message: format!("the edge between the {label}: {detail}"),
-                candidates: vec![Candidate::Edge(e.id)],
+                candidates: Candidates::Listed(vec![Candidate::Edge(e.id)]),
             })
         }
         [] => Err(Unresolved {
@@ -1425,7 +1461,7 @@ fn vertices_where(r: &VertexRef, around: &Around, view: &View, names: &NameMap) 
             return Err(Unresolved {
                 message: format!("the {} of {}: {detail}", face.generator, face.feature),
                 reason: RepairReason::Mismatch { detail },
-                candidates: Vec::new(),
+                candidates: Candidates::Listed(Vec::new()),
             });
         }
         sets.push(fits);
@@ -1484,7 +1520,11 @@ pub(crate) fn resolve_vertex(r: &VertexRef, view: &View, names: &NameMap) -> Res
         _ => (RepairReason::Ambiguous, "several vertices"),
     };
     let label = if r.label.is_empty() { "the vertex" } else { r.label.as_str() };
-    Err(Unresolved { reason, message: format!("{what} where {label} meet"), candidates: Vec::new() })
+    Err(Unresolved {
+        reason,
+        message: format!("{what} where {label} meet"),
+        candidates: Candidates::Listed(Vec::new()),
+    })
 }
 
 /// A persistent name for a vertex, checked to single it out by the faces around it. `label`

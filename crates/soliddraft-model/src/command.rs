@@ -762,7 +762,11 @@ impl Document {
     }
 
     /// Puts appearances on the part, all of them or none. Returns its materials as they were.
-    fn set_appearances(&mut self, colours: &[Colour], restoring_history: bool) -> Result<PartMaterials, CommandError> {
+    pub(crate) fn set_appearances(
+        &mut self,
+        colours: &[Colour],
+        restoring_history: bool,
+    ) -> Result<PartMaterials, CommandError> {
         for (target, appearance, _) in colours {
             if let AppearanceTarget::Feature { feature } = target {
                 self.index(*feature)?;
@@ -1654,14 +1658,7 @@ impl Document {
                 let dirty = self.dirty;
                 let mut created = None;
                 let (mut inverses, mut redone): (Vec<Command>, Vec<Command>) = (Vec::new(), Vec::new());
-                let mut commands = commands.into_iter().peekable();
-                while let Some(first) = commands.next() {
-                    // A mesh can have a colour for each of its faces. They are one change with one
-                    // way back, not each a change to all of those before it.
-                    let mut run = vec![first];
-                    if colour(&run[0]).is_some() {
-                        run.extend(std::iter::from_fn(|| commands.next_if(|next| colour(next).is_some())));
-                    }
+                for mut run in runs(commands) {
                     let applied = if run.len() > 1 {
                         let colours: Vec<_> = run.iter().filter_map(colour).collect();
                         self.set_appearances(&colours, restoring_history)
@@ -1702,11 +1699,25 @@ fn finite(grade: &crate::FieldGrade) -> bool {
 }
 
 /// The appearance a command puts somewhere, for one that does only that.
-fn colour(command: &Command) -> Option<Colour<'_>> {
+pub(crate) fn colour(command: &Command) -> Option<Colour<'_>> {
     match command {
         Command::SetAppearance { target, appearance, scope } => Some((target, appearance.as_ref(), scope)),
         _ => None,
     }
+}
+
+/// The commands of a batch, those that put appearances on in a row together. A mesh can have a
+/// colour for each of its faces. They are one change with one way back, not each a change to all
+/// of those before it.
+pub(crate) fn runs(commands: Vec<Command>) -> Vec<Vec<Command>> {
+    let mut runs: Vec<Vec<Command>> = Vec::new();
+    for command in commands {
+        match runs.last_mut() {
+            Some(run) if colour(&run[0]).is_some() && colour(&command).is_some() => run.push(command),
+            _ => runs.push(vec![command]),
+        }
+    }
+    runs
 }
 
 fn check_entry(problems: Vec<soliddraft_materials::Problem>) -> Result<(), CommandError> {

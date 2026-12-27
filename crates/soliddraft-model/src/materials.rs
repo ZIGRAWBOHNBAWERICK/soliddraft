@@ -13,7 +13,7 @@ use soliddraft_materials::{Appearance, AppearanceId, Mass, Material, MaterialId,
 
 use crate::document::Document;
 use crate::feature::FeatureId;
-use crate::reference::{self, Candidate, FaceRef, Generator, RepairReason, SourceFaces, View};
+use crate::reference::{self, FaceRef, Generator, RepairReason, SourceFaces, View};
 
 /// Where an appearance is applied.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -107,7 +107,16 @@ impl<'a> Placed<'a> {
         Place::of(target, false).for_each(|place| self.0.entry(place).or_default().push(at));
     }
 
-    /// Those at the same place as `target`, in the order they were added.
+    /// Forgets that `target` is at `at`.
+    fn remove(&mut self, target: &'a AppearanceTarget, at: usize) {
+        Place::of(target, false).for_each(|place| {
+            if let Some(list) = self.0.get_mut(&place) {
+                list.retain(|other| *other != at)
+            }
+        });
+    }
+
+    /// Those at the same place as `target`, in order.
     fn at(&self, target: &AppearanceTarget) -> Vec<usize> {
         let mut found: Vec<usize> =
             Place::of(target, true).filter_map(|place| self.0.get(&place)).flatten().copied().collect();
@@ -288,8 +297,6 @@ pub struct LostAppearance {
     pub reason: RepairReason,
     /// The problem, for people.
     pub message: String,
-    /// Faces it could be moved to, best match first.
-    pub candidates: Vec<Candidate>,
 }
 
 /// The appearance of every face of the part's body, as a renderer reads it.
@@ -454,8 +461,14 @@ impl Document {
             if a.target == AppearanceTarget::Part || !scope::applies(&a.scope, configuration) {
                 continue;
             }
-            match placed.at(&a.target).first().map(|at| &mut chosen[*at]) {
-                Some(slot) if scope::rank(&a.scope) >= scope::rank(&slot.1.scope) => *slot = (i, a),
+            match placed.at(&a.target).first().copied() {
+                // Two references to one face can be known by different things, so the place is
+                // known by what the one that holds is known by.
+                Some(at) if scope::rank(&a.scope) >= scope::rank(&chosen[at].1.scope) => {
+                    placed.remove(&chosen[at].1.target, at);
+                    placed.add(&a.target, at);
+                    chosen[at] = (i, a);
+                }
                 Some(_) => {}
                 None => {
                     placed.add(&a.target, chosen.len());
@@ -499,7 +512,6 @@ impl Document {
                             assignment: a.clone(),
                             reason: RepairReason::Missing,
                             message: format!("Body {} is absent from this configuration", body + 1),
-                            candidates: Vec::new(),
                         });
                         continue;
                     };
@@ -514,7 +526,6 @@ impl Document {
                             assignment: a.clone(),
                             reason: RepairReason::Missing,
                             message: format!("{feature} is not in the part any more"),
-                            candidates: Vec::new(),
                         });
                         continue;
                     }
@@ -522,33 +533,27 @@ impl Document {
                 }
                 AppearanceTarget::Face { face } => {
                     let mut faces = Vec::new();
-                    let mut failure = None;
+                    // Of the bodies without it, the one with the most to offer instead says why.
+                    let mut failure: Option<(usize, reference::Unresolved)> = None;
                     for view in &views {
                         match reference::resolve_faces(face, view, &names) {
                             Ok(found) => faces.extend(found),
-                            Err(error)
-                                if failure.as_ref().is_none_or(|old: &reference::Unresolved| {
-                                    old.candidates.len() < error.candidates.len()
-                                }) =>
-                            {
-                                failure = Some(error)
+                            Err(error) => {
+                                let offers = error.candidates.count(view);
+                                if failure.as_ref().is_none_or(|(most, _)| *most < offers) {
+                                    failure = Some((offers, error));
+                                }
                             }
-                            Err(_) => {}
                         }
                     }
                     if faces.is_empty() {
-                        if let Some(u) = failure {
+                        if let Some((_, u)) = failure {
                             let message = if face.label.is_empty() {
                                 u.message
                             } else {
                                 format!("{}: {}", face.label, u.message)
                             };
-                            table.lost.push(LostAppearance {
-                                assignment: a.clone(),
-                                reason: u.reason,
-                                message,
-                                candidates: u.candidates,
-                            });
+                            table.lost.push(LostAppearance { assignment: a.clone(), reason: u.reason, message });
                         }
                         continue;
                     }

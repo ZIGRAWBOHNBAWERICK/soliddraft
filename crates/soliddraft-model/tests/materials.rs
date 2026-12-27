@@ -9,8 +9,9 @@ use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_materials::{Appearance, AppearanceId, Catalog, MaterialId, Srgb, Unknown};
 use soliddraft_model::sketch::{P2, Sketch, SolveStatus, solve::solve};
 use soliddraft_model::{
-    AppearanceTarget, Command, CommandError, DatumPlane, Document, EndCondition, ExtrudeFeature, ExtrudeOp, FeatureId,
-    FeatureKind, FileError, MassError, ProfileSource, RepairReason, SketchFeature, SketchPlane,
+    AppearanceTarget, Command, CommandError, DatumPlane, Document, EndCondition, ExtrudeFeature, ExtrudeOp, FaceRef,
+    FeatureId, FeatureKind, FileError, MassError, PatternFeature, PatternSpec, ProfileSource, RepairReason,
+    SketchFeature, SketchPlane,
 };
 
 fn doc() -> Document {
@@ -191,6 +192,35 @@ fn appearances_in_one_command_are_those_put_on_one_by_one() {
     d.redo().unwrap();
     d.redo().unwrap();
     assert_eq!(d.materials(), one_by_one.materials());
+}
+
+/// A reference by number alone, as an older part has it, and one by sources can be the same face
+/// where two by sources with that number are not. A colour that takes the place of one is known by
+/// its own reference from then on, so another face's does not take it for its place.
+#[test]
+fn a_colour_that_replaces_another_is_known_by_its_own_reference() {
+    let mut d = doc();
+    block(&mut d);
+    let layout = PatternSpec::Linear { direction: Vec3::X, spacing: 60.0, count: 3, second: None };
+    add(&mut d, FeatureKind::Pattern(PatternFeature { source: None, layout, skipped: Vec::new() }));
+    let topology = d.kernel().topology(d.body().unwrap()).unwrap();
+    let refs: Vec<_> = topology.faces.iter().map(|f| (f.id, d.face_ref(f.id).unwrap())).collect();
+    let mut copies = refs.into_iter().filter(|(_, r)| !r.of.is_empty());
+    let (face_a, a) = copies.next().unwrap();
+    let (face_b, b) = copies.find(|(_, r)| r.generator == a.generator && r.of != a.of).unwrap();
+    let number = FaceRef { of: Default::default(), ..a.clone() };
+    let same_number = FaceRef { ordinal: a.ordinal, ..b };
+    let small = ConfigurationId("small".into());
+    let only = ConfigScope::Only(vec![small.clone()]);
+    for (face, id, scope) in
+        [(number, "red", ConfigScope::All), (a, "blue", only.clone()), (same_number, "green", only)]
+    {
+        let appearance = Some(Appearance::new(id, id, Srgb::new(1, 2, 3)));
+        d.execute(Command::SetAppearance { target: AppearanceTarget::Face { face }, appearance, scope }).unwrap();
+    }
+    let table = d.appearance_table(Some(&small));
+    assert!(table.lost.is_empty(), "{:?}", table.lost);
+    assert_eq!([face_a, face_b].map(|face| table.of(face).id.as_str()), ["blue", "green"]);
 }
 
 #[test]

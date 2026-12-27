@@ -353,10 +353,10 @@ impl Solid {
     /// Whether every face is a plane and every edge a straight line. A body handed over and not
     /// read yet says no.
     fn is_flat(&self) -> bool {
+        if self.app.unread().is_some() {
+            return false;
+        }
         *self.flat.get_or_init(|| {
-            if self.app.unread().is_some() {
-                return false;
-            }
             let built = self.app.checkpoint.built();
             let (model, body) = (&built.model, built.result);
             let plane =

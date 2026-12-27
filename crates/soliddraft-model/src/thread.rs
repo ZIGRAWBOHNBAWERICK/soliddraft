@@ -755,10 +755,11 @@ impl Document {
             Ok(topology) => topology,
             Err(error) => return Built::failed(current, error.to_string()),
         };
-        let edge = match reference::resolve_edge(&marked.edge, &View::new(&topology), &self.name_map()) {
+        let view = View::new(&topology);
+        let edge = match reference::resolve_edge(&marked.edge, &view, &self.name_map()) {
             Ok(edge) => edge,
             Err(lost) => {
-                let repair = lost.into_repair(ReferenceSlot::Edge { index: 0 });
+                let repair = lost.into_repair(ReferenceSlot::Edge { index: 0 }, &view);
                 return Built::pass(FeatureStatus::RepairNeeded(vec![repair]), current);
             }
         };

@@ -11,9 +11,10 @@ use soliddraft_app::state::AppState;
 use soliddraft_assistant::Caller;
 use soliddraft_assistant::tools::call_checked;
 use soliddraft_document::ConfigScope;
-use soliddraft_kernel_api::comparisons;
+use soliddraft_kernel_api::{FaceInfo, Topology, comparisons};
 use soliddraft_materials::{Appearance, Srgb};
-use soliddraft_model::{AppearanceTarget, Command, FaceRef};
+use soliddraft_model::query::{EdgeQuery, FaceQuery};
+use soliddraft_model::{AppearanceTarget, Candidate, Command, FaceRef};
 
 fn state() -> AppState {
     AppState::new(soliddraft_app::startup::new_document())
@@ -57,47 +58,70 @@ fn ground(n: usize) -> Vec<u8> {
 
 /// The comparisons of each step, by its name.
 #[derive(Default)]
-struct Counts(BTreeMap<&'static str, u64>);
+struct Counts(BTreeMap<String, u64>);
 
 impl Counts {
-    fn of<T>(&mut self, step: &'static str, run: impl FnOnce() -> T) -> T {
+    fn of<T>(&mut self, step: impl Into<String>, run: impl FnOnce() -> T) -> T {
         let before = comparisons::made();
         let out = run();
-        self.0.insert(step, comparisons::made() - before);
+        self.0.insert(step.into(), comparisons::made() - before);
         out
     }
 
-    /// Every face and edge of the open part by its reference and its label, and a colour of its own
-    /// on each face, put there, shown and taken off again.
-    fn names_and_colours(&mut self, st: &mut AppState, steps: [&'static str; 5]) {
+    /// Every face and edge of the open part by its reference and its label, those of its first
+    /// feature by a search, and a colour of its own on each face, put there, shown and taken off
+    /// again. Then as many colours on faces the part no longer has.
+    fn names_and_colours(&mut self, st: &AppState, when: &str) {
         let model = st.doc.model();
-        let topology = model.kernel().topology(model.body().unwrap()).unwrap();
-        let refs: Vec<FaceRef> =
-            self.of(steps[0], || model.body_face_refs(&topology).into_iter().map(Result::unwrap).collect());
-        self.of(steps[1], || {
-            topology.faces.iter().for_each(|face| assert!(model.face_ref(face.id).is_ok()));
-            // Two faces of a mesh can share several edges, and then an edge may have no name.
-            topology.edges.iter().for_each(|edge| drop(model.edge_ref(edge.id)));
+        let topologies: Vec<Topology> =
+            model.live_bodies().into_iter().map(|(_, body)| model.kernel().topology(body).unwrap()).collect();
+        let faces: Vec<&FaceInfo> = topologies.iter().flat_map(|topology| &topology.faces).collect();
+        let refs: Vec<FaceRef> = self.of(format!("{when} names"), || {
+            topologies.iter().flat_map(|topology| model.body_face_refs(topology)).map(Result::unwrap).collect()
         });
-        let colours = refs.iter().enumerate().map(|(i, face)| {
+        self.of(format!("{when} picks"), || {
+            faces.iter().for_each(|face| assert!(model.face_ref(face.id).is_ok()));
+            // Two faces of a mesh can share several edges, and then an edge may have no name.
+            topologies.iter().flat_map(|t| &t.edges).for_each(|edge| drop(model.edge_ref(edge.id)));
+        });
+        let feature = Some(model.features()[0].id);
+        let found = self.of(format!("{when} found"), || {
+            model.find_edges(&EdgeQuery { feature, ..Default::default() });
+            model.find_faces(&FaceQuery { feature, ..Default::default() })
+        });
+        assert!(found.len() * 2 >= topologies[0].faces.len(), "{} faces", found.len());
+        let paint = |(i, face): (usize, FaceRef)| {
             let colour = Srgb::new(i as u8, (i >> 8) as u8, 200);
             Command::SetAppearance {
-                target: AppearanceTarget::Face { face: face.clone() },
+                target: AppearanceTarget::Face { face },
                 appearance: Some(Appearance::new(format!("c{i:05}"), format!("Colour {i}"), colour)),
                 scope: ConfigScope::All,
             }
-        });
-        let colours = Command::Batch { label: "Colours".into(), commands: colours.collect() };
+        };
+        let colours = |refs: Vec<FaceRef>| Command::Batch {
+            label: "Colours".into(),
+            commands: refs.into_iter().enumerate().map(paint).collect(),
+        };
         let before = model.materials().clone();
         let mut part = model.fork();
-        self.of(steps[2], || part.execute(colours).unwrap());
-        let table = self.of(steps[3], || part.appearance_table(None));
+        self.of(format!("{when} colours"), || part.execute(colours(refs.clone())).unwrap());
+        let table = self.of(format!("{when} colours shown"), || part.appearance_table(None));
         assert!(table.lost.is_empty(), "{:?}", table.lost.first());
-        for (i, face) in topology.faces.iter().enumerate() {
+        for (i, face) in faces.iter().enumerate() {
             assert_eq!(table.of(face.id).id.as_str(), format!("c{i:05}"));
         }
-        self.of(steps[4], || part.undo().unwrap());
+        self.of(format!("{when} colours undone"), || part.undo().unwrap());
         assert_eq!(*part.materials(), before);
+
+        // Numbers past all the part has given, as a cut or another file leaves them.
+        let gone =
+            |face: &FaceRef| FaceRef { ordinal: face.ordinal + 1_000_000, of: Default::default(), ..face.clone() };
+        part.execute(colours(refs.iter().map(gone).collect())).unwrap();
+        let table = self.of(format!("{when} lost colours"), || part.appearance_table(None));
+        assert_eq!(table.lost.len(), refs.len());
+        let body = part.live_bodies()[0].1;
+        let repair = part.resolve_face(&gone(&refs[0]), body).unwrap_err();
+        assert_eq!(repair.candidates.first(), Some(&Candidate::Face(faces[0].id)), "a repair still offers the face");
     }
 }
 
@@ -108,34 +132,56 @@ fn scratch() -> PathBuf {
     dir
 }
 
-/// The faces of a part from `n` by `n` cells of ground, and what each step on it took. With
-/// `copied`, a pattern copies the body, so that half the faces are named by the ones they copy.
-fn steps(dir: &Path, n: usize, copied: bool) -> (usize, Counts) {
+/// What is made of the ground.
+#[derive(Clone, Copy)]
+enum Part {
+    /// One body.
+    Ground,
+    /// One body with a copy of itself, so that half the faces are named by the ones they copy.
+    Copied,
+    /// Two bodies. Whatever is asked of one of them, the other has not got.
+    TwoBodies,
+}
+
+/// The faces of a part from `n` by `n` cells of ground, and what each step on it took.
+fn steps(dir: &Path, n: usize, part: Part) -> (usize, Counts) {
     let mut counts = Counts::default();
     let source = dir.join("ground.stl");
     std::fs::write(&source, ground(n)).unwrap();
+    let saved = dir.join("ground.dwprt");
     let mut st = state();
     let mut input = json!({ "path": source, "format": "mesh" });
     let preview = counts.of("preview", || tool(&mut st, "preview_import", input.clone()));
     input["preview_token"] = preview["token"].clone();
     counts.of("import", || tool(&mut st, "import_mesh", input));
-    if copied {
-        let pattern = json!({ "direction": [1, 0, 0], "spacing": 100, "count": 2 });
-        counts.of("pattern", || tool(&mut st, "linear_pattern", pattern));
+    match part {
+        Part::Ground => {}
+        Part::Copied => {
+            let pattern = json!({ "direction": [1, 0, 0], "spacing": 100, "count": 2 });
+            counts.of("pattern", || tool(&mut st, "linear_pattern", pattern));
+        }
+        Part::TwoBodies => {
+            let mut two = st.doc.model().fork();
+            let kind = two.features()[0].kind.clone();
+            two.execute(Command::AddFeatureInBody { body: 1, kind, via_assistant: false, position: None }).unwrap();
+            assert_eq!(two.live_bodies().len(), 2);
+            std::fs::write(&saved, two.to_bytes().unwrap()).unwrap();
+            tool(&mut st, "open", json!({ "path": saved }));
+        }
     }
     let faces = st.doc.faces.len();
     assert!(faces >= 2 * n * n, "{faces} faces");
-    counts.names_and_colours(&mut st, ["names", "picks", "colours", "colours shown", "colours undone"]);
-    counts.of("undo", || tool(&mut st, "undo", json!({})));
-    counts.of("redo", || tool(&mut st, "redo", json!({})));
-    let saved = dir.join("ground.dwprt");
+    counts.names_and_colours(&st, "made");
+    if !matches!(part, Part::TwoBodies) {
+        counts.of("undo", || tool(&mut st, "undo", json!({})));
+        counts.of("redo", || tool(&mut st, "redo", json!({})));
+    }
     let said = counts.of("save", || tool(&mut st, "save", json!({ "path": saved })));
     assert_eq!(said["warning"], Value::Null, "{said}");
     let mut again = state();
     counts.of("open", || tool(&mut again, "open", json!({ "path": saved })));
     assert_eq!(again.doc.faces.len(), faces);
-    let opened = ["opened names", "opened picks", "opened colours", "opened colours shown", "opened colours undone"];
-    counts.names_and_colours(&mut again, opened);
+    counts.names_and_colours(&again, "opened");
     (faces, counts)
 }
 
@@ -144,8 +190,8 @@ fn steps(dir: &Path, n: usize, copied: bool) -> (usize, Counts) {
 #[test]
 fn no_step_goes_through_every_face_for_each_face() {
     let dir = scratch();
-    for (copied, sizes) in [(false, [10, 20]), (true, [6, 12])] {
-        let [(few, small), (many, large)] = sizes.map(|n| steps(&dir, n, copied));
+    for (part, sizes) in [(Part::Ground, [10, 20]), (Part::Copied, [6, 12]), (Part::TwoBodies, [8, 16])] {
+        let [(few, small), (many, large)] = sizes.map(|n| steps(&dir, n, part));
         let growth = many as f64 / few as f64;
         for (step, now) in &large.0 {
             let was = small.0[step];

@@ -190,11 +190,11 @@ impl Told for NamedEdgeKey {
 }
 
 impl Told for VertexKey {
-    /// The nearest doubles of its rational coordinates. One that is not rational tells nothing.
-    type By = [Option<u64>; 3];
+    /// The bounds each coordinate was made with. They are part of its text, so equal keys share them.
+    type By = [[u64; 2]; 3];
 
     fn by(&self) -> Self::By {
-        point(&self.0).map(|value| value.rational_ref().map(|exact| exact.to_f64_nearest().to_bits()))
+        point(&self.0).map(|value| [value.approx().lo().to_bits(), value.approx().hi().to_bits()])
     }
 
     fn same(&self, other: &Self) -> bool {
@@ -336,7 +336,9 @@ mod tests {
         let points: Vec<_> = xs.iter().map(|x| Point3::new(x.clone(), Real::zero(), x.clone())).collect();
         for a in &points {
             for b in &points {
-                assert_eq!(VertexKey(a.clone()).same(&VertexKey(b.clone())), text_equal(a, b), "{a:?}\n{b:?}");
+                let (x, y) = (VertexKey(a.clone()), VertexKey(b.clone()));
+                assert_eq!(x.same(&y), text_equal(a, b), "{a:?}\n{b:?}");
+                assert!(!x.same(&y) || x.by() == y.by(), "an equal key would not be found: {a:?}\n{b:?}");
             }
         }
         let planes: Vec<_> = points

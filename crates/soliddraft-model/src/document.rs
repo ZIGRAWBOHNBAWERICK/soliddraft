@@ -956,15 +956,17 @@ impl Document {
             return Ok(face);
         }
         let t = self.view_of(body).map_err(|e| kernel_repair(ReferenceSlot::SketchPlane, e))?;
-        reference::resolve_face(r, &View::new(&t), &self.name_map())
-            .map_err(|u| u.into_repair(ReferenceSlot::SketchPlane))
+        let view = View::new(&t);
+        reference::resolve_face(r, &view, &self.name_map())
+            .map_err(|u| u.into_repair(ReferenceSlot::SketchPlane, &view))
     }
 
     /// Finds every face a reference names in a body, each piece of a split face included.
     pub fn resolve_face_pieces(&self, r: &FaceRef, body: BodyId) -> Result<Vec<FaceId>, RepairNeeded> {
         let t = self.view_of(body).map_err(|e| kernel_repair(ReferenceSlot::SketchPlane, e))?;
-        reference::resolve_faces(r, &View::new(&t), &self.name_map())
-            .map_err(|u| u.into_repair(ReferenceSlot::SketchPlane))
+        let view = View::new(&t);
+        reference::resolve_faces(r, &view, &self.name_map())
+            .map_err(|u| u.into_repair(ReferenceSlot::SketchPlane, &view))
     }
 
     /// Finds the plane a face reference names in a body: the one face, or the first of
@@ -972,15 +974,17 @@ impl Document {
     /// any of them gives the same plane.
     pub fn resolve_plane_face(&self, r: &FaceRef, body: BodyId) -> Result<FaceId, RepairNeeded> {
         let t = self.view_of(body).map_err(|e| kernel_repair(ReferenceSlot::SketchPlane, e))?;
-        reference::resolve_plane(r, &View::new(&t), &self.name_map())
-            .map_err(|u| u.into_repair(ReferenceSlot::SketchPlane))
+        let view = View::new(&t);
+        reference::resolve_plane(r, &view, &self.name_map())
+            .map_err(|u| u.into_repair(ReferenceSlot::SketchPlane, &view))
     }
 
     /// Finds an edge reference in a body, as a feature reading that body would.
     pub fn resolve_edge(&self, r: &EdgeRef, body: BodyId) -> Result<EdgeId, RepairNeeded> {
         let slot = ReferenceSlot::Edge { index: 0 };
         let t = self.view_of(body).map_err(|e| kernel_repair(slot, e))?;
-        reference::resolve_edge(r, &View::new(&t), &self.name_map()).map_err(|u| u.into_repair(slot))
+        let view = View::new(&t);
+        reference::resolve_edge(r, &view, &self.name_map()).map_err(|u| u.into_repair(slot, &view))
     }
 
     /// A persistent name for a vertex of the part: the faces that meet there, whole or split,
@@ -995,7 +999,8 @@ impl Document {
     pub fn resolve_vertex(&self, r: &VertexRef, body: BodyId) -> Result<VertexId, RepairNeeded> {
         let slot = ReferenceSlot::SketchPlane;
         let t = self.view_of(body).map_err(|e| kernel_repair(slot, e))?;
-        reference::resolve_vertex(r, &View::new(&t), &self.name_map()).map_err(|u| u.into_repair(slot))
+        let view = View::new(&t);
+        reference::resolve_vertex(r, &view, &self.name_map()).map_err(|u| u.into_repair(slot, &view))
     }
 
     /// Rounds `body` as the fillet or chamfer `b` would, given its edges resolved there,

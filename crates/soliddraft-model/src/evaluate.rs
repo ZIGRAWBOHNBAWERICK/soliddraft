@@ -682,11 +682,12 @@ impl Document {
                     Ok(v) => v,
                     Err(e) => return Err(Box::new(Built::failed(current, e.to_string()))),
                 };
-                let id = match reference::resolve_plane(face, &View::new(&t), &self.name_map()) {
+                let view = View::new(&t);
+                let id = match reference::resolve_plane(face, &view, &self.name_map()) {
                     Ok(id) => id,
                     Err(u) => {
                         return Err(Box::new(Built::pass(
-                            FeatureStatus::RepairNeeded(vec![u.into_repair(ReferenceSlot::SketchPlane)]),
+                            FeatureStatus::RepairNeeded(vec![u.into_repair(ReferenceSlot::SketchPlane, &view)]),
                             current,
                         )));
                     }
@@ -1403,7 +1404,7 @@ impl Document {
         for (i, r) in b.edges.iter().enumerate() {
             match reference::resolve_edge(r, &view, &names) {
                 Ok(id) => ids.push(id),
-                Err(u) => repairs.push(u.into_repair(ReferenceSlot::Edge { index: i as u32 })),
+                Err(u) => repairs.push(u.into_repair(ReferenceSlot::Edge { index: i as u32 }, &view)),
             }
         }
         if !repairs.is_empty() {

@@ -1191,7 +1191,8 @@ pub struct Topology {
 
 /// Where the faces, edges and vertices of a [`Topology`] are by id, its faces by where they came
 /// from and its edges by the faces they bound. Each is worked out the first time it is asked for.
-/// A clone works out its own, since its lists may change.
+/// A clone works out its own, since its lists may change. What is not in a table is not in the
+/// body: nothing is searched for, so a table must be as new as its list.
 #[derive(Default)]
 pub struct TopologyIndex(Places);
 
@@ -1203,11 +1204,27 @@ impl Clone for TopologyIndex {
 
 #[derive(Default)]
 struct Places {
-    faces: OnceLock<Lookup>,
-    edges: OnceLock<Lookup>,
-    vertices: OnceLock<Lookup>,
-    origins: OnceLock<Lookup>,
-    bounds: OnceLock<Lookup>,
+    faces: Table,
+    edges: Table,
+    vertices: Table,
+    origins: Table,
+    bounds: Table,
+}
+
+/// Where the items of one list are by a key, and how many items it had then.
+#[derive(Default)]
+struct Table(OnceLock<(Lookup, usize)>);
+
+impl Table {
+    fn of<T, K: std::hash::Hash, L: Iterator<Item = (K, usize)>>(
+        &self,
+        items: &[T],
+        keys: impl FnOnce() -> L,
+    ) -> &Lookup {
+        let (places, count) = self.0.get_or_init(|| (Lookup::new(keys()), items.len()));
+        debug_assert_eq!(*count, items.len(), "a topology that changed needs a new index");
+        places
+    }
 }
 
 /// It says nothing the lists do not.
@@ -1260,9 +1277,9 @@ impl Topology {
 
     /// The faces that carry an origin, with their places in [`faces`](Self::faces), in that order.
     pub fn faces_from<'a>(&'a self, origin: &Origin) -> impl Iterator<Item = (usize, &'a FaceInfo)> {
-        let places = self.index.0.origins.get_or_init(|| {
+        let places = self.index.0.origins.of(&self.faces, || {
             let origins = |(place, face): (usize, &'a FaceInfo)| face.origins.iter().map(move |origin| (origin, place));
-            Lookup::new(self.faces.iter().enumerate().flat_map(origins))
+            self.faces.iter().enumerate().flat_map(origins)
         });
         let faces = places.places(origin).filter_map(|place| Some((place, self.faces.get(place)?)));
         faces.filter(move |(_, face)| face.origins.contains(origin))
@@ -1270,26 +1287,24 @@ impl Topology {
 
     /// The edges that bound a face, with their places in [`edges`](Self::edges), in that order.
     pub fn edges_on(&self, face: FaceId) -> impl Iterator<Item = (usize, &EdgeInfo)> {
-        let places = self.index.0.bounds.get_or_init(|| {
+        let places = self.index.0.bounds.of(&self.edges, || {
             let edges = self.edges.iter().enumerate();
-            Lookup::new(edges.flat_map(|(place, edge)| edge.faces.iter().map(move |face| (*face, place))))
+            edges.flat_map(|(place, edge)| edge.faces.iter().map(move |face| (*face, place)))
         });
         let edges = places.places(&face).filter_map(|place| Some((place, self.edges.get(place)?)));
         edges.filter(move |(_, edge)| edge.faces.contains(&face))
     }
 }
 
-/// The item of `items` with this id. The lists of a topology are open to change, so an id that is
-/// not where `places` has it is searched for.
+/// The item of `items` with this id.
 fn by_id<'a, T, I: Copy + Eq + std::hash::Hash>(
     items: &'a [T],
-    places: &OnceLock<Lookup>,
+    places: &Table,
     id: I,
     of: impl Fn(&T) -> I,
 ) -> Option<&'a T> {
-    let places = places.get_or_init(|| Lookup::new(items.iter().enumerate().map(|(place, item)| (of(item), place))));
-    let found = places.places(&id).filter_map(|place| items.get(place)).find(|item| of(item) == id);
-    found.or_else(|| items.iter().find(|item| of(item) == id))
+    let places = places.of(items, || items.iter().enumerate().map(|(place, item)| (of(item), place)));
+    places.places(&id).filter_map(|place| items.get(place)).find(|item| of(item) == id)
 }
 
 /// An edge sampled along its exact curve, for drawing and picking.

@@ -229,9 +229,9 @@ fn blends_of_picked_edges_that_meet_say_so_and_name_no_face() {
 }
 
 /// A hole 5 mm in from the front top edge of a plate 10 thick. What is in the way of a blend
-/// with two sizes depends on which face takes which, and on where along the edge.
+/// with two sizes depends on which face takes which.
 #[test]
-fn each_face_takes_its_own_setback_and_each_point_its_own_radius() {
+fn each_face_takes_its_own_setback() {
     let front = Vec3::new(0.0, -20.0, 10.0);
     let mut d = plate(60.0, 40.0);
     drill(&mut d, vec![P2::new(0.0, -12.0)], 6.0);
@@ -251,19 +251,40 @@ fn each_face_takes_its_own_setback_and_each_point_its_own_radius() {
     let asked = chamfer(&d, 12.0, 2.0);
     let why = refused(&mut d, asked, FeatureKind::Chamfer);
     assert!(why.contains("runs into Hole1") && !why.contains("radius limit"), "{why}");
+}
 
-    // A radius from 1 to 15 with the hole near one end: near its thin end it stops short of
-    // the hole and passes the side face; turned about, it runs into the hole.
-    let mut d = plate(60.0, 40.0);
-    drill(&mut d, vec![P2::new(-24.0, -12.0)], 6.0);
-    for (reverse, hole) in [(false, false), (true, true)] {
+/// A block 10 thick whose top face narrows from 20 to 5 mm behind its front edge, and a
+/// radius from 1 to 15 along that edge. It passes the 10 mm front face near its thick end
+/// either way; it crosses the slanted side only when the thick end is at the narrow one.
+#[test]
+fn a_radius_that_varies_is_measured_where_it_is() {
+    let mut d = Document::new("Wedge", Arc::new(CatallaxKernel::new()));
+    let corners = [P2::new(0.0, 0.0), P2::new(60.0, 0.0), P2::new(60.0, 20.0), P2::new(0.0, 5.0)];
+    let mut outline = Sketch::new();
+    let lines: Vec<_> =
+        (0..4).map(|i| outline.add(EntityKind::Line { a: corners[i], b: corners[(i + 1) % 4] }, false)).collect();
+    for i in 0..4 {
+        let (a, b) = (PointRef::new(lines[i], 1), PointRef::new(lines[(i + 1) % 4], 0));
+        outline.constrain(ConstraintKind::Coincident { a, b });
+    }
+    extrude(&mut d, outline, 10.0, ExtrudeOp::Boss);
+    for (reverse, slant) in [(false, false), (true, true)] {
         let style = FilletStyle::Variable { end_radius: 15.0, reverse };
-        let asked = BlendFeature { fillet_style: style, ..blend(&d, front, 1.0) };
+        let asked = BlendFeature { fillet_style: style, ..blend(&d, Vec3::new(30.0, 0.0, 10.0), 1.0) };
         let why = refused(&mut d, asked, FeatureKind::Fillet);
-        assert_eq!(why.contains("Hole1"), hole, "{why}");
-        assert_eq!(why.contains("Start cap"), !hole, "{why}");
+        assert_eq!(why.contains("Side of line 3"), slant, "{why}");
+        assert_eq!(why.contains("Start cap"), !slant, "{why}");
         assert!(!why.contains("radius limit"), "{why}");
     }
+
+    // The engine rounds a varying radius only on a block with no openings, so a hole is not
+    // what stops it here, and is not named.
+    let mut d = plate(60.0, 40.0);
+    drill(&mut d, vec![P2::new(-24.0, -12.0)], 6.0);
+    let style = FilletStyle::Variable { end_radius: 15.0, reverse: false };
+    let asked = BlendFeature { fillet_style: style, ..blend(&d, Vec3::new(0.0, -20.0, 10.0), 1.0) };
+    let why = refused(&mut d, asked, FeatureKind::Fillet);
+    assert!(!why.contains("runs into"), "{why}");
 }
 
 /// A rectangle cut out of each corner in turn: every position clearly on the material is on

@@ -84,6 +84,9 @@ js-sys = "0.3.106"
 web-sys = "0.3.106"
 
 # The UI stack and the viewport maths are far too slow unoptimised.
+[profile.dev]
+opt-level = 3
+
 [profile.dev.package."*"]
 opt-level = 2
 

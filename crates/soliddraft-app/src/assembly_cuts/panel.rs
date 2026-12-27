@@ -47,6 +47,8 @@ pub struct Draft {
     into_parts: bool,
     everywhere: bool,
     shared: SharedParts,
+    /// Why the cut as last asked was not made.
+    refused: Option<(NewCut, String)>,
     /// The part files the holes would go in, for the cut as last asked.
     plan: Option<(NewCut, Result<WritePlan, String>)>,
 }
@@ -77,6 +79,7 @@ impl Default for Draft {
             into_parts: false,
             everywhere: false,
             shared: SharedParts::NewConfiguration,
+            refused: None,
             plan: None,
         }
     }
@@ -270,13 +273,18 @@ pub(super) fn apply(state: &mut AppState) {
         shared: draft.shared,
         hidden: Vec::new(),
     };
+    let asked = request.cut.clone();
     match make(state, request) {
         Ok(made) => {
             let (words, kind) = made.words();
             super::close(state);
             state.note(words, kind);
         }
-        Err(e) => state.note(e, NoteKind::Error),
+        // Said where it was asked too: the fields stay for another try.
+        Err(e) => {
+            state.assembly.cuts.refused = Some((asked, e.clone()));
+            state.note(e, NoteKind::Error);
+        }
     }
 }
 
@@ -404,8 +412,9 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState) {
             (CutTool::Cut, None) => "Assembly cut",
         },
     );
+    let names = doc.listed_labels();
     let label = |doc: &AssemblyDocument, path: &OccurrencePath| {
-        doc.table().find(path).map_or_else(|| path.to_string(), |row| doc.label(row))
+        doc.table().find(path).map_or_else(|| path.to_string(), |row| names[row.0 as usize].clone())
     };
     match &draft.start {
         None => {
@@ -457,6 +466,10 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState) {
     }
     ui.add_space(6.0);
     let ready = draft.cut().is_some_and(|c| !c.parts.is_empty());
+    let now = draft.cut();
+    if let Some((_, why)) = draft.refused.as_ref().filter(|(asked, _)| Some(asked) == now.as_ref()) {
+        ui.colored_label(theme::warn(), why);
+    }
     let words = match (tool, draft.editing) {
         (_, Some(_)) => "Apply",
         (CutTool::Holes, None) => "Create hole series",
@@ -548,6 +561,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_cut_that_would_take_nothing_is_not_added_and_says_why() {
+        let (mut state, [upper, _, lower], _) = stack("nothing");
+        open(&mut state, CutTool::Cut);
+        pick(&mut state, &upper, DVec3::new(10.0, 5.0, 50.0), DVec3::NEG_Z);
+        // Five millimetres down from the top plate, asked of the lowest one.
+        let start = state.assembly.cuts.start.clone().unwrap();
+        let kind = CutKind::Cut { profile: CutProfile::Circle { diameter: 4.0 }, depth: Some(5.0) };
+        let cut = NewCut { name: None, start, kind, parts: vec![lower] };
+        let request = Request {
+            id: None,
+            cut,
+            scope: CutScope::ThisConfiguration,
+            into_parts: false,
+            shared: SharedParts::default(),
+            hidden: Vec::new(),
+        };
+        let Err(why) = make(&mut state, request) else { panic!("an empty cut was added") };
+        assert!(why.starts_with("Nothing was cut. plate<3>: "), "{why}");
+        assert!(doc(&mut state).assembly().cuts.is_empty() && !doc(&mut state).redo(), "nothing to redo either");
+    }
+
+    #[test]
     fn a_new_series_leaves_the_part_files_alone_unless_asked_and_undoes_in_one_step() {
         let (mut state, [upper, ..], part) = stack("undo");
         let plain = std::fs::read(&part).unwrap();
@@ -578,7 +613,7 @@ pub(crate) mod tests {
         let (mut state, [upper, middle, lower], _) = stack("ticks");
         let name = |state: &mut AppState, path: &OccurrencePath| {
             let row = doc(state).table().find(path).unwrap();
-            doc(state).label(row)
+            doc(state).tree_label(row)
         };
         let names = [&upper, &middle, &lower].map(|path| name(&mut state, path));
         doc(&mut state).set_hidden(std::slice::from_ref(&middle), true).unwrap();

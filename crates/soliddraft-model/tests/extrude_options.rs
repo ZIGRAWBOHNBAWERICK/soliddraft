@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use soliddraft_kernel_api::{BooleanOp, FaceId, Kernel, Vec3};
+use soliddraft_kernel_api::{BooleanOp, CONTACT_MM, FaceId, Kernel, Mirror, OpTag, PatternLayout, PlacedBody, Vec3};
 use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_model::sketch::{EntityKind, P2, Sketch, solve::solve};
 use soliddraft_model::{
@@ -740,12 +740,10 @@ fn up_to_a_curved_face_stops_on_it() {
     all_ok(&back);
 }
 
-#[test]
-fn spline_and_dome_faces_start_extrusions() {
-    // A roof whose top is a quadratic spline from (10, 10) over (0, 20) to (-10, 10).
-    let mut d = doc();
+/// A roof 20 mm deep whose top is the quadratic spline z = 15 - x^2 / 20 from x = 10 to -10.
+fn roof(d: &mut Document) {
     let roof = add(
-        &mut d,
+        d,
         sketch(SketchPlane::Datum { datum: DatumPlane::Front, offset: 0.0 }, |s| {
             s.add(EntityKind::Line { a: P2::new(-10.0, 10.0), b: P2::new(-10.0, 0.0) }, false);
             s.add(EntityKind::Line { a: P2::new(-10.0, 0.0), b: P2::new(10.0, 0.0) }, false);
@@ -754,7 +752,14 @@ fn spline_and_dome_faces_start_extrusions() {
             s.add(EntityKind::Spline { mode: soliddraft_model::sketch::SplineMode::Control, points }, false);
         }),
     );
-    add(&mut d, extrude(roof, ExtrudeOp::Boss, blind(20.0), false, ExtrudeOptions::default()));
+    add(d, extrude(roof, ExtrudeOp::Boss, blind(20.0), false, ExtrudeOptions::default()));
+}
+
+#[test]
+fn spline_and_dome_faces_start_extrusions() {
+    // A roof whose top is a quadratic spline from (10, 10) over (0, 20) to (-10, 10).
+    let mut d = doc();
+    roof(&mut d);
     let before = volume(&d);
     let face = d.face_ref(curved_faces(&d)[0]).unwrap();
     let s = add(
@@ -783,15 +788,44 @@ fn spline_and_dome_faces_start_extrusions() {
     assert_eq!(back.part_json(), d.part_json(), "the truth round-trips");
     assert_eq!(back.geometry_hash(), d.geometry_hash());
     all_ok(&back);
-    // Joined to the roof, the union along the spline face is refused, and says it failed
-    // along the start face.
+    // Joined to the roof, the two are one body along the spline face. By hand: the roof is 20 mm
+    // of a 20 x 10 rectangle with the 2/3 x 20 x 5 under the parabola z = 15 - x^2 / 20 on it, and
+    // the boss adds 4 x 4 x 4. Under the boss the face is 4 mm deep and as long as the parabola
+    // from -2 to 2; all of it is as long as from -10 to 10.
     let merged = add(&mut d, extrude(s, ExtrudeOp::Boss, blind(4.0), false, from));
-    match d.status(merged) {
-        Some(FeatureStatus::Failed(message)) => {
-            assert!(message.contains("intersect.") && message.ends_with(soliddraft_model::AT_START_FACE), "{message}")
-        }
-        other => panic!("refused with the reason: {other:?}"),
+    assert_eq!(d.status(merged), Some(&FeatureStatus::Ok));
+    close(in_body(&d, 0), 16000.0 / 3.0 + 64.0, "the roof with the boss on it");
+    // The parabola's length from -x to x, its slope being x / 10.
+    let length = |x: f64| x * (1.0 + x * x / 100.0).sqrt() + 10.0 * (x / 10.0).asinh();
+    let (under_boss, whole) = (4.0 * length(2.0), 20.0 * length(10.0));
+    let body = d.live_bodies().into_iter().find(|(body, _)| *body == 0).unwrap().1;
+    let mut faces: Vec<(String, f64)> = d
+        .kernel()
+        .topology(body)
+        .unwrap()
+        .faces
+        .iter()
+        .map(|face| (d.face_label(face.id).expect("every face is named").text, face.area))
+        .collect();
+    faces.sort_by(|a, b| a.0.cmp(&b.0));
+    let wanted = [
+        ("Boss-Extrude1 · End cap", 20.0 * 10.0 + 200.0 / 3.0),
+        ("Boss-Extrude1 · Side of 4", whole - under_boss),
+        ("Boss-Extrude1 · Side of line 1", 200.0),
+        ("Boss-Extrude1 · Side of line 2", 400.0),
+        ("Boss-Extrude1 · Side of line 3", 200.0),
+        ("Boss-Extrude1 · Start cap", 20.0 * 10.0 + 200.0 / 3.0),
+        ("Boss-Extrude3 · End cap", under_boss),
+        ("Boss-Extrude3 · Side of line 1", 16.0),
+        ("Boss-Extrude3 · Side of line 2", 16.0),
+        ("Boss-Extrude3 · Side of line 3", 16.0),
+        ("Boss-Extrude3 · Side of line 4", 16.0),
+    ];
+    assert_eq!(faces.iter().map(|face| face.0.as_str()).collect::<Vec<_>>(), wanted.map(|face| face.0));
+    for ((name, area), (_, hand)) in faces.iter().zip(wanted) {
+        close(*area, hand, name);
     }
+    reopens(&d);
     // A boss starts on a dome and on a cone alike, 6 by 6 and 5 mm out of each.
     let dome = |s: &mut Sketch| {
         s.add(EntityKind::Line { a: P2::new(0.0, 20.0), b: P2::new(0.0, 0.0) }, false);
@@ -818,6 +852,57 @@ fn spline_and_dome_faces_start_extrusions() {
         close(volume(&d), before + 180.0, what);
         reopened(&d);
     }
+}
+
+/// A round wall that meets a spline face ends on a curve that cannot be moved or copied yet. What would
+/// move it is refused with the reason, and the extrusion up to the face is not. With the engine of Catallax
+/// fm/cx-round-on-spline-wall these build: then expect the volumes here and not the refusals.
+#[test]
+fn a_round_wall_on_a_spline_face_is_built_where_it_stands_and_never_moved() {
+    let centre = P2::new(0.0, -10.0);
+    let circle = |s: &mut Sketch| drop(s.circle_at(centre, 4.0).unwrap());
+    let half = |s: &mut Sketch| {
+        let (right, left) = (P2::new(2.0, -10.0), P2::new(-2.0, -10.0));
+        s.add(EntityKind::Line { a: left, b: right }, false);
+        s.add(EntityKind::Arc { center: centre, start: right, end: left }, false);
+    };
+    let in_body = |body, kind| Command::AddFeatureInBody { body, kind, via_assistant: false, position: None };
+    for (what, outline) in [("circle", &circle as &dyn Fn(&mut Sketch)), ("half", &half)] {
+        for body in [1, 0] {
+            let mut d = doc();
+            roof(&mut d);
+            let from = from_surface(PlaneRef::Face { face: d.face_ref(curved_faces(&d)[0]).unwrap() });
+            let s = add(&mut d, sketch(top(0.0), outline));
+            let kind = extrude(s, ExtrudeOp::Boss, blind(4.0), false, from);
+            let e = d.execute(in_body(body, kind)).unwrap().created.unwrap();
+            let says = "A round outline cannot start on a spline face";
+            let refused = matches!(d.status(e), Some(FeatureStatus::Failed(why)) if why.contains(says));
+            assert!(refused, "{what} in body {body}: {:?}", d.status(e));
+        }
+    }
+
+    let mut d = doc();
+    roof(&mut d);
+    let face = d.face_ref(curved_faces(&d)[0]).unwrap();
+    let s = add(&mut d, sketch(top(30.0), circle));
+    let up_to = extrude(s, ExtrudeOp::Boss, EndCondition::UpToFace { face }, true, ExtrudeOptions::default());
+    d.execute(in_body(1, up_to)).unwrap();
+    all_ok(&d);
+    let k = d.kernel();
+    let post = d.live_bodies().into_iter().find(|(body, _)| *body == 1).unwrap().1;
+    // The gap from 30 mm down to the roof, 15 + x^2 / 20, over a disc of radius 2: 60 pi and pi / 5.
+    let by_hand = 60.2 * std::f64::consts::PI;
+    let volume = k.mass_properties(post).unwrap().volume;
+    assert!((volume / by_hand - 1.0).abs() < 1e-3, "{volume} for {by_hand}");
+    let mirror = Mirror { plane_origin: Vec3::new(20.0, 0.0, 0.0), plane_normal: Vec3::X, keep_original: true };
+    let layout = PatternLayout::Linear { step: Vec3::new(10.0, 0.0, 0.0), count: 2 };
+    for refused in [k.mirror(&OpTag::new("m"), post, &mirror), k.pattern(&OpTag::new("p"), post, &layout)] {
+        let why = refused.unwrap_err().to_string();
+        assert!(why.contains("A body whose round wall ends on a spline face cannot be copied"), "{why}");
+    }
+    let at = |x: f64| PlacedBody { body: post, translation: [x, 0.0, 0.0], rotation: [0.0, 0.0, 0.0, 1.0] };
+    let relation = k.body_relation(at(0.0), at(50.0), None, CONTACT_MM).unwrap();
+    assert_eq!(relation.overlap.unwrap_err().code, "body-relation.unmovable");
 }
 
 #[test]
@@ -1191,17 +1276,7 @@ fn up_to_a_torus_follows_it() {
 fn up_to_a_spline_face_follows_it() {
     // A roof whose top is the quadratic z = 15 - x^2 / 20 from x = -10 to 10.
     let mut d = doc();
-    let roof = add(
-        &mut d,
-        sketch(SketchPlane::Datum { datum: DatumPlane::Front, offset: 0.0 }, |s| {
-            s.add(EntityKind::Line { a: P2::new(-10.0, 10.0), b: P2::new(-10.0, 0.0) }, false);
-            s.add(EntityKind::Line { a: P2::new(-10.0, 0.0), b: P2::new(10.0, 0.0) }, false);
-            s.add(EntityKind::Line { a: P2::new(10.0, 0.0), b: P2::new(10.0, 10.0) }, false);
-            let points = vec![P2::new(10.0, 10.0), P2::new(0.0, 20.0), P2::new(-10.0, 10.0)];
-            s.add(EntityKind::Spline { mode: soliddraft_model::sketch::SplineMode::Control, points }, false);
-        }),
-    );
-    add(&mut d, extrude(roof, ExtrudeOp::Boss, blind(20.0), false, ExtrudeOptions::default()));
+    roof(&mut d);
     let before = volume(&d);
     let t = d.kernel().topology(d.body().unwrap()).unwrap();
     let mid = (t.bbox.min.y + t.bbox.max.y) / 2.0;

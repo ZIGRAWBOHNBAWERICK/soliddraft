@@ -2000,6 +2000,11 @@ pub enum Command {
         name: String,
         expression: Option<String>,
     },
+    /// Several cells of one configuration's column, by name, as one undo step.
+    SetValueCells {
+        configuration: String,
+        cells: Vec<(String, String)>,
+    },
     /// Deletes a global that nothing reads.
     RemoveValue {
         name: String,
@@ -2135,6 +2140,7 @@ impl Command {
             Command::Drive { .. } => "Drive input".into(),
             Command::RenameValue { .. } => "Rename value".into(),
             Command::SetValueCell { .. } => "Set value".into(),
+            Command::SetValueCells { .. } => "Set values".into(),
             Command::RemoveValue { .. } => "Delete global".into(),
             Command::AddExtrude { .. } => "Add extrude".into(),
             Command::EditExtrude { .. } => "Edit extrude".into(),
@@ -4237,6 +4243,14 @@ impl Document {
             Command::SetValueCell { configuration, name, expression } => {
                 vec![model::Command::SetValueCell { configuration, name, expression }]
             }
+            Command::SetValueCells { configuration, cells } => cells
+                .into_iter()
+                .map(|(name, expression)| model::Command::SetValueCell {
+                    configuration: configuration.clone(),
+                    name,
+                    expression: Some(expression),
+                })
+                .collect(),
             Command::RemoveValue { name } => vec![model::Command::RemoveValue { name }],
             Command::AddSketch { plane } => {
                 let mut sketch = Sketch::new();

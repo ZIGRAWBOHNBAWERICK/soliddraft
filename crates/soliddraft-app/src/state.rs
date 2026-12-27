@@ -157,6 +157,8 @@ pub enum AppAction {
     NewDrawing,
     /// `None` asks with a file dialog.
     Open(Option<PathBuf>),
+    /// Opens the part a drawing shows, leaving the drawing in front.
+    LoadModel(PathBuf),
     /// Opens a document file from its bytes, such as one the browser keeps.
     OpenBytes {
         name: String,
@@ -1670,8 +1672,9 @@ pub struct AppState {
     pub start: Option<crate::start_page::StartPage>,
     /// New drawing asked for a part file: once it opens, the drawing setup starts.
     pub drawing_after_open: bool,
-    /// The + button asked for an existing file: a part that opens next takes a new tab
-    /// and leaves the active part open beside it.
+    /// Nothing reads it, since every part that opens keeps what was open. fm/sd-form-editor
+    /// clears it where the user stays in an open form, so it stays until both are merged and
+    /// goes with that line.
     pub open_in_new_tab: bool,
     /// A document tab the user is closing with unsaved changes, while Save, Discard or
     /// Cancel is asked.

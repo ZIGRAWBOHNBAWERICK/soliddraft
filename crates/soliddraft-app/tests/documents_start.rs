@@ -363,7 +363,6 @@ fn documents_are_called_by_their_files() {
 
     // The blank part also goes when a file is opened into a tab of its own.
     let mut app = app_at(blank(), WINDOW, 1.0);
-    app.state_mut().state.open_in_new_tab = true;
     app.state_mut().state.push(AppAction::Open(Some(arm.clone())));
     app.run_steps(6);
     assert_eq!(app.state().open_parts.total(), 1);

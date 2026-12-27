@@ -82,15 +82,43 @@ pub(crate) enum DistanceEntity {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Relation {
-    Rotation { body: Body, rotation: DQuat },
-    Native { reads: Vec<super::command::Read>, rule: Box<super::bodies::Rule> },
-    Angle { a: Body, b: Body, reference: Body, directions: [[i8; 3]; 3], min: f64, max: f64, limit: bool },
-    Separation { a: Body, b: Body, ends: Box<[DistanceEntity; 2]>, distance: BigRational, parallel: Option<i8> },
+    Rotation {
+        body: Body,
+        rotation: DQuat,
+    },
+    /// `b` stays where it is in `a`'s frame. Unlike a lock it is a pose read back from two
+    /// placements, so it holds within the bound here and not as fractions.
+    Together {
+        a: Body,
+        b: Body,
+        relative: Placement,
+    },
+    Native {
+        reads: Vec<super::command::Read>,
+        rule: Box<super::bodies::Rule>,
+    },
+    Angle {
+        a: Body,
+        b: Body,
+        reference: Body,
+        directions: [[i8; 3]; 3],
+        min: f64,
+        max: f64,
+        limit: bool,
+    },
+    Separation {
+        a: Body,
+        b: Body,
+        ends: Box<[DistanceEntity; 2]>,
+        distance: BigRational,
+        parallel: Option<i8>,
+    },
 }
 impl Relation {
     pub fn bodies(&self) -> Vec<&Body> {
         match self {
             Self::Rotation { body, .. } => vec![body],
+            Self::Together { a, b, .. } => vec![a, b],
             Self::Native { reads, rule } => {
                 let mut bodies: Vec<_> = reads.iter().map(|r| &r.body).collect();
                 if let super::bodies::Rule::Mechanical { reference: Some(body), .. } = rule.as_ref() {
@@ -233,6 +261,12 @@ fn turn<N: Number>(out: &mut Vec<Row<N>>, a: &Placement, b: &Placement, relative
         vector(out, sub(rotate(b, direction(v)), rotate(a, rotate(&rel, direction(v)))), true);
     }
 }
+/// `b` at `relative` in `a`'s frame.
+fn together<N: Number>(out: &mut Vec<Row<N>>, a: &Placement, b: &Placement, relative: &Placement) {
+    let target = add(a.translation.to_array().map(N::f), rotate(a, relative.translation.to_array().map(N::f)));
+    vector(out, sub(b.translation.to_array().map(N::f), target), false);
+    turn(out, a, b, relative.rotation);
+}
 fn slide<N: Number>(s: &Slide, poses: &BTreeMap<Body, Placement>) -> N {
     let p = &poses[&s.body];
     let n = rotate(p, direction(s.direction));
@@ -298,13 +332,7 @@ fn residual<N: Number>(c: &Constraint, poses: &BTreeMap<Body, Placement>, rank: 
                 turn(&mut out, at, p, DQuat::IDENTITY);
             }
         }
-        Constraint::Lock { a, b, relative, .. } => {
-            let (pa, pb) = (&poses[a], &poses[b]);
-            let target =
-                add(pa.translation.to_array().map(N::f), rotate(pa, relative.translation.to_array().map(N::f)));
-            vector(&mut out, sub(pb.translation.to_array().map(N::f), target), false);
-            turn(&mut out, pa, pb, relative.rotation);
-        }
+        Constraint::Lock { a, b, relative, .. } => together(&mut out, &poses[a], &poses[b], relative),
         Constraint::Turn { a, b, relative, .. } => turn(&mut out, &poses[a], &poses[b], *relative),
         Constraint::Parallel { a, b, plane_a, plane_b, sign, along, .. } => {
             let (na, oa) = plane::<N>(&poses[a], plane_a);
@@ -436,6 +464,7 @@ fn residual<N: Number>(c: &Constraint, poses: &BTreeMap<Body, Placement>, rank: 
         }
         Constraint::Motion { relation, .. } => match relation.as_ref() {
             Relation::Rotation { body, rotation } => turn(&mut out, &Placement::IDENTITY, &poses[body], *rotation),
+            Relation::Together { a, b, relative } => together(&mut out, &poses[a], &poses[b], relative),
             Relation::Native { reads, rule } => native::residual(&mut out, reads, rule, poses, rank),
             Relation::Separation { a, b, ends, distance: d, parallel } => {
                 if let [DistanceEntity::Axis(u), DistanceEntity::Axis(v)] = ends.as_ref() {
@@ -803,6 +832,10 @@ fn seed(poses: &BTreeMap<Body, Placement>, mated: &Mated) -> BTreeMap<Body, Plac
             let (a, b, relative) = match c {
                 Constraint::Lock { a, b, relative, .. } => (a, b, relative.rotation),
                 Constraint::Turn { a, b, relative, .. } => (a, b, *relative),
+                Constraint::Motion { relation, .. } => match relation.as_ref() {
+                    Relation::Together { a, b, relative } => (a, b, relative.rotation),
+                    _ => continue,
+                },
                 _ => continue,
             };
             if let Some(rotation) = held.get(a).copied()
@@ -895,7 +928,7 @@ fn seed(poses: &BTreeMap<Body, Placement>, mated: &Mated) -> BTreeMap<Body, Plac
                 }
             }
             Constraint::Motion { relation, .. } => match relation.as_ref() {
-                Relation::Rotation { .. } => {}
+                Relation::Rotation { .. } | Relation::Together { .. } => {}
                 Relation::Angle { a, b, reference, directions, min, max, limit } => {
                     let n = out[reference].rotation * DVec3::from_array(directions[2].map(|x| x as f64));
                     let project = |v: DVec3| (v - n * v.dot(n)).normalize();

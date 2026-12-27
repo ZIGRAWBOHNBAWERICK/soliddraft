@@ -428,6 +428,7 @@ impl CatallaxKernel {
             vertices: vec![],
             bbox,
             display_chord_height: Some(mesh.max_deviation.to_f64_nearest()),
+            index: Default::default(),
         };
         let record = HistoryRecord {
             seq: state.id(),

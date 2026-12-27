@@ -80,8 +80,36 @@ pub(crate) fn aimed_part(state: &AppState) -> Option<OccurrencePath> {
 pub(crate) fn part_inside(state: &AppState) -> Option<(OccurrencePath, String)> {
     let part = aimed_part(state).filter(|part| aimed(state) != Some(part))?;
     let s = state.assembly.session.as_ref()?;
-    let name = s.doc.label(s.doc.table().find(&part)?);
+    let name = s.doc.listed_label(s.doc.table().find(&part)?);
     Some((part, name))
+}
+
+/// The sub-assembly to open for what is chosen, and its name: the one chosen, else the one
+/// that holds the part chosen. The browser has no files to open it from.
+pub(crate) fn sub_to_open(state: &AppState) -> Option<(OccurrencePath, String)> {
+    let path = aimed_alone(state).filter(|_| !cfg!(target_arch = "wasm32"))?.clone();
+    let s = state.assembly.session.as_ref()?;
+    let table = s.doc.table();
+    let chosen = table.find(&path)?;
+    let sub = if table.flags(chosen).has(Flags::ASSEMBLY) { path } else { path.parent()? };
+    let row = table.find(&sub).filter(|_| !sub.is_root())?;
+    Some((sub, s.doc.listed_label(row)))
+}
+
+/// Why what is chosen cannot be replaced, fixed or deleted in this assembly: some of it is a
+/// pattern's copy, or placed by a sub-assembly's own file.
+pub(crate) fn changed_elsewhere(state: &AppState) -> Option<String> {
+    let s = state.assembly.session.as_ref()?;
+    let table = s.doc.table();
+    super::picked(state).iter().find_map(|path| {
+        if path.steps().iter().any(|step| step.member.is_some()) {
+            return Some("A pattern's copies follow their original: change the original".to_owned());
+        }
+        let parent = path.parent().filter(|parent| !parent.is_root())?;
+        let name = |p: &OccurrencePath| table.find(p).map(|row| s.doc.listed_label(row));
+        let (part, sub) = (name(path)?, name(&parent)?);
+        Some(format!("{part} is part of {sub}: open {sub} to change its parts"))
+    })
 }
 
 /// Whether the command `id` can act on what is chosen. One that is not about components
@@ -96,11 +124,11 @@ pub(crate) fn fits(state: &AppState, id: &str) -> bool {
         "assembly_hide" | "assembly_isolate" | "assembly_mate" => any_drawn(state),
         "assembly_set_flexible" => chosen.len() == 1,
         // A part inside a sub-assembly is replaced, repeated, fixed and deleted in that file.
-        "assembly_replace" => chosen.len() == 1 && own(),
+        // Replace, Fix and Delete stay in the menu all the same, greyed with that said
+        // ([`changed_elsewhere`]).
+        "assembly_replace" => chosen.len() == 1,
         "assembly_mirror" | "assembly_pattern" => own(),
-        "assembly_set_fixed" | "assembly_delete_component" | "assembly_form_subassembly" => {
-            chosen.iter().all(super::fixable)
-        }
+        "assembly_form_subassembly" => chosen.iter().all(super::fixable),
         "assembly_to_solid" => aims_at_mesh(state),
         _ => true,
     }
@@ -127,7 +155,7 @@ fn row(state: &AppState) -> Option<(&AssemblySession, OccurrenceIndex)> {
 pub(crate) fn aimed_at(state: &AppState) -> String {
     let Some(s) = state.assembly.session.as_ref() else { return String::new() };
     match (s.chosen.len(), s.selected_row()) {
-        (0 | 1, Some(row)) => s.doc.label(row),
+        (0 | 1, Some(row)) => s.doc.listed_label(row),
         (0 | 1, None) => s.doc.name().to_owned(),
         (n, _) => format!("{n} parts"),
     }
@@ -168,7 +196,7 @@ pub(crate) fn held(state: &AppState) -> Option<String> {
             if super::fixable(path) { "It is fixed. Choose Float first" } else { "It is fixed as its original is" };
         return Some(why.to_owned());
     }
-    let name = s.doc.table().find(&mover).map(|row| s.doc.label(row))?;
+    let name = s.doc.table().find(&mover).map(|row| s.doc.listed_label(row))?;
     Some(format!("{name} is fixed and holds it. Select {name}, then choose Float"))
 }
 

@@ -16,11 +16,12 @@
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use soliddraft_kernel_api::{EdgeId, EdgeInfo, FaceId, FaceInfo, FaceRole, HistoryRecord, OpTag, Origin, Topology};
 
 use crate::feature::FeatureId;
-use crate::reference::{Before, Generator, NameMap, NamedFace, SourceFace, SourceFaces, makers};
+use crate::reference::{Before, Generator, Maker, NameMap, NamedFace, SourceFace, SourceFaces};
 
 /// The group of all the faces of one imported mesh.
 pub(crate) const MESH: &str = "mesh";
@@ -41,7 +42,7 @@ type Pair = [String; 2];
 pub(crate) struct Sources<'a> {
     topology: Option<&'a Topology>,
     faces: HashMap<FaceId, &'a FaceInfo>,
-    makers: HashMap<&'a Origin, (FeatureId, usize, &'a NamedFace)>,
+    names: NameMap<'a>,
     /// The import a tag belongs to, for imports of a mesh.
     meshes: HashMap<&'a OpTag, FeatureId>,
     /// The features with a face whose name in the earlier builds was not its alone.
@@ -54,12 +55,12 @@ pub(crate) struct Sources<'a> {
 
 impl<'a> Sources<'a> {
     pub fn new(topology: Option<&'a Topology>, names: &NameMap<'a>) -> Self {
-        let before = names.iter().flat_map(|(feature, made)| made.iter().map(move |name| (*feature, name)));
+        let before = names.iter().flat_map(|(feature, made)| made.iter().map(move |name| (feature, name)));
         let before = before.filter_map(|(feature, name)| Some((feature, name, name.before.as_ref()?)));
         let mut sources = Sources {
             topology,
             faces: topology.into_iter().flat_map(|t| &t.faces).map(|face| (face.id, face)).collect(),
-            makers: makers(names),
+            names: names.clone(),
             meshes: HashMap::new(),
             shared: HashSet::new(),
             firsts: HashMap::new(),
@@ -86,6 +87,10 @@ impl<'a> Sources<'a> {
         sources
     }
 
+    fn maker(&self, origin: &Origin) -> Option<Maker<'a>> {
+        self.names.maker([origin])
+    }
+
     /// Whether the body has a face the earlier builds had no origin of its own for.
     fn any_grouped(&self) -> bool {
         !self.firsts.is_empty()
@@ -93,8 +98,8 @@ impl<'a> Sources<'a> {
 
     /// The group this origin was in, or `None` for one the earlier builds told from all others.
     fn group(&self, origin: &Origin) -> Option<Group> {
-        match self.makers.get(origin) {
-            Some((feature, _, name)) => Some((*feature, name.before.as_ref()?.group.clone()?)),
+        match self.maker(origin) {
+            Some((feature, _, name)) => Some((feature, name.before.as_ref()?.group.clone()?)),
             // A piece of a mesh face that lost its name has no other.
             None => {
                 let feature = self.meshes.get(&origin.tag)?;
@@ -115,17 +120,14 @@ impl<'a> Sources<'a> {
 
     /// The name `face` has now.
     fn name(&self, face: FaceId) -> Option<SourceFace> {
-        let origins = self.faces.get(&face)?.origins.iter();
-        let (feature, _, name) = origins
-            .filter_map(|origin| self.makers.get(origin))
-            .min_by_key(|(feature, place, name)| (!name.kept(), *feature, *place))?;
-        Some(name.as_source(*feature))
+        let (feature, _, name) = self.names.maker(&self.faces.get(&face)?.origins)?;
+        Some(name.as_source(feature))
     }
 
     /// The name the origin at `place` gives `face`, and where it comes among the face's names.
     fn named(&self, face: FaceId, place: u32) -> (Option<SourceFace>, Place) {
-        match self.origin(face, place).and_then(|origin| self.makers.get(origin)) {
-            Some((feature, at, name)) => (Some(name.as_source(*feature)), (!name.kept(), *feature, *at)),
+        match self.origin(face, place).and_then(|origin| self.maker(origin)) {
+            Some((feature, at, name)) => (Some(name.as_source(feature)), (!name.kept(), feature, at)),
             None => (self.name(face), (true, FeatureId(u32::MAX), 0)),
         }
     }
@@ -133,12 +135,12 @@ impl<'a> Sources<'a> {
     /// The name the earlier builds gave `face`.
     fn number(&self, face: FaceId) -> Option<Numbered> {
         let named = self.faces.get(&face)?.origins.iter().filter_map(|origin| {
-            let (feature, place, name) = self.makers.get(origin)?;
+            let (feature, place, name) = self.maker(origin)?;
             let number = name.earlier()?;
             // The names of a feature with shared ones are in the order of their numbers.
             let order =
-                if self.shared.contains(feature) { (Some(&name.generator), number as usize) } else { (None, *place) };
-            Some(((*feature, order), (*feature, name.generator.clone(), number)))
+                if self.shared.contains(&feature) { (Some(&name.generator), number as usize) } else { (None, place) };
+            Some(((feature, order), (feature, name.generator.clone(), number)))
         });
         named.min_by(|a, b| a.0.cmp(&b.0)).map(|(_, name)| name)
     }
@@ -263,10 +265,10 @@ fn roles<'a>(record: &'a HistoryRecord, result: Option<&'a Topology>) -> BTreeMa
 pub(crate) fn copies(
     record: &HistoryRecord,
     sources: &Sources,
-    result: impl FnOnce() -> Option<Topology>,
+    result: impl FnOnce() -> Option<Arc<Topology>>,
 ) -> Vec<NamedFace> {
     let result = sources.any_grouped().then(result).flatten();
-    let made = roles(record, result.as_ref()).into_iter().filter_map(|(role, listed)| {
+    let made = roles(record, result.as_deref()).into_iter().filter_map(|(role, listed)| {
         let FaceRole::Copy { instance, face, origin } = *role else { return None };
         let (stood, group) = sources.stood(face, origin);
         let (of, place) = sources.named(face, origin);
@@ -289,11 +291,11 @@ pub(crate) fn copies(
 pub(crate) fn at_distance(
     record: &HistoryRecord,
     sources: &Sources,
-    result: impl FnOnce() -> Option<Topology>,
+    result: impl FnOnce() -> Option<Arc<Topology>>,
     shell: bool,
 ) -> Vec<NamedFace> {
     let result = sources.any_grouped().then(result).flatten();
-    let made = roles(record, result.as_ref()).into_iter().filter_map(|(role, listed)| {
+    let made = roles(record, result.as_deref()).into_iter().filter_map(|(role, listed)| {
         if let FaceRole::Offset { face, origin } = *role {
             let (stood, group) = sources.stood(face, origin);
             let (of, place) = sources.named(face, origin);

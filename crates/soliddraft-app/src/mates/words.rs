@@ -7,7 +7,8 @@ use soliddraft_assembly::{AssemblyDocument, MateRefusal, OccurrencePath, Refusal
 /// What became of the parts the last edit of the mates would have buried in others.
 pub(crate) fn reached(doc: &AssemblyDocument) -> Option<String> {
     let names = |paths: &[OccurrencePath]| -> Vec<String> {
-        paths.iter().filter_map(|p| doc.table().find(p)).map(|row| doc.label(row)).collect()
+        let listed = doc.listed_labels();
+        paths.iter().filter_map(|p| doc.table().find(p)).map(|row| listed[row.0 as usize].clone()).collect()
     };
     let reach = doc.reach();
     let (cleared, stuck, buried) = (names(&reach.cleared), names(&reach.stuck), names(&reach.buried));
@@ -87,7 +88,9 @@ pub(crate) fn refused(refusal: &MateRefusal, name: &str, flips: bool) -> String 
             "One of the picked faces could not be found again on its part. Pick it again.".into()
         }
         C::ProofUnavailable => {
-            "The shape of one of these parts could not be read. Update the assembly and try again.".into()
+            "The shape of one of these parts could not be read. Put its file back if it was moved, or Update the \
+             assembly if it has changed, and try again."
+                .into()
         }
         _ => sentence(refusal.message.strip_prefix(&format!("{name}: ")).unwrap_or(&refusal.message)),
     }

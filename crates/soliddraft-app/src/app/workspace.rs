@@ -292,6 +292,8 @@ impl SolidDraftApp {
     /// Opens a STEP file the browser uploaded as the desktop opens one from the same bytes.
     /// `opened` says File > Open asked for it, rather than File > Import.
     fn open_step_upload(&mut self, ctx: &egui::Context, name: &str, bytes: Vec<u8>, opened: bool) {
+        // From a drawing or an assembly the part comes to the front, as from the file window.
+        self.show_part_workspace();
         // A file that holds an assembly opens as one instead.
         #[cfg(target_arch = "wasm32")]
         match soliddraft_assembly::StepImport::read(self.state.doc.kernel().clone(), &bytes) {
@@ -364,8 +366,7 @@ impl SolidDraftApp {
             Some(DocKind::Drawing) => match crate::drawing::document::DrawingDoc::from_bytes(bytes) {
                 Ok(mut doc) => {
                     doc.path = Some(PathBuf::from(name));
-                    crate::drawing::restore(&mut self.state, &mut self.dock, doc);
-                    self.state.note(format!("Opened {name}"), NoteKind::Ok);
+                    crate::drawing::open_read(&mut self.state, doc, name.to_owned());
                     #[cfg(target_arch = "wasm32")]
                     crate::documents_browser::remember(name, DocKind::Drawing, bytes);
                 }
@@ -373,8 +374,12 @@ impl SolidDraftApp {
             },
             Some(DocKind::Assembly) => crate::assembly::open_bytes(&mut self.state, name, bytes.to_vec()),
             #[cfg(target_arch = "wasm32")]
-            _ if self.opening.is_none() => self.open_in_worker(name, bytes),
+            _ if self.opening.is_none() => {
+                self.show_part_workspace();
+                self.open_in_worker(name, bytes);
+            }
             _ => {
+                self.show_part_workspace();
                 let opened =
                     file::open_bytes(name, bytes, self.state.doc.kernel().clone(), Some(self.state.doc.model()));
                 #[cfg(target_arch = "wasm32")]
@@ -568,6 +573,18 @@ impl SolidDraftApp {
             Part(Box<Document>),
             Drawing(Box<crate::drawing::document::DrawingDoc>),
         }
+        // Restoring takes the copy off the offered list, so an unsaved drawing it would replace
+        // is asked about before that.
+        let drawing = self.state.recovery.as_ref().is_some_and(|recovery| {
+            recovery.offers.iter().any(|copy| copy.file == file && copy.record.kind == DocKind::Drawing)
+        });
+        if drawing {
+            use crate::top_bar::{After, CloseTarget, ask_before_closing};
+            let again = After::Run(Box::new(AppAction::RestoreRecovery(file.to_owned())));
+            if ask_before_closing(&mut self.state, CloseTarget::Drawing, again) {
+                return;
+            }
+        }
         let Some(recovery) = self.state.recovery.as_mut() else { return };
         let (record, opened) = match recovery.restore(file, |record, bytes| match record.kind {
             DocKind::Drawing => {
@@ -584,7 +601,7 @@ impl SolidDraftApp {
                 doc.path = record.path.clone();
                 doc.touch();
                 let edits = doc.edits;
-                crate::drawing::restore(&mut self.state, &mut self.dock, *doc);
+                crate::drawing::restore(&mut self.state, *doc);
                 (DocKind::Drawing, edits)
             }
             Opened::Part(mut doc) => {
@@ -601,15 +618,21 @@ impl SolidDraftApp {
         }
     }
 
-    /// Readies the window for a part that opens by itself: it takes a new tab unless the active
-    /// part is still a blank one, so nothing open is replaced, and it comes to the front from a
-    /// drawing or an assembly as a part tab's click does.
-    fn make_way_for_part(&mut self) {
-        let open = &self.state.doc;
-        self.state.open_in_new_tab = open.path.is_some() || open.dirty || !open.features.is_empty();
+    /// Brings the part workspace to the front from a drawing or an assembly, as a part tab's
+    /// click does.
+    pub(super) fn show_part_workspace(&mut self) {
         crate::drawing::show_part_tab(&mut self.dock);
         self.state.drawing.active = false;
         self.state.assembly.active = false;
+    }
+
+    /// Reads the part file at `path` and puts it in front of the part tabs.
+    pub(super) fn open_part_file(&mut self, path: &std::path::Path) {
+        let opened = file::open_in_window(path, self.state.doc.kernel().clone(), Some(self.state.doc.model()));
+        if opened.is_ok() {
+            self.state.import_dialog = None;
+        }
+        self.opened(opened);
     }
 
     /// Opens the standard part that was made, in a tab of its own unless the open part is an
@@ -620,7 +643,7 @@ impl SolidDraftApp {
             return;
         }
         let Some(part) = self.state.generators.made.take() else { return };
-        self.make_way_for_part();
+        self.show_part_workspace();
         self.state.start = None;
         let said = format!("Made {}", part.name);
         self.opened(Ok(*part));
@@ -637,20 +660,10 @@ impl SolidDraftApp {
     pub(super) fn opened_from(&mut self, opened: Result<Document, String>, saved: Option<&[u8]>) {
         match opened {
             Ok(doc) => {
-                // An editor or sketch puts back the rollback it set for its view first: the
-                // part may stay open in its tab.
-                self.state.end_document_views();
-                self.close_editor();
-                self.state.sketch = None;
                 self.state.chat.preview = None;
                 let n = doc.features.len();
                 self.state.scan = Default::default();
-                let replaces_blank = self.open_parts.retire_blank(&self.state.doc);
-                if std::mem::take(&mut self.state.open_in_new_tab) && !replaces_blank {
-                    self.open_parts.park_active(&mut self.state, doc);
-                } else {
-                    self.state.doc = doc;
-                }
+                self.open_parts.arrive(&mut self.state, doc);
                 match saved {
                     Some(saved) => self.state.remember_opened_revision(saved),
                     None => self.state.remember_revision(),
@@ -678,7 +691,6 @@ impl SolidDraftApp {
             }
             Err(e) => {
                 self.state.drawing_after_open = false;
-                self.state.open_in_new_tab = false;
                 self.state.note(e, NoteKind::Error);
             }
         }
@@ -1017,14 +1029,15 @@ impl SolidDraftApp {
     /// the first close waits for it. Closing again quits at once. An assembly that would lose
     /// something is asked about first: no recovery copy is kept of one.
     fn hold_close(&mut self, ctx: &egui::Context) {
-        use crate::top_bar::{After, CloseTarget, ask_before_closing};
+        // The browser asks in its own words. It keeps copies of unsaved parts and drawings for
+        // the next visit, but none of an assembly, and a form's last changes may not be in one.
         #[cfg(target_arch = "wasm32")]
         crate::web::ask_before_leaving(self.state.assembly.session.as_ref().is_some_and(|s| s.doc.is_unsaved()));
         // A run that closes the window itself has nobody to ask.
         let attended = self.automation.screenshot.is_none() && !self.automation.bench;
         if attended
             && ctx.input(|i| i.viewport().close_requested())
-            && ask_before_closing(&mut self.state, CloseTarget::Assembly, After::Run(Box::new(AppAction::Quit)))
+            && crate::top_bar::ask_before_quitting(&mut self.state, &self.open_parts)
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             return;
@@ -1121,10 +1134,6 @@ impl eframe::App for SolidDraftApp {
             // Finder, Open With and the Dock icon, one file a frame.
             if let Some(path) = crate::opened_files::next() {
                 log::info!("opening {}, which the system asked for", path.display());
-                use soliddraft_document::DocKind;
-                if !matches!(DocKind::of_path(&path), Some(DocKind::Drawing | DocKind::Assembly)) {
-                    self.make_way_for_part();
-                }
                 self.state.push(AppAction::Open(Some(path)));
                 ctx.request_repaint();
             }

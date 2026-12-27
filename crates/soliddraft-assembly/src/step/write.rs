@@ -84,7 +84,7 @@ impl StepPlan {
     pub fn read(doc: &mut AssemblyDocument) -> StepPlan {
         doc.finish_loading();
         let mut reader = Reader {
-            plan: StepPlan { nodes: Vec::new(), notes: Vec::new() },
+            plan: StepPlan { nodes: Vec::new(), notes: doc.doubts() },
             parts: HashMap::new(),
             colours: HashMap::new(),
         };
@@ -195,7 +195,7 @@ impl Reader {
         let mut components = Vec::new();
         for child in placed(doc, row) {
             let def = doc.table().definition(child);
-            let label = doc.label(child);
+            let label = doc.tree_label(child);
             let node = match doc.store().get(def).kind {
                 DocKind::Assembly => self.assembly(doc, child),
                 DocKind::Part => self.part(doc, def),

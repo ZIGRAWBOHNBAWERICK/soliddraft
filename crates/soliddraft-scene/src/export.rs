@@ -882,7 +882,7 @@ fn couple(
 /// it. Changes nothing in the assembly.
 pub fn articulate(doc: &mut AssemblyDocument, weigh: &Weigh) -> Result<Articulation, String> {
     doc.finish_loading();
-    let mut notes = Vec::new();
+    let mut notes: Vec<String> = doc.doubts().into_iter().map(|(name, why)| format!("{name}: {why}")).collect();
     let mut checks = Vec::new();
     let kinematics = match doc.kinematics() {
         Ok(k) => k,

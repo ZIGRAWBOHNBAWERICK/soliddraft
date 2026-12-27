@@ -1,5 +1,6 @@
 //! Desktop STEP admission uses the part's kernel, but only the UI can change the part.
 
+use crate::windows::Place;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
@@ -155,7 +156,7 @@ pub(super) fn window(ctx: &egui::Context, state: &mut AppState) -> bool {
     }
     let mut open = true;
     let mut cancel = false;
-    egui::Window::new("Opening STEP").collapsible(false).open(&mut open).show(ctx, |ui| {
+    egui::Window::new("Opening STEP").collapsible(false).in_middle(ctx).open(&mut open).show(ctx, |ui| {
         ui.label(&pending.name);
         ui.label(pending.building.as_deref().unwrap_or("Checking STEP file…"));
         cancel = ui.button("Cancel").clicked();

@@ -10,9 +10,6 @@ use crate::drawing_queries::{check_exact_tolerance, curve3, direction, edge_id, 
 use crate::request::QUERY_WORK;
 use crate::{RequestPolicy, Solid, numerical};
 
-/// Catallax's code for a part or a line the request had no work left for.
-const WORK_LIMIT: &str = "application.work-limit";
-
 /// The hidden-line view of `parts`. Tangent edges are left out unless
 /// `spec.smooth_edges`, seams unless `spec.seams`.
 pub(super) fn view(parts: &[PlacedSolid], spec: &ViewSpec) -> KernelResult<AssemblyViewCurves> {
@@ -76,18 +73,15 @@ fn view_within(parts: &[PlacedSolid], spec: &ViewSpec, part_work: u64) -> Kernel
     }
     let answer = answer.map_err(|refusal| crate::query_error("assembly_view", refusal))?;
     let (view, drawn, short) = answer.value;
+    // A refused part has its edges alone here, undecided and without its outline.
     let mut out: Vec<InstanceCurves> = view
         .instances
         .iter()
-        .map(|instance| InstanceCurves { curves: Some(Vec::new()), incomplete: instance.refused.is_some() })
+        .map(|instance| InstanceCurves { curves: instance.refused.is_none().then(Vec::new) })
         .collect();
-    // An undecided line is drawn as visible, so a part the work did not reach would show
-    // see-through: it is left to a view of its own and named.
-    let undecided = view.strokes.iter().filter(|s| short && s.stroke.visibility == Visibility::Uncertain);
-    let refused = view.instances.iter().enumerate();
-    let refused = refused.filter(|(_, i)| i.refused.as_ref().is_some_and(|r| r.code == WORK_LIMIT));
-    for i in undecided.map(|s| s.instance).chain(refused.map(|(i, _)| i)) {
-        out[i] = InstanceCurves { curves: None, incomplete: true };
+    // Lines the work did not reach may be decided by a view of the part alone.
+    for placed in view.strokes.iter().filter(|s| short && s.stroke.visibility == Visibility::Uncertain) {
+        out[placed.instance].curves = None;
     }
     for (placed, curve) in view.strokes.iter().zip(drawn) {
         let stroke = &placed.stroke;
@@ -129,10 +123,10 @@ mod tests {
     use crate::CatallaxKernel;
 
     /// Two blocks, one half behind the other, at every allowance from far too little to
-    /// enough: a block the work did not reach is left to its own view and named, never
-    /// handed back with undecided lines, which would draw it see-through.
+    /// enough: a block the work did not reach is left to its own view, never handed back
+    /// with undecided lines, which would draw it see-through.
     #[test]
-    fn a_part_the_work_did_not_reach_is_left_to_its_own_view_and_named() {
+    fn a_part_the_work_did_not_reach_is_left_to_its_own_view() {
         let kernel = CatallaxKernel::new();
         let profile = Profile::rectangle(Plane::XY, Point2::new(0.0, 0.0), 40.0, 20.0);
         let base = kernel.create_body_from_profile(&OpTag::new("profile"), &profile).unwrap();
@@ -149,10 +143,7 @@ mod tests {
                 for instance in view.instances {
                     match instance.curves {
                         Some(curves) => assert!(curves.iter().all(|c| !c.uncertain), "see-through at {work}"),
-                        None => {
-                            assert!(instance.incomplete, "left out unnamed at {work}");
-                            left_out += 1;
-                        }
+                        None => left_out += 1,
                     }
                 }
             }
@@ -160,6 +151,6 @@ mod tests {
         }
         assert!(left_out > 0, "no allowance was too little for a part and enough for the view");
         let full = view_within(&parts, &spec, QUERY_WORK).unwrap();
-        assert!(full.instances.iter().all(|i| i.curves.is_some() && !i.incomplete));
+        assert!(full.instances.iter().all(|i| i.curves.is_some()));
     }
 }

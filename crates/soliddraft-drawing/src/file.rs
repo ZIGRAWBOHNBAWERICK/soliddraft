@@ -21,7 +21,9 @@
 //! binds it to the part's id and regenerates the views.
 //! The first envelope format, `soliddraft-drawing/2`, also opens. Format 3 covers
 //! hole tables, chamfer angles, four-anchor centrelines, welds and thread sources. A
-//! drawing with a flat pattern view is format 4; other drawings stay format 3.
+//! drawing with a flat pattern view is format 4, one with a wireframe view or a section that
+//! draws only its cut faces format 5, and one with a note at a place on a face or beside an
+//! edge, or whose part has no document to name its edges, format 6. Others stay format 3.
 
 use std::io::Cursor;
 use std::path::Path;
@@ -31,7 +33,7 @@ use serde_json::Value;
 use soliddraft_document::manifest::{self, Entry, Manifest, Package, Section};
 use soliddraft_document::{DocKind, DocRef, DocumentId, EnvelopeError, StatedName, kind::format_major};
 
-use crate::{Drawing, DrawingError, Units, ViewKind, display, export};
+use crate::{Attach, Drawing, DrawingError, EntityRef, ModelEntity, Units, ViewKind, display, export};
 
 /// The format of `drawing.json` this version writes.
 pub const FORMAT: &str = DocKind::Drawing.format();
@@ -41,8 +43,12 @@ pub const FLAT_PATTERN_FORMAT: &str = "soliddraft-drawing/4";
 /// The format of a drawing with a wireframe view or a section that draws only the faces it
 /// cuts. It holds anything the formats before it hold.
 pub const VIEW_STYLES_FORMAT: &str = "soliddraft-drawing/5";
+/// The format of a drawing with a note at a place on a face or beside an edge, or with names
+/// for the edges and faces of a body that has no document. It holds anything the formats
+/// before it hold.
+pub const PLACES_FORMAT: &str = "soliddraft-drawing/6";
 /// The newest drawing major version this reader accepts.
-const NEWEST_FORMAT: u32 = 5;
+const NEWEST_FORMAT: u32 = 6;
 /// The format of drawing files from before the envelope.
 pub const LEGACY_FORMAT: &str = "soliddraft-drawing/1";
 
@@ -126,6 +132,23 @@ fn holds_view_styles(drawing: &Drawing) -> bool {
         .any(|v| v.display.cut_only || v.display.hidden == crate::HiddenLines::Wireframe)
 }
 
+fn holds_places(drawing: &Drawing) -> bool {
+    let made = |r: &EntityRef| matches!(r.model, Some(ModelEntity::MadeEdge(_) | ModelEntity::MadeFace(_)));
+    let numbered = !drawing.made_sides.is_empty();
+    numbered
+        || drawing.sheets.iter().any(|s| {
+            let anchors = s.annotations.iter().flat_map(|a| &a.anchors);
+            let views = s.views.iter();
+            anchors
+                .into_iter()
+                .any(|a| matches!(a.attach, Attach::Beside { .. } | Attach::OnFace { .. }) || made(&a.entity))
+                || views.into_iter().any(|v| {
+                    matches!(&v.kind, ViewKind::Auxiliary { edge, .. } if made(edge))
+                        || v.geometry.curves.iter().any(|c| made(&c.source))
+                })
+        })
+}
+
 /// The drawing's manifest as this version writes it.
 pub fn manifest(drawing: &Drawing, meta: &FileMeta) -> Result<Manifest, DrawingError> {
     let mut m = Manifest::new(meta.id, DocKind::Drawing, drawing.semantic_hash()?);
@@ -133,7 +156,9 @@ pub fn manifest(drawing: &Drawing, meta: &FileMeta) -> Result<Manifest, DrawingE
     m.kernel = Some(meta.kernel.clone());
     m.sections = vec![Section::required(DRAWING), Section::optional(VIEWS), Section::optional(THUMBNAIL)];
     m.references = vec![drawing.model.clone()];
-    if holds_view_styles(drawing) {
+    if holds_places(drawing) {
+        m.format = PLACES_FORMAT.to_owned();
+    } else if holds_view_styles(drawing) {
         m.format = VIEW_STYLES_FORMAT.to_owned();
     } else if holds_flat_pattern(drawing) {
         m.format = FLAT_PATTERN_FORMAT.to_owned();
@@ -195,7 +220,7 @@ pub fn from_bytes(bytes: &[u8]) -> Result<(Drawing, FileMeta), DrawingError> {
             let major = format_major(&m.format, "soliddraft-drawing");
             if !matches!(major, Some(2..=NEWEST_FORMAT)) {
                 return Err(DrawingError::Format(format!(
-                    "format is {}, expected {FIRST_ENVELOPE_FORMAT}, {FORMAT}, {FLAT_PATTERN_FORMAT} or {VIEW_STYLES_FORMAT}",
+                    "format is {}, expected {FIRST_ENVELOPE_FORMAT}, {FORMAT}, {FLAT_PATTERN_FORMAT}, {VIEW_STYLES_FORMAT} or {PLACES_FORMAT}",
                     m.format
                 )));
             }
@@ -205,6 +230,9 @@ pub fn from_bytes(bytes: &[u8]) -> Result<(Drawing, FileMeta), DrawingError> {
             }
             if major < Some(5) && holds_view_styles(&drawing) {
                 return Err(DrawingError::Format(format!("wireframe views and slices require {VIEW_STYLES_FORMAT}")));
+            }
+            if major < Some(6) && holds_places(&drawing) {
+                return Err(DrawingError::Format(format!("notes at places on faces require {PLACES_FORMAT}")));
             }
             let units = drawing.meta.units;
             let meta = FileMeta {
@@ -269,7 +297,7 @@ mod tests {
     use zip::write::SimpleFileOptions;
 
     fn next_format() -> String {
-        let major = format_major(VIEW_STYLES_FORMAT, "soliddraft-drawing").unwrap();
+        let major = format_major(PLACES_FORMAT, "soliddraft-drawing").unwrap();
         format!("soliddraft-drawing/{}", major + 1)
     }
 
@@ -293,6 +321,23 @@ mod tests {
         m.format = FLAT_PATTERN_FORMAT.to_owned();
         let older = manifest::write_package(&m, &[Entry::new(DRAWING, d.to_json().unwrap().into_bytes())]).unwrap();
         assert!(matches!(from_bytes(&older), Err(DrawingError::Format(_))));
+    }
+
+    /// A place an older version cannot read takes a format it refuses.
+    #[test]
+    fn places_on_faces_and_beside_edges_take_a_format_of_their_own() {
+        let meta = FileMeta::new("fixture", Units::Millimetre);
+        let off = soliddraft_kernel_api::Vec3::X;
+        for attach in [Attach::OnFace { at: [0.0, 0.25, 1.0] }, Attach::Beside { t: 0.5, off }] {
+            let mut d = bracket_a3();
+            d.sheets[0].annotations.iter_mut().find_map(|a| a.anchors.first_mut()).unwrap().attach = attach;
+            let (back, read) = from_bytes(&to_bytes(&d, &meta).unwrap()).unwrap();
+            assert_eq!((back, read.format.as_str()), (d.clone(), PLACES_FORMAT));
+            let mut m = manifest(&d, &meta).unwrap();
+            m.format = VIEW_STYLES_FORMAT.to_owned();
+            let older = manifest::write_package(&m, &[Entry::new(DRAWING, d.to_json().unwrap().into_bytes())]).unwrap();
+            assert!(matches!(from_bytes(&older), Err(DrawingError::Format(_))));
+        }
     }
 
     #[test]

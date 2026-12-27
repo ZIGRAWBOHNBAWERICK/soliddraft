@@ -84,6 +84,7 @@ pub mod review;
 mod ring_menu;
 pub mod scan;
 pub mod scene_import;
+pub mod screws;
 pub mod script;
 pub mod section;
 pub mod settings;
@@ -112,6 +113,7 @@ pub mod values_tab;
 pub mod viewport;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
+mod windows;
 mod zip;
 
 /// The sketch model, solver and profiles: the plumbing crate the sketcher draws on.

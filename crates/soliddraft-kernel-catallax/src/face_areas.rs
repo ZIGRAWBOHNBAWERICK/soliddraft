@@ -82,14 +82,14 @@ impl Query<'_> {
         for other in &self.ancestors {
             let old = model(other);
             let previous = other.areas.0.lock().unwrap_or_else(|e| e.into_inner());
-            for (&old_face, old_area) in previous.iter() {
+            for old_face in other.ids.faces_with(origins) {
+                let Some(old_area) = previous.get(&old_face) else { continue };
                 let old_id = other.ids.faces[&old_face];
-                if &other.ids.face_origins[&old_id] == origins
-                    && (same_face(old, old_face, current, face)
-                        && (old_id == own_id
-                            && old_area.reads.as_ref().is_some_and(|reads| current.unchanged_where_read(old, reads))
-                            || local_area(old, old_face) && local_area(current, face))
-                        || same_patch_area(old, old_face, current, face))
+                if same_face(old, old_face, current, face)
+                    && (old_id == own_id
+                        && old_area.reads.as_ref().is_some_and(|reads| current.unchanged_where_read(old, reads))
+                        || local_area(old, old_face) && local_area(current, face))
+                    || same_patch_area(old, old_face, current, face)
                 {
                     areas.insert(face, Proven { area: old_area.area, reads: None });
                     return Ok(old_area.area);
@@ -102,10 +102,9 @@ impl Query<'_> {
             for other in &self.recent {
                 let old = model(other);
                 let Ok(previous) = other.areas.0.try_lock() else { continue };
-                for (&old_face, old_area) in previous.iter() {
-                    if &other.ids.face_origins[&other.ids.faces[&old_face]] == origins
-                        && same_rational_polygon(old, old_face, current, face)
-                    {
+                for old_face in other.ids.faces_with(origins) {
+                    let Some(old_area) = previous.get(&old_face) else { continue };
+                    if same_rational_polygon(old, old_face, current, face) {
                         areas.insert(face, Proven { area: old_area.area, reads: None });
                         return Ok(old_area.area);
                     }

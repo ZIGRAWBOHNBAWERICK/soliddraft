@@ -1,0 +1,6 @@
+[[areas]]
+name = "app.screws"
+owner = "core"
+crate = "soliddraft-app"
+paths = ["crates/soliddraft-app/src/screws/", "crates/soliddraft-app/tests/screws.rs"]
+module = ["screws"]

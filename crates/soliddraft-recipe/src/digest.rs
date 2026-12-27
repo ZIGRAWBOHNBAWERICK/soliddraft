@@ -127,6 +127,7 @@ mod tests {
             .collect();
         Topology {
             display_chord_height: None,
+            index: Default::default(),
             kind: BodyKind::Solid,
             faces,
             edges,

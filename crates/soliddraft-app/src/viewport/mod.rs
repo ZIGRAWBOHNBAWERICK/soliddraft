@@ -796,7 +796,7 @@ impl ViewportState {
         }
         if let Some(edit) = dimension_edit {
             // The value goes when its dimension does, or when the part changes under it.
-            match dims.iter().find(|d| d.is_field(edit.feature, edit.field)) {
+            match dims.iter().find(|d| d.key == edit.key) {
                 Some(d) if edit.revision == doc.revision() => {
                     dimensions::value_editor(ui, &painter, rect, d.rect, edit, &mut events.actions);
                 }

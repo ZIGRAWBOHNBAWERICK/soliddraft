@@ -996,6 +996,12 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     let cut = s.call("assembly_cut", json!({ "path": upper, "point": [-10, 0, 10], "diameter": 6 }))["cut_id"].clone();
     s.call("assembly_suppress_cut", json!({ "cut_id": cut, "suppressed": true }));
     s.call("assembly_delete_cut", json!({ "cut_id": cut }));
+    // A screw goes through the series' own hole into its thread.
+    let holes = json!([{ "path": upper, "face": "Hole series 1 · Hole 1 wall" }]);
+    let screws = s.call("assembly_screws", json!({ "holes": holes }));
+    assert_eq!(screws["placed"][0]["screw"], "Hexagon head screw M6 x 16", "{screws}");
+    assert_eq!(screws["placed"][0]["held_by"], "thread", "{screws}");
+    s.call("undo", json!({}));
     // The holes go into the part files only with the part closed in its tab.
     s.call("assembly_show_part", json!({}));
     s.call("new_part", json!({}));

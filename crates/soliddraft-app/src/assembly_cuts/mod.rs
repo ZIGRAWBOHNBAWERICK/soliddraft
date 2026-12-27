@@ -6,7 +6,9 @@ pub(crate) mod panel;
 pub(crate) mod registry;
 pub(crate) mod tools;
 
-use soliddraft_assembly::{CutInto, CutPartState, CutScope, NewCut, OccurrencePath, PartsWrite, SharedParts};
+use soliddraft_assembly::{
+    AssemblyDocument, CutInto, CutPartState, CutScope, NewCut, OccurrencePath, PartsWrite, SharedParts,
+};
 
 use crate::state::{AppState, NoteKind};
 
@@ -140,6 +142,27 @@ pub(crate) fn write(state: &mut AppState, id: u32, shared: SharedParts) -> Resul
     Ok(done)
 }
 
+/// Whether cut `id` takes anything from any part. A cut with no part to show for it, as one
+/// suppressed here, is not judged.
+fn cuts_something(states: &[CutPartState], id: u32) -> bool {
+    let mut own = states.iter().filter(|c| c.cut == id).peekable();
+    own.peek().is_none() || own.any(|c| c.role.is_some())
+}
+
+/// Why cut `id` would take nothing: each reason once, with the parts it holds for.
+fn nothing_cut(states: &[CutPartState], id: u32) -> String {
+    let mut reasons: Vec<(String, Vec<&str>)> = Vec::new();
+    for state in states.iter().filter(|c| c.cut == id) {
+        let why = spoken(state).problem.unwrap_or_else(|| "it does not reach the part".into());
+        match reasons.iter_mut().find(|(said, _)| *said == why) {
+            Some((_, parts)) => parts.push(&state.label),
+            None => reasons.push((why, vec![&state.label])),
+        }
+    }
+    let said = reasons.iter().map(|(why, parts)| format!("{}: {why}", parts.join(", "))).collect::<Vec<_>>();
+    format!("Nothing was cut. {}", said.join(" "))
+}
+
 /// A cut to make or change, and where its result goes.
 pub(crate) struct Request {
     /// The cut to change; a new one when unset.
@@ -175,20 +198,32 @@ pub(crate) fn make(state: &mut AppState, request: Request) -> Result<Made, Strin
     s.doc.finish_loading();
     let Request { id, cut, scope, into_parts, shared, .. } = request;
     let written = id.and_then(|id| s.doc.assembly().cut(id)).is_some_and(|c| c.written.is_some());
+    // A new cut has to cut something, and so has a changed one that did.
+    let had = id.is_none_or(|id| cuts_something(s.doc.cut_states(), id));
     let mut kept = no_files().filter(|_| into_parts);
-    let mut done = None;
-    if into_parts && kept.is_none() {
-        match s.doc.put_cut(id, cut.clone(), scope, CutInto::Parts(shared)) {
-            Ok(made) => done = Some(made),
-            Err(why) => kept = Some(crate::part_ops::refusal_words(why)),
+    let edit = |doc: &mut AssemblyDocument| {
+        let mut done = None;
+        if into_parts && kept.is_none() {
+            match doc.put_cut(id, cut.clone(), scope, CutInto::Parts(shared)) {
+                Ok(made) => done = Some(made),
+                Err(why) => kept = Some(crate::part_ops::refusal_words(why)),
+            }
         }
-    }
-    let (id, files) = match (done, &kept) {
-        (Some(done), _) => done,
-        // Its holes are in the part files as they were; taking them out is not what was asked.
-        (None, Some(why)) if written => return Err(why.clone()),
-        (None, _) => s.doc.put_cut(id, cut, scope, CutInto::Assembly).map_err(crate::part_ops::refusal_words)?,
+        match (done, &kept) {
+            (Some(done), _) => Ok(done),
+            // Its holes are in the part files as they were; taking them out is not what was asked.
+            (None, Some(why)) if written => Err(why.clone()),
+            (None, _) => doc.put_cut(id, cut, scope, CutInto::Assembly).map_err(crate::part_ops::refusal_words),
+        }
     };
+    let (id, files) = s.doc.try_step(edit, |doc, (id, _)| {
+        doc.finish_loading();
+        let states = doc.cut_states();
+        match had && !cuts_something(states, *id) {
+            true => Err(nothing_cut(states, *id)),
+            false => Ok(()),
+        }
+    })?;
     s.doc.finish_loading();
     let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
     let states = s.doc.cut_states().iter().filter(|c| c.cut == id);

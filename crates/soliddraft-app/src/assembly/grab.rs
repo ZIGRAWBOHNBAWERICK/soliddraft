@@ -238,7 +238,7 @@ impl AssemblySession {
         let (path, row) = self.taken(row, rules.checks.push);
         let from = self.met(row, press.at);
         let at = table.world(row);
-        let name = self.doc.label(self.doc.table().find(&self.doc.mover(&path)).unwrap_or(row));
+        let name = self.doc.listed_label(self.doc.table().find(&self.doc.mover(&path)).unwrap_or(row));
         let (grip, hand) = if press.turn {
             let middle = self.doc.table().bounds(row).center();
             (at.inverse().apply(middle), Hand::Turn { start: at.rotation })
@@ -272,7 +272,7 @@ impl AssemblySession {
         }
         self.choose_arm(arm, false);
         let (path, along) = self.handle_moves().zip(self.measure(arm, Some(press))).ok_or("Choose Move again")?;
-        let name = self.doc.table().find(&path).map(|row| self.doc.label(row)).unwrap_or_default();
+        let name = self.doc.table().find(&path).map(|row| self.doc.listed_label(row)).unwrap_or_default();
         self.take(path, &rules.checks)?;
         self.draft = None;
         Ok(Held { name, grip: DVec3::ZERO, hand: Hand::Arm(along), press, last: None })
@@ -412,7 +412,7 @@ impl AssemblySession {
         pull: Pull,
         checks: &Checks,
     ) -> Option<(String, NoteKind)> {
-        let name = self.doc.table().find(&path).map(|row| self.doc.label(row)).unwrap_or_default();
+        let name = self.doc.table().find(&path).map(|row| self.doc.listed_label(row)).unwrap_or_default();
         if let Err(why) = self.take(path, checks) {
             return Some((why, NoteKind::Info));
         }
@@ -443,7 +443,7 @@ impl AssemblySession {
             });
         }
         let path = self.shown.1.as_ref()?;
-        let label = self.doc.label(self.doc.table().find(path)?);
+        let label = self.doc.listed_label(self.doc.table().find(path)?);
         let selected = self.selected.as_ref().is_some_and(|s| path.starts_with(s));
         if !allowed || !selected {
             return Some(label);

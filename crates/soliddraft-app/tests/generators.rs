@@ -168,6 +168,17 @@ fn screws_nuts_and_washers_at_the_ends_and_the_middle_of_their_sizes() {
     let (_, step) = proven("bolt", &[], 1, 2277.50, 0.01);
     assert!(step.contains("'M8x1.25-6g'"));
 
+    // The head's width and height, and the socket's width and depth.
+    for (d, length, [across, height, key, deep]) in [
+        (3.0, 6.0, [5.5, 3.0, 2.5, 1.3]),
+        (12.0, 60.0, [18.0, 12.0, 10.0, 6.0]),
+        (24.0, 100.0, [36.0, 24.0, 19.0, 12.0]),
+    ] {
+        let head = PI / 4.0 * across * across * height - 3f64.sqrt() / 2.0 * key * key * deep;
+        let wanted = head + PI / 4.0 * d * d * length;
+        proven("cap_screw", &[("diameter", d), ("length", length)], 1, wanted, 0.01);
+    }
+
     // The last number is the tap drill of the coarse thread, ISO 2306.
     for (d, flats, height, drill) in
         [(3.0, 5.5, 2.4, 2.5), (12.0, 18.0, 10.8, 10.2), (24.0, 36.0, 21.5, 21.0), (8.0, 13.0, 6.8, 6.8)]
@@ -641,8 +652,9 @@ fn mated_and_resized(id: &str, before: Sizes, face: &str, name: &str, to: f64) -
 /// was put: here each part stays on the pin.
 #[test]
 fn a_mate_stays_on_its_face_when_a_size_changes() {
-    let cases: [(&str, Sizes, &str, &str, f64); 9] = [
+    let cases: [(&str, Sizes, &str, &str, f64); 10] = [
         ("bolt", &[], "Shank · Wall of circle 1", "diameter", 10.0),
+        ("cap_screw", &[], "Shank · Wall of circle 1", "diameter", 10.0),
         ("nut", &[], "Hole1 · Hole 1 wall", "diameter", 10.0),
         ("washer", &[], "Washer · Wall of circle 2", "diameter", 12.0),
         ("gear", &[], "Gear · Wall of circle 1", "teeth", 24.0),
@@ -1098,7 +1110,7 @@ fn a_placed_standard_part_keeps_the_size_it_is_pinned_at() {
     assert_eq!(parts_list(&mut state)[0], row("Plain washer M8", "Plain washer.dwprt", 1));
     let doc = &state.assembly.session.as_ref().unwrap().doc;
     let washer = doc.table().children(soliddraft_assembly::OccurrenceIndex::ROOT).next().unwrap();
-    assert_eq!(doc.label(washer), "Plain washer M8<1>");
+    assert_eq!(doc.tree_label(washer), "Plain washer M8<1>");
     std::fs::remove_dir_all(&folder).unwrap();
 }
 

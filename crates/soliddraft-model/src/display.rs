@@ -92,7 +92,7 @@ impl Document {
         Some((|| {
             let mut diagonal: f64 = 0.0;
             for (_, body) in &bodies {
-                diagonal = diagonal.max(self.kernel.topology(*body)?.bbox.diagonal());
+                diagonal = diagonal.max(self.kernel.shared_topology(*body)?.bbox.diagonal());
             }
             let all = Levels::new(quality, diagonal);
             let params: Vec<_> = levels.iter().map(|l| *all.params(*l)).collect();
@@ -114,7 +114,7 @@ impl Document {
                 .collect();
             for (_, body) in bodies {
                 // A seam, where a closed face meets itself, is not an edge anyone draws.
-                let topology = self.kernel.topology(body)?;
+                let topology = self.kernel.shared_topology(body)?;
                 let seams: HashSet<EdgeId> = topology
                     .edges
                     .iter()

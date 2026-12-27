@@ -97,11 +97,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     if !state.assembly.form.open {
         return;
     }
-    let labels: Vec<String> = {
+    let labels = {
         let Some(s) = state.assembly.session.as_ref() else { return };
-        let table = s.doc.table();
-        let d = &state.assembly.form;
-        d.paths.iter().map(|p| table.find(p).map_or_else(|| p.to_string(), |r| s.doc.label(r))).collect()
+        s.doc.listed_names(&state.assembly.form.paths)
     };
     let mut actions = Vec::new();
     let d = &mut state.assembly.form;

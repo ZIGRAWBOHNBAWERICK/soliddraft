@@ -760,6 +760,7 @@ fn info(file: &Path, a: &Args) -> Result<bool, String> {
         .filter(|(_, d)| d.state == LoadState::Failed)
         .map(|(_, d)| (d.label.clone(), d.problem.clone().unwrap_or_default()))
         .collect();
+    let unsettled: Vec<_> = doc.doubts().into_iter().map(|(name, why)| (name, refusal(why))).collect();
     let triangles: usize = doc
         .table()
         .all_flags()
@@ -791,6 +792,7 @@ fn info(file: &Path, a: &Args) -> Result<bool, String> {
                 "newer": newer.iter().map(|(l, p, n)| json!({"document": l, "pinned": p, "now": n})).collect::<Vec<_>>(),
                 "missing": missing,
                 "failed": failed.iter().map(|(l, p)| json!({"document": l, "problem": p})).collect::<Vec<_>>(),
+                "unsettled": unsettled.iter().map(|(l, p)| json!({"document": l, "problem": p})).collect::<Vec<_>>(),
                 "seconds": { "structure": structure.as_secs_f64(), "display": phases.map(|p| p.0.as_secs_f64()),
                              "freshness": phases.map(|p| p.1.as_secs_f64()), "total": total.as_secs_f64() },
                 "memory_mib": mib(memory),
@@ -827,6 +829,9 @@ fn info(file: &Path, a: &Args) -> Result<bool, String> {
         for (l, p) in &failed {
             println!("  failed: {l}: {p}");
         }
+        for (l, p) in &unsettled {
+            println!("  out of date: {l}: {p}");
+        }
         let phase =
             |d: Option<std::time::Duration>| d.map(|d| format!("{:.3} s", d.as_secs_f64())).unwrap_or("-".into());
         println!(
@@ -843,8 +848,10 @@ fn info(file: &Path, a: &Args) -> Result<bool, String> {
 
 fn tree(file: &Path, a: &Args) -> Result<bool, String> {
     let mut doc =
-        AssemblyDocument::open(file, OpenOptions { search: search_folders(&a.search), ..OpenOptions::default() })
-            .map_err(|e| format!("{}: {}", file.display(), refusal(e)))?;
+        AssemblyDocument::open(file, options(a)).map_err(|e| format!("{}: {}", file.display(), refusal(e)))?;
+    for (name, why) in doc.doubts() {
+        eprintln!("{name}: {}", refusal(why));
+    }
     let depth: usize =
         a.value("--depth").map(|d| d.parse().map_err(|_| "--depth takes a number")).transpose()?.unwrap_or(usize::MAX);
     let t = doc.table();
@@ -869,7 +876,7 @@ fn tree(file: &Path, a: &Args) -> Result<bool, String> {
                 let f = t.flags(*r);
                 let p = t.world(*r);
                 json!({
-                    "path": t.path(*r).to_string(), "depth": d, "label": doc.label(*r),
+                    "path": t.path(*r).to_string(), "depth": d, "label": doc.tree_label(*r),
                     "configuration": configuration,
                     "kind": if f.has(Flags::ASSEMBLY) { "assembly" } else { "part" },
                     "hidden": f.has(Flags::HIDDEN), "suppressed": f.has(Flags::SUPPRESSED),
@@ -900,7 +907,7 @@ fn tree(file: &Path, a: &Args) -> Result<bool, String> {
             {
                 marks.push_str(&format!(" ({})", a.base_color));
             }
-            println!("{}{}  [{}]{marks}", "  ".repeat(d), doc.label(r), t.path(r));
+            println!("{}{}  [{}]{marks}", "  ".repeat(d), doc.tree_label(r), t.path(r));
         }
     }
     Ok(true)

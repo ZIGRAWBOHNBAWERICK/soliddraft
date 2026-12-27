@@ -335,7 +335,7 @@ impl Readings {
         imported: Option<&Imported>,
         names: &mut [NamedFace],
         reader: &str,
-        topology: impl FnOnce() -> Option<Topology>,
+        topology: impl FnOnce() -> Option<Arc<Topology>>,
         refs: impl FnOnce() -> Vec<FaceRef>,
     ) {
         let Some(file) = FileFaces::of(&feature.kind) else { return };
@@ -472,7 +472,7 @@ pub(crate) const MEASURED_WITHIN: f64 = 0.01;
 impl Measured {
     /// Measures an imported body. `None` when it has no extent to measure.
     pub(crate) fn of(kernel: &dyn Kernel, body: BodyId, tolerance_mm: Option<f64>) -> Option<Measured> {
-        let topology = kernel.topology(body).ok()?;
+        let topology = kernel.shared_topology(body).ok()?;
         let (min, max) = (topology.bbox.min, topology.bbox.max);
         let bounds_mm = [[min.x, min.y, min.z], [max.x, max.y, max.z]];
         bounds_mm.iter().flatten().all(|v| v.is_finite()).then(|| Measured {
@@ -904,6 +904,7 @@ mod tests {
             vertices: Vec::new(),
             bbox: Aabb { min: Vec3::ZERO, max: Vec3::ZERO },
             display_chord_height: None,
+            index: Default::default(),
         }
     }
 
@@ -940,7 +941,7 @@ mod tests {
         let topology = stack(numbers);
         let mut names: Vec<NamedFace> =
             topology.faces.iter().map(|face| NamedFace::new(face.origins[0].clone(), Generator::Other, 0)).collect();
-        readings.settle(&feature(), None, &mut names, "two", || Some(topology), || refs.to_vec());
+        readings.settle(&feature(), None, &mut names, "two", || Some(Arc::new(topology)), || refs.to_vec());
         names.iter().map(|name| name.ordinal).collect()
     }
 
@@ -966,7 +967,7 @@ mod tests {
             let mut names: Vec<NamedFace> = topology.faces.iter().map(name).collect();
             let reading = Some(read(reader, measured(1000.0, 10.0, 0.01)));
             let imported = Imported { record: record(), reading, earlier: Vec::new(), tolerance_mm: None };
-            readings.settle(&feature(), Some(&imported), &mut names, reader, || Some(topology), Vec::new);
+            readings.settle(&feature(), Some(&imported), &mut names, reader, || Some(Arc::new(topology)), Vec::new);
             names.iter().map(|name| name.stated).collect::<Vec<_>>()
         };
         let reopened =

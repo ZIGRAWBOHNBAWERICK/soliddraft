@@ -165,7 +165,7 @@ fn replace_mirror_and_pattern_from_the_ribbon_and_the_right_click_menu() {
     h.run_steps(60);
     let peg_path = boxes(&h)[1].0.clone();
     let row = session(&h).doc.table().find(&peg_path.parse().unwrap()).unwrap();
-    let peg_row = session(&h).doc.label(row);
+    let peg_row = session(&h).doc.tree_label(row);
 
     // Pattern from the ribbon: three pegs 50 apart along X.
     h.get_all_by_role_and_label(egui::accesskit::Role::Button, &peg_row).next().expect("the peg's row").click();

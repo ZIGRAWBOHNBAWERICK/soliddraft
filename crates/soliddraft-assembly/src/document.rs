@@ -14,7 +14,7 @@
 //! candidate and commit here. Every edit is one undo step. What changed for the renderer since it last looked is
 //! collected in [`Changes`].
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -32,9 +32,9 @@ use crate::cuts::files::{FileChange, HeldChange};
 use crate::cuts::shape::{Built, CutAsked, CutEffects, CutPartState, CutRevisions, CutShape, Wanted, apply_features};
 use crate::file::{AssemblyPackage, FileError, RefCopy, display_entry, level_entry};
 use crate::load::{self, LevelJob, LevelWorker, LoadError, LoadEvent, LoadHandle, Lookup, OpenOptions, Structure};
-use crate::mates::bodies::{self, Gathered, Scope};
+use crate::mates::bodies::{self, Gathered, HeldBy, Scope};
 use crate::mates::command::Solved;
-use crate::mates::{MateEntry, MateRefusal, Proofs, SolverStatus};
+use crate::mates::{MateEntry, MateRefusal, Proofs, RefusalCode, SolverStatus};
 use crate::mesh::{DisplayMesh, SharedMesh};
 use crate::occurrence::{Flags, OccurrenceIndex, OccurrenceTable, label_of};
 use crate::part_ops::Recheck;
@@ -45,6 +45,7 @@ use crate::scene::Scene;
 use crate::schema::{Assembly, Component, OccurrenceAppearance, Override, Pattern, PatternRule, Source};
 use crate::source::{DisplaySource, KernelSource};
 use crate::store::{Definition, DefinitionIndex, DefinitionKey, DefinitionStore, LoadState};
+use crate::worked_out::Unsettled;
 
 /// What changed since the renderer last asked ([`AssemblyDocument::take_changes`]).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -308,7 +309,7 @@ pub(crate) struct Truth {
 }
 
 impl Truth {
-    fn revision(&self) -> &ContentHash {
+    pub(crate) fn revision(&self) -> &ContentHash {
         self.revision.get_or_init(|| self.assembly.semantic_hash())
     }
 }
@@ -448,6 +449,14 @@ pub struct AssemblyDocument {
     generation: u64,
     /// Plane proofs and the parts rebuilt for them. Derived.
     pub(crate) proofs: Proofs,
+    /// The mates that held before what is being solved. Derived.
+    pub(crate) held_by: HeldBy,
+    /// The mates that left with a suppressed part, and where they held it. Not saved.
+    pub(crate) left_mates: Arc<Vec<crate::mates::bodies::Left>>,
+    /// Why the mates do not hold where a sub-assembly has its parts now. Derived.
+    pub(crate) out_of_place: Option<String>,
+    /// Whether opening moved parts to where their mates hold now.
+    settled_on_open: bool,
     /// Certified meshes for interference checks. Derived.
     pub(crate) certified: crate::interference::Certified,
     /// The mates' status, until the truth changes. Derived.
@@ -649,6 +658,10 @@ impl AssemblyDocument {
             bvh_job: None,
             generation: 0,
             proofs: Proofs::default(),
+            held_by: HeldBy::This(None),
+            left_mates: Arc::default(),
+            out_of_place: None,
+            settled_on_open: false,
             certified: Default::default(),
             solver_status: None,
             groups: Default::default(),
@@ -708,7 +721,108 @@ impl AssemblyDocument {
         // A file from before components kept their numbers gets them here, once.
         doc.give_numbers();
         doc.start_loading(lookup);
+        doc.settled_on_open = doc.settle_on_children(Some(&package));
         Ok(doc)
+    }
+
+    /// Whether opening it moved parts: a sub-assembly has its parts elsewhere than when the file
+    /// was saved, and the mates on them were solved again.
+    pub fn settled_on_open(&self) -> bool {
+        self.settled_on_open
+    }
+
+    /// Solves the mates again when they tie parts of sub-assemblies that are worked out
+    /// ([`crate::worked_out`]) and do not hold where those have them now. `package` is the file
+    /// just opened: what it keeps of a sub-assembly is what its mates were solved on. Not an edit:
+    /// it follows from the parts. When the mates cannot hold, the parts stay and the status says
+    /// so. True when parts were moved.
+    pub(crate) fn settle_on_children(&mut self, package: Option<&AssemblyPackage>) -> bool {
+        self.out_of_place = None;
+        if !self.store.iter().any(|(_, d)| d.worked) {
+            return false;
+        }
+        let follows = {
+            let holders = self.mate_holders();
+            let ends = holders.iter().flat_map(|(under, holder)| {
+                let mates = holder.known_mates();
+                mates.flat_map(move |m| m.ends().into_iter().map(move |e| [under.steps(), e.path.steps()].concat()))
+            });
+            let worked = |path: OccurrencePath| {
+                let d = self.store.get(self.table.definition(self.table.find(&path)?));
+                Some(d.worked && !package.is_some_and(|p| crate::worked_out::is_kept(p, d)))
+            };
+            let mut above: Vec<OccurrencePath> = ends
+                .flat_map(|s| (1..s.len()).map(move |k| OccurrencePath(s[..k].to_vec())).collect::<Vec<_>>())
+                .collect();
+            above.sort();
+            above.dedup();
+            above.into_iter().any(|path| worked(path) == Some(true))
+        };
+        if !follows {
+            return false;
+        }
+        self.finish_loading();
+        if self.mates_hold().unwrap_or(true) {
+            return false;
+        }
+        let before = self.assembly.clone();
+        // What is buried in what now is as it is: nobody is at work on it.
+        let still = std::mem::replace(&mut self.reach_still, true);
+        let solved = self.solve_shown();
+        self.reach_still = still;
+        self.solver_status = None;
+        if let Err(refusal) = solved {
+            if *self.assembly != before {
+                self.assembly = before.into();
+                self.reflatten();
+            }
+            self.out_of_place = Some(refusal.to_string());
+            return false;
+        }
+        true
+    }
+
+    /// The sub-assemblies shown that may not have their parts where they belong, by name, and why;
+    /// and this assembly, when its mates cannot hold where they have them.
+    pub fn doubts(&self) -> Vec<(String, String)> {
+        let mut said: HashSet<DefinitionIndex> = HashSet::new();
+        let own = self.out_of_place.iter().map(|why| {
+            (self.name().to_owned(), format!("{why}. Its parts are where they last were; change or delete that mate"))
+        });
+        let mut out: Vec<(String, String)> = own.collect();
+        for row in (1..self.table.len() as u32).map(OccurrenceIndex) {
+            let (flags, i) = (self.table.flags(row), self.table.definition(row));
+            if flags.has(Flags::REMOVED) || flags.has(Flags::SUPPRESSED) {
+                continue;
+            }
+            // One that is in doubt for what is inside it says the same as that.
+            if let Some(why) = &self.store.get(i).unsettled
+                && said.insert(i)
+                && let why = why.to_string()
+                && !out.iter().any(|(_, known)| *known == why)
+            {
+                out.push((self.listed_label(row), why));
+            }
+        }
+        out
+    }
+
+    /// The sub-assembly `id` with `truth` as its own, as the file at `path` would open, its
+    /// copies looked for in `packages`, and the parts that could not be read to tell whether its
+    /// mates hold.
+    pub(crate) fn from_placement(
+        id: DocumentId,
+        truth: Assembly,
+        path: Option<&Path>,
+        packages: Vec<AssemblyPackage>,
+        options: OpenOptions,
+    ) -> Result<(AssemblyDocument, BTreeSet<String>), LoadError> {
+        let mut lookup = Lookup::with_packages(packages, path, &options);
+        let mut doc = AssemblyDocument::from_parts(path.map(Path::to_path_buf), id, truth, Vec::new(), options);
+        doc.restructure(&mut lookup)?;
+        doc.start_loading(lookup);
+        let (_, missed) = doc.noting_missed(|doc| doc.settle_on_children(None));
+        Ok((doc, missed))
     }
 
     /// Reads the structure for the current truth and replaces the store and table.
@@ -798,6 +912,8 @@ impl AssemblyDocument {
     /// Waits for the background loader to finish. Returns how long display and
     /// freshness took, when they ran.
     pub fn finish_loading(&mut self) -> Option<(std::time::Duration, std::time::Duration)> {
+        // A file that could not be read may be back since it was last looked for.
+        self.proofs.unread.clear();
         let mut times = None;
         let was_loading = self.loading.is_some();
         while let Some(handle) = self.loading.as_mut() {
@@ -1003,12 +1119,43 @@ impl AssemblyDocument {
 
     /// The label the tree shows for an occurrence: the component's name, or what its
     /// document is called with its number among those of that name ("bolt<2>"); a pattern
-    /// member adds its index.
-    pub fn label(&self, i: OccurrenceIndex) -> String {
+    /// member adds its index. Outside the tree, where nothing shows what holds it, use
+    /// [`Self::listed_label`].
+    pub fn tree_label(&self, i: OccurrenceIndex) -> String {
         if i == OccurrenceIndex::ROOT {
             return self.name().to_owned();
         }
         Scope::new(&self.assembly, &self.table, &self.store).label(i)
+    }
+
+    /// [`Self::listed_labels`] of one row. A list of many asks for them all at once.
+    pub fn listed_label(&self, i: OccurrenceIndex) -> String {
+        if i == OccurrenceIndex::ROOT {
+            return self.name().to_owned();
+        }
+        Scope::new(&self.assembly, &self.table, &self.store).listed_label(i)
+    }
+
+    /// What each row is called in a list that does not show the tree, by row: the tree's label,
+    /// after the sub-assemblies it is in, outermost first, while another row reads the same.
+    pub fn listed_labels(&self) -> Vec<String> {
+        let mut labels = Scope::new(&self.assembly, &self.table, &self.store).listed_labels();
+        // The assembly is called what the tabs call it, which a new one's file does not yet say.
+        if let Some(root) = labels.first_mut() {
+            *root = self.name().to_owned();
+        }
+        labels
+    }
+
+    /// What lists and messages call the occurrences at `paths`: their listed labels, and a path
+    /// that names no occurrence as it is written.
+    pub fn listed_names<'a>(&self, paths: impl IntoIterator<Item = &'a OccurrencePath>) -> Vec<String> {
+        let labels = std::cell::OnceCell::new();
+        let name = |path: &OccurrencePath| match self.table.find(path) {
+            Some(row) => labels.get_or_init(|| self.listed_labels())[row.0 as usize].clone(),
+            None => path.to_string(),
+        };
+        paths.into_iter().map(name).collect()
     }
 
     /// What a pick names, as a selection that outlives this session: the occurrence's
@@ -1599,6 +1746,10 @@ impl AssemblyDocument {
     /// hold. A sub-assembly that was suppressed when the document opened has no rows below
     /// it; unsuppressing it rereads the structure.
     pub fn set_suppressed(&mut self, paths: &[OccurrencePath], suppressed: bool) -> Result<(), EditError> {
+        self.remembering_mates(|doc| doc.suppress(paths, suppressed))
+    }
+
+    fn suppress(&mut self, paths: &[OccurrencePath], suppressed: bool) -> Result<(), EditError> {
         self.cancel_drag();
         let rows: Vec<OccurrenceIndex> = paths.iter().map(|p| self.row(p)).collect::<Result<_, _>>()?;
         if !suppressed && self.works_out_from_parts(paths) {
@@ -2179,6 +2330,29 @@ impl AssemblyDocument {
         true
     }
 
+    /// Makes an edit that is judged by what it comes to: when `judge` refuses, the step is taken
+    /// back as if it had not been made. Redo keeps what it held before a refused edit.
+    pub fn try_step<T, E>(
+        &mut self,
+        edit: impl FnOnce(&mut Self) -> Result<T, E>,
+        judge: impl FnOnce(&mut Self, &T) -> Result<(), E>,
+    ) -> Result<T, E> {
+        let steps = self.undo.len();
+        let redo = std::mem::take(&mut self.redo);
+        let made = edit(self).and_then(|value| judge(self, &value).map(|()| value));
+        // Taken back without counting as Undo: nothing chosen before the edit is let go.
+        while made.is_err() && self.undo.len() > steps {
+            let Some(refused) = self.undo.pop() else { break };
+            self.cancel_drag();
+            self.forget_reach();
+            self.apply_record(&refused, true);
+        }
+        if made.is_err() {
+            self.redo = redo;
+        }
+        made
+    }
+
     /// Repeats the last undone edit.
     pub fn redo(&mut self) -> bool {
         self.cancel_drag();
@@ -2200,6 +2374,8 @@ impl AssemblyDocument {
         self.restore_record(r, undo);
         self.solved_on = None;
         self.show_settled_cuts();
+        // A step back can be from before a sub-assembly's parts went where they are now.
+        self.settle_on_children(None);
     }
 
     fn restore_record(&mut self, r: &Record, undo: bool) {
@@ -2339,7 +2515,7 @@ impl AssemblyDocument {
         // one mesh entry per quality in it.
         let mut out: Vec<RefCopy> = Vec::with_capacity(sorted.len());
         let mut at: HashMap<(DocumentId, ContentHash), usize> = HashMap::new();
-        for i in sorted {
+        for &i in &sorted {
             let d = self.store.get(i);
             if i == self.root || matches!(d.state, LoadState::Stale | LoadState::Failed) {
                 continue;
@@ -2388,6 +2564,15 @@ impl AssemblyDocument {
             if let Some(b) = coarse_bytes {
                 out[slot].entries.push((coarse, b));
             }
+        }
+        // What the sub-assemblies that are worked out are. They also say that this assembly's
+        // mates were solved on them, so they are left out where those do not hold.
+        for d in sorted.iter().filter(|_| self.out_of_place.is_none()).map(|i| self.store.get(*i)) {
+            let entries = crate::worked_out::entries(d);
+            let copy = out.iter_mut().find(|c| c.document == d.key.document && c.revision == d.key.revision);
+            let Some(copy) = copy.filter(|_| !entries.is_empty()) else { continue };
+            copy.entries.retain(|(name, _)| entries.iter().all(|(new, _)| new != name));
+            copy.entries.extend(entries);
         }
         for c in &mut out {
             // What the cuts were found to take from the part, so that they need not be tried
@@ -2899,6 +3084,7 @@ impl AssemblyDocument {
         edited: Edited,
     ) -> Result<bool, MateRefusal> {
         self.assembly = candidate.assembly;
+        self.out_of_place = None;
         self.store = candidate.store;
         self.table = candidate.table;
         self.root = candidate.root;
@@ -2936,9 +3122,25 @@ impl AssemblyDocument {
     /// has.
     pub(crate) fn solve_candidate(&mut self, candidate: &mut AssemblyDocument) -> Result<(), MateRefusal> {
         std::mem::swap(&mut self.proofs, &mut candidate.proofs);
-        let solved = candidate.solve_shown();
+        candidate.held_by = HeldBy::Unknown;
+        let mut solved = candidate.solve_shown();
+        // What the mates of a part that cannot be read hold is known from this document only.
+        if solved.as_ref().is_err_and(|refusal| refusal.code == RefusalCode::ProofUnavailable) {
+            candidate.held_by = HeldBy::Other(Arc::new(self.held_now()));
+            solved = candidate.solve_shown();
+        }
         std::mem::swap(&mut self.proofs, &mut candidate.proofs);
         solved
+    }
+
+    /// Whether the mates of a loaded candidate hold where it has its parts, as far as can be told,
+    /// with the proofs this document has.
+    fn holds_in(&mut self, candidate: &mut AssemblyDocument) -> bool {
+        candidate.held_by = HeldBy::Other(Arc::new(self.held_now()));
+        std::mem::swap(&mut self.proofs, &mut candidate.proofs);
+        let hold = candidate.mates_hold().unwrap_or(true);
+        std::mem::swap(&mut self.proofs, &mut candidate.proofs);
+        hold
     }
 
     /// Solves this document's mates on the shapes it shows, and then on those that follow.
@@ -2949,6 +3151,8 @@ impl AssemblyDocument {
         let solved = self.solve_problem(problem)?;
         self.refresh_supports()?;
         self.take_solved(solved, &mut edited)?;
+        // From here on what held is what was just solved.
+        self.held_by = HeldBy::This(None);
         self.solved_on = Some(shown);
         self.settle(&mut edited)?;
         Ok(())
@@ -3021,6 +3225,7 @@ impl AssemblyDocument {
         let started = web_time::Instant::now();
         self.finish_loading();
         // A file that was missing may be back.
+        self.options.worked.look_again();
         self.shown_configurations.retain(|_, shown| shown.is_some());
         // Opposite hands are made again from changed sources before their pins are read.
         let followed = self.follow_opposite_hands();
@@ -3107,12 +3312,22 @@ impl AssemblyDocument {
                                 .push(format!("{} cannot be shown as it is now", file.unwrap_or(&definition.label)));
                         }
                     }
-                    let mut changes =
-                        report.sources.iter().any(|s| s.status == RefChange::Updated || s.moved.is_some());
+                    // A file that is back may say where a sub-assembly's parts belong.
+                    let unsettled = |doc: &AssemblyDocument| -> Vec<Unsettled> {
+                        doc.store.iter().filter_map(|(_, d)| d.unsettled.clone()).collect()
+                    };
+                    let still = unsettled(&candidate);
+                    let mut changes = self.out_of_place.is_some()
+                        || still != unsettled(self)
+                        || report.sources.iter().any(|s| s.status == RefChange::Updated || s.moved.is_some());
+                    report.notes.extend(still.iter().map(Unsettled::to_string));
                     if problems.is_empty() {
                         // A pattern that follows a part reads that part again, and a mate
                         // waiting to be fixed looks for what it lost.
                         changes |= candidate.follow_patterns(None, &mut report.notes);
+                        // Nor need the files have changed for the mates to be solved again: a
+                        // sub-assembly may have its parts elsewhere than they were solved on.
+                        changes = changes || !self.holds_in(&mut candidate);
                         if changes {
                             candidate.match_mates(Recheck::Marked);
                         }

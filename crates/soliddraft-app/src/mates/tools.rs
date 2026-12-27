@@ -26,7 +26,7 @@ fn occurrence(v: &Value) -> Option<OccurrencePath> {
     }
 }
 
-fn selector(v: &Value) -> Result<EndpointSelector, String> {
+pub(crate) fn selector(v: &Value) -> Result<EndpointSelector, String> {
     let path =
         occurrence(&v["component"]).ok_or("a face names its component by id, or by path inside a subassembly")?;
     let labels = |key: &str| -> Option<Vec<String>> {

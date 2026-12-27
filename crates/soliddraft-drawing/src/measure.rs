@@ -40,8 +40,9 @@ pub fn anchor_point(a: &AnchorGeometry, xf: &ViewTransform, across: Point2) -> V
     match a.attach {
         Attach::Start => curve.start(),
         Attach::End => curve.end(),
-        Attach::Mid | Attach::Silhouette => curve.point_at(0.5),
+        Attach::Mid | Attach::Silhouette | Attach::OnFace { .. } => curve.point_at(0.5),
         Attach::EdgeParameter { t } => curve.point_at(t),
+        Attach::Beside { t, off } => curve.point_at(t) + off,
         Attach::Centre => match curve {
             Curve3::Arc { center, .. } | Curve3::Circle { center, .. } => *center,
             _ => curve.point_at(0.5),
@@ -86,7 +87,7 @@ pub(crate) fn resolve_model_pick(index: &PartIndex, xf: &ViewTransform, anchor: 
     let (original, curve) = model_curve(index, xf, &anchor.entity)?;
     let geometry = crate::update::anchor_geometry(xf, anchor, Some(original), Some(&curve));
     let at = anchor_point(&geometry, xf, Point2::default());
-    (!matches!(anchor.attach, Attach::Centre | Attach::EdgeParameter { .. }) || xf.retains(at)).then_some(at)
+    (!anchor.attach.breaks_with_edge() || xf.retains(at)).then_some(at)
 }
 
 /// Refines a curve pick to its model point and maps it back to the drawing.
@@ -113,7 +114,8 @@ fn interior_model_pick(index: &PartIndex, xf: &ViewTransform, drawn: &crate::Cur
     crate::project::parameter_on_drawn_edge(&xf, curve, at, drawn.path.segments())
 }
 
-/// Places a leader on the drawn curve, including a face-backed silhouette.
+/// Places a leader on the drawn curve, including a face-backed silhouette. Without `index`
+/// the place on the face is found when the note is next read.
 pub fn retained_leader(
     drawn: &crate::Curve2,
     xf: &ViewTransform,
@@ -124,7 +126,13 @@ pub fn retained_leader(
     let attach = if drawn.kind == crate::CurveKind::Edge {
         Attach::EdgeParameter { t: interior_model_pick(index?, xf, drawn, cached)? }
     } else {
-        Attach::Point { at: xf.in_leg(drawn.source.section_leg).unproject(cached) }
+        let xf = xf.in_leg(drawn.source.section_leg);
+        let seen = xf.unproject(cached);
+        let place = index.and_then(|index| match index.resolve(&drawn.source) {
+            Resolution::Found(Entity::Face(face)) => index.place_on_face(face, seen, xf.frame.direction),
+            _ => None,
+        });
+        place.map_or(Attach::Point { at: seen }, |at| Attach::OnFace { at })
     };
     Some(Anchor { entity: drawn.source.clone(), attach, cached })
 }

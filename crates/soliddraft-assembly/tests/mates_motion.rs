@@ -1376,3 +1376,60 @@ fn a_flexible_sub_assembly_stays_put_while_a_part_in_it_can_move() {
     assert!(link.rotation.angle_between(DQuat::from_rotation_z(0.8) * from.rotation) < 1e-7, "{link:?}");
     std::fs::remove_dir_all(&r.dir).unwrap();
 }
+
+/// A pointer holds one point of a part. The hinge turns it towards the pointer, wherever the
+/// rest is solved, as one undo step; what is held whole says that it is.
+#[test]
+fn a_pulled_part_turns_on_its_hinge_here_and_away_from_the_window() {
+    use soliddraft_assembly::Pull;
+    let mut r = rig("pull", Profile::Circle);
+    hinge(&mut r.doc, "Hinge", r.a, r.b);
+    let (path, depth) = (occurrence(r.b), r.doc.undo_depth());
+    let grip = DVec3::new(4.0, 0.0, 5.0);
+    let start = world(&r.doc, &path);
+    let quarter = start.apply(DVec3::new(0.0, 90.0, 5.0));
+    let mut ends = Vec::new();
+    for beside in [false, true] {
+        r.doc.begin_drag(path.clone()).unwrap();
+        if beside {
+            r.doc.drag_beside();
+        }
+        for part in [0.3, 0.7, 1.0] {
+            r.doc.pull_drag(Pull::point(grip, start.apply(grip).lerp(quarter, part))).unwrap();
+            wait_motion(&mut r.doc);
+        }
+        assert_eq!(r.doc.drag_is_free(), Some(true));
+        assert_eq!(r.doc.undo_depth(), depth, "nothing is kept before the release");
+        r.doc.commit_drag().unwrap();
+        wait_motion(&mut r.doc);
+        assert!(!r.doc.dragging());
+        assert_eq!(r.doc.undo_depth(), depth + 1);
+        let end = world(&r.doc, &path);
+        assert!((end.rotation * DVec3::X).dot(start.rotation * DVec3::Y) > 0.9999, "{end:?}");
+        assert!(end.translation.distance(start.translation) < 1e-6, "it stays on its pin");
+        bounded(&mut r.doc, "Hinge");
+        ends.push(end);
+        assert!(r.doc.undo());
+        assert_eq!(world(&r.doc, &path), start);
+    }
+    assert!(ends[0].rotation.dot(ends[1].rotation).abs() > 1.0 - 1e-9, "{ends:?}");
+    // Just opened, the parts are read away from the window too, for the first step and the last.
+    r.doc.save(None).unwrap();
+    let mut opened = AssemblyDocument::open(&r.file, options()).unwrap();
+    opened.finish_loading();
+    assert!(opened.solve_reads_parts());
+    opened.begin_drag(path.clone()).unwrap();
+    opened.drag_beside();
+    opened.pull_drag(Pull::point(grip, quarter)).unwrap();
+    assert_eq!((world(&opened, &path), opened.drag_is_free()), (start, None), "it does not wait for the answer");
+    wait_motion(&mut opened);
+    opened.commit_drag().unwrap();
+    assert_eq!((opened.parts_rebuilt_for_proofs(), opened.solve_reads_parts()), (0, false));
+    let end = world(&opened, &path);
+    assert!(end.rotation.dot(ends[0].rotation).abs() > 1.0 - 1e-9, "{end:?}");
+    r.doc.begin_drag(occurrence(r.a)).unwrap();
+    r.doc.pull_drag(Pull::point(DVec3::ZERO, DVec3::X * 30.0)).unwrap();
+    assert_eq!(r.doc.drag_is_free(), Some(false));
+    r.doc.cancel_drag();
+    std::fs::remove_dir_all(r.dir).unwrap();
+}

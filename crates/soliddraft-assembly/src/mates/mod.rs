@@ -26,6 +26,7 @@ pub use command::hinge_angle_at;
 pub(crate) mod controller;
 pub(crate) mod drag;
 mod kinematics;
+pub(crate) mod pull;
 pub use kinematics::{Kinematics, Motion, Relative, SlideCoupling, Stop, mate_axis};
 mod mechanical;
 pub use mechanical::Mechanism;
@@ -48,6 +49,8 @@ use crate::placement::Placement;
 pub use command::{MateEdit, PathOptions, PlaneMeasurement, ProofIdentity, SlotInput, WidthInput};
 pub use controller::{ControllerPosition, controller_values};
 pub use motion::BoundedProof;
+pub use pull::{Aim, Pull};
+pub(crate) use reference::Known;
 pub use reference::{EndpointSelector, FaceSelector, GeneratorChoice, PlaneProof, SupportProof};
 pub use solver::{FreeMotion, SolverState, SolverStatus};
 

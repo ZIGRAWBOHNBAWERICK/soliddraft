@@ -22,7 +22,7 @@ use super::heading::{Rates, Way, ahead, gone, moved, turning};
 use super::*;
 
 /// The most any body may turn in one step, in radians.
-const TURN: f64 = 0.35;
+pub(super) const TURN: f64 = 0.35;
 /// The turn one step of a drive asks for, in degrees.
 const STEP_DEGREES: f64 = 5.0;
 /// Steps for a driven length, or anything else with no angle to judge by.
@@ -41,11 +41,11 @@ const STRAY: f64 = 1e-3;
 /// The same for a step that cannot be shorter, and one that carries a dragged part.
 const LOOSE: f64 = 0.05;
 /// The most any body turns in one step towards a new mate, in radians.
-const STRIDE: f64 = 0.2;
+pub(super) const STRIDE: f64 = 0.2;
 /// The most steps towards a new mate: some thousand turns.
 const STRIDES: usize = 32_768;
 
-type Poses = BTreeMap<Body, Placement>;
+pub(super) type Poses = BTreeMap<Body, Placement>;
 
 /// Whether the mates among `bodies` close a loop: more ties between two movers, or a mover
 /// and the assembly's origin, than a tree of them has.
@@ -86,14 +86,14 @@ fn coupled(mated: &Mated) -> bool {
 }
 
 /// `pose` with the parts tied to its movers.
-fn spread(pose: &Poses, ties: &Ties) -> Poses {
+pub(super) fn spread(pose: &Poses, ties: &Ties) -> Poses {
     let mut out = pose.clone();
     ties.spread(&mut out);
     out
 }
 
 /// The most one body turns and moves between two poses, in radians and millimetres.
-fn apart(a: &Poses, b: &Poses) -> (f64, f64) {
+pub(super) fn apart(a: &Poses, b: &Poses) -> (f64, f64) {
     a.iter().filter_map(|(body, p)| Some((p, b.get(body)?))).fold((0.0, 0.0), |(turn, shift), (p, q)| {
         let to = if p.rotation.dot(q.rotation) < 0.0 { -q.rotation } else { q.rotation };
         (turn.max(2.0 * (p.rotation - to).length()), shift.max(p.translation.distance(q.translation)))
@@ -101,7 +101,7 @@ fn apart(a: &Poses, b: &Poses) -> (f64, f64) {
 }
 
 /// Puts the bodies `cs` hold on a place there.
-fn pinned(pose: &mut Poses, cs: &[Constraint]) {
+pub(super) fn pinned(pose: &mut Poses, cs: &[Constraint]) {
     for c in cs {
         if let Constraint::Origin { body, axes, at, .. } = c
             && let Some(p) = pose.get_mut(body)
@@ -606,7 +606,9 @@ fn pulled(mut pose: Poses, mated: &Mated, body: &Body, start: DVec3, target: Pla
 
 #[cfg(test)]
 mod tests {
+    use super::super::pull::pulled;
     use super::*;
+    use crate::mates::pull::Pull;
     use crate::path::ComponentId;
 
     fn body(i: u32) -> Body {
@@ -783,6 +785,125 @@ mod tests {
             let (turn, shift) = apart(&out, &posed(-60.0 + dx));
             assert!(turn < tolerance && shift < tolerance, "({dx}, {dy}): {turn} {shift}\n{out:?}");
         }
+    }
+
+    fn pull(at: Went, links: &[Constraint], which: u32, by: Pull) -> Went {
+        let (went, free) = pulled(&at.poses, &Mated::free(links), &body(which), &by, &at.heading).unwrap();
+        assert!(free, "{by:?}");
+        assert!(certify(&went.poses, &Mated::free(links)).is_ok());
+        went
+    }
+
+    /// A crank pulled by its pin turns to face the pointer, however far off that is, and the loop
+    /// goes with it on its own side. Pulled by its middle the coupler takes the crank along.
+    #[test]
+    fn a_pulled_crank_turns_towards_the_pointer() {
+        let size = [100.0, 30.0, 90.0, 70.0];
+        let links = four_bar(100, 30, 90, 70);
+        for side in [1.0, -1.0] {
+            let mut at = Went::from(posed(size, 0.5, side));
+            for (degrees, far) in [(75.0, 400.0), (170.0, 31.0), (-60.0, 5.0)] {
+                let to = turned(0.0, 0.0, f64::to_radians(degrees)).apply(DVec3::X * far);
+                at = pull(at, &links, 2, Pull::point(DVec3::X * 30.0, to));
+                let (turn, shift) = apart(&at.poses, &posed(size, f64::to_radians(degrees), side));
+                assert!(turn < 1e-3 && shift < 0.05, "{degrees}: {turn} {shift}");
+            }
+            let wanted = posed(size, 0.9, side);
+            let middle = DVec3::X * 45.0;
+            let at = pull(at, &links, 3, Pull::point(middle, posed(size, -0.4, side)[&body(3)].apply(middle)));
+            let at = pull(at, &links, 3, Pull::point(middle, wanted[&body(3)].apply(middle)));
+            near(&at.poses, &wanted);
+        }
+    }
+
+    /// A slider pulled out to where its crank and rod lie in line stops there, and pulled back in
+    /// takes the crank on round.
+    #[test]
+    fn a_pulled_slider_takes_its_crank_past_the_dead_centre() {
+        let mut links =
+            vec![Constraint::Origin { mate: "O".into(), body: body(1), axes: true, at: Placement::IDENTITY }];
+        links.extend(pin("A", 1, 0, 2, 0));
+        links.extend(pin("B", 2, 30, 3, 0));
+        links.extend(pin("E", 3, 80, 4, 0));
+        let front = || LocalPlane { normal: [0, 1, 0], offset: q(0) };
+        links.push(Constraint::Parallel {
+            mate: "Rail".into(),
+            a: body(1),
+            b: body(4),
+            plane_a: front(),
+            plane_b: front(),
+            sign: 1,
+            along: Some(Along::Distance(0.0)),
+        });
+        let t = 1.0_f64;
+        let p = DVec3::new(30.0 * t.cos(), 30.0 * t.sin(), 0.0);
+        let x = p.x + (6400.0 - p.y * p.y).sqrt();
+        let mut at = Went::from(BTreeMap::from([
+            (body(1), Placement::IDENTITY),
+            (body(2), turned(0.0, 0.0, t)),
+            (body(3), turned(p.x, p.y, (-p.y).atan2(x - p.x))),
+            (body(4), turned(x, 0.0, 0.0)),
+        ]));
+        for to in [105.0, 109.0, 125.0, 108.0, 100.0] {
+            at = pull(at, &links, 4, Pull::point(DVec3::ZERO, DVec3::new(to, 9.0, 0.0)));
+            let reached = at.poses[&body(4)].translation;
+            assert!((reached.x - f64::min(to, 110.0)).abs() < 1e-3, "{to}: {reached}");
+        }
+        assert!((at.poses[&body(2)].rotation * DVec3::X).y < -0.1, "it went on round: {:?}", at.poses[&body(2)]);
+        // Drawn in line, with no way it was going, it comes in either way round.
+        let flat = Went::from(BTreeMap::from([
+            (body(1), Placement::IDENTITY),
+            (body(2), turned(0.0, 0.0, 0.0)),
+            (body(3), turned(30.0, 0.0, 0.0)),
+            (body(4), turned(110.0, 0.0, 0.0)),
+        ]));
+        let at = pull(flat, &links, 4, Pull::point(DVec3::ZERO, DVec3::X * 90.0));
+        assert!((at.poses[&body(4)].translation.x - 90.0).abs() < 1e-6, "{:?}", at.poses);
+    }
+
+    /// A part on a plane slides in it without turning, whatever point it is held by. Turned, it
+    /// turns about that point, by as much as the plane lets it. What is held whole does nothing.
+    #[test]
+    fn a_part_on_a_plane_slides_and_turns_where_it_is_held() {
+        let ground = Constraint::Origin { mate: "O".into(), body: body(1), axes: true, at: Placement::IDENTITY };
+        let face = || LocalPlane { normal: [0, 0, 1], offset: q(0) };
+        let on = Constraint::Parallel {
+            mate: "On".into(),
+            a: body(1),
+            b: body(2),
+            plane_a: face(),
+            plane_b: face(),
+            sign: 1,
+            along: Some(Along::Distance(0.0)),
+        };
+        let links = [ground, on];
+        let start = BTreeMap::from([(body(1), Placement::IDENTITY), (body(2), turned(5.0, 6.0, 0.3))]);
+        let grip = DVec3::new(20.0, -10.0, 4.0);
+        let held = start[&body(2)].apply(grip);
+        let slid = pull(start.clone().into(), &links, 2, Pull::point(grip, held + DVec3::new(12.0, -7.0, 30.0)));
+        let (turn, shift) =
+            apart(&slid.poses, &BTreeMap::from([(body(1), Placement::IDENTITY), (body(2), turned(17.0, -1.0, 0.3))]));
+        assert!(turn < 1e-5 && shift < 1e-4, "{turn} {shift}");
+        // Seen at a slant, the point held comes under the pointer: on its line and on the plane.
+        let line = [DVec3::new(60.0, -90.0, 80.0), DVec3::new(-0.3, 0.9, -0.7), DVec3::new(-0.3, 0.8, -0.8)];
+        let seen = pull(start.clone().into(), &links, 2, Pull::line(grip, line)).poses[&body(2)];
+        let from = seen.apply(grip) - line[0];
+        assert!(from.cross(line[1].normalize()).length() < 1e-6, "{seen:?}");
+        assert!(seen.translation.z.abs() < 1e-9 && (seen.rotation - start[&body(2)].rotation).length() < 1e-6);
+        let tilted = DQuat::from_rotation_z(1.7) * DQuat::from_rotation_x(0.1);
+        let spun = pull(start.clone().into(), &links, 2, Pull::turn(grip, tilted)).poses[&body(2)];
+        assert!(spun.apply(grip).distance(held) < 1e-3, "about the point held: {spun:?}");
+        assert!((spun.rotation * DVec3::X).y > 0.98, "{spun:?}");
+        let (went, free) = pulled(
+            &start,
+            &Mated::free(&links),
+            &body(1),
+            &Pull::point(DVec3::ZERO, DVec3::X * 9.0),
+            &Heading::default(),
+        )
+        .unwrap();
+        assert!(!free);
+        near(&went.poses, &start);
     }
 
     /// A loop whose crank cannot go round stops, names its mates and moves nothing; a drag

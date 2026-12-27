@@ -315,7 +315,7 @@ fn append(out: &mut DisplayMesh, mesh: &DisplayMesh, place: &soliddraft_assembly
 }
 
 /// The nearest triangle the ray from `origin` along `dir` meets, after its distance.
-fn hit(mesh: &DisplayMesh, origin: glam::Vec3, dir: glam::Vec3) -> Option<(f32, u32)> {
+pub(crate) fn hit(mesh: &DisplayMesh, origin: glam::Vec3, dir: glam::Vec3) -> Option<(f32, u32)> {
     let at = |i: u32| glam::Vec3::from_array(mesh.positions[i as usize]);
     let mut best: Option<(f32, u32)> = None;
     for (t, tri) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {

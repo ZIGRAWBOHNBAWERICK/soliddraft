@@ -235,6 +235,8 @@ pub struct ViewportState {
     pub scene: Option<scenes::Scene>,
     pub(crate) context_menus: bool,
     context_pick: Option<ContextPick>,
+    /// A press in an assembly's view that asks what is under it until the pointer moves away.
+    pub(crate) press_pick: Option<Pos2>,
     /// What the viewport shows of the part's reference geometry without being asked.
     pub references: ReferenceDisplay,
     /// How the grid looks, as the user chose.
@@ -299,6 +301,7 @@ impl Default for ViewportState {
             scene: None,
             context_menus: false,
             context_pick: None,
+            press_pick: None,
             references: ReferenceDisplay::default(),
             grid_style: GridStyle::default(),
             hover: None,
@@ -476,7 +479,7 @@ impl ViewportState {
             false
         };
         if !annotation_gesture {
-            events.fit = self.navigate(ui, &response, rect, sketching, nav);
+            events.fit = self.navigate(ui, &response, rect, sketching, nav, false);
         }
         let scene = ReferenceScene::new(&visible, sketching, doc.bounds(), &self.camera);
 
@@ -859,28 +862,47 @@ impl ViewportState {
             self.context_pick.filter(|pick| pick.rect == rect && pick.view == view && pick.revision == revision);
     }
 
+    /// The room of an assembly's view, before anything is drawn in it.
+    pub(crate) fn assembly_area(&mut self, ui: &mut egui::Ui) -> egui::Response {
+        self.rect = ui.available_rect_before_wrap();
+        let response = ui.allocate_rect(self.rect, Sense::click_and_drag());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Assembly viewport"));
+        response
+    }
+
+    /// What the id buffer has at `at` in the view as it is now: a texel, or nothing there. `None`
+    /// while it has not answered.
+    pub(crate) fn texel_at(&self, at: Pos2, ppp: f32) -> Option<Option<[u32; 2]>> {
+        let rect = self.rect;
+        let px = [at.x - rect.left(), at.y - rect.top()].map(|v| (v * ppp).max(0.0) as u32);
+        let sample = self.pick.lock().unwrap();
+        planes::sample_is_current(&sample, None, self.pick_view(rect, ppp), px)
+            .then(|| sample.texel(px[0], px[1]).filter(|t| t[0] != 0))
+    }
+
     /// Shows an assembly with the part's camera controls, heads-up toolbar and view cube:
     /// `frame`'s scene in place of the part's meshes, with the camera filled in here. The
-    /// events carry the id-buffer texels under the cursor for `Scene::decode`.
+    /// events carry the id-buffer texels under the cursor for `Scene::decode`. `response` is
+    /// [`Self::assembly_area`]'s, and `taken` says that its primary button moves a part: it is
+    /// then neither a click nor a drag of the view.
     pub fn show_assembly(
         &mut self,
         ui: &mut egui::Ui,
+        response: &egui::Response,
         mut frame: assembly::AssemblyFrame,
         hover_label: Option<&str>,
         nav: &NavigationSettings,
+        taken: bool,
     ) -> ViewportEvents {
         let mut events = ViewportEvents::default();
-        let rect = ui.available_rect_before_wrap();
-        self.rect = rect;
-        let response = ui.allocate_rect(rect, Sense::click_and_drag());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Assembly viewport"));
+        let rect = self.rect;
         let ppp = ui.ctx().pixels_per_point();
-        events.fit = self.navigate(ui, &response, rect, false, nav);
+        events.fit = self.navigate(ui, response, rect, false, nav, taken);
         let pick_view = self.pick_view(rect, ppp);
-        self.take_context_click(ui, &response, self.context_menus, pick_view, None);
-        let hover_pos = if response.hovered() && !response.dragged() { response.hover_pos() } else { None };
+        self.take_context_click(ui, response, self.context_menus, pick_view, None);
+        let hover_pos = if response.hovered() && !response.dragged() && !taken { response.hover_pos() } else { None };
         let pixel = |p: Pos2| [((p.x - rect.left()) * ppp).max(0.0) as u32, ((p.y - rect.top()) * ppp).max(0.0) as u32];
-        let cursor_px = self.context_pick.map(|pick| pick.at).or(hover_pos).map(pixel);
+        let cursor_px = self.context_pick.map(|pick| pick.at).or(self.press_pick).or(hover_pos).map(pixel);
         self.picking = cursor_px.is_some();
         self.hover = None;
         self.hover_point = None;
@@ -888,7 +910,7 @@ impl ViewportState {
             events.hover_texel = self.pick.lock().unwrap().texel(px[0], px[1]).filter(|t| t[0] != 0);
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
         }
-        if response.clicked_by(egui::PointerButton::Primary) {
+        if response.clicked_by(egui::PointerButton::Primary) && !taken {
             events.clicked_texel = Some(events.hover_texel);
         }
         if let Some(pick) = self.context_pick {
@@ -1116,7 +1138,8 @@ impl ViewportState {
 
     /// Moves the camera as the user's navigation preset says: the router decides what
     /// the pointer, the wheel and held keys do, and this applies it. A drag captured here
-    /// keeps going over panels and overlays until its buttons are up. Returns whether a
+    /// keeps going over panels and overlays until its buttons are up. While the pointer is
+    /// `taken` by something else only the wheel, pinches and keys are read. Returns whether a
     /// gesture asked to fit the view.
     fn navigate(
         &mut self,
@@ -1125,6 +1148,7 @@ impl ViewportState {
         rect: Rect,
         sketching: bool,
         nav: &NavigationSettings,
+        taken: bool,
     ) -> bool {
         let dt = ui.input(|i| i.stable_dt).min(0.1);
         self.camera.transition_seconds = nav.camera.transition_seconds;
@@ -1138,13 +1162,16 @@ impl ViewportState {
         let events =
             ui.input(|i| crate::navigation::gather(&i.events, i.time, |p| hovered && rect.contains(p), hovered));
         let pointer = ui.input(|i| i.pointer.hover_pos());
-        let mut routed: Vec<_> = events.into_iter().map(|e| self.router.handle(e)).collect();
+        use crate::navigation::NavEvent;
+        let moves = |e: &NavEvent| matches!(e, NavEvent::Press { .. } | NavEvent::Move(_) | NavEvent::Release { .. });
+        let events = events.into_iter().filter(|e| !(taken && moves(e)));
+        let mut routed: Vec<_> = events.map(|e| self.router.handle(e)).collect();
         // A release outside the window may never arrive; the buttons egui sees down decide.
         let (time, last) = ui.input(|i| (i.time, i.pointer.latest_pos()));
         for b in self.router.buttons().to_vec() {
             if !ui.input(|i| i.pointer.button_down(crate::navigation::egui_button(b))) {
                 let pos = last.unwrap_or(rect.center());
-                routed.push(self.router.handle(crate::navigation::NavEvent::Release { button: b, pos, time }));
+                routed.push(self.router.handle(NavEvent::Release { button: b, pos, time }));
             }
         }
         let mut fit = false;

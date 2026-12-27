@@ -372,6 +372,8 @@ pub struct AssemblyDocument {
     pub(crate) explode_moved: Vec<(OccurrenceIndex, Placement)>,
     pub(crate) motion: Option<crate::interference::motion::Motion>,
     pub(crate) motion_report: Option<crate::interference::motion::MotionReport>,
+    /// Whether the mates let what is dragged, or was last, move at all, once that is known.
+    pub(crate) drag_free: Option<bool>,
     /// The search for the motion's clashes under way.
     pub(crate) clash_check: Option<crate::interference::motion::ClashCheck>,
     /// The timeline's motion being solved beside the window.
@@ -554,6 +556,7 @@ impl AssemblyDocument {
             played: None,
             motion: None,
             motion_report: None,
+            drag_free: None,
             clash_check: None,
             solving: None,
             motion_host: None,
@@ -2562,6 +2565,7 @@ impl AssemblyDocument {
         doc.cut_revisions = self.cut_revisions.clone();
         doc.cut_effects = self.cut_effects.clone();
         doc.drag = self.drag.clone();
+        doc.proofs.learn(self.proofs.known());
         doc
     }
 

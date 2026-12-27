@@ -9,6 +9,8 @@
 //! variant and one `AssemblyState` field in `state.rs`.
 
 mod aimed;
+mod grab;
+mod handle;
 pub(crate) mod tools;
 
 pub(crate) use aimed::{
@@ -68,13 +70,15 @@ pub enum AssemblyAction {
     Choose(OccurrencePath),
     /// Moves an occurrence to a placement relative to the assembly that contains it.
     Place(OccurrencePath, Placement),
+    /// Pulls an occurrence as far as its mates let it come.
+    Pull(OccurrencePath, soliddraft_assembly::Pull),
     Show,
     ShowPart,
     /// Opens a component's part for editing in place: the given one, or the selected one.
     EditPartInContext(Option<OccurrencePath>),
     /// Edits the part in place and starts a sketch on the flat face the last click met.
     Sketch,
-    /// Shows the selected component's placement, ready for typing.
+    /// Shows the selected component's placement, ready for typing, and a handle on it to drag.
     Move,
     /// Ends editing a part in context and shows the assembly.
     ExitInContext,
@@ -199,7 +203,41 @@ pub struct AssemblyState {
     pub context_note: Option<(String, NoteKind)>,
 }
 
+/// What a move of a part keeps clear of, as the Placement panel has it.
+#[derive(Clone, Copy)]
+struct Checks {
+    collision: bool,
+    clearance: Option<f64>,
+    push: bool,
+}
+
+impl Checks {
+    /// Starts moving what is at `path`.
+    fn begin(self, doc: &mut AssemblyDocument, path: OccurrencePath) -> Result<(), soliddraft_assembly::EditError> {
+        if self.push {
+            doc.begin_dynamic_drag(path, self.clearance)
+        } else if self.collision || self.clearance.is_some() {
+            doc.begin_guarded_drag(path, self.clearance)
+        } else {
+            doc.begin_drag(path)
+        }
+    }
+}
+
 impl AssemblyState {
+    /// Whether the pointer holds a part.
+    pub(crate) fn holding(&self) -> bool {
+        self.session.as_ref().is_some_and(AssemblySession::holding)
+    }
+
+    fn checks(&self) -> Checks {
+        Checks {
+            collision: self.collision_drag,
+            clearance: self.dynamic_clearance.then_some(self.clearance_mm),
+            push: self.physical_dynamics,
+        }
+    }
+
     /// True while the assembly tab is the document being worked on.
     pub fn is_active(&self) -> bool {
         self.active && self.session.is_some()
@@ -243,6 +281,12 @@ pub struct AssemblySession {
     fit_pending: bool,
     /// A Mate Controller animation under way.
     pub animation: Option<ControllerAnimation>,
+    /// The primary button, held down in the view.
+    grab: Option<grab::Grab>,
+    /// The arrows and arcs Move puts on the selected part.
+    pub(crate) handle: Option<handle::Handle>,
+    /// A step of a drag took longer than a frame, so drags are solved beside the window.
+    slow: bool,
 }
 
 impl AssemblySession {
@@ -350,6 +394,9 @@ impl AssemblySession {
             outbox: Outbox::default(),
             fit_pending,
             animation: None,
+            grab: None,
+            handle: None,
+            slow: false,
         }
     }
 
@@ -470,7 +517,11 @@ impl AssemblySession {
         // The fields follow the selection, and its placement after an undo or a move.
         let local = selected.map(|r| (self.doc.table().path(r), self.doc.placed_local(r)));
         self.draft = match (local, self.draft.take()) {
-            (Some((path, p)), Some(d)) if d.path == path && (d.source == p || self.doc.dragging()) => Some(d),
+            (Some((path, p)), Some(d))
+                if d.path == path && (d.source == p || self.doc.dragging() && !self.holding()) =>
+            {
+                Some(d)
+            }
             (Some((path, p)), _) => Some(PlacementDraft::of(path, &p)),
             (None, _) => None,
         };
@@ -1103,6 +1154,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
             (a.report.open, a.part_ops.open, a.cuts.open) = (None, None, None);
             if let Some(s) = a.session.as_mut() {
                 s.type_placement = true;
+                s.show_handle(true);
             }
             if !state.pane_shown(crate::panels::Pane::Props) {
                 state.options_details = true;
@@ -1268,16 +1320,10 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
             }
         }
         AssemblyAction::Place(path, placement) => {
+            let checks = state.assembly.checks();
             let Some(s) = state.assembly.session.as_mut() else { return };
-            let clearance = state.assembly.dynamic_clearance.then_some(state.assembly.clearance_mm);
-            let begin = if state.assembly.physical_dynamics {
-                s.doc.begin_dynamic_drag(path, clearance)
-            } else if state.assembly.collision_drag || state.assembly.dynamic_clearance {
-                s.doc.begin_guarded_drag(path, clearance)
-            } else {
-                s.doc.begin_drag(path)
-            };
-            let result = begin
+            let result = checks
+                .begin(&mut s.doc, path)
                 .map_err(|e| e.to_string())
                 .and_then(|_| s.doc.preview_drag(placement).map_err(|e| e.to_string()))
                 .and_then(|_| s.doc.commit_drag().map_err(|e| e.to_string()));
@@ -1287,6 +1333,13 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
             match result {
                 Ok(()) => state.note("Moved", NoteKind::Ok),
                 Err(e) => state.note(e.to_string(), NoteKind::Error),
+            }
+        }
+        AssemblyAction::Pull(path, pull) => {
+            let checks = state.assembly.checks();
+            let Some(s) = state.assembly.session.as_mut() else { return };
+            if let Some((said, kind)) = s.pull_once(path, pull, &checks) {
+                state.note(said, kind);
             }
         }
         AssemblyAction::Undo | AssemblyAction::Redo => {
@@ -1640,17 +1693,28 @@ fn plural(n: usize) -> &'static str {
 
 /// The assembly tab: the viewport with the assembly's parts.
 pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
+    let checks = state.assembly.checks();
+    let picking =
+        state.assembly.cuts.open.is_some() || state.assembly.part_ops.open == Some(crate::part_ops::Operation::Mirror);
+    // A panel that takes faces or parts has the pointer to itself.
+    let allowed = !picking && !state.assembly.mate.open && !state.assembly.form.open;
     let nav = &state.navigation;
     let Some(s) = state.assembly.session.as_mut() else { return };
     let ctx = ui.ctx().clone();
+    let area = s.viewport.assembly_area(ui);
+    if !allowed {
+        s.show_handle(false);
+    }
+    let (taken, said) = s.follow_pointer(ui, &area, &grab::Rules { allowed, checks });
+    if s.holding() {
+        state.assembly.timeline.selected = None;
+    }
     let frame = s.frame(&ctx, state.graphics_device.display_budget);
-    let hover_label = s.shown.1.as_ref().and_then(|p| s.doc.table().find(p)).map(|r| s.doc.label(r));
+    let hover_label = s.pointer_label(ui, allowed);
     let empty = s.components().is_empty();
-    let picking =
-        state.assembly.cuts.open.is_some() || state.assembly.part_ops.open == Some(crate::part_ops::Operation::Mirror);
     // While a click picks for a panel, a right-click must not change what the panel is for.
     s.viewport.context_menus = !picking;
-    let events = s.viewport.show_assembly(ui, frame, hover_label.as_deref(), nav);
+    let events = s.viewport.show_assembly(ui, &area, frame, hover_label.as_deref(), nav, taken);
     #[cfg(target_arch = "wasm32")]
     crate::web::show_assembly_view(&s.viewport.camera, s.viewport.rect);
     let picked = |s: &AssemblySession, texel: Option<[u32; 2]>| {
@@ -1723,6 +1787,7 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
         None => crate::context_menu::Target::Assembly,
     };
     crate::part_ops::preview::paint(ui, &mut state.assembly.part_ops, s, rect);
+    s.paint_handle(ui, &mut actions);
     if let Some(v) = events.set_view {
         s.viewport.camera.set_view(v);
     }
@@ -1737,6 +1802,9 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
     }
     for a in actions {
         state.push(a);
+    }
+    if let Some((text, kind)) = said {
+        state.note(text, kind);
     }
     if let Some(response) = &events.context_response {
         crate::context_menu::show_at(state, response, target, None, events.context_position, events.context_ring);
@@ -2414,13 +2482,12 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
             return;
         }
         if started
-            && let Err(e) = if *physical_dynamics {
-                s.doc.begin_dynamic_drag(draft.path.clone(), dynamic_clearance.then_some(*clearance_mm))
-            } else if *collision_drag || *dynamic_clearance {
-                s.doc.begin_guarded_drag(draft.path.clone(), dynamic_clearance.then_some(*clearance_mm))
-            } else {
-                s.doc.begin_drag(draft.path.clone())
-            }
+            && let Err(e) = (Checks {
+                collision: *collision_drag,
+                clearance: dynamic_clearance.then_some(*clearance_mm),
+                push: *physical_dynamics,
+            })
+            .begin(&mut s.doc, draft.path.clone())
         {
             ui.colored_label(theme::muted(), e.to_string());
         }

@@ -621,3 +621,170 @@ fn the_side_column_ends_above_the_panel() {
         assert!(panel(app).repeat);
     });
 }
+
+/// Presses on the part `i` at `grip`, a point in its own frame, and takes it to where `to` is seen.
+fn take(app: &mut App, i: usize, grip: DVec3, to: DVec3) -> Pos2 {
+    let seen = |app: &App, point: DVec3| {
+        let view = &session(app).viewport;
+        view.camera.project(point.as_vec3(), view.rect).unwrap()
+    };
+    let s = session(app);
+    let from = seen(app, s.doc.table().world(s.components()[i]).apply(grip));
+    let to = seen(app, to);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    app.hover_at(from);
+    app.run_steps(12);
+    app.event(button(from, true));
+    app.run_steps(3);
+    for n in 1..=12 {
+        app.event(egui::Event::PointerMoved(from.lerp(to, n as f32 / 12.0)));
+        app.run_steps(4);
+        ribbon::until(app, "the drag to be solved", |app| !session(app).doc.drag_pending());
+    }
+    to
+}
+
+fn let_go(app: &mut App, at: Pos2) {
+    app.event(egui::Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    });
+    app.run_steps(3);
+    ribbon::until(app, "the drag to be kept", |app| !session(app).doc.dragging());
+    app.run_steps(3);
+}
+
+/// The crank of the press is taken with the pointer: it turns under it and takes its rod, its
+/// slider and the geared wheel along. The slider, taken where crank and rod lie in line, turns the
+/// crank. The same parts read back from STEP have no mates and move freely.
+#[test]
+fn a_crank_taken_with_the_pointer_takes_its_slider_along() {
+    let case = ribbon::case("crank-drag");
+    let file = press(&case.path(""), false);
+    use soliddraft_app::theme::Mode;
+    for size in [vec2(1280.0, 800.0), vec2(1440.0, 900.0)] {
+        let mut app = ribbon::app_at(ribbon::blank(), size, 1.0);
+        let shot = |app: &mut App, name: &str| {
+            for mode in [Mode::Dark, Mode::Light] {
+                app.state_mut().state.push(AppAction::SetTheme(mode));
+                app.run_steps(4);
+                case.frame(app, &format!("{name}-{}-{mode:?}", size.x));
+            }
+        };
+        case.run(&mut app, |app| {
+            app.state_mut().state.navigation.preset_id = "fusion".into();
+            app.state_mut().state.push(AppAction::Open(Some(file.clone())));
+            let loaded = |app: &App| {
+                app.state()
+                    .state
+                    .assembly
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| !s.doc.is_loading() && s.components().len() > 1)
+            };
+            ribbon::until_rendered(app, "the press", loaded);
+            app.state_mut().state.assembly.session.as_mut().unwrap().doc.delete_mate("Drive").unwrap();
+            ribbon::render_steps::rendered(app, |app| app.run_steps(30));
+            let depth = session(app).doc.undo_depth();
+            shot(app, "before");
+            // What the pointer is on is read from what was drawn.
+            ribbon::render_steps::set_eager(app, true);
+
+            // On the crank's side, clear of the rod above it.
+            let grip = DVec3::new(20.0, 8.0, 7.5);
+            let at = take(app, 1, grip, DQuat::from_rotation_z(f64::to_radians(250.0)) * grip);
+            shot(app, "crank");
+            let_go(app, at);
+            let turned = |app: &App| {
+                let s = session(app);
+                let x = s.doc.table().world(s.components()[1]).rotation * DVec3::X;
+                x.y.atan2(x.x).to_degrees().rem_euclid(360.0)
+            };
+            assert!((turned(app) - 250.0).abs() < 0.5, "the crank is at {}", turned(app));
+            let (s, c) = turned(app).to_radians().sin_cos();
+            near(drawn(app, 3).x, CRANK * c + (ROD * ROD - CRANK * CRANK * s * s).sqrt(), "the slider");
+            assert_eq!(session(app).doc.undo_depth(), depth + 1);
+            app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Undo));
+            app.run_steps(6);
+            near(drawn(app, 3).x, ROD - CRANK, "the slider, undone");
+
+            let grip = DVec3::new(10.0, -8.0, 17.5);
+            let at = take(app, 3, grip, grip + DVec3::X * 90.0);
+            let_go(app, at);
+            assert!((drawn(app, 3).x - 90.0).abs() < 0.2, "the slider is at {}", drawn(app, 3).x);
+            assert!((turned(app) - 180.0).abs() > 20.0, "it turns the crank: {}", turned(app));
+            app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Undo));
+            app.run_steps(6);
+
+            // The arc of Move's handle takes a number, and the crank turns by it about its pin.
+            let s = session(app);
+            let crank = s.doc.table().path(s.components()[1]);
+            app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Select(Some(crank))));
+            app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Move));
+            app.run_steps(6);
+            let s = session(app);
+            let (view, middle) = (&s.viewport, s.doc.table().bounds(s.components()[1]).center());
+            let seen = |p: DVec3| view.camera.project(p.as_vec3(), view.rect).unwrap();
+            let scale = seen(middle + view.camera.right().as_dvec3()).distance(seen(middle));
+            let arc = seen(middle + DVec3::new(1.0, 1.0, 0.0).normalize() * f64::from(50.0 / scale));
+            ribbon::click_at(app, arc);
+            app.run_steps(4);
+            shot(app, "arc");
+            app.get_by_label("Turn about Z by").focus();
+            app.run_steps(2);
+            app.get_by_label("Turn about Z by").type_text("40");
+            app.run_steps(2);
+            app.key_press(egui::Key::Enter);
+            app.run_steps(6);
+            ribbon::until(app, "the turn to be kept", |app| !session(app).doc.dragging());
+            assert!((turned(app) - 220.0).abs() < 1e-6, "the crank is at {}", turned(app));
+            assert_eq!(session(app).doc.undo_depth(), depth + 1);
+            app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Undo));
+            app.run_steps(6);
+
+            // As another program would send it.
+            let call = |app: &mut App, name: &str, input: serde_json::Value| {
+                let mut tools = soliddraft_app::app_tools::AppTools { state: &mut app.state_mut().state };
+                let who = soliddraft_assistant::Caller::Mcp { client: "drag".into() };
+                let out = soliddraft_assistant::tools::call_checked(&mut tools, name, input, &who);
+                assert!(!out.is_error, "{name}: {}", out.content);
+            };
+            let step = case.path(&format!("press-{}.step", size.x));
+            call(app, "assembly_export_step", serde_json::json!({ "path": step }));
+            let back = case.path(&format!("back-{}.dwasm", size.x));
+            call(app, "import_step_assembly", serde_json::json!({ "path": step, "out": back }));
+            ribbon::until_rendered(app, "the imported press", loaded);
+            app.state_mut().state.push(AppAction::Assembly(AssemblyAction::ZoomFit));
+            ribbon::render_steps::rendered(app, |app| app.run_steps(30));
+            let rod = (0..session(app).components().len())
+                .find(|i| {
+                    let s = session(app);
+                    s.doc.label(s.components()[*i]).contains("Slider")
+                })
+                .expect("the slider came back");
+            let start = drawn(app, rod);
+            let world = session(app).doc.table().world(session(app).components()[rod]);
+            let grip = world.inverse().apply(DVec3::new(ROD - CRANK + 10.0, -8.0, 17.5));
+            // Another program's parts come in fixed, so a drag says how to free one.
+            let to = world.apply(grip) + DVec3::new(0.0, -60.0, 20.0);
+            let at = take(app, rod, grip, to);
+            let_go(app, at);
+            assert_eq!(drawn(app, rod), start);
+            let said = app.state().state.note.as_ref().map(|n| n.text.clone()).unwrap_or_default();
+            assert!(said.ends_with("is fixed. Float it to move it."), "{said}");
+            app.state_mut().state.push(AppAction::Assembly(AssemblyAction::SetFixed(None, false)));
+            app.run_steps(6);
+            let at = take(app, rod, grip, to);
+            shot(app, "imported");
+            let_go(app, at);
+            assert!(drawn(app, rod).distance(start) > 30.0, "it went from {start} to {}", drawn(app, rod));
+        });
+    }
+}

@@ -98,11 +98,11 @@ pub use load::{LoadError, LoadEvent, OpenOptions};
 pub use mass::{MassReport, NamedPart, PartMass};
 pub use mates::controller::DrivableMate;
 pub use mates::{
-    Alignment, BoundedProof, ControllerPosition, EndView, EndpointSelector, Entity, FaceEndpoint, FaceSelector,
+    Aim, Alignment, BoundedProof, ControllerPosition, EndView, EndpointSelector, Entity, FaceEndpoint, FaceSelector,
     FreeMotion, GeneratorChoice, Mate, MateEdit, MateEntry, MateId, MateRefusal, MateValue, PartEndpoint, PartPlane,
-    PathOptions, PlaneMeasurement, PlaneProof, ProofIdentity, RefusalCode, SlotConstraint, SlotInput, SolverState,
-    SolverStatus, Steer, StoredPiece, StoredSpline, StoredSupport, StoredTurn, SupportProof, WidthConstraint,
-    WidthInput, controller_values,
+    PathOptions, PlaneMeasurement, PlaneProof, ProofIdentity, Pull, RefusalCode, SlotConstraint, SlotInput,
+    SolverState, SolverStatus, Steer, StoredPiece, StoredSpline, StoredSupport, StoredTurn, SupportProof,
+    WidthConstraint, WidthInput, controller_values,
 };
 pub use mates::{Kinematics, Motion, Relative, SlideCoupling, Stop, mate_axis};
 pub use mesh::{DisplayMesh, MeshBounds, MeshFace, SharedMesh};

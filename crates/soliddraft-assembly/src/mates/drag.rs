@@ -1,5 +1,7 @@
 //! Drag previews leave authored truth and history untouched until release.
+use crate::interference::motion::Wish;
 use crate::mates::bodies::{self, Scope};
+use crate::mates::command::{Solved, Wanted};
 use crate::mates::{MateRefusal, RefusalCode};
 use crate::schema::Assembly;
 use crate::{AssemblyDocument, ComponentId, EditError, OccurrencePath, Placement};
@@ -54,6 +56,7 @@ impl AssemblyDocument {
             return Err(EditError::NoOccurrence(path));
         }
         self.motion_report = None;
+        self.drag_free = None;
         self.drag = Some(Drag {
             path: self.mover(&path),
             held: path,
@@ -77,7 +80,7 @@ impl AssemblyDocument {
 
     /// The frame drag targets are in, the mover's parent's at the start, and that parent's
     /// frame in `candidate`: the drag may have moved it.
-    fn drag_frames(&self, candidate: &Assembly) -> Result<[Placement; 2], MateRefusal> {
+    pub(crate) fn drag_frames(&self, candidate: &Assembly) -> Result<[Placement; 2], MateRefusal> {
         let d = self.drag.as_ref().ok_or_else(|| MateRefusal::invalid("no component drag is active"))?;
         let frame = |truth: &Assembly| {
             let at = Scope::new(truth, &self.table, &self.store).frame(&d.path);
@@ -100,7 +103,7 @@ impl AssemblyDocument {
     pub fn preview_drag(&mut self, target: Placement) -> Result<(), MateRefusal> {
         let target = self.mover_target(target)?;
         if self.motion.is_some() {
-            return self.queue_motion(target);
+            return self.queue_motion(Wish::Place(target));
         }
         let drag = self.drag.as_ref().ok_or_else(|| MateRefusal::invalid("no component drag is active"))?;
         let before = drag.candidate.clone();
@@ -154,7 +157,12 @@ impl AssemblyDocument {
             }
             Err(p) => candidate.override_mut(&p).placement = Some(target),
         }
-        let solved = self.solve_drag_truth(before, &candidate, &path, previous)?;
+        let solved = self.solve_drag_truth(before, &candidate, &path, Wanted::Place { previous })?;
+        self.drag_accepted(candidate, solved)
+    }
+
+    /// `candidate` with the parts where `solved` has them, once its mates are proved there.
+    pub(crate) fn drag_accepted(&mut self, mut candidate: Assembly, solved: Solved) -> Result<Assembly, MateRefusal> {
         let kept = bodies::locals(&Scope::new(&candidate, &self.table, &self.store), &solved.placements);
         bodies::keep(&mut candidate, kept);
         candidate.heading = solved.heading;
@@ -210,9 +218,7 @@ impl AssemblyDocument {
 
     /// Commits the last accepted preview as one undo step. A stationary release is a no-op.
     pub fn commit_drag(&mut self) -> Result<(), MateRefusal> {
-        if let Some(motion) = self.motion.as_mut() {
-            motion.release = true;
-            self.poll_drag();
+        if self.release_motion() {
             return Ok(());
         }
         let drag = self.drag.take().ok_or_else(|| MateRefusal::invalid("no component drag is active"))?;

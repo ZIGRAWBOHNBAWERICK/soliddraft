@@ -2,6 +2,7 @@
 //! solve it, and only then publish truth, pose and undo as one step. A refusal changes
 //! nothing, and Update solves its candidate through the same [`AssemblyDocument::solve_truth`].
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use num_bigint::BigInt;
@@ -15,6 +16,7 @@ use soliddraft_model::ValueTable;
 use crate::document::{AssemblyDocument, EditError, Edited, key_of};
 use crate::mates::bodies::{End, Gathered, Problem, Rule, Scope, Ties, same};
 use crate::mates::motion::{self, DistanceEntity, Groups, Heading, Mated, Relation, Went};
+use crate::mates::pull::Pull;
 use crate::mates::reference::{Shape, ShapeKind};
 use crate::mates::solver::{
     self, Along, Body, Constraint, FreeMotion, LocalAxis, LocalPlane, LocalPoint, LocalSlot, Mirrored, Slide,
@@ -136,6 +138,15 @@ pub enum WidthInput {
         /// Measured from the second groove face.
         flipped: bool,
     },
+}
+
+/// What a drag asks of the part it moves.
+#[derive(Clone, Copy)]
+pub(crate) enum Wanted<'a> {
+    /// To be where the truth it is solved on has it. It was at `previous`.
+    Place { previous: Placement },
+    /// To come where it is pulled. `free` is set when the mates leave it any way to go.
+    Pull { pull: &'a Pull, free: &'a Cell<bool> },
 }
 
 /// What a solve found.
@@ -336,10 +347,14 @@ impl ProvenProblem {
     }
 
     /// `held` with a flexible sub-assembly around `path` moved as one, everything in it where it
-    /// was, so that `path` is where `self.bodies` wishes it: the smallest such sub-assembly the
-    /// mates let go there.
-    fn along(&self, held: &BTreeMap<Body, Placement>, path: &Body) -> Option<BTreeMap<Body, Placement>> {
-        let by = self.bodies.get(path)?.compose(&held.get(path)?.inverse());
+    /// was, so that `path` is at `wish`: the smallest such sub-assembly the mates let go there.
+    fn along(
+        &self,
+        held: &BTreeMap<Body, Placement>,
+        path: &Body,
+        wish: Placement,
+    ) -> Option<BTreeMap<Body, Placement>> {
+        let by = wish.compose(&held.get(path)?.inverse());
         let around = self.frames.iter().rev().filter(|f| *f != path && path.starts_with(f));
         around
             .map(|frame| {
@@ -347,7 +362,7 @@ impl ProvenProblem {
                     (
                         b.clone(),
                         if b == path {
-                            self.bodies[b]
+                            wish
                         } else if b.starts_with(frame) {
                             by.compose(p)
                         } else {
@@ -924,27 +939,49 @@ impl AssemblyDocument {
         before: &Assembly,
         truth: &Assembly,
         path: &Body,
-        previous: Placement,
+        wanted: Wanted,
     ) -> Result<Solved, MateRefusal> {
         let problem = self.gather(&Scope::new(truth, &self.table, &self.store))?;
         let mut p = self.prove_problem(problem)?;
         // Where the movers were: a closed loop follows the wish from there.
         let held = self.placed_by(before, &p).unwrap_or_else(|| p.bodies.clone());
         p.count_turns(&held);
+        let wish = match wanted {
+            Wanted::Place { .. } => p.bodies.get(path).copied(),
+            Wanted::Pull { pull, .. } => held.get(path).map(|at| pull.placed(at)),
+        };
         // A part of a flexible sub-assembly moves in it while it can; only when nothing there
         // gives does the sub-assembly come along.
         let gives = |placed: &BTreeMap<Body, Placement>| {
             let still = |a: &Placement, b: &Placement| {
                 a.translation.distance(b.translation) <= 1e-9 && 1.0 - a.rotation.dot(b.rotation).abs() <= 1e-15
             };
-            p.bodies.get(path).is_none_or(|at| still(&held[path], at) || !still(&held[path], &placed[path]))
+            wish.as_ref().is_none_or(|at| still(&held[path], at) || !still(&held[path], &placed[path]))
         };
-        let solve = |hold: &[Constraint]| p.dragged(&p.beside(hold).0, &held, path, previous, &before.heading);
+        let solve = |hold: &[Constraint]| {
+            let (constraints, _) = p.beside(hold);
+            match wanted {
+                Wanted::Place { previous } => p.dragged(&constraints, &held, path, previous, &before.heading),
+                Wanted::Pull { pull, free } => {
+                    let mated = p.holding(&constraints, false);
+                    let (went, moves) = motion::pulled(&held, &mated, path, pull, &before.heading)?;
+                    free.set(free.get() || moves);
+                    Ok(went)
+                }
+            }
+        };
         let whole =
             Frames { at: &held, holds: p.frames.iter().filter(|f| *f != path).map(|f| (f, Hold::Whole)).collect() };
         let within = if whole.holds.is_empty() { None } else { solve(&whole.constraints()).ok() };
         let within = within.filter(|went| gives(&went.poses));
-        let went = match within.or_else(|| p.along(&held, path).filter(gives).map(Went::from)) {
+        let along = || {
+            let went = p.along(&held, path, wish?).filter(gives).map(Went::from)?;
+            if let Wanted::Pull { free, .. } = wanted {
+                free.set(true);
+            }
+            Some(went)
+        };
+        let went = match within.or_else(along) {
             Some(went) => went,
             None => p.settled(&held, Some(path), solve, gives).map_err(|r| p.unheld(r))?,
         };
@@ -1010,6 +1047,19 @@ impl AssemblyDocument {
             }
             None => read_of(mate, end.body.clone(), &self.prove_support(source, &end.entity, end.support.as_ref())?),
         }
+    }
+
+    /// Whether a solve first has parts to rebuild, to read the faces its mates are on. That takes
+    /// far longer than a frame, once for each revision of a part.
+    pub fn solve_reads_parts(&self) -> bool {
+        let unread = |end: &End| {
+            let shape = end.support.as_ref().and_then(StoredSupport::shape);
+            !self.is_proved(&end.source, &end.entity, shape)
+        };
+        self.gather(&Scope::new(&self.assembly, &self.table, &self.store)).is_ok_and(|problem| {
+            let mut all = problem.mates.iter().chain(&problem.holds);
+            all.any(|mate| matches!(mate, Gathered::Between { ends, .. } if ends.iter().any(unread)))
+        })
     }
 
     /// What a mate stores for `entity` at `source`, proving it as `stored` was proved.
@@ -2600,7 +2650,7 @@ fn read_shape(body: Body, shape: Shape) -> Read {
             plane: LocalPlane { normal: p.normal, offset: p.offset },
             centre: p.centre,
             sides: p.sides,
-            edges: Some(p.edges),
+            edges: Some(p.edges.into_iter().map(glam::DVec3::from_array).collect()),
         }),
         Shape::Slot(s) => Local::Slot(LocalSlot { depth: s.depth, ends: s.ends }),
         Shape::ArcSlot(s) => {

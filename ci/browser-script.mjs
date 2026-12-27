@@ -35,7 +35,7 @@ if (!chrome || !url || !out) {
 const downloads = path.join(path.resolve(out), 'downloads');
 fs.rmSync(downloads, { recursive: true, force: true });
 fs.mkdirSync(downloads, { recursive: true });
-const NEW_PART = [124, 143];
+const NEW_PART = [334, 193];
 const OPEN = [663, 147];
 const SCRIPTS = fileURLToPath(new URL('../crates/soliddraft-app/tests/scripts/', import.meta.url));
 

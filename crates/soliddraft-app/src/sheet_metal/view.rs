@@ -100,7 +100,11 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut AppState) {
 fn paint(painter: &egui::Painter, rect: Rect, pattern: &FlatPattern) {
     painter.rect_filled(rect, theme::RADIUS, theme::field_bg());
     let [across, up] = pattern.size;
-    let inner = rect.shrink(36.0);
+    let size = |v: f64| format!("{} mm", soliddraft_model::sketch::fmt_value((v * 1000.0).round() / 1000.0));
+    // The height is written beside the pattern, so the left margin is as wide as it is.
+    let height = painter.layout_no_wrap(size(up), theme::font(theme::text::SMALL), theme::muted()).size().x;
+    let left = (height + 16.0).max(36.0);
+    let inner = Rect::from_min_max(rect.min + vec2(left, 36.0), rect.max - vec2(36.0, 36.0));
     let scale = (f64::from(inner.width()) / across).min(f64::from(inner.height()) / up);
     if !(scale.is_finite() && scale > 0.0) {
         return;
@@ -129,7 +133,6 @@ fn paint(painter: &egui::Painter, rect: Rect, pattern: &FlatPattern) {
         );
         label(painter, run[0].lerp(run[1], 0.5), Align2::CENTER_CENTER, &note, theme::accent());
     }
-    let size = |v: f64| format!("{} mm", soliddraft_model::sketch::fmt_value((v * 1000.0).round() / 1000.0));
     label(painter, pos2(inner.center().x, corner.y + 14.0), Align2::CENTER_CENTER, &size(across), theme::muted());
     label(painter, pos2(corner.x - 8.0, inner.center().y), Align2::RIGHT_CENTER, &size(up), theme::muted());
 }

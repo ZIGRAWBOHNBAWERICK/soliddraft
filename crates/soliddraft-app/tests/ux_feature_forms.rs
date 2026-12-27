@@ -499,10 +499,13 @@ fn enter_accepts_a_form_from_any_field_and_space_ticks() {
         };
         let made = |app: &App| {
             assert!(app.state().state.editor.is_none(), "Enter accepted the form");
-            match &app.state().state.doc.features.last().unwrap().kind {
-                FeatureKind::Extrude(p) => (p.depth, p.draft.as_ref().map(|d| (d.angle, d.outward))),
-                other => panic!("{other:?}"),
-            }
+            // A draft adds its own feature after the extrude.
+            let extrude = app.state().state.doc.features.iter().rev().find_map(|f| match &f.kind {
+                FeatureKind::Extrude(p) => Some(p),
+                _ => None,
+            });
+            let p = extrude.expect("an extrude");
+            (p.depth, p.draft.as_ref().map(|d| (d.angle, d.outward)))
         };
         let press = |app: &mut App, key: Key| {
             app.key_press(key);
@@ -514,9 +517,12 @@ fn enter_accepts_a_form_from_any_field_and_space_ticks() {
             settle(app);
         };
         let depth = |app: &mut App, text: &str| {
+            // Extrude asks for a sketch unless one is selected.
+            let sketch = app.state().state.doc.features[0].id;
+            app.state_mut().state.doc.selection = Some(Selection::Feature(sketch));
             ribbon::run_command(app, "extrude");
             settle(app);
-            click_panel(app, "Depth value");
+            click(app, "Depth value");
             type_in(app, text);
         };
 
@@ -534,7 +540,7 @@ fn enter_accepts_a_form_from_any_field_and_space_ticks() {
         assert!(drafted(app), "Space ticks");
         case.frame(app, "draft-ticked");
         // With Draft on, Tab goes from Depth to its angle and Shift+Tab back.
-        click_panel(app, "Depth value");
+        click(app, "Depth value");
         press(app, Key::Tab);
         type_in(app, "5");
         app.key_press_modifiers(egui::Modifiers::SHIFT, Key::Tab);

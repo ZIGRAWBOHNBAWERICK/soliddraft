@@ -41,7 +41,7 @@ const downloads = path.join(path.resolve(out), 'downloads');
 fs.rmSync(downloads, { recursive: true, force: true });
 fs.mkdirSync(downloads, { recursive: true });
 const SIZE = { width: 1400, height: 813 };
-const NEW_PART = [124, 143];
+const NEW_PART = [334, 193];
 const OPEN = [663, 147];
 const ACCEPT_IMPORT = [57, 154];
 

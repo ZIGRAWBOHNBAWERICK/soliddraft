@@ -212,9 +212,11 @@ fn near(found: f64, wanted: f64, what: &str) {
     assert!((found - wanted).abs() < 1e-6, "{what} is {found} and not {wanted}");
 }
 
-/// Where the button `name` is, of all that is called so.
+/// Where the panel's button `name` is. A mate's row in the tree has the mate's name too, and is
+/// above the panel and its menus.
 fn middle(app: &App, name: &str) -> Pos2 {
-    app.get_by_role_and_label(egui::accesskit::Role::Button, name).rect().center()
+    let named = app.get_all_by_role_and_label(egui::accesskit::Role::Button, name).map(|n| n.rect().center());
+    named.max_by(|a, b| a.y.total_cmp(&b.y)).unwrap()
 }
 
 fn click(app: &mut App, name: &str) {

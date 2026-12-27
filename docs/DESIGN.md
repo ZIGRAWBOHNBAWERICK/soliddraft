@@ -72,7 +72,8 @@ the right, and its digits are the largest text of the bar.
 - While a dimension is typed, it is highlighted in the view.
 
 The keys are the same in every form: Enter accepts from anywhere in it, Escape cancels, Tab
-goes from value to value starting at the number box, and Space ticks a tick box. A size
+goes from value to value starting at the number box, and Space ticks a tick box. Until a
+number is begun in the box, a letter still chooses a tool or a view. A size
 being drawn is not typed at the pointer.
 
 A mate keeps its other fields on the bar after the number box, with OK and Cancel at the
@@ -122,6 +123,7 @@ it; `ci/test_number_fields.py` and `ci/test_look.py` fail when a form does.
 | Something wrong, or to know before going on | `look::error`, `look::warning`: a soft ground, a mark, the words in ink |
 | What a check found, a named colour | `look::result`: a dot in the colour, the words in ink |
 | A row of a part's or an assembly's tree | `tree::row` |
+| A heading that folds what is under it | `look::fold`, with the tree's chevron |
 | The page behind a window that asks for an answer | `look::dim_page`; a window used beside the model leaves the page as it is |
 
 Outlines and colour are kept for what needs the eye: the box being typed in, the selection,
@@ -209,7 +211,8 @@ not the frame palette or the geometric meaning of sketch colours.
 The navigation bar holds orbit, pan, zoom, fit, display style, Scene, origin axes
 and all dimensions. Drag Orbit, Pan or Zoom to move the camera directly. Favourite
 choices persist across sessions, including an empty gallery. A drawing uses pan, zoom, fit, grid and snap instead. The view
-cube remains at the upper right. View changes animate over about 150 ms.
+cube remains at the upper right. The bar is on the windows' layer, so a window opened over
+the view covers it. View changes animate over about 150 ms.
 Z is up; Front looks from -Y toward +Y, Top down -Z with +Y up, Right along -X,
 and Isometric from +X, -Y, +Z.
 

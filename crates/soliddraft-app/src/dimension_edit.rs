@@ -334,3 +334,44 @@ impl AppState {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+    use soliddraft_assistant::Caller;
+    use soliddraft_assistant::tools::call_checked;
+
+    use super::*;
+    use crate::app_tools::AppTools;
+
+    fn tool(state: &mut AppState, name: &str, input: Value) {
+        let caller = Caller::Mcp { client: "test".into() };
+        let out = call_checked(&mut AppTools { state }, name, input, &caller);
+        assert!(!out.is_error, "{name}: {}", out.content);
+    }
+
+    #[test]
+    fn a_sketch_size_on_the_model_is_typed_over_without_opening_the_sketch() {
+        let mut state = AppState::new(crate::startup::new_document());
+        let square = json!({ "shape": "rectangle", "center": [0, 0, 0], "width": 100, "height": 60 });
+        tool(&mut state, "sketch", json!({ "plane": "top", "shapes": [square] }));
+        tool(&mut state, "extrude", json!({ "sketch": "Sketch1", "depth": 20, "flip": false }));
+        let widths = |state: &AppState| {
+            let (lo, hi) = state.doc.bounds().expect("a body");
+            (f64::from(hi.x - lo.x)).round()
+        };
+        let sketch = state.doc.features[0].id;
+        let constraint = state.doc.features[0].sketch().unwrap().sketch.constraints.iter();
+        let constraint = constraint.filter(|c| c.value() == Some(100.0)).map(|c| c.id).next().unwrap();
+        let value = AnnotationValue::Sketch(constraint);
+        let key = AnnotationKey { feature: crate::document::model_id(sketch), value };
+        let otherwise = DimensionTarget::Sketch { sketch, constraint };
+        state.dimension(DimensionAction::Open { key, inputs: inputs(key, None), otherwise });
+        state.dimension_edit.as_mut().expect("a field on the model").values[0].text = "120".into();
+        state.dimension(DimensionAction::Commit(0));
+        assert!(state.dimension_edit.is_none() && state.sketch.is_none());
+        assert_eq!(widths(&state), 120.0);
+        state.doc.undo().unwrap();
+        assert_eq!(widths(&state), 100.0, "one Undo takes it back");
+    }
+}

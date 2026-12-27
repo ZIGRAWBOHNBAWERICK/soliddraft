@@ -616,3 +616,35 @@ mod hole_callout_tests {
         assert_eq!(tap_text, "2× 1/4-20 UNC-2B THRU");
     }
 }
+
+#[cfg(test)]
+mod model_item_tests {
+    use super::*;
+
+    #[test]
+    fn model_items_have_the_sketchs_own_sizes() {
+        use crate::app_tools::AppTools;
+        use soliddraft_assistant::Caller;
+        use soliddraft_assistant::tools::call_checked;
+
+        let mut state = crate::state::AppState::new(crate::startup::new_document());
+        let square = serde_json::json!({ "shape": "rectangle", "center": [0, 0, 0], "width": 100, "height": 60 });
+        for (name, input) in [
+            ("sketch", serde_json::json!({ "plane": "top", "shapes": [square] })),
+            ("extrude", serde_json::json!({ "sketch": "Sketch1", "depth": 20, "flip": false })),
+        ] {
+            let caller = Caller::Mcp { client: "test".into() };
+            let out = call_checked(&mut AppTools { state: &mut state }, name, input, &caller);
+            assert!(!out.is_error, "{name}: {}", out.content);
+        }
+        let mut lengths: Vec<f64> = feature_dimensions(&state.doc)
+            .into_iter()
+            .filter_map(|d| match d.measure {
+                ModelMeasure::Distance { axis, from, to, .. } => Some((to - from).dot(axis).abs()),
+                ModelMeasure::Diameter { .. } => None,
+            })
+            .collect();
+        lengths.sort_by(f64::total_cmp);
+        assert_eq!(lengths, [20.0, 60.0, 100.0]);
+    }
+}

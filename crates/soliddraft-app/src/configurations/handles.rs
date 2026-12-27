@@ -91,3 +91,21 @@ pub(super) fn lengthened(
     let total = step.distance * way.signum() + millimetres;
     Some((step.id, axis * total.signum(), total.abs()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soliddraft_assembly::ExplodeStep;
+
+    #[test]
+    fn a_second_pull_along_the_same_axis_changes_the_same_step() {
+        let parts: Vec<OccurrencePath> = vec!["4".parse().unwrap()];
+        let step = ExplodeStep { id: 7, occurrences: parts.clone(), direction: [0.0, 0.0, 1.0], distance: 30.0 };
+        let steps = [step];
+        assert_eq!(lengthened(&steps, &parts, DVec3::Z, 12.0), Some((7, DVec3::Z, 42.0)));
+        // Pulled back past where it started, it goes the other way.
+        assert_eq!(lengthened(&steps, &parts, DVec3::Z, -45.0), Some((7, DVec3::NEG_Z, 15.0)));
+        assert_eq!(lengthened(&steps, &parts, DVec3::X, 12.0), None);
+        assert_eq!(lengthened(&steps, &["5".parse().unwrap()], DVec3::Z, 12.0), None);
+    }
+}

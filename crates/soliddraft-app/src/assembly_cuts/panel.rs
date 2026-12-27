@@ -561,6 +561,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_cut_that_would_take_nothing_is_not_added_and_says_why() {
+        let (mut state, [upper, _, lower], _) = stack("nothing");
+        open(&mut state, CutTool::Cut);
+        pick(&mut state, &upper, DVec3::new(10.0, 5.0, 50.0), DVec3::NEG_Z);
+        // Five millimetres down from the top plate, asked of the lowest one.
+        let start = state.assembly.cuts.start.clone().unwrap();
+        let kind = CutKind::Cut { profile: CutProfile::Circle { diameter: 4.0 }, depth: Some(5.0) };
+        let cut = NewCut { name: None, start, kind, parts: vec![lower] };
+        let request = Request {
+            id: None,
+            cut,
+            scope: CutScope::ThisConfiguration,
+            into_parts: false,
+            shared: SharedParts::default(),
+            hidden: Vec::new(),
+        };
+        let Err(why) = make(&mut state, request) else { panic!("an empty cut was added") };
+        assert!(why.starts_with("Nothing was cut. plate<3>: "), "{why}");
+        assert!(doc(&mut state).assembly().cuts.is_empty() && !doc(&mut state).redo(), "nothing to redo either");
+    }
+
+    #[test]
     fn a_new_series_leaves_the_part_files_alone_unless_asked_and_undoes_in_one_step() {
         let (mut state, [upper, ..], part) = stack("undo");
         let plain = std::fs::read(&part).unwrap();

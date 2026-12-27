@@ -10,8 +10,9 @@ use egui::{Context, FocusDirection, Id, Key, LayerId, Modifiers, Rect, Ui, Widge
 struct Drawn {
     forms: Vec<(LayerId, Rect)>,
     values: Vec<Id>,
-    /// The bar's number box, and the panel's field for the same value.
-    number_box: Option<Id>,
+    /// The bar's number box and its place among the values, and the panel's field for the same
+    /// value.
+    number_box: Option<(Id, usize)>,
     twin: Option<Id>,
 }
 
@@ -38,8 +39,8 @@ pub(crate) fn form(ui: &Ui) {
 /// value, so Tab goes from it to the value after.
 pub(crate) fn value(ctx: &Context, id: Id, in_bar: bool) {
     keys(ctx, |k| {
-        if in_bar && k.now.twin.is_some() {
-            k.now.number_box = Some(id);
+        if in_bar {
+            k.now.number_box = Some((id, k.now.values.len()));
         } else {
             k.now.values.push(id);
         }
@@ -91,7 +92,8 @@ pub(crate) fn tab(ctx: &Context) {
         return;
     };
     let Drawn { forms, values, number_box, twin } = keys(ctx, |k| k.last.clone());
-    let place = if number_box == Some(focused) { twin } else { Some(focused) };
+    let in_number_box = number_box.is_some_and(|(id, _)| id == focused);
+    let place = if in_number_box { twin } else { Some(focused) };
     let Some(at) = values.iter().position(|id| Some(*id) == place) else { return };
     if !in_form(ctx, focused, &forms) {
         return;
@@ -105,7 +107,7 @@ pub(crate) fn tab(ctx: &Context) {
             m.move_focus(FocusDirection::None);
             m.request_focus(next);
         });
-    } else if let Some(twin) = twin.filter(|_| number_box == Some(focused)) {
+    } else if let Some(twin) = twin.filter(|_| in_number_box) {
         // egui goes on from the panel's field for the same value, to the control beside it.
         ctx.memory_mut(|m| m.request_focus(twin));
     }
@@ -128,5 +130,11 @@ pub(crate) fn end_frame(ctx: &Context) {
             k.tick = None;
         }
         k.last = std::mem::take(&mut k.now);
+        // The number box of a form without a panel is a value like the others.
+        if k.last.twin.is_none()
+            && let Some((id, at)) = k.last.number_box.take()
+        {
+            k.last.values.insert(at.min(k.last.values.len()), id);
+        }
     });
 }

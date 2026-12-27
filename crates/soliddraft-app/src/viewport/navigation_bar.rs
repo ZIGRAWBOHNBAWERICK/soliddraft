@@ -64,7 +64,8 @@ impl NavigationBar {
         };
         let compact = viewport.width() < 420.0;
         egui::Area::new(parent.id().with("viewport_navigation"))
-            .order(egui::Order::Foreground)
+            // With the windows, so that one opened over the view covers it.
+            .order(egui::Order::Middle)
             .pivot(Align2::CENTER_BOTTOM)
             .fixed_pos(pos2(viewport.center().x, viewport.bottom() - 12.0))
             .show(parent.ctx(), |ui| {

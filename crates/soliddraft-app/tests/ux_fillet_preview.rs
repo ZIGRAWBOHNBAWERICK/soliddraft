@@ -549,12 +549,12 @@ fn radius_band(app: &App) -> (f32, f32) {
     pick_band(app)
 }
 
-/// The messages painted in a band of the panel, leaving out a field's own text. A message's
-/// words are in ink, beside its red mark.
+/// The messages painted in a band of the panel, left of the view, leaving out a field's own
+/// text. A message's words are in ink, beside its red mark.
 fn band_text(app: &App, (top, bottom): (f32, f32), field: Option<Rect>) -> Vec<String> {
     panel_text(app)
         .into_iter()
-        .filter(|p| p.color == soliddraft_app::theme::ink())
+        .filter(|p| p.color == soliddraft_app::theme::ink() && p.rect.right() <= viewport(app).left())
         .filter(|p| p.rect.top() >= top - ribbon::TOLERANCE && p.rect.bottom() <= bottom + ribbon::TOLERANCE)
         .filter(|p| field.is_none_or(|f| !f.expand(ribbon::TOLERANCE).contains_rect(p.rect)))
         .map(|p| p.text)

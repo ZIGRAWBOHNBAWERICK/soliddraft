@@ -339,13 +339,14 @@ fn double_click_edit_rebuilds_the_existing_depth_in_place_small_dark() {
     edit_in_place(&mut case, SMALL_DARK);
 }
 
-/// The text a refused value added to the frame, beside the input.
+/// The text a refused value added to the frame, beside the number box. `input` is the text in
+/// the box, which ends a little before the box does.
 fn refusal(app: &App, input: Rect, before: &[String], typed: &str) -> String {
     let added: Vec<ribbon::Painted> =
         ribbon::painted(app).into_iter().filter(|p| !before.contains(&p.text) && p.text != typed).collect();
     let local = added.iter().find(|p| {
         let below = p.rect.top() >= input.top() && p.rect.top() <= input.bottom() + 24.0;
-        below && p.rect.right() >= input.left() - 24.0 && p.rect.left() <= input.right() + 24.0
+        below && p.rect.right() >= input.left() - 24.0 && p.rect.left() <= input.right() + 96.0
     });
     let local = local.unwrap_or_else(|| panic!("no refusal beside {input:?} for {typed}: {added:?}"));
     assert!(viewport(app).expand(1.0).contains_rect(local.rect), "the refusal is in the viewport: {local:?}");

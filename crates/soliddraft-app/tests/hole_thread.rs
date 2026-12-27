@@ -170,7 +170,7 @@ fn a_tapped_hole_is_made_in_the_form_edited_milled_saved_and_reopened() {
         let (id, made) = hole(doc);
         assert_eq!(made.diameter, 7.0);
         assert_eq!(made.thread.as_ref().map(HoleThread::designation).as_deref(), Some("M8x1-6H"));
-        assert!(doc.feature(id).is_some_and(|f| f.summary() == "1 × M8x1-6H"));
+        assert!(doc.feature(id).is_some_and(|f| f.summary() == "1 × M8x1-6H (ISO)"));
         assert_eq!(thread_callouts(doc), ["M8x1-6H DEEP 9"]);
         let walls = doc.model().threaded_walls();
         assert_eq!(walls.len(), 1);

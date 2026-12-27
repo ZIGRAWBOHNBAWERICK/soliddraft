@@ -74,6 +74,7 @@ fn field(app: &mut App, label: &str, text: &str) {
     app.run_steps(2);
     app.key_press_modifiers(Modifiers::COMMAND, Key::A);
     app.get_by_label(label).type_text(text);
+    app.run_steps(3);
     // Enter would accept the form: leave the field, as a click elsewhere does.
     app.ctx.memory_mut(|m| m.focused().into_iter().for_each(|id| m.surrender_focus(id)));
     app.run_steps(4);

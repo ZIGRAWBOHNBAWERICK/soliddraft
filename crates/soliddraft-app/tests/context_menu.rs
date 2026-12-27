@@ -220,6 +220,8 @@ fn a_plane_offers_a_sketch_first_in_the_viewport_and_the_tree() {
     let id = doc.features.last().unwrap().id;
     doc.selection = None;
     let mut app = ribbon::app(doc);
+    // A part with a body hides its origin planes until they are asked for.
+    app.state_mut().state.viewport.references.keep_origin_planes = true;
     case.run(&mut app, |app| {
         let origin = ["Start sketch", "Normal to", "Offset plane…", "Hide plane"];
         let right = Selection::Reference(Reference::Plane(PlaneKind::Right));

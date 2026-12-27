@@ -4,18 +4,87 @@
 //! bodies, touch where any two touch and share what any two share. Bodies of one part are never
 //! asked about each other. A pair of bodies whose boxes stand farther apart than another pair is
 //! known to be changes nothing, and is not asked.
+//!
+//! How deep parts are into each other is searched for body by body too. The search holds for closed
+//! solids, where a point is always behind one of the solid's own faces; a face of one body that lies
+//! inside another, or against it, bounds nothing of the part.
 
 use soliddraft_kernel_api::{
     BodyContactFaces, BodyDistance, BodyQueryRefusal, BodyRelation, Certainty, FaceId, Kernel, KernelResult,
     Measurement, OverlapVolume, PlacedBody,
 };
 
-use super::geometry::Bounds;
+use super::geometry::{Bounds, Solid};
+use super::{DistanceBounds, depth};
 
 /// A body where its part stands, and a box it is all in, when one is known.
 pub(super) struct PlacedMaterial {
     pub body: PlacedBody,
     pub within: Option<Bounds>,
+}
+
+/// A point two parts of these placed bodies share where they are into each other ([`depth`]).
+pub(super) fn shared(a: &[&Solid], b: &[&Solid]) -> Option<glam::DVec3> {
+    a.iter().find_map(|x| b.iter().find_map(|y| super::shared(x, y)))
+}
+
+/// How wide the largest ball is that fits in what two parts of these placed bodies share, where it
+/// is known to be no wider than `most` ([`depth::widest`]). `sharing` are the pairs of bodies that may
+/// share material, when that is known. None when no two bodies come near each other.
+///
+/// At least it is what two bodies hold of it. At most it can be more: a ball may lie across bodies
+/// that touch or share space. It does not where only one pair shares material, nor across pairs that
+/// share it in places apart. Where it may, it is no wider than the volume allows, nor than the largest
+/// ball in the one body all those pairs have in common, nor than the box around them.
+pub(super) fn widest(a: &[&Solid], b: &[&Solid], sharing: Option<&[[usize; 2]]>, most: f64) -> Option<DistanceBounds> {
+    let every = || (0..a.len()).flat_map(|i| (0..b.len()).map(move |j| [i, j])).collect();
+    let pairs: Vec<[usize; 2]> = sharing.map_or_else(every, <[_]>::to_vec);
+    let mut groups: Vec<(Bounds, Vec<[usize; 2]>)> = Vec::new();
+    for [i, j] in pairs {
+        let around = |s: &Solid| s.bounds.grown(s.slack());
+        let mut place = around(a[i]).common(&around(b[j]));
+        if place.is_empty() {
+            continue;
+        }
+        let mut group = vec![[i, j]];
+        // One that comes near two groups makes them one.
+        while let Some(k) = groups.iter().position(|(other, _)| !other.common(&place).is_empty()) {
+            let (other, pairs) = groups.swap_remove(k);
+            place = place.union(other);
+            group.extend(pairs);
+        }
+        groups.push((place, group));
+    }
+    let of_group = |(place, pairs): (Bounds, Vec<[usize; 2]>)| -> Option<DistanceBounds> {
+        let each = pairs.iter().map(|[i, j]| depth::widest(a[*i], b[*j], most));
+        let found =
+            each.reduce(|x, y| DistanceBounds { lo: x.lo.max(y.lo), hi: x.hi.zip(y.hi).map(|(x, y)| x.max(y)) })?;
+        let [first, second] = pairs[0];
+        if pairs.len() == 1 {
+            return Some(found);
+        }
+        let alone = |s: &Solid| depth::widest(s, s, most).hi;
+        let common = [
+            pairs.iter().all(|[i, _]| *i == first).then(|| alone(a[first])).flatten(),
+            pairs.iter().all(|[_, j]| *j == second).then(|| alone(b[second])).flatten(),
+        ];
+        let hi = common.into_iter().flatten().fold(most.min((place.max - place.min).min_element()), f64::min);
+        Some(DistanceBounds { lo: found.lo.min(hi), hi: Some(hi) })
+    };
+    groups
+        .into_iter()
+        .filter_map(of_group)
+        .reduce(|x, y| DistanceBounds { lo: x.lo.max(y.lo), hi: x.hi.zip(y.hi).map(|(x, y)| x.max(y)) })
+}
+
+/// How two parts lie to each other, from what their bodies say.
+#[derive(Debug)]
+pub(super) struct Related {
+    pub relation: BodyRelation,
+    /// What was refused of some bodies, where the relation answers from the others.
+    pub refused: Vec<BodyQueryRefusal>,
+    /// The pairs of bodies that may share material, by place in each part.
+    pub sharing: Vec<[usize; 2]>,
 }
 
 /// How two parts of these bodies lie to each other.
@@ -24,31 +93,35 @@ pub(super) fn relation(
     a: &[PlacedMaterial],
     b: &[PlacedMaterial],
     clearance: Option<f64>,
-) -> KernelResult<BodyRelation> {
-    if let ([a], [b]) = (a, b) {
-        return kernel.body_relation(a.body, b.body, clearance);
-    }
+) -> KernelResult<Related> {
     let apart = |x: &PlacedMaterial, y: &PlacedMaterial| {
         x.within.as_ref().zip(y.within.as_ref()).map_or(0.0, |(x, y)| x.distance(y))
     };
-    let mut pairs: Vec<_> = a.iter().flat_map(|x| b.iter().map(move |y| (apart(x, y), x, y))).collect();
+    let every = (0..a.len()).flat_map(|i| (0..b.len()).map(move |j| [i, j]));
+    let mut pairs: Vec<_> = every.map(|[i, j]| (apart(&a[i], &b[j]), [i, j])).collect();
     pairs.sort_by(|p, q| p.0.total_cmp(&q.0));
     let mut said: Vec<(BodyRelation, f64)> = Vec::new();
+    let mut sharing = Vec::new();
     // No pair farther apart than this says more: the least distance found, or none when a
     // distance is not to be had, and then only what may meet is asked.
     let mut enough = f64::INFINITY;
-    for (apart, x, y) in pairs {
+    for (apart, [i, j]) in pairs {
         if apart > enough {
             break;
         }
+        let (x, y) = (&a[i], &b[j]);
         let answer = kernel.body_relation(x.body, y.body, clearance)?;
         enough = enough.min(match &answer.gap {
             Some(Ok(gap)) => gap.distance.hi,
             Some(Err(_)) | None => 0.0,
         });
+        if !answer.overlap.as_ref().is_ok_and(|shared| shared.positive == Some(false)) {
+            sharing.push([i, j]);
+        }
         said.push((answer, room(x, y)));
     }
-    Ok(joined(said))
+    let (relation, refused) = joined(said);
+    Ok(Related { relation, refused, sharing })
 }
 
 /// The most two bodies can share: what their boxes do.
@@ -62,15 +135,22 @@ fn room(x: &PlacedMaterial, y: &PlacedMaterial) -> f64 {
     if common.is_empty() { 0.0 } else { size.x * size.y * size.z * (1.0 + 1e-12) }
 }
 
-/// One answer for the parts from those of their bodies, each with the most that pair can share.
-fn joined(said: Vec<(BodyRelation, f64)>) -> BodyRelation {
+/// One answer for the parts from those of their bodies, each with the most that pair can share, and
+/// what was refused beside it.
+fn joined(mut said: Vec<(BodyRelation, f64)>) -> (BodyRelation, Vec<BodyQueryRefusal>) {
+    if said.len() == 1
+        && let Some((one, _)) = said.pop()
+    {
+        return (one, Vec::new());
+    }
     let (mut volumes, mut contacts, mut gaps) = (Vec::new(), Vec::new(), Vec::new());
     for (BodyRelation { overlap, contact, gap }, room) in said {
         volumes.push((overlap, room));
         contacts.push(contact);
         gaps.push(gap);
     }
-    BodyRelation { overlap: overlap_of(volumes), contact: contact_of(contacts), gap: gap_of(gaps) }
+    let (contact, refused) = contact_of(contacts);
+    (BodyRelation { overlap: overlap_of(volumes), contact, gap: gap_of(gaps) }, refused)
 }
 
 /// What the parts share: at least the most one pair does, at most what all do, since bodies of
@@ -106,8 +186,10 @@ fn overlap_of(said: Vec<(Result<OverlapVolume, BodyQueryRefusal>, f64)>) -> Resu
     Ok(OverlapVolume { volume, positive })
 }
 
-/// Every face any two bodies share a part of.
-fn contact_of(said: Vec<Result<BodyContactFaces, BodyQueryRefusal>>) -> Result<BodyContactFaces, BodyQueryRefusal> {
+/// Every face any two bodies share a part of, and what was refused of others beside that.
+fn contact_of(
+    said: Vec<Result<BodyContactFaces, BodyQueryRefusal>>,
+) -> (Result<BodyContactFaces, BodyQueryRefusal>, Vec<BodyQueryRefusal>) {
     let mut all = BodyContactFaces { first: Vec::new(), second: Vec::new() };
     let mut refused = None;
     let add = |to: &mut Vec<FaceId>, faces: Vec<FaceId>| {
@@ -127,8 +209,8 @@ fn contact_of(said: Vec<Result<BodyContactFaces, BodyQueryRefusal>>) -> Result<B
         }
     }
     match refused {
-        Some(refusal) if all.first.is_empty() && all.second.is_empty() => Err(refusal),
-        _ => Ok(all),
+        Some(refusal) if all.first.is_empty() && all.second.is_empty() => (Err(refusal), Vec::new()),
+        refused => (Ok(all), refused.into_iter().collect()),
     }
 }
 
@@ -228,22 +310,25 @@ mod tests {
 
     #[test]
     fn the_nearest_bodies_say_how_far_apart_the_parts_are() {
-        let all = joined(vec![(apart(3.0), 0.0), (apart(0.5), 0.0), (apart(2.0), 0.0)]);
+        let (all, refused) = joined(vec![(apart(3.0), 0.0), (apart(0.5), 0.0), (apart(2.0), 0.0)]);
+        assert!(refused.is_empty());
         let gap = all.gap.unwrap().unwrap();
         assert_eq!((gap.distance, gap.exceeds_clearance), (exact(0.5), Some(false)));
         assert_eq!(all.overlap.unwrap().positive, Some(false));
         // What one pair does not say leaves the parts open.
-        let all = joined(vec![(apart(3.0), 0.0), (unknown(), 40.0)]);
+        let (all, _) = joined(vec![(apart(3.0), 0.0), (unknown(), 40.0)]);
         assert!(all.overlap.is_err() && all.gap.unwrap().is_err());
     }
 
     #[test]
     fn one_pair_that_shares_material_settles_the_parts() {
-        let all = joined(vec![(apart(3.0), 0.0), (sharing(5.0), 90.0)]);
+        let (all, _) = joined(vec![(apart(3.0), 0.0), (sharing(5.0), 90.0)]);
         assert_eq!(all.overlap.unwrap().volume, exact(5.0));
         assert_eq!(all.contact.unwrap().first, [FaceId::from_raw(7)]);
         // Two bodies of a part may hold the same space, so what they share is not added up.
-        let all = joined(vec![(sharing(5.0), 90.0), (sharing(8.0), 90.0), (unknown(), 40.0)]);
+        let (all, refused) = joined(vec![(sharing(5.0), 90.0), (sharing(8.0), 90.0), (unknown(), 40.0)]);
+        // The faces found are not all there may be, and that is said.
+        assert_eq!(refused.iter().map(|r| r.query.as_str()).collect::<Vec<_>>(), ["Contact faces"]);
         let overlap = all.overlap.unwrap();
         assert_eq!((overlap.positive, overlap.volume.lo), (Some(true), 8.0));
         assert!(overlap.volume.hi >= 53.0 && overlap.volume.hi < 53.001);

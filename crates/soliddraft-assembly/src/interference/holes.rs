@@ -256,12 +256,12 @@ impl AssemblyDocument {
     ) -> Result<Vec<Axis>, (CheckCode, String)> {
         let part = self.proof_part(source).map_err(from_mate)?;
         let part = part.lock().expect("the part lock");
-        let bodies = part.live_bodies();
+        let bodies = part.solid_bodies();
         if bodies.is_empty() {
             return Err((CheckCode::ProofUnavailable, "the pinned part has no solid body".into()));
         }
         let mut round = Vec::new();
-        for (_, body) in bodies {
+        for body in bodies {
             let topology = part.kernel().topology(body).map_err(|e| (CheckCode::UnsupportedBody, e.to_string()))?;
             let faces = topology.faces.into_iter().filter(|f| f.surface == SurfaceKind::Cylinder);
             round.extend(faces.map(|face| (body, face)));

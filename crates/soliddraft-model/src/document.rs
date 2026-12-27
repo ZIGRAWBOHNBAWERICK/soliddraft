@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use soliddraft_document::DocumentId;
 use soliddraft_kernel_api::{
-    BodyId, EdgeId, FaceId, FieldMass, FieldMassAccuracy, Kernel, KernelError, KernelResult, OpResult, OpTag, Origin,
-    Plane, Topology, VertexId,
+    BodyId, BodyKind, EdgeId, FaceId, FieldMass, FieldMassAccuracy, Kernel, KernelError, KernelResult, OpResult, OpTag,
+    Origin, Plane, Topology, VertexId,
 };
 use soliddraft_sketch::profile::Region;
 use soliddraft_sketch::{EntityKind, Sketch, SolveStatus};
@@ -706,6 +706,15 @@ impl Document {
             return self.body().map(|body| vec![(0, body)]).unwrap_or_default();
         }
         self.body_states(self.built.len()).into_iter().collect()
+    }
+
+    /// The bodies whose material the part is, in body order: its solids, or all it has when none is
+    /// one. A surface beside solids encloses nothing: it cannot clash and has no hidden lines.
+    pub fn solid_bodies(&self) -> Vec<BodyId> {
+        let bodies: Vec<BodyId> = self.live_bodies().into_iter().map(|(_, body)| body).collect();
+        let solid = |body: &BodyId| self.kernel.body_kind(*body).is_ok_and(|kind| kind == BodyKind::Solid);
+        let solids: Vec<BodyId> = bodies.iter().copied().filter(solid).collect();
+        if solids.is_empty() { bodies } else { solids }
     }
 
     /// Solid bodies available immediately before a feature.

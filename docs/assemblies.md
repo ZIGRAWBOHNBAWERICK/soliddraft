@@ -523,7 +523,8 @@ allowed the work its own part view gets; a part the view still runs short for is
 its own view and named the same way, as is any part whose own view left lines undecided.
 
 A part of several bodies is drawn body by body at the part's one path and place, so its bodies hide
-each other, and it has one row in the bill of materials and one balloon.
+each other, and it has one row in the bill of materials and one balloon. A surface beside its
+solids is left out, as in the clash checks.
 
 A body built within a tolerance has no exact solid: it is drawn by its own view, and
 where it hides or is hidden by another part that is measured on meshes; the view then

@@ -238,6 +238,89 @@ fn clash_with_two_bodies(name: &str, imported: bool) {
     r.done();
 }
 
+/// Faces of one body that lie inside another of the same part, or against it, bound nothing of the
+/// part: how deep something is in it is what it would be without them.
+#[test]
+fn a_buried_face_hides_no_overlap() {
+    let both = || vec![block(0.0, [20.0, 20.0], 0.0, 10.0), block(15.0, [20.0, 20.0], 0.0, 10.0)];
+    let nested = vec![block(0.0, [100.0, 100.0], 0.0, 100.0), block(0.0, [20.0, 20.0], 0.0, 50.0)];
+    let slabs = (0..10).map(|k| block(0.0, [20.0, 20.0], f64::from(k), 1.0)).collect();
+    let rail = vec![block(50.0, [200.0, 30.0], -5.0, 20.0), block(50.0, [200.0, 30.0], -5.0, 5.0)];
+    let small = |x: f64| block(x, [4.0, 4.0], 3.0, 4.0);
+    // The part, what is in it, the widest ball they share, and how wide one that lies in one body is.
+    let cases: [(&str, Vec<Block>, Block, f64, f64); 5] = [
+        ("flush", both(), small(12.0), 4.0, 4.0),
+        ("across", both(), small(10.0), 4.0, 4.0),
+        ("nested", nested, block(0.0, [10.0, 10.0], 50.0, 5.0), 5.0, 5.0),
+        ("slabs", slabs, block(0.0, [10.0, 10.0], -1.0, 12.0), 10.0, 1.0),
+        ("rider", rail, block(0.0, [20.0, 20.0], 0.0, 6.0), 6.0, 6.0),
+    ];
+    for (name, bodies, other, wide, held) in cases {
+        let mut r = rig(&format!("buried-{name}"), &[(&bodies, 0.0), (&[other], 0.0)], false);
+        let report = r.doc.check_interference(&CheckRequest::default()).unwrap();
+        assert_eq!((report.interferes, report.complete), (1, true), "{name}: {report:#?}");
+        let depth = report.results[0].depth_mm.unwrap();
+        let most = depth.hi.unwrap();
+        assert!(depth.lo <= wide && most >= wide - 1e-9, "{name}: {depth:?}, not {wide}");
+        assert!(depth.lo > 0.97 * held && most < 1.03 * wide, "{name}: {depth:?}");
+        r.done();
+    }
+}
+
+/// Slides `slider` 100 mm along `rail` in a second and says from when to when they clash.
+fn slid(name: &str, rail: &[Block], slider: &[Block]) -> Vec<(f64, f64)> {
+    let mut r = rig(name, &[(rail, 0.0), (slider, 0.0)], false);
+    let plane = |r: &Rig, i: usize, name: &str| r.end(i, FaceSelector::Plane(name.into()));
+    for name in ["Front plane", "Top plane"] {
+        let (a, b) = (plane(&r, 0, name), plane(&r, 1, name));
+        r.doc.mate_coincident(name, &a, &b, Alignment::Aligned, false).unwrap();
+    }
+    let (a, b) = (plane(&r, 0, "Right plane"), plane(&r, 1, "Right plane"));
+    r.doc.mate_distance("Slide", &a, &b, "0 mm", Alignment::Aligned, false).unwrap();
+    r.doc.set_motion_keys("Slide", &[(0.0, 0.0), (1.0, 100.0)]).unwrap();
+    let found = r.doc.motion_clashes().unwrap();
+    assert!(found.skipped.is_empty() && found.parts == 2, "{found:#?}");
+    r.done();
+    found.clashes.iter().map(|clash| (clash.first, clash.last)).collect()
+}
+
+#[test]
+fn a_motion_through_several_bodies_is_one_clash() {
+    let slider = [block(0.0, [20.0, 20.0], 0.0, 6.0)];
+    // It is in the rail all the way, and rides on a buried face of the rail's second body.
+    let rail = [block(50.0, [200.0, 30.0], -5.0, 20.0), block(50.0, [200.0, 30.0], -5.0, 5.0)];
+    assert_eq!(slid("rider", &rail, &slider), [(0.0, 1.0)]);
+    // It goes from one body into the next that touches it, from x 20 to 40, and later meets a third.
+    let row =
+        [block(25.0, [10.0, 30.0], 0.0, 6.0), block(35.0, [10.0, 30.0], 0.0, 6.0), block(75.0, [10.0, 30.0], 0.0, 6.0)];
+    let found = slid("row", &row, &slider);
+    let wanted = [(0.1, 0.5), (0.6, 0.9)];
+    assert_eq!(found.len(), wanted.len(), "{found:?}");
+    for (found, wanted) in found.iter().zip(wanted) {
+        assert!((found.0 - wanted.0).abs() < 2e-3 && (found.1 - wanted.1).abs() < 2e-3, "{found:?}, not {wanted:?}");
+    }
+}
+
+/// A guarded drag stops at a wall whose end is the end of two of its bodies.
+#[test]
+fn a_guarded_drag_stops_at_the_face_two_bodies_share() {
+    let wall = [block(0.0, [20.0, 20.0], 0.0, 10.0), block(7.5, [5.0, 10.0], 0.0, 10.0)];
+    let mut r = rig("drag", &[(&wall, 0.0), (&[block(0.0, [4.0, 4.0], 3.0, 4.0)], 40.0)], false);
+    r.doc.begin_guarded_drag(r.ids[1].into(), None).unwrap();
+    r.doc.preview_drag(Placement::IDENTITY).unwrap();
+    while r.doc.drag_pending() {
+        r.doc.poll_drag();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let report = r.doc.drag_report().unwrap();
+    assert!(report.stopped && report.error.is_none(), "{report:?}");
+    let row = r.doc.table().find(&r.ids[1].into()).unwrap();
+    let x = r.doc.table().world(row).translation.x;
+    assert!(x > 12.0 && x < 12.05, "stopped at {x}");
+    r.doc.cancel_drag();
+    r.done();
+}
+
 /// A slider that rides on one body of its rail runs into the stop, which is another, and back.
 #[test]
 fn a_motion_runs_into_the_second_body() {

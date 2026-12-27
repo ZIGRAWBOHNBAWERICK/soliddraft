@@ -185,8 +185,6 @@ pub(crate) struct Solid {
     order: Vec<u32>,
     /// The first triangle of each connected piece of the mesh, in triangle order.
     pieces: Vec<u32>,
-    /// It is several bodies of one part, which may share space: its material is what any of them has.
-    pub several: bool,
 }
 
 /// What two solids' meshes say near each other.
@@ -222,7 +220,6 @@ impl Solid {
             rounding: ROUNDING * extent,
             nodes: Vec::new(),
             pieces: Vec::new(),
-            several: false,
         };
         solid.pieces = pieces(&solid.tris);
         if !solid.tris.is_empty() {
@@ -240,16 +237,10 @@ impl Solid {
         Solid { fine, coarsest, ..self }
     }
 
-    /// This solid, as the bodies of one part when there are `several`.
-    pub fn of_bodies(self, several: bool) -> Solid {
-        Solid { several, ..self }
-    }
-
     /// This solid placed by `at`.
     pub fn placed(&self, at: &crate::placement::Placement) -> Solid {
         let tris = self.tris.iter().map(|t| t.map(|p| at.apply(p))).collect();
-        let placed = Solid::new(tris, self.faces.clone(), self.chord).known_to(self.fine.clone());
-        placed.of_bodies(self.several)
+        Solid::new(tris, self.faces.clone(), self.chord).known_to(self.fine.clone())
     }
 
     /// How far triangle `i` may be from the face it stands for.

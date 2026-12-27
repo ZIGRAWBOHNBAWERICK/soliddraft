@@ -282,7 +282,7 @@ impl Gathered {
                     let exact = input.build(&source).map_err(|e| failed(&e))?;
                     let found = {
                         let part = exact.lock().map_err(|_| failed("the part is unavailable"))?;
-                        let bodies: Vec<BodyId> = part.live_bodies().into_iter().map(|(_, body)| body).collect();
+                        let bodies = part.solid_bodies();
                         if bodies.is_empty() {
                             return Err(failed("the part has no body"));
                         }

@@ -636,6 +636,14 @@ mod tests {
     }
 
     #[test]
+    fn blends_of_picked_edges_that_meet_say_so_with_the_size() {
+        let refusal = format!("chamfer.unsupported-overflow: a; radius limit 6 mm{}", soliddraft_model::BLENDS_MEET);
+        assert_eq!(for_user(&refusal), "These chamfers meet each other. Try setbacks under 6 mm.");
+        let refusal = format!("fillet.unsupported-overflow: a{}", soliddraft_model::BLENDS_MEET);
+        assert_eq!(for_user(&refusal), "These fillets meet each other. Reduce the radius or round fewer edges.");
+    }
+
+    #[test]
     fn radius_refusal_keeps_the_proved_limit_and_strict_advice() {
         assert_eq!(
             for_user("fillet.radius-too-large: contact limit; radius limit 1 mm"),

@@ -37,7 +37,7 @@ fn proven(cache: &mut Vec<Proven>, doc: &Document, edge: EdgeId) -> Option<[f64;
     if doc.proof_pending() || !doc.proof_state().current_proved_model() {
         return None;
     }
-    let geometry = doc.model().geometry_hash();
+    let geometry = doc.geometry_digest();
     cache.retain(|p| p.geometry == geometry);
     if let Some(p) = cache.iter().find(|p| p.edge == edge) {
         return p.point;

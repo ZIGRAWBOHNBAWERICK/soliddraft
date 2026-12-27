@@ -9,7 +9,9 @@ use std::rc::Rc;
 
 use super::depth::Level;
 use super::motion::{CANCELLED, MotionFace, pairs};
-use super::sweep::{Course, Found, Gap, Part, Sample, Stretch, Through, Watch, faces_apart, into, parting, search};
+use super::sweep::{
+    BLINK, Course, Found, Gap, Part, Sample, Stretch, Through, Watch, faces_apart, into, parting, search,
+};
 use super::*;
 use crate::timeline::{FRAMES_PER_SECOND, MotionKey, ends, interrupted};
 
@@ -306,7 +308,7 @@ impl AssemblyDocument {
             return Err(invalid("the timeline moves nothing; give a mate its values at two times"));
         }
         let (parts, skipped) = self.moving_parts().map_err(invalid)?;
-        if parts.len() < 2 {
+        if count(&parts) < 2 {
             let mut message = if skipped.is_empty() {
                 "a check compares two parts or more".to_owned()
             } else {
@@ -337,8 +339,31 @@ impl AssemblyDocument {
         times.dedup();
         let mut course = Played { doc: self, keys, order, kept: HashMap::new() };
         let (clashes, until, stops) = listed(&mut course, parts, &times, reached)?;
-        Ok(MotionClashes { clashes, until, stops, parts: parts.len(), skipped })
+        Ok(MotionClashes { clashes, until, stops, parts: count(parts), skipped })
     }
+}
+
+/// How many parts these are the bodies of, which come part by part.
+fn count(parts: &[Part]) -> usize {
+    parts.chunk_by(|a, b| a.path == b.path).count()
+}
+
+/// The clashes of parts from those of their bodies, in order of their first times: two parts are
+/// into each other as long as any two bodies of theirs are.
+fn of_parts(bodies: Vec<MotionClash>) -> Vec<MotionClash> {
+    let mut out: Vec<MotionClash> = Vec::new();
+    for clash in bodies {
+        let same = |c: &&mut MotionClash| c.a == clash.a && c.b == clash.b && clash.first <= c.last + BLINK;
+        match out.iter_mut().rfind(same) {
+            Some(whole) if clash.last > whole.last => {
+                whole.within = whole.within.max(clash.within);
+                whole.last = clash.last;
+            }
+            Some(_) => {}
+            None => out.push(clash),
+        }
+    }
+    out
 }
 
 /// The clashes of the parts on a course through these times, how far it goes, and why no farther.
@@ -398,5 +423,5 @@ pub(super) fn listed(
         clashes.extend(pair.ended.take());
     }
     clashes.sort_by(|p, q| p.first.total_cmp(&q.first).then_with(|| (&p.a, &p.b).cmp(&(&q.a, &q.b))));
-    Ok((clashes, here.time, stops))
+    Ok((of_parts(clashes), here.time, stops))
 }

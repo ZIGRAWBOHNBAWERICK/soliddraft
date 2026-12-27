@@ -83,6 +83,10 @@ struct Operands {
     bounds: Result<Option<[queries::MaterialBounds; 2]>, Refusal>,
 }
 
+fn approximate_pair() -> KernelError {
+    KernelError::cannot("One of these bodies is approximate", "measure between two of their faces or edges instead")
+}
+
 /// Both source chains already use unique operation ids in this kernel. Evaluate their
 /// union once so both handles belong to one model, retaining the longest common prefix.
 fn operands(k: &CatallaxKernel, a: BodyId, b: BodyId) -> KernelResult<Operands> {
@@ -91,7 +95,7 @@ fn operands(k: &CatallaxKernel, a: BodyId, b: BodyId) -> KernelResult<Operands> 
     let fields = [a, b].map(|body| state.fields.contains_key(&body));
     // Their recipes would replay as exact bodies.
     if first.approximate.is_some() || second.approximate.is_some() {
-        return Err(crate::approximate::not_yet());
+        return Err(approximate_pair());
     }
     let mut steps = first.steps.clone();
     steps.extend(second.steps.clone());
@@ -117,7 +121,7 @@ fn operands(k: &CatallaxKernel, a: BodyId, b: BodyId) -> KernelResult<Operands> 
         &Default::default(),
         &[],
     )?;
-    let crate::Outcome::Exact(app) = app else { return Err(crate::approximate::not_yet()) };
+    let crate::Outcome::Exact(app) = app else { return Err(approximate_pair()) };
     let built = app.checkpoint.built();
     let steps = result_names.each_ref().map(|name| &names[name]);
     let bodies = steps.map(|step| built.bodies[step]);

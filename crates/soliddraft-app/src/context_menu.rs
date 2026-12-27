@@ -66,6 +66,8 @@ pub enum Entry {
     Configuration,
     /// Selects the sub-assembly the component is in.
     Outer,
+    /// Selects the part under the pointer, inside the sub-assembly selected.
+    Inner,
     /// Hands the face clicked to the open Mate panel.
     ForMate,
     /// The pattern that placed the component.
@@ -107,7 +109,7 @@ const fn group(target: Target, entries: &'static [Entry]) -> Group {
     Group { target, entries }
 }
 
-use Entry::{Colour, Command as C, Configuration, EditText, Follows, ForMate, ItsPattern, More, Outer};
+use Entry::{Colour, Command as C, Configuration, EditText, Follows, ForMate, Inner, ItsPattern, More, Outer};
 
 /// What a face or an edge offers for the feature that made it.
 const ITS_FEATURE: Group = group(
@@ -139,7 +141,8 @@ const ITS_BODY: Group = group(
 );
 const DELETE_FEATURE: Group = group(Target::Feature, &[C("delete_feature")]);
 const VIEWS: Entry = More("View", &[&["view_isometric"], &["view_front", "view_top", "view_right"]]);
-const DISPLAY: Entry = More("Display style", &[&["display_shaded_edges", "display_shaded", "display_wireframe"]]);
+const DISPLAY: Entry =
+    More("Display style", &[&["display_shaded_edges", "display_hidden_edges", "display_shaded", "display_wireframe"]]);
 const SCENES: Entry = More("Scene", &[&["scene_white", "scene_studio", "scene_faded", "scene_spot", "scene_graphite"]]);
 /// The sketch itself, below what a right-click on its geometry offers.
 const ITS_SKETCH: Group =
@@ -154,14 +157,7 @@ pub static MENUS: [(Target, MenuSpec); 15] = [
             groups: &[
                 group(
                     Target::Face,
-                    &[
-                        C("convert_entities"),
-                        C("normal_to"),
-                        C("reference_plane"),
-                        C("measure"),
-                        C("select_loop"),
-                        C("appearance"),
-                    ],
+                    &[C("convert_entities"), C("normal_to"), C("reference_plane"), C("measure"), C("appearance")],
                 ),
                 ITS_FEATURE,
                 ITS_BODY,
@@ -174,7 +170,7 @@ pub static MENUS: [(Target, MenuSpec); 15] = [
                 q(Target::Face, "normal_to", ""),
                 q(Target::Body, "isolate", ""),
                 q(Target::Feature, "edit_sketch", ""),
-                q(Target::Face, "select_other", ""),
+                q(Target::Face, "appearance", ""),
             ],
         },
     ),
@@ -183,17 +179,7 @@ pub static MENUS: [(Target, MenuSpec); 15] = [
         MenuSpec {
             lead: &[(Target::Edge, "fillet")],
             groups: &[
-                group(
-                    Target::Edge,
-                    &[
-                        C("chamfer"),
-                        C("edge_flange"),
-                        C("measure"),
-                        C("convert_entities"),
-                        C("select_tangent_chain"),
-                        C("select_loop"),
-                    ],
-                ),
+                group(Target::Edge, &[C("chamfer"), C("edge_flange"), C("measure"), C("convert_entities")]),
                 ITS_FEATURE,
                 ITS_BODY,
             ],
@@ -202,10 +188,10 @@ pub static MENUS: [(Target, MenuSpec); 15] = [
                 q(Target::Edge, "measure", ""),
                 q(Target::Edge, "chamfer", ""),
                 q(Target::Body, "hide_body", ""),
-                q(Target::Edge, "select_tangent_chain", "Tangent chain"),
+                q(Target::Edge, "convert_entities", ""),
                 q(Target::Body, "isolate", ""),
                 q(Target::Feature, "edit_feature", ""),
-                q(Target::Edge, "select_other", ""),
+                q(Target::Edge, "edge_flange", ""),
             ],
         },
     ),
@@ -387,7 +373,7 @@ pub static MENUS: [(Target, MenuSpec); 15] = [
                 (Target::Component, "assembly_edit_part"),
             ],
             groups: &[
-                group(Target::Component, &[C("assembly_edit_part"), C("assembly_open_part"), Outer]),
+                group(Target::Component, &[C("assembly_edit_part"), C("assembly_open_part"), Inner, Outer]),
                 group(
                     Target::Component,
                     &[C("assembly_mate"), ForMate, C("assembly_move"), C("assembly_set_fixed"), C("measure")],
@@ -604,6 +590,9 @@ fn caption(state: &AppState, target: Target, selection: Option<Selection>) -> St
 /// Whether `id` means anything for what is selected now. A command that does but cannot run
 /// at the moment stays in the menu, greyed.
 fn applies(state: &AppState, id: &str) -> bool {
+    if !crate::assembly::fits(state, id) {
+        return false;
+    }
     let doc = &state.doc;
     let feature = state.selected_feature();
     let is = |test: fn(&FeatureKind) -> bool| feature.and_then(|id| doc.feature(id)).is_some_and(|f| test(&f.kind));
@@ -628,20 +617,9 @@ fn applies(state: &AppState, id: &str) -> bool {
         "edit_feature" | "rename" | "suppress" | "rollback_here" | "delete_feature" => feature.is_some(),
         "show_all_bodies" => crate::tree_visibility::any_body_hidden(doc),
         "assembly_show_all" => state.assembly.session.as_ref().is_some_and(|s| !s.doc.hidden().is_empty()),
-        // A part inside a sub-assembly is replaced, repeated and deleted in its own file.
-        "assembly_replace" | "assembly_mirror" | "assembly_pattern" => {
-            crate::assembly::aimed(state).is_some_and(|path| path.steps().len() == 1)
+        "assembly_set_flexible" | "assembly_form_subassembly" | "drawing_align" | "drawing_break_alignment" => {
+            command(id).is_enabled(state)
         }
-        "assembly_set_fixed" | "assembly_delete_component" => {
-            crate::assembly::picked(state).iter().all(crate::assembly::fixable)
-        }
-        "assembly_edit_part" | "assembly_open_part" => crate::assembly::aimed_kind(state) == Some(DocKind::Part),
-        "assembly_sketch"
-        | "assembly_set_flexible"
-        | "assembly_form_subassembly"
-        | "drawing_align"
-        | "drawing_break_alignment" => command(id).is_enabled(state),
-        "assembly_to_solid" => crate::assembly::aims_at_mesh(state),
         "assembly_mate" => !state.assembly.mate.open,
         // An assembly drawing's views are not drawn on the canvas yet.
         "drawing_projected" | "drawing_section" | "drawing_detail" => {
@@ -679,6 +657,12 @@ fn label(state: &AppState, command: &CommandSpec) -> String {
         "delete_feature" if plane => "Delete plane".into(),
         "display_shaded_edges" => "Shaded with edges".into(),
         "assembly_replace" => "Replace…".into(),
+        // Inside a sub-assembly chosen whole, the row names the part it opens.
+        "assembly_edit_part" | "assembly_open_part" if crate::assembly::part_inside(state).is_some() => {
+            let verb = if command.id == "assembly_edit_part" { "Edit" } else { "Open" };
+            let part = crate::assembly::part_inside(state).map(|(_, name)| name).unwrap_or_default();
+            format!("{verb} {part}")
+        }
         "assembly_mirror" => "Mirror…".into(),
         "assembly_pattern" => "Pattern…".into(),
         "assembly_form_subassembly" => "Form subassembly…".into(),
@@ -716,7 +700,6 @@ fn icon(state: &AppState, command: &CommandSpec) -> Mark {
         "hide_body" => shown(crate::tree_visibility::active_body_shown(&state.doc)),
         "show_or_hide" => shown(crate::tree_visibility::stays_shown(state) == Some(true)),
         "isolate" | "assembly_isolate" | "zoom_fit" => Icon::Fit,
-        "select_other" | "select_tangent_chain" | "select_loop" => Icon::Views,
         "sketch_horizontal" | "sketch_vertical" | "sketch_fix" => {
             let name = &command.id["sketch_".len()..];
             let sets =
@@ -749,7 +732,7 @@ fn command(id: &str) -> &'static CommandSpec {
     commands::get(id).expect("context commands are registered")
 }
 
-/// The command `id` for `target`, or none when it does not work yet or means nothing here.
+/// The command `id` for `target`, or none when it means nothing here.
 fn item(
     state: &mut AppState,
     id: &'static str,
@@ -760,7 +743,7 @@ fn item(
     state.doc.selection = selection_for(&state.doc, target, clicked);
     let command = command(id);
     let context = Context::of(state);
-    if !command.is_working() || !command.available(context) || !(command.shown)(state) || !applies(state, id) {
+    if !command.available(context) || !(command.shown)(state) || !applies(state, id) {
         return None;
     }
     // A rebuild that cannot run says why here, not after the click.
@@ -808,14 +791,19 @@ fn special(state: &AppState, entry: Entry) -> Option<Line> {
     use crate::drawing::{DrawingAction, DrawingSel};
     match entry {
         Entry::Command(_) | Entry::More(..) => None,
-        Entry::Colour => crate::assembly::aimed(state).map(|_| Line::Colour),
+        Entry::Colour => crate::assembly::any_drawn(state).then_some(Line::Colour),
         Entry::Configuration => crate::assembly::configurations(state).map(|_| Line::Configuration),
         Entry::Outer => {
             let s = state.assembly.session.as_ref()?;
-            let outer = crate::assembly::aimed(state)?.parent().filter(|path| !path.is_root())?;
+            let outer = crate::assembly::aimed_alone(state)?.parent().filter(|path| !path.is_root())?;
             let name = s.doc.label(s.doc.table().find(&outer)?);
             let select = AppAction::Assembly(AssemblyAction::Select(Some(outer)));
             Some(plain(Icon::Assembly, format!("Select {name}"), vec![select]))
+        }
+        Entry::Inner => {
+            let (part, name) = crate::assembly::part_inside(state)?;
+            let select = AppAction::Assembly(AssemblyAction::Select(Some(part)));
+            Some(plain(Icon::Extrude, format!("Select {name}"), vec![select]))
         }
         Entry::ForMate => {
             let (path, face) = crate::assembly::clicked_face(state).filter(|_| state.assembly.mate.open)?;
@@ -823,7 +811,9 @@ fn special(state: &AppState, entry: Entry) -> Option<Line> {
             Some(plain(Icon::Relation, "Pick for the mate", vec![AppAction::Assembly(pick)]))
         }
         Entry::ItsPattern => {
-            let (pattern, _) = crate::assembly::aimed(state)?.steps().last()?.member?;
+            // Of this assembly: one inside a sub-assembly is of that file, whose numbers are its own.
+            let [step] = crate::assembly::aimed_alone(state)?.steps() else { return None };
+            let (pattern, _) = step.member?;
             use crate::part_ops::{Operation, PartOpsAction};
             let edit = AssemblyAction::PartOps(PartOpsAction::Open(Operation::EditPattern(pattern)));
             Some(plain(Icon::Pencil, "Edit pattern", vec![AppAction::Assembly(edit)]))

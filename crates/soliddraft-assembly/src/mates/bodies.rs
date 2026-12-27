@@ -21,7 +21,7 @@ use crate::mates::{
     WidthConstraint,
 };
 use crate::occurrence::{Flags, OccurrenceIndex, OccurrenceTable};
-use crate::path::{OccurrencePath, Step};
+use crate::path::{ComponentId, OccurrencePath, Step};
 use crate::placement::Placement;
 use crate::schema::Assembly;
 use crate::store::DefinitionStore;
@@ -55,6 +55,9 @@ pub(crate) struct End {
 #[allow(clippy::large_enum_variant, reason = "a solve holds one per mate, read one by one")]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Rule {
+    /// The rule between what was picked itself: a round edge is its circle and a wall or ball
+    /// its surface, not their centres. [`super::fit::as_picked`] turns it into a plain one.
+    Picked(Box<Rule>),
     Mechanical {
         id: super::MateId,
         scope: OccurrencePath,
@@ -147,6 +150,12 @@ pub(crate) enum Rule {
     Cam {
         outside: bool,
     },
+}
+
+impl Rule {
+    fn on_picked(self, picked: bool) -> Rule {
+        if picked { Rule::Picked(Box::new(self)) } else { self }
+    }
 }
 
 /// A mate, read from the assembly that holds it and placed in the root.
@@ -354,11 +363,21 @@ impl<'a> Scope<'a> {
                 .and_then(|p| self.store.get(p).assembly.clone())
                 .and_then(|a| a.component(step.component).and_then(|c| c.name.clone()))
         };
-        let base = named.unwrap_or_else(|| format!("{}<{}>", def.label, step.component));
+        let base = named.unwrap_or_else(|| format!("{}<{}>", def.label, self.number(i)));
         match step.member {
             None => base,
             Some((_, index)) => format!("{base} #{index}"),
         }
+    }
+
+    /// The occurrence's number among the components of its name in the assembly holding it.
+    pub(crate) fn number(&self, i: OccurrenceIndex) -> u32 {
+        let holder = |parent: OccurrenceIndex| match parent {
+            OccurrenceIndex::ROOT => Some(self.truth),
+            _ => self.store.get(self.table.definition(parent)).assembly.as_deref(),
+        };
+        let kept = |parent, component: ComponentId| holder(parent)?.component(component)?.number;
+        self.table.number(i, |d| &self.store.get(d).label, kept)
     }
 
     /// What the tree calls the occurrence at `path`.
@@ -783,13 +802,15 @@ impl AssemblyDocument {
                                     frame,
                                 }
                             }
-                            Mate::Distance { alignment, distance, .. } => Rule::Parallel {
+                            Mate::Distance { alignment, distance, picked, .. } => Rule::Parallel {
                                 sign: sign(alignment),
                                 distance: Some(length(distance)?),
                                 coincident: false,
-                            },
-                            Mate::Coincident { alignment, .. } => {
+                            }
+                            .on_picked(*picked),
+                            Mate::Coincident { alignment, picked, .. } => {
                                 Rule::Parallel { sign: sign(alignment), distance: Some(0.0), coincident: true }
+                                    .on_picked(*picked)
                             }
                             Mate::Parallel { alignment, .. } => {
                                 Rule::Parallel { sign: sign(alignment), distance: None, coincident: false }
@@ -865,8 +886,9 @@ impl AssemblyDocument {
                                     frame,
                                 }
                             }
-                            Mate::LimitDistance { alignment, min, max, .. } => {
+                            Mate::LimitDistance { alignment, min, max, picked, .. } => {
                                 Rule::Limit { sign: sign(alignment), min: length(min)?, max: length(max)? }
+                                    .on_picked(*picked)
                             }
                             Mate::ProfileCenter { alignment, distance, lock_rotation, .. } => Rule::Profile {
                                 sign: sign(alignment),

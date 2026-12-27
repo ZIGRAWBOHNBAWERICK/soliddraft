@@ -11,6 +11,8 @@ pub enum DisplayMode {
     /// Draw shaded faces and solid edges.
     #[default]
     ShadedWithEdges,
+    /// Draw shaded faces and solid edges, and the edges behind the faces in a lighter line.
+    HiddenEdges,
     /// Draw shaded faces.
     Shaded,
     /// Draw edges alone.
@@ -19,12 +21,13 @@ pub enum DisplayMode {
 
 impl DisplayMode {
     /// Available viewport modes in menu order.
-    pub const ALL: [Self; 3] = [Self::ShadedWithEdges, Self::Shaded, Self::Wireframe];
+    pub const ALL: [Self; 4] = [Self::ShadedWithEdges, Self::HiddenEdges, Self::Shaded, Self::Wireframe];
 
     /// The name shown in menus.
     pub fn label(self) -> &'static str {
         match self {
             Self::ShadedWithEdges => "Shaded with edges",
+            Self::HiddenEdges => "Hidden edges",
             Self::Shaded => "Shaded",
             Self::Wireframe => "Wireframe",
         }
@@ -100,6 +103,11 @@ impl<T> DisplayStates<T> {
     /// Named states in the order users added them.
     pub fn states(&self) -> &[DisplayState<T>] {
         &self.states
+    }
+
+    /// Whether a state draws hidden edges, which versions before that mode cannot read.
+    pub fn draws_hidden_edges(&self) -> bool {
+        self.states.iter().any(|state| state.mode == DisplayMode::HiddenEdges)
     }
 
     /// Each named state's visibility and appearance choices, to change them.

@@ -31,6 +31,19 @@ another between 0.001 mm and 1 mm. The display copy and the screen's preview mes
 part. A mesh the kernel marks unproved, or one whose chord bound it could not certify, is
 refused.
 
+A part of several bodies, such as a ball bearing with its rings and balls, is one part here: its
+mesh is all its bodies' meshes together and its material is what any of them holds. Its bodies
+are never compared with each other, whether they touch, stand apart or share space. A surface
+beside a part's solids holds no material and is left out.
+
+Whether two parts are into each other, and how deep, is searched for each pair of their bodies,
+because the search holds for closed solids: a face of one body that lies inside another, or
+against it, bounds nothing of the part. A drag stops when any two bodies meet, and a motion tells
+one clash for as long as any two are into each other. A ball that lies across bodies that touch
+or share space can be wider than in either. The depth is then a range: at least what one
+pair of bodies holds, at most what the shared volume, or the one body all the pairs have in common,
+has room for. A part that starts a drag inside one body of another part stops at the next body.
+
 Catallax proves the bound per triangle over the whole patch of face the triangle covers:
 each point of the patch and the matching point of the triangle are at most the bound apart.
 The adapter keeps its f32 rounding inside the same bound. So a part and its mesh agree on
@@ -231,7 +244,8 @@ and a sentence saying what was proven.
 **Interference** on the Assembly tab's Component group opens the Interference panel in the
 property panel's place. It checks interference or a clearance, over the whole assembly or the
 parts chosen in the tree, and lists the results. Clicking a result chooses its two parts. A
-check made before the assembly changed is marked out of date.
+check made before the assembly changed, or while its parts were behind their files, has the
+[banner](assemblies.md#views-that-are-behind) above its results, whose Update checks again.
 
 ## Hole alignment
 
@@ -247,6 +261,13 @@ isometry. The accepted binary64 quaternion components become exact rationals and
 normalised by Catallax's quaternion constructor. Translation components become exact
 binary64 rationals. Quarter turns stay exact; the query does not fit a rotation matrix.
 These are proofs of the accepted placements, not of a user's ideal angle before storage.
+
+Where a part has several bodies the pairs of bodies are asked, nearest boxes first, and joined
+(`interference/material.rs`): the parts share material when any two bodies do, touch when any two
+touch, and are as far apart as the nearest two. A pair whose boxes stand farther apart than a
+distance already found is not asked. The shared volume is known when one pair makes it up; when
+several do it is given as a range, since a part's own bodies may share space. When the shared faces
+of some bodies are found and those of others refused, the result has both the faces and the refusal.
 
 Catallax's `queries::body_relation` answers the pair. A clash has a proved positive overlap
 volume. If the overlap Boolean refuses, Catallax can still prove a clash by finding a

@@ -232,14 +232,16 @@ fn faces_are_found_or_refused_by_what_they_are() {
     let [_, _, round, turned, upright] = paths[..] else { panic!("{paths:?}") };
     let curved = json!({ "a": read(round, "side"), "b": side(2, x) });
     r.refused("assembly_measure_planes", curved, "unsupported_plane");
-    // A Coincident between a cylinder and a plane puts the axis in the plane.
-    let mated = r.ok(tool, coincident("C", read(round, "side"), side(2, x), "aligned"));
+    // A cylinder meets a plane as a Tangent, 5 mm from its axis, and not as a Coincident.
+    let lying = coincident("C", read(round, "side"), side(2, x), "opposed");
+    r.refused(tool, lying.clone(), "unsupported_reference");
+    let mated = r.ok("assembly_mate_tangent", lying);
     let at = |m: &Value, path: u64| {
         let all = m["assembly"]["components"].as_array().unwrap();
         all.iter().find(|c| c["path"].as_str().and_then(|p| p.parse().ok()) == Some(path)).unwrap()["translation"]
             .clone()
     };
-    assert_eq!(at(&mated, round), json!([20.0, 80.0, 0.0]));
+    assert_eq!(at(&mated, round), json!([25.0, 80.0, 0.0]));
     r.ok("assembly_delete_mate", json!({ "mate": "C" }));
     // The selected planes are not parallel at their current placements.
     let measured = json!({ "a": side(turned, x), "b": side(upright, x) });

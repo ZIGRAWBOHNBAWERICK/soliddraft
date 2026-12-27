@@ -811,9 +811,9 @@ fn a_fillet_both_constructions_refuse_says_so_in_the_panel() {
         diagnostic.contains("numerical continuation refused numerical.invalid-trim"),
         "nor can the general one: {diagnostic}"
     );
-    let shown = "This fillet cannot be made on the selected edges. Reduce the radius or select different edges.";
+    let shown = "This fillet cannot be made on the selected edges, so reduce the radius or select different edges.";
     assert!(app.query_all_by_label(shown).next().is_some(), "the panel gives the general reason: {diagnostic}");
-    assert!(app.query_all_by_label("This operation is unavailable for the selected shape.").next().is_none());
+    assert!(app.query_all_by_label_contains("could not be done with this shape").next().is_none());
     app.render().unwrap().save(proof_folder().join("fillet-trim-refusal.png")).unwrap();
 }
 
@@ -990,12 +990,12 @@ fn output_refusals_are_plain_in_the_window() {
     for (diagnostic, shown, frame) in [
         (
             "export_step failed: step.unsupported-geometry: disagreeing shared-wall seam frames",
-            "Coming soon",
+            "This shape cannot be written as STEP, so export STL or try a simpler shape.",
             "shared-wall-refusal",
         ),
         (
             "mass_properties failed: measure.unsupported-surface: trimmed rolling band",
-            "Coming soon",
+            "The mass properties of this body could not be calculated, so try turning off its last feature.",
             "trimmed-band-refusal",
         ),
         (

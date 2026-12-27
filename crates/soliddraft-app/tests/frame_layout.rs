@@ -181,7 +181,7 @@ fn assembly_workspaces_route_named_tools_and_keep_the_part_camera() {
         }
         click_suite(app, "Mate");
         assert!(app.state().state.assembly.mate.open);
-        assert!(app.query_all_by_label("Mate value").next().is_some(), "the Mate fields are on the bar");
+        assert!(app.query_all_by_value("Set by the picks").next().is_some(), "the Mate fields are on the bar");
         let confirm = app.get_by_label("OK").rect();
         ribbon::click_at(app, confirm.center());
         app.run_steps(8);
@@ -245,8 +245,8 @@ fn assembly_workspaces_route_named_tools_and_keep_the_part_camera() {
             .rect();
         ribbon::click_at(app, more.center());
         app.run_steps(8);
-        let value = app.get_by_label("Mate value").rect();
-        assert!(ribbon::window(app).contains_rect(value), "overflow fields remain on screen");
+        let name = app.get_by_label("Mate name").rect();
+        assert!(ribbon::window(app).contains_rect(name), "overflow fields remain on screen");
         case.frame(app, "assembly-mate-960");
     });
 }
@@ -255,6 +255,8 @@ fn assembly_workspaces_route_named_tools_and_keep_the_part_camera() {
 fn drawing_has_four_workspaces_and_asks_for_help_on_the_ai_line() {
     use soliddraft_app::drawing::DrawingAction;
     use soliddraft_app::state::AppAction;
+    use soliddraft_assistant::{MockProvider, MockTurn};
+    use std::sync::Arc;
     let case = ribbon::case("drawing-workspaces");
     let mut app = ribbon::app(ribbon::plate());
     ribbon::until(&mut app, "the plate proof", |app| !app.state().state.doc.proof_pending());
@@ -264,6 +266,9 @@ fn drawing_has_four_workspaces_and_asks_for_help_on_the_ai_line() {
     app.state_mut().state.push(AppAction::Drawing(DrawingAction::CreateDrawing));
     app.run_steps(16);
     app.state_mut().state.drawing.session.as_mut().unwrap().doc.drawing.meta.designer = "SolidDraft".into();
+    // Without an AI, asking opens Preferences to connect one.
+    let answers = (0..4).map(|_| MockTurn::text("The sheet is complete.")).collect();
+    app.state_mut().state.chat = soliddraft_app::chat::ChatState::connected(Arc::new(MockProvider::new(answers)));
     case.run(&mut app, |app| {
         assert!(app.state().state.drawing.is_active());
         assert!(app.state().state.tree_shown(), "drawing tree starts open");

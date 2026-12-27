@@ -154,13 +154,21 @@ fn open_profiles(app: &mut ribbon::App) {
     assert_eq!(app.get_by_label("OK").rect(), ok, "OK stays above the profile list");
 }
 
+/// A list of completions made before a sketch opens is made again for the sketch: Shell cannot
+/// start there and goes, while Loft starts on the open sketch and stays.
 #[test]
-fn warmed_loft_completion_disappears_when_a_sketch_opens_in_edit_suite() {
+fn warmed_completions_follow_the_open_sketch_in_edit_suite() {
     use egui::Key;
     use egui_kittest::kittest::Queryable;
+    use soliddraft_app::command_line::completions;
+    use soliddraft_app::commands::{self, Context};
 
     let mut case = ux_tools::Case::new("loft-completion");
-    let loft = format!("{:<24}{}", "loft", "Loft");
+    let shell = format!("{:<24}{}", "shell", "Shell");
+    let sketching = Context { sketch: true, ..Default::default() };
+    for context in [Context::default(), sketching] {
+        assert!(completions("lo", context, false).contains(&"loft"), "Loft is offered in {context:?}");
+    }
     {
         let layout = "edit_suite";
         let mut doc = ribbon::sketch();
@@ -170,27 +178,29 @@ fn warmed_loft_completion_disappears_when_a_sketch_opens_in_edit_suite() {
         ux_tools::settle(&mut app);
         app.get_by_label("Command line").click();
         app.run_steps(2);
-        app.get_by_label("Command line").type_text("lo");
+        app.get_by_label("Command line").type_text("sh");
         app.run_steps(2);
         app.key_press(Key::Tab);
         app.run_steps(4);
-        assert!(app.query_by_label(&loft).is_some(), "Loft is offered before sketch entry");
+        assert!(app.query_by_label(&shell).is_some(), "Shell is offered before sketch entry");
         let history = app.state().state.command_line.history.clone();
         case.frame(&mut app, &format!("{layout:?}-model-completions"));
         ribbon::run_command(&mut app, "edit_feature");
         ux_tools::settle(&mut app);
         case.frame(&mut app, &format!("{layout:?}-sketch-completions"));
         assert!(app.state().state.in_sketch());
-        assert_eq!(app.state().state.command_line.input, "lo");
+        assert_eq!(app.state().state.command_line.input, "sh");
         assert_eq!(app.state().state.command_line.history, history);
-        assert!(app.query_by_label(&loft).is_none(), "cached Loft must be hidden in {layout:?}");
+        assert!(app.query_by_label(&shell).is_none(), "cached Shell must be hidden in {layout:?}");
         app.get_by_label("Command line").click();
         app.run_steps(2);
         for _ in 0..12 {
             app.key_press(Key::Tab);
             app.run_steps(2);
-            assert!(app.state().state.command_line.input.starts_with("look_"));
-            assert!(app.query_by_label(&loft).is_none());
+            let input = app.state().state.command_line.input.trim().to_owned();
+            assert!(input.starts_with("sh"), "{input}");
+            assert!(commands::get(&input).is_none_or(|c| c.available(sketching)), "{input} works in a sketch");
+            assert!(app.query_by_label(&shell).is_none());
         }
         assert_eq!(app.state().state.command_line.history, history);
     }
@@ -246,7 +256,8 @@ fn loft_registry_command_opens_the_real_editor_builds_and_shows_a_plain_refusal(
         ux_tools::settle(&mut app);
         let loft = soliddraft_app::commands::get("loft").unwrap();
         assert!(app.state().state.in_sketch());
-        assert!(!(loft.shown)(&app.state().state));
+        // Its tile is there, and off until something is drawn.
+        assert!((loft.shown)(&app.state().state));
         assert!(loft.action_now(&app.state().state).is_none());
     }
 }

@@ -144,6 +144,13 @@ level of detail.
   `soliddraft-assembly/11`, which earlier versions do not open; it also holds anything
   `/10` holds. A [Mate Controller](mates.md#mate-controller) alone stays in
   `mate_controller` and asks for no newer number.
+- **A display state with hidden edges.** A file with one is written as
+  `soliddraft-assembly/12`, which earlier versions do not open; it also holds anything
+  `/11` holds.
+- **Instance numbers** ([Names](documents.md#names)): the number each component keeps and
+  the highest each part has had, in the optional entry `numbers.json`. Outside every hash,
+  so numbering an older assembly changes no revision; earlier versions open the file and
+  leave the entry behind.
 - **Reserved.** `display_states` is kept exactly as read until its format is defined.
 
 ## Fix and float
@@ -521,6 +528,10 @@ and labelled approximate. A part whose lines could not all be worked out is name
 status line, and `asm drawing` prints it (`incomplete` with `--json`). Each placed part is
 allowed the work its own part view gets; a part the view still runs short for is drawn by
 its own view and named the same way, as is any part whose own view left lines undecided.
+
+A part of several bodies is drawn body by body at the part's one path and place, so its bodies hide
+each other, and it has one row in the bill of materials and one balloon. A surface beside its
+solids is left out, as in the clash checks.
 
 A body built within a tolerance has no exact solid: it is drawn by its own view, and
 where it hides or is hidden by another part that is measured on meshes; the view then
@@ -1055,8 +1066,9 @@ what the card shows, Apply refuses it.
 ### Replace
 
 A component takes another part or sub-assembly file, alone or together with every
-component placing the same file. It keeps its place, name and colour, and pattern copies
-follow their seeds. Each mate on it is matched against the new file by the same persistent
+component placing the same file. It keeps its place and colour and takes the new part's name,
+unless a name is stored on it (see [Names](documents.md#names)). Pattern copies follow their
+seeds. Each mate on it is matched against the new file by the same persistent
 face, edge or vertex name. A mate that finds it stays and is solved again; one that does
 not goes to `unresolved_mates`, shows as "needs fixing" in the tree and is named in the
 result. Nothing is dropped. Delete it and make it again to fix it, or replace with a file
@@ -1070,7 +1082,7 @@ Components are mirrored across the Right, Front or Top plane, or a flat face. A 
 cannot reflect, so each component, and each part inside a mirrored sub-assembly, is one of:
 
 - **The same part**, turned: its own axis facing the plane (or the one chosen) is flipped
-  about the middle of its exact box, then the whole is reflected. The result is the exact
+  about the middle of the exact box round all its bodies, then the whole is reflected. The result is the exact
   mirror image when the part is symmetric about that plane. A flexible sub-assembly stays
   flexible and keeps its pose.
 - **An opposite hand**: a new file, "<name> (mirrored)" beside the source unless named.
@@ -1203,7 +1215,7 @@ When the parts move, the series is marked and the holes stay until it is written
 pattern's copies show their original's file, so the holes written there are in them too; a
 series that would give the copies different holes stays in the assembly. Parts inside
 sub-assemblies are not written. A part open in the part tab must be closed there first. The
-browser has no part files to write (Coming soon).
+browser has no part files to write, and says to use the desktop app.
 
 Tools: `assembly_hole_series`, `assembly_cut`, `assembly_suppress_cut`,
 `assembly_delete_cut` and `assembly_write_holes`; the assistant reaches them through
@@ -1216,17 +1228,63 @@ source of the root that a component places and loads the proposed revisions befo
 accepting any of them. A source no component places, which a file saved by an older
 version can hold, is not looked for: the Update drops it, and its undo step keeps it.
 If any source is missing or cannot be shown at its proposed revision, it refuses the
-whole Update. The report names the blocking files. Pins, displayed definitions,
+whole Update. It also refuses an open part with a feature that failed, which it would show
+without that feature. The report names the blocking files. Pins, displayed definitions,
 placements, dirty state and undo history stay unchanged.
 
 A successful Update accepts the new pins and moved paths together in one undo step
 labelled `Update`. Saving afterwards writes the accepted revisions' display copies.
-Part edits mark components out of date immediately, including unsaved edits in the
-open part. Returning the part to its pinned revision clears the warning. The assembly
+Part edits mark components out of date immediately, including unsaved edits in any
+open part tab, and Update takes those edits in before they are saved. Returning the part to its pinned revision clears the warning. The assembly
 keeps showing its accepted revision until Update succeeds.
 
 A sub-assembly shows its own pins: Rebuild the sub-assembly to move its parts on, then
 Rebuild the assembly above it.
+
+## Views that are behind
+
+A view, a list of results and a written file each show documents as they were at one moment.
+`crates/soliddraft-app/src/behind.rs` holds the one rule for when that moment is past, and
+`behind/banner.rs` draws what it says: a yellow banner with one **Update** button.
+
+- **The chain.** A part feeds the assemblies that place it. An assembly feeds its drawing, its
+  interference, hole and motion results, its mass properties and its parts list. `notice`
+  follows the chain, so after a part changes each of these says so, wherever the user looks.
+  Update brings up to date everything between the part and the view that was clicked. Results
+  are worked out again only when they are asked for.
+- **Where.** Over the assembly's view, exploded or not and with its motion at any time; over a
+  drawing's sheet, flat patterns included; over a part whose last change is not in the view;
+  above results in their panel; and in the robot export, part check and print check windows.
+- **What is remembered** between frames (a refusal, the last update with its undo, the files
+  written from an old state) is kept with the document it is about. Another assembly, drawing or
+  part in the same view does not show it or act on it.
+- **A refusal** replaces the banner's second line, where the button is, until something it was
+  judged on changes, the files on the disk included, or it is closed. A part that changed inside a sub-assembly has **Open** in place of
+  Update, as the sub-assembly takes it in first and is saved.
+- **By itself.** An open assembly takes in an edit of the open part once the part is saved.
+  A drawing of an assembly follows the open assembly by the drawing's own Auto update. Both
+  happen when the view is on screen and the last update or load took under a second. The
+  banner then says what was done, with **Undo update**. An undone update is not made again,
+  and what was behind when it was opened waits for the button. **Update after a part changes**
+  in the property panel, with nothing selected, turns this off for assemblies.
+- **Files** (`behind/files.rs`). A STEP, .glb, robot, parts list or sheet file, a picture or a
+  video written while its document is behind is named in that document's banner, whether the user
+  or the assistant wrote it. Update brings the document along and writes the file again. The banner
+  keeps the hash of what was written: a file that is different by then was changed by someone
+  else, so Update leaves it alone, says so and offers **Write over**. A file that was deleted is not
+  made again, and one that could not be written stays named with the reason. An update made by
+  itself writes no file.
+- **A part open in two tabs** is one part: the copy edited or saved last stands for it everywhere.
+  The older tab says that it is older and has a button to the newer one.
+- **An edit that is in no file.** Update takes in unsaved edits. Once the assembly is saved with
+  them, its banner says that the part is not saved and offers to save it, as the assembly would
+  otherwise be behind when it is next opened.
+- **Changes on the disk** (`behind/disk.rs`). When the window gets the focus, and every two seconds
+  while it has it, the times and sizes of the files on show are read on another thread. A part
+  file changed by another program then counts as a changed part. A part open without edits whose
+  file was changed says so in its tab. For a drawing whose assembly is closed, the assembly's file
+  and the files it places are read, so the drawing can tell that a part changed. In the browser
+  there are no files to look at, and the drawing's status asks to open the assembly instead.
 
 Saving writes a copy for every definition a live occurrence shows: carried over from the
 file it was loaded from, or encoded from what is loaded. Stale and failed definitions get
@@ -1308,9 +1366,10 @@ new structure starts a new build. Hidden and suppressed parts keep their leaves,
 suppressing and their Undo need no rebuild: the queries leave out what is suppressed or
 deleted by its flags at the time they run.
 
-In **Shaded with edges** and **Wireframe** each definition's edge polylines from its
+In **Shaded with edges**, **Hidden edges** and **Wireframe** each definition's edge polylines from its
 display copy are drawn at every instance, by the part viewport's shader and so with its
-width and colour; Shaded with edges adds the outlines of curved faces
+width and colour; the first two add the outlines of curved faces, and Hidden edges the edges behind the
+faces in a lighter line
 (`crates/soliddraft-app/src/viewport/assembly_lines.rs`). A definition's lines are
 uploaded once. Hiding, moving and suppressing change only the instances. Seams are left
 out of the display data, as the part view leaves them out; a copy saved earlier keeps
@@ -1497,8 +1556,9 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
   shaft or hub, belt pulley or timing belt from its sizes, saves it beside the assembly and
   places it; see [modelling.md](modelling.md#standard-parts). An assembly that is not saved
   yet asks where the part goes.
-- **Update** accepts every source together or keeps the previous assembly with a repair
-  message. Undo and redo act only on the active document.
+- **Update** accepts every source together or keeps the previous assembly and says why.
+  Undo and redo act only on the active document. See [Views that are
+  behind](#views-that-are-behind) for the banner that offers it.
 - **The tree** lists the components by `label`, with sub-assemblies opening to their own;
   a failed or stale definition shows its problem. A click in the tree or the viewport
   selects a component of the root.
@@ -1510,7 +1570,8 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
   active one marked, Activate and Delete for the others, a name field and Add, then the
   exploded view's steps with their distances, Explode or Collapse, Auto explode, and the
   six directions to move the chosen components along. **Explode** on the ribbon shows the
-  exploded view or the assembled positions.
+  exploded view or the assembled positions. Before there is an exploded view it opens the
+  panel that makes one.
 - **Mass props** (Inspect tab) and **Bill of materials** open their
   [reports](#mass-properties) in the property area; the bill has **Export CSV**.
 - **Right-click** a part in the view or its row in the tree for one menu: Start sketch on
@@ -1519,13 +1580,15 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
   face clicked. Move opens the placement fields with the keyboard in the first. Isolate
   hides everything else and is one undo step; **Show all parts**, on the menu of empty
   space, brings back all that is hidden. The menu acts on every chosen part when the click
-  is on one of them. A right-click in the view takes the part itself, also inside a
-  sub-assembly, and offers to select the sub-assembly.
+  is on one of them, and leaves out what takes only one. A right-click in the view takes the
+  part itself, also inside a sub-assembly, and offers to select the sub-assembly. On a
+  sub-assembly that is selected it keeps it: Hide, Move, Fix, Replace and Delete are for all
+  of it, and Start sketch, Edit and Open for the part under the pointer, named in the row.
 - **Delete** on that menu, or the Delete key, removes the
   assembly's own components as one undo step.
 - **Make drawing** makes a drawing of the saved assembly with the chosen
   [bill of materials](#bill-of-materials) and balloons and opens it; Rebuild in the drawing, and its BOM and Balloon tiles, bring it to the assembly.
-- **Pack and Go** asks for an empty folder and packs the saved assembly, its parts and the
+- **Pack and Go** (File menu) asks for an empty folder and packs the saved assembly, its parts and the
   drawings beside it there; **Pack and Go to zip** (File menu) asks for a zip file
   instead.
 - **Robot export** opens a window with the [checks](#robotics-export), each part's collision

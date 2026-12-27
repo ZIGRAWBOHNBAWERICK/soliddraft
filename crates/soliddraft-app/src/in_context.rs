@@ -148,7 +148,7 @@ pub fn enter(state: &mut AppState, path: &OccurrencePath) -> Result<(), String> 
     let s = state.assembly.session.as_ref().ok_or("Open an assembly first.")?;
     let occ = s.doc.placed_occurrence(path).ok_or("The component is no longer in the assembly.")?;
     let name = occ.label;
-    let assembly = s.doc.assembly().name.clone();
+    let assembly = s.doc.name().to_owned();
     // The part opens seen as the assembly was, when the component is not turned.
     let world = occ.placement;
     if world.rotation.abs_diff_eq(glam::DQuat::IDENTITY, 1e-12) {
@@ -173,6 +173,7 @@ pub fn enter(state: &mut AppState, path: &OccurrencePath) -> Result<(), String> 
 /// Ends the editing. Returns the component that was edited.
 pub fn leave(state: &mut AppState) -> Option<OccurrencePath> {
     let was = state.assembly.in_context.take()?;
+    state.assembly.sketch_on = None;
     crate::assembly::refresh(state);
     if state.doc.dirty {
         state.note(
@@ -198,10 +199,11 @@ pub(crate) fn frame(state: &mut AppState) {
     // The browser opens the component's part a frame or more after Edit part asked.
     if let Some(path) = state.assembly.entering.clone() {
         if state.assembly.is_active() || state.assembly.session.is_none() {
-            state.assembly.entering = None;
+            (state.assembly.entering, state.assembly.sketch_on) = (None, None);
         } else if matches!(crate::assembly::component_part(state, &path), Ok(crate::assembly::ComponentPart::Current)) {
             state.assembly.entering = None;
             if let Err(e) = enter(state, &path) {
+                state.assembly.sketch_on = None;
                 state.note(e, NoteKind::Error);
             }
         }
@@ -209,7 +211,7 @@ pub(crate) fn frame(state: &mut AppState) {
     let Some(ic) = state.assembly.in_context.as_ref() else { return };
     let gone = state.assembly.session.as_ref().is_none_or(|s| s.doc.placed_occurrence(&ic.path).is_none());
     if gone {
-        state.assembly.in_context = None;
+        (state.assembly.in_context, state.assembly.sketch_on) = (None, None);
         state.note("Stopped editing in context: the component is no longer in the assembly", NoteKind::Info);
         return;
     }
@@ -236,10 +238,13 @@ pub(crate) fn frame(state: &mut AppState) {
 
 /// Starts the sketch asked for on a face of the part at `path`, once the part is built.
 fn sketch_on_face(state: &mut AppState, path: &OccurrencePath) {
-    if state.doc.proof_pending() || state.sketch.is_some() {
+    if state.doc.proof_pending() {
         return;
     }
     let Some((_, face)) = state.assembly.sketch_on.take_if(|(asked, _)| asked == path) else { return };
+    if state.sketch.is_some() {
+        return state.note("A sketch is open in this part. Close it, then start one on the face", NoteKind::Info);
+    }
     let model = state.doc.model();
     // Read from the part's own surface: the view's triangles only suggested that it is flat.
     let found = face_in_part(model, &face, None).and_then(|_| {
@@ -314,37 +319,10 @@ fn append(out: &mut DisplayMesh, mesh: &DisplayMesh, place: &soliddraft_assembly
     out.edges.extend(mesh.edges.iter().map(|e| e.iter().map(point).collect()));
 }
 
-/// The nearest triangle the ray from `origin` along `dir` meets, after its distance.
-fn hit(mesh: &DisplayMesh, origin: glam::Vec3, dir: glam::Vec3) -> Option<(f32, u32)> {
-    let at = |i: u32| glam::Vec3::from_array(mesh.positions[i as usize]);
-    let mut best: Option<(f32, u32)> = None;
-    for (t, tri) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
-        let (a, b, c) = (at(tri[0]), at(tri[1]), at(tri[2]));
-        let (e1, e2) = (b - a, c - a);
-        let p = dir.cross(e2);
-        let det = e1.dot(p);
-        if det.abs() < 1e-12 {
-            continue;
-        }
-        let s = origin - a;
-        let u = s.dot(p) / det;
-        let q = s.cross(e1);
-        let v = dir.dot(q) / det;
-        let d = e2.dot(q) / det;
-        if u < 0.0 || v < 0.0 || u + v > 1.0 || d <= 0.0 {
-            continue;
-        }
-        if best.is_none_or(|(near, _)| d < near) {
-            best = Some((d, t as u32));
-        }
-    }
-    best
-}
-
 /// The face of another component the ray meets first, if any.
 fn pick(context: &ContextMesh, origin: glam::Vec3, dir: glam::Vec3) -> Option<ContextPick> {
     let mesh = &context.mesh;
-    let face = mesh.face_of_triangle(hit(mesh, origin, dir)?.1)?;
+    let face = mesh.face_of_triangle(mesh.ray(origin, dir)?.1)?;
     let f = &mesh.faces[face];
     // Only a face with a persistent name can be followed.
     persistent_face(&f.name).ok()?;
@@ -534,7 +512,7 @@ fn context_plane(
     let ic = state.assembly.in_context.as_ref().ok_or("No part is edited in context.")?;
     let s = state.assembly.session.as_mut().ok_or("Open an assembly first.")?;
     let mut new = ContextFace::new(
-        (s.doc.id().to_string(), s.doc.assembly().name.clone()),
+        (s.doc.id().to_string(), s.doc.name().to_owned()),
         ic.path.to_string(),
         (component.0.to_string(), component.1),
         face,
@@ -554,7 +532,7 @@ fn read(
     c: &ContextFace,
 ) -> Result<ContextFace, String> {
     let (own, other) = ends(doc, kernel, reader, &c.own, (&c.component, &c.component_name), &c.document)?;
-    let name = doc.assembly().name.clone();
+    let name = doc.name().to_owned();
     let Some(other) = other else {
         let Some(AssemblyDatum::Plane(datum)) = AssemblyDatum::read(&c.face) else {
             return Err("the assembly has no such plane".into());
@@ -579,12 +557,12 @@ fn read(
 const SAME_PLANE: f64 = 1e-9;
 
 fn same(a: &ContextFace, b: &ContextFace) -> bool {
+    // What the assembly and the component are called is left out: a name that changed is
+    // no change to the part.
     let close = |x: &[f64; 3], y: &[f64; 3]| x.iter().zip(y).all(|(p, q)| (p - q).abs() <= SAME_PLANE);
     a.broken == b.broken
         && a.face == b.face
         && a.find == b.find
-        && a.assembly_name == b.assembly_name
-        && a.component_name == b.component_name
         && close(&a.origin, &b.origin)
         && close(&a.normal, &b.normal)
         && close(&a.x_dir, &b.x_dir)
@@ -1029,6 +1007,17 @@ pub fn shown(state: &AppState) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
+    /// A rename of the assembly or a component changes no part: only ids and geometry count.
+    #[test]
+    fn a_reading_that_only_calls_things_otherwise_is_the_same_reading() {
+        use super::*;
+        let plane = Plane { origin: Vec3::ZERO, normal: Vec3::Z, x_dir: Vec3::X };
+        let read = ContextFace::new(("a", "Assembly1"), "1", ("2", "plate<2>"), ("face", "End cap"), plane);
+        assert!(same(&read, &read.followed("rig", "plate<1>", plane)));
+        let moved = Plane { origin: Vec3::Z, ..plane };
+        assert!(!same(&read, &read.followed("Assembly1", "plate<2>", moved)));
+    }
+
     use super::*;
     use soliddraft_model::sketch::{EntityKind, P2, Sketch, solve::solve};
 

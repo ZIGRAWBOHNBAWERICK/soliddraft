@@ -3,7 +3,7 @@
 use super::tools;
 use crate::values_tab::ValuesAction;
 use crate::{
-    commands::{Agents, CommandSpec, Size, Undo},
+    commands::{Agents, CommandSpec, Rank, Undo},
     icons::Icon,
     state::{AppAction, RibbonTab},
 };
@@ -34,7 +34,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             Icon::Formula,
             "Show parameters and configurations beside the tree",
         )
-        .on(RibbonTab::View, "Panels", Size::Small)
+        .on(RibbonTab::View, "Panels", Rank::Sometimes)
         .run(|_| AppAction::Values(ValuesAction::Show))
         .agents(
             Agents::Mcp,

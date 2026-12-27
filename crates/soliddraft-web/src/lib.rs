@@ -53,6 +53,7 @@ pub fn start() {
     if web_sys::window().is_none() {
         return;
     }
+    soliddraft_app::ai::allow_services();
     let _ = log::set_logger(&FeedbackLogger);
     log::set_max_level(log::LevelFilter::Info);
     std::panic::set_hook(Box::new(|info| {

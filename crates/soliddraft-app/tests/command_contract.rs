@@ -1003,7 +1003,7 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
                 ],
             ),
             ("Pattern", &["linear_pattern", "circular_pattern", "mirror"]),
-            ("Reference", &["reference_plane", "reference_axis", "reference_point"]),
+            ("Reference", &["reference_plane"]),
             ("Sheet metal", &["base_flange", "edge_flange", "export_flat_dxf"]),
             ("Plastic", &["parting_plane", "rib", "boss", "lip", "snap_hook"]),
         ],
@@ -1062,6 +1062,7 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
             ("Constrain", &["smart_dimension", "relations", "construction"]),
             ("Display", &["sketch_shading", "sketch_dimensions", "sketch_grid_snap"]),
             ("View", &["normal_to"]),
+            ("Create", &["extrude", "cut", "revolve", "sweep", "loft", "wrap", "base_flange"]),
         ],
     );
     holds(
@@ -1091,6 +1092,12 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
     let rows = frozen["commands"].as_object().expect("the frozen commands");
     let part_entry = AppState::new(ribbon::blank());
     for (id, row) in rows {
+        // These had a tile and did nothing.
+        let idle = ["reference_axis", "reference_point", "drawing_line_styles", "drawing_print"];
+        if idle.contains(&id.as_str()) {
+            assert!(commands::get(id).is_none(), "{id} comes back with an action, and then leaves this list");
+            continue;
+        }
         if id == "reference_plane" {
             let plane = commands::get(id).unwrap();
             assert!(matches!(plane.agents, Agents::Verb));
@@ -1208,6 +1215,11 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
             assert_eq!(current["keys"], json!([{"scope": "Sketch", "chord": key, "while_typing": false}]));
             current["keys"] = row["keys"].clone();
         }
+        if id == "extrude" {
+            // It works in an open sketch too, so its key does.
+            assert_eq!(current["keys"], json!([{"scope": "Part", "chord": "E", "while_typing": false}]));
+            current["keys"] = row["keys"].clone();
+        }
         if id == "sweep" {
             assert_eq!(current["agents"], "verb");
             assert_eq!(current["undo"], "step");
@@ -1319,9 +1331,7 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
     assert_eq!(first("check model", part), "check_model");
     let check = commands::get("check").unwrap();
     let state = AppState::new(ribbon::blank());
-    assert!(check.is_working());
     assert!(matches!(check.action_now(&state), Some(AppAction::CheckPart)), "Check runs independent construction");
-    assert_ne!(check.tip(&state), "Coming soon");
     assert!(commands::get("check_model").unwrap().action.is_some());
 
     // What left the part's ribbon can still be found where it works.

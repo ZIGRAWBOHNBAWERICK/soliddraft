@@ -5,6 +5,8 @@
 //! to the API byte for byte, and new block types (such as `fallback`) appear without
 //! notice; keeping the JSON is the only way to echo every one of them faithfully.
 
+use crate::formats::StreamReader;
+use crate::service::{Model, ProviderKind};
 use crate::tools::ToolSpec;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -95,12 +97,27 @@ pub const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
 
 /// Builds the Messages API body for a streamed request.
 ///
+/// Claude takes strict tools, a thinking effort and cache breakpoints; the other models that
+/// services offer in this format get the plain request, which is what they have in common.
 /// The system prompt and tools render first and carry the cache breakpoint, so every
 /// request of the conversation reads them from the cache; the top-level `cache_control`
 /// adds the automatic breakpoint at the end of the messages. There is no `thinking`
 /// field (thinking is always on for `claude-opus-5-5`) and no `tool_choice` (forced tool
 /// use is rejected on that model; the system prompt steers instead).
-pub fn request_body(model: &str, req: &ChatRequest, fallbacks: bool) -> Value {
+pub fn request_body(kind: ProviderKind, model: &Model, req: &ChatRequest) -> Value {
+    let limit = crate::formats::output_limit(model, req);
+    if !model.is_claude() {
+        let tool =
+            |t: &ToolSpec| json!({ "name": t.name, "description": t.description, "input_schema": t.input_schema });
+        return json!({
+            "model": model.sent_id(),
+            "max_tokens": limit,
+            "stream": true,
+            "system": req.system,
+            "tools": req.tools.iter().map(tool).collect::<Vec<_>>(),
+            "messages": req.messages,
+        });
+    }
     let tools: Vec<Value> = req
         .tools
         .iter()
@@ -115,19 +132,37 @@ pub fn request_body(model: &str, req: &ChatRequest, fallbacks: bool) -> Value {
         })
         .collect();
     let mut body = json!({
-        "model": model,
-        "max_tokens": req.max_tokens,
+        "model": model.sent_id(),
+        "max_tokens": limit,
         "stream": true,
         "system": [{ "type": "text", "text": req.system, "cache_control": { "type": "ephemeral" } }],
         "tools": tools,
-        "output_config": { "effort": req.effort },
         "cache_control": { "type": "ephemeral" },
         "messages": req.messages,
     });
-    if fallbacks {
-        body["fallbacks"] = json!("default");
+    if model.effort {
+        body["output_config"] = json!({ "effort": req.effort });
+    }
+    if kind == ProviderKind::OpenRouter {
+        // OpenRouter asks for summarized thinking unless told otherwise; the Anthropic API's
+        // default for these models is omitted. Ask for omitted so both send the same stream.
+        if model.effort {
+            body["thinking"] = json!({ "type": "adaptive", "display": "omitted" });
+        }
+        // Prefer Anthropic's own endpoint, as OpenRouter advises for Claude clients, and let
+        // OpenRouter fall back to another host of the same model when it is down.
+        body["provider"] = json!({ "order": ["anthropic"] });
     }
     body
+}
+
+/// Whether the API may answer a refused request with another model. That exists on the
+/// Anthropic API itself, for the Claude 5 models, and not behind a proxy at `address`.
+pub(crate) fn falls_back(kind: ProviderKind, model: &Model, address: &str) -> bool {
+    kind == ProviderKind::Anthropic
+        && model.claude_generation().is_some_and(|n| n >= 5)
+        && !model.id.contains("haiku")
+        && kind.base(model.api, false, address).starts_with(crate::service::ANTHROPIC)
 }
 
 /// Token counts from a response.
@@ -229,19 +264,16 @@ pub struct StreamError {
     pub message: String,
 }
 
-impl Accumulator {
-    /// Whether `message_stop` arrived.
-    pub fn done(&self) -> bool {
+impl StreamReader for Accumulator {
+    fn done(&self) -> bool {
         self.done
     }
 
-    /// Whether any content arrived yet.
-    pub fn has_content(&self) -> bool {
+    fn has_content(&self) -> bool {
         !self.response.content.is_empty()
     }
 
-    /// Feeds one event. Returns the events worth showing, or the stream's error.
-    pub fn feed(&mut self, event: &str, data: &str) -> Result<Vec<StreamEvent>, StreamError> {
+    fn feed(&mut self, event: &str, data: &str) -> Result<Vec<StreamEvent>, StreamError> {
         let protocol = |m: String| StreamError { kind: "protocol_error".into(), message: m };
         if event == "ping" {
             return Ok(vec![]);
@@ -358,14 +390,14 @@ impl Accumulator {
         Ok(out)
     }
 
-    /// The response so far. Blocks that never started (gaps) are dropped.
-    pub fn finish(mut self) -> ProviderResponse {
+    /// Blocks that never started (gaps) are dropped.
+    fn finish(mut self: Box<Self>) -> ProviderResponse {
         self.response.content.retain(|b| !b.is_null());
         self.response
     }
 }
 
-fn append(block: &mut Value, field: &str, text: &str) {
+pub(crate) fn append(block: &mut Value, field: &str, text: &str) {
     let mut s = block[field].as_str().unwrap_or_default().to_owned();
     s.push_str(text);
     block[field] = Value::String(s);
@@ -456,7 +488,7 @@ mod tests {
             ],
         );
         assert!(acc.done());
-        let r = acc.finish();
+        let r = Box::new(acc).finish();
         assert_eq!(r.stop_reason.as_deref(), Some("tool_use"));
         assert_eq!(r.usage.output_tokens, 42);
         assert_eq!(r.usage.cache_read_input_tokens, 900);
@@ -484,7 +516,7 @@ mod tests {
                 ("content_block_stop", json!({"type":"content_block_stop","index":0})),
             ],
         );
-        let r = acc.finish();
+        let r = Box::new(acc).finish();
         assert_eq!(r.invalid_inputs, vec![(0, "{\"a\": \"b".to_owned())]);
         assert_eq!(r.content[0]["input"], json!({}));
     }
@@ -523,7 +555,8 @@ mod tests {
             effort: Effort::Medium,
             max_tokens: 64000,
         };
-        let b = request_body("claude-opus-5-5", &req, true);
+        let model = Model::known(ProviderKind::Anthropic, "claude-opus-5-5");
+        let b = request_body(ProviderKind::Anthropic, &model, &req);
         assert_eq!(b["model"], "claude-opus-5-5");
         assert!(b.get("thinking").is_none());
         assert!(b.get("tool_choice").is_none());
@@ -531,7 +564,8 @@ mod tests {
         assert_eq!(b["tools"][0]["strict"], true);
         assert_eq!(b["tools"][0]["eager_input_streaming"], true);
         assert_eq!(b["system"][0]["cache_control"]["type"], "ephemeral");
-        assert_eq!(b["fallbacks"], "default");
         assert_eq!(b["stream"], true);
+        assert!(falls_back(ProviderKind::Anthropic, &model, ""));
+        assert!(!falls_back(ProviderKind::Anthropic, &model, "https://proxy.example"));
     }
 }

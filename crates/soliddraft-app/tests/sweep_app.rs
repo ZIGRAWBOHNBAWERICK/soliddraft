@@ -334,9 +334,12 @@ fn a_path_is_an_end_or_segments_and_refusals_leave_the_part() {
             json!({"feature":"Sweep1","start":[0,0,0],"segments":[
                 {"kind":"line","to":[0,0,4]},{"kind":"line","to":[0,3,7]},
             ]}),
-            "coming soon",
+            "the other profile direction",
         ),
-        (json!({"feature":"Sweep1","start":[0,0,0],"orientation":"fixed","segments":chain(9.0)}), "coming soon"),
+        (
+            json!({"feature":"Sweep1","start":[0,0,0],"orientation":"fixed","segments":chain(9.0)}),
+            "the other profile direction",
+        ),
         (
             json!({"feature":"Sweep1","start":[0,0,0],"segments":[
                 {"kind":"line","to":[0,0,4]},
@@ -359,7 +362,10 @@ fn a_path_is_an_end_or_segments_and_refusals_leave_the_part() {
 
 #[test]
 fn property_page_builds_a_chain_and_offers_only_what_works() {
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
     use soliddraft_kernel_api::{PathSegment, SweepOrientation};
     // The case holds the GPU lock and points settings at its own folder, so a test running
     // beside this one never swaps the folder under it.
@@ -375,7 +381,6 @@ fn property_page_builds_a_chain_and_offers_only_what_works() {
     harness.run_steps(4);
     harness.get_by_label("Sweep").click();
     harness.run_steps(4);
-    assert!(harness.query_by_label("Spline · Coming soon").is_none());
     ribbon::open_options(&mut harness);
     assert!(harness.query_by_label("Use spline path").is_some());
     assert!(harness.query_by_label("Use helix").is_some());
@@ -395,7 +400,7 @@ fn property_page_builds_a_chain_and_offers_only_what_works() {
     };
     assert_eq!(path(&harness).orientation, SweepOrientation::FollowPath);
     assert!(matches!(path(&harness).segments[1], PathSegment::Arc { .. }));
-    assert!(harness.query_by_label("Keep direction · Coming soon").is_some());
+    assert!(harness.get_by_label("Keep direction").accesskit_node().is_disabled());
     // The property page scrolls; bring the control into view as a user would.
     harness.get_by_label("Half").scroll_to_me();
     harness.run_steps(24);
@@ -562,7 +567,7 @@ mod ribbon;
 
 #[test]
 fn spline_controls_build_through_the_registry_in_edit_suite() {
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
     use soliddraft_app::commands;
     let case = ribbon::case("spline-sweep");
     {
@@ -579,7 +584,7 @@ fn spline_controls_build_through_the_registry_in_edit_suite() {
         app.run_steps(24);
         app.get_by_label("Use spline path").click();
         app.run_steps(6);
-        assert!(app.query_by_label("Turn with the path · Coming soon").is_some());
+        assert!(app.get_by_label("Turn with the path").accesskit_node().is_disabled());
         case.frame(&mut app, &format!("{layout:?}-controls"));
         app.get_by_label("OK").click();
         app.run_steps(6);
@@ -587,16 +592,20 @@ fn spline_controls_build_through_the_registry_in_edit_suite() {
         ribbon::render_steps::settle_display(&mut app);
         check_spline(&app.state().state.doc, 240.0);
         case.frame(&mut app, &format!("{layout:?}-result"));
-        assert!(!commands::get("sweep").unwrap().available(commands::Context { sketch: true, ..Default::default() }));
+        // An open sketch offers it too: Sweep closes the sketch and starts on it.
+        assert!(commands::get("sweep").unwrap().available(commands::Context { sketch: true, ..Default::default() }));
     }
 }
 
+/// A pinned Sweep stays on the command bar in a sketch and starts on it, as its ribbon tile does.
+/// A pinned tool that cannot start from a sketch is hidden there and comes back.
 #[test]
-fn pinned_sweep_hides_during_sketch_and_returns_in_edit_suite() {
+fn pinned_sweep_starts_on_the_open_sketch_in_edit_suite() {
     use egui_kittest::kittest::Queryable;
     use soliddraft_app::command_line::BarSettings;
     let case = ribbon::case("pinned-sweep-sketch");
-    let pins = BarSettings { tools: vec!["sweep".into(), "zoom_fit".into()], ..Default::default() };
+    let pins =
+        BarSettings { tools: vec!["sweep".into(), "edge_flange".into(), "zoom_fit".into()], ..Default::default() };
     soliddraft_app::settings::save_command_line(&pins).unwrap();
     {
         let layout = "edit_suite";
@@ -607,22 +616,39 @@ fn pinned_sweep_hides_during_sketch_and_returns_in_edit_suite() {
         app.run_steps(4);
         case.run(&mut app, |app| {
             app.get_by_label("Sweep on the command bar");
+            app.get_by_label("Edge flange on the command bar");
             ribbon::run_command(app, "edit_feature");
-            assert!(app.state().state.sketch.is_some());
+            let sketch = app.state().state.sketch.as_ref().expect("the sketch is open").feature;
             assert!(
-                app.query_all_by_label("Sweep on the command bar").next().is_none(),
-                "pinned Sweep must be hidden while a sketch is open in {layout:?}"
+                app.query_all_by_label("Edge flange on the command bar").next().is_none(),
+                "a tool that cannot start from a sketch is hidden while one is open in {layout:?}"
             );
             app.get_by_label("Fit on the command bar");
-            assert!(!soliddraft_app::commands::get("sweep").unwrap().is_enabled(&app.state().state));
+            assert!(soliddraft_app::commands::get("sweep").unwrap().is_enabled(&app.state().state));
             assert_eq!(app.state().state.command_line.settings.tools, pins.tools);
             assert_eq!(soliddraft_app::settings::command_line().tools, pins.tools);
             case.frame(app, &format!("{layout:?}-open-sketch"));
+
+            app.get_by_label("Sweep on the command bar").click();
+            app.run_steps(6);
+            assert!(app.state().state.sketch.is_none(), "Sweep closes the sketch");
+            assert!(
+                matches!(
+                    app.state().state.editor.as_ref().map(|e| &e.params),
+                    Some(soliddraft_app::state::EditorParams::Sweep(s)) if u64::from(s.sketch.0) == sketch
+                ),
+                "and starts on it"
+            );
+            app.key_press(egui::Key::Escape);
+            app.run_steps(6);
+            assert!(app.state().state.editor.is_none());
+            assert_eq!(app.state().state.sketch.as_ref().map(|s| s.feature), Some(sketch), "Escape opens it again");
 
             ribbon::run_command(app, "exit_sketch");
             assert!(app.state().state.sketch.is_none() && app.state().state.editor.is_none());
             assert_eq!(app.state().state.command_line.settings.tools, pins.tools);
             assert_eq!(soliddraft_app::settings::command_line().tools, pins.tools);
+            app.get_by_label("Edge flange on the command bar");
             app.get_by_label("Sweep on the command bar").click();
             app.run_steps(6);
             assert!(matches!(
@@ -640,7 +666,7 @@ fn pinned_sweep_hides_during_sketch_and_returns_in_edit_suite() {
 /// its end a quarter turn round the path turns the profile with it.
 #[test]
 fn sweep_page_twists_the_profile_and_follows_a_guide() {
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
     use soliddraft_kernel_api::BodyAccuracy;
     let case = ribbon::case("sweep-guide-twist");
     let mut doc = profile();
@@ -650,7 +676,7 @@ fn sweep_page_twists_the_profile_and_follows_a_guide() {
     ribbon::run_command(&mut app, "sweep");
     ribbon::type_field(&mut app, "Twist value", "90");
     ribbon::open_options(&mut app);
-    assert!(app.query_by_label("Add guide · Coming soon").is_none(), "a one-line path takes a guide");
+    assert!(!app.get_by_label("Add guide").accesskit_node().is_disabled(), "a one-line path takes a guide");
     app.get_by_label("Add guide").scroll_to_me();
     app.run_steps(24);
     app.get_by_label("Add guide").click();

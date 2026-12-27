@@ -207,7 +207,7 @@ pub fn solids_from_mesh(
         }
         paint(&mut doc, look, mesh, &solid.files, &mut notes)?;
         if !nameable(&doc) {
-            notes.push("A sketch, a hole or a fillet cannot use its faces yet.".into());
+            notes.push("A sketch, a hole or a fillet cannot use its faces.".into());
         }
         if look.textured {
             notes.push("Its images stay with the mesh; the part shows their average colour.".into());

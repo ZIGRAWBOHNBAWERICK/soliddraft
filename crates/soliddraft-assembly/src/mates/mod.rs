@@ -11,6 +11,7 @@
 //!   stays free.
 //! - [`reference`] finds faces, edges, vertices and planes and proves what they support
 //!   at a pinned revision.
+//! - `fit` says which mates two picks can take, for the solver and the window alike.
 //! - [`command`] runs every change as one candidate: preview, prove, solve, then commit.
 //! - [`bodies`] reads the mates of the root and of every sub-assembly in it, and the
 //!   part occurrences they move, by path.
@@ -30,7 +31,9 @@ pub use kinematics::{Kinematics, Motion, Relative, SlideCoupling, Stop, mate_axi
 mod mechanical;
 pub use mechanical::Mechanism;
 mod between;
+mod fit;
 mod motion;
+mod reach;
 mod reference;
 pub(crate) mod solver;
 mod sparse;
@@ -47,7 +50,10 @@ use crate::placement::Placement;
 
 pub use command::{MateEdit, PathOptions, PlaneMeasurement, ProofIdentity, SlotInput, WidthInput};
 pub use controller::{ControllerPosition, controller_values};
+pub use fit::{PairMate, PickKind, Reference, flips, mates_for, nearest_alignment};
 pub use motion::BoundedProof;
+pub use reach::Reach;
+pub(crate) use reach::{ReachAsk, Reached, Solids};
 pub use reference::{EndpointSelector, FaceSelector, GeneratorChoice, PlaneProof, SupportProof};
 pub use solver::{FreeMotion, SolverState, SolverStatus};
 
@@ -182,9 +188,12 @@ pub enum StoredSupport {
         /// A cylinder's or circle's radius.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         radius: Option<f64>,
-        /// For a face with a radius, whether its outward side looks away from the axis.
+        /// For a round face, whether its outward side looks away from the axis.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outward: Option<bool>,
+        /// The radius a cone gains per unit along its direction, which runs from its apex into it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slope: Option<f64>,
     },
     /// A sphere's centre or a vertex.
     Point {
@@ -591,6 +600,10 @@ pub enum Mate {
         alignment: Alignment,
         /// The distance. An expression that reads values is driven by them.
         distance: Expression,
+        /// The ends are the round edge or wall itself, not its centre line. Assemblies saved
+        /// before this was asked have it absent and keep their answer.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        picked: bool,
     },
     /// `a`'s plane and `b`'s are one plane. It fixes what a zero distance fixes, the
     /// normals' relation and one translation, and has no distance of its own; the faces
@@ -606,6 +619,10 @@ pub enum Mate {
         b: FaceEndpoint,
         /// How their outward normals relate.
         alignment: Alignment,
+        /// The ends are the round edge or wall itself, not its centre line. Assemblies saved
+        /// before this was asked have it absent and keep their answer.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        picked: bool,
     },
     /// `a`'s plane and `b`'s are parallel, their normals as `alignment` says. It fixes two
     /// turns and no translation.
@@ -805,6 +822,10 @@ pub enum Mate {
         min: Expression,
         /// The greatest distance.
         max: Expression,
+        /// The ends are the round edge or wall itself, not its centre line. Assemblies saved
+        /// before this was asked have it absent and keep their answer.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        picked: bool,
     },
     /// Two profiles, rectangles, regular polygons or circles, centred on each other with
     /// their planes `distance` apart. Polygons line their edges up; circles keep their spin
@@ -1350,6 +1371,8 @@ pub enum RefusalCode {
     Invalid,
     /// More components tied together than this solver takes.
     TooLarge,
+    /// Every part the mate is between is fixed, so none can move.
+    BothFixed,
 }
 
 impl RefusalCode {
@@ -1378,6 +1401,7 @@ impl RefusalCode {
             RefusalCode::InvalidValue => "invalid_value",
             RefusalCode::Invalid => "invalid",
             RefusalCode::TooLarge => "too_large",
+            RefusalCode::BothFixed => "both_fixed",
         }
     }
 }
@@ -1385,7 +1409,7 @@ impl RefusalCode {
 /// A refused mate command: what kind of refusal, what to tell the user, and what it
 /// involved. The accepted assembly is exactly as it was.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, thiserror::Error)]
-#[error("{}: {message}", code.as_str())]
+#[error("{message}")]
 pub struct MateRefusal {
     /// The kind of refusal.
     #[serde(rename = "refused")]
@@ -1403,7 +1427,7 @@ pub struct MateRefusal {
     pub free: Vec<FreeMotion>,
     /// How much of a change was done when its parts stopped, in percent.
     #[serde(skip)]
-    pub(crate) reached: Option<u8>,
+    pub reached: Option<u8>,
 }
 
 impl MateRefusal {

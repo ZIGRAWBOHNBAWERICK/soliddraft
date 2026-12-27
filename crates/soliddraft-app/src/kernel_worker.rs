@@ -332,8 +332,9 @@ fn sample_display_levels(model: &model::Document, curved_surfaces: Option<crate:
 fn built(doc: &model::Document, feature: model::FeatureId) -> Result<(), String> {
     match doc.status(feature) {
         Some(status) if status.is_ok() => Ok(()),
-        Some(status) => Err(format!("The kernel worker could not build the feature: {status:?}")),
-        None => Err("The kernel worker's part has no such feature".into()),
+        Some(model::FeatureStatus::Failed(why)) => Err(why.clone()),
+        Some(_) => Err("This feature could not be built, so check the features before it.".into()),
+        None => Err("This feature is no longer in the part.".into()),
     }
 }
 
@@ -996,7 +997,7 @@ mod tests {
         let (_, part) = demo().model().snapshot().encode().unwrap();
         let mut host = Host::new(crate::startup::kernel());
         let error = host.run(&part, &Job::MassProperties { feature: model::FeatureId(9999) }).unwrap_err();
-        assert!(error.contains("no such feature"), "{error}");
+        assert!(error.contains("no longer in the part"), "{error}");
         assert!(host.run(b"not a part", &Job::MassProperties { feature: model::FeatureId(1) }).is_err());
     }
 
@@ -1329,6 +1330,45 @@ mod tests {
         assert!(report.stopped && report.error.is_none(), "{report:?}");
         // The drag stops where the motion clashes: it is 400 a second.
         assert!((stopped.translation.z - 400.0 * (1.0 - clash.first)).abs() < 0.05, "{stopped:?} against {clash:?}");
+    }
+
+    /// The browser's route for what a mate buries: the worker moves it clear as a thread of the
+    /// desktop does, and has the assembly sent once for all the values typed.
+    #[test]
+    fn a_part_a_mate_buries_is_moved_clear_by_the_worker_as_on_the_desktop() {
+        use soliddraft_assembly::MateEdit;
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let moved = |host: bool| {
+            let (mut doc, ids) = crate::interference::motion::tests::driven_blocks();
+            doc.delete_mate("Right plane").unwrap();
+            if host {
+                let kernel = Arc::new(soliddraft_kernel_catallax::CatallaxKernel::new());
+                let beside = (Host::new(kernel), super::SentRig::default());
+                doc.set_motion_host(Arc::new(Beside(std::sync::Mutex::new(beside), sent.clone())));
+            }
+            doc.set_reach_beside(true);
+            let row = doc.table().find(&ids[1].into()).unwrap();
+            let found = ["1 mm", "1.5 mm"].map(|height| {
+                let sink = [("Height".to_owned(), MateEdit::Distance(height.into()))];
+                doc.preview(|doc| doc.edit_mates(&sink)).unwrap();
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(300);
+                while doc.reach_pending() {
+                    assert!(std::time::Instant::now() < until, "the answer never came");
+                    doc.poll_reach();
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                (doc.reach().clone(), doc.table().world(row))
+            });
+            doc.accept_preview().unwrap();
+            (found, doc.assembly().component(ids[1]).unwrap().placement)
+        };
+        let desktop = moved(false);
+        assert_eq!(moved(true), desktop);
+        let ([(reach, at), _], kept) = &desktop;
+        assert!(reach.cleared.len() == 1 && at.translation.x.abs() > 1.0, "{desktop:?}");
+        assert!(kept.translation.x.abs() > 1.0, "{desktop:?}");
+        let sent = sent.lock().unwrap();
+        assert!(sent.len() == 2 && sent[0] > 0 && sent[1] == 0, "{sent:?}");
     }
 
     /// What the user reads when the worker fails reaches the screen as written, and a part

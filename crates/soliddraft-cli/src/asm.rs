@@ -595,7 +595,7 @@ fn move_to(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> Result<(), 
             let mut moves = Vec::new();
             for p in &paths {
                 let row = doc.table().find(p).ok_or(format!("no occurrence at {p}"))?;
-                let r = rot.unwrap_or(doc.table().local(row).rotation);
+                let r = rot.unwrap_or(doc.placed_local(row).rotation);
                 moves.push((p.clone(), Placement::new(r, to)));
             }
             doc.move_to(&moves).map_err(|e| e.to_string())
@@ -671,7 +671,7 @@ fn quality_info(file: &Path, a: &Args) -> Result<bool, String> {
         });
         println!("{out}");
     } else {
-        println!("{}", doc.assembly().name);
+        println!("{}", doc.name());
         let every = if s.viewport == Quality::Auto { "each part's own".to_owned() } else { s.viewport.describe() };
         println!("  every part  {every}");
         for o in &s.overrides {
@@ -881,7 +881,7 @@ fn tree(file: &Path, a: &Args) -> Result<bool, String> {
             .collect();
         println!("{}", json!(list));
     } else {
-        println!("{}", doc.assembly().name);
+        println!("{}", doc.name());
         for ((r, d), configuration) in rows.into_iter().zip(shown) {
             let f = t.flags(r);
             let mut marks = configuration.map(|name| format!(" <{name}>")).unwrap_or_default();

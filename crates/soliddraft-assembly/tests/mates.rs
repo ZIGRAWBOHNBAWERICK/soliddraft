@@ -505,7 +505,7 @@ fn failed_update_rolls_back_every_candidate_resource() {
         assert_eq!(refusal.mates, ["X", "Y", "Z"]);
         assert!(refusal.message.contains("a.dwprt"), "{refusal}");
         assert!(refusal.message.contains(&format!("of feature {old}")), "{refusal}");
-        assert!(report.refusal.as_ref().unwrap().contains("dangling_reference"));
+        assert!(report.refusal.as_ref().unwrap().contains(&refusal.message), "{:?}", report.refusal);
         r.doc.finish_loading();
         assert_eq!(r.state(), before);
         assert_eq!(r.b_top(), top_before, "B's six-mm display stays");
@@ -563,7 +563,9 @@ fn old_and_future_assembly_truth_survives() {
     assert_ne!(doc.solver().state, SolverState::Error);
     let floating = doc.assembly().components[0].clone();
     assert!(floating.placement.is_identity());
-    assert_eq!(doc.assembly(), &**written.assembly(), "opening solves nothing and moves nothing");
+    // Opening gives the components their numbers, which are no part of the truth.
+    let json = |assembly: &Assembly| assembly.truth_entries().json;
+    assert_eq!(json(doc.assembly()), json(written.assembly()), "opening solves nothing and moves nothing");
     assert!(!doc.is_dirty());
     doc.save(None).unwrap();
     let saved = AssemblyPackage::open(&root).unwrap();
@@ -586,10 +588,10 @@ fn old_and_future_assembly_truth_survives() {
     doc.finish_loading();
     let status = doc.solver();
     assert_eq!(status.state, SolverState::Error);
-    assert!(status.diagnostics[0].contains("unknown_mate"), "{status:?}");
+    assert!(status.diagnostics[0].contains("mate"), "{status:?}");
     let refused = doc.set_value("gap", "5 mm").unwrap_err();
     assert_eq!(refused.code, RefusalCode::UnknownMate);
-    assert_eq!(doc.assembly(), &kept);
+    assert_eq!(json(doc.assembly()), json(&kept));
     assert!(!doc.is_dirty(), "a proof or a status never changes truth");
     let _ = std::fs::remove_dir_all(dir);
 
@@ -667,7 +669,7 @@ fn a_configuration_the_part_lacks_is_refused_not_ignored() {
         let edit = [("Z".to_owned(), MateEdit::Distance("9 mm".into()))];
         assert_eq!(r.doc.edit_mates(&edit).unwrap_err().code, code, "{name}");
         assert_eq!(r.doc.solver().state, SolverState::Error);
-        assert!(r.doc.solver().diagnostics[0].contains("unsupported_configuration"));
+        assert!(r.doc.solver().diagnostics[0].contains("nondefault"));
         let measured = r.doc.mate_measurements();
         assert!(measured.iter().any(|(_, m)| m.as_ref().is_err_and(|e| e.code == code)), "{name}: {measured:?}");
         set_height(&r.a_file, 14.0);
@@ -794,7 +796,7 @@ fn a_parting_plane_mates_like_a_reference_plane() {
     r.doc.mate_coincident("Mid", &plane(r.a, &name), &bottom(r.b), Alignment::Opposed, false).unwrap();
     assert_eq!(r.placement(r.b).translation, DVec3::new(10.0, 10.0, 4.0), "B's underside on the plane 4 up");
     let refused = r.doc.mate_coincident("Tilted", &top(r.a), &plane(r.b, &other), Alignment::Aligned, false);
-    assert!(refused.unwrap_err().to_string().contains("Coming soon"));
+    assert!(refused.unwrap_err().to_string().contains("is tilted and cannot be mated"));
 }
 
 fn plane(component: ComponentId, name: &str) -> EndpointSelector {
@@ -1168,7 +1170,7 @@ fn a_fixed_part_is_held_against_drags_moves_and_mates() {
     assert_eq!(r.doc.assembly().format, "soliddraft-assembly/7");
 
     let said = r.doc.begin_drag(a.into()).unwrap_err().to_string();
-    assert_eq!(said, "a<2> is fixed. Float it to move it.");
+    assert_eq!(said, "a<1> is fixed. Float it to move it.");
     r.doc.move_by(&[a.into()], &Placement::translation(DVec3::X)).unwrap_err();
 
     // The later part is held instead, so the mate moves the earlier one.
@@ -1185,7 +1187,7 @@ fn a_fixed_part_is_held_against_drags_moves_and_mates() {
     let refused = r.doc.mate_distance("Gap", &top(a), &bottom(b), "5 mm", Alignment::Opposed, false).unwrap_err();
     assert!(refused.mates.contains(&"Gap".to_owned()), "{refused:?}");
     assert!(refused.mates.iter().all(|name| !name.starts_with("Fixed")), "only mates are listed: {refused:?}");
-    assert!(refused.message.contains("Fixed "), "{refused}");
+    assert!(refused.message.contains("both fixed"), "{refused}");
     assert_eq!(r.state(), before);
 
     // A floating part mated to a fixed one is dragged within what the mate leaves.

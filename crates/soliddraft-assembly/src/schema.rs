@@ -84,8 +84,11 @@ pub const SIMULATION_FORMAT: &str = "soliddraft-assembly/10";
 /// Assembly truth with a timeline, which earlier versions do not know. It holds anything the
 /// versions before it hold. A Mate Controller alone needs no more than it did before.
 pub const TIMELINE_FORMAT: &str = "soliddraft-assembly/11";
+/// Assembly truth with a display state that draws hidden edges, which earlier versions do not
+/// know. It holds anything the versions before it hold.
+pub const HIDDEN_EDGES_FORMAT: &str = "soliddraft-assembly/12";
 /// The newest assembly major version this reader accepts.
-pub const NEWEST_FORMAT: u32 = 11;
+pub const NEWEST_FORMAT: u32 = 12;
 /// The number below it kept for what this version does not have: references between its
 /// parts in the assembly's own truth. It does not read it.
 pub const RESERVED_FORMAT: u32 = 9;
@@ -179,6 +182,10 @@ pub struct Assembly {
     /// renumbered a row ([`crate::bom`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub item_numbers: Vec<ItemNumber>,
+    /// The highest number a copy of each part has had here, so no later one takes it
+    /// again. Kept beside the truth, as each component's number is.
+    #[serde(skip)]
+    pub numbers_used: BTreeMap<DocumentId, u32>,
     /// Mates that name a face or edge a replaced part does not have. They are kept and
     /// listed, and left out of every solve until the user fixes or deletes them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -311,7 +318,7 @@ pub struct Component {
     /// The component's id within the assembly.
     pub id: ComponentId,
     /// A name the user gave it. Without one the tree shows the source's name and the
-    /// id, like "Bracket<12>".
+    /// component's number among those of that name, like "Bracket<2>".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// What is placed.
@@ -334,13 +341,27 @@ pub struct Component {
     /// pattern's copies are as their seed. Off in every file written before files said so.
     #[serde(default, skip_serializing_if = "is_false")]
     pub fixed: bool,
+    /// The number that tells this copy from the others of its part, given when it is made
+    /// and kept for life. Written beside the truth, in `numbers.json`, outside every hash.
+    #[serde(skip)]
+    pub number: Option<u32>,
 }
 
 impl Component {
     /// A visible, unsuppressed, unnamed component of a part. A sub-assembly's is made
     /// `rigid` too ([`Assembly::add_component`] sees to it).
     pub fn new(id: ComponentId, source: SourceId, placement: Placement) -> Component {
-        Component { id, name: None, source, placement, hidden: false, suppressed: false, rigid: false, fixed: false }
+        Component {
+            id,
+            name: None,
+            source,
+            placement,
+            hidden: false,
+            suppressed: false,
+            rigid: false,
+            fixed: false,
+            number: None,
+        }
     }
 }
 
@@ -725,6 +746,7 @@ impl Assembly {
             explode: Vec::new(),
             display_states: Vec::new(),
             item_numbers: Vec::new(),
+            numbers_used: BTreeMap::new(),
             unresolved_mates: Vec::new(),
             opposite_of: None,
             collision: Vec::new(),
@@ -748,7 +770,9 @@ impl Assembly {
     }
 
     pub(crate) fn written_format(&self) -> &'static str {
-        if !self.timeline.is_empty() && self.timeline.controller_only().is_none() {
+        if self.viewport_states.draws_hidden_edges() {
+            HIDDEN_EDGES_FORMAT
+        } else if !self.timeline.is_empty() && self.timeline.controller_only().is_none() {
             TIMELINE_FORMAT
         } else if !self.simulation.is_empty() {
             SIMULATION_FORMAT

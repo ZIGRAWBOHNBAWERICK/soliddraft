@@ -245,7 +245,7 @@ fn nonparallel_width_centres_real_sloping_faces_and_names_the_other_modes() {
         WidthInput::Percent { percent: 25.0, flipped: false },
     ] {
         let error = r.doc.mate_width("W", [&g0, &g1], [&t0, &t1], Alignment::Aligned, &mode, false).unwrap_err();
-        assert!(error.message.contains("Width between nonparallel faces supports Centered for now"), "{error}");
+        assert!(error.message.contains("so the tab can only be centred"), "{error}");
     }
     r.doc.mate_width("W", [&g0, &g1], [&t0, &t1], Alignment::Aligned, &WidthInput::Centered, false).unwrap();
     bounded(&mut r.doc, "W");
@@ -354,19 +354,22 @@ fn pre_b5_axis_aligned_assembly_keeps_exact_proofs_and_archive_bytes() {
 }
 
 /// A re-saved archive matches its fixture entry for entry and byte for byte, except that
-/// `manifest.json` names this build as its writer. Every other manifest byte stays exact,
-/// so a release version bump needs no regenerated fixture.
+/// `manifest.json` names this build as its writer and says the name the file was saved
+/// under, "rig", and that the components' numbers, given on opening, are written beside it.
+/// Everything else in the manifest stays, the hashes among them, so a release version bump
+/// needs no regenerated fixture.
 fn assert_same_archive_with_current_writer(saved: &[u8], fixture: &[u8]) {
     use std::io::{Cursor, Read};
+    const NUMBERS: &str = "numbers.json";
     let mut saved = zip::ZipArchive::new(Cursor::new(saved)).unwrap();
     let mut fixture = zip::ZipArchive::new(Cursor::new(fixture)).unwrap();
     assert_eq!(saved.comment(), fixture.comment());
-    assert_eq!(saved.len(), fixture.len());
+    assert_eq!(saved.len(), fixture.len() + 1);
+    assert!(saved.by_name(NUMBERS).is_ok());
     for index in 0..fixture.len() {
-        let mut ours = saved.by_index(index).unwrap();
         let mut theirs = fixture.by_index(index).unwrap();
         let name = theirs.name().unwrap().into_owned();
-        assert_eq!(ours.name().unwrap(), name);
+        let mut ours = saved.by_name(&name).unwrap();
         assert_eq!(ours.compression(), theirs.compression(), "{name}");
         assert_eq!(ours.last_modified(), theirs.last_modified(), "{name}");
         assert_eq!(ours.unix_mode(), theirs.unix_mode(), "{name}");
@@ -374,13 +377,12 @@ fn assert_same_archive_with_current_writer(saved: &[u8], fixture: &[u8]) {
         ours.read_to_end(&mut got).unwrap();
         theirs.read_to_end(&mut want).unwrap();
         if name == "manifest.json" {
-            let want = String::from_utf8(want).unwrap();
-            let manifest: serde_json::Value = serde_json::from_str(&want).unwrap();
-            let old = format!("\"writer\": {}", manifest["writer"]);
-            assert_eq!(want.matches(&old).count(), 1, "{want}");
-            let current = serde_json::Value::from(soliddraft_document::manifest::writer());
-            let want = want.replacen(&old, &format!("\"writer\": {current}"), 1);
-            assert_eq!(String::from_utf8(got).unwrap(), want);
+            let mut got: serde_json::Value = serde_json::from_slice(&got).unwrap();
+            let mut want: serde_json::Value = serde_json::from_slice(&want).unwrap();
+            got["sections"].as_array_mut().unwrap().retain(|section| section["name"] != NUMBERS);
+            want["writer"] = serde_json::Value::from(soliddraft_document::manifest::writer());
+            want["called"] = serde_json::json!({ "name": "rig" });
+            assert_eq!(got, want);
         } else {
             assert_eq!(ours.crc32(), theirs.crc32(), "{name}");
             assert_eq!(got, want, "{name}");

@@ -661,7 +661,11 @@ fn call(state: &mut AppState, name: &str, input: &Value) -> Result<Value, String
         }
         _ => doc.delete_mate(text(input, "mate")?).map(|()| json!({})),
     };
-    done.map_err(refused)
+    let mut done = done.map_err(refused)?;
+    if let Some(said) = crate::mates::words::reached(doc) {
+        done["note"] = json!(said);
+    }
+    Ok(done)
 }
 
 /// A face endpoint as `model_summary` shows it.
@@ -835,6 +839,10 @@ pub(crate) fn rows(s: &mut AssemblySession) -> (Value, Value, Value) {
             }
             if let Some(alignment) = m.alignment() {
                 row["alignment"] = json!(alignment);
+                // One answer either way round, as with a corner.
+                if !m.flips() {
+                    row["flips"] = json!(false);
+                }
             }
             match found {
                 Some(Ok(Some(measurement))) => {

@@ -536,3 +536,301 @@ fn a_shown_base_sketch_leaves_the_body_edges_under_it_pickable() {
         case.frame(app, "1-edge-under-the-sketch");
     });
 }
+
+/// Opens a sketch on the plate's top face and draws a circle on it, with the Circle tool still
+/// in hand and the view moved from where the sketch opened.
+fn open_sketch_with_a_circle(app: &mut App) -> u64 {
+    let top = app.state().state.doc.faces.iter().find(|f| f.centroid.z > 19.9).expect("the top face").id;
+    app.state_mut().state.push(AppAction::Select(Some(Selection::Face(top))));
+    settle(app);
+    app.state_mut().state.push(AppAction::StartSketch);
+    settle(app);
+    ribbon::run_command(app, "sketch_circle");
+    click_on_sketch(app, glam::Vec3::new(5.0, 0.0, 20.0));
+    click_on_sketch(app, glam::Vec3::new(13.0, 0.0, 20.0));
+    settle(app);
+    app.state_mut().state.viewport.camera.distance *= 0.8;
+    settle(app);
+    app.state().state.sketch.as_ref().expect("the sketch is open").feature
+}
+
+/// Extrude, Cut and Revolve on an open sketch close it and start on it in one click. Cancel
+/// opens the sketch again as it was, and OK builds the feature.
+#[test]
+fn a_feature_started_in_an_open_sketch_takes_it_and_cancel_brings_it_back() {
+    let mut case = Case::new("feature-sketch-order/from-open-sketch");
+    let mut app = launch(ribbon::plate(), STANDARD);
+    case.run(&mut app, |case, app| {
+        let before = volume(app);
+        let sketch = open_sketch_with_a_circle(app);
+        case.frame(app, "1-open-sketch");
+        let view = |app: &App| {
+            let camera = &app.state().state.viewport.camera;
+            (camera.distance, camera.heading(), camera.orthographic)
+        };
+        let (seen, drawn) = (view(app), app.state().state.sketch.as_ref().unwrap().sketch.clone());
+        let features = app.state().state.doc.features.len();
+        for id in ["extrude", "cut", "revolve"] {
+            let tile = ribbon::reveal_command(app, id);
+            assert!(tile.enabled && ribbon::palette_region(app).contains(tile.rect.center()), "{id} has a card");
+            ribbon::click_at(app, tile.rect.center());
+            app.run_steps(60);
+            assert!(!app.state().state.in_sketch(), "{id} closed the sketch");
+            let took = match params(app) {
+                Some(EditorParams::Extrude(p)) => id == "extrude" && p.sketch == Some(sketch),
+                Some(EditorParams::Cut(p)) => id == "cut" && p.sketch == sketch,
+                Some(EditorParams::Revolve(r)) => id == "revolve" && u64::from(r.sketch.0) == sketch,
+                _ => false,
+            };
+            assert!(took, "{id} opened on it: {:?}", params(app));
+            case.frame(app, &format!("2-{id}"));
+            // Another feature in place of this one still knows the sketch it came from.
+            if id == "cut" {
+                ribbon::run_command(app, "extrude");
+                settle(app);
+            }
+            click_bar(app, "Cancel");
+            let session = app.state().state.sketch.as_ref().unwrap_or_else(|| panic!("{id}: Cancel opens the sketch"));
+            assert_eq!((session.feature, session.tool), (sketch, soliddraft_app::state::Tool::Circle));
+            assert!(session.sketch == drawn, "{id}: the drawing is as it was");
+            assert_eq!(view(app), seen, "{id}: so is the view");
+            assert_eq!(app.state().state.doc.features.len(), features, "{id}: nothing was added");
+        }
+        case.frame(app, "3-sketch-is-back");
+
+        // The key does the same, and Escape in the form comes back too.
+        app.key_press(egui::Key::E);
+        settle(app);
+        assert!(matches!(params(app), Some(EditorParams::Extrude(p)) if p.sketch == Some(sketch)));
+        app.key_press(egui::Key::Escape);
+        settle(app);
+        assert!(app.state().state.in_sketch());
+
+        ribbon::run_command(app, "cut");
+        settle(app);
+        click_bar(app, "OK");
+        assert!(app.state().state.editor.is_none() && !app.state().state.in_sketch());
+        assert!(volume(app) < before - 1.0, "the cut went through: {before} -> {}", volume(app));
+
+        // The cut's own sketch, opened again, serves no second feature and says so.
+        app.state_mut().state.push(AppAction::EditSketch(sketch));
+        settle(app);
+        let extrude = soliddraft_app::commands::get("extrude").unwrap();
+        assert!(!extrude.is_enabled(&app.state().state));
+        app.key_press(egui::Key::E);
+        settle(app);
+        assert!(app.state().state.in_sketch(), "the sketch stays open");
+        let note = app.state().state.note.as_ref().map(|n| n.text.clone()).unwrap_or_default();
+        assert!(note.contains("already used"), "{note}");
+    });
+}
+
+/// An open sketch with nothing drawn stays open: there is nothing to build from yet.
+#[test]
+fn an_empty_open_sketch_does_not_start_a_feature() {
+    let mut case = Case::new("feature-sketch-order/empty-open-sketch");
+    let mut app = launch(ribbon::blank(), STANDARD);
+    case.run(&mut app, |_, app| {
+        ribbon::run_command(app, "sketch");
+        settle(app);
+        click_bar(app, "Top plane");
+        assert!(app.state().state.in_sketch());
+        app.key_press(egui::Key::E);
+        settle(app);
+        assert!(app.state().state.in_sketch() && app.state().state.editor.is_none());
+        assert_eq!(app.state().state.note.as_ref().map(|n| n.text.as_str()), Some("Draw a profile first"));
+    });
+}
+
+fn undo(app: &mut App) {
+    app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    settle(app);
+}
+
+/// How many curves the part's own copy of a sketch holds.
+fn drawn_in(app: &App, sketch: u64) -> usize {
+    let feature = app.state().state.doc.feature(sketch).expect("the sketch is in the tree");
+    feature.sketch().expect("it is a sketch").sketch.drawn().count()
+}
+
+/// Every way out of the form but OK opens the sketch again as it was: undo, Escape and Cancel,
+/// from the form it was left for and from one opened in its place.
+#[test]
+fn every_way_out_of_a_form_brings_the_open_sketch_back() {
+    let mut case = Case::new("feature-sketch-order/ways-out");
+    let mut app = launch(ribbon::plate(), STANDARD);
+    case.run(&mut app, |case, app| {
+        let sketch = open_sketch_with_a_circle(app);
+        let drawn = app.state().state.sketch.as_ref().unwrap().sketch.clone();
+        let (steps, features) = (app.state().state.doc.undo_depth(), app.state().state.doc.features.len());
+        for over in [None, Some("cut"), Some("fillet"), Some("shell"), Some("sketch")] {
+            for way in ["undo", "Escape", "Cancel"] {
+                let at = format!("{way} from {}", over.unwrap_or("extrude"));
+                app.key_press(egui::Key::E);
+                settle(app);
+                if let Some(id) = over {
+                    ribbon::run_command(app, id);
+                    settle(app);
+                }
+                assert!(app.state().state.editor.is_some() && !app.state().state.in_sketch(), "{at}: a form is open");
+                match way {
+                    "undo" => undo(app),
+                    "Escape" => {
+                        app.key_press(egui::Key::Escape);
+                        settle(app);
+                    }
+                    _ => click_bar(app, "Cancel"),
+                }
+                assert!(app.state().state.editor.is_none(), "{at}: the form is closed");
+                let session = app.state().state.sketch.as_ref().unwrap_or_else(|| panic!("{at}: the sketch is open"));
+                assert_eq!((session.feature, session.tool), (sketch, soliddraft_app::state::Tool::Circle), "{at}");
+                assert!(session.sketch == drawn, "{at}: the drawing is as it was");
+                assert_eq!(drawn_in(app, sketch), 1, "{at}: in the part too");
+                let doc = &app.state().state.doc;
+                assert_eq!((doc.undo_depth(), doc.features.len()), (steps, features), "{at}: no step was taken");
+            }
+        }
+        case.frame(app, "1-sketch-is-back");
+
+        // The next undo is the sketch's own, in the open sketch where it shows.
+        undo(app);
+        assert!(app.state().state.in_sketch());
+        assert_eq!(drawn_in(app, sketch), 0);
+        app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Y);
+        settle(app);
+        assert_eq!(drawn_in(app, sketch), 1);
+
+        // Redo from the form shows what it draws as well.
+        click_on_sketch(app, glam::Vec3::new(-12.0, 0.0, 20.0));
+        click_on_sketch(app, glam::Vec3::new(-8.0, 0.0, 20.0));
+        settle(app);
+        assert_eq!(drawn_in(app, sketch), 2);
+        undo(app);
+        app.key_press(egui::Key::E);
+        settle(app);
+        assert!(app.state().state.editor.is_some());
+        app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Y);
+        settle(app);
+        let session = app.state().state.sketch.as_ref().expect("redo opens the sketch it draws in");
+        assert_eq!((session.sketch.drawn().count(), drawn_in(app, sketch)), (2, 2));
+    });
+}
+
+/// A form opened after the sketch was closed by hand: undo closes the form, and the closed
+/// sketch keeps every curve.
+#[test]
+fn undo_in_a_form_leaves_a_closed_sketch_alone() {
+    let mut case = Case::new("feature-sketch-order/undo-closed-sketch");
+    let mut app = launch(ribbon::plate(), STANDARD);
+    case.run(&mut app, |_, app| {
+        let sketch = open_sketch_with_a_circle(app);
+        app.state_mut().state.push(AppAction::ExitSketch);
+        settle(app);
+        let steps = app.state().state.doc.undo_depth();
+        for id in ["extrude", "cut", "revolve"] {
+            app.state_mut().state.doc.selection = Some(Selection::Feature(sketch));
+            ribbon::run_command(app, id);
+            settle(app);
+            assert!(app.state().state.editor.is_some());
+            undo(app);
+            assert!(app.state().state.editor.is_none() && !app.state().state.in_sketch(), "{id}");
+            assert_eq!((drawn_in(app, sketch), app.state().state.doc.undo_depth()), (1, steps), "{id}");
+        }
+        undo(app);
+        assert_eq!(app.state().state.doc.undo_depth(), steps - 1, "with no form open undo takes the step before");
+    });
+}
+
+/// The sketch a feature's form is about to use.
+fn taken(params: &EditorParams) -> Option<u64> {
+    let id = match params {
+        EditorParams::Extrude(p) => return p.sketch,
+        EditorParams::Cut(p) => return Some(p.sketch),
+        EditorParams::Revolve(p) => p.sketch,
+        EditorParams::Sweep(p) => p.sketch,
+        EditorParams::Wrap(p) => p.sketch,
+        EditorParams::BaseFlange(p) => p.sketch,
+        EditorParams::Loft(p) => match p.profiles.as_slice() {
+            [soliddraft_model::LoftProfile::Sketch { feature }] => *feature,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(id.0.into())
+}
+
+/// A feature that an open sketch offers starts on that sketch, and one that cannot is not
+/// offered. Goes through every command of the app, so it holds for one added later too.
+#[test]
+fn every_feature_offered_in_an_open_sketch_starts_on_it() {
+    use soliddraft_app::commands::{self, Context};
+    let mut started = std::collections::BTreeSet::new();
+    let mut case = Case::new("feature-sketch-order/every-feature");
+    // Wrap needs a body to lie on, and a base flange a part without one.
+    for body in [true, false] {
+        let mut app = launch(if body { ribbon::plate() } else { ribbon::blank() }, STANDARD);
+        case.run(&mut app, |case, app| {
+            let sketch = if body {
+                open_sketch_with_a_circle(app)
+            } else {
+                ribbon::run_command(app, "sketch");
+                settle(app);
+                click_bar(app, "Top plane");
+                ribbon::run_command(app, "sketch_circle");
+                click_on_sketch(app, glam::Vec3::new(5.0, 0.0, 0.0));
+                click_on_sketch(app, glam::Vec3::new(13.0, 0.0, 0.0));
+                settle(app);
+                app.state().state.sketch.as_ref().expect("the sketch is open").feature
+            };
+            assert_eq!(drawn_in(app, sketch), 1);
+            for command in commands::all().iter().filter(|c| c.in_app()) {
+                let state = &app.state().state;
+                if !command.is_enabled(state) {
+                    continue;
+                }
+                match command.action_now(state) {
+                    Some(AppAction::Profile(_)) => {}
+                    Some(AppAction::Body(_) | AppAction::Hole(_) | AppAction::StandardPart) => {
+                        panic!("{} can start while a sketch is open, but does not start on it", command.id)
+                    }
+                    _ => continue,
+                }
+                let id = command.id;
+                assert!((command.shown)(state) && command.available(Context::of(state)), "{id} is offered");
+                ribbon::run_command(app, id);
+                settle(app);
+                assert!(!app.state().state.in_sketch(), "{id} closes the sketch");
+                let form = params(app).unwrap_or_else(|| panic!("{id} opens its form"));
+                assert_eq!(taken(&form), Some(sketch), "{id} starts on it: {form:?}");
+                app.key_press(egui::Key::Escape);
+                settle(app);
+                let session = app.state().state.sketch.as_ref().unwrap_or_else(|| panic!("{id}: the sketch is back"));
+                assert_eq!(session.feature, sketch);
+                started.insert(id);
+            }
+            case.frame(app, if body { "on-a-body" } else { "first-sketch" });
+        });
+    }
+    let all = ["base_flange", "cut", "extrude", "loft", "revolve", "sweep", "wrap"];
+    assert_eq!(started.into_iter().collect::<Vec<_>>(), all);
+}
+
+/// A feature of the body, typed or picked from the search while a sketch is open, says what to
+/// do and leaves the sketch alone.
+#[test]
+fn a_body_feature_asks_to_close_the_sketch_first() {
+    let mut case = Case::new("feature-sketch-order/body-feature");
+    let mut app = launch(ribbon::plate(), STANDARD);
+    case.run(&mut app, |_, app| {
+        let sketch = open_sketch_with_a_circle(app);
+        for id in ["fillet", "chamfer", "hole", "shell", "mirror", "reference_plane"] {
+            app.state_mut().state.note = None;
+            ribbon::run_command(app, id);
+            settle(app);
+            assert!(app.state().state.editor.is_none(), "{id} opens no form over the sketch");
+            assert_eq!(app.state().state.sketch.as_ref().map(|s| s.feature), Some(sketch));
+            let note = app.state().state.note.as_ref().map(|n| n.text.as_str());
+            assert_eq!(note, Some("Close the sketch first"), "{id}");
+        }
+    });
+}

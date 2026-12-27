@@ -2,7 +2,7 @@
 
 use super::{Report, ReportAction};
 use crate::assembly::AssemblyAction;
-use crate::commands::{Agents, CommandSpec, Size, Tab};
+use crate::commands::{Agents, CommandSpec, Rank, Tab};
 use crate::icons::Icon;
 use crate::state::AppAction;
 use serde_json::Value;
@@ -32,7 +32,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             Icon::Cad("mass"),
             "Calculate the mass properties of the whole assembly",
         )
-        .on(Tab::AssemblyInspect, "Check", Size::Large)
+        .on(Tab::AssemblyInspect, "Check", Rank::Core)
         .run(|_| toggle(Report::Mass))
         .lit(|s| s.assembly.report.open == Some(Report::Mass))
         .agents(
@@ -44,7 +44,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             Vec::new,
         ),
         row("assembly_bom", "Bill of materials", Icon::Tree, "List the assembly's parts and how many of each")
-            .on(Tab::Assembly, "File", Size::Small)
+            .on(Tab::Assembly, "File", Rank::Core)
             .run(|_| toggle(Report::Bom))
             .lit(|s| s.assembly.report.open == Some(Report::Bom))
             .agents(

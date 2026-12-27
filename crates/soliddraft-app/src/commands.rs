@@ -716,6 +716,9 @@ impl CommandSpec {
 
     /// What its hint says now, or why it is disabled.
     pub fn hint_now(&self, state: &AppState) -> Option<String> {
+        if self.outside_sketch && state.in_sketch() {
+            return Some("Close the sketch first".to_owned());
+        }
         (self.hint)(state)
     }
 
@@ -2032,6 +2035,7 @@ fn registry() -> Vec<CommandSpec> {
             .undo(Undo::Step),
         cmd("hole", "Hole", Icon::Cad("hole"), "Drill holes into a planar face, with a counterbore or countersink")
             .on(Solid, "Remove", Core)
+            .outside_sketch()
             .run(|_| AppAction::Hole(crate::app::HoleAction::Start))
             .when(|s| has_body(s) && field_open(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Hole(_))))
@@ -2045,6 +2049,7 @@ fn registry() -> Vec<CommandSpec> {
             .undo(Undo::Step),
         cmd("slot", "Slot", Icon::Cad("slot"), "Cut a slot, a recess or a channel along a straight run")
             .on(Solid, "Remove", Sometimes)
+            .outside_sketch()
             .run(|_| AppAction::Body(crate::app::BodyAction::StartSlot))
             .when(|s| has_body(s) && field_open(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Slot(_))))
@@ -2060,6 +2065,7 @@ fn registry() -> Vec<CommandSpec> {
         cmd("fillet", "Fillet", Icon::Cad("fillet"), "Round edges with a circular fillet of one radius")
             .on(Solid, "Modify", Core)
             .key(Scope::Edge, none, Key::F)
+            .outside_sketch()
             .run(|_| AppAction::Body(crate::app::BodyAction::StartFillet))
             .when(|s| has_body(s) && field_open(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Fillet(_))))
@@ -2069,6 +2075,7 @@ fn registry() -> Vec<CommandSpec> {
         cmd("chamfer", "Chamfer", Icon::Cad("chamfer"), "Bevel edges with a flat chamfer of one distance")
             .on(Solid, "Modify", Core)
             .key(Scope::Model, none, Key::C)
+            .outside_sketch()
             .run(|_| AppAction::Body(crate::app::BodyAction::StartChamfer))
             .when(|s| has_body(s) && field_open(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Chamfer(_))))
@@ -2077,8 +2084,9 @@ fn registry() -> Vec<CommandSpec> {
 .undo(Undo::Step),
         cmd("lattice", "Lattice", Icon::Cad("lattice"), "Make a terminal lattice")
             .on(Solid, "Modify", Rare)
+            .outside_sketch()
             .run(|_| AppAction::Body(crate::app::BodyAction::StartLattice))
-            .shown(field_source_supported)
+            .shown(|s| !s.in_sketch() && field_source_supported(s))
             .when(|s| has_body(s) && field_open(s) && field_source_supported(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Lattice(_))))
             .hint(|s| after_field(s).or_else(|| (!has_body(s)).then(|| "Lattice needs a body".into())))
@@ -2089,8 +2097,9 @@ fn registry() -> Vec<CommandSpec> {
             .undo(Undo::Step),
         cmd("gyroid", "Gyroid", Icon::Cad("lattice"), "Make a terminal network gyroid")
             .on(Solid, "Modify", Rare)
+            .outside_sketch()
             .run(|_| AppAction::Body(crate::app::BodyAction::StartGyroid))
-            .shown(field_source_supported)
+            .shown(|s| !s.in_sketch() && field_source_supported(s))
             .when(|s| has_body(s) && field_open(s) && field_source_supported(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Gyroid(_))))
             .hint(|s| after_field(s).or_else(|| (!has_body(s)).then(|| "Gyroid needs a body".into())))
@@ -2156,6 +2165,7 @@ fn registry() -> Vec<CommandSpec> {
             .agents(Agents::Verb, "Selected faces stay the same; everything after it rebuilds.", tools::edit_thicken_params).undo(Undo::Step),
         cmd("shell", "Shell", Icon::Cad("shell"), "Hollow the part, leaving walls of one thickness")
             .on(Solid, "Modify", Often)
+            .outside_sketch()
             .run(|_| AppAction::Body(crate::app::BodyAction::StartShell))
             .when(|s| has_body(s) && field_open(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Shell(_))))
@@ -2164,6 +2174,7 @@ fn registry() -> Vec<CommandSpec> {
             .undo(Undo::Step),
         cmd("draft", "Draft", Icon::Cad("draft"), "Taper faces by an angle about a neutral plane")
             .on(Solid, "Modify", Often)
+            .outside_sketch()
             .run(|_| AppAction::Body(crate::app::BodyAction::StartDraft))
             .when(|s| has_body(s) && field_open(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Draft(_))))
@@ -2289,6 +2300,7 @@ fn registry() -> Vec<CommandSpec> {
             .undo(Undo::Step),
         cmd("mirror", "Mirror", Icon::Cad("mirror"), "Mirror the part's body in a plane")
             .on(Solid, "Pattern", Core)
+            .outside_sketch()
             .run(|_| AppAction::Body(crate::app::BodyAction::StartMirror))
             .when(|s| has_body(s) && field_open(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Mirror(_))))
@@ -2298,6 +2310,7 @@ fn registry() -> Vec<CommandSpec> {
         // Reference geometry.
         cmd("reference_plane", "Plane", Icon::Cad("plane"), "Add a reference plane")
             .on(Solid, "Reference", Core)
+            .outside_sketch()
             .run(|_| AppAction::Body(crate::app::BodyAction::StartReferencePlane))
             .when(field_open)
             .lit(|s| editing(s, |p| matches!(p, EditorParams::ReferencePlane(_))))
@@ -3844,8 +3857,13 @@ mod tests {
             assert!(matches!(started, AppAction::Profile(_)), "{id} starts on a sketch");
             assert!(search_here(id, &history, sketch).iter().any(|m| m.command.id == id));
         }
-        // A feature that works on the body still waits for the sketch to close.
-        assert!(!get("split").unwrap().available(sketch));
+        // Every other tool of the Solid tab works on the body, so it waits for the sketch to close.
+        let body = |c: &&CommandSpec| {
+            on(c, RibbonTab::Solid) && !on(c, RibbonTab::Sketch) && c.workspace == Workspace::Part && c.in_app()
+        };
+        let offered: Vec<&str> = all().iter().filter(body).filter(|c| c.available(sketch)).map(|c| c.id).collect();
+        assert!(offered.is_empty(), "offered in a sketch, but they do not start on it: {offered:?}");
+        assert!(["fillet", "hole", "shell", "split"].iter().all(|id| body(&get(id).unwrap())));
     }
 
     #[test]

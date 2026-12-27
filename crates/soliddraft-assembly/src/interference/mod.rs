@@ -1114,6 +1114,14 @@ fn clear_by(a: &Solid, b: &Solid, clearance: Option<f64>) -> bool {
     geometry::apart(a, b, reach) && outside(a, b) && outside(b, a)
 }
 
+/// How deep two parts are into each other, in millimetres, where each has its solid in its own frame:
+/// nothing when they share no space beyond what their meshes leave open.
+pub(crate) fn sunk(a: (&Solid, &Placement), b: (&Solid, &Placement)) -> Option<f64> {
+    let at = sweep::Map::seen(a.1, b.1);
+    let point = depth::shared(a.0, b.0, at, depth::Level::Clash)?;
+    Some(depth::deepest(a.0, b.0, at, point, depth::Level::Clash).1.max(0.0))
+}
+
 /// A point two placed solids share where they are into each other ([`depth`]).
 fn shared(a: &Solid, b: &Solid) -> Option<DVec3> {
     if a.inside != Inside::Known || b.inside != Inside::Known {

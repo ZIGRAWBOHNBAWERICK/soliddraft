@@ -16,7 +16,6 @@ use crate::document::{AssemblyDocument, EditError, Edited, key_of};
 use crate::mates::bodies::{End, Gathered, Problem, Rule, Scope, Ties, same};
 use crate::mates::fit::{self, Form};
 use crate::mates::motion::{self, DistanceEntity, Groups, Heading, Mated, Relation, Went};
-use crate::mates::reach::Reach;
 use crate::mates::reference::{Shape, ShapeKind};
 use crate::mates::solver::{
     self, Along, Body, Constraint, FreeMotion, LocalAxis, LocalPlane, LocalPoint, LocalSlot, Mirrored, Slide,
@@ -659,9 +658,14 @@ impl AssemblyDocument {
         self.finish_loading();
         let mut candidate = self.assembly.clone();
         let out = edit(self, &mut candidate)?;
+        for mate in &mut candidate.mates {
+            if let MateEntry::Known(mate) = mate {
+                mate.store_what_it_reads();
+            }
+        }
         self.check_apart(&candidate)?;
         let accepted = self.assembly.clone();
-        self.reach = Default::default();
+        self.restart_reach();
         let solved = self.solve_change(&accepted, &candidate).map_err(|r| self.both_fixed(&candidate).unwrap_or(r))?;
         if strict && solved.status.remaining_dof > 0 {
             let free: Vec<String> = solved.status.free.iter().map(solver::describe).collect();
@@ -684,10 +688,7 @@ impl AssemblyDocument {
         let kept = crate::mates::bodies::locals(&Scope::new(&candidate, &self.table, &self.store), &solved.placements);
         crate::mates::bodies::keep(&mut candidate, kept);
         candidate.heading = solved.heading;
-        let mut reach = Reach::default();
-        if (&candidate.mates, &candidate.values) != (&accepted.mates, &accepted.values) {
-            (candidate, reach) = self.within_reach(candidate);
-        }
+        let (mut candidate, reach) = self.within_reach(candidate);
         self.refresh_mechanical(&mut candidate, None)?;
         let mut status = solved.status;
         if !status.bounded.is_empty() {
@@ -699,7 +700,7 @@ impl AssemblyDocument {
         } else if candidate != self.assembly && !self.publish(label, candidate)? {
             self.solver_status = Some(status);
         }
-        self.reach = reach;
+        self.add_reach(reach);
         Ok(out)
     }
 
@@ -834,6 +835,7 @@ impl AssemblyDocument {
             let support = self.stored_end(&source, &end.entity, end.support.as_ref())?;
             if let MateEntry::Known(m) = &mut self.assembly.mates[i] {
                 m.faces_mut()[j].support = support;
+                m.store_what_it_reads();
             }
         }
         Ok(())

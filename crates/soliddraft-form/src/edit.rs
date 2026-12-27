@@ -3,13 +3,16 @@
 //! **Mirrors.** An edit is applied to what is selected and to its images. A selected point
 //! whose image across a mirror is selected too can only make the part of the motion both
 //! can make: it stays on its side of that plane's distance, neither crossing nor, for a
-//! point on the plane, leaving it. The same rule drops the parts of a turn, a pivot and a
-//! typed position that the mirror would undo.
+//! point on the plane, leaving it. The same rule drops the parts of a pivot and a typed
+//! position that a mirror would undo, and of a turn, which a mirror reflects its own way:
+//! it keeps only the turn about its axis, and two mirrors together keep the turn about the
+//! third axis.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::cage::{Axis, Cage, Mirror, Point, Refusal, reflect};
 use crate::number::{Num, SCALE};
+use crate::offset::norm;
 
 /// Points, edges and faces of a cage, by id. An edge is its two points.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -102,7 +105,7 @@ impl Cage {
     /// The cage after an edit. This one stays as it was.
     pub fn apply(&self, edit: &Edit) -> Result<Cage, Refusal> {
         match edit {
-            Edit::Move { select, by } => self.transform(&self.selected(select)?, |point, locked| {
+            Edit::Move { select, by } => self.transform(&self.selected(select)?, |point, locked, _| {
                 let mut new = point;
                 for axis in (0..3).filter(|axis| locked & 1 << axis == 0) {
                     new[axis] = Num::from_units(point[axis].units() + by[axis].units())?;
@@ -116,7 +119,7 @@ impl Cage {
                     return Err(Refusal::edit("A scale cannot be negative."));
                 }
                 let middle = self.doubled_middle(&selected, *about);
-                self.transform(&selected, |point, locked| {
+                self.transform(&selected, |point, locked, _| {
                     let mut new = point;
                     for axis in (0..3).filter(|&axis| factors[axis] != Num::ONE) {
                         let pivot = if locked & 1 << axis == 0 { middle[axis] } else { 0 };
@@ -131,7 +134,7 @@ impl Cage {
             }
             Edit::Place { point, at } => {
                 let selected = self.selected(&Selection { points: vec![*point], ..Selection::default() })?;
-                self.transform(&selected, |_, locked| {
+                self.transform(&selected, |_, locked, _| {
                     Some(std::array::from_fn(|axis| if locked & 1 << axis == 0 { at[axis] } else { Num::ZERO }))
                 })
             }
@@ -182,11 +185,12 @@ impl Cage {
     }
 
     /// Moves the selected points and their mirror images. `motion` gets one point of each
-    /// set of images and the axes it must not move across, as bits.
+    /// set of images, the axes it must not move across and the axes it may turn about, as
+    /// bits.
     fn transform(
         &self,
         selected: &BTreeSet<usize>,
-        motion: impl Fn(Point, u8) -> Option<Point>,
+        motion: impl Fn(Point, u8, u8) -> Option<Point>,
     ) -> Result<Cage, Refusal> {
         let group = self.mirror_group();
         let mut cage = self.clone();
@@ -195,11 +199,11 @@ impl Cage {
             if done[point] {
                 continue;
             }
-            let locked = group
+            let (locked, turnable) = group
                 .iter()
                 .filter(|(_, image)| selected.contains(&(image[point] as usize)))
-                .fold(0, |locked, (flips, _)| locked | flips);
-            let new = motion(self.points[point], locked).ok_or_else(Refusal::out_of_range)?;
+                .fold((0, 7), |(locked, turnable), &(flips, _)| (locked | flips, turnable & turns_kept(flips)));
+            let new = motion(self.points[point], locked, turnable).ok_or_else(Refusal::out_of_range)?;
             for (flips, image) in &group {
                 let other = image[point] as usize;
                 cage.points[other] = reflect(*flips, new);
@@ -236,13 +240,14 @@ impl Cage {
         let angle = degrees.to_f64().to_radians();
         let turn = direction.map(|v| v / length * angle);
         let middle = self.doubled_middle(selected, about).map(|v| v as f64 / (2.0 * SCALE as f64));
-        self.transform(selected, |point, locked| {
+        self.transform(selected, |point, locked, turnable| {
             let (mut turn, mut middle) = (turn, middle);
-            // A mirror keeps only the turn about its own axis.
-            for across in (0..3).filter(|across| locked & 1 << across != 0) {
-                middle[across] = 0.0;
-                for other in (0..3).filter(|&other| other != across) {
-                    turn[other] = 0.0;
+            for (axis, (middle, turn)) in middle.iter_mut().zip(&mut turn).enumerate() {
+                if locked & 1 << axis != 0 {
+                    *middle = 0.0;
+                }
+                if turnable & 1 << axis == 0 {
+                    *turn = 0.0;
                 }
             }
             let angle = norm(turn);
@@ -297,17 +302,29 @@ impl Cage {
             }
             // A mirrored body stays about its mirror.
             let mirrored = self.mirrors.iter().any(|m| m.axis.index() == axis);
-            let middle = if mirrored { 0.0 } else { (low + high) / 2.0 };
+            // Bounds read off a surface carry noise in their last places. On the grid the
+            // middle of a body that is the same on both sides is zero again.
+            let middle = if mirrored {
+                0.0
+            } else {
+                Num::nearest((low + high) / 2.0).ok_or_else(Refusal::out_of_range)?.to_f64()
+            };
             let factor = wanted.to_f64() / (high - low);
             for point in &mut cage.points {
                 point[axis] =
                     Num::round(middle + (point[axis].to_f64() - middle) * factor).ok_or_else(Refusal::out_of_range)?;
             }
         }
+        if !cage.closed_edges().is_subset(&self.closed_edges()) {
+            return Err(Refusal::edit("That size is too small: points would fall together."));
+        }
         Cage::checked(cage)
     }
 }
 
-pub(crate) fn norm(v: [f64; 3]) -> f64 {
-    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+/// The axes a turn can still be about when it has to look the same through the mirror that
+/// negates the axes in `flips`. A turn's direction reflects as a move does, and once more
+/// for each odd number of mirrors.
+fn turns_kept(flips: u8) -> u8 {
+    if flips.count_ones() % 2 == 1 { flips } else { !flips & 7 }
 }

@@ -12,8 +12,11 @@ use crate::state::AppState;
 use egui::{Pos2, Rect};
 use soliddraft_document::DocKind;
 use soliddraft_drawing::measure::{CurveShape, endpoint, shape_of_curve};
-use soliddraft_drawing::{Accuracy, Attach, ViewId, display, project};
-use soliddraft_kernel_api::{EdgeId, Form, MeasuredEntity, MeasuredShape, Point2, Trust, Vec3, VertexId};
+use soliddraft_drawing::project::{self, ViewTransform};
+use soliddraft_drawing::{Accuracy, Attach, Drawing, View, ViewId, ViewKind, display};
+use soliddraft_kernel_api::{
+    EdgeId, EdgeInfo, Form, MeasuredEntity, MeasuredShape, Point2, Topology, Trust, Vec3, VertexId,
+};
 use std::sync::Arc;
 
 /// How closely a curve of a view is followed, in model millimetres.
@@ -33,13 +36,57 @@ fn drawn_at(s: &DrawingSession, view: ViewId, leg: u8, p: Vec3) -> Option<Point2
     Some(place.point(place.point_on_leg(leg, p)))
 }
 
+/// Whether a view, or one it is made from, has part of the model cut away.
+fn is_cut(drawing: &Drawing, view: ViewId) -> bool {
+    let up = |v: &&View| v.parent().and_then(|parent| drawing.view(parent));
+    std::iter::successors(drawing.view(view), up)
+        .take(17)
+        .any(|v| matches!(v.kind, ViewKind::Section { .. }) || v.half.is_some() || !v.broken_out.is_empty())
+}
+
+/// Of the edges a view draws over one another where it draws `edge`, the one in front: a
+/// block's upper rim hides its lower one from above, and it is the upper one that is seen.
+fn in_front(topology: &Topology, edge: EdgeId, place: &ViewTransform) -> Option<EdgeId> {
+    let near = |a: f64, b: f64| (a - b).abs() <= CORNER_MM;
+    let at = |p: Vec3| place.point(p);
+    // Where it is drawn: its ends, and the box around it as it looks from there.
+    let drawn = |e: &EdgeInfo| {
+        let ends: Vec<_> = e.vertices.iter().filter_map(|v| Some(at(topology.vertex(*v)?.position))).collect();
+        let (low, high) = (e.bbox.min, e.bbox.max);
+        let corners = (0..8).map(|i| {
+            let pick = |bit: u8, a: f64, b: f64| if i & bit == 0 { a } else { b };
+            at(Vec3::new(pick(1, low.x, high.x), pick(2, low.y, high.y), pick(4, low.z, high.z)))
+        });
+        let around = corners.fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, p| {
+            [b[0].min(p.u), b[1].min(p.v), b[2].max(p.u), b[3].max(p.v)]
+        });
+        (ends, around)
+    };
+    let own = topology.edge(edge)?;
+    let (ends, around) = drawn(own);
+    let same = |e: &&EdgeInfo| {
+        let (others, box_) = drawn(e);
+        e.curve == own.curve
+            && others.len() == ends.len()
+            && around.iter().zip(box_).all(|(a, b)| near(*a, b))
+            && ends.iter().all(|p| others.iter().any(|q| near(p.u, q.u) && near(p.v, q.v)))
+    };
+    let depth = |e: &EdgeInfo| place.frame.depth(e.bbox.center());
+    let front = topology.edges.iter().filter(same).max_by(|a, b| depth(a).total_cmp(&depth(b)))?;
+    Some(if depth(front) > depth(own) + CORNER_MM { front.id } else { edge })
+}
+
 /// The edge of the open part a line stands for, or the corner its picked end does.
 fn on_part(state: &AppState, view: ViewId, curve: usize, end: Option<Attach>) -> Option<Thing> {
     let (s, doc) = (state.drawing.session.as_ref()?, &state.doc);
-    let edge = Selection::Edge(s.edge_on_part(doc, view, curve)?);
+    let named = s.edge_on_part(doc, view, curve)?;
     let c = s.doc.drawing.view(view)?.geometry.curves.get(curve)?;
-    let (body, MeasuredEntity::Edge(id)) = thing::entity_of(doc, edge)? else { return None };
+    let (body, _) = thing::entity_of(doc, Selection::Edge(named))?;
     let topology = doc.kernel().topology(body).ok()?;
+    let place = s.doc.transforms.get(&view).copied().or(s.doc.drawing.view(view)?.geometry.transform);
+    let front = place.filter(|_| c.visible && !is_cut(&s.doc.drawing, view));
+    let id = front.and_then(|place| in_front(&topology, named, &place)).unwrap_or(named);
+    let edge = Selection::Edge(id);
     let corners: Vec<_> = topology.edge(id)?.vertices.iter().filter_map(|v| topology.vertex(*v)).collect();
     let circles = s.doc.circles.get(&view).map(Vec::as_slice).unwrap_or_default();
     let shape = shape_of_curve(c, circles);
@@ -52,8 +99,10 @@ fn on_part(state: &AppState, view: ViewId, curve: usize, end: Option<Attach>) ->
         let near = corners.iter().filter_map(|v| Some((near(v.position)?, *v)));
         near.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, v)| v)
     };
-    // Where the view cuts or hides the line on its way, its end is no corner of the part.
-    if let Some(corner) = end.filter(|end| matches!(end, Attach::Start | Attach::End)).and_then(corner_at) {
+    // Where the view cuts or hides the line on its way, its end is no corner of the part. Nor is
+    // the place a circle starts.
+    let end = end.filter(|end| matches!(end, Attach::Start | Attach::End) && corners.len() == 2);
+    if let Some(corner) = end.and_then(corner_at) {
         let kernel = doc.kernel().clone();
         return Thing::of(&kernel, body, MeasuredEntity::Vertex(corner.id), "Corner".into()).ok();
     }

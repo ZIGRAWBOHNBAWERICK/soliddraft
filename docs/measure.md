@@ -40,7 +40,7 @@ Parts are measured where they stand, at the revision the assembly shows. The fac
 
 ### On a drawing
 
-A line stands for an edge of the part, and the part is measured: its length, or the distance to another line of any view, is the part's own, however short the view draws it. The end of a line is the part's corner. Where the view hides or cuts the line on its way, the whole edge is measured, and the card says so.
+A line stands for an edge of the part, and the part is measured: its length, or the distance to another line of any view, is the part's own, however short the view draws it. The end of a line is the part's corner. Where edges lie over one another in a view, the one in front is meant: a block's upper rim, seen from above. Where the view hides or cuts the line on its way, the whole edge is measured, and the card says so.
 
 The part has to be open and as the view shows it. Otherwise, and for an outline that is no edge, a flat pattern or a drawing of an assembly, the view itself is measured. Every number then says so, as in "Length in this view", because what runs towards the reader is left out. There is no such number between two views, across a break, or for where a corner is: the card says what to do instead.
 

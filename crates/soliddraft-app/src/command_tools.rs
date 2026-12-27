@@ -2721,7 +2721,9 @@ impl Line {
                 sweep_turn(&mut s, line.guide.as_ref(), false, line.twist_deg)?;
                 run.apply(doc, Command::AddFeature(FeatureKind::Sweep(s)))?;
             }
-            Line::Form(line) => run.apply(doc, line.command()?)?,
+            Line::Form(line) => {
+                run.apply(doc, line.command()?)?;
+            }
             Line::EditForm(line) => {
                 let command = line.command(doc)?;
                 run.apply(doc, command)?;

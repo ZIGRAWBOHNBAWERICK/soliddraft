@@ -174,95 +174,97 @@ pub(crate) fn show_with_error_action<K: Copy + Eq + Hash + std::fmt::Debug>(
         state.reset();
         state.key = Some(form.key);
     }
-    crate::form_keys::form(ui);
     let available = ui.available_rect_before_wrap();
     let actions_width = if form.can_confirm { 154.0 } else { 76.0 };
     let plan = plan(form.fields, available.width() - TITLE_WIDTH - actions_width - 2.0 * GAP);
     let mut anchor = Rect::NOTHING;
     let mut open_details = false;
     let mut response = Response::default();
-    ui.horizontal_centered(|ui| {
-        ui.spacing_mut().item_spacing.x = GAP;
-        title(ui, form.icon, form.title);
-        for &index in &plan.bar {
-            let field = &form.fields[index];
-            if field.main {
-                open_details |= number_box(ui, &field.label, form.focus, |ui| render(ui, field.id));
-                continue;
-            }
-            let (rect, _) = ui.allocate_exact_size(vec2(field.width, FIELD_HEIGHT), Sense::hover());
-            ui.painter().rect_filled(rect, theme::RADIUS, theme::panel());
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .id_salt((form.key, field.id))
-                    .max_rect(rect.shrink2(vec2(8.0, 2.0)))
-                    .layout(egui::Layout::left_to_right(Align::Center)),
-                |ui| {
-                    ui.set_clip_rect(ui.clip_rect().intersect(rect));
-                    if !field.label.is_empty() {
-                        let caption_width = ui
-                            .painter()
-                            .layout_no_wrap(field.label.clone(), theme::font(text::LABEL), theme::muted())
-                            .size()
-                            .x
-                            .ceil()
-                            + 2.0;
-                        ui.allocate_ui_with_layout(
-                            vec2(caption_width, 24.0),
-                            egui::Layout::left_to_right(Align::Center),
-                            |ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(&field.label)
-                                            .font(theme::font(text::LABEL))
-                                            .color(theme::muted()),
+    crate::form_keys::form(ui, |ui, accept| {
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            title(ui, form.icon, form.title);
+            for &index in &plan.bar {
+                let field = &form.fields[index];
+                if field.main {
+                    open_details |= number_box(ui, &field.label, form.focus, |ui| render(ui, field.id));
+                    continue;
+                }
+                let (rect, _) = ui.allocate_exact_size(vec2(field.width, FIELD_HEIGHT), Sense::hover());
+                ui.painter().rect_filled(rect, theme::RADIUS, theme::panel());
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .id_salt((form.key, field.id))
+                        .max_rect(rect.shrink2(vec2(8.0, 2.0)))
+                        .layout(egui::Layout::left_to_right(Align::Center)),
+                    |ui| {
+                        ui.set_clip_rect(ui.clip_rect().intersect(rect));
+                        if !field.label.is_empty() {
+                            let caption_width = ui
+                                .painter()
+                                .layout_no_wrap(field.label.clone(), theme::font(text::LABEL), theme::muted())
+                                .size()
+                                .x
+                                .ceil()
+                                + 2.0;
+                            ui.allocate_ui_with_layout(
+                                vec2(caption_width, 24.0),
+                                egui::Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(&field.label)
+                                                .font(theme::font(text::LABEL))
+                                                .color(theme::muted()),
+                                        )
+                                        .truncate(),
                                     )
-                                    .truncate(),
-                                )
-                                .on_hover_text(&field.label);
-                            },
-                        );
+                                    .on_hover_text(&field.label);
+                                },
+                            );
+                        }
+                        open_details |= render(ui, field.id);
+                    },
+                );
+            }
+            if !plan.sheet.is_empty() {
+                let count: usize = plan.sheet.iter().map(|&i| form.fields[i].count).sum();
+                let more = ui.add_sized(
+                    vec2(MORE_WIDTH, FIELD_HEIGHT),
+                    egui::Button::new(format!("More ({count})")).selected(state.expanded),
+                );
+                #[cfg(target_arch = "wasm32")]
+                crate::web::show_control(format!("{} more", form.title), more.rect);
+                anchor = more.rect;
+                if more.clicked() {
+                    state.expanded = !state.expanded;
+                }
+                more.on_hover_text("The rest of this form");
+            }
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), FIELD_HEIGHT),
+                egui::Layout::right_to_left(Align::Center),
+                |ui| {
+                    if form.can_confirm {
+                        let ok = ui
+                            .add_sized(
+                                vec2(70.0, FIELD_HEIGHT),
+                                egui::Button::new(egui::RichText::new("OK").color(theme::on_accent()))
+                                    .fill(theme::accent()),
+                            )
+                            .on_hover_text("OK (Enter)");
+                        #[cfg(target_arch = "wasm32")]
+                        crate::web::show_control("Form OK", ok.rect);
+                        response.confirm = ok.clicked();
                     }
-                    open_details |= render(ui, field.id);
+                    response.cancel = ui
+                        .add_sized(vec2(70.0, FIELD_HEIGHT), egui::Button::new("Cancel"))
+                        .on_hover_text("Cancel (Esc)")
+                        .clicked();
                 },
             );
-        }
-        if !plan.sheet.is_empty() {
-            let count: usize = plan.sheet.iter().map(|&i| form.fields[i].count).sum();
-            let more = ui.add_sized(
-                vec2(MORE_WIDTH, FIELD_HEIGHT),
-                egui::Button::new(format!("More ({count})")).selected(state.expanded),
-            );
-            #[cfg(target_arch = "wasm32")]
-            crate::web::show_control(format!("{} more", form.title), more.rect);
-            anchor = more.rect;
-            if more.clicked() {
-                state.expanded = !state.expanded;
-            }
-            more.on_hover_text("The rest of this form");
-        }
-        ui.allocate_ui_with_layout(
-            vec2(ui.available_width(), FIELD_HEIGHT),
-            egui::Layout::right_to_left(Align::Center),
-            |ui| {
-                if form.can_confirm {
-                    let ok = ui
-                        .add_sized(
-                            vec2(70.0, FIELD_HEIGHT),
-                            egui::Button::new(egui::RichText::new("OK").color(theme::on_accent()))
-                                .fill(theme::accent()),
-                        )
-                        .on_hover_text("OK (Enter)");
-                    #[cfg(target_arch = "wasm32")]
-                    crate::web::show_control("Form OK", ok.rect);
-                    response.confirm = ok.clicked();
-                }
-                response.cancel = ui
-                    .add_sized(vec2(70.0, FIELD_HEIGHT), egui::Button::new("Cancel"))
-                    .on_hover_text("Cancel (Esc)")
-                    .clicked();
-            },
-        );
+        });
+        response.confirm |= accept && form.can_confirm;
     });
     if response.cancel {
         state.reset();
@@ -292,53 +294,55 @@ pub(crate) fn show_with_error_action<K: Copy + Eq + Hash + std::fmt::Debug>(
                     .inner_margin(12)
                     .show(ui, |ui| {
                         ui.set_width(width - 24.0);
-                        crate::form_keys::form(ui);
-                        // The area keeps last frame's size, which would hold the sheet at
-                        // that height when a field (Draft's angle) appears: let it grow to
-                        // its content up to the room below the bar.
-                        let room = (screen.bottom() - available.bottom() - 32.0).max(80.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt(form.key.with("sheet_scroll"))
-                            .max_height(room)
-                            .min_scrolled_height(room)
-                            .show(ui, |ui| {
-                                if let Some(error) = form.error {
-                                    response.chose_error_action = show_error(ui, error, error_action);
-                                }
-                                ui.columns(columns, |uis| {
-                                    for (group_index, group) in groups.iter().enumerate() {
-                                        let ui = &mut uis[group_index % columns];
-                                        ui.add_space(4.0);
-                                        ui.label(egui::RichText::new(*group).font(theme::font_medium(text::LABEL)));
-                                        ui.add_space(6.0);
-                                        for &index in &plan.sheet {
-                                            let field = &form.fields[index];
-                                            if field.group != *group {
-                                                continue;
-                                            }
-                                            ui.push_id((form.key, field.id), |ui| {
-                                                if field.label.is_empty() {
-                                                    render(ui, field.id);
-                                                } else {
-                                                    ui.horizontal(|ui| {
-                                                        ui.allocate_ui_with_layout(
-                                                            vec2(96.0, 24.0),
-                                                            egui::Layout::left_to_right(Align::Center),
-                                                            |ui| {
-                                                                ui.add(egui::Label::new(&field.label).truncate())
-                                                                    .on_hover_text(&field.label);
-                                                            },
-                                                        );
-                                                        render(ui, field.id);
-                                                    });
-                                                }
-                                            });
-                                            ui.add_space(6.0);
-                                        }
-                                        ui.add_space(8.0);
+                        crate::form_keys::form(ui, |ui, accept| {
+                            // The area keeps last frame's size, which would hold the sheet at
+                            // that height when a field (Draft's angle) appears: let it grow to
+                            // its content up to the room below the bar.
+                            let room = (screen.bottom() - available.bottom() - 32.0).max(80.0);
+                            egui::ScrollArea::vertical()
+                                .id_salt(form.key.with("sheet_scroll"))
+                                .max_height(room)
+                                .min_scrolled_height(room)
+                                .show(ui, |ui| {
+                                    if let Some(error) = form.error {
+                                        response.chose_error_action = show_error(ui, error, error_action);
                                     }
+                                    ui.columns(columns, |uis| {
+                                        for (group_index, group) in groups.iter().enumerate() {
+                                            let ui = &mut uis[group_index % columns];
+                                            ui.add_space(4.0);
+                                            ui.label(egui::RichText::new(*group).font(theme::font_medium(text::LABEL)));
+                                            ui.add_space(6.0);
+                                            for &index in &plan.sheet {
+                                                let field = &form.fields[index];
+                                                if field.group != *group {
+                                                    continue;
+                                                }
+                                                ui.push_id((form.key, field.id), |ui| {
+                                                    if field.label.is_empty() {
+                                                        render(ui, field.id);
+                                                    } else {
+                                                        ui.horizontal(|ui| {
+                                                            ui.allocate_ui_with_layout(
+                                                                vec2(96.0, 24.0),
+                                                                egui::Layout::left_to_right(Align::Center),
+                                                                |ui| {
+                                                                    ui.add(egui::Label::new(&field.label).truncate())
+                                                                        .on_hover_text(&field.label);
+                                                                },
+                                                            );
+                                                            render(ui, field.id);
+                                                        });
+                                                    }
+                                                });
+                                                ui.add_space(6.0);
+                                            }
+                                            ui.add_space(8.0);
+                                        }
+                                    });
                                 });
-                            });
+                            response.confirm |= accept && form.can_confirm;
+                        });
                     });
             });
     } else if let Some(error) = form.error {

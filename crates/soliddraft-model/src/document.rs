@@ -77,6 +77,9 @@ pub struct BuiltSketch {
 /// the tree names them: "...; runs into Boss-Extrude1 · Side of arc 3".
 pub const RUNS_INTO: &str = "; runs into ";
 
+/// What a refusal ends with when the blends of two picked edges meet each other.
+pub const BLENDS_MEET: &str = "; blends meet";
+
 /// What a refused fillet's message adds before the two faces it is too large to fit
 /// between, named as the tree names them: "...; does not fit between Boss-Extrude1 ·
 /// Side of arc 3 and Cut-Extrude1 · Side of line 2".
@@ -1138,7 +1141,7 @@ impl Document {
         };
         made.map_err(|e| {
             let message = self.fillet_reaches(&e, body).unwrap_or_else(|| e.to_string());
-            self.with_what_blocks(message, &e, body, edges, b, chamfer)
+            self.with_what_blocks(message, body, edges, b, chamfer)
         })
     }
 

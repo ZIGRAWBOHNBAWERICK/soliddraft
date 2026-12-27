@@ -395,31 +395,36 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
             // By hand.
             theme::section_label(ui, "Pick the file by hand");
             ui.add_space(2.0);
-            ui.horizontal(|ui| {
-                let field = egui::TextEdit::singleline(&mut next.typed)
-                    .hint_text(stored.display().to_string())
-                    .desired_width(ui.available_width() - 190.0);
-                let r = ui.add(crate::look::outlined(field));
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Repair path"));
-                if ui.button("Browse…").on_hover_text("Choose the part file").clicked()
-                    && let Some(p) = crate::platform::open_path(
-                        "Choose the part",
-                        "SolidDraft part",
-                        soliddraft_document::DocKind::Part.read_extensions(),
-                    )
-                {
-                    next.typed = p.display().to_string();
-                }
-                let typed = next.typed.trim().to_owned();
-                if ui.add_enabled(!typed.is_empty(), egui::Button::new("Use this file")).clicked() {
-                    actions
-                        .push(DrawingAction::RepairModel { path: PathBuf::from(typed), replace: next.allow_different });
+            crate::form_keys::form(ui, |ui, accept| {
+                ui.horizontal(|ui| {
+                    let field = egui::TextEdit::singleline(&mut next.typed)
+                        .hint_text(stored.display().to_string())
+                        .desired_width(ui.available_width() - 190.0);
+                    let r = ui.add(crate::look::outlined(field));
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Repair path"));
+                    if ui.button("Browse…").on_hover_text("Choose the part file").clicked()
+                        && let Some(p) = crate::platform::open_path(
+                            "Choose the part",
+                            "SolidDraft part",
+                            soliddraft_document::DocKind::Part.read_extensions(),
+                        )
+                    {
+                        next.typed = p.display().to_string();
+                    }
+                    let typed = next.typed.trim().to_owned();
+                    let ready = !typed.is_empty();
+                    if ui.add_enabled(ready, egui::Button::new("Use this file")).clicked() || (accept && ready) {
+                        actions.push(DrawingAction::RepairModel {
+                            path: PathBuf::from(typed),
+                            replace: next.allow_different,
+                        });
+                    }
+                });
+                if !dialog.replace {
+                    crate::look::tick(ui, &mut next.allow_different, "Allow a different part to take the reference")
+                        .on_hover_text("A same-named file with another id is never taken by itself");
                 }
             });
-            if !dialog.replace {
-                crate::look::tick(ui, &mut next.allow_different, "Allow a different part to take the reference")
-                    .on_hover_text("A same-named file with another id is never taken by itself");
-            }
             if let Some(e) = &dialog.error {
                 ui.add_space(4.0);
                 crate::look::error(ui, e);

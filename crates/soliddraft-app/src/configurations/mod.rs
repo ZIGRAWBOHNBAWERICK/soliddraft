@@ -164,20 +164,22 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             }
         });
     }
-    ui.horizontal(|ui| {
-        let field = ui.add(crate::look::outlined(
-            egui::TextEdit::singleline(&mut d.name).hint_text("New configuration").desired_width(130.0),
-        ));
-        field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Configuration name"));
-        let add = ui.add_enabled(!d.name.trim().is_empty(), egui::Button::new("Add"));
-        #[cfg(target_arch = "wasm32")]
-        {
-            crate::web::show_control("Configuration name", field.rect);
-            crate::web::show_control("Add configuration", add.rect);
-        }
-        if add.clicked() {
-            actions.push(ConfigureAction::Add);
-        }
+    crate::form_keys::form(ui, |ui, accept| {
+        ui.horizontal(|ui| {
+            let field = ui.add(crate::look::outlined(
+                egui::TextEdit::singleline(&mut d.name).hint_text("New configuration").desired_width(130.0),
+            ));
+            field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Configuration name"));
+            let add = ui.add_enabled(!d.name.trim().is_empty(), egui::Button::new("Add"));
+            #[cfg(target_arch = "wasm32")]
+            {
+                crate::web::show_control("Configuration name", field.rect);
+                crate::web::show_control("Add configuration", add.rect);
+            }
+            if add.clicked() || (accept && !d.name.trim().is_empty()) {
+                actions.push(ConfigureAction::Add);
+            }
+        });
     });
     ui.label(
         egui::RichText::new(

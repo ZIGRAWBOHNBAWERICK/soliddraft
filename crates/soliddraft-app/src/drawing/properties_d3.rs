@@ -1134,31 +1134,34 @@ pub fn revisions_panel(ui: &mut egui::Ui, s: &mut DrawingSession, actions: &mut 
         value_row(ui, "Current", &current);
         section_gap(ui);
         theme::section_label(ui, "Add revision");
-        let row: &mut RevisionDraft = &mut s.draft.revision_row;
-        text_field(ui, "Revision", &mut row.revision, "B");
-        text_field(ui, "Description", &mut row.description, "What changed");
-        text_field(ui, "Date", &mut row.date, "2026-10-14");
-        text_field(ui, "Approved", &mut row.approved, "Initials");
-        ui.add_space(6.0);
-        let can = !row.revision.trim().is_empty() && !row.description.trim().is_empty();
-        if primary_button(ui, "Add revision row") && can {
-            let new = RevisionRow {
-                revision: row.revision.trim().to_owned(),
-                description: row.description.trim().to_owned(),
-                date: row.date.trim().to_owned(),
-                approved: row.approved.trim().to_owned(),
-                zone: String::new(),
-            };
-            actions.push(DrawingAction::Command(Command::AddRevision { sheet: si, row: new.clone() }));
-            *row = RevisionDraft { revision: next_letter(&new.revision), date: super::today(), ..Default::default() };
-        }
-        if !can {
-            hint(ui, "A row needs a revision and a description.");
-        }
-        hint(
-            ui,
-            "The drawing's revision becomes the row's; the ZONE column lists the zones of the revision symbols that carry it.",
-        );
+        crate::form_keys::form(ui, |ui, accept| {
+            let row: &mut RevisionDraft = &mut s.draft.revision_row;
+            text_field(ui, "Revision", &mut row.revision, "B");
+            text_field(ui, "Description", &mut row.description, "What changed");
+            text_field(ui, "Date", &mut row.date, "2026-10-14");
+            text_field(ui, "Approved", &mut row.approved, "Initials");
+            ui.add_space(6.0);
+            let can = !row.revision.trim().is_empty() && !row.description.trim().is_empty();
+            if (primary_button(ui, "Add revision row") || accept) && can {
+                let new = RevisionRow {
+                    revision: row.revision.trim().to_owned(),
+                    description: row.description.trim().to_owned(),
+                    date: row.date.trim().to_owned(),
+                    approved: row.approved.trim().to_owned(),
+                    zone: String::new(),
+                };
+                actions.push(DrawingAction::Command(Command::AddRevision { sheet: si, row: new.clone() }));
+                *row =
+                    RevisionDraft { revision: next_letter(&new.revision), date: super::today(), ..Default::default() };
+            }
+            if !can {
+                hint(ui, "A row needs a revision and a description.");
+            }
+            hint(
+                ui,
+                "The drawing's revision becomes the row's; the ZONE column lists the zones of the revision symbols that carry it.",
+            );
+        });
         section_gap(ui);
         ui.horizontal(|ui| {
             if ui

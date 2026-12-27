@@ -113,8 +113,12 @@ pub fn show_part(ui: &mut egui::Ui, state: &mut AppState) {
         }
         let id = ui.id().with("new_display_state");
         let mut name = ui.data_mut(|d| d.get_temp::<String>(id).unwrap_or_default());
-        ui.add(crate::look::outlined(egui::TextEdit::singleline(&mut name).hint_text("New display state name")));
-        if ui.add_enabled(!name.trim().is_empty(), egui::Button::new("Add display state")).clicked() && change.is_ok() {
+        let add = crate::form_keys::form(ui, |ui, accept| {
+            ui.add(crate::look::outlined(egui::TextEdit::singleline(&mut name).hint_text("New display state name")));
+            let ready = !name.trim().is_empty();
+            ui.add_enabled(ready, egui::Button::new("Add display state")).clicked() || (accept && ready)
+        });
+        if add && change.is_ok() {
             let scope = DisplayScope::Only(vec![current.clone()]);
             let mode = next.selected(current.as_ref()).map_or(state.viewport.display, |d| d.mode);
             let display = DisplayState::new(name.clone(), scope, mode);
@@ -151,8 +155,12 @@ pub(crate) fn show_assembly(ui: &mut egui::Ui, session: &mut crate::assembly::As
         }
         let id = ui.id().with("new_assembly_display_state");
         let mut name = ui.data_mut(|d| d.get_temp::<String>(id).unwrap_or_default());
-        ui.add(crate::look::outlined(egui::TextEdit::singleline(&mut name).hint_text("New display state name")));
-        if ui.add_enabled(!name.trim().is_empty(), egui::Button::new("Add display state")).clicked() && change.is_ok() {
+        let add = crate::form_keys::form(ui, |ui, accept| {
+            ui.add(crate::look::outlined(egui::TextEdit::singleline(&mut name).hint_text("New display state name")));
+            let ready = !name.trim().is_empty();
+            ui.add_enabled(ready, egui::Button::new("Add display state")).clicked() || (accept && ready)
+        });
+        if add && change.is_ok() {
             let mode = next.selected(None).map_or(session.viewport.display, |d| d.mode);
             let display = DisplayState::new(name.clone(), DisplayScope::All, mode);
             let created = display.id.clone();

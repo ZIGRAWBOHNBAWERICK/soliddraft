@@ -708,7 +708,13 @@ fn show_type_tab_fields(
             changed = true;
         }
         let htype = params.wizard.as_ref().map(|w| w.hole_type).unwrap_or_else(|| params.derived_wizard().hole_type);
-        if !htype.is_slot() && matches!(params.depth, HoleDepth::Blind { .. }) {
+        // Every end but Through all can stop in the part, where the point is drilled or, for an
+        // end that takes none, has to come off.
+        let through =
+            matches!(params.wizard.as_ref().map(|w| &w.end_condition), Some(HoleEndCondition::ThroughAll) | None)
+                && matches!(params.depth, HoleDepth::Through)
+                && params.unresolved_end.is_none();
+        if !htype.is_slot() && (!through || matches!(params.tip, HoleTip::Cone { .. })) {
             let mut cone = matches!(params.tip, HoleTip::Cone { .. });
             if crate::look::tick(ui, &mut cone, "Drill-point tip").changed() {
                 params.tip = if cone { HoleTip::Cone { angle_deg: 118.0 } } else { HoleTip::Flat };
@@ -1254,68 +1260,77 @@ fn show_positions_tab(
 
     // 3. Quick editable linear & circular point patterns (real sketch PatternDefinitions).
     section(ui, folds, "Point Patterns", false, |ui| {
-        ui.label(RichText::new("Linear pattern (from last point)").size(theme::text::SMALL).color(theme::muted()));
-        ui.horizontal(|ui| {
-            ui.label("X");
-            ui.add(crate::number_field::NumberField::new(&mut params.lin_pat.count_x).range(1..=50));
-            ui.label("×");
-            ui.add(crate::number_field::NumberField::new(&mut params.lin_pat.spacing_x).speed(1.0).suffix(" mm"));
-        });
-        ui.horizontal(|ui| {
-            ui.label("Y");
-            ui.add(crate::number_field::NumberField::new(&mut params.lin_pat.count_y).range(1..=50));
-            ui.label("×");
-            ui.add(crate::number_field::NumberField::new(&mut params.lin_pat.spacing_y).speed(1.0).suffix(" mm"));
-        });
-        let lin_btn = ui.button("Apply linear pattern");
-        lin_btn.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Apply linear hole pattern"));
-        if lin_btn.clicked() {
-            match params.apply_linear_point_pattern() {
-                Ok(()) => {
-                    changed = true;
-                    actions.push(AppAction::Hole(crate::app::HoleAction::SyncPositionSketch));
+        crate::form_keys::form(ui, |ui, accept| {
+            ui.label(RichText::new("Linear pattern (from last point)").size(theme::text::SMALL).color(theme::muted()));
+            ui.horizontal(|ui| {
+                ui.label("X");
+                ui.add(crate::number_field::NumberField::new(&mut params.lin_pat.count_x).range(1..=50));
+                ui.label("×");
+                ui.add(crate::number_field::NumberField::new(&mut params.lin_pat.spacing_x).speed(1.0).suffix(" mm"));
+            });
+            ui.horizontal(|ui| {
+                ui.label("Y");
+                ui.add(crate::number_field::NumberField::new(&mut params.lin_pat.count_y).range(1..=50));
+                ui.label("×");
+                ui.add(crate::number_field::NumberField::new(&mut params.lin_pat.spacing_y).speed(1.0).suffix(" mm"));
+            });
+            let lin_btn = ui.button("Apply linear pattern");
+            lin_btn
+                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Apply linear hole pattern"));
+            if lin_btn.clicked() || accept {
+                match params.apply_linear_point_pattern() {
+                    Ok(()) => {
+                        changed = true;
+                        actions.push(AppAction::Hole(crate::app::HoleAction::SyncPositionSketch));
+                    }
+                    Err(e) => *note = Some((e, NoteKind::Error)),
                 }
-                Err(e) => *note = Some((e, NoteKind::Error)),
             }
-        }
+        });
 
         ui.separator();
-        ui.label(RichText::new("Circular bolt circle").size(theme::text::SMALL).color(theme::muted()));
-        ui.horizontal(|ui| {
-            ui.label("Center U");
-            ui.add(crate::number_field::NumberField::new(&mut params.circ_pat.center_u).speed(1.0).suffix(" mm"));
-            ui.label("V");
-            ui.add(crate::number_field::NumberField::new(&mut params.circ_pat.center_v).speed(1.0).suffix(" mm"));
-        });
-        ui.horizontal(|ui| {
-            ui.label("R");
-            ui.add(
-                crate::number_field::NumberField::new(&mut params.circ_pat.radius)
-                    .speed(0.5)
-                    .range(0.5..=2000.0)
-                    .suffix(" mm"),
-            );
-            ui.label("N");
-            ui.add(crate::number_field::NumberField::new(&mut params.circ_pat.count).range(2..=100));
-        });
-        ui.horizontal(|ui| {
-            ui.label("Start");
-            let angle = &mut params.circ_pat.start_angle_deg;
-            let r = ui.add(crate::number_field::NumberField::new(angle).speed(1.0).range(-360.0..=360.0).suffix("°"));
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Bolt circle start angle"));
-        });
-        let circ_btn = ui.button("Apply circular pattern");
-        circ_btn
-            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Apply circular hole pattern"));
-        if circ_btn.clicked() {
-            match params.apply_circular_point_pattern() {
-                Ok(()) => {
-                    changed = true;
-                    actions.push(AppAction::Hole(crate::app::HoleAction::SyncPositionSketch));
+        crate::form_keys::form(ui, |ui, accept| {
+            ui.label(RichText::new("Circular bolt circle").size(theme::text::SMALL).color(theme::muted()));
+            ui.horizontal(|ui| {
+                ui.label("Center U");
+                ui.add(crate::number_field::NumberField::new(&mut params.circ_pat.center_u).speed(1.0).suffix(" mm"));
+                ui.label("V");
+                ui.add(crate::number_field::NumberField::new(&mut params.circ_pat.center_v).speed(1.0).suffix(" mm"));
+            });
+            ui.horizontal(|ui| {
+                ui.label("R");
+                ui.add(
+                    crate::number_field::NumberField::new(&mut params.circ_pat.radius)
+                        .speed(0.5)
+                        .range(0.5..=2000.0)
+                        .suffix(" mm"),
+                );
+                ui.label("N");
+                ui.add(crate::number_field::NumberField::new(&mut params.circ_pat.count).range(2..=100));
+            });
+            ui.horizontal(|ui| {
+                ui.label("Start");
+                let angle = &mut params.circ_pat.start_angle_deg;
+                let r =
+                    ui.add(crate::number_field::NumberField::new(angle).speed(1.0).range(-360.0..=360.0).suffix("°"));
+                r.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Bolt circle start angle")
+                });
+            });
+            let circ_btn = ui.button("Apply circular pattern");
+            circ_btn.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Apply circular hole pattern")
+            });
+            if circ_btn.clicked() || accept {
+                match params.apply_circular_point_pattern() {
+                    Ok(()) => {
+                        changed = true;
+                        actions.push(AppAction::Hole(crate::app::HoleAction::SyncPositionSketch));
+                    }
+                    Err(e) => *note = Some((e, NoteKind::Error)),
                 }
-                Err(e) => *note = Some((e, NoteKind::Error)),
             }
-        }
+        });
     });
 
     ui.add_space(6.0);

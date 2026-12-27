@@ -148,7 +148,7 @@ pub(crate) fn typed(ui: &mut Ui, id: Option<egui::Id>, unit: &str, value: &mut S
         }
         let shown = field.show(ui);
         let response = shown.response.response;
-        crate::form_keys::value(ui.ctx(), response.id, bar(ui).is_some());
+        crate::form_keys::value(&response, bar(ui).is_some());
         if focus {
             response.request_focus();
         }
@@ -414,7 +414,7 @@ fn keeping(ui: &mut Ui, add: impl FnOnce(&mut Ui, &Typed) -> Response) -> Respon
     };
     let response = add(ui, &typed);
     let in_bar = bar(ui).is_some();
-    crate::form_keys::value(ui.ctx(), response.id, in_bar);
+    crate::form_keys::value(&response, in_bar);
     if in_bar {
         crate::form_keys::digits(ui.ctx(), response.id);
     }

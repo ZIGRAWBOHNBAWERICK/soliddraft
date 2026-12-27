@@ -169,16 +169,21 @@ fn feature_number_box(ui: &mut egui::Ui, state: &mut AppState) {
         state.form_bar.at_rest();
         return;
     };
-    let kind = feature_forms::form_spec(&editor.params, &context).kind;
+    let spec = feature_forms::form_spec(&editor.params, &context);
+    let kind = spec.kind;
     // A pick that was refused gives the keyboard back too.
     let picked = (feature_forms::picked(&editor.params), editor.feedback.pick.is_some());
     let focus = state.form_bar.asks((kind, editor.target, key, picked)) | std::mem::take(&mut editor.focus_depth);
     let mut actions = Vec::new();
-    crate::form_keys::form(ui);
-    ui.push_id(("main value", kind), |ui| {
-        form_bar::number_box(ui, caption, focus, |ui| {
-            feature_forms::render(ui, key, editor, &context, &mut actions);
+    crate::form_keys::form(ui, |ui, accept| {
+        ui.push_id(("main value", kind), |ui| {
+            form_bar::number_box(ui, caption, focus, |ui| {
+                feature_forms::render(ui, key, editor, &context, &mut actions);
+            });
         });
+        if accept && spec.confirm {
+            actions.push(AppAction::Editor(crate::app::EditorAction::Commit));
+        }
     });
     for action in actions {
         state.push(action);
@@ -195,8 +200,14 @@ fn sketch_number_box(ui: &mut egui::Ui, state: &mut AppState) {
         state.form_bar.at_rest();
     } else if let Some((caption, name, field)) = crate::sketch_tools::main_value(session) {
         let focus = state.form_bar.asks(("sketch tool", caption, name));
-        let response = form_bar::number_box(ui, caption, focus, |ui| ui.add(field));
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, name));
+        let accept = crate::form_keys::form(ui, |ui, accept| {
+            let response = form_bar::number_box(ui, caption, focus, |ui| ui.add(field));
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, name));
+            accept
+        });
+        if accept {
+            crate::sketch_tools::apply_preview(session, &mut actions);
+        }
     } else {
         state.form_bar.at_rest();
     }

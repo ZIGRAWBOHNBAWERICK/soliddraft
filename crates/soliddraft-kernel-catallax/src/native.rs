@@ -91,6 +91,12 @@ impl Solid {
         Ok(FaceRef { face: Some(face_pattern), touching: vec![], near })
     }
 
+    /// Whether `face` of this body has an origin `pattern` names.
+    pub(super) fn face_has_origin(&self, face: FaceId, body: BodyId, pattern: &OriginPattern) -> bool {
+        self.cat_face(face, body)
+            .is_ok_and(|cat| self.app.names.faces[&cat].iter().any(|origin| pattern.matches(origin)))
+    }
+
     /// Names one edge of this body by the origins of the faces it separates, with a
     /// point on it when that pair of origins bounds several edges.
     pub(super) fn edge_ref(&self, edge: EdgeId, body: BodyId) -> KernelResult<EdgeRef> {

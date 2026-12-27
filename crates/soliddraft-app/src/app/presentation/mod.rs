@@ -22,16 +22,9 @@ impl SolidDraftApp {
         }
         // An open form takes Tab and Enter from its value and tick boxes. egui counts any
         // focused widget as typing, which would leave Enter to tick a box.
-        let free = !egui::Popup::is_any_open(ctx) && self.preferences.is_none() && self.state.palette.is_none();
+        let free = !egui::Popup::is_any_open(ctx) && self.state.palette.is_none();
         if free {
-            crate::form_keys::tab(ctx);
-            let open = self.state.editor.is_some() || self.state.drawing.new.is_some();
-            if open
-                && crate::form_keys::accepts(ctx)
-                && let Some(confirm) = commands::get("confirm")
-            {
-                self.state.run_command(confirm);
-            }
+            crate::form_keys::begin_frame(ctx);
         }
         // The open palette takes the plain keys, as a focused text field does.
         // A Parameters cell that had the keyboard keeps the Escape that ended its edit.
@@ -41,7 +34,7 @@ impl SolidDraftApp {
             || self.state.part_number.as_ref().is_some_and(|draft| draft.has_keyboard(ctx));
         // A number box opens with the keyboard. Until a number is typed in it, letters go on
         // choosing tools and views.
-        let letters = typing && free && crate::form_keys::untyped(ctx);
+        let letters = typing && free && self.preferences.is_none() && crate::form_keys::untyped(ctx);
         let letter = |key: Key, modifiers: egui::Modifiers| {
             letters
                 && key.name().len() == 1

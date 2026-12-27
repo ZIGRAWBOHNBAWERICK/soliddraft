@@ -868,6 +868,10 @@ impl Kernel for Counting {
         self.inner.face_drawing_loops(body, face)
     }
 
+    fn chamfer_first_face(&self, body: BodyId, edge: EdgeId) -> KernelResult<FaceId> {
+        self.inner.chamfer_first_face(body, edge)
+    }
+
     fn edge_curve(&self, body: BodyId, edge: EdgeId) -> KernelResult<drawing::Curve3> {
         self.inner.edge_curve(body, edge)
     }

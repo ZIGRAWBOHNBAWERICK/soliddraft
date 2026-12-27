@@ -68,7 +68,9 @@ fn number(app: &mut App, index: usize, text: &str) {
     assert!(app.ctx.egui_wants_keyboard_input(), "double click must focus the numeric editor");
     app.key_press_modifiers(Modifiers::COMMAND, Key::A);
     app.event(egui::Event::Text(text.into()));
-    app.key_press(Key::Enter);
+    app.run_steps(2);
+    // Enter would apply the tool: leave the field, as a click elsewhere does.
+    app.ctx.memory_mut(|m| m.focused().into_iter().for_each(|id| m.surrender_focus(id)));
     settle(app);
     ribbon::close_options(app);
 }
@@ -78,7 +80,9 @@ fn main_number(app: &mut App, name: &str, text: &str) {
     ribbon::double_click_at(app, app.get_by_label(name).rect().center());
     app.key_press_modifiers(Modifiers::COMMAND, Key::A);
     app.event(egui::Event::Text(text.into()));
-    app.key_press(Key::Enter);
+    app.run_steps(2);
+    // Enter would apply the tool: leave the field, as a click elsewhere does.
+    app.ctx.memory_mut(|m| m.focused().into_iter().for_each(|id| m.surrender_focus(id)));
     settle(app);
 }
 

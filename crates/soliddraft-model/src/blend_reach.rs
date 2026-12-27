@@ -1,101 +1,125 @@
-//! What a refused fillet or chamfer would run into, where the kernel names nothing.
+//! What a refused fillet or chamfer runs into, where the kernel says only that there is no room.
 //!
-//! A rolling ball of radius `r` touches each of an edge's faces along a line `r tan(φ/2)`
-//! from the edge, `φ` being the angle between the two faces' outward normals; a chamfer
-//! meets each face its setback from the edge. Any other boundary of a flat face within that
-//! distance, apart from the edges that meet this one at its ends, lies across that line.
+//! A blend meets each face of its edge along a line set back from the edge: by `r tan(φ/2)`
+//! for a rolling ball of radius `r`, `φ` being the angle between the outward normals of the
+//! two faces, and by that face's own distance for a chamfer. Another boundary of a flat face
+//! nearer than that lies across the line. The distance is measured from the edge's own line or
+//! circle, so what is named is a fact of the part. Where no boundary is that near, the
+//! kernel's words stand.
 
+use std::collections::HashMap;
+
+use soliddraft_kernel_api::drawing::Curve3;
 use soliddraft_kernel_api::{
-    BodyId, EdgeId, EdgeInfo, FaceInfo, FilletStyle, KernelError, SurfaceKind, Topology, Vec3,
+    Aabb, BodyId, EdgeId, EdgeInfo, FaceId, FaceInfo, FilletStyle, SurfaceKind, Topology, Vec3,
 };
 
-use crate::document::{Document, RUNS_INTO};
+use crate::document::{BLENDS_MEET, Document, RUNS_INTO};
 use crate::feature::BlendFeature;
 
-/// How finely, in millimetres, edges are followed to measure between them: finely enough
-/// that a limit rounded to a thousandth is the true one.
-const CHORD: f64 = 0.0001;
+/// The kernel's refusals of a blend for want of room.
+const NO_ROOM: [&str; 2] = ["fillet.unsupported-overflow", "chamfer.unsupported-overflow"];
 
-/// Refusals that say what they mean, and so take no other reason.
-const OWN_REASONS: [&str; 8] = [
-    "fillet.unsupported-end",
-    "fillet.setback-too",
-    "fillet.unsupported-corner",
-    "fillet.unsupported-topology",
-    "recipe.ambiguous-reference",
-    "numbers.operation-budget",
-    "radius limit ",
-    "distances stay below ",
-];
+/// How many points of a boundary are tried before closing in on the nearest.
+const TRIES: usize = 64;
+
+/// How far from its edge a blend meets a face, from the edge's parameter 0 to 1.
+#[derive(Clone, Copy)]
+struct Setback {
+    from: f64,
+    to: f64,
+}
+
+impl Setback {
+    fn at(self, t: f64) -> f64 {
+        self.from + (self.to - self.from) * t
+    }
+
+    fn most(self) -> f64 {
+        self.from.max(self.to)
+    }
+}
+
+/// What a blend reaches first as its sizes grow together.
+struct Reached {
+    /// The share of the asked sizes at which it gets there.
+    share: f64,
+    /// The faces beyond the boundaries reached there; none where another picked edge's blend
+    /// is what it meets.
+    faces: Vec<FaceId>,
+}
 
 impl Document {
     /// `message`, the refusal of the fillet or chamfer `b` of `edges` on `body`, with what
-    /// the blend would run into and the size it would have to stay under, where the faces
-    /// show one. Left as it is otherwise.
+    /// the blend runs into and, where one size says it, the size to stay under. Left as it is
+    /// when the kernel refused for another reason or the part's edges show no cause.
     pub(crate) fn with_what_blocks(
         &self,
         message: String,
-        error: &KernelError,
         body: BodyId,
         edges: &[EdgeId],
         b: &BlendFeature,
         chamfer: bool,
     ) -> String {
-        let own = OWN_REASONS.iter().any(|reason| message.contains(reason))
-            || message.contains(soliddraft_kernel_api::AFTER_APPROXIMATE_BODY);
-        if matches!(error, KernelError::FilletReaches { .. }) || own {
+        if !NO_ROOM.iter().any(|code| message.contains(code)) {
             return message;
         }
-        let size = match b.fillet_style {
-            _ if chamfer => b.size.max(b.other_distance.unwrap_or(0.0)),
-            FilletStyle::Circular => b.size,
-            FilletStyle::Variable { end_radius, .. } => b.size.max(end_radius),
-            _ => return message,
-        };
         let Ok(topology) = self.view_of(body) else { return message };
-        let Some((limit, faces)) = self.first_blocked(&topology, body, edges, chamfer) else { return message };
-        if limit >= size {
-            return message;
-        }
+        let Some(reached) = self.first_reached(&topology, body, edges, b, chamfer) else { return message };
         let mut names: Vec<String> = Vec::new();
-        for label in faces.iter().filter_map(|face| self.face_label(*face)) {
+        for label in reached.faces.iter().filter_map(|face| self.face_label(*face)) {
             if !names.contains(&label.text) {
                 names.push(label.text);
             }
         }
-        if names.is_empty() {
+        if names.is_empty() && !reached.faces.is_empty() {
             return message;
         }
-        let limit = (limit * 1000.0).round() / 1000.0;
-        format!("{message}; radius limit {limit} mm{RUNS_INTO}{}", names.join(" and "))
+        // Two sizes or a radius that varies have no one number to stay under.
+        let size = match b.fillet_style {
+            _ if chamfer => b.other_distance.is_none_or(|d| d == b.size).then_some(b.size),
+            FilletStyle::Circular => Some(b.size),
+            _ => None,
+        };
+        let limit = size.map_or_else(String::new, |size| {
+            format!("; radius limit {} mm", (reached.share * size * 1000.0).round() / 1000.0)
+        });
+        match names.is_empty() {
+            true => format!("{message}{limit}{BLENDS_MEET}"),
+            false => format!("{message}{limit}{RUNS_INTO}{}", names.join(" and ")),
+        }
     }
 
-    /// The smallest size at which a blend of `edges` reaches another boundary of one of its
-    /// flat faces, with the faces beyond the boundaries reached there.
-    fn first_blocked(
+    /// The boundary, or other picked blend, that the blend of `edges` reaches first, if it
+    /// reaches one at the asked sizes.
+    fn first_reached(
         &self,
         topology: &Topology,
         body: BodyId,
         edges: &[EdgeId],
+        b: &BlendFeature,
         chamfer: bool,
-    ) -> Option<(f64, Vec<soliddraft_kernel_api::FaceId>)> {
-        let edge = |id: EdgeId| topology.edges.iter().find(|e| e.id == id);
-        let run = |id: EdgeId| self.kernel().edge_curve(body, id).ok().map(|curve| curve.sample(CHORD));
-        // How far from the edge the blend meets its faces, for each millimetre of size.
-        let setback = |e: &EdgeInfo| -> Option<f64> {
-            if chamfer {
-                return Some(1.0);
-            }
-            let [a, b] = e.faces[..] else { return None };
-            let (a, b) = (topology.face(a)?.normal?, topology.face(b)?.normal?);
-            let angle = a.dot(b).clamp(-1.0, 1.0).acos();
-            Some((angle / 2.0).tan()).filter(|t| t.is_finite() && *t > 1e-6)
-        };
-        let mut found: Option<(f64, Vec<soliddraft_kernel_api::FaceId>)> = None;
-        for e in edges.iter().filter_map(|&id| edge(id)) {
-            let (Some(own), Some(line)) = (setback(e), run(e.id)) else { continue };
+    ) -> Option<Reached> {
+        let infos: HashMap<EdgeId, &EdgeInfo> = topology.edges.iter().map(|e| (e.id, e)).collect();
+        let mut curves: HashMap<EdgeId, Option<Curve3>> = HashMap::new();
+        let mut curve =
+            |id: EdgeId| curves.entry(id).or_insert_with(|| self.kernel().edge_curve(body, id).ok()).clone();
+        // The setbacks of the picked edges, by edge and face.
+        let mut setbacks: HashMap<(EdgeId, FaceId), Setback> = HashMap::new();
+        for e in edges.iter().filter_map(|id| infos.get(id).copied()) {
+            let Some(line) = curve(e.id) else { continue };
             for face in e.faces.iter().filter_map(|&f| topology.face(f)).filter(|f| f.surface == SurfaceKind::Plane) {
-                for other in face.edges.iter().filter_map(|&id| edge(id)) {
+                if let Some(setback) = self.setback(topology, body, (e, &line), face, b, chamfer) {
+                    setbacks.insert((e.id, face.id), setback);
+                }
+            }
+        }
+        let mut first: Option<Reached> = None;
+        for e in edges.iter().filter_map(|id| infos.get(id).copied()) {
+            let Some(line) = curve(e.id) else { continue };
+            for face in e.faces.iter().filter_map(|&f| topology.face(f)) {
+                let Some(&own) = setbacks.get(&(e.id, face.id)) else { continue };
+                for other in face.edges.iter().filter_map(|id| infos.get(id)) {
                     if other.id == e.id || other.vertices.iter().any(|v| e.vertices.contains(v)) {
                         continue;
                     }
@@ -103,23 +127,141 @@ impl Document {
                     if topology.face(beyond).is_some_and(|b| continues(face, b)) {
                         continue;
                     }
-                    // Another picked edge's blend comes to meet this one.
-                    let toward = if edges.contains(&other.id) { setback(other).unwrap_or(0.0) } else { 0.0 };
-                    let Some(there) = run(other.id) else { continue };
-                    let limit = between(&line, &there) / (own + toward);
-                    if limit <= 1e-6 {
+                    let toward = setbacks.get(&(other.id, face.id)).copied();
+                    let within = first.as_ref().map_or(1.0, |r| r.share) + 1e-6;
+                    if gap(&e.bbox, &other.bbox) > within * (own.most() + toward.map_or(0.0, Setback::most)) {
                         continue;
                     }
-                    match &mut found {
-                        Some((least, faces)) if (limit - *least).abs() <= 1e-6 => faces.push(beyond),
-                        Some((least, _)) if limit > *least => {}
-                        _ => found = Some((limit, vec![beyond])),
+                    let Some(boundary) = curve(other.id) else { continue };
+                    let share = share((&line, own), &boundary, toward);
+                    if share <= 1e-6 || share > 1.0 + 1e-9 {
+                        continue;
+                    }
+                    let faces = if toward.is_some() { Vec::new() } else { vec![beyond] };
+                    match &mut first {
+                        Some(r) if (share - r.share).abs() <= 1e-6 => r.faces.extend(faces),
+                        Some(r) if share > r.share => {}
+                        _ => first = Some(Reached { share, faces }),
                     }
                 }
             }
         }
-        found
+        first
     }
+
+    /// How the blend of the picked edge comes onto `face`. `None` where that is not known.
+    fn setback(
+        &self,
+        topology: &Topology,
+        body: BodyId,
+        (e, line): (&EdgeInfo, &Curve3),
+        face: &FaceInfo,
+        b: &BlendFeature,
+        chamfer: bool,
+    ) -> Option<Setback> {
+        let both = |size: f64| Some(Setback { from: size, to: size });
+        if chamfer {
+            return match b.other_distance.filter(|d| *d != b.size) {
+                Some(other) if self.kernel().chamfer_first_face(body, e.id).ok()? != face.id => both(other),
+                _ => both(b.size),
+            };
+        }
+        let [a, c] = e.faces[..] else { return None };
+        let (a, c) = (topology.face(a)?, topology.face(c)?);
+        let tan = match (a.normal, c.normal) {
+            (Some(a), Some(c)) => (a.dot(c).clamp(-1.0, 1.0).acos() / 2.0).tan(),
+            // A plane meets a cylinder in a circle only when square to its axis.
+            _ if [a.surface, c.surface].contains(&SurfaceKind::Cylinder)
+                && matches!(line, Curve3::Circle { .. } | Curve3::Arc { .. }) =>
+            {
+                1.0
+            }
+            _ => return None,
+        };
+        if !(tan.is_finite() && tan > 1e-6) {
+            return None;
+        }
+        match b.fillet_style {
+            FilletStyle::Circular => both(b.size * tan),
+            FilletStyle::Variable { end_radius, reverse } => {
+                // The first radius is at the end lower in X, then Y, then Z, or the higher
+                // one when reversed.
+                let (start, end) = (line.point_at(0.0), line.point_at(1.0));
+                let along = [end.x - start.x, end.y - start.y, end.z - start.z];
+                let starts_low = along.into_iter().find(|d| d.abs() > 1e-9)? > 0.0;
+                let (from, to) = if starts_low != reverse { (b.size, end_radius) } else { (end_radius, b.size) };
+                Some(Setback { from: from * tan, to: to * tan })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The share of the asked sizes at which the blend of an edge reaches `boundary`, whose own
+/// blend, when it is picked too, comes to meet it with the setback `toward`.
+fn share((edge, own): (&Curve3, Setback), boundary: &Curve3, toward: Option<Setback>) -> f64 {
+    let at = |s: f64| match foot(edge, boundary.point_at(s)) {
+        Some((t, distance)) => distance / (own.at(t) + toward.map_or(0.0, |w| w.at(s))),
+        None => f64::INFINITY,
+    };
+    let step = 1.0 / TRIES as f64;
+    let (mut least, best) = (0..=TRIES)
+        .map(|i| (at(i as f64 * step), i as f64 * step))
+        .fold((f64::INFINITY, 0.0), |a, b| if b.0 < a.0 { b } else { a });
+    if least.is_infinite() {
+        return least;
+    }
+    let (mut low, mut high) = ((best - step).max(0.0), (best + step).min(1.0));
+    for _ in 0..50 {
+        let (a, c) = (low + (high - low) / 3.0, high - (high - low) / 3.0);
+        let (at_a, at_c) = (at(a), at(c));
+        least = least.min(at_a).min(at_c);
+        // Past an end of the edge on both sides: the nearest is toward the best try.
+        if at_a < at_c || (at_a == at_c && best < c) {
+            high = c;
+        } else {
+            low = a;
+        }
+    }
+    least
+}
+
+/// The nearest point of `edge` to `p`, as the edge's parameter there and the distance. `None`
+/// past the edge's ends, where its blend does not go, and for a curve with no blend of its own.
+fn foot(edge: &Curve3, p: Vec3) -> Option<(f64, f64)> {
+    const END: f64 = 1e-9;
+    let from_circle = |out: Vec3, normal: Vec3, radius: f64| {
+        let height = out.dot(normal);
+        ((out - normal * height).length() - radius).hypot(height)
+    };
+    match *edge {
+        Curve3::Line { a, b } => {
+            let along = b - a;
+            let t = (p - a).dot(along) / along.dot(along);
+            (-END..=1.0 + END).contains(&t).then(|| (t.clamp(0.0, 1.0), p.distance(a + along * t)))
+        }
+        Curve3::Circle { center, normal, radius } => Some((0.0, from_circle(p - center, normal, radius))),
+        Curve3::Arc { center, normal, x_axis, radius, start_deg, end_deg } => {
+            let out = p - center;
+            let angle = out.dot(normal.cross(x_axis)).atan2(out.dot(x_axis)).to_degrees();
+            let turned = (angle - start_deg).rem_euclid(360.0);
+            let turned = if turned > 360.0 - 1e-7 { 0.0 } else { turned };
+            let t = turned / (end_deg - start_deg);
+            (t <= 1.0 + END).then(|| (t.min(1.0), from_circle(out, normal, radius)))
+        }
+        _ => None,
+    }
+}
+
+/// How far apart two boxes are.
+fn gap(a: &Aabb, b: &Aabb) -> f64 {
+    let along = |a: (f64, f64), b: (f64, f64)| (b.0 - a.1).max(a.0 - b.1).max(0.0);
+    Vec3::new(
+        along((a.min.x, a.max.x), (b.min.x, b.max.x)),
+        along((a.min.y, a.max.y), (b.min.y, b.max.y)),
+        along((a.min.z, a.max.z), (b.min.z, b.max.z)),
+    )
+    .length()
 }
 
 /// Whether `b` is the same plane as `a` going on, as a piece of a split face is.
@@ -128,20 +270,4 @@ fn continues(a: &FaceInfo, b: &FaceInfo) -> bool {
         (Some(n), Some(m)) => n.dot(m) > 1.0 - 1e-9 && (b.centroid - a.centroid).dot(n).abs() < 1e-6,
         _ => false,
     }
-}
-
-/// The distance between two runs of points that do not cross.
-fn between(a: &[Vec3], b: &[Vec3]) -> f64 {
-    let to_run = |p: Vec3, run: &[Vec3]| {
-        run.windows(2)
-            .map(|w| {
-                let along = w[1] - w[0];
-                let length = along.dot(along);
-                let t = if length > 0.0 { ((p - w[0]).dot(along) / length).clamp(0.0, 1.0) } else { 0.0 };
-                p.distance(w[0] + along * t)
-            })
-            .fold(f64::INFINITY, f64::min)
-    };
-    let one = a.iter().map(|&p| to_run(p, b)).fold(f64::INFINITY, f64::min);
-    b.iter().map(|&p| to_run(p, a)).fold(one, f64::min)
 }

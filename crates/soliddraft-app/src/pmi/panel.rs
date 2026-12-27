@@ -1448,164 +1448,167 @@ fn threads() -> Vec<String> {
 
 /// The form that adds an item, or changes the one it was filled from.
 fn form(ui: &mut egui::Ui, state: &mut AppState) {
-    let letters: Vec<String> = state.doc.model().pmi().datum_letters().into_iter().map(str::to_owned).collect();
-    let (doc, form) = (&mut state.doc, &mut state.pmi);
-    let before = form.kind;
-    caption(ui, "Kind", |ui| {
-        egui::ComboBox::from_id_salt("pmi_kind")
-            .width(ui.available_width())
-            .selected_text(form.kind.label())
-            .height(LIST_HEIGHT)
-            .show_ui(ui, |ui| {
-                for (index, kind) in Kind::ALL.into_iter().enumerate() {
-                    // Datums, sizes, geometric tolerances, then what a face carries.
-                    if matches!(index, 2 | 11 | 13) {
-                        ui.separator();
-                    }
-                    ui.selectable_value(&mut form.kind, kind, kind.label());
-                }
-            })
-            .response
-            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Kind"));
-    });
-    if form.kind != before {
-        (form.kind_chosen, form.slot, form.error) = (true, 0, None);
-    }
-    if form.kind == Kind::Hole {
-        let had = form.head_kind;
-        caption(ui, "Head", |ui| {
-            ui.selectable_value(&mut form.head_kind, None, "None");
-            ui.selectable_value(&mut form.head_kind, Some(HoleHeadKind::Counterbore), "Counterbore");
-            ui.selectable_value(&mut form.head_kind, Some(HoleHeadKind::Countersink), "Countersink");
-        });
-        if had.is_none() != form.head_kind.is_none() {
-            form.slot = 0;
-        }
-    }
-    if form.kind == Kind::PositionControl {
-        caption(ui, "Frame", |ui| {
-            ui.selectable_value(&mut form.frame_shape, FrameShape::Single, "Single");
-            ui.selectable_value(&mut form.frame_shape, FrameShape::Composite, "Composite");
-            ui.selectable_value(&mut form.frame_shape, FrameShape::Projected, "Projected");
-        });
-    }
-    pick_tables(ui, doc, form);
-    match form.kind {
-        Kind::Datum => datum_letter(ui, doc, form),
-        Kind::DatumTarget => datum_target(ui, doc, form),
-        Kind::PositionControl => {
-            form.upper.show(ui, &mut form.typing, &letters, false);
-            if form.frame_shape == FrameShape::Composite {
-                form.lower.show(ui, &mut form.typing, &letters, true);
-            }
-            if form.frame_shape == FrameShape::Projected {
-                typed(ui, "Height", "Projection height", &mut form.gdt_length, "mm");
-                direction(ui, &mut form.typing, "Outward", &mut form.gdt_direction);
-            }
-        }
-        Kind::Diameter | Kind::Radius | Kind::Hole | Kind::Distance | Kind::Slot | Kind::Width => {
-            let fitted = matches!(form.kind, Kind::Diameter | Kind::Hole);
-            let options: &[&str] = if fitted { &FITS } else { &DEVIATIONS };
-            pick_value(ui, &mut form.typing, "Tolerance", &mut form.tolerance, Some("General"), options);
-            if fitted {
-                let threads = threads();
-                let threads: Vec<&str> = threads.iter().map(String::as_str).collect();
-                pick_value(ui, &mut form.typing, "Thread", &mut form.thread, Some("None"), &threads);
-                caption(ui, "", |ui| crate::look::tick(ui, &mut form.through, "Through"));
-            }
-            if matches!(form.kind, Kind::Diameter | Kind::Radius) && form.picks.len() > 1 {
-                caption(ui, "", |ui| {
-                    crate::look::tick(ui, &mut form.pattern, "Pattern")
-                        .on_hover_text("One feature per face, such as 4\u{d7} \u{d8}4")
-                });
-            }
-            if form.kind == Kind::Hole && form.through {
-                form.drill_depth.clear();
-            }
-            crate::look::fold("More").id_salt("pmi_more").show(ui, |ui| {
-                if matches!(form.kind, Kind::Diameter | Kind::Radius | Kind::Distance) {
-                    typed(ui, "Design size", "Design size", &mut form.design, "mm, compared with the model");
-                }
-                if form.kind == Kind::Hole {
-                    if !form.through {
-                        typed(ui, "Drill depth", "Drill depth", &mut form.drill_depth, "mm, measured if empty");
-                    }
-                    typed(ui, "Thread depth", "Usable thread depth", &mut form.thread_depth, "mm, optional");
-                }
-                if matches!(form.kind, Kind::Slot | Kind::Width) {
-                    ui.label(egui::RichText::new("Nothing more to set").color(theme::muted()));
-                }
-            });
-        }
-        Kind::EdgeBreak => {
-            typed(ui, "Minimum", "Minimum setback", &mut form.min_mm, "mm");
-            typed(ui, "Maximum", "Maximum setback", &mut form.max_mm, "mm");
-        }
-        Kind::Chamfer | Kind::BasicAngle => {}
-        Kind::Tolerance => {
-            caption(ui, "Control", |ui| {
-                egui::ComboBox::from_id_salt("pmi_characteristic")
-                    .width(ui.available_width())
-                    .height(LIST_HEIGHT)
-                    .selected_text(form.characteristic.name())
-                    .show_ui(ui, |ui| {
-                        for characteristic in GdtCharacteristic::ALL {
-                            ui.selectable_value(&mut form.characteristic, characteristic, characteristic.name());
+    crate::form_keys::form(ui, |ui, accept| {
+        let letters: Vec<String> = state.doc.model().pmi().datum_letters().into_iter().map(str::to_owned).collect();
+        let (doc, form) = (&mut state.doc, &mut state.pmi);
+        let before = form.kind;
+        caption(ui, "Kind", |ui| {
+            egui::ComboBox::from_id_salt("pmi_kind")
+                .width(ui.available_width())
+                .selected_text(form.kind.label())
+                .height(LIST_HEIGHT)
+                .show_ui(ui, |ui| {
+                    for (index, kind) in Kind::ALL.into_iter().enumerate() {
+                        // Datums, sizes, geometric tolerances, then what a face carries.
+                        if matches!(index, 2 | 11 | 13) {
+                            ui.separator();
                         }
-                    })
-                    .response
-                    .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Characteristic"));
+                        ui.selectable_value(&mut form.kind, kind, kind.label());
+                    }
+                })
+                .response
+                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Kind"));
+        });
+        if form.kind != before {
+            (form.kind_chosen, form.slot, form.error) = (true, 0, None);
+        }
+        if form.kind == Kind::Hole {
+            let had = form.head_kind;
+            caption(ui, "Head", |ui| {
+                ui.selectable_value(&mut form.head_kind, None, "None");
+                ui.selectable_value(&mut form.head_kind, Some(HoleHeadKind::Counterbore), "Counterbore");
+                ui.selectable_value(&mut form.head_kind, Some(HoleHeadKind::Countersink), "Countersink");
             });
-            pick_value(ui, &mut form.typing, "Value", &mut form.value, None, &ZONES);
-            caption(ui, "", |ui| crate::look::tick(ui, &mut form.diameter, "\u{d8} zone"));
-            caption(ui, "Condition", |ui| material(ui, &mut form.material));
-            caption(ui, "Datums", |ui| datum_chips(ui, "Reference ", &letters, &mut form.datums));
-            if form.picks.len() > 1 {
-                caption(ui, "", |ui| {
-                    crate::look::tick(ui, &mut form.pattern, "Pattern")
-                        .on_hover_text("One feature per face, such as 4 holes")
+            if had.is_none() != form.head_kind.is_none() {
+                form.slot = 0;
+            }
+        }
+        if form.kind == Kind::PositionControl {
+            caption(ui, "Frame", |ui| {
+                ui.selectable_value(&mut form.frame_shape, FrameShape::Single, "Single");
+                ui.selectable_value(&mut form.frame_shape, FrameShape::Composite, "Composite");
+                ui.selectable_value(&mut form.frame_shape, FrameShape::Projected, "Projected");
+            });
+        }
+        pick_tables(ui, doc, form);
+        match form.kind {
+            Kind::Datum => datum_letter(ui, doc, form),
+            Kind::DatumTarget => datum_target(ui, doc, form),
+            Kind::PositionControl => {
+                form.upper.show(ui, &mut form.typing, &letters, false);
+                if form.frame_shape == FrameShape::Composite {
+                    form.lower.show(ui, &mut form.typing, &letters, true);
+                }
+                if form.frame_shape == FrameShape::Projected {
+                    typed(ui, "Height", "Projection height", &mut form.gdt_length, "mm");
+                    direction(ui, &mut form.typing, "Outward", &mut form.gdt_direction);
+                }
+            }
+            Kind::Diameter | Kind::Radius | Kind::Hole | Kind::Distance | Kind::Slot | Kind::Width => {
+                let fitted = matches!(form.kind, Kind::Diameter | Kind::Hole);
+                let options: &[&str] = if fitted { &FITS } else { &DEVIATIONS };
+                pick_value(ui, &mut form.typing, "Tolerance", &mut form.tolerance, Some("General"), options);
+                if fitted {
+                    let threads = threads();
+                    let threads: Vec<&str> = threads.iter().map(String::as_str).collect();
+                    pick_value(ui, &mut form.typing, "Thread", &mut form.thread, Some("None"), &threads);
+                    caption(ui, "", |ui| crate::look::tick(ui, &mut form.through, "Through"));
+                }
+                if matches!(form.kind, Kind::Diameter | Kind::Radius) && form.picks.len() > 1 {
+                    caption(ui, "", |ui| {
+                        crate::look::tick(ui, &mut form.pattern, "Pattern")
+                            .on_hover_text("One feature per face, such as 4\u{d7} \u{d8}4")
+                    });
+                }
+                if form.kind == Kind::Hole && form.through {
+                    form.drill_depth.clear();
+                }
+                crate::look::fold("More").id_salt("pmi_more").show(ui, |ui| {
+                    if matches!(form.kind, Kind::Diameter | Kind::Radius | Kind::Distance) {
+                        typed(ui, "Design size", "Design size", &mut form.design, "mm, compared with the model");
+                    }
+                    if form.kind == Kind::Hole {
+                        if !form.through {
+                            typed(ui, "Drill depth", "Drill depth", &mut form.drill_depth, "mm, measured if empty");
+                        }
+                        typed(ui, "Thread depth", "Usable thread depth", &mut form.thread_depth, "mm, optional");
+                    }
+                    if matches!(form.kind, Kind::Slot | Kind::Width) {
+                        ui.label(egui::RichText::new("Nothing more to set").color(theme::muted()));
+                    }
+                });
+            }
+            Kind::EdgeBreak => {
+                typed(ui, "Minimum", "Minimum setback", &mut form.min_mm, "mm");
+                typed(ui, "Maximum", "Maximum setback", &mut form.max_mm, "mm");
+            }
+            Kind::Chamfer | Kind::BasicAngle => {}
+            Kind::Tolerance => {
+                caption(ui, "Control", |ui| {
+                    egui::ComboBox::from_id_salt("pmi_characteristic")
+                        .width(ui.available_width())
+                        .height(LIST_HEIGHT)
+                        .selected_text(form.characteristic.name())
+                        .show_ui(ui, |ui| {
+                            for characteristic in GdtCharacteristic::ALL {
+                                ui.selectable_value(&mut form.characteristic, characteristic, characteristic.name());
+                            }
+                        })
+                        .response
+                        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Characteristic"));
+                });
+                pick_value(ui, &mut form.typing, "Value", &mut form.value, None, &ZONES);
+                caption(ui, "", |ui| crate::look::tick(ui, &mut form.diameter, "\u{d8} zone"));
+                caption(ui, "Condition", |ui| material(ui, &mut form.material));
+                caption(ui, "Datums", |ui| datum_chips(ui, "Reference ", &letters, &mut form.datums));
+                if form.picks.len() > 1 {
+                    caption(ui, "", |ui| {
+                        crate::look::tick(ui, &mut form.pattern, "Pattern")
+                            .on_hover_text("One feature per face, such as 4 holes")
+                    });
+                }
+            }
+            Kind::Finish => {
+                pick_value(ui, &mut form.typing, "Roughness", &mut form.roughness, None, &ROUGHNESS);
+                caption(ui, "Process", |ui| {
+                    ui.selectable_value(&mut form.process, SurfaceProcess::Any, "Any");
+                    ui.selectable_value(&mut form.process, SurfaceProcess::Removal, "Removal");
+                    ui.selectable_value(&mut form.process, SurfaceProcess::NoRemoval, "No removal");
+                });
+            }
+            Kind::Knurl => {
+                typed(ui, "Knurl", "Knurl designation", &mut form.annotation_text, "Such as RGE 1.0");
+            }
+            Kind::FaceNote => {
+                caption(ui, "Note", |ui| {
+                    let note = ui.add(crate::look::outlined(
+                        egui::TextEdit::multiline(&mut form.annotation_text).desired_rows(2),
+                    ));
+                    crate::form_keys::own_enter(&note);
+                    labelled(note, "Note text")
                 });
             }
         }
-        Kind::Finish => {
-            pick_value(ui, &mut form.typing, "Roughness", &mut form.roughness, None, &ROUGHNESS);
-            caption(ui, "Process", |ui| {
-                ui.selectable_value(&mut form.process, SurfaceProcess::Any, "Any");
-                ui.selectable_value(&mut form.process, SurfaceProcess::Removal, "Removal");
-                ui.selectable_value(&mut form.process, SurfaceProcess::NoRemoval, "No removal");
-            });
-        }
-        Kind::Knurl => {
-            typed(ui, "Knurl", "Knurl designation", &mut form.annotation_text, "Such as RGE 1.0");
-        }
-        Kind::FaceNote => {
-            caption(ui, "Note", |ui| {
-                labelled(
-                    ui.add(crate::look::outlined(egui::TextEdit::multiline(&mut form.annotation_text).desired_rows(2))),
-                    "Note text",
-                )
-            });
-        }
-    }
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        let action = if form.replaces.is_some() { "Change" } else { "Add" };
-        let button = egui::Button::new(egui::RichText::new(action).color(theme::on_accent()))
-            .fill(theme::accent())
-            .min_size(vec2(76.0, 26.0));
-        if ui.add(button).clicked() {
-            put(doc, form);
-        }
-        if ui.add(egui::Button::new("Clear").min_size(vec2(0.0, 26.0))).on_hover_text("Empty the form").clicked() {
-            form.clear();
-        }
-        if let Some(name) = &form.replaces {
-            ui.label(egui::RichText::new(name).color(theme::muted()));
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let action = if form.replaces.is_some() { "Change" } else { "Add" };
+            let button = egui::Button::new(egui::RichText::new(action).color(theme::on_accent()))
+                .fill(theme::accent())
+                .min_size(vec2(76.0, 26.0));
+            if ui.add(button).clicked() || accept {
+                put(doc, form);
+            }
+            if ui.add(egui::Button::new("Clear").min_size(vec2(0.0, 26.0))).on_hover_text("Empty the form").clicked() {
+                form.clear();
+            }
+            if let Some(name) = &form.replaces {
+                ui.label(egui::RichText::new(name).color(theme::muted()));
+            }
+        });
+        if let Some(error) = &form.error {
+            crate::look::error(ui, error);
         }
     });
-    if let Some(error) = &form.error {
-        crate::look::error(ui, error);
-    }
 }
 
 /// Puts the item the form describes on the part, in place of the one it changes, and empties

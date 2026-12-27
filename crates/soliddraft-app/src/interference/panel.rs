@@ -162,111 +162,113 @@ fn colour(outcome: Outcome, clearance: Option<ClearanceOutcome>) -> egui::Color3
 
 /// The panel. Nothing shows while it is closed.
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
-    if !state.assembly.interference.open {
-        return;
-    }
-    let mut actions = Vec::new();
-    let shown = match state.assembly.interference.mode {
-        Mode::HoleAlignment => Shown::Holes,
-        _ => Shown::Interference,
-    };
-    let behind = crate::behind::notice(state, shown);
-    let mut update = None;
-    let Some(s) = state.assembly.session.as_ref() else { return };
-    let chosen = s.chosen.len();
-    let running = state.assembly.checks.runs().then(|| progress(s.doc.check_progress()));
-    let waits = state.assembly.checks.waits(Asker::Panel);
-    let d = &mut state.assembly.interference;
-    ui.add_space(8.0);
-    theme::section_label(ui, "Interference");
-    // Wrapping can move a hovered choice to another row before the click releases.
-    ui.vertical(|ui| {
-        ui.selectable_value(&mut d.mode, Mode::Interference, "Detect interference");
-        ui.selectable_value(&mut d.mode, Mode::Clearance, "Check clearance");
-        ui.selectable_value(&mut d.mode, Mode::HoleAlignment, "Hole alignment");
-    });
-    ui.horizontal(|ui| {
-        ui.selectable_value(&mut d.chosen_only, false, "Whole assembly");
-        ui.selectable_value(&mut d.chosen_only, true, format!("Chosen parts ({chosen})"));
-    });
-    if d.mode == Mode::Clearance {
-        ui.add(crate::look::outlined(
-            egui::TextEdit::singleline(&mut d.clearance).hint_text("Clearance, such as 0.5 mm"),
-        ))
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Clearance"));
-    }
-    if d.mode == Mode::HoleAlignment {
-        ui.add(crate::look::outlined(
-            egui::TextEdit::singleline(&mut d.max_deviation).hint_text("Maximum deviation, such as 0.5 mm"),
-        ))
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Maximum deviation"));
-    }
-    crate::look::tick(ui, &mut d.include_hidden, "Include hidden parts");
-    if !waits && ui.button("Check").clicked() {
-        actions.push(InterferenceAction::Check);
-    }
-    // The assistant or another program may have asked for it: it can be stopped here all the same.
-    if let Some((words, share)) = running {
-        ui.add(egui::ProgressBar::new(share).desired_height(8.0).fill(theme::accent()));
-        ui.label(egui::RichText::new(words).color(theme::muted()));
-        if ui.button("Cancel check").clicked() {
-            actions.push(InterferenceAction::Cancel);
+    crate::form_keys::form(ui, |ui, accept| {
+        if !state.assembly.interference.open {
+            return;
         }
-    }
-    if d.mode == Mode::HoleAlignment {
-        ui.label("Compares the axes of holes that run the same way, within the maximum deviation. It does not compare diameters or fits.");
-    } else {
-        ui.label(egui::RichText::new("Compares the parts as this assembly shows them.").color(theme::muted()));
-    }
-    if let Some(e) = &d.error {
-        crate::look::error(ui, e);
-    }
-    if d.mode == Mode::HoleAlignment {
-        if let Some((report, _)) = &d.hole_report {
-            theme::section_label(ui, "Hole results");
+        let mut actions = Vec::new();
+        let shown = match state.assembly.interference.mode {
+            Mode::HoleAlignment => Shown::Holes,
+            _ => Shown::Interference,
+        };
+        let behind = crate::behind::notice(state, shown);
+        let mut update = None;
+        let Some(s) = state.assembly.session.as_ref() else { return };
+        let chosen = s.chosen.len();
+        let running = state.assembly.checks.runs().then(|| progress(s.doc.check_progress()));
+        let waits = state.assembly.checks.waits(Asker::Panel);
+        let d = &mut state.assembly.interference;
+        ui.add_space(8.0);
+        theme::section_label(ui, "Interference");
+        // Wrapping can move a hovered choice to another row before the click releases.
+        ui.vertical(|ui| {
+            ui.selectable_value(&mut d.mode, Mode::Interference, "Detect interference");
+            ui.selectable_value(&mut d.mode, Mode::Clearance, "Check clearance");
+            ui.selectable_value(&mut d.mode, Mode::HoleAlignment, "Hole alignment");
+        });
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut d.chosen_only, false, "Whole assembly");
+            ui.selectable_value(&mut d.chosen_only, true, format!("Chosen parts ({chosen})"));
+        });
+        if d.mode == Mode::Clearance {
+            ui.add(crate::look::outlined(
+                egui::TextEdit::singleline(&mut d.clearance).hint_text("Clearance, such as 0.5 mm"),
+            ))
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Clearance"));
+        }
+        if d.mode == Mode::HoleAlignment {
+            ui.add(crate::look::outlined(
+                egui::TextEdit::singleline(&mut d.max_deviation).hint_text("Maximum deviation, such as 0.5 mm"),
+            ))
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Maximum deviation"));
+        }
+        crate::look::tick(ui, &mut d.include_hidden, "Include hidden parts");
+        if !waits && (ui.button("Check").clicked() || accept) {
+            actions.push(InterferenceAction::Check);
+        }
+        // The assistant or another program may have asked for it: it can be stopped here all the same.
+        if let Some((words, share)) = running {
+            ui.add(egui::ProgressBar::new(share).desired_height(8.0).fill(theme::accent()));
+            ui.label(egui::RichText::new(words).color(theme::muted()));
+            if ui.button("Cancel check").clicked() {
+                actions.push(InterferenceAction::Cancel);
+            }
+        }
+        if d.mode == Mode::HoleAlignment {
+            ui.label("Compares the axes of holes that run the same way, within the maximum deviation. It does not compare diameters or fits.");
+        } else {
+            ui.label(egui::RichText::new("Compares the parts as this assembly shows them.").color(theme::muted()));
+        }
+        if let Some(e) = &d.error {
+            crate::look::error(ui, e);
+        }
+        if d.mode == Mode::HoleAlignment {
+            if let Some((report, _)) = &d.hole_report {
+                theme::section_label(ui, "Hole results");
+                update = banner::inline(ui, behind.as_ref());
+                show_holes(ui, report, &mut actions);
+            }
+        } else if let Some((report, _)) = &d.report {
+            ui.add_space(6.0);
+            theme::section_label(ui, "Results");
             update = banner::inline(ui, behind.as_ref());
-            show_holes(ui, report, &mut actions);
-        }
-    } else if let Some((report, _)) = &d.report {
-        ui.add_space(6.0);
-        theme::section_label(ui, "Results");
-        update = banner::inline(ui, behind.as_ref());
-        let said = verdict::of_check(report);
-        crate::look::result(ui, said.colour(), said.text, egui::Sense::hover());
-        let about = report.parts.iter().filter(|part| part.about).count();
-        if about > 0 {
-            let (are, them) = if about == 1 { ("is", "it") } else { ("are", "them") };
-            let of = plural(report.parts.len(), "part", "parts");
-            ui.label(format!("{about} of {of} {are} not exact. Lines with {them} say “about”."));
-        }
-        for part in &report.skipped {
-            crate::look::error(ui, format!("Left out {}: {}", part.label, part.message));
-        }
-        if report.results.is_empty() && report.complete {
-            ui.label(all_clear(report));
-        }
-        for r in &report.results {
-            let tint = colour(r.outcome, r.clearance);
-            if crate::look::result(ui, tint, r.why.as_str(), egui::Sense::click()).clicked() {
-                actions.push(InterferenceAction::Show(r.a.clone(), r.b.clone()));
+            let said = verdict::of_check(report);
+            crate::look::result(ui, said.colour(), said.text, egui::Sense::hover());
+            let about = report.parts.iter().filter(|part| part.about).count();
+            if about > 0 {
+                let (are, them) = if about == 1 { ("is", "it") } else { ("are", "them") };
+                let of = plural(report.parts.len(), "part", "parts");
+                ui.label(format!("{about} of {of} {are} not exact. Lines with {them} say “about”."));
             }
-            if r.outcome == Outcome::Touching
-                && let Some((a, b)) = touching_faces(r)
-            {
-                ui.label(egui::RichText::new(format!("At {a} and {b}")).color(theme::muted()));
+            for part in &report.skipped {
+                crate::look::error(ui, format!("Left out {}: {}", part.label, part.message));
             }
-            if r.by_tolerance {
-                let text = "They are not exactly on each other. Up to 0.000001 mm counts as touching.";
-                ui.label(egui::RichText::new(text).color(theme::muted()));
+            if report.results.is_empty() && report.complete {
+                ui.label(all_clear(report));
+            }
+            for r in &report.results {
+                let tint = colour(r.outcome, r.clearance);
+                if crate::look::result(ui, tint, r.why.as_str(), egui::Sense::click()).clicked() {
+                    actions.push(InterferenceAction::Show(r.a.clone(), r.b.clone()));
+                }
+                if r.outcome == Outcome::Touching
+                    && let Some((a, b)) = touching_faces(r)
+                {
+                    ui.label(egui::RichText::new(format!("At {a} and {b}")).color(theme::muted()));
+                }
+                if r.by_tolerance {
+                    let text = "They are not exactly on each other. Up to 0.000001 mm counts as touching.";
+                    ui.label(egui::RichText::new(text).color(theme::muted()));
+                }
             }
         }
-    }
-    for a in actions {
-        apply(state, a);
-    }
-    if let Some(update) = update {
-        state.push(update);
-    }
+        for a in actions {
+            apply(state, a);
+        }
+        if let Some(update) = update {
+            state.push(update);
+        }
+    });
 }
 
 /// The faces two parts touch at, when one of each is known.

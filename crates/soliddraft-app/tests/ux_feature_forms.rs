@@ -484,6 +484,62 @@ fn a_label_wraps_round_a_rod() {
     });
 }
 
+/// A form longer than the window: Tab goes on to the value boxes below the fold, bringing
+/// each into view, and Enter there is OK. The drill point stays on offer for an end that
+/// takes none, so a set one can be taken off.
+#[test]
+fn keys_reach_the_boxes_below_the_fold_and_the_drill_point_stays_on_offer() {
+    use soliddraft_app::document::HoleParams;
+    let mut case = Case::new("feature-form-long");
+    let look = Look { size: vec2(1280.0, 720.0), pixels_per_point: 1.0, theme: None };
+    let mut app = launch(ribbon::plate(), look);
+    suite(&mut app);
+    case.run(&mut app, |case, app| {
+        let body = app.state().state.doc.display_body().unwrap();
+        let topology = app.state().state.doc.kernel().topology(body).unwrap();
+        let top = topology.faces.iter().find(|f| f.normal.is_some_and(|n| n.z > 0.9)).unwrap().id;
+        app.state_mut().state.push(AppAction::Select(Some(Selection::Face(top))));
+        settle(app);
+        ribbon::run_command(app, "hole");
+        settle(app);
+        let hole = |app: &mut App, change: &dyn Fn(&mut HoleParams)| {
+            let editor = app.state_mut().state.editor.as_mut().expect("the hole form is open");
+            let EditorParams::Hole(params) = &mut editor.params else { panic!("a hole") };
+            change(params);
+            settle(app);
+        };
+        hole(app, &|p| {
+            p.head = Some(soliddraft_kernel_api::HoleHead::Counterbore { diameter: 11.0, depth: 6.0 });
+            p.show_custom_sizing = true;
+        });
+        let in_view = |app: &App, label: &str| panel(app).contains_rect(app.get_by_label(label).rect());
+        assert!(!in_view(app, "Wizard counterbore depth"), "the box starts below the fold");
+        app.get_by_label("Diameter value").focus();
+        settle(app);
+        for label in ["Wizard counterbore diameter", "Wizard counterbore depth"] {
+            app.key_press(Key::Tab);
+            app.run_steps(40);
+            assert!(app.get_by_label(label).is_focused(), "Tab reaches {label}");
+            assert!(in_view(app, label), "{label} is scrolled into view");
+        }
+        case.frame(app, "tabbed-below-the-fold");
+        app.key_press(Key::Enter);
+        settle(app);
+        assert!(app.state().state.editor.is_none(), "Enter accepted the form");
+
+        app.state_mut().state.push(AppAction::Select(Some(Selection::Face(top))));
+        settle(app);
+        ribbon::run_command(app, "hole");
+        settle(app);
+        hole(app, &|p| {
+            p.ensure_wizard().end_condition = soliddraft_model::hole_wizard::HoleEndCondition::UpToNext;
+            p.depth = soliddraft_kernel_api::HoleDepth::Through;
+            p.tip = soliddraft_kernel_api::HoleTip::Cone { angle_deg: 118.0 };
+        });
+        assert!(app.query_by_label("Drill-point tip").is_some());
+    });
+}
+
 /// The owner's case: in the Extrude form Tab from Depth reaches the Draft box. Enter there
 /// accepts the form and leaves the box alone, Space ticks, and Tab goes from value to
 /// value.

@@ -42,7 +42,9 @@ fn distance(app: &mut App, value: f64) {
     ribbon::double_click_at(app, rect.center());
     app.key_press_modifiers(Modifiers::COMMAND, Key::A);
     app.event(egui::Event::Text(value.to_string()));
-    app.key_press(Key::Enter);
+    app.run_steps(2);
+    // Enter would apply the tool: leave the field, as a click elsewhere does.
+    app.ctx.memory_mut(|m| m.focused().into_iter().for_each(|id| m.surrender_focus(id)));
     app.run_steps(6);
     assert_eq!(session(app).modify.distance, value);
 }

@@ -17,10 +17,11 @@ pub(crate) fn show(ui: &mut Ui, form: &mut FormEditor, kernel: &dyn Kernel) {
     // Escape in a field only leaves the field.
     form.typing = ui.memory(|m| m.focused().is_some());
     if let Some(start) = form.start {
-        heading(ui, "Start from");
+        titled(ui, "Start from");
         start_shape(ui, form, start, kernel);
+        ui.separator();
     }
-    heading(ui, "Picked");
+    titled(ui, "Picked");
     ui.label(RichText::new(count(&form.picks)).color(theme::muted()));
     if let [Item::Point(id)] = form.picks.iter().copied().collect::<Vec<_>>()[..] {
         place(ui, form, id);
@@ -132,6 +133,10 @@ fn place(ui: &mut Ui, form: &mut FormEditor, id: u32) {
 fn heading(ui: &mut Ui, title: &str) {
     ui.add_space(6.0);
     ui.separator();
+    titled(ui, title);
+}
+
+fn titled(ui: &mut Ui, title: &str) {
     ui.label(RichText::new(title).font(theme::font_semibold(12.0)));
 }
 

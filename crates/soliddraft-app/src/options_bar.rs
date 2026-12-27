@@ -148,7 +148,12 @@ fn active_tool(state: &AppState) -> (Icon, String, String) {
     if let Some(editor) = &state.editor {
         let icon =
             commands::all().iter().find(|c| (c.active)(state) && c.outside_sketch).map_or(Icon::Config, |c| c.icon);
-        return (icon, editor.title(), "Set it up in the side panel. Enter applies it, Esc cancels".into());
+        let hint = if matches!(editor.params, crate::state::EditorParams::Form(_)) {
+            "Pull its points, edges and faces. Enter finishes it"
+        } else {
+            "Set it up in the side panel. Enter applies it, Esc cancels"
+        };
+        return (icon, editor.title(), hint.into());
     }
     if state.measure.open {
         return (Icon::Measure, "Measure".into(), "Pick edges or faces to measure".into());

@@ -2437,8 +2437,17 @@ pub(crate) fn tick() -> u64 {
     CLOCK.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// What the last answer of [`Document::digest`] was worked out from.
+/// What the last answers of [`Document::digest`] and [`Document::geometry_digest`] were worked
+/// out from.
 type DigestKey = (u64, u64, u64, usize, usize, Option<usize>, bool, String);
+
+/// The part's hashes as last worked out, each once it was asked for.
+#[derive(Default)]
+struct Digests {
+    of: Option<DigestKey>,
+    part: Option<ContentHash>,
+    geometry: Option<ContentHash>,
+}
 
 pub struct Document {
     instance: DocumentId,
@@ -2447,7 +2456,7 @@ pub struct Document {
     changed: (u64, u64),
     /// When its file was last read or written, on the same clock, and the revision that holds.
     filed: (u64, Option<ContentHash>),
-    digest: std::sync::Mutex<Option<(DigestKey, ContentHash)>>,
+    digests: std::sync::Mutex<Digests>,
     /// What the part is called: as its file, unless its script names it. See [`Self::called`].
     pub name: String,
     /// The name of its file, without the extension, once it has one.
@@ -2574,7 +2583,7 @@ impl Document {
             instance: DocumentId::new(),
             changed: (0, tick()),
             filed: (tick(), None),
-            digest: Default::default(),
+            digests: Default::default(),
             name: model.name().to_owned(),
             stem: None,
             named_by_script: false,
@@ -2640,7 +2649,7 @@ impl Document {
             instance: self.instance,
             changed: self.changed,
             filed: self.filed.clone(),
-            digest: Default::default(),
+            digests: Default::default(),
             name: self.name.clone(),
             stem: self.stem.clone(),
             named_by_script: self.named_by_script,
@@ -2833,6 +2842,20 @@ impl Document {
     /// The part's revision: its semantic hash, equal while nothing about the part changed. It is
     /// asked for every frame, and worked out again only after a change.
     pub fn digest(&self) -> ContentHash {
+        self.kept_digest(|kept| &mut kept.part, model::Document::semantic_hash)
+    }
+
+    /// The hash of the part's shape, equal while only names, notes and looks changed. Like
+    /// [`Self::digest`] it may be asked for every frame.
+    pub fn geometry_digest(&self) -> ContentHash {
+        self.kept_digest(|kept| &mut kept.geometry, model::Document::geometry_hash)
+    }
+
+    fn kept_digest(
+        &self,
+        which: fn(&mut Digests) -> &mut Option<ContentHash>,
+        work_out: fn(&model::Document) -> ContentHash,
+    ) -> ContentHash {
         let model = &self.model;
         let key = (
             self.edits,
@@ -2844,14 +2867,19 @@ impl Document {
             model.is_dirty(),
             model.name().to_owned(),
         );
-        let mut last = self.digest.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((_, digest)) = last.as_ref().filter(|(at, _)| *at == key) {
-            debug_assert_eq!(*digest, model.semantic_hash(), "the part changed without counting an edit");
+        let mut last = self.digests.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if last.of.as_ref() != Some(&key) {
+            *last = Digests { of: Some(key), ..Digests::default() };
+        }
+        let kept = which(&mut last);
+        if let Some(digest) = kept {
+            // The desktop's tests check this. The browser checks drive a debug build too, and there
+            // hashing the file an imported part holds, every frame, leaves no time to take a click.
+            #[cfg(not(target_arch = "wasm32"))]
+            debug_assert_eq!(*digest, work_out(model), "the part changed without counting an edit");
             return digest.clone();
         }
-        let digest = model.semantic_hash();
-        *last = Some((key, digest.clone()));
-        digest
+        kept.insert(work_out(model)).clone()
     }
 
     /// Changes whenever the tree is rebuilt: a command, undo, redo or a rollback. Work

@@ -85,10 +85,8 @@ An extrusion or cut has these choices besides its end and depth:
   to face and Direction 2 work from it. A curved face starts each line of the profile
   where it first crosses the face along the first direction, and the end is the face
   moved the depth along that direction. This works on the round face of a rod made from
-  one circle, on a revolved dome or cone, and on spline faces. On the wall of a spline
-  extrusion a profile of straight lines can also join the part or cut it along that
-  face; on other spline faces use Merge result off. Starting a round profile on a
-  spline face is coming soon. Flip turns
+  one circle, on a revolved dome or cone, and on spline faces with Merge result off:
+  joining the new solid along the spline face is refused with the reason. Flip turns
   the direction, so the crossing may change. Blind, Through all and Direction 2 work from
   a curved face. A face or vertex of another body works as a start when Merge result is
   off.
@@ -101,10 +99,8 @@ An extrusion or cut has these choices besides its end and depth:
   as the wall of a spline extrusion or the side of a loft. The face may lie on another
   body, so a new body with Merge result off can grow up to a face of the part. A profile
   that reaches past the face is refused with the reason, as are a ring (torus) face and the
-  tip of a cone. With a profile of straight lines the new solid can join the
-  part, or cut it, along the wall of a spline extrusion. With a round profile, or along
-  another spline face, joining and cutting are refused with the reason; with Merge result
-  off the new solid is a body of its own.
+  tip of a cone. Joining the new solid to the part along a spline face, or cutting along
+  one, is refused with the reason; with Merge result off the new solid is a body of its own.
 - Flip direction turns the first direction round. An offset start turns with it.
 - Merge result joins an extrusion or revolve to the body it grows from. Off makes it the
   first feature of a new body. Turning it on again moves it back into the body of the
@@ -484,10 +480,10 @@ angle to the pull is refused with the reason.
 
 | Feature | Sizes |
 |---|---|
-| Rib | A centre line, a height, and a thickness at the foot: 60% of the wall, another share, or its own millimetres. Each end runs on from where it is drawn into the first wall that takes in all of it, and stops as drawn where nothing is in the way. A wall that takes in only a part of the end is refused with the reason. |
+| Rib | A centre line, a height, and a thickness at the foot: 60% of the wall, another share, or its own millimetres. Each end runs on from where it is drawn to the first thing on its line. A wall as high and as wide as the rib takes the end in, and the rib fills the room up to the wall's face, also where the wall leans or curves. At something lower or narrower, such as a low rib or boss, the rib ends inside it with a face of its own. Where nothing is in the way it stops as drawn. |
 | Boss | Centres, a diameter at the foot and a height, with or without a hole. The hole's diameter is at the boss's top, and it can go deeper than the boss. It is cut through whatever the boss stands on or in. |
 | Lip | A width and a height. It follows the outline of the face it stands on, inside it by the wall and the clearance, or by an inset of its own. As a groove it is cut, wider and deeper by the clearance. It goes round the holes in its way at the same distance as from the outline. Outlines of lines and circular arcs only. |
-| Snap hook | Places with the way each catch points, a width, a thickness, a length to the catch, how far the catch stands out, and the slope that bends the hook on the way in. As windows it cuts the openings for those hooks through the other part's wall. |
+| Snap hook | Places with the way each catch points, a width, a thickness, a length to the catch, how far the catch stands out, and the slope that bends the hook on the way in. As windows it cuts the openings for those hooks through the other part's wall, flat or round, at any angle. |
 
 Each of them stays one piece with the part. One that would stand apart, a cut that takes
 nothing away or parts the body, and a window that does not go through the wall are refused with

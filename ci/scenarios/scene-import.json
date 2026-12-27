@@ -16,7 +16,7 @@
         },
         {
           "pointer": "/summary/assembly/name",
-          "equals": "plate"
+          "equals": "bracket-usda"
         },
         {
           "pointer": "/result/import/source/format",
@@ -112,7 +112,7 @@
         },
         {
           "pointer": "/summary/assembly/name",
-          "equals": "plate"
+          "equals": "bracket-glb"
         },
         {
           "pointer": "/result/import/source/format",
@@ -192,7 +192,7 @@
         },
         {
           "pointer": "/summary/assembly/name",
-          "equals": "plate"
+          "equals": "bracket-urdf"
         },
         {
           "pointer": "/result/import/source/format",
@@ -272,7 +272,7 @@
         },
         {
           "pointer": "/summary/assembly/name",
-          "equals": "bracket"
+          "equals": "bracket-obj"
         },
         {
           "pointer": "/result/import/source/format",
@@ -352,7 +352,7 @@
         },
         {
           "pointer": "/summary/assembly/name",
-          "equals": "bracket"
+          "equals": "bracket-stl"
         },
         {
           "pointer": "/result/import/source/format",
@@ -428,7 +428,7 @@
       "checks": [
         {
           "pointer": "/summary/assembly/name",
-          "equals": "washing_machine"
+          "equals": "washer-usda"
         },
         {
           "pointer": "/result/import/units/from",
@@ -630,7 +630,7 @@
       "checks": [
         {
           "pointer": "/summary/assembly/name",
-          "equals": "washing_machine"
+          "equals": "washer-glb"
         },
         {
           "pointer": "/result/import/up_axis/axis",
@@ -828,7 +828,7 @@
       "checks": [
         {
           "pointer": "/summary/assembly/name",
-          "equals": "World"
+          "equals": "cubebox"
         },
         {
           "pointer": "/result/import/source/format",
@@ -926,7 +926,7 @@
       "checks": [
         {
           "pointer": "/summary/assembly/name",
-          "equals": "World"
+          "equals": "cubebox"
         }
       ]
     },
@@ -941,7 +941,7 @@
       "checks": [
         {
           "pointer": "/summary/assembly/name",
-          "equals": "World"
+          "equals": "cubebox"
         }
       ]
     },
@@ -955,7 +955,7 @@
       "checks": [
         {
           "pointer": "/summary/assembly/name",
-          "equals": "washing_machine"
+          "equals": "washer"
         },
         {
           "pointer": "/result/import/source/format",
@@ -1193,7 +1193,7 @@
       "checks": [
         {
           "pointer": "/summary/assembly/name",
-          "equals": "washing_machine"
+          "equals": "washer-saved"
         },
         {
           "pointer": "/summary/assembly/occurrences/2/name",

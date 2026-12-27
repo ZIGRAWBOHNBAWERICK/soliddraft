@@ -845,7 +845,7 @@ pub(crate) fn frame(state: &mut AppState, dock: &mut egui_dock::DockState<crate:
     follow_assembly(state);
 }
 
-/// Nothing is being dragged, played, loaded or worked out in the assembly.
+/// Nothing is being dragged, tried, played, loaded or worked out in the assembly.
 fn assembly_rests(state: &AppState) -> bool {
     !state.assembly.timeline.is_playing()
         && state.assembly.session.as_ref().is_some_and(|s| {
@@ -853,6 +853,7 @@ fn assembly_rests(state: &AppState) -> bool {
                 && !s.doc.dragging()
                 && !s.doc.drag_pending()
                 && !s.doc.clashes_pending()
+                && !s.doc.previewed()
                 && s.animation.is_none()
         })
 }

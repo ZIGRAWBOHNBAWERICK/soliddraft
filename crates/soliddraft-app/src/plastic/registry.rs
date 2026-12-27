@@ -6,7 +6,7 @@ use soliddraft_assistant::tools::schema::{array, boolean, non_empty_array, numbe
 use super::PlasticKind;
 use crate::app::{BodyAction, EditorAction};
 use crate::command_tools::point;
-use crate::commands::{Agents, CommandSpec, Size, Undo, after_field, editing, field_open, has_body};
+use crate::commands::{Agents, CommandSpec, Rank, Undo, after_field, editing, field_open, has_body};
 use crate::icons::Icon;
 use crate::state::{AppAction, AppState, EditorParams, RibbonTab};
 
@@ -155,7 +155,7 @@ fn row(
     params: fn() -> Vec<(&'static str, Value)>,
 ) -> CommandSpec {
     let spec = CommandSpec::new(kind.command(), kind.title(), kind.icon(), doc);
-    let spec = spec.on(RibbonTab::Solid, PANEL, Size::Small).outside_sketch();
+    let spec = spec.on(RibbonTab::Solid, PANEL, Rank::Sometimes).outside_sketch();
     let spec = match kind {
         PlasticKind::Rib => {
             spec.run(|_| AppAction::Body(BodyAction::StartPlastic(PlasticKind::Rib))).lit(|s| lit(s, PlasticKind::Rib))
@@ -188,7 +188,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             Icon::PartingPlane,
             "Set where the mould parts, with the part's draft and wall",
         )
-        .on(RibbonTab::Solid, PANEL, Size::Small)
+        .on(RibbonTab::Solid, PANEL, Rank::Sometimes)
         .outside_sketch()
         // A part has one, so the command opens it when it is there.
         .run(|s| match s.doc.model().parting() {

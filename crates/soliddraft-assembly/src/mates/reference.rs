@@ -141,7 +141,8 @@ impl SupportProof {
                     direction: a.direction(),
                     through: a.through.each_ref().map(f),
                     radius,
-                    outward,
+                    outward: outward.or(a.slope.as_ref().map(|s| s.outward)),
+                    slope: a.slope.as_ref().map(|s| f(&s.gain)),
                 })
             }
             ExactSupport::Point(p) => {

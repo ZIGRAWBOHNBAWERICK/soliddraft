@@ -32,7 +32,7 @@ pub mod pmi;
 pub mod recognition;
 mod step_structure;
 pub use assembly_measure::{
-    Axis, EnclosedSupport, ExactAxis, ExactAxisPlane, ExactPoint, ExactRadius, ExactRational, ExactSupport,
+    Axis, EnclosedSupport, ExactAxis, ExactAxisPlane, ExactPoint, ExactRadius, ExactRational, ExactSlope, ExactSupport,
     SupportBounds, SupportEntity, SupportSource,
 };
 pub use measure::{Certainty, Measurement, PairEndpoint, PairQuantity, PointProof};

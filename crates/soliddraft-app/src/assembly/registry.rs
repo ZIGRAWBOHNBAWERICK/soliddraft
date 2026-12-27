@@ -46,7 +46,7 @@ fn path_params() -> Vec<(&'static str, Value)> {
 }
 
 pub(super) fn registry() -> Vec<CommandSpec> {
-    use Size::{Large, Small};
+    use Rank::Core;
     let ctrl = Modifiers::COMMAND;
     let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
     let cmd = CommandSpec::new;
@@ -68,7 +68,7 @@ pub(super) fn registry() -> Vec<CommandSpec> {
             "Place a part or an assembly file in the assembly",
         )
         .assembly()
-        .on(Tab::Assembly, "Component", Large)
+        .on(Tab::Assembly, "Component", Core)
         .key(Scope::Assembly, ctrl, Key::I)
         .run(|_| AppAction::Assembly(AssemblyAction::Insert(None)))
         .agents(
@@ -84,13 +84,11 @@ pub(super) fn registry() -> Vec<CommandSpec> {
             "Save the assembly with copies of the parts it shows",
         )
         .assembly()
-        .on(Tab::Assembly, "File", Small)
         .key(Scope::Assembly, ctrl, Key::S)
         .run(|_| AppAction::Assembly(AssemblyAction::Save(None)))
         .agents(Agents::Mcp, "Saves the assembly and its accepted display copies.", path_params),
         cmd("assembly_save_as", "Save assembly as", Icon::Glyph("save"), "Save the assembly under a new name")
             .assembly()
-            .on(Tab::Assembly, "File", Small)
             .key(Scope::Assembly, ctrl_shift, Key::S)
             .run(|_| AppAction::Assembly(AssemblyAction::SaveAs))
             .app_only(ASSEMBLY),
@@ -110,7 +108,7 @@ pub(super) fn registry() -> Vec<CommandSpec> {
             "Edit the selected component's part in place, the rest of the assembly dimmed around it",
         )
         .assembly()
-        .on(Tab::Assembly, "Component", Large)
+        .on(Tab::Assembly, "Component", Core)
         .run(|_| AppAction::Assembly(AssemblyAction::EditPartInContext(None)))
         .when(|s| s.assembly.session.as_ref().is_some_and(|s| s.selected.is_some()))
         .app_only("It opens the part for editing inside the assembly's window; agents edit the part file itself"),
@@ -123,34 +121,31 @@ pub(super) fn registry() -> Vec<CommandSpec> {
         cmd("assembly_open_part", "Open part", Icon::Open, "Open the selected component's part on its own")
             .assembly()
             .run(|s| {
-                let path = crate::assembly::aimed(s).cloned().expect("enabled with a selected part");
+                let path = crate::assembly::aimed_part(s).expect("enabled with a selected part");
                 AppAction::OpenComponentPart(path)
             })
-            .when(|s| crate::assembly::aimed_kind(s) == Some(soliddraft_document::DocKind::Part))
-            .hint(|s| crate::assembly::aimed(s).is_none().then(|| "Select a part".to_owned()))
+            .when(|s| crate::assembly::aimed_part(s).is_some())
+            .hint(|s| crate::assembly::aimed_part(s).is_none().then(|| "Select a part".to_owned()))
             .app_only("It shows the part's tab; agents open the part file itself"),
         cmd("assembly_move", "Move", Icon::Pan, "Type where the selected component is and how it is turned")
             .assembly()
             .run(|_| AppAction::Assembly(AssemblyAction::Move))
-            .when(crate::assembly::moves)
-            .hint(|s| {
-                let why = if crate::assembly::aimed(s).is_none() { "Select a part" } else { "It is fixed. Choose Float first" };
-                (!crate::assembly::moves(s)).then(|| why.to_owned())
-            })
+            .when(|s| crate::assembly::held(s).is_none())
+            .hint(crate::assembly::held)
             .app_only("It opens the placement fields; assembly_drag moves a component without them"),
         cmd("assembly_hide", "Hide", Icon::Eye, "Hide the selected components, or show them again")
             .assembly()
             .label_now(|s| crate::assembly::all_hidden(s).then(|| "Show".to_owned()))
             .run(|s| AppAction::Assembly(AssemblyAction::HideChosen(!crate::assembly::all_hidden(s))))
-            .when(|s| crate::assembly::aimed(s).is_some())
-            .hint(|s| crate::assembly::aimed(s).is_none().then(|| "Select a part".to_owned()))
+            .when(crate::assembly::any_drawn)
+            .hint(|s| (!crate::assembly::any_drawn(s)).then(|| "Select a part that is shown in the view".to_owned()))
             .app_only(VISIBLE)
             .undo(Undo::Step),
         cmd("assembly_isolate", "Isolate", Icon::Fit, "Hide everything but the selected components")
             .assembly()
             .run(|_| AppAction::Assembly(AssemblyAction::Isolate))
-            .when(|s| crate::assembly::aimed(s).is_some())
-            .hint(|s| crate::assembly::aimed(s).is_none().then(|| "Select a part".to_owned()))
+            .when(crate::assembly::any_drawn)
+            .hint(|s| (!crate::assembly::any_drawn(s)).then(|| "Select a part that is shown in the view".to_owned()))
             .app_only(VISIBLE)
             .undo(Undo::Step),
         cmd("assembly_show_all", "Show all parts", Icon::Eye, "Show every hidden component again")
@@ -195,7 +190,7 @@ pub(super) fn registry() -> Vec<CommandSpec> {
             .undo(Undo::Step),
         cmd("assembly_update", "Update", Icon::Tree, "Accept the current revisions of every source together and solve the mates on them")
             .assembly()
-            .on(Tab::Assembly, "Component", Large)
+            .on(Tab::Assembly, "Component", Core)
             .run(|_| AppAction::Assembly(AssemblyAction::Update))
             .agents(
                 Agents::Mcp,

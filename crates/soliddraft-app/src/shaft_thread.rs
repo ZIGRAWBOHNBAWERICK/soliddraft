@@ -13,7 +13,7 @@ use soliddraft_model::{ShaftThread, thread};
 
 use crate::app::BodyAction;
 use crate::command_tools::{ThreadLine, edge_ref, feature_by_name};
-use crate::commands::{Agents, CommandSpec, Size, Undo, after_field, editing, field_open, has_body};
+use crate::commands::{Agents, CommandSpec, Rank, Undo, after_field, editing, field_open, has_body};
 use crate::document::{Command, Document, EdgeRef, FeatureKind, fmt_mm};
 use crate::feature_forms::{Key, mm, readout, thread_class, thread_pitch, thread_size};
 use crate::form_bar::Field;
@@ -201,7 +201,7 @@ fn params() -> Vec<(&'static str, Value)> {
 pub(crate) fn commands() -> Vec<CommandSpec> {
     vec![
         CommandSpec::new("thread", "Thread", Icon::Thread, "Mark a metric thread on a shaft")
-            .on(RibbonTab::Solid, "Modify", Size::Small)
+            .on(RibbonTab::Solid, "Modify", Rank::Sometimes)
             .outside_sketch()
             .run(|_| AppAction::Body(BodyAction::StartThread))
             .when(|s| !s.in_sketch() && has_body(s) && field_open(s))

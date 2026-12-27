@@ -48,7 +48,7 @@ impl Document {
     }
 
     fn unrecorded_hash(&self) -> ContentHash {
-        crate::file::unrecorded_hash(self.truth())
+        crate::file::unrecorded_hash(self.hashed_truth())
     }
 
     /// The opposite hand of the part in `source`, a part file's bytes: its features

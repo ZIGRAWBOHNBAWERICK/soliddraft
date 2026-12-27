@@ -3851,7 +3851,7 @@ mod tests {
         }
         // Every other tool of the Solid tab works on the body, so it waits for the sketch to close.
         let body = |c: &&CommandSpec| {
-            on(c, RibbonTab::Solid) && !on(c, RibbonTab::Sketch) && c.workspace == Workspace::Part && c.is_working()
+            on(c, RibbonTab::Solid) && !on(c, RibbonTab::Sketch) && c.workspace == Workspace::Part && c.in_app()
         };
         let offered: Vec<&str> = all().iter().filter(body).filter(|c| c.available(sketch)).map(|c| c.id).collect();
         assert!(offered.is_empty(), "offered in a sketch, but they do not start on it: {offered:?}");

@@ -421,7 +421,9 @@ impl SolidDraftApp {
                 }
             }
             AppAction::Redo if self.state.form().is_some() => {
-                self.state.form().is_some_and(crate::form::FormEditor::redo);
+                if let Some(form) = self.state.form() {
+                    form.redo();
+                }
             }
             AppAction::Undo => {
                 if let Some(s) = self.state.sketch.as_mut()

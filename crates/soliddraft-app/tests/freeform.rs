@@ -214,7 +214,8 @@ fn a_box_is_pulled_grown_mirrored_and_finished() {
         settle(app);
         assert_eq!(form(app).cage(), &cage);
         // Cancel leaves the part as it was.
-        let from = middle(form(app), furthest(form(app), Vec3::Z));
+        let top = furthest(form(app), Vec3::Z);
+        let from = middle(form(app), top);
         let press = ux_tools::screen(app, from);
         drag(app, press, press - vec2(0.0, 40.0), Modifiers::NONE, |_| {});
         assert_ne!(form(app).cage(), &cage);

@@ -32,7 +32,7 @@ pub enum FeatureField {
 
 impl FeatureField {
     /// The extrusion field a table value is, if it is one.
-    fn of(input: Input) -> Option<FeatureField> {
+    fn of(input: &Input) -> Option<FeatureField> {
         match input {
             Input::Depth { .. } => Some(FeatureField::Depth),
             Input::Parameter { parameter: Parameter::Width, .. } => Some(FeatureField::Width),
@@ -259,13 +259,13 @@ impl AppState {
         let values: Vec<Typed> = inputs
             .iter()
             .filter_map(|input| {
-                let row = rows.clone().find(|row| row.input == Some(*input))?;
+                let row = rows.clone().find(|row| row.input.as_ref() == Some(input))?;
                 let value = row.values.get(column).copied().flatten()?;
                 // A formula shows itself, as it does in the table.
                 let formula = row.cells.get(column).and_then(Option::as_deref).filter(|c| c.starts_with('='));
                 let text = formula.map_or_else(|| fmt_mm(value), str::to_owned);
                 Some(Typed {
-                    input: *input,
+                    input: input.clone(),
                     name: row.name.clone(),
                     configuration: configuration.clone(),
                     label: row.label.clone(),
@@ -291,7 +291,7 @@ impl AppState {
         let Ok(Some(text)) = typed.typed() else { return };
         let id = crate::document::app_id(edit.key.feature);
         // An extrusion's own sizes rebuild off the interface thread, as its drag does.
-        let field = FeatureField::of(typed.input).filter(|_| !text.starts_with('='));
+        let field = FeatureField::of(&typed.input).filter(|_| !text.starts_with('='));
         let scalar = field.zip(text.parse::<f64>().ok()).and_then(|(field, value)| {
             let f = self.doc.feature(id).filter(|f| field.get(&f.kind).is_some())?;
             crate::drag::edit_command(id, field.with(&f.kind, value))

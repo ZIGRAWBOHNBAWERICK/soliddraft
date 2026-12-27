@@ -2204,7 +2204,6 @@ impl AssemblyDocument {
         true
     }
 
-    /// Repeats the last undone edit.
     /// Makes an edit that is judged by what it comes to: when `judge` refuses, the step is taken
     /// back as if it had not been made. Redo keeps what it held before a refused edit.
     pub fn try_step<T, E>(
@@ -2223,6 +2222,7 @@ impl AssemblyDocument {
         made
     }
 
+    /// Repeats the last undone edit.
     pub fn redo(&mut self) -> bool {
         self.cancel_drag();
         let Some(r) = self.redo.pop() else { return false };

@@ -9,7 +9,8 @@
 //! [`combine`] adds placed masses with their rotation and the parallel-axis shift, for
 //! assemblies.
 
-use serde::ser::{Serialize, SerializeStruct, Serializer};
+use serde::Serialize;
+use serde::ser::{SerializeStruct, Serializer};
 use soliddraft_kernel_api::{Amount, MassProperties};
 
 use crate::material::Material;

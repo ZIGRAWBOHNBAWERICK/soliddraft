@@ -81,8 +81,8 @@ impl Amount {
         }
     }
 
-    /// The result of arithmetic on two amounts, `number`, off by no more than `off`: the two
-    /// absolute errors, none when neither was an estimate.
+    /// The result `number` of arithmetic on two amounts. `off` turns their two shares of error
+    /// into its absolute error.
     fn with(number: f64, one: Self, other: Self, off: impl FnOnce(f64, f64) -> f64) -> Self {
         let share = |amount: Self| amount.estimate.map_or(Some(0.0), |estimate| estimate.volume_error);
         let estimate = (one.estimate.is_some() || other.estimate.is_some()).then(|| {
@@ -90,6 +90,16 @@ impl Amount {
             MassEstimate { volume_error: both.map(|(one, other)| off(one, other) / number.abs()) }
         });
         Self { number, estimate }
+    }
+
+    /// A sum or a difference, whose absolute errors add.
+    fn summed(number: f64, one: Self, other: Self) -> Self {
+        Self::with(number, one, other, |a, b| a * one.number.abs() + b * other.number.abs())
+    }
+
+    /// A product or a quotient, whose shares add.
+    fn scaled(number: f64, one: Self, other: Self) -> Self {
+        Self::with(number, one, other, |a, b| (a + b) * number.abs())
     }
 }
 
@@ -100,13 +110,12 @@ impl From<f64> for Amount {
 }
 
 /// Sums and differences add the absolute errors.
-macro_rules! added {
+macro_rules! sums {
     ($trait:ident, $method:ident, $op:tt) => {
         impl $trait<Amount> for Amount {
             type Output = Amount;
             fn $method(self, other: Amount) -> Amount {
-                let (a, b) = (self.number.abs(), other.number.abs());
-                Amount::with(self.number $op other.number, self, other, |one, two| one * a + two * b)
+                Amount::summed(self.number $op other.number, self, other)
             }
         }
         impl $trait<f64> for Amount {
@@ -125,13 +134,12 @@ macro_rules! added {
 }
 
 /// Products and quotients add the shares.
-macro_rules! scaled {
+macro_rules! products {
     ($trait:ident, $method:ident, $op:tt) => {
         impl $trait<Amount> for Amount {
             type Output = Amount;
             fn $method(self, other: Amount) -> Amount {
-                let number = self.number $op other.number;
-                Amount::with(number, self, other, |one, two| (one + two) * number.abs())
+                Amount::scaled(self.number $op other.number, self, other)
             }
         }
         impl $trait<f64> for Amount {
@@ -149,10 +157,10 @@ macro_rules! scaled {
     };
 }
 
-added!(Add, add, +);
-added!(Sub, sub, -);
-scaled!(Mul, mul, *);
-scaled!(Div, div, /);
+sums!(Add, add, +);
+sums!(Sub, sub, -);
+products!(Mul, mul, *);
+products!(Div, div, /);
 
 impl AddAssign<Amount> for Amount {
     fn add_assign(&mut self, other: Amount) {

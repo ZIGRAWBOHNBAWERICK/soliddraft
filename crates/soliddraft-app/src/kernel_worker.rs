@@ -368,11 +368,11 @@ fn built(doc: &model::Document, feature: model::FeatureId) -> Result<(), String>
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) use browser::tell_script_clock;
-#[cfg(target_arch = "wasm32")]
 pub use browser::{
     MotionWorkers, OwnWorker, abandon_unwanted, submit, submit_with_early, trace, worker_hand_over, worker_run,
 };
+#[cfg(target_arch = "wasm32")]
+pub(crate) use browser::{script_line, tell_script_clock, tell_script_line};
 
 #[cfg(target_arch = "wasm32")]
 mod browser {
@@ -399,6 +399,8 @@ mod browser {
         static HOST: RefCell<Option<Host>> = const { RefCell::new(None) };
         /// Looks at the script's clock, once a script has run.
         static WATCH: RefCell<Option<Closure<dyn FnMut()>>> = const { RefCell::new(None) };
+        /// The line the running script's worker last said it was on.
+        static SCRIPT_LINE: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     }
 
     /// How often the page looks at a script's clock.
@@ -664,6 +666,10 @@ mod browser {
             *since = runs.then_some(at);
             return;
         }
+        if let Some(line) = get(data, "script_line").as_f64() {
+            SCRIPT_LINE.set(Some(line as u32));
+            return;
+        }
         let Some(id) = get(data, "id").as_f64().map(|id| id as u64) else {
             if let Some(reason) = get(data, "unloaded").as_string() {
                 shared.stop(UPDATED, &reason);
@@ -754,6 +760,7 @@ mod browser {
             let client = client.as_ref().expect("the kernel worker started");
             if job.slot() == super::SCRIPT {
                 client.shared.borrow_mut().script = (0.0, None);
+                SCRIPT_LINE.set(None);
                 watch_script();
             }
             let id = NEXT.with(|next| next.replace(next.get() + 1));
@@ -883,9 +890,24 @@ mod browser {
             let Some((answered, ctx, _, _, _)) = script.and_then(|id| shared.waiting.remove(&id)) else { return };
             drop(shared);
             replace(client);
-            answered(Err(soliddraft_script::engine::overtime(&limits)));
+            let failed = soliddraft_script::engine::overtime(&limits);
+            answered(Ok(serde_json::json!({ "failed": failed, "line": script_line() })));
             ctx.request_repaint();
         });
+    }
+
+    /// The line the script was last on, for a stop the page makes or hears of too late.
+    pub(crate) fn script_line() -> Option<u32> {
+        SCRIPT_LINE.get()
+    }
+
+    /// Tells the page, from the worker, which line the script is on.
+    pub(crate) fn tell_script_line(line: u32) {
+        let message = js_sys::Object::new();
+        set(&message, "script_line", &line.into());
+        if let Ok(scope) = js_sys::global().dyn_into::<web_sys::DedicatedWorkerGlobalScope>() {
+            let _ = scope.post_message(&message);
+        }
     }
 
     /// Tells the page, from the worker, that the script's own program runs or that it waits

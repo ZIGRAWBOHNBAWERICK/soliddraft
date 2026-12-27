@@ -14,8 +14,8 @@ use oxc_semantic::{Scoping, SemanticBuilder};
 use oxc_span::{GetSpan, SPAN, SourceType};
 use oxc_transformer::{TransformOptions, Transformer};
 
-use crate::Failure;
 use crate::engine::Place;
+use crate::{Failure, steps};
 
 /// The name the program goes by in the engine's stack traces.
 pub(crate) const FILE: &str = "script.ts";
@@ -101,13 +101,10 @@ impl Stripped {
         place.call.and_then(|call| self.calls.get(call as usize)).is_some_and(|call| call.plain)
     }
 
-    /// The line a stopped program was on. The engine only knows the last call it made in
-    /// the function that was running, so a loop without calls is the next one after it.
-    pub fn running_line(&self, called: u32) -> u32 {
-        if self.loops.iter().any(|(first, last)| (*first..=*last).contains(&called)) {
-            return called;
-        }
-        self.loops.iter().map(|(first, _)| *first).find(|first| *first >= called).unwrap_or(called)
+    /// The first line of the innermost loop written round `line`.
+    pub fn loop_round(&self, line: u32) -> Option<u32> {
+        // Loops are kept in reading order, so an inner one comes after those round it.
+        self.loops.iter().rev().find(|(first, last)| (*first..=*last).contains(&line)).map(|(first, _)| *first)
     }
 }
 
@@ -167,11 +164,14 @@ struct Places<'s> {
     loads: Option<u32>,
     loops: Vec<(u32, u32)>,
     calls: Vec<Call>,
+    /// Whether the program has functions or classes of its own.
+    own_code: bool,
 }
 
 impl<'a> Visit<'a> for Places<'_> {
     fn enter_node(&mut self, kind: AstKind<'a>) {
         match kind {
+            AstKind::Function(_) | AstKind::ArrowFunctionExpression(_) | AstKind::Class(_) => self.own_code = true,
             AstKind::ImportExpression(import) => {
                 self.loads.get_or_insert(import.span.start);
             }
@@ -242,9 +242,9 @@ pub fn strip(source: &str) -> Result<Stripped, Failure> {
     let mut program = parsed.program;
     // An import comes first, so its line is the one to name.
     let loads = program.body.iter().find(|s| s.is_module_declaration()).map(|s| s.span().start);
-    let mut places = Places { source, loads, loops: Vec::new(), calls: Vec::new() };
+    let mut places = Places { source, loads, loops: Vec::new(), calls: Vec::new(), own_code: false };
     places.visit_program(&program);
-    let Places { loads, loops, calls, .. } = places;
+    let Places { loads, loops, calls, own_code, .. } = places;
     if let Some(start) = loads {
         return Err(Failure::new(NO_LOADING, Some(line_at(source, start))));
     }
@@ -273,6 +273,7 @@ pub fn strip(source: &str) -> Result<Stripped, Failure> {
     if let Some(first) = transformed.diagnostics.errors().next() {
         return Err(refuse(first));
     }
+    steps::record(&allocator, &mut program, source, own_code);
     let options = CodegenOptions { source_map_path: Some(PathBuf::from(FILE)), ..CodegenOptions::default() };
     let printed = Codegen::new().with_options(options).build(&program);
     let mut lines: Vec<Vec<(u32, u32)>> = vec![Vec::new(); printed.code.lines().count() + 1];

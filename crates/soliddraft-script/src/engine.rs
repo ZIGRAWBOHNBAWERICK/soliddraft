@@ -9,7 +9,7 @@ use rquickjs::context::EvalOptions;
 use rquickjs::function::Opt;
 use rquickjs::promise::PromiseState;
 use rquickjs::{
-    CatchResultExt, CaughtError, Coerced, Context, Ctx, Error, Function, Persistent, Promise, Runtime, Value,
+    CatchResultExt, CaughtError, Coerced, Context, Ctx, Error, Exception, Function, Persistent, Promise, Runtime, Value,
 };
 use serde_json::json;
 use web_time::Instant;
@@ -33,6 +33,47 @@ pub trait Host {
     /// are JSON text, so a number passes through as it was written. An error is thrown at
     /// that call, where the program may catch it.
     fn call(&mut self, name: &str, input: &str, place: Place) -> Result<String, String>;
+
+    /// The program is now in the statement on `line`, inside the statement of the program
+    /// itself on `top`. A host that may end the program from outside keeps this to name it.
+    fn moved(&mut self, _line: u32, _top: u32) {}
+}
+
+/// How many moves [`Reports`] passes on in full.
+const REPORTED: usize = 10_000;
+
+/// Which of a program's moves to pass on, where each costs a message. Every line is passed
+/// on the first time. A program that goes on moving between the same lines is after a while
+/// reported only by the statement of the program itself that it is in.
+#[derive(Debug)]
+pub struct Reports {
+    left: usize,
+    seen: Vec<bool>,
+    told: u32,
+}
+
+impl Default for Reports {
+    fn default() -> Self {
+        Self { left: REPORTED, seen: Vec::new(), told: 0 }
+    }
+}
+
+impl Reports {
+    /// The line to send for a move to `line` within `top`, when there is news.
+    pub fn line(&mut self, line: u32, top: u32) -> Option<u32> {
+        let at = line as usize;
+        if at >= self.seen.len() {
+            self.seen.resize(at + 1, false);
+        }
+        let first = !std::mem::replace(&mut self.seen[at], true);
+        let line = if first || self.left > 0 { line } else { top };
+        if line == self.told {
+            return None;
+        }
+        self.left = self.left.saturating_sub(1);
+        self.told = line;
+        Some(line)
+    }
 }
 
 /// What stops a program that does too much.
@@ -72,20 +113,29 @@ pub struct Finished {
 /// How much `print` keeps, in bytes.
 const MAX_PRINTED: usize = 16 * 1024;
 
-/// Counts the program's own time: the clock stands still while the host works.
+/// Counts the program's own time, the clock standing still while the host works, and keeps
+/// where the program is.
 struct Clock {
     limits: Limits,
+    program: Rc<Stripped>,
     started: Instant,
     hosted: Cell<Duration>,
-    /// Set once a limit is passed. The engine then unwinds, and no `catch` holds it.
-    stopped: Cell<Option<&'static str>>,
+    /// The line of the statement the program is in, 0 before its first, and the program's
+    /// own time when it got there.
+    step: Cell<(u32, Duration)>,
+    /// The line of the statement of the program itself that it is in.
+    top: Cell<u32>,
+    /// Set once a limit is passed, with the line to name. The engine then unwinds, and no
+    /// `catch` holds it.
+    stopped: Cell<Option<(&'static str, Option<u32>)>>,
 }
 
 /// How much of its own time a program has had when whoever can end it from outside does so.
 ///
-/// The engine stops at the program's time and names its line. The outside stopper cannot
-/// know the line, so it is for a program the engine cannot stop, and leaves the engine as
-/// long again: a slow or busy machine can be seconds late to run the engine or to hear it.
+/// The engine looks at the clock at every statement and stops at the program's time. The
+/// outside stopper is for a program inside one step the engine cannot stop, and leaves the
+/// engine as long again: a slow or busy machine can be seconds late to run the engine or to
+/// hear it. It names the line the program last said it was on, see [`Host::moved`].
 pub fn backstop(limits: &Limits) -> Duration {
     limits.time * 2
 }
@@ -103,16 +153,42 @@ const WHOLE: &str = "whole";
 const COMMANDS: &str = "commands";
 
 impl Clock {
+    fn new(limits: Limits, program: Rc<Stripped>, started: Instant) -> Self {
+        let (hosted, step, top) = Default::default();
+        Self { limits, program, started, hosted, step, top, stopped: Cell::new(None) }
+    }
+
+    fn own(&self) -> Duration {
+        self.started.elapsed().saturating_sub(self.hosted.get())
+    }
+
+    fn line(&self) -> Option<u32> {
+        Some(self.step.get().0).filter(|line| *line > 0)
+    }
+
+    fn stop(&self, why: &'static str, line: Option<u32>) {
+        if self.stopped.get().is_none() {
+            self.stopped.set(Some((why, line)));
+        }
+    }
+
+    /// Whether to stop. The line a program past its time is told is where the time went: its
+    /// statement when that one step took half the time or more, and otherwise the loop it
+    /// is going round.
     fn over(&self) -> bool {
-        if self.stopped.get().is_none() && self.started.elapsed().saturating_sub(self.hosted.get()) > self.limits.time {
-            self.stopped.set(Some(TIME));
+        let own = self.own();
+        if self.stopped.get().is_none() && own > self.limits.time {
+            let one_step = own.saturating_sub(self.step.get().1) >= self.limits.time / 2;
+            let turning = |line| self.program.loop_round(line).filter(|_| !one_step);
+            self.stop(TIME, self.line().map(|line| turning(line).unwrap_or(line)));
         }
         self.stopped.get().is_some()
     }
 
-    fn failure(&self, line: Option<u32>) -> Option<Failure> {
+    fn failure(&self) -> Option<Failure> {
         let limits = &self.limits;
-        let message = match self.stopped.get()? {
+        let (why, line) = self.stopped.get()?;
+        let message = match why {
             TIME => overtime(limits),
             WHOLE => format!(
                 "The script was stopped because its commands took more than {} seconds in all.",
@@ -130,8 +206,6 @@ struct Calls<H> {
     commands: usize,
     printed: Vec<String>,
     kept: usize,
-    /// The line of the last command, for a stop that names no line.
-    last: Option<u32>,
 }
 
 /// Failed promises nobody handled, each with its reason. They stay in the engine's memory,
@@ -141,7 +215,7 @@ type Rejected = Rc<RefCell<Vec<(Persistent<Value<'static>>, Persistent<Value<'st
 
 /// Makes `part`, `size`, `version` and `print`, and keeps the functions they use, so a program that changes
 /// `JSON` or `Error` does not change them.
-const PRELUDE: &str = r#"((call, show, names, stated) => {
+const PRELUDE: &str = r#"((call, show, at, top, names, stated) => {
   const { parse, stringify } = JSON;
   const Fail = Error;
   const define = Object.defineProperty;
@@ -192,6 +266,10 @@ const PRELUDE: &str = r#"((call, show, names, stated) => {
   fixed("part", part);
   fixed("print", print);
   fixed("console", Object.freeze({ log: print }));
+  // The records `steps` puts in the program.
+  define(globalThis, "__sd_at", { value: at });
+  define(globalThis, "__sd_top", { value: top });
+  define(globalThis, "__sd_back", { value: (value, line) => { at(line); return value; } });
 })"#;
 
 /// The written line of the innermost frame of the program in a stack trace.
@@ -271,7 +349,7 @@ fn caught(error: CaughtError<'_>, program: &Stripped, limits: &Limits) -> (Strin
 /// Runs `source`, a TypeScript program, with `functions` on `part`. The host comes back
 /// whichever way the run ended.
 ///
-/// The engine looks at the clock between the program's own steps, not inside a built-in
+/// The engine looks at the clock at each of the program's statements, not inside a built-in
 /// function, so a program can hold this thread for good. A caller that must go on runs it
 /// where it can be stopped from outside: [`crate::process`] on the desktop, a worker in the
 /// browser.
@@ -286,7 +364,7 @@ pub fn run<H: Host + 'static>(
         Ok(program) => Rc::new(program),
         Err(refused) => return (Err(refused), host),
     };
-    let calls = Rc::new(RefCell::new(Calls { host, commands: 0, printed: Vec::new(), kept: 0, last: None }));
+    let calls = Rc::new(RefCell::new(Calls { host, commands: 0, printed: Vec::new(), kept: 0 }));
     let result = execute(&program, functions, &calls, limits, started);
     // The engine and its closures are gone, so this is the last handle.
     let calls = Rc::try_unwrap(calls).unwrap_or_else(|_| unreachable!("the engine is dropped")).into_inner();
@@ -323,7 +401,7 @@ fn execute<H: Host + 'static>(
             }
         })));
     }
-    let clock = Rc::new(Clock { limits, started, hosted: Cell::new(Duration::ZERO), stopped: Cell::new(None) });
+    let clock = Rc::new(Clock::new(limits, program.clone(), started));
     {
         let clock = clock.clone();
         runtime.set_interrupt_handler(Some(Box::new(move || clock.over())));
@@ -331,7 +409,7 @@ fn execute<H: Host + 'static>(
     let outcome = context.with(|ctx| {
         // Reading a long program can use up its time before it starts.
         prepare(&ctx, functions, program, calls, &clock)
-            .map_err(|error| clock.failure(None).unwrap_or_else(|| broken(error)))?;
+            .map_err(|error| clock.failure().unwrap_or_else(|| broken(error)))?;
         let mut options = EvalOptions::default();
         options.promise = true;
         options.filename = Some(FILE.into());
@@ -343,10 +421,11 @@ fn execute<H: Host + 'static>(
                 done
             })
             .catch(&ctx);
-        let last = calls.borrow().last;
         let mut failed = match ran {
             Ok(()) => None,
-            Err(error) => Some(caught(error, program, &limits)),
+            // An error that says no place, such as running out of memory, is of the
+            // statement the program is in.
+            Err(error) => Some(caught(error, program, &limits)).map(|(why, line)| (why, line.or_else(|| clock.line()))),
         };
         // What was started without `await` still runs before the script counts as done.
         while clock.stopped.get().is_none() {
@@ -363,11 +442,9 @@ fn execute<H: Host + 'static>(
         }
         drop(unhandled);
         rejected.borrow_mut().clear();
-        // The engine asks for the time only now and then, so a short program of slow steps
-        // can end past its time without having been stopped.
+        // The last step can end the program past its time.
         clock.over();
-        let line = failed.as_ref().and_then(|(_, line)| *line).or(last);
-        if let Some(stopped) = clock.failure(line.map(|line| program.running_line(line))) {
+        if let Some(stopped) = clock.failure() {
             return Err(stopped);
         }
         match failed {
@@ -394,12 +471,11 @@ fn prepare<'js, H: Host + 'static>(
             let place = program.place(&name, tag.0.as_deref(), line_in(&stack, &program));
             let line = place.line;
             let mut calls = calls.borrow_mut();
-            calls.last = line.or(calls.last);
             calls.commands += 1;
             if calls.commands > clock.limits.commands {
-                clock.stopped.set(Some(COMMANDS));
+                clock.stop(COMMANDS, clock.line());
             } else if clock.started.elapsed() > clock.limits.whole {
-                clock.stopped.set(Some(WHOLE));
+                clock.stop(WHOLE, clock.line());
             }
             if clock.stopped.get().is_some() {
                 return json!(["The script was stopped."]).to_string();
@@ -431,12 +507,30 @@ fn prepare<'js, H: Host + 'static>(
             }
         }
     };
+    let record = |top: bool| {
+        let (calls, clock) = (calls.clone(), clock.clone());
+        Function::new(ctx.clone(), move |ctx: Ctx<'_>, line: u32| {
+            // Before the program moves on, so a stop names the step the time went in.
+            if clock.over() {
+                return Err(Exception::throw_message(&ctx, "The script was stopped."));
+            }
+            let (was, _) = clock.step.replace((line, clock.own()));
+            if top {
+                clock.top.set(line);
+            }
+            if was != line {
+                calls.borrow_mut().host.moved(line, clock.top.get());
+            }
+            Ok(())
+        })
+    };
     let mut options = EvalOptions::default();
     options.filename = Some("soliddraft".into());
     let prelude: Function<'js> = ctx.eval_with_options(PRELUDE, options)?;
     let names = json!(functions).to_string();
     let version = program.version.map_or(-1.0, |version| version as f64);
-    prelude.call((Function::new(ctx.clone(), call)?, Function::new(ctx.clone(), show)?, names, version))
+    let (call, show) = (Function::new(ctx.clone(), call)?, Function::new(ctx.clone(), show)?);
+    prelude.call((call, show, record(false)?, record(true)?, names, version))
 }
 
 /// The browser build's clock for the engine: microseconds since 1970.
@@ -445,4 +539,19 @@ fn prepare<'js, H: Host + 'static>(
 #[unsafe(no_mangle)]
 extern "C" fn __rquickjs_host_now_us() -> f64 {
     web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0.0, |now| now.as_secs_f64() * 1e6)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_run_of_moves_is_reported_by_its_own_statement() {
+        let mut reports = Reports::default();
+        let said: Vec<u32> = (0..100_000).filter_map(|turn| reports.line(2 + turn % 3, 1)).collect();
+        assert_eq!((said.len(), said.last()), (REPORTED + 1, Some(&1)));
+        // A line not seen before is still said.
+        assert_eq!(reports.line(9, 8), Some(9));
+        assert_eq!(reports.line(3, 8), Some(8));
+    }
 }

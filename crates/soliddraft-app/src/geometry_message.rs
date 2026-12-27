@@ -175,6 +175,18 @@ fn translate(message: &str) -> String {
             None => format!("A fillet this size does not fit between {faces}. Try a smaller radius."),
         };
     }
+    if let Some((message, _)) = message.split_once(soliddraft_model::BLENDS_MEET) {
+        if message.contains("chamfer") {
+            return match radius_limit(message) {
+                Some(limit) => format!("These chamfers meet each other. Try setbacks under {limit} mm."),
+                None => "These chamfers meet each other. Try smaller setbacks.".into(),
+            };
+        }
+        return match radius_limit(message) {
+            Some(limit) => format!("These fillets meet each other. Try a radius under {limit} mm."),
+            None => "These fillets meet each other. Reduce the radius or round fewer edges.".into(),
+        };
+    }
     let (message, reaches) = match message.split_once(soliddraft_model::RUNS_INTO) {
         Some((message, faces)) => (message, Some(faces.trim())),
         None => (message, None),

@@ -2402,6 +2402,12 @@ pub trait Kernel: Send + Sync {
         drawing::section::by_half_space(self, body, spec)
     }
 
+    /// The face of `edge` that a chamfer with two distances sets back by its first one.
+    fn chamfer_first_face(&self, body: BodyId, edge: EdgeId) -> KernelResult<FaceId> {
+        let _ = (body, edge);
+        Err(KernelError::not_offered("A chamfer's first face"))
+    }
+
     /// The exact geometry of an edge, from its start to its end.
     fn edge_curve(&self, body: BodyId, edge: EdgeId) -> KernelResult<drawing::Curve3> {
         let _ = (body, edge);

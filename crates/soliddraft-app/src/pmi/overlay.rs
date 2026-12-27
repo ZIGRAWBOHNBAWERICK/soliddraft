@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use egui::{Color32, CornerRadius, FontId, Pos2, Rect, Stroke, StrokeKind, vec2};
+use egui::{Color32, CornerRadius, Pos2, Rect, Stroke, StrokeKind, vec2};
 use glam::Vec3;
 use soliddraft_kernel_api::pmi::{PmiItem, PmiKind};
 use soliddraft_kernel_api::{FaceId, SurfaceKind};

@@ -163,8 +163,9 @@ pub const CONTOURS: &str = "Selected contours";
 /// keeps its field among the others. A form with no number that comes before its others, such
 /// as a loft, has none.
 pub(crate) fn main_value(params: &EditorParams) -> Option<(Key, &'static str)> {
-    use crate::{plastic::form::PlasticKey, sheet_metal::form::SheetKey};
-    use soliddraft_model::{DirectFaceOperation, plastic::Plastic};
+    use crate::plastic::{Plastic, form::PlasticKey};
+    use crate::sheet_metal::form::SheetKey;
+    use soliddraft_model::DirectFaceOperation;
     let value = match params {
         EditorParams::Extrude(p) if p.end == EndKind::Blind => (Key::Depth, "Depth"),
         EditorParams::Cut(p) if p.end() == EndKind::Blind => (Key::Depth, "Depth"),

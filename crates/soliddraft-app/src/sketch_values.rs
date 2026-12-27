@@ -4,7 +4,6 @@ use crate::{
     document::{Command, FeatureId},
     sketch::{ConstraintId, ConstraintKind},
     state::{AppAction, AppState, SketchSel, SketchSession},
-    theme,
 };
 use soliddraft_model::{
     self as model,

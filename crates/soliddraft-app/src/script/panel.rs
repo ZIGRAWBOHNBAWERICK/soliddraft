@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use egui::text::LayoutJob;
-use egui::{Button, FontId, RichText, ScrollArea, TextEdit, Ui};
+use egui::{Button, RichText, ScrollArea, TextEdit, Ui};
 use serde_json::Value;
 use soliddraft_document::DocumentId;
 use soliddraft_script::Failure;

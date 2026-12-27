@@ -1,7 +1,6 @@
 //! A display-only half-space cut. The GPU previews the plane; the kernel settles it.
 
 use crate::document::{DisplayMesh, Document, Selection, preview_mesh};
-use crate::theme;
 use soliddraft_kernel_api::{
     BodyId, BodyKind, BooleanOp, Extrude, FaceId, Kernel, OpTag, Plane, Point2, Profile, SurfaceKind, Vec3,
 };

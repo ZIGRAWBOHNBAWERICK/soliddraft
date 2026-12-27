@@ -88,7 +88,7 @@ impl State {
 
     /// Whether the number box takes the keyboard now: once for each `what`, such as a form
     /// that opens or a pick made in it.
-    pub(crate) fn asks(&mut self, what: impl Hash) -> bool {
+    pub(crate) fn asks(&mut self, what: impl Hash + std::fmt::Debug) -> bool {
         let what = Some(Id::new(what));
         std::mem::replace(&mut self.asked, what) != what
     }

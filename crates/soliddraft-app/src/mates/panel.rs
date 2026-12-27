@@ -1075,7 +1075,7 @@ pub fn show_suite(ui: &mut egui::Ui, state: &mut AppState) {
     }
     fields.push(Field::new(Key::Details, "", "Mate", 0.0).sheet());
     let error = draft.error.clone();
-    let asked = (draft.family, draft.picks().len());
+    let asked = (draft.family, draft.picks().count());
     let mut bar = std::mem::take(&mut state.form_bar);
     let focus = valued && bar.asks(("mate", asked));
     let mut actions = Vec::new();

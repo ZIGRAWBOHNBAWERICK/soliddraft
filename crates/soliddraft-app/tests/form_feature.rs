@@ -256,22 +256,67 @@ fn a_script_makes_a_ring_and_sets_its_size() {
     soliddraft_model::Document::from_bytes(&bytes, soliddraft_app::startup::kernel()).unwrap();
 }
 
+fn planned_cage(name: &str) -> Value {
+    let cages: Value = serde_json::from_str(include_str!("../../soliddraft-form/tests/data/cages.json")).unwrap();
+    let shape = &cages[name];
+    let (points, faces) = (shape["points"].as_array().unwrap(), shape["faces"].as_array().unwrap());
+    let numbers = |count: usize| (1..=count).collect::<Vec<_>>();
+    let written: Vec<Vec<String>> =
+        points.iter().map(|p| p.as_array().unwrap().iter().map(Value::to_string).collect()).collect();
+    json!({"form":1, "points":written, "point_ids":numbers(points.len()), "faces":faces,
+        "face_ids":numbers(faces.len()), "next_id":points.len().max(faces.len()) + 1})
+}
+
+/// The planned joint is cut flat and drilled to the planned volumes, and the hole's mouth is
+/// rounded. Then its cage is pulled, and every step follows with the names it had.
+#[test]
+fn a_shape_takes_a_cut_a_hole_and_a_round_and_they_follow_its_cage() {
+    let mut doc = Document::new("Joint", kernel());
+    call(&mut doc, "form", json!({"cage":planned_cage("joint")}));
+    let square = json!({"shape":"rectangle","center":[0,0,8],"width":420,"height":420});
+    call(&mut doc, "sketch", json!({"plane":"top","offset":8,"shapes":[square]}));
+    let sketch = doc.features.last().unwrap().name.clone();
+    call(&mut doc, "cut", json!({"sketch":sketch,"through_all":true,"depth":1}));
+    assert!((volume(&doc) / 147_520.47 - 1.0).abs() < 1e-6, "{}", volume(&doc));
+
+    let base = doc.kernel().topology(doc.display_body().unwrap()).unwrap();
+    let base = base.faces.iter().find(|f| f.normal.is_some_and(|n| n.z < -0.999_999)).expect("the flat base").id;
+    let base = doc.any_face_ref(base).unwrap().label;
+    call(&mut doc, "hole", json!({"face":base,"points":[[20,20,8]],"diameter":12}));
+    assert!((volume(&doc) / 139_792.30 - 1.0).abs() < 1e-6, "{}", volume(&doc));
+    let hole = doc.features.last().unwrap().name.clone();
+    let made = call(&mut doc, "feature", json!({"name":hole}));
+    let at_base = |edge: &&Value| edge["midpoint"][2].as_f64().is_some_and(|z| (z - 8.0).abs() < 1e-3);
+    let mouth = made["edges"].as_array().unwrap().iter().find(at_base).unwrap_or_else(|| panic!("no mouth: {made}"));
+    call(&mut doc, "fillet", json!({"edges":[mouth["name"]],"radius":2}));
+    sound(&mut doc);
+
+    let names = |doc: &Document| {
+        let mut names: Vec<_> = doc.faces.iter().map(|face| (face.feature, face.label.clone())).collect();
+        names.sort();
+        names
+    };
+    let (before, rounded) = (names(&doc), volume(&doc));
+    let pull = json!({"action":"move","faces":[1],"by":[0,0,2]});
+    call(&mut doc, "edit_form", json!({"feature":"Form1","changes":[pull]}));
+    sound(&mut doc);
+    assert!((volume(&doc) - rounded).abs() > 10.0, "the shape changed");
+    assert_eq!(names(&doc), before);
+    call(&mut doc, "undo", json!({}));
+    assert!((volume(&doc) - rounded).abs() < 1e-6 && names(&doc) == before);
+    let opened = Part::from_bytes(&doc.model().to_bytes().unwrap(), kernel()).unwrap();
+    let reopened = opened.kernel().mass_properties(opened.live_bodies()[0].1).unwrap().volume;
+    assert!((reopened - rounded).abs() < 1e-6);
+}
+
 /// The planned parts' cages, which the cage lane's tests keep, build to the planned volumes,
 /// which were worked out from the cages by a script of the method, and save and reopen.
 #[test]
 fn the_planned_cages_build_to_their_volumes_and_reopen() {
     let planned = [("palm stone", 225_057.17), ("grip", 101_007.45), ("pod", 203_157.47), ("joint", 160_259.74)];
-    let cages: Value = serde_json::from_str(include_str!("../../soliddraft-form/tests/data/cages.json")).unwrap();
     for (name, whole) in planned {
-        let shape = &cages[name];
-        let (points, faces) = (shape["points"].as_array().unwrap(), shape["faces"].as_array().unwrap());
-        let numbers = |count: usize| (1..=count).collect::<Vec<_>>();
-        let written: Vec<Vec<String>> =
-            points.iter().map(|p| p.as_array().unwrap().iter().map(Value::to_string).collect()).collect();
-        let cage = json!({"form":1, "points":written, "point_ids":numbers(points.len()), "faces":faces,
-            "face_ids":numbers(faces.len()), "next_id":points.len().max(faces.len()) + 1});
         let mut doc = Document::new(name, kernel());
-        call(&mut doc, "form", json!({"cage":cage}));
+        call(&mut doc, "form", json!({"cage":planned_cage(name)}));
         sound(&mut doc);
         assert!((volume(&doc) / whole - 1.0).abs() < 1e-6, "{name}: {}", volume(&doc));
         let opened = Part::from_bytes(&doc.model().to_bytes().unwrap(), kernel()).unwrap();

@@ -27,7 +27,7 @@ fn shape(app: &mut App) -> Cage {
     push(app, AppAction::Body(BodyAction::StartFreeform));
     assert!(!app.state().state.form_holds_work(), "a shape nobody touched holds nothing");
     app.run_steps(10);
-    ribbon::type_field(app, "Length Z", "90");
+    ribbon::type_field(app, "Start: Length Z", "90");
     app.run_steps(10);
     assert!(app.state().state.form_holds_work());
     cage(app).expect("the shape is open")

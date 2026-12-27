@@ -16,7 +16,7 @@ const AXES: [Axis; 3] = [Axis::X, Axis::Y, Axis::Z];
 pub(crate) fn show(ui: &mut Ui, form: &mut FormEditor, kernel: &dyn Kernel) {
     // Escape in a field only leaves the field.
     form.typing = ui.memory(|m| m.focused().is_some());
-    if let Some(start) = form.asked.or(form.start) {
+    if let Some(start) = form.asked.or(form.untouched()) {
         titled(ui, "Start from");
         start_shape(ui, form, start, kernel);
         ui.separator();
@@ -91,7 +91,7 @@ fn start_shape(ui: &mut Ui, form: &mut FormEditor, start: Start, kernel: &dyn Ke
         }
     });
     let typed = |ui: &mut Ui, name: &str, value: &mut f64| {
-        if let Some(size) = length(ui, name, name, *value) {
+        if let Some(size) = length(ui, name, &format!("Start: {name}"), *value) {
             *value = size;
         }
     };
@@ -165,7 +165,8 @@ fn whole(ui: &mut Ui, name: &str, value: &mut u32, range: std::ops::RangeInclusi
     row(ui, name, |ui| {
         let field = NumberField::new(value).speed(0.05).range(range).update_while_editing(false);
         let field = ui.add_sized(vec2(110.0, 24.0), field);
-        field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, name));
+        let label = format!("Start: {name}");
+        field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, &label));
     });
 }
 

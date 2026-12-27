@@ -292,7 +292,7 @@ impl Recovery {
     }
 
     fn record_report(&mut self, report: Report, now: Instant) {
-        if let Some((id, kind, edits)) = report.copy {
+        if let Some((id, _, edits)) = report.copy {
             let mut watches = self.parts.iter_mut().chain([&mut self.drawing]);
             if let Some(watch) = watches.find(|w| w.id == Some(id) && w.pending == Some(edits)) {
                 watch.pending = None;
@@ -819,18 +819,18 @@ mod tests {
         let policy = AutosavePolicy { enabled: true, interval_seconds: 10, edits: 1 };
         let mut session = Recovery::start(&root, policy).unwrap();
         let id = DocumentId::new();
-        session.part = Watch { id: Some(id), edits: 2, written: true, pending: Some(2), ..Watch::default() };
+        session.parts = vec![Watch { id: Some(id), edits: 2, written: true, pending: Some(2), ..Watch::default() }];
         let now = Instant::now();
         for retry in [(id, DocKind::Part, 1), (DocumentId::new(), DocKind::Part, 2)] {
             session.record_report(Report { message: Some("old write failed".into()), copy: Some(retry) }, now);
-            assert!(session.part.retry.is_none());
+            assert!(session.parts[0].retry.is_none());
         }
         session.record_report(Report { message: Some("write failed".into()), copy: Some((id, DocKind::Part, 2)) }, now);
         let mut jobs = Vec::new();
         let seen = Some((id, 2, true));
-        assert!(!watch(&mut session.part, DocKind::Part, seen, &policy, now + Duration::from_secs(1), &mut jobs));
-        assert!(watch(&mut session.part, DocKind::Part, seen, &policy, now + Duration::from_secs(10), &mut jobs));
-        assert!(!watch(&mut session.part, DocKind::Part, seen, &policy, now + Duration::from_secs(60), &mut jobs));
+        assert!(!watch(&mut session.parts[0], DocKind::Part, seen, &policy, now + Duration::from_secs(1), &mut jobs));
+        assert!(watch(&mut session.parts[0], DocKind::Part, seen, &policy, now + Duration::from_secs(10), &mut jobs));
+        assert!(!watch(&mut session.parts[0], DocKind::Part, seen, &policy, now + Duration::from_secs(60), &mut jobs));
         session.close();
         std::fs::remove_dir_all(root).unwrap();
     }

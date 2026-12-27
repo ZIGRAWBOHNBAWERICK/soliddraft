@@ -348,7 +348,7 @@ fn numbers_and_pulls_do_what_they_say() {
     ribbon::click_button(&mut app, "Ring", panel);
     settle(&mut app);
     let ring = form(&mut app).cage().clone();
-    ribbon::type_field(&mut app, "Width", "90");
+    ribbon::type_field(&mut app, "Start: Width", "90");
     settle(&mut app);
     assert_eq!(form(&mut app).cage(), &ring);
     assert!(form(&mut app).refusal().is_some_and(|why| why.contains("half the outside")));
@@ -357,7 +357,7 @@ fn numbers_and_pulls_do_what_they_say() {
     ribbon::click_button(&mut app, "Finish", panel);
     settle(&mut app);
     assert_eq!(app.state().state.doc.features.len(), features, "nothing was saved in its place");
-    ribbon::type_field(&mut app, "Width", "30");
+    ribbon::type_field(&mut app, "Start: Width", "30");
     settle(&mut app);
     assert!(form(&mut app).refusal().is_none());
     assert_ne!(form(&mut app).cage(), &ring);

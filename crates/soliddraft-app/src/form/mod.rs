@@ -510,7 +510,6 @@ impl FormEditor {
         if changed && !step.kept {
             self.undo.push(step.before.clone());
             self.redo.clear();
-            self.start = None;
         } else if !changed && step.kept {
             self.undo.pop();
         }
@@ -529,7 +528,6 @@ impl FormEditor {
             Ok(cage) => {
                 self.undo.push(std::mem::replace(&mut self.cage, cage));
                 self.redo.clear();
-                self.start = None;
                 true
             }
             Err(why) => {
@@ -553,6 +551,11 @@ impl FormEditor {
                 self.asked = Some(start);
             }
         }
+    }
+
+    /// What the shape started from, while nothing has been done to it.
+    fn untouched(&self) -> Option<Start> {
+        self.start.filter(|_| self.undo.is_empty())
     }
 
     fn mirrored(&self, axis: Axis) -> bool {

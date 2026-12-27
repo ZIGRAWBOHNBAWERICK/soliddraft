@@ -304,6 +304,13 @@ impl AssemblyDocument {
         self.reach_beside = on;
     }
 
+    /// Has `copy`, a copy of this document to work something out on, treat what mates bury as this
+    /// one does, with the solids made here.
+    pub(crate) fn share_reach(&self, copy: &mut AssemblyDocument) {
+        (copy.in_window, copy.reach_beside) = (self.in_window, self.reach_beside);
+        copy.reach_solids = self.reach_solids.clone();
+    }
+
     /// Adds what an edit did to keep parts where they can be taken hold of.
     pub(crate) fn add_reach(&mut self, reach: Reach) {
         self.reach_news |= !self.previewing && !reach.is_empty();

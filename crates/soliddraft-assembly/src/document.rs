@@ -2645,7 +2645,7 @@ impl AssemblyDocument {
         doc.cut_shapes = self.cut_shapes.clone();
         doc.cut_revisions = self.cut_revisions.clone();
         doc.cut_effects = self.cut_effects.clone();
-        doc.reach_solids = self.reach_solids.clone();
+        self.share_reach(&mut doc);
         doc.drag = self.drag.clone();
         doc.preview = self.preview.clone();
         doc
@@ -2684,9 +2684,7 @@ impl AssemblyDocument {
         let mut candidate = AssemblyDocument::from_parts(path, id, truth, packages.clone(), self.options.clone());
         // Meshes already loaded are kept for the definitions the candidate still shows.
         candidate.store = self.store.clone();
-        candidate.in_window = self.in_window;
-        candidate.reach_beside = self.reach_beside;
-        candidate.reach_solids = self.reach_solids.clone();
+        self.share_reach(&mut candidate);
         candidate.cut_shapes = self.cut_shapes.clone();
         candidate.cut_revisions = self.cut_revisions.clone();
         candidate.cut_effects = self.cut_effects.clone();
@@ -2916,6 +2914,7 @@ impl AssemblyDocument {
                 self.options.clone(),
             );
             candidate.store = self.store.clone();
+            self.share_reach(&mut candidate);
             candidate.cut_revisions = self.cut_revisions.clone();
             candidate.cut_effects = self.cut_effects.clone();
             let mut lookup = Lookup::with_packages(self.packages.clone(), self.path.as_deref(), &self.options);

@@ -661,6 +661,24 @@ fn unfold(
             allowance,
         });
     }
+    for (i, bend) in sheet.bends.iter().enumerate() {
+        eprintln!(
+            "TRACE bend {i} at {:?} along {:?} out {:?} width {} allowance {}",
+            bend.at, bend.along, bend.out, bend.width, allowances[i]
+        );
+    }
+    for side in 0..2 {
+        match unrolled(document, body, base, sheet, &laid, &allowances, side) {
+            Ok(rings) => {
+                for ring in &rings {
+                    let pts: Vec<(f64, f64)> =
+                        ring.curves.iter().filter_map(FlatCurve::ends).map(|(a, _)| (a.u, a.v)).collect();
+                    eprintln!("TRACE side {side} area {} middle {:?} ends {pts:?}", ring.area, ring.middle);
+                }
+            }
+            Err(why) => eprintln!("TRACE side {side} {why}"),
+        }
+    }
     let mut upper = unrolled(document, body, base, sheet, &laid, &allowances, 0)?.into_iter();
     let mut lower = unrolled(document, body, base, sheet, &laid, &allowances, 1)?.into_iter();
     let (Some(a), Some(b)) = (upper.next(), lower.next()) else { return Err(NOT_ONE_SHEET.into()) };

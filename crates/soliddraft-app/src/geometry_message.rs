@@ -168,13 +168,21 @@ fn wording(text: &str) -> String {
 /// Whole words only: a waterproof seal is not a proof.
 fn says_internals(text: &str) -> bool {
     let text = wording(text);
-    let internal = |word: &str| {
-        word.starts_with("certif")
-            || word.starts_with("uncertif")
-            || ["proof", "proofs", "proved", "proven", "unproved", "unproven", "verified", "unverified", "unsupported"]
-                .contains(&word)
-    };
-    text.contains("not checked") || text.split(|c: char| !c.is_alphanumeric()).any(internal)
+    let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).collect();
+    // With a space round every word, so each pattern below is of whole words or their start.
+    let words = format!(" {} ", words.join(" "));
+    words.contains(" certif")
+        || words.contains(" uncertif")
+        || words.contains(" proof ")
+        || words.contains(" proofs ")
+        || words.contains(" proved ")
+        || words.contains(" proven ")
+        || words.contains(" unproved ")
+        || words.contains(" unproven ")
+        || words.contains(" verified ")
+        || words.contains(" unverified ")
+        || words.contains(" unsupported ")
+        || words.contains(" not checked ")
 }
 
 /// `text` without what it quotes: a name a person chose is not the app's wording.

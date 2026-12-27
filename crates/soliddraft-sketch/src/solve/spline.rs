@@ -317,7 +317,7 @@ fn auxiliary(vars: &mut Vars, at: P2) -> DatumPoint {
 mod tests {
     use super::*;
     fn vars() -> Vars {
-        Vars { ids: ezpz::IdGenerator::default(), points: HashMap::new(), radii: HashMap::new(), guesses: Vec::new() }
+        Vars::default()
     }
     fn run(vars: Vars, constraints: Vec<Constraint>, attachments: &mut [Attachment]) -> Vec<f64> {
         let mut requests: Vec<_> = constraints.into_iter().map(ConstraintRequest::highest_priority).collect();

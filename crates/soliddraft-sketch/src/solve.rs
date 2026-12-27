@@ -4,6 +4,9 @@
 //! ezpz's place behind this one function. The solver only moves the geometry; whether the
 //! relations hold is measured on the result.
 
+use crate::holds::Standing;
+use crate::joints::Joints;
+use crate::profile::JOIN_TOLERANCE;
 use crate::{
     Align, ConstraintId, ConstraintKind, DistanceKind, Entity, EntityId, EntityKind, ORIGIN, P2, PointRef, Sketch,
     SolveStatus,
@@ -13,6 +16,8 @@ use ezpz::datatypes::{Angle, AngleKind};
 use ezpz::{CircleSide, Config, Constraint, ConstraintRequest, LineSide};
 use std::collections::{HashMap, HashSet};
 use std::ops::{Add, Sub};
+
+use direction::{Directions, Shape};
 
 mod direction;
 mod ellipse;
@@ -35,18 +40,52 @@ struct Vars {
     points: HashMap<PointRef, DatumPoint>,
     radii: HashMap<EntityId, DatumDistance>,
     guesses: Vec<(ezpz::Id, f64)>,
+    joints: Joints,
+    /// The one point each joint is to the solver, and how many points were found in it.
+    joined: HashMap<usize, (DatumPoint, f64)>,
+    /// A value of nought, once something asked for it.
+    nought: Option<ezpz::Id>,
 }
 
 impl Vars {
+    /// The solver's point for `r`, which is drawn at `at`. Points that are joined are one: it
+    /// starts in the middle of them, or where the held one of them is.
     fn point(&mut self, r: PointRef, at: P2) -> DatumPoint {
         if let Some(p) = self.points.get(&r) {
             return *p;
         }
-        let p = DatumPoint::new(&mut self.ids);
-        self.guesses.push((p.id_x(), at.u));
-        self.guesses.push((p.id_y(), at.v));
+        let joint = self.joints.of(r);
+        let held = joint.and_then(|joint| self.joints.held(joint));
+        let joined = joint.and_then(|joint| self.joined.get_mut(&joint));
+        let p = if let Some((p, count)) = joined {
+            *count += 1.0;
+            if held.is_none() {
+                for (id, new) in [(p.id_x(), at.u), (p.id_y(), at.v)] {
+                    let mean = &mut self.guesses[id as usize].1;
+                    *mean += (new - *mean) / *count;
+                }
+            }
+            *p
+        } else {
+            let p = DatumPoint::new(&mut self.ids);
+            let at = held.unwrap_or(at);
+            self.guesses.extend([(p.id_x(), at.u), (p.id_y(), at.v)]);
+            if let Some(joint) = joint {
+                self.joined.insert(joint, (p, 1.0));
+            }
+            p
+        };
         self.points.insert(r, p);
         p
+    }
+
+    fn nought(&mut self, requests: &mut Vec<Constraint>) -> ezpz::Id {
+        *self.nought.get_or_insert_with(|| {
+            let id = self.ids.next_id();
+            self.guesses.push((id, 0.0));
+            requests.push(Constraint::Fixed(id, 0.0));
+            id
+        })
     }
 
     fn radius(&mut self, e: EntityId, r: f64) -> DatumDistance {
@@ -113,26 +152,39 @@ fn line_equation(a: P2, b: P2) -> (f64, f64, f64) {
 pub fn solve(sketch: &mut Sketch, drag: Option<Drag>, analyse: bool) {
     let before = drag.is_some().then(|| sketch.clone());
     let mut moved = move_geometry(sketch, drag, analyse);
-    if let Some(mut without) = before
-        && (moved.is_err() || !sketch.misplaced_relations().is_empty())
+    let mut stands = sketch.measured();
+    if let Some(before) = before
+        && (moved.is_err() || disturbed(&stands, &before.measured()))
     {
-        // A wish is granted unless it breaks what would hold without it.
+        // A wish is granted unless a relation is further out than it would be without it.
+        let mut without = before;
         let stayed = move_geometry(&mut without, None, analyse);
-        let already = without.misplaced_relations();
-        if moved.is_err() || sketch.misplaced_relations().iter().any(|id| !already.contains(id)) {
-            *sketch = without;
-            moved = stayed;
+        let stood = without.measured();
+        if moved.is_err() || worse(&stands, &stood) {
+            (*sketch, moved, stands) = (without, stayed, stood);
         }
     }
+    let broken: Vec<ConstraintId> = stands.iter().filter(|s| s.broken()).map(|s| s.id).collect();
     sketch.status = match moved {
         Err(why) => SolveStatus::Failed(why),
-        Ok(()) => match sketch.broken_relations() {
-            conflicting if !conflicting.is_empty() => SolveStatus::OverDefined { conflicting },
-            _ if sketch.is_empty() => SolveStatus::Empty,
-            _ if sketch.free.is_empty() => SolveStatus::FullyDefined,
-            _ => SolveStatus::UnderDefined,
-        },
+        Ok(()) if !broken.is_empty() => SolveStatus::OverDefined { conflicting: broken },
+        Ok(()) if sketch.is_empty() => SolveStatus::Empty,
+        Ok(()) if sketch.free.is_empty() => SolveStatus::FullyDefined,
+        Ok(()) => SolveStatus::UnderDefined,
     };
+}
+
+/// Whether a relation is out of place that was not out by as much before. One that has nothing
+/// to do with what is dragged stays as it was, however far out it is.
+fn disturbed(now: &[Standing], before: &[Standing]) -> bool {
+    let same = |s: &Standing| before.iter().any(|b| b.id == s.id && (b.out - s.out).abs() <= JOIN_TOLERANCE);
+    now.iter().any(|s| s.misplaced() && !same(s))
+}
+
+/// Whether a relation is out of place, and further than in `other`.
+fn worse(now: &[Standing], other: &[Standing]) -> bool {
+    let no_further = |s: &Standing| other.iter().any(|o| o.id == s.id && s.out <= o.out + JOIN_TOLERANCE);
+    now.iter().any(|s| s.misplaced() && !no_further(s))
 }
 
 /// Moves the geometry until the relations hold.
@@ -233,8 +285,8 @@ fn groups(sketch: &Sketch) -> Vec<Group> {
 
 /// What solving one group came to.
 struct Solved {
-    vars: Vars,
-    values: Vec<f64>,
+    points: Vec<(PointRef, P2)>,
+    radii: Vec<(EntityId, f64)>,
     /// The entities that are still free, when that was asked.
     free: Vec<EntityId>,
 }
@@ -247,23 +299,38 @@ fn solve_inner(sketch: &mut Sketch, drag: Option<Drag>, analyse: bool, anchors: 
         sketch.free.clear();
         return Ok(());
     }
-    let turned = direction::turned(sketch);
-    let start = turned.as_ref().unwrap_or(sketch);
-    let groups = groups(start);
-    let solved =
-        groups.iter().map(|group| solve_group(start, group, drag, analyse, anchors)).collect::<Result<_, _>>()?;
-    write_back(sketch, solved, analyse);
+    // The origin never moves, and a curve projected from the part stays where the part put it.
+    let held: HashSet<EntityId> =
+        sketch.links.iter().flat_map(|l| l.entities.iter().copied()).chain([ORIGIN]).collect();
+    let groups = groups(sketch);
+    let solved = groups.iter().map(|group| solve_group(sketch, group, &held, drag, analyse, anchors));
+    let solved = solved.collect::<Result<_, _>>()?;
+    write_back(sketch, solved, &held, analyse);
     Ok(())
 }
 
-fn solve_group(
+/// How much more a given place weighs than a relation. Nothing the solver says about what is
+/// given is ever written back, so what is joined to it must not be asked to follow it anywhere.
+const HELD: f64 = 1e4;
+
+/// One group as the solver is asked about it.
+struct Stated {
+    vars: Vars,
+    requests: Vec<ConstraintRequest>,
+    attachments: Vec<spline::Attachment>,
+}
+
+/// Says every relation of the group to the solver, from where the geometry is now.
+fn state(
     sketch: &Sketch,
     group: &Group,
+    held: &HashSet<EntityId>,
     drag: Option<Drag>,
-    analyse: bool,
     anchors: &[ConstraintId],
-) -> Result<Solved, String> {
-    let mut vars = Vars::default();
+) -> Result<Stated, String> {
+    let given = |r: PointRef| if held.contains(&r.entity) { sketch.point(r) } else { None };
+    let joints = Joints::new(group.constraints.iter().map(|&i| &sketch.constraints[i]), given);
+    let mut vars = Vars { joints, ..Vars::default() };
     let mut datums: HashMap<EntityId, Datum> = HashMap::new();
     let mut splines = HashMap::new();
     let mut attachments = Vec::new();
@@ -321,25 +388,18 @@ fn solve_group(
         };
         datums.insert(e.id, d);
     }
-    // The origin never moves.
-    if let Some(Datum::Point(o)) = datums.get(&ORIGIN) {
-        requests.push(ConstraintRequest::highest_priority(Constraint::Fixed(o.id_x(), 0.0)).with_weight(10.0));
-        requests.push(ConstraintRequest::highest_priority(Constraint::Fixed(o.id_y(), 0.0)).with_weight(10.0));
-    }
-
-    // A curve projected from the part stays where the part put it.
-    for id in sketch.links.iter().flat_map(|l| l.entities.iter().copied()) {
-        if !datums.contains_key(&id) {
-            continue;
+    // What is held is said once for each place, however many points are joined there.
+    let mut said = HashSet::new();
+    for e in origin.iter().chain(&group.entities).map(|&i| &sketch.entities[i]).filter(|e| held.contains(&e.id)) {
+        let points =
+            (0..e.point_count()).filter_map(|i| Some((vars.points.get(&PointRef::new(e.id, i))?, e.point(i)?)));
+        let mut values: Vec<(ezpz::Id, f64)> =
+            points.flat_map(|(p, at)| [(p.id_x(), at.u), (p.id_y(), at.v)]).collect();
+        if let (Some(circle), Some(radius)) = (datums.get(&e.id).and_then(|d| d.circle()), e.radius()) {
+            values.push((circle.radius.id, radius));
         }
-        let Some(e) = sketch.entity(id) else { continue };
-        let fixed = (0..e.point_count()).filter_map(|i| Some((vars.points.get(&PointRef::new(id, i))?, e.point(i)?)));
-        let mut held: Vec<(ezpz::Id, f64)> = fixed.flat_map(|(p, at)| [(p.id_x(), at.u), (p.id_y(), at.v)]).collect();
-        if let (Some(circle), Some(radius)) = (datums.get(&id).and_then(|d| d.circle()), e.radius()) {
-            held.push((circle.radius.id, radius));
-        }
-        for (var, value) in held {
-            requests.push(ConstraintRequest::highest_priority(Constraint::Fixed(var, value)).with_weight(10.0));
+        for (var, value) in values.into_iter().filter(|(var, _)| said.insert(*var)) {
+            requests.push(ConstraintRequest::highest_priority(Constraint::Fixed(var, value)).with_weight(HELD));
         }
     }
 
@@ -348,12 +408,8 @@ fn solve_group(
     for c in group.constraints.iter().map(|&i| &sketch.constraints[i]) {
         let mut reqs: Vec<Constraint> = Vec::new();
         match c.kind {
-            ConstraintKind::Reference { .. } => {}
-            ConstraintKind::Coincident { a, b } => {
-                if let (Some(p), Some(q)) = (pt(&vars, a), pt(&vars, b)) {
-                    reqs.push(Constraint::PointsCoincident(p, q));
-                }
-            }
+            // Joined points are one point to the solver already.
+            ConstraintKind::Reference { .. } | ConstraintKind::Coincident { .. } => {}
             ConstraintKind::PointOn { point, entity } => {
                 if sketch.entity(entity).is_some_and(|e| matches!(e.kind, EntityKind::Text { .. })) {
                     return Err("Point-on-text outlines is not supported; constrain the baseline point instead".into());
@@ -417,7 +473,7 @@ fn solve_group(
                 if (spline_target(a) || spline_target(b)) && !crate::relations::tangent_supported(sketch, a, b) {
                     return Err("Spline tangency requires joined endpoints on lines, arcs or splines".into());
                 }
-                if let Some(r) = tangent(sketch, &datums, a, b) {
+                if let Some(r) = tangent(sketch, &vars.joints, &datums, a, b) {
                     reqs.push(r);
                 }
             }
@@ -502,20 +558,18 @@ fn solve_group(
                                 ));
                             }
                         }
-                    } else if let (Some(source), Some(target), Some(origin)) =
-                        (first.circle(), second.circle(), pt(&vars, PointRef::ORIGIN))
-                    {
+                    } else if let (Some(source), Some(target)) = (first.circle(), second.circle()) {
+                        let nought = vars.nought(&mut reqs);
                         reqs.push(Constraint::PointsCoincident(source.center, target.center));
                         let mut scalars = Vec::new();
-                        for (id, circle) in [(a, source), (b, target)] {
-                            let point = DatumPoint::new(&mut vars.ids);
-                            vars.guesses
-                                .push((point.id_x(), sketch.entity(id).and_then(Entity::radius).unwrap_or(1.0)));
-                            vars.guesses.push((point.id_y(), 0.0));
-                            reqs.push(Constraint::Fixed(point.id_y(), 0.0));
-                            reqs.push(Constraint::ScalarEqual(point.id_x(), circle.radius.id));
+                        for circle in [source, target] {
+                            let point = DatumPoint::new_xy(circle.radius.id, nought);
                             // Radius differences must not produce negative radii hidden by writeback's abs().
-                            reqs.push(Constraint::DistanceVar(origin, point, circle.radius));
+                            reqs.push(Constraint::DistanceVar(
+                                DatumPoint::new_xy(nought, nought),
+                                point,
+                                circle.radius,
+                            ));
                             scalars.push(point);
                         }
                         reqs.push(Constraint::HorizontalDistance(scalars[1], scalars[0], -distance));
@@ -593,11 +647,35 @@ fn solve_group(
             requests.push(ConstraintRequest::highest_priority(r));
         }
     }
+    Ok(Stated { vars, requests, attachments })
+}
+
+fn solve_group(
+    sketch: &Sketch,
+    group: &Group,
+    held: &HashSet<EntityId>,
+    drag: Option<Drag>,
+    analyse: bool,
+    anchors: &[ConstraintId],
+) -> Result<Solved, String> {
+    let mut stated = state(sketch, group, held, drag, anchors)?;
+    let shapes = Shape::all(sketch, group, &stated.vars);
+    let mut directions = Directions::of(&stated.vars, &stated.requests, &shapes);
+    if let Some(laid) = directions.laid_out(sketch, group, held, &stated, shapes) {
+        stated = state(&laid, group, held, drag, anchors)?;
+        let shapes = Shape::all(&laid, group, &stated.vars);
+        directions = Directions::of(&stated.vars, &stated.requests, &shapes);
+    }
+    let Stated { mut vars, mut requests, mut attachments } = stated;
+    let given = |vars: &Vars, r: PointRef| {
+        held.contains(&r.entity) || vars.joints.of(r).and_then(|j| vars.joints.held(j)).is_some()
+    };
     let plain_values = vars.guesses.len();
-    let plain = direction::give(&mut vars, &mut requests);
+    let plain = directions.give(&mut vars, &mut requests);
     let geometric_request_count = requests.len();
     if let Some(d) = drag
-        && let Some(p) = pt(&vars, d.point)
+        && let Some(p) = vars.points.get(&d.point)
+        && !given(&vars, d.point)
     {
         // [`solve`] undoes a wish that breaks a relation. A point on a spline would first be
         // tried on every span of it, so there the relations are met before the wish is looked at.
@@ -608,8 +686,13 @@ fn solve_group(
 
     // ezpz's default stops once every residual is below 1e-8, which leaves coordinates a
     // few nanometres off. A tighter tolerance costs one or two more iterations and lands
-    // dimensioned corners within 1e-9.
-    let config = Config::default().with_max_iterations(60).with_convergence_tolerance(1e-11);
+    // dimensioned corners within 1e-9. Some metres from the origin the coordinates themselves
+    // are no finer than that, and it would go on until its steps ran out.
+    let furthest = vars.guesses.iter().map(|(_, value)| value.abs()).fold(0.0, f64::max);
+    let config = Config::default()
+        .with_max_iterations(60)
+        .with_convergence_tolerance(1e-11_f64.max(furthest * f64::EPSILON * 16.0))
+        .with_step_tolerance(1e-12_f64.max(furthest * f64::EPSILON));
     let guesses = vars.guesses.clone();
     let outcome = if attachments.is_empty() {
         ezpz::solve(&requests, guesses, config).map_err(|e| e.error.to_string())?
@@ -617,7 +700,7 @@ fn solve_group(
         spline::finite_solve(&mut requests, guesses, &mut attachments, geometric_request_count, config)?
     };
 
-    let values = outcome.final_values().to_vec();
+    let values = outcome.final_values();
     if values.iter().any(|v| !v.is_finite()) {
         return Err("the solver returned non-finite values".into());
     }
@@ -641,7 +724,14 @@ fn solve_group(
             }
         }
     }
-    Ok(Solved { vars, values, free })
+    // What is joined to something held is where that is, to the last digit.
+    let place = |(r, p): (&PointRef, &DatumPoint)| {
+        let held = vars.joints.of(*r).and_then(|joint| vars.joints.held(joint));
+        (*r, held.unwrap_or(P2::new(values[p.id_x() as usize], values[p.id_y() as usize])))
+    };
+    let points = vars.points.iter().map(place).collect();
+    let radii = vars.radii.iter().map(|(e, d)| (*e, values[d.id as usize].abs())).collect();
+    Ok(Solved { points, radii, free })
 }
 
 /// Values with the ids they have, which count up from nought.
@@ -649,29 +739,20 @@ fn numbered(values: &[f64]) -> Vec<(ezpz::Id, f64)> {
     values.iter().enumerate().map(|(i, value)| (i as ezpz::Id, *value)).collect()
 }
 
-fn write_back(sketch: &mut Sketch, solved: Vec<Solved>, analyse: bool) {
-    let linked: HashSet<EntityId> = sketch.links.iter().flat_map(|l| l.entities.iter().copied()).collect();
+fn write_back(sketch: &mut Sketch, solved: Vec<Solved>, held: &HashSet<EntityId>, analyse: bool) {
     let places: HashMap<EntityId, usize> = sketch.entities.iter().enumerate().map(|(i, e)| (e.id, i)).collect();
+    let place = |id: &EntityId| if held.contains(id) { None } else { places.get(id).copied() };
     for part in &solved {
-        let at = |id: ezpz::Id| part.values.get(id as usize).copied();
-        for (r, p) in &part.vars.points {
-            // The origin and what follows the part stay exactly where they are rather than
-            // within the tolerance.
-            if r.entity == ORIGIN || linked.contains(&r.entity) {
-                continue;
-            }
-            if let (Some(&place), Some(x), Some(y)) = (places.get(&r.entity), at(p.id_x()), at(p.id_y())) {
-                sketch.entities[place].set_point(r.index, P2::new(x, y));
+        for (r, at) in &part.points {
+            if let Some(place) = place(&r.entity) {
+                sketch.entities[place].set_point(r.index, *at);
             }
         }
-        for (e, d) in &part.vars.radii {
-            if linked.contains(e) {
-                continue;
-            }
-            if let (Some(&place), Some(r)) = (places.get(e), at(d.id))
+        for (id, at) in &part.radii {
+            if let Some(place) = place(id)
                 && let EntityKind::Circle { radius, .. } = &mut sketch.entities[place].kind
             {
-                *radius = r.abs();
+                *radius = *at;
             }
         }
     }
@@ -717,9 +798,15 @@ fn write_back(sketch: &mut Sketch, solved: Vec<Solved>, analyse: bool) {
 /// two arcs have parallel radii. ezpz's distance form has a zero derivative along
 /// the circle at the touching point, so a shared end could slide without the
 /// solver noticing. Elsewhere it is ezpz's distance form.
-fn tangent(sketch: &Sketch, datums: &HashMap<EntityId, Datum>, a: EntityId, b: EntityId) -> Option<Constraint> {
+fn tangent(
+    sketch: &Sketch,
+    joints: &Joints,
+    datums: &HashMap<EntityId, Datum>,
+    a: EntityId,
+    b: EntityId,
+) -> Option<Constraint> {
     let (da, db) = (*datums.get(&a)?, *datums.get(&b)?);
-    let shared = shared_point(sketch, a, b);
+    let shared = joints.shared(sketch.entity(a)?, sketch.entity(b)?);
     if matches!(da, Datum::Spline { .. }) || matches!(db, Datum::Spline { .. }) {
         let (pa, pb) = shared?;
         let direction = |datum: Datum, point: PointRef| match datum {
@@ -765,31 +852,6 @@ fn tangent(sketch: &Sketch, datums: &HashMap<EntityId, Datum>, a: EntityId, b: E
             Some(Constraint::CircleTangentToCircle(cx, cy, CircleSide::Undefined))
         }
     }
-}
-
-/// An end of `a` and an end of `b` joined by coincident constraints, in that order.
-pub(crate) fn shared_point(sketch: &Sketch, a: EntityId, b: EntityId) -> Option<(PointRef, PointRef)> {
-    let ea = sketch.entity(a)?;
-    let eb = sketch.entity(b)?;
-    let ends = |e: &Entity| -> Vec<PointRef> {
-        match e.kind {
-            EntityKind::Spline { ref points, .. } if points.len() >= 2 => {
-                vec![PointRef::new(e.id, 0), PointRef::new(e.id, points.len() - 1)]
-            }
-            EntityKind::Line { .. } => vec![PointRef::new(e.id, 0), PointRef::new(e.id, 1)],
-            EntityKind::Arc { .. } => vec![PointRef::new(e.id, 1), PointRef::new(e.id, 2)],
-            _ => Vec::new(),
-        }
-    };
-    for pa in ends(ea) {
-        let group = sketch.coincident_group(pa);
-        for pb in ends(eb) {
-            if group.contains(&pb) {
-                return Some((pa, pb));
-            }
-        }
-    }
-    None
 }
 
 fn curve_point(datums: &HashMap<EntityId, Datum>, r: PointRef) -> Option<DatumPoint> {

@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::joints::Joints;
 use crate::{ConstraintKind, Entity, EntityId, EntityKind, ORIGIN, P2, PointRef, Sketch, tools};
 use tools::ToolError;
 
@@ -72,7 +73,7 @@ pub fn tangent_supported(sketch: &Sketch, a: EntityId, b: EntityId) -> bool {
         let endpoint_curve = |entity: &Entity| {
             matches!(entity.kind, EntityKind::Spline { .. } | EntityKind::Line { .. } | EntityKind::Arc { .. })
         };
-        endpoint_curve(a) && endpoint_curve(b) && crate::solve::shared_point(sketch, a.id, b.id).is_some()
+        endpoint_curve(a) && endpoint_curve(b) && Joints::new(&sketch.constraints, |_| None).shared(a, b).is_some()
     } else {
         (a.is_line() && circular(b)) || (circular(a) && b.is_line()) || (circular(a) && circular(b))
     }

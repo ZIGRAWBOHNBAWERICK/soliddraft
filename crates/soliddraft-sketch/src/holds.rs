@@ -4,6 +4,7 @@
 //! its own equations is never asked, because an equation can be met by geometry that came to
 //! nothing. A line whose ends meet is as level as it is upright.
 
+use crate::joints::Joints;
 use crate::profile::JOIN_TOLERANCE;
 use crate::{
     Align, Constraint, ConstraintId, ConstraintKind, DistanceKind, Entity, EntityId, EntityKind, P2, PointRef, Sketch,
@@ -13,34 +14,63 @@ use std::collections::HashMap;
 impl Sketch {
     /// The relations and dimensions that do not hold where the geometry is now, in order of
     /// their ids. One holds when nothing it names is out by more than the distance within which
-    /// the ends of a profile join, and nothing it names has come to nothing: a line of no
-    /// length, or an arc, circle or ellipse of no radius. A dimension that only measures always
-    /// holds. One whose geometry is missing has nothing to measure, and is not listed.
+    /// the ends of a profile join, or by more than the coordinates themselves can say that far
+    /// from the origin, and nothing it names has come to nothing: a line of no length, or an
+    /// arc, circle or ellipse of no radius. A dimension that only measures always holds. One
+    /// whose geometry is missing has nothing to measure, and is not listed.
     pub fn broken_relations(&self) -> Vec<ConstraintId> {
-        self.measured(|measure, c| !measure.in_place(c) || measure.names_nothing(c))
+        self.measured().iter().filter(|s| s.broken()).map(|s| s.id).collect()
     }
 
-    /// Those of [`Sketch::broken_relations`] whose geometry is out of place. A drag can pass
-    /// through a moment with something of no size, as when a circle's centre crosses the line
-    /// the circle touches, and go on.
-    pub(crate) fn misplaced_relations(&self) -> Vec<ConstraintId> {
-        self.measured(|measure, c| !measure.in_place(c))
-    }
-
-    fn measured(&self, broken: impl Fn(&Measure<'_>, &Constraint) -> bool) -> Vec<ConstraintId> {
+    /// Every relation and driving dimension measured, in order of their ids.
+    pub(crate) fn measured(&self) -> Vec<Standing> {
         let places = self.entities.iter().enumerate().map(|(i, e)| (e.id, i)).collect();
-        let measure = Measure { sketch: self, places };
+        let joints = Joints::new(&self.constraints, |_| None);
+        let measure = Measure { sketch: self, places, joints };
         let driving = self.constraints.iter().filter(|c| !c.is_reference());
-        let mut ids: Vec<_> = driving.filter(|c| broken(&measure, c)).map(|c| c.id).collect();
-        ids.sort_unstable();
-        ids
+        let mut stands: Vec<_> = driving.map(|c| measure.stands(c)).collect();
+        stands.sort_unstable_by_key(|s| s.id);
+        stands
     }
 }
 
-/// Lengths of the sketch, with its entities found by id at once.
+/// How many of the smallest steps between coordinates a solve can leave them out by: a few for
+/// each of the sums and products that an equation is made of.
+const GRAINS: f64 = 32.0;
+
+/// The most that being far from the origin can excuse, mm. Further out than coordinates can say
+/// this, whether a relation holds cannot be known, and it is not said to.
+const EXCUSED: f64 = 1e-4;
+
+/// How one relation stands.
+pub(crate) struct Standing {
+    pub(crate) id: ConstraintId,
+    /// How far out it is, in millimetres.
+    pub(crate) out: f64,
+    /// How far out it may be and still hold.
+    slack: f64,
+    /// Something it names has come to nothing.
+    nothing: bool,
+}
+
+impl Standing {
+    pub(crate) fn broken(&self) -> bool {
+        self.nothing || self.misplaced()
+    }
+
+    /// Out of place. A drag can pass through a moment with something of no size, as when a
+    /// circle's centre crosses the line the circle touches, and go on, so that is told apart.
+    pub(crate) fn misplaced(&self) -> bool {
+        self.out > self.slack || self.out.is_nan()
+    }
+}
+
+/// Lengths of the sketch, with what each needs found once for all of them.
 struct Measure<'a> {
     sketch: &'a Sketch,
+    /// Where each entity is in the sketch.
     places: HashMap<EntityId, usize>,
+    joints: Joints,
 }
 
 /// True for geometry that has no direction or no radius left.
@@ -82,15 +112,39 @@ fn circle(e: &Entity) -> Option<(P2, f64)> {
 }
 
 impl Measure<'_> {
-    fn in_place(&self, c: &Constraint) -> bool {
-        // Written so that a length that is not a number is out of place.
-        self.error(&c.kind).is_none_or(|error| error <= JOIN_TOLERANCE)
+    fn stands(&self, c: &Constraint) -> Standing {
+        let Some(out) = self.error(&c.kind) else {
+            return Standing { id: c.id, out: 0.0, slack: 0.0, nothing: false };
+        };
+        let named: Vec<_> = c.entities().iter().filter_map(|id| self.entity(*id)).collect();
+        let nothing = named.iter().any(|e| came_to_nothing(&e.kind));
+        let mut slack = JOIN_TOLERANCE;
+        if out > slack {
+            let sizes = named.iter().flat_map(|e| e.points()).flat_map(|p| [p.u.abs(), p.v.abs()]);
+            let furthest = sizes.chain(named.iter().filter_map(|e| e.radius())).fold(0.0, f64::max);
+            let grain = furthest * f64::EPSILON * GRAINS;
+            slack += (grain * (1.0 + self.lever(&c.kind))).min(EXCUSED);
+        }
+        Standing { id: c.id, out, slack, nothing }
     }
 
-    /// Whether anything the relation names has come to nothing.
-    fn names_nothing(&self, c: &Constraint) -> bool {
-        self.error(&c.kind).is_some()
-            && c.entities().iter().filter_map(|id| self.entity(*id)).any(|e| came_to_nothing(&e.kind))
+    /// How many times further from a line's start than its end is the furthest thing measured
+    /// beside it. That is by how much the measuring enlarges what the ends are out by.
+    fn lever(&self, kind: &ConstraintKind) -> f64 {
+        let ends = |id: EntityId| self.entity(id).map(|e| e.points()).unwrap_or_default();
+        let (line, measured) = match *kind {
+            ConstraintKind::PointOn { point, entity: line } | ConstraintKind::PointLineDistance { point, line, .. } => {
+                (self.line(line), self.point(point).into_iter().collect())
+            }
+            ConstraintKind::Symmetric { a, b, axis } => {
+                (self.line(axis), [a, b].into_iter().filter_map(|r| self.point(r)).collect())
+            }
+            ConstraintKind::Tangent { a, b } => (self.line(a).or(self.line(b)), [ends(a), ends(b)].concat()),
+            ConstraintKind::Offset { a, b, .. } => (self.line(a), ends(b)),
+            _ => return 0.0,
+        };
+        let Some((a, b)) = line else { return 0.0 };
+        measured.into_iter().map(|p| p.dist(a) / a.dist(b)).fold(0.0, f64::max)
     }
 
     fn entity(&self, id: EntityId) -> Option<&Entity> {
@@ -236,7 +290,7 @@ impl Measure<'_> {
     /// circle, touches the circle.
     fn tangency(&self, a: EntityId, b: EntityId) -> Option<f64> {
         let (first, second) = (self.entity(a)?, self.entity(b)?);
-        if let Some((pa, pb)) = crate::solve::shared_point(self.sketch, a, b) {
+        if let Some((pa, pb)) = self.joints.shared(first, second) {
             return Some(out_of_line(heading(first, pa.index)?, heading(second, pb.index)?, 0.0));
         }
         if let (Some(line), Some((center, radius))) = (line(first).or(line(second)), circle(first).or(circle(second))) {

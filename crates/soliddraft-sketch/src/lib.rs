@@ -16,6 +16,7 @@ pub mod ellipse;
 pub mod fit;
 mod holds;
 pub mod inference;
+mod joints;
 mod links;
 pub mod profile;
 mod references;

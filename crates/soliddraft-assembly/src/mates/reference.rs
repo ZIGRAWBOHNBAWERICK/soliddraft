@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use num_rational::BigRational;
 use num_traits::{Signed, Zero};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocRef, DocumentId};
 use soliddraft_kernel_api::{
     Axis, BodyId, CurveKind, EdgeId, ExactAxisPlane, ExactRadius, ExactRational, ExactSupport, FaceId, KernelError,
@@ -112,7 +112,7 @@ pub struct PlaneProof {
 }
 
 /// What a face, edge, vertex or reference plane supports, proven on one revision of a part.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SupportProof {
     /// The part.
     pub document: DocumentId,
@@ -155,7 +155,7 @@ impl SupportProof {
 
 /// A profile proven on one revision of a part: the centre of a planar face's outline, a
 /// rectangle, a regular polygon or a circle, or of a circular edge, with its plane.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ProfileProof {
     /// The plane's outward normal, or a circular edge's direction.
     pub normal: [i8; 3],
@@ -167,14 +167,14 @@ pub(crate) struct ProfileProof {
     pub sides: Option<u32>,
     /// A polygon's edge directions, for lining two up: from corners the sketch placed, so
     /// read as doubles.
-    pub edges: Vec<glam::DVec3>,
+    pub edges: Vec<[f64; 3]>,
     /// The entity's label at that revision.
     pub label: String,
 }
 
 /// A straight slot proven on one revision of a part: two parallel walls closed by two round
 /// ends.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct SlotProof {
     /// The direction the round ends' axes run: the first end's cylinder's own.
     pub depth: [i8; 3],
@@ -187,7 +187,7 @@ pub(crate) struct SlotProof {
 }
 
 /// One piece of an outline: a line or an arc from `from` to the next piece's `from`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct OutlinePiece {
     /// Where it starts: a corner of the outline.
     pub from: [BigRational; 3],
@@ -200,7 +200,7 @@ pub(crate) struct OutlinePiece {
 
 /// The outline of a planar face read exactly, as a Path or a Cam reads it: its plane and
 /// its pieces in order round it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct OutlineProof {
     /// The plane's outward normal, each component -1, 0 or 1.
     pub normal: [i8; 3],
@@ -214,7 +214,7 @@ pub(crate) struct OutlineProof {
 
 /// An arc slot read exactly: its walls' common axis, its centre line's radius and its round
 /// ends, the slot running anticlockwise about `depth` from the first end to the second.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ArcSlotProof {
     /// The axes' direction, each component -1, 0 or 1.
     pub depth: [i8; 3],
@@ -231,7 +231,7 @@ pub(crate) struct ArcSlotProof {
 }
 
 /// What a Profile Center, a Slot, a Path or a Cam reads of a face or edge.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) enum Shape {
     Profile(ProfileProof),
     Slot(SlotProof),
@@ -240,7 +240,7 @@ pub(crate) enum Shape {
 }
 
 /// Which shape to read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) enum ShapeKind {
     Profile,
     Slot,
@@ -299,7 +299,7 @@ impl Shape {
 }
 
 /// What a proof is of on its part.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 enum Proved {
     Face(FeatureId, Generator, u32, SourceFaces),
     Datum(DatumPlane),
@@ -321,6 +321,28 @@ pub(crate) struct Proofs {
     shapes: HashMap<ShapeKey, Shape>,
     /// How many parts were rebuilt for proofs.
     pub built: usize,
+}
+
+/// What was proved, without the rebuilt parts: another copy of the document takes it as its own,
+/// since a proof is of a revision, whichever reads it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Known {
+    supports: Vec<(PlaneKey, SupportProof)>,
+    shapes: Vec<(ShapeKey, Shape)>,
+}
+
+impl Proofs {
+    pub(crate) fn known(&self) -> Known {
+        Known {
+            supports: self.supports.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            shapes: self.shapes.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        }
+    }
+
+    pub(crate) fn learn(&mut self, known: Known) {
+        self.supports.extend(known.supports);
+        self.shapes.extend(known.shapes);
+    }
 }
 
 fn unavailable(message: String) -> MateRefusal {
@@ -1085,7 +1107,9 @@ fn profile_of(
             }
             let edges = sides
                 .iter()
-                .map(|e| glam::DVec3::from_array(e.each_ref().map(crate::mates::solver::nearest)).normalize())
+                .map(|e| {
+                    glam::DVec3::from_array(e.each_ref().map(crate::mates::solver::nearest)).normalize().to_array()
+                })
                 .collect();
             Ok(ProfileProof { normal, offset, centre, sides: Some(n as u32), edges, label })
         }

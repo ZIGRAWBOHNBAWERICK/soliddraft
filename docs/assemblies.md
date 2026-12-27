@@ -1578,13 +1578,30 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
 - **Right-click** a part in the view or its row in the tree for one menu: Start sketch on
   the flat face under the pointer, Edit part, Open part, Mate, Move, Fix or Float, Hide,
   Isolate, Colour, Replace, more under More part actions, and Delete. Mate starts with the
-  face clicked. Move opens the placement fields with the keyboard in the first. Isolate
+  face clicked. Move opens the placement fields with the keyboard in the first and puts a
+  handle on the part (below). Isolate
   hides everything else and is one undo step; **Show all parts**, on the menu of empty
   space, brings back all that is hidden. The menu acts on every chosen part when the click
   is on one of them, and leaves out what takes only one. A right-click in the view takes the
   part itself, also inside a sub-assembly, and offers to select the sub-assembly. On a
   sub-assembly that is selected it keeps it: Hide, Move, Fix, Replace and Delete are for all
   of it, and Start sketch, Edit and Open for the part under the pointer, named in the row.
+- **Drag a part** in the view to move it. The point taken hold of follows the pointer in the
+  plane facing the viewer, as near as the part's mates allow, so a crank turns and takes its
+  slider along ([how](mates.md#pull-a-part)). Alt and drag (Option on a Mac) turns the part about
+  its middle. Letting go is one undo step and Escape puts everything back. A fixed part, or one
+  its mates hold, stays and says so. The part held is selected; a press without movement is a
+  click as before. The Placement panel's collision, clearance and push choices apply.
+  - The mouse buttons of the [navigation preset](DESIGN.md) keep their work. In a preset where a
+    plain left drag turns the view (SolidDraft legacy), only the selected part is taken: click a
+    part, then drag it. A drag with a key or modifier that turns or moves the view always does.
+  - Parts are not taken while Measure or the Mate, Form subassembly, Mirror, Hole series or
+    Assembly cut panel is open, nor while the exploded view or a motion is shown.
+  - The **handle** Move shows has an arrow along each axis of the assembly that holds the part and
+    an arc about each. Drag one, or click it and type how far in the field beside it. On a part of a
+    rigid sub-assembly it moves the sub-assembly, as a drag does. It goes when another part is
+    selected or with Escape.
+  - Two fingers on a touch screen are the view's, on a part too.
 - **Delete** on that menu, or the Delete key, removes the
   assembly's own components as one undo step.
 - **Make drawing** makes a drawing of the saved assembly with the chosen

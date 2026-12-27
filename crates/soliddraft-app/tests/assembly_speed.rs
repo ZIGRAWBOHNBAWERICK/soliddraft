@@ -24,7 +24,7 @@ use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::assembly::{AssemblyAction, AssemblySession};
 use soliddraft_app::state::{AppAction, AppState};
 use soliddraft_app::timeline::TimelineAction;
-use soliddraft_assembly::{OccurrencePath, Placement};
+use soliddraft_assembly::{OccurrencePath, Placement, Pull};
 use soliddraft_assistant::Caller;
 use soliddraft_assistant::tools::call_checked;
 
@@ -410,6 +410,41 @@ fn drag(speed: &mut Speed, step: &str, part: &str, place: impl Fn(usize) -> Plac
     speed.h.run_steps(2);
 }
 
+/// Pulls `part` about by one point of it as the pointer does: each step solved on the window's
+/// thread, then what is left of a frame when the steps are solved beside it.
+fn pull(speed: &mut Speed, step: &str, part: &str) {
+    let path: OccurrencePath = part.parse().unwrap();
+    let doc = &session(&mut speed.h).doc;
+    let row = doc.table().find(&path).unwrap();
+    let (at, bounds) = (doc.table().world(row), doc.table().bounds(row));
+    let held = bounds.center() + DVec3::new(bounds.size().x * 0.4, 0.0, 0.0);
+    let grip = at.inverse().apply(held);
+    let to = |i: usize| {
+        let turn = DQuat::from_rotation_z((4.0 * (i % 30) as f64).to_radians());
+        Pull::point(grip, bounds.center() + turn * (held - bounds.center()))
+    };
+    session(&mut speed.h).doc.begin_drag(path).unwrap();
+    speed.time(
+        &format!("{step}: each step"),
+        20,
+        |s, i| session(&mut s.h).doc.pull_drag(to(i)).map(|()| Value::Null).map_err(|e| format!("{e:?}")),
+        |_| {},
+    );
+    session(&mut speed.h).doc.drag_beside();
+    let (mut own, mut whole) = (Vec::new(), Vec::new());
+    for i in 0..90 {
+        let t = Instant::now();
+        session(&mut speed.h).doc.pull_drag(to(i)).unwrap();
+        own.push(t.elapsed().as_secs_f64() * 1e3);
+        whole.push(own[i] + speed.frame());
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    speed.note(&format!("{step}: asking, solved beside"), own, Value::Null);
+    speed.note(&format!("{step}: frame, solved beside"), whole, Value::Null);
+    session(&mut speed.h).doc.cancel_drag();
+    speed.h.run_steps(2);
+}
+
 #[test]
 #[ignore = "measures for minutes; run it in a release build"]
 fn assembly_speed() {
@@ -443,6 +478,7 @@ fn assembly_speed() {
     drag(&mut speed, "drag a crank", "9/4", |i| {
         Placement::new(DQuat::from_rotation_z((60.0 + 6.0 * (i + 1) as f64).to_radians()), DVec3::new(0.0, 0.0, 11.0))
     });
+    pull(&mut speed, "pull a crank", "9/4");
     play(&mut speed, "Drive", [60.0, 420.0]);
     speed.reports(&root);
     speed.open("reopen", &root);

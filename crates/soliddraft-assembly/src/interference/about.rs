@@ -7,7 +7,7 @@
 //! such a part in it is "about", and nothing finer can be asked: where the meshes come within
 //! what they may stray, the parts touch as far as anyone can tell.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use glam::DVec3;
 use soliddraft_kernel_api::Mesh;
@@ -63,30 +63,45 @@ enum Met {
 /// - apart from every triangle: the piece is all inside or all outside, and a corner says which;
 /// - else its middle may be a point inside, or it is divided.
 fn pierced(sheet: &Solid, solid: &Solid, margin: f64) -> Met {
-    let tight = sheet.tight().min(solid.tight());
-    let mut pieces: Vec<[DVec3; 3]> = Vec::new();
+    // What a distance may be off by here, which only divides a piece once more. Exact arithmetic
+    // on each would take minutes.
+    let rough = 0.05 * margin;
+    // The largest first: what is deep shows in them.
+    let mut pieces: VecDeque<[DVec3; 3]> = VecDeque::new();
     sheet.within(&solid.bounds, &mut |t| {
-        pieces.push(sheet.triangle(t));
+        pieces.push_back(sheet.triangle(t));
         true
     });
     let mut near = Vec::new();
     let mut unsure = false;
     for looked in 0.. {
-        let Some(piece) = pieces.pop() else { break };
+        let Some(piece) = pieces.pop_front() else { break };
         if looked >= PIECES || (looked % 1024 == 0 && crate::timeline::interrupted()) {
             return Met::Open;
         }
+        let [a, b, c] = piece;
         near.clear();
         solid.within(&Bounds::of(&piece).grown(margin), &mut |t| {
             near.push(solid.triangle(t));
             true
         });
-        let within = |p: DVec3, t: &[DVec3; 3]| certified::point_triangle(p, t, tight, f64::INFINITY).hi <= margin;
+        let middle = (a + b + c) / 3.0;
+        let away = |p: DVec3, t: &[DVec3; 3]| certified::point_triangle(p, t, rough, 2.0 * margin);
+        if near.iter().all(|t| away(middle, t).lo > margin) && solid.contains(middle) == Some(true) {
+            return Met::Through(middle);
+        }
+        let within = |p: DVec3, t: &[DVec3; 3]| away(p, t).hi <= margin;
         if near.iter().any(|t| piece.iter().all(|p| within(*p, t))) {
             continue;
         }
-        let gap = near.iter().map(|t| certified::triangles(&piece, t, tight, margin.next_up()).lo);
-        let gap = gap.fold(f64::INFINITY, f64::min);
+        // The first that may meet it ends the look.
+        let mut gap = f64::INFINITY;
+        for t in &near {
+            gap = gap.min(certified::triangles(&piece, t, rough, 2.0 * margin).lo);
+            if gap <= 0.0 {
+                break;
+            }
+        }
         if gap > 0.0 {
             match piece.iter().find_map(|p| solid.contains(*p)) {
                 Some(true) if gap > margin => return Met::Through(piece[0]),
@@ -97,11 +112,6 @@ fn pierced(sheet: &Solid, solid: &Solid, margin: f64) -> Met {
                     continue;
                 }
             }
-        }
-        let [a, b, c] = piece;
-        let middle = (a + b + c) / 3.0;
-        if solid.contains(middle) == Some(true) && solid.surface_distance(middle, 2.0 * margin) > margin {
-            return Met::Through(middle);
         }
         let sides = [a.distance(b), b.distance(c), c.distance(a)];
         let longest = sides.into_iter().fold(0.0, f64::max);

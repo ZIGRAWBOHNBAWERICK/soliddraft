@@ -350,7 +350,8 @@ fn records_script(names: &Names) -> String {
 /// The written line of the innermost frame of the program in a stack trace. A frame at a
 /// record, where calls can go too deep, is its caller's.
 fn line_in(stack: &str, program: &Stripped) -> Option<u32> {
-    let mut places = stack.split(&format!("{FILE}:")).skip(1).filter_map(|frame| {
+    let file = format!("{FILE}:");
+    let mut places = stack.split(&file).skip(1).filter_map(|frame| {
         let mut numbers = frame.split(|c: char| !c.is_ascii_digit()).map(str::parse::<u32>);
         let line = numbers.next()?.ok()?;
         Some((line, numbers.next().and_then(Result::ok).unwrap_or(1)))

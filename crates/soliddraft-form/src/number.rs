@@ -4,6 +4,12 @@ use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
+/// Why text does not read as a number.
+enum Unread {
+    NotANumber,
+    TooLarge,
+}
+
 /// Units in one: nine decimal places.
 pub(crate) const SCALE: i64 = 1_000_000_000;
 /// The step a tool rounds to, 0.001, in units.
@@ -22,39 +28,48 @@ impl Num {
     /// One.
     pub const ONE: Num = Num(SCALE);
 
-    /// Reads a decimal such as `-2.5` or `1e-3`. A number with more than nine places or
-    /// over ten million is not taken.
+    /// Reads a decimal such as `-2.5` or `1e-3`, rounded to nine places, half away from
+    /// zero. None for text that is not a decimal and for a number over ten million.
     pub fn parse(text: &str) -> Option<Num> {
+        Num::read(text).ok()
+    }
+
+    fn read(text: &str) -> Result<Num, Unread> {
         let (mantissa, exponent) = match text.split_once(['e', 'E']) {
-            Some((mantissa, exponent)) => (mantissa, exponent.parse::<i32>().ok()?),
+            Some((mantissa, exponent)) => (mantissa, exponent.parse::<i32>().map_err(|_| Unread::NotANumber)?),
             None => (text, 0),
         };
-        let (negative, digits) = match mantissa.strip_prefix('-') {
+        let (negative, unsigned) = match mantissa.strip_prefix('-') {
             Some(rest) => (true, rest),
             None => (false, mantissa.strip_prefix('+').unwrap_or(mantissa)),
         };
-        let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
-        if whole.len() + fraction.len() == 0 {
+        let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+        let digits: Vec<u8> = whole.bytes().chain(fraction.bytes()).collect();
+        if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+            return Err(Unread::NotANumber);
+        }
+        let Some(first) = digits.iter().position(|&digit| digit != b'0') else {
+            return Ok(Num::ZERO);
+        };
+        // The digits before this place make the number of units; the one at it rounds them.
+        let end = whole.len() as i64 + i64::from(exponent) + 9;
+        let digit = |place: i64| {
+            usize::try_from(place).ok().and_then(|place| digits.get(place)).map_or(0, |&digit| i64::from(digit - b'0'))
+        };
+        if end - first as i64 > 17 {
+            return Err(Unread::TooLarge);
+        }
+        let units = (first as i64..end).fold(0, |units, place| units * 10 + digit(place)) + i64::from(digit(end) >= 5);
+        Num::from_units(if negative { -units } else { units }).ok_or(Unread::TooLarge)
+    }
+
+    /// A value rounded to nine places. None when it is not finite or over ten million.
+    pub(crate) fn nearest(value: f64) -> Option<Num> {
+        let units = (value * SCALE as f64).round();
+        if !units.is_finite() || units.abs() > LIMIT as f64 {
             return None;
         }
-        // The power of ten that takes the digits, read as one integer, to units.
-        let mut shift = exponent.checked_add(9)? - i32::try_from(fraction.len()).ok()?;
-        let mut units: i64 = 0;
-        for digit in whole.chars().chain(fraction.chars()) {
-            units = units.checked_mul(10)?.checked_add(i64::from(digit.to_digit(10)?))?;
-        }
-        while units != 0 && shift < 0 {
-            if units % 10 != 0 {
-                return None;
-            }
-            units /= 10;
-            shift += 1;
-        }
-        while units != 0 && shift > 0 {
-            units = units.checked_mul(10)?;
-            shift -= 1;
-        }
-        Num::from_units(if negative { -units } else { units })
+        Num::from_units(units as i64)
     }
 
     /// A value rounded to three decimals, half away from zero. None when it is not finite
@@ -129,6 +144,11 @@ impl Serialize for Num {
 impl<'de> Deserialize<'de> for Num {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Num, D::Error> {
         let text = String::deserialize(deserializer)?;
-        Num::parse(&text).ok_or_else(|| de::Error::custom(format_args!("{text:?} is not a length")))
+        Num::read(&text).map_err(|why| {
+            de::Error::custom(match why {
+                Unread::NotANumber => format!("{text:?} is not a number"),
+                Unread::TooLarge => format!("{text:?} is more than ten million millimetres"),
+            })
+        })
     }
 }

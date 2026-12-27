@@ -1741,9 +1741,12 @@ fn build_error(op: OpKind, error: Error) -> KernelError {
     if op == OpKind::Form {
         return form::refusal(&error);
     }
-    // A step that has no construction yet on a body built within a tolerance.
+    // A step that has no construction on a body built within a tolerance.
     if ["features.tolerant", "boolean.tolerant"].iter().any(|unbuilt| error.code().starts_with(unbuilt)) {
-        return KernelError::InvalidInput("Coming soon".into());
+        return KernelError::cannot(
+            "This step does not work on a freeform shape or a body built within a tolerance",
+            "use an exact body",
+        );
     }
     if error.code() == "mesh-boolean.non-manifold" {
         return KernelError::InvalidInput(

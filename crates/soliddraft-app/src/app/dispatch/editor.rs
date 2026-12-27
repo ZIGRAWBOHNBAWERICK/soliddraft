@@ -68,7 +68,11 @@ impl SolidDraftApp {
                     FeatureKind::ImportStep(_) => return,
                     // The cage has no editor yet; scripts change it.
                     FeatureKind::Form(_) => {
-                        self.state.note("Coming soon", NoteKind::Error);
+                        let message = soliddraft_kernel_api::cannot(
+                            "A freeform shape cannot be reshaped by hand here",
+                            "change its cage in the script",
+                        );
+                        self.state.note(message, NoteKind::Error);
                         return;
                     }
                     FeatureKind::BaseFlange(b) => {

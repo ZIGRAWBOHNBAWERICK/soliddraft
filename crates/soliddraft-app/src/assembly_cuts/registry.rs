@@ -2,7 +2,7 @@
 
 use super::{CutAction, CutTool};
 use crate::assembly::AssemblyAction;
-use crate::commands::{Agents, CommandSpec, Size, Tab, Undo};
+use crate::commands::{Agents, CommandSpec, Rank, Tab, Undo};
 use crate::icons::Icon;
 use crate::state::{AppAction, AppState};
 
@@ -18,7 +18,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
     let row = |id, label, icon, doc| CommandSpec::new(id, label, icon, doc).assembly();
     vec![
         row("assembly_hole_series", "Hole series", Icon::Cad("hole"), "Drill one hole through several parts")
-            .on(Tab::Assembly, "Component", Size::Small)
+            .on(Tab::Assembly, "Component", Rank::Sometimes)
             .run(|_| action(CutAction::Open(CutTool::Holes)))
             .lit(|s| lit(s, CutTool::Holes))
             .agents(
@@ -31,7 +31,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             )
             .undo(Undo::Step),
         row("assembly_cut", "Assembly cut", Icon::Cad("cut"), "Cut through several parts of the assembly")
-            .on(Tab::Assembly, "Component", Size::Small)
+            .on(Tab::Assembly, "Component", Rank::Often)
             .run(|_| action(CutAction::Open(CutTool::Cut)))
             .lit(|s| lit(s, CutTool::Cut))
             .agents(

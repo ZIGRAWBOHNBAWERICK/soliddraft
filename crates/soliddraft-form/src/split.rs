@@ -102,6 +102,7 @@ impl Cage {
                         cage.faces.push(cell);
                         let id = cage.take_id();
                         cage.face_ids.push(id);
+                        cage.split_from.push([id, self.face_ids[face]]);
                     }
                 }
             }

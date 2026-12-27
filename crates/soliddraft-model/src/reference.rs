@@ -743,6 +743,17 @@ pub(crate) fn resolve_face(r: &FaceRef, view: &View, names: &NameMap) -> Result<
     Ok(face.id)
 }
 
+/// Whether `r` names a face of a freeform shape that loops have cut since the name was made.
+fn cut_since(r: &FaceRef, names: &NameMap) -> bool {
+    matches!(r.generator, Generator::Form { .. }) && seeds(r, names).len() > 1
+}
+
+/// The faces a feature that works on faces takes for `r`: the one it names, or every piece of
+/// a freeform face that loops have cut since.
+pub(crate) fn resolve_picked(r: &FaceRef, view: &View, names: &NameMap) -> Result<Vec<FaceId>, Unresolved> {
+    if cut_since(r, names) { resolve_faces(r, view, names) } else { resolve_face(r, view, names).map(|f| vec![f]) }
+}
+
 /// The plane a sketch-plane reference names: the one face it names, or the pieces of a
 /// split planar face when they all lie in one plane, since any of them gives the same
 /// sketch plane. Returns the first such face in topology order.
@@ -934,6 +945,19 @@ pub(crate) fn resolve_edge(r: &EdgeRef, view: &View, names: &NameMap) -> Result<
             resolve_piece(r, piece, candidates, &label, view, names)
         }
     }
+}
+
+/// The edges a feature that works on edges takes for `r`: the one it names, or, where loops
+/// have cut a freeform face on either side since the name was made, every edge between the
+/// pieces of the one side and the other.
+pub(crate) fn resolve_picked_edges(r: &EdgeRef, view: &View, names: &NameMap) -> Result<Vec<EdgeId>, Unresolved> {
+    if r.piece.is_none() && !r.disambiguate && r.faces.iter().any(|face| cut_since(face, names)) {
+        let (_, found) = edges_between(r, view, names)?;
+        if found.len() > 1 && found.iter().all(|edge| edge.curve == r.fingerprint.curve) {
+            return Ok(found.iter().map(|edge| edge.id).collect());
+        }
+    }
+    resolve_edge(r, view, names).map(|edge| vec![edge])
 }
 
 /// Finds one of several edges between the same two faces by the faces at its ends. A piece

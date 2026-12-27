@@ -276,6 +276,7 @@ fn cage_param() -> Value {
         ("face_ids", ids("The lasting number of each face")),
         ("next_id", integer("The next unused number")),
         ("mirror", optional(array(plane, "The mirrors kept"))),
+        ("split_from", optional(pairs("Each face a loop made, with the face it was cut from"))),
     ]);
     cage["description"] = "A whole cage, as part.feature answers one".into();
     cage

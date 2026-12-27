@@ -1396,22 +1396,25 @@ impl Document {
         };
         let names = self.name_map();
         let view = View { topology: &t };
-        let mut ids: Vec<EdgeId> = Vec::new();
+        // Each edge with the place in the feature's list of the reference that picked it: one
+        // reference picks several where loops have cut a freeform face since it was made.
+        let mut picked: Vec<(EdgeId, usize)> = Vec::new();
         let mut repairs = Vec::new();
         for (i, r) in b.edges.iter().enumerate() {
-            match reference::resolve_edge(r, &view, &names) {
-                Ok(id) => ids.push(id),
+            match reference::resolve_picked_edges(r, &view, &names) {
+                Ok(found) => picked.extend(found.into_iter().map(|id| (id, i))),
                 Err(u) => repairs.push(u.into_repair(ReferenceSlot::Edge { index: i as u32 })),
             }
         }
         if !repairs.is_empty() {
             return Built::pass(FeatureStatus::RepairNeeded(repairs), current);
         }
-        for (i, id) in ids.iter().enumerate() {
-            if let Some(j) = ids[..i].iter().position(|x| x == id) {
+        for (n, (id, i)) in picked.iter().enumerate() {
+            if let Some((_, j)) = picked[..n].iter().find(|(x, _)| x == id) {
                 return Built::failed(current, format!("edges {} and {} name the same edge", j + 1, i + 1));
             }
         }
+        let ids: Vec<EdgeId> = picked.iter().map(|(id, _)| *id).collect();
         let tag = OpTag::new(format!("{}.blend", f.id));
         let result = if chamfer {
             self.kernel.chamfer_distances(&tag, body, &ids, b.size, b.other_distance)
@@ -1430,7 +1433,7 @@ impl Document {
             .face_roles
             .iter()
             .filter_map(|o| match o.role {
-                FaceRole::Blend { edge } => ids.iter().position(|x| *x == edge).map(|i| {
+                FaceRole::Blend { edge } => picked.iter().find(|(x, _)| *x == edge).map(|&(_, i)| {
                     (
                         Origin { tag: result.record.tag.clone(), role: o.role.clone() },
                         Generator::Blend { edge: i as u32 },
@@ -1441,8 +1444,10 @@ impl Document {
                 // rebuild where a vertex id may not.
                 FaceRole::Corner { vertex } => {
                     let meets = |edge: &EdgeId| t.edge(*edge).is_some_and(|e| e.vertices.contains(&vertex));
-                    let rank = ids.iter().enumerate().filter(|(_, edge)| meets(edge));
-                    let rank = rank.fold(0, |rank, (i, _)| rank * (ids.len() + 1) + i + 1);
+                    let mut places: Vec<usize> =
+                        picked.iter().filter(|(edge, _)| meets(edge)).map(|&(_, i)| i).collect();
+                    places.dedup();
+                    let rank = places.into_iter().fold(0, |rank, i| rank * (b.edges.len() + 1) + i + 1);
                     Some((Origin { tag: result.record.tag.clone(), role: o.role.clone() }, Generator::Other, rank))
                 }
                 _ => None,
@@ -2871,8 +2876,8 @@ impl Document {
         let mut repairs = Vec::new();
         let mut faces = Vec::new();
         for (i, reference) in s.open_faces.picked().iter().enumerate() {
-            match self.resolve_face(reference, body) {
-                Ok(face) => faces.push(face),
+            match self.resolve_picked_faces(reference, body) {
+                Ok(found) => add_new(&mut faces, found),
                 Err(repair) => repairs.push(RepairNeeded { slot: ReferenceSlot::Face { index: i as u32 }, ..repair }),
             }
         }
@@ -2935,8 +2940,8 @@ impl Document {
         let mut faces = Vec::new();
         let mut repairs = Vec::new();
         for (i, face) in t.faces.iter().enumerate() {
-            match self.resolve_face(face, body) {
-                Ok(id) => faces.push(id),
+            match self.resolve_picked_faces(face, body) {
+                Ok(found) => add_new(&mut faces, found),
                 Err(repair) => repairs.push(RepairNeeded { slot: ReferenceSlot::Face { index: i as u32 }, ..repair }),
             }
         }
@@ -3280,8 +3285,8 @@ impl Document {
         let mut repairs = Vec::new();
         let mut faces = Vec::new();
         for (i, r) in d.faces.iter().enumerate() {
-            match self.resolve_face(r, body) {
-                Ok(id) => faces.push(id),
+            match self.resolve_picked_faces(r, body) {
+                Ok(found) => add_new(&mut faces, found),
                 Err(r) => repairs.push(RepairNeeded { slot: ReferenceSlot::Face { index: i as u32 }, ..r }),
             }
         }
@@ -3308,6 +3313,15 @@ impl Document {
         let params = Draft { pull, neutral_origin: neutral.origin, neutral_normal: neutral.normal, angle_deg: d.angle };
         let result = self.kernel.draft(&OpTag::new(format!("{}.draft", f.id)), body, &faces, &params);
         self.finish(result, current, |_| Vec::new())
+    }
+}
+
+/// Adds the faces of `found` that `faces` does not have yet.
+fn add_new(faces: &mut Vec<FaceId>, found: Vec<FaceId>) {
+    for face in found {
+        if !faces.contains(&face) {
+            faces.push(face);
+        }
     }
 }
 

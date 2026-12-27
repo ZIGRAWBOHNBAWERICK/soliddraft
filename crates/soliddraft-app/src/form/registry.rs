@@ -1,6 +1,6 @@
 //! The freeform command's registry row.
 
-use crate::commands::{CommandSpec, Size};
+use crate::commands::{CommandSpec, Rank};
 use crate::icons::Icon;
 use crate::state::{AppAction, AppState, EditorParams, RibbonTab};
 
@@ -16,7 +16,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             Icon::Freeform,
             "Shape a smooth body by pulling the points, edges and faces of a box or ring around it",
         )
-        .on(RibbonTab::Solid, "Create", Size::Small)
+        .on(RibbonTab::Solid, "Create", Rank::Sometimes)
         .outside_sketch()
         .run(|_| AppAction::Body(crate::app::BodyAction::StartFreeform))
         .when(|s| !form_open(s))

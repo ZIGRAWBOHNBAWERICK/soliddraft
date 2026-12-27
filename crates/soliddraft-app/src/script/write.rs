@@ -15,7 +15,7 @@ use soliddraft_script::edit::{PROGRAM, written};
 use super::back::STOPPED;
 use super::definition::{add_input, draw_input, face_name, plane_name, same};
 use super::host::{edges, plainly};
-use crate::command_tools::{CombineLine, Line, Run, broken, edge_by_name, name_of_edge, name_of_face};
+use crate::command_tools::{CombineLine, Line, Run, broken, edge_by_name, name_of_edge, name_of_face, name_of_piece};
 use crate::document::{Document, EndKind, FeatureId, FeatureKind, app_id, model_id};
 use crate::sketch::{EntityKind, P2, Sketch};
 
@@ -128,11 +128,15 @@ fn plane_ref(doc: &Document, plane: &PlaneRef) -> Option<String> {
 /// The names of the edges saved references find.
 fn edge_names(doc: &Document, edges: &[model::EdgeRef]) -> Option<Value> {
     let bodies = doc.model().live_bodies();
-    let name = |edge: &model::EdgeRef| {
-        let found = bodies.iter().find_map(|(_, body)| doc.model().resolve_edge(edge, *body).ok())?;
-        name_of_edge(doc, found)
-    };
-    edges.iter().map(name).collect::<Option<Vec<_>>>().map(Value::from)
+    // One reference stands for several edges where loops have cut a freeform face since.
+    let mut names = Vec::new();
+    for edge in edges {
+        let found = bodies.iter().find_map(|(_, body)| doc.model().resolve_picked_edges(edge, *body).ok())?;
+        for edge in found {
+            names.push(name_of_edge(doc, edge)?);
+        }
+    }
+    Some(Value::from(names))
 }
 
 /// The command a person would make this feature with, on a part as the features before it
@@ -305,7 +309,19 @@ pub(super) fn command_for(doc: &Document, kind: &FeatureKind, body: u32, merge: 
             "mirror"
         }
         FeatureKind::Shell(s) => {
-            let faces = s.open_faces.picked().iter().map(|f| face_name(doc, f)).collect::<Option<Vec<_>>>()?;
+            let mut faces = Vec::new();
+            for face in s.open_faces.picked() {
+                let bodies = doc.model().live_bodies();
+                let found = bodies.iter().find_map(|(_, body)| doc.model().resolve_picked_faces(face, *body).ok());
+                match found.as_deref() {
+                    Some([_, _, ..]) => {
+                        for piece in found.into_iter().flatten() {
+                            faces.push(name_of_piece(doc, piece)?);
+                        }
+                    }
+                    _ => faces.push(face_name(doc, face)?),
+                }
+            }
             set("open_faces", json!(faces));
             if s.open_faces.is_all() {
                 set("all_faces", json!(true));
@@ -329,6 +345,10 @@ pub(super) fn command_for(doc: &Document, kind: &FeatureKind, body: u32, merge: 
         FeatureKind::Offset(o) => {
             set("distance", json!(o.distance));
             "offset"
+        }
+        FeatureKind::Form(f) => {
+            set("cage", serde_json::to_value(&f.cage).ok()?);
+            "form"
         }
         _ => return None,
     };

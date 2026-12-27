@@ -1,9 +1,9 @@
 //! Context for the active tool and selection in the Edit Suite frame.
 
-use crate::commands;
+use crate::commands::{self, CommandSpec, Tab};
 use crate::document::{FeatureId, FeatureStatus, Selection, fmt_mm};
 use crate::icons::{self, Icon};
-use crate::state::{AppAction, AppState};
+use crate::state::{AppAction, AppState, RibbonTab};
 use crate::theme;
 use egui::{Sense, vec2};
 
@@ -146,8 +146,8 @@ fn active_tool(state: &AppState) -> (Icon, String, String) {
         return (Icon::Sketch, sketch.tool.label().into(), "Pick entities in the sketch".into());
     }
     if let Some(editor) = &state.editor {
-        let icon =
-            commands::all().iter().find(|c| (c.active)(state) && c.outside_sketch).map_or(Icon::Config, |c| c.icon);
+        let feature = |c: &&CommandSpec| c.ribbon.iter().any(|p| p.tab == Tab::Part(RibbonTab::Solid));
+        let icon = commands::all().iter().find(|c| feature(c) && (c.active)(state)).map_or(Icon::Config, |c| c.icon);
         let hint = if matches!(editor.params, crate::state::EditorParams::Form(_)) {
             "Pull its points, edges and faces. Enter finishes it"
         } else {
@@ -368,6 +368,7 @@ fn feature_values(ui: &mut egui::Ui, state: &mut AppState, id: FeatureId, named:
     let Some(name) = state.doc.feature(id).map(|feature| feature.name.clone()) else { return };
     let Some(info) = state.doc.describe(Selection::Feature(id)) else { return };
     let fields = crate::values_tab::shown_values(ui, state, id, named);
+    measured_dimensions(ui, state, id, named);
     for (label, value) in info.details {
         let words = match label.as_str() {
             "Depth" | "End" | "Angle" | "Radius" | "Distance" | "Diameter" | "Offset" => beside_fields(&value, &fields),
@@ -379,6 +380,21 @@ fn feature_values(ui: &mut egui::Ui, state: &mut AppState, id: FeatureId, named:
             let label = if named { format!("{name} · {label}") } else { label.clone() };
             value_label(ui, &label, words);
         }
+    }
+}
+
+/// The sketch's reference dimensions, which are measured and not typed, in the parentheses
+/// they have in the sketch.
+fn measured_dimensions(ui: &mut egui::Ui, state: &AppState, id: FeatureId, named: bool) {
+    let Some(feature) = state.doc.feature(id) else { return };
+    let Some(sketch) = feature.sketch().map(|sketch| &sketch.sketch) else { return };
+    // Numbered with the driving ones, as in the values table.
+    for (n, dimension) in sketch.constraints.iter().filter(|c| c.is_dimension()).enumerate() {
+        let Some(value) = dimension.display_value(sketch).filter(|_| dimension.is_reference()) else { continue };
+        let unit = if dimension.name() == "Angle" { "°" } else { " mm" };
+        let label = format!("D{}", n + 1);
+        let label = if named { format!("{} · {label}", feature.name) } else { label };
+        value_label(ui, &label, &format!("({}{unit})", fmt_mm(value)));
     }
 }
 

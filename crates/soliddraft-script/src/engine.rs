@@ -10,12 +10,13 @@ use rquickjs::context::EvalOptions;
 use rquickjs::function::Opt;
 use rquickjs::promise::PromiseState;
 use rquickjs::{
-    CatchResultExt, CaughtError, Coerced, Context, Ctx, Error, Exception, Function, Persistent, Promise, Runtime, Value,
+    CatchResultExt, CaughtError, Coerced, Context, Ctx, Error, Function, Persistent, Promise, Runtime, Value,
 };
 use serde_json::json;
 use web_time::Instant;
 
 use crate::Failure;
+use crate::records::{self, Records};
 use crate::steps::Names;
 use crate::strip::{FILE, PLAIN_SIZE, Stripped, strip};
 
@@ -337,7 +338,7 @@ const PRELUDE: &str = r#"((call, show, source, names, stated) => {
 
 /// Binds the records `steps` puts in the program to `names`. They are declared, not set on
 /// `globalThis`, so the program's own properties are only its own.
-fn records(names: &Names) -> String {
+fn records_script(names: &Names) -> String {
     let Names { at, enter, leave, suspend, resumed, resume, threw, turning, turned, .. } = names;
     format!(
         "let {at},{enter},{leave},{suspend},{resumed},{resume},{threw},{turning},{turned};
@@ -476,6 +477,8 @@ fn execute<H: Host + 'static>(
         })));
     }
     let clock = Rc::new(Clock::new(limits, started));
+    // Ends before the calls are taken back, as it holds them too.
+    let _recording = records::start(Rc::new(Recorder { calls: calls.clone(), clock: clock.clone() }));
     {
         let clock = clock.clone();
         runtime.set_interrupt_handler(Some(Box::new(move || clock.over())));
@@ -593,117 +596,122 @@ fn prepare<'js, H: Host + 'static>(
         Function::new(ctx.clone(), move |text: String| program.without_records(text))?
     };
     prelude.call::<_, ()>((call, show, source, names, version))?;
-    bind(ctx, &program.names, calls, clock)
+    bind(ctx, &program.names)
 }
 
-/// The program is on `line` from `own` on.
-fn go<H: Host>(calls: &RefCell<Calls<H>>, clock: &Clock, line: u32, own: Duration) {
-    if clock.step.replace((line, own)).0 != line {
-        let top = clock.stack.borrow().frames.get(1).map_or(line, |frame| frame.back);
-        calls.borrow_mut().host.moved(line, top);
-    }
+/// Keeps `clock`'s stack from the program's records, and tells the host of each line it
+/// moves to.
+struct Recorder<H> {
+    calls: Rc<RefCell<Calls<H>>>,
+    clock: Rc<Clock>,
 }
 
-/// Gives the program its records, which keep `clock`'s stack and tell the host of each
-/// line it moves to.
-fn bind<'js, H: Host + 'static>(
-    ctx: &Ctx<'js>,
-    names: &Names,
-    calls: &Rc<RefCell<Calls<H>>>,
-    clock: &Rc<Clock>,
-) -> rquickjs::Result<()> {
-    // Looked at before the program moves on, so a stop names the step the time went in.
-    fn check(ctx: &Ctx<'_>, clock: &Clock) -> rquickjs::Result<Duration> {
-        let own = clock.own();
-        if clock.over_at(own) {
-            return Err(Exception::throw_message(ctx, "The script was stopped."));
+impl<H: Host> Recorder<H> {
+    /// The program is on `line` from `own` on.
+    fn go(&self, line: u32, own: Duration) {
+        if self.clock.step.replace((line, own)).0 != line {
+            let top = self.clock.stack.borrow().frames.get(1).map_or(line, |frame| frame.back);
+            self.calls.borrow_mut().host.moved(line, top);
         }
-        clock.thrown.set(None);
-        Ok(own)
     }
-    let at = {
-        let (calls, clock) = (calls.clone(), clock.clone());
-        Function::new(ctx.clone(), move |ctx: Ctx<'_>, line: u32| {
-            check(&ctx, &clock).map(|own| go(&calls, &clock, line, own))
-        })?
-    };
-    let enter = {
-        let (calls, clock) = (calls.clone(), clock.clone());
-        Function::new(ctx.clone(), move |ctx: Ctx<'_>, line: u32| -> rquickjs::Result<u32> {
-            let own = check(&ctx, &clock)?;
-            let id = {
-                let mut stack = clock.stack.borrow_mut();
-                stack.entered += 1;
-                let id = stack.entered;
-                stack.push(id, clock.step.get().0, Vec::new());
-                id
-            };
-            go(&calls, &clock, line, own);
-            Ok(id)
-        })?
-    };
-    // Leaving never throws: it is in a `finally`, whose own failure would replace the
-    // program's. A program found past its time is stopped by the engine's next look.
-    let left = |suspended: bool| {
-        let (calls, clock) = (calls.clone(), clock.clone());
-        Function::new(ctx.clone(), move |id: u32| {
-            let own = clock.own();
-            clock.over_at(own);
-            let mut stack = clock.stack.borrow_mut();
-            let Some(frame) = stack.take(id) else {
-                if !suspended {
-                    stack.waiting.remove(&id);
-                }
-                return;
-            };
-            if suspended && !frame.loops.is_empty() && stack.waiting.len() < WAITING {
-                stack.waiting.insert(id, frame.loops);
+
+    /// The program's own time, when it has not passed its limit. Looked at before the program
+    /// moves on, so a stop names the step the time went in.
+    fn check(&self) -> Option<Duration> {
+        let own = self.clock.own();
+        if self.clock.over_at(own) {
+            return None;
+        }
+        self.clock.thrown.set(None);
+        Some(own)
+    }
+
+    fn enter(&self, line: u32) -> Option<u32> {
+        let own = self.check()?;
+        let id = {
+            let mut stack = self.clock.stack.borrow_mut();
+            stack.entered += 1;
+            let id = stack.entered;
+            stack.push(id, self.clock.step.get().0, Vec::new());
+            id
+        };
+        self.go(line, own);
+        Some(id)
+    }
+
+    /// Leaving never stops the program: it is in a `finally`, whose own failure would replace
+    /// the program's. A program found past its time is stopped by the engine's next look.
+    fn leave(&self, id: u32, suspended: bool) {
+        let own = self.clock.own();
+        self.clock.over_at(own);
+        let mut stack = self.clock.stack.borrow_mut();
+        let Some(frame) = stack.take(id) else {
+            if !suspended {
+                stack.waiting.remove(&id);
             }
-            drop(stack);
-            go(&calls, &clock, frame.back, own);
-        })
-    };
-    let resume = {
-        let clock = clock.clone();
-        Function::new(ctx.clone(), move |id: u32| {
-            let mut stack = clock.stack.borrow_mut();
-            if !stack.frames.iter().any(|frame| frame.id == id) {
-                let loops = stack.waiting.remove(&id).unwrap_or_default();
-                stack.push(id, clock.step.get().0, loops);
-            }
-        })?
-    };
-    let threw = {
-        let clock = clock.clone();
-        Function::new(ctx.clone(), move || {
-            if clock.thrown.get().is_none() {
-                clock.thrown.set(clock.line());
-            }
-        })?
-    };
-    let turning = {
-        let clock = clock.clone();
-        Function::new(ctx.clone(), move |line: u32| {
-            let own = clock.own();
-            if let Some(frame) = clock.stack.borrow_mut().frames.last_mut() {
-                frame.loops.push((line, own));
-            }
-        })?
-    };
-    let turned = {
-        let clock = clock.clone();
-        Function::new(ctx.clone(), move || {
-            if let Some(frame) = clock.stack.borrow_mut().frames.last_mut() {
-                frame.loops.pop();
-            }
-        })?
-    };
+            return;
+        };
+        if suspended && !frame.loops.is_empty() && stack.waiting.len() < WAITING {
+            stack.waiting.insert(id, frame.loops);
+        }
+        drop(stack);
+        self.go(frame.back, own);
+    }
+
+    fn resume(&self, id: u32) {
+        let mut stack = self.clock.stack.borrow_mut();
+        if !stack.frames.iter().any(|frame| frame.id == id) {
+            let loops = stack.waiting.remove(&id).unwrap_or_default();
+            stack.push(id, self.clock.step.get().0, loops);
+        }
+    }
+
+    fn threw(&self) {
+        if self.clock.thrown.get().is_none() {
+            self.clock.thrown.set(self.clock.line());
+        }
+    }
+
+    fn turning(&self, line: u32) {
+        let own = self.clock.own();
+        if let Some(frame) = self.clock.stack.borrow_mut().frames.last_mut() {
+            frame.loops.push((line, own));
+        }
+    }
+
+    fn turned(&self) {
+        if let Some(frame) = self.clock.stack.borrow_mut().frames.last_mut() {
+            frame.loops.pop();
+        }
+    }
+}
+
+impl<H: Host> Records for Recorder<H> {
+    fn record(&self, kind: u8, value: u32) -> Option<u32> {
+        match kind {
+            records::AT => self.check().map(|own| self.go(value, own))?,
+            records::ENTER => return self.enter(value),
+            records::LEAVE => self.leave(value, false),
+            records::SUSPEND => self.leave(value, true),
+            records::RESUME => self.resume(value),
+            records::THREW => self.threw(),
+            records::TURNING => self.turning(value),
+            _ => self.turned(),
+        }
+        Some(0)
+    }
+}
+
+/// Gives the program the functions that make its records, by `names`.
+fn bind<'js>(ctx: &Ctx<'js>, names: &Names) -> rquickjs::Result<()> {
+    let of = |kind| records::function(ctx, kind);
     let mut options = EvalOptions::default();
     options.filename = Some("soliddraft".into());
-    let bound: Function<'js> = ctx.eval_with_options(records(names), options)?;
+    let bound: Function<'js> = ctx.eval_with_options(records_script(names), options)?;
     // In two calls, as one takes no more than seven.
-    let rest: Function<'js> = bound.call((at, enter, left(false)?, left(true)?))?;
-    rest.call((resume, threw, turning, turned))
+    let rest: Function<'js> =
+        bound.call((of(records::AT)?, of(records::ENTER)?, of(records::LEAVE)?, of(records::SUSPEND)?))?;
+    rest.call((of(records::RESUME)?, of(records::THREW)?, of(records::TURNING)?, of(records::TURNED)?))
 }
 
 /// The browser build's clock for the engine: microseconds since 1970.

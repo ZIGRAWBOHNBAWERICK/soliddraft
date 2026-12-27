@@ -14,6 +14,7 @@ pub mod edit;
 pub mod engine;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod process;
+mod records;
 mod steps;
 pub mod strip;
 

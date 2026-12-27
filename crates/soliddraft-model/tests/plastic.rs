@@ -692,12 +692,13 @@ fn a_window_goes_through_a_curved_wall_at_any_angle() {
             let places = [0.0, 120.0, 240.0].map(|on| at((0.0, 0.0), 37.0, first + on));
             adds(&mut doc, windows(parting, &places), -3.0 * taken(38.0, 40.0, t));
         }
-        // Through the round corner of the housing, and at 20 degrees partly through its flat side.
+        // Through the round corner of the housing, and at 20 degrees partly through its flat side,
+        // from where the hook stands clear of the wall at every draft.
         for angle in [20.0, 30.0, 45.0, 60.0] {
             let (mut doc, parting) = part("Housing", tilted());
             wall(&mut doc, parting, 25.0, (ExtrudeOp::Boss, false), rounded(100.0, 60.0, 6.0));
             wall(&mut doc, parting, 23.0, (ExtrudeOp::Cut, false), rounded(96.0, 56.0, 4.0));
-            let kind = windows(parting, &[at((44.0, 24.0), 3.3, angle)]);
+            let kind = windows(parting, &[at((44.0, 24.0), 2.9, angle)]);
             if angle == 20.0 {
                 let added = try_add(&mut doc, kind).unwrap();
                 assert!((-9.0..-7.0).contains(&added), "{added}");

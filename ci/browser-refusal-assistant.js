@@ -6,7 +6,7 @@ function check(value, message) { if (!value) throw new Error(message); }
 // Extrude, the block's top edge and top face once zoomed to fit, the command line and
 // the Close options button of the Details sheet. Extrude's Rectangle and the feature
 // tree's rows are found by name through shown_controls.
-const NEW_PART = [124, 143], EXTRUDE = [222, 95];
+const NEW_PART = [334, 193], EXTRUDE = [222, 95];
 const TOP_EDGE = [1022, 471], TOP_FACE = [868, 400];
 const COMMAND_LINE = [640, 797], CLOSE_DETAILS = [103, 184];
 check(await page.eval(() => location.search === '' && innerWidth === 1400 && innerHeight === 813),

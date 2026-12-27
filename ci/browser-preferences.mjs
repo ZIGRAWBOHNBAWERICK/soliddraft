@@ -33,7 +33,7 @@ const AT = {
   orbitAndZoom: [290, 299], gridAndPlanes: [291, 442],
   showGrid: [482, 194], wheelInvert: [482, 306], close: [1152, 120],
   // The start page's New part tile; tests/documents_start.rs checks it is there.
-  newPart: [124, 143],
+  newPart: [334, 193],
 };
 // Floor below the view cube, right of the Front plane's corner and above the Top
 // plane's far edge, with the feature tree open beside the viewport as a new browser

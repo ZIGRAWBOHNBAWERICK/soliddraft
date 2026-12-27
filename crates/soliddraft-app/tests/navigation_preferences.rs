@@ -47,8 +47,15 @@ type Window = Harness<'static, Preferences>;
 fn window() -> Window {
     let view = settings::view();
     let prefs = Preferences::new(&settings::navigation(InstallKind::Existing), view.references, view.grid);
+    let mut dressed = false;
     Harness::builder().with_size(vec2(1100.0, 760.0)).build_ui_state(
-        |ui, p: &mut Preferences| {
+        move |ui, p: &mut Preferences| {
+            // The app's fonts are there from the frame after they are given.
+            if !std::mem::replace(&mut dressed, true) {
+                soliddraft_app::theme::install(ui.ctx(), soliddraft_app::theme::Mode::Light);
+                ui.ctx().request_repaint();
+                return;
+            }
             p.ui(ui);
             for change in p.take_changes() {
                 match change {

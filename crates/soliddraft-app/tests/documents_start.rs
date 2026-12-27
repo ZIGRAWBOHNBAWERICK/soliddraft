@@ -160,7 +160,7 @@ fn the_browser_checks_find_new_part_where_they_click() {
     let mut app = app_at(blank(), vec2(1400.0, 813.0), 1.0);
     start_page(&mut app);
     let tile = app.get_by_label("New part").rect();
-    assert!(tile.shrink(8.0).contains(egui::pos2(124.0, 143.0)), "New part is at {tile:?}");
+    assert!(tile.shrink(8.0).contains(egui::pos2(334.0, 193.0)), "New part is at {tile:?}");
 }
 
 /// `ci/browser-documents.mjs` edits a new part with E, a click on Extrude's Rectangle

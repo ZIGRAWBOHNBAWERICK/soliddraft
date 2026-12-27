@@ -29,7 +29,7 @@ const [chrome, url, out] = process.argv.slice(2);
 if (!chrome || !url || !out) throw new Error('usage: browser-document-tabs.mjs CHROME URL OUTDIR');
 fs.mkdirSync(out, { recursive: true });
 const SIZE = { width: 1400, height: 813 };
-const NEW_PART = [124, 143];
+const NEW_PART = [334, 193];
 const RECTANGLE = [99, 355];
 // A private folder and an assistant choice, stored beside the shortcut menu.
 const PRIVATE = '/home/someone/private-projects';

@@ -107,7 +107,7 @@ impl Widget for NumberField<'_> {
         let digits = ui.data(|d| d.get_temp(key)).unwrap_or(DIGITS);
         let mut wide = digits;
         let response =
-            boxed(ui, caption.trim(), if unit.is_empty() { &shown_unit } else { unit.trim() }, digits, |ui| {
+            boxed(ui, caption.trim(), if unit.is_empty() { &shown_unit } else { unit.trim() }, digits, false, |ui| {
                 keeping(ui, |ui, typed| {
                     let response = ui.add(
                         value
@@ -136,7 +136,7 @@ impl Widget for NumberField<'_> {
 /// A box for a value typed as text, such as one with its own unit. The first frame of `focus`
 /// gives it the keyboard. Taking the keyboard selects the old value, so typing replaces it.
 pub(crate) fn typed(ui: &mut Ui, id: Option<egui::Id>, unit: &str, value: &mut String, focus: bool) -> Response {
-    boxed(ui, "", unit, DIGITS, |ui| {
+    boxed(ui, "", unit, DIGITS, false, |ui| {
         let mut field = egui::TextEdit::singleline(value)
             .font(TextStyle::Button)
             .frame(egui::Frame::NONE)
@@ -203,8 +203,16 @@ pub(crate) fn in_bar<R>(ui: &mut Ui, rect: Rect, caption: &str, focus: bool, add
 
 /// The app's one box round a typed value: `add` puts the value's widget in it. The outline is
 /// 3 to 1 on its ground, darker under the pointer, and a ring in the accent while the value
-/// has the keyboard.
-fn boxed(ui: &mut Ui, caption: &str, unit: &str, digits: f32, add: impl FnOnce(&mut Ui) -> Response) -> Response {
+/// has the keyboard. A value that was `refused` keeps the error's colour round it. `digits` is
+/// the room for the value where the field takes no more than it needs.
+pub(crate) fn boxed(
+    ui: &mut Ui,
+    caption: &str,
+    unit: &str,
+    digits: f32,
+    refused: bool,
+    add: impl FnOnce(&mut Ui) -> Response,
+) -> Response {
     let bar = bar(ui);
     let caption = bar.as_ref().map_or(caption, |bar| bar.caption.as_str());
     let (radius, value_font, unit_font, edge) = match &bar {
@@ -269,6 +277,8 @@ fn boxed(ui: &mut Ui, caption: &str, unit: &str, digits: f32, add: impl FnOnce(&
     let outline = if response.has_focus() {
         painter.set(glow, theme::focus_glow(cell, radius));
         Stroke::new(theme::FOCUS_RING, theme::accent())
+    } else if refused {
+        Stroke::new(1.0, theme::error())
     } else if response.hovered() {
         Stroke::new(1.0, theme::muted())
     } else {

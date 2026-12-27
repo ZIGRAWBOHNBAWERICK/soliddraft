@@ -119,7 +119,7 @@ fn gallery(preferences: &mut Preferences, ui: &mut Ui, appearance: &mut Arc<Appe
 }
 
 fn card(ui: &mut Ui, label: &str, tokens: Tokens, selected: bool) -> bool {
-    let (rect, response) = ui.allocate_exact_size(vec2(136.0, 53.0), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(152.0, 53.0), egui::Sense::click());
     let p = tokens.palette;
     let border = if response.has_focus() {
         Stroke::new(2.0, p.ink)

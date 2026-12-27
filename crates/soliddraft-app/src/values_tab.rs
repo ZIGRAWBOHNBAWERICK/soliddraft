@@ -321,7 +321,10 @@ fn field_response(
         edit = edit.frame(egui::Frame::NONE);
     }
     if matches!(key, Field::Shown(..)) {
-        edit = edit.vertical_align(egui::Align::Center).font(theme::font_medium(theme::text::LABEL));
+        edit = edit
+            .vertical_align(egui::Align::Center)
+            .horizontal_align(egui::Align::Center)
+            .font(theme::font_medium(theme::text::BODY));
     }
     if error.is_some() {
         edit = edit.text_color(theme::error());
@@ -642,48 +645,37 @@ pub fn shown_values(
         let editing = state.values.editing.as_ref() == Some(&key) || state.values.drafts.contains_key(&key);
         let current = formula.clone().filter(|_| editing).unwrap_or_else(|| general(value, 10));
         let error = state.values.error(&key).map(str::to_owned);
-        let edge = if error.is_some() { theme::error() } else { theme::line() };
-        let chip = egui::Frame::new()
-            .fill(theme::field_bg())
-            .stroke(egui::Stroke::new(1.0, edge))
-            .inner_margin(egui::Margin::symmetric(8, 3))
-            .corner_radius(theme::RADIUS)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    ui.label(RichText::new(&title).color(theme::muted()));
-                    let font = theme::font_medium(theme::text::LABEL);
-                    let text = state.values.drafts.get(&key).unwrap_or(&current).clone();
-                    let wide = ui.painter().layout_no_wrap(text, font, theme::ink()).size().x;
-                    let width = (wide + 8.0).clamp(24.0, 160.0);
-                    let text = Text { current: &current, hint: "", label: &title };
-                    let (typed, field) = field_response(ui, &mut state.values, key.clone(), text, width, false);
-                    // Typing replaces all that the field shows, as at a dimension on the part.
-                    // From the next frame on that is the formula, where there is one.
-                    if field.gained_focus()
-                        && let Some(mut edit) = egui::text_edit::TextEditState::load(ui.ctx(), field.id)
-                    {
-                        let text = state.values.drafts.get(&key).or(formula.as_ref()).unwrap_or(&current);
-                        let all = egui::text::CCursorRange::two(
-                            egui::text::CCursor::new(0),
-                            egui::text::CCursor::new(text.chars().count()),
-                        );
-                        edit.cursor.set_char_range(Some(all));
-                        edit.store(ui.ctx(), field.id);
-                    }
-                    if let Some(text) = typed {
-                        actions.push(ValuesAction::Commit(key.clone(), text));
-                    }
-                    let unit = if row.unit == "deg" { "°" } else { row.unit.as_str() };
-                    if !unit.is_empty() {
-                        ui.label(RichText::new(unit).color(theme::muted()));
-                    }
-                    field
-                })
-                .inner
-            });
+        let text = state.values.drafts.get(&key).unwrap_or(&current).clone();
+        let font = theme::font_medium(theme::text::BODY);
+        let wide = ui.painter().layout_no_wrap(text, font, theme::ink()).size().x;
+        let unit = if row.unit == "deg" { "°" } else { row.unit.as_str() };
+        let mut typed = None;
+        let digits = (wide + 8.0).clamp(24.0, 160.0);
+        let field = crate::number_field::boxed(ui, &title, unit, digits, error.is_some(), |ui| {
+            let text = Text { current: &current, hint: "", label: &title };
+            let room = ui.available_width();
+            let (entered, field) = field_response(ui, &mut state.values, key.clone(), text, room, false);
+            typed = entered;
+            // Typing replaces all that the field shows, as at a dimension on the part.
+            // From the next frame on that is the formula, where there is one.
+            if field.gained_focus()
+                && let Some(mut edit) = egui::text_edit::TextEditState::load(ui.ctx(), field.id)
+            {
+                let text = state.values.drafts.get(&key).or(formula.as_ref()).unwrap_or(&current);
+                let all = egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(0),
+                    egui::text::CCursor::new(text.chars().count()),
+                );
+                edit.cursor.set_char_range(Some(all));
+                edit.store(ui.ctx(), field.id);
+            }
+            field
+        });
+        if let Some(text) = typed {
+            actions.push(ValuesAction::Commit(key.clone(), text));
+        }
         let tip = error.or(formula).unwrap_or_else(|| "Type a number or a formula, then Enter".to_owned());
-        chip.inner.on_hover_text(tip);
+        field.on_hover_text(tip);
     }
     for action in actions {
         state.push(AppAction::Values(action));

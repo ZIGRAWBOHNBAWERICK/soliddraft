@@ -386,6 +386,9 @@ fn assert_drawn_cap(app: &mut ribbon::App, case: &ribbon::Case, frame: &str, out
     let vertices = || segments.iter().flatten();
     let min = vertices().fold(rect.max, |a, b| pos2(a.x.min(b.x), a.y.min(b.y)));
     let max = vertices().fold(rect.min, |a, b| pos2(a.x.max(b.x), a.y.max(b.y)));
+    // The section's own window stands in the view's corner, over whatever of the cap is there.
+    let window = app.ctx.memory(|memory| memory.area_rect(egui::Id::new("Section view")));
+    let covered = window.map(|window| window.expand(24.0));
     let image = image::open(case.frame(app, frame)).unwrap().to_rgba8();
     let x0 = (min.x.floor() - 6.0).max(rect.left()) as u32;
     let x1 = (max.x.ceil() + 6.0).min(rect.right()) as u32;
@@ -418,6 +421,9 @@ fn assert_drawn_cap(app: &mut ribbon::App, case: &ribbon::Case, frame: &str, out
     for y in y0 + 2..y1 - 2 {
         for x in x0 + 2..x1 - 2 {
             let expected = at(x, y);
+            if covered.is_some_and(|covered| covered.contains(pos2(x as f32 + 0.5, y as f32 + 0.5))) {
+                continue;
+            }
             // Ignore the two-pixel rasterization band around an outline.
             if !(y - 2..=y + 2).all(|j| (x - 2..=x + 2).all(|i| at(i, j) == expected)) {
                 continue;

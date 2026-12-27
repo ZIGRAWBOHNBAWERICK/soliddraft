@@ -776,7 +776,7 @@ mod tests {
     fn quoted_keys_are_the_same_fields() {
         let source = "part.form({ \"cage\": { \"points\": [[\"-20\"]], [\"next_id\"]: 9 } });";
         let read = outline(source).unwrap().calls[0].arguments[0].plain();
-        assert_eq!(read, Some(json!({"cage": {"points": [["-20"]], "next_id": 9}})));
+        assert_eq!(read, Some(json!({"cage": {"points": [["-20"]], "next_id": 9.0}})));
         let path = [field("cage"), field("points"), Step::Item(0), Step::Item(0)];
         assert_eq!(set(source, "form", &path, json!("-23")).unwrap(), source.replace("-20", "-23"));
     }

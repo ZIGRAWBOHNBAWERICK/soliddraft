@@ -706,17 +706,17 @@ fn show_type_tab_fields(
                 params.ensure_wizard().custom_sizing = true;
                 changed = true;
             }
+            let mut turned = false;
             if let HoleTip::Cone { angle_deg } = &mut params.tip {
                 ui.horizontal(|ui| {
                     ui.label("Tip angle");
-                    let r = ui.add(
-                        crate::number_field::NumberField::new(angle_deg).speed(1.0).range(30.0..=179.0).suffix("°"),
-                    );
-                    if r.changed() {
-                        params.ensure_wizard().custom_sizing = true;
-                        changed = true;
-                    }
+                    let field = crate::number_field::NumberField::new(angle_deg).speed(1.0).range(30.0..=179.0);
+                    turned = ui.add(field.suffix("°")).changed();
                 });
+            }
+            if turned {
+                params.ensure_wizard().custom_sizing = true;
+                changed = true;
             }
         }
     });

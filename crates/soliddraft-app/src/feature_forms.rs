@@ -1473,7 +1473,7 @@ pub(crate) fn render(
         properties,
         state::AppAction,
     };
-    use soliddraft_kernel_api::{HoleDepth, LatticeCell};
+    use soliddraft_kernel_api::LatticeCell;
     if key == Key::Edges {
         picked_edges(ui, editor);
         return false;

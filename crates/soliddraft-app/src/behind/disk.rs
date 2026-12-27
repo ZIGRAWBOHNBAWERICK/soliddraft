@@ -74,6 +74,18 @@ pub(super) fn below_closed(state: &AppState) -> Option<Below> {
 #[cfg(target_arch = "wasm32")]
 pub(super) fn frame(_: &mut AppState, _: &egui::Context) {}
 
+/// Called as an update is refused: a file missing now is seen to come back, however soon it does.
+pub(super) fn note_missing(state: &mut AppState) {
+    #[cfg(not(target_arch = "wasm32"))]
+    for (path, stamp) in &mut state.behind.disk.watch.seen {
+        if !path.exists() {
+            *stamp = None;
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = state;
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) use watch::frame;
 
@@ -86,7 +98,7 @@ mod watch {
     const EVERY: Duration = Duration::from_secs(2);
 
     /// When a file was last written and how long it is; `None` without a file.
-    type Stamp = Option<(SystemTime, u64)>;
+    pub(super) type Stamp = Option<(SystemTime, u64)>;
 
     struct Seen {
         path: PathBuf,
@@ -97,7 +109,7 @@ mod watch {
 
     #[derive(Default)]
     pub(super) struct Watch {
-        seen: Vec<(PathBuf, Stamp)>,
+        pub(super) seen: Vec<(PathBuf, Stamp)>,
         /// The assembly and the drawing the last look was for.
         shown: (Option<DocumentId>, Option<DocumentId>),
         next: Option<Instant>,

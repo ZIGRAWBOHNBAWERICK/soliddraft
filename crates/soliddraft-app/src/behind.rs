@@ -723,6 +723,7 @@ fn through(state: &mut AppState, shown: Shown, asked: Asked) -> Result<bool, Str
 pub(crate) fn brought(state: &mut AppState, shown: Shown, done: Result<(), String>, asked: Asked) {
     if let Err(why) = done {
         let why = for_user(&why);
+        disk::note_missing(state);
         let (of, at) = (subject(state, shown), Basis::of(state, shown));
         state.behind.refused = Some(Refused { shown, of, at, why: why.clone() });
         if let Some(s) = state.drawing.session.as_mut().filter(|_| shown == Shown::Drawing) {

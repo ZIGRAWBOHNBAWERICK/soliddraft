@@ -134,12 +134,11 @@ pub(crate) fn result(ui: &mut Ui, tint: Color32, words: impl Into<String>, sense
 pub(crate) fn dim_page(ctx: &egui::Context) {
     // Two such windows dim the page once.
     let (key, pass) = (egui::Id::new("dimmed page"), ctx.cumulative_pass_nr());
-    if ctx.data_mut(|d| d.get_temp_mut_or(key, u64::MAX) == &pass) {
+    if ctx.data(|d| d.get_temp::<u64>(key)) == Some(pass) {
         return;
     }
     ctx.data_mut(|d| d.insert_temp(key, pass));
-    // Between the panels and the windows.
-    let layer = egui::LayerId::new(egui::Order::PanelResizeLine, key);
+    // Windows are shown after the panels, so this lies over all of the page and under them.
     let page: Rect = ctx.content_rect();
-    ctx.layer_painter(layer).rect_filled(page, 0, Color32::from_black_alpha(96));
+    ctx.layer_painter(egui::LayerId::background()).rect_filled(page, 0, Color32::from_black_alpha(96));
 }

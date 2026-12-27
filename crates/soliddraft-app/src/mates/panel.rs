@@ -20,7 +20,7 @@ use soliddraft_model::DatumPlane;
 use std::collections::BTreeMap;
 
 /// Which mate the panel adds between its picked faces.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Family {
     Gear,
     RackAndPinion,

@@ -5,7 +5,7 @@ use super::{AssemblyAction, AssemblySession};
 use crate::document::AxisKind;
 use crate::state::{AppAction, NoteKind};
 use crate::theme;
-use egui::{Align2, Pos2, Stroke, Ui, vec2};
+use egui::{Align2, Pos2, Stroke, Ui};
 use glam::{DQuat, DVec3};
 use soliddraft_assembly::{Aim, MateRefusal, OccurrenceIndex, OccurrencePath, Placement, Pull};
 
@@ -387,7 +387,7 @@ impl AssemblySession {
         #[cfg(target_arch = "wasm32")]
         for (arm, line) in Arm::ALL.into_iter().zip(&drawn.arms) {
             if let Some(at) = if arm.turns { line.get(line.len() / 2) } else { line.last() } {
-                crate::web::show_control(arm.name(), egui::Rect::from_center_size(*at, vec2(2.0, 2.0)));
+                crate::web::show_control(arm.name(), egui::Rect::from_center_size(*at, egui::vec2(2.0, 2.0)));
             }
         }
     }

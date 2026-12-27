@@ -1725,6 +1725,9 @@ fn loft_fillet_refusal(error: &Error) -> Option<&'static str> {
 }
 
 fn build_error(op: OpKind, error: Error) -> KernelError {
+    if op == OpKind::Form {
+        return form::refusal(&error);
+    }
     if error.code() == "mesh-boolean.non-manifold" {
         return KernelError::InvalidInput(
             "These meshes would meet only along an edge or at a point. Move one so they overlap or stand apart".into(),

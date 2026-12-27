@@ -291,6 +291,11 @@ impl Router {
         self.capture.is_some_and(|c| matches!(c.latched, Some(Some(_))))
     }
 
+    /// The row a drag with `button` would latch with the keys and modifiers held now.
+    pub fn drag_with(&self, button: Button, modifiers: egui::Modifiers) -> Option<&Binding> {
+        self.row_of_drag(&[button], modifiers, None)
+    }
+
     /// The gesture held now, as a row's chord: a drag with these buttons, held keys and
     /// modifiers. For capturing a new gesture.
     pub fn gesture(&self) -> Chord {
@@ -468,18 +473,24 @@ impl Router {
     /// The most specific drag row for the buttons, held keys and modifiers down now.
     fn drag_row(&self, moved: Vec2) -> Option<&Binding> {
         let axis = if moved.y.abs() >= moved.x.abs() { DragAxis::Vertical } else { DragAxis::Horizontal };
+        self.row_of_drag(&self.buttons, self.modifiers, Some(axis))
+    }
+
+    /// The most specific row for a drag with these buttons and modifiers and the keys held now,
+    /// along `axis` or, without one, either way.
+    fn row_of_drag(&self, buttons: &[Button], modifiers: egui::Modifiers, axis: Option<DragAxis>) -> Option<&Binding> {
         let held: Vec<NavKey> = self.held.iter().map(|(k, _)| *k).collect();
         self.preset
             .bindings
             .iter()
             .filter(|b| b.event == EventKind::Drag)
-            .filter(|b| same_set(&b.buttons, &self.buttons))
+            .filter(|b| same_set(&b.buttons, buttons))
             .filter(|b| {
                 b.held_keys.len() == held.len() && b.held_keys.iter().all(|k| held.iter().any(|h| h.key == k.key))
             })
             .filter(|b| self.context_applies(b.context))
-            .filter(|b| b.axis == DragAxis::Any || b.axis == axis)
-            .filter(|b| modifiers_match(b, self.modifiers, self.config.mac))
+            .filter(|b| b.axis == DragAxis::Any || axis.is_none_or(|axis| b.axis == axis))
+            .filter(|b| modifiers_match(b, modifiers, self.config.mac))
             .max_by_key(|b| b.priority)
     }
 

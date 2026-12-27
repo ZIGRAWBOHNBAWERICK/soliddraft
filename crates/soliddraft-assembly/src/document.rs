@@ -419,6 +419,8 @@ pub struct AssemblyDocument {
     pub(crate) explode_moved: Vec<(OccurrenceIndex, Placement)>,
     pub(crate) motion: Option<crate::interference::motion::Motion>,
     pub(crate) motion_report: Option<crate::interference::motion::MotionReport>,
+    /// How the pulls of the drag, or of the last one, have gone.
+    pub(crate) pulls: crate::mates::Pulls,
     /// The search for the motion's clashes under way.
     pub(crate) clash_check: Option<crate::interference::motion::ClashCheck>,
     /// A check of the parts where they stand, under way.
@@ -631,6 +633,7 @@ impl AssemblyDocument {
             played: None,
             motion: None,
             motion_report: None,
+            pulls: Default::default(),
             clash_check: None,
             static_check: None,
             solving: None,
@@ -947,10 +950,10 @@ impl AssemblyDocument {
         self.assembly.revision().clone()
     }
 
-    /// True when there are edits since the last save or open, display settings
-    /// included.
+    /// True when there are edits since the last save or open, display settings and a drag let go
+    /// but still being solved included.
     pub fn is_dirty(&self) -> bool {
-        *self.assembly.revision() != self.saved || self.assembly.settings != self.saved_settings
+        self.drag_released() || *self.assembly.revision() != self.saved || self.assembly.settings != self.saved_settings
     }
 
     /// True when closing it would lose something: edits since the last save or open, or an
@@ -2434,6 +2437,7 @@ impl AssemblyDocument {
         places: &BTreeMap<DocumentId, PathBuf>,
         write: impl FnOnce(&Path, &[u8]) -> Result<(), FileError>,
     ) -> Result<PathBuf, FileError> {
+        self.settle_drag();
         let path = match path.or(self.path.as_deref()) {
             Some(p) => soliddraft_document::kind::saved_path(p, DocKind::Assembly),
             None => return Err(FileError::Io(std::io::Error::other("the assembly has no file yet; name one"))),
@@ -2817,6 +2821,8 @@ impl AssemblyDocument {
         doc.cut_effects = self.cut_effects.clone();
         self.share_reach(&mut doc);
         doc.drag = self.drag.clone();
+        // What is read and rebuilt already is not read again for the copy.
+        doc.proofs = self.proofs.clone();
         doc.preview = self.preview.clone();
         doc
     }

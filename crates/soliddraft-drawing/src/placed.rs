@@ -244,6 +244,7 @@ impl<'k> PlacedBodies<'k> {
                 vertices: Vec::new(),
                 bbox: Aabb { min: Vec3::ZERO, max: Vec3::ZERO },
                 display_chord_height: None,
+                index: Default::default(),
             },
             history: Vec::new(),
         };

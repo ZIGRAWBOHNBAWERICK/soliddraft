@@ -102,11 +102,10 @@ pub(crate) fn pack_held(
     Ok((pack.report(std::path::Path::new("")), bytes))
 }
 
-/// The name a zip of the open assembly gets: the assembly's file name with `.zip`.
+/// The name a zip of the open assembly gets: the assembly's name with `.zip`.
 fn zip_name(state: &AppState) -> String {
-    let s = state.assembly.session.as_ref();
-    let stem = s.and_then(|s| s.doc.path()).and_then(|p| p.file_stem()).map(|n| n.to_string_lossy().into_owned());
-    format!("{}.zip", stem.unwrap_or_else(|| s.map(|s| s.doc.assembly().name.clone()).unwrap_or_default()))
+    let name = state.assembly.session.as_ref().map(|s| s.doc.name()).unwrap_or_default();
+    format!("{name}.zip")
 }
 
 /// Says what Pack and Go wrote.
@@ -147,19 +146,20 @@ pub fn apply(state: &mut AppState, action: FilesAction) {
         FilesAction::Export(format) => robot::export_to_file(state, format),
         FilesAction::ExportGlb => {
             let Some(s) = state.assembly.session.as_ref() else { return };
-            let name = format!("{}.glb", s.doc.assembly().name);
+            let name = format!("{}.glb", s.doc.name());
             let Some(path) = crate::platform::save_path("Export for Blender", "glTF binary", "glb", &name) else {
                 return;
             };
-            if let Err(e) = blender::begin(state, path, Default::default()) {
+            if let Err(e) = blender::begin(state, path, Default::default(), crate::behind::Over::named()) {
                 state.note(e, NoteKind::Error);
             }
         }
         // The desktop's dispatch writes on a thread of its own instead.
         FilesAction::ExportStep => {
             let Some(path) = crate::step_assembly::export_path(state) else { return };
-            let result = crate::step_assembly::export(state, &path);
-            crate::step_assembly::export_note(state, result);
+            if let Err(why) = crate::step_assembly::export_to(state, path, crate::behind::Over::named()) {
+                state.note(why, NoteKind::Error);
+            }
         }
     }
 }

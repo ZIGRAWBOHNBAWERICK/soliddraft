@@ -31,8 +31,8 @@ pub fn mcp_usage() -> String {
     let mut out = String::from(
         "usage: soliddraft mcp [--demo | --open <part.dwprt>] [--drawing <drawing.dwdrw>] [--http PORT] [--bundle DIR] [--max-work N]\n\n\
          Serves a part's command layer to an MCP client such as Claude Code, on stdin and\n\
-         stdout (the default) or at http://127.0.0.1:PORT/mcp. The part starts empty unless\n\
-         --demo or --open says otherwise.\n  \
+         stdout (the default) or on 127.0.0.1:PORT, at the address it prints. The part starts\n\
+         empty unless --demo or --open says otherwise.\n  \
            --bundle  save each tool call, part, recipe and kernel log in a new directory\n  \
            --max-work deterministic work allowance per kernel call in a bundle (default 100000000)\n  \
            --demo    start from the sample part\n  \

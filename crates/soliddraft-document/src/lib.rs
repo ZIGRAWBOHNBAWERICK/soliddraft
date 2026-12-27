@@ -61,7 +61,8 @@ pub use kind::{
 };
 pub use locations::{FileLocations, LocationKind};
 pub use manifest::{
-    EnvelopeError, Identity, Manifest, Package, Section, identify, identify_file, thumbnail, thumbnail_of,
+    EnvelopeError, Identity, Manifest, Package, Section, StatedName, identify, identify_file, stated_name, thumbnail,
+    thumbnail_of,
 };
 pub use recovery::{RecoveryCopy, Standing};
 pub use reference::DocRef;

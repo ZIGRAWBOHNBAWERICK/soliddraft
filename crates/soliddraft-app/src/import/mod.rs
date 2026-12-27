@@ -139,12 +139,11 @@ pub struct Preview {
 
 /// An import failure as the interface says it.
 fn plain(error: KernelError) -> String {
-    match error {
-        KernelError::Unsupported(_) => "Coming soon".into(),
-        KernelError::InvalidInput(message) => message,
-        other => other.to_string(),
-    }
+    crate::geometry_message::for_user(&error.to_string())
 }
+
+/// A gap in the file whose repair cannot be approved by hand.
+const NO_HAND_REPAIR: &str = "This gap cannot be closed here, so export the file again as one closed solid.";
 
 /// Repairs the kernel can certify after an explicit tolerance approval.
 fn approvable(proposal: &Proposal) -> bool {
@@ -337,7 +336,7 @@ fn match_file(doc: &Document, old: &ImportStepFeature, new: &ImportStepFeature) 
     // The transaction matches the files without repair answers, so imports whose old file
     // needed them cannot be matched faithfully yet.
     if imports.iter().any(|(_, import)| !import.decisions.is_empty()) {
-        return Err("This file's imports carry repair answers, which a whole-file replacement cannot carry yet. Nothing was changed.".into());
+        return Err("This file was imported with repairs, which replacing the whole file would lose, so import the new file instead.".into());
     }
     let solids: Vec<Option<String>> = imports.iter().map(|(_, import)| import.source_solid.clone()).collect();
     if old.format != new.format && solids.iter().any(Option::is_some) {
@@ -685,8 +684,7 @@ fn commit_file(doc: &mut Document, swap: &FileSwap, reviewed: &ImportStepFeature
     let stale = || "the part changed during the preview; review the replacement again".to_owned();
     if !reviewed.decisions.is_empty() {
         return Err(
-            "The new file needs repair answers, which a whole-file replacement cannot carry yet. Nothing was changed."
-                .into(),
+            "The new file needs repairs, which replacing the whole file cannot make, so import it instead.".into()
         );
     }
     for (id, matched) in &swap.imports {
@@ -787,7 +785,7 @@ fn answered(doc: &Document, preview: &Preview, review: &Review) -> Result<Import
             return Err(format!("{} is both accepted and declined", approved.id));
         }
         if !approvable(proposal) {
-            return Err("Coming soon".into());
+            return Err(NO_HAND_REPAIR.into());
         }
         if approver.is_empty() {
             return Err("an approved repair needs the name of who approved it".into());
@@ -1020,7 +1018,7 @@ fn proposal_group(ui: &mut egui::Ui, proposal: &Proposal, allowed: &mut BTreeMap
     });
     match (proposal.disposition, allowed.get_mut(&proposal.id)) {
         (Disposition::Ask, Some(_)) if !approvable(proposal) => {
-            ui.label("Coming soon");
+            ui.label(NO_HAND_REPAIR);
         }
         (Disposition::Ask, Some(value)) => {
             ui.horizontal(|ui| {

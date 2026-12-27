@@ -81,6 +81,42 @@ fn check_nested(name: &str, library: &str) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A part that changed and a part that is gone are two causes, and each says its own.
+#[test]
+fn a_changed_part_and_a_missing_one_say_which_they_are() {
+    for store in [false, true] {
+        let dir = folder(&format!("changed-or-missing-{store}"));
+        let block = dir.join("block.dwprt");
+        let id = DocumentId::new();
+        part(&block, id, b"block");
+        let root = dir.join("root.dwasm");
+        assembly(&root, &block, 1);
+        let kept = || store.then(|| Arc::new(soliddraft_document::CacheOnlyStore::new()) as _);
+        let open = || OpenOptions { display: Some(Arc::new(Display)), revisions: kept(), ..OpenOptions::default() };
+        let said = || {
+            let mut doc = AssemblyDocument::open(&root, open()).unwrap();
+            doc.finish_loading();
+            let def = doc.store().iter().find(|(_, d)| d.kind == DocKind::Part).unwrap().0;
+            let package = AssemblyPackage::open(&root).unwrap();
+            let lookup = Lookup::new(&package, Some(&root), &open());
+            let reference = &package.assembly().sources[0].document;
+            [
+                doc.definition_file(def).unwrap_err(),
+                lookup.level_mesh(reference, None, Level::Fine, &mut []).map(drop).unwrap_err(),
+            ]
+        };
+        part(&block, id, b"block, edited");
+        for why in said() {
+            assert!(why.contains("has changed since this assembly was saved, so press Update"), "{why}");
+        }
+        std::fs::remove_file(&block).unwrap();
+        for why in said() {
+            assert!(why.contains("cannot be found, so put the file back"), "{why}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 #[test]
 fn missing_cached_subassembly_bulk_falls_back_to_intact_source() {
     let dir = folder("cached-bulk");

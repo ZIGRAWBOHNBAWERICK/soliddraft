@@ -334,7 +334,7 @@ fn a_drill_as_wide_as_the_hole_takes_nothing() {
     doc.add_cut(clear, CutScope::ThisConfiguration).unwrap();
     let states = doc.cut_states();
     let spared: Vec<&str> = states.iter().filter(|s| s.role.is_none()).map(|s| s.label.as_str()).collect();
-    assert_eq!((states.len(), spared), (3, vec!["same<4>"]), "{states:?}");
+    assert_eq!((states.len(), spared), (3, vec!["same<1>"]), "{states:?}");
 }
 
 #[test]

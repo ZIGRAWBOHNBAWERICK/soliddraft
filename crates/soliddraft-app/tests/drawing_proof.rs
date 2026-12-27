@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 use soliddraft_app::app_tools::AppTools;
+use soliddraft_app::behind;
 use soliddraft_app::command_tools::board_bracket;
 use soliddraft_app::drawing::part::PartContext;
 use soliddraft_app::state::AppState;
@@ -218,7 +219,8 @@ fn drawings_never_pair_requested_definitions_with_a_retained_body() {
     rejected_rebuild(&mut state);
     let session = state.drawing.session.as_ref().unwrap();
     assert_eq!(session.doc.drawing, certified);
-    assert_eq!(session.doc.seen_digest, certified.model.pinned);
+    // The sheet keeps its views and knows that they are of the part before the edit.
+    assert_eq!(session.doc.seen_digest, state.doc.model().semantic_hash());
     let pending_path = dir.join("pending-pinned.svg");
     call(&mut state, "drawing_export_svg", json!({ "path": pending_path }));
     assert_eq!(std::fs::read(pending_path).unwrap(), std::fs::read(dir.join("proved.svg")).unwrap());
@@ -257,13 +259,16 @@ fn drawings_never_pair_requested_definitions_with_a_retained_body() {
     rejected_rebuild(&mut state);
     let session = state.drawing.session.as_ref().unwrap();
     assert_eq!(session.doc.drawing, before_failure);
-    assert_eq!(session.doc.seen_digest, before_failure.model.pinned);
-    // Rebuild in the window says why in the bar over the sheet, where its button is.
+    // The sheet shows the part before the failed edit, and says so.
+    assert_eq!(session.doc.seen_digest, state.doc.model().semantic_hash());
+    assert!(!session.is_up_to_date());
+    let said = |state: &AppState| behind::notice(state, behind::Shown::Drawing).unwrap();
+    assert!(said(&state).head.ends_with("has changed"), "{:?}", said(&state));
+    // Its button says why it cannot bring the views along, where it was clicked.
     let mut dock = egui_dock::DockState::new(vec![soliddraft_app::app::Tab::Drawing]);
     let rebuild = soliddraft_app::drawing::DrawingAction::Rebuild;
     soliddraft_app::drawing::apply(&mut state, &mut dock, &egui::Context::default(), rebuild);
-    let session = state.drawing.session.as_ref().unwrap();
-    assert!(session.rebuild_refusal.as_ref().is_some_and(|why| why.contains("The part edit failed")));
+    assert!(said(&state).detail.starts_with("Not updated: The part edit failed"), "{:?}", said(&state));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -290,13 +295,16 @@ fn a_rebuild_refused_for_an_unsaved_part_stops_saying_so_once_it_is_saved() {
     // Saved before, so saving it again changes nothing about it but that it is saved.
     call(&mut state, "save", json!({ "path": other }));
     call(&mut state, "edit_extrude", json!({"feature":"Boss-Extrude1","depth":12,"flip":false}));
-    let refusal = |state: &AppState| state.drawing.session.as_ref().unwrap().rebuild_refusal.clone();
+    let refusal = |state: &AppState| {
+        let banner = soliddraft_app::behind::notice(state, soliddraft_app::behind::Shown::Drawing);
+        banner.map(|banner| banner.text()).filter(|text| text.starts_with("Not updated"))
+    };
     let mut dock = egui_dock::DockState::new(vec![soliddraft_app::app::Tab::Drawing]);
     let rebuild = soliddraft_app::drawing::DrawingAction::Rebuild;
     soliddraft_app::drawing::apply(&mut state, &mut dock, &egui::Context::default(), rebuild);
     soliddraft_app::drawing::follow_part(&mut state);
     let said = refusal(&state).unwrap();
-    assert!(said.starts_with("Save or close"), "{said}");
+    assert!(said.contains("Save or close"), "{said}");
     call(&mut state, "save", json!({ "path": other }));
     assert_eq!(refusal(&state), None);
     std::fs::remove_dir_all(dir).unwrap();

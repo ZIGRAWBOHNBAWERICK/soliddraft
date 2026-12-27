@@ -63,6 +63,7 @@ pub(crate) fn moves_alike(a: &Assembly, b: &Assembly) -> bool {
         display_states: _,
         viewport_states: _,
         item_numbers: _,
+        numbers_used: _,
         opposite_of: _,
         collision: _,
         simulation: _,
@@ -75,7 +76,7 @@ pub(crate) fn moves_alike(a: &Assembly, b: &Assembly) -> bool {
         heading: _,
     } = a;
     let same_component = |(a, b): (&Component, &Component)| {
-        let Component { id, name: _, source, placement, hidden: _, suppressed, rigid, fixed } = a;
+        let Component { id, name: _, source, placement, hidden: _, suppressed, rigid, fixed, number: _ } = a;
         (*id, *source, *placement) == (b.id, b.source, b.placement)
             && (*suppressed, *rigid, *fixed) == (b.suppressed, b.rigid, b.fixed)
     };

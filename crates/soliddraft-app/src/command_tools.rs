@@ -5354,9 +5354,10 @@ impl ToolHost for CommandTools<'_> {
             "save" if mcp => (|| {
                 let path = part_path(&input)?;
                 // The part file alone: no backups or recent-file list, which belong to the user's session.
-                let bytes = crate::journal::save_part(self.doc, &path)?;
-                self.doc.saved_by_tool(&path);
-                self.doc.dirty = false;
+                let name = self.doc.saved_name(&path);
+                let bytes = crate::journal::save_part(self.doc, &path, &name)?;
+                self.doc.saved_by_tool(&path, &name);
+                self.doc.saved();
                 let mut said = json!({ "saved": path });
                 let model = self.doc.model();
                 // A part still building is one in a running window, which must not wait here
@@ -5507,7 +5508,10 @@ fn pattern_source(doc: &Document, source: Option<&str>) -> Result<Option<soliddr
     let id = feature_by_name(doc, source)?;
     let kind = doc.feature(id).map(|f| &f.kind);
     if matches!(kind, Some(FeatureKind::Plastic(_))) {
-        return Err("Coming soon".into());
+        return Err(soliddraft_kernel_api::cannot(
+            format!("{source} is a plastic part feature and cannot be patterned"),
+            "add one at each place instead",
+        ));
     }
     if !kind.is_some_and(|kind| kind.to_model().can_pattern_feature()) {
         return Err("Select a boss, cut, hole or local face feature to pattern".into());
@@ -5657,7 +5661,8 @@ mod tests {
         assert_eq!(tools.doc.undo_depth(), depth + 1, "one undo step");
         assert!(tools.doc.features.iter().rev().take(2).all(|f| f.via_assistant));
         let log = tools.doc.command_log().join("\n");
-        assert!(log.contains("prompt \"add holes\"") && log.contains("model claude-opus-5-5"), "{log}");
+        let model = format!("model {}", soliddraft_assistant::DEFAULT_MODEL);
+        assert!(log.contains("prompt \"add holes\"") && log.contains(&model), "{log}");
         tools.book.undo(tools.doc, "P1").unwrap();
         assert_eq!(tools.doc.features.len(), before);
         assert_eq!(tools.book.status(tools.doc, "P1"), Some(ProposalStatus::Undone));

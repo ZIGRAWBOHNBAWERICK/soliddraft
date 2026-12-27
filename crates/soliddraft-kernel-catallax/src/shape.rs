@@ -5,13 +5,50 @@ use std::sync::Arc;
 use catallax_numbers::Decider;
 use catallax_recipe::{Axis, Number, Operation, Pose, SplitSide};
 use catallax_shapes::spline_tools::RationalSplineSurface;
-use catallax_topology::numerical::surface::{SplineSurfaceBody, certified_offset};
+use catallax_topology::numerical::surface::{OFFSET_MAY_FOLD, SplineSurfaceBody, certified_offset};
 use soliddraft_kernel_api::*;
 
 use crate::{CatallaxKernel, RequestPolicy, Solid, Stored, approximate::Approximate, native};
 
-fn unavailable() -> KernelError {
-    KernelError::InvalidInput("Coming soon".into())
+/// A face the kernel cannot tell apart from its neighbours, which came from one face.
+fn face_in_pieces() -> KernelError {
+    KernelError::cannot("This face is one of several pieces of a cut face", "pick a face that is in one piece")
+}
+
+/// What a surface that is not one whole freeform patch says to an offset or an extension.
+fn not_a_patch() -> KernelError {
+    KernelError::cannot(
+        "Only an untrimmed freeform surface with four sides can be offset or extended",
+        "pick one of those",
+    )
+}
+
+/// Why a surface was not offset or extended, from Catallax's own reason. A reason that does
+/// not say what is wrong with the surface or the size gives no cause.
+fn sheet_refusal(edit: SheetEdit, refusal: &catallax_numbers::Refusal) -> KernelError {
+    match (edit, refusal.code) {
+        (edit, "numbers.operation-budget" | "numbers.resource-limit") => sheet_too_long(edit),
+        (SheetEdit::Offset(_), OFFSET_MAY_FOLD) => {
+            KernelError::cannot("The surface could fold over itself at this offset", "use a smaller distance")
+        }
+        (SheetEdit::Offset(_), _) => {
+            KernelError::cannot("This surface could not be offset", "try a smaller distance or the other side")
+        }
+        (SheetEdit::Extend { .. }, _) => {
+            KernelError::cannot("This surface could not be extended", "try a boundary nearer to its edge")
+        }
+    }
+}
+
+/// A surface edit stopped by its work allowance, which says nothing about the surface.
+fn sheet_too_long(edit: SheetEdit) -> KernelError {
+    let (what, instead) = match edit {
+        SheetEdit::Offset(_) => ("This offset took too long to build and was stopped", "try a smaller distance"),
+        SheetEdit::Extend { .. } => {
+            ("This extension took too long to build and was stopped", "try a boundary nearer to its edge")
+        }
+    };
+    KernelError::cannot(what, instead)
 }
 
 pub(super) fn refusal(code: &str) -> KernelError {
@@ -31,7 +68,7 @@ pub(super) fn refusal(code: &str) -> KernelError {
         "features.sheet-arc-in-plane" => {
             "An arc whose plane holds the direction sweeps no sheet. Choose another direction"
         }
-        _ => return unavailable(),
+        _ => return KernelError::cannot("This edit cannot be made on this body", "try smaller values or another body"),
     };
     KernelError::InvalidInput(reason.into())
 }
@@ -45,7 +82,12 @@ pub(super) fn wrap_refusal(code: &str) -> KernelError {
         "wrap.overlap" => "The sketch reaches all the way round. Make it shorter round the axis",
         "wrap.outside-face" => "The wrapped sketch runs off the face. Move it onto the face",
         "wrap.unsupported-outline" => "Wrap a region and its holes, with no region inside a hole",
-        _ => return unavailable(),
+        _ => {
+            return KernelError::cannot(
+                "This sketch cannot be wrapped onto this face",
+                "try a simpler sketch or another face",
+            );
+        }
     };
     KernelError::InvalidInput(reason.into())
 }
@@ -58,7 +100,7 @@ pub(super) fn fill_refusal(code: &str) -> KernelError {
         "fill.unsupported-boundary" => FILL_FACE,
         "fill.face" => "Pick one face of the body to fill",
         "shapes.rational-patch-unproven" => "This boundary cannot be filled without folding. Move its corners apart",
-        _ => return unavailable(),
+        _ => return KernelError::cannot("This boundary cannot be filled", "try a simpler boundary"),
     };
     KernelError::InvalidInput(reason.into())
 }
@@ -84,7 +126,7 @@ pub(super) fn wrap(
     let solid = state.feature_solid(target)?;
     // Catallax wraps onto the one face a pattern of origins matches.
     let catallax_recipe::FaceRef { face: Some(face), near: None, .. } = solid.face_ref(face, target)? else {
-        return Err(unavailable());
+        return Err(face_in_pieces());
     };
     let native = Operation::Wrap {
         profile: state.step(profile)?,
@@ -263,7 +305,7 @@ pub(super) fn apply(
             let solid = state.feature_solid(target)?;
             // Catallax fills the one face a pattern of origins matches.
             let catallax_recipe::FaceRef { face: Some(face), near: None, .. } = solid.face_ref(face, target)? else {
-                return Err(unavailable());
+                return Err(face_in_pieces());
             };
             Operation::Fill { boundary: None, body: Some(body), face: Some(face) }
         }
@@ -278,30 +320,36 @@ pub(super) fn apply(
     kernel.native(state, tag, op, target, &[target], native, None, &[])
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum SheetEdit {
     Offset(f64),
     Extend { along_v: bool, parameter: f64 },
 }
 
-fn imported_sheet(solid: &Solid, dec: &mut Decider) -> KernelResult<SplineSurfaceBody> {
+fn imported_sheet(solid: &Solid, edit: SheetEdit, dec: &mut Decider) -> KernelResult<SplineSurfaceBody> {
     let built = solid.app.checkpoint.built();
     let model = &built.model;
     let faces = model.faces_of_body(built.result);
-    let [face] = faces.as_slice() else { return Err(unavailable()) };
+    let [face] = faces.as_slice() else { return Err(not_a_patch()) };
+    let refused = |refusal: catallax_numbers::Refusal| sheet_refusal(edit, &refusal);
     // This checks all four complete boundary rows. Never replace a trimmed face
     // by its larger carrier or turn a solid into one of its boundary sheets.
     let patch = catallax_topology::RationalPatchFace::of_chart_face(model, *face, dec)
-        .map_err(|_| unavailable())?
-        .ok_or_else(unavailable)?;
+        .map_err(|refusal| {
+            let trimmed = ["one boundary loop", "additional trims"].iter().any(|why| refusal.detail.contains(why));
+            if trimmed { not_a_patch() } else { refused(refusal) }
+        })?
+        .ok_or_else(not_a_patch)?;
     let carrier = patch.support().carrier();
+    // Coordinates that are not fractions are the file's, and no choice of size changes them.
+    let inexact = || KernelError::cannot("This surface cannot be offset or extended", "pick another surface");
     let controls = carrier
         .controls()
         .iter()
         .map(|p| Some([p.x.as_rational()?, p.y.as_rational()?, p.z.as_rational()?]))
         .collect::<Option<Vec<_>>>()
-        .ok_or_else(unavailable)?;
-    let weights =
-        carrier.weights().iter().map(|w| w.as_rational()).collect::<Option<Vec<_>>>().ok_or_else(unavailable)?;
+        .ok_or_else(inexact)?;
+    let weights = carrier.weights().iter().map(|w| w.as_rational()).collect::<Option<Vec<_>>>().ok_or_else(inexact)?;
     let source = RationalSplineSurface::new(
         carrier.degrees(),
         carrier.knots().map(<[_]>::to_vec),
@@ -310,11 +358,12 @@ fn imported_sheet(solid: &Solid, dec: &mut Decider) -> KernelResult<SplineSurfac
         weights,
         dec,
     )
-    .map_err(|_| unavailable())?;
-    SplineSurfaceBody::new("Surface", source, Default::default(), dec).map_err(|_| unavailable())
+    .map_err(refused)?;
+    SplineSurfaceBody::new("Surface", source, Default::default(), dec).map_err(refused)
 }
 
 fn change(sheet: &SplineSurfaceBody, edit: SheetEdit, dec: &mut Decider) -> KernelResult<SplineSurfaceBody> {
+    let refused = |refusal: catallax_numbers::Refusal| sheet_refusal(edit, &refusal);
     match edit {
         SheetEdit::Extend { along_v, parameter } => {
             let axis = usize::from(along_v);
@@ -323,14 +372,14 @@ fn change(sheet: &SplineSurfaceBody, edit: SheetEdit, dec: &mut Decider) -> Kern
             if (low..=high).contains(&target.value()) {
                 return Err(KernelError::InvalidInput(format!("Choose a boundary below {low} or above {high}")));
             }
-            sheet.extend(axis, target.value().clone(), dec).map_err(|_| unavailable())
+            sheet.extend(axis, target.value().clone(), dec).map_err(refused)
         }
         SheetEdit::Offset(distance) => {
             let distance = native::number(distance, "Distance")?;
             let options = sheet.body().options();
             let certified = certified_offset(sheet.surface(), distance.value().clone(), &options.tolerance_mm, dec)
-                .map_err(|_| unavailable())?;
-            SplineSurfaceBody::new("Offset", certified.net().clone(), options.clone(), dec).map_err(|_| unavailable())
+                .map_err(refused)?;
+            SplineSurfaceBody::new("Offset", certified.net().clone(), options.clone(), dec).map_err(refused)
         }
     }
 }
@@ -350,15 +399,15 @@ pub(super) fn sheet(kernel: &CatallaxKernel, tag: &OpTag, target: BodyId, edit: 
         let mut dec = Decider::default();
         let imported;
         let source = if let Some(solid) = &parent {
-            imported = imported_sheet(solid, &mut dec)?;
+            imported = imported_sheet(solid, edit, &mut dec)?;
             &imported
         } else {
-            previous.as_ref().and_then(|body| body.sheet()).ok_or_else(unavailable)?
+            previous.as_ref().and_then(|body| body.sheet()).ok_or_else(not_a_patch)?
         };
         change(source, edit, &mut dec)
     });
     if work.exhausted_here() {
-        return Err(unavailable());
+        return Err(sheet_too_long(edit));
     }
     let mut state = kernel.state()?;
     let seq = state.id();
@@ -378,4 +427,30 @@ pub(super) fn sheet(kernel: &CatallaxKernel, tag: &OpTag, target: BodyId, edit: 
         },
     );
     Ok(OpResult { body, record })
+}
+
+#[cfg(test)]
+mod tests {
+    use catallax_numbers::Refusal;
+
+    use super::*;
+
+    /// A refused offset or extension blames the surface only when the kernel does.
+    #[test]
+    fn a_surface_edit_says_the_cause_the_kernel_gave() {
+        let (offset, extend) = (SheetEdit::Offset(2.0), SheetEdit::Extend { along_v: false, parameter: 2.0 });
+        let said = |edit, code| sheet_refusal(edit, &Refusal::new(code, "a detail")).to_string();
+        assert!(said(offset, OFFSET_MAY_FOLD).contains("could fold over itself"));
+        for code in ["surface-body.offset-not-certified", "surface-body.offset-zero-normal"] {
+            assert_eq!(
+                said(offset, code),
+                "This surface could not be offset, so try a smaller distance or the other side."
+            );
+        }
+        assert!(said(extend, "surface-body.construction").starts_with("This surface could not be extended, so "));
+        for edit in [offset, extend] {
+            let why = said(edit, "numbers.operation-budget");
+            assert!(why.contains("took too long") && !why.contains("four sides"), "{why}");
+        }
+    }
 }

@@ -537,7 +537,7 @@ fn bracket_drawing_dimensioned_exported_updated_and_repaired() {
     click_button(&mut harness, "PDF");
     click_button(&mut harness, "DXF");
     harness.run_steps(3);
-    let pdf = std::fs::read(dir.join("bracket.pdf")).expect("the PDF was written");
+    let pdf = std::fs::read(dir.join("Bracket.pdf")).expect("the PDF was written");
     let doc = lopdf::Document::load_mem(&pdf).expect("the PDF loads");
     let pages = doc.get_pages();
     assert_eq!(pages.len(), 1, "one page");
@@ -547,7 +547,7 @@ fn bracket_drawing_dimensioned_exported_updated_and_repaired() {
     assert!((mbox[2] - 1190.55).abs() < 0.1 && (mbox[3] - 841.89).abs() < 0.1, "one A3 page: {mbox:?}");
     let text = doc.extract_text(&[1]).unwrap();
     assert!(text.contains("Bracket"), "the title block carries the title: {text}");
-    let dxf = std::fs::read(dir.join("bracket-sheet1.dxf")).expect("the DXF was written");
+    let dxf = std::fs::read(dir.join("Bracket-sheet1.dxf")).expect("the DXF was written");
     let counts = count_entities(&dxf).expect("the DXF re-reads");
     eprintln!("dxf entities: {counts:?}");
     assert!(counts.get("VISIBLE/LINE").copied().unwrap_or(0) > 20, "{counts:?}");
@@ -954,14 +954,14 @@ fn bracket_d3_sections_details_sheets_and_symbols() {
     click_button(&mut harness, "PDF");
     click_button(&mut harness, "DXF");
     harness.run_steps(3);
-    let pdf = std::fs::read(dir.join("bracket.pdf")).expect("the PDF was written");
+    let pdf = std::fs::read(dir.join("Bracket.pdf")).expect("the PDF was written");
     let doc = lopdf::Document::load_mem(&pdf).expect("the PDF loads");
     assert_eq!(doc.get_pages().len(), 2, "one page per sheet");
     let text = doc.extract_text(&[1]).unwrap();
     assert!(text.contains("SECTION A-A") && text.contains("DETAIL B"), "{text}");
     let text2 = doc.extract_text(&[2]).unwrap();
     assert!(text2.contains("FROM SHEET 1"), "{text2}");
-    let dxf = std::fs::read(dir.join("bracket-sheet1.dxf")).expect("the DXF was written");
+    let dxf = std::fs::read(dir.join("Bracket-sheet1.dxf")).expect("the DXF was written");
     let counts = count_entities(&dxf).expect("the DXF re-reads");
     eprintln!("dxf entities: {counts:?}");
     assert!(counts.get("DIMENSION/DIMENSION").copied().unwrap_or(0) >= 3, "the ordinate set: {counts:?}");

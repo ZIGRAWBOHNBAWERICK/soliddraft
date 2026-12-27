@@ -329,6 +329,24 @@ fn an_export_holds_the_bodies_the_part_has_now() {
     doc.execute(soliddraft_model::Command::DeleteFeature { id: first }).unwrap();
     doc.save(&file).unwrap();
     assert_eq!(exported(&root).1.matches("MANIFOLD_SOLID_BREP(").count(), 1);
+
+    // A body's product id gives way to a part that has it: "Bracket 1" is a part here, and
+    // would also name the first body of "Bracket".
+    let (bracket, other) = (dir.join("Bracket.dwprt"), dir.join("Bracket 1.dwprt"));
+    let mut two = Document::new("Part1", kernel());
+    for body in 0..2 {
+        if body > 0 {
+            two.new_body();
+        }
+        two.apply(Command::AddExtrude { params: ExtrudeParams::default(), via_assistant: false }).unwrap();
+    }
+    two.model().save(&bracket).unwrap();
+    new_part(&other, 5.0);
+    let rig = dir.join("rig.dwasm");
+    placing(&rig, &[&bracket, &other]);
+    let mut numbers: Vec<String> = identities(&exported(&rig).0).into_iter().map(|(_, number)| number).collect();
+    numbers.sort();
+    assert_eq!(numbers, ["Bracket", "Bracket 1", "Bracket 1 2", "Bracket 2", "rig"]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

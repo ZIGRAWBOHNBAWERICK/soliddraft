@@ -66,6 +66,12 @@ mod value_expr;
 pub mod values;
 pub mod view;
 
+/// Why a part of several bodies cannot be put in one file or drawing: `done` is what the user
+/// asked for, as in "exported" or "drawn".
+pub fn one_body(done: &str, instead: &str) -> String {
+    soliddraft_kernel_api::cannot(format!("Only one body can be {done} at a time and this part has several"), instead)
+}
+
 pub use command::{Command, CommandError, Executed};
 pub use context::{AssemblyDatum, ContextFace};
 pub use document::{
@@ -93,8 +99,9 @@ pub use reference::{
     Candidate, EdgeFingerprint, EdgePiece, EdgeRef, FaceFingerprint, FaceRef, Generator, NamedFace, NamingError,
     ReferenceSlot, RepairNeeded, RepairReason, SourceFace, SourceFaces, VertexPiece, VertexRef, face_refs,
 };
-pub use script::{Contents, Due, Outcome, PartScript, START_OVER, ScriptCall, Settled, StatedName, WholePart};
+pub use script::{Contents, Due, Outcome, PartScript, START_OVER, ScriptCall, Settled, WholePart};
 pub use sketch_links::{LinkSource, place_link, project_context, project_curve, project_point};
+pub use soliddraft_document::StatedName;
 pub use thread::ShaftThread;
 pub use value_expr::{Expression, FORMULA_FUNCTIONS, ValueTable, formula_error_code, names as expression_names};
 

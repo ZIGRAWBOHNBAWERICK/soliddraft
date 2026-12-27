@@ -83,6 +83,15 @@ impl Cage {
                     };
                 }
             }
+            // Rounding must not put two of a line's points in one place.
+            let rows = grid.clone();
+            let columns = (0..v.len()).map(|j| grid.iter().map(|row| row[j]).collect::<Vec<_>>());
+            for line in rows.into_iter().chain(columns) {
+                let at = |point: u32| cage.points[point as usize];
+                if at(line[0]) != at(line[line.len() - 1]) && line.windows(2).any(|pair| at(pair[0]) == at(pair[1])) {
+                    return Err(Refusal::edit("A loop there would leave edges of no length. Choose another place."));
+                }
+            }
             for i in 0..u.len() - 1 {
                 for j in 0..v.len() - 1 {
                     let cell = [grid[i][j], grid[i + 1][j], grid[i + 1][j + 1], grid[i][j + 1]];

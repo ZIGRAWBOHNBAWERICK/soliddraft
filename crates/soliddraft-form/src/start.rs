@@ -24,14 +24,19 @@ fn sizes_above_zero(sizes: &[Num]) -> Result<(), Refusal> {
 impl Cage {
     fn new_body(points: Vec<Point>, faces: Vec<[u32; 4]>) -> Result<Cage, Refusal> {
         let (count, sides) = (points.len() as u32, faces.len() as u32);
-        Cage::checked(Cage {
+        let cage = Cage::checked(Cage {
             points,
             point_ids: (1..=count).collect(),
             faces,
             face_ids: (1..=sides).collect(),
             next_id: count.max(sides) + 1,
             mirrors: Vec::new(),
-        })
+        })?;
+        // A size under the grid rounds to nothing, whatever it was before.
+        if !cage.closed_edges().is_empty() {
+            return Err(Refusal::edit("A size is too small: points would fall together."));
+        }
+        Ok(cage)
     }
 
     /// A box centred on the origin, with `divisions` faces along x, y and z.

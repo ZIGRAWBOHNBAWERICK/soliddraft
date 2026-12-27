@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::number::Num;
-use crate::topology::{Topology, next};
+use crate::topology::{Topology, edge, next};
 
 /// The most faces a cage takes.
 pub const MAX_FACES: usize = 2000;
@@ -113,7 +113,7 @@ impl Refusal {
     }
 
     pub(crate) fn out_of_range() -> Refusal {
-        Refusal::edit("That takes the cage too far from the origin.")
+        Refusal::edit("That takes the cage more than ten million millimetres from the origin.")
     }
 }
 
@@ -213,26 +213,31 @@ impl TryFrom<Written> for Cage {
             return Err(Refusal::FaceSides { faces: odd });
         }
         let count = written.points.len();
+        if written.point_ids.len() != count {
+            return Err(Refusal::Format("points and point ids differ in number".into()));
+        }
         let mut mirrors = Vec::with_capacity(written.mirror.len());
         for mirror in written.mirror {
-            let mut image = vec![u32::MAX; count];
+            let mut image = vec![None; count];
+            // Points paired two ways, then points in no pair.
+            let mut wrong = BTreeSet::new();
             for [a, b] in mirror.points {
+                if a as usize >= count || b as usize >= count {
+                    return Err(Refusal::Format("a mirror names a point that is not there".into()));
+                }
                 for (from, to) in [(a, b), (b, a)] {
-                    match image.get_mut(from as usize) {
-                        Some(slot) if (*slot == u32::MAX || *slot == to) => *slot = to,
-                        _ => {
-                            return Err(Refusal::Format(
-                                "a mirror lists a point twice or one that is not there".into(),
-                            ));
-                        }
+                    let had = *image[from as usize].get_or_insert(to);
+                    if had != to {
+                        wrong.extend([from, to, had].map(|point| written.point_ids[point as usize]));
                     }
                 }
             }
-            if let Some(missing) = image.iter().position(|&to| to == u32::MAX) {
-                let points = written.point_ids.get(missing).copied().into_iter().collect();
-                return Err(Refusal::Mirror { points });
+            let unpaired = image.iter().zip(&written.point_ids).filter(|(to, _)| to.is_none());
+            wrong.extend(unpaired.map(|(_, &id)| id));
+            if !wrong.is_empty() {
+                return Err(Refusal::Mirror { points: wrong.into_iter().collect() });
             }
-            mirrors.push(Mirror { axis: mirror.axis, image });
+            mirrors.push(Mirror { axis: mirror.axis, image: image.into_iter().flatten().collect() });
         }
         mirrors.sort_by_key(|mirror| mirror.axis);
         Cage::checked(Cage {
@@ -247,6 +252,18 @@ impl TryFrom<Written> for Cage {
 }
 
 impl Cage {
+    /// Reads a cage in its file form. A refusal keeps its code and the ids it names, which
+    /// reading through `serde` turns into text.
+    pub fn from_json(text: &str) -> Result<Cage, Refusal> {
+        let written: Written = serde_json::from_str(text).map_err(|error| Refusal::Format(error.to_string()))?;
+        Cage::try_from(written)
+    }
+
+    /// The cage in its file form.
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("strings and numbers always write")
+    }
+
     /// The points.
     pub fn points(&self) -> &[Point] {
         &self.points
@@ -422,6 +439,15 @@ impl Cage {
             return Err(Refusal::Mirror { points: wrong.into_iter().collect() });
         }
         Ok(())
+    }
+
+    /// The edges whose two ends are in one place.
+    pub(crate) fn closed_edges(&self) -> BTreeSet<(u32, u32)> {
+        self.faces
+            .iter()
+            .flat_map(|face| (0..4).map(|k| edge(face[k], face[(k + 1) % 4])))
+            .filter(|&(a, b)| self.points[a as usize] == self.points[b as usize])
+            .collect()
     }
 
     /// The position of the face with these corners, read in either direction.

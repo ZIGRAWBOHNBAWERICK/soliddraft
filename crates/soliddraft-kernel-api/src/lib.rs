@@ -28,6 +28,7 @@ pub mod contract;
 pub mod counting;
 pub mod drawing;
 pub mod measure;
+mod pair_reading;
 pub mod pmi;
 pub mod recognition;
 mod step_structure;
@@ -36,11 +37,17 @@ pub use assembly_measure::{
     SupportBounds, SupportEntity, SupportSource,
 };
 pub use measure::{Certainty, Measurement, PairEndpoint, PairQuantity, PointProof};
+pub use pair_reading::{
+    ExactPair, Form, MeasuredEntity, MeasuredShape, MeasuredThing, PairReading, PlacedEntity, Trust, read_pair,
+    read_things,
+};
 mod assembly_measure;
 mod assembly_view;
 mod body_relation;
 pub use assembly_view::{AssemblyViewCurves, InstanceCurves, PlacedSolid, ViewSolid};
-pub use body_relation::{BodyContactFaces, BodyDistance, BodyQueryRefusal, BodyRelation, OverlapVolume, PlacedBody};
+pub use body_relation::{
+    BodyContactFaces, BodyDistance, BodyQueryRefusal, BodyRelation, CONTACT_MM, OverlapVolume, PlacedBody,
+};
 mod checks;
 mod edit;
 mod face_levels;
@@ -1324,6 +1331,18 @@ pub struct EdgeProofRun {
     pub threads_used: usize,
 }
 
+/// How far an edge of a body that is not exact was found to be from the faces that meet at
+/// it, in millimetres.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EdgeGap {
+    /// The edge.
+    pub edge: EdgeId,
+    /// The largest distance found. `None` where a face could not be read.
+    pub gap_mm: Option<f64>,
+    /// Where on the edge that is.
+    pub at: Vec3,
+}
+
 /// What a STEP export writes and how closely it must follow the exact body.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StepOptions {
@@ -1589,8 +1608,16 @@ pub trait Kernel: Send + Sync {
 
     /// Compares two solids at their accepted assembly placements without changing either.
     /// Refused quantities remain independent of successful answers.
-    /// Clearance uses its shortest round-trip decimal, like authored lengths.
-    fn body_relation(&self, _a: PlacedBody, _b: PlacedBody, _clearance: Option<f64>) -> KernelResult<BodyRelation> {
+    /// Clearance uses its shortest round-trip decimal, like authored lengths. Solids touch when what
+    /// they share, or what separates them, is nowhere thicker than `contact` millimetres where they
+    /// meet; see [`CONTACT_MM`]. The placements are taken exactly as given.
+    fn body_relation(
+        &self,
+        _a: PlacedBody,
+        _b: PlacedBody,
+        _clearance: Option<f64>,
+        _contact: f64,
+    ) -> KernelResult<BodyRelation> {
         Err(KernelError::Unsupported("Exact checks between placed parts are unavailable".into()))
     }
 
@@ -1968,6 +1995,13 @@ pub trait Kernel: Send + Sync {
         Ok(None)
     }
 
+    /// The mesh to compare a body that is not exact by, imported or made here, with how far
+    /// it was found to stray from the body's faces. `None` for an exact body, whose
+    /// [`tessellate`](Self::tessellate) keeps to its chord, and for a field.
+    fn measured_mesh(&self, body: BodyId, params: &TessellationParams) -> KernelResult<Option<SampledMesh>> {
+        self.sampled_mesh(body, params)
+    }
+
     /// Exports a field at an explicit accuracy without changing its saved settings.
     fn export_field_stl_at(&self, body: BodyId, accuracy_mm: f64) -> KernelResult<FieldExport> {
         let _ = (body, accuracy_mm);
@@ -2165,6 +2199,13 @@ pub trait Kernel: Send + Sync {
         Err(KernelError::not_offered("Edge precision"))
     }
 
+    /// How well the faces of a body that is not exact meet, measured along each edge, in
+    /// topology order. An exact body has nothing to measure, and the default none.
+    fn edge_gaps(&self, body: BodyId) -> KernelResult<Vec<EdgeGap>> {
+        let _ = body;
+        Ok(Vec::new())
+    }
+
     /// Volume, area, centroid and inertia.
     fn mass_properties(&self, body: BodyId) -> KernelResult<MassProperties>;
 
@@ -2203,10 +2244,17 @@ pub trait Kernel: Send + Sync {
         Ok(self.topology(body)?.face_groups())
     }
 
-    /// How far each separate piece of an exact body reaches along `direction`: the least and
-    /// greatest `direction . p` over its points, read from its surfaces and edge curves.
-    fn piece_spans(&self, _body: BodyId, _direction: Vec3) -> KernelResult<Vec<(f64, f64)>> {
+    /// For each separate piece of an exact body, its points that lie least and furthest along
+    /// `direction`, read from its surfaces and edge curves.
+    fn piece_ends(&self, _body: BodyId, _direction: Vec3) -> KernelResult<Vec<[Vec3; 2]>> {
         Err(KernelError::not_offered("Measuring how far a piece reaches"))
+    }
+
+    /// For each separate piece of the exact body `inner`, which piece of `body` it lies in, in
+    /// the order of [`piece_ends`](Self::piece_ends). `None` for one no point of which was
+    /// found inside a piece.
+    fn pieces_holding(&self, _body: BodyId, _inner: BodyId) -> KernelResult<Vec<Option<usize>>> {
+        Err(KernelError::not_offered("Finding which piece holds another"))
     }
 
     /// [`topology`](Self::topology) with the backend's proven centroids, boxes, edge
@@ -2243,8 +2291,20 @@ pub trait Kernel: Send + Sync {
         Err(KernelError::Unsupported("exact edge midpoint".into()))
     }
 
-    /// Proven scalar between two entities of one body, in its part frame. A domain the
-    /// backend cannot prove is refused, never estimated.
+    /// A face, edge or corner as it is measured, in the body's own frame. `fine` asks for
+    /// samples about ten times closer, which the backend may refuse for a large body.
+    fn measured_shape(&self, _body: BodyId, _entity: MeasuredEntity, _fine: bool) -> KernelResult<MeasuredShape> {
+        Err(KernelError::Unsupported("measured shapes".into()))
+    }
+
+    /// The exact answers between two things where their bodies stand. A quantity the backend
+    /// cannot prove is left out, never estimated.
+    fn exact_pair(&self, _a: PlacedEntity, _b: PlacedEntity) -> KernelResult<ExactPair> {
+        Err(KernelError::Unsupported("exact pair measurement".into()))
+    }
+
+    /// One scalar between two entities of one body, in its part frame: proven where the
+    /// backend can, otherwise an estimate that says so and holds its error.
     fn measure_pair(
         &self,
         _body: BodyId,

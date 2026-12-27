@@ -500,26 +500,30 @@ impl Curve3 {
         }
     }
 
-    /// The least and greatest value `f` takes along the curve, at a turning point between
+    /// The points of the curve where `f` is least and greatest, at a turning point between
     /// its ends as well. Points where `f` gives no number are left out; `None` when none does.
-    pub fn range(&self, f: impl Fn(Vec3) -> f64) -> Option<(f64, f64)> {
+    pub fn extremes(&self, f: impl Fn(Vec3) -> f64) -> Option<[Vec3; 2]> {
         let samples: Vec<(f64, f64)> = self.sample_params(0.0).into_iter().map(|(t, p)| (t, f(p))).collect();
         let least = |sign: f64| {
             let value = |i: usize| sign * samples[i].1;
-            let mut found = f64::INFINITY;
+            let mut found = (f64::INFINITY, 0.0);
+            let mut take = |at: (f64, f64)| {
+                if at.0 < found.0 {
+                    found = at
+                }
+            };
             for i in 0..samples.len() {
-                found = found.min(value(i));
+                take((value(i), samples[i].0));
                 let (before, after) = (i.saturating_sub(1), (i + 1).min(samples.len() - 1));
                 if value(i) <= value(before) && value(i) <= value(after) {
                     let g = |t: f64| sign * f(self.point_at(t));
-                    found = found.min(turning(&g, samples[before].0, samples[i].0));
-                    found = found.min(turning(&g, samples[i].0, samples[after].0));
+                    take(turning(&g, samples[before].0, samples[i].0));
+                    take(turning(&g, samples[i].0, samples[after].0));
                 }
             }
-            found
+            found.0.is_finite().then(|| self.point_at(found.1))
         };
-        let (low, high) = (least(1.0), -least(-1.0));
-        (low <= high).then_some((low, high))
+        Some([least(1.0)?, least(-1.0)?])
     }
 
     /// The part of the curve between parameters `t0` and `t1` in [0, 1], `t0 < t1`, as
@@ -724,25 +728,26 @@ pub fn perpendicular(n: Vec3) -> Vec3 {
     Vec3::Z.cross(n).normalized().unwrap_or(Vec3::X)
 }
 
-/// The least value of `g` between `a` and `b`, where it falls and then rises, by golden
-/// sections.
-fn turning(g: &impl Fn(f64) -> f64, mut a: f64, mut b: f64) -> f64 {
+/// The least value of `g` between `a` and `b`, where it falls and then rises, and where it
+/// takes it, by golden sections.
+fn turning(g: &impl Fn(f64) -> f64, mut a: f64, mut b: f64) -> (f64, f64) {
     const SHARE: f64 = 0.618_033_988_749_894_9;
     let (mut c, mut d) = (b - SHARE * (b - a), a + SHARE * (b - a));
     let (mut at_c, mut at_d) = (g(c), g(d));
-    let mut least = at_c.min(at_d);
+    let mut least = if at_c <= at_d { (at_c, c) } else { (at_d, d) };
     // Fifty sections leave a width of 1e-10 of the span, and the value is flat there.
     for _ in 0..50 {
         if at_c <= at_d {
             (b, d, at_d) = (d, c, at_c);
             c = b - SHARE * (b - a);
             at_c = g(c);
+            least = if at_c < least.0 { (at_c, c) } else { least };
         } else {
             (a, c, at_c) = (c, d, at_d);
             d = a + SHARE * (b - a);
             at_d = g(d);
+            least = if at_d < least.0 { (at_d, d) } else { least };
         }
-        least = least.min(at_c).min(at_d);
     }
     least
 }
@@ -1137,7 +1142,7 @@ mod tests {
     }
 
     #[test]
-    fn a_range_finds_the_turning_points() {
+    fn extremes_are_found_at_turning_points() {
         // An arc whose highest point lies between two samples and short of both ends.
         let arc = Curve3::Arc {
             center: Vec3::new(1.0, 2.0, 0.0),
@@ -1147,15 +1152,15 @@ mod tests {
             start_deg: 10.0,
             end_deg: 161.0,
         };
-        let (low, high) = arc.range(|p| p.y).unwrap();
+        let [low, high] = arc.extremes(|p| p.y).unwrap().map(|p| p.y);
         assert!((high - 5.0).abs() < 1e-12 && (low - arc.start().y).abs() < 1e-12, "{low} {high}");
         // A circle turned off its first point turns there too.
         let circle = Curve3::Circle { center: Vec3::ZERO, normal: Vec3::Z, radius: 2.0 };
         let tilted = Vec3::new(0.6, 0.8, 0.0);
-        let (low, high) = circle.range(|p| p.dot(tilted)).unwrap();
+        let [low, high] = circle.extremes(|p| p.dot(tilted)).unwrap().map(|p| p.dot(tilted));
         assert!((high - 2.0).abs() < 1e-12 && (low + 2.0).abs() < 1e-12, "{low} {high}");
-        assert_eq!(circle.range(|_| f64::NAN), None);
-        assert_eq!(Curve3::Line { a: Vec3::ZERO, b: Vec3::X }.range(|p| p.x), Some((0.0, 1.0)));
+        assert_eq!(circle.extremes(|_| f64::NAN), None);
+        assert_eq!(Curve3::Line { a: Vec3::ZERO, b: Vec3::X }.extremes(|p| p.x), Some([Vec3::ZERO, Vec3::X]));
     }
 
     #[test]

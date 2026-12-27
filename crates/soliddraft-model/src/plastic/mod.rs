@@ -11,9 +11,11 @@
 //! A feature takes the part's draft unless it states its own, and a rib the part's wall unless
 //! it states a thickness, so one edit of the parting plane changes them all.
 
+mod apart;
 mod build;
 mod check;
 mod outline;
+mod rib;
 
 use serde::{Deserialize, Serialize};
 use soliddraft_kernel_api::Plane;
@@ -461,9 +463,9 @@ pub enum PlasticPart {
     WindowLedge,
     /// The other edge of a window.
     WindowTop,
-    /// A side of a window.
+    /// A window's left side, looking the way its hook's catch points.
     WindowLeft,
-    /// The other side.
+    /// Its right side.
     WindowRight,
 }
 

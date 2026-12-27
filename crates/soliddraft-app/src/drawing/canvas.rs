@@ -406,8 +406,19 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     }
 
     // Hover: the tools that pick model entities see curves only.
-    let curves_only = s.tool != DrawingTool::Select && !s.tool.is_derived();
+    let measuring = state.measure.open;
+    let curves_only = measuring || s.tool != DrawingTool::Select && !s.tool.is_derived();
     let hit = hover_pos.filter(|_| !panning).and_then(|p| hit_test(&sheet2, s.sheet(), &list, p, curves_only));
+    // Measure takes the line that is seen there, and it is the one lit.
+    let hit = hit.map(|hit| match (hit.owner, hover_pos) {
+        (Owner::Curve(view, curve), Some(p)) if measuring => {
+            let pointer = to_view(s, view, s.camera.to_sheet(rect, p));
+            let reach = f64::from((HIT_PX + 1.0) / s.camera.ppm);
+            let seen = crate::measure::sheet::seen(s, doc, view, curve, pointer, reach);
+            seen.map_or(hit, |(curve, end)| Hit { owner: Owner::Curve(view, curve), end, ..hit })
+        }
+        _ => hit,
+    });
     s.hover = hit.map(|h| h.owner);
     s.hover_label = hit.and_then(|h| hover_label(s, h.owner));
 
@@ -496,6 +507,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         s.set_tool(DrawingTool::Select);
     }
     match s.tool.clone() {
+        // Measure takes the clicks while it is open.
+        DrawingTool::Select if measuring => {
+            // A circle's own centre and radius are read from the part when they are not yet.
+            if clicked && let Some(Hit { owner: Owner::Curve(view, _), .. }) = hit {
+                tools::cache_picking(s, doc, view);
+            }
+        }
         DrawingTool::Select => {
             select_tool(s, &resp, hit, pointer, &mut push);
         }
@@ -635,6 +653,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         state.push(a);
     }
     crate::context_menu::show_at(state, &resp, target, None, at, false);
+    if measuring {
+        let line = hit.and_then(|h| match h.owner {
+            Owner::Curve(view, index) => Some((view, index, h.end)),
+            _ => None,
+        });
+        crate::measure::sheet::frame(ui, state, rect, line, hover_pos.filter(|_| clicked));
+    }
     crate::behind::show(ui, state, crate::behind::Shown::Drawing, rect);
 }
 

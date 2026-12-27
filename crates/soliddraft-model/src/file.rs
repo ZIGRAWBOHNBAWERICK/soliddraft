@@ -14,10 +14,10 @@
 //!   fillet setback fits and faces replaced onto a plane, `/10` for wraps and fills,
 //!   `/11` for offset paths, `/13` for sheet metal, `/15` for a part that keeps its script,
 //!   `/16` for references to other parts of an assembly, `/17` for bodies read from a
-//!   file, `/18` for one its import turns or moves, `/19` for threads on shafts and turned cuts, or
-//!   `/20` for a parting plane and the features built from it), the part's name and units, every feature in tree order with its parameters, sketch
-//!   and persistent
-//!   references, the rollback bar and the next free feature id, and when it has them
+//!   file, `/18` for one its import turns or moves, `/19` for threads on shafts and turned cuts,
+//!   `/20` for sketches attached to the part, or `/21` for a parting plane and the features
+//!   built from it), the part's name and units, every feature in tree order with its
+//!   parameters, sketch and persistent references, the rollback bar and the next free feature id, and when it has them
 //!   the part's text properties and its material and appearance assignments with copies
 //!   of what they use (see [`materials`](crate::materials)). It never holds kernel ids or
 //!   geometry the kernel computes, so it rebuilds on any backend.

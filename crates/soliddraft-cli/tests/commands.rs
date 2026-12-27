@@ -27,8 +27,8 @@ fn commands_json_lists_the_whole_registry() {
     let front = listed.as_array().unwrap().iter().find(|c| c["id"] == "view_front").unwrap();
     assert_eq!(front["workspace"], "model");
     let check = listed.as_array().unwrap().iter().find(|c| c["id"] == "check").unwrap();
-    assert_eq!(check["agents"], "app", "Inspect > Check is implemented in the app");
-    assert_eq!(check["app_only"], "Part check report");
+    assert_eq!(check["agents"], "app", "Precision is a window of the app");
+    assert_eq!(check["app_only"], "Precision window");
 }
 
 #[test]

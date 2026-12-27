@@ -483,3 +483,65 @@ fn a_label_wraps_round_a_rod() {
         case.frame(app, "wrapped-rod");
     });
 }
+
+/// The owner's case: in the Extrude form Tab from Depth reaches the Draft box. Enter there
+/// accepts the form and leaves the box alone, Space ticks, and Tab goes from value to
+/// value.
+#[test]
+fn enter_accepts_a_form_from_any_field_and_space_ticks() {
+    let mut case = Case::new("feature-form-keys");
+    let mut app = launch(ribbon::sketch(), STANDARD);
+    suite(&mut app);
+    case.run(&mut app, |case, app| {
+        let drafted = |app: &App| match &app.state().state.editor.as_ref().expect("the form is open").params {
+            EditorParams::Extrude(p) => p.draft.is_some(),
+            other => panic!("{other:?}"),
+        };
+        let made = |app: &App| {
+            assert!(app.state().state.editor.is_none(), "Enter accepted the form");
+            match &app.state().state.doc.features.last().unwrap().kind {
+                FeatureKind::Extrude(p) => (p.depth, p.draft.as_ref().map(|d| (d.angle, d.outward))),
+                other => panic!("{other:?}"),
+            }
+        };
+        let press = |app: &mut App, key: Key| {
+            app.key_press(key);
+            settle(app);
+        };
+        let type_in = |app: &mut App, text: &str| {
+            app.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+            app.event(egui::Event::Text(text.into()));
+            settle(app);
+        };
+        let depth = |app: &mut App, text: &str| {
+            ribbon::run_command(app, "extrude");
+            settle(app);
+            click_panel(app, "Depth value");
+            type_in(app, text);
+        };
+
+        // Depth is the only value: Tab goes on to the Draft box, where Enter is OK.
+        depth(app, "25");
+        press(app, Key::Tab);
+        press(app, Key::Enter);
+        assert_eq!(made(app), (25.0, None));
+        ribbon::run_command(app, "undo");
+        settle(app);
+
+        depth(app, "25");
+        press(app, Key::Tab);
+        press(app, Key::Space);
+        assert!(drafted(app), "Space ticks");
+        case.frame(app, "draft-ticked");
+        // With Draft on, Tab goes from Depth to its angle and Shift+Tab back.
+        click_panel(app, "Depth value");
+        press(app, Key::Tab);
+        type_in(app, "5");
+        app.key_press_modifiers(egui::Modifiers::SHIFT, Key::Tab);
+        settle(app);
+        type_in(app, "30");
+        // Enter in a value box takes the value and accepts the form.
+        press(app, Key::Enter);
+        assert_eq!(made(app), (30.0, Some((5.0, false))));
+    });
+}

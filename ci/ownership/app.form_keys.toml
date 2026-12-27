@@ -1,0 +1,6 @@
+[[areas]]
+name = "app.form_keys"
+owner = "core"
+crate = "soliddraft-app"
+paths = ["crates/soliddraft-app/src/form_keys.rs"]
+module = ["form_keys"]

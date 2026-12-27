@@ -179,6 +179,7 @@ pub(crate) fn show_with_error_action<K: Copy + Eq + Hash + std::fmt::Debug>(
         state.reset();
         state.key = Some(form.key);
     }
+    crate::form_keys::form(ui);
     let available = ui.available_rect_before_wrap();
     let actions_width = if form.can_confirm { 154.0 } else { 76.0 };
     let plan = plan(form.fields, available.width() - TITLE_WIDTH - actions_width - 2.0 * GAP);
@@ -294,6 +295,7 @@ pub(crate) fn show_with_error_action<K: Copy + Eq + Hash + std::fmt::Debug>(
                     .inner_margin(12)
                     .show(ui, |ui| {
                         ui.set_width(width - 24.0);
+                        crate::form_keys::form(ui);
                         // The area keeps last frame's size, which would hold the sheet at
                         // that height when a field (Draft's angle) appears: let it grow to
                         // its content up to the room below the bar.

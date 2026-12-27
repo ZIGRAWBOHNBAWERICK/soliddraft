@@ -184,7 +184,8 @@ fn set_field(harness: &mut App<'_>, label: &str, value: &str) {
     harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
     harness.get_by_label(&name).type_text(value);
     harness.run_steps(2);
-    harness.key_press(Key::Enter);
+    // Enter would accept the form: leave the field, as a click elsewhere does.
+    harness.ctx.memory_mut(|m| m.focused().into_iter().for_each(|id| m.surrender_focus(id)));
     harness.run_steps(3);
 }
 

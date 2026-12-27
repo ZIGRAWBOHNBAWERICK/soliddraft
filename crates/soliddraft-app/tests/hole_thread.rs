@@ -42,6 +42,9 @@ fn more(app: &mut App) {
 
 fn click(app: &mut App, label: &str) {
     ribbon::open_form_sheet_for(app, label);
+    // The hole's form scrolls: bring the control into view first.
+    app.get_by_label(label).scroll_to_me();
+    app.run_steps(24);
     let rect = app.get_by_label(label).rect();
     ribbon::click_at(app, rect.center());
     settle(app);

@@ -1080,6 +1080,9 @@ pub fn show_suite(ui: &mut egui::Ui, state: &mut AppState) {
     let focus = valued && bar.asks(("mate", asked));
     let mut actions = Vec::new();
     let mut entered = false;
+    // Enter on a tick box is Enter in the form, and is taken before the box draws.
+    let ticked =
+        !egui::Popup::is_any_open(ui.ctx()) && !state.command_line.session_open && crate::form_keys::accepts(ui.ctx());
     let response = crate::form_bar::show(
         ui,
         &mut bar,
@@ -1135,7 +1138,7 @@ pub fn show_suite(ui: &mut egui::Ui, state: &mut AppState) {
         && !ui.ctx().egui_wants_keyboard_input()
         && !state.command_line.session_open;
     let pressed = |key| shortcuts && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key));
-    let confirm = pressed(egui::Key::Enter) || entered || response.confirm;
+    let confirm = pressed(egui::Key::Enter) || entered || ticked || response.confirm;
     let mut cancel = response.cancel;
     if pressed(egui::Key::Escape) {
         // Escape closes what is in front: the sheet, then the tool.

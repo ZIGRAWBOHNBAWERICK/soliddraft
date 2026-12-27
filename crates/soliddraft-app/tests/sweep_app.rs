@@ -133,7 +133,8 @@ fn sweep_ribbon_opens_property_page_commits_and_edits() {
     // The path starts on the profile, at Z 11.
     harness.get_by_label("sweep end Z value").type_text("17");
     harness.run_steps(3);
-    harness.key_press(egui::Key::Enter);
+    // Enter would accept the form: leave the field, as a click elsewhere does.
+    harness.ctx.memory_mut(|m| m.focused().into_iter().for_each(|id| m.surrender_focus(id)));
     harness.run_steps(4);
     harness.get_by_label("OK").click();
     harness.run_steps(4);
@@ -690,7 +691,8 @@ fn sweep_page_twists_the_profile_and_follows_a_guide() {
         app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         app.get_by_label(label).type_text(value);
         app.run_steps(3);
-        app.key_press(egui::Key::Enter);
+        // Enter would accept the form: leave the field, as a click elsewhere does.
+        app.ctx.memory_mut(|m| m.focused().into_iter().for_each(|id| m.surrender_focus(id)));
         app.run_steps(4);
     }
     let Some(soliddraft_app::state::EditorParams::Sweep(page)) =

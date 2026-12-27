@@ -1230,6 +1230,7 @@ impl eframe::App for SolidDraftApp {
         self.building(ctx);
         crate::preferences::window(ctx, &mut self.preferences, &mut self.state);
         self.apply_actions(ctx);
+        crate::form_keys::end_frame(ctx);
         self.leave_start_page();
         #[cfg(target_arch = "wasm32")]
         crate::web::feedback_document(&self.state);

@@ -117,6 +117,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let mut actions = Vec::new();
     let mut open_all = false;
     ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+    crate::form_keys::form(ui);
     egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 8, bottom: 6 }).show(ui, |ui| {
         header(ui, state, &title, spec.icon, spec.confirm, &mut actions);
         // The message box is drawn every frame, empty without a message, so the fields

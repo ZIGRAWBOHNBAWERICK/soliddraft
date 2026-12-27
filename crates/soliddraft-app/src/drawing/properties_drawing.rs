@@ -111,6 +111,7 @@ pub(super) fn primary_button(ui: &mut egui::Ui, label: &str) -> bool {
 /// The New drawing PropertyManager, shown in the part's property panel.
 pub fn new_drawing(ui: &mut egui::Ui, state: &mut AppState) {
     let Some(new) = state.drawing.new.as_mut() else { return };
+    crate::form_keys::form(ui);
     let head = header(ui, Icon::Rectangle, "New drawing");
     let ok = small_button(
         ui,

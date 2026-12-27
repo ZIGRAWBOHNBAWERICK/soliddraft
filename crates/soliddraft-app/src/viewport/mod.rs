@@ -675,7 +675,7 @@ impl ViewportState {
             }
             session.part.shown = crate::sketcher::part::Shown {
                 part: visible.body,
-                hidden: hidden.iter().chain(&visible.hidden_bodies).copied().collect(),
+                hidden: doc.hidden_display_bodies().iter().chain(&visible.hidden_bodies).copied().collect(),
                 through: self.section_active || display == DisplayMode::Wireframe,
             };
             let spacing = Spacing::for_scale(self.camera.mm_per_point(rect.height()), &self.grid_style);

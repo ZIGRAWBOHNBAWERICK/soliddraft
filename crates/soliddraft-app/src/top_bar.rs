@@ -458,7 +458,7 @@ pub struct Closing {
     /// The tab's title, as the question names it.
     pub title: String,
     /// Save was chosen: the tab closes once the save has left the document clean.
-    saving: bool,
+    pub(crate) saving: bool,
     after: After,
 }
 

@@ -234,15 +234,14 @@ pub(super) fn finite_solve(
     mut guesses: Vec<(ezpz::Id, f64)>,
     attachments: &mut [Attachment],
     geometric_request_count: usize,
-) -> Result<(ezpz::SolveOutcome, Vec<usize>), String> {
-    let mut clamped = Vec::new();
+    config: Config,
+) -> Result<ezpz::SolveOutcome, String> {
+    let mut clamped = false;
     let mut tried: Vec<_> = attachments.iter().map(|a| vec![(a.selected, 0)]).collect();
     // Conflicting sketches must finish even when a spline has many spans.
     let retries = attachments.iter().map(|a| a.spans.len().saturating_mul(4)).sum::<usize>().min(64);
     for attempt in 0..=retries + 1 {
-        let result =
-            ezpz::solve(requests, guesses, Config::default().with_max_iterations(60).with_convergence_tolerance(1e-11))
-                .map_err(|error| error.error.to_string())?;
+        let result = ezpz::solve(requests, guesses, config).map_err(|error| error.error.to_string())?;
         let mut values = result.final_values().to_vec();
         if values.iter().any(|v| !v.is_finite()) {
             return Err("The solver returned non-finite spline coordinates".into());
@@ -251,10 +250,10 @@ pub(super) fn finite_solve(
             attachments.iter().enumerate().filter(|(_, a)| !a.contains(&values)).map(|(i, _)| i).collect();
         let satisfied =
             result.converged() && !result.unsatisfied().iter().any(|index| *index < geometric_request_count);
-        if outside.is_empty() && (satisfied || !clamped.is_empty()) {
-            return Ok((result, clamped));
+        if outside.is_empty() && (satisfied || clamped) {
+            return Ok(result);
         }
-        if attempt == retries + 1 || !clamped.is_empty() {
+        if attempt == retries + 1 || clamped {
             return Err("The point-on-spline relation has no solved finite parameter".into());
         }
         let mut failed: Vec<_> = attachments
@@ -288,13 +287,13 @@ pub(super) fn finite_solve(
         }
         if !changed {
             if outside.is_empty() {
-                return Ok((result, clamped));
+                return Ok(result);
             }
             for i in outside {
                 let attachment = &attachments[i];
                 let endpoint = if values[attachment.parameter as usize] < 0.0 { 0.0 } else { 1.0 };
                 requests.push(ConstraintRequest::highest_priority(Constraint::Fixed(attachment.parameter, endpoint)));
-                clamped.push(i);
+                clamped = true;
                 attachment.seed(&mut values, endpoint);
             }
         }
@@ -323,7 +322,8 @@ mod tests {
     fn run(vars: Vars, constraints: Vec<Constraint>, attachments: &mut [Attachment]) -> Vec<f64> {
         let mut requests: Vec<_> = constraints.into_iter().map(ConstraintRequest::highest_priority).collect();
         let count = requests.len();
-        let (result, _) = finite_solve(&mut requests, vars.guesses, attachments, count).unwrap();
+        let config = Config::default().with_max_iterations(60).with_convergence_tolerance(1e-11);
+        let result = finite_solve(&mut requests, vars.guesses, attachments, count, config).unwrap();
         assert!(result.converged(), "{:?}", result.unsatisfied());
         result.final_values().to_vec()
     }

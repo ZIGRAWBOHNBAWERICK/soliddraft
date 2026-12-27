@@ -1,7 +1,8 @@
 //! The constraint solver behind the sketch: a thin bridge from the sketch model
 //! to ezpz. Everything the rest of the app knows about solving is [`solve`] and
 //! the [`SolveStatus`] it leaves on the sketch, so another solver can take
-//! ezpz's place behind this one function.
+//! ezpz's place behind this one function. The solver only moves the geometry; whether the
+//! relations hold is measured on the result.
 
 use crate::{
     Align, ConstraintId, ConstraintKind, DistanceKind, Entity, EntityId, EntityKind, ORIGIN, P2, PointRef, Sketch,
@@ -13,6 +14,7 @@ use ezpz::{CircleSide, Config, Constraint, ConstraintRequest, LineSide};
 use std::collections::{HashMap, HashSet};
 use std::ops::{Add, Sub};
 
+mod direction;
 mod ellipse;
 mod patterns;
 mod spline;
@@ -105,15 +107,41 @@ fn line_equation(a: P2, b: P2) -> (f64, f64, f64) {
 
 /// Solves the sketch in place. `analyse` also computes which entities are
 /// still free, which is the expensive part; skip it while dragging.
+///
+/// The status says what the geometry is afterwards, not what the solver made of its equations:
+/// see [`Sketch::broken_relations`].
 pub fn solve(sketch: &mut Sketch, drag: Option<Drag>, analyse: bool) {
+    let before = drag.is_some().then(|| sketch.clone());
+    let mut moved = move_geometry(sketch, drag, analyse);
+    if let Some(mut without) = before
+        && (moved.is_err() || !sketch.misplaced_relations().is_empty())
+    {
+        // A wish is granted unless it breaks what would hold without it.
+        let stayed = move_geometry(&mut without, None, analyse);
+        let already = without.misplaced_relations();
+        if moved.is_err() || sketch.misplaced_relations().iter().any(|id| !already.contains(id)) {
+            *sketch = without;
+            moved = stayed;
+        }
+    }
+    sketch.status = match moved {
+        Err(why) => SolveStatus::Failed(why),
+        Ok(()) => match sketch.broken_relations() {
+            conflicting if !conflicting.is_empty() => SolveStatus::OverDefined { conflicting },
+            _ if sketch.is_empty() => SolveStatus::Empty,
+            _ if sketch.free.is_empty() => SolveStatus::FullyDefined,
+            _ => SolveStatus::UnderDefined,
+        },
+    };
+}
+
+/// Moves the geometry until the relations hold.
+fn move_geometry(sketch: &mut Sketch, drag: Option<Drag>, analyse: bool) -> Result<(), String> {
     sketch.reconcile_patterns();
     let conditional = sketch.constraints.iter().any(|c| matches!(c.kind, ConstraintKind::Offset { join: Some(_), .. }));
     if conditional {
         // Let driving constraints change source angles before choosing the internal anchors.
-        solve_inner(sketch, drag, false, &[]);
-        if matches!(sketch.status, SolveStatus::Failed(_)) {
-            return;
-        }
+        solve_inner(sketch, drag, false, &[])?;
     }
     let anchors = offset_join_anchors(sketch);
     // A spline's offset is refitted to its solved source, then solved again so what meets
@@ -124,11 +152,12 @@ pub fn solve(sketch: &mut Sketch, drag: Option<Drag>, analyse: bool) {
         }
         _ => false,
     });
-    solve_inner(sketch, drag, analyse && !refits, &anchors);
-    if refits && !matches!(sketch.status, SolveStatus::Failed(_)) {
+    solve_inner(sketch, drag, analyse && !refits, &anchors)?;
+    if refits {
         sketch.refit_spline_offsets();
-        solve_inner(sketch, drag, analyse, &anchors);
+        solve_inner(sketch, drag, analyse, &anchors)?;
     }
+    Ok(())
 }
 
 fn offset_join_anchors(sketch: &Sketch) -> Vec<ConstraintId> {
@@ -206,7 +235,6 @@ fn groups(sketch: &Sketch) -> Vec<Group> {
 struct Solved {
     vars: Vars,
     values: Vec<f64>,
-    conflicting: Vec<ConstraintId>,
     /// The entities that are still free, when that was asked.
     free: Vec<EntityId>,
 }
@@ -214,24 +242,18 @@ struct Solved {
 /// Solves each connected group by itself and writes all of them back, or none when one fails.
 /// A solve and the search for what is free so cost as much as the groups they are made of, not
 /// as much as the whole sketch at once.
-fn solve_inner(sketch: &mut Sketch, drag: Option<Drag>, analyse: bool, anchors: &[ConstraintId]) {
-    // A size or relation between things of the part alone is checked too.
+fn solve_inner(sketch: &mut Sketch, drag: Option<Drag>, analyse: bool, anchors: &[ConstraintId]) -> Result<(), String> {
     if sketch.is_empty() && sketch.constraints.is_empty() {
-        sketch.status = SolveStatus::Empty;
         sketch.free.clear();
-        return;
+        return Ok(());
     }
-    let mut solved = Vec::new();
-    for group in groups(sketch) {
-        match solve_group(sketch, &group, drag, analyse, anchors) {
-            Ok(part) => solved.push(part),
-            Err(why) => {
-                sketch.status = SolveStatus::Failed(why);
-                return;
-            }
-        }
-    }
+    let turned = direction::turned(sketch);
+    let start = turned.as_ref().unwrap_or(sketch);
+    let groups = groups(start);
+    let solved =
+        groups.iter().map(|group| solve_group(start, group, drag, analyse, anchors)).collect::<Result<_, _>>()?;
     write_back(sketch, solved, analyse);
+    Ok(())
 }
 
 fn solve_group(
@@ -245,17 +267,7 @@ fn solve_group(
     let mut datums: HashMap<EntityId, Datum> = HashMap::new();
     let mut splines = HashMap::new();
     let mut attachments = Vec::new();
-    let mut attachment_owners = Vec::new();
     let mut requests: Vec<ConstraintRequest> = Vec::new();
-    // Which sketch constraint each request belongs to; None for internal ones.
-    let mut owners: Vec<Option<ConstraintId>> = Vec::new();
-    let push = |req: ConstraintRequest,
-                owner: Option<ConstraintId>,
-                requests: &mut Vec<ConstraintRequest>,
-                owners: &mut Vec<Option<ConstraintId>>| {
-        requests.push(req);
-        owners.push(owner);
-    };
 
     let origin = sketch.entities.iter().position(|e| e.id == ORIGIN);
     for e in origin.iter().chain(&group.entities).map(|&i| &sketch.entities[i]) {
@@ -265,7 +277,7 @@ fn solve_group(
                     return Err("A spline needs at least two finite points".into());
                 };
                 for request in internal {
-                    push(ConstraintRequest::highest_priority(request), None, &mut requests, &mut owners);
+                    requests.push(ConstraintRequest::highest_priority(request));
                 }
                 let [start, end] = datum.tangents();
                 splines.insert(e.id, datum);
@@ -274,7 +286,7 @@ fn solve_group(
             EntityKind::Ellipse { .. } | EntityKind::EllipticArc { .. } => {
                 let (datum, internal) = ellipse::datum(&mut vars, e);
                 for req in internal {
-                    push(ConstraintRequest::highest_priority(req), None, &mut requests, &mut owners);
+                    requests.push(ConstraintRequest::highest_priority(req));
                 }
                 Datum::Ellipse(datum)
             }
@@ -293,22 +305,12 @@ fn solve_group(
                 let t = vars.point(PointRef::new(e.id, 2), end);
                 let r = vars.radius(e.id, center.dist(start));
                 // The arc's ends stay on its circle and the radius variable follows them.
-                push(
-                    ConstraintRequest::highest_priority(Constraint::Arc(DatumCircularArc {
-                        center: c,
-                        start: s,
-                        end: t,
-                    })),
-                    None,
-                    &mut requests,
-                    &mut owners,
-                );
-                push(
-                    ConstraintRequest::highest_priority(Constraint::DistanceVar(c, s, r)),
-                    None,
-                    &mut requests,
-                    &mut owners,
-                );
+                requests.push(ConstraintRequest::highest_priority(Constraint::Arc(DatumCircularArc {
+                    center: c,
+                    start: s,
+                    end: t,
+                })));
+                requests.push(ConstraintRequest::highest_priority(Constraint::DistanceVar(c, s, r)));
                 Datum::Arc(DatumCircularArc { center: c, start: s, end: t }, DatumCircle { center: c, radius: r })
             }
             EntityKind::Circle { center, radius } => {
@@ -321,18 +323,8 @@ fn solve_group(
     }
     // The origin never moves.
     if let Some(Datum::Point(o)) = datums.get(&ORIGIN) {
-        push(
-            ConstraintRequest::highest_priority(Constraint::Fixed(o.id_x(), 0.0)).with_weight(10.0),
-            None,
-            &mut requests,
-            &mut owners,
-        );
-        push(
-            ConstraintRequest::highest_priority(Constraint::Fixed(o.id_y(), 0.0)).with_weight(10.0),
-            None,
-            &mut requests,
-            &mut owners,
-        );
+        requests.push(ConstraintRequest::highest_priority(Constraint::Fixed(o.id_x(), 0.0)).with_weight(10.0));
+        requests.push(ConstraintRequest::highest_priority(Constraint::Fixed(o.id_y(), 0.0)).with_weight(10.0));
     }
 
     // A curve projected from the part stays where the part put it.
@@ -347,12 +339,7 @@ fn solve_group(
             held.push((circle.radius.id, radius));
         }
         for (var, value) in held {
-            push(
-                ConstraintRequest::highest_priority(Constraint::Fixed(var, value)).with_weight(10.0),
-                None,
-                &mut requests,
-                &mut owners,
-            );
+            requests.push(ConstraintRequest::highest_priority(Constraint::Fixed(var, value)).with_weight(10.0));
         }
     }
 
@@ -391,7 +378,6 @@ fn solve_group(
                                 let mut attachment = splines[&entity].point_on(&mut vars, p, at, &mut reqs);
                                 attachment.offset_requests(requests.len());
                                 attachments.push(attachment);
-                                attachment_owners.push(c.id);
                             }
                         }
                         Datum::Point(q) => reqs.push(Constraint::PointsCoincident(p, *q)),
@@ -604,15 +590,20 @@ fn solve_group(
             }
         }
         for r in reqs {
-            push(ConstraintRequest::highest_priority(r), Some(c.id), &mut requests, &mut owners);
+            requests.push(ConstraintRequest::highest_priority(r));
         }
     }
+    let plain_values = vars.guesses.len();
+    let plain = direction::give(&mut vars, &mut requests);
     let geometric_request_count = requests.len();
     if let Some(d) = drag
         && let Some(p) = pt(&vars, d.point)
     {
-        push(ConstraintRequest::new(Constraint::Fixed(p.id_x(), d.to.u), 1), None, &mut requests, &mut owners);
-        push(ConstraintRequest::new(Constraint::Fixed(p.id_y(), d.to.v), 1), None, &mut requests, &mut owners);
+        // [`solve`] undoes a wish that breaks a relation. A point on a spline would first be
+        // tried on every span of it, so there the relations are met before the wish is looked at.
+        let priority = u32::from(!attachments.is_empty());
+        requests.push(ConstraintRequest::new(Constraint::Fixed(p.id_x(), d.to.u), priority));
+        requests.push(ConstraintRequest::new(Constraint::Fixed(p.id_y(), d.to.v), priority));
     }
 
     // ezpz's default stops once every residual is below 1e-8, which leaves coordinates a
@@ -620,40 +611,25 @@ fn solve_group(
     // dimensioned corners within 1e-9.
     let config = Config::default().with_max_iterations(60).with_convergence_tolerance(1e-11);
     let guesses = vars.guesses.clone();
-    let (outcome, under) = if !attachments.is_empty() {
-        let (outcome, clamped) =
-            spline::finite_solve(&mut requests, guesses, &mut attachments, geometric_request_count)?;
-        owners.extend(clamped.into_iter().map(|i| Some(attachment_owners[i])));
-        let under = if analyse {
-            let initial =
-                outcome.final_values().iter().copied().enumerate().map(|(i, value)| (i as ezpz::Id, value)).collect();
-            let result = ezpz::solve_analysis(&requests[..geometric_request_count], initial, config)
-                .map_err(|error| error.error.to_string())?;
-            Some(result.analysis.into_underconstrained())
-        } else {
-            None
-        };
-        (outcome, under)
-    } else if analyse {
-        let result = ezpz::solve_analysis(&requests, guesses, config).map_err(|e| e.error.to_string())?;
-        (result.outcome, Some(result.analysis.into_underconstrained()))
+    let outcome = if attachments.is_empty() {
+        ezpz::solve(&requests, guesses, config).map_err(|e| e.error.to_string())?
     } else {
-        (ezpz::solve(&requests, guesses, config).map_err(|e| e.error.to_string())?, None)
+        spline::finite_solve(&mut requests, guesses, &mut attachments, geometric_request_count, config)?
     };
 
     let values = outcome.final_values().to_vec();
     if values.iter().any(|v| !v.is_finite()) {
         return Err("the solver returned non-finite values".into());
     }
-    let mut conflicting: Vec<ConstraintId> =
-        outcome.unsatisfied().iter().filter_map(|&i| owners.get(i).copied().flatten()).collect();
-    if !outcome.converged() && conflicting.is_empty() {
-        // Nothing singled out but the system did not settle: blame every dimension so the user sees it.
-        let dimensions = group.constraints.iter().map(|&i| &sketch.constraints[i]).filter(|c| c.is_dimension());
-        conflicting = dimensions.map(|c| c.id).collect();
-    }
     let mut free = Vec::new();
-    if let Some(under) = under {
+    if analyse {
+        // What can still move is asked of the relations as they were, where the solve ended. The
+        // arms move only as their lines do, so they would add to the cost and not to the answer.
+        plain.restore(&mut requests);
+        let there = numbered(&values[..plain_values]);
+        let result =
+            ezpz::solve_analysis(&requests, there, config.with_max_iterations(0)).map_err(|e| e.error.to_string())?;
+        let under = result.analysis.into_underconstrained();
         for (r, p) in &vars.points {
             if under.contains(&p.id_x()) || under.contains(&p.id_y()) {
                 free.push(r.entity);
@@ -665,7 +641,12 @@ fn solve_group(
             }
         }
     }
-    Ok(Solved { vars, values, conflicting, free })
+    Ok(Solved { vars, values, free })
+}
+
+/// Values with the ids they have, which count up from nought.
+fn numbered(values: &[f64]) -> Vec<(ezpz::Id, f64)> {
+    values.iter().enumerate().map(|(i, value)| (i as ezpz::Id, *value)).collect()
 }
 
 fn write_back(sketch: &mut Sketch, solved: Vec<Solved>, analyse: bool) {
@@ -723,24 +704,12 @@ fn write_back(sketch: &mut Sketch, solved: Vec<Solved>, analyse: bool) {
         }
     }
 
-    let mut conflicting: Vec<ConstraintId> = solved.iter().flat_map(|part| part.conflicting.iter().copied()).collect();
-    conflicting.sort_unstable();
-    conflicting.dedup();
     if analyse {
         let mut free: Vec<EntityId> = solved.into_iter().flat_map(|part| part.free).collect();
         free.sort_unstable();
         free.dedup();
         sketch.free = free;
     }
-    sketch.status = if !conflicting.is_empty() {
-        SolveStatus::OverDefined { conflicting }
-    } else if sketch.is_empty() {
-        SolveStatus::Empty
-    } else if sketch.free.is_empty() {
-        SolveStatus::FullyDefined
-    } else {
-        SolveStatus::UnderDefined
-    };
 }
 
 /// Tangency between a line and a curve, or two curves. At a shared end the

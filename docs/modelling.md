@@ -232,9 +232,24 @@ neighbours. Entity 0 is the origin, a fixed point. Ids are never reused.
 leaves a `SolveStatus` on the sketch: empty, under defined (with the entities that can
 still move), fully defined, over defined (with the relations that could not hold), or
 failed. It never fails on an inconsistent sketch: it keeps the solver's best compromise
-and names the conflicting relations. A dragged point is a low-priority wish, so real
-relations win. Shape builders (`rectangle`, `rounded_rectangle`, `circle_at`, `slot`,
-`polyline_loop`) add fully defined geometry and return the dimensions a user edits.
+and names the relations that do not hold. A dragged point is a low-priority wish, so real
+relations win.
+
+The status is measured, in one place: `Sketch::broken_relations` (`holds.rs`) takes each
+relation's error from the solved geometry and lists those out by more than 1e-6 mm, the
+distance within which the ends of a profile join. A relation on something that came to
+nothing, a line of no length or a circle of no radius, does not hold either. What the solver
+says of its own equations is not asked.
+
+Shape builders (`rectangle`, `rounded_rectangle`, `circle_at`, `slot`, `polyline_loop`) add
+fully defined geometry and return the dimensions a user edits.
+
+A line given only by its two ends loses its direction when they meet, and every equation on
+that direction is then met by a line of no length. So a line whose direction matters is solved
+as an unbounded line with its ends on it (`solve/direction.rs`), as in Bouma and others,
+"Geometric constraint solver", Computer-Aided Design 27(6), 1995. The solver keeps each point
+on the side of a line where it was drawn, so a sketch whose every solution has it on the other
+side reports the relation as not holding.
 
 The solver is [ezpz](https://github.com/KittyCAD/ezpz) (MIT), pinned to commit
 `915882cc731da31042ce494c89b10334ee57837a` (release 0.2.29) since it has no tagged

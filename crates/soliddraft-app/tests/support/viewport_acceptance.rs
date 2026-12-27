@@ -385,11 +385,6 @@ pub fn click_label(app: &mut App, label: &str) {
     settle(app);
 }
 
-pub fn part_tab(app: &mut App) {
-    let name = app.state().state.doc.name.clone();
-    ribbon::document_tab(app, &name);
-}
-
 /// Opens a menu of the menu bar and clicks an item. Menu labels carry their shortcut
 /// text, and the menu bar comes before a ribbon tab of the same name.
 pub fn click_menu(app: &mut App, menu: &str, item: &str) {

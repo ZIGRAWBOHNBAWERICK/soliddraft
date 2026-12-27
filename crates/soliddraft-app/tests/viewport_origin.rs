@@ -50,9 +50,16 @@ fn saved_preference_hides_origin_axes_in_fresh_and_old_parts() {
         case.note(format!("assembly rest: corner {corner}"));
         assert_eq!(corner, 0, "no resting triad in the assembly viewport");
 
-        // Back on the part tab, whose title sits at the left of the bar over the viewport.
-        part_tab(&mut app);
-        assert!(!app.state().state.assembly.is_active(), "the part tab is active again");
+        // The untouched part has no tab beside an assembly. New part, under the + button,
+        // brings that same part back instead of making a second one.
+        let part = app.state().state.doc.name.clone();
+        app.get_by_label("New tab").click();
+        settle(&mut app);
+        app.get_by_label("New part (.dwprt)").click();
+        settle(&mut app);
+        assert!(!app.state().state.assembly.is_active(), "the part is in front again");
+        assert_eq!(app.state().state.doc.name, part, "it is the part the window opened with");
+        assert_eq!(app.state().open_parts.total(), 1, "no second part");
 
         // The disclosure control is not a selection.
         click_label(&mut app, "Origin, planes and axes");

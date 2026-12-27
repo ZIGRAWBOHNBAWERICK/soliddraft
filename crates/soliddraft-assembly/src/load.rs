@@ -39,6 +39,7 @@ use crate::occurrence::{FlattenError, OccurrenceTable, label_of};
 use crate::schema::Assembly;
 use crate::source::DisplaySource;
 use crate::store::{DefinitionIndex, DefinitionKey, DefinitionStore, Freshness};
+use crate::worked_out::{self, WorkedOut};
 use soliddraft_tessellation::{Level, Quality};
 
 #[cfg(test)]
@@ -76,6 +77,9 @@ pub struct OpenOptions {
     /// on threads of the loader's own. The browser always loads this way: a page has one
     /// thread. The document, its meshes and its freshness come out the same either way.
     pub same_thread: bool,
+    /// The configurations of sub-assemblies worked out so far, kept from one document to the
+    /// next that shares them.
+    pub worked: WorkedOut,
 }
 
 impl OpenOptions {
@@ -98,6 +102,7 @@ pub(crate) struct Lookup {
     pub open: Vec<OpenDocument>,
     /// Load on the caller's thread ([`OpenOptions::loads_here`]).
     pub here: bool,
+    pub worked: WorkedOut,
 }
 
 impl Lookup {
@@ -116,9 +121,24 @@ impl Lookup {
             search: options.search.clone(),
             open: options.open.clone(),
             here: options.loads_here(),
+            worked: options.worked.clone(),
         };
         l.resolver = Mutex::new(l.resolver_for(path));
         l
+    }
+
+    /// What opens a document beside the one this looks things up for.
+    pub fn options(&self) -> OpenOptions {
+        OpenOptions {
+            search: self.search.clone(),
+            open: self.open.clone(),
+            revisions: self.revisions.clone(),
+            display: self.display.clone(),
+            threads: 0,
+            check_freshness: false,
+            same_thread: self.here,
+            worked: self.worked.clone(),
+        }
     }
 
     /// A resolver for references held by the file at `referencing`.
@@ -577,14 +597,23 @@ pub(crate) fn structure(
                         .resolve(&reference)
                         .map(|(path, _)| path)
                         .or_else(|| (!reference.path.is_empty()).then(|| PathBuf::from(&reference.path)));
-                    locations.insert(i, location);
+                    locations.insert(i, location.clone());
                     // A sub-assembly placed in one of its configurations shows that one.
                     let assembly = match &reference.configuration {
                         None => f.assembly,
-                        Some(c) => match crate::configuration::configured_truth(&f.assembly, c) {
-                            Ok(a) => {
-                                store.get_mut(i).original = Some(f.assembly.clone());
-                                Arc::new(a)
+                        Some(_) => match worked_out::placed_in(
+                            &f.assembly,
+                            &reference,
+                            if f.stale.is_none() { reference.pinned.clone() } else { f.assembly.semantic_hash() },
+                            location.as_deref(),
+                            lookup,
+                            f.package.as_ref(),
+                        ) {
+                            Ok(placed) => {
+                                let d = store.get_mut(i);
+                                d.original = Some(f.assembly.clone());
+                                d.unsettled = placed.unsettled;
+                                placed.truth
                             }
                             Err(e) => {
                                 store.fail(i, e);

@@ -222,10 +222,13 @@ it as they read any assembly. Every other configuration keeps its own state in i
   file was saved in, and the change says so.
 - A mate on a suppressed part holds nothing until the part is back. Unsuppressing works
   out the same things again, and is refused when the mates cannot all hold.
-- A sub-assembly placed in a configuration that is not its saved one shows what that
-  configuration held when it was last left: its pattern places and the mates then needing
-  fixing. A mate added or a part file changed since then is not looked at until the
-  configuration is activated in the sub-assembly and saved.
+- A sub-assembly placed in a configuration that is not its saved one shows what activating
+  that configuration in its own file would: the row's choices, with mates, followed patterns
+  and part configurations worked out from the parts at the revisions the sub-assembly pins
+  (`crates/soliddraft-assembly/src/worked_out.rs`). When its mates cannot all hold there,
+  choosing the configuration is refused by name; an assembly that already shows it, or one
+  whose parts cannot be read, shows the parts where they last were, and the tree and
+  `soliddraft asm info` say why. Update looks again.
 - Every other edit changes the active configuration. Deleting a component takes it out of
   every configuration, and Undo brings it back.
 - Names are unique. The active configuration cannot be deleted; with one row left the
@@ -245,9 +248,12 @@ Each component can also show one of its own document's configurations
   mates, measure and drawings, and the proofs mates read are all of that configuration.
   Display copies keep each configuration's mesh under its own name in the copy folder
   (`display@<id>.bin`), so the assembly opens without the part files.
-- A sub-assembly placed in a configuration shows that configuration's placements,
-  suppression, hiding and overrides. Its copy in the file stays the sub-assembly's own
-  truth.
+- A sub-assembly placed in a configuration shows that configuration as its parts make it
+  ([Configurations](#configurations)). Its copy in the file stays the sub-assembly's own
+  truth, and what was worked out for the configuration is kept beside it, as
+  `worked-1@<id>.json` with its `placements.bin` and `numbers.json`. The copy's folder names the
+  sub-assembly's revision, which pins every part's, so it is never out of date, and the
+  assembly opens without reading a part. It is not written when a part could not be read.
 - The component keeps its placement, its mates are matched to the faces of that
   configuration and solved again, and a mate whose face is not there is named. A name the
   document does not have is refused with the names it has, and nothing changes. One undo

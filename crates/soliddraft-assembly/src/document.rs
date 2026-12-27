@@ -32,9 +32,9 @@ use crate::cuts::files::{FileChange, HeldChange};
 use crate::cuts::shape::{Built, CutAsked, CutEffects, CutPartState, CutRevisions, CutShape, Wanted, apply_features};
 use crate::file::{AssemblyPackage, FileError, RefCopy, display_entry, level_entry};
 use crate::load::{self, LevelJob, LevelWorker, LoadError, LoadEvent, LoadHandle, Lookup, OpenOptions, Structure};
-use crate::mates::bodies::{self, Gathered, Scope};
+use crate::mates::bodies::{self, Gathered, HeldBy, Scope};
 use crate::mates::command::Solved;
-use crate::mates::{MateEntry, MateRefusal, Proofs, SolverStatus};
+use crate::mates::{MateEntry, MateRefusal, Proofs, RefusalCode, SolverStatus};
 use crate::mesh::{DisplayMesh, SharedMesh};
 use crate::occurrence::{Flags, OccurrenceIndex, OccurrenceTable, label_of};
 use crate::part_ops::Recheck;
@@ -45,6 +45,7 @@ use crate::scene::Scene;
 use crate::schema::{Assembly, Component, OccurrenceAppearance, Override, Pattern, PatternRule, Source};
 use crate::source::{DisplaySource, KernelSource};
 use crate::store::{Definition, DefinitionIndex, DefinitionKey, DefinitionStore, LoadState};
+use crate::worked_out::Unsettled;
 
 /// What changed since the renderer last asked ([`AssemblyDocument::take_changes`]).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -448,6 +449,8 @@ pub struct AssemblyDocument {
     generation: u64,
     /// Plane proofs and the parts rebuilt for them. Derived.
     pub(crate) proofs: Proofs,
+    /// The mates that held before what is being solved. Derived.
+    pub(crate) held_by: HeldBy,
     /// Certified meshes for interference checks. Derived.
     pub(crate) certified: crate::interference::Certified,
     /// The mates' status, until the truth changes. Derived.
@@ -649,6 +652,7 @@ impl AssemblyDocument {
             bvh_job: None,
             generation: 0,
             proofs: Proofs::default(),
+            held_by: HeldBy::This(None),
             certified: Default::default(),
             solver_status: None,
             groups: Default::default(),
@@ -707,6 +711,22 @@ impl AssemblyDocument {
         doc.restructure(&mut lookup)?;
         // A file from before components kept their numbers gets them here, once.
         doc.give_numbers();
+        doc.start_loading(lookup);
+        Ok(doc)
+    }
+
+    /// The sub-assembly `id` with `truth` as its own, as the file at `path` would open, its
+    /// copies looked for in `packages`.
+    pub(crate) fn placed(
+        id: DocumentId,
+        truth: Assembly,
+        path: Option<&Path>,
+        packages: Vec<AssemblyPackage>,
+        options: OpenOptions,
+    ) -> Result<AssemblyDocument, LoadError> {
+        let mut lookup = Lookup::with_packages(packages, path, &options);
+        let mut doc = AssemblyDocument::from_parts(path.map(Path::to_path_buf), id, truth, Vec::new(), options);
+        doc.restructure(&mut lookup)?;
         doc.start_loading(lookup);
         Ok(doc)
     }
@@ -798,6 +818,8 @@ impl AssemblyDocument {
     /// Waits for the background loader to finish. Returns how long display and
     /// freshness took, when they ran.
     pub fn finish_loading(&mut self) -> Option<(std::time::Duration, std::time::Duration)> {
+        // Every operation starts here, and a file that could not be read may be back.
+        self.proofs.unread.clear();
         let mut times = None;
         let was_loading = self.loading.is_some();
         while let Some(handle) = self.loading.as_mut() {
@@ -2339,7 +2361,7 @@ impl AssemblyDocument {
         // one mesh entry per quality in it.
         let mut out: Vec<RefCopy> = Vec::with_capacity(sorted.len());
         let mut at: HashMap<(DocumentId, ContentHash), usize> = HashMap::new();
-        for i in sorted {
+        for &i in &sorted {
             let d = self.store.get(i);
             if i == self.root || matches!(d.state, LoadState::Stale | LoadState::Failed) {
                 continue;
@@ -2388,6 +2410,14 @@ impl AssemblyDocument {
             if let Some(b) = coarse_bytes {
                 out[slot].entries.push((coarse, b));
             }
+        }
+        // What each sub-assembly is in the other configurations it is placed in.
+        for d in sorted.iter().map(|i| self.store.get(*i)) {
+            let entries = crate::worked_out::entries(d);
+            let copy = out.iter_mut().find(|c| c.document == d.key.document && c.revision == d.key.revision);
+            let Some(copy) = copy.filter(|_| !entries.is_empty()) else { continue };
+            copy.entries.retain(|(name, _)| entries.iter().all(|(new, _)| new != name));
+            copy.entries.extend(entries);
         }
         for c in &mut out {
             // What the cuts were found to take from the part, so that they need not be tried
@@ -2936,7 +2966,13 @@ impl AssemblyDocument {
     /// has.
     pub(crate) fn solve_candidate(&mut self, candidate: &mut AssemblyDocument) -> Result<(), MateRefusal> {
         std::mem::swap(&mut self.proofs, &mut candidate.proofs);
-        let solved = candidate.solve_shown();
+        candidate.held_by = HeldBy::Unknown;
+        let mut solved = candidate.solve_shown();
+        // What the mates of a part that cannot be read hold is known from this document only.
+        if solved.as_ref().is_err_and(|refusal| refusal.code == RefusalCode::ProofUnavailable) {
+            candidate.held_by = HeldBy::Other(Arc::new(self.held_now()));
+            solved = candidate.solve_shown();
+        }
         std::mem::swap(&mut self.proofs, &mut candidate.proofs);
         solved
     }
@@ -2949,6 +2985,8 @@ impl AssemblyDocument {
         let solved = self.solve_problem(problem)?;
         self.refresh_supports()?;
         self.take_solved(solved, &mut edited)?;
+        // From here on what held is what was just solved.
+        self.held_by = HeldBy::This(None);
         self.solved_on = Some(shown);
         self.settle(&mut edited)?;
         Ok(())
@@ -3107,8 +3145,14 @@ impl AssemblyDocument {
                                 .push(format!("{} cannot be shown as it is now", file.unwrap_or(&definition.label)));
                         }
                     }
-                    let mut changes =
-                        report.sources.iter().any(|s| s.status == RefChange::Updated || s.moved.is_some());
+                    // A file that is back may say where a sub-assembly's parts belong.
+                    let unsettled = |doc: &AssemblyDocument| -> Vec<Unsettled> {
+                        doc.store.iter().filter_map(|(_, d)| d.unsettled.clone()).collect()
+                    };
+                    let still = unsettled(&candidate);
+                    let mut changes = still != unsettled(self)
+                        || report.sources.iter().any(|s| s.status == RefChange::Updated || s.moved.is_some());
+                    report.notes.extend(still.iter().map(Unsettled::to_string));
                     if problems.is_empty() {
                         // A pattern that follows a part reads that part again, and a mate
                         // waiting to be fixed looks for what it lost.

@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use num_bigint::BigInt;
 use num_rational::BigRational;
@@ -14,7 +15,7 @@ use soliddraft_kernel_api::{Certainty, EnclosedSupport, ExactRadius, ExactRation
 use soliddraft_model::ValueTable;
 
 use crate::document::{AssemblyDocument, EditError, Edited, key_of};
-use crate::mates::bodies::{End, Gathered, Problem, Rule, Scope, Ties, same};
+use crate::mates::bodies::{End, Gathered, Held, HeldBy, Problem, Rule, Scope, Ties, same};
 use crate::mates::fit::{self, Form};
 use crate::mates::motion::{self, DistanceEntity, Groups, Heading, Mated, Relation, Went};
 use crate::mates::pull::{Freedom, Pull};
@@ -168,6 +169,8 @@ pub(super) struct ProvenProblem {
     movers: usize,
     /// The names of those `constraints` that hold a fixed part, which are not mates.
     holds: BTreeSet<String>,
+    /// The mates among them that cannot be read, by the part that is why.
+    unread: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl ProvenProblem {
@@ -178,7 +181,7 @@ impl ProvenProblem {
         let constraints: Vec<Constraint> = constraints.into_iter().map(|c| c.carried(&ties).unwrap_or(c)).collect();
         let read: BTreeSet<Body> = constraints.iter().flat_map(|c| c.tied().into_iter().cloned()).collect();
         ties.0.retain(|part, _| read.contains(part));
-        ProvenProblem { bodies, constraints, ties, frames, movers, holds: BTreeSet::new() }
+        ProvenProblem { bodies, constraints, ties, frames, movers, holds: BTreeSet::new(), unread: BTreeMap::new() }
     }
 
     /// What `problem` puts on its movers: its mates, each end as `read` gives it, and what
@@ -198,6 +201,10 @@ impl ProvenProblem {
                     constraints.push(origin(mate, body, axes, at, frame));
                 }
                 Gathered::Lock { mate, a, b, relative } => constraints.push(Constraint::Lock { mate, a, b, relative }),
+                Gathered::Held { mate, a, b, relative } => {
+                    let relation = Box::new(Relation::Together { a, b, relative });
+                    constraints.push(Constraint::Motion { mate, relation });
+                }
                 Gathered::Between { mate, ends, rule } => {
                     let mut planes = Vec::new();
                     for end in &ends {
@@ -471,7 +478,16 @@ impl ProvenProblem {
         let mated = self.bodies.keys().filter(|b| !self.frames.contains(*b)).count();
         let mut status = status_of(dof + 6 * self.movers.saturating_sub(mated), free);
         status.bounded = proofs;
-        status.bounded.retain(|proof| !self.holds.contains(&proof.mate));
+        let unread = |mate: &String| self.unread.values().any(|mates| mates.contains(mate));
+        status.bounded.retain(|proof| !self.holds.contains(&proof.mate) && !unread(&proof.mate));
+        status.diagnostics.extend(self.unread.iter().map(|(part, mates)| {
+            let mates: Vec<&str> = mates.iter().map(String::as_str).collect();
+            format!(
+                "{part} cannot be read, so {} keeps its parts as they are to each other; put the file back to move them \
+                 apart",
+                mates.join(", ")
+            )
+        }));
         Ok(status)
     }
 
@@ -847,7 +863,11 @@ impl AssemblyDocument {
         }
         for (i, j, end) in ends {
             let source = self.rebased(&end);
-            let support = self.stored_end(&source, &end.entity, end.support.as_ref())?;
+            let support = match self.stored_end(&source, &end.entity, end.support.as_ref()) {
+                // The solve kept a mate that cannot be read as it was, and so is what it stores.
+                Err(refusal) if refusal.code == RefusalCode::ProofUnavailable => continue,
+                support => support?,
+            };
             if let MateEntry::Known(m) = &mut self.assembly.mates[i] {
                 m.faces_mut()[j].support = support;
                 m.store_what_it_reads();
@@ -857,7 +877,8 @@ impl AssemblyDocument {
     }
 
     /// Proves the faces `problem` reads and solves it.
-    pub(super) fn prove_problem(&mut self, problem: Problem) -> Result<ProvenProblem, MateRefusal> {
+    pub(super) fn prove_problem(&mut self, mut problem: Problem) -> Result<ProvenProblem, MateRefusal> {
+        let unread = self.hold_unread(&mut problem)?;
         let mut dangling: Vec<(String, String)> = Vec::new();
         let proven = ProvenProblem::of(problem, |mate, end| match self.read_end(mate, end) {
             Ok(read) => Ok(Some(read)),
@@ -876,7 +897,68 @@ impl AssemblyDocument {
             let message = format!("{}; mates {}", list.join("; "), mates.join(", "));
             return Err(MateRefusal { mates, ..MateRefusal::new(RefusalCode::DanglingReference, message) });
         }
-        Ok(proven)
+        Ok(ProvenProblem { unread, ..proven })
+    }
+
+    /// Puts in place of each mate of `problem` whose part cannot be read what keeps its parts to
+    /// each other as they were when it last held, so that the others are solved. One that is new,
+    /// asks something else now or reads another revision of a part may not hold there, and
+    /// refuses. Gives those kept, by the part that is why.
+    fn hold_unread(&mut self, problem: &mut Problem) -> Result<BTreeMap<String, BTreeSet<String>>, MateRefusal> {
+        let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut now: Option<BTreeMap<Body, Placement>> = None;
+        for mate in std::mem::take(&mut problem.mates) {
+            let Some((part, refusal)) = self.unread_end(&mate) else {
+                problem.mates.push(mate);
+                continue;
+            };
+            let kept = match self.accepted_mates() {
+                None => None,
+                Some((held, false)) => held.keeping(&mate, None),
+                // Where the parts of another document start is what it has for them, which must
+                // be where the mate held here.
+                Some((held, true)) => {
+                    let now = now.get_or_insert_with(|| {
+                        let mut now = problem.bodies.clone();
+                        problem.ties.spread(&mut now);
+                        now
+                    });
+                    held.keeping(&mate, Some(&*now))
+                }
+            };
+            let Some(kept) = kept else { return Err(named(refusal, mate.name())) };
+            out.entry(part).or_default().insert(mate.name().to_owned());
+            problem.mates.extend(kept);
+        }
+        Ok(out)
+    }
+
+    /// The part of `mate` that cannot be read, by name, and why.
+    fn unread_end(&mut self, mate: &Gathered) -> Option<(String, MateRefusal)> {
+        let Gathered::Between { mate: name, ends, .. } = mate else { return None };
+        ends.iter().find_map(|end| {
+            let shape = end.support.as_ref().and_then(StoredSupport::shape);
+            if self.is_proved(&end.source, &end.entity, shape) {
+                return None;
+            }
+            let refusal = self.read_end(name, end).err()?;
+            (refusal.code == RefusalCode::ProofUnavailable).then(|| (self.source_name(&end.source), refusal))
+        })
+    }
+
+    /// The mates of the assembly that was accepted before what is being solved, and whether that
+    /// is another document than this one.
+    fn accepted_mates(&mut self) -> Option<(Arc<Held>, bool)> {
+        match &self.held_by {
+            HeldBy::Unknown => None,
+            HeldBy::Other(held) => Some((held.clone(), true)),
+            HeldBy::This(Some((revision, held))) if revision == self.assembly.revision() => Some((held.clone(), false)),
+            HeldBy::This(_) => {
+                let held = Arc::new(self.held_now());
+                self.held_by = HeldBy::This(Some((self.revision(), held.clone())));
+                Some((held, false))
+            }
+        }
     }
 
     pub(crate) fn verify_problem(&mut self, problem: Problem) -> Result<SolverStatus, MateRefusal> {

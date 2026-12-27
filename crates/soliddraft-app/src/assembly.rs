@@ -804,6 +804,9 @@ pub fn insert_bytes(state: &mut AppState, files: Vec<(String, Vec<u8>)>) {
 pub(crate) fn warning(def: &soliddraft_assembly::Definition) -> Option<String> {
     match (&def.state, &def.freshness) {
         (LoadState::Stale, _) => def.problem.clone(),
+        _ if def.unsettled.is_some() => {
+            def.unsettled.as_ref().map(|why| crate::geometry_message::for_user(&why.to_string()))
+        }
         (_, Freshness::NewerAvailable { .. }) => Some("The part has changed; Update to use it".into()),
         (_, Freshness::Missing) => Some("The file cannot be found; the assembly shows its copy".into()),
         _ => None,
@@ -2551,6 +2554,11 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
                     SolverState::Underconstrained => ui.label(freedoms(solver.remaining_dof)),
                     SolverState::Error => ui.colored_label(theme::error(), "The mates cannot be solved"),
                 };
+                if solver.state != SolverState::Error {
+                    for kept in &solver.diagnostics {
+                        ui.colored_label(theme::muted(), crate::geometry_message::for_user(kept));
+                    }
+                }
             }
             ui.add_space(6.0);
             let mut on = *auto_update.get_or_insert_with(|| crate::settings::documents().update_assemblies);

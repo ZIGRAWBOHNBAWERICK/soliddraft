@@ -759,6 +759,8 @@ fn info(file: &Path, a: &Args) -> Result<bool, String> {
         .filter(|(_, d)| d.state == LoadState::Failed)
         .map(|(_, d)| (d.label.clone(), d.problem.clone().unwrap_or_default()))
         .collect();
+    let unsettled: Vec<(String, String)> =
+        store.iter().filter_map(|(_, d)| Some((d.label.clone(), d.unsettled.as_ref()?.to_string()))).collect();
     let triangles: usize = doc
         .table()
         .all_flags()
@@ -790,6 +792,7 @@ fn info(file: &Path, a: &Args) -> Result<bool, String> {
                 "newer": newer.iter().map(|(l, p, n)| json!({"document": l, "pinned": p, "now": n})).collect::<Vec<_>>(),
                 "missing": missing,
                 "failed": failed.iter().map(|(l, p)| json!({"document": l, "problem": p})).collect::<Vec<_>>(),
+                "unsettled": unsettled.iter().map(|(l, p)| json!({"document": l, "problem": p})).collect::<Vec<_>>(),
                 "seconds": { "structure": structure.as_secs_f64(), "display": phases.map(|p| p.0.as_secs_f64()),
                              "freshness": phases.map(|p| p.1.as_secs_f64()), "total": total.as_secs_f64() },
                 "memory_mib": mib(memory),
@@ -825,6 +828,9 @@ fn info(file: &Path, a: &Args) -> Result<bool, String> {
         }
         for (l, p) in &failed {
             println!("  failed: {l}: {p}");
+        }
+        for (_, p) in &unsettled {
+            println!("  out of date: {p}");
         }
         let phase =
             |d: Option<std::time::Duration>| d.map(|d| format!("{:.3} s", d.as_secs_f64())).unwrap_or("-".into());

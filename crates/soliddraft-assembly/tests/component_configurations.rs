@@ -11,7 +11,7 @@ use std::sync::Arc;
 use glam::DVec3;
 use soliddraft_assembly::{
     Alignment, AssemblyDocument, BomView, ComponentId, EndpointSelector, FaceSelector, GeneratorChoice, KernelSource,
-    OccurrencePath, OpenOptions, Placement, component_path, write_step,
+    MateEdit, OccurrencePath, OpenOptions, Placement, RefusalCode, SolverState, Unsettled, component_path, write_step,
 };
 use soliddraft_document::{CacheOnlyStore, DocRef, identify_file};
 use soliddraft_kernel_api::Kernel;
@@ -564,4 +564,227 @@ fn a_part_file_put_back_shows_its_configurations_after_update() {
     std::fs::write(&part, bytes).unwrap();
     back.rebuild();
     assert_eq!(names(&mut back), Some(vec!["Default".to_owned(), "Tall".to_owned()]));
+}
+
+/// The path of the components `steps`, each inside the one before.
+fn nested(steps: &[ComponentId]) -> OccurrencePath {
+    steps.iter().fold(OccurrencePath::root(), |path, c| path.child(component_path(*c).steps()[0]))
+}
+
+fn world(doc: &mut AssemblyDocument, steps: &[ComponentId]) -> DVec3 {
+    doc.finish_loading();
+    let row = doc.table().find(&nested(steps)).unwrap();
+    doc.table().world(row).translation
+}
+
+fn near(a: DVec3, b: [f64; 3]) {
+    assert!(a.distance(DVec3::from_array(b)) < 1e-7, "{a} is not {b:?}");
+}
+
+fn unsettled(doc: &AssemblyDocument) -> Vec<Unsettled> {
+    doc.store().iter().filter_map(|(_, d)| d.unsettled.clone()).collect()
+}
+
+fn set_height(path: &Path, depth: f64) {
+    let mut part = Document::open(path, kernel()).unwrap();
+    let id = part.features()[1].id;
+    let FeatureKind::Extrude(mut extrude) = part.feature(id).unwrap().kind.clone() else { panic!("an extrusion") };
+    extrude.end = EndCondition::Blind { depth };
+    part.execute(Command::EditFeature { id, kind: FeatureKind::Extrude(extrude) }).unwrap();
+    part.save(path).unwrap();
+}
+
+/// A sub-assembly's configuration was left before a mate was added and before a part changed.
+/// Two assemblies up, it shows what activating it now would: without the files too, once
+/// worked out, and saying so when a part it needs was never read.
+#[test]
+fn a_configuration_left_long_ago_is_worked_out_from_the_parts() {
+    let dir = folder("left-long-ago");
+    let (a_file, b_file, sub_file) = (dir.join("a.dwprt"), dir.join("b.dwprt"), dir.join("rig.dwasm"));
+    block(40.0, 30.0, 14.0).save(&a_file).unwrap();
+    block(20.0, 10.0, 6.0).save(&b_file).unwrap();
+    let (mut sub, root, a) = rig_of(&dir, &a_file);
+    let b = sub.insert(reference(&root, &b_file), Placement::translation(DVec3::new(0.0, 0.0, 30.0))).unwrap();
+    sub.finish_loading();
+    let raised = sub.add_configuration("Raised").unwrap();
+    sub.activate_configuration(raised).unwrap();
+    sub.move_to(&[(component_path(b), Placement::translation(DVec3::new(3.0, 0.0, 77.0)))]).unwrap();
+    sub.activate_configuration(sub.configuration_id("Default").unwrap()).unwrap();
+    sub.mate_origin("O", a, true, false).unwrap();
+    let (top_face, bottom) = (face(a, GeneratorChoice::EndCap, None), face(b, GeneratorChoice::StartCap, None));
+    sub.mate_distance("Z", &top_face, &bottom, "5 mm", Alignment::Opposed, false).unwrap();
+    sub.save(None).unwrap();
+
+    // The middle assembly shows it in Raised only in a configuration of its own, Up.
+    let (middle_dir, top_dir) = (dir.join("middle"), dir.join("middle/top"));
+    std::fs::create_dir_all(&top_dir).unwrap();
+    let (mut middle, middle_file, s) = rig_of(&middle_dir, &sub_file);
+    middle.set_configuration(s, Some("Raised")).unwrap();
+    near(world(&mut middle, &[s, b]), [3.0, 0.0, 19.0]);
+    middle.set_flexible(&component_path(s), true).unwrap();
+    middle.set_flexible(&component_path(s), false).unwrap();
+    middle.add_configuration("Up").unwrap();
+    middle.set_configuration(s, None).unwrap();
+    middle.save(None).unwrap();
+    let (mut top, top_file, m) = rig_of(&top_dir, &middle_file);
+    near(world(&mut top, &[m, s, b]), [0.0, 0.0, 19.0]);
+    top.set_configuration(m, Some("Up")).unwrap();
+    near(world(&mut top, &[m, s, b]), [3.0, 0.0, 19.0]);
+
+    // A taller part, updated all the way up from the configuration each file is saved in.
+    set_height(&a_file, 20.0);
+    for file in [&sub_file, &middle_file] {
+        let mut doc = AssemblyDocument::open(file, options()).unwrap();
+        assert_eq!(doc.rebuild().refusal, None);
+        doc.save(None).unwrap();
+    }
+    assert_eq!(top.rebuild().refusal, None);
+    near(world(&mut top, &[m, s, b]), [3.0, 0.0, 25.0]);
+    top.save(None).unwrap();
+
+    let [a_bytes, b_bytes] = [&a_file, &b_file].map(|file| std::fs::read(file).unwrap());
+    std::fs::remove_file(&a_file).unwrap();
+    // Placed for the first time without the part it follows from.
+    let late_dir = dir.join("late");
+    std::fs::create_dir_all(&late_dir).unwrap();
+    let (mut late, _, l) = rig_of(&late_dir, &sub_file);
+    let said = late.set_configuration(l, Some("Raised")).unwrap().messages();
+    assert!(
+        said[0].contains("rig in configuration Raised") && said[0].contains("because a cannot be read"),
+        "{said:?}"
+    );
+    near(world(&mut late, &[l, b]), [3.0, 0.0, 77.0]);
+    assert!(matches!(unsettled(&late)[..], [Unsettled::Unread(_)]));
+    late.save(None).unwrap();
+
+    // What was worked out before needs none of the files.
+    for file in [&b_file, &middle_file] {
+        std::fs::remove_file(file).unwrap();
+    }
+    let mut back = AssemblyDocument::open(&top_file, options()).unwrap();
+    near(world(&mut back, &[m, s, b]), [3.0, 0.0, 25.0]);
+    assert_eq!((unsettled(&back), back.parts_rebuilt_for_proofs()), (vec![], 0));
+
+    // With the part back, Update puts the late one right.
+    std::fs::write(&a_file, a_bytes).unwrap();
+    std::fs::write(&b_file, b_bytes).unwrap();
+    assert_eq!(late.rebuild().refusal, None);
+    assert!(unsettled(&late).is_empty(), "{:?}", unsettled(&late));
+    near(world(&mut late, &[l, b]), [3.0, 0.0, 25.0]);
+}
+
+/// A configuration whose mates cannot hold now is refused where it is chosen, by its mates, and
+/// an assembly that shows it already opens and says so.
+#[test]
+fn a_configuration_whose_mates_cannot_hold_now_says_so() {
+    let dir = folder("cannot-hold");
+    let (cube, sub_file) = (dir.join("c.dwprt"), dir.join("rig.dwasm"));
+    block(10.0, 10.0, 10.0).save(&cube).unwrap();
+    let (mut sub, root, a) = rig_of(&dir, &cube);
+    let b = sub.insert(reference(&root, &cube), Placement::translation(DVec3::new(0.0, 0.0, 30.0))).unwrap();
+    sub.finish_loading();
+    let apart = sub.add_configuration("Apart").unwrap();
+    sub.save(None).unwrap();
+    let above = dir.join("above");
+    std::fs::create_dir_all(&above).unwrap();
+    let (mut top, top_file, s) = rig_of(&above, &sub_file);
+    top.set_configuration(s, Some("Apart")).unwrap();
+    top.save(None).unwrap();
+
+    // Both fixed 30 mm apart in Apart, and in Default where a mate holds them together.
+    let (high, low) = (face(a, GeneratorChoice::EndCap, None), face(b, GeneratorChoice::StartCap, None));
+    sub.mate_distance("Z", &high, &low, "5 mm", Alignment::Opposed, false).unwrap();
+    sub.set_fixed(&[a, b], true).unwrap();
+    assert!(sub.activate_configuration(apart).is_err());
+    sub.save(None).unwrap();
+    assert_eq!(top.rebuild().refusal, None);
+    assert!(matches!(&unsettled(&top)[..], [Unsettled::Refused(why)] if why.contains('Z')), "{:?}", unsettled(&top));
+    near(world(&mut top, &[s, b]), [0.0, 0.0, 30.0]);
+    top.save(None).unwrap();
+    let back = AssemblyDocument::open(&top_file, options()).unwrap();
+    assert_eq!(unsettled(&back).len(), 1);
+    top.set_configuration(s, None).unwrap();
+    assert!(top.set_configuration(s, Some("Apart")).unwrap_err().to_string().contains('Z'));
+}
+
+/// The part two others are mated to is gone, inside a flexible sub-assembly. Everything else
+/// solves, what is mated to it goes with it, and only a mate that would have to read it refuses.
+#[test]
+fn mates_solve_beside_a_part_that_cannot_be_read() {
+    let dir = folder("beside-missing");
+    let [a_file, b_file, m_file] = ["a", "b", "m"].map(|n| dir.join(format!("{n}.dwprt")));
+    block(40.0, 30.0, 14.0).save(&a_file).unwrap();
+    block(20.0, 10.0, 6.0).save(&b_file).unwrap();
+    block(12.7, 12.7, 3.3).save(&m_file).unwrap();
+    let sub_dir = dir.join("sub");
+    std::fs::create_dir_all(&sub_dir).unwrap();
+    let (mut sub, sub_file, m) = rig_of(&sub_dir, &m_file);
+    let c = sub.insert(reference(&sub_file, &b_file), Placement::translation(DVec3::new(0.1, 0.3, 30.0))).unwrap();
+    sub.finish_loading();
+    let on = |a: ComponentId, b: ComponentId| {
+        (face(a, GeneratorChoice::EndCap, None), face(b, GeneratorChoice::StartCap, None))
+    };
+    let (high, low) = on(m, c);
+    sub.mate_distance("Lid", &high, &low, "4.1 mm", Alignment::Opposed, false).unwrap();
+    sub.save(None).unwrap();
+
+    let (mut doc, root, a) = rig_of(&dir, &a_file);
+    let b = doc.insert(reference(&root, &b_file), Placement::translation(DVec3::new(0.0, 0.0, 30.0))).unwrap();
+    let s = doc.insert(reference(&root, &sub_file), Placement::translation(DVec3::new(100.1, 0.0, 0.0))).unwrap();
+    doc.finish_loading();
+    doc.mate_origin("O", a, true, false).unwrap();
+    let (high, low) = on(a, b);
+    doc.mate_distance("Z", &high, &low, "5 mm", Alignment::Opposed, false).unwrap();
+    doc.set_flexible(&component_path(s), true).unwrap();
+    doc.save(None).unwrap();
+    let m_bytes = std::fs::read(&m_file).unwrap();
+    let edit = |name: &str, text: &str| [(name.to_owned(), MateEdit::Distance(text.into()))];
+
+    // Gone, and moved on to a revision that is not the one placed: neither can be read.
+    std::fs::remove_file(&m_file).unwrap();
+    for (n, gap) in [9.0, 11.0].into_iter().enumerate() {
+        let mut doc = AssemblyDocument::open(&root, options()).unwrap();
+        let apart = world(&mut doc, &[s, c]) - world(&mut doc, &[s, m]);
+        doc.edit_mates(&edit("Z", &format!("{gap} mm"))).unwrap();
+        near(world(&mut doc, &[b]), [0.0, 0.0, 14.0 + gap]);
+        let solver = doc.solver();
+        assert_ne!(solver.state, SolverState::Error, "{solver:?}");
+        assert!(solver.diagnostics[0].starts_with("m cannot be read, so Lid"), "{solver:?}");
+        doc.set_suppressed(&[component_path(b)], true).unwrap();
+        doc.set_suppressed(&[component_path(b)], false).unwrap();
+
+        // A mate from outside brings the lid, and what it lies on comes with it.
+        let side = |path: OccurrencePath| EndpointSelector {
+            path,
+            face: face(b, GeneratorChoice::Side, Some([0.0, 1.0, 0.0])).face,
+        };
+        doc.set_fixed(&[a, b], true).unwrap();
+        doc.mate_distance("Y", &side(nested(&[b])), &side(nested(&[s, c])), "7.3 mm", Alignment::Aligned, false)
+            .unwrap();
+        assert!((world(&mut doc, &[s, c]).y - 7.3).abs() < 1e-7);
+        near(world(&mut doc, &[s, c]) - world(&mut doc, &[s, m]), apart.to_array());
+        // It cannot be mated itself.
+        let refused = doc.mate_distance("M", &on(a, b).0, &side(nested(&[s, m])), "1 mm", Alignment::Aligned, false);
+        assert_eq!(refused.unwrap_err().code, RefusalCode::ProofUnavailable);
+
+        // In its own assembly the mate on it cannot ask anything new, and says which it is.
+        let mut own = AssemblyDocument::open(&sub_file, options()).unwrap();
+        own.finish_loading();
+        let before = own.assembly().clone();
+        let refused = own.edit_mates(&edit("Lid", "8 mm")).unwrap_err();
+        assert_eq!((refused.code, &refused.mates[..]), (RefusalCode::ProofUnavailable, &["Lid".to_owned()][..]));
+        assert_eq!(own.assembly(), &before);
+        if n == 0 {
+            std::fs::write(&m_file, &m_bytes).unwrap();
+            set_height(&m_file, 6.0);
+        }
+    }
+
+    // Moved and renamed, it is found and read again.
+    std::fs::remove_file(&m_file).unwrap();
+    std::fs::write(dir.join("renamed.dwprt"), &m_bytes).unwrap();
+    let mut own = AssemblyDocument::open(&sub_file, OpenOptions { search: vec![dir.clone()], ..options() }).unwrap();
+    own.edit_mates(&edit("Lid", "8 mm")).unwrap();
+    let gap = world(&mut own, &[c]).z - world(&mut own, &[m]).z;
+    assert!((gap - 11.3).abs() < 1e-7, "{gap}");
 }

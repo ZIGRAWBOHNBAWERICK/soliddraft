@@ -175,9 +175,10 @@ impl AssemblyDocument {
         if let Some(wanted) = &of.configuration {
             let gone = || invalid("its source no longer has the configuration it was mirrored in");
             let id = wanted.0.parse::<u32>().map_err(|_| gone())?;
-            from.assembly.activate_configuration(id).map_err(|_| gone())?;
-            from.reflatten();
-            from.finish_loading();
+            if !from.assembly.configurations.iter().any(|c| c.id == id) {
+                return Err(gone());
+            }
+            from.activate_configuration(id)?;
         }
         let (kept, gone): (Vec<OppositePart>, Vec<OppositePart>) =
             of.parts.iter().cloned().partition(|p| !from.is_gone(&p.path));

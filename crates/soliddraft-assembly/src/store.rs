@@ -33,6 +33,7 @@ use soliddraft_tessellation::{Level, Levels, Quality};
 use crate::mesh::{MeshBounds, SharedMesh};
 use crate::placement::Aabb;
 use crate::schema::Assembly;
+use crate::worked_out::Unsettled;
 
 /// What a definition is: a document at a revision, in a configuration, and for a part
 /// shown at a quality of its own, that quality.
@@ -159,6 +160,9 @@ pub struct Definition {
     /// The sub-assembly's truth as its file holds it, when the configuration a placement
     /// names made `assembly` differ from it: what a display copy of it keeps.
     pub original: Option<Arc<Assembly>>,
+    /// Why a sub-assembly shows its parts where they last were in the configuration it is
+    /// placed in, when that could not be worked out from them.
+    pub unsettled: Option<Unsettled>,
     /// The quality a part is shown at instead of its own, as in its key.
     pub quality: Option<Quality>,
     /// The part's coarse and fine meshes, once loaded; `mesh` is its standard one. The
@@ -201,6 +205,7 @@ impl Definition {
             bounds: Aabb::EMPTY,
             assembly: None,
             original: None,
+            unsettled: None,
             quality: None,
             coarse: None,
             fine: None,

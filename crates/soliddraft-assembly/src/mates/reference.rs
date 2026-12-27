@@ -319,6 +319,9 @@ pub(crate) struct Proofs {
     parts: HashMap<PartKey, Arc<Mutex<PartDocument>>>,
     supports: HashMap<PlaneKey, SupportProof>,
     shapes: HashMap<ShapeKey, Shape>,
+    /// Why a part could not be read, so that a drag does not look for its file at every step.
+    /// Forgotten whenever an operation starts: the file may be back.
+    pub unread: HashMap<PartKey, (String, MateRefusal)>,
     /// How many parts were rebuilt for proofs.
     pub built: usize,
 }
@@ -332,6 +335,11 @@ pub(crate) struct Known {
 }
 
 impl Proofs {
+    /// The files that could not be read since the operation started, by name.
+    pub(crate) fn unread_parts(&self) -> Vec<String> {
+        self.unread.values().map(|(part, _)| part.clone()).collect()
+    }
+
     pub(crate) fn known(&self) -> Known {
         Known {
             supports: self.supports.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
@@ -385,6 +393,25 @@ impl AssemblyDocument {
             self.keep_proof_part(key, part.clone());
             return Ok(part);
         }
+        if let Some((_, refusal)) = self.proofs.unread.get(&key) {
+            return Err(refusal.clone());
+        }
+        let read = self.read_proof_part(r);
+        match &read {
+            Ok(part) => {
+                self.keep_proof_part(key, part.clone());
+                self.proofs.built += 1;
+            }
+            Err(refusal) if refusal.code == RefusalCode::ProofUnavailable => {
+                self.proofs.unread.insert(key, (self.source_name(r), refusal.clone()));
+            }
+            Err(_) => {}
+        }
+        read
+    }
+
+    /// The part `r` pins, rebuilt from its file.
+    fn read_proof_part(&self, r: &DocRef) -> Result<Arc<Mutex<PartDocument>>, MateRefusal> {
         // A revision the assembly's cuts made is the pinned file with their features added.
         let (mut file, mut cuts) = (r.clone(), None);
         if let Some(cut) = self.cut_revisions.lock().expect("the revisions lock").get(&r.pinned) {
@@ -408,10 +435,7 @@ impl AssemblyDocument {
         if let Some(features) = cuts {
             apply_features(&mut part, &features);
         }
-        let part = Arc::new(Mutex::new(part));
-        self.keep_proof_part(key, part.clone());
-        self.proofs.built += 1;
-        Ok(part)
+        Ok(Arc::new(Mutex::new(part)))
     }
 
     fn keep_proof_part(&mut self, key: PartKey, part: Arc<Mutex<PartDocument>>) {

@@ -361,6 +361,14 @@ fn documents_are_called_by_their_files() {
     assert_eq!(numbered.name, "arm (2)", "a name the user types is the name");
     assert_eq!(file::open(&typed, kernel(), None).unwrap().name, "arm (2)");
 
+    // The blank part also goes when a file is opened into a tab of its own.
+    let mut app = app_at(blank(), WINDOW, 1.0);
+    app.state_mut().state.open_in_new_tab = true;
+    app.state_mut().state.push(AppAction::Open(Some(arm.clone())));
+    app.run_steps(6);
+    assert_eq!(app.state().open_parts.total(), 1);
+    assert!(app.query_by_label("arm.dwprt").is_some());
+
     let mut app = app_at(file::open(&arm, kernel(), None).unwrap(), WINDOW, 1.0);
     app.state_mut().state.push(AppAction::NewDrawing);
     app.run_steps(4);

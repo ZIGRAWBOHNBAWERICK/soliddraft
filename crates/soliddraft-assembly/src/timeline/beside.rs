@@ -63,6 +63,7 @@ pub(crate) fn moves_alike(a: &Assembly, b: &Assembly) -> bool {
         display_states: _,
         viewport_states: _,
         item_numbers: _,
+        instance_numbers: _,
         opposite_of: _,
         collision: _,
         simulation: _,

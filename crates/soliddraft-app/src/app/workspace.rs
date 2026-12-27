@@ -632,7 +632,8 @@ impl SolidDraftApp {
                 self.state.chat.preview = None;
                 let n = doc.features.len();
                 self.state.scan = Default::default();
-                if std::mem::take(&mut self.state.open_in_new_tab) {
+                let replaces_blank = self.open_parts.retire_blank(&self.state.doc);
+                if std::mem::take(&mut self.state.open_in_new_tab) && !replaces_blank {
                     self.open_parts.park_active(&mut self.state, doc);
                 } else {
                     self.state.doc = doc;

@@ -46,13 +46,20 @@ desktop and in the browser.
 - A document that has no file yet keeps the name it was made with, such as "Part1" or
   "Assembly1". A drawing with no file is called as its model's file, which is the name the
   save dialog proposes.
+- A part's manifest keeps its `called` whoever writes the file again: an assembly cut, Pack
+  and Go, an autosave. An assembly's and a drawing's writers do the same.
+- A component's name, and a standard part's size in it, come from the revision the
+  assembly pins, never from a later one in the file.
 - An instance in an assembly is called by its document's name and its number among the
-  components of that name, "bolt<2>", worked out when shown. A name the user gives an
-  instance is stored and never replaced, except that Replace drops a name that was only the
-  old part's name with a number, as an imported file writes it.
+  components of that name, "bolt<2>". A delete or a Replace moves no other number: where one
+  would move, the assembly records them (`instance_numbers`, written as
+  `soliddraft-assembly/12`). A name stored on an instance stays until the user changes it,
+  through a Replace too.
 - Mates, explode steps, motion, in-context references, simulator values and drawing
-  balloons hold ids and occurrence paths, never names.
-- A drawing's title block reads its model's name until the user types a title over it.
+  balloons hold ids and occurrence paths, never names. An in-context reference is out of
+  date only when its geometry is: a name that changed rewrites nothing.
+- A new drawing's title is its model's name and follows it until the user types another.
+  It changes with the views: while the views wait for Rebuild, so does the title.
 
 ## Damaged and newer files
 

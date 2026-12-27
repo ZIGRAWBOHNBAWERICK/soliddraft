@@ -212,16 +212,15 @@ impl Drawing {
         Ok(truth)
     }
 
-    /// Takes `name` as what the model is called now, where a title block reads it. The
-    /// drawing's own title is that name too, for its files, until somebody types another.
-    /// True when anything changed.
+    /// Takes `name` as what the model is called now. The drawing's title, which every
+    /// sheet and the printed files show, follows it while it is still the model's name:
+    /// a title somebody typed stays. True when anything changed.
     pub fn follow_model_name(&mut self, name: &str) -> bool {
-        let named = self.sheets.iter().any(|s| s.title_bindings.get("title").is_some_and(|p| p == PART_NAME));
         let old = self.source_properties.get(PART_NAME);
-        if !named || old.is_some_and(|old| old == name) {
+        if old.is_some_and(|old| old == name) {
             return false;
         }
-        if old.is_none_or(|old| *old == self.meta.title) {
+        if old.is_some_and(|old| *old == self.meta.title) {
             self.meta.title = name.to_owned();
         }
         self.source_properties.insert(PART_NAME.to_owned(), name.to_owned());

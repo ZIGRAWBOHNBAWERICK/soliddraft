@@ -579,12 +579,12 @@ fn read(
 const SAME_PLANE: f64 = 1e-9;
 
 fn same(a: &ContextFace, b: &ContextFace) -> bool {
+    // What the assembly and the component are called is left out: a name that changed is
+    // no change to the part.
     let close = |x: &[f64; 3], y: &[f64; 3]| x.iter().zip(y).all(|(p, q)| (p - q).abs() <= SAME_PLANE);
     a.broken == b.broken
         && a.face == b.face
         && a.find == b.find
-        && a.assembly_name == b.assembly_name
-        && a.component_name == b.component_name
         && close(&a.origin, &b.origin)
         && close(&a.normal, &b.normal)
         && close(&a.x_dir, &b.x_dir)
@@ -1029,6 +1029,17 @@ pub fn shown(state: &AppState) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
+    /// A rename of the assembly or a component changes no part: only ids and geometry count.
+    #[test]
+    fn a_reading_that_only_calls_things_otherwise_is_the_same_reading() {
+        use super::*;
+        let plane = Plane { origin: Vec3::ZERO, normal: Vec3::Z, x_dir: Vec3::X };
+        let read = ContextFace::new(("a", "Assembly1"), "1", ("2", "plate<2>"), ("face", "End cap"), plane);
+        assert!(same(&read, &read.followed("rig", "plate<1>", plane)));
+        let moved = Plane { origin: Vec3::Z, ..plane };
+        assert!(!same(&read, &read.followed("Assembly1", "plate<2>", moved)));
+    }
+
     use super::*;
     use soliddraft_model::sketch::{EntityKind, P2, Sketch, solve::solve};
 

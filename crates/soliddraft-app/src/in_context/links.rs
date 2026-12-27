@@ -272,14 +272,12 @@ pub(super) fn broken(link: &ModelLink, why: String) -> ModelLink {
     out
 }
 
-/// Whether two readings of a link say the same.
+/// Whether two readings of a link say the same of the geometry. What the assembly and the
+/// component are called is left out: a name that changed is no change to the part.
 pub(super) fn same(a: &ModelLink, b: &ModelLink) -> bool {
     let (Some(p), Some(q)) = (a.context.as_deref(), b.context.as_deref()) else { return a == b };
     a.reference == b.reference
-        && a.label == b.label
         && p.broken == q.broken
-        && p.assembly_name == q.assembly_name
-        && p.component_name == q.component_name
         && p.find == q.find
         && matches!(
             (serde_json::to_value((&p.curves, &p.points)), serde_json::to_value((&q.curves, &q.points))),

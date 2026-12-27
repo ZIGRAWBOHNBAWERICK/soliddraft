@@ -103,6 +103,17 @@ impl OpenParts {
             && (state.assembly.is_active() || state.drawing.is_active())
     }
 
+    /// Lets the window's blank part go now that a file takes its place, whatever way it
+    /// was opened: a parked one is closed, and true says the active part is that blank one,
+    /// which the opened part then replaces.
+    pub(crate) fn retire_blank(&mut self, active: &Document) -> bool {
+        let Some(blank) = self.blank.take() else { return false };
+        let is_blank = |doc: &Document| doc.instance() == blank && untouched(doc);
+        self.before.retain(|p| !is_blank(&p.doc));
+        self.after.retain(|p| !is_blank(&p.doc));
+        is_blank(active)
+    }
+
     pub fn total(&self) -> usize {
         self.before.len() + 1 + self.after.len()
     }

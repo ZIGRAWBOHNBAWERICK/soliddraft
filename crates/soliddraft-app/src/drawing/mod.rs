@@ -783,10 +783,7 @@ impl DrawingSession {
     /// which is the name the save dialog proposes. A save keeps the name unless the user
     /// types another.
     pub fn title(&self) -> String {
-        self.doc.name().unwrap_or_else(|| {
-            let model = self.model_file().unwrap_or_else(|| PathBuf::from(&self.doc.drawing.model.path));
-            model.file_stem().map_or_else(|| "Drawing1".into(), |stem| stem.to_string_lossy().into_owned())
-        })
+        self.doc.name().unwrap_or_else(|| "Drawing1".into())
     }
 
     pub fn say(&mut self, text: impl Into<String>) {
@@ -1135,8 +1132,6 @@ pub(crate) fn create_drawing_for_part(part_doc: &Document, new: &NewDrawing) -> 
     let overrides = std::mem::take(&mut drawing.sheets[0].format_overrides);
     drawing = made.drawing;
     drawing.sheets[0].format_overrides = overrides;
-    // The title block follows the part's name. One typed over it stays.
-    drawing.sheets[0].title_bindings.insert("title".into(), soliddraft_drawing::PART_NAME.into());
     let mut annotation_id = drawing.next_annotation_id().0;
     let mut doc = DrawingDoc::new(drawing);
     for (id, p) in &made.projections {
@@ -1167,6 +1162,7 @@ pub(crate) fn create_drawing_for_part(part_doc: &Document, new: &NewDrawing) -> 
             source: None,
         });
     }
+    doc.named_after(&part_doc.file_name());
     doc.touch();
     let mut session = DrawingSession::new(doc);
     session.seen_version = part_doc.mesh_version;
@@ -1240,7 +1236,11 @@ pub fn follow_part(state: &mut AppState) {
     if state.drawing.session.is_none() {
         return;
     }
+    follow_views(state);
     follow_name(state);
+}
+
+fn follow_views(state: &mut AppState) {
     if part_is_model(state)
         && let Some(reason) = part_wait_reason(state)
     {
@@ -1284,22 +1284,35 @@ pub fn follow_part(state: &mut AppState) {
     }
 }
 
-/// A title block that reads its model's name follows that name as soon as the model has
-/// another, whether or not its shape changed: a save under a new file name changes
-/// nothing else.
+/// The drawing's title follows its model's name when the model has another and the views
+/// are of the model as it is: a save under a new file name changes nothing else, while a
+/// change the views have not taken waits for Rebuild, so title and views change together.
+/// A drawing with no file is also called after its model's file.
 fn follow_name(state: &mut AppState) {
     let Some(session) = state.drawing.session.as_mut() else { return };
     let model = session.doc.drawing.model.id;
-    let name = if model == Some(state.doc.model().id()) {
+    let pinned = &session.doc.drawing.model.pinned;
+    let (title, file, current) = if model == Some(state.doc.model().id()) {
         let own = state.doc.model().resolved_properties().remove(soliddraft_drawing::PART_NAME);
-        own.unwrap_or_else(|| state.doc.name.clone())
+        let title = own.unwrap_or_else(|| state.doc.name.clone());
+        let seen = session.seen_version == state.doc.mesh_version;
+        (title, state.doc.file_name(), seen && session.doc.seen_digest == *pinned)
     } else {
         match state.assembly.session.as_ref().filter(|a| model == Some(a.doc.id())) {
-            Some(assembly) => assembly.doc.name().to_owned(),
+            Some(assembly) => {
+                let name = assembly.doc.name().to_owned();
+                (name.clone(), name, assembly.doc.revision() == *pinned)
+            }
             None => return,
         }
     };
-    if session.doc.drawing.follow_model_name(&name) {
+    if !current {
+        return;
+    }
+    if session.doc.path.is_none() {
+        session.doc.named_after(&file);
+    }
+    if session.doc.drawing.follow_model_name(&title) {
         session.doc.touch();
     }
 }

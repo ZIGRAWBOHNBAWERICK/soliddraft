@@ -195,6 +195,7 @@ impl Assembly {
             mate_controller: self.timeline.controller_only(),
             timeline: Some(&self.timeline).filter(|t| !t.is_empty() && t.controller_only().is_none()),
             item_numbers: &self.item_numbers,
+            instance_numbers: &self.instance_numbers,
             unresolved_mates: &self.unresolved_mates,
             opposite_of: self.opposite_of.as_ref(),
             collision: &self.collision,
@@ -318,7 +319,9 @@ impl Assembly {
         self.bytes_stating(id, kernel, copies, Some(StatedName::saved(name)))
     }
 
-    fn bytes_stating(
+    /// [`Assembly::to_bytes`] for a file whose manifest says it is called `called`: whoever
+    /// writes an assembly's file again passes what that file said.
+    pub(crate) fn bytes_stating(
         &self,
         id: DocumentId,
         kernel: Option<String>,
@@ -482,6 +485,8 @@ struct TruthOut<'a> {
     timeline: Option<&'a crate::timeline::Timeline>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     item_numbers: &'a [crate::bom::ItemNumber],
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    instance_numbers: &'a std::collections::BTreeMap<crate::path::ComponentId, u32>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     unresolved_mates: &'a [crate::mates::MateId],
     #[serde(skip_serializing_if = "Option::is_none")]

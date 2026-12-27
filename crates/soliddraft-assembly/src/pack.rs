@@ -518,7 +518,8 @@ pub fn gather(request: &PackRequest, source: &dyn PackSource, drawings: Option<R
         }
         let kernel = package.manifest().kernel.clone();
         truth.normalize();
-        let bytes = truth.to_bytes(key.0, kernel, &copies).map_err(|e| io(&doc.to, &e))?;
+        let called = package.manifest().called.clone();
+        let bytes = truth.bytes_stating(key.0, kernel, &copies, called).map_err(|e| io(&doc.to, &e))?;
         let revision = truth.semantic_hash();
         let file = PackedFile {
             id: key.0,

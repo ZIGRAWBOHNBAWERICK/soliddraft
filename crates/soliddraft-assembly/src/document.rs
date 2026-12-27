@@ -14,7 +14,7 @@
 //! candidate and commit here. Every edit is one undo step. What changed for the renderer since it last looked is
 //! collected in [`Changes`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -240,6 +240,7 @@ pub(crate) struct TruthImage {
     pub(crate) cuts: Option<Vec<crate::cuts::AssemblyCut>>,
     /// The bill's recorded item numbers, when the edit recorded more.
     item_numbers: Option<Vec<ItemNumber>>,
+    instance_numbers: Option<BTreeMap<ComponentId, u32>>,
     /// The whole truth, for an edit that can touch any of it: a part operation.
     pub(crate) whole: Option<Box<Assembly>>,
     pub(crate) next_id: u32,
@@ -911,6 +912,13 @@ impl AssemblyDocument {
         OpenDocument { id: self.id, kind: DocKind::Assembly, path: self.path.clone(), revision: self.revision() }
     }
 
+    /// What the document `r` names is called, as this assembly shows it; as its file where
+    /// it shows none of it.
+    pub(crate) fn source_name(&self, r: &DocRef) -> String {
+        let shown = |d: &crate::store::Definition| Some(d.key.document) == r.id && d.key.revision == r.pinned;
+        self.store.iter().find(|(_, d)| shown(d)).map_or_else(|| label_of(r), |(_, d)| d.label.clone())
+    }
+
     /// What the assembly is called: as its file, once it has one (see
     /// [`StatedName`](soliddraft_document::StatedName)), and until then the name it was
     /// made with, such as "Assembly1". Tabs, trees, title blocks, lists and exports all
@@ -1045,6 +1053,7 @@ impl AssemblyDocument {
             configured: None,
             cuts: None,
             item_numbers: None,
+            instance_numbers: None,
             whole: None,
             next_id: self.assembly.next_id,
         }
@@ -1064,6 +1073,46 @@ impl AssemblyDocument {
     pub(crate) fn keep_item_numbers(&mut self, was: &[ItemNumber], before: &mut TruthImage) {
         if let Some(kept) = self.item_numbers_to_keep(was) {
             before.item_numbers = Some(std::mem::replace(&mut self.assembly.item_numbers, kept));
+        }
+    }
+
+    /// The root's components, each with the file it places and its number among those of
+    /// its name.
+    pub(crate) fn numbering(&self) -> BTreeMap<ComponentId, (Option<DocumentId>, u32)> {
+        let scope = Scope::new(&self.assembly, &self.table, &self.store);
+        let numbered = |row: OccurrenceIndex| {
+            let id = self.table.step(row).component;
+            let source = self.assembly.component(id)?.source;
+            Some((id, (self.assembly.source(source)?.document.id, scope.number(row))))
+        };
+        self.table
+            .children(OccurrenceIndex::ROOT)
+            .filter(|row| self.table.step(*row).member.is_none())
+            .filter_map(numbered)
+            .collect()
+    }
+
+    /// Records the numbers from before an edit, as part of its undo step, when the edit
+    /// would give another one to a component that still places the same file.
+    pub(crate) fn keep_instance_numbers(
+        &mut self,
+        was: &BTreeMap<ComponentId, (Option<DocumentId>, u32)>,
+        before: &mut TruthImage,
+    ) {
+        let now = self.numbering();
+        let stays = |id: &ComponentId| was.get(id).zip(now.get(id)).is_some_and(|(was, now)| was.0 == now.0);
+        let moved = was.iter().any(|(id, was)| stays(id) && now[id].1 != was.1);
+        let recorded = self.assembly.instance_numbers.clone();
+        // A component given another file is another part, numbered among those.
+        self.assembly.instance_numbers.retain(|id, _| now.contains_key(id) && (!was.contains_key(id) || stays(id)));
+        if moved {
+            let kept = was.iter().filter(|(id, _)| stays(id)).map(|(id, (_, number))| (*id, *number));
+            self.assembly.instance_numbers.extend(kept);
+        }
+        if self.assembly.instance_numbers != recorded {
+            before.instance_numbers = Some(recorded);
+            self.assembly.format = self.assembly.written_format().into();
+            self.table.forget_numbers();
         }
     }
 
@@ -1230,6 +1279,7 @@ impl AssemblyDocument {
             configured: like.configured.as_ref().map(|_| Configured::of(&self.assembly)),
             cuts: like.cuts.as_ref().map(|_| self.assembly.cuts.clone()),
             item_numbers: like.item_numbers.as_ref().map(|_| self.assembly.item_numbers.clone()),
+            instance_numbers: like.instance_numbers.as_ref().map(|_| self.assembly.instance_numbers.clone()),
             whole: like.whole.as_ref().map(|_| Box::new(self.assembly.clone())),
             next_id: self.assembly.next_id,
         }
@@ -1699,7 +1749,7 @@ impl AssemblyDocument {
                 let file = self.definition_configurations(self.table.definition(row)).map_err(EditError::Invalid)?;
                 Ok(file.choices)
             }
-            _ => Err(EditError::Invalid(format!("{} has no configurations", label_of(&document)))),
+            _ => Err(EditError::Invalid(format!("{} has no configurations", self.source_name(&document)))),
         }
     }
 
@@ -1863,6 +1913,7 @@ impl AssemblyDocument {
             return Err(EditError::Invalid(format!("delete its mates first: {}", held.join(", "))));
         }
         let numbered = self.item_numbering();
+        let instances = self.numbering();
         let mut before = self.image(components, &[]);
         let follows_gone = |p: &Pattern| p.rule.follows().is_some_and(|c| gone.contains(&c));
         let dropped: HashSet<PatternId> =
@@ -1938,6 +1989,7 @@ impl AssemblyDocument {
         let removed = self.table.remove_all(&rows);
         self.changes.flags.extend(removed.iter().copied());
         self.keep_item_numbers(&numbered, &mut before);
+        self.keep_instance_numbers(&instances, &mut before);
         if !dropped.is_empty() {
             self.reflatten();
         }
@@ -2048,6 +2100,10 @@ impl AssemblyDocument {
         }
         if let Some(configured) = &image.configured {
             configured.restore(&mut self.assembly);
+        }
+        if let Some(numbers) = &image.instance_numbers {
+            self.assembly.instance_numbers.clone_from(numbers);
+            self.table.forget_numbers();
         }
         for (id, c) in &image.components {
             self.assembly.components.retain(|x| x.id != *id);
@@ -2448,7 +2504,7 @@ impl AssemblyDocument {
             None => Err(format!(
                 "revision {} of {} is not available; Rebuild to use the current version",
                 r.pinned.short(),
-                label_of(r)
+                self.source_name(r)
             )),
         }
     }
@@ -2668,8 +2724,9 @@ impl AssemblyDocument {
         &mut self,
         label: &str,
         candidate: AssemblyDocument,
-        edited: Edited,
+        mut edited: Edited,
     ) -> Result<bool, MateRefusal> {
+        let instances = self.numbering();
         self.assembly = candidate.assembly;
         self.store = candidate.store;
         self.table = candidate.table;
@@ -2691,6 +2748,7 @@ impl AssemblyDocument {
         self.bvh_moved.clear();
         self.generation += 1;
         self.changes = Changes { structure: true, ..Changes::default() };
+        self.keep_instance_numbers(&instances, &mut edited.before);
         self.record(label, edited)
     }
 
@@ -2801,7 +2859,7 @@ impl AssemblyDocument {
         for source in &mut proposed.sources {
             let r = &mut source.document;
             let before = r.pinned.clone();
-            let label = label_of(r);
+            let label = self.source_name(r);
             if only.is_some_and(|ids| !r.id.is_some_and(|id| ids.contains(&id))) {
                 let after = before.clone();
                 report.sources.push(SourceReport {

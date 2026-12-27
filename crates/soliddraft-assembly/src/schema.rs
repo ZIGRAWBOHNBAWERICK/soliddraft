@@ -84,8 +84,11 @@ pub const SIMULATION_FORMAT: &str = "soliddraft-assembly/10";
 /// Assembly truth with a timeline, which earlier versions do not know. It holds anything the
 /// versions before it hold. A Mate Controller alone needs no more than it did before.
 pub const TIMELINE_FORMAT: &str = "soliddraft-assembly/11";
+/// Assembly truth with recorded instance numbers, which earlier versions do not know. It
+/// holds anything the versions before it hold.
+pub const INSTANCE_NUMBERS_FORMAT: &str = "soliddraft-assembly/12";
 /// The newest assembly major version this reader accepts.
-pub const NEWEST_FORMAT: u32 = 11;
+pub const NEWEST_FORMAT: u32 = 12;
 /// The number below it kept for what this version does not have: references between its
 /// parts in the assembly's own truth. It does not read it.
 pub const RESERVED_FORMAT: u32 = 9;
@@ -179,6 +182,10 @@ pub struct Assembly {
     /// renumbered a row ([`crate::bom`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub item_numbers: Vec<ItemNumber>,
+    /// The numbers components keep among those of their name, recorded when an edit would
+    /// have given one of them another ([`crate::occurrence::OccurrenceTable::number`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub instance_numbers: BTreeMap<ComponentId, u32>,
     /// Mates that name a face or edge a replaced part does not have. They are kept and
     /// listed, and left out of every solve until the user fixes or deletes them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -725,6 +732,7 @@ impl Assembly {
             explode: Vec::new(),
             display_states: Vec::new(),
             item_numbers: Vec::new(),
+            instance_numbers: BTreeMap::new(),
             unresolved_mates: Vec::new(),
             opposite_of: None,
             collision: Vec::new(),
@@ -748,7 +756,9 @@ impl Assembly {
     }
 
     pub(crate) fn written_format(&self) -> &'static str {
-        if !self.timeline.is_empty() && self.timeline.controller_only().is_none() {
+        if !self.instance_numbers.is_empty() {
+            INSTANCE_NUMBERS_FORMAT
+        } else if !self.timeline.is_empty() && self.timeline.controller_only().is_none() {
             TIMELINE_FORMAT
         } else if !self.simulation.is_empty() {
             SIMULATION_FORMAT
@@ -877,6 +887,8 @@ impl Assembly {
     pub fn normalize(&mut self) {
         self.sources.sort_by_key(|s| s.id);
         self.components.sort_by_key(|c| c.id);
+        let components = &self.components;
+        self.instance_numbers.retain(|id, _| components.binary_search_by_key(id, |c| c.id).is_ok());
         self.patterns.sort_by_key(|p| p.id);
         self.overrides.sort_by(|a, b| a.path.cmp(&b.path));
         self.collision.sort_by(|a, b| a.path.cmp(&b.path));

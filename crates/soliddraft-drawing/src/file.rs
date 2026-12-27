@@ -87,9 +87,9 @@ impl FileMeta {
     }
 
     /// The same drawing as this version writes it, with line work from `kernel`: the
-    /// id is kept.
+    /// id and the name its file was saved under are kept.
     pub fn rewritten(&self, kernel: &str, units: Units) -> FileMeta {
-        FileMeta { id: self.id, ..FileMeta::new(kernel, units) }
+        FileMeta { id: self.id, called: self.called.clone(), ..FileMeta::new(kernel, units) }
     }
 }
 

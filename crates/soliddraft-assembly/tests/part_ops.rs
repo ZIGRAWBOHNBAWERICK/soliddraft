@@ -1152,9 +1152,10 @@ fn labels(doc: &AssemblyDocument) -> Vec<String> {
     doc.table().children(OccurrenceIndex::ROOT).map(|row| doc.label(row)).collect()
 }
 
-/// Names follow the files: copies count for each part, the assembly takes its file's name,
-/// a copy a browser numbered keeps the name it was saved under, and Replace takes the new
-/// part's name unless the old one was typed. Mates hold ids through all of it.
+/// Names follow the files: copies count for each part and keep their numbers, the assembly
+/// takes its file's name, a copy a browser numbered keeps the name it was saved under
+/// however it is written again, and Replace takes the new part's name while a stored name
+/// stays. Mates hold ids through all of it.
 #[test]
 fn names_follow_the_files_and_copies_count_for_each_part() {
     let dir = folder("names");
@@ -1188,17 +1189,45 @@ fn names_follow_the_files_and_copies_count_for_each_part() {
     )
     .unwrap();
 
+    // A delete moves no number, undo takes that record back, and the file holds it.
     doc.delete(&[a]).unwrap();
-    assert_eq!(labels(&doc), ["block<1>", "pin<1>", "pin<2>"]);
-    assert!(doc.undo());
+    assert_eq!(labels(&doc), ["block<1>", "pin<2>", "pin<3>"]);
+    doc.save(None).unwrap();
+    assert_eq!(labels(&AssemblyDocument::open(&root, options()).unwrap()), ["block<1>", "pin<2>", "pin<3>"]);
+    let d = doc.insert(reference(&root, &pin), at(60.0, 0.0, 30.0)).unwrap();
+    assert_eq!(labels(&doc), ["block<1>", "pin<2>", "pin<3>", "pin<4>"]);
+    doc.delete(&[d]).unwrap();
+    assert!(doc.undo() && doc.undo() && doc.undo());
     assert_eq!(labels(&doc), ["block<1>", "pin<1>", "pin<2>", "pin<3>"]);
+    assert!(doc.assembly().instance_numbers.is_empty());
 
-    // A name somebody gave stays; one that only numbered the old part goes with it. A
-    // renamed copy still counts, so naming one renumbers no other.
+    // A stored name stays, whatever it looks like; the others take the new part's.
     doc.rename(b, Some("Left pin".into())).unwrap();
     doc.rename(c, Some("pin_3".into())).unwrap();
     doc.replace(b, reference(&root, &second), true).unwrap();
     doc.finish_loading();
-    assert_eq!(labels(&doc), ["block<1>", "block<2>", "Left pin", "block<4>"]);
+    assert_eq!(labels(&doc), ["block<1>", "block<2>", "Left pin", "pin_3"]);
+
+    // Whoever writes a file again says the name it was saved under.
+    let stated = |path: &std::path::Path| {
+        soliddraft_document::stated_name(std::fs::File::open(path).unwrap()).map(|called| called.name)
+    };
+    doc.save(None).unwrap();
+    let numbered = dir.join("bench (2).dwasm");
+    std::fs::copy(&root, &numbered).unwrap();
+    let into = dir.join("packed");
+    let request = soliddraft_assembly::PackRequest {
+        root: numbered,
+        into: into.clone(),
+        prefix: String::new(),
+        suffix: String::new(),
+        flatten: false,
+        search: Vec::new(),
+    };
+    soliddraft_assembly::pack_and_go(&request, None).unwrap();
+    assert_eq!(stated(&into.join("bench (2).dwasm")).as_deref(), Some("bench"));
+    let rewritten = dir.join("rewritten.dwprt");
+    Document::from_bytes(&std::fs::read(&second).unwrap(), kernel()).unwrap().save(&rewritten).unwrap();
+    assert_eq!(stated(&rewritten).as_deref(), Some("block"));
     let _ = std::fs::remove_dir_all(dir);
 }

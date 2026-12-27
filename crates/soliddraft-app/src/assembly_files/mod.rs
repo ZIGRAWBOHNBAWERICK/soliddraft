@@ -102,11 +102,10 @@ pub(crate) fn pack_held(
     Ok((pack.report(std::path::Path::new("")), bytes))
 }
 
-/// The name a zip of the open assembly gets: the assembly's file name with `.zip`.
+/// The name a zip of the open assembly gets: the assembly's name with `.zip`.
 fn zip_name(state: &AppState) -> String {
-    let s = state.assembly.session.as_ref();
-    let stem = s.and_then(|s| s.doc.path()).and_then(|p| p.file_stem()).map(|n| n.to_string_lossy().into_owned());
-    format!("{}.zip", stem.unwrap_or_else(|| s.map(|s| s.doc.name().to_owned()).unwrap_or_default()))
+    let name = state.assembly.session.as_ref().map(|s| s.doc.name()).unwrap_or_default();
+    format!("{name}.zip")
 }
 
 /// Says what Pack and Go wrote.

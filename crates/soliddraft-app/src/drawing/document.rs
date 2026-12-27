@@ -491,14 +491,29 @@ impl DrawingDoc {
     }
 
     fn bytes_stating(&self, kernel: &str, thumbnail: bool, called: Option<StatedName>) -> Result<Vec<u8>, String> {
-        let meta = FileMeta { id: self.id, called, ..FileMeta::new(kernel, self.drawing.meta.units) };
+        let meta = FileMeta { called, ..self.meta(kernel) };
         file::to_bytes_with(&self.drawing, &meta, thumbnail).map_err(|e| e.to_string())
     }
 
-    /// What the drawing's file is called, once it has one: see [`StatedName`].
+    /// What the drawing's file says of itself beside its content, for any copy written.
+    pub(crate) fn meta(&self, kernel: &str) -> FileMeta {
+        FileMeta { id: self.id, called: self.called.clone(), ..FileMeta::new(kernel, self.drawing.meta.units) }
+    }
+
+    /// What the drawing is called: as its file (see [`StatedName`]), and before it has one
+    /// as the model it was made of.
     pub fn name(&self) -> Option<String> {
-        let stem = self.path.as_deref()?.file_stem()?.to_string_lossy().into_owned();
-        Some(self.called.as_ref().map_or_else(|| stem.clone(), |called| called.base_of(&stem)))
+        let stem = self.path.as_deref().and_then(std::path::Path::file_stem).map(|s| s.to_string_lossy().into_owned());
+        match (stem, &self.called) {
+            (Some(stem), Some(called)) => Some(called.base_of(&stem)),
+            (Some(stem), None) => Some(stem),
+            (None, called) => called.as_ref().map(|called| called.name.clone()),
+        }
+    }
+
+    /// Calls a drawing with no file after its model's file.
+    pub(crate) fn named_after(&mut self, model: &str) {
+        self.called = Some(StatedName::saved(model));
     }
 
     /// Writes the drawing file, keeping backups as the settings say, and remembers

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use glam::{DMat3, DQuat, DVec3};
 use serde::{Deserialize, Serialize};
-use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocRef, DocumentId};
+use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocRef, DocumentId, StatedName};
 use soliddraft_model::Document as PartDocument;
 
 use super::{Publish, invalid, root_path};
@@ -682,7 +682,7 @@ impl AssemblyDocument {
                 let part = PartDocument::opposite_hand(&bytes, kernel, relative, None).map_err(invalid)?;
                 part.to_bytes().map_err(|e| invalid(e.to_string()))?
             }
-            _ => self.opposite_assembly(row, document, &file, inner, making, None, wanted.parts)?,
+            _ => self.opposite_assembly(row, document, &file, inner, making, None, wanted.parts, None)?,
         };
         let made = self.opposite_reference(&file, &bytes, document)?;
         making.publish(&file, bytes)?;
@@ -711,6 +711,7 @@ impl AssemblyDocument {
         making: &mut Making<'_>,
         id: Option<DocumentId>,
         parts: Vec<OppositePart>,
+        called: Option<StatedName>,
     ) -> Result<Vec<u8>, EditError> {
         let name = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let mut sub = Assembly::new(name);
@@ -814,7 +815,7 @@ impl AssemblyDocument {
         sub.validate().map_err(|e| invalid(e.0))?;
         let kernel = self.kernel_source().ok().map(|k| k.kernel().backend());
         let kernel = kernel.map(|b| format!("{} {}", b.name, b.version));
-        sub.to_bytes(id.unwrap_or_default(), kernel, &[]).map_err(|e| invalid(e.to_string()))
+        sub.bytes_stating(id.unwrap_or_default(), kernel, &[], called).map_err(|e| invalid(e.to_string()))
     }
 }
 

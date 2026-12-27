@@ -144,6 +144,10 @@ level of detail.
   `soliddraft-assembly/11`, which earlier versions do not open; it also holds anything
   `/10` holds. A [Mate Controller](mates.md#mate-controller) alone stays in
   `mate_controller` and asks for no newer number.
+- **Instance numbers** ([Names](documents.md#names)), in `instance_numbers`, only after an
+  edit that would have renumbered a component. Outside the geometry hash. A file that holds
+  them is written as `soliddraft-assembly/12`, which earlier versions do not open; it also
+  holds anything `/11` holds.
 - **Reserved.** `display_states` is kept exactly as read until its format is defined.
 
 ## Fix and float
@@ -1055,8 +1059,8 @@ what the card shows, Apply refuses it.
 ### Replace
 
 A component takes another part or sub-assembly file, alone or together with every
-component placing the same file. It keeps its place and colour and takes the new part's name;
-a name the user gave it stays (see [Names](documents.md#names)). Pattern copies follow their
+component placing the same file. It keeps its place and colour and takes the new part's name,
+unless a name is stored on it (see [Names](documents.md#names)). Pattern copies follow their
 seeds. Each mate on it is matched against the new file by the same persistent
 face, edge or vertex name. A mate that finds it stays and is solved again; one that does
 not goes to `unresolved_mates`, shows as "needs fixing" in the tree and is named in the

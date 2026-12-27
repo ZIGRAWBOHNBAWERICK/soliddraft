@@ -319,6 +319,7 @@ pub struct Snapshot {
     view: PartView,
     backend: BackendInfo,
     stated_revision: Option<(ContentHash, ContentHash)>,
+    called: Option<crate::StatedName>,
 }
 
 impl Snapshot {
@@ -328,6 +329,7 @@ impl Snapshot {
         let truth = serde_json::to_value(&self.recipe)?;
         let mut m = part_manifest(self.id, &self.backend, &truth, self.readings.is_some(), &self.settings, &self.view);
         m.semantic_hash = as_stated(m.semantic_hash, &self.stated_revision);
+        m.called.clone_from(&self.called);
         let mut entries = vec![Entry::new(PART, (serde_json::to_string_pretty(&self.recipe)? + "\n").into_bytes())];
         entries.extend(readings_entry(self.readings.as_ref())?);
         entries.extend(optional_entries(&self.settings, &self.view)?);
@@ -347,6 +349,7 @@ impl Document {
             view: self.view.clone(),
             backend: self.kernel.backend(),
             stated_revision: self.stated_revision.clone(),
+            called: self.called_in(None),
         }
     }
 
@@ -455,13 +458,7 @@ impl Document {
         let readings = self.readings.to_value(&self.features).is_some();
         let mut m = part_manifest(self.id, &self.kernel.backend(), &self.truth(), readings, &self.settings, &self.view);
         m.semantic_hash = as_stated(m.semantic_hash, &self.stated_revision);
-        // A standard part states its name and size whoever writes the file; a save under
-        // another name takes that name instead.
-        let stated = self.script().and_then(crate::PartScript::stated_name);
-        m.called = match extras.saved_as {
-            Some(stem) => Some(stated.filter(|s| s.names_file(stem)).unwrap_or_else(|| crate::StatedName::saved(stem))),
-            None => stated,
-        };
+        m.called = self.called_in(extras.saved_as);
         if self.saves_display_data(extras) {
             m.sections.push(Section::optional(display::FOLDER));
         }
@@ -469,6 +466,17 @@ impl Document {
             m.sections.push(Section::optional(manifest::THUMBNAIL));
         }
         m
+    }
+
+    /// What a file of the part says it is called, saved as `stem` or, written again where
+    /// it is, as it was saved before. A standard part states its name and size whoever
+    /// writes the file; a save under another name takes that name instead.
+    pub(crate) fn called_in(&self, stem: Option<&str>) -> Option<crate::StatedName> {
+        let stated = self.script().and_then(crate::PartScript::stated_name);
+        match stem.or_else(|| self.called.as_ref().map(|called| called.name.as_str())) {
+            Some(stem) => Some(stated.filter(|s| s.names_file(stem)).unwrap_or_else(|| crate::StatedName::saved(stem))),
+            None => stated,
+        }
     }
 
     /// True when saving writes display data: the settings ask for it, the save does not
@@ -664,6 +672,7 @@ impl Document {
             doc.readings = Readings::from_value(serde_json::from_str(&text)?, &doc.features)?;
         }
         doc.id = m.id;
+        doc.called.clone_from(&m.called);
         if reads_files(&doc.features) {
             // The records of earlier parts counted in their revision. The part has not
             // changed, so what pins that revision still finds it.

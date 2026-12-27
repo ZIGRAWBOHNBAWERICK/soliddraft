@@ -15,7 +15,7 @@
 //! its subtree; hiding one updates the effective hidden flag of its subtree. Neither
 //! touches any other row.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use soliddraft_document::{DocKind, DocRef};
@@ -445,29 +445,50 @@ impl OccurrenceTable {
         row
     }
 
-    /// The number that tells the component at `i` from the others of its name: 1, 2, 3 in
-    /// the order its assembly holds them, among the components that place a document called
-    /// the same. Suppressed ones count, so hiding one away renumbers nothing. A pattern's
-    /// copy has its seed's. `name` is what a definition is called.
-    pub fn number<'a>(&self, i: OccurrenceIndex, name: impl Fn(DefinitionIndex) -> &'a str) -> u32 {
+    /// The number that tells the component at `i` from the others of its name. Its assembly
+    /// records the ones that must not move (`kept`, by the row holding it); the rest count
+    /// on from the highest recorded one, or from 1, in the order the assembly holds them.
+    /// Suppressed ones count, so hiding one away renumbers nothing. A pattern's copy has
+    /// its seed's. `name` is what a definition is called.
+    pub fn number<'a>(
+        &self,
+        i: OccurrenceIndex,
+        name: impl Fn(DefinitionIndex) -> &'a str,
+        kept: impl Fn(OccurrenceIndex, ComponentId) -> Option<u32>,
+    ) -> u32 {
         let numbers = self.numbers.get_or_init(|| {
             let mut placed: Vec<(u32, &str, ComponentId)> = (1..self.len())
                 .filter(|&r| !self.flags[r].has(Flags::REMOVED) && self.step[r].member.is_none())
                 .map(|r| (self.parent[r], name(self.definition[r]), self.step[r].component))
                 .collect();
             placed.sort_unstable();
-            let mut count = 0;
-            let mut before = None;
             let mut numbers = HashMap::with_capacity(placed.len());
-            for (parent, name, component) in placed {
-                count = if before == Some((parent, name)) { count + 1 } else { 1 };
-                before = Some((parent, name));
-                numbers.insert((parent, component), count);
+            for group in placed.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
+                let mut recorded = HashSet::new();
+                let held: Vec<Option<u32>> = group
+                    .iter()
+                    .map(|&(parent, _, component)| {
+                        kept(OccurrenceIndex(parent), component).filter(|n| recorded.insert(*n))
+                    })
+                    .collect();
+                let mut next = recorded.iter().copied().max().unwrap_or(0);
+                for (&(parent, _, component), held) in group.iter().zip(held) {
+                    let number = held.unwrap_or_else(|| {
+                        next += 1;
+                        next
+                    });
+                    numbers.insert((parent, component), number);
+                }
             }
             numbers
         });
         let row = i.0 as usize;
         numbers.get(&(self.parent[row], self.step[row].component)).copied().unwrap_or(1)
+    }
+
+    /// Forgets the numbers worked out, after the recorded ones changed.
+    pub(crate) fn forget_numbers(&mut self) {
+        self.numbers.take();
     }
 
     /// How many rows, removed ones included.
@@ -731,7 +752,7 @@ impl OccurrenceTable {
             }
             d
         };
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         let mut above: Vec<(usize, u32)> = Vec::new();
         for &row in rows {
             let mut p = row;

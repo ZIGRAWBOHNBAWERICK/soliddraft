@@ -29,7 +29,7 @@ use web_time::Instant;
 
 use soliddraft_document::resolve::{Location, RefStatus, Resolution, Resolver};
 use soliddraft_document::{
-    ContentHash, DocKind, DocRef, OpenDocument, Package, RevisionStore, StatedName, identify_file,
+    ContentHash, DocKind, DocRef, DocumentId, OpenDocument, Package, RevisionStore, StatedName, identify_file,
 };
 use soliddraft_model::file::{PartIdentity, SCRIPT_FORMAT};
 
@@ -142,12 +142,13 @@ impl Lookup {
         }
     }
 
-    /// What the file `r` names, or the revision store's copy of it, states of its name.
-    /// Only its manifest is read.
-    fn stated_name(&self, r: &DocRef, id: soliddraft_document::DocumentId) -> Option<StatedName> {
-        fn of<R: std::io::Read + std::io::Seek>(reader: R, id: soliddraft_document::DocumentId) -> Option<Read> {
+    /// What the revision `r` pins states of its name: read from its file while the file is
+    /// at that revision, otherwise from the revision store's copy. What a later revision
+    /// says, such as another size, is not said of this one. Only the manifest is read.
+    fn stated_name(&self, r: &DocRef, id: DocumentId) -> Option<StatedName> {
+        fn of<R: std::io::Read + std::io::Seek>(reader: R, id: DocumentId, pinned: &ContentHash) -> Option<Read> {
             let package = Package::new(reader).ok()?;
-            let manifest = package.manifest().filter(|m| m.id == id)?;
+            let manifest = package.manifest().filter(|m| m.id == id && m.semantic_hash == *pinned)?;
             // A part saved by a script before files stated their name says it in its
             // script alone.
             let script = manifest.kind == DocKind::Part && manifest.format == SCRIPT_FORMAT;
@@ -158,20 +159,26 @@ impl Lookup {
             Script,
             Nothing,
         }
-        let file = (!r.path.is_empty()).then(|| std::fs::File::open(&r.path).ok()).flatten();
-        let read = file.and_then(|file| of(std::io::BufReader::new(file), id));
-        let held = || self.revisions.as_ref()?.fetch(id, &r.pinned).ok();
-        let (read, bytes) = match read {
-            Some(read) => (read, None),
-            None => {
-                let bytes = held()?;
-                (of(std::io::Cursor::new(&bytes), id)?, Some(bytes))
-            }
-        };
+        let in_file = |path: &Path| of(std::io::BufReader::new(std::fs::File::open(path).ok()?), id, &r.pinned);
+        let here = (!r.path.is_empty()).then(|| PathBuf::from(&r.path));
+        let mut found = here.as_deref().and_then(&in_file).map(|read| (read, here.clone(), None));
+        if found.is_none()
+            && let Some(bytes) = self.revisions.as_ref().and_then(|store| store.fetch(id, &r.pinned).ok())
+        {
+            let read = of(std::io::Cursor::new(&bytes), id, &r.pinned);
+            found = read.map(|read| (read, None, Some(bytes)));
+        }
+        // A file that moved, at the revision pinned.
+        if found.is_none()
+            && let Some((path, _)) = self.resolve(r).filter(|(_, revision)| revision.as_ref() == Some(&r.pinned))
+        {
+            found = in_file(&path).map(|read| (read, Some(path), None));
+        }
+        let (read, path, bytes) = found?;
         match read {
             Read::Stated(stated) => Some(stated),
             Read::Script => {
-                let bytes = bytes.or_else(|| std::fs::read(&r.path).ok())?;
+                let bytes = bytes.or_else(|| std::fs::read(path?).ok())?;
                 PartIdentity::read(&bytes).ok()?.stated_name()
             }
             Read::Nothing => None,

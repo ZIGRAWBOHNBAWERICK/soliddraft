@@ -1070,6 +1070,7 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
             ("Measure", &["measure", "mass_properties", "material"]),
             ("Annotate", &["manufacturing_package"]),
             ("Check", &["check", "section"]),
+            ("Surface quality", &["draft_check"]),
         ],
     );
     let view: Vec<&str> = panels(tab_called("View")).iter().map(|(name, _)| *name).collect();
@@ -1091,7 +1092,7 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
     let part_entry = AppState::new(ribbon::blank());
     for (id, row) in rows {
         // These had a tile and did nothing.
-        let idle = ["reference_axis", "reference_point", "draft_check", "drawing_line_styles", "drawing_print"];
+        let idle = ["reference_axis", "reference_point", "drawing_line_styles", "drawing_print"];
         if idle.contains(&id.as_str()) {
             assert!(commands::get(id).is_none(), "{id} comes back with an action, and then leaves this list");
             continue;

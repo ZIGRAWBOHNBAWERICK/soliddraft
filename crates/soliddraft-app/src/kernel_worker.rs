@@ -997,7 +997,7 @@ mod tests {
         let (_, part) = demo().model().snapshot().encode().unwrap();
         let mut host = Host::new(crate::startup::kernel());
         let error = host.run(&part, &Job::MassProperties { feature: model::FeatureId(9999) }).unwrap_err();
-        assert!(error.contains("no such feature"), "{error}");
+        assert!(error.contains("no longer in the part"), "{error}");
         assert!(host.run(b"not a part", &Job::MassProperties { feature: model::FeatureId(1) }).is_err());
     }
 

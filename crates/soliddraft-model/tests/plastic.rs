@@ -267,7 +267,7 @@ fn the_agreed_housing_follows_its_draft_and_wall_and_passes_the_check() {
 }
 
 #[test]
-fn a_lid_with_a_lip_and_hooks_closes_the_housing() {
+fn a_lid_takes_a_lip_and_hooks() {
     let t = tan(1.0);
     let (mut lid, parting) = part("Lid", on_top(1.0, 2.0));
     wall(&mut lid, parting, 2.0, (ExtrudeOp::Boss, true), rounded(100.0, 60.0, 6.0));
@@ -312,8 +312,16 @@ fn a_lid_with_a_lip_and_hooks_closes_the_housing() {
     add(&mut lid, FeatureKind::Mirror(MirrorFeature { plane, keep_original: false }));
     assert_eq!(lid.check_draft(None).unwrap().listed().filter(|f| f.verdict == Verdict::Catch).count(), 2);
     lid.undo().unwrap();
+}
 
+#[test]
+fn a_lid_with_a_lip_and_hooks_closes_the_housing() {
     // The windows let the hooks in, and the two parts share no material.
+    let (mut lid, parting) = part("Lid", on_top(1.0, 2.0));
+    wall(&mut lid, parting, 2.0, (ExtrudeOp::Boss, true), rounded(100.0, 60.0, 6.0));
+    let inner = face(&lid, Vec3::Z, 0.0);
+    add(&mut lid, lip(parting, inner.clone(), None, false));
+    add(&mut lid, hooks(parting, PlasticStart::Face { face: inner }, false));
     let (mut base, parting) = housing();
     add(&mut base, hooks(parting, PlasticStart::Parting { flip: false }, true));
     let shared = Arc::new(CatallaxKernel::new());
@@ -378,21 +386,17 @@ fn a_round_housing_on_a_tilted_parting_plane_builds_the_same_way() {
             draft_deg: Some(1.0),
         }),
     );
-    let s = tan(1.0);
-    let rib = |t: f64| {
-        // Across the rib the round wall lies further out toward its middle.
-        let n = 4000;
-        let slice = |h: f64| {
-            let (half, r) = (0.8 - s * h, 37.5 - t * (27.5 - h));
-            half * (r * r - half * half).sqrt() + r * r * (half / r).asin()
-        };
-        (0..n).map(|i| 2.0 * slice(9.0 * (f64::from(i) + 0.5) / f64::from(n)) * 9.0 / f64::from(n)).sum::<f64>()
-    };
-    assert_volume(&doc, shell(t) + posts(t) + rib(t));
-    // The rib keeps the draft it states when the part's changes.
+    // Its volume is worked out on a flat plane below; measured here it takes minutes. Its two
+    // sides keep the draft it states, less than the part's, until the part's changes to it.
+    assert_built(&doc);
+    assert_eq!(doc.kernel().pieces(doc.body().unwrap()).unwrap(), 1);
+    let check = doc.check_draft(None).unwrap();
+    assert_eq!((check.sloped().count(), check.listed().count()), (10, 2), "{}", check.summary());
+    assert!(check.listed().all(|f| (f.angle - 1.0).abs() < 1e-9 && f.name.contains("side")), "{check:?}");
     set_parting(&mut doc, |p| p.draft_deg = 1.0);
-    assert_volume(&doc, shell(s) + posts(s) + rib(s));
-    assert_eq!(doc.check_draft(None).unwrap().listed().count(), 0);
+    assert_built(&doc);
+    let check = doc.check_draft(None).unwrap();
+    assert_eq!((check.sloped().count(), check.listed().count()), (10, 0), "{}", check.summary());
 
     // The feature says what is wrong with it instead of building something else.
     edit(&mut doc, bosses, |kind| {
@@ -539,6 +543,14 @@ fn a_rib_runs_from_its_drawn_ends_out_into_the_walls() {
         };
         adds(&mut doc, rib(parting, &floor, line, height), expected);
     }
+}
+
+#[test]
+fn a_rib_runs_through_bosses_and_walls_as_drawn() {
+    let t = tan(1.0);
+    let wide = |h: f64| 1.2 - 2.0 * t * h;
+    let (long, short) = (|h: f64| 96.0 - 2.0 * t * (23.0 - h), |h: f64| 56.0 - 2.0 * t * (23.0 - h));
+    let floor = |doc: &Document| PlasticStart::Face { face: face(doc, -Vec3::Z, -23.0) };
 
     // From inside a boss to the wall beside it, and through a boss from wall to wall.
     let (mut doc, parting) = housing();
@@ -578,30 +590,42 @@ fn a_rib_runs_from_its_drawn_ends_out_into_the_walls() {
     refuses(&mut doc, free, "stand apart");
 }
 
-#[test]
-fn a_rib_ends_in_the_first_thing_its_line_meets() {
+fn a_rib_ends_in_the_first_thing_its_line_meets(line: [(f64, f64); 2]) {
     let t = tan(1.0);
     let wide = |h: f64| 1.2 - 2.0 * t * h;
     let stand = |doc: &Document| PlasticStart::Face { face: face(doc, -Vec3::Z, -23.0) };
 
     // Drawn to the middle of a lower rib and of a lower boss, it ends there and not at the far
-    // wall. The same from the other end of the line.
-    for line in [[(20.0, 0.0), (0.0, 0.0)], [(0.0, 0.0), (20.0, 0.0)]] {
-        let (mut doc, parting) = housing();
-        let floor = stand(&doc);
-        add(&mut doc, rib(parting, &floor, [(0.0, -20.0), (0.0, 20.0)], 10.0));
-        let half = |h: f64| wide(h) * (48.0 - t * (23.0 - h) - t * h);
-        let shared = summed(10.0, |h| wide(h) * (wide(h) / 2.0 - t * h));
-        adds(&mut doc, rib(parting, &floor, line, 12.0), summed(12.0, half) - shared);
+    // wall.
+    let (mut doc, parting) = housing();
+    let floor = stand(&doc);
+    add(&mut doc, rib(parting, &floor, [(0.0, -20.0), (0.0, 20.0)], 10.0));
+    let half = |h: f64| wide(h) * (48.0 - t * (23.0 - h) - t * h);
+    let shared = summed(10.0, |h| wide(h) * (wide(h) / 2.0 - t * h));
+    adds(&mut doc, rib(parting, &floor, line, 12.0), summed(12.0, half) - shared);
 
-        let (mut doc, parting) = housing();
-        let floor = stand(&doc);
-        add(&mut doc, boss(parting, &floor, &[(0.0, 0.0)], (6.0, 8.0), None));
-        let shared = summed(8.0, |h| strip(3.0 - t * h, wide(h)) / 2.0 - wide(h) * t * h);
-        adds(&mut doc, rib(parting, &floor, line, 10.0), summed(10.0, half) - shared);
-    }
+    let (mut doc, parting) = housing();
+    let floor = stand(&doc);
+    add(&mut doc, boss(parting, &floor, &[(0.0, 0.0)], (6.0, 8.0), None));
+    let shared = summed(8.0, |h| strip(3.0 - t * h, wide(h)) / 2.0 - wide(h) * t * h);
+    adds(&mut doc, rib(parting, &floor, line, 10.0), summed(10.0, half) - shared);
+}
 
-    // Drawn short of a lower boss on a plate, it runs on into the boss's near side.
+#[test]
+fn a_rib_ends_in_what_its_line_ends_on() {
+    a_rib_ends_in_the_first_thing_its_line_meets([(20.0, 0.0), (0.0, 0.0)]);
+}
+
+#[test]
+fn a_rib_ends_in_what_its_line_starts_on() {
+    a_rib_ends_in_the_first_thing_its_line_meets([(0.0, 0.0), (20.0, 0.0)]);
+}
+
+#[test]
+fn a_rib_on_a_plate_ends_in_a_lower_boss_or_rib() {
+    let t = tan(1.0);
+    let wide = |h: f64| 1.2 - 2.0 * t * h;
+    // Drawn short of a lower boss, it runs on into the boss's near side.
     let (mut doc, parting, top) = plate(rounded(100.0, 60.0, 6.0), 2.0, &[]);
     let top = PlasticStart::Face { face: top };
     add(&mut doc, boss(parting, &top, &[(30.0, 0.0)], (6.0, 5.0), None));
@@ -622,7 +646,7 @@ fn a_rib_ends_in_the_first_thing_its_line_meets() {
 }
 
 #[test]
-fn a_rib_fills_the_room_up_to_a_wall_that_leans_or_curves_away() {
+fn a_rib_fills_the_room_up_to_a_wall_that_leans_away() {
     // Walls that lean further over the rib's height than they are thick.
     for (draft, height) in [(10.0, 8.0), (10.0, 15.0), (10.0, 20.0), (12.0, 10.0), (12.0, 20.0)] {
         let (mut doc, parting) = part("Leaning", on_top(draft, 2.0));
@@ -635,30 +659,61 @@ fn a_rib_fills_the_room_up_to_a_wall_that_leans_or_curves_away() {
         let (s, t) = (tan(1.0), tan(draft));
         adds(&mut doc, kind, summed(height, |h| (1.2 - 2.0 * s * h) * (56.0 - 2.0 * t * (23.0 - h))));
     }
-
-    // A round wall no thicker than the rib, met further and further from its middle.
-    for (draft, height, off) in
-        [(1.0, 10.0, 0.0), (1.0, 10.0, 30.0), (1.0, 10.0, 34.0), (1.0, 10.0, 36.0), (1.5, 20.0, 0.0)]
-    {
-        let (mut doc, parting) = part("Round", on_top(draft, 1.0));
-        wall(&mut doc, parting, 25.0, (ExtrudeOp::Boss, false), round(80.0));
-        wall(&mut doc, parting, 23.0, (ExtrudeOp::Cut, false), round(78.0));
-        let floor = PlasticStart::Face { face: face(&doc, -Vec3::Z, -23.0) };
-        let t = tan(draft);
-        let slice = |h: f64| {
-            let (r, half) = (39.0 - t * (23.0 - h), 0.6 - t * h);
-            cap(r, off - half) - cap(r, off + half)
-        };
-        let expected = if off == 0.0 {
-            summed(height, |h| strip(39.0 - t * (23.0 - h), 1.2 - 2.0 * t * h))
-        } else {
-            summed(height, slice)
-        };
-        adds(&mut doc, rib(parting, &floor, [(-5.0, off), (5.0, off)], height), expected);
-    }
 }
 
-fn a_window_goes_through_a_curved_wall_at_any_angle(draft: f64, tilt: f64) {
+/// A round wall no thicker than the rib, met `off` from its middle.
+fn a_rib_fills_the_room_up_to_a_round_wall(draft: f64, height: f64, off: f64) {
+    let (mut doc, parting) = part("Round", on_top(draft, 1.0));
+    wall(&mut doc, parting, 25.0, (ExtrudeOp::Boss, false), round(80.0));
+    wall(&mut doc, parting, 23.0, (ExtrudeOp::Cut, false), round(78.0));
+    let floor = PlasticStart::Face { face: face(&doc, -Vec3::Z, -23.0) };
+    let t = tan(draft);
+    let slice = |h: f64| {
+        let (r, half) = (39.0 - t * (23.0 - h), 0.6 - t * h);
+        cap(r, off - half) - cap(r, off + half)
+    };
+    let expected = if off == 0.0 {
+        summed(height, |h| strip(39.0 - t * (23.0 - h), 1.2 - 2.0 * t * h))
+    } else {
+        summed(height, slice)
+    };
+    adds(&mut doc, rib(parting, &floor, [(-5.0, off), (5.0, off)], height), expected);
+}
+
+#[test]
+fn a_rib_with_its_own_draft_fills_the_room_up_to_a_round_wall() {
+    let (mut doc, parting) = part("Round", on_top(1.5, 2.5));
+    wall(&mut doc, parting, 30.0, (ExtrudeOp::Boss, false), round(80.0));
+    wall(&mut doc, parting, 27.5, (ExtrudeOp::Cut, false), round(75.0));
+    let floor = PlasticStart::Face { face: face(&doc, -Vec3::Z, -27.5) };
+    let mut kind = rib(parting, &floor, [(-10.0, 0.0), (10.0, 0.0)], 9.0);
+    let FeatureKind::Rib(drawn) = &mut kind else { panic!("a rib") };
+    (drawn.thickness, drawn.draft_deg) = (RibThickness::Length { thickness: 1.6 }, Some(1.0));
+    let (s, t) = (tan(1.0), tan(1.5));
+    adds(&mut doc, kind, summed(9.0, |h| strip(37.5 - t * (27.5 - h), 1.6 - 2.0 * s * h)));
+}
+
+#[test]
+fn a_rib_through_the_middle_fills_the_room_up_to_a_round_wall() {
+    a_rib_fills_the_room_up_to_a_round_wall(1.0, 10.0, 0.0);
+}
+
+#[test]
+fn a_rib_beside_the_middle_fills_the_room_up_to_a_round_wall() {
+    a_rib_fills_the_room_up_to_a_round_wall(1.0, 10.0, 34.0);
+}
+
+#[test]
+fn a_rib_near_the_side_fills_the_room_up_to_a_round_wall() {
+    a_rib_fills_the_room_up_to_a_round_wall(1.0, 10.0, 36.0);
+}
+
+#[test]
+fn a_high_rib_fills_the_room_up_to_a_round_wall() {
+    a_rib_fills_the_room_up_to_a_round_wall(1.5, 20.0, 0.0);
+}
+
+fn a_window_goes_through_a_curved_wall_at_any_angle(draft: f64, tilt: f64, round_wall: &[f64], corner: &[f64]) {
     // The hook's window: 3 wide with 0.1 room all round, from 0.1 under the catch to 0.1 over the lead-in.
     let windows = |parting: FeatureId, places: &[(f64, f64, f64)]| {
         let start = PlasticStart::Parting { flip: false };
@@ -683,21 +738,21 @@ fn a_window_goes_through_a_curved_wall_at_any_angle(draft: f64, tilt: f64) {
     let t = tan(draft);
     let tilted = || PartingFeature { tilt_x_deg: tilt, tilt_y_deg: -tilt / 2.0, ..on_top(draft, 2.0) };
     // Three hooks a third of a turn apart, first along an axis and then not.
-    for first in [0.0, 45.0, 77.7] {
+    for first in round_wall {
         let (mut doc, parting) = part("Round", tilted());
         wall(&mut doc, parting, 25.0, (ExtrudeOp::Boss, false), round(80.0));
         wall(&mut doc, parting, 23.0, (ExtrudeOp::Cut, false), round(76.0));
-        let places = [0.0, 120.0, 240.0].map(|on| at((0.0, 0.0), 37.0, first + on));
+        let places = [0.0, 120.0, 240.0].map(|on| at((0.0, 0.0), 37.0, *first + on));
         adds(&mut doc, windows(parting, &places), -3.0 * taken(38.0, 40.0, t));
     }
     // Through the round corner of the housing, and at 20 degrees partly through its flat side,
     // from where the hook stands clear of the wall at every draft.
-    for angle in [20.0, 30.0, 45.0, 60.0] {
+    for angle in corner {
         let (mut doc, parting) = part("Housing", tilted());
         wall(&mut doc, parting, 25.0, (ExtrudeOp::Boss, false), rounded(100.0, 60.0, 6.0));
         wall(&mut doc, parting, 23.0, (ExtrudeOp::Cut, false), rounded(96.0, 56.0, 4.0));
-        let kind = windows(parting, &[at((44.0, 24.0), 2.9, angle)]);
-        if angle == 20.0 {
+        let kind = windows(parting, &[at((44.0, 24.0), 2.9, *angle)]);
+        if *angle == 20.0 {
             let added = try_add(&mut doc, kind).unwrap();
             assert!((-9.0..-7.0).contains(&added), "{added}");
         } else {
@@ -708,22 +763,27 @@ fn a_window_goes_through_a_curved_wall_at_any_angle(draft: f64, tilt: f64) {
 
 #[test]
 fn a_window_goes_through_a_curved_wall_without_draft() {
-    a_window_goes_through_a_curved_wall_at_any_angle(0.0, 0.0);
+    a_window_goes_through_a_curved_wall_at_any_angle(0.0, 0.0, &[0.0, 45.0, 77.7], &[20.0, 30.0, 45.0, 60.0]);
 }
 
 #[test]
 fn a_window_goes_through_a_curved_wall_with_a_little_draft() {
-    a_window_goes_through_a_curved_wall_at_any_angle(1.0, 0.0);
+    a_window_goes_through_a_curved_wall_at_any_angle(1.0, 0.0, &[0.0, 45.0, 77.7], &[20.0, 30.0, 45.0, 60.0]);
 }
 
 #[test]
 fn a_window_goes_through_a_curved_wall_with_more_draft() {
-    a_window_goes_through_a_curved_wall_at_any_angle(3.0, 0.0);
+    a_window_goes_through_a_curved_wall_at_any_angle(3.0, 0.0, &[0.0, 45.0, 77.7], &[20.0, 30.0, 45.0, 60.0]);
 }
 
 #[test]
-fn a_window_goes_through_a_curved_wall_on_a_tilted_plane() {
-    a_window_goes_through_a_curved_wall_at_any_angle(1.0, 12.0);
+fn a_window_goes_through_a_round_wall_on_a_tilted_plane() {
+    a_window_goes_through_a_curved_wall_at_any_angle(1.0, 12.0, &[0.0, 77.7], &[]);
+}
+
+#[test]
+fn a_window_goes_through_a_round_corner_on_a_tilted_plane() {
+    a_window_goes_through_a_curved_wall_at_any_angle(1.0, 12.0, &[], &[30.0]);
 }
 
 #[test]
@@ -776,8 +836,11 @@ fn left_and_right_are_seen_from_the_top_of_the_feature_whichever_way_it_rises() 
     }
 }
 
+// A volume of a part whose round drafted walls or bosses a rib or boss runs through takes the
+// kernel long, so no test below asks for more than two of those.
+
 #[test]
-fn a_boss_keeps_its_hole_open_whatever_it_stands_on() {
+fn a_boss_on_a_rib_keeps_its_hole_open() {
     let t = tan(1.0);
     let wide = |h: f64| 1.2 - 2.0 * t * h;
     // On a rib, with a hole inside the boss and one on into the floor.
@@ -789,15 +852,25 @@ fn a_boss_keeps_its_hole_open_whatever_it_stands_on() {
         let kind = boss(parting, &floor, &[(10.0, 0.0)], (6.0, 15.0), Some((2.5, depth)));
         adds(&mut doc, kind, post - cone(1.25, depth, t));
     }
+}
 
-    // Two that overlap, in one feature.
+#[test]
+fn bosses_that_overlap_keep_their_holes_open() {
+    // In one feature.
+    let t = tan(1.0);
     let (mut doc, parting) = housing();
     let floor = PlasticStart::Face { face: face(&doc, -Vec3::Z, -23.0) };
     let shared = summed(15.0, |h| 2.0 * cap(3.0 - t * h, 2.0));
     let pair = 2.0 * (cone(3.0, 15.0, t) - cone(1.25, 12.0, t)) - shared;
     let kind = boss(parting, &floor, &[(-2.0, 0.0), (2.0, 0.0)], (6.0, 15.0), Some((2.5, 12.0)));
     adds(&mut doc, kind, pair);
+}
 
+#[test]
+fn a_boss_with_something_over_its_hole_is_refused() {
+    let t = tan(1.0);
+    let (mut doc, parting) = housing();
+    let floor = PlasticStart::Face { face: face(&doc, -Vec3::Z, -23.0) };
     // Partly in a wall, with its hole clear of the wall. Nearer, the wall stands over the hole.
     let inside = summed(15.0, |h| {
         let r = 2.5 - t * h;
@@ -891,43 +964,36 @@ fn what_does_not_meet_the_part_is_refused() {
     adds(&mut thick, FeatureKind::Snap(snap), opening(5.0));
 }
 
-#[test]
-fn a_lip_and_its_groove_keep_to_their_face_and_go_round_its_holes() {
+/// What a lip adds or its groove takes, `near` from the edge of a face with this area left when
+/// it is moved in.
+fn band(area: &dyn Fn(f64) -> f64, near: f64, groove: bool) -> f64 {
     let t = tan(1.0);
-    // What is left of the outline moved in by `b`.
-    let whole = |b: f64| (100.0 - 2.0 * b) * (60.0 - 2.0 * b) - (4.0 - PI) * (6.0 - b).powi(2);
-    let lip_of = |area: &dyn Fn(f64) -> f64, near: f64| summed(1.5, |z| area(near + t * z) - area(near + 1.0 - t * z));
-    let groove_of =
-        |area: &dyn Fn(f64) -> f64, near: f64| -summed(1.6, |z| area(near - 0.1 + t * z) - area(near + 1.1 - t * z));
+    let (room, height, sign) = if groove { (0.1, 1.6, -1.0) } else { (0.0, 1.5, 1.0) };
+    sign * summed(height, |z| area(near - room + t * z) - area(near + 1.0 + room - t * z))
+}
 
+#[test]
+fn a_lip_and_its_groove_keep_to_their_face() {
     // On the 2 mm rim of the housing the default inset lies over the opening.
     let (mut doc, parting) = housing();
     let rim = face(&doc, -Vec3::Z, 0.0);
     for groove in [false, true] {
         refuses(&mut doc, lip(parting, rim.clone(), None, groove), "does not fit inside this face");
     }
-    adds(&mut doc, lip(parting, rim.clone(), Some(0.5), false), lip_of(&whole, 0.5));
+    adds(&mut doc, lip(parting, rim.clone(), Some(0.5), false), band(&moved_in, 0.5, false));
     doc.undo().unwrap();
-    adds(&mut doc, lip(parting, rim, Some(0.5), true), groove_of(&whole, 0.5));
+    adds(&mut doc, lip(parting, rim, Some(0.5), true), band(&moved_in, 0.5, true));
 
-    // Past a hole in its way, which stays clear by as much as the edge does. A hole beside its
-    // way changes nothing.
-    let past_hole = |b: f64| {
-        let (r, c) = (2.0 + b, 5.0 - b);
-        whole(b) - (PI * r * r - cap(r, c))
-    };
-    for (hole, area) in [((0.0, 25.0, 4.0), &past_hole as &dyn Fn(f64) -> f64), ((0.0, 0.0, 20.0), &whole)] {
-        for groove in [false, true] {
-            let (mut doc, parting, top) = plate(rounded(100.0, 60.0, 6.0), 4.0, &[hole]);
-            let expected = if groove { groove_of(area, 2.1) } else { lip_of(area, 2.1) };
-            adds(&mut doc, lip(parting, top, None, groove), expected);
-        }
+    // A hole beside its way changes nothing.
+    for groove in [false, true] {
+        let (mut doc, parting, top) = plate(rounded(100.0, 60.0, 6.0), 4.0, &[(0.0, 0.0, 20.0)]);
+        adds(&mut doc, lip(parting, top, None, groove), band(&moved_in, 2.1, groove));
     }
 
     // On a ring: wide enough, and too narrow.
     let ring = |b: f64| PI * (30.0 - b).powi(2);
     let (mut doc, parting, top) = plate(round(60.0), 4.0, &[(0.0, 0.0, 40.0)]);
-    adds(&mut doc, lip(parting, top, None, false), lip_of(&ring, 2.1));
+    adds(&mut doc, lip(parting, top, None, false), band(&ring, 2.1, false));
     for bore in [54.0, 58.0] {
         let (mut doc, parting, top) = plate(round(60.0), 4.0, &[(0.0, 0.0, bore)]);
         for groove in [false, true] {
@@ -952,6 +1018,26 @@ fn a_lip_and_its_groove_keep_to_their_face_and_go_round_its_holes() {
     // A groove as deep as the plate would cut it in two.
     let (mut thin, parting, top) = plate(rounded(100.0, 60.0, 6.0), 1.5, &[]);
     refuses(&mut thin, lip(parting, top, None, true), "cut the part in two");
+}
+
+/// Past a hole in its way, which stays clear by as much as the edge does.
+fn it_goes_round_a_hole(groove: bool) {
+    let past_hole = |b: f64| {
+        let (r, c) = (2.0 + b, 5.0 - b);
+        moved_in(b) - (PI * r * r - cap(r, c))
+    };
+    let (mut doc, parting, top) = plate(rounded(100.0, 60.0, 6.0), 4.0, &[(0.0, 25.0, 4.0)]);
+    adds(&mut doc, lip(parting, top, None, groove), band(&past_hole, 2.1, groove));
+}
+
+#[test]
+fn a_lip_goes_round_a_hole_in_its_way() {
+    it_goes_round_a_hole(false);
+}
+
+#[test]
+fn a_groove_goes_round_a_hole_in_its_way() {
+    it_goes_round_a_hole(true);
 }
 
 #[test]

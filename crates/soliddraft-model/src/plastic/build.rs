@@ -6,7 +6,7 @@
 //! into, so the two meet without a gap at any tilt and the edges there are the ones drawn. An
 //! edge the kernel finds itself, where a round side runs through a face, is far costlier on a
 //! tilted plane: measuring a part with such a groove took it 130 seconds, and now takes one.
-//! Only a boss's hole and a window start in the open, off every face.
+//! Only a window starts and ends in the open, off every face.
 //!
 //! Every tool meets the part under one rule, in [`Work::join`] and [`Work::cut`]: neither may
 //! leave a piece apart from the rest, and a cut takes material away and is open where it says.
@@ -26,7 +26,7 @@ use crate::evaluate::{Built, feature_error, number};
 use crate::feature::{Feature, FeatureId, FeatureKind, SketchPlane};
 use crate::reference::{Generator, ReferenceSlot};
 
-/// How far off the part a boss's hole and a window begin or end, in millimetres.
+/// How far past the wall a window ends, in millimetres.
 const LIFT: f64 = 1.0;
 /// Two normals are parallel below this sine.
 const SQUARE: f64 = 1e-9;
@@ -453,8 +453,8 @@ impl Document {
             // stands on fills a hole again.
             for (i, centre) in boss.points.iter().map(|p| site.place(*p)).enumerate() {
                 let Some(hole) = boss.hole else { break };
-                let mouth = circle(centre, hole.diameter / 2.0 + lean(site.draft, LIFT));
-                let span = (boss.height + LIFT, -(hole.depth + LIFT));
+                let mouth = circle(centre, hole.diameter / 2.0);
+                let span = (boss.height, -hole.depth);
                 let drill = work.taper(site, Spot::START, mouth, Vec::new(), span, &format!("b{i}.hole"))?;
                 work.name(&drill, i as u32, |role| match role {
                     FaceRole::Side { .. } => Some(PlasticPart::BossHole),

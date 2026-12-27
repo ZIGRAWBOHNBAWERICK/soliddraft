@@ -355,6 +355,13 @@ impl OpenParts {
             state.drawing.active = true;
             return false;
         }
+        // Nothing is left in a tab, so the window stands as it started: what was closed is
+        // not there for New or Open to keep.
+        state.editor = None;
+        state.sketch = None;
+        state.doc = crate::startup::new_document();
+        state.viewport = fresh_view(state);
+        self.blank = Some(state.doc.instance());
         true
     }
 }

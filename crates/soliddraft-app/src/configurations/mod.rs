@@ -111,7 +111,7 @@ pub fn apply(state: &mut AppState, action: ConfigureAction) {
         ConfigureAction::Pull(axis, mm) => {
             let step = handles::lengthened(&s.doc.assembly().explode, &chosen, axis, mm);
             match step {
-                Some((id, _, total)) if total == 0.0 => s.doc.delete_explode_step(id),
+                Some((id, _, 0.0)) => s.doc.delete_explode_step(id),
                 Some((id, direction, total)) => s.doc.edit_explode_step(id, Some(direction), Some(total)),
                 None => s.doc.add_explode_step(chosen, axis * mm.signum(), mm.abs()).map(drop),
             }

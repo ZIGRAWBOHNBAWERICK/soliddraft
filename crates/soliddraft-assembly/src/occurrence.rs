@@ -445,11 +445,11 @@ impl OccurrenceTable {
         row
     }
 
-    /// The number that tells the component at `i` from the others of its name. Its assembly
-    /// records the ones that must not move (`kept`, by the row holding it); the rest count
-    /// on from the highest recorded one, or from 1, in the order the assembly holds them.
-    /// Suppressed ones count, so hiding one away renumbers nothing. A pattern's copy has
-    /// its seed's. `name` is what a definition is called.
+    /// The number that tells the component at `i` from the others of its name: the one it
+    /// was given when made (`kept`, by the row holding it). In a sub-assembly file from
+    /// before components kept one, they count from 1 in the order the file holds them, as
+    /// that file numbers them on opening. A pattern's copy has its seed's. `name` is what
+    /// a definition is called.
     pub fn number<'a>(
         &self,
         i: OccurrenceIndex,

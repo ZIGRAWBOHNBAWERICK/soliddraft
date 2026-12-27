@@ -240,7 +240,7 @@ pub(crate) struct TruthImage {
     pub(crate) cuts: Option<Vec<crate::cuts::AssemblyCut>>,
     /// The bill's recorded item numbers, when the edit recorded more.
     item_numbers: Option<Vec<ItemNumber>>,
-    instance_numbers: Option<BTreeMap<ComponentId, u32>>,
+    numbers_used: Option<BTreeMap<DocumentId, u32>>,
     /// The whole truth, for an edit that can touch any of it: a part operation.
     pub(crate) whole: Option<Box<Assembly>>,
     pub(crate) next_id: u32,
@@ -644,6 +644,8 @@ impl AssemblyDocument {
         });
         let mut lookup = Lookup::new(&package, path, &doc.options);
         doc.restructure(&mut lookup)?;
+        // A file from before components kept their numbers gets them here, once.
+        doc.give_numbers();
         doc.start_loading(lookup);
         Ok(doc)
     }
@@ -1053,7 +1055,7 @@ impl AssemblyDocument {
             configured: None,
             cuts: None,
             item_numbers: None,
-            instance_numbers: None,
+            numbers_used: None,
             whole: None,
             next_id: self.assembly.next_id,
         }
@@ -1076,44 +1078,51 @@ impl AssemblyDocument {
         }
     }
 
-    /// The root's components, each with the file it places and its number among those of
-    /// its name.
-    pub(crate) fn numbering(&self) -> BTreeMap<ComponentId, (Option<DocumentId>, u32)> {
-        let scope = Scope::new(&self.assembly, &self.table, &self.store);
-        let numbered = |row: OccurrenceIndex| {
+    /// Gives each component of the root made since the last call its number, kept from
+    /// then on: the next one no copy of its part ever had, passing over a number another
+    /// component of its name holds. True when any was given. Numbers are outside the
+    /// revision, so an assembly numbered on opening has no unsaved change.
+    fn give_numbers(&mut self) -> bool {
+        let mut used = self.assembly.numbers_used.clone();
+        let mut taken: HashMap<&str, HashSet<u32>> = HashMap::new();
+        let mut unnumbered = Vec::new();
+        for row in self.table.children(OccurrenceIndex::ROOT).filter(|r| self.table.step(*r).member.is_none()) {
             let id = self.table.step(row).component;
-            let source = self.assembly.component(id)?.source;
-            Some((id, (self.assembly.source(source)?.document.id, scope.number(row))))
-        };
-        self.table
-            .children(OccurrenceIndex::ROOT)
-            .filter(|row| self.table.step(*row).member.is_none())
-            .filter_map(numbered)
-            .collect()
-    }
-
-    /// Records the numbers from before an edit, as part of its undo step, when the edit
-    /// would give another one to a component that still places the same file.
-    pub(crate) fn keep_instance_numbers(
-        &mut self,
-        was: &BTreeMap<ComponentId, (Option<DocumentId>, u32)>,
-        before: &mut TruthImage,
-    ) {
-        let now = self.numbering();
-        let stays = |id: &ComponentId| was.get(id).zip(now.get(id)).is_some_and(|(was, now)| was.0 == now.0);
-        let moved = was.iter().any(|(id, was)| stays(id) && now[id].1 != was.1);
-        let recorded = self.assembly.instance_numbers.clone();
-        // A component given another file is another part, numbered among those.
-        self.assembly.instance_numbers.retain(|id, _| now.contains_key(id) && (!was.contains_key(id) || stays(id)));
-        if moved {
-            let kept = was.iter().filter(|(id, _)| stays(id)).map(|(id, (_, number))| (*id, *number));
-            self.assembly.instance_numbers.extend(kept);
+            let Some(component) = self.assembly.component(id) else { continue };
+            let Some(source) = self.assembly.source(component.source) else { continue };
+            let Some(document) = source.document.id else { continue };
+            let name = self.store.get(self.table.definition(row)).label.as_str();
+            match component.number {
+                Some(number) => {
+                    taken.entry(name).or_default().insert(number);
+                    let highest = used.entry(document).or_default();
+                    *highest = number.max(*highest);
+                }
+                None => unnumbered.push((id, document, name)),
+            }
         }
-        if self.assembly.instance_numbers != recorded {
-            before.instance_numbers = Some(recorded);
-            self.assembly.format = self.assembly.written_format().into();
+        unnumbered.sort_unstable();
+        let mut given = Vec::with_capacity(unnumbered.len());
+        for (id, document, name) in unnumbered {
+            let highest = used.entry(document).or_default();
+            let taken = taken.entry(name).or_default();
+            *highest += 1;
+            while !taken.insert(*highest) {
+                *highest += 1;
+            }
+            given.push((id, *highest));
+        }
+        let changed = !given.is_empty() || used != self.assembly.numbers_used;
+        for (id, number) in given {
+            if let Some(component) = self.assembly.component_mut(id) {
+                component.number = Some(number);
+            }
+        }
+        if changed {
+            self.assembly.numbers_used = used;
             self.table.forget_numbers();
         }
+        changed
     }
 
     /// Takes the truth now as the undo step `label`, once what follows from it is worked out:
@@ -1124,6 +1133,10 @@ impl AssemblyDocument {
     pub(crate) fn record(&mut self, label: &str, mut edited: Edited) -> Result<bool, MateRefusal> {
         self.solver_status = None;
         let settled = self.settle(&mut edited);
+        let used = self.assembly.numbers_used.clone();
+        if self.give_numbers() {
+            edited.before.numbers_used = Some(used);
+        }
         let Edited { before, rows: rows_before, removed, files } = edited;
         let after = self.reimage(&before);
         let rows_after = rows_before.iter().filter_map(|r| Some(self.row_state(self.table.find(&r.path)?))).collect();
@@ -1279,7 +1292,7 @@ impl AssemblyDocument {
             configured: like.configured.as_ref().map(|_| Configured::of(&self.assembly)),
             cuts: like.cuts.as_ref().map(|_| self.assembly.cuts.clone()),
             item_numbers: like.item_numbers.as_ref().map(|_| self.assembly.item_numbers.clone()),
-            instance_numbers: like.instance_numbers.as_ref().map(|_| self.assembly.instance_numbers.clone()),
+            numbers_used: like.numbers_used.as_ref().map(|_| self.assembly.numbers_used.clone()),
             whole: like.whole.as_ref().map(|_| Box::new(self.assembly.clone())),
             next_id: self.assembly.next_id,
         }
@@ -1913,7 +1926,6 @@ impl AssemblyDocument {
             return Err(EditError::Invalid(format!("delete its mates first: {}", held.join(", "))));
         }
         let numbered = self.item_numbering();
-        let instances = self.numbering();
         let mut before = self.image(components, &[]);
         let follows_gone = |p: &Pattern| p.rule.follows().is_some_and(|c| gone.contains(&c));
         let dropped: HashSet<PatternId> =
@@ -1989,7 +2001,6 @@ impl AssemblyDocument {
         let removed = self.table.remove_all(&rows);
         self.changes.flags.extend(removed.iter().copied());
         self.keep_item_numbers(&numbered, &mut before);
-        self.keep_instance_numbers(&instances, &mut before);
         if !dropped.is_empty() {
             self.reflatten();
         }
@@ -2101,9 +2112,8 @@ impl AssemblyDocument {
         if let Some(configured) = &image.configured {
             configured.restore(&mut self.assembly);
         }
-        if let Some(numbers) = &image.instance_numbers {
-            self.assembly.instance_numbers.clone_from(numbers);
-            self.table.forget_numbers();
+        if let Some(used) = &image.numbers_used {
+            self.assembly.numbers_used.clone_from(used);
         }
         for (id, c) in &image.components {
             self.assembly.components.retain(|x| x.id != *id);
@@ -2724,9 +2734,8 @@ impl AssemblyDocument {
         &mut self,
         label: &str,
         candidate: AssemblyDocument,
-        mut edited: Edited,
+        edited: Edited,
     ) -> Result<bool, MateRefusal> {
-        let instances = self.numbering();
         self.assembly = candidate.assembly;
         self.store = candidate.store;
         self.table = candidate.table;
@@ -2748,7 +2757,6 @@ impl AssemblyDocument {
         self.bvh_moved.clear();
         self.generation += 1;
         self.changes = Changes { structure: true, ..Changes::default() };
-        self.keep_instance_numbers(&instances, &mut edited.before);
         self.record(label, edited)
     }
 

@@ -769,6 +769,7 @@ impl AssemblyDocument {
                 suppressed: flags.has(Flags::SUPPRESSED_SELF),
                 rigid: flags.has(Flags::ASSEMBLY) && !flexible,
                 fixed: was.is_some_and(|c| c.fixed),
+                number: was.and_then(|c| c.number),
             });
         }
         // Sources took ids from the start; move them past every component's.

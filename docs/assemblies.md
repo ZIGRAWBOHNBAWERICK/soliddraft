@@ -144,10 +144,10 @@ level of detail.
   `soliddraft-assembly/11`, which earlier versions do not open; it also holds anything
   `/10` holds. A [Mate Controller](mates.md#mate-controller) alone stays in
   `mate_controller` and asks for no newer number.
-- **Instance numbers** ([Names](documents.md#names)), in `instance_numbers`, only after an
-  edit that would have renumbered a component. Outside the geometry hash. A file that holds
-  them is written as `soliddraft-assembly/12`, which earlier versions do not open; it also
-  holds anything `/11` holds.
+- **Instance numbers** ([Names](documents.md#names)): the number each component keeps and
+  the highest each part has had, in the optional entry `numbers.json`. Outside every hash,
+  so numbering an older assembly changes no revision; earlier versions open the file and
+  leave the entry behind.
 - **Reserved.** `display_states` is kept exactly as read until its format is defined.
 
 ## Fix and float

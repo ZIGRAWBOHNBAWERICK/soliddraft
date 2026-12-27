@@ -50,11 +50,13 @@ desktop and in the browser.
   and Go, an autosave. An assembly's and a drawing's writers do the same.
 - A component's name, and a standard part's size in it, come from the revision the
   assembly pins, never from a later one in the file.
-- An instance in an assembly is called by its document's name and its number among the
-  components of that name, "bolt<2>". A delete or a Replace moves no other number: where one
-  would move, the assembly records them (`instance_numbers`, written as
-  `soliddraft-assembly/12`). A name stored on an instance stays until the user changes it,
-  through a Replace too.
+- An instance in an assembly is called by its document's name and its number, "bolt<2>".
+  A copy keeps its number for life: it takes the next one no copy of its part ever had there,
+  and deleting, reordering or replacing another renumbers nothing. A replaced component is
+  a copy of the new part and takes that part's next number. The numbers are kept in the
+  assembly's `numbers.json`, outside its revision; an older assembly gets them when it is
+  opened. A name stored on an instance stays until the user changes it, through a Replace
+  too.
 - Mates, explode steps, motion, in-context references, simulator values and drawing
   balloons hold ids and occurrence paths, never names. An in-context reference is out of
   date only when its geometry is: a name that changed rewrites nothing.

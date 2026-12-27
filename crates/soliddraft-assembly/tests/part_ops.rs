@@ -1189,17 +1189,29 @@ fn names_follow_the_files_and_copies_count_for_each_part() {
     )
     .unwrap();
 
-    // A delete moves no number, undo takes that record back, and the file holds it.
+    // A copy keeps its number for life: a delete moves none, the file holds them, and no
+    // later copy takes one that was used.
     doc.delete(&[a]).unwrap();
     assert_eq!(labels(&doc), ["block<1>", "pin<2>", "pin<3>"]);
     doc.save(None).unwrap();
     assert_eq!(labels(&AssemblyDocument::open(&root, options()).unwrap()), ["block<1>", "pin<2>", "pin<3>"]);
     let d = doc.insert(reference(&root, &pin), at(60.0, 0.0, 30.0)).unwrap();
-    assert_eq!(labels(&doc), ["block<1>", "pin<2>", "pin<3>", "pin<4>"]);
     doc.delete(&[d]).unwrap();
-    assert!(doc.undo() && doc.undo() && doc.undo());
+    doc.insert(reference(&root, &pin), at(60.0, 0.0, 30.0)).unwrap();
+    assert_eq!(labels(&doc), ["block<1>", "pin<2>", "pin<3>", "pin<5>"]);
+    assert!(doc.undo() && doc.undo() && doc.undo() && doc.undo());
     assert_eq!(labels(&doc), ["block<1>", "pin<1>", "pin<2>", "pin<3>"]);
-    assert!(doc.assembly().instance_numbers.is_empty());
+
+    // A file from before components kept numbers gets them on opening, unchanged otherwise.
+    let mut bare = doc.assembly().clone();
+    bare.numbers_used.clear();
+    bare.components.iter_mut().for_each(|c| c.number = None);
+    let old = dir.join("old.dwasm");
+    bare.save(&old, doc.id(), None, &[]).unwrap();
+    let opened = AssemblyDocument::open(&old, options()).unwrap();
+    assert!(!opened.is_dirty() && opened.assembly().components.iter().all(|c| c.number.is_some()));
+    assert_eq!(opened.revision(), bare.semantic_hash());
+    assert_eq!(labels(&opened), ["block<1>", "pin<1>", "pin<2>", "pin<3>"]);
 
     // A stored name stays, whatever it looks like; the others take the new part's.
     doc.rename(b, Some("Left pin".into())).unwrap();

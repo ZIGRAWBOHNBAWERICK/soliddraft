@@ -28,7 +28,7 @@ use std::io::Cursor;
 use std::path::Path;
 use std::sync::Arc;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use soliddraft_document::hash::without_format;
 use soliddraft_document::manifest::{self, Entry, Manifest, Package, Section};
@@ -56,6 +56,8 @@ pub const ASSEMBLY: &str = "assembly.json";
 pub const REFS: &str = "cache/refs/";
 /// The scene import record ([`Assembly::import`]).
 pub const IMPORT: &str = "import.json";
+/// The entry holding the numbers components keep, outside the truth.
+pub const NUMBERS: &str = "numbers.json";
 /// The file name extension assemblies are saved under.
 pub const EXTENSION: &str = soliddraft_document::kind::ASSEMBLY_EXTENSION;
 
@@ -145,6 +147,9 @@ impl RefCopy {
         if let Some(b) = &truth.bulk {
             entries.push((PLACEMENTS.to_owned(), b.clone()));
         }
+        if let Some(n) = &truth.numbers {
+            entries.push((NUMBERS.to_owned(), n.clone()));
+        }
         RefCopy { document, revision, entries }
     }
 }
@@ -156,6 +161,18 @@ pub struct TruthEntries {
     pub json: Arc<[u8]>,
     /// `placements.bin`, for an assembly that has one.
     pub bulk: Option<Arc<[u8]>>,
+    /// `numbers.json`, the numbers its components keep, for one that has any.
+    pub numbers: Option<Arc<[u8]>>,
+}
+
+/// `numbers.json`: the number each component keeps among the copies of its part, and the
+/// highest each part has had.
+#[derive(Default, Serialize, Deserialize)]
+struct Numbers {
+    #[serde(default)]
+    used: BTreeMap<DocumentId, u32>,
+    #[serde(default)]
+    components: BTreeMap<crate::path::ComponentId, u32>,
 }
 
 impl Assembly {
@@ -168,6 +185,27 @@ impl Assembly {
                 .into_bytes()
                 .into(),
             bulk: bulk.map(Into::into),
+            numbers: self.numbers().map(Into::into),
+        }
+    }
+
+    /// The bytes of `numbers.json`, when any component keeps a number.
+    fn numbers(&self) -> Option<Vec<u8>> {
+        let components: BTreeMap<_, _> = self.components.iter().filter_map(|c| Some((c.id, c.number?))).collect();
+        if components.is_empty() && self.numbers_used.is_empty() {
+            return None;
+        }
+        let numbers = Numbers { used: self.numbers_used.clone(), components };
+        Some((serde_json::to_string_pretty(&numbers).expect("numbers always serialise") + "\n").into_bytes())
+    }
+
+    /// Gives the components the numbers `numbers.json` keeps. Numbers this version cannot
+    /// read are left out, and the components are numbered again.
+    pub(crate) fn read_numbers(&mut self, json: &[u8]) {
+        let Ok(numbers) = serde_json::from_slice::<Numbers>(json) else { return };
+        self.numbers_used = numbers.used;
+        for component in &mut self.components {
+            component.number = numbers.components.get(&component.id).copied();
         }
     }
 
@@ -195,7 +233,6 @@ impl Assembly {
             mate_controller: self.timeline.controller_only(),
             timeline: Some(&self.timeline).filter(|t| !t.is_empty() && t.controller_only().is_none()),
             item_numbers: &self.item_numbers,
-            instance_numbers: &self.instance_numbers,
             unresolved_mates: &self.unresolved_mates,
             opposite_of: self.opposite_of.as_ref(),
             collision: &self.collision,
@@ -296,6 +333,9 @@ impl Assembly {
         if self.import.is_some() {
             m.sections.push(Section::optional(IMPORT));
         }
+        if self.numbers().is_some() {
+            m.sections.push(Section::optional(NUMBERS));
+        }
         if has_copies {
             m.sections.push(Section::optional(REFS));
         }
@@ -344,6 +384,9 @@ impl Assembly {
         }
         if let Some(import) = &a.import {
             entries.push(Entry::new(IMPORT, import.as_bytes()));
+        }
+        if let Some(numbers) = &truth.numbers {
+            entries.push(Entry::new(NUMBERS, &**numbers));
         }
         // Copies in folder order, each copy's entries in name order, once each.
         let mut sorted: BTreeMap<String, &Arc<[u8]>> = BTreeMap::new();
@@ -485,8 +528,6 @@ struct TruthOut<'a> {
     timeline: Option<&'a crate::timeline::Timeline>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     item_numbers: &'a [crate::bom::ItemNumber],
-    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    instance_numbers: &'a std::collections::BTreeMap<crate::path::ComponentId, u32>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     unresolved_mates: &'a [crate::mates::MateId],
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -553,6 +594,9 @@ impl AssemblyPackage {
         }
         // Optional: an import record this version cannot read is dropped.
         assembly.import = package.read_text(IMPORT).ok().flatten();
+        if let Ok(Some(json)) = package.read(NUMBERS) {
+            assembly.read_numbers(&json);
+        }
         Ok(AssemblyPackage { manifest, assembly: Arc::new(assembly), package })
     }
 
@@ -650,7 +694,8 @@ impl CopyReader {
         if hash_truth(without_format(&truth), bulk.as_deref()) != *revision {
             return Ok(None);
         }
-        Ok(Some(TruthEntries { json: json.into(), bulk: bulk.map(Into::into) }))
+        let numbers = self.package.read(&format!("{folder}{NUMBERS}"))?.map(Into::into);
+        Ok(Some(TruthEntries { json: json.into(), bulk: bulk.map(Into::into), numbers }))
     }
 
     /// The raw bytes of one entry of the copy of `id` at `revision`.

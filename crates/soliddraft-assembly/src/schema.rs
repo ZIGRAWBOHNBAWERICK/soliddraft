@@ -84,11 +84,8 @@ pub const SIMULATION_FORMAT: &str = "soliddraft-assembly/10";
 /// Assembly truth with a timeline, which earlier versions do not know. It holds anything the
 /// versions before it hold. A Mate Controller alone needs no more than it did before.
 pub const TIMELINE_FORMAT: &str = "soliddraft-assembly/11";
-/// Assembly truth with recorded instance numbers, which earlier versions do not know. It
-/// holds anything the versions before it hold.
-pub const INSTANCE_NUMBERS_FORMAT: &str = "soliddraft-assembly/12";
 /// The newest assembly major version this reader accepts.
-pub const NEWEST_FORMAT: u32 = 12;
+pub const NEWEST_FORMAT: u32 = 11;
 /// The number below it kept for what this version does not have: references between its
 /// parts in the assembly's own truth. It does not read it.
 pub const RESERVED_FORMAT: u32 = 9;
@@ -182,10 +179,10 @@ pub struct Assembly {
     /// renumbered a row ([`crate::bom`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub item_numbers: Vec<ItemNumber>,
-    /// The numbers components keep among those of their name, recorded when an edit would
-    /// have given one of them another ([`crate::occurrence::OccurrenceTable::number`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub instance_numbers: BTreeMap<ComponentId, u32>,
+    /// The highest number a copy of each part has had here, so no later one takes it
+    /// again. Kept beside the truth, as each component's number is.
+    #[serde(skip)]
+    pub numbers_used: BTreeMap<DocumentId, u32>,
     /// Mates that name a face or edge a replaced part does not have. They are kept and
     /// listed, and left out of every solve until the user fixes or deletes them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -341,13 +338,27 @@ pub struct Component {
     /// pattern's copies are as their seed. Off in every file written before files said so.
     #[serde(default, skip_serializing_if = "is_false")]
     pub fixed: bool,
+    /// The number that tells this copy from the others of its part, given when it is made
+    /// and kept for life. Written beside the truth, in `numbers.json`, outside every hash.
+    #[serde(skip)]
+    pub number: Option<u32>,
 }
 
 impl Component {
     /// A visible, unsuppressed, unnamed component of a part. A sub-assembly's is made
     /// `rigid` too ([`Assembly::add_component`] sees to it).
     pub fn new(id: ComponentId, source: SourceId, placement: Placement) -> Component {
-        Component { id, name: None, source, placement, hidden: false, suppressed: false, rigid: false, fixed: false }
+        Component {
+            id,
+            name: None,
+            source,
+            placement,
+            hidden: false,
+            suppressed: false,
+            rigid: false,
+            fixed: false,
+            number: None,
+        }
     }
 }
 
@@ -732,7 +743,7 @@ impl Assembly {
             explode: Vec::new(),
             display_states: Vec::new(),
             item_numbers: Vec::new(),
-            instance_numbers: BTreeMap::new(),
+            numbers_used: BTreeMap::new(),
             unresolved_mates: Vec::new(),
             opposite_of: None,
             collision: Vec::new(),
@@ -756,9 +767,7 @@ impl Assembly {
     }
 
     pub(crate) fn written_format(&self) -> &'static str {
-        if !self.instance_numbers.is_empty() {
-            INSTANCE_NUMBERS_FORMAT
-        } else if !self.timeline.is_empty() && self.timeline.controller_only().is_none() {
+        if !self.timeline.is_empty() && self.timeline.controller_only().is_none() {
             TIMELINE_FORMAT
         } else if !self.simulation.is_empty() {
             SIMULATION_FORMAT
@@ -887,8 +896,6 @@ impl Assembly {
     pub fn normalize(&mut self) {
         self.sources.sort_by_key(|s| s.id);
         self.components.sort_by_key(|c| c.id);
-        let components = &self.components;
-        self.instance_numbers.retain(|id, _| components.binary_search_by_key(id, |c| c.id).is_ok());
         self.patterns.sort_by_key(|p| p.id);
         self.overrides.sort_by(|a, b| a.path.cmp(&b.path));
         self.collision.sort_by(|a, b| a.path.cmp(&b.path));

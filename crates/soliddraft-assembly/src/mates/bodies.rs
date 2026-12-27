@@ -367,7 +367,7 @@ impl<'a> Scope<'a> {
             OccurrenceIndex::ROOT => Some(self.truth),
             _ => self.store.get(self.table.definition(parent)).assembly.as_deref(),
         };
-        let kept = |parent, component: ComponentId| holder(parent)?.instance_numbers.get(&component).copied();
+        let kept = |parent, component: ComponentId| holder(parent)?.component(component)?.number;
         self.table.number(i, |d| &self.store.get(d).label, kept)
     }
 

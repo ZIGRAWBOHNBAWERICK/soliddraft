@@ -249,7 +249,10 @@ impl Lookup {
         }
         for p in &self.packages {
             if let Some(t) = p.reader().assembly_truth(id, &r.pinned).map_err(|e| e.to_string())? {
-                let a = Assembly::from_truth(&t.json, t.bulk.as_deref()).map_err(|e| e.to_string())?;
+                let mut a = Assembly::from_truth(&t.json, t.bulk.as_deref()).map_err(|e| e.to_string())?;
+                if let Some(numbers) = &t.numbers {
+                    a.read_numbers(numbers);
+                }
                 return Ok(Fetched { assembly: Arc::new(a), stale: None, package: None });
             }
         }

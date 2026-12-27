@@ -39,9 +39,6 @@ fn pick(app: &mut App, at: P2, add: bool) {
 }
 fn open(app: &mut App) {
     let window = ribbon::window(app);
-    if !ribbon::painted(app).iter().any(|p| p.text == "Relations") {
-        ribbon::click_button(app, "Constrain group", window);
-    }
     ribbon::click_button(app, "Relations", window);
     app.run_steps(4);
     assert!(session(app).relations_open);

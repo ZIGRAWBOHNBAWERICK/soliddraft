@@ -258,6 +258,16 @@ pub fn open_more_menu(app: &mut App, label: &str) -> bool {
     false
 }
 
+/// Closes an open menu and leaves the tool in hand. An open More menu covers part of the view, so
+/// a click meant for the view would land on it.
+pub fn close_menu(app: &mut App) {
+    if egui::Popup::is_any_open(&app.ctx) {
+        app.key_press(Key::Escape);
+        app.run_steps(8);
+    }
+    assert!(!egui::Popup::is_any_open(&app.ctx), "the menu closed");
+}
+
 /// The bounds of the one button of that name in a region.
 pub fn button_rect(app: &App, label: &str, within: Rect) -> Rect {
     let found: Vec<Rect> = app

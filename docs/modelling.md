@@ -87,7 +87,8 @@ An extrusion or cut has these choices besides its end and depth:
   moved the depth along that direction. This works on the round face of a rod made from
   one circle, on a revolved dome or cone, and on spline faces. On the wall of a spline
   extrusion a profile of straight lines can also join the part or cut it along that
-  face; on other spline faces, and with a round profile, use Merge result off. Flip turns
+  face; on other spline faces use Merge result off. A profile with a circle or an arc cannot
+  start on a spline face and is refused with the reason. Flip turns
   the direction, so the crossing may change. Blind, Through all and Direction 2 work from
   a curved face. A face or vertex of another body works as a start when Merge result is
   off.

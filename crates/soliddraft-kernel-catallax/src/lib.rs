@@ -156,6 +156,14 @@ impl Stored {
             "steps":self.steps.values().collect::<Vec<_>>(), "result":self.result})
     }
 
+    /// Whether a profile has an arc, a circle or an ellipse in its outline.
+    fn round_outline(&self) -> bool {
+        let round = |segment: &Value| !matches!(segment["type"].as_str(), Some("line" | "bezier"));
+        let loops = self.steps.values().filter(|step| step["id"] == self.result).map(|step| &step["loops"]);
+        let outlines = loops.flat_map(|loops| loops["holes"].as_array().into_iter().flatten().chain([&loops["outer"]]));
+        outlines.filter_map(Value::as_array).flatten().any(round)
+    }
+
     /// Whether Catallax's sweep evaluator builds this body's whole recipe at once: a
     /// helix, a guide, a twist or a loft with rails is in it. Joins and cuts with such a
     /// body then go into that one recipe, as Catallax's thread and spring part does.
@@ -577,6 +585,19 @@ impl State {
             return Err(approximate::feature_after());
         }
         self.solid(body)
+    }
+
+    /// Checks that a pattern or a mirror can copy a body: see [`body_relation::movable`].
+    fn copyable(&self, body: BodyId) -> KernelResult<()> {
+        let solid = self.feature_solid(body)?;
+        let built = solid.app.checkpoint.built();
+        if body_relation::movable(&built.model, built.result) {
+            return Ok(());
+        }
+        Err(KernelError::cannot(
+            "A body whose round wall ends on a spline face cannot be copied",
+            "draw every copy in the sketch",
+        ))
     }
 
     fn edge_edit_refs(&self, body: BodyId, edges: &[EdgeId]) -> KernelResult<Vec<catallax_recipe::EdgeRef>> {
@@ -2952,6 +2973,15 @@ impl Kernel for CatallaxKernel {
                 return Err(KernelError::InvalidInput("extrude_from needs a profile".into()));
             }
             let solid = state.feature_solid(target)?;
+            // The far cap is a moved copy of the start, edges and all: see `body_relation::movable`.
+            let model = &solid.app.checkpoint.built().model;
+            let surface = model.geom().surface(model.face(solid.cat_face(start, target)?).surface);
+            if convert::surface_kind(surface) == SurfaceKind::Spline && state.get(profile)?.round_outline() {
+                return Err(KernelError::cannot(
+                    "A round outline cannot start on a spline face",
+                    "draw it with straight lines or start it from a plane",
+                ));
+            }
             let (target_step, profile_step) = (state.step(target)?, state.step(profile)?);
             let exact = direction.map(|d| native::vector(d, "sweep direction")).transpose()?;
             let native = catallax_recipe::Operation::ExtrudeFrom {
@@ -3125,7 +3155,7 @@ impl Kernel for CatallaxKernel {
     fn pattern(&self, tag: &OpTag, body: BodyId, layout: &PatternLayout) -> KernelResult<OpResult> {
         self.observe("pattern", || {
             let state = self.state()?;
-            state.feature_solid(body)?;
+            state.copyable(body)?;
             let native = catallax_recipe::Operation::Pattern {
                 body: state.step(body)?,
                 layout: native::pattern_layout(layout)?,
@@ -3137,7 +3167,7 @@ impl Kernel for CatallaxKernel {
     fn mirror(&self, tag: &OpTag, body: BodyId, params: &Mirror) -> KernelResult<OpResult> {
         self.observe("mirror", || {
             let state = self.state()?;
-            state.feature_solid(body)?;
+            state.copyable(body)?;
             let native = catallax_recipe::Operation::Mirror {
                 body: state.step(body)?,
                 plane: native::plane(params.plane_origin, params.plane_normal, "mirror plane")?,

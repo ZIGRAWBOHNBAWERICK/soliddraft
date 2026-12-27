@@ -3,7 +3,7 @@
 use catallax_app::queries;
 use catallax_measure::{Accuracy, Enclosure, distance::PreparedFace};
 use catallax_numbers::{Answer, MarkLog, Outcome, Rational, Real, Refusal, StrictSign};
-use catallax_shapes::{Isometry, Pose, RVector3, Rotation, distance::Options};
+use catallax_shapes::{Curve, Isometry, Pose, RVector3, Rotation, distance::Options};
 use catallax_topology::{BodyId as NativeBodyId, Model, transformed_body};
 use serde_json::json;
 use soliddraft_kernel_api::*;
@@ -14,6 +14,16 @@ fn calculation_limit(code: &str) -> bool {
     code.contains("budget") || code.contains("work-limit") || code.contains("deadline")
 }
 
+/// The code of a pair one of whose bodies cannot be put where it stands: see [`movable`].
+const UNMOVABLE: &str = "body-relation.unmovable";
+
+/// Whether Catallax can move a body, or copy it. Its isometry has no answer for the curve where a round
+/// wall meets a spline face, and stops the whole program there where it should refuse.
+pub(super) fn movable(model: &Model, body: NativeBodyId) -> bool {
+    let fixed = |curve: &Curve| matches!(curve, Curve::PatchSection(_) | Curve::PatchPair(_));
+    model.edges_of_body(body).into_iter().all(|edge| !fixed(model.geom().curve(model.edge(edge).curve)))
+}
+
 fn refused(query: &str, code: &str) -> BodyQueryRefusal {
     let reason = if calculation_limit(code) {
         "The check reached its calculation limit."
@@ -21,6 +31,8 @@ fn refused(query: &str, code: &str) -> BodyQueryRefusal {
         "A lattice or gyroid part's material lies on its beams or sheet, not in the whole region its solid outlines."
     } else if code == "app.relation-construction-bound" {
         "The parts are too close to decide given the shape's fitting tolerance."
+    } else if code == UNMOVABLE {
+        "A round wall of one part ends on a spline face, which the check does not cover."
     } else if code == "body-relation.marked" {
         "The check returned an approximation or an unresolved accuracy bound."
     } else if code.contains("distance") || code.contains("surface") || code.contains("curve") {
@@ -87,6 +99,12 @@ pub(super) fn placed_bodies(
 ) -> KernelResult<(Model, [NativeBodyId; 2])> {
     let Operands { mut model, bodies, .. } = operands(k, a.body, b.body)?;
     let motions = [isometry(a.rotation, a.translation)?, isometry(b.rotation, b.translation)?];
+    if !bodies.iter().all(|body| movable(&model, *body)) {
+        return Err(KernelError::cannot(
+            "A part whose round wall ends on a spline face cannot be measured exactly where it stands",
+            "measure it in its own window",
+        ));
+    }
     let bodies = std::array::from_fn(|i| transformed_body(&mut model, bodies[i], &motions[i], Clone::clone));
     Ok((model, bodies))
 }
@@ -303,17 +321,19 @@ pub(super) fn relation(
         return Err(KernelError::InvalidInput("A clearance must be a finite length of zero or more".into()));
     }
     let Operands { mut model, bodies, bounds } = operands(k, a.body, b.body)?;
+    let unsettled = |code| BodyRelation {
+        overlap: Err(refused("Overlap volume", code)),
+        contact: Err(refused("Contact faces", code)),
+        gap: clearance.map(|_| Err(refused("Minimum distance", code))),
+        by_tolerance: false,
+    };
     let bounds = match bounds {
         Ok(bounds) => bounds,
-        Err(refusal) => {
-            return Ok(BodyRelation {
-                overlap: Err(refused("Overlap volume", refusal.code)),
-                contact: Err(refused("Contact faces", refusal.code)),
-                gap: clearance.map(|_| Err(refused("Minimum distance", refusal.code))),
-                by_tolerance: false,
-            });
-        }
+        Err(refusal) => return Ok(unsettled(refusal.code)),
     };
+    if !bodies.iter().all(|body| movable(&model, *body)) {
+        return Ok(unsettled(UNMOVABLE));
+    }
     let sources = [a.body, b.body];
     let motions = [a, b].map(|placed| isometry(placed.rotation, placed.translation));
     let [first, second] = motions;

@@ -46,7 +46,9 @@ await page.wait(500);
 await click(CHECK);
 let shown = null;
 const measured = said => said && said.solid !== null && said.solid !== undefined;
-for (let i = 0; i < 600 && !measured(shown); i++) {
+// The build that is checked is not optimized: measuring takes it a minute or two.
+const deadline = Date.now() + 300000;
+while (Date.now() < deadline && !measured(shown)) {
   const stopped = await page.eval(() => {
     const status = document.getElementById('status');
     return status.classList.contains('hidden') ? null : status.textContent;

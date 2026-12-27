@@ -94,7 +94,8 @@ pub(crate) fn view_settings(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) 
     egui::Panel::bottom(ui.id().with("view settings"))
         .resizable(false)
         .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 6)))
-        .show(ui, |ui| egui::ScrollArea::vertical().max_height(most).show(ui, add));
+        // A scroll area would otherwise take the height the panel had last and never grow.
+        .show(ui, |ui| egui::ScrollArea::vertical().min_scrolled_height(most).max_height(most).show(ui, add));
 }
 
 /// The feature tree body without the standalone header (used inside the D1 Browser pane).

@@ -96,7 +96,7 @@ fn at_angle(from: DatumLineSegment, line: DatumLineSegment, turn: f64) -> Constr
 }
 
 /// Where a point starts. Ids count up from nought, so each is also the place of its first value.
-fn at(vars: &Vars, p: DatumPoint) -> P2 {
+pub(super) fn at(vars: &Vars, p: DatumPoint) -> P2 {
     P2::new(vars.guesses[p.id_x() as usize].1, vars.guesses[p.id_y() as usize].1)
 }
 

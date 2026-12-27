@@ -226,6 +226,21 @@ fn a_drag_never_makes_a_relation_worse() {
     }
 }
 
+/// Joined points and arc ends a last digit apart, as a solve can leave them, stay as they are: a
+/// part made again from a sketch that has not changed is the same part.
+#[test]
+fn a_solved_sketch_keeps_its_digits() {
+    let mut s = Sketch::new();
+    let l = line(&mut s, P2::new(-30.0, 2.0), P2::new(-2.0, -5e-15));
+    let end = P2::new(2.0 + 9e-16, 0.0);
+    let arc = s.add(EntityKind::Arc { center: P2::ZERO, start: P2::new(-2.0, 3e-15), end }, false);
+    s.constrain(ConstraintKind::Coincident { a: PointRef::new(l, 1), b: PointRef::new(arc, 1) });
+    let drawn = s.clone();
+    solve(&mut s, None, true);
+    assert_eq!(s.status, SolveStatus::UnderDefined);
+    assert_eq!(s.entities, drawn.entities);
+}
+
 /// A slot far from the origin, where a coordinate has few digits left for a small sketch.
 #[test]
 fn a_slot_solves_far_from_the_origin() {

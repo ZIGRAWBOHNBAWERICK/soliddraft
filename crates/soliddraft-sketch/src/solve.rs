@@ -285,7 +285,10 @@ fn groups(sketch: &Sketch) -> Vec<Group> {
 
 /// What solving one group came to.
 struct Solved {
-    points: Vec<(PointRef, P2)>,
+    /// Where each point is now, and whether that is where the solver started it.
+    points: Vec<(PointRef, P2, bool)>,
+    /// How far out the solver leaves its equations.
+    tolerance: f64,
     radii: Vec<(EntityId, f64)>,
     /// The entities that are still free, when that was asked.
     free: Vec<EntityId>,
@@ -689,9 +692,10 @@ fn solve_group(
     // dimensioned corners within 1e-9. Some metres from the origin the coordinates themselves
     // are no finer than that, and it would go on until its steps ran out.
     let furthest = vars.guesses.iter().map(|(_, value)| value.abs()).fold(0.0, f64::max);
+    let tolerance = 1e-11_f64.max(furthest * f64::EPSILON * 16.0);
     let config = Config::default()
         .with_max_iterations(60)
-        .with_convergence_tolerance(1e-11_f64.max(furthest * f64::EPSILON * 16.0))
+        .with_convergence_tolerance(tolerance)
         .with_step_tolerance(1e-12_f64.max(furthest * f64::EPSILON));
     let guesses = vars.guesses.clone();
     let outcome = if attachments.is_empty() {
@@ -726,12 +730,13 @@ fn solve_group(
     }
     // What is joined to something held is where that is, to the last digit.
     let place = |(r, p): (&PointRef, &DatumPoint)| {
+        let [start, end] = [direction::at(&vars, *p), P2::new(values[p.id_x() as usize], values[p.id_y() as usize])];
         let held = vars.joints.of(*r).and_then(|joint| vars.joints.held(joint));
-        (*r, held.unwrap_or(P2::new(values[p.id_x() as usize], values[p.id_y() as usize])))
+        (*r, held.unwrap_or(end), held.is_some() || start == end)
     };
     let points = vars.points.iter().map(place).collect();
     let radii = vars.radii.iter().map(|(e, d)| (*e, values[d.id as usize].abs())).collect();
-    Ok(Solved { points, radii, free })
+    Ok(Solved { points, tolerance, radii, free })
 }
 
 /// Values with the ids they have, which count up from nought.
@@ -742,11 +747,18 @@ fn numbered(values: &[f64]) -> Vec<(ezpz::Id, f64)> {
 fn write_back(sketch: &mut Sketch, solved: Vec<Solved>, held: &HashSet<EntityId>, analyse: bool) {
     let places: HashMap<EntityId, usize> = sketch.entities.iter().enumerate().map(|(i, e)| (e.id, i)).collect();
     let place = |id: &EntityId| if held.contains(id) { None } else { places.get(id).copied() };
+    let mut moved = HashSet::new();
     for part in &solved {
-        for (r, at) in &part.points {
-            if let Some(place) = place(&r.entity) {
-                sketch.entities[place].set_point(r.index, *at);
+        for (r, at, stayed) in &part.points {
+            let Some(place) = place(&r.entity) else { continue };
+            let e = &mut sketch.entities[place];
+            // Points joined to within what the solver asks for keep the digits they have. A sketch
+            // that needs no solving is then the same afterwards, and so is the part made from it.
+            if *stayed && e.point(r.index).is_some_and(|drawn| drawn.dist(*at) <= part.tolerance) {
+                continue;
             }
+            e.set_point(r.index, *at);
+            moved.insert(place);
         }
         for (id, at) in &part.radii {
             if let Some(place) = place(id)
@@ -759,7 +771,7 @@ fn write_back(sketch: &mut Sketch, solved: Vec<Solved>, held: &HashSet<EntityId>
     // Keep arc ends exactly on their circle whatever the residual was. Ends already the
     // same distance from the centre stay as they are: rescaling a unit direction would
     // move an exact end such as (-6, -8) to -6.000000000000001.
-    for e in &mut sketch.entities {
+    for (_, e) in sketch.entities.iter_mut().enumerate().filter(|(place, _)| moved.contains(place)) {
         if let EntityKind::Arc { center, start, end } = &mut e.kind {
             let (to_start, to_end) = (center.dist(*start), center.dist(*end));
             let r = (to_start + to_end) / 2.0;
@@ -770,7 +782,7 @@ fn write_back(sketch: &mut Sketch, solved: Vec<Solved>, held: &HashSet<EntityId>
         }
     }
 
-    for e in &mut sketch.entities {
+    for (_, e) in sketch.entities.iter_mut().enumerate().filter(|(place, _)| moved.contains(place)) {
         if let Some(geometry) = crate::ellipse::Ellipse::of(&e.kind) {
             let perpendicular = geometry.axis().perp().normalized();
             let length =

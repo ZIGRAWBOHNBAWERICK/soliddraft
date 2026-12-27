@@ -862,16 +862,7 @@ impl Document {
         recipe.values.keep_file_rule(recipe.configurations.holds_formulas());
         let mut resolved =
             recipe.configurations.validate(&mut recipe.values, &recipe.features).map_err(FileError::Invalid)?;
-        // The file says where its sketches came to rest, and that is what is used. Solving one
-        // again need not end on the same digits in another version of the program, nor in the
-        // same place where the sketch is free to move.
-        for (feature, saved) in resolved.iter_mut().zip(&recipe.features) {
-            if let (crate::FeatureKind::Sketch(sketch), crate::FeatureKind::Sketch(saved)) =
-                (&mut feature.kind, &saved.kind)
-            {
-                sketch.sketch.rest_as(&saved.sketch);
-            }
-        }
+        crate::configs::rest_as(&mut resolved, &recipe.features);
         // Solving a variant also fills solver caches that saved sketches omit.
         let consistent = if recipe.configurations.is_empty() {
             resolved == recipe.features

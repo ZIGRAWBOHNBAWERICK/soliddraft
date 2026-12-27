@@ -1008,6 +1008,34 @@ impl AssemblyDocument {
         Scope::new(&self.assembly, &self.table, &self.store).label(i)
     }
 
+    /// [`Self::listed_labels`] of one row. A list of many asks for them all at once.
+    pub fn listed_label(&self, i: OccurrenceIndex) -> String {
+        self.listed_labels().swap_remove(i.0 as usize)
+    }
+
+    /// What each row is called in a list that does not show the tree, by row: the tree's label,
+    /// after the sub-assemblies it is in, outermost first, while another row reads the same.
+    pub fn listed_labels(&self) -> Vec<String> {
+        let rows = (0..self.table.len() as u32).map(OccurrenceIndex);
+        let own: Vec<String> = rows.clone().map(|i| self.label(i)).collect();
+        let mut times: HashMap<&str, usize> = HashMap::new();
+        for i in rows.clone().filter(|i| !self.table.flags(*i).has(Flags::REMOVED)) {
+            *times.entry(&own[i.0 as usize]).or_default() += 1;
+        }
+        rows.map(|i| {
+            let mut chain = vec![own[i.0 as usize].as_str()];
+            if times.get(chain[0]).is_some_and(|n| *n > 1) {
+                let mut at = i;
+                while let Some(parent) = self.table.parent(at).filter(|p| *p != OccurrenceIndex::ROOT) {
+                    chain.insert(0, &own[parent.0 as usize]);
+                    at = parent;
+                }
+            }
+            chain.join(" / ")
+        })
+        .collect()
+    }
+
     /// What a pick names, as a selection that outlives this session: the occurrence's
     /// path and, when a face was picked, the part's persistent name for it (empty when
     /// the display copy has none).
@@ -2177,6 +2205,24 @@ impl AssemblyDocument {
     }
 
     /// Repeats the last undone edit.
+    /// Makes an edit that is judged by what it comes to: when `judge` refuses, the step is taken
+    /// back as if it had not been made. Redo keeps what it held before a refused edit.
+    pub fn try_step<T, E>(
+        &mut self,
+        edit: impl FnOnce(&mut Self) -> Result<T, E>,
+        judge: impl FnOnce(&mut Self, &T) -> Result<(), E>,
+    ) -> Result<T, E> {
+        let steps = self.undo.len();
+        let redo = std::mem::take(&mut self.redo);
+        let made = edit(self).and_then(|value| {
+            judge(self, &value).map(|()| value).inspect_err(|_| while self.undo.len() > steps && self.undo() {})
+        });
+        if made.is_err() {
+            self.redo = redo;
+        }
+        made
+    }
+
     pub fn redo(&mut self) -> bool {
         self.cancel_drag();
         let Some(r) = self.redo.pop() else { return false };

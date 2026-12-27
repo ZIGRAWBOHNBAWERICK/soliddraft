@@ -1614,8 +1614,17 @@ pub(crate) fn aimed_at(state: &AppState) -> String {
 
 /// Opens the drawing's part in the part tab when that tab holds nothing unsaved.
 fn open_model(state: &mut AppState) {
+    use crate::state::AppAction;
+    // A part that waits in a tab comes forward as it is, unsaved changes and all.
+    let part = state.drawing.session.as_ref().filter(|s| s.doc.drawing.model.kind != DocKind::Assembly);
+    let wanted = part.and_then(|s| s.doc.drawing.model.id);
+    if let Some(open) = state.parked.iter().find(|open| Some(open.document.id) == wanted) {
+        return state.push(AppAction::BringPartForward(open.instance));
+    }
     match model_to_open(state) {
-        Ok(Some(file)) => state.push(crate::state::AppAction::Open(Some(file))),
+        Ok(Some(file)) if DocKind::of_path(&file) == Some(DocKind::Assembly) => state.push(AppAction::Open(Some(file))),
+        // The part takes its own tab, so nothing open stands in its way.
+        Ok(Some(file)) => state.push(AppAction::LoadModel(file)),
         Ok(None) => {}
         Err(e) => {
             if let Some(s) = state.drawing.session.as_mut() {
@@ -1626,7 +1635,7 @@ fn open_model(state: &mut AppState) {
 }
 
 /// The drawing's model file to open: `None` when it is the open part or assembly or was
-/// not found, and an error when the part or assembly it would replace has unsaved changes.
+/// not found, and an error when the assembly it would replace has unsaved changes.
 pub(crate) fn model_to_open(state: &AppState) -> Result<Option<PathBuf>, String> {
     let Some(session) = state.drawing.session.as_ref() else { return Ok(None) };
     let Some(file) = session.model_file() else { return Ok(None) };
@@ -1643,10 +1652,6 @@ pub(crate) fn model_to_open(state: &AppState) -> Result<Option<PathBuf>, String>
         if open.doc.is_dirty() {
             return Err(format!("{} has unsaved changes; the drawing's assembly was not opened", open.doc.name()));
         }
-        return Ok(Some(file));
-    }
-    if state.doc.dirty {
-        return Err(format!("{} has unsaved changes; the drawing's part was not opened", state.doc.name));
     }
     Ok(Some(file))
 }

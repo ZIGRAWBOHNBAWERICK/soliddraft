@@ -68,6 +68,8 @@ pub enum Entry {
     Outer,
     /// Selects the part under the pointer, inside the sub-assembly selected.
     Inner,
+    /// Opens the sub-assembly: the one chosen, or the one that holds the part chosen.
+    OpenSub,
     /// Hands the face clicked to the open Mate panel.
     ForMate,
     /// The pattern that placed the component.
@@ -109,7 +111,7 @@ const fn group(target: Target, entries: &'static [Entry]) -> Group {
     Group { target, entries }
 }
 
-use Entry::{Colour, Command as C, Configuration, EditText, Follows, ForMate, Inner, ItsPattern, More, Outer};
+use Entry::{Colour, Command as C, Configuration, EditText, Follows, ForMate, Inner, ItsPattern, More, OpenSub, Outer};
 
 /// What a face or an edge offers for the feature that made it.
 const ITS_FEATURE: Group = group(
@@ -373,7 +375,7 @@ pub static MENUS: [(Target, MenuSpec); 15] = [
                 (Target::Component, "assembly_edit_part"),
             ],
             groups: &[
-                group(Target::Component, &[C("assembly_edit_part"), C("assembly_open_part"), Inner, Outer]),
+                group(Target::Component, &[C("assembly_edit_part"), C("assembly_open_part"), OpenSub, Inner, Outer]),
                 group(
                     Target::Component,
                     &[C("assembly_mate"), ForMate, C("assembly_move"), C("assembly_set_fixed"), C("assembly_measure")],
@@ -802,6 +804,11 @@ fn special(state: &AppState, entry: Entry) -> Option<Line> {
             let name = s.doc.label(s.doc.table().find(&outer)?);
             let select = AppAction::Assembly(AssemblyAction::Select(Some(outer)));
             Some(plain(Icon::Assembly, format!("Select {name}"), vec![select]))
+        }
+        Entry::OpenSub => {
+            let (path, name) = crate::assembly::sub_to_open(state)?;
+            let open = AppAction::OpenSubassembly(crate::behind::Shown::Assembly, path);
+            Some(plain(Icon::Open, format!("Open {name}"), vec![open]))
         }
         Entry::Inner => {
             let (part, name) = crate::assembly::part_inside(state)?;

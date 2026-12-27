@@ -1,5 +1,6 @@
 //! Browser journal storage and the minimum crash-report download window.
 
+use crate::windows::Place;
 use std::cell::RefCell;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -141,7 +142,7 @@ pub fn window(ctx: &egui::Context, app: &mut crate::state::AppState) {
         if !state.show {
             return;
         }
-        egui::Window::new("Crash report journals").open(&mut state.show).show(ctx, |ui| {
+        egui::Window::new("Crash report journals").in_middle(ctx).open(&mut state.show).show(ctx, |ui| {
             ui.label("SolidDraft did not close properly. Personal paths are replaced in report downloads.");
             for (index, id) in state.offers.iter().enumerate() {
                 ui.horizontal(|ui| {

@@ -13,8 +13,8 @@ pub(crate) mod members;
 pub(crate) mod tools;
 
 pub(crate) use aimed::{
-    aimed_alone, aimed_at, aimed_part, all_hidden, any_drawn, clicked_face, colour_panel, configuration_panel,
-    configurations, fits, flat_face, held, part_inside,
+    aimed_alone, aimed_at, aimed_part, all_hidden, any_drawn, changed_elsewhere, clicked_face, colour_panel,
+    configuration_panel, configurations, fits, flat_face, held, part_inside, sub_to_open,
 };
 
 use crate::app::Tab;
@@ -27,6 +27,7 @@ use crate::theme;
 use crate::tree::{RowSpec, row};
 use crate::viewport::ViewportState;
 use crate::viewport::assembly::{AssemblyFrame, Detail};
+use crate::windows::Place;
 use egui::{Align2, Rect, Sense, Stroke, pos2, vec2};
 use egui_dock::DockState;
 use glam::{DMat4, DQuat, DVec3, EulerRot};
@@ -705,18 +706,21 @@ pub fn show_choice(ctx: &egui::Context, state: &mut AppState) {
     let names: Vec<String> = files.iter().map(|(n, _)| n.clone()).filter(|n| is_assembly(n)).collect();
     let mut open = true;
     let mut chosen = None;
-    egui::Window::new("Open assembly").collapsible(false).resizable(false).open(&mut open).show(ctx, |ui| {
-        ui.label("These files hold more than one assembly. Choose the one to open.");
-        ui.label("The other files stay available as the parts and subassemblies it places.");
-        for name in &names {
-            let button = ui.button(name);
-            #[cfg(target_arch = "wasm32")]
-            crate::web::show_control(format!("Open assembly: {name}"), button.rect);
-            if button.clicked() {
-                chosen = Some(name.clone());
+    egui::Window::new("Open assembly").collapsible(false).resizable(false).in_middle(ctx).open(&mut open).show(
+        ctx,
+        |ui| {
+            ui.label("These files hold more than one assembly. Choose the one to open.");
+            ui.label("The other files stay available as the parts and subassemblies it places.");
+            for name in &names {
+                let button = ui.button(name);
+                #[cfg(target_arch = "wasm32")]
+                crate::web::show_control(format!("Open assembly: {name}"), button.rect);
+                if button.clicked() {
+                    chosen = Some(name.clone());
+                }
             }
-        }
-    });
+        },
+    );
     if let Some(name) = chosen {
         open_choice(state, &name);
     } else if !open {
@@ -2004,10 +2008,6 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                 );
                 #[cfg(target_arch = "wasm32")]
                 crate::web::show_control(&name, resp.rect);
-                let resp = match problem.as_deref().or(warn.as_deref()) {
-                    Some(why) => resp.on_hover_text(why),
-                    None => resp,
-                };
                 if !sub && resp.double_clicked() {
                     actions.push(AppAction::OpenComponentPart(path.clone()));
                 } else if resp.clicked() {
@@ -2133,6 +2133,13 @@ pub(crate) enum ComponentPart {
     Held(String, Vec<u8>),
 }
 
+/// The document of the part the occurrence at `path` shows.
+pub(crate) fn component_document(state: &AppState, path: &OccurrencePath) -> Option<soliddraft_document::DocumentId> {
+    let session = state.assembly.session.as_ref()?;
+    let row = session.doc.table().find(path)?;
+    session.doc.reference(session.doc.table().definition(row)).filter(|r| r.kind == DocKind::Part)?.id
+}
+
 pub(crate) fn component_part(state: &AppState, path: &OccurrencePath) -> Result<ComponentPart, String> {
     let session = state.assembly.session.as_ref().ok_or("Open an assembly first.")?;
     let table = session.doc.table();
@@ -2142,9 +2149,6 @@ pub(crate) fn component_part(state: &AppState, path: &OccurrencePath) -> Result<
         session.doc.reference(def).filter(|r| r.kind == DocKind::Part).ok_or("The component has no source part.")?;
     if reference.id == Some(state.doc.model().id()) {
         return Ok(ComponentPart::Current);
-    }
-    if state.doc.dirty {
-        return Err("Save the open part before opening a different component.".into());
     }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some((name, bytes)) = reference.id.and_then(|id| members::unsaved_part(state, id)) {

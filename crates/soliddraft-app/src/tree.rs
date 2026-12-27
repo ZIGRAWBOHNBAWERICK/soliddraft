@@ -465,7 +465,7 @@ pub fn show_contents(ui: &mut egui::Ui, state: &mut AppState) {
                     }
                     status_mark(ui, state, feature, resp.rect);
                 }
-                resp.on_hover_text(&item.sub)
+                resp
             };
             last_bottom = resp.rect.bottom();
             if item.indent == 0 {
@@ -920,30 +920,36 @@ pub(crate) fn row(ui: &mut egui::Ui, spec: RowSpec<'_>) -> egui::Response {
             theme::accent(),
         );
     }
+    let mut cut_short = false;
     if !spec.sub.is_empty() {
         let eye = if spec.shown.is_some() { crate::tree_visibility::EYE_WIDTH } else { 0.0 };
         let badge = if spec.badge { BADGE_WIDTH } else { 0.0 };
         let right = inner.right() - 8.0 - eye - badge;
         // A summary longer than the room beside the name is cut short rather than drawn
         // over it; the row's tooltip holds it whole.
-        if let Some(sub) = fitted(painter, spec.sub, right - after - 8.0) {
+        let fits = fitted(painter, spec.sub, right - after - 8.0);
+        cut_short = fits.as_deref() != Some(spec.sub);
+        if let Some(sub) = fits {
             painter.text(pos2(right, rect.center().y), Align2::RIGHT_CENTER, sub, theme::font(11.0), theme::muted());
         }
     }
-    if let Some(err) = spec.error {
+    if spec.error.is_some() {
         painter.circle_filled(pos2(x0 + 29.0, rect.top() + 6.0), 3.0, theme::error());
-        return resp.on_hover_text(egui::RichText::new(err).color(theme::ink()));
-    }
-    if let Some(w) = spec.warn {
+    } else if spec.warn.is_some() {
         icons::paint(
             painter,
             Icon::Warning,
             Rect::from_center_size(pos2(x0 + 30.0, rect.top() + 6.5), vec2(9.0, 9.0)),
             theme::warn(),
         );
-        return resp.on_hover_text(egui::RichText::new(w).color(theme::ink()));
     }
-    resp
+    // The row's one tooltip, so its callers add none: what is wrong, and the summary it could
+    // not show whole.
+    let tip = spec.error.or(spec.warn).into_iter().chain(cut_short.then_some(spec.sub)).collect::<Vec<_>>();
+    if tip.is_empty() {
+        return resp;
+    }
+    resp.on_hover_text(egui::RichText::new(tip.join("\n")).color(theme::ink()))
 }
 
 /// `text` in the row summary's font, cut to `room` points wide with an ellipsis; none

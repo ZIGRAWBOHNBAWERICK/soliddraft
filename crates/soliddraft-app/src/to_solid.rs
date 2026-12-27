@@ -6,6 +6,7 @@
 //! browser on its kernel worker, one shape at a time; nothing in the assembly changes until all
 //! are made. A tool call does the same work before it answers.
 
+use crate::windows::Place;
 use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
@@ -429,7 +430,7 @@ fn progress(ctx: &egui::Context, state: &mut AppState) {
         let words = crate::step_assembly::progress(job.next, total, look.map_or("", |look| look.name.as_str()));
         let mut open = true;
         let mut cancel = false;
-        egui::Window::new("Converting to solid").collapsible(false).open(&mut open).show(ctx, |ui| {
+        egui::Window::new("Converting to solid").collapsible(false).in_middle(ctx).open(&mut open).show(ctx, |ui| {
             ui.label(words);
             let button = ui.button("Cancel");
             #[cfg(target_arch = "wasm32")]
@@ -518,7 +519,7 @@ fn report(ctx: &egui::Context, state: &mut AppState) {
     let Some(outcome) = &state.assembly.solids.result else { return };
     let mut open = true;
     let mut close = false;
-    egui::Window::new("Converted to solid").collapsible(false).open(&mut open).show(ctx, |ui| {
+    egui::Window::new("Converted to solid").collapsible(false).in_middle(ctx).open(&mut open).show(ctx, |ui| {
         ui.set_max_width(460.0);
         egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
             // Parts of one shape differ in name only, so what came out is said once.

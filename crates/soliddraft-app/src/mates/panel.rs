@@ -1024,7 +1024,7 @@ fn pick_list(ui: &mut egui::Ui, state: &AppState, actions: &mut Vec<MateAction>)
     ui.spacing_mut().item_spacing.x = 4.0;
     let room = ui.available_width();
     for (i, pick) in draft.picks().enumerate() {
-        let part = s.doc.table().find(&pick.path).map_or_else(String::new, |row| s.doc.label(row));
+        let part = s.doc.table().find(&pick.path).map_or_else(String::new, |row| s.doc.listed_label(row));
         let full = format!("{part}: {}", pick.label);
         let words = if room > 260.0 { format!("{part} {}", pick.words()) } else { pick.words().to_owned() };
         ui.allocate_ui_with_layout(

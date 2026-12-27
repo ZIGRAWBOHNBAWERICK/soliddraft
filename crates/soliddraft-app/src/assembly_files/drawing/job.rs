@@ -1,5 +1,6 @@
 //! An assembly drawing being worked out off the interface thread, with its Cancel.
 
+use crate::windows::Place;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use soliddraft_document::{ContentHash, DocumentId};
@@ -63,7 +64,7 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
     let Some(job) = state.assembly.drawing_job.take() else { return };
     let mut open = true;
     let mut cancel = false;
-    egui::Window::new("Assembly drawing").collapsible(false).open(&mut open).show(ctx, |ui| {
+    egui::Window::new("Assembly drawing").collapsible(false).in_middle(ctx).open(&mut open).show(ctx, |ui| {
         ui.label("Working out the views…");
         cancel = ui.button("Cancel").clicked();
     });

@@ -84,6 +84,34 @@ pub(crate) fn part_inside(state: &AppState) -> Option<(OccurrencePath, String)> 
     Some((part, name))
 }
 
+/// The sub-assembly to open for what is chosen, and its name: the one chosen, else the one
+/// that holds the part chosen. The browser has no files to open it from.
+pub(crate) fn sub_to_open(state: &AppState) -> Option<(OccurrencePath, String)> {
+    let path = aimed_alone(state).filter(|_| !cfg!(target_arch = "wasm32"))?.clone();
+    let s = state.assembly.session.as_ref()?;
+    let table = s.doc.table();
+    let chosen = table.find(&path)?;
+    let sub = if table.flags(chosen).has(Flags::ASSEMBLY) { path } else { path.parent()? };
+    let row = table.find(&sub).filter(|_| !sub.is_root())?;
+    Some((sub, s.doc.label(row)))
+}
+
+/// Why what is chosen cannot be replaced, fixed or deleted in this assembly: some of it is a
+/// pattern's copy, or placed by a sub-assembly's own file.
+pub(crate) fn changed_elsewhere(state: &AppState) -> Option<String> {
+    let s = state.assembly.session.as_ref()?;
+    let table = s.doc.table();
+    super::picked(state).iter().find_map(|path| {
+        if path.steps().iter().any(|step| step.member.is_some()) {
+            return Some("A pattern's copies follow their original: change the original".to_owned());
+        }
+        let parent = path.parent().filter(|parent| !parent.is_root())?;
+        let name = |p: &OccurrencePath| table.find(p).map(|row| s.doc.label(row));
+        let (part, sub) = (name(path)?, name(&parent)?);
+        Some(format!("{part} is part of {sub}: open {sub} to change its parts"))
+    })
+}
+
 /// Whether the command `id` can act on what is chosen. One that is not about components
 /// can.
 pub(crate) fn fits(state: &AppState, id: &str) -> bool {
@@ -96,11 +124,11 @@ pub(crate) fn fits(state: &AppState, id: &str) -> bool {
         "assembly_hide" | "assembly_isolate" | "assembly_mate" => any_drawn(state),
         "assembly_set_flexible" => chosen.len() == 1,
         // A part inside a sub-assembly is replaced, repeated, fixed and deleted in that file.
-        "assembly_replace" => chosen.len() == 1 && own(),
+        // Replace, Fix and Delete stay in the menu all the same, greyed with that said
+        // ([`changed_elsewhere`]).
+        "assembly_replace" => chosen.len() == 1,
         "assembly_mirror" | "assembly_pattern" => own(),
-        "assembly_set_fixed" | "assembly_delete_component" | "assembly_form_subassembly" => {
-            chosen.iter().all(super::fixable)
-        }
+        "assembly_form_subassembly" => chosen.iter().all(super::fixable),
         "assembly_to_solid" => aims_at_mesh(state),
         _ => true,
     }

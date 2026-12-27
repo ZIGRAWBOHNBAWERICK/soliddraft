@@ -425,6 +425,21 @@ impl SolidDraftApp {
             AppAction::Redo if self.state.assembly.is_active() => {
                 self.apply(ctx, AppAction::Assembly(crate::assembly::AssemblyAction::Redo));
             }
+            // And an open drawing gives way to these.
+            AppAction::Drawing(
+                a @ (crate::drawing::DrawingAction::OpenFile(_) | crate::drawing::DrawingAction::MakeDrawing),
+            ) if crate::top_bar::ask_before_closing(
+                &mut self.state,
+                crate::top_bar::CloseTarget::Drawing,
+                crate::top_bar::After::Run(Box::new(AppAction::Drawing(a.clone()))),
+            ) => {}
+            AppAction::Assembly(
+                a @ crate::assembly::AssemblyAction::Files(crate::assembly_files::FilesAction::MakeDrawing),
+            ) if crate::top_bar::ask_before_closing(
+                &mut self.state,
+                crate::top_bar::CloseTarget::Drawing,
+                crate::top_bar::After::Run(Box::new(AppAction::Assembly(a.clone()))),
+            ) => {}
             AppAction::Drawing(a) => crate::drawing::apply(&mut self.state, &mut self.dock, ctx, a),
             // The open assembly gives way to these: one that would lose something is asked about.
             AppAction::Assembly(
@@ -492,6 +507,10 @@ impl SolidDraftApp {
             AppAction::Assembly(a) => crate::assembly::apply(&mut self.state, &mut self.dock, a),
             AppAction::OpenComponentPart(path) => {
                 use crate::assembly::{AssemblyAction, ComponentPart};
+                // A part that already waits in a tab comes forward as it is.
+                if let Some(id) = crate::assembly::component_document(&self.state, &path) {
+                    self.open_parts.bring_forward(id, &mut self.state);
+                }
                 match crate::assembly::component_part(&self.state, &path) {
                     Ok(ComponentPart::Current) => self.apply(ctx, AppAction::Assembly(AssemblyAction::ShowPart)),
                     #[cfg(not(target_arch = "wasm32"))]
@@ -1095,9 +1114,7 @@ impl SolidDraftApp {
                 self.state.chat.preview = None;
                 self.state.import_dialog = None;
                 self.state.scan = Default::default();
-                self.state.doc = crate::startup::new_document();
-                self.state.viewport.camera.fit_framed(None);
-                self.state.note("New part", NoteKind::Info);
+                self.open_parts.new_part(&mut self.state, &mut self.dock);
             }
             AppAction::ImportStep(path) => {
                 // In the browser the file arrives as an upload, frames after the request.
@@ -1240,24 +1257,18 @@ impl SolidDraftApp {
             AppAction::Open(path) => {
                 let path = path
                     .or_else(|| crate::platform::open_document("Open", "SolidDraft documents", &file::OPEN_EXTENSIONS));
-                let Some(path) = path else {
-                    // The browser's upload arrives later; on the desktop nothing was chosen.
-                    self.state.open_in_new_tab &= cfg!(target_arch = "wasm32");
-                    return;
-                };
+                // The browser's upload arrives later; on the desktop nothing was chosen.
+                let Some(path) = path else { return };
                 match soliddraft_document::DocKind::of_path(&path) {
                     Some(soliddraft_document::DocKind::Drawing) => {
-                        self.state.open_in_new_tab = false;
                         self.apply(ctx, AppAction::Drawing(crate::drawing::DrawingAction::OpenFile(path)));
                     }
                     Some(soliddraft_document::DocKind::Assembly) => {
-                        self.state.open_in_new_tab = false;
                         self.apply(ctx, AppAction::Assembly(crate::assembly::AssemblyAction::Open(path)));
                     }
                     // A STEP file shows at once: a part in the empty part, an assembly as
                     // one. A part with work in it is not added to without a review.
                     None if crate::step_assembly::is_step(&path) => {
-                        self.state.open_in_new_tab = false;
                         crate::drawing::show_part_tab(&mut self.dock);
                         self.state.drawing.active = false;
                         self.state.assembly.active = false;
@@ -1267,15 +1278,17 @@ impl SolidDraftApp {
                         self.apply(ctx, AppAction::ImportStep(Some(path)));
                     }
                     _ => {
-                        let opened =
-                            file::open_in_window(&path, self.state.doc.kernel().clone(), Some(self.state.doc.model()));
-                        if opened.is_ok() {
-                            self.state.import_dialog = None;
+                        self.show_part_workspace();
+                        if self.open_parts.bring_file_forward(&path, &mut self.state) {
+                            let name = self.state.doc.file_name();
+                            self.state.note(format!("{name} is open, with changes not saved"), NoteKind::Info);
+                        } else {
+                            self.open_part_file(&path);
                         }
-                        self.opened(opened);
                     }
                 }
             }
+            AppAction::LoadModel(path) => self.open_part_file(&path),
             AppAction::NewDrawing => {
                 if self.state.doc.display_body().is_some() {
                     self.apply(ctx, AppAction::Drawing(crate::drawing::DrawingAction::MakeDrawing));

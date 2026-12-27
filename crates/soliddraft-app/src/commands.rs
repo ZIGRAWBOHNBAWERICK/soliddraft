@@ -2673,11 +2673,13 @@ fn registry() -> Vec<CommandSpec> {
             .app_only("It opens the Preferences window"),
         // Files.
         cmd("new_part", "New part", Icon::Glyph("new"), "Start a new, empty part")
-            .key(Scope::Part, ctrl, Key::N)
+            .both()
+            .key(Scope::App, ctrl, Key::N)
             .run(|_| AppAction::NewPart)
 .agents(Agents::Mcp, "In place of the open part, which is not saved first.", Vec::new).undo(Undo::Replaces),
         cmd("open", "Open", Icon::Glyph("open"), "Open a part, drawing or assembly; a drawing opens its part too")
-            .key(Scope::Part, ctrl, Key::O)
+            .both()
+            .key(Scope::App, ctrl, Key::O)
             .run(|_| AppAction::Open(None))
             .agents(
                 Agents::Mcp,

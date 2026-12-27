@@ -601,15 +601,21 @@ impl SolidDraftApp {
         }
     }
 
-    /// Readies the window for a part that opens by itself: it takes a new tab unless the active
-    /// part is still a blank one, so nothing open is replaced, and it comes to the front from a
-    /// drawing or an assembly as a part tab's click does.
-    fn make_way_for_part(&mut self) {
-        let open = &self.state.doc;
-        self.state.open_in_new_tab = open.path.is_some() || open.dirty || !open.features.is_empty();
+    /// Brings the part workspace to the front from a drawing or an assembly, as a part tab's
+    /// click does.
+    pub(super) fn show_part_workspace(&mut self) {
         crate::drawing::show_part_tab(&mut self.dock);
         self.state.drawing.active = false;
         self.state.assembly.active = false;
+    }
+
+    /// Reads the part file at `path` and puts it in front of the part tabs.
+    pub(super) fn open_part_file(&mut self, path: &std::path::Path) {
+        let opened = file::open_in_window(path, self.state.doc.kernel().clone(), Some(self.state.doc.model()));
+        if opened.is_ok() {
+            self.state.import_dialog = None;
+        }
+        self.opened(opened);
     }
 
     /// Opens the standard part that was made, in a tab of its own unless the open part is an
@@ -620,7 +626,7 @@ impl SolidDraftApp {
             return;
         }
         let Some(part) = self.state.generators.made.take() else { return };
-        self.make_way_for_part();
+        self.show_part_workspace();
         self.state.start = None;
         let said = format!("Made {}", part.name);
         self.opened(Ok(*part));
@@ -645,12 +651,7 @@ impl SolidDraftApp {
                 self.state.chat.preview = None;
                 let n = doc.features.len();
                 self.state.scan = Default::default();
-                let replaces_blank = self.open_parts.retire_blank(&self.state.doc);
-                if std::mem::take(&mut self.state.open_in_new_tab) && !replaces_blank {
-                    self.open_parts.park_active(&mut self.state, doc);
-                } else {
-                    self.state.doc = doc;
-                }
+                self.open_parts.arrive(&mut self.state, doc);
                 match saved {
                     Some(saved) => self.state.remember_opened_revision(saved),
                     None => self.state.remember_revision(),
@@ -678,7 +679,6 @@ impl SolidDraftApp {
             }
             Err(e) => {
                 self.state.drawing_after_open = false;
-                self.state.open_in_new_tab = false;
                 self.state.note(e, NoteKind::Error);
             }
         }
@@ -1121,10 +1121,6 @@ impl eframe::App for SolidDraftApp {
             // Finder, Open With and the Dock icon, one file a frame.
             if let Some(path) = crate::opened_files::next() {
                 log::info!("opening {}, which the system asked for", path.display());
-                use soliddraft_document::DocKind;
-                if !matches!(DocKind::of_path(&path), Some(DocKind::Drawing | DocKind::Assembly)) {
-                    self.make_way_for_part();
-                }
                 self.state.push(AppAction::Open(Some(path)));
                 ctx.request_repaint();
             }

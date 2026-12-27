@@ -101,7 +101,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         let Some(s) = state.assembly.session.as_ref() else { return };
         let table = s.doc.table();
         let d = &state.assembly.form;
-        d.paths.iter().map(|p| table.find(p).map_or_else(|| p.to_string(), |r| s.doc.label(r))).collect()
+        d.paths.iter().map(|p| table.find(p).map_or_else(|| p.to_string(), |r| s.doc.listed_label(r))).collect()
     };
     let mut actions = Vec::new();
     let d = &mut state.assembly.form;

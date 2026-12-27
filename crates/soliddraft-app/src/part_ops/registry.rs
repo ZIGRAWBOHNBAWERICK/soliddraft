@@ -24,7 +24,8 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         row("assembly_replace", "Replace part", Icon::Cad("insert_comp"), "Put another file in a component's place")
             .on(Tab::Assembly, "Component", Rank::Often)
             .run(|_| action(PartOpsAction::Open(Operation::Replace)))
-            .when(chosen)
+            .when(|s| chosen(s) && crate::assembly::changed_elsewhere(s).is_none())
+            .hint(crate::assembly::changed_elsewhere)
             .lit(|s| lit(s, Operation::Replace))
             .agents(
                 Agents::Mcp,

@@ -7,7 +7,8 @@ use soliddraft_assembly::{AssemblyDocument, MateRefusal, OccurrencePath, Refusal
 /// What became of the parts the last edit of the mates would have buried in others.
 pub(crate) fn reached(doc: &AssemblyDocument) -> Option<String> {
     let names = |paths: &[OccurrencePath]| -> Vec<String> {
-        paths.iter().filter_map(|p| doc.table().find(p)).map(|row| doc.label(row)).collect()
+        let listed = doc.listed_labels();
+        paths.iter().filter_map(|p| doc.table().find(p)).map(|row| listed[row.0 as usize].clone()).collect()
     };
     let reach = doc.reach();
     let (cleared, stuck, buried) = (names(&reach.cleared), names(&reach.stuck), names(&reach.buried));

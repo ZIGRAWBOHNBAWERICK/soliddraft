@@ -10,6 +10,7 @@ use crate::sketch::{ConstraintKind, EntityKind, fmt_value, solve};
 use crate::sketcher;
 use crate::state::{AppAction, AppState, DragStep, RelationFilter, SketchSel, Tool};
 use crate::theme;
+use crate::windows::Place;
 use egui::{Align2, CornerRadius, Rect, Sense, Stroke, pos2, vec2};
 use soliddraft_kernel_api::FaceId;
 use soliddraft_materials::{Appearance, AppearanceId, Srgb};
@@ -1526,9 +1527,12 @@ pub(crate) fn show_appearance_editor(ctx: &egui::Context, state: &mut AppState) 
     };
     let title = format!("{} appearance", appearance_place(&state.doc, &target).0);
     let mut open = true;
-    egui::Window::new(title).id(egui::Id::new("appearance_editor")).open(&mut open).default_width(300.0).show(
-        ctx,
-        |ui| {
+    egui::Window::new(title)
+        .id(egui::Id::new("appearance_editor"))
+        .open(&mut open)
+        .default_width(300.0)
+        .beside(ctx, state.viewport.rect)
+        .show(ctx, |ui| {
             if let Some(display) = state.doc.display_state() {
                 ui.label(format!("Display state: {}", display.name));
             }
@@ -1537,8 +1541,7 @@ pub(crate) fn show_appearance_editor(ctx: &egui::Context, state: &mut AppState) 
             if !ctx.input(|i| i.pointer.any_down()) {
                 state.doc.release_appearance_gesture();
             }
-        },
-    );
+        });
     if open {
         state.appearance_editor = Some((document, target));
     }

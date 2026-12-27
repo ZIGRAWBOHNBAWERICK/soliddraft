@@ -172,7 +172,8 @@ impl AssemblyDocument {
         match path.steps() {
             [step] => Ok(step.component),
             _ => {
-                let label = self.table().find(path).map_or_else(|| path.to_string(), |row| self.label(row));
+                let row = self.table().find(path);
+                let label = row.map_or_else(|| path.to_string(), |row| self.listed_labels()[row.0 as usize].clone());
                 refuse(format!(
                     "{label} is inside a sub-assembly; keep the holes in this assembly, or make them in the sub-assembly"
                 ))

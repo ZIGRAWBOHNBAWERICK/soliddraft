@@ -578,7 +578,7 @@ fn mirrored_as(choice: &MirrorChoice) -> String {
 
 pub(crate) fn label_of(state: &AppState, path: &OccurrencePath) -> String {
     let s = state.assembly.session.as_ref();
-    s.and_then(|s| s.doc.table().find(path).map(|row| s.doc.label(row))).unwrap_or_else(|| path.to_string())
+    s.and_then(|s| s.doc.table().find(path).map(|row| s.doc.listed_label(row))).unwrap_or_else(|| path.to_string())
 }
 
 /// What the card says an assistant's call will do, after checking that it can.

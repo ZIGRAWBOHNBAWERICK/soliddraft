@@ -1,5 +1,6 @@
 //! `soliddraft view`: hidden-line views of a recipe's result or a part, as SVG or JSON.
 
+use soliddraft_app::geometry_message::refusal;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::process::ExitCode;
@@ -135,13 +136,13 @@ struct Loaded {
 
 fn load(file: &str, kernel: &Arc<CatallaxKernel>) -> Result<Loaded, String> {
     if DocKind::of_path(Path::new(file)) == Some(DocKind::Part) {
-        let part = soliddraft_model::Document::open(file, kernel.clone()).map_err(|e| e.to_string())?;
+        let part = soliddraft_model::Document::open(file, kernel.clone()).map_err(refusal)?;
         let body = part.body().ok_or("the part has no body")?;
         return Ok(Loaded { name: part.name().to_owned(), backend: kernel.backend(), body, _part: Some(part) });
     }
-    let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
-    let recipe = soliddraft_recipe::parse(&text).map_err(|e| e.to_string())?;
-    let (report, body) = soliddraft_recipe::build(kernel.as_ref(), &recipe).map_err(|e| e.to_string())?;
+    let text = std::fs::read_to_string(file).map_err(refusal)?;
+    let recipe = soliddraft_recipe::parse(&text).map_err(refusal)?;
+    let (report, body) = soliddraft_recipe::build(kernel.as_ref(), &recipe).map_err(refusal)?;
     Ok(Loaded { name: report.recipe, backend: report.backend, body, _part: None })
 }
 
@@ -157,7 +158,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     let built = match load(&o.file, &kernel) {
         Ok(b) => b,
         Err(e) => {
-            eprintln!("{}: {}", o.file, crate::said(&e));
+            eprintln!("{}: {e}", o.file);
             return ExitCode::FAILURE;
         }
     };
@@ -175,7 +176,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         let (curves, regions) = match result {
             Ok(c) => c,
             Err(e) => {
-                eprintln!("{}: view {name}: {}", o.file, crate::said(&e));
+                eprintln!("{}: view {name}: {}", o.file, refusal(&e));
                 ok = false;
                 continue;
             }
@@ -187,7 +188,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             let (drawing, quality) = svg(&curves, regions.as_deref().unwrap_or(&[]), &frame);
             svg_approximate = quality;
             if let Err(e) = std::fs::write(&path, drawing) {
-                eprintln!("{path}: {}", crate::said(&e));
+                eprintln!("{path}: {e}");
                 ok = false;
             }
         }
@@ -235,7 +236,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     }) {
         Ok(()) => {}
         Err(error) => {
-            eprintln!("view diagnostics: {}", crate::said(&error));
+            eprintln!("view diagnostics: {}", refusal(&error));
             ok = false;
         }
     }

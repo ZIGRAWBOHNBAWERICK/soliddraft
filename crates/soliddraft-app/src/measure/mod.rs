@@ -23,6 +23,7 @@ pub use session::{Pick, State};
 pub const MASS_WORK_LIMIT: u64 = 2 * soliddraft_kernel_catallax::MASS_WORK;
 
 use crate::document::{Document, Selection};
+use crate::geometry_message::refusal;
 use serde_json::{Value, json};
 use soliddraft_kernel_api::{PairEndpoint, PairQuantity};
 use soliddraft_model::tracked::{Endpoint, Entity, Source};
@@ -35,12 +36,12 @@ pub fn source(doc: &Document, selection: Selection) -> Result<Source, String> {
     let label = doc.describe(selection).map(|i| i.title).unwrap_or_default();
     match selection {
         Selection::Edge(edge) => {
-            let mut reference = doc.model().edge_ref(edge).map_err(|e| e.to_string())?;
+            let mut reference = doc.model().edge_ref(edge).map_err(refusal)?;
             reference.label = label.into();
             Ok(Source::Edge { reference })
         }
         Selection::Face(face) => {
-            let mut reference = doc.model().face_ref(face).map_err(|e| e.to_string())?;
+            let mut reference = doc.model().face_ref(face).map_err(refusal)?;
             reference.label = label;
             Ok(Source::Face { reference })
         }
@@ -51,7 +52,7 @@ pub fn source(doc: &Document, selection: Selection) -> Result<Source, String> {
 /// Shared proof path for viewport selections and MCP names.
 pub fn measure(doc: &Document, selection: Selection) -> Result<Value, String> {
     let source = source(doc, selection)?;
-    let m = doc.model().measure_source(&source)?;
+    let m = doc.model().measure_source(&source).map_err(refusal)?;
     Ok(json!({"entity": source.label(), "kind": match selection { Selection::Edge(_) => "edge", _ => "face" },
         "quantity": source.quantity(), "value": m.value, "unit": source.unit(),
         "certainty": m.certainty, "lo": m.lo, "hi": m.hi, "frame": "part",
@@ -82,7 +83,7 @@ pub fn pair(doc: &Document, a: Selection, b: Selection, quantity: PairQuantity) 
 /// earlier two-entity tool's fields, now carrying the minimum distance.
 pub fn measure_pair(doc: &Document, source: &Source) -> Result<Value, String> {
     let Source::Pair { quantity, a, b } = source else { return Err("a pair needs two sources".into()) };
-    let m = doc.model().measure_source(source)?;
+    let m = doc.model().measure_source(source).map_err(refusal)?;
     let sources = [a, b].map(|e| json!({"source": e.label(), "point": e.point(), "reference": e}));
     let mut v = json!({"quantity": source.quantity(), "unit": source.unit(), "value": m.value, "lo": m.lo, "hi": m.hi,
         "certainty": m.certainty, "frame": "part", "geometry": doc.geometry_digest(),
@@ -100,7 +101,7 @@ pub fn measure_pair(doc: &Document, source: &Source) -> Result<Value, String> {
 pub fn midpoint(doc: &Document, selection: Selection) -> Result<Value, String> {
     let end = endpoint(doc, selection, true)?;
     let Endpoint::EdgeMidpoint { reference } = &end else { return Err("only an edge has a midpoint".into()) };
-    let p = doc.model().measure_midpoint(reference)?;
+    let p = doc.model().measure_midpoint(reference).map_err(refusal)?;
     Ok(json!({"quantity": "midpoint", "unit": "mm",
         "coordinates": p.coordinates.map(|c| json!({"value": c.value, "lo": c.lo, "hi": c.hi, "certainty": c.certainty})),
         "frame": "part", "geometry": doc.geometry_digest(), "source_revision": doc.revision(),
@@ -112,7 +113,7 @@ pub fn values(doc: &Document) -> Value {
     let mut values = doc.model().values_summary();
     for row in values.as_array_mut().into_iter().flatten() {
         if let Some(reason) = row["tracked"]["reason"].as_str() {
-            row["tracked"]["reason"] = crate::geometry_message::for_tool(reason).into();
+            row["tracked"]["reason"] = refusal(reason).into();
         }
     }
     if let Some(body) = doc.model().body() {

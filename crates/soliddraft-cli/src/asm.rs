@@ -3,6 +3,7 @@
 //! Every command that changes an assembly opens it, makes the change through the same
 //! [`AssemblyDocument`] calls the interface uses, and saves it atomically.
 
+use soliddraft_app::geometry_message::refusal;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -320,31 +321,29 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         "pattern" => edit(&file, &a, |doc| pattern(doc, rest, &a)),
         "delete-pattern" => edit(&file, &a, |doc| {
             let [id] = rest else { return Err("delete-pattern takes a pattern id".into()) };
-            doc.delete_pattern(pattern_id(id)?).map_err(|e| e.to_string())
+            doc.delete_pattern(pattern_id(id)?).map_err(refusal)
         }),
         "replace" => edit(&file, &a, |doc| replace(doc, rest, &a)),
         "mirror" => edit(&file, &a, |doc| mirror(doc, rest, &a)),
         "move" => edit(&file, &a, |doc| move_to(doc, rest, &a)),
-        "hide" | "show" => {
-            edit(&file, &a, |doc| doc.set_hidden(&paths(rest)?, command == "hide").map_err(|e| e.to_string()))
-        }
+        "hide" | "show" => edit(&file, &a, |doc| doc.set_hidden(&paths(rest)?, command == "hide").map_err(refusal)),
         "suppress" | "unsuppress" => {
-            edit(&file, &a, |doc| doc.set_suppressed(&paths(rest)?, command == "suppress").map_err(|e| e.to_string()))
+            edit(&file, &a, |doc| doc.set_suppressed(&paths(rest)?, command == "suppress").map_err(refusal))
         }
         "fix" | "float" => edit(&file, &a, |doc| {
             let ids = rest.iter().map(|c| component(c)).collect::<Result<Vec<_>, _>>()?;
-            doc.set_fixed(&ids, command == "fix").map_err(|e| e.to_string())
+            doc.set_fixed(&ids, command == "fix").map_err(refusal)
         }),
         "colour" | "color" => edit(&file, &a, |doc| colour(doc, rest, &a)),
         "quality" if rest.is_empty() && a.value("--every").is_none() => quality_info(&file, &a),
         "quality" => edit(&file, &a, |doc| quality(doc, rest, &a)),
         "rename" => edit(&file, &a, |doc| match rest {
-            [c, name] => doc.rename(component(c)?, Some(name.clone())).map_err(|e| e.to_string()),
+            [c, name] => doc.rename(component(c)?, Some(name.clone())).map_err(refusal),
             _ => Err("rename takes a component id and a name".into()),
         }),
         "delete" => edit(&file, &a, |doc| {
             let ids = rest.iter().map(|c| component(c)).collect::<Result<Vec<_>, _>>()?;
-            doc.delete(&ids).map_err(|e| e.to_string())
+            doc.delete(&ids).map_err(refusal)
         }),
         "config" => edit_if(&file, &a, |doc| crate::asm_config::config(doc, rest, &a)),
         "explode" => edit_if(&file, &a, |doc| crate::asm_config::explode(doc, rest, &a)),
@@ -367,7 +366,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(e) => {
-            eprintln!("soliddraft asm: {}", crate::said(&e));
+            eprintln!("soliddraft asm: {e}");
             ExitCode::FAILURE
         }
     }
@@ -377,7 +376,7 @@ pub(crate) fn paths(texts: &[String]) -> Result<Vec<OccurrencePath>, String> {
     if texts.is_empty() {
         return Err("name at least one occurrence path".into());
     }
-    texts.iter().map(|t| t.parse::<OccurrencePath>().map_err(|e| e.to_string())).collect()
+    texts.iter().map(|t| t.parse::<OccurrencePath>().map_err(refusal)).collect()
 }
 
 fn component(text: &str) -> Result<ComponentId, String> {
@@ -385,7 +384,8 @@ fn component(text: &str) -> Result<ComponentId, String> {
 }
 
 fn open(file: &Path, a: &Args) -> Result<AssemblyDocument, String> {
-    let mut doc = AssemblyDocument::open(file, options(a)).map_err(|e| format!("{}: {e}", file.display()))?;
+    let mut doc =
+        AssemblyDocument::open(file, options(a)).map_err(|e| format!("{}: {}", file.display(), refusal(e)))?;
     doc.finish_loading();
     Ok(doc)
 }
@@ -394,7 +394,7 @@ fn edit(file: &Path, a: &Args, f: impl FnOnce(&mut AssemblyDocument) -> Result<(
     let mut doc = open(file, a)?;
     f(&mut doc)?;
     doc.finish_loading();
-    let saved = doc.save(None).map_err(|e| e.to_string())?;
+    let saved = doc.save(None).map_err(refusal)?;
     println!("saved {} (revision {})", saved.display(), doc.revision().short());
     Ok(true)
 }
@@ -410,7 +410,7 @@ fn edit_if(
         return Ok(true);
     }
     doc.finish_loading();
-    let saved = doc.save(None).map_err(|e| e.to_string())?;
+    let saved = doc.save(None).map_err(refusal)?;
     println!("saved {} (revision {})", saved.display(), doc.revision().short());
     Ok(true)
 }
@@ -420,7 +420,7 @@ fn new(file: &Path, a: &Args) -> Result<bool, String> {
         file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Assembly".into())
     });
     let mut doc = AssemblyDocument::new(name);
-    let saved = doc.save(Some(file)).map_err(|e| e.to_string())?;
+    let saved = doc.save(Some(file)).map_err(refusal)?;
     println!("wrote {} ({})", saved.display(), doc.id());
     Ok(true)
 }
@@ -437,7 +437,7 @@ fn insert(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> Result<(), S
     r.set_path(&here, &target);
     let at = a.value("--at").map(|t| numbers::<3>("--at", t)).transpose()?.unwrap_or([0.0; 3]);
     let placement = Placement::new(rotation(a)?.unwrap_or(DQuat::IDENTITY), DVec3::from_array(at));
-    let id = doc.insert(r, placement).map_err(|e| e.to_string())?;
+    let id = doc.insert(r, placement).map_err(refusal)?;
     println!("inserted {} as component {id}", target.display());
     Ok(())
 }
@@ -480,13 +480,13 @@ fn pattern(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> Result<(), 
         }
         let skipped = skip.unwrap_or_else(|| old.left_out_under(&rule));
         let seeds = if seeds.is_empty() { old.seeds } else { seeds };
-        doc.put_pattern(Some(id), seeds, rule, skipped).map_err(|e| e.to_string())?;
+        doc.put_pattern(Some(id), seeds, rule, skipped).map_err(refusal)?;
         println!("changed pattern {id}");
         return Ok(());
     }
     let rule = if let Some(followed) = a.value("--follow") {
         let feature = a.value("--feature").ok_or("the pattern needs --feature")?;
-        doc.follow_rule(component(followed)?, feature, &seeds, None).map_err(|e| e.to_string())?
+        doc.follow_rule(component(followed)?, feature, &seeds, None).map_err(refusal)?
     } else if let Some(d) = a.value("--linear") {
         let second = match a.value("--second") {
             Some(s) => Some(Direction {
@@ -513,7 +513,7 @@ fn pattern(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> Result<(), 
     } else {
         return Err("the pattern needs --linear, --circular or --follow".into());
     };
-    let id = doc.put_pattern(None, seeds, rule, skip.unwrap_or_default()).map_err(|e| e.to_string())?;
+    let id = doc.put_pattern(None, seeds, rule, skip.unwrap_or_default()).map_err(refusal)?;
     println!("added pattern {id}");
     Ok(())
 }
@@ -525,9 +525,9 @@ fn pattern_id(text: &str) -> Result<PatternId, String> {
 fn replace(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> Result<(), String> {
     let [id, file] = rest else { return Err("replace takes a component id and a file".into()) };
     let file = PathBuf::from(file);
-    let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let with = doc.reference_to(&file, &bytes).map_err(|e| e.to_string())?;
-    let done = doc.replace(component(id)?, with, a.value("--every-copy").is_some()).map_err(|e| e.to_string())?;
+    let bytes = std::fs::read(&file).map_err(|e| format!("{}: {}", file.display(), refusal(e)))?;
+    let with = doc.reference_to(&file, &bytes).map_err(refusal)?;
+    let done = doc.replace(component(id)?, with, a.value("--every-copy").is_some()).map_err(refusal)?;
     println!("replaced {} component(s)", done.components.len());
     for mate in &done.unresolved {
         println!("mate {mate} needs fixing: its face or edge is not there");
@@ -557,7 +557,7 @@ fn mirror(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> Result<(), S
             let (path, name) = face.split_once('=').ok_or("--face takes <path>=<face name>")?;
             let path = path.parse().map_err(|e| format!("{path}: {e}"))?;
             let face = EndpointSelector { path, face: FaceSelector::Label(name.to_owned()) };
-            doc.face_mirror_plane(&face).map_err(|e| e.to_string())?
+            doc.face_mirror_plane(&face).map_err(refusal)?
         }
         _ => return Err("mirror needs --plane right, front or top, or --face <path>=<face name>".into()),
     };
@@ -575,7 +575,7 @@ fn mirror(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> Result<(), S
         .iter()
         .map(|c| component(c).map(|c| (c, inner.remove(&c.into()).unwrap_or_else(|| all.clone()))))
         .collect::<Result<Vec<_>, String>>()?;
-    let done = doc.mirror(&plane, &items, &inner, &mut DiskFiles).map_err(|e| e.to_string())?;
+    let done = doc.mirror(&plane, &items, &inner, &mut DiskFiles).map_err(refusal)?;
     for note in &done.notes {
         println!("{note}");
     }
@@ -598,11 +598,11 @@ fn move_to(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> Result<(), 
                 let r = rot.unwrap_or(doc.placed_local(row).rotation);
                 moves.push((p.clone(), Placement::new(r, to)));
             }
-            doc.move_to(&moves).map_err(|e| e.to_string())
+            doc.move_to(&moves).map_err(refusal)
         }
         (None, Some(b)) => {
             let by = Placement::new(rot.unwrap_or(DQuat::IDENTITY), DVec3::from_array(numbers::<3>("--by", b)?));
-            doc.move_by(&paths, &by).map_err(|e| e.to_string())
+            doc.move_by(&paths, &by).map_err(refusal)
         }
         _ => Err("move takes --to or --by".into()),
     }
@@ -631,12 +631,12 @@ fn colour(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> Result<(), S
         (None, Some(_)) => None,
         _ => return Err("colour takes --rgb or --none".into()),
     };
-    doc.set_colour(&paths, appearance).map_err(|e| e.to_string())
+    doc.set_colour(&paths, appearance).map_err(refusal)
 }
 
 fn quality(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> Result<(), String> {
     if let Some(q) = a.value("--every") {
-        doc.set_viewport_quality(q.parse()?).map_err(|e| e.to_string())?;
+        doc.set_viewport_quality(q.parse()?).map_err(refusal)?;
     }
     if rest.is_empty() {
         return Ok(());
@@ -647,7 +647,7 @@ fn quality(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> Result<(), 
         (None, Some(_)) => None,
         _ => return Err("quality with paths takes --set or --none".into()),
     };
-    doc.set_quality(&paths, q).map_err(|e| e.to_string())
+    doc.set_quality(&paths, q).map_err(refusal)
 }
 
 /// The assembly's quality settings, and the definitions shown at a quality other than
@@ -739,7 +739,8 @@ fn mib(bytes: usize) -> f64 {
 
 fn info(file: &Path, a: &Args) -> Result<bool, String> {
     let started = Instant::now();
-    let mut doc = AssemblyDocument::open(file, options(a)).map_err(|e| format!("{}: {e}", file.display()))?;
+    let mut doc =
+        AssemblyDocument::open(file, options(a)).map_err(|e| format!("{}: {}", file.display(), refusal(e)))?;
     let structure = started.elapsed();
     let phases = doc.finish_loading();
     let total = started.elapsed();
@@ -843,7 +844,7 @@ fn info(file: &Path, a: &Args) -> Result<bool, String> {
 fn tree(file: &Path, a: &Args) -> Result<bool, String> {
     let mut doc =
         AssemblyDocument::open(file, OpenOptions { search: search_folders(&a.search), ..OpenOptions::default() })
-            .map_err(|e| format!("{}: {e}", file.display()))?;
+            .map_err(|e| format!("{}: {}", file.display(), refusal(e)))?;
     let depth: usize =
         a.value("--depth").map(|d| d.parse().map_err(|_| "--depth takes a number")).transpose()?.unwrap_or(usize::MAX);
     let t = doc.table();
@@ -912,7 +913,7 @@ fn rebuild(file: &Path, a: &Args) -> Result<bool, String> {
         return Err(refusal.clone());
     }
     doc.finish_loading();
-    let saved = doc.save(None).map_err(|e| e.to_string())?;
+    let saved = doc.save(None).map_err(refusal)?;
     if a.json {
         println!(
             "{}",

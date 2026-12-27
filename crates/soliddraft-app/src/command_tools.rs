@@ -18,6 +18,7 @@ use crate::document::{
     FilletParams, PlaneKind, Preview, Selection, SketchPlane, VertexKey, fmt_mm, grade_text, hole_depth_text,
     hole_head_text, plane_ref_label, wall_thickness_text,
 };
+use crate::geometry_message::refusal;
 use crate::plastic::tools as plastic;
 use crate::sheet_metal::tools as sheet;
 use crate::sketch::{self, ConstraintKind, EntityKind, P2, PointRef, Sketch};
@@ -2422,7 +2423,7 @@ impl Run {
     }
 
     pub(crate) fn apply(&mut self, doc: &mut Document, cmd: Command) -> Result<Option<FeatureId>, String> {
-        let made = doc.apply(cmd)?;
+        let made = doc.apply(cmd).map_err(refusal)?;
         if let Some(id) = made {
             self.made.push(id);
         }
@@ -4373,6 +4374,7 @@ impl ProposalBook {
         let ran = match (&p.script, &p.builds) {
             (Some(script), Some(builds)) => doc
                 .adopt(&builds.0, Some(script.clone()), &label)
+                .map_err(refusal)
                 .map(|()| script.ids().into_iter().map(crate::document::app_id).collect()),
             _ => run_marked(doc, &lines),
         };
@@ -5180,13 +5182,13 @@ impl CommandTools<'_> {
         let number = input["dimension"].as_u64().unwrap_or(0) as usize;
         let value = input["value"].as_f64().ok_or("the value must be a finite number")?;
         let command = dimension_command(self.doc, name, number, value)?;
-        self.doc.apply(command)?;
+        self.doc.apply(command).map_err(refusal)?;
         Ok(json!({ "sketch": name, "dimension": number, "value": value }))
     }
 
     fn value_command(&mut self, name: &str, input: &Value) -> Result<Value, String> {
         let command = value_command(self.doc, name, input)?;
-        self.doc.apply(command)?;
+        self.doc.apply(command).map_err(refusal)?;
         Ok(self.summary())
     }
 
@@ -5288,17 +5290,19 @@ impl ToolHost for CommandTools<'_> {
                 .doc
                 .model()
                 .field_mass(&soliddraft_kernel_api::FieldMassAccuracy::default())
+                .map_err(refusal)
                 .map(|mass| json!({ "field_mass": mass, "density": "unit", "units": { "volume": "mm3", "centroid": "mm", "inertia": "mm5" } })),
             "selection" => Ok(json!({
                 "selection": self.doc.selection.map(|s| selection_json(self.doc, s, self.surface)).unwrap_or(Value::Null)
             })),
-            "flat_pattern" => sheet::flat_pattern(self.doc),
-            "draft_check" => plastic::draft_check(self.doc, input["angle"].as_f64()),
+            "flat_pattern" => sheet::flat_pattern(self.doc).map_err(refusal),
+            "draft_check" => plastic::draft_check(self.doc, input["angle"].as_f64()).map_err(refusal),
             "measure_entity" | "track" | "measure" => crate::measure::tools::call(self.doc, name, &input),
             change if !mcp && crate::pmi::assistant::CHANGES.contains(&change) => self.propose_call(change, &input, caller),
             "pmi_recognise" | "pmi_interview" | "pmi_list" | "pmi_add" | "pmi_answer" | "pmi_remove" | "pmi_notes"
             | "pmi_stack" | "pmi_update_step" | "export_3d_pdf" | "export_qif" => {
-                crate::pmi::tools::run(self.doc, name, &input).expect("a manufacturing information tool")
+                let ran = crate::pmi::tools::run(self.doc, name, &input).expect("a manufacturing information tool");
+                ran.map_err(refusal)
             }
             "propose" => self.propose(&input, caller),
             "apply" => self.apply(input["proposal_id"].as_str().unwrap_or_default(), caller),
@@ -5317,7 +5321,7 @@ impl ToolHost for CommandTools<'_> {
             "rename" if mcp => (|| {
                 let name = input["name"].as_str().unwrap_or_default().trim();
                 let command = rename_command(self.doc, input["feature"].as_str().unwrap_or_default(), name)?;
-                self.doc.apply(command)?;
+                self.doc.apply(command).map_err(refusal)?;
                 Ok(json!({ "renamed": name }))
             })(),
             "rename_plane" if mcp => (|| {
@@ -5325,7 +5329,7 @@ impl ToolHost for CommandTools<'_> {
                 let plane =
                     datum_by_name(self.doc, requested).ok_or_else(|| format!("no plane named `{requested}`"))?;
                 let name = input["name"].as_str().unwrap_or_default().trim().to_owned();
-                self.doc.apply(Command::RenamePlane { plane, name: name.clone() })?;
+                self.doc.apply(Command::RenamePlane { plane, name: name.clone() }).map_err(refusal)?;
                 Ok(json!({ "renamed_plane": name }))
             })(),
             "set_value" | "rename_value" | "drive" if mcp => self.value_command(name, &input),
@@ -5396,8 +5400,7 @@ impl ToolHost for CommandTools<'_> {
                 image: picture.map(|png| soliddraft_assistant::tools::base64(&png)),
                 ..ToolOutput::json(&v)
             },
-            // A tool refuses in the words the window uses.
-            Err(e) => ToolOutput::error(crate::geometry_message::for_tool(&e)),
+            Err(e) => ToolOutput::error(e),
         }
     }
 }

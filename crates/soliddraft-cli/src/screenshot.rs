@@ -1,5 +1,6 @@
 //! A windowless frame from the viewport's renderer, shaders, camera and part meshes.
 
+use soliddraft_app::geometry_message::refusal;
 use std::{path::Path, process::ExitCode, sync::Arc};
 
 use egui_wgpu::wgpu;
@@ -26,7 +27,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     match pollster::block_on(capture(part, png)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("screenshot: {}", crate::said(&e));
+            eprintln!("screenshot: {e}");
             ExitCode::FAILURE
         }
     }
@@ -34,7 +35,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
 
 async fn capture(part: &str, png: &str) -> Result<(), Box<dyn std::error::Error>> {
     let kernel = Arc::new(CatallaxKernel::with_operation_log());
-    let doc = Document::from_model(soliddraft_model::Document::open(part, kernel.clone())?);
+    let doc = Document::from_model(soliddraft_model::Document::open(part, kernel.clone()).map_err(refusal)?);
     let mut renderer = Renderer::new().await?;
     renderer.capture(&doc, Path::new(png))?;
     let mut metadata = renderer.metadata.clone();

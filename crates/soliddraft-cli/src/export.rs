@@ -1,5 +1,6 @@
 //! `soliddraft export`: a part or a recipe's result as STEP, IGES, STL, 3MF or OBJ, without a window.
 
+use soliddraft_app::geometry_message::refusal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -118,7 +119,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     match export(&a) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("{}", crate::said(&e));
+            eprintln!("{e}");
             ExitCode::FAILURE
         }
     }
@@ -139,10 +140,16 @@ fn export(a: &Args) -> Result<(), String> {
     publish(a, &exports.map_err(|error| coarser_hint(a, error))?, work)
 }
 
+/// `error`, the input's name and then why, in the user's words, with what to try.
 fn coarser_hint(a: &Args, error: String) -> String {
-    if a.outputs.iter().any(|(_, format)| matches!(format, Format::Stl | Format::ThreeMf | Format::Obj))
-        && soliddraft_app::print_check::can_coarsen(&error)
-    {
+    let coarsen = a.outputs.iter().any(|(_, format)| matches!(format, Format::Stl | Format::ThreeMf | Format::Obj))
+        && soliddraft_app::print_check::can_coarsen(&error);
+    let name = format!("{}: ", a.input.display());
+    let error = match error.strip_prefix(&name) {
+        Some(why) => format!("{name}{}", refusal(why)),
+        None => refusal(&error),
+    };
+    if coarsen {
         format!(
             "{error}. No files were written. Try --accuracy-mm <mm> with an explicitly coarser value; larger values allow more deviation and leave saved settings unchanged."
         )

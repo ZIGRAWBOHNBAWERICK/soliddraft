@@ -30,8 +30,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use soliddraft_kernel_api::scan::ScanDeviation;
 use soliddraft_kernel_api::{
-    Approval, BodyId, BodyKind, EarlierFace, EarlierNumbering, FaceInfo, FaceRole, ImportFormat, ImportRoute, Kernel,
-    RepairRecord, SurfaceKind, TessellationParams, Topology,
+    Amount, Approval, BodyId, BodyKind, EarlierFace, EarlierNumbering, FaceInfo, FaceRole, ImportFormat, ImportRoute,
+    Kernel, MassEstimate, RepairRecord, SurfaceKind, TessellationParams, Topology,
 };
 
 use crate::feature::{Feature, FeatureId, FeatureKind, ImportStepFeature, InheritedName};
@@ -498,10 +498,10 @@ impl Measured {
         let mut out = Vec::new();
         match (self.volume_mm3, now.volume_mm3) {
             (Some(was), Some(is)) if (is - was).abs() > within * now.area_mm2 => {
-                out.push(format!("its volume was {} mm³ and is now {} mm³", shown(was), shown(is)));
+                out.push(format!("its volume was {} and is now {}", measured_volume(was), measured_volume(is)));
             }
             (Some(was), None) => {
-                out.push(format!("its volume was {} mm³ and could not be measured now", shown(was)));
+                out.push(format!("its volume was {} and could not be measured now", measured_volume(was)));
             }
             _ => {}
         }
@@ -559,6 +559,12 @@ fn volume(kernel: &dyn Kernel, body: BodyId, topology: &Topology) -> Option<f64>
 }
 
 /// A length or volume to six significant digits.
+/// A volume measured on a mesh, which is an estimate.
+fn measured_volume(mm3: f64) -> String {
+    let volume = Amount::from(mm3).marked(MassEstimate::default());
+    format!("{} mm³{}", shown(mm3), volume.mark())
+}
+
 fn shown(value: f64) -> String {
     if value == 0.0 {
         return "0".into();
@@ -860,7 +866,7 @@ mod tests {
         let was = read("one", measured(1000.0, 10.0, 0.01));
         let blind = |reach| read("two", Measured { volume_mm3: None, ..measured(0.0, reach, 0.01) });
         let told = note("a.step", &was, &blind(12.0)).unwrap();
-        assert!(told.changed && told.message.contains("1000 mm³ and could not be measured now"), "{told:?}");
+        assert!(told.changed && told.message.contains("1000 mm³ (estimate) and could not be measured now"), "{told:?}");
         assert!(told.message.contains("along X") && !told.message.contains("saved without"), "{told:?}");
         let answers = BTreeMap::new();
         let held = |reading| Some(Answered { answers: answers.clone(), reading });

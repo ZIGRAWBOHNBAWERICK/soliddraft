@@ -189,8 +189,10 @@ pub fn write<'a>(
                     features: row.features.iter().map(|f| feature(f, &mut id)).collect(),
                 });
             }
-            _ => omissions
-                .push(Omission { characteristic_id: row.id.to_owned(), reason: "unresolved or unsupported datum" }),
+            _ => omissions.push(Omission {
+                characteristic_id: row.id.to_owned(),
+                reason: "a datum QIF cannot hold, or one that is missing",
+            }),
         }
     }
     let mut characteristics = Vec::new();
@@ -210,7 +212,7 @@ pub fn write<'a>(
         {
             omissions.push(Omission {
                 characteristic_id: row.id.to_owned(),
-                reason: "unresolved or unsupported datum reference",
+                reason: "it refers to a datum QIF cannot hold, or one that is missing",
             });
             continue;
         }

@@ -1,7 +1,7 @@
 //! What a run tells its caller about the part it left.
 
 use serde_json::{Value, json};
-use soliddraft_kernel_api::{Amount, BodyId, CONTACT_MM, PlacedBody};
+use soliddraft_kernel_api::{Amount, BodyAccuracy, BodyId, CONTACT_MM, PlacedBody};
 
 use crate::document::Document;
 
@@ -21,7 +21,9 @@ pub(super) fn measured(doc: &Document) -> Value {
     for (key, body, name) in &bodies {
         let properties = doc.kernel().mass_properties(*body).ok();
         let material = doc.body_material(*key);
-        let own = properties.as_ref().map(|p| p.volume);
+        // An approximate body's numbers are estimates, also when it cannot be measured.
+        let approximate = doc.kernel().body_accuracy(*body).is_ok_and(|a| a != BodyAccuracy::Exact);
+        let own = properties.as_ref().map(|p| p.volume.doubted(approximate));
         let weight = properties
             .as_ref()
             .and_then(|p| soliddraft_materials::mass::of_body(p, material).ok())
@@ -29,7 +31,7 @@ pub(super) fn measured(doc: &Document) -> Value {
         volume = volume.zip(own).map(|(all, one)| all + one);
         mass = mass.zip(weight).map(|(all, one)| all + one);
         known = own.map_or(known, |own| known + own);
-        doubtful.push(own.is_some_and(|own| own.estimate().is_some()));
+        doubtful.push(approximate || own.is_some_and(|own| own.estimate().is_some()));
         let mut row = json!({
             "name": name,
             "volume_mm3": null,

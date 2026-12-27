@@ -67,6 +67,7 @@ mod screenshot;
 mod script;
 mod view;
 
+use soliddraft_app::geometry_message::refusal;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -148,11 +149,6 @@ quality `soliddraft quality --help` describes the quality command: a part's
 
 asm     `soliddraft asm --help` describes the assembly commands.
 ";
-
-/// Why something was not done, in the words the window uses.
-pub(crate) fn said(why: &dyn std::fmt::Display) -> String {
-    soliddraft_app::geometry_message::for_tool(&why.to_string())
-}
 
 fn main() -> ExitCode {
     soliddraft_app::script::serve_when_asked();
@@ -274,13 +270,13 @@ fn replay(args: &[String]) -> ExitCode {
         let report = std::fs::read_to_string(file)
             .map_err(|e| e.to_string())
             .and_then(|text| soliddraft_recipe::parse(&text).map_err(|e| e.to_string()))
-            .and_then(|recipe| soliddraft_recipe::replay(&kernel, &recipe).map_err(|e| e.to_string()));
+            .and_then(|recipe| soliddraft_recipe::replay(&kernel, &recipe).map_err(refusal));
         match report {
             Ok(r) if json => println!("{}", serde_json::to_string(&r).expect("reports serialise")),
             Ok(r) => print_report(file, &r, steps),
             Err(e) => {
                 ok = false;
-                eprintln!("{file}: {}", crate::said(&e));
+                eprintln!("{file}: {e}");
             }
         }
     }
@@ -329,7 +325,12 @@ fn print_report(file: &str, r: &ReplayReport, steps: bool) {
                     s.id, profile.loops, profile.tags
                 ),
                 StepOutcome::ExpectedError { error } => {
-                    println!("  {:<14} {:<9} failed as expected, inputs unchanged: {}", s.id, s.op.name(), said(&error))
+                    println!(
+                        "  {:<14} {:<9} failed as expected, inputs unchanged: {}",
+                        s.id,
+                        s.op.name(),
+                        refusal(&error)
+                    )
                 }
             }
         }
@@ -348,7 +349,7 @@ fn status_text(status: &FeatureStatus) -> (&'static str, String) {
             "repair_needed",
             repairs.iter().map(|r| format!("{}: {}", r.slot, r.message)).collect::<Vec<_>>().join("; "),
         ),
-        FeatureStatus::Failed(message) => ("failed", said(message)),
+        FeatureStatus::Failed(message) => ("failed", refusal(message)),
     }
 }
 
@@ -376,7 +377,7 @@ fn part(args: &[String]) -> ExitCode {
             Ok(d) => d,
             Err(e) => {
                 ok = false;
-                eprintln!("{file}: {}", crate::said(&e));
+                eprintln!("{file}: {}", refusal(&e));
                 continue;
             }
         };
@@ -394,10 +395,10 @@ fn part(args: &[String]) -> ExitCode {
         // An approximate part that cannot be measured closely enough is still a sound part.
         let approximate = doc.body().is_some_and(|b| kernel.body_accuracy(b).is_ok_and(|a| a != BodyAccuracy::Exact));
         let unmeasured = match &body {
-            Some(Err(KernelError::Unsupported(why))) if approximate => Some(said(why)),
+            Some(Err(KernelError::Unsupported(why))) if approximate => Some(refusal(why)),
             Some(Err(e)) => {
                 ok = false;
-                eprintln!("{file}: {}", crate::said(&e));
+                eprintln!("{file}: {}", refusal(&e));
                 None
             }
             _ => None,
@@ -441,7 +442,7 @@ fn part(args: &[String]) -> ExitCode {
             }
             match (doc.material(None), doc.mass(None)) {
                 (Some(m), Ok(mass)) => println!("  material: {}, mass {}", m.name, mass.kg.text(6, "kg")),
-                (Some(m), Err(e)) => println!("  material: {}, mass unknown ({})", m.name, said(&e)),
+                (Some(m), Err(e)) => println!("  material: {}, mass unknown ({})", m.name, refusal(&e)),
                 (None, _) => println!("  material: not set"),
             }
         }

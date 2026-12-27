@@ -1,6 +1,7 @@
 //! `soliddraft doc` and `soliddraft locations`: documents, their references and File
 //! locations, without a window.
 
+use soliddraft_app::geometry_message::refusal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -135,7 +136,7 @@ fn finish(result: Result<bool, String>) -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(e) => {
-            eprintln!("soliddraft doc: {}", crate::said(&e));
+            eprintln!("soliddraft doc: {e}");
             ExitCode::FAILURE
         }
     }
@@ -148,7 +149,7 @@ fn reference_json(r: &DocRef) -> Value {
 fn info(path: &Path, as_json: bool) -> Result<bool, String> {
     let identity = identify_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let package = Package::from_bytes(&bytes).map_err(|e| e.to_string())?;
+    let package = Package::from_bytes(&bytes).map_err(refusal)?;
     let manifest = package.manifest();
     let report = json!({
         "file": path.display().to_string(),
@@ -261,11 +262,11 @@ fn refs(path: &Path, a: &Args) -> Result<bool, String> {
 
 fn repair_drawing(path: &Path, a: &Args) -> Result<bool, String> {
     let to = a.to.as_deref().ok_or("repair needs --to <part>")?;
-    let (mut drawing, meta) = file::read(path).map_err(|e| e.to_string())?;
-    let identity = repair(&mut drawing.model, path, to, a.replace).map_err(|e| e.to_string())?;
+    let (mut drawing, meta) = file::read(path).map_err(refusal)?;
+    let identity = repair(&mut drawing.model, path, to, a.replace).map_err(refusal)?;
     let kernel = meta.kernel.clone();
     let saved = soliddraft_document::kind::saved_path(path, DocKind::Drawing);
-    file::write(&saved, &drawing, &meta.rewritten(&kernel, drawing.meta.units)).map_err(|e| e.to_string())?;
+    file::write(&saved, &drawing, &meta.rewritten(&kernel, drawing.meta.units)).map_err(refusal)?;
     let status = if identity.revision == drawing.model.pinned { "current" } else { "newer_available" };
     if a.json {
         println!(
@@ -292,21 +293,20 @@ fn migrate(a: &Args) -> Result<bool, String> {
             match identity.kind {
                 DocKind::Part => {
                     let doc = soliddraft_model::Document::open(path, kernel.clone())
-                        .map_err(|e| format!("{}: {e}", path.display()))?;
+                        .map_err(|e| format!("{}: {}", path.display(), refusal(e)))?;
                     let to = soliddraft_document::kind::saved_path(path, DocKind::Part);
                     doc.save(&to).map_err(|e| format!("{}: {e}", to.display()))?;
                     Some(to)
                 }
                 DocKind::Drawing => {
-                    let (mut drawing, meta) = file::read(path).map_err(|e| e.to_string())?;
+                    let (mut drawing, meta) = file::read(path).map_err(refusal)?;
                     let resolver = Resolver::new(Some(path)).with_search_folders(search_folders(&a.search));
                     if let Resolution::Found(t) = resolver.resolve(&drawing.model) {
                         rebind(&mut drawing.model, &t);
                     }
                     let kernel = meta.kernel.clone();
                     let to = soliddraft_document::kind::saved_path(path, DocKind::Drawing);
-                    file::write(&to, &drawing, &meta.rewritten(&kernel, drawing.meta.units))
-                        .map_err(|e| e.to_string())?;
+                    file::write(&to, &drawing, &meta.rewritten(&kernel, drawing.meta.units)).map_err(refusal)?;
                     Some(to)
                 }
                 // Assemblies and mesh references have had a manifest from their first version.
@@ -401,7 +401,7 @@ fn change_location(verb: &str, kind: &str, path: &str) -> Result<bool, String> {
         let why = if verb == "add" { "already listed" } else { "not listed" };
         return Err(format!("{} is {why} under {}", path.display(), kind.key()));
     }
-    soliddraft_app::settings::save_file_locations(&locations).map_err(|e| e.to_string())?;
+    soliddraft_app::settings::save_file_locations(&locations).map_err(refusal)?;
     println!(
         "{}: {}",
         kind.label(),

@@ -282,7 +282,10 @@ impl<'a> Reader<'_, 'a> {
                     };
                     let name = match &property.key {
                         PropertyKey::StaticIdentifier(name) => name.name.to_string(),
-                        PropertyKey::StringLiteral(name) if name.value.as_str().is_some() => {
+                        // `"a":`, and `["a"]:`, which the parser keeps as an expression.
+                        PropertyKey::StaticStringLiteral(name) | PropertyKey::StringLiteral(name)
+                            if name.value.as_str().is_some() =>
+                        {
                             name.value.as_str().unwrap_or_default().to_owned()
                         }
                         _ => {
@@ -767,6 +770,15 @@ mod tests {
         let items = "part.sketch({ shapes: [{ diameter: 20 }, { diameter: -3 }] });";
         let path = [field("shapes"), Step::Item(1), field("diameter")];
         assert_eq!(set(items, "sketch", &path, json!(4)).unwrap(), items.replace("-3", "4"));
+    }
+
+    #[test]
+    fn quoted_keys_are_the_same_fields() {
+        let source = "part.form({ \"cage\": { \"points\": [[\"-20\"]], [\"next_id\"]: 9 } });";
+        let read = outline(source).unwrap().calls[0].arguments[0].plain();
+        assert_eq!(read, Some(json!({"cage": {"points": [["-20"]], "next_id": 9}})));
+        let path = [field("cage"), field("points"), Step::Item(0), Step::Item(0)];
+        assert_eq!(set(source, "form", &path, json!("-23")).unwrap(), source.replace("-20", "-23"));
     }
 
     #[test]

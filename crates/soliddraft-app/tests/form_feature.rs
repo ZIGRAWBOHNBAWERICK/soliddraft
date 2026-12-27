@@ -183,12 +183,16 @@ fn numbers_stay_used_and_the_summary_carries_counts() {
 #[test]
 fn a_cage_pulled_in_the_app_is_written_into_the_script() {
     script::use_engine(env!("CARGO_BIN_EXE_soliddraft-app"));
+    let box_cage = soliddraft_form::Cage::box_cage([40, 30, 20].map(soliddraft_form::Num::from), [1, 1, 1]).unwrap();
+    let whole = format!("part.form({{ cage: {} }});\n", serde_json::to_string(&box_cage).unwrap());
     let cases = [
         // A shape made and then pulled by the script.
         "part.form({ box: { size: [40, 30, 20] } });\n\
          part.edit_form({ feature: 'Form1', changes: [{ action: 'move', faces: [2], by: [1, 0, 0] }] });\n",
         // A size from a named value.
         "const width = size('width', 40);\npart.form({ box: { size: [width, 30, 20] } });\n",
+        // A cage written out whole, its keys quoted as JSON has them.
+        &whole,
         // A shape with a step after it.
         "part.form({ box: { size: [40, 30, 20] } });\n\
          part.sketch({ plane: 'top', offset: 30, shapes: [{ shape: 'circle', center: [0, 0, 30], diameter: 8 }] });\n",
@@ -216,6 +220,16 @@ fn a_cage_pulled_in_the_app_is_written_into_the_script() {
         // The second pull rewrites what the first wrote and adds no further line.
         let written = text(&state);
         assert!(written.matches("edit_form").count() <= source.matches("edit_form").count() + 1, "{written}");
+        let mut again = AppState::new(Document::new("Part1", kernel()));
+        run(&mut again, &written);
+        assert!((volume(&again.doc) - volume(&state.doc)).abs() < 0.01, "{written}");
+        // A loop grows the lists of the cage, and the script still makes the same shape.
+        let split = json!({"action":"add_loop","edges":[edge_along(&cage(&mut state.doc), 0)]});
+        let input = json!({"feature":"Form1","changes":[split]});
+        let caller = Caller::Mcp { client: "form test".into() };
+        let out = call_checked(&mut AppTools { state: &mut state }, "edit_form", input, &caller);
+        assert!(!out.is_error, "{source}: {}", out.content);
+        let written = text(&state);
         let mut again = AppState::new(Document::new("Part1", kernel()));
         run(&mut again, &written);
         assert!((volume(&again.doc) - volume(&state.doc)).abs() < 0.01, "{written}");

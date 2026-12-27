@@ -2703,7 +2703,8 @@ impl Kernel for CatallaxKernel {
             // The recipe names a face of an exact body to stand on. Here the sketch stands where
             // the face's plane is, and the sweep runs along the sketch's normal.
             let sheet = self.create_profile_on_face(&OpTag::new(format!("{}.profile", tag.0)), profile, support)?;
-            let result = self.extrude(tag, sheet.body, &Extrude { distance, direction: None });
+            let along = profile.plane.normal * distance.signum();
+            let result = self.extrude(tag, sheet.body, &Extrude { distance: distance.abs(), direction: Some(along) });
             let _ = self.release(sheet.body);
             return result;
         }

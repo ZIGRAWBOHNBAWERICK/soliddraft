@@ -96,7 +96,8 @@ impl Part {
         let away = |at: Vec3| at.distance(middle);
         let edge = topology.edges.iter().min_by(|a, b| away(a.midpoint).total_cmp(&away(b.midpoint))).unwrap();
         assert!(away(edge.midpoint) < 0.01, "no edge at {middle:?}: {edge:?}");
-        self.doc.model().edge_ref(edge.id).unwrap().label.to_string()
+        let named = self.doc.edges.iter().find(|named| named.id == edge.id).expect("the edge has a name");
+        format!("{} · {}", self.doc.feature(named.feature).unwrap().name, named.label)
     }
 
     fn reopened(&mut self) -> Self {

@@ -739,7 +739,7 @@ impl CommandSpec {
         let text = self.hint_now(state).unwrap_or_else(|| self.doc.to_owned());
         let context = Context::of(state);
         let works = |k: &Shortcut| k.scope.applies(context) && !state.shortcuts.is_taken(*k, context);
-        match state.shortcuts.keys_of(self.id).into_iter().find(works) {
+        match state.shortcuts.printed_keys_of(self.id).into_iter().find(works) {
             Some(k) if self.is_enabled(state) => format!("{text} ({})", k.text()),
             _ => text,
         }
@@ -1176,25 +1176,30 @@ impl Shortcuts {
         s
     }
 
-    /// The shortcuts currently bound to command `id`, those the page never hears left out in
-    /// the browser, so no menu or tooltip there prints a key that does nothing.
+    /// The shortcuts currently bound to command `id`.
     pub fn keys_of(&self, id: &str) -> Vec<Shortcut> {
         let Some(c) = get(id) else { return Vec::new() };
-        let bound = if !c.can_rebind() {
-            self.preset.keys_of(id)
-        } else {
-            match self.overrides.get(id) {
-                Some(None) => Vec::new(),
-                Some(Some(chord)) => vec![chord.to_shortcut(c.default_scope(), c.id)],
-                None => self.preset.keys_of(id),
-            }
-        };
-        bound.into_iter().filter(|k| !(cfg!(target_arch = "wasm32") && browser_keeps(k))).collect()
+        if !c.can_rebind() {
+            return self.preset.keys_of(id);
+        }
+        match self.overrides.get(id) {
+            Some(None) => Vec::new(),
+            Some(Some(chord)) => vec![chord.to_shortcut(c.default_scope(), c.id)],
+            None => self.preset.keys_of(id),
+        }
+    }
+
+    /// The keys menus, tooltips and the shortcuts window print for `id`. In the browser those
+    /// it keeps for itself are left out, since pressing one there usually does nothing here.
+    /// They stay bound: a window that does pass one on, as an installed app's may, is answered.
+    pub fn printed_keys_of(&self, id: &str) -> Vec<Shortcut> {
+        let printed = |k: &Shortcut| !(cfg!(target_arch = "wasm32") && browser_keeps(k));
+        self.keys_of(id).into_iter().filter(printed).collect()
     }
 
     /// The first shortcut for `id`, as menus and buttons show it.
     pub fn shortcut_text(&self, id: &str) -> Option<String> {
-        self.keys_of(id).first().map(Shortcut::text)
+        self.printed_keys_of(id).first().map(Shortcut::text)
     }
 
     /// The primary chord for `id`, if one is bound.

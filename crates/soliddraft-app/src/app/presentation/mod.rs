@@ -306,8 +306,12 @@ fn shortcuts_grid(ui: &mut egui::Ui, shortcuts: &commands::Shortcuts, st: &AppSt
                 .iter()
                 .filter(|c| c.in_app() && (c.shown)(st))
                 .filter_map(|c| {
-                    let keys: Vec<String> =
-                        shortcuts.keys_of(c.id).into_iter().filter(|k| k.scope == scope).map(|k| k.text()).collect();
+                    let keys: Vec<String> = shortcuts
+                        .printed_keys_of(c.id)
+                        .into_iter()
+                        .filter(|k| k.scope == scope)
+                        .map(|k| k.text())
+                        .collect();
                     (!keys.is_empty()).then(|| (keys.join(" / "), c.doc))
                 })
                 .collect();

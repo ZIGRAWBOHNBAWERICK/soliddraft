@@ -20,6 +20,7 @@ use crate::{RequestPolicy, convert};
 mod cover;
 mod imported;
 mod mesh;
+mod outlines;
 mod pairs;
 mod reading;
 mod written;
@@ -740,11 +741,14 @@ impl Approximate {
                 "A surface body encloses no volume, so it has no mass properties.".into(),
             ));
         }
-        if self.imported_solid() {
-            return self.measure_faces();
-        }
         if let Some(mass) = self.fitted_mass() {
             return Ok(shown(mass, true));
+        }
+        if let Some(measured) = self.measure_outlines() {
+            return Ok(measured);
+        }
+        if self.imported_solid() {
+            return self.measure_faces();
         }
         match self.measure_faces() {
             // A body a feature built always has its display's numbers, which stray from its
@@ -754,6 +758,13 @@ impl Approximate {
             Ok(measured) if self.fitted.is_some() => Ok(cover::Measured { settled: false, ..measured }),
             measured => measured,
         }
+    }
+
+    /// A built body measured over its faces and their outlines, with no display and no search.
+    /// None where one of its faces is not of a kind this reads, or the allowance ends first.
+    fn measure_outlines(&self) -> Option<cover::Measured> {
+        let body = self.body().ok()?;
+        on_request_allowance(RequestPolicy::Mass, "mass_properties", |dec| outlines::measure(body, dec)).ok()?
     }
 
     /// A body measured on its real faces. The display only divides them up, and one that

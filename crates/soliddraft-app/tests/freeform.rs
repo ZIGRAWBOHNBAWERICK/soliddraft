@@ -344,7 +344,8 @@ fn numbers_and_pulls_do_what_they_say() {
     ux_tools::undo(&mut app);
 
     // A number that cannot be done stays to be put right, and Finish waits for it.
-    ribbon::click_button(&mut app, "Ring", ribbon::feature_panel(&app));
+    let panel = ribbon::feature_panel(&app);
+    ribbon::click_button(&mut app, "Ring", panel);
     settle(&mut app);
     let ring = form(&mut app).cage().clone();
     ribbon::type_field(&mut app, "Width", "90");
@@ -352,7 +353,8 @@ fn numbers_and_pulls_do_what_they_say() {
     assert_eq!(form(&mut app).cage(), &ring);
     assert!(form(&mut app).refusal().is_some_and(|why| why.contains("half the outside")));
     let features = app.state().state.doc.features.len();
-    ribbon::click_button(&mut app, "Finish", ribbon::feature_panel(&app));
+    let panel = ribbon::feature_panel(&app);
+    ribbon::click_button(&mut app, "Finish", panel);
     settle(&mut app);
     assert_eq!(app.state().state.doc.features.len(), features, "nothing was saved in its place");
     ribbon::type_field(&mut app, "Width", "30");

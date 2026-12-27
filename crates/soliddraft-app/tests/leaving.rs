@@ -152,9 +152,9 @@ fn tabs_and_files_ask_before_they_take_the_place_of_a_form() {
     answer(&mut app, "Finish");
     assert_eq!(app.state().open_parts.total(), 2);
     assert!(app.state().state.doc.features.is_empty());
-    let first = app.state().open_parts.before[0].doc.instance();
+    let first = app.state().open_parts.before[0].doc.model().id();
     let kept = shape(&mut app);
-    push(&mut app, AppAction::ShowPart(first));
+    push(&mut app, AppAction::BringPartForward(first));
     assert_eq!(cage(&mut app).as_ref(), Some(&kept));
     answer(&mut app, "Discard");
     assert_eq!(app.state().state.doc.features.len(), 1, "the first part, with its shape");

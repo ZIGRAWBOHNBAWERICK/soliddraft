@@ -83,7 +83,7 @@ pub(crate) fn offered_name(doc: &AssemblyDocument) -> String {
         let scene = record["source"]["file"].as_str().and_then(|f| Path::new(f).file_stem()?.to_str());
         record["file"].as_str().or(scene).filter(|f| !f.is_empty()).map(str::to_owned)
     });
-    file.unwrap_or_else(|| soliddraft_assembly::step::file_stem(&assembly.name))
+    file.unwrap_or_else(|| soliddraft_assembly::step::file_stem(doc.name()))
 }
 
 /// Saves the open assembly to `path`, or to its own file, with the parts that are in no

@@ -779,16 +779,11 @@ impl DrawingSession {
         }
     }
 
-    /// "Bracket · Drawing1".
+    /// What the drawing is called: as its file, and until it has one as its model's file,
+    /// which is the name the save dialog proposes. A save keeps the name unless the user
+    /// types another.
     pub fn title(&self) -> String {
-        let name = self.doc.drawing.meta.title.clone();
-        let file = self
-            .doc
-            .path
-            .as_ref()
-            .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
-            .unwrap_or_else(|| "Drawing1".into());
-        format!("{name} · {file}")
+        self.doc.name().unwrap_or_else(|| "Drawing1".into())
     }
 
     /// Shows `text` as it is: what was done, or what to do next.
@@ -1078,12 +1073,6 @@ pub fn create_drawing(state: &AppState, new: &NewDrawing) -> Result<DrawingSessi
     create_drawing_for_part(&state.doc, new)
 }
 
-/// A part's name as a drawing's title.
-pub(crate) fn part_title(name: &str) -> String {
-    let mut letters = name.chars();
-    letters.next().map(|first| first.to_ascii_uppercase()).into_iter().chain(letters).collect()
-}
-
 pub(crate) fn create_drawing_for_part(part_doc: &Document, new: &NewDrawing) -> Result<DrawingSession, String> {
     if part_doc.model().live_bodies().len() > 1 {
         return Err(soliddraft_model::one_body("drawn", "combine them first"));
@@ -1101,7 +1090,7 @@ pub(crate) fn create_drawing_for_part(part_doc: &Document, new: &NewDrawing) -> 
     let model = DocRef::new(ctx.id, DocKind::Part, path, ctx.digest.clone());
     let mut drawing = Drawing::new(model, &model_template);
     drawing.meta = DrawingMeta {
-        title: part_title(&part_doc.name),
+        title: part_doc.name.clone(),
         number: "SD-0001".into(),
         revision: "A".into(),
         designer: std::env::var("USER").map(|u| u.chars().take(24).collect()).unwrap_or_default(),
@@ -1140,10 +1129,6 @@ pub(crate) fn create_drawing_for_part(part_doc: &Document, new: &NewDrawing) -> 
     let overrides = std::mem::take(&mut drawing.sheets[0].format_overrides);
     drawing = made.drawing;
     drawing.sheets[0].format_overrides = overrides;
-    // The title follows a name that changes with the part's sizes. One typed over it stays.
-    if part_doc.named_by_script() {
-        drawing.sheets[0].title_bindings.insert("title".into(), soliddraft_drawing::PART_NAME.into());
-    }
     let mut annotation_id = drawing.next_annotation_id().0;
     let mut doc = DrawingDoc::new(drawing);
     for (id, p) in &made.projections {
@@ -1174,6 +1159,7 @@ pub(crate) fn create_drawing_for_part(part_doc: &Document, new: &NewDrawing) -> 
             source: None,
         });
     }
+    doc.named_after(&part_doc.file_name());
     doc.touch();
     let mut session = DrawingSession::new(doc);
     session.seen_version = part_doc.mesh_version;
@@ -1247,6 +1233,11 @@ pub fn follow_part(state: &mut AppState) {
     if state.drawing.session.is_none() {
         return;
     }
+    follow_views(state);
+    follow_name(state);
+}
+
+fn follow_views(state: &mut AppState) {
     // The views are compared with the part as it is, built or not, except while an edit has it
     // half way.
     let stands = state.part_tab_stands();
@@ -1295,6 +1286,40 @@ pub fn follow_part(state: &mut AppState) {
         crate::behind::bring_by_itself(state, crate::behind::Shown::Drawing);
     } else {
         session.say("The part changed. Rebuild when ready.");
+    }
+}
+
+/// The drawing's title follows its model's name when the model has another and the views
+/// are of the model as it is: a save under a new file name changes nothing else, while a
+/// change the views have not taken waits for Rebuild, so title and views change together.
+/// A drawing with no file is also called after its model's file.
+fn follow_name(state: &mut AppState) {
+    let part = part_is_model(state);
+    let Some(session) = state.drawing.session.as_mut() else { return };
+    let model = session.doc.drawing.model.id;
+    let pinned = &session.doc.drawing.model.pinned;
+    let (title, file, current) = if part {
+        let own = state.doc.model().resolved_properties().remove(soliddraft_drawing::PART_NAME);
+        let title = own.unwrap_or_else(|| state.doc.name.clone());
+        let seen = session.seen_version == state.doc.mesh_version;
+        (title, state.doc.file_name(), seen && session.doc.seen_digest == *pinned)
+    } else {
+        match state.assembly.session.as_ref().filter(|a| model == Some(a.doc.id())) {
+            Some(assembly) => {
+                let name = assembly.doc.name().to_owned();
+                (name.clone(), name, assembly.doc.revision() == *pinned)
+            }
+            None => return,
+        }
+    };
+    if !current {
+        return;
+    }
+    if session.doc.path.is_none() {
+        session.doc.named_after(&file);
+    }
+    if session.doc.drawing.follow_model_name(&title) {
+        session.doc.touch();
     }
 }
 
@@ -1616,10 +1641,7 @@ pub(crate) fn model_to_open(state: &AppState) -> Result<Option<PathBuf>, String>
             return Ok(None);
         }
         if open.doc.is_dirty() {
-            return Err(format!(
-                "{} has unsaved changes; the drawing's assembly was not opened",
-                open.doc.assembly().name
-            ));
+            return Err(format!("{} has unsaved changes; the drawing's assembly was not opened", open.doc.name()));
         }
         return Ok(Some(file));
     }
@@ -2229,13 +2251,8 @@ pub(crate) fn export_sheet(state: &mut AppState, format: export::Format, path: O
     let Some(s) = state.drawing.session.as_mut() else { return };
     // The PDF carries every sheet as a page; DXF and SVG are one sheet each.
     let name = match format {
-        export::Format::Pdf => format!("{}.pdf", s.doc.drawing.meta.title.to_lowercase()),
-        _ => format!(
-            "{}-{}.{}",
-            s.doc.drawing.meta.title.to_lowercase(),
-            s.sheet().name.to_lowercase(),
-            format.extension()
-        ),
+        export::Format::Pdf => format!("{}.pdf", s.title()),
+        _ => format!("{}-{}.{}", s.title(), s.sheet().name.to_lowercase(), format.extension()),
     };
     let path = path.or_else(|| s.export_dir.as_ref().map(|d| d.join(&name))).or_else(|| {
         let title = format!("Export sheet as {}", format.label());
@@ -2375,7 +2392,7 @@ fn save_drawing(state: &mut AppState, path: Option<PathBuf>) {
     let Some(s) = state.drawing.session.as_mut() else { return };
     let path = path.or_else(|| s.doc.path.clone()).or_else(|| {
         let extension = soliddraft_drawing::file::EXTENSION;
-        let name = format!("{}.{extension}", s.doc.drawing.meta.title.to_lowercase());
+        let name = format!("{}.{extension}", s.title());
         crate::platform::save_path("Save drawing", "SolidDraft drawing", extension, &name)
     });
     let Some(path) = path else { return };

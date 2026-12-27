@@ -147,6 +147,10 @@ level of detail.
 - **A display state with hidden edges.** A file with one is written as
   `soliddraft-assembly/12`, which earlier versions do not open; it also holds anything
   `/11` holds.
+- **Instance numbers** ([Names](documents.md#names)): the number each component keeps and
+  the highest each part has had, in the optional entry `numbers.json`. Outside every hash,
+  so numbering an older assembly changes no revision; earlier versions open the file and
+  leave the entry behind.
 - **Reserved.** `display_states` is kept exactly as read until its format is defined.
 
 ## Fix and float
@@ -524,6 +528,10 @@ and labelled approximate. A part whose lines could not all be worked out is name
 status line, and `asm drawing` prints it (`incomplete` with `--json`). Each placed part is
 allowed the work its own part view gets; a part the view still runs short for is drawn by
 its own view and named the same way, as is any part whose own view left lines undecided.
+
+A part of several bodies is drawn body by body at the part's one path and place, so its bodies hide
+each other, and it has one row in the bill of materials and one balloon. A surface beside its
+solids is left out, as in the clash checks.
 
 A body built within a tolerance has no exact solid: it is drawn by its own view, and
 where it hides or is hidden by another part that is measured on meshes; the view then
@@ -1059,8 +1067,9 @@ what the card shows, Apply refuses it.
 ### Replace
 
 A component takes another part or sub-assembly file, alone or together with every
-component placing the same file. It keeps its place, name and colour, and pattern copies
-follow their seeds. Each mate on it is matched against the new file by the same persistent
+component placing the same file. It keeps its place and colour and takes the new part's name,
+unless a name is stored on it (see [Names](documents.md#names)). Pattern copies follow their
+seeds. Each mate on it is matched against the new file by the same persistent
 face, edge or vertex name. A mate that finds it stays and is solved again; one that does
 not goes to `unresolved_mates`, shows as "needs fixing" in the tree and is named in the
 result. Nothing is dropped. Delete it and make it again to fix it, or replace with a file
@@ -1074,7 +1083,7 @@ Components are mirrored across the Right, Front or Top plane, or a flat face. A 
 cannot reflect, so each component, and each part inside a mirrored sub-assembly, is one of:
 
 - **The same part**, turned: its own axis facing the plane (or the one chosen) is flipped
-  about the middle of its exact box, then the whole is reflected. The result is the exact
+  about the middle of the exact box round all its bodies, then the whole is reflected. The result is the exact
   mirror image when the part is symmetric about that plane. A flexible sub-assembly stays
   flexible and keeps its pose.
 - **An opposite hand**: a new file, "<name> (mirrored)" beside the source unless named.
@@ -1544,10 +1553,10 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
   references from, so the app hands the loader each inserted file's bytes through its
   revision store (`AssemblyDocument::new_with` with `OpenOptions::revisions`). The first
   save stores every reference relative to the new file.
-- **Standard part** (Component) makes a screw, a washer or a splined shaft or hub from its
-  sizes, saves it beside the assembly and places it; see
-  [modelling.md](modelling.md#standard-parts). An assembly that is not saved yet holds the
-  part until its first save.
+- **Standard part** (Component) makes a screw, nut, washer, ball bearing, spur gear, splined
+  shaft or hub, belt pulley or timing belt from its sizes, saves it beside the assembly and
+  places it; see [modelling.md](modelling.md#standard-parts). An assembly that is not saved
+  yet holds the part until its first save.
 - **Update** accepts every source together or keeps the previous assembly and says why.
   Undo and redo act only on the active document. See [Views that are
   behind](#views-that-are-behind) for the banner that offers it.

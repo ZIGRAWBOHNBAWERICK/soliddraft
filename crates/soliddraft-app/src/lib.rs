@@ -6,6 +6,7 @@
 // The interface modules are public only so the integration tests can reach them.
 #![allow(missing_docs)]
 
+pub mod ai;
 pub mod app;
 pub mod app_tools;
 pub mod assembly;

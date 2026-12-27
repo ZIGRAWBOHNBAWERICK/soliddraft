@@ -85,7 +85,9 @@ fn closing_a_part_tab_with_unsaved_changes_asks_save_discard_or_cancel() {
     // Save writes the part where it lives, then closes its tab.
     let path = case.path("plate.dwprt");
     let parked = &mut app.state_mut().open_parts.before[0].doc;
-    parked.path = Some(path.clone());
+    soliddraft_app::file::save(parked, &path).unwrap();
+    parked.touch();
+    std::fs::remove_file(&path).unwrap();
     app.run_steps(2);
     app.get_by_label("Close plate.dwprt").click();
     app.run_steps(6);

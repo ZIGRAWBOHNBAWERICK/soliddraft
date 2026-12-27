@@ -203,7 +203,7 @@ pub fn can_export(state: &AppState) -> bool {
 /// The open document's name, which names what is exported from it.
 pub(crate) fn name(state: &AppState) -> String {
     match state.assembly.session.as_ref().filter(|_| state.assembly.is_active()) {
-        Some(s) => s.doc.assembly().name.clone(),
+        Some(s) => s.doc.name().to_owned(),
         None => state.doc.name.clone(),
     }
 }

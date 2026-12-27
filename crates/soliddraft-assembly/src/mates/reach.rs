@@ -31,7 +31,7 @@ use super::fit::directions;
 use super::{MateEntry, MateId, MateRefusal};
 use crate::bvh::{Ray, ray_box};
 use crate::document::AssemblyDocument;
-use crate::interference::geometry::Solid;
+use crate::interference::geometry::{Solid, closed_solids};
 use crate::interference::motion::{Answer, MotionAnswer, Task};
 use crate::interference::{CLASH_MM, sunk};
 use crate::mesh::{DisplayMesh, MeshBounds, SharedMesh};
@@ -110,25 +110,25 @@ struct Placed {
     mesh: SharedMesh,
 }
 
-/// The parts' display meshes as solids in their own frames, each made once: making one takes far
-/// longer than asking it.
-#[derive(Clone, Default)]
-pub(crate) struct Solids(Arc<Mutex<Ready>>);
+/// A part's display mesh, and its bodies as closed solids.
+type Known = (SharedMesh, Arc<Vec<Solid>>);
 
-/// Each mesh and its solid, by the mesh's address.
-type Ready = HashMap<usize, (SharedMesh, Arc<Solid>)>;
+/// The bodies of the parts' display meshes as solids in their own frames, each made once: making one
+/// takes far longer than asking it.
+#[derive(Clone, Default)]
+pub(crate) struct Solids(Arc<Mutex<HashMap<usize, Known>>>);
 
 impl Solids {
-    fn of(&self, mesh: &SharedMesh) -> Arc<Solid> {
+    fn of(&self, mesh: &SharedMesh) -> Arc<Vec<Solid>> {
         // The mesh is kept with its solid, so its address stays its own.
         let key = Arc::as_ptr(mesh) as usize;
-        let known = |all: &Ready| all.get(&key).map(|(_, solid)| solid.clone());
+        let known = |all: &HashMap<usize, Known>| all.get(&key).map(|(_, solids)| solids.clone());
         if let Some(solid) = known(&self.0.lock().expect("the solids")) {
             return solid;
         }
-        let solid = Arc::new(solid_of(mesh));
-        self.0.lock().expect("the solids").insert(key, (mesh.clone(), solid.clone()));
-        solid
+        let solids = Arc::new(solids_of(mesh));
+        self.0.lock().expect("the solids").insert(key, (mesh.clone(), solids.clone()));
+        solids
     }
 
     /// Lets go of those no part shows any more.
@@ -137,14 +137,20 @@ impl Solids {
     }
 }
 
-fn solid_of(mesh: &DisplayMesh) -> Solid {
+fn solids_of(mesh: &DisplayMesh) -> Vec<Solid> {
     let corner = |i: u32| Vec3::from_array(mesh.positions[i as usize]).as_dvec3();
     let triangles: Vec<_> = mesh.indices.as_chunks::<3>().0.iter().map(|t| t.map(corner)).collect();
     let out = |t| flattened(mesh, t).max(0.0) + ALLOWED;
     let allowed: Vec<f64> = (0..triangles.len()).map(|t| if out(t).is_finite() { out(t) } else { ALLOWED }).collect();
-    let most = allowed.iter().copied().fold(ALLOWED, f64::max);
-    let faces = vec![0; triangles.len()];
-    Solid::new(triangles, faces, most).known_to(allowed)
+    let faces = mesh.faces.iter().map(|f| f.first as usize..(f.first + f.count) as usize);
+    let solid = |own: Vec<u32>| {
+        let own_allowed: Vec<f64> = own.iter().map(|t| allowed[*t as usize]).collect();
+        let most = own_allowed.iter().copied().fold(ALLOWED, f64::max);
+        let triangles: Vec<_> = own.iter().map(|t| triangles[*t as usize]).collect();
+        let faces = vec![0; triangles.len()];
+        Solid::new(triangles, faces, most).known_to(own_allowed)
+    };
+    closed_solids(&triangles, faces).into_iter().map(solid).collect()
 }
 
 /// How far the flat triangles of a mesh cut inside the curved surface they stand for, in
@@ -270,7 +276,8 @@ impl AssemblyDocument {
             others.iter().any(|o| {
                 ray_box(&Ray { origin: from, direction: way }, &o.bounds).is_some() && {
                     let back = o.at.inverse();
-                    self.reach_solids.of(&o.mesh).stops(back.apply(from), back.apply(from + way * far))
+                    let (from, to) = (back.apply(from), back.apply(from + way * far));
+                    self.reach_solids.of(&o.mesh).iter().any(|solid| solid.stops(from, to))
                 }
             })
         };

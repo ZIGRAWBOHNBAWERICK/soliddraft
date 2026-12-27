@@ -372,7 +372,7 @@ fn server() -> SocketAddr {
     static SERVER: OnceLock<(HttpServer, SocketAddr)> = OnceLock::new();
     SERVER
         .get_or_init(|| {
-            let (server, calls) = HttpServer::start(0, None).expect("a loopback port");
+            let (server, calls) = HttpServer::start(0, "fuzz", None).expect("a loopback port");
             let addr = server.addr();
             std::thread::spawn(move || {
                 let mut host = Host;
@@ -406,7 +406,7 @@ fn exchange(bytes: &[u8]) -> String {
 
 fn post(body: &str) -> String {
     format!(
-        "POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "POST /mcp/fuzz HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )
 }
@@ -440,7 +440,7 @@ proptest! {
         Just("0".to_owned()), Just("-1".to_owned()), Just("18446744073709551616".to_owned()), Just("99999999999".to_owned()),
         Just("16777217".to_owned()), Just("abc".to_owned()), Just("5, 5".to_owned()), Just(" ".to_owned()), "[0-9]{1,12}",
     ], sent in "[ -~]{0,40}") {
-        let request = format!("POST /mcp HTTP/1.1\r\nContent-Length: {declared}\r\nConnection: close\r\n\r\n{sent}");
+        let request = format!("POST /mcp/fuzz HTTP/1.1\r\nContent-Length: {declared}\r\nConnection: close\r\n\r\n{sent}");
         let reply = exchange(request.as_bytes());
         if !reply.is_empty() {
             prop_assert!(status(&reply).is_some(), "{reply:?}");
@@ -452,7 +452,7 @@ proptest! {
 #[test]
 fn http_refuses_an_oversized_header_line_instead_of_buffering_it() {
     // A line with no end: the server must answer and close without holding all of it.
-    let request = format!("POST /mcp HTTP/1.1\r\nX-Padding: {}", "a".repeat(2 * 1024 * 1024));
+    let request = format!("POST /mcp/fuzz HTTP/1.1\r\nX-Padding: {}", "a".repeat(2 * 1024 * 1024));
     let reply = exchange(request.as_bytes());
     assert_eq!(status(&reply), Some(431), "{:?}", &reply[..reply.len().min(200)]);
     assert_alive();
@@ -466,7 +466,7 @@ fn http_answers_431_to_a_client_that_keeps_sending_past_the_limit() {
     stream.set_read_timeout(Some(HANG)).unwrap();
     let mut sender = stream.try_clone().unwrap();
     let sending = std::thread::spawn(move || {
-        let _ = sender.write_all(b"POST /mcp HTTP/1.1\r\nX-Padding: ");
+        let _ = sender.write_all(b"POST /mcp/fuzz HTTP/1.1\r\nX-Padding: ");
         for _ in 0..64 {
             if sender.write_all(&[b'a'; 64 * 1024]).is_err() {
                 return false;
@@ -494,14 +494,14 @@ fn http_refuses_an_oversized_request_line() {
 #[test]
 fn http_refuses_endless_headers() {
     let headers: String = (0..5000).map(|i| format!("X-{i}: v\r\n")).collect();
-    let reply = exchange(format!("POST /mcp HTTP/1.1\r\n{headers}\r\n").as_bytes());
+    let reply = exchange(format!("POST /mcp/fuzz HTTP/1.1\r\n{headers}\r\n").as_bytes());
     assert_eq!(status(&reply), Some(431), "{:?}", &reply[..reply.len().min(200)]);
     assert_alive();
 }
 
 #[test]
 fn http_refuses_a_request_that_is_not_text() {
-    let reply = exchange(b"POST /mcp HTTP/1.1\r\nX-Bad: \xff\xfe\r\n\r\n");
+    let reply = exchange(b"POST /mcp/fuzz HTTP/1.1\r\nX-Bad: \xff\xfe\r\n\r\n");
     assert_eq!(status(&reply), Some(400), "{reply:?}");
     assert_alive();
 }

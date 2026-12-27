@@ -787,6 +787,11 @@ pub(crate) fn carrier_face(r: &FaceRef, carriers: &[FaceCarrier], names: &NameMa
     (second.is_none() && unchanged).then_some(first.id)
 }
 
+/// Whether some face of a body carries a name `r` holds, from exact carriers alone.
+pub(crate) fn carried(r: &FaceRef, carriers: &[FaceCarrier], names: &NameMap) -> bool {
+    seeds(r, names).iter().any(|seed| carriers.iter().any(|face| face.origins.contains(&seed.origin)))
+}
+
 /// The normal and a point of the plane [`resolve_plane`] would find, from exact carriers
 /// alone. `None` leaves the answer to `resolve_plane` and the display topology: a broken
 /// reference ranks its repair candidates by area and centroid, and only an axis-aligned

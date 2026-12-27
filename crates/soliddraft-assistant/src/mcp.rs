@@ -10,11 +10,12 @@
 
 use crate::tools::{Caller, ToolHost, call_checked, clip_error};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// Protocol versions this server speaks, newest first.
@@ -37,6 +38,11 @@ impl McpSession {
     /// The client's name from `initialize`.
     pub fn client(&self) -> &str {
         &self.client
+    }
+
+    /// Says who the next messages are from, on a server several clients share.
+    pub fn set_client(&mut self, client: &str) {
+        client.clone_into(&mut self.client);
     }
 
     /// Handles one JSON-RPC message or batch. Returns the response, or `None` for
@@ -199,6 +205,8 @@ pub fn serve_lines(
 pub struct HttpCall {
     /// The JSON-RPC message or batch.
     pub message: Value,
+    /// The client that sent it, by the name it gave.
+    pub client: Option<String>,
     reply: Sender<Option<Value>>,
 }
 
@@ -209,21 +217,119 @@ impl HttpCall {
     }
 }
 
-/// A Streamable HTTP endpoint at `http://127.0.0.1:<port>/mcp`.
+/// A Streamable HTTP endpoint at `http://127.0.0.1:<port>/mcp/<token>`. Every program and
+/// every account on the computer can reach a port, so only one that was given the token may use
+/// it: at the end of the address, or as an `Authorization: Bearer` header.
 pub struct HttpServer {
     addr: SocketAddr,
+    token: Arc<str>,
     stop: Arc<AtomicBool>,
+    clients: Arc<Clients>,
+}
+
+/// A client of the server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Client {
+    /// The name it gave itself, such as `claude-code`.
+    pub name: String,
+    /// When it last sent anything.
+    pub last: Instant,
+    /// How many event streams it holds open. Most clients hold one for as long as they run.
+    pub streams: usize,
+}
+
+impl Client {
+    /// Whether it is there now: it holds a stream, or was heard from within the minute.
+    pub fn is_here(&self) -> bool {
+        self.streams > 0 || self.last.elapsed() < Duration::from_secs(60)
+    }
+}
+
+/// Who has connected, by the session id each was given. The id starts with the client's own
+/// name, so a client that stays open while the app restarts is known again.
+#[derive(Default)]
+struct Clients {
+    here: Mutex<HashMap<String, Client>>,
+    /// The names of those that came without the token, and when they last did.
+    turned_away: Mutex<HashMap<String, Instant>>,
+}
+
+/// The header that carries a session id.
+const SESSION: &str = "mcp-session-id";
+/// The most clients remembered; the one longest silent goes first.
+const MAX_CLIENTS: usize = 64;
+
+impl Clients {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Client>> {
+        self.here.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A new client's session id.
+    fn welcome(&self, name: &str) -> String {
+        let id = format!("{}.{}", plain(name), crate::key::fresh_id());
+        self.heard(&id);
+        id
+    }
+
+    /// Notes that a client came without the token.
+    fn turn_away(&self, name: &str) {
+        let mut away = self.turned_away.lock().unwrap_or_else(|e| e.into_inner());
+        let name = plain(name);
+        if away.len() < MAX_CLIENTS || away.contains_key(&name) {
+            away.insert(name, Instant::now());
+        }
+    }
+
+    /// Notes that a client is there, and gives its name.
+    fn heard(&self, id: &str) -> Option<String> {
+        let (name, _) = id.rsplit_once('.').filter(|(name, _)| !name.is_empty() && id.len() <= 100)?;
+        let mut clients = self.lock();
+        if !clients.contains_key(id) && clients.len() >= MAX_CLIENTS {
+            let oldest =
+                clients.iter().filter(|(_, c)| c.streams == 0).min_by_key(|(_, c)| c.last).map(|(id, _)| id.clone());
+            clients.remove(&oldest?);
+        }
+        let new = || Client { name: name.to_owned(), last: Instant::now(), streams: 0 };
+        clients.entry(id.to_owned()).or_insert_with(new).last = Instant::now();
+        Some(name.to_owned())
+    }
+
+    fn stream(&self, id: &str, opened: bool) {
+        self.heard(id);
+        if let Some(client) = self.lock().get_mut(id) {
+            client.streams = if opened { client.streams + 1 } else { client.streams.saturating_sub(1) };
+            // A client whose last stream closes has gone.
+            if client.streams == 0
+                && let Some(past) = client.last.checked_sub(Duration::from_secs(60))
+            {
+                client.last = past;
+            }
+        }
+    }
+}
+
+/// A name a client gave, in the letters a header can carry.
+fn plain(name: &str) -> String {
+    let plain = |c: char| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' };
+    name.chars().map(plain).take(40).collect()
 }
 
 impl HttpServer {
-    /// Listens on `127.0.0.1:port` (0 picks a free port). Calls arrive on the returned
-    /// channel; `waker` runs after each one so an idle interface wakes to answer it.
-    pub fn start(port: u16, waker: Option<Arc<dyn Fn() + Send + Sync>>) -> std::io::Result<(Self, Receiver<HttpCall>)> {
+    /// Listens on `127.0.0.1:port` (0 picks a free port) for clients that have `token`. Calls
+    /// arrive on the returned channel; `waker` runs after each one so an idle interface wakes
+    /// to answer it.
+    pub fn start(
+        port: u16,
+        token: &str,
+        waker: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> std::io::Result<(Self, Receiver<HttpCall>)> {
+        let token: Arc<str> = token.into();
         let listener = TcpListener::bind(("127.0.0.1", port))?;
         let addr = listener.local_addr()?;
         let stop = Arc::new(AtomicBool::new(false));
+        let clients = Arc::new(Clients::default());
         let (tx, rx) = channel();
-        let stopping = stop.clone();
+        let (stopping, known, secret) = (stop.clone(), clients.clone(), token.clone());
         std::thread::Builder::new().name("mcp-http".into()).spawn(move || {
             for stream in listener.incoming() {
                 if stopping.load(Ordering::SeqCst) {
@@ -232,14 +338,28 @@ impl HttpServer {
                 let Ok(stream) = stream else { continue };
                 let tx = tx.clone();
                 let waker = waker.clone();
+                let at = At { stop: stopping.clone(), clients: known.clone(), token: secret.clone() };
                 let _ = std::thread::Builder::new().name("mcp-conn".into()).spawn(move || {
-                    if let Err(e) = connection(stream, &tx, waker.as_deref()) {
+                    if let Err(e) = connection(stream, &tx, waker.as_deref(), &at) {
                         log::debug!("mcp connection closed: {e}");
                     }
                 });
             }
         })?;
-        Ok((Self { addr, stop }, rx))
+        Ok((Self { addr, token, stop, clients }, rx))
+    }
+
+    /// Everyone who has connected since the server started, the last heard from first.
+    pub fn clients(&self) -> Vec<Client> {
+        let mut clients: Vec<Client> = self.clients.lock().values().cloned().collect();
+        clients.sort_by_key(|c| std::cmp::Reverse((c.streams > 0, c.last)));
+        clients
+    }
+
+    /// The clients that came without the token since the server started, and when they last did.
+    pub fn turned_away(&self) -> Vec<(String, Instant)> {
+        let away = self.clients.turned_away.lock().unwrap_or_else(|e| e.into_inner());
+        away.iter().map(|(name, at)| (name.clone(), *at)).collect()
     }
 
     /// The bound address.
@@ -247,11 +367,25 @@ impl HttpServer {
         self.addr
     }
 
-    /// The endpoint URL to give a client.
+    /// The endpoint URL to give a client, with the token.
     pub fn url(&self) -> String {
-        format!("http://{}/mcp", self.addr)
+        address(self.addr.port(), &self.token)
     }
 }
+
+/// The address of a server on this computer, with its token.
+pub fn address(port: u16, token: &str) -> String {
+    format!("http://127.0.0.1:{port}/mcp/{token}")
+}
+
+/// Whether two secrets are the same, in a time that does not tell how much of them is.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |different, (a, b)| different | (a ^ b)) == 0
+}
+
+/// The message to a client without the token.
+const NO_TOKEN: &str = "SolidDraft did not let this program in: its address lacks the key at the end. Copy the line for \
+                        this agent again from Preferences, AI, and add it in place of the old one.";
 
 impl Drop for HttpServer {
     fn drop(&mut self) {
@@ -294,11 +428,55 @@ fn head_line(reader: &mut impl BufRead) -> std::io::Result<Head> {
     Ok(String::from_utf8(bytes).map_or(Head::NotText, Head::Line))
 }
 
+/// What a connection shares with its server.
+struct At {
+    stop: Arc<AtomicBool>,
+    clients: Arc<Clients>,
+    token: Arc<str>,
+}
+
+/// Holds a client's event stream open until it goes. The app has nothing to say on it; a
+/// client keeps it for as long as it runs, which is how the app knows it is there.
+fn hold_stream(
+    writer: &mut TcpStream,
+    session: &str,
+    at: &At,
+    waker: Option<&(dyn Fn() + Send + Sync)>,
+) -> std::io::Result<()> {
+    writer.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n: open\n\n")?;
+    let tell = |opened| {
+        at.clients.stream(session, opened);
+        if let Some(wake) = waker {
+            wake();
+        }
+    };
+    tell(true);
+    writer.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut silent = 0;
+    while !at.stop.load(Ordering::SeqCst) {
+        match writer.read(&mut [0; 64]) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                silent += 1;
+                if silent % 8 == 0 && writer.write_all(b": still here\n\n").is_err() {
+                    break;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    tell(false);
+    Ok(())
+}
+
 /// Serves HTTP/1.1 requests on one connection until the client closes it.
 fn connection(
     stream: TcpStream,
     tx: &Sender<HttpCall>,
     waker: Option<&(dyn Fn() + Send + Sync)>,
+    at: &At,
 ) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(300)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
@@ -314,6 +492,8 @@ fn connection(
         let (method, path) = (parts.next().unwrap_or_default().to_owned(), parts.next().unwrap_or_default().to_owned());
         let mut length = 0usize;
         let mut origin = None;
+        let mut session: Option<String> = None;
+        let mut bearer = None;
         let mut close = false;
         for headers in 0.. {
             let line = match head_line(&mut reader)? {
@@ -334,6 +514,8 @@ fn connection(
                 match k.to_ascii_lowercase().as_str() {
                     "content-length" => length = v.parse().unwrap_or(0),
                     "origin" => origin = Some(v.to_owned()),
+                    SESSION => session = Some(v.to_owned()),
+                    "authorization" => bearer = v.split_once(' ').map(|(_, token)| token.trim().to_owned()),
                     "connection" => close = v.eq_ignore_ascii_case("close"),
                     _ => {}
                 }
@@ -344,20 +526,45 @@ fn connection(
         }
         let mut body = vec![0; length];
         reader.read_exact(&mut body)?;
+        let asked = path.split('?').next().unwrap_or_default();
+        let in_path = asked.strip_prefix("/mcp/").filter(|token| !token.is_empty());
+        let given = in_path.or(bearer.as_deref()).unwrap_or_default();
         // Browsers send Origin; only pages served from this machine may talk to the app.
         if origin.as_deref().is_some_and(|o| !local_origin(o)) {
             respond(&mut writer, 403, None, close)?;
-        } else if path.split('?').next() != Some("/mcp") {
+        } else if in_path.is_none() && !matches!(asked, "/mcp" | "/mcp/") {
             respond(&mut writer, 404, None, close)?;
+        } else if !same(given, &at.token) {
+            let message: Value = serde_json::from_slice(&body).unwrap_or_default();
+            let before = session.as_deref().and_then(|id| id.rsplit_once('.')).map(|(name, _)| name);
+            let name = message["params"]["clientInfo"]["name"].as_str().or(before).filter(|n| !n.is_empty());
+            at.clients.turn_away(name.unwrap_or("agent"));
+            if let Some(w) = waker {
+                w();
+            }
+            // Not 401: a client would then look for a page to sign in on.
+            let id = message.get("id").cloned().unwrap_or_default();
+            respond(&mut writer, 403, Some(&error_reply(id, -32001, NO_TOKEN)), close)?;
+        } else if let ("GET", Some(session)) = (method.as_str(), &session) {
+            return hold_stream(&mut writer, session, at, waker);
+        } else if let ("DELETE", Some(session)) = (method.as_str(), &session) {
+            at.clients.lock().remove(session);
+            respond(&mut writer, 200, None, close)?;
         } else if method != "POST" {
-            // No server-initiated stream (GET) and no session to delete (DELETE).
+            // A stream or a goodbye from a client that never gave its name.
             respond(&mut writer, 405, None, close)?;
         } else {
+            let mut welcome = None;
             let reply = match serde_json::from_slice::<Value>(&body) {
                 Err(e) => Some(error_reply(Value::Null, -32700, &format!("parse error: {e}"))),
                 Ok(message) => {
                     let (rtx, rrx) = channel();
-                    if tx.send(HttpCall { message, reply: rtx }).is_err() {
+                    if message["method"] == "initialize" {
+                        let name = message["params"]["clientInfo"]["name"].as_str().filter(|n| !n.is_empty());
+                        welcome = Some(at.clients.welcome(name.unwrap_or("agent")));
+                    }
+                    let client = welcome.as_deref().or(session.as_deref()).and_then(|id| at.clients.heard(id));
+                    if tx.send(HttpCall { message, client, reply: rtx }).is_err() {
                         respond(&mut writer, 503, None, true)?;
                         return Ok(());
                     }
@@ -374,7 +581,7 @@ fn connection(
                 }
             };
             match reply {
-                Some(v) => respond(&mut writer, 200, Some(&v), close)?,
+                Some(v) => respond_in(&mut writer, 200, Some(&v), close, welcome.as_deref())?,
                 None => respond(&mut writer, 202, None, close)?,
             }
         }
@@ -421,6 +628,17 @@ fn refuse(writer: &mut TcpStream, reader: &mut BufReader<TcpStream>, status: u16
 }
 
 fn respond(w: &mut TcpStream, status: u16, body: Option<&Value>, close: bool) -> std::io::Result<()> {
+    respond_in(w, status, body, close, None)
+}
+
+/// Answers, and gives a new client its session id.
+fn respond_in(
+    w: &mut TcpStream,
+    status: u16,
+    body: Option<&Value>,
+    close: bool,
+    session: Option<&str>,
+) -> std::io::Result<()> {
     let reason = match status {
         200 => "OK",
         202 => "Accepted",
@@ -437,6 +655,9 @@ fn respond(w: &mut TcpStream, status: u16, body: Option<&Value>, close: bool) ->
     if body.is_some() {
         head.push_str("Content-Type: application/json\r\n");
     }
+    if let Some(session) = session {
+        head.push_str(&format!("Mcp-Session-Id: {session}\r\n"));
+    }
     if status == 405 {
         head.push_str("Allow: POST\r\n");
     }
@@ -449,13 +670,84 @@ fn respond(w: &mut TcpStream, status: u16, body: Option<&Value>, close: bool) ->
     w.flush()
 }
 
-/// A minimal MCP client over Streamable HTTP, for tests and scripts.
+/// A minimal MCP client over Streamable HTTP, for the link and for tests and scripts.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct HttpClient {
     url: String,
     http: reqwest::blocking::Client,
+    session: std::cell::RefCell<Option<String>>,
     next_id: u64,
 }
+
+/// The open app's tools for a program that starts its own servers and speaks to them on
+/// stdin and stdout, as Claude Desktop does. It says what the tools are by itself, so the
+/// program can start before the app does, and passes each call on to the app.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct Link {
+    url: String,
+    name: String,
+    tools: Vec<crate::tools::ToolSpec>,
+    app: Option<HttpClient>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Link {
+    /// A link from the program called `name` to the app at `url`, which has `tools`. While
+    /// it lasts, the app shows the program as connected.
+    pub fn new(url: &str, name: &str, tools: Vec<crate::tools::ToolSpec>) -> Self {
+        let (at, by) = (url.to_owned(), name.to_owned());
+        let _ = std::thread::Builder::new().name("mcp-here".into()).spawn(move || {
+            loop {
+                if let Ok((app, _)) = HttpClient::connect(&at, &by) {
+                    app.stay();
+                }
+                std::thread::sleep(Duration::from_secs(3));
+            }
+        });
+        Self { url: url.to_owned(), name: name.to_owned(), tools, app: None }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ToolHost for Link {
+    fn tools(&self) -> Vec<crate::tools::ToolSpec> {
+        self.tools.clone()
+    }
+
+    fn call(&mut self, name: &str, input: Value, _: &Caller) -> crate::tools::ToolOutput {
+        use crate::tools::ToolOutput;
+        // One more try when the app was closed and opened again since the last call.
+        for _ in 0..2 {
+            if self.app.is_none() {
+                self.app = HttpClient::connect(&self.url, &self.name).ok().map(|(app, _)| app);
+            }
+            let Some(app) = &mut self.app else { break };
+            match app.call_tool(name, input.clone()) {
+                Ok(result) => {
+                    return ToolOutput {
+                        content: result["content"][0]["text"].as_str().unwrap_or_default().to_owned(),
+                        is_error: result["isError"] == true,
+                        image: result["content"]
+                            .as_array()
+                            .and_then(|parts| parts.iter().find_map(|p| p["data"].as_str()))
+                            .map(str::to_owned),
+                        ..ToolOutput::json(&Value::Null)
+                    };
+                }
+                Err(e) if e.starts_with(NOT_SENT) => self.app = None,
+                Err(e) => return ToolOutput::error(e),
+            }
+        }
+        ToolOutput::error(
+            "SolidDraft isn't open, or doesn't let agents in. Ask the user to open it and turn on \
+             \"Let agents use the open app\" in Preferences, AI.",
+        )
+    }
+}
+
+/// How an error starts when a request never reached the app, so it is safe to send again.
+#[cfg(not(target_arch = "wasm32"))]
+const NOT_SENT: &str = "not sent: ";
 
 #[cfg(not(target_arch = "wasm32"))]
 impl HttpClient {
@@ -466,7 +758,7 @@ impl HttpClient {
             .no_proxy()
             .build()
             .map_err(|e| e.to_string())?;
-        let mut c = Self { url: url.into(), http, next_id: 0 };
+        let mut c = Self { url: url.into(), http, session: Default::default(), next_id: 0 };
         let init = c.request(
             "initialize",
             json!({
@@ -491,21 +783,37 @@ impl HttpClient {
         }
     }
 
+    /// Holds the event stream until the server closes it.
+    pub fn stay(&self) {
+        let Some(session) = self.session.borrow().clone() else { return };
+        let day = Duration::from_secs(24 * 60 * 60);
+        let request =
+            self.http.get(&self.url).timeout(day).header(SESSION, session).header("accept", "text/event-stream");
+        if let Ok(mut stream) = request.send() {
+            let _ = std::io::copy(&mut stream, &mut std::io::sink());
+        }
+    }
+
     /// Calls a tool and returns its result: `content`, `isError` and `structuredContent`.
     pub fn call_tool(&mut self, name: &str, arguments: Value) -> Result<Value, String> {
         self.request("tools/call", json!({ "name": name, "arguments": arguments }))
     }
 
     fn post(&self, body: &Value) -> Result<Option<Value>, String> {
-        let resp = self
-            .http
-            .post(&self.url)
+        let mut request = self.http.post(&self.url);
+        if let Some(session) = &*self.session.borrow() {
+            request = request.header(SESSION, session);
+        }
+        let resp = request
             .header("content-type", "application/json")
             .header("accept", "application/json, text/event-stream")
             .header("mcp-protocol-version", PROTOCOL_VERSIONS[0])
             .body(body.to_string())
             .send()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| if e.is_connect() { format!("{NOT_SENT}{e}") } else { e.to_string() })?;
+        if let Some(session) = resp.headers().get(SESSION).and_then(|v| v.to_str().ok()) {
+            *self.session.borrow_mut() = Some(session.to_owned());
+        }
         match resp.status().as_u16() {
             202 => Ok(None),
             200 => {
@@ -576,12 +884,14 @@ mod tests {
 
     #[test]
     fn http_round_trip_through_the_channel() {
-        let (server, rx) = HttpServer::start(0, None).unwrap();
+        let (server, rx) = HttpServer::start(0, "a-token", None).unwrap();
         let url = server.url();
+        assert!(url.ends_with("/mcp/a-token"), "{url}");
         let worker = std::thread::spawn(move || {
             let mut host = Echo { callers: vec![] };
             let mut session = McpSession::new("soliddraft", "0.1.0", "CAD");
             while let Ok(call) = rx.recv_timeout(Duration::from_secs(10)) {
+                assert_eq!(call.client.as_deref(), Some("test-agent"), "every message says who sent it");
                 let msg = call.message.clone();
                 let reply = session.handle(&mut host, msg);
                 call.respond(reply);
@@ -596,6 +906,24 @@ mod tests {
         let out = client.call_tool("echo", json!({"text": "over http"})).unwrap();
         assert_eq!(out["structuredContent"]["echo"], "over http");
         assert_eq!(worker.join().unwrap(), vec![Caller::Mcp { client: "test-agent".into() }]);
+
+        // The light: on while the client holds its stream, off soon after it goes.
+        let settled = |streams: usize| {
+            (0..200).any(|_| {
+                std::thread::sleep(Duration::from_millis(20));
+                server.clients().first().is_some_and(|c| c.streams == streams && c.is_here() == (streams > 0))
+            })
+        };
+        let (addr, session) = (server.addr(), client.session.borrow().clone().unwrap());
+        let mut stream = TcpStream::connect(addr).unwrap();
+        write!(stream, "GET /mcp/a-token HTTP/1.1\r\nHost: localhost\r\nMcp-Session-Id: {session}\r\n\r\n").unwrap();
+        assert!(settled(1), "{:?}", server.clients());
+        drop(stream);
+        assert!(settled(0), "{:?}", server.clients());
+        assert_eq!(server.clients().len(), 1);
+        // A client that stays open while the app restarts is known by its session id.
+        let restarted = Clients::default();
+        assert_eq!(restarted.heard(&session).as_deref(), Some("test-agent"));
 
         // A page from another site may not drive the app.
         let resp = reqwest::blocking::Client::builder()
@@ -613,5 +941,40 @@ mod tests {
                 && local_origin("http://127.0.0.1")
                 && !local_origin("http://localhost.evil.example")
         );
+    }
+
+    /// Any program on the computer can find the port. Without the token it is told so, whatever
+    /// it asks, and nothing it sends reaches the app.
+    #[test]
+    fn a_client_without_the_token_gets_nowhere() {
+        let (server, calls) = HttpServer::start(0, "a-token", None).unwrap();
+        let at = format!("http://{}", server.addr());
+        let http = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
+        let hello =
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"cursor-vscode"}}});
+        for path in ["/mcp", "/mcp/", "/mcp/another-one", "/mcp/a-toke", "/mcp?token=a-token"] {
+            let answer = http.post(format!("{at}{path}")).body(hello.to_string()).send().unwrap();
+            assert_eq!(answer.status().as_u16(), 403, "{path}");
+            assert!(answer.text().unwrap().contains("Copy the line"), "{path}");
+        }
+        let call = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo"}});
+        for request in [
+            http.post(format!("{at}/mcp")).body(call.to_string()).header("authorization", "Bearer wrong"),
+            http.post(format!("{at}/mcp")).body(call.to_string()).header(SESSION, "claude-code.1234"),
+            http.get(format!("{at}/mcp")).header(SESSION, "claude-code.1234"),
+            http.delete(format!("{at}/mcp")).header(SESSION, "claude-code.1234"),
+        ] {
+            assert_eq!(request.send().unwrap().status().as_u16(), 403);
+        }
+        assert!(calls.try_recv().is_err() && server.clients().is_empty());
+        let mut away: Vec<String> = server.turned_away().into_iter().map(|(name, _)| name).collect();
+        away.sort_unstable();
+        assert_eq!(away, ["agent", "claude-code", "cursor-vscode"]);
+
+        // The token may also come as a header, for a client that keeps secrets out of addresses.
+        let asked = http.post(format!("{at}/mcp")).body(call.to_string()).header("authorization", "Bearer a-token");
+        let answered = std::thread::spawn(move || asked.send().unwrap().status().as_u16());
+        calls.recv_timeout(Duration::from_secs(10)).unwrap().respond(None);
+        assert_eq!(answered.join().unwrap(), 202);
     }
 }

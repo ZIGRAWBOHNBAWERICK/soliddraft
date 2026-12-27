@@ -742,7 +742,7 @@ pub(crate) fn brought(state: &mut AppState, shown: Shown, done: Result<(), Strin
 /// Opens the sub-assembly at `path` for its own update.
 pub fn open_subassembly(state: &mut AppState, shown: Shown, path: &OccurrencePath) {
     // It opens in place of the assembly.
-    let open = state.assembly.session.as_ref().filter(|s| s.doc.is_dirty()).map(|s| s.doc.assembly().name.clone());
+    let open = state.assembly.session.as_ref().filter(|s| s.doc.is_dirty()).map(|s| s.doc.name().to_owned());
     let file = match open {
         Some(name) => Err(format!("Save {name} first: the sub-assembly opens in its place")),
         None => crate::assembly::file_of(state, path),

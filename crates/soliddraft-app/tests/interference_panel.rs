@@ -151,7 +151,7 @@ fn check_interference_and_clearance_from_the_panel() {
         (3, 1, 1, 0, 1)
     );
     assert!(has(&h, "3 pairs: 1 interfering, 1 touching, 0 undecided, 1 clear"), "{:?}", texts(&h));
-    assert!(has(&h, "Interferes: b<5> and a<2>") || has(&h, "Interferes: a<2> and b<5>"), "{:?}", texts(&h));
+    assert!(has(&h, "Interferes: b<2> and a<1>") || has(&h, "Interferes: a<1> and b<2>"), "{:?}", texts(&h));
     assert!(has(&h, "The exact solids touch and have no overlap volume."), "{:?}", texts(&h));
     snapshot(&mut h, "1-interference");
 

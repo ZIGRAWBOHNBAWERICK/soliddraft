@@ -126,7 +126,7 @@ fn look_for_missing(state: &mut AppState) {
     missing.dedup();
     let id = s.doc.id();
     let file = s.doc.path().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
-    let file = file.unwrap_or_else(|| s.doc.assembly().name.clone());
+    let file = file.unwrap_or_else(|| s.doc.name().to_owned());
     state.assembly.look_for_missing = false;
     if !missing.is_empty() {
         let key = ContentHash::of_bytes(format!("{id}:{}", missing.join("/")).as_bytes());

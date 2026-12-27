@@ -182,6 +182,10 @@ pub struct Assembly {
     /// renumbered a row ([`crate::bom`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub item_numbers: Vec<ItemNumber>,
+    /// The highest number a copy of each part has had here, so no later one takes it
+    /// again. Kept beside the truth, as each component's number is.
+    #[serde(skip)]
+    pub numbers_used: BTreeMap<DocumentId, u32>,
     /// Mates that name a face or edge a replaced part does not have. They are kept and
     /// listed, and left out of every solve until the user fixes or deletes them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -314,7 +318,7 @@ pub struct Component {
     /// The component's id within the assembly.
     pub id: ComponentId,
     /// A name the user gave it. Without one the tree shows the source's name and the
-    /// id, like "Bracket<12>".
+    /// component's number among those of that name, like "Bracket<2>".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// What is placed.
@@ -337,13 +341,27 @@ pub struct Component {
     /// pattern's copies are as their seed. Off in every file written before files said so.
     #[serde(default, skip_serializing_if = "is_false")]
     pub fixed: bool,
+    /// The number that tells this copy from the others of its part, given when it is made
+    /// and kept for life. Written beside the truth, in `numbers.json`, outside every hash.
+    #[serde(skip)]
+    pub number: Option<u32>,
 }
 
 impl Component {
     /// A visible, unsuppressed, unnamed component of a part. A sub-assembly's is made
     /// `rigid` too ([`Assembly::add_component`] sees to it).
     pub fn new(id: ComponentId, source: SourceId, placement: Placement) -> Component {
-        Component { id, name: None, source, placement, hidden: false, suppressed: false, rigid: false, fixed: false }
+        Component {
+            id,
+            name: None,
+            source,
+            placement,
+            hidden: false,
+            suppressed: false,
+            rigid: false,
+            fixed: false,
+            number: None,
+        }
     }
 }
 
@@ -728,6 +746,7 @@ impl Assembly {
             explode: Vec::new(),
             display_states: Vec::new(),
             item_numbers: Vec::new(),
+            numbers_used: BTreeMap::new(),
             unresolved_mates: Vec::new(),
             opposite_of: None,
             collision: Vec::new(),

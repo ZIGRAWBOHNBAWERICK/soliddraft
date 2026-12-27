@@ -5333,8 +5333,9 @@ impl ToolHost for CommandTools<'_> {
             "save" if mcp => (|| {
                 let path = part_path(&input)?;
                 // The part file alone: no backups or recent-file list, which belong to the user's session.
-                let bytes = crate::journal::save_part(self.doc, &path)?;
-                self.doc.saved_by_tool(&path);
+                let name = self.doc.saved_name(&path);
+                let bytes = crate::journal::save_part(self.doc, &path, &name)?;
+                self.doc.saved_by_tool(&path, &name);
                 self.doc.saved();
                 let mut said = json!({ "saved": path });
                 let model = self.doc.model();
@@ -5639,7 +5640,8 @@ mod tests {
         assert_eq!(tools.doc.undo_depth(), depth + 1, "one undo step");
         assert!(tools.doc.features.iter().rev().take(2).all(|f| f.via_assistant));
         let log = tools.doc.command_log().join("\n");
-        assert!(log.contains("prompt \"add holes\"") && log.contains("model claude-opus-5-5"), "{log}");
+        let model = format!("model {}", soliddraft_assistant::DEFAULT_MODEL);
+        assert!(log.contains("prompt \"add holes\"") && log.contains(&model), "{log}");
         tools.book.undo(tools.doc, "P1").unwrap();
         assert_eq!(tools.doc.features.len(), before);
         assert_eq!(tools.book.status(tools.doc, "P1"), Some(ProposalStatus::Undone));

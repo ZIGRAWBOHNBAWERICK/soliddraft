@@ -159,7 +159,7 @@ impl Document {
     /// that cannot be drawn is named in the view's report.
     pub fn pdf3d(&self) -> Result<Pdf3dExport, String> {
         if self.live_bodies().len() > 1 {
-            return Err("Several-body export is coming soon. Combine the bodies before exporting.".into());
+            return Err(crate::one_body("exported", "combine them first"));
         }
         if self.is_dirty() {
             return Err("the current part has not been rebuilt; wait for its rebuild before exporting".into());

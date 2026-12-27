@@ -30,7 +30,6 @@ pub(super) const CONTROLS: &[(&str, &str)] = &[
     ("hidden", "Hidden edges of selected bodies"),
     ("references", "Reference geometry through bodies"),
     ("follow_grid", "Grid follows the view"),
-    ("surface_analysis", "Single surface analysis"),
     ("gpu", "GPU and renderer"),
 ];
 
@@ -79,10 +78,8 @@ pub(super) fn show(p: &mut Preferences, ui: &mut egui::Ui) {
         ui.label(
             current.map_or_else(|| "Follow the display quality saved with each part.".into(), |c| c.description()),
         );
-        if p.spline_curves_unavailable {
-            ui.label("Spline mesh controls · Coming soon").on_hover_text(
-                "Spline faces use their own precision. The curved-surface setting applies to other bodies.",
-            );
+        if p.has_spline_faces {
+            ui.label("Spline faces keep their own precision; this setting applies to the other faces.");
         }
     });
 
@@ -168,17 +165,6 @@ pub(super) fn show(p: &mut Preferences, ui: &mut egui::Ui) {
     toggle(ui, highlight, "hidden", "Hidden edges of selected bodies", &mut graphics.hidden_selected_edges);
     toggle(ui, highlight, "references", "Reference geometry through bodies", &mut graphics.xray_references);
     toggle(ui, highlight, "follow_grid", "Grid follows the view", &mut graphics.view_aligned_grid);
-    if row(ui, highlight, "surface_analysis", |ui| {
-        ui.button("Single surface analysis · Coming soon")
-            .on_hover_text("Single surface analysis needs exact curvature samples for the selected face.")
-            .clicked()
-    }) {
-        p.message = Some(super::Message {
-            text: "Single surface analysis is coming soon. Exact curvature samples for the selected face are unavailable in this version."
-                .into(),
-            error: true,
-        });
-    }
 
     ui.separator();
     ui.heading("This computer");

@@ -4,6 +4,7 @@
 //! `soliddraft-drawing` [`Command`].
 
 use super::part::PartContext;
+use soliddraft_document::StatedName;
 use soliddraft_drawing::file::{self, FileMeta};
 use soliddraft_drawing::library::{self, StyleFile};
 use soliddraft_drawing::measure::display_text;
@@ -45,6 +46,8 @@ pub struct DrawingDoc {
     pub id: DocumentId,
     pub drawing: Drawing,
     pub path: Option<PathBuf>,
+    /// The name its file states it was saved under.
+    called: Option<StatedName>,
     pub(super) saved_revision: Option<ContentHash>,
     pub dirty: bool,
     /// Counts every change, so autosave can tell edits apart from redraws.
@@ -103,6 +106,7 @@ impl DrawingDoc {
             id: DocumentId::new(),
             drawing,
             path: None,
+            called: None,
             saved_revision: None,
             dirty: false,
             edits: 0,
@@ -208,20 +212,14 @@ impl DrawingDoc {
         } else if view.needs_inclusion_for_redraw() {
             Some(soliddraft_drawing::export::INCLUDE_FOR_REDRAW)
         } else if !view.has_saved_catallax_linework() {
-            Some("Rebuild to replace the saved line work with Catallax line work")
+            Some("Rebuild to redraw this view")
         } else if !view.accepts_revision(self.seen_digest.as_str())
             || !view.accepts_revision(self.drawing.model.pinned.as_str())
         {
-            Some("Rebuild to match the part revision")
+            Some("Rebuild to match the part")
         } else {
             None
         }
-    }
-
-    pub(super) fn view_revision(view: &View) -> String {
-        let digest = view.geometry.source_digest.as_str();
-        let digits = digest.split_once(':').map_or(digest, |(_, digits)| digits);
-        if digits.is_empty() { "unknown".into() } else { digits.chars().take(8).collect() }
     }
 
     /// Views that need a redraw.
@@ -249,7 +247,7 @@ impl DrawingDoc {
     }
 
     pub fn view_refusal_messages(&self) -> impl Iterator<Item = String> {
-        self.refused_views().map(|(_, _, name, cause)| format!("{name}: {cause}"))
+        self.refused_views().map(|(_, _, name, cause)| format!("{name}: {}", crate::geometry_message::for_user(cause)))
     }
 
     pub fn attention_count(&self) -> usize {
@@ -309,6 +307,7 @@ impl DrawingDoc {
             // A remade view also changes its descendants' linework and picking data.
             let remade = match &cmd {
                 Command::EditView { view, .. }
+                | Command::RedrawSection { view, .. }
                 | Command::SetViewCrop { view, .. }
                 | Command::AddBrokenOut { view, .. }
                 | Command::RemoveBrokenOut { view, .. }
@@ -483,18 +482,50 @@ impl DrawingDoc {
     /// The drawing file's bytes, with line work from `kernel`, and the thumbnail unless
     /// `thumbnail` is false.
     pub fn to_bytes(&self, kernel: &str, thumbnail: bool) -> Result<Vec<u8>, String> {
-        let meta = FileMeta { id: self.id, ..FileMeta::new(kernel, self.drawing.meta.units) };
+        self.bytes_stating(kernel, thumbnail, self.called.clone())
+    }
+
+    fn bytes_stating(&self, kernel: &str, thumbnail: bool, called: Option<StatedName>) -> Result<Vec<u8>, String> {
+        let meta = FileMeta { called, ..self.meta(kernel) };
         file::to_bytes_with(&self.drawing, &meta, thumbnail).map_err(|e| e.to_string())
+    }
+
+    /// What the drawing's file says of itself beside its content, for any copy written.
+    pub(crate) fn meta(&self, kernel: &str) -> FileMeta {
+        FileMeta { id: self.id, called: self.called.clone(), ..FileMeta::new(kernel, self.drawing.meta.units) }
+    }
+
+    /// What the drawing is called: as its file (see [`StatedName`]), and before it has one
+    /// as the model it was made of.
+    pub fn name(&self) -> Option<String> {
+        let stem = self.path.as_deref().and_then(std::path::Path::file_stem).map(|s| s.to_string_lossy().into_owned());
+        match (stem, &self.called) {
+            (Some(stem), Some(called)) => Some(called.base_of(&stem)),
+            (Some(stem), None) => Some(stem),
+            (None, called) => called.as_ref().map(|called| called.name.clone()),
+        }
+    }
+
+    /// Calls a drawing with no file after its model's file.
+    pub(crate) fn named_after(&mut self, model: &str) {
+        self.called = Some(StatedName::saved(model));
     }
 
     /// Writes the drawing file, keeping backups as the settings say, and remembers
     /// where. The id is kept: saving under another name is a rename, not a copy.
     /// Returns a warning when the backup could not be made.
     pub fn save(&mut self, path: &Path, kernel: &str) -> Result<Option<String>, String> {
-        let bytes = self.to_bytes(kernel, true)?;
+        // Saved again where it is, a copy a browser numbered keeps its own name; a file the
+        // user names is called that.
+        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let name =
+            self.name().filter(|name| self.path.as_deref() == Some(path) && StatedName::saved(name).names_file(&stem));
+        let called = StatedName::saved(&name.unwrap_or(stem));
+        let bytes = self.bytes_stating(kernel, true, Some(called.clone()))?;
         let identity = soliddraft_document::identify(std::io::Cursor::new(&bytes)).map_err(|e| e.to_string())?;
         let warning = crate::file::write_document(path, &bytes)?;
         self.path = Some(path.to_path_buf());
+        self.called = Some(called);
         self.saved_revision = Some(identity.revision);
         self.dirty = false;
         Ok(warning)
@@ -531,6 +562,7 @@ impl DrawingDoc {
         let (drawing, meta) = file::from_bytes(bytes).map_err(|e| e.to_string())?;
         let mut doc = DrawingDoc::new(drawing);
         doc.id = meta.id;
+        doc.called = meta.called;
         doc.saved_revision = soliddraft_document::identify(std::io::Cursor::new(bytes)).ok().map(|id| id.revision);
         Ok(doc)
     }

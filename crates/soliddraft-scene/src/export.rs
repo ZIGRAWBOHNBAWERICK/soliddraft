@@ -911,7 +911,7 @@ pub fn articulate(doc: &mut AssemblyDocument, weigh: &Weigh) -> Result<Articulat
         checks.push(Finding::warning(format!("{mate} ties more than two links, so no joint carries it")));
     }
     let mut a = Articulation {
-        name: doc.assembly().name.clone(),
+        name: doc.name().to_owned(),
         document: doc.id().to_string(),
         links,
         joints: made.joints,

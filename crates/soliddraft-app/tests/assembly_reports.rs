@@ -191,12 +191,17 @@ fn a_surface_body_leaves_the_solids_of_its_part_counted() {
         files.push(s.path(&format!("{name}.dwprt")));
         s.call("save", json!({ "path": files.last().unwrap() }));
     }
-    s.rig(&[&files[0], &files[1]]);
+    let placed = s.rig(&[&files[0], &files[1]]);
     let report = s.call("assembly_mass_properties", json!({}))["mass_properties"].clone();
     assert_eq!(report["parts"], 1, "{report}");
     assert!(report["volume_mm3"].as_f64().unwrap() > 0.0, "{report}");
     assert_eq!(report["left_out"].as_array().unwrap().len(), 1, "{report}");
     assert_eq!(report["left_out"][0]["why"], "it has no solid body", "{report}");
+    // A drawing shows the block; the surface beside it has no hidden lines and is left out.
+    s.call("assembly_delete_component", json!({ "paths": [placed[1]] }));
+    s.call("assembly_save", json!({ "path": s.path("rig.dwasm") }));
+    let drawn = s.call("assembly_make_drawing", json!({ "views": ["top"] }));
+    assert_eq!(drawn["drawing"]["sheets"][0]["tables"][0]["bom"].as_array().unwrap().len(), 1, "{drawn}");
     let _ = std::fs::remove_dir_all(&s.dir);
 }
 

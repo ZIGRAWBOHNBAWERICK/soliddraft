@@ -203,7 +203,7 @@
           }
         ]
       },
-      "refused": "This sweep path is coming soon.",
+      "refused": "so try a path of lines and arcs",
       "checks": [
         {
           "pointer": "/measurement/volume_mm3",

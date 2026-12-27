@@ -116,8 +116,11 @@ fn replay_cannot_turn_a_numerical_body_exact_with_an_edge_edit() {
     let edge = k.topology(body).unwrap().edges[0].id;
     let error = k.fillet(&OpTag::new("round"), body, &[edge], 1.0).unwrap_err().to_string();
     assert!(error.contains(AFTER_APPROXIMATE_BODY), "{error}");
-    let error = k.face_carriers(body).unwrap_err().to_string();
-    assert!(error.ends_with("Coming soon"), "{error}");
+    // Nothing here was imported, and a command that only reads the body adds no feature.
+    for error in [k.face_carriers(body).unwrap_err(), k.edge_midpoint(body, edge).unwrap_err()].map(|e| e.to_string()) {
+        assert!(error.contains("an earlier feature made this one approximate, so turn that feature off"), "{error}");
+        assert!(!error.contains("imported"), "{error}");
+    }
     // The body is unchanged by the refusal and frees like any other.
     assert!((k.mass_properties(body).unwrap().volume - 480.0).abs() < 1e-6);
     assert!(k.retained_bytes(body).unwrap() > 0);
@@ -193,7 +196,7 @@ fn an_approximate_pattern_source_is_never_replayed_as_exact() {
     // A body relation reads both operands' recipes, so it refuses an approximate one too.
     let placed = |body| PlacedBody { body, rotation: [0.0, 0.0, 0.0, 1.0], translation: [0.0; 3] };
     let error = k.body_relation(placed(stock), placed(boss), None).unwrap_err().to_string();
-    assert!(error.ends_with("Coming soon"), "{error}");
+    assert!(error.starts_with("One of these bodies is approximate, so "), "{error}");
 }
 
 #[test]

@@ -15,12 +15,12 @@
 //! its subtree; hiding one updates the effective hidden flag of its subtree. Neither
 //! touches any other row.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use soliddraft_document::{DocKind, DocRef};
 
-use crate::path::{OccurrencePath, Step};
+use crate::path::{ComponentId, OccurrencePath, Step};
 use crate::placement::{Aabb, Placement};
 use crate::schema::{Assembly, Override};
 use crate::store::{DefinitionIndex, DefinitionKey, DefinitionStore};
@@ -112,6 +112,9 @@ pub struct OccurrenceTable {
     by_step: HashMap<(u32, Step), u32, BuildFast>,
     /// The rows of each definition, built on first need.
     rows_of: Option<Arc<Vec<Vec<u32>>>>,
+    /// Each component's number among the components of its assembly that place a
+    /// document of the same name, by the assembly's row, built on first need.
+    numbers: std::sync::OnceLock<HashMap<(u32, ComponentId), u32>>,
 }
 
 /// The source of a step in its assembly: the definition key and kind it places.
@@ -438,7 +441,54 @@ impl OccurrenceTable {
             self.by_step.insert((parent, step), row);
         }
         self.rows_of = None;
+        self.numbers.take();
         row
+    }
+
+    /// The number that tells the component at `i` from the others of its name: the one it
+    /// was given when made (`kept`, by the row holding it). In a sub-assembly file from
+    /// before components kept one, they count from 1 in the order the file holds them, as
+    /// that file numbers them on opening. A pattern's copy has its seed's. `name` is what
+    /// a definition is called.
+    pub fn number<'a>(
+        &self,
+        i: OccurrenceIndex,
+        name: impl Fn(DefinitionIndex) -> &'a str,
+        kept: impl Fn(OccurrenceIndex, ComponentId) -> Option<u32>,
+    ) -> u32 {
+        let numbers = self.numbers.get_or_init(|| {
+            let mut placed: Vec<(u32, &str, ComponentId)> = (1..self.len())
+                .filter(|&r| !self.flags[r].has(Flags::REMOVED) && self.step[r].member.is_none())
+                .map(|r| (self.parent[r], name(self.definition[r]), self.step[r].component))
+                .collect();
+            placed.sort_unstable();
+            let mut numbers = HashMap::with_capacity(placed.len());
+            for group in placed.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
+                let mut recorded = HashSet::new();
+                let held: Vec<Option<u32>> = group
+                    .iter()
+                    .map(|&(parent, _, component)| {
+                        kept(OccurrenceIndex(parent), component).filter(|n| recorded.insert(*n))
+                    })
+                    .collect();
+                let mut next = recorded.iter().copied().max().unwrap_or(0);
+                for (&(parent, _, component), held) in group.iter().zip(held) {
+                    let number = held.unwrap_or_else(|| {
+                        next += 1;
+                        next
+                    });
+                    numbers.insert((parent, component), number);
+                }
+            }
+            numbers
+        });
+        let row = i.0 as usize;
+        numbers.get(&(self.parent[row], self.step[row].component)).copied().unwrap_or(1)
+    }
+
+    /// Forgets the numbers worked out, after the recorded ones changed.
+    pub(crate) fn forget_numbers(&mut self) {
+        self.numbers.take();
     }
 
     /// How many rows, removed ones included.
@@ -702,7 +752,7 @@ impl OccurrenceTable {
             }
             d
         };
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         let mut above: Vec<(usize, u32)> = Vec::new();
         for &row in rows {
             let mut p = row;
@@ -877,6 +927,7 @@ impl OccurrenceTable {
             self.first_child[parent as usize] = first;
             self.last_child[parent as usize] = last;
         }
+        self.numbers.take();
         // Redo the bounds of each parent and every assembly above it, once each.
         self.rebound_above(&parents);
         removed

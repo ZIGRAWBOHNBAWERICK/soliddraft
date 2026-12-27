@@ -128,7 +128,7 @@ pub(crate) fn aimed_at(state: &AppState) -> String {
     let Some(s) = state.assembly.session.as_ref() else { return String::new() };
     match (s.chosen.len(), s.selected_row()) {
         (0 | 1, Some(row)) => s.doc.label(row),
-        (0 | 1, None) => s.doc.assembly().name.clone(),
+        (0 | 1, None) => s.doc.name().to_owned(),
         (n, _) => format!("{n} parts"),
     }
 }

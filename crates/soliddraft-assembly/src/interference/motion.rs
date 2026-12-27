@@ -413,8 +413,8 @@ impl AssemblyDocument {
         }
     }
 
-    /// The parts of the assembly that have a certified mesh, hidden ones too, and why the others
-    /// have none.
+    /// The bodies of the assembly's parts that have a certified mesh, hidden ones too, part by
+    /// part, and why the other parts have none.
     pub(super) fn moving_parts(&mut self) -> Result<(Vec<Part>, Vec<SkippedPart>), String> {
         let request = CheckRequest { include_hidden: true, ..CheckRequest::default() };
         let (entries, mut skipped) = self.scope_parts(&request).map_err(|e| e.to_string())?;
@@ -427,7 +427,16 @@ impl AssemblyDocument {
                 mesh.ok_or_else(|| (CheckCode::UnsupportedBody, format!("{label} has no solid shape to check")))
             });
             match found {
-                Ok(mesh) => parts.push(Part { mover: self.mover(&path), path, label, mesh }),
+                Ok(mesh) => {
+                    let mover = self.mover(&path);
+                    parts.extend((0..mesh.bodies.len()).map(|body| Part {
+                        path: path.clone(),
+                        label: label.clone(),
+                        mover: mover.clone(),
+                        mesh: mesh.clone(),
+                        body,
+                    }));
+                }
                 Err((code, message)) => skipped.push(SkippedPart { path, label, code, message, assembly: false }),
             }
         }
@@ -460,7 +469,7 @@ impl AssemblyDocument {
 
 pub(super) const CANCELLED: &str = "the motion was cancelled";
 
-/// Every pair of parts that can move against each other.
+/// Every pair of bodies that can move against each other: never two of one part.
 pub(super) fn pairs(parts: &[Part]) -> Vec<[usize; 2]> {
     let all = (0..parts.len()).flat_map(|i| (i + 1..parts.len()).map(move |j| [i, j]));
     all.filter(|[i, j]| parts[*i].mover != parts[*j].mover).collect()

@@ -1030,9 +1030,6 @@ impl HoleParams {
             wizard: self.wizard.clone(),
             stages: self.stages.clone(),
         };
-        if let Some(reason) = hole.wizard.as_ref().and_then(|w| w.coming_soon_refusal()) {
-            return Err(reason.to_owned());
-        }
         match hole.thread_problem() {
             Some(problem) => Err(problem),
             None => Ok(hole),
@@ -1589,10 +1586,9 @@ impl AnswerBound {
 
     pub fn description(&self) -> String {
         if let Some(display) = &self.display {
-            let revision = ContentHash::of_bytes(display.definition.as_bytes());
             return format!(
-                "Kind: {}\nMeasured bound: {} mm\nRule limit: {} mm\nMeasurement: {}\nKept boundary revision: {}",
-                display.kind, display.measured_mm, display.level_mm, display.method, revision
+                "Kind: {}\nMeasured bound: {} mm\nRule limit: {} mm\nMeasurement: {}",
+                display.kind, display.measured_mm, display.level_mm, display.method
             );
         }
         format!(
@@ -2435,8 +2431,32 @@ struct PendingBuild {
     completed: Option<Result<crate::drag::ProvedBuild, String>>,
 }
 
+/// The next moment on the clock that orders what happens to the open copies of a part.
+pub(crate) fn tick() -> u64 {
+    static CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    CLOCK.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What the last answers of [`Document::digest`] and [`Document::geometry_digest`] were worked
+/// out from.
+type DigestKey = (u64, u64, u64, usize, usize, Option<usize>, bool, String);
+
+/// The part's hashes as last worked out, each once it was asked for.
+#[derive(Default)]
+struct Digests {
+    of: Option<DigestKey>,
+    part: Option<ContentHash>,
+    geometry: Option<ContentHash>,
+}
+
 pub struct Document {
     instance: DocumentId,
+    /// When this copy was last edited or saved, and when it was opened, on one clock for all
+    /// copies.
+    changed: (u64, u64),
+    /// When its file was last read or written, on the same clock, and the revision that holds.
+    filed: (u64, Option<ContentHash>),
+    digests: std::sync::Mutex<Digests>,
     /// What the part is called: as its file, unless its script names it. See [`Self::called`].
     pub name: String,
     /// The name of its file, without the extension, once it has one.
@@ -2561,6 +2581,9 @@ impl Document {
         let active_body = model.live_bodies().first().map_or(0, |(key, _)| *key);
         let mut doc = Self {
             instance: DocumentId::new(),
+            changed: (0, tick()),
+            filed: (tick(), None),
+            digests: Default::default(),
             name: model.name().to_owned(),
             stem: None,
             named_by_script: false,
@@ -2624,6 +2647,9 @@ impl Document {
     pub(crate) fn fork(&self) -> Self {
         Self {
             instance: self.instance,
+            changed: self.changed,
+            filed: self.filed.clone(),
+            digests: Default::default(),
             name: self.name.clone(),
             stem: self.stem.clone(),
             named_by_script: self.named_by_script,
@@ -2698,9 +2724,17 @@ impl Document {
         self.follow_name();
     }
 
-    /// Whether the part's script says what the part is called.
-    pub(crate) fn named_by_script(&self) -> bool {
-        self.named_by_script
+    /// The name a save at `path` keeps the part under. Saved again where it is, a copy that
+    /// a browser or a file manager numbered keeps its own name; a file the user names is
+    /// called that.
+    pub(crate) fn saved_name(&self, path: &std::path::Path) -> String {
+        let stem = crate::file::part_name(path);
+        match &self.stem {
+            Some(name) if self.path.as_deref() == Some(path) && model::StatedName::saved(name).names_file(&stem) => {
+                name.clone()
+            }
+            _ => stem,
+        }
     }
 
     /// The part as a file called `stem` holds it. One whose script names it says there what it
@@ -2714,7 +2748,7 @@ impl Document {
         if let Some(stated) = self.model.script().and_then(model::PartScript::stated_name) {
             self.model.set_name(stated.in_file(stem));
         }
-        let bytes = self.model.to_bytes_with(extras);
+        let bytes = self.model.to_bytes_with(&model::file::Extras { saved_as: Some(stem), ..*extras });
         if bytes.is_err() {
             self.model.set_name(before);
         }
@@ -2727,19 +2761,17 @@ impl Document {
         self.stem.clone().or_else(stated).unwrap_or_else(|| self.name.clone())
     }
 
-    /// Notes the file a tool saved the part in. Only a part whose script names it takes its
-    /// name from there: a tool's save leaves any other name as the window has it.
-    pub(crate) fn saved_by_tool(&mut self, path: &std::path::Path) {
+    /// Notes the file a tool saved the part in, under `name`: the part is called as its file.
+    pub(crate) fn saved_by_tool(&mut self, path: &std::path::Path, name: &str) {
         self.path = Some(path.to_path_buf());
-        if self.named_by_script {
-            self.called(&crate::file::part_name(path));
-        }
+        self.called(name);
     }
 
     /// Puts back the name and the file a recovery copy was kept with.
     pub(crate) fn restored(&mut self, name: &str, path: Option<std::path::PathBuf>) {
         let stated = self.model.script().and_then(model::PartScript::stated_name);
-        self.stem = path.as_deref().map(crate::file::part_name);
+        let kept = model::StatedName::saved(name);
+        self.stem = path.as_deref().map(|path| kept.base_of(&crate::file::part_name(path)));
         // Without a file it has the whole name its script gives, or the one the user gave it.
         if path.is_none() && stated.is_some_and(|stated| stated.full() != name) {
             self.stem = Some(name.to_owned());
@@ -2769,8 +2801,85 @@ impl Document {
         }
         self.dirty = true;
         self.edits += 1;
+        self.changed.0 = tick();
         // A preview belongs to the part as it was when the drag began.
         self.void_appearance_gesture();
+    }
+
+    /// Notes that the file holds the part as it is now.
+    pub(crate) fn saved(&mut self) {
+        self.as_filed();
+        self.changed.0 = self.filed.0;
+    }
+
+    /// Notes that the part was just read from its file.
+    pub(crate) fn as_filed(&mut self) {
+        self.dirty = false;
+        self.filed = (tick(), Some(self.digest()));
+    }
+
+    /// When the file was last read or written here.
+    pub(crate) fn filed_at(&self) -> u64 {
+        self.filed.0
+    }
+
+    /// Whether the part has something its file does not.
+    pub(crate) fn unsaved(&self) -> bool {
+        self.dirty && self.filed.1.as_ref() != Some(&self.digest())
+    }
+
+    /// What the part's tab and the documents that show it call it: its file's name, or without a
+    /// file its own.
+    pub(crate) fn shown_name(&self) -> String {
+        self.path.as_deref().map_or_else(|| self.name.clone(), crate::file::part_name)
+    }
+
+    /// Orders the open copies of a part: the one changed last is the greatest.
+    pub(crate) fn changed(&self) -> (u64, u64) {
+        self.changed
+    }
+
+    /// The part's revision: its semantic hash, equal while nothing about the part changed. It is
+    /// asked for every frame, and worked out again only after a change.
+    pub fn digest(&self) -> ContentHash {
+        self.kept_digest(|kept| &mut kept.part, model::Document::semantic_hash)
+    }
+
+    /// The hash of the part's shape, equal while only names, notes and looks changed. Like
+    /// [`Self::digest`] it may be asked for every frame.
+    pub fn geometry_digest(&self) -> ContentHash {
+        self.kept_digest(|kept| &mut kept.geometry, model::Document::geometry_hash)
+    }
+
+    fn kept_digest(
+        &self,
+        which: fn(&mut Digests) -> &mut Option<ContentHash>,
+        work_out: fn(&model::Document) -> ContentHash,
+    ) -> ContentHash {
+        let model = &self.model;
+        let key = (
+            self.edits,
+            self.revision,
+            self.mesh_version,
+            model.undo_depth(),
+            model.redo_depth(),
+            self.rollback,
+            model.is_dirty(),
+            model.name().to_owned(),
+        );
+        let mut last = self.digests.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if last.of.as_ref() != Some(&key) {
+            *last = Digests { of: Some(key), ..Digests::default() };
+        }
+        let kept = which(&mut last);
+        if let Some(digest) = kept {
+            // The desktop's tests check this. The browser checks drive a debug build too, and there
+            // hashing the file an imported part holds, every frame, leaves no time to take a click.
+            #[cfg(not(target_arch = "wasm32"))]
+            debug_assert_eq!(*digest, work_out(model), "the part changed without counting an edit");
+            return digest.clone();
+        }
+        kept.insert(work_out(model)).clone()
     }
 
     /// Changes whenever the tree is rebuilt: a command, undo, redo or a rollback. Work
@@ -6084,7 +6193,7 @@ impl Document {
             match fork.status(*id) {
                 Some(model::FeatureStatus::Ok) => {}
                 Some(model::FeatureStatus::Failed(message)) => return Err(message.clone()),
-                _ => return Err("This feature cannot be previewed yet".into()),
+                _ => return Err("This feature could not be previewed, so apply it to see it.".into()),
             }
         }
         let last = built.iter().copied().max_by_key(|id| fork.index_of(*id)).ok_or("Nothing to preview")?;
@@ -6181,13 +6290,9 @@ impl Document {
         let (profiles, _) = self.sketch_profiles(app_id(params.sketch))?;
         let k = self.kernel();
         let failure = |error: soliddraft_kernel_api::KernelError| match error {
-            soliddraft_kernel_api::KernelError::InvalidInput(message) => message,
+            soliddraft_kernel_api::KernelError::InvalidInput(message)
+            | soliddraft_kernel_api::KernelError::Unsupported(message) => message,
             soliddraft_kernel_api::KernelError::Profile(error) => error.to_string(),
-            soliddraft_kernel_api::KernelError::Unsupported(message)
-                if message == "Coming soon" || message.ends_with(" is coming soon.") =>
-            {
-                "Coming soon".into()
-            }
             _ => "This sweep could not finish. Try a simpler profile or path".into(),
         };
         let mut made = Vec::new();
@@ -7377,12 +7482,10 @@ fn unmeshable(message: &str) -> bool {
 /// The display mesh of a body that is only previewed: no picks, so nothing in it can be
 /// selected or confused with the document's own body.
 fn display_unavailable(reason: String) -> String {
-    let message =
-        reason.strip_prefix("invalid input: ").or_else(|| reason.strip_prefix("unsupported: ")).unwrap_or(&reason);
-    if message.starts_with("Spline display ") && message.contains("(SD-DISPLAY-") {
-        return message.to_owned();
+    if reason.starts_with("Spline display ") && reason.contains("(SD-DISPLAY-") {
+        return reason;
     }
-    format!("Display unavailable: {message}")
+    format!("Display unavailable: {reason}")
 }
 
 pub(crate) fn preview_mesh(

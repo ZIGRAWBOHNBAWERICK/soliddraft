@@ -1,8 +1,13 @@
 //! The assistant relay and static files end to end over real HTTP.
 
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use soliddraft_assistant::provider::{Delivery, ProviderError, ProviderResponse};
 use soliddraft_assistant::relay::{LineReader, RelayLine};
+use soliddraft_assistant::stop::Stop;
 use soliddraft_assistant::wire::{ChatRequest, Effort};
 use soliddraft_assistant::{MockProvider, MockTurn, Provider, StreamEvent};
 use soliddraft_server::{Config, Server};
@@ -176,4 +181,58 @@ fn version_names_the_commit() {
     let version: serde_json::Value = serde_json::from_str(&resp.text().unwrap()).unwrap();
     assert_eq!(version["commit"], "0123456789abcdef0123456789abcdef01234567");
     assert_eq!(version["version"], env!("CARGO_PKG_VERSION"));
+}
+
+/// Says one word, then thinks until it is stopped.
+struct Thinker(Stop);
+
+impl Provider for Thinker {
+    fn name(&self) -> String {
+        "Thinker".into()
+    }
+
+    fn model(&self) -> String {
+        "thinker".into()
+    }
+
+    fn send(&self, _: &ChatRequest, _: &mut dyn FnMut(StreamEvent) -> bool) -> Result<ProviderResponse, ProviderError> {
+        Err(ProviderError::Cancelled)
+    }
+
+    fn start(self: Arc<Self>, _: ChatRequest, mut delivery: Delivery) {
+        std::thread::spawn(move || {
+            (delivery.on_event)(StreamEvent::TextDelta("firstword".into()));
+            while !delivery.stop.stopped() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            self.0.stop();
+            (delivery.on_done)(Err(ProviderError::Cancelled));
+        });
+    }
+}
+
+/// The words reach a visitor as they are written, and a visitor who leaves while the model
+/// thinks ends the request that runs on the site's key.
+#[test]
+fn a_reply_is_written_through_and_ends_when_the_visitor_leaves() {
+    let ended = Stop::default();
+    let base = start("thinker", Ok(Arc::new(Thinker(ended.clone()))));
+    let mut visitor = TcpStream::connect(base.strip_prefix("http://").unwrap()).unwrap();
+    visitor.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let chat = chat();
+    write!(visitor, "POST /api/assistant HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{chat}", chat.len()).unwrap();
+    let mut got = Vec::new();
+    while !String::from_utf8_lossy(&got).contains("firstword") {
+        let mut piece = [0; 1024];
+        let n = visitor.read(&mut piece).expect("the first word comes at once");
+        assert!(n > 0, "the reply ended early");
+        got.extend_from_slice(&piece[..n]);
+    }
+    assert!(!ended.stopped());
+    drop(visitor);
+    let left = Instant::now();
+    while !ended.stopped() {
+        assert!(left.elapsed() < Duration::from_secs(20), "the model still works for nobody");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }

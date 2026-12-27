@@ -24,7 +24,7 @@ pub(crate) fn run(state: &mut AppState, name: &str, input: &Value) -> Option<Res
             if path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() != Some("csv") {
                 return Err("the path must end in .csv".into());
             }
-            let bom = export_csv(state, &path, view(input)?)?;
+            let bom = export_csv(state, &path, view(input)?, &crate::behind::Over::named())?;
             Ok(json!({ "exported": path, "rows": bom.lines.len() }))
         })(),
         _ => return None,

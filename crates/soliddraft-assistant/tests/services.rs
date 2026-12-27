@@ -314,6 +314,7 @@ fn a_key_does_not_cross_the_internet_unencrypted() {
 /// An address is taken as people type it, and one where something else answers is named.
 #[test]
 fn an_address_is_found_or_named_as_wrong() {
+    let _alone = alone();
     let ask = |address: &str, wanted| http::finish(connect::connect(ProviderKind::Other, None, address, wanted, true));
     let missing = || (404, "404 page not found".to_owned());
     let (url, _) = stand_in(move |head, _| match head {
@@ -347,6 +348,7 @@ fn an_address_is_found_or_named_as_wrong() {
 
 #[test]
 fn a_model_that_cannot_use_tools_is_named_when_it_connects() {
+    let _alone = alone();
     let (url, _) = stand_in(|head, body| match head {
         _ if head.starts_with("get") => (200, json!({"data": [{"id": "gemma:2b"}]}).to_string()),
         _ if body.get("tools").is_some() => {

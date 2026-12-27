@@ -380,6 +380,7 @@ fn connect_and_use(app: &mut App, look: &str, seen: &Seen) {
     paste(app, CLAUDE_KEY);
     wait(app, "Claude connects again", |app| shows(app, "Connected · key ••••7Qx2"));
     click(app, "Close window");
+    click(app, "Command line");
     assert_eq!(ask(app, "do you remember?"), "Done: 2.");
     let last = seen.lock().unwrap().last().unwrap().1.to_string();
     assert!(last.contains("do you remember?") && last.contains("how many?"), "{last}");

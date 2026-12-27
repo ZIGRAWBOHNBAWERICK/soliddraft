@@ -373,7 +373,7 @@ the status bar says so.
 
 ## Autosave and recovery
 
-While a part or drawing has unsaved changes, autosave writes a recovery copy of it into
+While a part or drawing has unsaved changes, a part in another tab included, autosave writes a recovery copy of it into
 this run's session folder, `recovery/session-<pid>-<time>/` in the config directory. A
 copy is due when the interval has passed since the first unsaved edit, or sooner after
 the set number of edits (`soliddraft_document::autosave`). The interface captures an

@@ -187,6 +187,8 @@ pub struct FormEditor {
     on_face: bool,
     step: Option<Step>,
     drag: Option<Drag>,
+    /// What was picked before the press that began the drag.
+    before_press: Picks,
     /// The number field beside the handle has the keyboard.
     typing: bool,
     /// Why the last change was not made.
@@ -249,6 +251,7 @@ impl FormEditor {
             on_face: false,
             step: None,
             drag: None,
+            before_press: Picks::new(),
             typing: false,
             refusal: None,
             size: [0.0; 3],
@@ -630,8 +633,16 @@ impl FormEditor {
         true
     }
 
-    /// Takes back what a drag began, as when a second finger makes it a move of the view.
-    pub(crate) fn cancel_drag(&mut self) {
+    /// Takes back all that a press began, picks included, as a second finger makes it a move of
+    /// the view.
+    pub(crate) fn let_go(&mut self) {
+        if self.drag.is_some() {
+            self.cancel_drag();
+            self.picks = std::mem::take(&mut self.before_press);
+        }
+    }
+
+    fn cancel_drag(&mut self) {
         if let Some(Drag::Pull { .. }) = self.drag.take()
             && let Some(step) = self.step.take()
         {

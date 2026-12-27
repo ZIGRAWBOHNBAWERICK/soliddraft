@@ -702,7 +702,7 @@ impl ViewportState {
         }
         if let Some(form) = form {
             if self.fingers {
-                form.cancel_drag();
+                form.let_go();
             }
             crate::form::run(ui, form, &self.camera, rect, &response, self.moving_view(), self.dark_scene());
         }

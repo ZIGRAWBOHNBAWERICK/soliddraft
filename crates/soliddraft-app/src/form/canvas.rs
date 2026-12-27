@@ -144,6 +144,7 @@ fn grows(modifiers: Modifiers) -> bool {
 /// The handle's arm, or what is under the press, which is picked if it was not; else a box.
 fn begin_drag(form: &mut FormEditor, seen: &Seen, handle: Option<&Handle>, press: Pos2, modifiers: Modifiers) {
     let adds = modifiers.shift;
+    form.before_press = form.picks.clone();
     if let Some(arm) = handle.and_then(|handle| handle.arm_at(press)) {
         form.begin(Way::Arm(arm), grows(modifiers));
         form.drag = Some(Drag::Pull { press });

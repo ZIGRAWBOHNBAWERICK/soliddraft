@@ -172,7 +172,7 @@ fn unchanged_dirty_document_retries_after_a_failed_recovery_write() {
     std::fs::create_dir(&copy).unwrap();
     let t0 = Instant::now();
     assert_eq!(
-        session.tick(&doc, None, None, KERNEL, t0),
+        session.tick(&[(&doc, None)], None, KERNEL, t0),
         Some(Duration::from_secs(1)),
         "wake for the pending write result"
     );
@@ -181,12 +181,12 @@ fn unchanged_dirty_document_retries_after_a_failed_recovery_write() {
     // so the later ticks count from that moment: a slow write must not make them early.
     let failed = Instant::now();
     std::fs::remove_dir(&copy).unwrap();
-    session.tick(&doc, None, None, KERNEL, failed + Duration::from_secs(1));
-    session.tick(&doc, None, None, KERNEL, failed + Duration::from_secs(11));
+    session.tick(&[(&doc, None)], None, KERNEL, failed + Duration::from_secs(1));
+    session.tick(&[(&doc, None)], None, KERNEL, failed + Duration::from_secs(11));
     session.flush();
     assert!(copy.is_file(), "the same dirty revision needs a retry without an edit");
     assert_eq!(
-        session.tick(&doc, None, None, KERNEL, failed + Duration::from_secs(12)),
+        session.tick(&[(&doc, None)], None, KERNEL, failed + Duration::from_secs(12)),
         None,
         "a persisted unchanged document should stop polling"
     );
@@ -204,11 +204,11 @@ fn a_crash_leaves_copies_that_the_next_start_restores() {
     let mut drawing = DrawingDoc::new(soliddraft_drawing::fixture::bracket_a3());
     drawing.touch();
     let t0 = Instant::now();
-    assert_eq!(session.tick(&doc, None, Some(&drawing), KERNEL, t0), Some(Duration::from_secs(60)));
-    session.tick(&doc, None, Some(&drawing), KERNEL, t0 + Duration::from_secs(30));
+    assert_eq!(session.tick(&[(&doc, None)], Some(&drawing), KERNEL, t0), Some(Duration::from_secs(60)));
+    session.tick(&[(&doc, None)], Some(&drawing), KERNEL, t0 + Duration::from_secs(30));
     session.flush();
     assert!(!session.folder().join(file_name(doc.model().id(), DocKind::Part)).exists(), "not due yet");
-    session.tick(&doc, None, Some(&drawing), KERNEL, t0 + Duration::from_secs(60));
+    session.tick(&[(&doc, None)], Some(&drawing), KERNEL, t0 + Duration::from_secs(60));
     session.flush();
     assert!(session.folder().join(file_name(doc.model().id(), DocKind::Part)).exists());
     assert!(session.folder().join(file_name(drawing.id, DocKind::Drawing)).exists());
@@ -256,21 +256,21 @@ fn copies_follow_saves_and_only_newer_ones_are_offered() {
     let mut session = Recovery::start(&root, policy).unwrap();
     let copy = session.folder().join(file_name(doc.model().id(), DocKind::Part));
     let t0 = Instant::now();
-    assert_eq!(session.tick(&doc, None, None, KERNEL, t0), None, "a saved part waits for nothing");
+    assert_eq!(session.tick(&[(&doc, None)], None, KERNEL, t0), None, "a saved part waits for nothing");
 
     // Two edits write a copy before the interval.
     doc.apply(block(5.0)).unwrap();
-    session.tick(&doc, None, None, KERNEL, t0);
+    session.tick(&[(&doc, None)], None, KERNEL, t0);
     session.flush();
     assert!(!copy.exists(), "one edit");
     doc.undo().unwrap();
-    session.tick(&doc, None, None, KERNEL, t0);
+    session.tick(&[(&doc, None)], None, KERNEL, t0);
     session.flush();
     assert!(copy.exists(), "the second edit");
 
     // Saving deletes the copy.
     file::save(&mut doc, &user).unwrap();
-    session.tick(&doc, None, None, KERNEL, t0);
+    session.tick(&[(&doc, None)], None, KERNEL, t0);
     session.flush();
     assert!(!copy.exists());
     let saved = std::fs::read(&user).unwrap();
@@ -278,7 +278,7 @@ fn copies_follow_saves_and_only_newer_ones_are_offered() {
     // Two edits in one frame write a copy, then a crash.
     doc.redo().unwrap();
     doc.apply(block(8.0)).unwrap();
-    session.tick(&doc, None, None, KERNEL, t0);
+    session.tick(&[(&doc, None)], None, KERNEL, t0);
     session.flush();
     assert!(copy.exists());
     assert_eq!(std::fs::read(&user).unwrap(), saved, "autosave never writes the user's file");
@@ -313,7 +313,7 @@ fn a_newer_saved_branch_does_not_discard_divergent_recovery_on_restart() {
     let mut first = Recovery::start(&root, policy).unwrap();
     let other = Recovery::start(&root, policy).unwrap();
     a.apply(block(5.0)).unwrap();
-    first.tick(&a, None, None, KERNEL, Instant::now());
+    first.tick(&[(&a, None)], None, KERNEL, Instant::now());
     first.flush();
     let source = first.folder().join(file_name(a.model().id(), DocKind::Part));
     let bytes = std::fs::read(&source).unwrap();
@@ -349,7 +349,7 @@ fn queued_recovery_keeps_the_part_and_drawing_at_the_enqueued_revision() {
     drawing.touch();
     let part_revision = doc.model().semantic_hash();
     let drawing_revision = drawing.drawing.semantic_hash().unwrap();
-    session.tick(&doc, None, Some(&drawing), KERNEL, Instant::now());
+    session.tick(&[(&doc, None)], Some(&drawing), KERNEL, Instant::now());
 
     // Editing while the writer owns the queued snapshot must not change that copy.
     doc.apply(block(20.0)).unwrap();
@@ -394,7 +394,7 @@ fn damaged_copies_are_reported_and_skipped_and_running_sessions_are_left_alone()
     assert_eq!(kept.len(), 1, "kept aside");
     assert_eq!(std::fs::read(&kept[0]).unwrap(), b"PK\x03\x04cut");
     let doc = part();
-    running.tick(&doc, None, None, KERNEL, Instant::now());
+    running.tick(&[(&doc, None)], None, KERNEL, Instant::now());
     running.flush();
 
     let second = Recovery::start(&root, policy).unwrap();
@@ -447,4 +447,28 @@ fn journals_are_offered_without_autosave_copies_and_survive_later() {
     assert!(next.journals.is_empty());
     next.close();
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_part_that_waits_in_its_tab_keeps_its_copy() {
+    let root = folder("tabs");
+    let policy = AutosavePolicy { enabled: true, interval_seconds: 1, edits: 1 };
+    let mut session = Recovery::start(&root, policy).unwrap();
+    let (front, waiting) = (part(), part());
+    let copy = |doc: &Document| session_copy(&root, doc);
+    session.tick(&[(&front, None), (&waiting, None)], None, KERNEL, Instant::now());
+    session.tick(&[(&front, None), (&waiting, None)], None, KERNEL, Instant::now() + Duration::from_secs(2));
+    session.flush();
+    assert!(copy(&front) && copy(&waiting), "each unsaved part has a copy, in front or not");
+    // Closed, it needs none, and the other keeps its own.
+    session.tick(&[(&waiting, None)], None, KERNEL, Instant::now() + Duration::from_secs(3));
+    session.flush();
+    assert!(!copy(&front) && copy(&waiting));
+}
+
+/// Whether a session under `root` holds a copy of `doc`.
+fn session_copy(root: &Path, doc: &Document) -> bool {
+    let name = file_name(doc.model().id(), DocKind::Part);
+    let sessions = std::fs::read_dir(root).unwrap().filter_map(Result::ok);
+    sessions.map(|session| session.path().join(&name)).any(|copy| copy.exists())
 }

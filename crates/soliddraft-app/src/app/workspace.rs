@@ -1088,7 +1088,9 @@ impl SolidDraftApp {
         let kernel = format!("{} {}", backend.name, backend.version);
         let drawing = self.state.drawing.session.as_ref().map(|s| &s.doc);
         let form = self.state.editor.as_ref().filter(|form| form.holds_work());
-        let wait = recovery.tick(&self.state.doc, form, drawing, &kernel, Instant::now());
+        let waiting = self.open_parts.before.iter().chain(&self.open_parts.after).map(|part| (&part.doc, None));
+        let parts: Vec<_> = std::iter::once((&self.state.doc, form)).chain(waiting).collect();
+        let wait = recovery.tick(&parts, drawing, &kernel, Instant::now());
         let failures = std::mem::take(&mut recovery.failures);
         if let Some(wait) = wait {
             ctx.request_repaint_after(wait);

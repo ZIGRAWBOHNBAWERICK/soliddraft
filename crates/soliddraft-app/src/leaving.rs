@@ -101,12 +101,6 @@ fn leaves(state: &AppState, action: &AppAction) -> bool {
 /// Holds `action` back and asks when it would leave behind what the open form holds. Returns
 /// true while it asks: the action runs after the answer.
 pub(crate) fn asks(state: &mut AppState, action: &AppAction) -> bool {
-    if state.leaving.is_some()
-        && let AppAction::Editor(EditorAction::Commit | EditorAction::Cancel | EditorAction::FormEscape) = action
-    {
-        // The keys that end a form answer nothing while it is asked about.
-        return true;
-    }
     if !state.form_holds_work() || !leaves(state, action) {
         return false;
     }
@@ -158,6 +152,10 @@ pub fn question(ctx: &egui::Context, state: &mut AppState) {
     });
     if answer.is_none() && modal.should_close() {
         answer = Some(Answer::Keep);
+    }
+    // Enter finishes, as it does in the form, unless it presses the button that has the keyboard.
+    if answer.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Enter)) && ctx.memory(|m| m.focused().is_none()) {
+        answer = Some(Answer::Finish);
     }
     if let Some(answer) = answer {
         state.push(AppAction::Leave(answer));

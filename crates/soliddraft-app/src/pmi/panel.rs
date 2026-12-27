@@ -1163,7 +1163,7 @@ fn caption<R>(ui: &mut egui::Ui, text: &str, add: impl FnOnce(&mut egui::Ui) -> 
 fn typed(ui: &mut egui::Ui, text: &str, label: &str, value: &mut String, hint: &str) -> egui::Response {
     caption(ui, text, |ui| {
         let field = egui::TextEdit::singleline(value).hint_text(hint).desired_width(ui.available_width());
-        labelled(ui.add(field), label)
+        labelled(ui.add(crate::look::outlined(field)), label)
     })
 }
 
@@ -1713,7 +1713,7 @@ fn notes(ui: &mut egui::Ui, state: &mut AppState) {
     let mut add = None;
     caption(ui, "Notes", |ui| {
         let field = egui::TextEdit::multiline(&mut draft.notes).desired_rows(2).desired_width(ui.available_width());
-        apply |= labelled(ui.add(field), "Part notes").lost_focus();
+        apply |= labelled(ui.add(crate::look::outlined(field)), "Part notes").lost_focus();
     });
     caption(ui, "", |ui| {
         egui::ComboBox::from_id_salt("pmi_common_note")

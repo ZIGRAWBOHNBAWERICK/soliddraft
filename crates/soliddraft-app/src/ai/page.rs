@@ -403,7 +403,7 @@ fn connect_form(ui: &mut Ui, page: &mut Page, kind: ProviderKind, card: &Card, a
             step(ui, "1. Its address");
             let hint = "https://… or localhost:11434/v1";
             let field = egui::TextEdit::singleline(&mut page.address).hint_text(hint).desired_width(260.0);
-            let field = ui.add_enabled(!checking, field);
+            let field = ui.add_enabled(!checking, crate::look::outlined(field));
             field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Address"));
             drawn("Address".into(), &field);
             if std::mem::take(&mut page.focus) {
@@ -433,7 +433,7 @@ fn connect_form(ui: &mut Ui, page: &mut Page, kind: ProviderKind, card: &Card, a
         step(ui, if other { "2. Its key, if it has one" } else { "2. Paste it here" });
         let hint = if other { "" } else { "It connects as soon as you paste it" };
         let field = egui::TextEdit::singleline(&mut page.key).password(true).hint_text(hint).desired_width(330.0);
-        let field = ui.add_enabled(!checking, field);
+        let field = ui.add_enabled(!checking, crate::look::outlined(field));
         field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, format!("{kind} key")));
         drawn(format!("{kind} key"), &field);
         if std::mem::take(&mut page.focus) {

@@ -399,7 +399,7 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
                 let field = egui::TextEdit::singleline(&mut next.typed)
                     .hint_text(stored.display().to_string())
                     .desired_width(ui.available_width() - 190.0);
-                let r = ui.add(field);
+                let r = ui.add(crate::look::outlined(field));
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Repair path"));
                 if ui.button("Browse…").on_hover_text("Choose the part file").clicked()
                     && let Some(p) = crate::platform::open_path(

@@ -324,7 +324,7 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
                         let field = egui::TextEdit::singleline(&mut d.typed)
                             .hint_text("Type a folder or file path")
                             .desired_width(ui.available_width() - 100.0);
-                        let r = ui.add(field);
+                        let r = ui.add(crate::look::outlined(field));
                         r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Location path"));
                         let typed = d.typed.trim().to_owned();
                         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));

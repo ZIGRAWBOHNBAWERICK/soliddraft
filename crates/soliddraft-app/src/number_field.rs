@@ -342,14 +342,28 @@ impl<'a> NumberSlider<'a> {
 
 impl Widget for NumberSlider<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
-        keeping(ui, |ui, typed| {
+        // The number beside the slider looks as every number field does.
+        let kept = ui.style().clone();
+        let style = ui.style_mut();
+        for (look, outline) in [
+            (&mut style.visuals.widgets.inactive, theme::field_line()),
+            (&mut style.visuals.widgets.hovered, theme::muted()),
+        ] {
+            look.weak_bg_fill = theme::field_bg();
+            look.bg_stroke = Stroke::new(1.0, outline);
+            look.corner_radius = CornerRadius::same(theme::radii().field);
+        }
+        style.text_styles.insert(TextStyle::Button, theme::font_medium(text::BODY));
+        let response = keeping(ui, |ui, typed| {
             ui.add(
                 self.0
                     .clamping(SliderClamping::Edits)
                     .custom_formatter(typed.formatter())
                     .custom_parser(typed.parser()),
             )
-        })
+        });
+        ui.set_style(kept);
+        response
     }
 }
 

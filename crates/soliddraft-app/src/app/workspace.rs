@@ -1079,7 +1079,6 @@ impl eframe::App for SolidDraftApp {
         }
         crate::multibody::show(root.ctx(), &mut self.state);
         crate::material_dialog::show(root.ctx(), &mut self.state);
-        crate::sheet_metal::view::show(root.ctx(), &mut self.state);
         crate::assembly_files::robot::show(root.ctx(), &mut self.state);
         crate::properties::show_appearance_editor(root.ctx(), &mut self.state);
         let ctx = &root.ctx().clone();
@@ -1223,6 +1222,7 @@ impl eframe::App for SolidDraftApp {
         crate::precision::window(ctx, &mut self.state);
         // After the frame's controls are cleared, so the browser check finds its buttons.
         crate::assembly::show_choice(ctx, &mut self.state);
+        crate::sheet_metal::view::show(ctx, &mut self.state);
         crate::import::report::notice(ctx, &self.state);
         crate::script::job::window(ctx, &mut self.state);
         crate::script::panel::window(ctx, &mut self.state);

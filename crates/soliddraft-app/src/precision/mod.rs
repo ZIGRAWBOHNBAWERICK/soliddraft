@@ -512,7 +512,7 @@ mod tests {
 
         // Opened elsewhere with one file gone, the other part is measured still.
         std::fs::remove_file(dir.join("cover.dwprt")).unwrap();
-        let doc = AssemblyDocument::open(&dir.join("rig.dwasm"), options(None)).unwrap();
+        let doc = AssemblyDocument::open(dir.join("rig.dwasm"), options(None)).unwrap();
         show(&mut state, doc);
         toggle(&mut state, &ctx);
         while state.precision.running() {

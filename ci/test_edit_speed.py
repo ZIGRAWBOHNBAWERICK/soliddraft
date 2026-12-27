@@ -179,6 +179,33 @@ class Answers(unittest.TestCase):
                     with self.assertRaisesRegex(AssertionError, problem):
                         edit_speed.compare_answers(comparator, left, right, None, expected)
 
+    def test_a_listed_name_may_differ_in_the_protocol_and_in_the_json_it_quotes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+
+            def write(side, title, scale="1:1"):
+                (root / side).mkdir(exist_ok=True)
+                answer = dict(title=title, scale=scale)
+                protocol = [dict(text=json.dumps(answer, indent=2), structuredContent=answer)]
+                (root / side / "protocol.json").write_text(json.dumps(protocol))
+                return root / side
+
+            left, right = write("left", "Part1"), write("right", "bracket")
+            manifest = root / "expected.json"
+            manifest.write_text(json.dumps([
+                dict(scenario="drawing", file="protocol.json", pointer=f"/0/{field}/title",
+                     baseline="Part1", candidate="bracket", reason="Named after its part.")
+                for field in ("text", "structuredContent")
+            ]))
+            expected = edit_speed.load_expected_differences(manifest)["drawing"]
+            comparator = self.comparator(["protocol.json"])
+            edit_speed.compare_answers(comparator, left, right, None, expected)
+            with self.assertRaisesRegex(AssertionError, "answers differ.*protocol.json"):
+                edit_speed.compare_answers(comparator, left, right, None)
+            write("right", "bracket", "1:2")
+            with self.assertRaisesRegex(AssertionError, "answers differ.*protocol.json"):
+                edit_speed.compare_answers(comparator, left, right, None, expected)
+
     def test_only_listed_question_fields_may_differ_and_must_occur(self):
         with tempfile.TemporaryDirectory() as temp:
             root = pathlib.Path(temp)

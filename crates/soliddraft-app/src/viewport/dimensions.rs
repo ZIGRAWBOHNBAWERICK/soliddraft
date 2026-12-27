@@ -360,13 +360,16 @@ fn shown_mesh(doc: &Document) -> Option<&Arc<DisplayMesh>> {
     doc.meshes.get(&doc.display_body()?)
 }
 
+/// A point on the faces of each feature, by feature id.
+type AnchorPoints = Arc<HashMap<u32, Vec3>>;
+
 /// The [`anchors`] of the mesh they were last asked for. Finding them reads every vertex, and
 /// the dimensions are painted every frame.
 #[derive(Default)]
-pub(crate) struct Anchors(Mutex<Option<(Weak<DisplayMesh>, Arc<HashMap<u32, Vec3>>)>>);
+pub(crate) struct Anchors(Mutex<Option<(Weak<DisplayMesh>, AnchorPoints)>>);
 
 impl Anchors {
-    fn on(&self, mesh: &Arc<DisplayMesh>) -> Arc<HashMap<u32, Vec3>> {
+    fn on(&self, mesh: &Arc<DisplayMesh>) -> AnchorPoints {
         let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         match &*kept {
             Some((of, found)) if std::ptr::eq(of.as_ptr(), Arc::as_ptr(mesh)) => found.clone(),

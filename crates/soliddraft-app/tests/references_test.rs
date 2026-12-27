@@ -184,7 +184,7 @@ fn drawing_opens_pinned_rebuilds_repairs_and_lists_locations() {
         assert!(s.doc.last_update.is_none(), "no rebuild by itself");
         assert_eq!(s.marker().map(|m| m.0), Some("Newer version available".to_owned()));
     }
-    harness.get_by_role_and_label(egui::accesskit::Role::Label, "Bracket has changed. The drawing shows it as it was.");
+    harness.get_by_role_and_label(egui::accesskit::Role::Label, "bracket has changed. The drawing shows it as it was.");
     harness.get_by_role_and_label(egui::accesskit::Role::Button, "Update");
     save(&mut harness, "r01-newer-version");
     drawing(&mut harness, DrawingAction::Select(Some(DrawingSel::Model)));

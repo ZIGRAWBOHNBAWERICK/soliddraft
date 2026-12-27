@@ -35,7 +35,6 @@ mod recognition;
 mod request;
 mod scan;
 mod scene_solid;
-mod seat;
 mod shape;
 mod shell;
 mod slopes;
@@ -65,7 +64,7 @@ pub use request::{
 };
 
 /// The pinned Catallax application entry revision.
-pub const CATALLAX_REVISION: &str = "fc7042638ba4c9db37374ec791d360d4b5f77f3e";
+pub const CATALLAX_REVISION: &str = "f03ebacdcf5f06be1e5690bae2bb9d8a7eefa31b";
 
 /// An in-process Catallax backend. There is no global kernel state or kernel thread.
 #[derive(Default)]
@@ -2111,8 +2110,16 @@ impl Kernel for CatallaxKernel {
         })
     }
 
-    fn body_relation(&self, a: PlacedBody, b: PlacedBody, clearance: Option<f64>) -> KernelResult<BodyRelation> {
-        self.observe("body_relation", || RequestPolicy::Query.run(|| body_relation::relation(self, a, b, clearance)).0)
+    fn body_relation(
+        &self,
+        a: PlacedBody,
+        b: PlacedBody,
+        clearance: Option<f64>,
+        contact: f64,
+    ) -> KernelResult<BodyRelation> {
+        self.observe("body_relation", || {
+            RequestPolicy::Query.run(|| body_relation::relation(self, a, b, clearance, contact)).0
+        })
     }
 
     fn propose_import(&self, source: &[u8], options: &ImportOptions) -> KernelResult<ProposalSet> {

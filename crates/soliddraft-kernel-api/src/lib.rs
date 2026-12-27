@@ -32,7 +32,7 @@ pub mod pmi;
 pub mod recognition;
 mod step_structure;
 pub use assembly_measure::{
-    Axis, EnclosedSupport, ExactAxis, ExactAxisPlane, ExactPoint, ExactRadius, ExactRational, ExactSupport,
+    Axis, EnclosedSupport, ExactAxis, ExactAxisPlane, ExactPoint, ExactRadius, ExactRational, ExactSlope, ExactSupport,
     SupportBounds, SupportEntity, SupportSource,
 };
 pub use measure::{Certainty, Measurement, PairEndpoint, PairQuantity, PointProof};
@@ -40,7 +40,9 @@ mod assembly_measure;
 mod assembly_view;
 mod body_relation;
 pub use assembly_view::{AssemblyViewCurves, InstanceCurves, PlacedSolid, ViewSolid};
-pub use body_relation::{BodyContactFaces, BodyDistance, BodyQueryRefusal, BodyRelation, OverlapVolume, PlacedBody};
+pub use body_relation::{
+    BodyContactFaces, BodyDistance, BodyQueryRefusal, BodyRelation, CONTACT_MM, OverlapVolume, PlacedBody,
+};
 mod checks;
 mod edit;
 mod face_levels;
@@ -1592,8 +1594,16 @@ pub trait Kernel: Send + Sync {
 
     /// Compares two solids at their accepted assembly placements without changing either.
     /// Refused quantities remain independent of successful answers.
-    /// Clearance uses its shortest round-trip decimal, like authored lengths.
-    fn body_relation(&self, _a: PlacedBody, _b: PlacedBody, _clearance: Option<f64>) -> KernelResult<BodyRelation> {
+    /// Clearance uses its shortest round-trip decimal, like authored lengths. Solids touch when what
+    /// they share, or what separates them, is nowhere thicker than `contact` millimetres where they
+    /// meet; see [`CONTACT_MM`]. The placements are taken exactly as given.
+    fn body_relation(
+        &self,
+        _a: PlacedBody,
+        _b: PlacedBody,
+        _clearance: Option<f64>,
+        _contact: f64,
+    ) -> KernelResult<BodyRelation> {
         Err(KernelError::Unsupported("Exact checks between placed parts are unavailable".into()))
     }
 

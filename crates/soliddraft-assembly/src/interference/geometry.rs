@@ -421,8 +421,9 @@ impl Solid {
         best.1
     }
 
-    /// Whether `p` is inside the closed mesh, by the parity of crossings along a ray. Each
-    /// crossing is decided exactly. A ray through an edge or a corner, along a triangle's
+    /// Whether `p` is inside the closed mesh, by how many more times a ray leaves than enters it.
+    /// That number is how often the mesh's bodies hold the point, so where two bodies of a part
+    /// share space it is inside, as it is in either alone. Each crossing is decided exactly. A ray through an edge or a corner, along a triangle's
     /// plane, or from a point on a triangle says nothing and the next direction is tried;
     /// `None` when every direction did, and for any point near a mesh whose inside is unknown.
     pub fn contains(&self, p: DVec3) -> Option<bool> {
@@ -452,12 +453,13 @@ impl Solid {
                 length *= 2.0;
                 q = p + dir * length;
             }
-            self.parity(p, q)
+            self.winding(p, q).map(|times| times != 0)
         })
     }
 
-    fn parity(&self, p: DVec3, q: DVec3) -> Option<bool> {
-        let mut inside = false;
+    /// How often the mesh goes round `p`, counted on the way to `q` outside it.
+    fn winding(&self, p: DVec3, q: DVec3) -> Option<i32> {
+        let mut times = 0;
         let mut stack = vec![0u32];
         while let Some(i) = stack.pop() {
             let node = &self.nodes[i as usize];
@@ -471,13 +473,14 @@ impl Solid {
             }
             for &t in self.leaf(node) {
                 match certified::crossing(p, q, &self.tris[t as usize]) {
-                    Crossing::Clean => inside = !inside,
+                    Crossing::Out => times += 1,
+                    Crossing::In => times -= 1,
                     Crossing::Miss => {}
                     Crossing::Grazes => return None,
                 }
             }
         }
-        Some(inside)
+        Some(times)
     }
 }
 
@@ -491,7 +494,14 @@ pub(crate) fn near(a: &Solid, b: &Solid, cutoff: f64) -> Near {
     let tight = a.tight().min(b.tight());
     let mut best = f64::INFINITY;
     let mut stack = vec![(0u32, 0u32)];
+    let mut looked = 0_u32;
     while let Some((i, j)) = stack.pop() {
+        looked = looked.wrapping_add(1);
+        if looked.is_multiple_of(4096) && crate::timeline::interrupted() {
+            // Nobody waits for the answer: it is as if nothing were settled.
+            out.lower = 0.0;
+            break;
+        }
         let (na, nb) = (&a.nodes[i as usize], &b.nodes[j as usize]);
         // A lower bound on every pair below: past `best`, none can be nearest or lower
         // the least lower bound, which is at most `best`.
@@ -541,7 +551,13 @@ pub(crate) fn apart(a: &Solid, b: &Solid, reach: f64) -> bool {
     }
     let tight = a.tight().min(b.tight());
     let mut stack = vec![(0u32, 0u32)];
+    let mut looked = 0_u32;
     while let Some((i, j)) = stack.pop() {
+        looked = looked.wrapping_add(1);
+        if looked.is_multiple_of(4096) && crate::timeline::interrupted() {
+            // Nobody waits for the answer: it is as if nothing were settled.
+            return false;
+        }
         let (na, nb) = (&a.nodes[i as usize], &b.nodes[j as usize]);
         if na.bounds.distance(&nb.bounds) > reach {
             continue;
@@ -901,7 +917,7 @@ pub(crate) mod tests_support {
 
 #[cfg(test)]
 mod tests {
-    use super::tests_support::{block, cuboid};
+    use super::tests_support::{block, boxes, cuboid};
     use super::*;
 
     #[test]
@@ -915,7 +931,19 @@ mod tests {
     }
 
     #[test]
-    fn containment_by_parity() {
+    fn bodies_of_one_part_hold_what_either_holds() {
+        // Two blocks that share x 5 to 10, and a third apart from them.
+        let s = boxes(
+            &[([0.0; 3], [10.0; 3]), ([5.0, 0.0, 0.0], [15.0, 10.0, 10.0]), ([20.0, 0.0, 0.0], [22.0, 10.0, 10.0])],
+            0.01,
+        );
+        for (x, inside) in [(2.0, true), (7.0, true), (12.0, true), (17.0, false), (21.0, true)] {
+            assert_eq!(s.contains(DVec3::new(x, 4.0, 4.0)), Some(inside), "x {x}");
+        }
+    }
+
+    #[test]
+    fn containment_by_crossings() {
         let s = block([0.0; 3], [10.0, 20.0, 30.0], 0.01);
         assert_eq!(s.contains(DVec3::new(5.0, 5.0, 5.0)), Some(true));
         assert_eq!(s.contains(DVec3::new(5.0, 5.0, 31.0)), Some(false));

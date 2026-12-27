@@ -16,6 +16,7 @@ mod clashes;
 mod depth;
 mod exact;
 mod holes;
+mod material;
 pub(crate) mod motion;
 mod said;
 mod sweep;
@@ -35,8 +36,8 @@ use glam::DVec3;
 use serde::{Deserialize, Serialize};
 use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocRef, DocumentId};
 use soliddraft_kernel_api::{
-    BodyAccuracy, BodyKind, BodyQueryRefusal, Certainty, CurveKind, EdgeId, FaceId, KernelError, Measurement,
-    SurfaceKind, TessellationParams,
+    BodyAccuracy, BodyId, BodyKind, BodyQueryRefusal, Certainty, CurveKind, EdgeId, FaceId, KernelError, Measurement,
+    Mesh, SurfaceKind, TessellationParams,
 };
 
 use crate::document::AssemblyDocument;
@@ -47,7 +48,7 @@ use crate::path::OccurrencePath;
 use crate::placement::Placement;
 use crate::store::LoadState;
 use exact::{ExactRelation, refine};
-use geometry::{Inside, Solid};
+use geometry::{Bounds, Inside, Solid};
 
 /// The chord bound asked of the kernel unless a request names another, in millimetres.
 pub const DEFAULT_CHORD_MM: f64 = 0.01;
@@ -278,6 +279,10 @@ pub struct PairResult {
     /// Quantities the exact check refused, with plain reasons.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exact_refused: Vec<BodyQueryRefusal>,
+    /// The parts touch by the contact tolerance: they share a little there, or are a little apart, by no
+    /// more than `CONTACT_MM` of the kernel interface and what rounding leaves of the coordinates.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_tolerance: bool,
     /// A part of the pair is not exact, so all of this is about: measured, not proven.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub about: bool,
@@ -409,20 +414,33 @@ pub(crate) struct LocalMesh {
     indices: Vec<u32>,
     /// The face index of each triangle, into `faces`.
     triangle_faces: Vec<u32>,
+    /// The part's bodies whose material this is.
+    bodies: Vec<LocalBody>,
     /// Each face's kernel id at this revision and its label.
     faces: Vec<(FaceId, String)>,
     /// Persistent display references in the same order as `faces`.
     face_names: Vec<String>,
-    chord: f64,
     /// How far each triangle may be from the face it stands for, with what the sweep leaves
     /// for rounding: a flat face with straight edges is its triangles.
     fine: Vec<f64>,
-    /// The part is not exact: `chord` was measured, not proven.
+    /// Each body's mesh with its hierarchy, in the part's frame. Derived.
+    solids: OnceLock<Vec<Solid>>,
+    /// The same of all of them together, when there are several. Derived.
+    whole: OnceLock<Solid>,
+}
+
+/// One body of a [`LocalMesh`].
+struct LocalBody {
+    id: BodyId,
+    /// A box it is all in.
+    within: Bounds,
+    /// Its triangles.
+    triangles: std::ops::Range<usize>,
+    /// How far its mesh may be from it: bounded, or measured where the body is not exact.
+    chord: f64,
     about: bool,
     /// What is known of its inside.
     inside: Inside,
-    /// The mesh with its hierarchy, in the part's frame. Derived.
-    solid: OnceLock<Solid>,
 }
 
 /// What a flat face's triangles are allowed, in millimetres: more than a solved pose and a
@@ -430,13 +448,48 @@ pub(crate) struct LocalMesh {
 const FLAT_MM: f64 = 5e-4;
 
 impl LocalMesh {
+    fn made_of(&self, bodies: &[LocalBody]) -> Solid {
+        let which = bodies.first().map_or(0, |b| b.triangles.start)..bodies.last().map_or(0, |b| b.triangles.end);
+        let point = |i: u32| DVec3::from_array(self.positions[i as usize].map(f64::from));
+        let tris = self.indices.as_chunks::<3>().0[which.clone()].iter().map(|t| t.map(point)).collect();
+        let chord = bodies.iter().map(|b| b.chord).fold(0.0, f64::max);
+        // Of bodies that differ in this, no point is known to be inside all of them or none.
+        let inside = match bodies.iter().map(|b| b.inside).collect::<Vec<_>>()[..] {
+            [first, ref rest @ ..] if rest.iter().all(|inside| *inside == first) => first,
+            [] => Inside::Known,
+            _ => Inside::Unknown,
+        };
+        let solid = Solid::new(tris, self.triangle_faces[which.clone()].to_vec(), chord);
+        solid.known_to(self.fine[which].to_vec()).with_inside(inside)
+    }
+
+    /// Whether any of it is not exact.
+    fn about(&self) -> bool {
+        self.bodies.iter().any(|body| body.about)
+    }
+
+    /// Its bodies, each a closed solid: what how deep parts are into each other is asked of.
+    fn solids(&self) -> &[Solid] {
+        self.solids.get_or_init(|| self.bodies.iter().map(|body| self.made_of(std::slice::from_ref(body))).collect())
+    }
+
+    /// All its bodies together, which may touch or share space: what says how far apart parts are
+    /// and whether a point is in one.
     fn solid(&self) -> &Solid {
-        self.solid.get_or_init(|| {
-            let point = |i: u32| DVec3::from_array(self.positions[i as usize].map(f64::from));
-            let tris = self.indices.as_chunks::<3>().0.iter().map(|t| t.map(point)).collect();
-            let solid = Solid::new(tris, self.triangle_faces.clone(), self.chord).known_to(self.fine.clone());
-            solid.with_inside(self.inside)
-        })
+        match self.solids() {
+            [one] => one,
+            _ => self.whole.get_or_init(|| self.made_of(&self.bodies)),
+        }
+    }
+
+    /// A box all of `body` is in where the part is placed by `at`.
+    fn body_box(&self, body: BodyId, at: &Placement) -> Option<Bounds> {
+        let own = self.bodies.iter().find(|own| own.id == body)?.within;
+        let pick = |high: bool, axis: usize| if high { own.max[axis] } else { own.min[axis] };
+        let corner = |i: usize| at.apply(DVec3::new(pick(i & 1 != 0, 0), pick(i & 2 != 0, 1), pick(i & 4 != 0, 2)));
+        let placed = Bounds::of(&std::array::from_fn::<_, 8, _>(corner));
+        let extent = placed.min.abs().max(placed.max.abs()).max_element().max(1.0);
+        Some(placed.grown(geometry::ROUNDING * extent))
     }
 }
 
@@ -570,7 +623,7 @@ impl AssemblyDocument {
                         // The exact solids are asked first: when they settle whether the parts share
                         // material, the meshes only have to show where.
                         let deep = || {
-                            let shared = || a.1.deep().zip(b.1.deep()).and_then(|(a, b)| shared(a, b));
+                            let shared = || material::shared(&a.1.deep(), &b.1.deep());
                             if about {
                                 return shared();
                             }
@@ -611,15 +664,17 @@ impl AssemblyDocument {
                 }
                 let settle = |result: &mut PairResult| {
                     if let Some(((x, _), (y, _))) = mesh_pair {
-                        about::settle(result, x, y, request.clearance);
+                        about::settle(result, (x, &a.1.deep()), (y, &b.1.deep()), request.clearance);
                     }
                 };
+                let mut sharing = None;
                 if about {
                     settle(&mut result);
                 } else if result.outcome != Outcome::Clear || result.clearance == Some(ClearanceOutcome::Undecided) {
                     let said = exact.unwrap_or_else(|| {
                         self.exact_relation((&a.0, &a.1.source), (&b.0, &b.1.source), request.clearance)
                     });
+                    sharing = said.as_ref().ok().map(|said| said.sharing.clone());
                     refine(&mut result, said, request.clearance);
                     // The exact queries are about solids. Of surfaces the meshes say more.
                     if result.outcome == Outcome::TouchingOrUndecided && (a.1.hollow() || b.1.hollow()) {
@@ -629,7 +684,8 @@ impl AssemblyDocument {
                 if result.outcome == Outcome::Interferes && !request.outcome_only && !a.1.hollow() && !b.1.hollow() {
                     // Finer meshes say no more of a part that is not exact.
                     let thin = result.witness.is_none() && !about;
-                    result.depth_mm = self.measured((&a.0, &a.1), (&b.0, &b.1), thin, result.overlap_mm3.map(|v| v.hi));
+                    let volume = result.overlap_mm3.map(|v| v.hi);
+                    result.depth_mm = self.measured((&a.0, &a.1), (&b.0, &b.1), thin, volume, sharing.as_deref());
                 }
                 // What a mesh alone could say of a pair has its own words, unless a depth says more.
                 if result.why.is_empty() || result.depth_mm.is_some() {
@@ -769,20 +825,21 @@ impl AssemblyDocument {
     /// A part occurrence's certified mesh, or its exact-query source for a field.
     fn placed(&mut self, entry: &Entry, chord: f64) -> Result<Placed, (CheckCode, String)> {
         let (source, mesh) = self.part_mesh(entry.row, &entry.path, &entry.label, chord)?;
-        let Some(mesh) = mesh else { return Ok(Placed { mesh: None, usual: None, source }) };
-        let solid = mesh.solid().placed(&self.table.world(entry.row));
+        let Some(mesh) = mesh else { return Ok(Placed { mesh: None, bodies: Vec::new(), source }) };
+        let solid = mesh.solid().placed(&self.checked_world(entry.row));
         if !(0..solid.count() as u32).all(|t| solid.triangle(t).iter().all(|p| p.is_finite())) {
             return Err((
                 CheckCode::UnsupportedBody,
                 format!("{}: a placed mesh point is not a finite number", entry.label),
             ));
         }
-        let mut usual = None;
-        if chord != DEFAULT_CHORD_MM {
-            let at = self.table.world(entry.row);
-            usual = self.certified_mesh(&source, DEFAULT_CHORD_MM)?.map(|mesh| mesh.solid().placed(&at));
+        let mut bodies = Vec::new();
+        if chord != DEFAULT_CHORD_MM || mesh.solids().len() > 1 {
+            let at = self.checked_world(entry.row);
+            let usual = self.certified_mesh(&source, DEFAULT_CHORD_MM)?;
+            bodies = usual.iter().flat_map(|mesh| mesh.solids()).map(|solid| solid.placed(&at)).collect();
         }
-        Ok(Placed { mesh: Some((solid, mesh)), usual, source })
+        Ok(Placed { mesh: Some((solid, mesh)), bodies, source })
     }
 
     /// The reference and the certified mesh of the part shown at `path`; no mesh for a field.
@@ -813,11 +870,17 @@ impl AssemblyDocument {
         if let Some(mesh) = self.certified.meshes.get(&key) {
             return Ok(Some(mesh.clone()));
         }
-        let part = self.proof_part(r).map_err(from_mate)?;
-        let part = part.lock().expect("the part lock");
+        let document = self.proof_part(r).map_err(from_mate)?;
         let name = crate::occurrence::label_of(r);
-        let body = part.body().ok_or((CheckCode::ProofUnavailable, format!("{name} has no body")))?;
-        if part.active_field().is_some() {
+        // The window reads the same part, so it is held only to ask what it has, not while it is meshed.
+        let (kernel, bodies, field) = {
+            let part = document.lock().expect("the part lock");
+            (part.kernel().clone(), part.solid_bodies(), part.active_field().is_some())
+        };
+        if bodies.is_empty() {
+            return Err((CheckCode::ProofUnavailable, format!("{name} has no body")));
+        }
+        if field {
             return Ok(None);
         }
         let params = TessellationParams {
@@ -834,41 +897,53 @@ impl AssemblyDocument {
             };
             (code, format!("{name}: {e}"))
         };
-        let kernel = part.kernel();
-        // A part that is not exact is compared by its mesh and how far that was found to stray.
-        let exact = matches!(kernel.body_accuracy(body), Ok(BodyAccuracy::Exact));
-        let measured = if exact { None } else { kernel.measured_mesh(body, &params).map_err(refused)? };
-        let about = measured.is_some();
-        let (mesh, chord) = match measured {
-            Some(sampled) => {
-                // Without it nothing can be said of how near another part comes.
-                let stray = sampled.stray_mm.ok_or_else(|| {
-                    let why = "how close its picture is to its faces could not be measured, so it cannot be compared";
-                    (CheckCode::UnsupportedBody, format!("{name}: {why}"))
-                })?;
-                (sampled.mesh, stray)
+        let unsupported = |why: String| Err((CheckCode::UnsupportedBody, format!("{name}: {why}")));
+        // One mesh of all its bodies.
+        let mut mesh = Mesh::default();
+        let mut local_bodies: Vec<LocalBody> = Vec::with_capacity(bodies.len());
+        for &body in &bodies {
+            // A body that is not exact is compared by its mesh and how far that was found to stray.
+            let exact = matches!(kernel.body_accuracy(body), Ok(BodyAccuracy::Exact));
+            let measured = if exact { None } else { kernel.measured_mesh(body, &params).map_err(refused)? };
+            let about = measured.is_some();
+            let (own, chord) = match measured {
+                Some(sampled) => match sampled.stray_mm {
+                    Some(stray) => (sampled.mesh, stray),
+                    // Without it nothing can be said of how near another part comes.
+                    None => {
+                        let why =
+                            "how close its picture is to its faces could not be measured, so it cannot be compared";
+                        return unsupported(why.into());
+                    }
+                },
+                None => (kernel.tessellate(body, &params).map_err(refused)?, chord),
+            };
+            let inside = match kernel.body_kind(body) {
+                Ok(BodyKind::Sheet) => Inside::Nothing,
+                _ if about && !about::closes(&own) => Inside::Unknown,
+                _ => Inside::Known,
+            };
+            if own.unproved && !about {
+                return unsupported("its shape could not be worked out finely enough to compare".into());
             }
-            None => (kernel.tessellate(body, &params).map_err(refused)?, chord),
-        };
-        let inside = match kernel.body_kind(body) {
-            Ok(BodyKind::Sheet) => Inside::Nothing,
-            _ if about && !about::closes(&mesh) => Inside::Unknown,
-            _ => Inside::Known,
-        };
-        if mesh.unproved && !about {
-            return Err((
-                CheckCode::UnsupportedBody,
-                format!("{name}: its shape could not be worked out finely enough to compare"),
-            ));
-        }
-        if let Some(c) = mesh.unavailable_controls.iter().find(|c| c.contains("chord")) {
-            return Err((CheckCode::UnsupportedBody, format!("{name}: the mesh chord bound is unavailable ({c})")));
+            if let Some(c) = own.unavailable_controls.iter().find(|c| c.contains("chord")) {
+                return unsupported(format!("the mesh chord bound is unavailable ({c})"));
+            }
+            let points: Vec<DVec3> = own.positions.iter().map(|p| DVec3::from_array(p.map(f64::from))).collect();
+            let before = mesh.triangle_faces.len();
+            let triangles = before..before + own.triangle_faces.len();
+            let within = Bounds::of(&points).grown(chord);
+            local_bodies.push(LocalBody { id: body, within, triangles, chord, about, inside });
+            let first = mesh.positions.len() as u32;
+            mesh.indices.extend(own.indices.iter().map(|i| i + first));
+            mesh.positions.extend(own.positions);
+            mesh.triangle_faces.extend(own.triangle_faces);
         }
         // A body whose topology cannot be read has no face known to be flat.
-        let topology = part.kernel().topology(body).ok();
-        let edges = topology.iter().flat_map(|t| &t.edges);
+        let topologies: Vec<_> = bodies.iter().filter_map(|body| kernel.topology(*body).ok()).collect();
+        let edges = topologies.iter().flat_map(|t| &t.edges);
         let straight: BTreeSet<EdgeId> = edges.filter(|e| e.curve == CurveKind::Line).map(|e| e.id).collect();
-        let planes = topology.iter().flat_map(|t| &t.faces).filter(|f| f.surface == SurfaceKind::Plane);
+        let planes = topologies.iter().flat_map(|t| &t.faces).filter(|f| f.surface == SurfaceKind::Plane);
         let flat: BTreeSet<FaceId> =
             planes.filter(|f| f.edges.iter().all(|e| straight.contains(e))).map(|f| f.id).collect();
         let mut faces: Vec<(FaceId, String)> = Vec::new();
@@ -878,34 +953,34 @@ impl AssemblyDocument {
         let extent = mesh.positions.iter().flatten().fold(0.0_f64, |m, v| m.max(f64::from(v.abs())));
         let least = FLAT_MM + 1e-6 * extent;
         let mut index: BTreeMap<FaceId, u32> = BTreeMap::new();
-        let triangle_faces = mesh
-            .triangle_faces
-            .iter()
-            .map(|f| {
-                *index.entry(*f).or_insert_with(|| {
-                    let label = part.face_label(*f).map(|l| l.text).unwrap_or_else(|| format!("Face {}", f.raw()));
-                    face_names.push(part.face_name(*f));
-                    faces.push((*f, label));
-                    // A plane with straight edges is its triangles.
-                    fine_faces.push(least + if flat.contains(f) && !about { 0.0 } else { chord });
-                    faces.len() as u32 - 1
-                })
-            })
-            .collect::<Vec<u32>>();
+        let mut triangle_faces = Vec::with_capacity(mesh.triangle_faces.len());
+        {
+            let part = document.lock().expect("the part lock");
+            for own in &local_bodies {
+                for f in &mesh.triangle_faces[own.triangles.clone()] {
+                    triangle_faces.push(*index.entry(*f).or_insert_with(|| {
+                        let label = part.face_label(*f).map(|l| l.text).unwrap_or_else(|| format!("Face {}", f.raw()));
+                        face_names.push(part.face_name(*f));
+                        faces.push((*f, label));
+                        // A plane with straight edges is its triangles.
+                        fine_faces.push(least + if flat.contains(f) && !own.about { 0.0 } else { own.chord });
+                        faces.len() as u32 - 1
+                    }));
+                }
+            }
+        }
         let fine = triangle_faces.iter().map(|f| fine_faces[*f as usize]).collect();
         let local = Arc::new(LocalMesh {
             positions: mesh.positions,
             indices: mesh.indices,
             triangle_faces,
+            bodies: local_bodies,
             faces,
             face_names,
-            chord,
             fine,
-            about,
-            inside,
-            solid: OnceLock::new(),
+            solids: OnceLock::new(),
+            whole: OnceLock::new(),
         });
-        drop(part);
         if self.certified.meshes.len() >= MESHES_KEPT {
             self.certified.meshes.clear();
         }
@@ -993,7 +1068,7 @@ impl AssemblyDocument {
     fn face_index(&mut self, r: &DocRef, mesh: &LocalMesh, face: &soliddraft_model::FaceRef) -> Option<u32> {
         let part = self.proof_part(r).ok()?;
         let part = part.lock().ok()?;
-        let found = part.resolve_face(face, part.body()?).ok()?;
+        let (_, found) = part.find_face(face).ok()?;
         mesh.faces.iter().position(|(f, _)| *f == found).map(|i| i as u32)
     }
 }
@@ -1031,33 +1106,32 @@ fn mm(v: f64) -> String {
     format!("{} mm", round(v))
 }
 
-/// A distance known to lie from `lo` to `hi`, as one length when the two round alike.
-fn span(lo: f64, hi: f64) -> String {
-    if round(lo) == round(hi) { mm(hi) } else { format!("{} to {}", round(lo), mm(hi)) }
-}
-
 struct Placed {
     source: DocRef,
     mesh: Option<(Solid, Arc<LocalMesh>)>,
-    /// Its mesh at [`DEFAULT_CHORD_MM`] when the request asks for another.
-    usual: Option<Solid>,
+    /// Its bodies' meshes at [`DEFAULT_CHORD_MM`], unless `mesh` is that of its one body.
+    bodies: Vec<Solid>,
 }
 
 impl Placed {
-    /// The mesh that says whether the part is into another: the same whatever is asked for, and
-    /// the one a drag or a motion looks at.
-    fn deep(&self) -> Option<&Solid> {
-        self.usual.as_ref().or(self.mesh.as_ref().map(|(solid, _)| solid))
+    /// The bodies that say whether the part is into another: the same whatever is asked for, and
+    /// those a drag or a motion looks at.
+    fn deep(&self) -> Vec<&Solid> {
+        if self.bodies.is_empty() {
+            self.mesh.iter().map(|(solid, _)| solid).collect()
+        } else {
+            self.bodies.iter().collect()
+        }
     }
 
     /// Whether the part is not exact.
     fn about(&self) -> bool {
-        self.mesh.as_ref().is_some_and(|(_, mesh)| mesh.about)
+        self.mesh.as_ref().is_some_and(|(_, mesh)| mesh.about())
     }
 
     /// Whether no point is known to be inside it.
     fn hollow(&self) -> bool {
-        self.mesh.as_ref().is_some_and(|(_, mesh)| mesh.inside != Inside::Known)
+        self.mesh.as_ref().is_some_and(|(solid, _)| solid.inside != Inside::Known)
     }
 }
 
@@ -1077,6 +1151,7 @@ fn undecided_pair(clearance: Option<f64>) -> PairResult {
         overlap_mm3: None,
         contact_faces: None,
         exact_refused: Vec::new(),
+        by_tolerance: false,
         about: false,
         why: String::new(),
     }
@@ -1103,8 +1178,12 @@ fn clear_pairs(solids: &[Option<&Solid>], clearance: Option<f64>, here: bool) ->
                 return done;
             }
             // A stopped check is not answered, so what it says of the rest does not matter.
-            let stopped = wanted.as_ref().is_some_and(|wanted| wanted.stopped());
-            done.push((i, if stopped { vec![false; solids.len() - i - 1] } else { row(i) }));
+            let settled = match &wanted {
+                Some(wanted) if wanted.stopped() => vec![false; solids.len() - i - 1],
+                Some(wanted) => wanted.run(|| row(i)),
+                None => row(i),
+            };
+            done.push((i, settled));
         }
     };
     let mut rows: Vec<(usize, Vec<bool>)> = std::thread::scope(|scope| {

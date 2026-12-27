@@ -15,7 +15,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "standard_part",
             "Standard part",
             Icon::StandardPart,
-            "Make a screw, a washer or a splined shaft or hub from its sizes",
+            "Make a screw, nut, washer, bearing, gear, splined shaft or hub, pulley or belt",
         )
         .both()
         .on(RibbonTab::Solid, "Create", Size::Small)

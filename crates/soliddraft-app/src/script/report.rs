@@ -1,7 +1,7 @@
 //! What a run tells its caller about the part it left.
 
 use serde_json::{Value, json};
-use soliddraft_kernel_api::{BodyId, MassEstimate, PlacedBody};
+use soliddraft_kernel_api::{BodyId, CONTACT_MM, MassEstimate, PlacedBody};
 
 use crate::document::Document;
 
@@ -79,7 +79,7 @@ fn clashes(doc: &Document, bodies: &[(u32, BodyId, String)]) -> (Vec<Value>, Vec
             {
                 continue;
             }
-            match kernel.body_relation(still(*a), still(*b), None).map(|relation| relation.overlap) {
+            match kernel.body_relation(still(*a), still(*b), None, CONTACT_MM).map(|relation| relation.overlap) {
                 Ok(Ok(overlap)) if overlap.positive == Some(false) => {}
                 Ok(Ok(overlap)) if overlap.positive == Some(true) => {
                     found.push(json!({ "bodies": [first, second], "volume_mm3": hundredths(overlap.volume.value) }));

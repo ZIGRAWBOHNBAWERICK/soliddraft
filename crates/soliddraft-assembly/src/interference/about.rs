@@ -225,10 +225,45 @@ fn meet(a: &Solid, b: &Solid, margin: f64) -> Met {
     }
 }
 
+/// The same of two parts of these bodies: through when any two are, and touching when no two are left open.
+fn met(a: &[&Solid], b: &[&Solid]) -> Met {
+    let mut all = Met::Touch;
+    for (x, y) in a.iter().flat_map(|x| b.iter().map(move |y| (x, y))) {
+        let margin = certified::add_up(x.slack(), y.slack());
+        let found = if super::geometry::apart(x, y, margin) {
+            // Two that stay apart say nothing of the others, unless one is inside the other.
+            let corners = |s: &Solid| s.pieces().iter().map(|t| s.triangle(*t)[0]).collect::<Vec<_>>();
+            let of = [(corners(x), y), (corners(y), x)];
+            let inside = of.iter().flat_map(|(corners, other)| corners.iter().map(|p| (*p, other.contains(*p))));
+            match inside.filter(|(_, inside)| *inside != Some(false)).max_by_key(|(_, inside)| inside.is_some()) {
+                None => continue,
+                Some((at, Some(_))) => Met::Through(at),
+                Some((_, None)) => Met::Open,
+            }
+        } else {
+            meet(x, y, margin)
+        };
+        match found {
+            Met::Through(at) => return Met::Through(at),
+            Met::Open => all = Met::Open,
+            Met::Touch => {}
+        }
+    }
+    all
+}
+
 /// Settles what [`super::compare`] left open of a pair with a part that is not exact, and
 /// says that all of it is about. Nothing is said to touch by default: what no search settled
 /// stays undecided.
-pub(super) fn settle(result: &mut PairResult, a: &Solid, b: &Solid, clearance: Option<f64>) {
+///
+/// Each part comes with its bodies: how deep parts are into each other is asked of closed solids, one
+/// body against another, as bodies of one part may touch or share space.
+pub(super) fn settle(
+    result: &mut PairResult,
+    (a, a_bodies): (&Solid, &[&Solid]),
+    (b, b_bodies): (&Solid, &[&Solid]),
+    clearance: Option<f64>,
+) {
     result.about = true;
     let margin = certified::add_up(a.slack(), b.slack());
     let names = format!("{} and {}", result.a_label, result.b_label);
@@ -244,7 +279,7 @@ pub(super) fn settle(result: &mut PairResult, a: &Solid, b: &Solid, clearance: O
                 result.why = format!("Whether {names} overlap is not known: one may lie inside the other.");
             }
         } else {
-            match meet(a, b, margin) {
+            match met(a_bodies, b_bodies) {
                 Met::Through(at) => {
                     result.outcome = Outcome::Interferes;
                     result.witness = Some(at.to_array());
@@ -311,7 +346,7 @@ mod tests {
     fn check(a: &Solid, b: &Solid, clearance: Option<f64>) -> PairResult {
         let both = [(a, b), (b, a)].map(|(a, b)| {
             let mut result = super::super::compare(a, b, || shared(a, b), clearance).0;
-            settle(&mut result, a, b, clearance);
+            settle(&mut result, (a, &[a]), (b, &[b]), clearance);
             result
         });
         assert_eq!(both[0].outcome, both[1].outcome, "{both:#?}");

@@ -362,6 +362,14 @@ pub struct AssemblyDocument {
     /// undone step's are shown: its poses were solved on them.
     pub(crate) solved_on: Option<Vec<(OccurrencePath, ContentHash)>>,
     pub(crate) drag: Option<crate::mates::drag::Drag>,
+    /// A mate shown and not accepted.
+    pub(crate) preview: Option<crate::mates::drag::Preview>,
+    /// The next mate command is shown and not accepted.
+    pub(crate) previewing: bool,
+    /// The mates are edited by someone at the window ([`AssemblyDocument::in_window`]).
+    pub(crate) in_window: bool,
+    /// What the last edit of the mates did with the parts it would have buried.
+    pub(crate) reach: crate::mates::Reach,
     /// True while the exploded view is shown.
     pub(crate) exploded: bool,
     /// True while a simulator's pose is shown ([`AssemblyDocument::show_pose`]).
@@ -550,6 +558,10 @@ impl AssemblyDocument {
             solved_on: None,
             shown_configurations: HashMap::new(),
             drag: None,
+            preview: None,
+            previewing: false,
+            in_window: false,
+            reach: Default::default(),
             exploded: false,
             explode_moved: Vec::new(),
             posed: false,
@@ -2614,6 +2626,7 @@ impl AssemblyDocument {
         doc.cut_revisions = self.cut_revisions.clone();
         doc.cut_effects = self.cut_effects.clone();
         doc.drag = self.drag.clone();
+        doc.preview = self.preview.clone();
         doc
     }
 
@@ -2625,6 +2638,9 @@ impl AssemblyDocument {
         self.finish_loading();
         let mut copy = self.drag_snapshot();
         copy.drag = None;
+        if let Some(shown) = copy.preview.take() {
+            copy.restore_drag_rows(&shown.shown);
+        }
         copy.explode_moved = self.explode_moved.clone();
         copy.exploded = self.exploded;
         copy.posed = self.posed;

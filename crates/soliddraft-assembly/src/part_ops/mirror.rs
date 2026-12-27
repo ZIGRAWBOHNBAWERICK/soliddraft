@@ -296,9 +296,13 @@ impl AssemblyDocument {
         let source = self.rebased_source(&source, &scope.chain(&path));
         let part = self.proof_part(&source).ok()?;
         let part = part.lock().ok()?;
-        let topology = part.kernel().topology(part.body()?).ok()?;
         let v = |v: soliddraft_kernel_api::Vec3| DVec3::new(v.x, v.y, v.z);
-        Some(Aabb { min: v(topology.bbox.min), max: v(topology.bbox.max) })
+        let mut all = Aabb::EMPTY;
+        for (_, body) in part.live_bodies() {
+            let topology = part.kernel().topology(body).ok()?;
+            all.add(&Aabb { min: v(topology.bbox.min), max: v(topology.bbox.max) });
+        }
+        (!all.is_empty()).then_some(all)
     }
 
     /// The plane of the planar face a selector names, in the assembly's frame.

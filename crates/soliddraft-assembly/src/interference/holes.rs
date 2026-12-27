@@ -11,7 +11,7 @@ use num_rational::BigRational;
 use num_traits::Zero;
 use serde::{Deserialize, Serialize};
 use soliddraft_document::{ContentHash, DocKind, DocRef};
-use soliddraft_kernel_api::{ExactAxis, ExactSupport, SupportEntity, SurfaceKind};
+use soliddraft_kernel_api::{ExactAxis, ExactSupport, FaceId, SupportEntity, SurfaceKind};
 use std::borrow::Cow;
 
 /// Maximum distinct bore axes in one check, bounding the pairwise exact comparisons.
@@ -195,7 +195,7 @@ impl AssemblyDocument {
                 Ok(self.rebased_source(&r, &scope.chain(&entry.path)))
             })();
             let found = source
-                .and_then(|source| self.hole_axes(&source, self.table.world(entry.row), &entry.path, &entry.label));
+                .and_then(|source| self.hole_axes(&source, self.checked_world(entry.row), &entry.path, &entry.label));
             match found {
                 Ok(found) => {
                     parts += 1;
@@ -228,6 +228,7 @@ impl AssemblyDocument {
         };
         let limit2 = &limit * &limit;
         for i in 0..axes.len() {
+            stop_when_told()?;
             for j in i + 1..axes.len() {
                 let (a, b) = (&axes[i], &axes[j]);
                 if a.info.path == b.info.path {
@@ -272,16 +273,28 @@ impl AssemblyDocument {
         path: &OccurrencePath,
         label: &str,
     ) -> Result<Vec<Axis>, (CheckCode, String)> {
-        let part = self.proof_part(source).map_err(from_mate)?;
-        let part = part.lock().expect("the part lock");
-        let body = part.body().ok_or((CheckCode::ProofUnavailable, "the pinned part has no solid body".into()))?;
-        let topology = part.kernel().topology(body).map_err(|e| (CheckCode::UnsupportedBody, e.to_string()))?;
+        let document = self.proof_part(source).map_err(from_mate)?;
+        // The window reads the same part, so it is held only to ask what it has.
+        let (kernel, bodies) = {
+            let part = document.lock().expect("the part lock");
+            (part.kernel().clone(), part.solid_bodies())
+        };
+        if bodies.is_empty() {
+            return Err((CheckCode::ProofUnavailable, "the pinned part has no solid body".into()));
+        }
+        let mut round = Vec::new();
+        for body in bodies {
+            let topology = kernel.topology(body).map_err(|e| (CheckCode::UnsupportedBody, e.to_string()))?;
+            let faces = topology.faces.into_iter().filter(|f| f.surface == SurfaceKind::Cylinder);
+            round.extend(faces.map(|face| (body, face)));
+        }
         let mut found: Vec<Axis> = Vec::new();
-        for face in topology.faces.iter().filter(|f| f.surface == SurfaceKind::Cylinder) {
-            let name = part.face_label(face.id).map(|l| l.text).unwrap_or_else(|| format!("Face {}", face.id.raw()));
+        for (body, face) in round {
+            let label_of = |face: FaceId| document.lock().expect("the part lock").face_label(face).map(|l| l.text);
+            let name = label_of(face.id).unwrap_or_else(|| format!("Face {}", face.id.raw()));
             let refuse = |why| (CheckCode::UnsupportedBody, format!("{name}: {why}"));
             let support =
-                part.kernel().entity_support(body, SupportEntity::Face(face.id)).map_err(|e| refuse(e.to_string()))?;
+                kernel.entity_support(body, SupportEntity::Face(face.id)).map_err(|e| refuse(e.to_string()))?;
             let ExactSupport::Axis(axis) = support else {
                 return Err(refuse("the cylinder has no exact axis".into()));
             };
@@ -321,6 +334,7 @@ mod tests {
             positive: true,
             through: [2, 3, 4].map(|v| ExactRational { numerator: v.to_string(), denominator: "1".into() }),
             radius: None,
+            slope: None,
             source: SupportSource::Cylinder,
         }
     }

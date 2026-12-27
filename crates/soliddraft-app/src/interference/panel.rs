@@ -168,7 +168,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let Some(s) = state.assembly.session.as_ref() else { return };
     let chosen = s.chosen.len();
     let revision = s.doc.revision();
-    let running = state.assembly.checks.shown().then(|| progress(s.doc.check_progress()));
+    let running = state.assembly.checks.runs().then(|| progress(s.doc.check_progress()));
+    let waits = state.assembly.checks.waits(Asker::Panel);
     let d = &mut state.assembly.interference;
     ui.add_space(8.0);
     theme::section_label(ui, "Interference");
@@ -191,18 +192,15 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Maximum deviation"));
     }
     ui.checkbox(&mut d.include_hidden, "Include hidden parts");
-    match running {
-        Some((words, share)) => {
-            ui.add(egui::ProgressBar::new(share).desired_height(8.0).fill(theme::accent()));
-            ui.label(egui::RichText::new(words).color(theme::muted()));
-            if ui.button("Cancel check").clicked() {
-                actions.push(InterferenceAction::Cancel);
-            }
-        }
-        None => {
-            if ui.button("Check").clicked() {
-                actions.push(InterferenceAction::Check);
-            }
+    if !waits && ui.button("Check").clicked() {
+        actions.push(InterferenceAction::Check);
+    }
+    // The assistant or another program may have asked for it: it can be stopped here all the same.
+    if let Some((words, share)) = running {
+        ui.add(egui::ProgressBar::new(share).desired_height(8.0).fill(theme::accent()));
+        ui.label(egui::RichText::new(words).color(theme::muted()));
+        if ui.button("Cancel check").clicked() {
+            actions.push(InterferenceAction::Cancel);
         }
     }
     if d.mode == Mode::HoleAlignment {
@@ -246,6 +244,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 && let Some((a, b)) = touching_faces(r)
             {
                 ui.label(egui::RichText::new(format!("At {a} and {b}")).color(theme::muted()));
+            }
+            if r.by_tolerance {
+                let text = "They are not exactly on each other. Up to 0.000001 mm counts as touching.";
+                ui.label(egui::RichText::new(text).color(theme::muted()));
             }
         }
     }

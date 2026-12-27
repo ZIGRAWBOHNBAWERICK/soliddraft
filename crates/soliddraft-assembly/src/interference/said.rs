@@ -1,6 +1,6 @@
 //! What a check says of a pair of parts: one plain sentence, from what is known of them.
 
-use super::{ClearanceOutcome, DistanceBounds, Outcome, PairResult, mm, span};
+use super::{ClearanceOutcome, DistanceBounds, Outcome, PairResult};
 
 /// A number known to lie from `lo` to `hi`, when that leaves no more open than it tells. A range
 /// such as 0.001 to 4,000 is no size, and is not shown as one.
@@ -9,13 +9,35 @@ fn sized(lo: f64, hi: f64) -> Option<(f64, bool)> {
     (lo > 0.0 && hi - lo <= lo).then_some((value, hi - lo > 1e-3 * value))
 }
 
+/// The smallest number a sentence shows. What is less is said to be so, never to be nothing.
+const LEAST: f64 = 1e-6;
+
 /// A size in words: four digits, and "about" where it is not known that well.
 fn words(size: (f64, bool), about: bool, unit: &str) -> String {
     let (value, rough) = size;
-    let places = (3 - value.log10().floor() as i32).clamp(0, 6) as usize;
+    if value > 0.0 && value < LEAST {
+        return format!("less than {} {unit}", digits(LEAST));
+    }
+    format!("{}{} {unit}", if rough || about { "about " } else { "" }, digits(value))
+}
+
+/// Four digits of a number of at least [`LEAST`], or of nothing.
+fn digits(value: f64) -> String {
+    let places = if value > 0.0 { (3 - value.log10().floor() as i32).clamp(0, 9) as usize } else { 0 };
     let text = format!("{value:.places$}");
-    let text = if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.') } else { &text };
-    format!("{}{text} {unit}", if rough || about { "about " } else { "" })
+    if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.').to_owned() } else { text }
+}
+
+/// How far apart parts are that are from `lo` to `hi` apart, and not touching.
+fn distance(lo: f64, hi: Option<f64>, about: bool) -> String {
+    let Some(hi) = hi else { return format!("at least {}", words((lo, false), about, "mm")) };
+    if hi - lo <= 1e-3 * hi {
+        words((hi, false), about, "mm")
+    } else if lo < LEAST {
+        format!("up to {}", words((hi, false), false, "mm"))
+    } else {
+        format!("{}{} to {} mm", if about { "about " } else { "" }, digits(lo), digits(hi))
+    }
 }
 
 /// The answer for `pair`, compared for `clearance` when one was asked for.
@@ -38,14 +60,19 @@ pub(super) fn sentence(pair: &PairResult, clearance: Option<f64>) -> String {
         Outcome::Touching => format!("{names} touch and do not overlap."),
         Outcome::Clear => {
             let DistanceBounds { lo, hi } = pair.distance;
-            let apart = hi.map_or_else(|| format!("at least {}", mm(lo)), |hi| span(lo, hi));
-            let apart = if pair.about { format!("about {apart}") } else { apart };
+            let apart = distance(lo, hi, pair.about);
             match (clearance, pair.clearance) {
                 (Some(asked), Some(ClearanceOutcome::Below)) => {
-                    format!("{names} are {apart} apart, not more than the {} asked for.", mm(asked))
+                    format!(
+                        "{names} are {apart} apart, not more than the {} asked for.",
+                        words((asked, false), false, "mm")
+                    )
                 }
                 (Some(asked), Some(ClearanceOutcome::Undecided)) => {
-                    format!("{names} are apart. Whether by more than {} is not known.", mm(asked))
+                    format!(
+                        "{names} are apart. Whether by more than {} is not known.",
+                        words((asked, false), false, "mm")
+                    )
                 }
                 _ => format!("{names} are {apart} apart."),
             }
@@ -76,5 +103,13 @@ mod tests {
         assert_eq!(said(0.99996, 1.00004), "1 mm³");
         assert_eq!(said(1200.0, 1300.0), "about 1250 mm³");
         assert_eq!(said(0.01234, 0.01234), "0.01234 mm³");
+        // What is there is never said to be nothing.
+        assert_eq!(said(2e-9, 2e-9), "less than 0.000001 mm³");
+        assert_eq!(said(2.5e-6, 2.5e-6), "0.0000025 mm³");
+        let apart = |lo, hi| distance(lo, Some(hi), false);
+        assert_eq!(apart(3e-15, 3e-15), "less than 0.000001 mm");
+        assert_eq!(apart(0.00002, 0.00002), "0.00002 mm");
+        assert_eq!(apart(0.0, 0.0003), "up to 0.0003 mm");
+        assert_eq!(apart(9.98, 10.02), "9.98 to 10.02 mm");
     }
 }

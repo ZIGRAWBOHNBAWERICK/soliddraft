@@ -324,7 +324,7 @@ fn a_lid_with_a_lip_and_hooks_closes_the_housing() {
         rotation: [0.0, 0.0, 0.0, 1.0],
     };
     let overlap = |z: f64| {
-        let ask = || lid.kernel().body_relation(at(&lid, z), at(&base, 0.0), None);
+        let ask = || lid.kernel().body_relation(at(&lid, z), at(&base, 0.0), None, 0.0);
         let (relation, _) = with_request_allowance(1_000_000_000, ask);
         relation.unwrap().overlap.unwrap().positive
     };

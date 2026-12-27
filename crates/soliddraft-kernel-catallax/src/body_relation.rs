@@ -2,7 +2,7 @@
 
 use catallax_app::queries;
 use catallax_measure::{Accuracy, Enclosure, distance::PreparedFace};
-use catallax_numbers::{Answer, Decider, Outcome, Rational, Real, Refusal, StrictSign};
+use catallax_numbers::{Answer, Outcome, Rational, Real, Refusal, StrictSign};
 use catallax_shapes::{Isometry, Pose, RVector3, Rotation, distance::Options};
 use catallax_topology::{BodyId as NativeBodyId, Model, transformed_body};
 use serde_json::json;
@@ -73,15 +73,15 @@ pub(super) fn isometry(rotation: [f64; 4], translation: [f64; 3]) -> KernelResul
 }
 
 /// Both bodies in one model, with their material bounds if either contains a field.
-pub(super) struct Operands {
-    pub(super) model: Model,
-    pub(super) bodies: [NativeBodyId; 2],
+struct Operands {
+    model: Model,
+    bodies: [NativeBodyId; 2],
     bounds: Result<Option<[queries::MaterialBounds; 2]>, Refusal>,
 }
 
 /// Both source chains already use unique operation ids in this kernel. Evaluate their
 /// union once so both handles belong to one model, retaining the longest common prefix.
-pub(super) fn operands(k: &CatallaxKernel, a: BodyId, b: BodyId) -> KernelResult<Operands> {
+fn operands(k: &CatallaxKernel, a: BodyId, b: BodyId) -> KernelResult<Operands> {
     let state = k.state()?;
     let (first, second) = (state.get(a)?, state.get(b)?);
     let fields = [a, b].map(|body| state.fields.contains_key(&body));
@@ -266,7 +266,11 @@ pub(super) fn relation(
     a: PlacedBody,
     b: PlacedBody,
     clearance: Option<f64>,
+    contact: f64,
 ) -> KernelResult<BodyRelation> {
+    if !(contact.is_finite() && contact >= 0.0) {
+        return Err(KernelError::InvalidInput("A contact tolerance must be a finite length of zero or more".into()));
+    }
     if clearance.is_some_and(|c| !c.is_finite() || c < 0.0) {
         return Err(KernelError::InvalidInput("A clearance must be a finite length of zero or more".into()));
     }
@@ -278,13 +282,14 @@ pub(super) fn relation(
                 overlap: Err(refused("Overlap volume", refusal.code)),
                 contact: Err(refused("Contact faces", refusal.code)),
                 gap: clearance.map(|_| Err(refused("Minimum distance", refusal.code))),
+                by_tolerance: false,
             });
         }
     };
     let sources = [a.body, b.body];
-    // Seen from the first, which stays where it was built.
-    let seat = crate::seat::seated(&model, bodies, [a, b], &mut Decider::default())?;
-    let motions = [Isometry::identity(), seat];
+    let motions = [a, b].map(|placed| isometry(placed.rotation, placed.translation));
+    let [first, second] = motions;
+    let motions = [first?, second?];
     let placed_bounds =
         bounds.map(|bounds| std::array::from_fn::<_, 2, _>(|i| bounds[i].placed(&mut model, &motions[i])));
     let [a, b] = placed_bounds.map_or_else(
@@ -377,7 +382,9 @@ pub(super) fn relation(
             (refused_overlap, gap)
         }
     };
-    Ok(BodyRelation { overlap, contact, gap })
+    // The pinned Catallax decides a contact at a tolerance of nothing. The one that takes
+    // `contact` answers whether it was needed.
+    Ok(BodyRelation { overlap, contact, gap, by_tolerance: false })
 }
 
 #[cfg(test)]
@@ -425,7 +432,7 @@ mod tests {
                 for (threshold, expected) in [(1.0, Some(false)), (0.99, None)] {
                     NATIVE_ENCLOSURE.set(Some(enclosure.clone()));
                     FACE_UPPER_FLOOR.set(floor.clone());
-                    let result = k.body_relation(first, second, Some(threshold));
+                    let result = k.body_relation(first, second, Some(threshold), 0.0);
                     FACE_UPPER_FLOOR.set(None);
                     let result = result.unwrap();
                     assert_eq!(result.overlap.unwrap().positive, Some(false));

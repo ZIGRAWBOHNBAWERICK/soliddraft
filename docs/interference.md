@@ -33,6 +33,19 @@ another between 0.001 mm and 1 mm. The display copy and the screen's preview mes
 part. A mesh whose chord bound the kernel could not certify is refused. A part that is not
 exact is compared [as it is](#parts-that-are-not-exact).
 
+A part of several bodies, such as a ball bearing with its rings and balls, is one part here: its
+mesh is all its bodies' meshes together and its material is what any of them holds. Its bodies
+are never compared with each other, whether they touch, stand apart or share space. A surface
+beside a part's solids holds no material and is left out.
+
+Whether two parts are into each other, and how deep, is searched for each pair of their bodies,
+because the search holds for closed solids: a face of one body that lies inside another, or
+against it, bounds nothing of the part. A drag stops when any two bodies meet, and a motion tells
+one clash for as long as any two are into each other. A ball that lies across bodies that touch
+or share space can be wider than in either. The depth is then a range: at least what one
+pair of bodies holds, at most what the shared volume, or the one body all the pairs have in common,
+has room for. A part that starts a drag inside one body of another part stops at the next body.
+
 Catallax proves the bound per triangle over the whole patch of face the triangle covers:
 each point of the patch and the matching point of the triangle are at most the bound apart.
 The adapter keeps its f32 rounding inside the same bound. So a part and its mesh agree on
@@ -199,18 +212,23 @@ Parts that are mated or drawn to touch share a plane, or a cylinder, and no mate
 reports coincident faces as a sliver of interference; here they touch.
 
 A placement is kept in binary64 and the mates are solved to 1e-9 mm and 1e-9 radians. So a lid 12.3 mm
-up on its box, or a shaft that leans in its hole, is off its seat by the last digits of those numbers,
-which an exact query calls a sliver both share, or a gap. Neither is meant. So the exact solids are
-looked at from the first part, where a lean they share is gone, and the second is put where faces that
-lie on each other do so exactly: planes on one plane, round faces about one axis, cones and rings at one
-height (`crates/soliddraft-kernel-catallax/src/seat.rs`). That takes faces within a few 1e-9 of the
-largest coordinate, less than 0.001 micrometres on a part of 100 mm, whether a mate put them there or the shapes do. An
-overlap or a gap wider than that is left as it is.
+up on its box, or a shaft that leans in its hole, is off its seat by the last digits of those numbers.
+Neither the sliver nor the gap that leaves is meant. One rule decides for every pair: two solids touch
+when whatever they share, or whatever separates them where they meet, is nowhere thicker than the contact
+tolerance, 0.000001 mm (`CONTACT_MM` in `crates/soliddraft-kernel-api/src/body_relation.rs`). To it comes
+what binary64 rounds of the coordinates at that place, a few units in the last place: 0.00000002 mm ten
+kilometres out. It does not grow with how far out a part is drawn otherwise. Parasolid takes 1e-5 mm for
+the same purpose, OpenCASCADE 1e-7. The placements go to the exact query as they are: no part is moved,
+turned or rounded to be on its seat, since one motion can put only some of its faces there.
 
-The exact query then says `touching`, for an overlap of exactly nothing with a shared face, edge or
-point, or `interferes` for any material they share anywhere. When it cannot tell, the pair stays
-`touching_or_undecided`. That a mate holds two faces together never settles a pair, since the parts may
-overlap elsewhere.
+The exact query answers `touching`, or `interferes` for material thicker than that anywhere. When it
+cannot tell, the pair stays `touching_or_undecided`. That a mate holds two faces together never settles a
+pair, since the parts may overlap elsewhere. A pair that touches only by the tolerance has
+`by_tolerance` in its result, and the panel says so under it.
+
+The pinned Catallax does not take the tolerance yet and decides a contact exactly. Until it does, a pair
+that is off its seat by rounding still reads as an overlap or a gap of that size. The cases wait as
+ignored tests in `crates/soliddraft-assembly/tests/touching.rs`.
 
 The mates name the faces. When a root Coincident mate, or a Distance mate that measures zero, holds two
 opposed faces on one plane, and the mate's proof on the accepted placements reads exactly `0`, the
@@ -275,12 +293,15 @@ and a sentence saying what was proven.
 runs it on a copy of the assembly where the motion checks run. `check_progress` says which part is read or
 which pair is compared, `poll_check` has the answer with the revision it is of, and `cancel_check` stops it,
 inside one pair too. The panel, the assistant and MCP clients ask at once: one check runs at a time and
-answers all who asked the same (`crates/soliddraft-app/src/interference/beside.rs`). A script, and a client
+answers all who asked the same of the same revision. An edit ends a check of the assembly before it, and
+those who waited are told to ask again. The panel shows whichever check runs, and its Cancel stops it
+whoever asked. The parts are shared with the window, so none is held while it is meshed (`crates/soliddraft-app/src/interference/beside.rs`). A script, and a client
 without a window, wait for the check where they are.
 
 Every pair has one sentence, `why` (`crates/soliddraft-assembly/src/interference/said.rs`), and the panel
 shows that. A size stands in it only where its range leaves no more open than it tells: an overlap known to
-be from 0.001 to 4,000 mm³ is an overlap of unknown size. The bounds stay in the report.
+be from 0.001 to 4,000 mm³ is an overlap of unknown size. One under 0.000001 is said to be less than that,
+never to be nothing. The bounds stay in the report.
 
 ## In the app
 
@@ -303,6 +324,13 @@ isometry. The accepted binary64 quaternion components become exact rationals and
 normalised by Catallax's quaternion constructor. Translation components become exact
 binary64 rationals. Quarter turns stay exact; the query does not fit a rotation matrix.
 These are proofs of the accepted placements, not of a user's ideal angle before storage.
+
+Where a part has several bodies the pairs of bodies are asked, nearest boxes first, and joined
+(`interference/material.rs`): the parts share material when any two bodies do, touch when any two
+touch, and are as far apart as the nearest two. A pair whose boxes stand farther apart than a
+distance already found is not asked. The shared volume is known when one pair makes it up; when
+several do it is given as a range, since a part's own bodies may share space. When the shared faces
+of some bodies are found and those of others refused, the result has both the faces and the refusal.
 
 Catallax's `queries::body_relation` answers the pair. A clash has a proved positive overlap
 volume. If the overlap Boolean refuses, Catallax can still prove a clash by finding a

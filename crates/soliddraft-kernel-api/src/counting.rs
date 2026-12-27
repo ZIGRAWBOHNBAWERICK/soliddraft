@@ -139,8 +139,9 @@ impl Kernel for Counting {
         a: crate::PlacedBody,
         b: crate::PlacedBody,
         clearance: Option<f64>,
+        contact: f64,
     ) -> KernelResult<crate::BodyRelation> {
-        self.inner.body_relation(a, b, clearance)
+        self.inner.body_relation(a, b, clearance, contact)
     }
 
     fn propose_import(&self, source: &[u8], options: &crate::ImportOptions) -> KernelResult<crate::ProposalSet> {

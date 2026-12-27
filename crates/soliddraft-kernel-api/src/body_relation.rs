@@ -31,7 +31,8 @@ pub struct BodyQueryRefusal {
 pub struct OverlapVolume {
     /// Cubic millimetres.
     pub volume: Measurement,
-    /// True for a proved positive volume, false for a proved zero, absent otherwise.
+    /// True for a proved positive volume, false for none, or for one no thicker than the contact
+    /// tolerance ([`BodyRelation::by_tolerance`]), absent otherwise.
     pub positive: Option<bool>,
 }
 
@@ -58,6 +59,12 @@ pub struct BodyDistance {
     pub clearance_refusal: Option<BodyQueryRefusal>,
 }
 
+/// How thick what two solids share, or what separates them, may be where they meet for them to touch,
+/// in millimetres. One number for every pair, wherever the parts are drawn: to it a caller adds what
+/// binary64 rounds of the coordinates there, and nothing else. Parasolid takes 1e-5 mm, OpenCASCADE
+/// 1e-7.
+pub const CONTACT_MM: f64 = 1e-6;
+
 /// Independent answers: a refused volume does not discard proved contact faces.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct BodyRelation {
@@ -67,4 +74,7 @@ pub struct BodyRelation {
     pub contact: Result<BodyContactFaces, BodyQueryRefusal>,
     /// Minimum distance, requested when needed to settle contact or clearance.
     pub gap: Option<Result<BodyDistance, BodyQueryRefusal>>,
+    /// The solids touch only by the contact tolerance: they share a little, or are a little apart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_tolerance: bool,
 }

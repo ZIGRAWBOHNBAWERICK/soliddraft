@@ -4,9 +4,11 @@ use std::sync::{Arc, Mutex};
 
 use soliddraft_kernel_api::{BodyQueryRefusal, BodyRelation, KernelError, PlacedBody};
 
+use super::geometry::Solid;
+use super::material::{PlacedMaterial, Related, relation, widest};
 use super::{
-    AssemblyDocument, ClearanceOutcome, DistanceBounds, DocRef, Entry, ExactContactFaces, Outcome, PairResult, Placed,
-    depth,
+    AssemblyDocument, ClearanceOutcome, DEFAULT_CHORD_MM, DistanceBounds, DocRef, Entry, ExactContactFaces, Outcome,
+    PairResult, Placed, depth,
 };
 
 fn unavailable(error: KernelError) -> BodyQueryRefusal {
@@ -32,27 +34,30 @@ impl AssemblyDocument {
     /// How deep a pair that interferes is into each other: the width of the largest ball in what
     /// they share, whose `volume` is at most that when it is known. A thin overlap is measured on
     /// finer meshes, where the parts allow them, and one too thin for those by its volume alone:
-    /// parts that touch, turned in space, share a little by the rounding of the turn.
+    /// parts that touch, turned in space, share a little by the rounding of the turn. `sharing` are
+    /// the pairs of their bodies that may share material, when that was settled.
     pub(super) fn measured(
         &mut self,
         a: (&Entry, &Placed),
         b: (&Entry, &Placed),
         thin: bool,
         volume: Option<f64>,
+        sharing: Option<&[[usize; 2]]>,
     ) -> Option<DistanceBounds> {
         let most = volume.map_or(f64::INFINITY, depth::ball_of);
         if most <= 2.0 * THIN_CHORD_MM {
             return Some(DistanceBounds { lo: 0.0, hi: Some(most) });
         }
-        let few = |p: &Placed| p.deep().is_some_and(|s| s.count() <= THIN_TRIANGLES);
+        let few = |p: &Placed| p.deep().iter().map(|s| s.count()).sum::<usize>() <= THIN_TRIANGLES;
         let mut finer = |(entry, placed): (&Entry, &Placed)| {
             let mesh = self.certified_mesh(&placed.source, THIN_CHORD_MM).ok()??;
-            Some(mesh.solid().placed(&self.table.world(entry.row)))
+            let at = self.checked_world(entry.row);
+            Some(mesh.solids().iter().map(|solid| solid.placed(&at)).collect::<Vec<Solid>>())
         };
         let fine = if thin && few(a.1) && few(b.1) { finer(a).zip(finer(b)) } else { None };
         match &fine {
-            Some((a, b)) => Some(depth::widest(a, b, most)),
-            None => Some(depth::widest(a.1.deep()?, b.1.deep()?, most)),
+            Some((a, b)) => widest(&a.iter().collect::<Vec<_>>(), &b.iter().collect::<Vec<_>>(), sharing, most),
+            None => widest(&a.1.deep(), &b.1.deep(), sharing, most),
         }
     }
 
@@ -66,29 +71,38 @@ impl AssemblyDocument {
         let mut part = |(entry, source): (&Entry, &DocRef)| {
             let document = self.proof_part(source).map_err(|_| unavailable(KernelError::Unavailable(String::new())))?;
             let part = document.lock().expect("the part lock");
-            let body = part.body().ok_or_else(|| unavailable(KernelError::Unavailable(String::new())))?;
             let kernel = part.kernel().clone();
+            let bodies = part.solid_bodies();
             drop(part);
-            let at = self.table.world(entry.row);
-            Ok::<_, BodyQueryRefusal>((
-                kernel,
-                PlacedBody { body, translation: at.translation.to_array(), rotation: at.rotation.to_array() },
-                document,
-            ))
+            if bodies.is_empty() {
+                return Err(unavailable(KernelError::Unavailable(String::new())));
+            }
+            // The boxes its usual mesh gives its bodies, which say which of them can meet.
+            let mesh = self.certified_mesh(source, DEFAULT_CHORD_MM).ok().flatten();
+            let at = self.checked_world(entry.row);
+            let placed = bodies.into_iter().map(|body| PlacedMaterial {
+                body: PlacedBody { body, translation: at.translation.to_array(), rotation: at.rotation.to_array() },
+                within: mesh.as_ref().and_then(|mesh| mesh.body_box(body, &at)),
+            });
+            Ok::<_, BodyQueryRefusal>((kernel, placed.collect::<Vec<_>>(), document))
         };
         let (ka, pa, ra) = part(a)?;
         let (kb, pb, rb) = part(b)?;
         if !Arc::ptr_eq(&ka, &kb) {
             return Err(unavailable(KernelError::Unavailable(String::new())));
         }
-        let relation = ka.body_relation(pa, pb, clearance).map_err(unavailable)?;
-        Ok(ExactRelation { relation, parts: [ra, rb] })
+        let Related { relation, refused, sharing } = relation(&*ka, &pa, &pb, clearance).map_err(unavailable)?;
+        Ok(ExactRelation { relation, refused, sharing, parts: [ra, rb] })
     }
 }
 
 /// What the exact solids of a pair say of each other, and the parts it was asked of.
 pub(super) struct ExactRelation {
     relation: BodyRelation,
+    /// What some of their bodies were not told of, though others were.
+    refused: Vec<BodyQueryRefusal>,
+    /// The pairs of their bodies that may share material, by place in each part.
+    pub(super) sharing: Vec<[usize; 2]>,
     parts: [Arc<Mutex<soliddraft_model::Document>>; 2],
 }
 
@@ -101,14 +115,16 @@ impl ExactRelation {
 
 /// Settles in `result` what the exact solids say of its pair.
 pub(super) fn refine(result: &mut PairResult, said: Result<ExactRelation, BodyQueryRefusal>, clearance: Option<f64>) {
-    let ExactRelation { relation, parts: [a, b] } = match said {
+    let ExactRelation { relation, refused, sharing: _, parts: [a, b] } = match said {
         Ok(answer) => answer,
         Err(r) => {
             result.exact_refused.push(r);
             return;
         }
     };
-    let BodyRelation { overlap, contact, gap } = relation;
+    result.exact_refused.extend(refused);
+    let BodyRelation { overlap, contact, gap, by_tolerance } = relation;
+    result.by_tolerance = by_tolerance;
     let positive = match overlap {
         Ok(v) => {
             result.overlap_mm3 = Some(v.volume);
@@ -162,7 +178,7 @@ pub(super) fn refine(result: &mut PairResult, said: Result<ExactRelation, BodyQu
             // A boundary distance alone cannot distinguish containment from separation.
             if positive == Some(false) || (result.outcome == Outcome::Clear && gap.distance.lo > 0.0) {
                 result.distance = DistanceBounds { lo: gap.distance.lo, hi: Some(gap.distance.hi) };
-                if gap.zero {
+                if gap.zero || by_tolerance {
                     result.outcome = Outcome::Touching;
                 } else if gap.distance.lo > 0.0 {
                     result.outcome = Outcome::Clear;

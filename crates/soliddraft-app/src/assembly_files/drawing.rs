@@ -204,7 +204,7 @@ fn gather(doc: &mut AssemblyDocument, view: BomView, drawn: Option<&DocRef>) -> 
     let name = match (doc.path(), drawn) {
         (Some(path), _) => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
         (None, Some(drawn)) => drawn.path.clone(),
-        (None, None) => return Err("save the assembly first: its drawing refers to its file".into()),
+        (None, None) => return Err("A drawing needs the assembly's file, so save the assembly first.".into()),
     };
     let reference = DocRef::new(doc.id(), DocKind::Assembly, name, doc.revision());
     let bill = doc.bom(view);
@@ -441,7 +441,11 @@ pub fn make_drawing(state: &mut AppState, request: &AssemblyDrawingRequest) -> R
 pub(crate) fn start_drawing(state: &mut AppState, request: &AssemblyDrawingRequest) -> Result<(), String> {
     #[cfg(target_arch = "wasm32")]
     {
+        let began = web_time::Instant::now();
         let said = make_drawing(state, request)?;
+        if let Some(session) = state.drawing.session.as_mut() {
+            session.redraw_took = Some(began.elapsed());
+        }
         state.note(said, crate::state::NoteKind::Ok);
         Ok(())
     }
@@ -497,6 +501,13 @@ fn show_update(state: &mut AppState, made: Made) -> Result<String, String> {
     let dangling = next.annotations_needing_attention().count();
     d.doc.apply(Command::UpdateFromAssembly { drawing: Box::new(next) }, None)?;
     d.doc.seen_digest = d.doc.drawing.model.pinned.clone();
+    let to_look_at = match dangling {
+        0 => String::new(),
+        1 => "1 annotation needs a look".to_owned(),
+        n => format!("{n} annotations need a look"),
+    };
+    let detail = format!("{to_look_at}{}", incomplete_note(&incomplete));
+    crate::behind::drew(state, detail.trim_start_matches(" · ").to_owned());
     Ok(format!(
         "Updated from the assembly · {rows} BOM rows · {dangling} annotation{} to check{}",
         if dangling == 1 { "" } else { "s" },
@@ -512,11 +523,19 @@ pub fn update(state: &mut AppState) -> Result<String, String> {
     show_update(state, made)
 }
 
-/// [`update`] for the window, off the interface thread outside the browser.
-pub(crate) fn start_update(state: &mut AppState) -> Result<String, String> {
+/// [`update`] for the window, off the interface thread outside the browser: `false` while it
+/// goes on, which then tells [`crate::behind::brought`] how it came out.
+pub(crate) fn start_update(state: &mut AppState, asked: crate::behind::Asked) -> Result<bool, String> {
     #[cfg(target_arch = "wasm32")]
     {
-        update(state)
+        let _ = asked;
+        let began = web_time::Instant::now();
+        let said = update(state)?;
+        if let Some(session) = state.drawing.session.as_mut() {
+            session.redraw_took = Some(began.elapsed());
+            session.say(said);
+        }
+        Ok(true)
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -525,13 +544,14 @@ pub(crate) fn start_update(state: &mut AppState) -> Result<String, String> {
             let made = redraw(&updating);
             Box::new(move |state: &mut AppState| {
                 let said = made.and_then(|made| show_update(state, made));
-                if let Some(session) = state.drawing.session.as_mut() {
-                    session.rebuilt(said.clone());
+                if let (Ok(said), Some(session)) = (&said, state.drawing.session.as_mut()) {
+                    session.say(said.clone());
                 }
+                crate::behind::brought(state, crate::behind::Shown::Drawing, said.clone().map(drop), asked);
                 said
             })
         })?;
-        Ok("Rebuilding the assembly drawing…".into())
+        Ok(false)
     }
 }
 

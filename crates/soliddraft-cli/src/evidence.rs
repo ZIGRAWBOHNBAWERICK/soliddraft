@@ -188,7 +188,7 @@ impl<'a> Evidence<'a> {
         let dir = root.join(format!("{:04}", self.sequence));
         let doc = &self.host.state.doc;
         if doc.model().active_field().is_some() {
-            return Err("drawings of field parts are coming soon".into());
+            return Err("a lattice or gyroid part has no drawing view".into());
         }
         let body = doc.display_body().ok_or("part has no displayed solid")?;
         // The live hidden-line view stands for a drawing view on screen, so it reads the preview.

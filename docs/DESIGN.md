@@ -38,9 +38,11 @@ The palette exposes named commands in two columns. Every tool remains reachable 
 scrolling at shorter window heights. Keep the name visible beside its icon. Smart
 Dimension, Move entities, Copy entities, Rotate entities and Scale entities are
 visible tools. Do not hide sketch tools inside Modify or Transform dropdowns.
-Unavailable commands say "Coming soon" in the public UI, including their tooltips.
-Context menus leave them out until they work.
-Do not show implementation details or ticket numbers there.
+A command, card or page appears only once it works. A refusal says in one sentence what
+cannot be done and what to do instead; `soliddraft_kernel_api::cannot` writes it and
+`geometry_message::for_user` keeps codes and ids off the screen. "Coming soon" needs an
+entry in `ci/coming-soon.json` that names an open roadmap step (`ci/test_user_text.py`).
+Do not show implementation details or ticket numbers.
 
 ## Options and forms
 
@@ -177,6 +179,27 @@ Fusion 360: middle drag pans and Shift plus middle drag orbits. The wheel zooms
 toward the cursor. A click without a drag selects. Grid, reference visibility,
 projection and rendering quality retain their existing preferences.
 
+## Which tools stay on the strip
+
+Every tile has a rank in the command registry (`commands::Rank`), one for each tab it is on.
+When a strip is too narrow, the lowest rank folds first, and among equals the last tile on
+the strip. Nothing else decides it. What folds goes into one More menu at the end of the
+strip, in columns under the names of its groups. Sheet metal and plastic tools fold into
+menus of their own names, because who makes such parts looks for those names. A tile whose label changes is as wide
+as its widest label (`CommandSpec::labels`), so the strip stays still.
+
+| Rank | Give it to a tool that |
+|---|---|
+| Core | nearly every sketch, part, assembly or drawing needs |
+| Often | most jobs need once or twice |
+| Sometimes | some jobs need |
+| Rare | one job in many needs, or that has another place that is always on screen |
+
+The order follows what SolidWorks, Fusion and Onshape put first. The core tools of a tab must
+fit together at a window 1280 wide; a test measures every tab, so a new core tool that does
+not fit fails it. Save, Save as and Pack and Go have no tile on the Assembly tab: the File
+menu has them, and Save is on the top bar.
+
 ## Sketch mode
 
 Edit Suite leads its sketch palette with a full-width Smart
@@ -186,11 +209,22 @@ the pending tool.
 
 L, R, C, A, D, T, O and M select line, rectangle, circle, arc, Smart Dimension, trim,
 offset and move across all shortcut presets. Custom bindings take precedence, and
-typing in a field leaves the tool alone.
+typing in a field leaves the tool alone. A sketch tool's key wins in a sketch over a key that
+works in the whole part, which keeps working outside it. A key the user saved outlives a
+default that is added or reaches further later: the default gives way.
 
-An open sketch locks the icon strip to its Sketch workspace. The palette
-contains sketch tools only. A red Close sketch action occupies the right end of
-the options bar. It stays visible while a tool or dimension editor is active.
+An open sketch locks the icon strip to its Sketch workspace. The strip holds the sketch
+tools and, at its end, the features built from a sketch. A red Close sketch action
+occupies the right end of the strip. It stays visible while a tool or dimension editor is
+active.
+
+Extrude, Cut, Revolve and the other features built from a sketch close the open sketch and
+start on it in one click, and E does the same for Extrude. Cancel or Escape in the feature's
+form opens the sketch again with the same tool, view and half-drawn shape, also when another
+form was opened in its place. Undo with any form open closes the form and takes back nothing
+else, so it never takes a curve out of a sketch that is closed. With nothing
+drawn, or with a sketch another feature already uses, the tile is grey and says why. Onshape
+takes an open sketch the same way.
 
 Sketch geometry uses its own semantic tokens, independent of the amber interface:
 `UNDER_DEFINED` is blue `#1d4fe0`, `FULLY_DEFINED` is black `#0b0d11`, and conflicts
@@ -270,7 +304,9 @@ commands.
 | Empty paper | Smart Dimension |
 
 A right-click selects what is under it, and the menu acts on the selection. A right-click
-on one of several chosen parts keeps them all, and the menu is then for all of them. A
+on one of several chosen parts keeps them all, and one inside a chosen sub-assembly keeps
+that whole. Every row then acts on all that is chosen: a row that takes one thing, such as
+Edit part or Move, is left out when there are more. A
 thing has the same menu in the view and in the tree; only the view knows which face was
 met. About ten rows come before a "More" row. With a drawing tool in hand, a right-click on
 the sheet puts the tool down first, as it does in a sketch.
@@ -317,7 +353,7 @@ stays visible. There is no docked Assistant pane or drawing Assistant workspace.
 
 Menus, palette entries, shortcuts and the command line use the same command
 registry. Preferences keeps Navigation and Interface shortcut settings shared
-across document types. Unavailable settings categories say "Coming soon".
+across document types. Every settings category has a page.
 Keyboard focus and edited bindings remain visible in menus and shortcut help.
 
 Icons come from `assets/icons` and `icons.rs`. The catalogue generator owns the

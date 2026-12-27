@@ -308,9 +308,17 @@ impl Draft {
         [&self.a, &self.b, &self.c, &self.d].into_iter().flatten()
     }
 
-    /// Lets go of every pick, and of the type and settings that were chosen for them. What the
-    /// panel holds for the whole assembly stays.
+    /// Lets go of every pick, and of the type that was chosen for them. What was typed stays.
     pub(crate) fn release_picks(&mut self) {
+        self.slots().into_iter().for_each(|s| *s = None);
+        self.by_hand = false;
+        self.family = Family::Coincident;
+        (self.error, self.conflict) = (None, None);
+    }
+
+    /// Starts on another mate: no picks, and none of the last one's settings. What the panel
+    /// holds for the whole assembly stays.
+    fn start_afresh(&mut self) {
         let old = std::mem::take(self);
         *self = Draft {
             open: old.open,
@@ -523,7 +531,7 @@ fn take(state: &mut AppState, offered: Vec<MatePick>) {
     let Some(s) = state.assembly.session.as_mut() else { return };
     if offered.is_empty() {
         state.assembly.mate.error =
-            Some("This face could not be found again after a change to its part, so it cannot be mated.".into());
+            Some("A mate could not find this face again after a change to its part, so pick another face.".into());
         return;
     }
     // What is held may have moved since it was picked.
@@ -715,7 +723,7 @@ fn add(state: &mut AppState) {
     match refused.map_or_else(|| s.doc.accept_preview(), Err) {
         Ok(()) => {
             report(state, Ok(()), &format!("{name} added"));
-            release_picks(state);
+            finish(state);
             state.assembly.mate.tried = None;
         }
         Err(r) => {
@@ -725,9 +733,10 @@ fn add(state: &mut AppState) {
     }
 }
 
-/// Lets go of the picked faces and of the face last clicked, which the next Mate would start with.
-fn release_picks(state: &mut AppState) {
-    state.assembly.mate.release_picks();
+/// Ends with a mate, made or not, and lets go of the face last clicked, which the next Mate
+/// would start with.
+fn finish(state: &mut AppState) {
+    state.assembly.mate.start_afresh();
     if let Some(s) = state.assembly.session.as_mut() {
         s.release_face();
     }
@@ -737,19 +746,20 @@ pub fn apply(state: &mut AppState, action: MateAction) {
     match action {
         MateAction::Toggle => {
             state.assembly.mate.open = !state.assembly.mate.open;
-            let clicked = crate::assembly::clicked_face(state);
-            release_picks(state);
             if state.assembly.mate.open {
                 state.assembly.interference.open = false;
                 state.assembly.configure.open = false;
+                state.assembly.mate.start_afresh();
+                // A face clicked before Mate is its first pick.
+                if let Some((path, face)) = crate::assembly::clicked_face(state) {
+                    pick(state, path, &face);
+                }
                 // A whole part shown selected would hide which of its faces is picked.
                 if let Some(s) = state.assembly.session.as_mut() {
                     s.select(None);
                 }
-                // A face clicked before Mate is its first pick.
-                if let Some((path, face)) = clicked {
-                    pick(state, path, &face);
-                }
+            } else {
+                finish(state);
             }
             follow(state);
         }
@@ -761,7 +771,7 @@ pub fn apply(state: &mut AppState, action: MateAction) {
                 state.assembly.mate.hold(pick);
             }
         }
-        MateAction::Clear => state.assembly.mate.release_picks(),
+        MateAction::Clear => state.assembly.mate.start_afresh(),
         MateAction::Add => add(state),
         MateAction::AddOrigin(component) => {
             let name = next_name(&state.assembly, "Origin");

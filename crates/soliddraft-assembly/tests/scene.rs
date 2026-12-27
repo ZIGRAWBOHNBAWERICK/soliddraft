@@ -450,7 +450,17 @@ fn a_display_state_saves_occurrence_colours_and_visibility_without_changing_geom
     let mut states = doc.assembly().viewport_states.clone();
     states.put(state).unwrap();
     states.select(None, Some(id.clone())).unwrap();
+    // Hidden edges need a format of their own; every older way of drawing keeps the one it had.
+    let mut lined = states.clone();
+    lined.put(DisplayState::new("Lines".into(), DisplayScope::All, DisplayMode::HiddenEdges)).unwrap();
+    let format = |doc: &AssemblyDocument| {
+        let bytes = doc.assembly().to_bytes(DocumentId::new(), None, &[]).unwrap();
+        AssemblyPackage::from_bytes(bytes).unwrap().manifest().format.clone()
+    };
+    doc.change_viewport_states(lined).unwrap();
+    assert_eq!(format(&doc), soliddraft_assembly::schema::HIDDEN_EDGES_FORMAT);
     doc.change_viewport_states(states).unwrap();
+    assert_eq!(format(&doc), soliddraft_assembly::schema::MODES_FORMAT, "it places a rigid sub-assembly too");
     doc.set_colour(std::slice::from_ref(&left), Some(red.clone())).unwrap();
     doc.set_hidden(std::slice::from_ref(&right), true).unwrap();
     let scene = Scene::new(&mut doc);
@@ -512,9 +522,15 @@ fn isolating_a_nested_part_hides_everything_beside_it_at_every_level() {
             .collect();
         assert_eq!(shown, ["23/2"]);
         assert!(doc.undo());
-        assert_eq!(doc.hidden(), [before], "one step back is as it was");
+        assert_eq!(doc.hidden(), std::slice::from_ref(&before), "one step back is as it was");
         let hidden = doc.hidden();
         doc.set_hidden(&hidden, false).unwrap();
         assert!(doc.hidden().is_empty());
+
+        // The sub-assembly and one of its parts: it stays whole.
+        doc.isolate(&[before.clone(), plate.clone()]).unwrap();
+        let hidden = doc.hidden();
+        assert!(!hidden.is_empty() && hidden.iter().all(|path| !path.starts_with(&before)), "{hidden:?}");
+        assert!(doc.undo());
     }
 }

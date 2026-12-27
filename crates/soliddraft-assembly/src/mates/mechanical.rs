@@ -33,7 +33,7 @@ pub(super) fn joint(truth: &Assembly, id: MateId) -> Result<[FaceEndpoint; 2], M
         Some(Mate::Concentric { a, b, lock_rotation: None, .. }) => Ok([a.clone(), b.clone()]),
         _ => Err(MateRefusal::new(
             RefusalCode::UnsupportedMotion,
-            "a mechanical rotation needs an existing Hinge or an unlocked axis-axis Concentric mate",
+            "this mate turns on a joint, so name a Hinge, or a Concentric mate that is free to turn",
         )),
     }
 }

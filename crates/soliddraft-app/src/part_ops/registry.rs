@@ -2,7 +2,7 @@
 
 use super::{Operation, PartOpsAction};
 use crate::assembly::AssemblyAction;
-use crate::commands::{Agents, CommandSpec, Size, Tab, Undo};
+use crate::commands::{Agents, CommandSpec, Rank, Tab, Undo};
 use crate::icons::Icon;
 use crate::state::{AppAction, AppState};
 
@@ -22,7 +22,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
     let row = |id, label, icon, doc| CommandSpec::new(id, label, icon, doc).assembly();
     vec![
         row("assembly_replace", "Replace part", Icon::Cad("insert_comp"), "Put another file in a component's place")
-            .on(Tab::Assembly, "Component", Size::Small)
+            .on(Tab::Assembly, "Component", Rank::Often)
             .run(|_| action(PartOpsAction::Open(Operation::Replace)))
             .when(chosen)
             .lit(|s| lit(s, Operation::Replace))
@@ -35,7 +35,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             )
             .undo(Undo::Step),
         row("assembly_mirror", "Mirror parts", Icon::Cad("mirror"), "Mirror components across a plane or flat face")
-            .on(Tab::Assembly, "Component", Size::Small)
+            .on(Tab::Assembly, "Component", Rank::Sometimes)
             .run(|_| action(PartOpsAction::Open(Operation::Mirror)))
             .when(chosen)
             .lit(|s| lit(s, Operation::Mirror))
@@ -52,7 +52,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             Icon::Cad("linear"),
             "Repeat components in a line, round an axis or after a part's holes",
         )
-        .on(Tab::Assembly, "Component", Size::Small)
+        .on(Tab::Assembly, "Component", Rank::Core)
         .run(|_| action(PartOpsAction::Open(Operation::Pattern)))
         .when(chosen)
         .lit(|s| lit(s, Operation::Pattern))
@@ -69,7 +69,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             Icon::Cad("srf_boundary"),
             "Make the chosen scene meshes parts with real faces, in the same place",
         )
-        .on(Tab::Assembly, "Component", Size::Small)
+        .on(Tab::Assembly, "Component", Rank::Rare)
         .run(|_| action(PartOpsAction::Open(Operation::ToSolid)))
         .when(chosen)
         .lit(|s| lit(s, Operation::ToSolid))

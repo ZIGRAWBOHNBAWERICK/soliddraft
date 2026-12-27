@@ -315,6 +315,16 @@ pub enum Command {
         /// The new kind; it must be the same kind of view with the same parent.
         kind: ViewKind,
     },
+    /// Give a section a new cutting line, with whether it draws only the faces it cuts.
+    /// Remakes its line work.
+    RedrawSection {
+        /// The section.
+        view: ViewId,
+        /// The section's kind with the new line and the same parent.
+        kind: ViewKind,
+        /// True for a section that draws only the faces it cuts.
+        cut_only: bool,
+    },
     /// Crop a view to a boundary in its own millimetres, or remove the crop. Remakes
     /// its line work.
     SetViewCrop {
@@ -420,6 +430,7 @@ impl Command {
             Command::MoveTable { .. } => "Move table",
             Command::AddRevision { .. } => "Add revision",
             Command::EditView { .. } => "Edit view",
+            Command::RedrawSection { .. } => "Redraw section",
             Command::SetViewCrop { .. } => "Crop view",
             Command::AddBrokenOut { .. } => "Broken-out section",
             Command::RemoveBrokenOut { .. } => "Remove broken-out section",
@@ -804,6 +815,7 @@ pub fn apply(drawing: &mut Drawing, command: &Command) -> Result<(), DrawingErro
         Command::Reattach { .. }
         | Command::UpdateFromModel
         | Command::EditView { .. }
+        | Command::RedrawSection { .. }
         | Command::SetViewCrop { .. }
         | Command::AddBrokenOut { .. }
         | Command::RemoveBrokenOut { .. }
@@ -920,6 +932,7 @@ impl Command {
                 | Self::PlaceView { .. }
                 | Self::Reattach { .. }
                 | Self::EditView { .. }
+                | Self::RedrawSection { .. }
                 | Self::SetViewCrop { .. }
                 | Self::AddBrokenOut { .. }
                 | Self::RemoveBrokenOut { .. }
@@ -1083,11 +1096,10 @@ pub fn apply_with(drawing: &mut Drawing, command: &Command, part: &Part) -> Resu
             update::reattach_with(drawing, part, *annotation, *end, entity.clone(), *attach).map(|_| None)
         }
         Command::ReattachView { view, edge } => update::reattach_view(drawing, part, *view, edge.clone()).map(|_| None),
-        Command::EditView { view, kind } => edit_and_regenerate(drawing, part, *view, |v| {
-            if std::mem::discriminant(&v.kind) != std::mem::discriminant(kind) || v.parent() != kind_parent(kind) {
-                return Err(DrawingError::BadRequest(format!("{view} cannot become another kind of view")));
-            }
-            v.kind = kind.clone();
+        Command::EditView { view, kind } => edit_and_regenerate(drawing, part, *view, |v| change_kind(v, *view, kind)),
+        Command::RedrawSection { view, kind, cut_only } => edit_and_regenerate(drawing, part, *view, |v| {
+            change_kind(v, *view, kind)?;
+            v.display.cut_only = *cut_only;
             Ok(())
         }),
         Command::SetViewCrop { view, crop } => edit_and_regenerate(drawing, part, *view, |v| {
@@ -1144,6 +1156,15 @@ fn edit_and_regenerate(
         *drawing.view_mut(id).expect("existing view") = before;
     }
     result.map(|_| None)
+}
+
+/// Gives `v` another kind of the same sort, on the same parent.
+fn change_kind(v: &mut View, view: ViewId, kind: &ViewKind) -> Result<(), DrawingError> {
+    if std::mem::discriminant(&v.kind) != std::mem::discriminant(kind) || v.parent() != kind_parent(kind) {
+        return Err(DrawingError::BadRequest(format!("{view} cannot become another kind of view")));
+    }
+    v.kind = kind.clone();
+    Ok(())
 }
 
 fn kind_parent(kind: &ViewKind) -> Option<ViewId> {

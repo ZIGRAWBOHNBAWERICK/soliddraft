@@ -957,7 +957,7 @@ fn guided_and_twisted_sweeps_build_edit_and_reopen() {
     assert!((again - plain).abs() < 1e-9);
 }
 
-/// What a guide or twist cannot follow yet is coming soon, and the part stays as it was.
+/// What a guide or twist cannot follow says what to use instead, and the part stays as it was.
 #[test]
 fn turned_sweeps_that_cannot_build_yet_leave_the_part() {
     let mut doc = blank();
@@ -971,7 +971,7 @@ fn turned_sweeps_that_cannot_build_yet_leave_the_part() {
         json!({"feature":"Sweep1","start":[0,0,0],"end":[0,0,20],
             "guide":{"start":[6,0,0],"segments":[{"kind":"line","to":[6,0,10]},{"kind":"line","to":[6,0,20]}]}}),
     ] {
-        refused(&mut doc, "edit_sweep", input, "coming soon");
+        refused(&mut doc, "edit_sweep", input, "use a single line, arc or spline");
     }
     refused(
         &mut doc,
@@ -992,7 +992,7 @@ fn turned_sweeps_that_cannot_build_yet_leave_the_part() {
         "edit_sweep",
         json!({"feature":"Sweep1","start":[8,0,0],"twist_deg":10,
             "segments":[{"kind":"helix","centre":[0,0,0],"axis":[0,0,1],"angle":720,"rise":3}]}),
-        "coming soon",
+        "along one line, arc or spline",
     );
 }
 
@@ -1062,7 +1062,7 @@ fn p8_threaded_boss_and_spring_build_edit_and_reopen() {
 /// Curved and spline profiles along 3D curves: a round profile twisted along a spline
 /// path and one kept facing a guide along an arc build within the part's tolerance and
 /// keep their start where the sketch lies. A spline-edged profile sweeps exactly along a
-/// line; turned, it is coming soon.
+/// line; turned, it is refused.
 #[test]
 fn curved_and_spline_profiles_turn_along_spline_and_arc_paths() {
     let mut doc = blank();
@@ -1111,13 +1111,8 @@ fn curved_and_spline_profiles_turn_along_spline_and_arc_paths() {
     );
     apply(&mut doc, "sweep", json!({"sketch":"Sketch1","start":[0,0,0],"end":[0,20,0]}));
     assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact);
-    // Turned, its spline wall is coming soon.
-    refused(
-        &mut doc,
-        "edit_sweep",
-        json!({"feature":"Sweep1","start":[0,0,0],"end":[0,20,0],"twist_deg":30}),
-        "coming soon",
-    );
+    // Turned, its spline wall is refused.
+    refused(&mut doc, "edit_sweep", json!({"feature":"Sweep1","start":[0,0,0],"end":[0,20,0],"twist_deg":30}), ", so ");
 }
 
 fn saved_and_reopened(doc: &mut Document, name: &str) -> Document {

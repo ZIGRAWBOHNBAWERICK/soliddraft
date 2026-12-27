@@ -14,6 +14,7 @@ use crate::document::Document;
 
 const WORK_LIMIT: u64 = 4_096;
 const CANCELLED: &str = "Cancelled.";
+const EDGES_UNREAD: &str = "The edges of this part could not be read, so rebuild the part and try again.";
 
 type Answer<T> = Receiver<Result<T, String>>;
 
@@ -150,7 +151,7 @@ pub(crate) fn prove(
                 for edge in run.edges {
                     let bound = edge.bound_mm.filter(|b| b.is_finite() && *b >= 0.0);
                     if bounds.insert(edge.edge, bound).is_some() {
-                        return Err("The kernel reported an edge twice.".into());
+                        return Err(EDGES_UNREAD.into());
                     }
                 }
             }
@@ -171,7 +172,7 @@ pub(crate) fn prove(
                 })
                 .collect();
             if !bounds.is_empty() {
-                return Err("The kernel reported an edge outside the part.".into());
+                return Err(EDGES_UNREAD.into());
             }
             let mut vertex_valence = BTreeMap::new();
             for vertex in &topology.vertices {

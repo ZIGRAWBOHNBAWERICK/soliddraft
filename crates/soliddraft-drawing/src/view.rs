@@ -471,16 +471,19 @@ pub struct ViewDisplay {
     /// True to draw seams.
     #[serde(default)]
     pub seams: bool,
+    /// True for a section that draws only the faces it cuts, and nothing behind them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut_only: bool,
 }
 
 impl ViewDisplay {
     /// The default for orthographic views: hidden lines and tangent edges removed.
     pub const ORTHOGRAPHIC: ViewDisplay =
-        ViewDisplay { hidden: HiddenLines::Removed, tangent: TangentEdges::Removed, seams: false };
+        ViewDisplay { hidden: HiddenLines::Removed, tangent: TangentEdges::Removed, seams: false, cut_only: false };
 
     /// The default for pictorial views: hidden lines removed, tangent edges phantom.
     pub const PICTORIAL: ViewDisplay =
-        ViewDisplay { hidden: HiddenLines::Removed, tangent: TangentEdges::Phantom, seams: false };
+        ViewDisplay { hidden: HiddenLines::Removed, tangent: TangentEdges::Phantom, seams: false, cut_only: false };
 }
 
 impl Default for ViewDisplay {
@@ -497,6 +500,8 @@ pub enum HiddenLines {
     Removed,
     /// Drawn dashed.
     Visible,
+    /// Drawn like the lines in front, as if the part were made of wire.
+    Wireframe,
 }
 
 /// How edges between tangent faces are drawn.

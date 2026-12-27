@@ -208,20 +208,14 @@ impl DrawingDoc {
         } else if view.needs_inclusion_for_redraw() {
             Some(soliddraft_drawing::export::INCLUDE_FOR_REDRAW)
         } else if !view.has_saved_catallax_linework() {
-            Some("Rebuild to replace the saved line work with Catallax line work")
+            Some("Rebuild to redraw this view")
         } else if !view.accepts_revision(self.seen_digest.as_str())
             || !view.accepts_revision(self.drawing.model.pinned.as_str())
         {
-            Some("Rebuild to match the part revision")
+            Some("Rebuild to match the part")
         } else {
             None
         }
-    }
-
-    pub(super) fn view_revision(view: &View) -> String {
-        let digest = view.geometry.source_digest.as_str();
-        let digits = digest.split_once(':').map_or(digest, |(_, digits)| digits);
-        if digits.is_empty() { "unknown".into() } else { digits.chars().take(8).collect() }
     }
 
     /// Views that need a redraw.
@@ -249,7 +243,7 @@ impl DrawingDoc {
     }
 
     pub fn view_refusal_messages(&self) -> impl Iterator<Item = String> {
-        self.refused_views().map(|(_, _, name, cause)| format!("{name}: {cause}"))
+        self.refused_views().map(|(_, _, name, cause)| format!("{name}: {}", crate::geometry_message::for_user(cause)))
     }
 
     pub fn attention_count(&self) -> usize {
@@ -309,6 +303,7 @@ impl DrawingDoc {
             // A remade view also changes its descendants' linework and picking data.
             let remade = match &cmd {
                 Command::EditView { view, .. }
+                | Command::RedrawSection { view, .. }
                 | Command::SetViewCrop { view, .. }
                 | Command::AddBrokenOut { view, .. }
                 | Command::RemoveBrokenOut { view, .. }

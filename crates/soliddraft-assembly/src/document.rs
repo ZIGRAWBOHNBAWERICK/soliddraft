@@ -1342,8 +1342,8 @@ impl AssemblyDocument {
         self.show_and_hide(if hidden { "Hide" } else { "Show" }, &choices)
     }
 
-    /// Shows the occurrences at `keep`, with all that is in them, and hides the rest. One
-    /// undo step.
+    /// Shows the occurrences at `keep` and hides the rest. What is inside one of them stays
+    /// as it is, unless it is named too. One undo step.
     pub fn isolate(&mut self, keep: &[OccurrencePath]) -> Result<(), EditError> {
         for path in keep {
             self.row(path)?;
@@ -1358,7 +1358,8 @@ impl AssemblyDocument {
             let path = self.table.path(row);
             let holds_one = keep.iter().any(|k| *k != path && k.starts_with(&path));
             let hidden = !holds_one && !keep.contains(&path);
-            if flags.has(Flags::HIDDEN_SELF) != hidden {
+            let inside = keep.iter().any(|k| *k != path && path.starts_with(k));
+            if flags.has(Flags::HIDDEN_SELF) != hidden && !(hidden && inside) {
                 choices.push((path, hidden));
             }
             if holds_one {
@@ -2394,7 +2395,8 @@ impl AssemblyDocument {
     /// store, so a pin stays provable after the file moves on.
     pub(crate) fn revision_bytes(&self, r: &DocRef) -> Result<Vec<u8>, String> {
         let id = r.id.ok_or("the reference has no document id")?;
-        let on_disk = match self.resolver().resolve(r) {
+        let resolved = self.resolver().resolve(r);
+        let on_disk = match &resolved {
             Resolution::Found(t) if t.revision() == Some(&r.pinned) => t.path().and_then(|p| std::fs::read(p).ok()),
             _ => None,
         };
@@ -2405,19 +2407,13 @@ impl AssemblyDocument {
             }
             return Ok(bytes);
         }
-        match &self.options.revisions {
-            Some(store) => {
-                let bytes = store.fetch(id, &r.pinned).map_err(|e| e.to_string())?;
-                if !load::matches_reference(&bytes, r) {
-                    return Err("the stored revision is not the referenced document".into());
-                }
-                Ok(bytes)
-            }
-            None => Err(format!(
-                "revision {} of {} is not available; Rebuild to use the current version",
-                r.pinned.short(),
-                label_of(r)
-            )),
+        let kept = self.options.revisions.as_ref().map(|store| store.fetch(id, &r.pinned));
+        match kept {
+            Some(Ok(bytes)) if load::matches_reference(&bytes, r) => Ok(bytes),
+            Some(Ok(_)) => Err("the stored version is not the part this assembly uses".into()),
+            Some(Err(soliddraft_document::StoreError::Failed(why))) => Err(why),
+            _ if resolved.target().is_some() => Err(load::older_version(&label_of(r))),
+            _ => Err(load::not_found(r)),
         }
     }
 
@@ -2541,6 +2537,25 @@ impl AssemblyDocument {
         for (i, state) in freshness {
             self.store.get_mut(i).freshness = state;
         }
+    }
+
+    /// Where the documents this assembly places are stored, those inside its sub-assemblies
+    /// included, for a caller that watches the files.
+    pub fn source_files(&self) -> Vec<PathBuf> {
+        let mut refs: Vec<DefinitionIndex> = self.refs.keys().copied().filter(|i| *i != self.root).collect();
+        refs.sort_by_key(|i| self.depth(*i));
+        let mut at: HashMap<DefinitionIndex, PathBuf> = self.path.iter().map(|p| (self.root, p.clone())).collect();
+        for i in refs {
+            let parent = self.parents.get(&i).copied().unwrap_or(self.root);
+            if let Some(file) = at.get(&parent).map(|holder| self.refs[&i].stored_path(holder)) {
+                at.insert(i, file);
+            }
+        }
+        at.remove(&self.root);
+        let mut files: Vec<PathBuf> = at.into_values().collect();
+        files.sort();
+        files.dedup();
+        files
     }
 
     /// How many assemblies hold a definition's reference, the root's own sources being 1.
@@ -2799,7 +2814,7 @@ impl AssemblyDocument {
                     (if r.pinned == before { RefChange::Unchanged } else { RefChange::Updated }, moved)
                 }
                 Resolution::Missing(_) => {
-                    problems.push(format!("{}: missing", r.path));
+                    problems.push(format!("{} cannot be found", r.path));
                     (RefChange::Missing, None)
                 }
             };
@@ -2849,8 +2864,9 @@ impl AssemblyDocument {
                         }
                         let key = (definition.key.document, definition.key.revision.clone());
                         if !showable(definition) && !unshown_before.contains(&key) {
-                            let label = candidate.refs.get(&i).map(|r| r.path.as_str()).unwrap_or(&definition.label);
-                            problems.push(format!("{label}: cannot be shown at the proposed revision"));
+                            let file = candidate.refs.get(&i).and_then(|r| r.path.rsplit('/').next());
+                            problems
+                                .push(format!("{} cannot be shown as it is now", file.unwrap_or(&definition.label)));
                         }
                     }
                     let mut changes =
@@ -2877,7 +2893,7 @@ impl AssemblyDocument {
             }
         }
         if !problems.is_empty() {
-            report.refusal = Some(format!("Update refused: {}; the accepted revisions are kept", problems.join("; ")));
+            report.refusal = Some(format!("{}. Nothing was changed.", problems.join("; ")));
             for source in &mut report.sources {
                 source.after = source.before.clone();
                 source.moved = None;
@@ -2891,6 +2907,44 @@ impl AssemblyDocument {
         report.elapsed = started.elapsed();
         report
     }
+}
+
+/// What [`look_below`] found.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LookedBelow {
+    /// The first document that has moved on from the revision shown, by name.
+    pub changed: Option<String>,
+    /// The files of the documents placed.
+    pub files: Vec<PathBuf>,
+}
+
+/// Reads whether the documents placed by the assembly in `file`, and inside its sub-assemblies,
+/// have moved on from the revisions it shows. None of them is opened.
+pub fn look_below(file: &Path, open: &[OpenDocument], search: &[PathBuf]) -> Result<LookedBelow, FileError> {
+    let mut found = LookedBelow::default();
+    let mut pending = vec![file.to_path_buf()];
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    while let Some(holder) = pending.pop() {
+        if !seen.insert(holder.clone()) {
+            continue;
+        }
+        let package = AssemblyPackage::open(&holder)?;
+        let resolver = Resolver::new(Some(&holder)).with_search_folders(search).with_open(open.iter().cloned());
+        let placed: HashSet<SourceId> =
+            package.assembly().components.iter().filter(|c| !c.suppressed).map(|c| c.source).collect();
+        for r in package.assembly().sources.iter().filter(|s| placed.contains(&s.id)).map(|s| &s.document) {
+            let (freshness, at) = load::freshness_of(resolver.resolve(r), r);
+            if matches!(freshness, crate::Freshness::NewerAvailable { .. }) {
+                found.changed.get_or_insert_with(|| label_of(r));
+            }
+            let at = at.unwrap_or_else(|| r.stored_path(&holder));
+            if r.kind == DocKind::Assembly && at.exists() {
+                pending.push(at.clone());
+            }
+            found.files.push(at);
+        }
+    }
+    Ok(found)
 }
 
 /// Whether a definition can be shown at its revision.

@@ -225,7 +225,11 @@ fn an_edit_turns_a_feature_round_and_takes_a_size_back() {
     assert!(volume(&state.doc) > own, "a ring further out is longer");
 
     let copies = json!({ "direction": [1, 0, 0], "spacing": 5, "count": 2, "source": "Boss1" });
-    assert!(tried(&mut state, "linear_pattern", copies).unwrap_err().ends_with(": Coming soon"));
+    assert!(
+        tried(&mut state, "linear_pattern", copies)
+            .unwrap_err()
+            .contains("Boss1 is a plastic part feature and cannot be patterned")
+    );
 }
 
 fn press(app: &mut App, command: &str) {

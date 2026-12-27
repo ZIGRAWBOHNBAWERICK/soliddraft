@@ -158,8 +158,11 @@ const PART_RELATIONS_VERSION: u32 = 20;
 /// reader knows none of those names.
 pub const PLASTIC_FORMAT: &str = "soliddraft-part/21";
 const PLASTIC_VERSION: u32 = 21;
-/// Parts with a freeform solid require this version, which also reads everything before it.
-/// An older reader does not know a cage.
+/// The number below the freeform format belongs to a change this version does not have. It
+/// does not read it. Drop this when that change is here.
+const RESERVED_VERSION: u32 = 22;
+/// Parts with a freeform solid, or a name of one of its faces, require this version, which
+/// also reads everything before it but format 22. An older reader does not know a cage.
 pub const FORM_FORMAT: &str = "soliddraft-part/23";
 const FORM_VERSION: u32 = 23;
 /// Development builds wrote extrusion options, the first part options or Hole Wizard
@@ -274,35 +277,46 @@ struct Recipe {
 }
 
 impl Recipe {
-    /// Whether anything in it, wherever it stands, has a name an earlier version does not
-    /// know: a feature, a face of one, a number a formula drives, or a script's command.
+    /// Whether anything in it, wherever it stands, has a name that came with the plastic
+    /// tools: a feature, a face of one, a number a formula drives, or a script's command.
     fn names_plastic(&self) -> bool {
-        fn named(value: &Value) -> bool {
+        self.holds_name(crate::plastic::is_new_name)
+    }
+
+    /// Whether anything in it names a freeform shape or one of its faces. A face's name
+    /// outlives its shape, in a feature that waits for repair or an appearance.
+    fn names_form(&self) -> bool {
+        self.holds_name(|key, word| matches!(key, "type" | "kind") && word == "form")
+    }
+
+    /// Whether any key and word written anywhere in it pass `new`.
+    fn holds_name(&self, new: fn(&str, &str) -> bool) -> bool {
+        fn named(value: &Value, new: fn(&str, &str) -> bool) -> bool {
             match value {
                 Value::Object(held) => held.iter().any(|(key, value)| match value {
-                    Value::String(word) => crate::plastic::is_new_name(key, word),
-                    other => named(other),
+                    Value::String(word) => new(key, word),
+                    other => named(other, new),
                 }),
-                Value::Array(held) => held.iter().any(named),
+                Value::Array(held) => held.iter().any(|value| named(value, new)),
                 _ => false,
             }
         }
-        fn read(part: &impl Serialize) -> bool {
-            serde_json::to_value(part).is_ok_and(|value| named(&value))
+        fn read(part: &impl Serialize, new: fn(&str, &str) -> bool) -> bool {
+            serde_json::to_value(part).is_ok_and(|value| named(&value, new))
         }
         // An import and a scan hold a whole file and name nothing.
         let holds_file =
             |f: &Feature| matches!(f.kind, crate::FeatureKind::ImportStep(_) | crate::FeatureKind::Scan(_));
-        self.features.iter().filter(|f| !holds_file(f)).any(read)
-            || read(&self.values)
-            || read(&self.configurations)
-            || read(&self.pmi)
-            || read(&self.material)
-            || read(&self.appearances)
-            || read(&self.display_states)
-            || read(&self.opposite_of)
-            || read(&self.script)
-            || read(&self.unsaid_edits)
+        self.features.iter().filter(|f| !holds_file(f)).any(|f| read(f, new))
+            || read(&self.values, new)
+            || read(&self.configurations, new)
+            || read(&self.pmi, new)
+            || read(&self.material, new)
+            || read(&self.appearances, new)
+            || read(&self.display_states, new)
+            || read(&self.opposite_of, new)
+            || read(&self.script, new)
+            || read(&self.unsaid_edits, new)
     }
 }
 
@@ -361,7 +375,6 @@ impl Document {
         let holds = |needs: fn(&[Feature]) -> bool| {
             needs(&self.features) || unsaid_edits.iter().any(|edit| needs(&edit.before.features))
         };
-        let forms = holds(uses_forms);
         // What the features need, apart from the two newest formats, which are asked below.
         let older = if holds(crate::sketch_links::needs_format) {
             PART_RELATIONS_FORMAT
@@ -423,7 +436,7 @@ impl Document {
         };
         // The one place the tag is chosen: the newest format any of the content needs, newest
         // first. A newer format reads everything an older one holds.
-        recipe.format = if forms {
+        recipe.format = if recipe.names_form() {
             FORM_FORMAT
         } else if recipe.names_plastic() {
             PLASTIC_FORMAT
@@ -714,7 +727,7 @@ impl Document {
     ) -> Result<Document, FileError> {
         let probe: Value = serde_json::from_str(text)?;
         let found = probe.get("format").and_then(|f| f.as_str()).unwrap_or_default().to_string();
-        let known = |m: &u32| (1..=newest).contains(m);
+        let known = |m: &u32| (1..=newest).contains(m) && *m != RESERVED_VERSION;
         let Some(version) = format_major(&found, "soliddraft-part").filter(known) else {
             return Err(FileError::Format { found });
         };
@@ -827,7 +840,7 @@ impl Document {
                 "parting planes, what stands on them and driven tapers require {PLASTIC_FORMAT} or later"
             )));
         }
-        if version < FORM_VERSION && uses_forms(&recipe.features) {
+        if version < FORM_VERSION && recipe.names_form() {
             return Err(FileError::Invalid(format!("freeform shapes require {FORM_FORMAT} or later")));
         }
         if version < SCRIPT_VERSION && recipe.script.is_some() {
@@ -1116,11 +1129,6 @@ fn inline_hash(mut truth: Value) -> ContentHash {
         let sha256 = record.get("source")?.get("sha256")?.as_str()?;
         table.get(sha256).map(String::as_str)
     })
-}
-
-/// Whether any feature is a freeform solid.
-fn uses_forms(features: &[Feature]) -> bool {
-    features.iter().any(|f| matches!(f.kind, crate::FeatureKind::Form(_)))
 }
 
 /// Whether any import turns or moves its solid.

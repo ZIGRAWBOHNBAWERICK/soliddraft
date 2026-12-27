@@ -370,6 +370,10 @@ impl FormEditor {
         if value == step.way.rest() {
             return Ok(step.before.clone());
         }
+        if step.grows && matches!(step.way, Way::Out(_)) {
+            let edit = Edit::PullOut { faces: self.picked_faces(), by: Pull::Along(number(value)?) };
+            return step.before.apply(&edit).map_err(said);
+        }
         let mut before = step.before.clone();
         let mut select = self.selection();
         if step.grows {

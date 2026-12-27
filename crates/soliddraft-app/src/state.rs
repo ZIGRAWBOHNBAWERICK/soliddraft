@@ -585,7 +585,8 @@ impl FeatureEditor {
             | EditorParams::BaseFlange(_)
             | EditorParams::EdgeFlange(_)
             | EditorParams::Lattice(_)
-            | EditorParams::Gyroid(_) => false,
+            | EditorParams::Gyroid(_)
+            | EditorParams::Form(_) => false,
         }
     }
 

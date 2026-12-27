@@ -9,7 +9,7 @@
 use crate::document::AxisKind;
 use crate::theme;
 use crate::viewport::camera::Camera;
-use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, Vec2, vec2};
+use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, vec2};
 use glam::DVec3;
 
 /// How long an arrow is, how far out an arc is and where on its arrow a square sits, in points.

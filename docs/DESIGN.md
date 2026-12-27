@@ -327,13 +327,14 @@ every moment of a pull, so nothing changes on Finish. Escape puts an unfinished 
 then puts the tool down, then lets go of the picks. It never closes the shape: Finish or
 Enter keeps it and Cancel leaves the part as it was. Undo steps through the shape's own
 changes while it is open, and Finish is one step of the part. A pull and the number typed
-after it are one change.
+after it in the number box are one change: Enter there takes the number and leaves the shape
+open, and Enter again finishes it.
 
 `handle.rs` is the app's one move handle: an arrow along each axis, an arc about each, a
 square on each arrow that scales along it and a square across from them that scales evenly.
 Its middle stays free, so pulling a picked thing again from where it stands is the same pull.
-The caller says which of these to offer and applies the number. A field beside the handle,
-clear of its letters, shows the number and takes a typed one. Do not draw another handle.
+The caller says which of these to offer and applies the number. The bar's number box shows
+the number and takes a typed one. Do not draw another handle.
 
 ## Right-click and history
 

@@ -491,6 +491,166 @@ fn the_edge_in_front_is_measured_wherever_its_line_is_clicked() {
     assert_eq!(answer(&h), "Distance: 12 mm\nAngle: 0°");
 }
 
+/// What an answer says after `label`: the number, and by how much it may be off.
+fn said(answer: &str, label: &str) -> Option<(f64, f64)> {
+    let value = answer.lines().find_map(|line| line.strip_prefix(label)?.strip_prefix(": "))?;
+    let number = |text: &str| {
+        let end = text.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '−')).unwrap_or(text.len());
+        text[..end].replace('−', "-").parse::<f64>().ok()
+    };
+    let Some(about) = value.strip_prefix("about ") else { return Some((number(value)?, 0.0)) };
+    let within = answer.lines().find_map(|line| line.strip_prefix("About: within "));
+    Some((number(about)?, within.and_then(number).unwrap_or(0.05)))
+}
+
+/// Checks one row of `data/measure-pairs.json`: each thing alone, then the two of them.
+fn check_pair(h: &mut App<'_>, row: &Value, click: &mut dyn FnMut(&mut App<'_>, usize), misses: &mut Vec<String>) {
+    let name = row["name"].as_str().unwrap();
+    let mut told = String::new();
+    let mut expect = |answer: &str, label: &str, truth: f64| {
+        // Half the last place shown, and what the answer itself allows for.
+        let right = said(answer, label).is_some_and(|(value, within)| (value - truth).abs() <= 6e-4 + within);
+        told += &format!("  {label} {:?} of {truth:.4}{}", said(answer, label), if right { "" } else { "  MISS" });
+        if !right {
+            misses.push(format!("{name}: {label} should be {truth}: {answer:?}"));
+        }
+    };
+    let escape = |h: &mut App<'_>| {
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+    };
+    for i in 0..2 {
+        click(h, i);
+        let (what, size) = (row["sizes"][i][0].as_str().unwrap(), &row["sizes"][i][1]);
+        // A corner says where it is.
+        expect(&answer(h), what, size.as_f64().or_else(|| size[0].as_f64()).unwrap());
+        escape(h);
+    }
+    click(h, 0);
+    click(h, 1);
+    let said = answer(h);
+    expect(&said, "Distance", row["distance"].as_f64().unwrap());
+    if let Some(angle) = row["angle"].as_f64() {
+        expect(&said, "Angle", angle);
+    }
+    let centre = row["centre"].as_array();
+    if let Some([label, value]) = centre.map(Vec::as_slice) {
+        expect(&said, label.as_str().unwrap(), value.as_f64().unwrap());
+    }
+    // It says no other number, and none where there is none.
+    let labels = ["Distance", "Angle"].into_iter().chain(centre.map(|c| c[0].as_str().unwrap()));
+    let known: Vec<_> = labels.chain(["X", "Y", "Z", "About"]).collect();
+    if let Some(more) = said.lines().filter_map(|line| line.split_once(": ")).find(|(label, _)| !known.contains(label))
+    {
+        misses.push(format!("{name}: {more:?} is not asked for: {said:?}"));
+    }
+    println!("{name}:{told}");
+    escape(h);
+}
+
+/// Pairs that led to nothing in Measure: shapes at odd angles in an assembly, a leaning boss on
+/// a plate, and a leaning block's edges in the views of a drawing. Their true values were worked
+/// out from the bare geometry by a program of its own.
+#[test]
+fn pairs_nobody_designed_for_read_their_true_values() {
+    let _gpu = gpu_lock();
+    let Some(mut h) = window::window(soliddraft_app::startup::new_document(), "answers-pairs") else { return };
+    let scene: Value = serde_json::from_str(include_str!("data/measure-pairs.json")).unwrap();
+    let dir = std::env::temp_dir().join(format!("soliddraft-measure-pairs-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut misses = Vec::new();
+    let point =
+        |row: &Value, i: usize| -> [f32; 3] { std::array::from_fn(|k| row["clicks"][i][k].as_f64().unwrap() as f32) };
+    let parts = scene["parts"].as_array().unwrap();
+    let file = |part: &Value| dir.join(format!("{}.dwprt", part["name"].as_str().unwrap()));
+    let build = |st: &mut AppState, part: &Value| {
+        tool(st, "sketch", json!({ "plane": "top", "shapes": part["shapes"] }));
+        let mut extrude = json!({ "sketch": "Sketch1", "depth": part["depth"], "flip": false });
+        if !part["taper"].is_null() {
+            extrude["taper"] = part["taper"].clone();
+        }
+        tool(st, "extrude", extrude);
+        tool(st, "save", json!({ "path": file(part) }));
+    };
+    {
+        let st = &mut h.state_mut().state;
+        for (i, part) in parts.iter().enumerate() {
+            if i > 0 {
+                tool(st, "new_part", json!({}));
+            }
+            build(st, part);
+            if i == 0 {
+                tool(st, "make_assembly", json!({}));
+                tool(st, "assembly_save", json!({ "path": dir.join("rig.dwasm") }));
+            }
+        }
+        tool(st, "show_assembly", json!({}));
+        for part in &parts[1..] {
+            let placement = json!({ "translation": part["translation"], "rotation": part["rotation"] });
+            tool(st, "insert_component", json!({ "paths": [file(part)], "placement": placement }));
+        }
+        st.push(AppAction::Assembly(AssemblyAction::Show));
+    }
+    load(&mut h);
+    h.state_mut().state.push(AppAction::Assembly(AssemblyAction::ZoomFit));
+    h.run_steps(8);
+    window::button(&mut h, "Inspect tab");
+    button(&mut h, "Measure");
+    for row in scene["assembly"].as_array().unwrap() {
+        check_pair(&mut h, row, &mut |h, i| assembly_click(h, point(row, i)), &mut misses);
+    }
+    let first = &scene["assembly"][0];
+    assembly_click(&mut h, point(first, 0));
+    assembly_click(&mut h, point(first, 1));
+    window::snapshot(&mut h, "answers-pairs-assembly");
+    drop(h);
+
+    let plate = |st: &mut AppState| {
+        let base = json!({ "shape": "rectangle", "center": [0, 0, 0], "width": 60, "height": 40 });
+        tool(st, "sketch", json!({ "plane": "top", "shapes": [base] }));
+        tool(st, "extrude", json!({ "sketch": "Sketch1", "depth": 8, "flip": false }));
+        let boss = json!({ "shape": "circle", "center": [12, 6, 8], "diameter": 20 });
+        tool(st, "sketch", json!({ "plane": "top", "offset": 8, "shapes": [boss] }));
+        tool(st, "extrude", json!({ "sketch": "Sketch2", "depth": 15, "flip": false, "taper": 10 }));
+    };
+    let mut state = AppState::new(soliddraft_app::startup::new_document());
+    plate(&mut state);
+    let Some(mut h) = window::window(state.doc, "answers-pairs-part") else { return };
+    window::button(&mut h, "Inspect tab");
+    window::button(&mut h, "Measure");
+    window::close_details(&mut h);
+    h.key_press(Key::Z);
+    window::settle(&mut h);
+    window::close_details(&mut h);
+    for row in scene["part"].as_array().unwrap() {
+        check_pair(&mut h, row, &mut |h, i| part_click(h, point(row, i)), &mut misses);
+    }
+    drop(h);
+
+    let mut state = AppState::new(soliddraft_app::startup::new_document());
+    build(&mut state, parts.iter().find(|part| part["name"] == "pyramid").unwrap());
+    let Some(mut h) = window::window(state.doc, "answers-pairs-drawing") else { return };
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::D);
+    h.run_steps(4);
+    h.state_mut().state.push(AppAction::Drawing(DrawingAction::CreateDrawing));
+    window::settle(&mut h);
+    h.state_mut().state.run_command(soliddraft_app::commands::get("drawing_measure").unwrap());
+    h.run_steps(4);
+    for row in scene["drawing"].as_array().unwrap() {
+        let on_sheet = |h: &mut App<'_>, i: usize| {
+            let s = h.state().state.drawing.session.as_ref().unwrap();
+            let label =
+                |v: &soliddraft_drawing::View| soliddraft_drawing::project::view_label_in(&s.doc.drawing, s.sheet(), v);
+            let view = s.sheet().views.iter().find(|v| row["views"][i] == label(v)).expect("the view").id;
+            let at = s.screen_of_model(view, point(row, i).map(f64::from).into()).unwrap();
+            click(h, at);
+        };
+        check_pair(&mut h, row, &mut |h, i| on_sheet(h, i), &mut misses);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(misses.is_empty(), "{} of the numbers are wrong:\n{}", misses.len(), misses.join("\n"));
+}
+
 #[test]
 fn lines_of_a_drawing_measure_at_the_models_size() {
     let _gpu = gpu_lock();

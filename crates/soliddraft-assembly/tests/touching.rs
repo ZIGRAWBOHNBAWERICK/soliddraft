@@ -143,7 +143,7 @@ fn a_part_off_its_seat_does_not_touch() {
 }
 
 #[test]
-#[ignore = "waits for the Catallax relation query that takes the contact tolerance"]
+#[ignore = "waits for contacts told to within the tolerance"]
 fn a_part_on_its_seat_touches_however_both_lean() {
     let near = [("fits", 12.3), ("fits", 12.3_f64.next_up()), ("fits", 12.3_f64.next_down()), ("loose", 12.3)];
     let near = near.map(|(fit, height)| (fit, height, Outcome::Touching));
@@ -182,7 +182,7 @@ fn an_overlap_or_a_gap_is_found_however_far_out_the_parts_are_drawn() {
 
 /// Under the tolerance a part touches, and the result says that it took the tolerance.
 #[test]
-#[ignore = "waits for the Catallax relation query that takes the contact tolerance"]
+#[ignore = "waits for contacts told to within the tolerance"]
 fn less_than_the_tolerance_is_touching_and_said_so() {
     let kernel: Arc<dyn Kernel> = Arc::new(CatallaxKernel::new());
     for far in [0.0, 1e4, 1e7] {
@@ -220,7 +220,7 @@ const FROM: DVec3 = DVec3::new(0.1, 0.2, 0.3);
 
 /// Two round bars side by side touch along a line, wherever round the first the second stands.
 #[test]
-#[ignore = "waits for the Catallax relation query that takes the contact tolerance"]
+#[ignore = "waits for contacts told to within the tolerance"]
 fn round_bars_side_by_side_touch_at_any_angle() {
     let kernel: Arc<dyn Kernel> = Arc::new(CatallaxKernel::new());
     let disc = |s: &mut Sketch| drop(s.circle_at(P2::new(0.0, 0.0), 10.0).unwrap());
@@ -239,7 +239,7 @@ fn round_bars_side_by_side_touch_at_any_angle() {
 
 /// A round bar a tangent mate lays on a plate touches it, wherever it was before.
 #[test]
-#[ignore = "waits for the Catallax relation query that takes the contact tolerance"]
+#[ignore = "waits for contacts told to within the tolerance"]
 fn a_bar_laid_on_a_plate_touches_it_wherever_it_came_from() {
     let kernel: Arc<dyn Kernel> = Arc::new(CatallaxKernel::new());
     let outline = |s: &mut Sketch| {
@@ -263,7 +263,7 @@ fn a_bar_laid_on_a_plate_touches_it_wherever_it_came_from() {
 
 /// A block flat on a 1:3 slope, whose normal has no length binary64 holds.
 #[test]
-#[ignore = "waits for the Catallax relation query that takes the contact tolerance"]
+#[ignore = "waits for contacts told to within the tolerance"]
 fn a_block_on_a_slope_touches_it() {
     let kernel: Arc<dyn Kernel> = Arc::new(CatallaxKernel::new());
     let wedge = |s: &mut Sketch| {
@@ -294,7 +294,7 @@ fn round_at(r: f64, k: usize, n: usize) -> P2 {
 /// A lid with three pins in three equal holes on a bolt circle, turned from hole to hole: seven faces
 /// lie on each other at once, and no one place puts them all exactly so.
 #[test]
-#[ignore = "waits for the Catallax relation query that takes the contact tolerance"]
+#[ignore = "waits for contacts told to within the tolerance"]
 fn pins_on_a_bolt_circle_touch_in_every_hole() {
     let kernel: Arc<dyn Kernel> = Arc::new(CatallaxKernel::new());
     let ring = |s: &mut Sketch| {
@@ -321,7 +321,7 @@ fn pins_on_a_bolt_circle_touch_in_every_hole() {
 
 /// A hexagon plug in its socket, turned from side to side.
 #[test]
-#[ignore = "waits for the Catallax relation query that takes the contact tolerance"]
+#[ignore = "waits for contacts told to within the tolerance"]
 fn a_hexagon_plug_touches_its_socket_at_every_side() {
     let kernel: Arc<dyn Kernel> = Arc::new(CatallaxKernel::new());
     let corners: Vec<P2> = (0..6).map(|k| round_at(5.0, k, 6)).collect();
@@ -350,7 +350,7 @@ fn face(part: &Document, id: ComponentId, which: &dyn Fn(&FaceInfo) -> bool) -> 
 
 /// The mates hold the lid on a housing that leans: where they leave it, it touches.
 #[test]
-#[ignore = "waits for the Catallax relation query that takes the contact tolerance"]
+#[ignore = "waits for contacts told to within the tolerance"]
 fn mates_on_a_leaning_part_leave_the_other_touching_it() {
     let kernel: Arc<dyn Kernel> = Arc::new(CatallaxKernel::new());
     let (housing, lid) = (housing(&kernel), lid(&kernel, 16.0, 9.1));

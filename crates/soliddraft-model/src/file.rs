@@ -544,7 +544,7 @@ impl Document {
             return Ok(());
         }
         for (_, body) in self.live_bodies() {
-            if self.kernel.topology(body).is_err() {
+            if self.kernel.shared_topology(body).is_err() {
                 let last = self.features.iter().rev().find(|f| self.body_after(f.id) == Some(body));
                 return Err(FileError::WouldNotOpen(format!(
                     "the body {} makes cannot be shown, so the part would open without it. Change or suppress that feature, then save",
@@ -932,7 +932,7 @@ impl Shown {
     }
 
     fn of(doc: &Document) -> Shown {
-        let counts = |body| doc.kernel.topology(body).ok().map(|t| (t.faces.len(), t.edges.len()));
+        let counts = |body| doc.kernel.shared_topology(body).ok().map(|t| (t.faces.len(), t.edges.len()));
         Shown {
             built: Shown::built(doc, usize::MAX),
             bodies: doc.live_bodies().into_iter().map(|(key, body)| (key, counts(body))).collect(),

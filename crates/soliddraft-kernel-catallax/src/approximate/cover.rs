@@ -838,7 +838,8 @@ pub(super) mod tests {
         assert!(mass.centroid.distance(Vec3::new(0.0, 0.0, HEIGHT / 2.0)) < 0.01, "{mass:?}");
         let axial = volume * RADIUS * RADIUS / 2.0;
         assert!((mass.inertia.unwrap()[2][2] / axial - 1.0).abs() < 0.005, "{mass:?}");
-        let round = disc.topology().unwrap().faces.into_iter().find(|f| f.surface == SurfaceKind::Cylinder).unwrap();
+        let round =
+            disc.topology().unwrap().faces.clone().into_iter().find(|f| f.surface == SurfaceKind::Cylinder).unwrap();
         let side = 2.0 * PI * RADIUS * HEIGHT;
         assert!((disc.face_area(round.id).unwrap().value / side - 1.0).abs() < 0.001);
     }
@@ -1020,7 +1021,8 @@ pub(super) mod tests {
         let volume = PI * RADIUS * RADIUS * HEIGHT;
         assert!((measured.mass.volume / volume - 1.0).abs() <= stated && stated < 0.005, "{:?}", measured.mass);
         assert!(measured.mass.centroid.distance(Vec3::new(0.0, 0.0, HEIGHT / 2.0)) < 0.01);
-        let round = disc.topology().unwrap().faces.into_iter().find(|f| f.surface == SurfaceKind::Cylinder).unwrap();
+        let round =
+            disc.topology().unwrap().faces.clone().into_iter().find(|f| f.surface == SurfaceKind::Cylinder).unwrap();
         let key = disc.faces.iter().find(|(_, id)| **id == round.id).unwrap().0;
         let Faces::Measured(faces) = measured.faces else { panic!("every face is measured") };
         let (area, centroid) = faces[key];

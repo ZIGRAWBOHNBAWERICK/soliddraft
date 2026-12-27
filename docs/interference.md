@@ -344,7 +344,11 @@ the overlap of their boxes gives the upper bound. The pair shows as interfering 
 if the interval misses the requested accuracy. For separation, Catallax proves a positive
 gap with a pruned minimum-distance search. It searches only after proving empty overlap,
 so containment is never mistaken for a gap. A proved zero gap after an empty overlap is
-touching. A refusal leaves the pair unresolved when no proof settles whether the bodies
+touching. Before any Boolean, Catallax looks at the places where the two boundaries meet and can
+show there that the solids share nothing, so parts whose rounds no Boolean cuts are settled too.
+Where a fitted face is among those that meet, the contact holds to within that face's bound: the
+pair is `touching` with `by_tolerance` when the bound is within the contact tolerance, and stays
+unresolved otherwise. A refusal leaves the pair unresolved when no proof settles whether the bodies
 are separate. When separation is already proved, the pair stays clear and a refused
 clearance comparison is reported as undecided. Contact faces retain their source names
 in two lists because clipped patches do not necessarily pair one to one. Edge and point
@@ -359,6 +363,10 @@ clearance stays undecided. A calculation limit during the check is reported alon
 the proved gap.
 Display bounds round outward, including zero-width rational intervals between two doubles.
 A marked enclosure is shown as bounded, never as exact.
+
+A part whose round wall ends on a spline face, such as a round post extruded up to one, cannot be put
+where it stands for the exact query, so every quantity refuses with `body-relation.unmovable` and the
+meshes alone answer the pair.
 
 A lattice or gyroid part is never related through its solid, which is only the envelope of
 the region its beams or sheet fill: every quantity refuses with `app.relation-envelope`.

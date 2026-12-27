@@ -474,6 +474,25 @@ pub fn flips(mate: PairMate, a: PickKind, b: PickKind) -> bool {
 }
 
 impl Mate {
+    /// Leaves a cone's slope out of what is stored where the mate does not read it: only a Tangent
+    /// does. A release from before cones could touch a face still reads the others then.
+    pub(super) fn store_what_it_reads(&mut self) {
+        if matches!(self, Mate::Tangent { .. }) {
+            return;
+        }
+        for end in self.faces_mut() {
+            match &mut end.support {
+                Some(StoredSupport::Axis { radius: None, outward, slope, .. }) => (*outward, *slope) = (None, None),
+                Some(StoredSupport::Enclosed { support }) => {
+                    if let EnclosedSupport::Axis { slope, .. } = support.as_mut() {
+                        *slope = None;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Whether turning its alignment over gives another answer.
     pub fn flips(&self) -> bool {
         let (mate, a, b, itself) = match self {

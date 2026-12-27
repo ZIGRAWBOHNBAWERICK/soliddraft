@@ -3,9 +3,12 @@
 //! Mate panel and the rows `model_summary` reports.
 
 pub(crate) mod panel;
+pub(crate) mod pick;
 pub(crate) mod registry;
 pub(crate) mod tools;
+mod words;
 
-pub(crate) use panel::report;
-pub use panel::{Draft, Family, MateAction, PickedFace, apply};
+pub use panel::{Draft, Family, MateAction, apply};
+pub(crate) use panel::{follow, report};
+pub use pick::MatePick;
 pub(crate) use registry::timeline_params;

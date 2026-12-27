@@ -107,7 +107,7 @@ fn inner_same(
     let picked = above.filter(|r| !draft.choice(&table.path(*r), true).opposite);
     let holder = picked.last()?;
     let flip = draft.choice(&table.path(holder), true).flip;
-    Some((holder, flip.unwrap_or_else(|| MirrorAxis::facing(&table.local(holder), DVec3::X))))
+    Some((holder, flip.unwrap_or_else(|| MirrorAxis::facing(&session.doc.placed_local(holder), DVec3::X))))
 }
 
 /// The middle of what `row` shows, in its own frame.

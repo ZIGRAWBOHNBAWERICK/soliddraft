@@ -46,6 +46,10 @@ or share space can be wider than in either. The depth is then a range: at least 
 pair of bodies holds, at most what the shared volume, or the one body all the pairs have in common,
 has room for. A part that starts a drag inside one body of another part stops at the next body.
 
+Each body keeps its own bound and its own inside. One that is [not exact](#parts-that-are-not-exact)
+makes the pair "about", and one that does not close leaves the pair undecided only where the
+other part is near it: the part's other bodies are settled as they are.
+
 Catallax proves the bound per triangle over the whole patch of face the triangle covers:
 each point of the patch and the matching point of the triangle are at most the bound apart.
 The adapter keeps its f32 rounding inside the same bound. So a part and its mesh agree on

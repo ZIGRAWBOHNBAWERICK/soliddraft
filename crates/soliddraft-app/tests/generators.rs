@@ -641,7 +641,7 @@ fn mated_and_resized(id: &str, before: Sizes, face: &str, name: &str, to: f64) -
 /// was put: here each part stays on the pin.
 #[test]
 fn a_mate_stays_on_its_face_when_a_size_changes() {
-    let cases: [(&str, Sizes, &str, &str, f64); 8] = [
+    let cases: [(&str, Sizes, &str, &str, f64); 9] = [
         ("bolt", &[], "Shank · Wall of circle 1", "diameter", 10.0),
         ("nut", &[], "Hole1 · Hole 1 wall", "diameter", 10.0),
         ("washer", &[], "Washer · Wall of circle 2", "diameter", 12.0),
@@ -650,6 +650,7 @@ fn a_mate_stays_on_its_face_when_a_size_changes() {
         ("spline_hub", &[], "Hub · Wall of circle 1", "bore", 32.0),
         ("pulley", &[("teeth", 10.0), ("bore", 4.0)], "Pulley · Wall of circle 1", "teeth", 11.0),
         ("belt", &[], "Belt · Side of arc 1", "first", 24.0),
+        ("bearing", &[], "Inner ring · Side of line 7", "bore", 25.0),
     ];
     for (id, before, face, name, to) in cases {
         let (mated, after) = mated_and_resized(id, before, face, name, to);
@@ -661,25 +662,168 @@ fn a_mate_stays_on_its_face_when_a_size_changes() {
             assert!(off(0) < 1e-6 && off(1) < 1e-6, "{id} {when}: {at}");
         }
     }
-    // A mate needs a part of one body, so the bearing's bore is only followed by its name: at bore
-    // 25 it is a cylinder of radius 12.5 and 13 between the corners.
-    let (mut state, _) = made("bearing", &[]);
-    let bore = |state: &AppState| -> f64 {
-        let bodies = state.doc.model().live_bodies();
-        let faces = bodies.iter().flat_map(|(_, body)| state.doc.kernel().topology(*body).unwrap().faces);
-        let named = |face: &soliddraft_kernel_api::FaceInfo| {
-            state.doc.model().face_label(face.id).is_some_and(|label| label.text == "Inner ring · Side of line 7")
-        };
-        faces.filter(named).map(|face| face.area).sum()
-    };
-    close(bore(&state), 2.0 * PI * 10.0 * 12.0, "the bore of a 6204");
-    tool(&mut state, "set_value", json!({ "name": "bore", "expression": "25" }));
-    close(bore(&state), 2.0 * PI * 12.5 * 13.0, "the bore of a 6205");
     // A face that is gone is asked for again: a hub of six splines has no eighth.
     let (mated, after) = mated_and_resized("spline_hub", &[("bore", 32.0)], "Hub · Side of arc 804", "bore", 26.0);
     assert_eq!(mated["mates"][0]["status"], json!("ok"), "{}", mated["mates"]);
     let why = after.unwrap_err();
     assert!(why.contains("Side of arc 804") && why.contains("no longer makes"), "{why}");
+}
+
+/// A 6204 on a shaft of 20 and in a housing of 47, mated by its bore, its outside and its side, and
+/// then made a 6205: the parts stay on one axis, the bigger bearing runs into the housing and stands
+/// off the shaft, and through it all it is one part, of eleven bodies, to every list and check.
+#[test]
+fn a_bearing_is_mated_checked_listed_and_drawn_as_one_part() {
+    let folder = std::env::temp_dir().join(format!("soliddraft-bearing-seat-{}", std::process::id()));
+    let round = |shapes: &str, depth: f64| {
+        format!(
+            "version(1);\npart.sketch({{ plane: \"top\", shapes: [{shapes}] }});\npart.extrude({{ sketch: \"previous\", depth: {depth}, flip: false }});"
+        )
+    };
+    let circle = |across: f64| format!("{{ shape: \"circle\", center: [0, 0], diameter: {across} }}");
+    let parts = [
+        ("shaft", "shaft", round(&circle(20.0), 40.0)),
+        ("housing", "housing", round(&format!("{}, {}", circle(70.0), circle(47.0)), 14.0)),
+        ("bearing", "bearing", sized("bearing", &[])),
+    ];
+    let (mut state, paths) = assembled(&folder, &parts);
+    let mut dock = egui_dock::DockState::new(vec![Tab::Viewport]);
+    assembly::apply(&mut state, &mut dock, AssemblyAction::SetFixed(Some(paths[0].clone()), true));
+    let face = |part: usize, name: &str| json!({ "component": paths[part].to_string(), "face": name });
+    let made = |part: usize, by: &str| json!({ "component": paths[part].to_string(), "feature": "Boss-Extrude1", "generator": by });
+    let bearing = |ring: &str, line: u32| face(2, &format!("{ring} ring · Side of line {line}"));
+    for (tool_name, name, a, b) in [
+        ("assembly_mate_concentric", "Bore", made(0, "side"), bearing("Inner", 7)),
+        ("assembly_mate_coincident", "Side", made(0, "start_cap"), bearing("Inner", 1)),
+        ("assembly_mate_concentric", "Outside", face(1, "Boss-Extrude1 · Wall of circle 2"), bearing("Outer", 7)),
+        ("assembly_mate_coincident", "Shoulder", made(1, "start_cap"), bearing("Outer", 1)),
+    ] {
+        let input = json!({ "name": name, "a": a, "b": b, "alignment": "aligned" });
+        tool(&mut state, tool_name, input);
+    }
+    let seated = |state: &mut AppState, when: &str| {
+        let seen = tool(state, "show_assembly", json!({}));
+        let seen = if seen["assembly"].is_null() { &seen } else { &seen["assembly"] };
+        for mate in seen["mates"].as_array().unwrap() {
+            assert_eq!(mate["status"], json!("ok"), "{when}: {mate}");
+        }
+        for part in seen["components"].as_array().unwrap() {
+            for at in part["translation"].as_array().unwrap() {
+                assert!(at.as_f64().unwrap().abs() < 1e-6, "{when}: {part}");
+            }
+        }
+        // One line for the bearing, with its number and size, and one each for the others.
+        let bill = tool(state, "assembly_bom", json!({}));
+        let lines = bill["lines"].as_array().unwrap_or_else(|| panic!("{bill}"));
+        assert_eq!(lines.len(), 3, "{when}: {bill}");
+        assert!(lines.iter().all(|line| line["quantity"] == json!(1)), "{when}: {bill}");
+        tool(state, "assembly_check_interference", json!({}))["report"].clone()
+    };
+    let pair = |report: &Value, a: usize, b: usize| {
+        let (a, b) = (json!(paths[a].to_string()), json!(paths[b].to_string()));
+        let found = report["results"].as_array().unwrap().iter().find(|p| p["a"] == a && p["b"] == b);
+        found.map_or(json!("clear"), |p| p["outcome"].clone())
+    };
+    // It fills the housing and the shaft fills it: they touch and none is into another.
+    let report = seated(&mut state, "6204");
+    assert_eq!((&report["pairs"], &report["complete"]), (&json!(3), &json!(true)), "{report}");
+    assert_eq!((&report["interferes"], &pair(&report, 0, 1)), (&json!(0), &json!("clear")), "{report}");
+    assert_eq!((pair(&report, 0, 2), pair(&report, 1, 2)), (json!("touching"), json!("touching")), "{report}");
+
+    assembly::apply(&mut state, &mut dock, AssemblyAction::Save(None));
+    let drawn = tool(&mut state, "assembly_make_drawing", json!({ "views": ["top"] }));
+    let sheet = &drawn["drawing"]["sheets"][0];
+    assert_eq!(sheet["tables"][0]["bom"].as_array().unwrap().len(), 3, "{}", sheet["tables"]);
+    let balloons = sheet["annotations"].as_array().unwrap().iter().filter(|a| a.to_string().contains("occurrence"));
+    assert_eq!(balloons.count(), 3, "{}", sheet["annotations"]);
+    tool(&mut state, "drawing_close", json!({}));
+
+    let file = folder.join("bearing.dwprt");
+    tool(&mut state, "open", json!({ "path": file }));
+    tool(&mut state, "set_value", json!({ "name": "bore", "expression": "25" }));
+    tool(&mut state, "save", json!({ "path": file }));
+    state.assembly.active = true;
+    tool(&mut state, "assembly_update", json!({}));
+    let report = seated(&mut state, "6205");
+    assert_eq!((&report["pairs"], &report["complete"]), (&json!(3), &json!(true)), "{report}");
+    assert_eq!((pair(&report, 0, 2), pair(&report, 1, 2)), (json!("clear"), json!("interferes")), "{report}");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// A part of two blocks, 40 x 20 x 10 and 10 x 10 x 20 beside it, goes everywhere whole: weighed, cut
+/// by a section, drawn exploded, patterned, mirrored to an opposite hand, checked and exported.
+#[test]
+fn a_part_of_two_blocks_is_weighed_drawn_copied_and_exported_whole() {
+    let folder = std::env::temp_dir().join(format!("soliddraft-two-blocks-{}", std::process::id()));
+    let block = |x: f64, size: [f64; 2], depth: f64| {
+        let [width, height] = size;
+        format!(
+            "part.sketch({{ plane: \"top\", shapes: [{{ shape: \"rectangle\", center: [{x}, 0], width: {width}, height: {height} }}] }});\npart.extrude({{ sketch: \"previous\", depth: {depth}, flip: false, merge: false }});\n"
+        )
+    };
+    let two = format!("version(1);\n{}{}", block(0.0, [40.0, 20.0], 10.0), block(40.0, [10.0, 10.0], 20.0));
+    let (mut state, paths) = assembled(&folder, &[("two", "two", two)]);
+    let mut dock = egui_dock::DockState::new(vec![Tab::Viewport]);
+    let at = Placement::translation(glam::DVec3::new(100.0, 0.0, 0.0));
+    assembly::apply(&mut state, &mut dock, AssemblyAction::Place(paths[0].clone(), at));
+    let path = paths[0].to_string();
+    let volume = |state: &mut AppState| {
+        let report = tool(state, "assembly_mass_properties", json!({}))["mass_properties"].clone();
+        assert_eq!(report["left_out"], json!([]), "{report}");
+        report["volume_mm3"].as_f64().unwrap()
+    };
+    close(volume(&mut state), 10_000.0, "both blocks");
+
+    // A section along both cuts both.
+    assembly::apply(&mut state, &mut dock, AssemblyAction::Save(None));
+    let made = tool(&mut state, "assembly_make_drawing", json!({ "views": ["top"] }));
+    let top = made["drawing"]["sheets"][0]["views"][0]["id"].clone();
+    let along = json!({ "view": top, "through": [100, 0, 5], "direction": "horizontal", "flip": false });
+    tool(&mut state, "drawing_section", along);
+    let drawing = folder.join("cut.dwdrw");
+    tool(&mut state, "drawing_save", json!({ "path": drawing }));
+    let (cut, _) = soliddraft_drawing::file::read(&drawing).unwrap();
+    assert_eq!(cut.sheets[0].views.last().unwrap().geometry.hatch.len(), 2, "both blocks are hatched");
+    tool(&mut state, "drawing_close", json!({}));
+    tool(&mut state, "show_assembly", json!({}));
+
+    // Exploded, both blocks move together: 65 wide and 20 high from the front.
+    let step = json!({ "paths": [path], "direction": [0, 0, 1], "distance": 30 });
+    tool(&mut state, "assembly_explode_step", step);
+    assembly::apply(&mut state, &mut dock, AssemblyAction::Save(None));
+    let made = tool(&mut state, "assembly_make_drawing", json!({ "views": ["front"], "exploded": true }));
+    let drawing = folder.join("exploded.dwdrw");
+    tool(&mut state, "drawing_save", json!({ "path": drawing }));
+    let (apart, _) = soliddraft_drawing::file::read(&drawing).unwrap();
+    let [x0, y0, x1, y1] = apart.sheets[0].views[0].geometry.bbox;
+    assert!(((x1 - x0) / (y1 - y0) - 65.0 / 20.0).abs() < 1e-3, "{made}");
+    tool(&mut state, "drawing_close", json!({}));
+    tool(&mut state, "show_assembly", json!({}));
+
+    let row = json!({ "paths": [path], "kind": "linear", "direction": [0, 1, 0], "spacing": 40, "count": 2 });
+    tool(&mut state, "assembly_pattern", row);
+    let hand = tool(&mut state, "assembly_mirror", json!({ "paths": [path], "plane": "right", "as": "opposite" }));
+    assert_eq!(hand["added"].as_array().unwrap().len(), 1, "{hand}");
+    close(volume(&mut state), 30_000.0, "the part, its copy and its opposite hand");
+    let report = tool(&mut state, "assembly_check_interference", json!({}))["report"].clone();
+    clear(&report, 3, "the copies");
+
+    // One mesh each for the part and its opposite hand, of twelve triangles a block.
+    let glb = folder.join("two.glb");
+    tool(&mut state, "assembly_export_glb", json!({ "path": glb }));
+    let bytes = std::fs::read(&glb).unwrap();
+    let length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let scene: Value = serde_json::from_slice(&bytes[20..20 + length]).unwrap();
+    let corners: u64 = (scene["meshes"].as_array().unwrap().iter())
+        .flat_map(|mesh| mesh["primitives"].as_array().unwrap())
+        .filter(|p| p["mode"].as_u64().is_none_or(|mode| mode == 4))
+        .map(|p| scene["accessors"][p["indices"].as_u64().unwrap() as usize]["count"].as_u64().unwrap())
+        .sum();
+    assert_eq!(corners, 2 * 2 * 36, "{scene}");
+    tool(&mut state, "assembly_export_urdf", json!({ "path": folder.join("robot/two.urdf") }));
+    let step = tool(&mut state, "assembly_export_step", json!({ "path": folder.join("two.step") }));
+    assert_eq!((&step["problems"], &step["occurrences"]), (&json!([]), &json!(3)), "{step}");
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 /// Puts each part at its angle about Z and its place along X, and says which pairs clash.
@@ -918,8 +1062,10 @@ fn the_name_the_parts_list_and_the_drawing_follow_the_size_until_the_user_rename
     let title = |state: &AppState| state.drawing.session.as_ref().unwrap().doc.drawing.meta.title.clone();
     assert_eq!(title(&state), "Plain washer M8");
 
+    state.drawing.session.as_mut().unwrap().doc.drawing.settings.automatic_update = false;
     tool(&mut state, "set_value", json!({ "name": "diameter", "expression": "12" }));
     assert_eq!((state.doc.name.as_str(), state.doc.file_name().as_str()), ("Plain washer M12", "Plain washer"));
+    assert_eq!(title(&state), "Plain washer M8", "the title waits for the views");
     state.doc.undo().unwrap();
     assert_eq!(state.doc.name, "Plain washer M8");
     state.doc.redo().unwrap();
@@ -927,7 +1073,7 @@ fn the_name_the_parts_list_and_the_drawing_follow_the_size_until_the_user_rename
     let drawn = tool(&mut state, "drawing_rebuild", json!({}));
     assert_eq!(title(&state), "Plain washer M12", "{drawn}");
     let sheet = &state.drawing.session.as_ref().unwrap().doc.drawing.sheets[0];
-    assert!(!sheet.format_overrides.contains_key("title") && sheet.title_bindings["title"] == "Name", "{drawn}");
+    assert!(!sheet.format_overrides.contains_key("title"), "{drawn}");
     tool(&mut state, "assembly_update", json!({}));
     assert_eq!(parts_list(&mut state), [row("Plain washer M12", "Plain washer.dwprt", 1)]);
 
@@ -935,6 +1081,24 @@ fn the_name_the_parts_list_and_the_drawing_follow_the_size_until_the_user_rename
     soliddraft_app::file::save(&mut state.doc, &folder.join("Spacer.dwprt")).unwrap();
     tool(&mut state, "set_value", json!({ "name": "diameter", "expression": "10" }));
     assert_eq!(state.doc.name, "Spacer");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn a_placed_standard_part_keeps_the_size_it_is_pinned_at() {
+    let folder = std::env::temp_dir().join(format!("soliddraft-pinned-washer-{}", std::process::id()));
+    let mut state = washers(&folder, 1);
+    let file = folder.join("Plain washer.dwprt");
+    tool(&mut state, "open", json!({ "path": file }));
+    tool(&mut state, "set_value", json!({ "name": "diameter", "expression": "12" }));
+    tool(&mut state, "save", json!({ "path": file }));
+    // Another part placed reads the structure again, with the washer's file a size on.
+    state.assembly.active = true;
+    place(&mut state, "bolt", 2);
+    assert_eq!(parts_list(&mut state)[0], row("Plain washer M8", "Plain washer.dwprt", 1));
+    let doc = &state.assembly.session.as_ref().unwrap().doc;
+    let washer = doc.table().children(soliddraft_assembly::OccurrenceIndex::ROOT).next().unwrap();
+    assert_eq!(doc.label(washer), "Plain washer M8<1>");
     std::fs::remove_dir_all(&folder).unwrap();
 }
 

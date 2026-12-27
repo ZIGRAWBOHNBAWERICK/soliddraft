@@ -20,7 +20,7 @@ use num_traits::{Signed, Zero};
 use serde::Serialize;
 use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocRef, DocumentId};
 use soliddraft_kernel_api::{
-    Axis, CurveKind, EdgeId, ExactAxisPlane, ExactRadius, ExactRational, ExactSupport, FaceId, KernelError,
+    Axis, BodyId, CurveKind, EdgeId, ExactAxisPlane, ExactRadius, ExactRational, ExactSupport, FaceId, KernelError,
     SupportEntity, SupportSource, SurfaceKind, Topology, VertexId,
 };
 use soliddraft_model::{
@@ -374,7 +374,7 @@ impl AssemblyDocument {
         let source = display
             .as_deref()
             .and_then(|d| d.kernel_source())
-            .ok_or_else(|| unavailable("this session has no kernel to read planes from".into()))?;
+            .ok_or_else(|| unavailable("planes cannot be read from parts here".into()))?;
         let mut part = source.exact(&bytes, None).map_err(unavailable)?;
         if let Some(c) = &r.configuration {
             if !part.configuration_names().iter().any(|(id, _)| id == c) {
@@ -446,15 +446,8 @@ impl AssemblyDocument {
                         }
                     }
                     _ => {
-                        let body = part.body().ok_or_else(|| unavailable(format!("{} has no body", r.path)))?;
-                        let found = match entity {
-                            Entity::Face(face) => part.resolve_face(face, body).map(SupportEntity::Face),
-                            Entity::Edge(edge) => part.resolve_edge(edge, body).map(SupportEntity::Edge),
-                            Entity::Vertex(vertex) => part.resolve_vertex(vertex, body).map(SupportEntity::Vertex),
-                            Entity::Plane(_) => unreachable!("proved above"),
-                        }
-                        .map_err(repair_refusal)?;
-                        support_of(&part, r, id, found)?
+                        let (body, found) = on_part(&part, r, entity)?;
+                        support_of(&part, r, id, body, found)?
                     }
                 };
                 drop(part);
@@ -506,30 +499,22 @@ impl AssemblyDocument {
             None => {
                 let part = self.proof_part(r)?;
                 let part = part.lock().expect("the part lock");
-                let body = part.body().ok_or_else(|| unavailable(format!("{} has no body", r.path)))?;
-                let found = match entity {
-                    Entity::Face(face) => part.resolve_face(face, body).map(SupportEntity::Face),
-                    Entity::Edge(edge) => part.resolve_edge(edge, body).map(SupportEntity::Edge),
-                    Entity::Vertex(vertex) => part.resolve_vertex(vertex, body).map(SupportEntity::Vertex),
-                    Entity::Plane(_) => {
-                        let what = match kind {
-                            ShapeKind::Profile => "Profile Center reads a planar face or a circular edge",
-                            ShapeKind::Slot => "Slot reads a wall or a round end of a straight slot",
-                            ShapeKind::Outline => {
-                                "Path and Cam read a planar face whose outline is the path or the cam"
-                            }
-                        };
-                        return Err(MateRefusal::new(
-                            RefusalCode::UnsupportedReference,
-                            format!("{}: {what}, not a reference plane", r.path),
-                        ));
-                    }
+                if let Entity::Plane(_) = entity {
+                    let what = match kind {
+                        ShapeKind::Profile => "Profile Center reads a planar face or a circular edge",
+                        ShapeKind::Slot => "Slot reads a wall or a round end of a straight slot",
+                        ShapeKind::Outline => "Path and Cam read a planar face whose outline is the path or the cam",
+                    };
+                    return Err(MateRefusal::new(
+                        RefusalCode::UnsupportedReference,
+                        format!("{}: {what}, not a reference plane", r.path),
+                    ));
                 }
-                .map_err(repair_refusal)?;
+                let (body, found) = on_part(&part, r, entity)?;
                 let shape = match kind {
-                    ShapeKind::Profile => Shape::Profile(profile_of(&part, r, found)?),
-                    ShapeKind::Slot => slot_of(&part, r, found)?,
-                    ShapeKind::Outline => Shape::Outline(outline_of(&part, r, found)?),
+                    ShapeKind::Profile => Shape::Profile(profile_of(&part, r, body, found)?),
+                    ShapeKind::Slot => slot_of(&part, r, body, found)?,
+                    ShapeKind::Outline => Shape::Outline(outline_of(&part, r, body, found)?),
                 };
                 drop(part);
                 self.proofs.shapes.insert(key, shape.clone());
@@ -579,13 +564,24 @@ impl AssemblyDocument {
                 )),
             };
         }
-        let body = part.body().ok_or_else(|| unavailable(format!("{} has no body", r.path)))?;
-        let labels = part.face_labels(body);
+        let bodies: Vec<BodyId> = part.live_bodies().into_iter().map(|(_, body)| body).collect();
+        if bodies.is_empty() {
+            return Err(unavailable(format!("{} has no body", r.path)));
+        }
+        let labels: Vec<_> = bodies
+            .iter()
+            .flat_map(|body| part.face_labels(*body).into_iter().map(|(face, label)| (*body, face, label)))
+            .collect();
+        // Entities are numbered apart in every body, so what two faces share is on one of them.
+        let topologies = || {
+            let each = bodies.iter().map(|body| part.kernel().topology(*body));
+            each.collect::<Result<Vec<_>, _>>().map_err(|e| unavailable(e.to_string()))
+        };
         let labelled = |text: &str| -> Result<FaceId, MateRefusal> {
             let found: Vec<FaceId> = labels
                 .iter()
-                .filter(|(_, l)| l.as_ref().is_some_and(|l| l.text.eq_ignore_ascii_case(text.trim())))
-                .map(|(f, _)| *f)
+                .filter(|(_, _, l)| l.as_ref().is_some_and(|l| l.text.eq_ignore_ascii_case(text.trim())))
+                .map(|(_, f, _)| *f)
                 .collect();
             match found[..] {
                 [face] => Ok(face),
@@ -598,19 +594,18 @@ impl AssemblyDocument {
         };
         match selector {
             FaceSelector::PickedEdge(edge) => {
-                part.resolve_edge(edge, body).map_err(repair_refusal)?;
+                part.find_edge(edge).map_err(repair_refusal)?;
                 return Ok(Entity::Edge(edge.clone()));
             }
             FaceSelector::PickedVertex(vertex) => {
-                part.resolve_vertex(vertex, body).map_err(repair_refusal)?;
+                part.find_vertex(vertex).map_err(repair_refusal)?;
                 return Ok(Entity::Vertex(vertex.clone()));
             }
             FaceSelector::Edge(between) => {
                 let faces = [labelled(&between[0])?, labelled(&between[1])?];
-                let t = part.kernel().topology(body).map_err(|e| unavailable(e.to_string()))?;
-                let found: Vec<EdgeId> = t
-                    .edges
+                let found: Vec<EdgeId> = topologies()?
                     .iter()
+                    .flat_map(|t| &t.edges)
                     .filter(|e| faces.iter().all(|f| e.faces.contains(f)) && faces[0] != faces[1])
                     .map(|e| e.id)
                     .collect();
@@ -630,16 +625,15 @@ impl AssemblyDocument {
             }
             FaceSelector::Vertex(around) => {
                 let faces = around.iter().map(|l| labelled(l)).collect::<Result<Vec<_>, _>>()?;
-                let t = part.kernel().topology(body).map_err(|e| unavailable(e.to_string()))?;
-                let found: Vec<_> = t
-                    .vertices
-                    .iter()
-                    .filter(|v| {
+                let topologies = topologies()?;
+                let vertices = topologies.iter().flat_map(|t| t.vertices.iter().map(move |v| (t, v)));
+                let found: Vec<_> = vertices
+                    .filter(|(t, v)| {
                         let touching: Vec<FaceId> =
                             v.edges.iter().filter_map(|e| t.edge(*e)).flat_map(|e| e.faces.iter().copied()).collect();
                         faces.iter().all(|f| touching.contains(f))
                     })
-                    .map(|v| v.id)
+                    .map(|(_, v)| v.id)
                     .collect();
                 let [vertex] = found[..] else {
                     let (code, what) = if found.is_empty() {
@@ -659,15 +653,13 @@ impl AssemblyDocument {
         }
         let found: Vec<FaceId> = match selector {
             FaceSelector::Picked(face) => {
-                let repaired = part
-                    .resolve_face(face, body)
-                    .map_err(|repair| MateRefusal::new(RefusalCode::DanglingReference, repair.message))?;
-                vec![repaired]
+                let found = part.find_face(face);
+                vec![found.map_err(|repair| MateRefusal::new(RefusalCode::DanglingReference, repair.message))?.1]
             }
             FaceSelector::Label(text) => labels
                 .iter()
-                .filter(|(_, l)| l.as_ref().is_some_and(|l| l.text.eq_ignore_ascii_case(text.trim())))
-                .map(|(f, _)| *f)
+                .filter(|(_, _, l)| l.as_ref().is_some_and(|l| l.text.eq_ignore_ascii_case(text.trim())))
+                .map(|(_, f, _)| *f)
                 .collect(),
             FaceSelector::Plane(_)
             | FaceSelector::PickedEdge(_)
@@ -678,15 +670,16 @@ impl AssemblyDocument {
                 let wanted = part.features().iter().find(|f| f.name == *feature).map(|f| f.id);
                 labels
                     .iter()
-                    .filter(|(_, l)| {
+                    .filter(|(_, _, l)| {
                         l.as_ref().is_some_and(|l| Some(l.feature) == wanted && generator.matches(&l.generator))
                     })
-                    .map(|(f, _)| *f)
-                    .filter(|f| {
+                    .filter(|(body, f, _)| {
                         normal.is_none_or(|n| {
-                            plane_of(&part, r, id, *f).is_ok_and(|p| p.plane.normal().map(f64::from) == n)
+                            let plane = plane_of(&part, r, id, *body, *f);
+                            plane.is_ok_and(|p| p.plane.normal().map(f64::from) == n)
                         })
                     })
+                    .map(|(_, f, _)| *f)
                     .collect()
             }
         };
@@ -729,6 +722,21 @@ fn repair_refusal(repair: RepairNeeded) -> MateRefusal {
     MateRefusal::new(code, repair.message)
 }
 
+/// The face, edge or vertex `entity` names, and the body of the part it is on. A reference plane
+/// is on none.
+fn on_part(part: &PartDocument, r: &DocRef, entity: &Entity) -> Result<(BodyId, SupportEntity), MateRefusal> {
+    if part.live_bodies().is_empty() {
+        return Err(unavailable(format!("{} has no body", r.path)));
+    }
+    match entity {
+        Entity::Face(face) => part.find_face(face).map(|(body, face)| (body, SupportEntity::Face(face))),
+        Entity::Edge(edge) => part.find_edge(edge).map(|(body, edge)| (body, SupportEntity::Edge(edge))),
+        Entity::Vertex(vertex) => part.find_vertex(vertex).map(|(body, vertex)| (body, SupportEntity::Vertex(vertex))),
+        Entity::Plane(_) => return Err(unavailable(format!("{}: a reference plane is on no body", r.path))),
+    }
+    .map_err(repair_refusal)
+}
+
 /// What a face, edge or vertex supports, from the kernel's definition. A refused planar
 /// face is `unsupported_plane`, as before; anything else the kernel refuses is
 /// `unsupported_reference`.
@@ -736,9 +744,9 @@ fn support_of(
     part: &PartDocument,
     r: &DocRef,
     document: DocumentId,
+    body: BodyId,
     entity: SupportEntity,
 ) -> Result<SupportProof, MateRefusal> {
-    let body = part.body().ok_or_else(|| unavailable(format!("{} has no body", r.path)))?;
     let label = match entity {
         SupportEntity::Face(face) => part.face_label(face).map(|l| l.text).unwrap_or_default(),
         SupportEntity::Edge(edge) => part.edge_ref(edge).map(|e| e.label.into_string()).unwrap_or_default(),
@@ -777,8 +785,13 @@ fn support_of(
     Ok(SupportProof { document, revision: r.pinned.clone(), geometry: part.geometry_hash(), support, label })
 }
 
-fn plane_of(part: &PartDocument, r: &DocRef, document: DocumentId, face: FaceId) -> Result<PlaneProof, MateRefusal> {
-    let body = part.body().ok_or_else(|| unavailable(format!("{} has no body", r.path)))?;
+fn plane_of(
+    part: &PartDocument,
+    r: &DocRef,
+    document: DocumentId,
+    body: BodyId,
+    face: FaceId,
+) -> Result<PlaneProof, MateRefusal> {
     let plane = part.kernel().face_support_plane(body, face).map_err(|e| {
         let code = match e {
             KernelError::Unsupported(_) => RefusalCode::UnsupportedPlane,
@@ -844,7 +857,9 @@ fn feature_plane(part: &PartDocument, id: FeatureId, depth: usize) -> Result<([i
     if let FeatureKind::Parting(parting) = &feature.kind
         && (parting.tilt_x_deg != 0.0 || parting.tilt_y_deg != 0.0)
     {
-        return Err(MateRefusal::new(RefusalCode::UnsupportedPlane, "Coming soon".to_owned()));
+        let what = format!("{} is tilted and cannot be mated", feature.name);
+        let instead = "mate a face or a plane that is not tilted";
+        return Err(MateRefusal::new(RefusalCode::UnsupportedPlane, soliddraft_kernel_api::cannot(what, instead)));
     }
     if feature.suppressed || part.reference_plane(id).is_none() {
         return Err(gone(format!("reference plane {} is not built", feature.name)));
@@ -959,8 +974,12 @@ fn corners(t: &Topology, chain: &[EdgeId]) -> Option<Vec<VertexId>> {
 }
 
 /// The profile a planar face's outline or a circular edge makes, read exactly.
-fn profile_of(part: &PartDocument, r: &DocRef, entity: SupportEntity) -> Result<ProfileProof, MateRefusal> {
-    let body = part.body().ok_or_else(|| unavailable(format!("{} has no body", r.path)))?;
+fn profile_of(
+    part: &PartDocument,
+    r: &DocRef,
+    body: BodyId,
+    entity: SupportEntity,
+) -> Result<ProfileProof, MateRefusal> {
     let kernel = part.kernel();
     let label = match entity {
         SupportEntity::Face(face) => part.face_label(face).map(|l| l.text).unwrap_or_default(),
@@ -1075,8 +1094,7 @@ fn profile_of(part: &PartDocument, r: &DocRef, entity: SupportEntity) -> Result<
 
 /// The straight slot a wall or round end belongs to: walking from it across edges that run
 /// along the round ends' axes, two parallel walls and two round ends, read exactly.
-fn slot_of(part: &PartDocument, r: &DocRef, entity: SupportEntity) -> Result<Shape, MateRefusal> {
-    let body = part.body().ok_or_else(|| unavailable(format!("{} has no body", r.path)))?;
+fn slot_of(part: &PartDocument, r: &DocRef, body: BodyId, entity: SupportEntity) -> Result<Shape, MateRefusal> {
     let kernel = part.kernel();
     let SupportEntity::Face(face) = entity else {
         return Err(MateRefusal::new(
@@ -1202,7 +1220,7 @@ fn slot_of(part: &PartDocument, r: &DocRef, entity: SupportEntity) -> Result<Sha
 /// `ends[0]` to `ends[1]`. Its control points must lie in the outline's plane.
 fn spline_piece(
     kernel: &dyn soliddraft_kernel_api::Kernel,
-    body: soliddraft_kernel_api::BodyId,
+    body: BodyId,
     edge: EdgeId,
     ends: [&[BigRational; 3]; 2],
     normal: [i8; 3],
@@ -1336,8 +1354,12 @@ fn arc_slot(
 /// piece from corner to corner, each a straight edge or a circular arc. A loop of one whole
 /// circle is one piece. Which way an arc turns is read from a point the kernel samples on
 /// it, away from its ends; its ends, centre and radius are the kernel's exact ones.
-fn outline_of(part: &PartDocument, r: &DocRef, entity: SupportEntity) -> Result<OutlineProof, MateRefusal> {
-    let body = part.body().ok_or_else(|| unavailable(format!("{} has no body", r.path)))?;
+fn outline_of(
+    part: &PartDocument,
+    r: &DocRef,
+    body: BodyId,
+    entity: SupportEntity,
+) -> Result<OutlineProof, MateRefusal> {
     let kernel = part.kernel();
     let SupportEntity::Face(face) = entity else {
         return Err(MateRefusal::new(

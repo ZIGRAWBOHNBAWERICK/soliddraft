@@ -10,14 +10,15 @@ crates write their files through it.
 | Kind | Saved as | Also opens | Truth entry | Format |
 |---|---|---|---|---|
 | Part | `.dwprt` | `.dwpart` | `part.json` | [`soliddraft-part/2` through `/8`](modelling.md#native-files) |
-| Assembly | `.dwasm` | | `assembly.json` | [`soliddraft-assembly/1` through `/8`, `/10` and `/11`](assemblies.md#assemblyjson) |
-| Drawing | `.dwdrw` | `.dwdrawing` | `drawing.json` | `soliddraft-drawing/3`, or `/4` |
+| Assembly | `.dwasm` | | `assembly.json` | [`soliddraft-assembly/1` through `/8`, `/10` to `/12`](assemblies.md#assemblyjson) |
+| Drawing | `.dwdrw` | `.dwdrawing` | `drawing.json` | `soliddraft-drawing/3`, `/4` or `/5` |
 | Mesh reference | `.dwmsh` | | `mesh.json` | `soliddraft-mesh/1` |
 
 Drawing format 3 carries hole tables, chamfer angles, four-anchor centrelines, weld
 symbols and thread sources. Format 2 drawings still open and save as format 3. A drawing
-with a [flat pattern view](modelling.md#flat-pattern-on-a-drawing) is format 4, which
-older versions refuse as newer; other drawings stay format 3.
+with a [flat pattern view](modelling.md#flat-pattern-on-a-drawing) is format 4, and one with
+a wireframe view or a section that draws only its cut faces is format 5. Older versions
+refuse both as newer; other drawings stay format 3.
 
 A file under an old extension opens, and saving it writes the current name beside it. The
 old file stays where it was. Assemblies and mesh references are described in
@@ -28,6 +29,41 @@ Files with `draftwell-document`, `draftwell-part`, `draftwell-assembly` or
 `draftwell-drawing` format prefixes still open. Saving writes the SolidDraft prefixes
 and keeps the document id and revision. Document settings also accept the earlier
 `draftwell-settings/1` tag.
+
+## Names
+
+A document is called by the name of its file. Tabs, trees, drawing title blocks, bills of
+materials, exports, Pack and Go and the assistant's part list all read that one name, on the
+desktop and in the browser.
+
+- A save writes the name it used into the manifest's `called`, with the size a standard part
+  states (`{ "name": "Plain washer", "size": "M8" }`). While the file keeps that name, the
+  part is called by both: "Plain washer M8".
+- A number in brackets after that name is not part of it. A browser that saves the same file
+  twice writes "Bracket (2).dwprt", or in Firefox "Bracket(2).dwprt", and the part is still
+  "Bracket". Saving it again where it
+  is keeps the name; a file the user names "Bracket (2)" is called that.
+- A file under any other name is called by that name. Files written before `called` existed
+  are called by their file names.
+- A document that has no file yet keeps the name it was made with, such as "Part1" or
+  "Assembly1". A drawing with no file is called as its model's file, which is the name the
+  save dialog proposes.
+- A part's manifest keeps its `called` whoever writes the file again: an assembly cut, Pack
+  and Go, an autosave. An assembly's and a drawing's writers do the same.
+- A component's name, and a standard part's size in it, come from the revision the
+  assembly pins, never from a later one in the file.
+- An instance in an assembly is called by its document's name and its number, "bolt<2>".
+  A copy keeps its number for life: it takes the next one no copy of its part ever had there,
+  and deleting, reordering or replacing another renumbers nothing. A replaced component is
+  a copy of the new part and takes that part's next number. The numbers are kept in the
+  assembly's `numbers.json`, outside its revision; an older assembly gets them when it is
+  opened. A name stored on an instance stays until the user changes it, through a Replace
+  too.
+- Mates, explode steps, motion, in-context references, simulator values and drawing
+  balloons hold ids and occurrence paths, never names. An in-context reference is out of
+  date only when its geometry is: a name that changed rewrites nothing.
+- A new drawing's title is its model's name and follows it until the user types another.
+  It changes with the views: while the views wait for Rebuild, so does the title.
 
 ## Damaged and newer files
 
@@ -44,6 +80,7 @@ Every document file is a zip whose first entry is `manifest.json`:
   "kind": "part",
   "format": "soliddraft-part/2",
   "writer": "soliddraft 0.1.0",
+  "called": { "name": "Bracket" },
   "kernel": "smlib c9c5979",
   "semantic_hash": "blake3:...",
   "geometry_hash": "blake3:...",
@@ -60,6 +97,8 @@ Every document file is a zip whose first entry is `manifest.json`:
   and not the part's name.
 - `format` is the truth entry's format. Its major version is the number after the slash. A
   reader refuses a major version it does not know.
+- `called` is what the document is called (see [Names](#names)). It is outside both hashes,
+  and a reader that does not know it drops it.
 - `kernel` names the backend whose results the caches hold. Opening never depends on it.
 - `sections` lists every entry, or every entry under a folder when the name ends in `/`. A
   reader refuses a file with a required section it does not know, because it would damage
@@ -430,18 +469,21 @@ and JSON reports still go to stdout.
   from then on follow the drawing's automatic update setting, as before.
 - **Newer version available.** When the part's revision is not the pinned one, the
   marker shows in the drawing tree (the model row under the document, with the
-  out-of-date glyph and the revision, and the header), the status bar, a bar over the
-  sheet with a Rebuild button, and the Model reference panel (select the model row).
+  out-of-date glyph, and the header), the status bar, the [banner over the
+  sheet](assemblies.md#views-that-are-behind) with its Update button, and the Model
+  reference panel (select the model row). A part whose last change could not be built marks
+  its drawing too.
   Views that need updating show a mark in their tree row and a hatched border. The
   marker reads the resolver's answer, so it shows for a part that is not open, from its file.
 - **Rebuild** sits where SolidWorks keeps it: `Edit > Rebuild drawing` (Ctrl+B, also U),
-  the Model group of the Views tab, the bar over the sheet and the model row's menu. It
+  the Model group of the Views tab, the banner over the sheet and the model row's menu. It
   applies the [rebuild rules above](#pinned-revisions-and-rebuild) and binds the reference
   to where the part was found, as one undo step. When the part is closed but its file is
   found, the file opens in the part tab first and the rebuild follows. A missing part
-  asks for a repair instead. A Rebuild that cannot run says why in the bar over the sheet.
+  asks for a repair instead. A Rebuild that cannot run says why in the banner over the sheet.
+  A closed assembly is opened first in the same way.
 - **Repair reference.** A part that cannot be found opens the dialog, also reachable from
-  the ribbon, the model row and the bar. It says what was wrong at the stored path (no
+  the ribbon, the model row and the banner. It says what was wrong at the stored path (no
   file, a different part, another kind, unreadable) and that nothing with the id was in
   the drawing's folder or the search folders; lists the parts in reach as cards, the same
   name first, each with Use this part; takes a path typed or browsed by hand; and links

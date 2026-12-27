@@ -89,7 +89,7 @@ pub(crate) fn run(state: &mut AppState, name: &str, input: &Value) -> Option<Res
             if Format::of_path(&path) != Some(want) {
                 return Err(format!("the path must end in .{}", want.extension()));
             }
-            let (articulation, files) = super::robot::write(state, &path)?;
+            let (articulation, files) = super::robot::write(state, &path, &crate::behind::Over::named())?;
             Ok(json!({ "exported": articulation, "files": files, "assembly": summary(state) }))
         })(),
         "assembly_export_glb" => (|| {

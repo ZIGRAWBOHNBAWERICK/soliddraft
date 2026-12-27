@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use soliddraft_document::DocumentId;
 use soliddraft_kernel_api::{
-    BodyId, EdgeId, FaceId, FieldMass, FieldMassAccuracy, Kernel, KernelError, KernelResult, OpResult, OpTag, Origin,
-    Plane, Topology, VertexId,
+    BodyId, BodyKind, EdgeId, FaceId, FieldMass, FieldMassAccuracy, Kernel, KernelError, KernelResult, OpResult, OpTag,
+    Origin, Plane, Topology, VertexId,
 };
 use soliddraft_sketch::profile::Region;
 use soliddraft_sketch::{EntityKind, Sketch, SolveStatus};
@@ -21,7 +21,8 @@ use crate::file::saved_view::SavedView;
 use crate::materials::PartMaterials;
 use crate::rebuild::BuildCache;
 use crate::reference::{
-    self, EdgeRef, FaceRef, Generator, NameMap, NamedFace, NamingError, ReferenceSlot, RepairNeeded, VertexRef, View,
+    self, EdgeRef, FaceRef, Generator, NameMap, NamedFace, NamingError, ReferenceSlot, RepairNeeded, RepairReason,
+    VertexRef, View,
 };
 use crate::view::{ViewItem, Visibility};
 
@@ -160,6 +161,9 @@ pub struct Document {
     /// The revision this version gave the part on opening and the one its file states,
     /// when an earlier version counted something else in it.
     pub(crate) stated_revision: Option<(soliddraft_document::ContentHash, soliddraft_document::ContentHash)>,
+    /// What the file the part came from says it was saved as, so that whoever writes that
+    /// file again says it too: see [`soliddraft_document::StatedName`]. Outside the truth.
+    pub(crate) called: Option<soliddraft_document::StatedName>,
     /// What the readers made of the files the part holds, and the names of those files'
     /// faces: kept in the file's `readings.json`, outside the part's truth and hashes.
     pub(crate) readings: crate::import_record::Readings,
@@ -226,6 +230,7 @@ impl Document {
             pmi: crate::pmi::PartPmi::default(),
             opposite_of: None,
             stated_revision: None,
+            called: None,
             readings: Default::default(),
             settings: Settings::default(),
             view: PartView::default(),
@@ -255,6 +260,12 @@ impl Document {
     /// Gives the part a new id, for Save as copy: the copy is a different document.
     pub fn new_identity(&mut self) {
         self.id = DocumentId::new();
+        self.called = None;
+    }
+
+    /// Says the part's file is now saved as `stem`, its name without the extension.
+    pub fn set_saved_as(&mut self, stem: &str) {
+        self.called = self.called_in(Some(stem));
     }
 
     /// The part's name.
@@ -391,7 +402,11 @@ impl Document {
                 .map_err(|e| e.to_string())?;
                 let mut left_out = on_body.left_out;
                 let stated = on_body.pmi.items.iter().take(on_body.items);
-                left_out.extend(stated.map(|item| (item.id.clone(), "Coming soon".to_owned())));
+                let why = soliddraft_kernel_api::cannot(
+                    "The STEP file of this body cannot hold tolerances and notes",
+                    soliddraft_kernel_api::pmi::KEEP_ON_DRAWING,
+                );
+                left_out.extend(stated.map(|item| (item.id.clone(), why.clone())));
                 out.pmi = Some(soliddraft_exchange::PmiExported { items: 0, left_out, views: Vec::new() });
                 Ok(out)
             }
@@ -409,7 +424,7 @@ impl Document {
         let live = self.live_bodies();
         let several = live.len() > 1 && format == soliddraft_exchange::Format::Step;
         if live.len() > 1 && !several && format != soliddraft_exchange::Format::Iges {
-            return Err("Several-body export is coming soon. Combine the bodies before exporting.".into());
+            return Err(crate::one_body("exported", "combine them first or export STEP or IGES"));
         }
         let mut tolerance = self.settings.export;
         if let Some(mm) = accuracy_mm {
@@ -473,8 +488,7 @@ impl Document {
         colour: Option<[f64; 3]>,
     ) -> Result<(soliddraft_kernel_api::StepStructure, soliddraft_kernel_api::StepReport), String> {
         if !self.pmi.is_empty() || !self.thread_items().is_empty() {
-            let why = "Several-body export with manufacturing information is coming soon.";
-            return Err(why.into());
+            return Err(crate::one_body("exported with its manufacturing information", "combine them first"));
         }
         self.every_feature_built()?;
         let bodies: Vec<_> = self
@@ -705,6 +719,15 @@ impl Document {
             return self.body().map(|body| vec![(0, body)]).unwrap_or_default();
         }
         self.body_states(self.built.len()).into_iter().collect()
+    }
+
+    /// The bodies whose material the part is, in body order: its solids, or all it has when none is
+    /// one. A surface beside solids encloses nothing: it cannot clash and has no hidden lines.
+    pub fn solid_bodies(&self) -> Vec<BodyId> {
+        let bodies: Vec<BodyId> = self.live_bodies().into_iter().map(|(_, body)| body).collect();
+        let solid = |body: &BodyId| self.kernel.body_kind(*body).is_ok_and(|kind| kind == BodyKind::Solid);
+        let solids: Vec<BodyId> = bodies.iter().copied().filter(solid).collect();
+        if solids.is_empty() { bodies } else { solids }
     }
 
     /// Solid bodies available immediately before a feature.
@@ -1035,6 +1058,67 @@ impl Document {
         let slot = ReferenceSlot::SketchPlane;
         let t = self.view_of(body).map_err(|e| kernel_repair(slot, e))?;
         reference::resolve_vertex(r, &View { topology: &t }, &self.name_map()).map_err(|u| u.into_repair(slot))
+    }
+
+    /// The live body a stored face is on now, and the face. A name says which feature made a face
+    /// and not which body holds it, so whatever reads a finished part by its names looks in all
+    /// its bodies: this, [`Self::find_edge`] and [`Self::find_vertex`] are how.
+    pub fn find_face(&self, r: &FaceRef) -> Result<(BodyId, FaceId), RepairNeeded> {
+        self.find_on(std::slice::from_ref(r), |body| self.resolve_face(r, body))
+    }
+
+    /// The live body a stored edge is on now, and the edge.
+    pub fn find_edge(&self, r: &EdgeRef) -> Result<(BodyId, EdgeId), RepairNeeded> {
+        self.find_on(r.faces.as_slice(), |body| self.resolve_edge(r, body))
+    }
+
+    /// The live body a stored vertex is on now, and the vertex.
+    pub fn find_vertex(&self, r: &VertexRef) -> Result<(BodyId, VertexId), RepairNeeded> {
+        self.find_on(&r.faces, |body| self.resolve_vertex(r, body))
+    }
+
+    /// What `resolve` finds in the one live body that has it. `faces` are those it is named by: a
+    /// body whose exact faces carry none of a name is passed over, so it is not meshed to say so.
+    fn find_on<T>(
+        &self,
+        faces: &[FaceRef],
+        resolve: impl Fn(BodyId) -> Result<T, RepairNeeded>,
+    ) -> Result<(BodyId, T), RepairNeeded> {
+        let broken = |reason, message: &str| RepairNeeded {
+            slot: ReferenceSlot::SketchPlane,
+            reason,
+            message: message.into(),
+            candidates: Vec::new(),
+        };
+        let mut bodies: Vec<BodyId> = self.live_bodies().into_iter().map(|(_, body)| body).collect();
+        let Some(&first) = bodies.first() else {
+            return Err(broken(RepairReason::Missing, "the part has no body"));
+        };
+        if bodies.len() > 1 {
+            let names = self.name_map();
+            bodies.retain(|body| {
+                let carriers = self.unmeshed_faces(*body);
+                carriers.is_none_or(|carriers| faces.iter().any(|r| reference::carried(r, &carriers, &names)))
+            });
+            if bodies.is_empty() {
+                bodies.push(first);
+            }
+        }
+        let mut found = None;
+        let mut why: Option<RepairNeeded> = None;
+        for body in bodies {
+            match resolve(body) {
+                Ok(_) if found.is_some() => {
+                    return Err(broken(RepairReason::Ambiguous, "several bodies of the part have it"));
+                }
+                Ok(one) => found = Some((body, one)),
+                Err(repair) if repair.reason == RepairReason::Ambiguous => return Err(repair),
+                // A body that has it, only changed, says more than one that never had it.
+                Err(repair) if why.as_ref().is_none_or(|w| w.reason == RepairReason::Missing) => why = Some(repair),
+                Err(_) => {}
+            }
+        }
+        found.ok_or_else(|| why.expect("a body that does not have it says why"))
     }
 
     /// Rounds `body` as the fillet or chamfer `b` would, given its edges resolved there,

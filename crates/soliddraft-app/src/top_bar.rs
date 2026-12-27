@@ -73,6 +73,8 @@ pub struct ParkedPart {
     pub viewport: ViewportState,
     /// The units this part's readouts use.
     pub unit: crate::state::DisplayUnit,
+    /// The part as the documents that show it see it: it does not change while it is parked.
+    open: crate::state::OpenPart,
 }
 
 /// Manages open part tabs alongside the active part in `AppState::doc`.
@@ -83,9 +85,37 @@ pub struct OpenParts {
     /// Parked parts after the active part in tab order.
     pub after: Vec<ParkedPart>,
     next_number: usize,
+    /// The part the window opened with, while nothing was asked of it: a blank page rather
+    /// than a document.
+    blank: Option<DocumentId>,
 }
 
 impl OpenParts {
+    /// The open parts of a window that starts with `doc`.
+    pub(crate) fn starting_with(doc: &Document) -> OpenParts {
+        OpenParts { blank: untouched(doc).then(|| doc.instance()), ..OpenParts::default() }
+    }
+
+    /// True while the window's blank part has no tab: it is the only part, nothing was done
+    /// with it, and an assembly or a drawing is in front.
+    fn blank_is_hidden(&self, state: &AppState) -> bool {
+        self.total() == 1
+            && self.blank == Some(state.doc.instance())
+            && untouched(&state.doc)
+            && (state.assembly.is_active() || state.drawing.is_active())
+    }
+
+    /// Lets the window's blank part go now that a file takes its place, whatever way it
+    /// was opened: a parked one is closed, and true says the active part is that blank one,
+    /// which the opened part then replaces.
+    pub(crate) fn retire_blank(&mut self, active: &Document) -> bool {
+        let Some(blank) = self.blank.take() else { return false };
+        let is_blank = |doc: &Document| doc.instance() == blank && untouched(doc);
+        self.before.retain(|p| !is_blank(&p.doc));
+        self.after.retain(|p| !is_blank(&p.doc));
+        is_blank(active)
+    }
+
     pub fn total(&self) -> usize {
         self.before.len() + 1 + self.after.len()
     }
@@ -132,18 +162,40 @@ impl OpenParts {
 
     /// Parks the currently active part and activates a fresh blank part in a new tab.
     pub fn open_new_part(&mut self, state: &mut AppState, dock: &mut DockState<Tab>) {
-        self.next_number = self.next_number.max(self.total()) + 1;
-        let name = format!("Part{}", self.next_number);
-        let new_doc = Document::new(&name, crate::startup::kernel());
+        // A blank part with no tab is the new part.
+        let blank = self.blank_is_hidden(state);
+        self.blank = None;
         state.start = None;
         state.chat.preview = None;
         state.import_dialog = None;
         state.scan = Default::default();
-        self.park_active(state, new_doc);
+        let name = if blank {
+            state.doc.name.clone()
+        } else {
+            self.next_number = self.next_number.max(self.total()) + 1;
+            let name = format!("Part{}", self.next_number);
+            self.park_active(state, Document::new(&name, crate::startup::kernel()));
+            name
+        };
         crate::drawing::show_part_tab(dock);
         state.drawing.active = false;
         state.assembly.active = false;
         state.note(format!("Opened new tab {name}"), NoteKind::Info);
+    }
+
+    /// Takes the active part out of `state` for its tab, `doc` and `viewport` in its place. Its
+    /// unsaved edits are in no file, so the revision store has them for the documents that show it.
+    fn take_active(state: &mut AppState, doc: Document, viewport: ViewportState) -> ParkedPart {
+        state.remember_unsaved();
+        let open = state.open_part();
+        let doc = std::mem::replace(&mut state.doc, doc);
+        let viewport = std::mem::replace(&mut state.viewport, viewport);
+        ParkedPart { doc, viewport, unit: std::mem::take(&mut state.display_unit), open }
+    }
+
+    /// Tells the documents that show these parts which are open beside the active one.
+    fn tell(&self, state: &mut AppState) {
+        state.parked = self.before.iter().chain(&self.after).map(|p| p.open.clone()).collect();
     }
 
     /// Parks the active part and its view, and makes `new_doc` the active part in a new
@@ -160,11 +212,20 @@ impl OpenParts {
         new_viewport.display = state.viewport.display;
         new_viewport.camera.fit_framed(None);
 
-        let old_doc = std::mem::replace(&mut state.doc, new_doc);
-        let old_vp = std::mem::replace(&mut state.viewport, new_viewport);
-        let unit = std::mem::take(&mut state.display_unit);
-        self.before.push(ParkedPart { doc: old_doc, viewport: old_vp, unit });
+        self.before.push(Self::take_active(state, new_doc, new_viewport));
         self.before.append(&mut self.after);
+        self.tell(state);
+    }
+
+    /// Makes the parked part `id` the active one, whatever the window shows: one open copy by its
+    /// instance, or the copy of that document changed last.
+    pub fn bring_forward(&mut self, id: DocumentId, state: &mut AppState) {
+        let named = |p: &&ParkedPart| p.open.instance == id || p.open.document.id == id;
+        let parked = self.before.iter().chain(&self.after).filter(named);
+        let Some(instance) = parked.max_by_key(|p| p.doc.changed()).map(|p| p.open.instance) else { return };
+        if let Some(index) = self.index_of(instance, &state.doc) {
+            self.swap_in(index, state);
+        }
     }
 
     /// Switches to the part tab at `index`.
@@ -174,6 +235,10 @@ impl OpenParts {
         state.drawing.active = false;
         state.assembly.active = false;
 
+        self.swap_in(index, state);
+    }
+
+    fn swap_in(&mut self, index: usize, state: &mut AppState) {
         let active = self.before.len();
         if index == active || index >= self.total() {
             return;
@@ -186,9 +251,8 @@ impl OpenParts {
         // Flatten all parts into one ordered list, swap the chosen one into `state`.
         let mut all: Vec<ParkedPart> = Vec::with_capacity(self.total());
         all.append(&mut self.before);
-        let current_doc = std::mem::replace(&mut state.doc, Document::new("_swap", crate::startup::kernel()));
-        let current_vp = std::mem::take(&mut state.viewport);
-        all.push(ParkedPart { doc: current_doc, viewport: current_vp, unit: state.display_unit });
+        let swap = Document::new("_swap", crate::startup::kernel());
+        all.push(Self::take_active(state, swap, ViewportState::default()));
         all.append(&mut self.after);
 
         let chosen = all.remove(index);
@@ -199,11 +263,18 @@ impl OpenParts {
         let rest = all.split_off(index);
         self.before = all;
         self.after = rest;
+        self.tell(state);
     }
 
     /// Closes the part tab at `index`. Returns true if no other open document remains
     /// (caller should open the Start page).
     pub fn close(&mut self, index: usize, state: &mut AppState, dock: &mut DockState<Tab>) -> bool {
+        let last = self.close_tab(index, state, dock);
+        self.tell(state);
+        last
+    }
+
+    fn close_tab(&mut self, index: usize, state: &mut AppState, dock: &mut DockState<Tab>) -> bool {
         let active = self.before.len();
         if index < active {
             self.before.remove(index);
@@ -250,12 +321,19 @@ impl OpenParts {
     }
 }
 
+/// True for a part nothing was ever done with.
+fn untouched(doc: &Document) -> bool {
+    doc.path.is_none() && !doc.dirty && doc.features.is_empty()
+}
+
+/// The name of the part's file, which leaves out the size a standard part's name has. A
+/// part with no file yet is called by its whole name.
 fn part_tab_title(doc: &Document) -> String {
     match &doc.path {
-        Some(path) => path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| format!("{}.{}", doc.name, file::EXTENSION)),
+        Some(path) => {
+            let extension = path.extension().and_then(|e| e.to_str()).unwrap_or(file::EXTENSION);
+            format!("{}.{extension}", doc.file_name())
+        }
         None => format!("{}.{}", doc.name, file::EXTENSION),
     }
 }
@@ -385,12 +463,9 @@ pub enum CloseTarget {
 fn unsaved_document(state: &AppState, target: CloseTarget) -> Option<String> {
     match target {
         CloseTarget::Part(_) => None,
-        CloseTarget::Assembly => state
-            .assembly
-            .session
-            .as_ref()
-            .filter(|s| s.doc.is_dirty())
-            .map(|s| format!("{}.dwasm", s.doc.assembly().name)),
+        CloseTarget::Assembly => {
+            state.assembly.session.as_ref().filter(|s| s.doc.is_dirty()).map(|s| format!("{}.dwasm", s.doc.name()))
+        }
         CloseTarget::Drawing => {
             state.drawing.session.as_ref().filter(|s| s.doc.dirty).map(|s| format!("{}.dwdrw", s.title()))
         }
@@ -901,7 +976,7 @@ fn document_tabs(ui: &mut egui::Ui, state: &mut AppState, dock: &mut DockState<T
     let asm_active = !on_start && state.assembly.is_active();
     let drw_active = !on_start && state.drawing.is_active();
 
-    let parts = open_parts.list(&state.doc);
+    let parts = if open_parts.blank_is_hidden(state) { Vec::new() } else { open_parts.list(&state.doc) };
     for (title, dirty, is_current, idx) in parts {
         let active = part_active && is_current;
         match tab_pill(ui, idx, Icon::Extrude, &title, dirty, active) {
@@ -912,7 +987,7 @@ fn document_tabs(ui: &mut egui::Ui, state: &mut AppState, dock: &mut DockState<T
     }
 
     if let Some(session) = state.assembly.session.as_ref() {
-        let title = format!("{}.dwasm", session.doc.assembly().name);
+        let title = format!("{}.dwasm", session.doc.name());
         match tab_pill(ui, usize::MAX - 1, Icon::Assembly, &title, session.doc.is_dirty(), asm_active) {
             TabClick::Select => action = Some(TabAction::SelectAssembly),
             TabClick::Close => action = Some(TabAction::CloseAssembly),

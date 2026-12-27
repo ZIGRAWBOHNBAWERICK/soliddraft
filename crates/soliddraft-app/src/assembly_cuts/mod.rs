@@ -124,7 +124,8 @@ fn with_files(words: &str, done: &PartsWrite) -> String {
 /// Why holes cannot go into part files in this window, when they cannot.
 fn no_files() -> Option<String> {
     // A page has no part files to write.
-    cfg!(target_arch = "wasm32").then(|| "writing holes into part files in the browser: Coming soon".into())
+    cfg!(target_arch = "wasm32")
+        .then(|| "The browser has no part files to change, so keep the holes in this assembly.".into())
 }
 
 /// Writes series `id` into its parts.

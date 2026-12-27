@@ -330,7 +330,7 @@ fn the_lid_meets_the_housing(pulled: f64) -> bool {
         translation: [0.0, 0.0, z],
         rotation: [0.0, 0.0, 0.0, 1.0],
     };
-    let ask = || lid.kernel().body_relation(at(&lid, -pulled), at(&base, 0.0), None);
+    let ask = || lid.kernel().body_relation(at(&lid, -pulled), at(&base, 0.0), None, 0.0);
     let (relation, _) = with_request_allowance(1_000_000_000, ask);
     relation.unwrap().overlap.unwrap().positive.unwrap()
 }

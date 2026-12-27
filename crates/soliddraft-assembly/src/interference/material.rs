@@ -10,8 +10,8 @@
 //! inside another, or against it, bounds nothing of the part.
 
 use soliddraft_kernel_api::{
-    BodyContactFaces, BodyDistance, BodyQueryRefusal, BodyRelation, Certainty, FaceId, Kernel, KernelResult,
-    Measurement, OverlapVolume, PlacedBody,
+    BodyContactFaces, BodyDistance, BodyQueryRefusal, BodyRelation, CONTACT_MM, Certainty, FaceId, Kernel, KernelError,
+    KernelResult, Measurement, OverlapVolume, PlacedBody,
 };
 
 use super::geometry::{Bounds, Solid};
@@ -110,7 +110,11 @@ pub(super) fn relation(
             break;
         }
         let (x, y) = (&a[i], &b[j]);
-        let answer = kernel.body_relation(x.body, y.body, clearance)?;
+        if crate::timeline::interrupted() {
+            // A stopped check has no answer.
+            break;
+        }
+        let answer = kernel.body_relation(x.body, y.body, clearance, contact_within(x, y))?;
         enough = enough.min(match &answer.gap {
             Some(Ok(gap)) => gap.distance.hi,
             Some(Err(_)) | None => 0.0,
@@ -120,8 +124,29 @@ pub(super) fn relation(
         }
         said.push((answer, room(x, y)));
     }
+    if said.is_empty() {
+        return Err(KernelError::Unavailable("the check was stopped".into()));
+    }
     let (relation, refused) = joined(said);
     Ok(Related { relation, refused, sharing })
+}
+
+/// How thick what two bodies share, or what is between them, may be for them to touch: one length for
+/// all ([`CONTACT_MM`]), and what binary64 rounds of the coordinates where they meet. A placed point is
+/// a turned one of the part, moved: each of the three is a few units in its last place off.
+fn contact_within(x: &PlacedMaterial, y: &PlacedMaterial) -> f64 {
+    /// Units in the last place: of the turn's four numbers, the turned point and the moved one.
+    const PLACES: f64 = 8.0;
+    let far = |v: glam::DVec3| v.abs().max_element();
+    let shift = |m: &PlacedMaterial| far(glam::DVec3::from_array(m.body.translation));
+    let place = match (x.within, y.within) {
+        (Some(x), Some(y)) if !x.common(&y).is_empty() => x.common(&y),
+        (Some(x), Some(y)) => x.union(y),
+        (Some(one), None) | (None, Some(one)) => one,
+        (None, None) => return CONTACT_MM,
+    };
+    let largest = far(place.min).max(far(place.max)) + shift(x).max(shift(y));
+    if largest.is_finite() { CONTACT_MM + PLACES * f64::EPSILON * largest } else { CONTACT_MM }
 }
 
 /// The most two bodies can share: what their boxes do.
@@ -144,13 +169,18 @@ fn joined(mut said: Vec<(BodyRelation, f64)>) -> (BodyRelation, Vec<BodyQueryRef
         return (one, Vec::new());
     }
     let (mut volumes, mut contacts, mut gaps) = (Vec::new(), Vec::new(), Vec::new());
-    for (BodyRelation { overlap, contact, gap }, room) in said {
+    let mut by_tolerance = false;
+    for (BodyRelation { overlap, contact, gap, by_tolerance: own }, room) in said {
+        by_tolerance |= own;
         volumes.push((overlap, room));
         contacts.push(contact);
         gaps.push(gap);
     }
     let (contact, refused) = contact_of(contacts);
-    (BodyRelation { overlap: overlap_of(volumes), contact, gap: gap_of(gaps) }, refused)
+    let overlap = overlap_of(volumes);
+    // Said only of parts that touch: one that is into another is so whatever else is near it.
+    by_tolerance &= overlap.as_ref().is_ok_and(|v| v.positive == Some(false));
+    (BodyRelation { overlap, contact, gap: gap_of(gaps), by_tolerance }, refused)
 }
 
 /// What the parts share: at least the most one pair does, at most what all do, since bodies of
@@ -287,6 +317,7 @@ mod tests {
                 exceeds_clearance: Some(by > 1.0),
                 clearance_refusal: None,
             })),
+            by_tolerance: false,
         }
     }
 
@@ -297,6 +328,7 @@ mod tests {
             overlap: Ok(OverlapVolume { volume: exact(volume), positive: Some(true) }),
             contact: Ok(BodyContactFaces { first: vec![FaceId::from_raw(7)], second: vec![FaceId::from_raw(9)] }),
             gap: Some(Ok(gap)),
+            by_tolerance: false,
         }
     }
 
@@ -305,7 +337,26 @@ mod tests {
             overlap: Err(refused("Overlap volume")),
             contact: Err(refused("Contact faces")),
             gap: Some(Err(refused("Minimum distance"))),
+            by_tolerance: false,
         }
+    }
+
+    /// The tolerance is one length wherever parts are drawn, but for the last digits of large numbers.
+    #[test]
+    fn the_contact_tolerance_grows_with_rounding_only() {
+        let at = |far: f64| {
+            let place = Bounds { min: glam::DVec3::splat(far), max: glam::DVec3::splat(far + 10.0) };
+            let body = PlacedBody {
+                body: soliddraft_kernel_api::BodyId::from_raw(1),
+                translation: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            };
+            let one = || PlacedMaterial { body, within: Some(place) };
+            contact_within(&one(), &one())
+        };
+        assert!(at(0.0) < 1.000_001e-6 && at(1e4) < 1.0001e-6, "{} {}", at(0.0), at(1e4));
+        // Ten kilometres out, where the numbers themselves are 2e-9 mm apart.
+        assert!(at(1e7) > 1.0e-6 && at(1e7) < 1.05e-6, "{}", at(1e7));
     }
 
     #[test]

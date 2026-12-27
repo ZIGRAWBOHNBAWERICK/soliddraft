@@ -48,7 +48,7 @@ const UNDONE: [(&[&str], &str, &str); 25] = [
     (&["edge_length"], "The length of this edge could not be measured", "pick another edge"),
     (&["face_area"], "The area of this face could not be measured", "pick another face"),
     (&["edge_midpoint"], "The middle of this edge could not be found", "pick another edge or its ends"),
-    (&["edge_pair", "parallel_face_to_face", "measure_pair"], NOT_TOGETHER, "pick other faces, edges or points"),
+    (&["edge_pair", "measure_pair"], NOT_TOGETHER, "pick other faces, edges or points"),
     (
         &["tessellate", "display_result", "approximate_display", "preview_edges", "topology"],
         "This shape could not be displayed",
@@ -369,12 +369,12 @@ fn known(message: &str) -> Option<String> {
         "This change took too long to build and was stopped. Try a simpler change."
     } else if says(&["numbers.operation-budget"]) {
         "This operation reached its calculation limit. Try a simpler shape or suppress a feature."
-    } else if says(&["measure.nonplanar-face"]) {
-        return Some(cannot(format!("{NOT_TOGETHER} because one of them is not flat"), "pick two flat faces"));
-    } else if says(&["measure.nonparallel-faces"]) {
-        return Some(cannot(format!("{NOT_TOGETHER} because they are not parallel"), "pick two parallel faces"));
-    } else if says(&["measure.unsupported-pair"]) {
+    } else if says(&["measure.unsupported-pair", "measure.angle-domain"]) {
         return Some(cannot(NOT_TOGETHER, "pick other faces, edges or points"));
+    } else if says(&["measure.unsupported-curve"]) {
+        return Some(cannot("This edge has no single middle", "pick a straight edge or its ends"));
+    } else if says(&["measure.no-shape"]) {
+        return Some(cannot("There is nothing to measure here", "pick another face, edge or corner"));
     } else if says(&["iges.uncertified-model"]) {
         "This part cannot be written as IGES, so export it as STEP."
     } else if says(&["step.unsupported-geometry"]) {
@@ -479,12 +479,7 @@ mod tests {
                 "The area of this face could not be measured, so pick another face.",
             ),
             (
-                "parallel_face_to_face",
-                "measure.nonplanar-face: face #94 is not planar",
-                "These two cannot be measured together because one of them is not flat, so pick two flat faces.",
-            ),
-            (
-                "parallel_face_to_face",
+                "edge_pair",
                 "measure.irrational-plane: x",
                 "These two cannot be measured together, so pick other faces, edges or points.",
             ),
@@ -819,8 +814,9 @@ mod tests {
             "approximate_display failed (status 0): step.numerical-rounding-topology",
             "measure.unsupported-surface",
             "measure.unsupported-pair",
-            "measure.nonplanar-face",
+            "measure.angle-domain",
             "measure.unsupported-curve",
+            "measure.no-shape",
             "iges.uncertified-model",
             "distance.unsupported-envelope",
             "export_step failed (status 0): unsupported surface",
@@ -842,15 +838,15 @@ mod tests {
         // Texts the real-use pass saw in the Measure panel and the status bar.
         for (seen, says) in [
             (
-                "Hole1 · Hole 1 wall and Hole2 · Hole 1 wall could not be measured: parallel_face_to_face failed \
-             (status 0): measure.nonplanar-face: face #94 is not planar",
-                "cannot be measured",
-            ),
-            (
                 "Fillet1 · Edge 1 and Boss-Extrude2 · End cap could not be measured: unsupported: \
              measure.unsupported-pair: minimum_distance is not supported between Edge(EdgeId(29)) and Face(FaceId(15))",
                 "cannot be measured",
             ),
+            (
+                "edge_midpoint failed (status 0): measure.unsupported-curve: edge #29 is not a finite straight edge",
+                "no single middle",
+            ),
+            ("measure.no-shape: the face is not drawn", "nothing to measure here"),
             (
                 "Export: export_iges failed (status 0): iges.uncertified-model: the model lacks the \
              exact-definition correspondence the writer needs",

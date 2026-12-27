@@ -139,8 +139,9 @@ impl Kernel for Counting {
         a: crate::PlacedBody,
         b: crate::PlacedBody,
         clearance: Option<f64>,
+        contact: f64,
     ) -> KernelResult<crate::BodyRelation> {
-        self.inner.body_relation(a, b, clearance)
+        self.inner.body_relation(a, b, clearance, contact)
     }
 
     fn propose_import(&self, source: &[u8], options: &crate::ImportOptions) -> KernelResult<crate::ProposalSet> {
@@ -534,6 +535,11 @@ impl Kernel for Counting {
         self.inner.sampled_mesh(body, params)
     }
 
+    fn measured_mesh(&self, body: BodyId, params: &TessellationParams) -> KernelResult<Option<crate::SampledMesh>> {
+        self.note(Work::Mesh(body));
+        self.inner.measured_mesh(body, params)
+    }
+
     fn export_field_stl_at(&self, body: BodyId, accuracy_mm: f64) -> KernelResult<crate::FieldExport> {
         self.route(body, MeshRoute::FieldExport);
         self.inner.export_field_stl_at(body, accuracy_mm)
@@ -661,6 +667,10 @@ impl Kernel for Counting {
         self.inner.face_ray_point(body, face, origin, direction)
     }
 
+    fn edge_gaps(&self, body: BodyId) -> KernelResult<Vec<crate::EdgeGap>> {
+        self.inner.edge_gaps(body)
+    }
+
     fn mass_properties(&self, body: BodyId) -> KernelResult<MassProperties> {
         self.inner.mass_properties(body)
     }
@@ -724,6 +734,19 @@ impl Kernel for Counting {
 
     fn edge_midpoint(&self, body: BodyId, edge: EdgeId) -> KernelResult<PointProof> {
         self.inner.edge_midpoint(body, edge)
+    }
+
+    fn measured_shape(
+        &self,
+        body: BodyId,
+        entity: crate::MeasuredEntity,
+        fine: bool,
+    ) -> KernelResult<crate::MeasuredShape> {
+        self.inner.measured_shape(body, entity, fine)
+    }
+
+    fn exact_pair(&self, a: crate::PlacedEntity, b: crate::PlacedEntity) -> KernelResult<crate::ExactPair> {
+        self.inner.exact_pair(a, b)
     }
 
     fn measure_pair(

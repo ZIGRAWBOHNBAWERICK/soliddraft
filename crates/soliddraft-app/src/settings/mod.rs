@@ -124,6 +124,16 @@ pub fn save_hole_favorites(favorites: &[soliddraft_model::hole_wizard::HoleFavor
     save_section("hole_favorites", &favorites.to_vec())
 }
 
+/// The files whose notice was shown, by the hash of what is in them, oldest first.
+pub(crate) fn files_told() -> Vec<String> {
+    serde_json::from_value(stored()["files_told"].clone()).unwrap_or_default()
+}
+
+/// Remembers the files whose notice was shown.
+pub(crate) fn save_files_told(files: &[String]) -> Result<(), NotKept> {
+    save_section("files_told", &files)
+}
+
 fn command_history_from(all: &Value) -> History {
     let mut history: History = serde_json::from_value(all["commands"].clone()).unwrap_or_default();
     history.retain_known();

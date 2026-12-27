@@ -11,8 +11,10 @@ use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::assembly::{AssemblyAction, AssemblySession};
 use soliddraft_app::interference::Mode;
 use soliddraft_app::state::{AppAction, AppState};
+use soliddraft_assembly::{MotionAnswer, MotionHost, MotionReply, MotionTask};
 use soliddraft_assistant::Caller;
 use soliddraft_assistant::tools::call_checked;
+use soliddraft_kernel_api::Interrupt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -44,7 +46,7 @@ fn settle(h: &mut App<'_>) {
     let until = Instant::now() + HANG;
     loop {
         h.run_steps(4);
-        if !session(h).doc.is_loading() {
+        if !session(h).doc.is_loading() && !session(h).doc.check_pending() {
             break;
         }
         assert!(Instant::now() < until, "the assembly did not settle");
@@ -151,8 +153,8 @@ fn check_interference_and_clearance_from_the_panel() {
         (3, 1, 1, 0, 1)
     );
     assert!(has(&h, "3 pairs: 1 interfering, 1 touching, 0 undecided, 1 clear"), "{:?}", texts(&h));
-    assert!(has(&h, "Interferes: b<2> and a<1>") || has(&h, "Interferes: a<1> and b<2>"), "{:?}", texts(&h));
-    assert!(has(&h, "The exact solids touch and have no overlap volume."), "{:?}", texts(&h));
+    assert!(has(&h, "a<1> and b<1> touch and do not overlap."), "{:?}", texts(&h));
+    assert!(has(&h, "a<1> and b<2> overlap: they share 100 mm³, about 1 mm thick at its thickest."), "{:?}", texts(&h));
     snapshot(&mut h, "1-interference");
 
     // The tools give the same report.
@@ -161,21 +163,22 @@ fn check_interference_and_clearance_from_the_panel() {
     assert_eq!(tools["report"]["touching_or_undecided"], 0);
     assert_eq!(tools["report"]["touching"], 1);
 
-    let (_, work) = soliddraft_kernel_catallax::with_request_allowance(0, || {
-        soliddraft_app::interference::apply(
-            &mut h.state_mut().state,
-            soliddraft_app::interference::InterferenceAction::Check,
-        );
+    // What the panel shows of a comparison that ran out of work.
+    let (report, work) = soliddraft_kernel_catallax::with_request_allowance(0, || {
+        let doc = &mut h.state_mut().state.assembly.session.as_mut().unwrap().doc;
+        doc.check_interference(&Default::default()).unwrap()
     });
     assert!(work.exhausted);
+    let revision = session(&h).doc.revision();
+    h.state_mut().state.assembly.interference.report = Some((report, revision));
     settle(&mut h);
-    assert!(has(&h, "The exact body comparison reached its calculation limit."), "{:?}", texts(&h));
+    assert!(has(&h, "took too long, so whether they touch or overlap is not known."), "{:?}", texts(&h));
     snapshot(&mut h, "1-exact-refused");
     button(&mut h, "Check");
     settle(&mut h);
 
     // A result's row chooses its two parts.
-    let interfering = texts(&h).into_iter().find(|t| t.starts_with("Interferes: ")).unwrap();
+    let interfering = texts(&h).into_iter().find(|t| t.contains(" overlap: ")).unwrap();
     h.get_by_value(&interfering).click();
     h.run_steps(4);
     let chosen: Vec<String> = session(&h).chosen.iter().map(ToString::to_string).collect();
@@ -227,6 +230,42 @@ fn check_interference_and_clearance_from_the_panel() {
     h.get_all_by_role_and_label(egui::accesskit::Role::Button, "Update").last().unwrap().click();
     settle(&mut h);
     assert!(!has(&h, "The assembly has changed"), "{:?}", texts(&h));
+
+    // A long check leaves the window free: it says how far it is, and Cancel stops it.
+    let long = std::sync::Arc::new(Long::default());
+    {
+        let state = &mut h.state_mut().state.assembly;
+        state.session.as_mut().unwrap().doc.set_motion_host(long.clone());
+        state.interference.mode = Mode::Interference;
+    }
+    h.run_steps(3);
+    button(&mut h, "Check");
+    h.run_steps(4);
+    let (send, wanted) = long.0.lock().unwrap().pop().expect("the check began");
+    let progress = json!({ "checking": { "stage": "comparing", "done": 4, "of": 66 } });
+    send.send(Ok(serde_json::from_value(progress).unwrap())).unwrap();
+    h.run_steps(4);
+    assert!(has(&h, "Comparing pair 5 of 66"), "{:?}", texts(&h));
+    snapshot(&mut h, "4-progress");
+    assert!(!wanted.stopped());
+    button(&mut h, "Cancel check");
+    h.run_steps(4);
+    assert!(wanted.stopped() && !session(&h).doc.check_pending());
+    assert!(!has(&h, "Comparing pair"), "{:?}", texts(&h));
+}
+
+type Began = (std::sync::mpsc::Sender<Result<MotionAnswer, String>>, Interrupt);
+
+/// Runs no check: the test says what it tells.
+#[derive(Default)]
+struct Long(std::sync::Mutex<Vec<Began>>);
+
+impl MotionHost for Long {
+    fn start(&self, _: std::sync::Arc<Vec<u8>>, _: MotionTask, wanted: &Interrupt) -> MotionReply {
+        let (send, reply) = std::sync::mpsc::channel();
+        self.0.lock().unwrap().push((send, wanted.clone()));
+        reply
+    }
 }
 
 #[test]
@@ -282,6 +321,7 @@ fn check_hole_alignment_from_the_panel() {
     assert_eq!(session(&h).chosen.len(), 2);
     h.state_mut().state.assembly.interference.chosen_only = true;
     button(&mut h, "Check");
+    settle(&mut h);
     assert_eq!(h.state().state.assembly.interference.hole_report.as_ref().unwrap().0.parts, 2);
     h.state_mut().state.assembly.interference.max_deviation = "-1 mm".into();
     button(&mut h, "Check");

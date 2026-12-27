@@ -93,6 +93,17 @@ fn dismiss(app: &mut App) {
     assert!(app.query_all_by_label(MENU).next().is_none());
 }
 
+/// The menu's Measure row opens Measure, whatever was right-clicked.
+fn measure_from_menu(app: &mut App) {
+    choose(app, "Measure");
+    assert!(app.state().state.measure.open, "the row opens Measure");
+}
+
+fn close_measure(app: &mut App) {
+    app.state_mut().state.measure.toggle();
+    app.run_steps(4);
+}
+
 fn world(app: &App, point: Vec3) -> Pos2 {
     let st = &app.state().state;
     st.viewport.camera.project(point, st.viewport.rect).unwrap()
@@ -151,7 +162,10 @@ fn secondary_pick_targets_the_face_edge_feature_body_and_empty_space() {
         assert!(matches!(app.state().state.doc.selection, Some(Selection::Edge(_))));
         assert_eq!(rows(app)[..2], ["Fillet", "Chamfer"]);
         case.frame(app, "edge");
-        dismiss(app);
+        measure_from_menu(app);
+        let length = app.state().state.measure.answer().expect("the edge clicked is measured").text(false);
+        assert!(length.starts_with("Length: "), "{length}");
+        close_measure(app);
 
         let row = tree_row(app, "Solid body");
         right_click(app, row, false);
@@ -658,6 +672,7 @@ fn a_part_in_an_assembly_has_one_menu_and_sketches_on_the_face_clicked() {
             "Mate",
             "Move",
             "Fix",
+            "Measure",
             "Hide",
             "Isolate",
             "Colour",
@@ -669,7 +684,8 @@ fn a_part_in_an_assembly_has_one_menu_and_sketches_on_the_face_clicked() {
         right_click(app, row, false);
         assert_eq!(rows(app), of_part);
         case.frame(app, "tree");
-        dismiss(app);
+        measure_from_menu(app);
+        close_measure(app);
 
         let top = Vec3::new(75.0, 5.0, 20.0);
         right_click_part(app, top);
@@ -689,7 +705,16 @@ fn a_part_in_an_assembly_has_one_menu_and_sketches_on_the_face_clicked() {
         assert_eq!(session(app).selected, None, "empty space lets go of the part");
         assert_eq!(
             rows(app),
-            ["Insert part…", "Zoom to fit", "View", "Display style", "Scene", "Show all parts", "Mouse buttons…"]
+            [
+                "Insert part…",
+                "Zoom to fit",
+                "View",
+                "Display style",
+                "Scene",
+                "Measure",
+                "Show all parts",
+                "Mouse buttons…"
+            ]
         );
         case.frame(app, "empty");
         choose(app, "Show all parts");
@@ -851,7 +876,7 @@ fn the_assembly_menu_acts_on_what_is_chosen() {
         app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Choose(sub.clone())));
         app.run_steps(4);
         right_click_part(app, nested);
-        let both = ["Mate", "Fix", "Hide", "Isolate", "Colour", "More part actions", "Delete"];
+        let both = ["Mate", "Fix", "Measure", "Hide", "Isolate", "Colour", "More part actions", "Delete"];
         assert_eq!(rows(app), both);
         case.frame(app, "two-chosen");
         open_beside(app, "Colour");
@@ -902,7 +927,7 @@ fn the_sheet_has_the_menus_of_its_tree() {
         right_click(app, view, false);
         let selection = app.state().state.drawing.session.as_ref().unwrap().selection;
         assert!(matches!(selection, Some(DrawingSel::View(_))), "{selection:?}");
-        assert_eq!(rows(app)[0], "Projected view");
+        assert_eq!(rows(app)[..5], ["Projected view", "Section view", "Detail view", "Smart Dimension", "Measure"]);
         assert_eq!(rows(app).last().unwrap(), "Delete");
         case.frame(app, "view");
         choose(app, "Projected view");
@@ -911,9 +936,9 @@ fn the_sheet_has_the_menus_of_its_tree() {
         assert!(app.query_all_by_label(MENU).next().is_none(), "the first right-click puts the tool down");
         assert_eq!(app.state().state.drawing.session.as_ref().unwrap().tool, DrawingTool::Select);
         right_click(app, paper, false);
-        assert_eq!(rows(app)[..2], ["Smart Dimension", "Note"]);
+        assert_eq!(rows(app)[..3], ["Smart Dimension", "Measure", "Note"]);
         case.frame(app, "paper");
-        dismiss(app);
+        measure_from_menu(app);
     });
 }
 

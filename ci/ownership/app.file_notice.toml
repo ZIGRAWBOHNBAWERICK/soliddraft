@@ -1,0 +1,6 @@
+[[areas]]
+name = "app.file_notice"
+owner = "core"
+crate = "soliddraft-app"
+paths = ["crates/soliddraft-app/src/file_notice.rs"]
+module = ["file_notice"]

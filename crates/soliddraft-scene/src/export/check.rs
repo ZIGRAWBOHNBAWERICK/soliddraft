@@ -341,6 +341,8 @@ mod tests {
             overlap_mm3: None,
             contact_faces: None,
             exact_refused: Vec::new(),
+            by_tolerance: false,
+            about: false,
             why: String::new(),
         };
         let said = |pair: &PairResult| overlap(pair, ["pin", "bush"], ["arm", "base"]).map(|f| f.text);

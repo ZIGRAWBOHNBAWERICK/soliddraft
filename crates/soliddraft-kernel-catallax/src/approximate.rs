@@ -31,6 +31,7 @@ mod written;
 pub(crate) use cover::{WALK_WORK, measure as measure_on_faces};
 pub(crate) use imported::{earlier_faces, faces_from_checkpoint, imported_tolerance, listed_faces, model_surfaces};
 pub(crate) use reading::recognise_import;
+pub(crate) use shapes::drawn_support;
 use steps::Opened;
 pub(crate) use steps::{Before, Input, Step};
 

@@ -309,6 +309,9 @@ impl AppTools<'_> {
         if let Some(result) = crate::assembly_cuts::tools::run(self.state, name, input) {
             return Some(result);
         }
+        if let Some(result) = crate::screws::tools::run(self.state, name, input) {
+            return Some(result);
+        }
         if let Some(result) = crate::part_ops::tools::run(self.state, name, input) {
             return Some(result);
         }

@@ -44,6 +44,7 @@ enum Path {
 }
 
 pub(super) struct ReadEdge {
+    key: String,
     path: Path,
     /// Whether the edge runs along its curve.
     along: bool,
@@ -219,22 +220,71 @@ impl Approximate {
         Ok(topology.faces.iter().map(carrier).collect())
     }
 
+    /// The plane or the axis of a face by the body's own definition, for a mate to hold it by.
+    /// The definition is what the file states, so its numbers are taken as they are; how far the
+    /// faces lie from one another is the body's tolerance and no part of it.
+    pub(crate) fn face_support(&self, body: BodyId, face: FaceId) -> KernelResult<EnclosedSupport> {
+        let reading = self.reading()?;
+        let read = reading.faces.iter().find(|read| self.faces.get(&read.key) == Some(&face));
+        let read = read.ok_or(KernelError::UnknownFace { body, face })?;
+        let at = |value: &Rational| {
+            let value = || ExactRational {
+                numerator: value.numerator().to_string(),
+                denominator: value.denominator().to_string(),
+            };
+            SupportBounds { lo: value(), hi: value() }
+        };
+        let three = |v: &R3| v.each_ref().map(at);
+        let outward = Some(read.same_sense);
+        match &read.carrier {
+            Carrier::Plane { point, normal } => {
+                let normal =
+                    if read.same_sense { normal.clone() } else { normal.each_ref().map(|v| &Rational::zero() - v) };
+                Ok(EnclosedSupport::Plane { normal: three(&normal), through: three(point) })
+            }
+            Carrier::Cylinder { point, axis, radius } => Ok(EnclosedSupport::Axis {
+                direction: three(axis),
+                through: three(point),
+                radius_squared: Some(at(&(radius * radius))),
+                outward,
+                slope: None,
+            }),
+            Carrier::Cone { apex, axis, slope } => Ok(EnclosedSupport::Axis {
+                direction: three(axis),
+                through: three(apex),
+                radius_squared: None,
+                outward,
+                slope: Some(at(slope)),
+            }),
+            Carrier::Other => Err(KernelError::Unsupported(
+                "A mate takes the flat and round faces of this part, and this face is neither".into(),
+            )),
+        }
+    }
+
     /// The features the finder reads on the body's own definition.
-    pub(crate) fn recognise(&self) -> KernelResult<recognition::Recognised> {
-        self.read()?.recognise(&self.faces)
+    pub(crate) fn recognise(&self, k: &crate::CatallaxKernel, body: BodyId) -> KernelResult<recognition::Recognised> {
+        let mut reading = self.read()?;
+        reading.read_drawn(k, body, &self.faces, &self.edges);
+        reading.recognise(&self.faces)
     }
 }
 
 /// The features of an exact body read from a file, which states its planes and axes to its
 /// last digit whether or not it is exact.
 pub(crate) fn recognise_import(
+    k: &crate::CatallaxKernel,
+    id: BodyId,
     model: &Model,
     body: catallax_topology::BodyId,
-    ids: &BTreeMap<catallax_topology::FaceId, FaceId>,
+    ids: &convert::Ids,
 ) -> KernelResult<recognition::Recognised> {
     let keys = imported::face_keys(model, body);
-    let faces = keys.into_iter().filter_map(|(face, key)| Some((key, *ids.get(&face)?))).collect();
-    Reading::of_model(model, body).recognise(&faces)
+    let faces = keys.into_iter().filter_map(|(face, key)| Some((key, *ids.faces.get(&face)?))).collect();
+    let edges = ids.edges.iter().map(|(edge, id)| (imported::entity_key(edge.index()), *id)).collect();
+    let mut reading = Reading::of_model(model, body);
+    reading.read_drawn(k, id, &faces, &edges);
+    reading.recognise(&faces)
 }
 
 impl Reading {
@@ -289,6 +339,69 @@ impl Reading {
         self.vertices.extend(other.vertices);
     }
 
+    /// Reads each face whose definition is none the finder's rules read by the plane or the
+    /// cylinder its drawn points lie on, and the edges of such a face by their line or circle.
+    fn read_drawn(
+        &mut self,
+        k: &crate::CatallaxKernel,
+        body: BodyId,
+        faces: &BTreeMap<String, FaceId>,
+        edges: &BTreeMap<String, EdgeId>,
+    ) {
+        let mut around = std::collections::BTreeSet::new();
+        for face in self.faces.iter_mut().filter(|face| matches!(face.carrier, Carrier::Other)) {
+            let form = faces.get(&face.key).and_then(|id| shapes::drawn_form(k, body, *id));
+            let read = form.and_then(|(form, out)| match form {
+                Form::Plane { point, normal } => {
+                    Some((Carrier::Plane { point: exact(point)?, normal: exact(normal)? }, out))
+                }
+                Form::Cylinder { point, direction, radius } => {
+                    let radius = Rational::from_f64_exact(radius)?;
+                    Some((Carrier::Cylinder { point: exact(point)?, axis: exact(direction)?, radius }, out))
+                }
+                _ => None,
+            });
+            if let Some((carrier, out)) = read {
+                (face.carrier, face.same_sense) = (carrier, out);
+                around.extend(face.loops.iter().flatten().map(|(edge, _)| *edge));
+            }
+        }
+        for index in around {
+            let edge = &mut self.edges[index];
+            if !matches!(edge.path, Path::Other) {
+                continue;
+            }
+            let drawn = edges.get(&edge.key).and_then(|id| shapes::drawn_path(k, body, *id));
+            let Some((form, mut points)) = drawn else { continue };
+            if let Some([start, end]) = edge.vertices {
+                let (start, end) = (vec(&self.vertices[start]), vec(&self.vertices[end]));
+                if points[0].distance(start) > points[0].distance(end) {
+                    points.reverse();
+                }
+            }
+            let read = match form {
+                Form::Line { .. } => {
+                    let way = points[points.len() - 1] - points[0];
+                    exact(points[0])
+                        .zip(way.normalized().and_then(exact))
+                        .map(|(point, direction)| Path::Line { point, direction })
+                }
+                Form::Circle { centre, normal, radius } => {
+                    let turns = (points[0] - centre).cross(points[1] - centre).dot(normal);
+                    let normal = if turns < 0.0 { -normal } else { normal };
+                    exact(centre)
+                        .zip(exact(normal))
+                        .zip(Rational::from_f64_exact(radius))
+                        .map(|((center, normal), radius)| Path::Circle { center, normal, radius })
+                }
+                _ => None,
+            };
+            if let Some(path) = read {
+                (edge.path, edge.along) = (path, true);
+            }
+        }
+    }
+
     fn of_definition(definition: &catallax_topology::numerical::NumericalDefinition) -> Self {
         Self {
             faces: definition
@@ -309,6 +422,7 @@ impl Reading {
                 .edges
                 .iter()
                 .map(|edge| ReadEdge {
+                    key: edge.key.clone(),
                     path: path(&edge.curve),
                     along: edge.parameters[0] < edge.parameters[1],
                     vertices: Some(edge.vertices),
@@ -335,6 +449,7 @@ impl Reading {
             let at = |vertex| vertices.get(&vertex).copied();
             edges.insert(id, reading.edges.len());
             reading.edges.push(ReadEdge {
+                key: imported::entity_key(id.index()),
                 path: path(model.geom().curve(edge.curve)),
                 along: edge.sense == Sense::Same,
                 vertices: edge.start.and_then(at).zip(edge.end.and_then(at)).map(|(a, b)| [a, b]),
@@ -389,6 +504,7 @@ impl Reading {
                                 })
                             });
                             reading.edges.push(ReadEdge {
+                                key: used.edge.clone(),
                                 path: match &used.curve {
                                     Source::Line(point, direction) => {
                                         Path::Line { point: point.clone(), direction: direction.clone() }

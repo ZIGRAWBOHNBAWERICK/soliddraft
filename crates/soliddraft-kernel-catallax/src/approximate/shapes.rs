@@ -122,6 +122,73 @@ fn sphere(samples: &[[Vec3; 3]]) -> Option<Form> {
     Some(Form::Sphere { centre: a + to, radius: to.length() })
 }
 
+/// The form a face lies on by its definition or, where that is none the finder and the mates
+/// read, by its drawn points: a file may write a cylinder as a spline. True with it when the
+/// material lies inside the round, or the plane's direction points out of the material.
+pub(crate) fn drawn_form(k: &crate::CatallaxKernel, body: BodyId, face: FaceId) -> Option<(Form, bool)> {
+    let shape = k.measured_shape(body, MeasuredEntity::Face(face), false).ok()?;
+    let form = match shape.form {
+        Form::Other => {
+            let topology = k.topology(body).ok()?;
+            let edges = topology.face(face)?.edges.iter().filter_map(|edge| Some(drawn_path(k, body, *edge)?.0));
+            let corners: Vec<_> = shape.samples.iter().flatten().copied().collect();
+            surface_through(&corners, &edges.collect::<Vec<_>>(), shape.tolerance)?
+        }
+        form => form,
+    };
+    // Every triangle is wound toward the face's outward normal.
+    let mut out = 0.0;
+    for [a, b, c] in &shape.samples {
+        let normal = (*b - *a).cross(*c - *a);
+        out += match form {
+            Form::Plane { normal: along, .. } => normal.dot(along),
+            Form::Cylinder { point, direction, .. } => {
+                let from_axis = (*a + *b + *c) * (1.0 / 3.0) - point;
+                normal.dot(from_axis - direction * from_axis.dot(direction))
+            }
+            _ => return None,
+        };
+    }
+    Some((form, out > 0.0))
+}
+
+/// The line or circle an edge follows, and its drawn points in order.
+pub(super) fn drawn_path(k: &crate::CatallaxKernel, body: BodyId, edge: EdgeId) -> Option<(Form, Vec<Vec3>)> {
+    let shape = k.measured_shape(body, MeasuredEntity::Edge(edge), false).ok()?;
+    let mut points: Vec<Vec3> = shape.samples.iter().map(|segment| segment[0]).collect();
+    points.push(shape.samples.last()?[1]);
+    let form = match shape.form {
+        Form::Other => curve_through(&points).filter(|_| enough(&points))?,
+        form => form,
+    };
+    Some((form, points))
+}
+
+/// What a mate holds a face by that is flat or round only by its drawn points.
+pub(crate) fn drawn_support(k: &crate::CatallaxKernel, body: BodyId, face: FaceId) -> Option<EnclosedSupport> {
+    let at = |value: f64| {
+        let value = Rational::from_f64_exact(value)?;
+        let end =
+            || ExactRational { numerator: value.numerator().to_string(), denominator: value.denominator().to_string() };
+        Some(SupportBounds { lo: end(), hi: end() })
+    };
+    let three = |v: Vec3| Some([at(v.x)?, at(v.y)?, at(v.z)?]);
+    let (form, outward) = drawn_form(k, body, face)?;
+    Some(match form {
+        Form::Plane { point, normal } => {
+            EnclosedSupport::Plane { normal: three(if outward { normal } else { -normal })?, through: three(point)? }
+        }
+        Form::Cylinder { point, direction, radius } => EnclosedSupport::Axis {
+            direction: three(direction)?,
+            through: three(point)?,
+            radius_squared: Some(at(radius * radius)?),
+            outward: Some(outward),
+            slope: None,
+        },
+        _ => return None,
+    })
+}
+
 impl Approximate {
     /// How far the body may be from what it stands for, in millimetres.
     fn tolerance(&self) -> f64 {

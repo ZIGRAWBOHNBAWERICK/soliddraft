@@ -222,10 +222,22 @@ it as they read any assembly. Every other configuration keeps its own state in i
   file was saved in, and the change says so.
 - A mate on a suppressed part holds nothing until the part is back. Unsuppressing works
   out the same things again, and is refused when the mates cannot all hold.
-- A sub-assembly placed in a configuration that is not its saved one shows what that
-  configuration held when it was last left: its pattern places and the mates then needing
-  fixing. A mate added or a part file changed since then is not looked at until the
-  configuration is activated in the sub-assembly and saved.
+- A sub-assembly placed in a configuration that is not its saved one shows what activating
+  that configuration in its own file would: the row's choices, with mates, followed patterns
+  and part configurations worked out from the parts at the revisions the sub-assembly pins
+  (`crates/soliddraft-assembly/src/worked_out.rs`). What depends on a part that cannot be read
+  stays as it was, and the rest is worked out all the same. Choosing a configuration whose
+  mates cannot all hold is refused by name; an assembly that already shows it has the parts
+  where they last were.
+- An assembly whose mates tie parts inside such a sub-assembly follows it. When those parts are
+  elsewhere than its mates were solved on, the mates are solved again: when it is opened, which
+  leaves it to be saved, at any depth, at Update and after Undo. Mates that cannot follow are
+  named and nothing moves.
+- Where any of this leaves a doubt (`AssemblyDocument::doubts`), the tree, the notice over the
+  assembly and its drawing, `soliddraft asm info` and `asm tree`, and the notes of an export say
+  so. An interference check compares the parts that are where they belong, and lists a
+  sub-assembly whose parts are all where they last were as left out. Such an answer is kept for
+  the session, never in a file, and Update works it out again.
 - Every other edit changes the active configuration. Deleting a component takes it out of
   every configuration, and Undo brings it back.
 - Names are unique. The active configuration cannot be deleted; with one row left the
@@ -245,9 +257,14 @@ Each component can also show one of its own document's configurations
   mates, measure and drawings, and the proofs mates read are all of that configuration.
   Display copies keep each configuration's mesh under its own name in the copy folder
   (`display@<id>.bin`), so the assembly opens without the part files.
-- A sub-assembly placed in a configuration shows that configuration's placements,
-  suppression, hiding and overrides. Its copy in the file stays the sub-assembly's own
-  truth.
+- A sub-assembly placed in a configuration shows that configuration as its parts make it
+  ([Configurations](#configurations)). Its copy in the file stays the sub-assembly's own
+  truth, and what was worked out is kept beside it, as `worked-1@<id>.json` with its
+  `placements.bin` and `numbers.json`; `worked-1.json` is one that follows such a
+  sub-assembly and is itself placed as it was saved. The copy's folder names the sub-assembly's
+  revision, which pins every part's, so it is never out of date, and the assembly opens without
+  reading a part. It also says that this assembly's own mates were solved on it. It is not
+  written when a part could not be read or those mates cannot hold.
 - The component keeps its placement, its mates are matched to the faces of that
   configuration and solved again, and a mate whose face is not there is named. A name the
   document does not have is refused with the names it has, and nothing changes. One undo
@@ -1222,6 +1239,63 @@ Tools: `assembly_hole_series`, `assembly_cut`, `assembly_suppress_cut`,
 `assembly_delete_cut` and `assembly_write_holes`; the assistant reaches them through
 `assembly_parts`.
 
+## Screws in holes
+
+**Screws** (Component) puts a standard screw in each picked hole. A click takes a hole by its
+wall or its rim, and a second click on it takes it out. A pick brings the holes that go with it:
+those as wide that open on the same face, and those its hole feature, pattern or sketch repeats
+at. **Take the whole pattern** turns that off. The view draws each screw's outline before it is
+placed.
+
+**What is read.** The holes are the feature finder's (`Kernel::recognise`), so one made by a
+feature, by a hole series of the assembly or in an imported part is the same thing, on parts
+that are not exact too. From the picked hole its axis is followed through every part shown,
+both ways, until a part is in the way. The holes on that line say what the screw is:
+
+- **Size and hold.** A thread the part marks is taken first. Then the widths are read: a last
+  hole as wide as a coarse thread is cut in (from its minor diameter to the 6H limit of
+  ISO 965-1), with clearance before it, holds the screw. Otherwise the largest size whose
+  ISO 273 clearance holes have that width goes through, and a nut holds it. A single hole right
+  through that is a tap drill and no clearance hole is taken as tapped. A fine thread is
+  refused, as the standard screws have the coarse one.
+  Where only the width says so and an inch thread is drilled as wide, the panel says that the
+  hole is taken as metric. An inch thread the part marks is refused by its name.
+- **Head side.** The side the hole was picked from, unless only the other one leads to a thread
+  or has room. The head sits on the outermost flat face it bears on all round and has room on:
+  outside a chamfer, or on the floor of a counterbore. A washer does not make a face wide enough.
+  A part whose hole the head would fall through stands round the joint and is no part of it.
+- **Length.** The next ISO 888 length that goes through what the screw passes, with the
+  washers, and then one diameter into the thread, or through the nut and two pitches out of it.
+  The thread is that of the wall that holds the screw: it starts below a counterbore or a
+  countersink. In a blind one the screw is at the most as long as the thread is deep, and the
+  panel says when less than one diameter holds.
+- **Room.** The whole screw is checked where it will stand: head, washers, shank to its tip and
+  nut, as cylinders round its axis (`fasteners/solid.rs`), against the drawn faces of every part
+  shown and against the screws of the same placement. In its thread the shank counts as wide as
+  the drilled hole. Where the first screw has no room the next kind is tried, then a shorter
+  length, then the other side. A smaller size is not taken instead: the lists show which sizes
+  fit. Overlaps under 0.02 mm, and under what a drawn round face is off, are not seen.
+- **Holes off one line.** The screw is centred on the hole its head sits on, or on the thread
+  where that is off it, and goes through the others only where they leave it room. The panel
+  says how far off they are.
+
+Holes that look alike, the faces round them included, and get the same screw are one row with
+one choice of kind, size, hold and length. The rows follow the assembly as it is shown: hide a
+part and the screws are worked out again. A hole a screw of the placement goes through already
+gets none of its own. Washers go under the head and under the nut when asked for. Holes that get
+no screw say why, such as one that has its screw already.
+
+**What is made.** Each different part is made once by its [standard part](modelling.md#standard-parts)
+script, or taken from the assembly when it is there, and saved beside it. The screw is held by a
+Concentric mate to the hole's wall and a Coincident one to the face it sits on, or to its
+washer. Its washers and its nut are Concentric with the screw and Coincident with what they sit
+on. The turn about the axis stays free.
+These are ordinary mates, so the screws follow when a part changes; their length does not.
+Everything is one undo step.
+
+The code is `soliddraft_assembly::fasteners` and `crates/soliddraft-app/src/screws/`. The tool
+is `assembly_screws`; the assistant reaches it through `assembly_parts`.
+
 ## Rebuild
 
 `AssemblyDocument::rebuild` implements the app's explicit Update. It resolves every
@@ -1553,6 +1627,8 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
   references from, so the app hands the loader each inserted file's bytes through its
   revision store (`AssemblyDocument::new_with` with `OpenOptions::revisions`). The first
   save stores every reference relative to the new file.
+- **Screws** (Component) puts standard screws in picked holes; see
+  [Screws in holes](#screws-in-holes).
 - **Standard part** (Component) makes a screw, nut, washer, ball bearing, spur gear, splined
   shaft or hub, belt pulley or timing belt from its sizes, saves it beside the assembly and
   places it; see [modelling.md](modelling.md#standard-parts). An assembly that is not saved

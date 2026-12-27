@@ -476,7 +476,7 @@ fn topology_of(this: &Approximate, opened: &OpenedStep, index: usize) -> KernelR
 
 /// The key of an edge or vertex of a checked model. Nothing saved holds one: an edge is
 /// known by the faces it joins.
-fn entity_key(index: u32) -> String {
+pub(super) fn entity_key(index: u32) -> String {
     format!("entity:{index}")
 }
 

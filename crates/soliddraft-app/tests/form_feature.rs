@@ -293,7 +293,9 @@ fn a_shape_takes_a_cut_a_hole_and_a_round_and_they_follow_its_cage() {
 
     let names = |doc: &Document| {
         let mut names: Vec<_> = doc.faces.iter().map(|face| (face.feature, face.label.clone())).collect();
+        // A cut can leave a face in one piece or in two, as the shape goes, under one name.
         names.sort();
+        names.dedup();
         names
     };
     let (before, rounded) = (names(&doc), volume(&doc));

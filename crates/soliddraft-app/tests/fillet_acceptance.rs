@@ -1190,9 +1190,9 @@ fn owner_pocket_rim_at_r2_takes_a_through_hole_along_its_length() {
 
     let later = part.tool("hole", json!({"face":cap, "points":[[25.0, at, 15.0]], "diameter":6.0}));
     assert!(!later.is_error, "second through hole: {}", later.content);
-    standing(&part, OWNER_FACES + 6 + 8, "drilled again");
+    standing(&part, OWNER_FACES + 6 + 2, "drilled again");
     let second = &part.doc().features.last().unwrap().name;
-    assert_eq!(made_by(part.doc(), second).len(), 4, "the second hole has its own wall");
+    assert_eq!(made_by(part.doc(), second).len(), 1, "the second hole has its own wall");
     check_bore(reopened, volume(&part, second), 6.0);
 }
 

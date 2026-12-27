@@ -1,7 +1,7 @@
 //! Measure commands owned by V2. Measure itself sits with the part's Inspect commands; an
 //! assembly and a drawing have their own button for the same tool.
 
-use crate::commands::{Agents, CommandSpec, Size, Tab, Undo};
+use crate::commands::{Agents, CommandSpec, Rank, Tab, Undo};
 use crate::drawing::DrawingTab;
 use crate::icons::Icon;
 use crate::state::{AppAction, AppState};
@@ -25,7 +25,7 @@ pub fn commands() -> Vec<CommandSpec> {
         CommandSpec::new("track", "Track this", Icon::Measure, "Track one edge length, face area or pair scalar")
             .agents(Agents::Mcp, "Stores a persistent reference with an optional check. With entity_b it tracks a pair scalar, as the measure tool reads it. A standing measurement request follows edits or becomes stale. Tracked values cannot drive geometry.", super::tools::track_params)
             .undo(Undo::Step),
-        open(button("assembly_measure").assembly().on(Tab::AssemblyInspect, "Measure", Size::Large)),
-        open(button("drawing_measure").drawing().on(DrawingTab::Annotate, "Dimension", Size::Small)),
+        open(button("assembly_measure").assembly().on(Tab::AssemblyInspect, "Measure", Rank::Core)),
+        open(button("drawing_measure").drawing().on(DrawingTab::Annotate, "Dimension", Rank::Often)),
     ]
 }

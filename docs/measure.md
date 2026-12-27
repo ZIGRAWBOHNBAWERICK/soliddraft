@@ -2,7 +2,7 @@
 
 ## Measure
 
-Measure is on the Inspect tab of a part and of an assembly, and on the Annotate tab of a drawing. Click one thing for its size, or two for what lies between them. The answer shows beside the click and in the bar above the view.
+Measure is on the Inspect tab of a part and of an assembly, and on the Annotate tab of a drawing. It is also in the right-click menu of a face, an edge, a component, a view and an empty sheet or assembly. Click one thing for its size, or two for what lies between them. The answer shows beside the click and in the bar above the view.
 
 | Clicked | Answer |
 |---|---|

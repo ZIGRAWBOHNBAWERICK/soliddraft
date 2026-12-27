@@ -97,6 +97,17 @@ fn dismiss(app: &mut App) {
     assert!(app.query_all_by_label(MENU).next().is_none());
 }
 
+/// The menu's Measure row opens Measure, whatever was right-clicked.
+fn measure_from_menu(app: &mut App) {
+    choose(app, "Measure");
+    assert!(app.state().state.measure.open, "the row opens Measure");
+}
+
+fn close_measure(app: &mut App) {
+    app.state_mut().state.measure.toggle();
+    app.run_steps(4);
+}
+
 fn world(app: &App, point: Vec3) -> Pos2 {
     let st = &app.state().state;
     st.viewport.camera.project(point, st.viewport.rect).unwrap()
@@ -155,7 +166,10 @@ fn secondary_pick_targets_the_face_edge_feature_body_and_empty_space() {
         assert!(matches!(app.state().state.doc.selection, Some(Selection::Edge(_))));
         assert_eq!(rows(app)[..2], ["Fillet", "Chamfer"]);
         case.frame(app, "edge");
-        dismiss(app);
+        measure_from_menu(app);
+        let length = app.state().state.measure.answer().expect("the edge clicked is measured").text(false);
+        assert!(length.starts_with("Length: "), "{length}");
+        close_measure(app);
 
         let row = tree_row(app, "Solid body");
         right_click(app, row, false);
@@ -674,7 +688,8 @@ fn a_part_in_an_assembly_has_one_menu_and_sketches_on_the_face_clicked() {
         right_click(app, row, false);
         assert_eq!(rows(app), of_part);
         case.frame(app, "tree");
-        dismiss(app);
+        measure_from_menu(app);
+        close_measure(app);
 
         let top = Vec3::new(75.0, 5.0, 20.0);
         right_click_part(app, top);
@@ -748,6 +763,147 @@ fn a_part_in_an_assembly_has_one_menu_and_sketches_on_the_face_clicked() {
         assert_eq!((sketch.plane.origin.z, sketch.plane.normal.z), (20.0, 1.0), "on the face clicked");
         app.run_steps(30);
         case.frame(app, "sketch");
+
+        // That sketch is still open: a second one is refused now, not started when it closes.
+        app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Show));
+        app.run_steps(20);
+        right_click_part(app, top);
+        choose(app, "Start sketch");
+        ribbon::until(app, "the part to be edited", |app| app.state().state.assembly.in_context.is_some());
+        app.run_steps(30);
+        assert!(app.state().state.assembly.sketch_on.is_none(), "no sketch waits");
+    });
+}
+
+/// An assembly with a pattern of its own, and in it, 150 mm along x, a sub-assembly whose
+/// file has a pattern too: a block and its copy 75 mm along x.
+fn patterns_at_two_levels(app: &mut App, case: &ribbon::Case) {
+    render_steps::set_eager(app, true);
+    let block = case.path("block.dwprt");
+    soliddraft_app::file::save(&mut ribbon::plate(), &block).unwrap();
+    let inner = case.path("inner.dwasm");
+    let insert = |app: &mut App, file: std::path::PathBuf, placed: usize| {
+        app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Insert(Some(vec![file]))));
+        ribbon::until(app, "the file to load", |app| {
+            let session = app.state().state.assembly.session.as_ref();
+            session.is_some_and(|s| !s.doc.is_loading() && s.components().len() == placed)
+        });
+    };
+    for (file, direction) in [(&inner, [1.0, 0.0, 0.0]), (&case.path("outer.dwasm"), [0.0, 1.0, 0.0])] {
+        app.state_mut().state.push(AppAction::Assembly(AssemblyAction::New));
+        app.run_steps(4);
+        insert(app, block.clone(), 1);
+        let seed = component(app, 0).0.steps()[0].component;
+        let rule = soliddraft_assembly::PatternRule::Linear { direction, spacing: 75.0, count: 2, second: None };
+        let doc = &mut app.state_mut().state.assembly.session.as_mut().unwrap().doc;
+        doc.put_pattern(None, vec![seed], rule, Vec::new()).unwrap();
+        doc.finish_loading();
+        if file != &inner {
+            insert(app, inner.clone(), 3);
+            let sub = sub_assembly(app);
+            let aside = soliddraft_assembly::Placement::translation(glam::DVec3::new(150.0, 0.0, 0.0));
+            app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Place(sub, aside)));
+            app.run_steps(4);
+        }
+        app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Save(Some(file.clone()))));
+        app.run_steps(4);
+    }
+    app.state_mut().state.push(AppAction::Assembly(AssemblyAction::ZoomFit));
+    app.run_steps(40);
+}
+
+/// The one component that is a sub-assembly.
+fn sub_assembly(app: &App) -> soliddraft_assembly::OccurrencePath {
+    let table = session(app).doc.table();
+    let row = session(app).components().into_iter().find(|r| table.flags(*r).has(soliddraft_assembly::Flags::ASSEMBLY));
+    table.path(row.expect("a sub-assembly"))
+}
+
+fn left_click_part(app: &mut App, world: Vec3) {
+    let view = &session(app).viewport;
+    let at = view.camera.project(world, view.rect).unwrap();
+    app.hover_at(at);
+    app.run_steps(12);
+    ribbon::click_at(app, at);
+    app.run_steps(8);
+}
+
+/// Left and right clicks agree on what is chosen, and every row acts on all of it or is left
+/// out.
+#[test]
+fn the_assembly_menu_acts_on_what_is_chosen() {
+    let case = ribbon::case("context-chosen");
+    let mut app = ribbon::app(ribbon::blank());
+    case.run(&mut app, |app| {
+        patterns_at_two_levels(app, &case);
+        let sub = sub_assembly(app);
+        let label = |app: &App, path: &soliddraft_assembly::OccurrencePath| {
+            let doc = &session(app).doc;
+            doc.label(doc.table().find(path).unwrap())
+        };
+        let sub_name = label(app, &sub);
+        let has = |app: &App, row: &str| rows(app).iter().any(|r| r == row);
+
+        // The copy inside the sub-assembly is of that file's pattern, not of this assembly's.
+        let nested = Vec3::new(225.0, 5.0, 20.0);
+        app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Select(None)));
+        app.run_steps(4);
+        right_click_part(app, nested);
+        let copy = session(app).selected.clone().unwrap();
+        assert!(copy.steps().len() == 2 && copy.steps()[1].member.is_some(), "{copy}");
+        assert!(!has(app, "Edit pattern"), "{:?}", rows(app));
+        assert!(has(app, &format!("Select {sub_name}")), "{:?}", rows(app));
+        dismiss(app);
+        right_click_part(app, Vec3::new(5.0, 80.0, 20.0));
+        assert!(has(app, "Edit pattern"), "the assembly's own copy has its pattern: {:?}", rows(app));
+        dismiss(app);
+
+        // A click selects the sub-assembly, and a right-click on it keeps it.
+        left_click_part(app, nested);
+        assert_eq!(session(app).selected.as_ref(), Some(&sub));
+        right_click_part(app, nested);
+        assert_eq!(session(app).selected.as_ref(), Some(&sub), "a right-click lets go of the sub-assembly");
+        let part = label(app, &copy);
+        assert_eq!(rows(app)[..3], ["Start sketch".to_owned(), format!("Edit {part}"), format!("Open {part}")]);
+        assert!(["Make flexible", "Fix", "Replace…", "Delete"].iter().all(|row| has(app, row)), "{:?}", rows(app));
+        case.frame(app, "sub-assembly");
+        choose(app, "Hide");
+        assert_eq!(session(app).doc.hidden(), std::slice::from_ref(&sub), "all of it is hidden");
+        app.state_mut().state.push(AppAction::Assembly(AssemblyAction::ShowAll));
+        app.run_steps(4);
+
+        // Two chosen: only what takes both, and it takes both.
+        let first = component(app, 0).0;
+        for path in [None, Some(first.clone())] {
+            app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Select(path)));
+        }
+        app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Choose(sub.clone())));
+        app.run_steps(4);
+        right_click_part(app, nested);
+        let both = ["Mate", "Fix", "Hide", "Isolate", "Colour", "More part actions", "Delete"];
+        assert_eq!(rows(app), both);
+        case.frame(app, "two-chosen");
+        open_beside(app, "Colour");
+        choose(app, "Apply colour");
+        let painted: Vec<_> = session(app).doc.assembly().appearances.iter().map(|a| a.path.clone()).collect();
+        assert_eq!(painted, [first, sub.clone()]);
+
+        // Fixed, it holds its parts: the row that cannot run names what to float.
+        let doc = &mut app.state_mut().state.assembly.session.as_mut().unwrap().doc;
+        doc.set_fixed(&[sub.steps()[0].component], true).unwrap();
+        app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Select(Some(copy))));
+        app.run_steps(4);
+        let why = soliddraft_app::commands::get("assembly_move").unwrap().hint_now(&app.state().state);
+        assert!(why.as_ref().is_some_and(|why| why.contains(&sub_name)), "{why:?}");
+
+        // Suppressed, there is nothing of it to show alone or hide.
+        let doc = &mut app.state_mut().state.assembly.session.as_mut().unwrap().doc;
+        doc.set_suppressed(std::slice::from_ref(&sub), true).unwrap();
+        app.run_steps(12);
+        let row = tree_row(app, &sub_name);
+        right_click(app, row, false);
+        assert!(!has(app, "Isolate") && !has(app, "Hide") && has(app, "Delete"), "{:?}", rows(app));
+        dismiss(app);
     });
 }
 
@@ -775,7 +931,7 @@ fn the_sheet_has_the_menus_of_its_tree() {
         right_click(app, view, false);
         let selection = app.state().state.drawing.session.as_ref().unwrap().selection;
         assert!(matches!(selection, Some(DrawingSel::View(_))), "{selection:?}");
-        assert_eq!(rows(app)[0], "Projected view");
+        assert_eq!(rows(app)[..5], ["Projected view", "Section view", "Detail view", "Smart Dimension", "Measure"]);
         assert_eq!(rows(app).last().unwrap(), "Delete");
         case.frame(app, "view");
         choose(app, "Projected view");
@@ -784,9 +940,9 @@ fn the_sheet_has_the_menus_of_its_tree() {
         assert!(app.query_all_by_label(MENU).next().is_none(), "the first right-click puts the tool down");
         assert_eq!(app.state().state.drawing.session.as_ref().unwrap().tool, DrawingTool::Select);
         right_click(app, paper, false);
-        assert_eq!(rows(app)[..2], ["Smart Dimension", "Note"]);
+        assert_eq!(rows(app)[..3], ["Smart Dimension", "Measure", "Note"]);
         case.frame(app, "paper");
-        dismiss(app);
+        measure_from_menu(app);
     });
 }
 
@@ -817,8 +973,24 @@ fn a_value_over_the_view_can_be_typed_over() {
         assert_eq!(app.state().state.doc.selection, Some(Selection::Feature(id)), "and the feature selected");
         write(app, "=20+5", Key::Enter);
         assert_eq!(depth(app), Some(25.0));
+        write(app, "35", Key::Enter);
+        assert_eq!(depth(app), Some(35.0), "the number typed replaces the whole formula");
         app.key_press_modifiers(Modifiers::COMMAND, Key::Z);
         app.run_steps(10);
-        assert_eq!(depth(app), Some(35.0), "each value is one undo step");
+        assert_eq!(depth(app), Some(25.0), "each value is one undo step");
+
+        // A click elsewhere takes the field away with the selection, not what was typed.
+        let field = app.get_by_role_and_label(egui::accesskit::Role::TextInput, "Depth").rect().center();
+        ribbon::click_at(app, field);
+        app.event(egui::Event::Text("12".to_owned()));
+        app.run_steps(3);
+        let away = app.state().state.viewport.rect.left_bottom() + vec2(60.0, -90.0);
+        app.hover_at(away);
+        app.run_steps(6);
+        ribbon::click_at(app, away);
+        app.run_steps(12);
+        assert_eq!(app.state().state.doc.selection, None);
+        assert_eq!(depth(app), Some(12.0), "leaving the field applies it");
+        assert!(!app.state().state.values.has_keyboard(), "no field that is gone holds the keyboard");
     });
 }

@@ -12,8 +12,8 @@ mod aimed;
 pub(crate) mod tools;
 
 pub(crate) use aimed::{
-    aimed, aimed_at, aimed_kind, aims_at_mesh, all_hidden, clicked_face, colour_panel, configuration_panel,
-    configurations, flat_face, moves,
+    aimed_alone, aimed_at, aimed_part, all_hidden, any_drawn, clicked_face, colour_panel, configuration_panel,
+    configurations, fits, flat_face, held, part_inside,
 };
 
 use crate::app::Tab;
@@ -29,9 +29,9 @@ use egui::{Align2, Rect, Sense, Stroke, pos2, vec2};
 use egui_dock::DockState;
 use glam::{DMat4, DQuat, DVec3, EulerRot};
 use soliddraft_assembly::{
-    AssemblyDocument, CameraKey, DefinitionIndex, Flags, Freshness, KernelSource, LoadState, MateId, MeshBounds,
-    Moment, MotionKey, OccurrenceIndex, OccurrencePath, OpenOptions, Opening, Placement, RebuildReport, Scene,
-    SharedMesh, SolverState,
+    AssemblyDocument, CameraKey, DefinitionIndex, Flags, Freshness, KernelSource, Light, LitFace, LoadState, MateId,
+    MeshBounds, Moment, MotionKey, OccurrenceIndex, OccurrencePath, OpenOptions, Opening, Placement, RebuildReport,
+    Scene, SharedMesh, SolverState,
 };
 use soliddraft_document::kind::ASSEMBLY_EXTENSION;
 use soliddraft_document::{DocKind, DocRef};
@@ -83,7 +83,7 @@ pub enum AssemblyAction {
     Redo,
     ZoomFit,
     /// Edits the appearance of a component.
-    SetColour(OccurrencePath, Option<soliddraft_materials::Appearance>),
+    SetColour(Vec<OccurrencePath>, Option<soliddraft_materials::Appearance>),
     /// Hides or shows a component.
     SetHidden(OccurrencePath, bool),
     /// Hides or shows the chosen components.
@@ -241,6 +241,12 @@ pub struct AssemblySession {
     outbox: Outbox,
     /// The camera frames the parts once the first meshes arrive.
     fit_pending: bool,
+    /// The faces lit for what a tool holds and what the pointer is on.
+    lights: Vec<LitFace>,
+    /// What the pointer is on, for a tool that takes faces.
+    pointed: Option<String>,
+    /// The faces two parts touch by, while one is dragged.
+    contacts: Vec<LitFace>,
     /// A Mate Controller animation under way.
     pub animation: Option<ControllerAnimation>,
 }
@@ -349,6 +355,9 @@ impl AssemblySession {
             shown: (None, None),
             outbox: Outbox::default(),
             fit_pending,
+            lights: Vec::new(),
+            pointed: None,
+            contacts: Vec::new(),
             animation: None,
         }
     }
@@ -439,7 +448,7 @@ impl AssemblySession {
         if self.doc.dragging() && self.draft.as_ref().is_some_and(|d| Some(&d.path) != self.selected.as_ref()) {
             self.doc.cancel_drag();
         }
-        let contact_faces: Vec<_> = self
+        self.contacts = self
             .doc
             .drag_report()
             .filter(|r| r.stopped)
@@ -450,12 +459,12 @@ impl AssemblySession {
                 let def = self.doc.store().get(self.doc.table().definition(row));
                 let mesh = def.mesh.as_ref()?;
                 let face = mesh.faces.iter().position(|face| !f.reference.is_empty() && face.name == f.reference)?;
-                Some((row, face as u32))
+                Some((row, face as u32, Light::Contact))
             })
             .collect();
         let mut scene = self.scene.lock().expect("the scene lock");
         scene.update(&mut self.doc);
-        scene.set_contact_faces(self.doc.table(), &contact_faces);
+        scene.set_lit([&self.lights[..], &self.contacts].concat());
         let selected = self.selected_row();
         let path = selected.map(|r| self.doc.table().path(r));
         if self.shown.0 != path {
@@ -832,6 +841,7 @@ pub fn frame(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
         s.doc.set_motion_host(std::sync::Arc::new(crate::kernel_worker::MotionWorkers::new(ctx.clone(), kernel)));
     }
     crate::timeline::frame(state, ctx);
+    crate::mates::follow(state);
     if let Some(s) = state.assembly.session.as_mut() {
         s.update();
         if s.doc.is_loading() || s.doc.drag_pending() || s.doc.clashes_pending() {
@@ -943,6 +953,8 @@ pub fn shown(state: &AppState) -> serde_json::Value {
             "a": state.assembly.mate.a.as_ref().map(picked_face),
             "b": state.assembly.mate.b.as_ref().map(picked_face),
             "error": state.assembly.mate.error,
+            "type": state.assembly.mate.family.label(),
+            "shown": s.doc.previewed(),
         },
         "held": held,
         "choosing": choosing,
@@ -1057,9 +1069,9 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
             Ok(()) => show_tab(dock),
             Err(e) => state.note(e, NoteKind::Info),
         },
-        AssemblyAction::SetColour(path, appearance) => {
+        AssemblyAction::SetColour(paths, appearance) => {
             if let Some(s) = state.assembly.session.as_mut()
-                && let Err(error) = s.doc.set_colour(&[path], appearance)
+                && let Err(error) = s.doc.set_colour(&paths, appearance)
             {
                 state.note(error.to_string(), crate::state::NoteKind::Error);
             }
@@ -1621,12 +1633,12 @@ fn apply_save_as(state: &mut AppState) {
 
 /// A face picked for a mate, as the view's state reports it: its part by component id, or by
 /// path inside a subassembly.
-fn picked_face(p: &crate::mates::PickedFace) -> serde_json::Value {
+fn picked_face(p: &crate::mates::MatePick) -> serde_json::Value {
     let part = match p.path.steps() {
         [step] if step.member.is_none() => serde_json::json!(step.component),
         _ => serde_json::json!(p.path),
     };
-    serde_json::json!({ "component": part, "face": p.face.label })
+    serde_json::json!({ "component": part, "face": p.label })
 }
 
 /// How many ways the parts can still move.
@@ -1645,6 +1657,7 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
     let ctx = ui.ctx().clone();
     let frame = s.frame(&ctx, state.graphics_device.display_budget);
     let hover_label = s.shown.1.as_ref().and_then(|p| s.doc.table().find(p)).map(|r| s.doc.label(r));
+    let hover_label = s.pointed.take().or(hover_label);
     let empty = s.components().is_empty();
     let picking =
         state.assembly.cuts.open.is_some() || state.assembly.part_ops.open == Some(crate::part_ops::Operation::Mirror);
@@ -1659,16 +1672,35 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
     };
     // While Measure is open it lights the face or edge under the pointer and takes the click.
     let measuring = state.measure.open;
-    let hovered = picked(s, events.hover_texel).filter(|_| !measuring);
     let mate_open = state.assembly.mate.open;
     let mirroring = state.assembly.part_ops.open == Some(crate::part_ops::Operation::Mirror);
     let cutting = state.assembly.cuts.open.is_some();
+    let rect = s.viewport.rect;
+    // A tool lights what it would take on a click; without one, that is the whole part.
+    let on = |s: &AssemblySession, texel: Option<[u32; 2]>, at: Option<egui::Pos2>| {
+        let seen = texel.and_then(|t| s.scene.lock().expect("the scene lock").decode(t));
+        match at {
+            Some(at) if mate_open => crate::mates::pick::under(s, seen, at, rect),
+            _ => {
+                let face = seen.and_then(|p| Some((p.occurrence, p.face?)));
+                face.map(|(row, face)| crate::mates::pick::Under::Face { row, face }).into_iter().collect()
+            }
+        }
+    };
+    let taking = !measuring && (mate_open || mirroring || cutting);
+    let pointer = s.viewport.pointer.filter(|_| taking);
+    let front = if pointer.is_some() { on(s, events.hover_texel, pointer).first().copied() } else { None };
+    let held = || state.assembly.mate.picks().filter(|_| mate_open);
+    s.lights = crate::mates::pick::lights(s, held(), front);
+    s.scene.lock().expect("the scene lock").set_lit([&s.lights[..], &s.contacts].concat());
+    crate::mates::pick::paint(ui.painter(), s, rect, held(), front);
+    s.pointed = front.map(|front| crate::mates::pick::words(s, front));
+    let hovered = picked(s, events.hover_texel).filter(|_| !taking && !measuring);
     let hovered_path = hovered.map(|r| s.doc.table().path(r));
     if hovered_path != s.shown.1 {
         s.scene.lock().expect("the scene lock").set_hover(s.doc.table(), hovered);
         s.shown.1 = hovered_path;
     }
-    let rect = s.viewport.rect;
     let mut actions = Vec::new();
     if let Some(texel) = events.clicked_texel.filter(|_| !measuring) {
         let row = picked(s, texel);
@@ -1695,11 +1727,14 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
                 ray(dir),
             ))));
         }
-        if let Some(selection) = s.picked.clone().filter(|_| mate_open)
-            && let Some(name) = selection.face
-        {
-            actions
-                .push(AppAction::Assembly(AssemblyAction::Mate(crate::mates::MateAction::Pick(selection.path, name))));
+        if mate_open {
+            let found = on(s, texel, ctx.input(|i| i.pointer.interact_pos()));
+            let hit = !found.is_empty();
+            let offered: Vec<_> =
+                found.into_iter().filter_map(|u| crate::mates::pick::named(s, &state.doc, u)).collect();
+            if hit {
+                actions.push(AppAction::Assembly(AssemblyAction::Mate(crate::mates::MateAction::Take(offered))));
+            }
         }
         // A click selects the root's component the part belongs to, as SolidWorks does.
         let top = row.map(|mut r| {
@@ -1708,16 +1743,15 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
             }
             s.doc.table().path(r)
         });
-        // While the mirror panel is open a click picks its plane, not what it mirrors; while
-        // a cut's is, where the cut starts.
-        if !mirroring && !cutting {
+        // A tool that takes faces takes the click: it chooses no part.
+        if !taking {
             actions.push(AppAction::Assembly(AssemblyAction::Select(top)));
         }
     }
     if events.context_position.is_some() {
         let met = events.context_texel.and_then(|t| s.scene.lock().expect("the scene lock").decode(t));
         let met = met.map(|met| s.doc.selection(&met));
-        s.aim(met);
+        s.aim_in_view(met);
         state.assembly.timeline.selected = None;
     }
     let target = match s.selected {
@@ -1944,7 +1978,7 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
         assembly_appearances(ui, s, &mut actions);
     });
     let at = right_clicked.and_then(|(path, at)| {
-        s.aim(path.map(|path| soliddraft_assembly::Selection { path, face: None }));
+        s.aim_at_row(path);
         at
     });
     let target = match s.selected {
@@ -2117,7 +2151,7 @@ fn assembly_appearances(ui: &mut egui::Ui, session: &AssemblySession, actions: &
                     ui.colored_label(egui::Color32::from_rgb(c.r, c.g, c.b), "●");
                     ui.label(format!("{} · Component · {name} · {scope}", appearance.name));
                     if in_state.map(|state| &state.id) == display && ui.small_button("Remove colour").clicked() {
-                        actions.push(AppAction::Assembly(AssemblyAction::SetColour(path.clone(), None)));
+                        actions.push(AppAction::Assembly(AssemblyAction::SetColour(vec![path.clone()], None)));
                     }
                 })
             });
@@ -2125,7 +2159,6 @@ fn assembly_appearances(ui: &mut egui::Ui, session: &AssemblySession, actions: &
     });
 }
 
-/// Deletes the assembly's own components at `paths` as one undo step.
 /// The components chosen in the tree, or the one selected.
 pub(crate) fn picked(state: &AppState) -> Vec<OccurrencePath> {
     let Some(s) = state.assembly.session.as_ref() else { return Vec::new() };
@@ -2168,6 +2201,7 @@ pub(crate) fn set_fixed(state: &mut AppState, paths: &[OccurrencePath], fixed: b
     Ok(())
 }
 
+/// Deletes the assembly's own components at `paths` as one undo step.
 pub(crate) fn delete_components(state: &mut AppState, paths: &[OccurrencePath]) -> Result<(), String> {
     let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
     let ids = paths

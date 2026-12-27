@@ -7,7 +7,80 @@
 
 use crate::document::{DisplayMesh, Document, PickEntry, Selection};
 use crate::viewport::render::Picked;
+use egui::Pos2;
 use glam::Vec3;
+use soliddraft_kernel_api::EdgeId;
+
+/// How near the pointer must come to a drawn edge or corner to take it before the face beside
+/// it, in points.
+pub(crate) const EDGE_REACH: f32 = 7.0;
+
+/// How finely, in millimetres, an edge is sampled to tell which one a drawn edge shows.
+const EDGE_CHORD: f64 = 0.01;
+
+/// The drawn edges within [`EDGE_REACH`] of `pos` on screen, the nearest first: how far off
+/// each is, its index and its point nearest `pos`. `project` puts a point of an edge on screen.
+pub(crate) fn edges_near(
+    edges: &[Vec<[f32; 3]>],
+    project: impl Fn(Vec3) -> Option<Pos2>,
+    pos: Pos2,
+) -> Vec<(f32, usize, Vec3)> {
+    let mut near: Vec<(f32, usize, Vec3)> = Vec::new();
+    for (i, line) in edges.iter().enumerate() {
+        let mut best: Option<(f32, Vec3)> = None;
+        for pair in line.windows(2) {
+            let (a, b) = (Vec3::from_array(pair[0]), Vec3::from_array(pair[1]));
+            let (Some(p), Some(q)) = (project(a), project(b)) else { continue };
+            let along = q - p;
+            let t = if along.length_sq() > 0.0 { (pos - p).dot(along) / along.length_sq() } else { 0.0 };
+            let t = t.clamp(0.0, 1.0);
+            let off = pos.distance(p + along * t);
+            if off <= EDGE_REACH && best.is_none_or(|(nearest, _)| off < nearest) {
+                best = Some((off, a.lerp(b, t)));
+            }
+        }
+        near.extend(best.map(|(off, at)| (off, i, at)));
+    }
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    near
+}
+
+/// The exact edge of `part` that `at`, a point of a drawn edge in the part's frame, was drawn
+/// for: the one that passes nearest it.
+pub(crate) fn edge_through(part: &soliddraft_model::Document, at: soliddraft_kernel_api::Vec3) -> Option<EdgeId> {
+    let mut best: Option<(f64, EdgeId)> = None;
+    for (_, body) in part.live_bodies() {
+        let Ok(topology) = part.kernel().topology(body) else { continue };
+        for edge in &topology.edges {
+            // The box is never farther than the edge, so a farther box rules the edge out.
+            let b = &edge.bbox;
+            let out = |v: f64, lo: f64, hi: f64| (lo - v).max(v - hi).max(0.0);
+            let gap = soliddraft_kernel_api::Vec3::new(
+                out(at.x, b.min.x, b.max.x),
+                out(at.y, b.min.y, b.max.y),
+                out(at.z, b.min.z, b.max.z),
+            );
+            if best.is_some_and(|(d, _)| gap.length() >= d) {
+                continue;
+            }
+            let Ok(curve) = part.kernel().edge_curve(body, edge.id) else { continue };
+            let points = curve.sample(EDGE_CHORD);
+            let d = points.windows(2).map(|w| to_segment(at, w[0], w[1])).fold(f64::INFINITY, f64::min);
+            if best.is_none_or(|(near, _)| d < near) {
+                best = Some((d, edge.id));
+            }
+        }
+    }
+    best.map(|(_, edge)| edge)
+}
+
+/// The distance from `p` to the segment from `a` to `b`.
+fn to_segment(p: soliddraft_kernel_api::Vec3, a: soliddraft_kernel_api::Vec3, b: soliddraft_kernel_api::Vec3) -> f64 {
+    let along = b - a;
+    let length = along.dot(along);
+    let t = if length > 0.0 { ((p - a).dot(along) / length).clamp(0.0, 1.0) } else { 0.0 };
+    p.distance(a + along * t)
+}
 
 /// Resolve an id-buffer pick for either primary or secondary selection.
 pub fn selection(doc: &Document, picked: Picked) -> Option<Selection> {

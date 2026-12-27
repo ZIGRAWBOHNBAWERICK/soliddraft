@@ -34,9 +34,13 @@ are in `crates/soliddraft-app/src/mates/`.
 | Path | A point (a vertex or a sphere's centre) on the outline of a planar face: two translations, the point sliding along the outline's lines, arcs and splines, or three when it holds a position along the path; its part turns freely about it unless the path steers its pitch, yaw and roll |
 | Cam | A follower touching a cam's profile, the outline of the cam's flat end face swept along its normal: one translation for a ball or a vertex, and for a roller also the two turns that keep its axis parallel to the cam's |
 
-Coincident and Distance also take a plane with an axis or a point: the axis lies parallel to
-the plane, or the point sits on it or a distance in front of it. Coincident also takes two
-axes, which is the same as a Concentric between them, an axis and a point, and two points.
+Coincident and Distance also take a plane with a line, a point or a round edge. The line lies in
+the plane, the point sits on it, and a round edge lies in it all round; or each is a distance in
+front of it. On a cylinder, Coincident puts a corner, a straight edge or a round edge of the same
+size on the wall, and on a ball a corner. Between two axes it is the same as a Concentric.
+A cylinder, cone or ball meets a plane as a Tangent; a cone touches it along one line of its wall.
+A Distance from a cylinder or ball is measured to its centre. These are the pairs SolidWorks lists
+under "Standard Mates by Entity" and the default its cylindrical distances have.
 Parallel and Perpendicular also take two axes.
 
 A mate's planes are faces or reference planes. A reference plane is one of the part's Top,
@@ -101,7 +105,7 @@ for a curved face.
 
 For nonparallel Width, Centered aligns the selected pairs' bisector planes and puts them on
 one plane. The other modes return `unsupported_reference` with the message
-"Width between nonparallel faces supports Centered for now". Free, angular Dimension and
+"the faces of this groove or tab are not parallel, so the tab can only be centred". Free, angular Dimension and
 Percent for nonparallel selections are follow-up work. Parallel Width keeps Free, Centered,
 Dimension and Percent unchanged for its existing rational local supports. Width selected
 from enclosed native supports currently accepts Centered only, including parallel pairs.
@@ -494,6 +498,11 @@ These are kinematic relations. They do not model teeth, thread contact, collisio
 - **Hinge** reads `axes` as a Concentric between two axes and `planes` as a Coincident, the
   first of each on one part and the second on the other. `alignment` relates the axes and
   `plane_alignment` the planes. Angle limits are not supported.
+- **`picked`** on a Coincident, Distance or Limit Distance says its ends are the round edge or
+  wall itself. It is written where that differs from the centre line. Without it, as in every
+  assembly saved before it was added, a round edge or wall is read as its centre line, or a ball
+  as its centre, and the mate keeps the answer it had. A flat face is stored first with it, a
+  round edge is read as the plane of its circle, and `alignment` relates the two normals.
 - **Coincident and Distance with an axis or a point** put the point, or the axis through its
   point, at the signed distance along the plane's outward normal, whichever end the plane is;
   an axis also lies parallel to the plane. Their `alignment` is kept but reads nothing. A
@@ -766,29 +775,68 @@ the redo stack. Refusals are JSON: `refused` holds the code, with `message`, `ma
 | `already_driven` | A second driver, without `replace` |
 | `unit_mismatch`, `value_cycle`, `invalid_value` | The expression cannot be used, a percentage is outside 0 to 100, a coupler's ratio is not positive, or a limit's least distance passes its greatest |
 | `too_large` | Turns that take too long to decide |
+| `both_fixed` | Every part the mate is between is fixed, so none can move |
 | `invalid` | A request that names nothing usable, such as a distance edit of a mate without one, or Lock rotation on a polygon's Profile Center |
 
 ## The Mate panel
 
-The panel offers every family above except Origin, which has its own button for the selected
-component. Coincident, Distance, Parallel, Perpendicular, Concentric, Linear Coupler, Limit
-Distance and Profile Center take two picked faces, and Tangent takes the plane, then the
-cylinder or sphere. Slot takes a wall or round end of the slot, then the pin. Universal Joint
-takes the input shaft, then the output shaft. Path takes the flat face whose outline is the
-path, then a ball; a vertex is named through the MCP tool. Cam takes the cam's flat end
-face, then the roller or ball. Symmetric takes
-three: the face, its mirror image, then the symmetry plane. Angle and Limit Angle also take
-three: two directions followed by the positive reference direction. Width takes four: the groove's two,
-then the tab's. Hinge takes four too: the two axes' faces, then the two planes. Lock takes one
-face on each component. Alignment shows for the families that have one; Hinge also shows its
-planes' alignment, and Concentric, Profile Center and Slot a Lock rotation box. Width and Slot
-choose where the tab or pin sits, Limit Distance takes its least and greatest distances, and
-Linear Coupler its ratio and Reverse. The panel picks faces; edges, vertices and a coupler's
-reference components are named through the MCP tools.
+Two picks choose the mate. `mates/fit.rs` holds one function, `takes`, from a family and what its
+ends are (a plane, a centre line or a point, and whether it belongs to a curved face) to whether
+the family takes them. The solver refuses by it, and `mates_for` ranks by it what the panel
+offers, so nothing is listed that would be refused for its kind:
+
+| Picks, in either order | Chosen | Also offered |
+|---|---|---|
+| Two flat faces or planes | Coincident | Distance, Parallel, Perpendicular, Limit Distance |
+| A round face, cone, ball or round edge with one of them, a straight edge or a corner | Concentric | Coincident for an edge or corner on a wall and a corner on a ball, Tangent between curved faces, and Distance, Parallel or Perpendicular where they apply |
+| A flat face and a round face or ball | Tangent | Distance, Limit Distance |
+| A flat face and a cone | Tangent | |
+| A flat face and an edge or corner | Coincident | Distance, Limit Distance |
+| Straight edges and corners | Coincident | Distance, and Parallel and Perpendicular between edges |
+
+Lock is offered for every pair. "More types" lists the families that take other picks or joints. A
+pick is a face, or a round or straight edge or a corner within a few points of the pointer; a part's
+Front, Top and Right planes are in the details. What the pointer is on lights, not its part. Another
+face of a part that is picked takes the first one's place, and a pick clicked again is let go.
+
+The mate is worked out as soon as its picks are made. `AssemblyDocument::preview` runs the command
+that OK stands for on a copy of the truth and draws the parts where it puts them.
+`accept_preview` publishes that copy as one undo step. Every other edit, Cancel and Escape put
+the accepted placements back exactly. A pair that cannot be solved says why at once and draws
+nothing. The alignment starts as the one that turns the part least, and as faces meeting where
+neither turns it less; Symmetric compares with the mirror image, and a Tangent to a reference plane
+keeps the part on its side. Flip is there where the mate reads which way both picks point, so not
+for a corner, nor for a line in a plane. A Distance starts at what it is now, unless one was typed.
+OK and Clear put the settings back, so none reaches the next mate.
+
+Until OK the assembly is as it was. `AssemblyDocument::placed_local`, `placed_world`,
+`placed_bounds` and `accepted_worlds` give the accepted placements whatever the view shows: a mate
+before OK, a drag, a simulator's pose or the exploded view. Everything that writes or checks the
+assembly reads them, and a check asked for during a drag is about the drag. The occurrence table has
+what is shown. `model_summary` lists the occurrences as shown, exploded or dragged, but never with a
+mate that is not accepted.
+
+A mate can put a part inside another one. `mates/reach.rs` compares each part that an edit of the
+mates moves with how it lay before, for a new mate, another value, a flip and the Mate Controller.
+When it comes to lie deeper in another part than its display mesh
+can be out by, or no straight line runs from it to the outside, it slides along what the mates leave
+free by the least that clears the other parts' boxes. Where they leave it no way out it stays. The
+window says what moved and what is left inside. A tool or a script gets just the placement its
+command asks for, so the same commands always give the same assembly; its answer says in `note` what
+that buried.
+
+Universal Joint takes the input shaft, then the output shaft. Slot takes a wall or round end of the
+slot, then the pin. Path takes the flat face whose outline is the path, then a ball or a corner,
+then what follows it. Cam takes the cam's flat end face, then the roller, ball or corner. Symmetric
+takes the face, its mirror image, then the symmetry plane. Angle and Limit Angle take two
+directions, then the positive reference direction. Width takes the groove's two faces, then the
+tab's. Hinge takes the two axes' faces, then the two planes. Origin has its own button in the
+details. Hinge also shows its planes' alignment, and Concentric, Profile Center and Slot a Lock
+rotation box. A coupler's reference components are named through the MCP tools.
 
 The Conflicts list shows the last refusal that named mates or freedoms, from a mate command or
 from Update. It says what kind of refusal it was, lists each named mate with its family, and
-offers Delete for it and Flip when it has an alignment. A refusal that left freedom lists the
+offers Delete for it and Flip when that gives another answer. A refusal that left freedom lists the
 free motions. The list reads only what the refusal already carries; it solves nothing of its
 own. A success clears it.
 

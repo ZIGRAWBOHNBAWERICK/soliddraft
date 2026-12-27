@@ -222,7 +222,8 @@ form opens the sketch again with the same tool, view and half-drawn shape, also 
 form was opened in its place. Undo with any form open closes the form and takes back nothing
 else, so it never takes a curve out of a sketch that is closed. With nothing
 drawn, or with a sketch another feature already uses, the tile is grey and says why. Onshape
-takes an open sketch the same way.
+takes an open sketch the same way. A feature that works on the body, such as Fillet or Hole,
+is not offered in a sketch, and asks to close the sketch first when it is typed.
 
 Sketch geometry uses its own semantic tokens, independent of the amber interface:
 `UNDER_DEFINED` is blue `#1d4fe0`, `FULLY_DEFINED` is black `#0b0d11`, and conflicts

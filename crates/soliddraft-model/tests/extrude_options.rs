@@ -783,15 +783,10 @@ fn spline_and_dome_faces_start_extrusions() {
     assert_eq!(back.part_json(), d.part_json(), "the truth round-trips");
     assert_eq!(back.geometry_hash(), d.geometry_hash());
     all_ok(&back);
-    // Joined to the roof, the union along the spline face is refused, and says it failed
-    // along the start face.
-    let merged = add(&mut d, extrude(s, ExtrudeOp::Boss, blind(4.0), false, from));
-    match d.status(merged) {
-        Some(FeatureStatus::Failed(message)) => {
-            assert!(message.contains("intersect.") && message.ends_with(soliddraft_model::AT_START_FACE), "{message}")
-        }
-        other => panic!("refused with the reason: {other:?}"),
-    }
+    // Joined to the roof, the boss unites with it along the spline face.
+    add(&mut d, extrude(s, ExtrudeOp::Boss, blind(4.0), false, from));
+    all_ok(&d);
+    close(in_body(&d, 0), before + 64.0, "the roof with a 4 x 4 boss 4 mm out of it");
     // A boss starts on a dome and on a cone alike, 6 by 6 and 5 mm out of each.
     let dome = |s: &mut Sketch| {
         s.add(EntityKind::Line { a: P2::new(0.0, 20.0), b: P2::new(0.0, 0.0) }, false);

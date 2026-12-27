@@ -2244,10 +2244,17 @@ pub trait Kernel: Send + Sync {
         Ok(self.topology(body)?.face_groups())
     }
 
-    /// How far each separate piece of an exact body reaches along `direction`: the least and
-    /// greatest `direction . p` over its points, read from its surfaces and edge curves.
-    fn piece_spans(&self, _body: BodyId, _direction: Vec3) -> KernelResult<Vec<(f64, f64)>> {
+    /// For each separate piece of an exact body, its points that lie least and furthest along
+    /// `direction`, read from its surfaces and edge curves.
+    fn piece_ends(&self, _body: BodyId, _direction: Vec3) -> KernelResult<Vec<[Vec3; 2]>> {
         Err(KernelError::not_offered("Measuring how far a piece reaches"))
+    }
+
+    /// For each separate piece of the exact body `inner`, which piece of `body` it lies in, in
+    /// the order of [`piece_ends`](Self::piece_ends). `None` for one no point of which was
+    /// found inside a piece.
+    fn pieces_holding(&self, _body: BodyId, _inner: BodyId) -> KernelResult<Vec<Option<usize>>> {
+        Err(KernelError::not_offered("Finding which piece holds another"))
     }
 
     /// [`topology`](Self::topology) with the backend's proven centroids, boxes, edge

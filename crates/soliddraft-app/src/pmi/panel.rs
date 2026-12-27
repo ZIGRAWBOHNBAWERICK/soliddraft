@@ -1120,7 +1120,7 @@ fn read_again(state: &mut AppState, rows: &[PmiRow]) {
 /// The part's rows, listed again only when the part or its information changed.
 pub(crate) fn rows(state: &mut AppState) -> Vec<PmiRow> {
     state.pmi.use_part(state.doc.instance());
-    let geometry = state.doc.model().geometry_hash();
+    let geometry = state.doc.geometry_digest();
     let pmi = state.doc.model().pmi();
     let pending = state.doc.proof_pending();
     let same = state.pmi.listed.as_ref().is_some_and(|listed| listed.geometry == geometry && &listed.pmi == pmi);
@@ -1990,7 +1990,7 @@ fn selected_face(state: &mut AppState) -> Option<(FaceId, FaceTolerance)> {
         state.pmi.face_status = None;
         return None;
     };
-    let geometry = state.doc.model().geometry_hash();
+    let geometry = state.doc.geometry_digest();
     let pmi = state.doc.model().pmi();
     let pending = state.doc.proof_pending();
     let current = state

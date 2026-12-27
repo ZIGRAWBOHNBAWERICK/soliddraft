@@ -55,7 +55,7 @@ pub fn measure(doc: &Document, selection: Selection) -> Result<Value, String> {
     Ok(json!({"entity": source.label(), "kind": match selection { Selection::Edge(_) => "edge", _ => "face" },
         "quantity": source.quantity(), "value": m.value, "unit": source.unit(),
         "certainty": m.certainty, "lo": m.lo, "hi": m.hi, "frame": "part",
-        "geometry": doc.model().geometry_hash(), "source_revision": doc.revision()}))
+        "geometry": doc.geometry_digest(), "source_revision": doc.revision()}))
 }
 
 /// One end of a pair request, from a picked edge or face.
@@ -85,7 +85,7 @@ pub fn measure_pair(doc: &Document, source: &Source) -> Result<Value, String> {
     let m = doc.model().measure_source(source)?;
     let sources = [a, b].map(|e| json!({"source": e.label(), "point": e.point(), "reference": e}));
     let mut v = json!({"quantity": source.quantity(), "unit": source.unit(), "value": m.value, "lo": m.lo, "hi": m.hi,
-        "certainty": m.certainty, "frame": "part", "geometry": doc.model().geometry_hash(),
+        "certainty": m.certainty, "frame": "part", "geometry": doc.geometry_digest(),
         "source_revision": doc.revision(), "sources": sources});
     if *quantity == PairQuantity::MinimumDistance {
         v["distance_mm"] = m.value.into();
@@ -103,7 +103,7 @@ pub fn midpoint(doc: &Document, selection: Selection) -> Result<Value, String> {
     let p = doc.model().measure_midpoint(reference)?;
     Ok(json!({"quantity": "midpoint", "unit": "mm",
         "coordinates": p.coordinates.map(|c| json!({"value": c.value, "lo": c.lo, "hi": c.hi, "certainty": c.certainty})),
-        "frame": "part", "geometry": doc.model().geometry_hash(), "source_revision": doc.revision(),
+        "frame": "part", "geometry": doc.geometry_digest(), "source_revision": doc.revision(),
         "sources": [{"source": end.label(), "point": "midpoint", "reference": end}]}))
 }
 

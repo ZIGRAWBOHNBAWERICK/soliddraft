@@ -1,6 +1,7 @@
 //! Runs a stripped program in QuickJS.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -15,6 +16,7 @@ use serde_json::json;
 use web_time::Instant;
 
 use crate::Failure;
+use crate::steps::Names;
 use crate::strip::{FILE, PLAIN_SIZE, Stripped, strip};
 
 /// Where in the program a call stands.
@@ -113,18 +115,70 @@ pub struct Finished {
 /// How much `print` keeps, in bytes.
 const MAX_PRINTED: usize = 16 * 1024;
 
+/// A loop that is turning: its line, and the program's own time when it began.
+type Turning = (u32, Duration);
+
+/// A function that is running, or the program itself.
+#[derive(Default)]
+struct Frame {
+    id: u32,
+    /// The line to come back to: the one it was entered or resumed from.
+    back: u32,
+    /// The loops it is in, the outer first.
+    loops: Vec<Turning>,
+}
+
+/// How many functions waiting inside a loop keep their loops.
+const WAITING: usize = 10_000;
+
+/// What is running.
+struct Stack {
+    /// The program, then the functions entered, the innermost last.
+    frames: Vec<Frame>,
+    /// The loops of functions waiting at a `yield` or `await`, by function.
+    waiting: HashMap<u32, Vec<Turning>>,
+    entered: u32,
+}
+
+impl Default for Stack {
+    fn default() -> Self {
+        Self { frames: vec![Frame::default()], waiting: HashMap::new(), entered: 0 }
+    }
+}
+
+impl Stack {
+    fn push(&mut self, id: u32, back: u32, loops: Vec<Turning>) {
+        self.frames.push(Frame { id, back, loops });
+    }
+
+    /// Takes the function `id` off, with any a failure left above it.
+    fn take(&mut self, id: u32) -> Option<Frame> {
+        let at = self.frames.iter().rposition(|frame| frame.id == id)?;
+        self.frames.split_off(at).into_iter().next()
+    }
+
+    /// The line of the loop the time went into: the innermost that has turned for `half` or
+    /// longer, and otherwise the outermost.
+    fn turning(&self, own: Duration, half: Duration) -> Option<u32> {
+        let loops = || self.frames.iter().flat_map(|frame| &frame.loops);
+        let long = loops().rfind(|(_, since)| own.saturating_sub(*since) >= half);
+        long.or_else(|| loops().next()).map(|(line, _)| *line)
+    }
+}
+
 /// Counts the program's own time, the clock standing still while the host works, and keeps
-/// where the program is.
+/// what the program is running.
 struct Clock {
     limits: Limits,
-    program: Rc<Stripped>,
     started: Instant,
     hosted: Cell<Duration>,
     /// The line of the statement the program is in, 0 before its first, and the program's
     /// own time when it got there.
     step: Cell<(u32, Duration)>,
-    /// The line of the statement of the program itself that it is in.
-    top: Cell<u32>,
+    stack: RefCell<Stack>,
+    /// The line a value was on when it began its way out of the functions, until the next
+    /// statement. An error that says no place is of that line.
+    thrown: Cell<Option<u32>>,
     /// Set once a limit is passed, with the line to name. The engine then unwinds, and no
     /// `catch` holds it.
     stopped: Cell<Option<(&'static str, Option<u32>)>>,
@@ -153,9 +207,9 @@ const WHOLE: &str = "whole";
 const COMMANDS: &str = "commands";
 
 impl Clock {
-    fn new(limits: Limits, program: Rc<Stripped>, started: Instant) -> Self {
-        let (hosted, step, top) = Default::default();
-        Self { limits, program, started, hosted, step, top, stopped: Cell::new(None) }
+    fn new(limits: Limits, started: Instant) -> Self {
+        let (hosted, step, stack, thrown) = Default::default();
+        Self { limits, started, hosted, step, stack, thrown, stopped: Cell::new(None) }
     }
 
     fn own(&self) -> Duration {
@@ -174,12 +228,16 @@ impl Clock {
 
     /// Whether to stop, `own` being the program's time. The line a program past its time is
     /// told is where the time went: its statement when that one step took half the time or
-    /// more, and otherwise the loop it is going round.
+    /// more, and otherwise the loop it is going round, whatever that loop calls.
     fn over_at(&self, own: Duration) -> bool {
         if self.stopped.get().is_none() && own > self.limits.time {
-            let one_step = own.saturating_sub(self.step.get().1) >= self.limits.time / 2;
-            let turning = |line| self.program.loop_round(line).filter(|_| !one_step);
-            self.stop(TIME, self.line().map(|line| turning(line).unwrap_or(line)));
+            let half = self.limits.time / 2;
+            let turning = |line| {
+                let one_step = own.saturating_sub(self.step.get().1) >= half;
+                let loops = self.stack.try_borrow().ok().filter(|_| !one_step);
+                loops.and_then(|stack| stack.turning(own, half)).unwrap_or(line)
+            };
+            self.stop(TIME, self.line().map(turning));
         }
         self.stopped.get().is_some()
     }
@@ -218,8 +276,9 @@ type Rejected = Rc<RefCell<Vec<(Persistent<Value<'static>>, Persistent<Value<'st
 
 /// Makes `part`, `size`, `version` and `print`, and keeps the functions they use, so a program that changes
 /// `JSON` or `Error` does not change them.
-const PRELUDE: &str = r#"((call, show, at, top, names, stated) => {
+const PRELUDE: &str = r#"((call, show, source, names, stated) => {
   const { parse, stringify } = JSON;
+  const { apply } = Reflect;
   const Fail = Error;
   const define = Object.defineProperty;
   const finite = Number.isFinite;
@@ -269,11 +328,23 @@ const PRELUDE: &str = r#"((call, show, at, top, names, stated) => {
   fixed("part", part);
   fixed("print", print);
   fixed("console", Object.freeze({ log: print }));
-  // The records `steps` puts in the program.
-  define(globalThis, "__sd_at", { value: at });
-  define(globalThis, "__sd_top", { value: top });
-  define(globalThis, "__sd_back", { value: (value, line) => { at(line); return value; } });
+  // A function reads as it was written, without the records.
+  const toString = new Proxy(Function.prototype.toString, {
+    apply: (read, self, args) => source(apply(read, self, args)),
+  });
+  define(Function.prototype, "toString", { value: toString, writable: true, configurable: true });
 })"#;
+
+/// Binds the records `steps` puts in the program to `names`. They are declared, not set on
+/// `globalThis`, so the program's own properties are only its own.
+fn records(names: &Names) -> String {
+    let Names { at, enter, leave, suspend, resumed, resume, threw, turning, turned, .. } = names;
+    format!(
+        "let {at},{enter},{leave},{suspend},{resumed},{resume},{threw},{turning},{turned};
+(a,i,o,s,r,t,l,d)=>{{{at}=a;{enter}=i;{leave}=o;{suspend}=(f,v)=>{{s(f);return v}};{resume}=r;
+{resumed}=(v,f,line)=>{{r(f);a(line);return v}};{threw}=t;{turning}=l;{turned}=d}}"
+    )
+}
 
 /// The written line of the innermost frame of the program in a stack trace.
 fn line_in(stack: &str, program: &Stripped) -> Option<u32> {
@@ -404,7 +475,7 @@ fn execute<H: Host + 'static>(
             }
         })));
     }
-    let clock = Rc::new(Clock::new(limits, program.clone(), started));
+    let clock = Rc::new(Clock::new(limits, started));
     {
         let clock = clock.clone();
         runtime.set_interrupt_handler(Some(Box::new(move || clock.over())));
@@ -417,7 +488,7 @@ fn execute<H: Host + 'static>(
         options.promise = true;
         options.filename = Some(FILE.into());
         let ran = ctx
-            .eval_with_options::<Promise<'_>, _>(program.code.as_str(), options)
+            .eval_with_options::<Promise<'_>, _>(program.recorded.code.as_str(), options)
             .and_then(|main| {
                 let done = main.finish::<Value<'_>>().map(|_| ());
                 debug_assert!(done.is_err() || main.state() == PromiseState::Resolved);
@@ -427,8 +498,9 @@ fn execute<H: Host + 'static>(
         let mut failed = match ran {
             Ok(()) => None,
             // An error that says no place, such as running out of memory, is of the
-            // statement the program is in.
-            Err(error) => Some(caught(error, program, &limits)).map(|(why, line)| (why, line.or_else(|| clock.line()))),
+            // statement it left.
+            Err(error) => Some(caught(error, program, &limits))
+                .map(|(why, line)| (why, line.or_else(|| clock.thrown.get().or_else(|| clock.line())))),
         };
         // What was started without `await` still runs before the script counts as done.
         while clock.stopped.get().is_none() {
@@ -510,31 +582,126 @@ fn prepare<'js, H: Host + 'static>(
             }
         }
     };
-    let record = |top: bool| {
-        let (calls, clock) = (calls.clone(), clock.clone());
-        Function::new(ctx.clone(), move |ctx: Ctx<'_>, line: u32| {
-            // Before the program moves on, so a stop names the step the time went in.
-            let own = clock.own();
-            if clock.over_at(own) {
-                return Err(Exception::throw_message(&ctx, "The script was stopped."));
-            }
-            let (was, _) = clock.step.replace((line, own));
-            if top {
-                clock.top.set(line);
-            }
-            if was != line {
-                calls.borrow_mut().host.moved(line, clock.top.get());
-            }
-            Ok(())
-        })
-    };
     let mut options = EvalOptions::default();
     options.filename = Some("soliddraft".into());
     let prelude: Function<'js> = ctx.eval_with_options(PRELUDE, options)?;
     let names = json!(functions).to_string();
     let version = program.version.map_or(-1.0, |version| version as f64);
     let (call, show) = (Function::new(ctx.clone(), call)?, Function::new(ctx.clone(), show)?);
-    prelude.call((call, show, record(false)?, record(true)?, names, version))
+    let source = {
+        let program = program.clone();
+        Function::new(ctx.clone(), move |text: String| program.without_records(text))?
+    };
+    prelude.call::<_, ()>((call, show, source, names, version))?;
+    bind(ctx, &program.names, calls, clock)
+}
+
+/// The program is on `line` from `own` on.
+fn go<H: Host>(calls: &RefCell<Calls<H>>, clock: &Clock, line: u32, own: Duration) {
+    if clock.step.replace((line, own)).0 != line {
+        let top = clock.stack.borrow().frames.get(1).map_or(line, |frame| frame.back);
+        calls.borrow_mut().host.moved(line, top);
+    }
+}
+
+/// Gives the program its records, which keep `clock`'s stack and tell the host of each
+/// line it moves to.
+fn bind<'js, H: Host + 'static>(
+    ctx: &Ctx<'js>,
+    names: &Names,
+    calls: &Rc<RefCell<Calls<H>>>,
+    clock: &Rc<Clock>,
+) -> rquickjs::Result<()> {
+    // Looked at before the program moves on, so a stop names the step the time went in.
+    fn check(ctx: &Ctx<'_>, clock: &Clock) -> rquickjs::Result<Duration> {
+        let own = clock.own();
+        if clock.over_at(own) {
+            return Err(Exception::throw_message(ctx, "The script was stopped."));
+        }
+        clock.thrown.set(None);
+        Ok(own)
+    }
+    let at = {
+        let (calls, clock) = (calls.clone(), clock.clone());
+        Function::new(ctx.clone(), move |ctx: Ctx<'_>, line: u32| {
+            check(&ctx, &clock).map(|own| go(&calls, &clock, line, own))
+        })?
+    };
+    let enter = {
+        let (calls, clock) = (calls.clone(), clock.clone());
+        Function::new(ctx.clone(), move |ctx: Ctx<'_>, line: u32| -> rquickjs::Result<u32> {
+            let own = check(&ctx, &clock)?;
+            let id = {
+                let mut stack = clock.stack.borrow_mut();
+                stack.entered += 1;
+                let id = stack.entered;
+                stack.push(id, clock.step.get().0, Vec::new());
+                id
+            };
+            go(&calls, &clock, line, own);
+            Ok(id)
+        })?
+    };
+    // Leaving never throws: it is in a `finally`, whose own failure would replace the
+    // program's. A program found past its time is stopped by the engine's next look.
+    let left = |suspended: bool| {
+        let (calls, clock) = (calls.clone(), clock.clone());
+        Function::new(ctx.clone(), move |id: u32| {
+            let own = clock.own();
+            clock.over_at(own);
+            let mut stack = clock.stack.borrow_mut();
+            let Some(frame) = stack.take(id) else {
+                if !suspended {
+                    stack.waiting.remove(&id);
+                }
+                return;
+            };
+            if suspended && !frame.loops.is_empty() && stack.waiting.len() < WAITING {
+                stack.waiting.insert(id, frame.loops);
+            }
+            drop(stack);
+            go(&calls, &clock, frame.back, own);
+        })
+    };
+    let resume = {
+        let clock = clock.clone();
+        Function::new(ctx.clone(), move |id: u32| {
+            let mut stack = clock.stack.borrow_mut();
+            if !stack.frames.iter().any(|frame| frame.id == id) {
+                let loops = stack.waiting.remove(&id).unwrap_or_default();
+                stack.push(id, clock.step.get().0, loops);
+            }
+        })?
+    };
+    let threw = {
+        let clock = clock.clone();
+        Function::new(ctx.clone(), move || {
+            if clock.thrown.get().is_none() {
+                clock.thrown.set(clock.line());
+            }
+        })?
+    };
+    let turning = {
+        let clock = clock.clone();
+        Function::new(ctx.clone(), move |line: u32| {
+            let own = clock.own();
+            if let Some(frame) = clock.stack.borrow_mut().frames.last_mut() {
+                frame.loops.push((line, own));
+            }
+        })?
+    };
+    let turned = {
+        let clock = clock.clone();
+        Function::new(ctx.clone(), move || {
+            if let Some(frame) = clock.stack.borrow_mut().frames.last_mut() {
+                frame.loops.pop();
+            }
+        })?
+    };
+    let mut options = EvalOptions::default();
+    options.filename = Some("soliddraft".into());
+    let bound: Function<'js> = ctx.eval_with_options(records(names), options)?;
+    bound.call((at, enter, left(false)?, left(true)?, resume, threw, turning, turned))
 }
 
 /// The browser build's clock for the engine: microseconds since 1970.
@@ -548,6 +715,66 @@ extern "C" fn __rquickjs_host_now_us() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::steps::Recorded;
+
+    struct Quiet;
+
+    impl Host for Quiet {
+        fn call(&mut self, _: &str, _: &str, _: Place) -> Result<String, String> {
+            Ok("null".into())
+        }
+    }
+
+    /// What a program prints and how it ends, with its records or without them.
+    fn ran(source: &str, records: bool) -> (Vec<String>, Option<(String, Option<u32>)>) {
+        let mut program = strip(source).expect(source);
+        if !records {
+            program.recorded = Recorded::none(&program.code);
+        }
+        let calls = Rc::new(RefCell::new(Calls { host: Quiet, commands: 0, printed: Vec::new(), kept: 0 }));
+        let ended = execute(&Rc::new(program), &[], &calls, Limits::default(), Instant::now());
+        let printed = std::mem::take(&mut calls.borrow_mut().printed);
+        (printed, ended.err().map(|failure| (failure.message, failure.line)))
+    }
+
+    #[test]
+    fn the_records_change_nothing_a_program_does() {
+        let chain = |calls: usize| {
+            format!(
+                "class Path {{ n = 0; to() {{ this.n++; return this; }} }}\nconst p = new Path(){};\nprint(p.n);",
+                ".to()".repeat(calls)
+            )
+        };
+        let chains = [chain(150), chain(300), chain(600), chain(900)];
+        let programs = [
+            // A method keeps its object through parentheses and optional chains.
+            "const o = { v: 7, m() { return this.v } };\nconst a: any = o;\nconst keep = () => 0;\nprint((a?.m)(), (a.m)(), a?.['m'](), (a?.m)?.(), a.m?.(), (a?.m)``, (a.m)());",
+            "const o: any = { a: { x: 1 } };\nconst keep = () => 0;\ndelete o.a?.x;\nconst none: any = null;\nprint(JSON.stringify(o.a), delete none?.x, delete o.b?.[keep()]);",
+            // Generators, with what goes in and out of them.
+            "function* g() { try { const a = yield 1; print('got', a); yield; yield* [2, 3]; yield* h(); return 9 } finally { print('closed') } }\nfunction* h() { for (let i = 0; i < 2; i++) yield i }\nconst it = g();\nprint(it.next().value, it.next('x').value, [...it]);\nconst [first] = g(); print(first);\nconst j = g(); j.next(); print(j.return(5));\nconst k = g(); k.next(); try { k.throw(new Error('in')) } catch (e) { print((e as Error).message) }\nfor (const v of h()) print(v);",
+            // Getters and setters, default values, class fields, static blocks, private parts and super.
+            "const one = () => 1;\nclass A { #n = one(); static s = one(); static t = 0; static { A.t = one() } get n() { return this.#n } set n(v) { this.#n = v } #twice() { return this.#n * 2 } more(by = one(), { z = one() } = {}) { return this.#twice() + by + z } }\nclass B extends A { constructor(public k = one()) { super(); this.n = 4 } more() { return super.more(2) } }\nconst b = new B();\nprint(b.n, b.k, b.more(), A.s, A.t, ((x, y = x + one()) => y)(1), new.target === undefined);\nfunction f(a, ...rest) { return [arguments.length, rest.length, new.target === f] }\nprint(f(1, 2, 3), new f(1).length);",
+            // Async functions and what they wait for, failures included.
+            "async function f(x: number) { await null; try { await Promise.reject(new Error('no ' + x)) } catch (e) { return (await e).message } finally { await 0 } }\nconst g = async (x) => (await f(x)) + '!';\nasync function h() { for await (const v of [1, 2]) print(await g(v)); return (await g(3)).length }\nprint(await h(), (await Promise.all([g(4), g(5)])).join());",
+            "async function f() { await null; throw 'bad' }\nf();",
+            "const f = async () => { await null; throw new Error('lost') };\nawait f();",
+            // Labels, and bodies that are one statement.
+            "let s = ''; const k = () => 1;\nouter: for (const i of [0, 1, 2]) for (;;) { if (i === 1) continue outer; else if (i) break outer; break }\nblock: { if (k()) break block; s += 'no' }\nlet n = 0; do n += k(); while (n < 3); while (n < 5) n += k(); for (; n < 7;) n += k(); if (n) s += n; else s += k();\nfor (const x in { a: 1 }) s += x;\nswitch (s) { case '7a': s += k(); case 'b': s += '.'; break; default: s += '?' }\nprint(s);",
+            // One name declared twice, which a function may and a block may not.
+            "function f() { var g = 1; function g() {} function h() { return 1 } function h() { return 2 } return [g, h()] }\nprint(f());",
+            // A function reads as it was written.
+            "const k = () => 1;\nfunction f(a) { for (const x of [a]) { if (x) return k(); } throw 'x' }\nconst o = { m() { return k() }, get v() { return k() }, async *w() { yield k() } };\nclass C { static m() { return k() } x = k() }\nprint(String(f), f.toString(), `${o.m}`, '' + C, C.m.toString(), (x => f(x)).toString(), String(async x => { await k(x) }), String(o.w));\nprint(String(Object.getOwnPropertyDescriptor(o, 'v').get), String(Math.max), Object.getOwnPropertyNames(globalThis).join());",
+            // Errors keep their place, thrown values included.
+            "const k = () => 1;\nfunction f() {\n  k();\n  throw 'deep';\n}\nk();\nf();",
+            "const k = () => 1;\nfunction f(o) {\n  return o.a.b + k();\n}\nf({});",
+            "function f() { return f() + 1 }\nf();",
+        ];
+        for source in programs.into_iter().chain(chains.iter().map(String::as_str)) {
+            assert_eq!(ran(source, true), ran(source, false), "{source}");
+        }
+        assert_eq!(ran(programs[0], true).0, ["7 7 7 7 7 7 7"]);
+        assert_eq!(ran(&chains[1], true).0, ["300"]);
+    }
 
     #[test]
     fn a_long_run_of_moves_is_reported_by_its_own_statement() {

@@ -15,6 +15,7 @@ use oxc_span::{GetSpan, SPAN, SourceType};
 use oxc_transformer::{TransformOptions, Transformer};
 
 use crate::engine::Place;
+use crate::steps::{Names, Recorded};
 use crate::{Failure, steps};
 
 /// The name the program goes by in the engine's stack traces.
@@ -63,22 +64,27 @@ struct Call {
 pub struct Stripped {
     /// The JavaScript.
     pub code: String,
+    /// The JavaScript the engine runs: `code` with the records of what is running.
+    pub(crate) recorded: Recorded,
+    pub(crate) names: Names,
+    /// Where each line of `recorded` begins, in bytes.
+    starts: Vec<u32>,
     /// The version it states, if it states one.
     pub version: Option<u64>,
     /// For each line of `code`, the written line of each piece on it, by column.
     lines: Vec<Vec<(u32, u32)>>,
-    /// The first and last written line of each loop, in reading order.
-    loops: Vec<(u32, u32)>,
     /// Each call by name, in reading order.
     calls: Vec<Call>,
 }
 
 impl Stripped {
-    /// The line as written of a place in `code`, all from 1.
+    /// The line as written of a place the engine names, all from 1.
     pub fn written_line(&self, line: u32, column: u32) -> Option<u32> {
         // A line with nothing on it, such as a comment, stands for the next one.
         let pieces = self.lines.get(line.checked_sub(1)? as usize..)?.iter().find(|pieces| !pieces.is_empty())?;
-        let column = column.saturating_sub(1);
+        // The records add no lines, so only the column is moved by them.
+        let start = *self.starts.get(line as usize - 1)?;
+        let column = self.recorded.without(start + column.saturating_sub(1)) - self.recorded.without(start);
         let piece = pieces.iter().rev().find(|(start, _)| *start <= column).or_else(|| pieces.first())?;
         Some(piece.1 + 1)
     }
@@ -101,10 +107,14 @@ impl Stripped {
         place.call.and_then(|call| self.calls.get(call as usize)).is_some_and(|call| call.plain)
     }
 
-    /// The first line of the innermost loop written round `line`.
-    pub fn loop_round(&self, line: u32) -> Option<u32> {
-        // Loops are kept in reading order, so an inner one comes after those round it.
-        self.loops.iter().rev().find(|(first, last)| (*first..=*last).contains(&line)).map(|(first, _)| *first)
+    /// A function's text as the engine read it, without the records.
+    pub(crate) fn without_records(&self, text: String) -> String {
+        let found = self.recorded.code.find(&text);
+        let plain = found.and_then(|from| {
+            let (from, to) = (from as u32, (from + text.len()) as u32);
+            self.code.get(self.recorded.without(from) as usize..self.recorded.without(to) as usize)
+        });
+        plain.map_or(text, str::to_owned)
     }
 }
 
@@ -158,20 +168,16 @@ impl<'a> VisitMut<'a> for Tagger<'_, 'a> {
     }
 }
 
-/// What the program loads and where it repeats.
+/// What the program loads and calls.
 struct Places<'s> {
     source: &'s str,
     loads: Option<u32>,
-    loops: Vec<(u32, u32)>,
     calls: Vec<Call>,
-    /// Whether the program has functions or classes of its own.
-    own_code: bool,
 }
 
 impl<'a> Visit<'a> for Places<'_> {
     fn enter_node(&mut self, kind: AstKind<'a>) {
         match kind {
-            AstKind::Function(_) | AstKind::ArrowFunctionExpression(_) | AstKind::Class(_) => self.own_code = true,
             AstKind::ImportExpression(import) => {
                 self.loads.get_or_insert(import.span.start);
             }
@@ -199,14 +205,6 @@ impl<'a> Visit<'a> for Places<'_> {
                     plain: matches!(call.arguments.first(), Some(Argument::StringLiteral(_)))
                         && call.arguments.get(1).is_some_and(number),
                 });
-            }
-            AstKind::WhileStatement(_)
-            | AstKind::DoWhileStatement(_)
-            | AstKind::ForStatement(_)
-            | AstKind::ForInStatement(_)
-            | AstKind::ForOfStatement(_) => {
-                let span = kind.span();
-                self.loops.push((line_at(self.source, span.start), line_at(self.source, span.end)));
             }
             _ => {}
         }
@@ -242,9 +240,9 @@ pub fn strip(source: &str) -> Result<Stripped, Failure> {
     let mut program = parsed.program;
     // An import comes first, so its line is the one to name.
     let loads = program.body.iter().find(|s| s.is_module_declaration()).map(|s| s.span().start);
-    let mut places = Places { source, loads, loops: Vec::new(), calls: Vec::new(), own_code: false };
+    let mut places = Places { source, loads, calls: Vec::new() };
     places.visit_program(&program);
-    let Places { loads, loops, calls, own_code, .. } = places;
+    let Places { loads, calls, .. } = places;
     if let Some(start) = loads {
         return Err(Failure::new(NO_LOADING, Some(line_at(source, start))));
     }
@@ -273,7 +271,6 @@ pub fn strip(source: &str) -> Result<Stripped, Failure> {
     if let Some(first) = transformed.diagnostics.errors().next() {
         return Err(refuse(first));
     }
-    steps::record(&allocator, &mut program, source, own_code);
     let options = CodegenOptions { source_map_path: Some(PathBuf::from(FILE)), ..CodegenOptions::default() };
     let printed = Codegen::new().with_options(options).build(&program);
     let mut lines: Vec<Vec<(u32, u32)>> = vec![Vec::new(); printed.code.lines().count() + 1];
@@ -282,7 +279,11 @@ pub fn strip(source: &str) -> Result<Stripped, Failure> {
             line.push((token.get_dst_col(), token.get_src_line()));
         }
     }
-    Ok(Stripped { code: printed.code, version: version(source), lines, loops, calls })
+    let names = Names::unused_in(&printed.code);
+    let recorded =
+        steps::record(&printed.code, &names).ok_or_else(|| Failure::new("The script can't be read here.", None))?;
+    let starts = std::iter::once(0).chain(recorded.code.match_indices('\n').map(|(at, _)| at as u32 + 1)).collect();
+    Ok(Stripped { code: printed.code, recorded, names, starts, version: version(source), lines, calls })
 }
 
 #[cfg(test)]

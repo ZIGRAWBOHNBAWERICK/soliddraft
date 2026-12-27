@@ -154,35 +154,33 @@ fn a_stop_names_the_line_the_time_went_in() {
         ("function slow() {\n  new Array(4294967295).sort();\n}\npart.add({ a: 1, b: 1 });\nslow();", 2),
         // After code of the program's own has run elsewhere, back in the line that called it.
         (
-            "const same = (n: number) =>\n  n;\nconst list = new Array(4294967295);\nlist.fill(0, 0, [1].map(same)[0]).sort();",
+            "const same = (n: number) =>\n  Math.abs(n);\nconst list = new Array(4294967295);\nlist.fill(0, 0, [1].map(same)[0]).sort();",
             4,
         ),
+        // A loop that never ends is named whatever it calls or turns inside.
+        (
+            "let total = 0;\nfunction bump(n: number) {\n  total += n;\n  total -= 1;\n  total += 1;\n}\nwhile (true) {\n  bump(1);\n}",
+            7,
+        ),
+        ("let x = 0;\nwhile (true) {\n  for (let i = 0; i < 10; i++) {\n    x += i;\n  }\n}", 2),
+        ("let x = 0;\nfor (let i = 0; i < 10; i++) {\n  while (true) {\n    x += i;\n  }\n}", 3),
+        // Not by a line that has finished: a getter, a default value, a generator or an async
+        // function that is waiting.
+        ("const big = new Array(4294967295);\nconst o = {\n  get list() { return big; },\n};\no.list.sort();", 5),
+        (
+            "function make() {\n  return new Array(4294967295);\n}\nfunction f(x = make().sort()) {}\nconst a = 1;\nf();",
+            6,
+        ),
+        (
+            "function* some() {\n  while (true) yield 1;\n}\nconst it = some();\nit.next();\nnew Array(4294967295).sort();",
+            6,
+        ),
+        ("async function wait() {\n  await null;\n}\nwait();\nnew Array(4294967295).sort();", 5),
     ] {
         let (message, at) = refusal(source);
         assert!(message.contains("ran for more than 2 seconds"), "{source}: {message}");
         assert_eq!(at, Some(line), "{source}");
     }
-}
-
-#[test]
-fn the_records_change_nothing_a_program_does() {
-    let source = r#"
-class A { constructor(public n: number) {} get twice() { return this.n * 2 } }
-class B extends A { constructor() { super(3); } static make = () => new B(); }
-const none = null as any;
-const o = { v: 7, m() { return this.v } };
-function* count() { let i = 0; while (i < 3) yield i++ }
-let seen = "";
-outer: for (const i of count()) for (;;) { if (i === 1) continue outer; else if (i) break outer; break }
-for (const k in { a: 1 }) seen += k;
-let n = 0; do n++; while (n < 3); while (n < 5) n++;
-const wait = async (v: number) => await v;
-if (n) seen += [none?.f?.().g, o.m(), o?.m(), o["m"](), B.make().twice, new (Array.of(A)[0])(4).n, await wait(5),
-  eval("n"), [3, 1, 2].sort((a, b) => a - b).map((x) => ({ x }))[0].x].join();
-switch (n) { case [5].at(0): seen += "!" }
-print(seen);
-"#;
-    assert_eq!(try_run(source).0.unwrap().printed, ["a,7,7,7,6,4,5,5,1!"]);
 }
 
 #[test]

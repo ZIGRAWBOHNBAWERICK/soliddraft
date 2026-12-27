@@ -193,6 +193,19 @@ The `mate-distance` acceptance scenario builds two parts, mates them through the
 
 Run CI tooling checks with `python3 -m unittest discover -s ci -p 'test_*.py'`. The lint job always runs this suite, including the frozen designer routing and gate fixtures.
 
+## Disk space on GitHub-hosted Linux
+
+Every job that builds the workspace starts with `.github/actions/runner-disk`. On a GitHub-hosted
+Linux machine it removes the Android, .NET, Swift and Haskell tools and CodeQL, which these jobs
+never use, and sets `SOLIDDRAFT_SCRATCH` to the second disk when the machine has one with more
+room. It removes nothing on our own machines. It prints `df` before and after removing, and again
+when the job ends. The Linux test build also prints the free space after compiling and after each
+archive, so that growth shows before a job fails.
+
+That build writes some 400 test programs and then packs them into archives beside them. It
+strips their symbol tables, which were a quarter of each program. A failing test still names its
+file and line.
+
 ## Downloads
 
 No check depends on a server answering at every run. Every file the checks take from a server

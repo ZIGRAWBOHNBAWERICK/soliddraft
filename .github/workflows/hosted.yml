@@ -184,6 +184,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: ./.github/actions/runner-disk
       - name: Measure Blade disk usage
         if: startsWith(runner.name, 'blade-sd-')
         run: python3 ci/blade-disk.py start
@@ -264,6 +265,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: ./.github/actions/runner-disk
       - name: Measure Blade disk usage
         if: startsWith(runner.name, 'blade-sd-')
         run: python3 ci/blade-disk.py start
@@ -370,6 +372,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: ./.github/actions/runner-disk
       - name: Measure Blade disk usage
         if: startsWith(runner.name, 'blade-sd-')
         run: python3 ci/blade-disk.py start
@@ -567,6 +570,9 @@ jobs:
     name: Build workspace tests (Linux)
     env:
       CARGO_PROFILE_TEST_OPT_LEVEL: 2
+      # Symbol tables were a quarter of each of some 400 test programs. Nothing reads them: a
+      # failing test still names its file and line.
+      CARGO_PROFILE_DEV_STRIP: symbols
     runs-on: ${{ fromJSON(github.repository == 'ZIGRAWBOHNBAWERICK/soliddraft' && github.actor == 'BohnBawerick' && github.triggering_actor == 'BohnBawerick' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'BohnBawerick')) && needs.select.outputs.archive_runner || '["ubuntu-latest"]') }}
     container:
       image: ${{ contains(fromJSON(github.repository == 'ZIGRAWBOHNBAWERICK/soliddraft' && github.actor == 'BohnBawerick' && github.triggering_actor == 'BohnBawerick' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'BohnBawerick')) && needs.select.outputs.archive_runner || '["ubuntu-latest"]'), 'blade-sd') && 'ubuntu@sha256:77eb101c607d6e3d4f5ad0c8a02c2136c689b98aba1f359e6502ba517e5c57ec' || '' }}
@@ -609,6 +615,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: ./.github/actions/runner-disk
       - name: Measure Blade disk usage
         if: startsWith(runner.name, 'blade-sd-')
         run: python3 ci/blade-disk.py start
@@ -644,7 +651,7 @@ jobs:
       - name: Build the selected test archives once
         id: archives
         working-directory: ${{ env.LINUX_ARCHIVE_WORKSPACE }}
-        run: ci/run test-build-shards "$RUNNER_TEMP/test-archives" "$RUNNER_TEMP/check-selection/selection.json"
+        run: ci/run test-build-shards "$SOLIDDRAFT_SCRATCH/test-archives" "$RUNNER_TEMP/check-selection/selection.json"
       - name: Run workspace documentation tests
         working-directory: ${{ env.LINUX_ARCHIVE_WORKSPACE }}
         run: ci/run test-doc "$RUNNER_TEMP/check-selection/selection.json"
@@ -657,7 +664,7 @@ jobs:
           exit "$disk_failed"
       - uses: ./.github/actions/test-archives
         with:
-          directory: ${{ runner.temp }}/test-archives
+          directory: ${{ env.SOLIDDRAFT_SCRATCH }}/test-archives
           count: ${{ steps.archives.outputs.count }}
       - name: Compiler cache statistics
         if: always()
@@ -913,6 +920,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/runner-disk
       - uses: ./.github/actions/rust-toolchain
         with:
           channel: stable
@@ -1361,6 +1369,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: ./.github/actions/runner-disk
       - name: Measure Blade disk usage
         if: startsWith(runner.name, 'blade-sd-')
         run: python3 ci/blade-disk.py start
@@ -1416,6 +1425,7 @@ jobs:
       XDG_RUNTIME_DIR: /tmp/soliddraft-runtime
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/runner-disk
       - uses: ./.github/actions/rust-toolchain
         with:
           channel: stable
@@ -1540,6 +1550,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: ./.github/actions/runner-disk
       - uses: ./.github/actions/rust-toolchain
         with:
           channel: stable

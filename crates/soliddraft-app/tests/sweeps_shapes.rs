@@ -311,7 +311,7 @@ fn extent_and_taper_examples() {
         );
         apply(&mut doc, "extrude", json!({"sketch":"Sketch1","depth":2,"flip":false,"taper":angle}));
         assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact);
-        let volume = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume;
+        let volume = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark();
         assert_eq!(volume < 2.0 * (1200.0 - 25.0 * std::f64::consts::PI), angle > 0);
     }
     let mut doc = blank();
@@ -737,7 +737,7 @@ fn an_extrusion_stops_on_a_bezier_extrusion_roof() {
     let reopened = saved_and_reopened(&mut doc, "spline-stop");
     let bodies = reopened.model().live_bodies();
     assert_eq!(bodies.len(), 2);
-    assert!((reopened.kernel().mass_properties(bodies[1].1).unwrap().volume - post).abs() < 1e-9);
+    assert!((reopened.kernel().mass_properties(bodies[1].1).unwrap().volume.without_mark() - post).abs() < 1e-9);
 }
 
 /// ROADMAP 6.9, the second agreed spline up-to example (P17): a 4 by 4 post from x = 30 runs
@@ -901,7 +901,7 @@ fn guided_and_twisted_sweeps_build_edit_and_reopen() {
     rectangle(&mut doc, 4.0, 2.0, [0.0, 0.0, 0.0]);
     apply(&mut doc, "sweep", json!({"sketch":"Sketch1","start":[0,0,0],"end":[0,0,20]}));
     assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact);
-    let plain = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume;
+    let plain = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark();
     assert!((plain - 160.0).abs() < 1e-6, "{plain}");
     let sweep = |doc: &Document| match &doc.features[1].kind {
         soliddraft_app::document::FeatureKind::Sweep(s) => s.clone(),
@@ -912,7 +912,7 @@ fn guided_and_twisted_sweeps_build_edit_and_reopen() {
     apply(&mut doc, "edit_sweep", json!({"feature":"Sweep1","start":[0,0,0],"end":[0,0,20],"twist_deg":90}));
     assert!(matches!(checked(&doc, BodyKind::Solid), BodyAccuracy::Approximate { .. }));
     assert_eq!(sweep(&doc).twist_deg, 90.0);
-    let twisted = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume;
+    let twisted = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark();
     assert!((twisted - plain).abs() < 0.5, "{twisted}");
     let names: Vec<String> = doc.faces.iter().map(|face| face.label.clone()).collect();
     assert!(
@@ -953,7 +953,7 @@ fn guided_and_twisted_sweeps_build_edit_and_reopen() {
     );
     assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact);
     assert_eq!(sweep(&doc), soliddraft_model::SweepFeature::along(sweep(&doc).sketch, sweep(&doc).path));
-    let again = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume;
+    let again = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark();
     assert!((again - plain).abs() < 1e-9);
 }
 

@@ -61,7 +61,7 @@ fn made(id: &str, values: Sizes) -> (AppState, Value) {
 fn volume(state: &AppState) -> f64 {
     let kernel = state.doc.kernel();
     let bodies = state.doc.model().live_bodies();
-    bodies.iter().map(|(_, body)| kernel.mass_properties(*body).unwrap().volume).sum()
+    bodies.iter().map(|(_, body)| kernel.mass_properties(*body).unwrap().volume.without_mark()).sum()
 }
 
 /// How far the part reaches from the Z axis.

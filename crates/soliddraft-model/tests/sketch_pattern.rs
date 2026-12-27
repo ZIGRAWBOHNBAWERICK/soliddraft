@@ -58,7 +58,7 @@ fn right_angle_arc_patterns_extrude_through_catallax() {
             .created
             .unwrap();
         assert_eq!(doc.status(extrude_id), Some(&FeatureStatus::Ok), "angle {angle_degrees}");
-        let actual = doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume;
+        let actual = doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume.without_mark();
         let expected = f64::from(count) * 4.0 * std::f64::consts::PI;
         assert!((actual - expected).abs() < 1e-5, "angle {angle_degrees}: {actual} != {expected}");
     }

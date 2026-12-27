@@ -1010,7 +1010,8 @@ fn owner_pocket_rim_takes_r2() {
     report("owner-pocket-rim-r2", &rows, |_| true);
     let exported_box = part.topology().bbox;
     let doc = part.doc();
-    let built = doc.mass_properties(doc.features.last().unwrap().id).expect("the built rim's volume").volume;
+    let built =
+        doc.mass_properties(doc.features.last().unwrap().id).expect("the built rim's volume").volume.without_mark();
     let (volume, bbox) = import_exported_step("owner-pocket-rim-r2", OWNER_FACES + 6);
     let volume = volume.expect("the reimported rim's approximate display can estimate its mass");
     eprintln!("owner rim R2 volume: built {built}, reimported {volume}");

@@ -370,7 +370,7 @@ fn a_usd_solid_comes_in_as_a_part_in_its_place() {
     let part = std::fs::read(dir.join("drum.parts/Drum.dwprt")).unwrap();
     let part = soliddraft_model::Document::from_bytes(&part, kernel.clone()).unwrap();
     let body = part.body().unwrap();
-    let volume = kernel.mass_properties(body).unwrap().volume;
+    let volume = kernel.mass_properties(body).unwrap().volume.without_mark();
     let expected = std::f64::consts::PI * 40.0 * 40.0 * 60.0;
     assert!((volume - expected).abs() < 1e-3 * expected, "{volume} for {expected}");
     let colours = part.appearance_table(None);

@@ -312,7 +312,7 @@ fn ok(app: &mut App) {
 
 fn volume(doc: &Document) -> f64 {
     let body = doc.display_body().expect("a body to measure");
-    doc.kernel().mass_properties(body).expect("mass properties of the body").volume
+    doc.kernel().mass_properties(body).expect("mass properties of the body").volume.without_mark()
 }
 
 /// Volume, face count and edge count of the shown body: the shape a refusal must not
@@ -320,7 +320,7 @@ fn volume(doc: &Document) -> f64 {
 fn shape(doc: &Document) -> (f64, usize, usize) {
     let body = doc.display_body().expect("a body to measure");
     let topology = doc.kernel().topology(body).expect("topology of the body");
-    let volume = doc.kernel().mass_properties(body).expect("mass properties of the body").volume;
+    let volume = doc.kernel().mass_properties(body).expect("mass properties of the body").volume.without_mark();
     (volume, topology.faces.len(), topology.edges.len())
 }
 

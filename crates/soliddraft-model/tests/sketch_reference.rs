@@ -102,7 +102,7 @@ fn reference_only_profiles_follow_authored_geometry_through_catallax() {
         .created
         .unwrap();
     assert_eq!(doc.status(boss), Some(&FeatureStatus::Ok));
-    let volume = doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume;
+    let volume = doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume.without_mark();
     assert!((volume - 50.0 * std::f64::consts::PI).abs() < 1e-5);
     let mut kind = doc.feature(id).unwrap().kind.clone();
     let FeatureKind::Sketch(s) = &mut kind else { unreachable!() };
@@ -111,7 +111,7 @@ fn reference_only_profiles_follow_authored_geometry_through_catallax() {
     assert_eq!(doc.status(boss), Some(&FeatureStatus::Ok));
     let FeatureKind::Sketch(s) = &doc.feature(id).unwrap().kind else { unreachable!() };
     assert_eq!(s.sketch.constraint(reference).unwrap().display_value(&s.sketch), Some(16.0));
-    let volume = doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume;
+    let volume = doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume.without_mark();
     assert!((volume - 128.0 * std::f64::consts::PI).abs() < 1e-5);
 }
 

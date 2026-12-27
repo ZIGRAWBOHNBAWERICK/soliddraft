@@ -94,7 +94,10 @@ fn pair_proofs_pending_refused_and_late_do_not_lie() {
     params.depth = 16.0;
     doc.apply_interactive(Command::EditExtrude { id, params }).unwrap();
     settle(&mut doc);
-    assert_eq!(doc.model().body().map(|b| doc.kernel().mass_properties(b).unwrap().volume), Some(40.0 * 30.0 * 16.0));
+    assert_eq!(
+        doc.model().body().map(|b| doc.kernel().mass_properties(b).unwrap().volume.without_mark()),
+        Some(40.0 * 30.0 * 16.0)
+    );
     let r = row(&doc);
     assert_eq!(r["tracked"]["state"], "stale");
     encloses(&r, 1125.0);

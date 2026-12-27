@@ -1117,7 +1117,7 @@ mod tests {
         edited.rebuild();
         assert!(edited.features().iter().all(|feature| edited.status(feature.id).is_some_and(|s| s.is_ok())));
         assert_eq!(page.fresh_builds(), 0, "the part and its edit were both taken from the worker");
-        assert!(page.mass_properties(edited.body().unwrap()).unwrap().volume > 0.0);
+        assert!(page.mass_properties(edited.body().unwrap()).unwrap().volume.without_mark() > 0.0);
     }
 
     /// The browser's sequence on the bracket: open through the worker, adopt on the page,
@@ -1282,7 +1282,7 @@ mod tests {
         for (part, name) in made.iter().zip(["plate", "lid"]) {
             let doc = model::Document::from_bytes(&part.bytes, crate::startup::kernel()).unwrap();
             assert_eq!((doc.name(), part.report.faces, part.report.exact), (name, 6, true));
-            let volume = doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume;
+            let volume = doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume.without_mark();
             assert!((volume - 6000.0).abs() < 1e-6, "{volume}");
             ids.insert(doc.id());
         }

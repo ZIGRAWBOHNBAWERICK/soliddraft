@@ -97,7 +97,7 @@ fn show_mass(ui: &mut egui::Ui, report: &MassReport) {
             ui.label(if report.parts == 0 { "Mass: nothing measured" } else { "Mass: unknown" });
         }
     }
-    ui.label(format!("Volume: {}", report.volume.text(6, "mm³")));
+    ui.label(format!("Volume: {}", report.volume_mm3.text(6, "mm³")));
     if let Some(mass) = &report.mass {
         let estimate = estimate(mass.kg.estimate());
         // Rounding noise reads as zero, never as "-0.000000" or 4e-16.

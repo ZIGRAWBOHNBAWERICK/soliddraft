@@ -40,7 +40,7 @@ fn text(state: &AppState) -> String {
 fn volume(state: &AppState) -> f64 {
     let kernel = state.doc.kernel();
     let bodies = state.doc.model().live_bodies();
-    let sum: f64 = bodies.iter().map(|(_, body)| kernel.mass_properties(*body).unwrap().volume).sum();
+    let sum: f64 = bodies.iter().map(|(_, body)| kernel.mass_properties(*body).unwrap().volume.without_mark()).sum();
     (sum * 100.0).round() / 100.0
 }
 

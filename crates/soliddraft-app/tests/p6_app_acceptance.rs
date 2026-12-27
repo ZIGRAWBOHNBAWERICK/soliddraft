@@ -182,7 +182,7 @@ impl Part {
         let body = reopened.body().expect("the reopened part has a body");
         let (before, after) = (self.topology(), reopened.kernel().topology(body).unwrap());
         assert_eq!(after.faces.len(), before.faces.len(), "{case}: reopening changed the faces");
-        let volume = reopened.kernel().mass_properties(body).unwrap().volume;
+        let volume = reopened.kernel().mass_properties(body).unwrap().volume.without_mark();
         assert!((volume - self.volume()).abs() <= 1e-6 * volume.abs().max(1.0), "{case}: reopened volume {volume}");
     }
 

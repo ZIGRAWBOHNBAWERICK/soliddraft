@@ -271,7 +271,7 @@ fn d1_build_edit_save_reopen_and_feature_on_top_round_trip() {
         ribbon::until(app, "reopened part settles", |app| !app.state().state.doc.proof_pending());
         assert_eq!(app.state().state.doc.features.len(), 1);
         let body = app.state().state.doc.display_body().expect("reopened body");
-        let v1 = app.state().state.doc.kernel().mass_properties(body).unwrap().volume;
+        let v1 = app.state().state.doc.kernel().mass_properties(body).unwrap().volume.without_mark();
         assert!((v1 - 72_000.0).abs() < 1e-6, "reopened volume: {v1}");
 
         // 5. Add a later feature on top (a 20 mm tall, 20 mm diameter boss on top).
@@ -288,7 +288,7 @@ fn d1_build_edit_save_reopen_and_feature_on_top_round_trip() {
         ribbon::until(app, "second feature settles", |app| !app.state().state.doc.proof_pending());
         assert_eq!(app.state().state.doc.features.len(), 2);
         let body2 = app.state().state.doc.display_body().expect("body after second feature");
-        let v2 = app.state().state.doc.kernel().mass_properties(body2).unwrap().volume;
+        let v2 = app.state().state.doc.kernel().mass_properties(body2).unwrap().volume.without_mark();
         let expected = 72_000.0 + std::f64::consts::PI * 100.0 * 10.0;
         assert!((v2 - expected).abs() < 1e-3, "volume after boss on top: {v2} vs {expected}");
 

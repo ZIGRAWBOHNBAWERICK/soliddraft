@@ -472,7 +472,9 @@ fn a_headless_curved_start_part_produces_the_browser_fixture() {
         ..Default::default()
     };
     add(&mut doc, extrude(square, 5.0, true, options));
-    let volume = |doc: &soliddraft_model::Document| doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume;
+    let volume = |doc: &soliddraft_model::Document| {
+        doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume.without_mark()
+    };
     close(volume(&doc), ROD + 252.0, "the boss 7 mm out of the rod's top");
     // The later 4 mm post from the Top plane up through the rod.
     let post = add(

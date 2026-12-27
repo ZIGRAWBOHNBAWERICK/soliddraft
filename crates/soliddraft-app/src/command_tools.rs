@@ -5576,7 +5576,7 @@ mod tests {
             "{:?}",
             doc.features.iter().map(|f| (&f.name, &f.status)).collect::<Vec<_>>()
         );
-        let v = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume;
+        let v = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark();
         let pi = std::f64::consts::PI;
         let expected = 120.0 * 90.0 * 10.0 + 120.0 * 10.0 * 50.0 + pi * 144.0 * 24.0 - pi * 36.0 * 34.0;
         assert!((v - expected).abs() < 50.0, "volume {v}, expected {expected}");
@@ -5611,7 +5611,7 @@ mod tests {
         let mut book = ProposalBook::default();
         let before = doc.features.len();
         let depth = doc.undo_depth();
-        let volume_before = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume;
+        let volume_before = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark();
         let mut tools = CommandTools { doc: &mut doc, book: &mut book, surface: Surface::Assistant, drawing: None };
         let input = json!({
             "summary": "Four Ø9 holes on 90 × 44",
@@ -5634,7 +5634,8 @@ mod tests {
 
         assert!(call_checked(&mut tools, "apply", json!({ "proposal_id": "P1" }), &assistant()).is_error);
         tools.book.apply(tools.doc, "P1").unwrap();
-        let volume_after = tools.doc.kernel().mass_properties(tools.doc.display_body().unwrap()).unwrap().volume;
+        let volume_after =
+            tools.doc.kernel().mass_properties(tools.doc.display_body().unwrap()).unwrap().volume.without_mark();
         let removed = volume_before - volume_after;
         assert!((removed - 4.0 * std::f64::consts::PI * 4.5 * 4.5 * 10.0).abs() < 5.0, "removed {removed}");
         assert_eq!(tools.doc.features.len(), before + 2);

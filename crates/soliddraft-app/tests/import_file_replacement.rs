@@ -84,7 +84,11 @@ fn fillet_faces(doc: &Document) -> Vec<FaceRef> {
 }
 
 fn volumes(doc: &Document) -> Vec<f64> {
-    doc.model().live_bodies().iter().map(|(_, body)| doc.kernel().mass_properties(*body).unwrap().volume).collect()
+    doc.model()
+        .live_bodies()
+        .iter()
+        .map(|(_, body)| doc.kernel().mass_properties(*body).unwrap().volume.without_mark())
+        .collect()
 }
 
 fn all_built(doc: &Document) {

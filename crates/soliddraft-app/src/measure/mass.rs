@@ -363,12 +363,11 @@ mod tests {
 
     fn properties(volume: f64) -> MassProperties {
         MassProperties {
-            volume,
+            volume: volume.into(),
             area: 1.0,
             centroid: soliddraft_kernel_api::Vec3::new(0.0, 0.0, 0.0),
             inertia: None,
             inertia_enclosure: None,
-            estimate: None,
         }
     }
 

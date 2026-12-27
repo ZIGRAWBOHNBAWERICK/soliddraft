@@ -900,6 +900,9 @@ impl Approximate {
         const FACE: usize = 2048;
         const EDGE: usize = 512;
         let mut bytes = self.faces.len() * FACE + self.edges.len() * EDGE;
+        if let Geometry::Opened(Opened { written: Some(written), .. }) = &self.geometry {
+            bytes += written.len();
+        }
         self.samples.each(|m| {
             bytes += m.positions.len() * 24
                 + m.triangles.len() * 32

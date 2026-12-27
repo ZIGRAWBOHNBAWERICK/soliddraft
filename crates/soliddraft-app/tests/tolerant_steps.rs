@@ -73,7 +73,7 @@ impl Part {
         assert!((volume - expected).abs() < 2e-3, "{step}: {volume} is not {expected}");
         let topology = self.doc.kernel().topology(self.body()).unwrap();
         for face in &topology.faces {
-            assert!(self.doc.any_face_ref(face.id).is_some(), "{step}: a face without a name: {face:?}");
+            assert!(self.doc.named_face(face.id).is_some(), "{step}: a face without a name: {face:?}");
         }
         assert!(self.doc.meshes.values().all(|mesh| mesh.triangle_count() > 0), "{step} is drawn");
     }
@@ -117,7 +117,10 @@ impl Part {
     /// Every face's name with where it is.
     fn names(&self) -> Vec<(String, [i64; 3])> {
         let place = |at: Vec3| [at.x, at.y, at.z].map(|v| (v * 1e3).round() as i64);
-        let name = |face: &FaceInfo| (self.doc.any_face_ref(face.id).unwrap().label, place(face.centroid));
+        let name = |face: &FaceInfo| {
+            let named = self.doc.named_face(face.id).unwrap();
+            (format!("{} {}", named.feature, named.label), place(face.centroid))
+        };
         let mut names: Vec<_> = self.faces().iter().map(name).collect();
         names.sort();
         names
@@ -223,11 +226,11 @@ fn a_part_cut_in_two_goes_on_as_one_body() {
     let step = kernel.export_step(part.body(), &StepOptions::default()).unwrap();
     assert!(step.report.tolerant && step.report.solids == 2, "{:?}", step.report);
 
-    // One hole in each piece.
-    let holes = json!({ "face": top, "points": [[-8, 5, 6], [8, 5, 6]], "diameter": 2 });
-    part.ok("hole", holes);
-    expected -= 12.0 * PI;
-    part.is("holes", expected);
+    // One hole from the side through both pieces and the gap between them.
+    let side = part.face(Vec3::X);
+    part.ok("hole", json!({ "face": side, "points": [[10, 5, 3]], "diameter": 2 }));
+    expected -= 19.0 * PI;
+    part.is("hole", expected);
     assert_eq!(part.doc.kernel().pieces(part.body()).unwrap(), 2);
     assert_eq!(part.reopened().names(), part.names());
 }

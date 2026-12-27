@@ -94,7 +94,7 @@ pub fn sdf_files(a: &Articulation, path: &Path) -> Files {
             let t = i.inertia_kg_mm2.map(|r| r.map(|v| v * 1e-6));
             let _ = writeln!(x, "      <inertial>");
             let _ = writeln!(x, "        <pose>{} 0 0 0</pose>", list(&i.centre_mm.map(|v| v * 0.001)));
-            let _ = writeln!(x, "        <mass>{}</mass>", num(i.mass_kg));
+            let _ = writeln!(x, "        <mass>{}</mass>", num(i.mass_kg.without_mark()));
             let _ = writeln!(
                 x,
                 "        <inertia><ixx>{}</ixx><ixy>{}</ixy><ixz>{}</ixz><iyy>{}</iyy><iyz>{}</iyz><izz>{}</izz></inertia>",

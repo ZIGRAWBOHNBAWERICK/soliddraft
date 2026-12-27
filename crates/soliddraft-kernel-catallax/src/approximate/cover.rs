@@ -748,7 +748,7 @@ pub(crate) fn measure(
         return Err(Gap::Costly);
     }
     let mut mass = whole.properties().map_err(Gap::Display)?;
-    mass.estimate = Some(MassEstimate { volume_error: Some(error / mass.volume) });
+    mass.volume = mass.volume.marked(MassEstimate { volume_error: Some(error / mass.volume.without_mark()) });
     let faces = Faces::Measured(face_numbers(&solid, &change));
     Ok(Measured { mass, faces, settled: spread.is_none() })
 }

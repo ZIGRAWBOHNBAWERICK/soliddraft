@@ -54,7 +54,7 @@ impl<'a> Steps<'a> {
     }
 
     fn call(&self, name: &'static str, arguments: impl IntoIterator<Item = Argument<'a>>) -> Expression<'a> {
-        let mut list = ArenaVec::new_in(self.allocator);
+        let mut list = ArenaVec::new_in(&self.allocator);
         list.extend(arguments);
         let callee = Expression::new_identifier(SPAN, name, &self.builder);
         Expression::new_call_expression(SPAN, callee, None, list, false, &self.builder)
@@ -78,7 +78,7 @@ impl<'a> Steps<'a> {
         let outer = std::mem::replace(&mut self.line, line);
         self.visit_expression(expression);
         self.line = outer;
-        let mut both = ArenaVec::new_in(self.allocator);
+        let mut both = ArenaVec::new_in(&self.allocator);
         both.push(self.call(AT, [self.number(line)]));
         both.push(self.taken(expression));
         *expression = Expression::new_sequence_expression(span, both, &self.builder);
@@ -87,7 +87,7 @@ impl<'a> Steps<'a> {
     /// Reads a list of statements and puts a record before each that runs.
     fn list(&mut self, statements: &mut ArenaVec<'a, Statement<'a>>, record: &'static str) {
         let outer = self.line;
-        let read = std::mem::replace(statements, ArenaVec::new_in(self.allocator));
+        let read = std::mem::replace(statements, ArenaVec::new_in(&self.allocator));
         for mut statement in read {
             let span = statement.span();
             // A declared function runs nothing where it stands, and what the type remover
@@ -112,9 +112,9 @@ impl<'a> Steps<'a> {
         let span = body.span();
         let one = std::mem::replace(
             body,
-            Statement::new_block_statement(SPAN, ArenaVec::new_in(self.allocator), &self.builder),
+            Statement::new_block_statement(SPAN, ArenaVec::new_in(&self.allocator), &self.builder),
         );
-        let mut list = ArenaVec::new_in(self.allocator);
+        let mut list = ArenaVec::new_in(&self.allocator);
         list.push(one);
         *body = Statement::new_block_statement(span, list, &self.builder);
     }

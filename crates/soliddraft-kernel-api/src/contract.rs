@@ -50,7 +50,7 @@ fn fixed(k: &dyn Kernel, b: BodyId) -> Fixed {
     let m = k.mass_properties(b).expect("mass properties");
     Fixed {
         topology: k.topology(b).expect("topology"),
-        volume: m.volume,
+        volume: m.volume.without_mark(),
         area: m.area,
         history_len: k.history(b).expect("history").len(),
     }
@@ -75,24 +75,27 @@ pub fn operations_build_what_they_say(k: &dyn Kernel) {
     let b = block(k);
     let t = k.topology(b).unwrap();
     assert_eq!((t.faces.len(), t.edges.len(), t.vertex_count), (6, 12, 8), "block counts");
-    assert!(close(k.mass_properties(b).unwrap().volume, 12000.0, 1e-6), "block volume");
+    assert!(close(k.mass_properties(b).unwrap().volume.without_mark(), 12000.0, 1e-6), "block volume");
     assert!(k.validate(b).unwrap().valid, "block valid");
 
     let c = cylinder(k, Vec3::new(10.0, 0.0, 5.0), 6.0, 20.0);
-    let cv = k.mass_properties(c).unwrap().volume;
+    let cv = k.mass_properties(c).unwrap().volume.without_mark();
     assert!(close(cv, std::f64::consts::PI * 36.0 * 20.0, 1e-3), "cylinder volume {cv}");
 
     let inside = std::f64::consts::PI * 36.0 * 5.0;
     let u = k.boolean(&tag("u"), BooleanOp::Union, b, c).expect("union");
-    assert!(close(k.mass_properties(u.body).unwrap().volume, 12000.0 + cv - inside, 1e-3), "union volume");
+    assert!(
+        close(k.mass_properties(u.body).unwrap().volume.without_mark(), 12000.0 + cv - inside, 1e-3),
+        "union volume"
+    );
     let s = k.boolean(&tag("s"), BooleanOp::Subtract, b, c).expect("subtract");
-    assert!(close(k.mass_properties(s.body).unwrap().volume, 12000.0 - inside, 1e-3), "subtract volume");
+    assert!(close(k.mass_properties(s.body).unwrap().volume.without_mark(), 12000.0 - inside, 1e-3), "subtract volume");
     let i = k.boolean(&tag("i"), BooleanOp::Intersect, b, c).expect("intersect");
-    assert!(close(k.mass_properties(i.body).unwrap().volume, inside, 1e-3), "intersect volume");
+    assert!(close(k.mass_properties(i.body).unwrap().volume.without_mark(), inside, 1e-3), "intersect volume");
 
     let f = k.fillet(&tag("f"), b, &top_edges(k, b), 2.0).expect("fillet");
     assert_eq!(k.topology(f.body).unwrap().faces.len(), 10, "fillet adds four faces");
-    let fv = k.mass_properties(f.body).unwrap().volume;
+    let fv = k.mass_properties(f.body).unwrap().volume.without_mark();
     // Each rounded edge removes (1 - pi/4) r^2 of cross-section along its length.
     let removed = (1.0 - std::f64::consts::FRAC_PI_4) * 4.0 * 140.0;
     assert!(close(fv, 12000.0 - removed, 1e-2), "fillet volume {fv}");
@@ -102,7 +105,10 @@ pub fn operations_build_what_they_say(k: &dyn Kernel) {
 
     let top = face_near(&t, Vec3::new(0.0, 0.0, 10.0));
     let sh = k.shell(&tag("sh"), b, &[top], 2.0).expect("shell");
-    assert!(close(k.mass_properties(sh.body).unwrap().volume, 12000.0 - 36.0 * 26.0 * 8.0, 1e-3), "shell volume");
+    assert!(
+        close(k.mass_properties(sh.body).unwrap().volume.without_mark(), 12000.0 - 36.0 * 26.0 * 8.0, 1e-3),
+        "shell volume"
+    );
 
     let section = k
         .create_body_from_profile(&tag("section"), &Profile::rectangle(Plane::ZX, Point2::new(3.0, 25.0), 6.0, 10.0))
@@ -114,7 +120,7 @@ pub fn operations_build_what_they_say(k: &dyn Kernel) {
             &Revolve { axis_origin: Vec3::ZERO, axis_direction: Vec3::Z, angle_deg: 360.0 },
         )
         .expect("revolve");
-    let rv = k.mass_properties(r.body).unwrap().volume;
+    let rv = k.mass_properties(r.body).unwrap().volume.without_mark();
     assert!(close(rv, std::f64::consts::PI * 500.0 * 6.0, 1e-3), "revolve volume {rv}");
 
     for body in [b, c, u.body, s.body, i.body, f.body, ch.body, sh.body, r.body, section.body] {
@@ -317,7 +323,7 @@ pub fn tessellation_levels_match_single_calls(k: &dyn Kernel) {
 pub fn mass_properties_match_closed_form(k: &dyn Kernel) {
     let b = block(k);
     let m = k.mass_properties(b).unwrap();
-    assert!(close(m.volume, 12000.0, 1e-6));
+    assert!(close(m.volume.without_mark(), 12000.0, 1e-6));
     assert!(close(m.area, 2.0 * (1200.0 + 400.0 + 300.0), 1e-6));
     assert!(m.centroid.distance(Vec3::new(0.0, 0.0, 5.0)) < 1e-6);
     let mass = 12000.0;
@@ -336,7 +342,7 @@ pub fn concurrent_calls_are_serialised(k: &(dyn Kernel + Sync)) {
         for _ in 0..4 {
             s.spawn(|| {
                 let b = block(k);
-                assert!(close(k.mass_properties(b).unwrap().volume, 12000.0, 1e-6));
+                assert!(close(k.mass_properties(b).unwrap().volume.without_mark(), 12000.0, 1e-6));
                 k.release(b).unwrap();
             });
         }
@@ -556,7 +562,10 @@ pub fn created_faces_have_roles(k: &dyn Kernel) {
     let hp = k.create_body_from_profile(&tag("hp"), &arc_hole).unwrap();
     let area = 1200.0 - std::f64::consts::PI * 25.0 / 2.0 - std::f64::consts::PI * 9.0;
     let hb = k.extrude(&tag("hb"), hp.body, &Extrude { distance: 10.0, direction: None }).unwrap();
-    assert!(close(k.mass_properties(hb.body).unwrap().volume, area * 10.0, 1e-4), "clockwise arc bites inward");
+    assert!(
+        close(k.mass_properties(hb.body).unwrap().volume.without_mark(), area * 10.0, 1e-4),
+        "clockwise arc bites inward"
+    );
     covered(&hb.record);
     let ht = k.topology(hb.body).unwrap();
     let role_face = |role: FaceRole| {

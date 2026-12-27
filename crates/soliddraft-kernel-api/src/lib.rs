@@ -41,8 +41,10 @@ pub use pair_reading::{
     ExactPair, Form, MeasuredEntity, MeasuredShape, MeasuredThing, PairReading, PlacedEntity, Trust, read_pair,
     read_things,
 };
+mod amount;
 mod assembly_measure;
 mod assembly_view;
+pub use amount::Amount;
 mod body_relation;
 pub use assembly_view::{AssemblyViewCurves, InstanceCurves, PlacedSolid, ViewSolid};
 pub use body_relation::{
@@ -1235,8 +1237,9 @@ pub struct EdgePolyline {
 /// Mass properties at unit density.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MassProperties {
-    /// Enclosed volume, in cubic millimetres. Zero for a sheet.
-    pub volume: f64,
+    /// Enclosed volume, in cubic millimetres. Zero for a sheet. When it is an estimate, as on
+    /// a body whose geometry is approximate, every number here is one.
+    pub volume: Amount,
     /// Total surface area, in square millimetres.
     pub area: f64,
     /// Centre of mass. For a sheet, the area centroid.
@@ -1248,10 +1251,13 @@ pub struct MassProperties {
     /// Outward-rounded lower and upper endpoints for each fitted inertia component, in mm⁵.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inertia_enclosure: Option<[[[f64; 2]; 3]; 3]>,
-    /// Set when every number here is an estimate, as on a body whose geometry is
-    /// approximate. Whatever shows one of them says so.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub estimate: Option<MassEstimate>,
+}
+
+impl MassProperties {
+    /// Set when every number here is an estimate. Whatever shows one of them says so.
+    pub fn estimate(&self) -> Option<MassEstimate> {
+        self.volume.estimate()
+    }
 }
 
 /// How far estimated mass properties may be off.

@@ -824,13 +824,12 @@ impl Approximate {
         let middle = |e: &catallax_measure::Enclosure| (e.lo.to_f64_nearest() + e.hi.to_f64_nearest()) / 2.0;
         let [x, y, z] = measured.centroid.as_ref()?.each_ref().map(middle);
         Some(MassProperties {
-            volume: middle(&measured.volume),
+            // The enclosures bound the fit, not how far the fit is from the shape asked for.
+            volume: Amount::new(middle(&measured.volume), Some(MassEstimate::default())),
             area: middle(&measured.area),
             centroid: Vec3::new(x, y, z),
             inertia: self.display_mass().ok().and_then(|sampled| sampled.inertia),
             inertia_enclosure: None,
-            // The enclosures bound the fit, not how far the fit is from the shape asked for.
-            estimate: Some(MassEstimate::default()),
         })
     }
 
@@ -1283,12 +1282,11 @@ impl Moments {
             return Err("The mass of this approximate body could not be estimated in floating point.");
         }
         Ok(MassProperties {
-            volume,
+            volume: Amount::new(volume, Some(MassEstimate::default())),
             area,
             centroid,
             inertia: Some(inertia),
             inertia_enclosure: None,
-            estimate: Some(MassEstimate::default()),
         })
     }
 }

@@ -411,7 +411,8 @@ impl Document {
             }
             both => both?,
         };
-        let volume = self.kernel.mass_properties(both.body).map(|m| m.volume);
+        // The volume is compared with another to find what is missing, and not shown.
+        let volume = self.kernel.mass_properties(both.body).map(|m| m.volume.without_mark());
         let _ = self.kernel.release(both.body);
         volume
     }

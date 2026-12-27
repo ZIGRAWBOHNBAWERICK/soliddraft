@@ -411,12 +411,12 @@ fn info(part: &Path, a: &Args) -> Result<bool, String> {
     match &mass {
         Ok(m) => println!(
             "  mass: {:.6} kg, volume {:.3} mm³, centre of mass ({:.3}, {:.3}, {:.3}) mm{}",
-            m.mass_kg,
-            m.volume_mm3,
+            m.kg.without_mark(),
+            m.volume_mm3.without_mark(),
             m.centre_mm[0],
             m.centre_mm[1],
             m.centre_mm[2],
-            m.estimate.map(|e| format!(" ({})", e.words())).unwrap_or_default()
+            m.kg.mark()
         ),
         Err(e) => println!("  mass: unknown ({e})"),
     }

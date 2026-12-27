@@ -65,7 +65,7 @@ pub fn canonical_text(topology: &Topology, mass: &MassProperties) -> String {
         topology.edges.len(),
         topology.vertex_count
     );
-    let _ = writeln!(out, "volume {}", q(mass.volume, vq));
+    let _ = writeln!(out, "volume {}", q(mass.volume.without_mark(), vq));
     let _ = writeln!(out, "area {}", q(mass.area, aq));
     let _ = writeln!(out, "bbox {:?} {:?}", qp(topology.bbox.min, lq), qp(topology.bbox.max, lq));
     let mut faces: Vec<String> = topology
@@ -138,12 +138,11 @@ mod tests {
 
     fn mass() -> MassProperties {
         MassProperties {
-            volume: 1000.0,
+            volume: 1000.0.into(),
             area: 600.0,
             centroid: Vec3::new(5.0, 5.0, 5.0),
             inertia: Some([[0.0; 3]; 3]),
             inertia_enclosure: None,
-            estimate: None,
         }
     }
 

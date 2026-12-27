@@ -51,6 +51,7 @@ use soliddraft_assembly::{
     SimExtra, Stop, mate_axis,
 };
 use soliddraft_document::DocKind;
+use soliddraft_kernel_api::Amount;
 
 use crate::export_looks::{Looks, mesh_surface};
 use crate::{Image, JointKind, Material};
@@ -160,16 +161,32 @@ pub struct LinkPart {
 }
 
 /// A link's mass, in its frame.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug)]
 pub struct Inertial {
-    /// Mass, kg.
-    pub mass_kg: f64,
+    /// Mass, kg. The files hold the number; the report and the notes say when it is an estimate.
+    pub mass_kg: Amount,
     /// Volume, mm³.
-    pub volume_mm3: f64,
+    pub volume_mm3: Amount,
     /// Centre of mass, millimetres, in the link's frame.
     pub centre_mm: [f64; 3],
     /// Inertia about the centre of mass along the link's axes, kg·mm².
     pub inertia_kg_mm2: [[f64; 3]; 3],
+}
+
+impl Serialize for Inertial {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut out = serializer.serialize_struct("Inertial", 5)?;
+        out.serialize_field("mass_kg", &self.mass_kg.without_mark())?;
+        out.serialize_field("volume_mm3", &self.volume_mm3.without_mark())?;
+        out.serialize_field("centre_mm", &self.centre_mm)?;
+        out.serialize_field("inertia_kg_mm2", &self.inertia_kg_mm2)?;
+        match self.mass_kg.estimate() {
+            Some(estimate) => out.serialize_field("estimate", &estimate)?,
+            None => out.skip_field("estimate")?,
+        }
+        out.end()
+    }
 }
 
 /// One joint.
@@ -492,9 +509,9 @@ fn bodies(
         let inertial = (unknown.is_empty() && !masses.is_empty())
             .then(|| soliddraft_materials::mass::combine_in_place(masses))
             .and_then(|m| {
-                estimate = m.estimate;
+                estimate = m.kg.estimate();
                 Some(Inertial {
-                    mass_kg: m.mass_kg,
+                    mass_kg: m.kg,
                     volume_mm3: m.volume_mm3,
                     centre_mm: m.centre_mm,
                     inertia_kg_mm2: m.inertia_kg_mm2?,
@@ -948,7 +965,7 @@ impl Articulation {
         let mut out = Vec::new();
         for link in &self.links {
             let mass = match &link.inertial {
-                Some(i) => format!(", {:.6} kg", i.mass_kg),
+                Some(i) => format!(", {}", i.mass_kg.text(6, "kg")),
                 None => String::new(),
             };
             let friction = link.values.friction.first().map_or_else(String::new, |f| format!(", friction {f}"));

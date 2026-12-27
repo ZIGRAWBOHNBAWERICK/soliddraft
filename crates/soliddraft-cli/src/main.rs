@@ -292,9 +292,9 @@ fn line(b: &BodySummary) -> String {
         b.faces,
         b.edges,
         b.vertices,
-        b.volume,
+        b.volume.without_mark(),
         b.area,
-        b.estimate.map(|e| format!(" ({})", e.words())).unwrap_or_default(),
+        b.volume.mark(),
         if b.valid { "yes" } else { "no" },
         b.digest
     )
@@ -413,9 +413,9 @@ fn part(args: &[String]) -> ExitCode {
                 })).collect::<Vec<_>>(),
                 "body": body,
                 "material": doc.material(None).map(|m| &m.id),
-                "mass_kg": mass.map(|m| m.mass_kg),
+                "mass_kg": mass.map(|m| m.kg.without_mark()),
             });
-            if let Some(estimate) = mass.and_then(|m| m.estimate) {
+            if let Some(estimate) = mass.and_then(|m| m.kg.estimate()) {
                 report["mass_estimate"] = serde_json::json!(estimate);
             }
             if let Some(why) = &unmeasured {
@@ -435,12 +435,7 @@ fn part(args: &[String]) -> ExitCode {
                 (None, None) => println!("  body: none"),
             }
             match (doc.material(None), doc.mass(None)) {
-                (Some(m), Ok(mass)) => println!(
-                    "  material: {}, mass {:.6} kg{}",
-                    m.name,
-                    mass.mass_kg,
-                    mass.estimate.map(|e| format!(" ({})", e.words())).unwrap_or_default()
-                ),
+                (Some(m), Ok(mass)) => println!("  material: {}, mass {}", m.name, mass.kg.text(6, "kg")),
                 (Some(m), Err(e)) => println!("  material: {}, mass unknown ({e})", m.name),
                 (None, _) => println!("  material: not set"),
             }

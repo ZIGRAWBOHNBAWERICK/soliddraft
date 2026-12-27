@@ -7014,16 +7014,15 @@ impl Document {
                     && let Some(body) = f.body
                     && let Some(mp) = crate::measure::mass::cached(self, body)
                 {
-                    let within = crate::measure::mass::estimate_within(mp.estimate);
-                    let estimate = crate::measure::mass::estimate(mp.estimate);
-                    details.push(("Volume".to_owned(), format!("{:.0} mm³{within}", mp.volume)));
+                    let estimate = crate::measure::mass::estimate(mp.estimate());
+                    details.push(("Volume".to_owned(), mp.volume.text(0, "mm³")));
                     details.push(("Surface area".to_owned(), format!("{:.0} mm²{estimate}", mp.area)));
                     let material = self.material();
                     let mass = soliddraft_materials::mass::of_body(&mp, material);
                     details.push((
                         "Mass".into(),
                         match mass {
-                            Ok(mass) => format!("{:.6} kg{within}", mass.mass_kg),
+                            Ok(mass) => mass.kg.text(6, "kg"),
                             Err(why) => why.to_string(),
                         },
                     ));

@@ -9,8 +9,8 @@
 //! [`combine`] adds placed masses with their rotation and the parallel-axis shift, for
 //! assemblies.
 
-use serde::Serialize;
-use soliddraft_kernel_api::{MassEstimate, MassProperties};
+use serde::ser::{Serialize, SerializeStruct, Serializer};
+use soliddraft_kernel_api::{Amount, MassProperties};
 
 use crate::material::Material;
 
@@ -18,19 +18,31 @@ use crate::material::Material;
 const PER_MM3: f64 = 1e-9;
 
 /// The mass properties of a body or an assembly, at a known density.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Mass {
-    /// Mass, kg.
-    pub mass_kg: f64,
+    /// Mass, kg. When it is an estimate, every number here is one.
+    pub kg: Amount,
     /// Volume, mm³.
-    pub volume_mm3: f64,
+    pub volume_mm3: Amount,
     /// Centre of mass, mm, in the part's (or assembly's) coordinates.
     pub centre_mm: [f64; 3],
     /// Inertia tensor about the centre of mass, kg·mm². Absent when unavailable from the kernel.
     pub inertia_kg_mm2: Option<[[f64; 3]; 3]>,
-    /// Set when these numbers are estimates; `volume_error` is then the mass's share too.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub estimate: Option<MassEstimate>,
+}
+
+impl Serialize for Mass {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut out = serializer.serialize_struct("Mass", 5)?;
+        out.serialize_field("mass_kg", &self.kg.without_mark())?;
+        out.serialize_field("volume_mm3", &self.volume_mm3.without_mark())?;
+        out.serialize_field("centre_mm", &self.centre_mm)?;
+        out.serialize_field("inertia_kg_mm2", &self.inertia_kg_mm2)?;
+        match self.kg.estimate() {
+            Some(estimate) => out.serialize_field("estimate", &estimate)?,
+            None => out.skip_field("estimate")?,
+        }
+        out.end()
+    }
 }
 
 /// Why a mass is unknown.
@@ -74,11 +86,10 @@ pub fn at_density(props: &MassProperties, density_kg_m3: f64) -> Mass {
     let k = density_kg_m3 * PER_MM3;
     let c = props.centroid;
     Mass {
-        mass_kg: props.volume * k,
+        kg: props.volume * k,
         volume_mm3: props.volume,
         centre_mm: [c.x, c.y, c.z],
         inertia_kg_mm2: props.inertia.map(|tensor| tensor.map(|row| row.map(|v| v * k))),
-        estimate: props.estimate,
     }
 }
 
@@ -130,14 +141,17 @@ pub fn combine_in_place(masses: Vec<Mass>) -> Mass {
     if let [mass] = masses.as_slice() {
         return *mass;
     }
-    let total: f64 = masses.iter().map(|p| p.mass_kg).sum();
-    let volume: f64 = masses.iter().map(|p| p.volume_mm3).sum();
-    let estimate = MassEstimate::total(masses.iter().map(|p| (p.mass_kg, p.estimate)));
+    let kg: Amount = masses.iter().map(|p| p.kg).sum();
+    let volume_mm3: Amount = masses.iter().map(|p| p.volume_mm3).sum();
+    // The volume's error is the share the mass is off by, so it goes by the masses.
+    let volume_mm3 = kg.estimate().map_or(volume_mm3, |estimate| volume_mm3.marked(estimate));
+    // The centre and the inertia are marked with the mass.
+    let total = kg.without_mark();
     let centre = if total > 0.0 {
         let mut c = [0.0; 3];
         for p in &masses {
             for (k, ck) in c.iter_mut().enumerate() {
-                *ck += p.mass_kg * p.centre_mm[k] / total;
+                *ck += p.kg.without_mark() * p.centre_mm[k] / total;
             }
         }
         c
@@ -147,18 +161,18 @@ pub fn combine_in_place(masses: Vec<Mass>) -> Mass {
     let mut inertia = [[0.0; 3]; 3];
     for p in &masses {
         let Some(tensor) = p.inertia_kg_mm2 else {
-            return Mass { mass_kg: total, volume_mm3: volume, centre_mm: centre, inertia_kg_mm2: None, estimate };
+            return Mass { kg, volume_mm3, centre_mm: centre, inertia_kg_mm2: None };
         };
         let d = [p.centre_mm[0] - centre[0], p.centre_mm[1] - centre[1], p.centre_mm[2] - centre[2]];
         let d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
         for a in 0..3 {
             for b in 0..3 {
                 let delta = if a == b { 1.0 } else { 0.0 };
-                inertia[a][b] += tensor[a][b] + p.mass_kg * (d2 * delta - d[a] * d[b]);
+                inertia[a][b] += tensor[a][b] + p.kg.without_mark() * (d2 * delta - d[a] * d[b]);
             }
         }
     }
-    Mass { mass_kg: total, volume_mm3: volume, centre_mm: centre, inertia_kg_mm2: Some(inertia), estimate }
+    Mass { kg, volume_mm3, centre_mm: centre, inertia_kg_mm2: Some(inertia) }
 }
 
 fn mul(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
@@ -201,7 +215,7 @@ mod tests {
         let v = 10.0 * 20.0 * 30.0;
         let (a, b, c): (f64, f64, f64) = (10.0, 20.0, 30.0);
         MassProperties {
-            volume: v,
+            volume: v.into(),
             area: 2.0 * (a * b + b * c + a * c),
             centroid: Vec3::new(0.0, 0.0, 0.0),
             inertia: Some([
@@ -210,7 +224,6 @@ mod tests {
                 [0.0, 0.0, v * (a * a + b * b) / 12.0],
             ]),
             inertia_enclosure: None,
-            estimate: None,
         }
     }
 
@@ -224,7 +237,7 @@ mod tests {
         steel.density_kg_m3 = Some(7850.0);
         let m = of_body(&block(), Some(&steel)).unwrap();
         // 6000 mm³ of steel: 6e-6 m³ x 7850 kg/m³ = 0.0471 kg.
-        assert!(close(m.mass_kg, 0.0471), "{}", m.mass_kg);
+        assert!(close(m.kg.without_mark(), 0.0471), "{}", m.kg);
         // Ixx = m (b² + c²) / 12 = 0.0471 x 1300 / 12 kg·mm².
         assert!(close(m.inertia_kg_mm2.unwrap()[0][0], 0.0471 * 1300.0 / 12.0));
         assert_eq!(of_body(&block(), None), Err(Unknown::NoMaterial));
@@ -251,7 +264,7 @@ mod tests {
         assert!(mass.inertia_kg_mm2.is_none());
         let placed = Placed { mass, rotation: IDENTITY, translation_mm: [100.0, 20.0, 0.0] };
         let combined = combine([Ok(placed), Ok(Placed { mass: at_density(&block(), 7850.0), ..placed })]).unwrap();
-        assert!(combined.mass_kg > mass.mass_kg);
+        assert!(combined.kg > mass.kg);
         assert!(combined.inertia_kg_mm2.is_none());
     }
 
@@ -268,7 +281,7 @@ mod tests {
         let a = Placed { mass: m, rotation: IDENTITY, translation_mm: [0.0, 0.0, 0.0] };
         let b = Placed { mass: m, rotation: IDENTITY, translation_mm: [100.0, 0.0, 0.0] };
         let pair = combine([Ok(a), Ok(b)]).unwrap();
-        assert!(close(pair.mass_kg, 12000.0));
+        assert!(close(pair.kg.without_mark(), 12000.0));
         assert_eq!(pair.centre_mm, [50.0, 0.0, 0.0]);
         assert!(close(pair.inertia_kg_mm2.unwrap()[0][0], 2.0 * m.inertia_kg_mm2.unwrap()[0][0]));
         assert!(close(
@@ -280,6 +293,6 @@ mod tests {
             combine([Ok(a), Err(Unknown::NoMaterial), Err(Unknown::NoMaterial)]),
             Err(Unknown::Parts { count: 2 })
         );
-        assert_eq!(combine([]).unwrap().mass_kg, 0.0);
+        assert_eq!(combine([]).unwrap().kg, 0.0);
     }
 }

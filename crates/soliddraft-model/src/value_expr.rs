@@ -70,11 +70,14 @@ pub(crate) struct Quantity {
     pub(crate) angle: i32,
     pub(crate) mass: i32,
     pub(crate) logical: bool,
+    /// Set when it was worked out from the mass or volume of an approximate shape. The one
+    /// who resolves a value sets it, from what the value read, so no operation can drop it.
+    pub(crate) estimate: bool,
 }
 
 impl Quantity {
     pub(crate) fn number(value: f64) -> Self {
-        Self { value, length: 0, angle: 0, mass: 0, logical: false }
+        Self { value, length: 0, angle: 0, mass: 0, logical: false, estimate: false }
     }
 
     fn logical(value: bool) -> Self {
@@ -243,6 +246,7 @@ fn eval(
                     angle: a.angle.checked_add(b.angle).ok_or("unit exponent too large")?,
                     mass: a.mass.checked_add(b.mass).ok_or("unit exponent too large")?,
                     logical: false,
+                    estimate: false,
                 },
                 '/' if b.value == 0.0 => return Err("division by zero".into()),
                 '/' => Quantity {
@@ -251,6 +255,7 @@ fn eval(
                     angle: a.angle.checked_sub(b.angle).ok_or("unit exponent too large")?,
                     mass: a.mass.checked_sub(b.mass).ok_or("unit exponent too large")?,
                     logical: false,
+                    estimate: false,
                 },
                 _ => return Err("unknown operator".into()),
             }

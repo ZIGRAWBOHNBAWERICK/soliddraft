@@ -3,7 +3,7 @@
 
 use super::{COLUMNS, OVERLAPS, Report, ReportAction, apply, bill};
 use crate::behind::{Shown, banner};
-use crate::measure::mass::{estimate, estimate_within};
+use crate::measure::mass::estimate;
 use crate::state::AppState;
 use crate::theme;
 use soliddraft_assembly::{BomView, MassReport, NamedPart};
@@ -91,15 +91,15 @@ fn show_mass(ui: &mut egui::Ui, report: &MassReport) {
     ui.label(format!("{} part{} counted", report.parts, if report.parts == 1 { "" } else { "s" }));
     match &report.mass {
         Some(mass) => {
-            ui.label(format!("Mass: {:.6} kg{}", mass.mass_kg, estimate_within(mass.estimate)));
+            ui.label(format!("Mass: {}", mass.kg.text(6, "kg")));
         }
         None => {
             ui.label(if report.parts == 0 { "Mass: nothing measured" } else { "Mass: unknown" });
         }
     }
-    ui.label(format!("Volume: {:.6} mm³{}", report.volume_mm3, estimate_within(report.estimate)));
+    ui.label(format!("Volume: {}", report.volume.text(6, "mm³")));
     if let Some(mass) = &report.mass {
-        let estimate = estimate(mass.estimate);
+        let estimate = estimate(mass.kg.estimate());
         // Rounding noise reads as zero, never as "-0.000000" or 4e-16.
         let [x, y, z] = mass.centre_mm.map(|v| settled(v, 1.0));
         ui.label(format!("Centre of mass: ({x:.6}, {y:.6}, {z:.6}) mm{estimate}"));

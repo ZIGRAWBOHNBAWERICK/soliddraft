@@ -219,6 +219,7 @@ impl Binary {
                     angle: combine(a.angle, b.angle, sign)?,
                     mass: combine(a.mass, b.mass, sign)?,
                     logical: false,
+                    estimate: false,
                 }
             }
             Pow => power(a, b)?,
@@ -351,6 +352,7 @@ fn power(a: Quantity, b: Quantity) -> Result<Quantity, String> {
         angle: dimension(a.angle)?,
         mass: dimension(a.mass)?,
         logical: false,
+        estimate: false,
     })
 }
 

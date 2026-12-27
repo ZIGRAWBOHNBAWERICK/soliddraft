@@ -816,14 +816,17 @@ assembly reads them, and a check asked for during a drag is about the drag. The 
 what is shown. `model_summary` lists the occurrences as shown, exploded or dragged, but never with a
 mate that is not accepted.
 
-A mate can put a part inside another one. `mates/reach.rs` compares each part that an edit of the
-mates moves with how it lay before, for a new mate, another value, a flip and the Mate Controller.
-When it comes to lie deeper in another part than its display mesh
-can be out by, or no straight line runs from it to the outside, it slides along what the mates leave
-free by the least that clears the other parts' boxes. Where they leave it no way out it stays. The
-window says what moved and what is left inside. A tool or a script gets just the placement its
-command asks for, so the same commands always give the same assembly; its answer says in `note` what
-that buried.
+Mates can put a part inside another one. `mates/reach.rs` compares each part that mates move with how
+it lay before, on every road: a new mate, another value, a flip, the Mate Controller and its
+animation, Update, another configuration, a replaced part and a sub-assembly made flexible. Two parts
+are compared as a pair, so an overlap that was there hides no new one. When a part comes to lie deeper
+in another than its display mesh can be out by, or no straight line runs from it to the outside, it
+slides along what the mates leave free by the least that clears the other parts' boxes. Parts that
+slide along with it count as one with it, and none of them may end up worse than it was. Where the
+mates leave no way out it stays. A part moved by hand stays where it is put, and so do parts that cuts
+moved: those are only told of. The window says what moved and what is left inside. A tool or a script gets just the placement its
+command asks for, so the same commands always give the same assembly; `note` in its answer or in
+`model_summary` says what the last command buried.
 
 Universal Joint takes the input shaft, then the output shaft. Slot takes a wall or round end of the
 slot, then the pin. Path takes the flat face whose outline is the path, then a ball or a corner,

@@ -370,6 +370,40 @@ fn each_mate_starts_afresh_and_keeps_what_was_typed() {
     b.button("Cancel");
 }
 
+/// What is held is read where it is now when the type or a pick changes, and a part is inserted
+/// beside where the others are, not beside where a mate that is not accepted shows them.
+#[test]
+fn picks_and_inserts_go_by_where_the_parts_are() {
+    let mut b = bench("mate-by-picking-moved", vec2(1280.0, 720.0), theme::Mode::Light);
+    b.button("Mate");
+    b.pick([-15.0, -12.0, 50.0]);
+    b.pick([75.0, -12.0, 8.0]);
+    assert_eq!((b.mate().family, b.mate().alignment), (Family::Coincident, Alignment::Aligned));
+    // The cover is turned over while both are held.
+    let over = Placement::new(glam::DQuat::from_rotation_x(std::f64::consts::PI), glam::DVec3::new(90.0, 0.0, 8.0));
+    let s = b.app.state_mut().state.assembly.session.as_mut().unwrap();
+    let cover = s.doc.table().path(s.components()[COVER]);
+    s.doc.move_to(&[(cover, over)]).unwrap();
+    b.app.run_steps(12);
+    let list = b.app.get_by_value("Coincident").rect().center();
+    b.press(list);
+    b.button("Parallel");
+    assert_eq!((b.mate().family, b.mate().alignment), (Family::Parallel, Alignment::Opposed));
+    b.button("Cancel");
+
+    b.button("Mate");
+    b.pick([0.0, -10.0, 50.0]);
+    b.pick([146.0, 0.0, 30.0]);
+    assert!(b.session().doc.previewed(), "{:?}", b.mate().error);
+    assert_eq!(b.shown(PIN)[..2], [0.0, 0.0], "the pin shows in the bore");
+    let pin = b.case.path("pin.dwprt");
+    tool(&mut b.app.state_mut().state, "insert_component", json!({ "paths": [pin] }));
+    b.app.run_steps(12);
+    // The pin stands at 150, 4 mm to either side: the new one is past it.
+    let new = b.session().doc.assembly().components.last().unwrap().placement.translation.x;
+    assert!(new - 4.0 > 154.0, "{new}");
+}
+
 /// A pair that cannot be solved is said before OK, in plain words, and changes nothing.
 #[test]
 fn a_pair_that_cannot_hold_is_said_before_ok() {

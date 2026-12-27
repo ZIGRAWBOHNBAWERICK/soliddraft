@@ -60,9 +60,11 @@ impl AssemblyDocument {
         if shown.base != self.assembly {
             return Err(MateRefusal::invalid("the assembly changed since the mate was shown"));
         }
+        let reach = std::mem::take(&mut self.reach);
         if !self.publish(&shown.label, shown.candidate)? {
             self.solver_status = Some(shown.status);
         }
+        self.found(reach);
         Ok(())
     }
 

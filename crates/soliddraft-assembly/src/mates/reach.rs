@@ -8,9 +8,14 @@
 //! others from every side, is moved on along what the mates leave free, by the least that clears
 //! it. Where they leave it no way out it stays where they say, and [`Reach`] tells of both. A
 //! command from a tool or a script stays as it asked, and [`Reach`] tells what it buried.
+//!
+//! Every road on which mates place parts comes through [`AssemblyDocument::within_reach`]: an
+//! edit of the mates or values, a mate that is shown, a motion that is kept, Update, another
+//! configuration, a replaced part. Two parts are compared as a pair, so one that was in another
+//! already hides nothing new, and what slides along with a part goes as one with it.
 
 use std::cell::OnceCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{DVec3, Vec3};
 
@@ -34,6 +39,8 @@ const SPOTS: usize = 128;
 /// millimetres, over what flat triangles are out by on their curved faces.
 const INTO: f64 = 0.05;
 
+/// How many slides are worked out for one part before it is said to have no way out.
+const TRIES: usize = 24;
 /// How much more of a part has to lie in others than before to be deeper in them.
 const DEEPER: f64 = 0.1;
 
@@ -49,18 +56,26 @@ pub struct Reach {
     pub buried: Vec<OccurrencePath>,
 }
 
-/// How a part lies among the others.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+impl Reach {
+    fn is_empty(&self) -> bool {
+        self.cleared.is_empty() && self.stuck.is_empty() && self.buried.is_empty()
+    }
+}
+
+/// How what moves together lies among the other parts.
+#[derive(Clone, Debug, Default, PartialEq)]
 struct Buried {
-    /// The share of it, or of another part in it, that fills space both do.
-    inside: f64,
+    /// Each part of it with each other part that fills space it does too, and the share of the
+    /// one, or of the other, that does.
+    inside: Vec<([OccurrenceIndex; 2], f64)>,
     /// It shows from no side.
     hidden: bool,
 }
 
 impl Buried {
-    fn deeper_than(self, before: Buried) -> bool {
-        let entered = self.inside > 0.0 && (before.inside == 0.0 || self.inside > before.inside + DEEPER);
+    fn deeper_than(&self, before: &Buried) -> bool {
+        let was = |pair: &[OccurrenceIndex; 2]| before.inside.iter().find(|(p, _)| p == pair).map(|(_, share)| *share);
+        let entered = self.inside.iter().any(|(pair, now)| was(pair).is_none_or(|was| *now > was + DEEPER));
         entered || (self.hidden && !before.hidden)
     }
 }
@@ -160,8 +175,9 @@ fn buried(own: &[&Placed], others: &[&Placed]) -> Buried {
     if near.is_empty() {
         return Buried::default();
     }
-    let shares = own.iter().flat_map(|part| near.iter().map(move |o| part.enters(o).max(o.enters(part))));
-    let inside = shares.fold(0.0, f64::max);
+    let pairs = own.iter().flat_map(|part| near.iter().map(move |o| (part, o)));
+    let shares = pairs.map(|(part, o)| ([part.row, o.row], part.enters(o).max(o.enters(part))));
+    let inside = shares.filter(|(_, share)| *share > 0.0).collect();
     let hidden = |from: DVec3, way: DVec3| others.iter().any(|o| o.blocks(from, way));
     let shows =
         |(at, out): (DVec3, DVec3)| std::iter::once(out).chain(ways_round()).any(|way| !hidden(at - out * UNDER, way));
@@ -173,18 +189,22 @@ fn reaches(b: &Aabb, way: DVec3) -> f64 {
     DVec3::select(way.cmpge(DVec3::ZERO), b.max, b.min).dot(way)
 }
 
-/// How far `own` goes along `way` to be clear of every box in `others`.
-fn way_out(own: Aabb, others: &[&Placed], way: DVec3) -> Option<f64> {
+/// How far the boxes `own` go together along `way` to be clear of every box in `others`.
+fn way_out(own: &[Aabb], others: &[Aabb], way: DVec3) -> Option<f64> {
     const TOUCHING: DVec3 = DVec3::splat(1e-6);
     let mut gone = 0.0;
     // Leaving one part can lead into the next.
-    for _ in 0..16 {
-        let now = Aabb { min: own.min + way * gone, max: own.max + way * gone };
-        // Parts side by side touch and are clear of each other.
-        let within = Aabb { min: now.min + TOUCHING, max: now.max - TOUCHING };
-        let met = others.iter().filter(|o| o.bounds.intersects(&within));
-        let Some(far) = met.map(|o| reaches(&o.bounds, way)).max_by(f64::total_cmp) else { return Some(gone) };
-        gone += far + reaches(&now, -way);
+    for _ in 0..64 {
+        let on = own.iter().filter_map(|b| {
+            let now = Aabb { min: b.min + way * gone, max: b.max + way * gone };
+            // Parts side by side touch and are clear of each other.
+            let within = Aabb { min: now.min + TOUCHING, max: now.max - TOUCHING };
+            let far =
+                others.iter().filter(|o| o.intersects(&within)).map(|o| reaches(o, way)).max_by(f64::total_cmp)?;
+            Some(far + reaches(&now, -way))
+        });
+        let Some(on) = on.max_by(f64::total_cmp) else { return Some(gone) };
+        gone += on;
     }
     None
 }
@@ -222,42 +242,52 @@ impl AssemblyDocument {
     /// parts afterwards: what it would bury is brought out where the mates leave it a way. A
     /// command from a tool or a script keeps the placement it asked for, and only tells.
     pub fn in_window<T>(&mut self, edit: impl FnOnce(&mut Self) -> T) -> T {
-        self.in_window = true;
+        let was = std::mem::replace(&mut self.in_window, true);
         let done = edit(self);
-        self.in_window = false;
+        self.in_window = was;
         done
     }
 
-    /// `candidate`, an edit of the mates that is solved, with each part it buries brought out
-    /// again where the mates leave it a way.
-    pub(super) fn within_reach(&mut self, candidate: Assembly) -> (Assembly, Reach) {
+    /// From now on, whether what is done comes from someone at the window ([`Self::in_window`]).
+    pub fn set_in_window(&mut self, on: bool) {
+        self.in_window = on;
+    }
+
+    /// Adds what an edit did to keep parts where they can be taken hold of.
+    pub(crate) fn found(&mut self, reach: Reach) {
+        self.reach_news |= !self.previewing && !reach.is_empty();
+        self.reach.cleared.extend(reach.cleared);
+        self.reach.stuck.extend(reach.stuck);
+        self.reach.buried.extend(reach.buried);
+    }
+
+    /// Whether [`Self::reach`] has something of an edit that was not told yet. Asking tells it.
+    pub fn take_reach_news(&mut self) -> bool {
+        std::mem::take(&mut self.reach_news)
+    }
+
+    /// `candidate`, which mates have placed, with each part they buried brought out again where
+    /// they leave it a way.
+    pub(crate) fn within_reach(&mut self, candidate: Assembly) -> (Assembly, Reach) {
         let parts = self.placed_parts(&candidate);
-        let scope = Scope::new(&candidate, &self.table, &self.store);
-        let accepted = self.accepted_worlds();
-        let moved = parts.iter().filter(|p| p.at != accepted[p.row.0 as usize]);
-        let movers: BTreeSet<OccurrencePath> = moved.map(|p| scope.mover(&self.table.path(p.row))).collect();
+        // How a part lay before is how it was put there.
+        let before = self.placed_parts(&self.assembly);
+        let movers = self.movers_of(&candidate, &moved(&before, &parts));
         let mut reach = Reach::default();
-        if movers.is_empty() {
-            return (candidate, reach);
-        }
-        let mut before = None;
         let (mut out, mut parts) = (candidate, parts);
         for mover in movers {
             let now = self.lies_among(&parts, &mover);
             if now == Buried::default() {
                 continue;
             }
-            // How it lay before is how it was put there.
-            let before = before.get_or_insert_with(|| self.placed_parts(&self.assembly));
-            let was = self.lies_among(before, &mover);
-            if !now.deeper_than(was) {
+            if !now.deeper_than(&self.lies_among(&before, &mover)) {
                 continue;
             }
             if !self.in_window {
                 reach.buried.push(mover);
                 continue;
             }
-            match self.brought_out(&out, &parts, &mover, was) {
+            match self.brought_out(&out, &before, &parts, &mover) {
                 Some(clear) => {
                     out = clear;
                     parts = self.placed_parts(&out);
@@ -290,40 +320,122 @@ impl AssemblyDocument {
         ways.iter().flat_map(|w| [*w, -*w]).collect()
     }
 
-    /// `from` with what moves with `mover` slid the shortest free way out of the parts that
-    /// hide it.
-    fn brought_out(
-        &mut self,
-        from: &Assembly,
-        parts: &[Placed],
-        mover: &OccurrencePath,
-        was: Buried,
-    ) -> Option<Assembly> {
-        let (own, others): (Vec<_>, Vec<_>) = parts.iter().partition(|p| self.table.path(p.row).starts_with(mover));
-        let round = own.iter().fold(Aabb::EMPTY, |b, p| b.union(&p.bounds));
-        let ways = self.slides(from, mover).into_iter();
-        let mut ways: Vec<(f64, DVec3)> = ways.filter_map(|w| Some((way_out(round, &others, w)?, w))).collect();
-        ways.sort_by(|a, b| a.0.total_cmp(&b.0));
+    /// What moves the parts in `rows`.
+    fn movers_of(&self, truth: &Assembly, rows: &BTreeSet<OccurrenceIndex>) -> BTreeSet<OccurrencePath> {
+        let scope = Scope::new(truth, &self.table, &self.store);
+        rows.iter().map(|row| scope.mover(&self.table.path(*row))).collect()
+    }
+
+    /// The parts that may come along when `mover` slides: its own, and those that mates tie to it,
+    /// straight or through others, unless they are fixed.
+    fn tied(&self, truth: &Assembly, parts: &[Placed], mover: &OccurrencePath) -> BTreeSet<OccurrenceIndex> {
+        let scope = Scope::new(truth, &self.table, &self.store);
+        let mates: Vec<BTreeSet<OccurrencePath>> =
+            truth.known_mates().map(|m| m.ends().iter().map(|e| scope.mover(e.path)).collect()).collect();
+        let mut all = BTreeSet::from([mover.clone()]);
+        loop {
+            let ends = mates.iter().filter(|ends| !ends.is_disjoint(&all)).flatten();
+            let more: Vec<_> = ends.filter(|m| !all.contains(*m) && !scope.fixed(m)).cloned().collect();
+            if more.is_empty() {
+                break;
+            }
+            all.extend(more);
+        }
+        parts.iter().map(|p| p.row).filter(|row| all.contains(&scope.mover(&self.table.path(*row)))).collect()
+    }
+
+    /// `from` with `mover` slid by `by`, and what comes along where the mates take it, or nothing
+    /// when they do not let it go there.
+    fn slid(&mut self, from: &Assembly, mover: &OccurrencePath, by: DVec3) -> Option<Assembly> {
         let (frame, at) = {
             let scope = Scope::new(from, &self.table, &self.store);
             (scope.frame(mover)?, scope.world(mover)?)
         };
-        ways.into_iter().find_map(|(far, way)| {
-            let target = Placement { translation: at.translation + way * far, ..at };
-            let mut wish = from.clone();
-            let local = frame.inverse().compose(&target);
-            match Self::owner(mover) {
-                Ok(id) => wish.component_mut(id)?.placement = local,
-                Err(path) => wish.override_mut(&path).placement = Some(local),
-            }
-            let solved = self.solve_drag_truth(from, &wish, mover, at).ok()?;
-            let scope = Scope::new(&wish, &self.table, &self.store);
-            let kept = bodies::locals(&scope, &solved.placements);
-            bodies::keep(&mut wish, kept);
-            wish.heading = solved.heading;
-            let there = Scope::new(&wish, &self.table, &self.store).world(mover)?;
-            let went = there.translation.distance(target.translation) < 1e-6;
-            (went && !self.lies_among(&self.placed_parts(&wish), mover).deeper_than(was)).then_some(wish)
-        })
+        let target = Placement { translation: at.translation + by, ..at };
+        let mut wish = from.clone();
+        let local = frame.inverse().compose(&target);
+        match Self::owner(mover) {
+            Ok(id) => wish.component_mut(id)?.placement = local,
+            Err(path) => wish.override_mut(&path).placement = Some(local),
+        }
+        let solved = self.solve_drag_truth(from, &wish, mover, at).ok()?;
+        let scope = Scope::new(&wish, &self.table, &self.store);
+        let kept = bodies::locals(&scope, &solved.placements);
+        bodies::keep(&mut wish, kept);
+        wish.heading = solved.heading;
+        let there = Scope::new(&wish, &self.table, &self.store).world(mover)?;
+        (there.translation.distance(target.translation) < 1e-6).then_some(wish)
     }
+
+    /// `from` with `mover` slid the shortest free way out of the parts that hide it. What comes
+    /// along goes as one with it: it is nothing to get clear of, and no part that moved may end up
+    /// worse than it was `before` the edit. `parts` is where `from` has them.
+    fn brought_out(
+        &mut self,
+        from: &Assembly,
+        before: &[Placed],
+        parts: &[Placed],
+        mover: &OccurrencePath,
+    ) -> Option<Assembly> {
+        /// A way to try: how far it goes, with the parts taken to come along, and whether those
+        /// are to be clear of the rest too.
+        struct Try {
+            way: DVec3,
+            far: f64,
+            along: BTreeSet<OccurrenceIndex>,
+            whole: bool,
+        }
+        let own: BTreeSet<OccurrenceIndex> =
+            parts.iter().map(|p| p.row).filter(|row| self.table.path(*row).starts_with(mover)).collect();
+        let far = |way: DVec3, along: &BTreeSet<OccurrenceIndex>, whole: bool| {
+            let boxes = |of: &dyn Fn(&OccurrenceIndex) -> bool| -> Vec<Aabb> {
+                parts.iter().filter(|p| of(&p.row)).map(|p| p.bounds).collect()
+            };
+            let clear = if whole { along } else { &own };
+            way_out(&boxes(&|row| clear.contains(row)), &boxes(&|row| !along.contains(row)), way)
+        };
+        let aim = |way, along: BTreeSet<OccurrenceIndex>, whole| {
+            Some(Try { way, far: far(way, &along, whole)?, along, whole })
+        };
+        // Taking all that may come along gives the least each way can be.
+        let tied = self.tied(from, parts, mover);
+        let mut tries: Vec<Try> =
+            self.slides(from, mover).into_iter().filter_map(|way| aim(way, tied.clone(), false)).collect();
+        for _ in 0..TRIES {
+            let next = (0..tries.len()).min_by(|a, b| tries[*a].far.total_cmp(&tries[*b].far))?;
+            let Try { way, far, along, whole } = tries.swap_remove(next);
+            let Some(wish) = self.slid(from, mover, way * far) else { continue };
+            let there = self.placed_parts(&wish);
+            let came: BTreeSet<OccurrenceIndex> = own.union(&moved(parts, &there)).copied().collect();
+            if came != along {
+                let again = aim(way, came.clone(), whole);
+                if again.as_ref().is_none_or(|again| (again.far - far).abs() > 1e-9) {
+                    tries.extend(again);
+                    continue;
+                }
+            }
+            let fine = self.movers_of(&wish, &came).iter().all(|m| {
+                let now = self.lies_among(&there, m);
+                // One the edit buried itself has its own turn.
+                let of_its_own = || m != mover && !now.deeper_than(&self.lies_among(parts, m));
+                !now.deeper_than(&self.lies_among(before, m)) || of_its_own()
+            });
+            if fine {
+                return Some(wish);
+            }
+            if !whole && came != own {
+                tries.extend(aim(way, came, true));
+            }
+        }
+        None
+    }
+}
+
+/// The parts that are elsewhere in `now` than in `was`.
+fn moved(was: &[Placed], now: &[Placed]) -> BTreeSet<OccurrenceIndex> {
+    let still = |a: &Placement, b: &Placement| {
+        a.translation.distance(b.translation) <= 1e-9 && 1.0 - a.rotation.dot(b.rotation).abs() <= 1e-15
+    };
+    let old: BTreeMap<OccurrenceIndex, Placement> = was.iter().map(|p| (p.row, p.at)).collect();
+    now.iter().filter(|p| old.get(&p.row).is_none_or(|at| !still(at, &p.at))).map(|p| p.row).collect()
 }

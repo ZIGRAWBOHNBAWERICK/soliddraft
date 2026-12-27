@@ -387,7 +387,7 @@ impl AssemblySession {
             .collect();
         if shown >= seconds {
             self.animation = None;
-            let done = self.doc.finish_motion(&keys);
+            let done = self.doc.in_window(|doc| doc.finish_motion(&keys));
             self.doc.end_pose();
             return done.map(|()| false);
         }
@@ -844,6 +844,15 @@ pub fn frame(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
     crate::mates::follow(state);
     if let Some(s) = state.assembly.session.as_mut() {
         s.update();
+        // Said here for every command that places parts, after what the command says itself.
+        if s.doc.take_reach_news()
+            && let Some(said) = crate::mates::reached(&s.doc)
+        {
+            let just_now = state.note.as_ref().filter(|n| n.at.elapsed() < Duration::from_secs(1));
+            let said = just_now.map_or_else(|| said.clone(), |n| format!("{}. {said}", n.text.trim_end_matches('.')));
+            state.note(said, NoteKind::Info);
+        }
+        let Some(s) = state.assembly.session.as_mut() else { return };
         if s.doc.is_loading() || s.doc.drag_pending() || s.doc.clashes_pending() {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
@@ -1056,6 +1065,19 @@ fn new_session(state: &AppState, name: String) -> AssemblySession {
 }
 
 pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAction) {
+    // Whoever is at the window has to take hold of the parts afterwards, whichever command places
+    // them. What tools and scripts do does not come this way.
+    let window = |state: &mut AppState, on| {
+        if let Some(s) = state.assembly.session.as_mut() {
+            s.doc.set_in_window(on);
+        }
+    };
+    window(state, true);
+    act(state, dock, action);
+    window(state, false);
+}
+
+fn act(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAction) {
     // Any assembly change may move a face an in-context reference follows.
     state.assembly.context_check = true;
     match action {
@@ -1430,7 +1452,8 @@ fn put(
 ) -> Result<OccurrencePath, String> {
     // Beside what is there: the part's own box comes from its saved display data.
     s.doc.finish_loading();
-    let there = s.doc.table().bounds(OccurrenceIndex::ROOT);
+    // Where it is, not where a mate that is not accepted shows it.
+    let there = s.doc.placed_bounds(OccurrenceIndex::ROOT);
     let at = if s.components().is_empty() || there.is_empty() {
         DVec3::ZERO
     } else {

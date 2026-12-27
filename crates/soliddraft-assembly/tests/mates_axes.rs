@@ -13,7 +13,7 @@ use glam::{DQuat, DVec3};
 use serde_json::json;
 use soliddraft_assembly::{
     Alignment, AssemblyDocument, ComponentId, EndpointSelector, Entity, FaceSelector, KernelSource, Mate, MateEdit,
-    MateEntry, OpenOptions, PickKind, Placement, RefusalCode, StoredSupport,
+    MateEntry, MotionKey, OpenOptions, PickKind, Placement, RefusalCode, StoredSupport,
 };
 use soliddraft_document::{CacheOnlyStore, DocRef, identify_file};
 use soliddraft_kernel_api::{CurveKind, Kernel, SurfaceKind, Topology, Vec3};
@@ -478,17 +478,9 @@ fn stored_bore(doc: &AssemblyDocument) -> [f64; 3] {
     }
 }
 
-/// A's bore moves 5 mm along x in a new revision of A's file. Update proves the new axis
-/// to put the shaft on it, and stores that axis too, so the status and a reopened file
-/// read the axis where it now is. Undo and Redo carry the stored axis with the revision.
-#[test]
-fn update_stores_the_axis_it_proved() {
-    let mut r = shaft_rig("update-axis");
-    let (bore, shaft) = (r.bore(), r.shaft());
-    r.doc.mate_concentric("C", &bore, &shaft, Alignment::Aligned, false, false).unwrap();
-    assert_eq!(stored_bore(&r.doc), [10.0, 5.0, 0.0]);
-    let a_file = r.dir.join("a.dwprt");
-    let mut part = Document::open(&a_file, kernel()).unwrap();
+/// A new revision of the block's file with its bore 5 mm further along x.
+fn move_the_bore(file: &Path) {
+    let mut part = Document::open(file, kernel()).unwrap();
     let id = part.features()[2].id;
     let FeatureKind::Sketch(mut s) = part.feature(id).unwrap().kind.clone() else { panic!("the bore's sketch") };
     // The circle and the point its centre is fixed at, 5 mm along x.
@@ -503,7 +495,20 @@ fn update_stores_the_axis_it_proved() {
     }
     solve(&mut s.sketch, None, true);
     part.execute(Command::EditFeature { id, kind: FeatureKind::Sketch(s) }).unwrap();
-    part.save(&a_file).unwrap();
+    part.save(file).unwrap();
+}
+
+/// A's bore moves 5 mm along x in a new revision of A's file. Update proves the new axis
+/// to put the shaft on it, and stores that axis too, so the status and a reopened file
+/// read the axis where it now is. Undo and Redo carry the stored axis with the revision.
+#[test]
+fn update_stores_the_axis_it_proved() {
+    let mut r = shaft_rig("update-axis");
+    let (bore, shaft) = (r.bore(), r.shaft());
+    r.doc.mate_concentric("C", &bore, &shaft, Alignment::Aligned, false, false).unwrap();
+    assert_eq!(stored_bore(&r.doc), [10.0, 5.0, 0.0]);
+    let a_file = r.dir.join("a.dwprt");
+    move_the_bore(&a_file);
 
     let report = r.doc.rebuild();
     assert!(report.refusal.is_none(), "{report:?}");
@@ -679,6 +684,78 @@ fn every_mate_edit_keeps_parts_where_they_can_be_taken_hold_of() {
     r.doc.in_window(|d| d.mate_coincident("P", &corner, &own, Alignment::Aligned, false)).unwrap();
     close(r.placement(b).translation, [-17.0, -12.0, 0.0]);
     assert_eq!((r.doc.reach().stuck.clone(), r.doc.reach().cleared.len()), (vec![b.into()], 0));
+}
+
+/// Parts that slide along with one go as one with it: they are not in its way, and they are clear
+/// too in the end. What was in another part already, and still is, hides nothing new.
+#[test]
+fn what_slides_along_is_brought_out_too() {
+    let mut r = rig("along", new_block_with_bore, |path| new_block(path, 6.0, 6.0, 4.0));
+    let (b, file) = (r.b, r.dir.join("b.dwprt"));
+    let at = DVec3::new(-60.0, 0.0, 3.0);
+    r.doc.move_to(&[(b.into(), Placement::translation(at))]).unwrap();
+    // One laps it already, and two stand off above and below.
+    let mut tied = Vec::new();
+    for (i, off) in [DVec3::new(2.0, 0.0, 1.0), DVec3::Z * 6.0, DVec3::Z * -6.0].into_iter().enumerate() {
+        let c = r.doc.insert(reference(&r.root, &file), Placement::translation(at + off)).unwrap();
+        r.doc.finish_loading();
+        r.doc.mate_lock(&format!("L{i}"), b, c, false).unwrap();
+        tied.push((c, off));
+    }
+    let (side, own) = (on_side(&r), picked(b, r.pb.plane([1.0, 0.0, 0.0])));
+    r.doc.in_window(|d| d.mate_distance("D", &side, &own, "-30 mm", Alignment::Aligned, false)).unwrap();
+    assert_eq!((r.doc.reach().cleared.as_slice(), r.doc.reach().stuck.len()), (&[b.into()][..], 0));
+    let main = r.placement(b).translation;
+    for (c, off) in tied {
+        let p = r.placement(c).translation;
+        assert!(p.distance(main + off) < 1e-9, "it comes along: {p} for {main}");
+        let clear = p.z >= 10.0 - 1e-9 || p.z <= -4.0 + 1e-9 || p.y.abs() >= 18.0 - 1e-9;
+        assert!(clear, "and is clear of the block: {p}");
+    }
+}
+
+/// A motion that is kept and an Update place parts through the mates too.
+#[test]
+fn a_kept_motion_and_an_update_bring_parts_out() {
+    let mut r = rig("roads", new_block_with_bore, |path| new_block(path, 6.0, 6.0, 4.0));
+    let b = r.b;
+    r.doc.move_to(&[(b.into(), Placement::translation(DVec3::new(0.0, 0.0, 12.0)))]).unwrap();
+    let top = picked(r.a, r.pa.plane([0.0, 0.0, 1.0]));
+    let under = picked(b, r.pb.plane([0.0, 0.0, -1.0]));
+    let height = r.doc.mate_distance("H", &top, &under, "2 mm", Alignment::Opposed, false).unwrap();
+    let keys = [(0.0, 2.0), (1.0, -7.0)].map(|(time, value)| MotionKey { mate: height, time, value });
+    r.doc.in_window(|d| d.finish_motion(&keys)).unwrap();
+    let p = r.placement(b).translation;
+    assert_eq!((r.doc.reach().cleared.as_slice(), p.z), (&[b.into()][..], 3.0));
+    assert!(p.x.abs() >= 23.0 || p.y.abs() >= 18.0, "{p}");
+    assert!(r.doc.take_reach_news() && !r.doc.take_reach_news(), "it is told once");
+
+    // The bore moves in the block's file, and takes the shaft in it into a post beside it.
+    for window in [true, false] {
+        let mut r = shaft_rig(&format!("roads-update-{window}"));
+        let post = r.dir.join("post.dwprt");
+        new_block(&post, 10.0, 10.0, 40.0);
+        let at = Placement::translation(DVec3::new(19.7, 5.0, 30.0));
+        let post = r.doc.insert(reference(&r.root, &post), at).unwrap();
+        r.doc.finish_loading();
+        r.doc.set_fixed(&[post], true).unwrap();
+        let (bore, shaft) = (r.bore(), r.shaft());
+        r.doc.mate_concentric("C", &bore, &shaft, Alignment::Aligned, false, false).unwrap();
+        assert_eq!(r.doc.reach(), &Default::default());
+        move_the_bore(&r.dir.join("a.dwprt"));
+        let report = if window { r.doc.in_window(|d| d.rebuild()) } else { r.doc.rebuild() };
+        assert!(report.refusal.is_none(), "{report:?}");
+        let (reach, p) = (r.doc.reach().clone(), r.placement(r.b).translation);
+        assert_eq!((p.x, p.y), (15.0, 5.0));
+        if window {
+            assert_eq!(reach.cleared, [r.b.into()]);
+            assert!(p.z <= 1e-9 || p.z >= 70.0 - 1e-9, "past the post: {p}");
+        } else {
+            assert_eq!((reach.buried.as_slice(), p.z), (&[r.b.into()][..], 30.0));
+        }
+        assert!(r.doc.undo());
+        assert_eq!(r.doc.reach(), &Default::default(), "an undo says nothing of it");
+    }
 }
 
 /// While a mate is shown and not accepted, everything that writes, checks or lists the assembly

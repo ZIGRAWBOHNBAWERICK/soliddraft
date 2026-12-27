@@ -17,6 +17,12 @@ pub(super) fn export(kernel: &CatallaxKernel, bodies: &[BodyId], options: &IgesO
     let settings = catallax_iges::IgesOptions { tolerance: tolerance.clone(), ..Default::default() };
     let (native_bodies, built, sources);
     let state = kernel.state()?;
+    let needs_step = || KernelError::cannot("An approximate body cannot be written as IGES", "export it as STEP");
+    for body in bodies {
+        if state.get(*body)?.approximate.is_some() {
+            return Err(needs_step());
+        }
+    }
     let solid;
     let app;
     if let [body] = bodies {
@@ -52,7 +58,9 @@ pub(super) fn export(kernel: &CatallaxKernel, bodies: &[BodyId], options: &IgesO
             &Default::default(),
             &[],
         )?;
-        let Outcome::Exact(combined) = outcome else { return Err(crate::approximate::not_yet()) };
+        let Outcome::Exact(combined) = outcome else {
+            return Err(needs_step());
+        };
         app = combined;
         built = app.checkpoint.built();
         native_bodies = results.iter().map(|name| built.bodies[&names[name]]).collect();

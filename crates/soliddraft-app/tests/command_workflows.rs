@@ -122,11 +122,7 @@ fn status_details_follow_part_drawing_assembly_and_back_to_part() {
             (
                 format!("Sheet {} of {}", session.sheet + 1, session.doc.drawing.sheets.len()),
                 format!("{} · {} · {projection}", sheet.size.name, sheet.scale),
-                format!(
-                    "Up to date with {} rev {}",
-                    session.doc.drawing.meta.title,
-                    session.doc.drawing.model.pinned.short()
-                ),
+                format!("Up to date with {}", session.doc.drawing.meta.title),
             )
         };
         let drawing_lines = ribbon::status_lines(app);

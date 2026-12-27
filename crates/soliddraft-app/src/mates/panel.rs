@@ -531,7 +531,7 @@ fn take(state: &mut AppState, offered: Vec<MatePick>) {
     let Some(s) = state.assembly.session.as_mut() else { return };
     if offered.is_empty() {
         state.assembly.mate.error =
-            Some("This face could not be found again after a change to its part, so it cannot be mated.".into());
+            Some("A mate could not find this face again after a change to its part, so pick another face.".into());
         return;
     }
     // What is held may have moved since it was picked.

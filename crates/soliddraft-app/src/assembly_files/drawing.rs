@@ -201,7 +201,7 @@ fn gather(doc: &mut AssemblyDocument, view: BomView, drawn: Option<&DocRef>) -> 
     let name = match (doc.path(), drawn) {
         (Some(path), _) => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
         (None, Some(drawn)) => drawn.path.clone(),
-        (None, None) => return Err("save the assembly first: its drawing refers to its file".into()),
+        (None, None) => return Err("A drawing needs the assembly's file, so save the assembly first.".into()),
     };
     let reference = DocRef::new(doc.id(), DocKind::Assembly, name, doc.revision());
     let bill = doc.bom(view);

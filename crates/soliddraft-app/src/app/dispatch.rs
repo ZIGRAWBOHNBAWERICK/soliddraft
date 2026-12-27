@@ -339,6 +339,39 @@ impl SolidDraftApp {
         acc
     }
 
+    /// Shows or hides `bodies`. A display state keeps its own hidden bodies, and changing it is
+    /// one change of the part, so one undo takes it back whole. Without one each body's own view
+    /// choice decides. Show clears both: a body the base view hides stays hidden under every
+    /// display state until its own choice shows it again.
+    fn set_bodies_visible(&mut self, bodies: &[(u32, bool)]) {
+        let shown = |doc: &crate::document::Document, key| crate::tree_visibility::body_shown_at(doc, key);
+        let state = self.state.doc.display_state().cloned();
+        let in_state = state.is_some();
+        if let Some(mut display) = state {
+            let before = display.view.hidden.clone();
+            for (key, show) in bodies {
+                if *show {
+                    display.view.hidden.remove(key);
+                } else {
+                    display.view.hidden.insert(*key);
+                }
+            }
+            if display.view.hidden != before {
+                let mut states = self.state.doc.display_states().clone();
+                let result = states.put(display).and_then(|_| self.state.doc.change_display_states(states));
+                if let Err(error) = result {
+                    self.state.note(error, NoteKind::Error);
+                }
+            }
+        }
+        for &(key, show) in bodies {
+            // A display state hides a body itself, and only lets one show that the view shows.
+            if (show || !in_state) && shown(&self.state.doc, key) != show {
+                self.state.doc.set_view_choice(crate::document::ViewItem::Body(key), Some(show));
+            }
+        }
+    }
+
     pub(super) fn apply(&mut self, ctx: &egui::Context, action: AppAction) {
         match action {
             AppAction::Command(mut cmd) => {
@@ -947,56 +980,28 @@ impl SolidDraftApp {
             AppAction::SetPreset(p) => {
                 let viewport = self.state.active_viewport_mut();
                 // Realistic leaves edges off; switching to or from it moves the shaded
-                // modes along, and a wireframe stays a wireframe.
-                if p.shows_edges() != viewport.preset.shows_edges() && viewport.display != DisplayMode::Wireframe {
+                // modes along; a wireframe and hidden edges stay as they are.
+                if p.shows_edges() != viewport.preset.shows_edges()
+                    && !matches!(viewport.display, DisplayMode::Wireframe | DisplayMode::HiddenEdges)
+                {
                     viewport.display = if p.shows_edges() { DisplayMode::ShadedWithEdges } else { DisplayMode::Shaded };
                 }
                 viewport.preset = p;
             }
-            AppAction::SetBodyVisible(show) => {
-                // A display state keeps its own hidden bodies; without one the body's own view
-                // choice decides. Show clears both: a body the base view hides stays hidden
-                // under every display state until its own choice shows it again.
-                if let Some(mut display) = self.state.doc.display_state().cloned() {
-                    let key = self.state.doc.active_body;
-                    let changed = if show { display.view.hidden.remove(&key) } else { display.view.hidden.insert(key) };
-                    if changed {
-                        let mut states = self.state.doc.display_states().clone();
-                        let result = states.put(display).and_then(|_| self.state.doc.change_display_states(states));
-                        if let Err(error) = result {
-                            self.state.note(error, NoteKind::Error);
-                        }
-                    }
-                    let doc = &mut self.state.doc;
-                    if show && !crate::tree_visibility::body_shown(doc) {
-                        doc.set_view_choice(crate::document::ViewItem::Body(doc.active_body), Some(true));
-                    }
-                } else {
-                    let doc = &mut self.state.doc;
-                    if crate::tree_visibility::body_shown(doc) != show {
-                        doc.set_view_choice(crate::document::ViewItem::Body(doc.active_body), Some(show));
-                    }
-                }
+            AppAction::SetBodyVisible(show) => self.set_bodies_visible(&[(self.state.doc.active_body, show)]),
+            AppAction::IsolateBody => {
+                let kept = self.state.doc.active_body;
+                let bodies: Vec<_> =
+                    self.state.doc.display_bodies().into_iter().map(|(key, _)| (key, key == kept)).collect();
+                self.set_bodies_visible(&bodies);
             }
             AppAction::SetShown(item, show) => self.state.doc.set_view_choice(item, Some(show)),
             AppAction::ShowAllBodies => {
-                // The active display state's hidden bodies show again too.
-                if let Some(mut display) = self.state.doc.display_state().cloned()
-                    && !display.view.hidden.is_empty()
-                {
-                    display.view.hidden.clear();
-                    let mut states = self.state.doc.display_states().clone();
-                    let result = states.put(display).and_then(|_| self.state.doc.change_display_states(states));
-                    if let Err(error) = result {
-                        self.state.note(error, NoteKind::Error);
-                    }
-                }
-                let doc = &mut self.state.doc;
-                for (key, _) in doc.display_bodies() {
-                    if !crate::tree_visibility::body_shown_at(doc, key) {
-                        doc.set_view_choice(crate::document::ViewItem::Body(key), Some(true));
-                    }
-                }
+                let doc = &self.state.doc;
+                let hidden = doc.display_state().map(|state| state.view.hidden.clone()).unwrap_or_default();
+                let bodies: Vec<_> =
+                    doc.display_bodies().into_iter().map(|(key, _)| key).chain(hidden).map(|key| (key, true)).collect();
+                self.set_bodies_visible(&bodies);
             }
             AppAction::SetReferenceDisplay(display) => {
                 let _ = self.state.set_reference_display(display);

@@ -2395,7 +2395,8 @@ impl AssemblyDocument {
     /// store, so a pin stays provable after the file moves on.
     pub(crate) fn revision_bytes(&self, r: &DocRef) -> Result<Vec<u8>, String> {
         let id = r.id.ok_or("the reference has no document id")?;
-        let on_disk = match self.resolver().resolve(r) {
+        let resolved = self.resolver().resolve(r);
+        let on_disk = match &resolved {
             Resolution::Found(t) if t.revision() == Some(&r.pinned) => t.path().and_then(|p| std::fs::read(p).ok()),
             _ => None,
         };
@@ -2406,19 +2407,13 @@ impl AssemblyDocument {
             }
             return Ok(bytes);
         }
-        match &self.options.revisions {
-            Some(store) => {
-                let bytes = store.fetch(id, &r.pinned).map_err(|e| e.to_string())?;
-                if !load::matches_reference(&bytes, r) {
-                    return Err("the stored revision is not the referenced document".into());
-                }
-                Ok(bytes)
-            }
-            None => Err(format!(
-                "revision {} of {} is not available; Rebuild to use the current version",
-                r.pinned.short(),
-                label_of(r)
-            )),
+        let kept = self.options.revisions.as_ref().map(|store| store.fetch(id, &r.pinned));
+        match kept {
+            Some(Ok(bytes)) if load::matches_reference(&bytes, r) => Ok(bytes),
+            Some(Ok(_)) => Err("the stored version is not the part this assembly uses".into()),
+            Some(Err(soliddraft_document::StoreError::Failed(why))) => Err(why),
+            _ if resolved.target().is_some() => Err(load::older_version(&label_of(r))),
+            _ => Err(load::not_found(r)),
         }
     }
 

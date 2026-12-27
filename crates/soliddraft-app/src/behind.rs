@@ -471,7 +471,11 @@ fn drawing(state: &AppState) -> Option<Notice> {
     } else if let Some(did) = drawing_updated(state) {
         return Some(did);
     } else if !s.is_up_to_date() {
-        behind(Shown::Drawing, "The drawing is out of date".into(), "Some of its views could not be updated.".into())
+        behind(
+            Shown::Drawing,
+            "The drawing is out of date".into(),
+            "Some of its views do not show the part as it is now.".into(),
+        )
     } else {
         return drawn.and_then(|s| moved.inside(s, Shown::Drawing, &shows));
     };
@@ -498,7 +502,7 @@ fn drawing_updated(state: &AppState) -> Option<Notice> {
     if !r.dangling.is_empty() {
         did.push(count(r.dangling.len(), "dimension lost its reference", "dimensions lost their references"));
     }
-    let what = if r.change.is_empty() { String::new() } else { format!(": {}", r.change) };
+    let what = if r.change.is_empty() { String::new() } else { format!(" ({})", r.change) };
     let mut buttons = Vec::new();
     if left {
         buttons.push(("Review", AppAction::Drawing(DrawingAction::Review)));

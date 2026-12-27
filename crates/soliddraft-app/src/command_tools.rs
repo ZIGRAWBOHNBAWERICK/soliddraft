@@ -5486,7 +5486,10 @@ fn pattern_source(doc: &Document, source: Option<&str>) -> Result<Option<soliddr
     let id = feature_by_name(doc, source)?;
     let kind = doc.feature(id).map(|f| &f.kind);
     if matches!(kind, Some(FeatureKind::Plastic(_))) {
-        return Err("Coming soon".into());
+        return Err(soliddraft_kernel_api::cannot(
+            format!("{source} is a plastic part feature and cannot be patterned"),
+            "add one at each place instead",
+        ));
     }
     if !kind.is_some_and(|kind| kind.to_model().can_pattern_feature()) {
         return Err("Select a boss, cut, hole or local face feature to pattern".into());

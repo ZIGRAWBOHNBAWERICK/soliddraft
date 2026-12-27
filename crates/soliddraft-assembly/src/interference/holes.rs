@@ -256,7 +256,7 @@ impl AssemblyDocument {
     ) -> Result<Vec<Axis>, (CheckCode, String)> {
         let part = self.proof_part(source).map_err(from_mate)?;
         let part = part.lock().expect("the part lock");
-        let body = part.body().ok_or((CheckCode::ProofUnavailable, "the pinned part has no solid body".into()))?;
+        let body = part.body().ok_or((CheckCode::ProofUnavailable, "the part has no solid body".into()))?;
         let topology = part.kernel().topology(body).map_err(|e| (CheckCode::UnsupportedBody, e.to_string()))?;
         let mut found: Vec<Axis> = Vec::new();
         for face in topology.faces.iter().filter(|f| f.surface == SurfaceKind::Cylinder) {

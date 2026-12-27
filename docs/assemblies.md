@@ -144,6 +144,9 @@ level of detail.
   `soliddraft-assembly/11`, which earlier versions do not open; it also holds anything
   `/10` holds. A [Mate Controller](mates.md#mate-controller) alone stays in
   `mate_controller` and asks for no newer number.
+- **A display state with hidden edges.** A file with one is written as
+  `soliddraft-assembly/12`, which earlier versions do not open; it also holds anything
+  `/11` holds.
 - **Reserved.** `display_states` is kept exactly as read until its format is defined.
 
 ## Fix and float
@@ -1203,7 +1206,7 @@ When the parts move, the series is marked and the holes stay until it is written
 pattern's copies show their original's file, so the holes written there are in them too; a
 series that would give the copies different holes stays in the assembly. Parts inside
 sub-assemblies are not written. A part open in the part tab must be closed there first. The
-browser has no part files to write (Coming soon).
+browser has no part files to write, and says to use the desktop app.
 
 Tools: `assembly_hole_series`, `assembly_cut`, `assembly_suppress_cut`,
 `assembly_delete_cut` and `assembly_write_holes`; the assistant reaches them through
@@ -1354,9 +1357,10 @@ new structure starts a new build. Hidden and suppressed parts keep their leaves,
 suppressing and their Undo need no rebuild: the queries leave out what is suppressed or
 deleted by its flags at the time they run.
 
-In **Shaded with edges** and **Wireframe** each definition's edge polylines from its
+In **Shaded with edges**, **Hidden edges** and **Wireframe** each definition's edge polylines from its
 display copy are drawn at every instance, by the part viewport's shader and so with its
-width and colour; Shaded with edges adds the outlines of curved faces
+width and colour; the first two add the outlines of curved faces, and Hidden edges the edges behind the
+faces in a lighter line
 (`crates/soliddraft-app/src/viewport/assembly_lines.rs`). A definition's lines are
 uploaded once. Hiding, moving and suppressing change only the instances. Seams are left
 out of the display data, as the part view leaves them out; a copy saved earlier keeps

@@ -300,7 +300,6 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
     let missing = session.missing().cloned();
     let model_id = model.id;
     let model_path = model.path.clone();
-    let pinned = model.pinned.short().to_owned();
     egui::Window::new(title)
         .collapsible(false)
         .resizable(false)
@@ -335,11 +334,11 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
                 ui.label(egui::RichText::new(problem_words(m)).size(11.5).color(theme::ink()));
                 let searched = match &drawing_dir {
                     Some(d) => format!(
-                        "Not found by id in {} or the search folders. The drawing keeps showing rev {pinned}.",
+                        "Not found by id in {} or the search folders. The drawing keeps what it shows.",
                         d.display()
                     ),
                     None => {
-                        format!("The drawing is not saved, so there is no folder to search. It keeps rev {pinned}.")
+                        "The drawing is not saved, so there is no folder to search. It keeps what it shows.".to_owned()
                     }
                 };
                 ui.label(egui::RichText::new(searched).size(11.0).color(theme::muted()));
@@ -477,11 +476,7 @@ fn candidate_card(
                     }
                 });
             });
-            ui.label(
-                egui::RichText::new(format!("{shown} · rev {}", c.identity.revision.short()))
-                    .size(11.0)
-                    .color(theme::muted()),
-            );
+            ui.label(egui::RichText::new(shown).size(11.0).color(theme::muted()));
         })
         .response
         .rect;
@@ -526,8 +521,10 @@ pub fn panel(
             LinkState::Current => {
                 below.map_or(("Up to date".to_owned(), theme::ok()), |b| (b.to_owned(), theme::warn()))
             }
-            LinkState::Newer { now } => (format!("Newer version available · rev {}", now.short()), theme::warn()),
-            LinkState::Unverified => ("Not a SolidDraft document; no revision to compare".to_owned(), theme::muted()),
+            LinkState::Newer { .. } => ("Newer version available".to_owned(), theme::warn()),
+            LinkState::Unverified => {
+                ("Not a SolidDraft document, so changes in it do not show here".to_owned(), theme::muted())
+            }
             LinkState::Missing => ("Not found".to_owned(), theme::error()),
         };
         ui.label(egui::RichText::new(status).family(theme::semibold()).size(12.5).color(colour));
@@ -535,18 +532,6 @@ pub fn panel(
         value_row(ui, "Part", &s.doc.drawing.meta.title);
         value_row(ui, "File", &model.path);
         value_row(ui, "Found", &s.found_words());
-        value_row(ui, "Pinned", &format!("rev {}", model.pinned.short()));
-        let current = match &state {
-            LinkState::Newer { now } => format!("rev {}", now.short()),
-            LinkState::Current => format!("rev {} (same)", model.pinned.short()),
-            _ => "unknown".to_owned(),
-        };
-        value_row(ui, "Current", &current);
-        if let Some(id) = model.id {
-            value_row(ui, "Id", &id.to_string());
-        } else {
-            value_row(ui, "Id", "unbound: bound at the next Rebuild or save");
-        }
         if let Some(t) = s.model_target()
             && let Some(p) = &t.new_path
         {

@@ -968,7 +968,7 @@ fn place_tool(
     }
     if let Err(error) = s.doc.check_part(doc) {
         if clicked {
-            s.say(error);
+            s.refuse(error);
         }
         return;
     }
@@ -999,7 +999,7 @@ fn place_tool(
                             Some(PendingView { view, projected, direction: None, aligned: false })
                         }
                         Err(e) => {
-                            s.say(e);
+                            s.refuse(e);
                             s.set_tool(DrawingTool::Select);
                             return;
                         }
@@ -1026,7 +1026,7 @@ fn place_tool(
                         Some(PendingView { view, projected, direction: None, aligned: false })
                     }
                     Err(e) => {
-                        s.say(e);
+                        s.refuse(e);
                         s.set_tool(DrawingTool::Select);
                         return;
                     }
@@ -1053,7 +1053,7 @@ fn place_tool(
                         s.fold_cache.insert(key, pair);
                     }
                     Err(e) => {
-                        s.say(e);
+                        s.refuse(e);
                         s.set_tool(DrawingTool::Select);
                         return;
                     }
@@ -1160,7 +1160,7 @@ fn place_tool(
     if clicked {
         let view = pending.view.clone();
         if let Err(error) = super::tools::pending_view_source(s, doc, &view) {
-            s.say(error);
+            s.refuse(error);
             s.set_tool(DrawingTool::Select);
             return;
         }
@@ -1446,7 +1446,7 @@ fn circle_tool(
     if s.tool == DrawingTool::HoleCallout
         && let Err(error) = s.doc.check_view_part(doc, view)
     {
-        s.say(error);
+        s.refuse(error);
         return;
     }
     tools::cache_picking(s, doc, view);

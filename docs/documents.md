@@ -10,14 +10,15 @@ crates write their files through it.
 | Kind | Saved as | Also opens | Truth entry | Format |
 |---|---|---|---|---|
 | Part | `.dwprt` | `.dwpart` | `part.json` | [`soliddraft-part/2` through `/8`](modelling.md#native-files) |
-| Assembly | `.dwasm` | | `assembly.json` | [`soliddraft-assembly/1` through `/8`, `/10` and `/11`](assemblies.md#assemblyjson) |
-| Drawing | `.dwdrw` | `.dwdrawing` | `drawing.json` | `soliddraft-drawing/3`, or `/4` |
+| Assembly | `.dwasm` | | `assembly.json` | [`soliddraft-assembly/1` through `/8`, `/10` to `/12`](assemblies.md#assemblyjson) |
+| Drawing | `.dwdrw` | `.dwdrawing` | `drawing.json` | `soliddraft-drawing/3`, `/4` or `/5` |
 | Mesh reference | `.dwmsh` | | `mesh.json` | `soliddraft-mesh/1` |
 
 Drawing format 3 carries hole tables, chamfer angles, four-anchor centrelines, weld
 symbols and thread sources. Format 2 drawings still open and save as format 3. A drawing
-with a [flat pattern view](modelling.md#flat-pattern-on-a-drawing) is format 4, which
-older versions refuse as newer; other drawings stay format 3.
+with a [flat pattern view](modelling.md#flat-pattern-on-a-drawing) is format 4, and one with
+a wireframe view or a section that draws only its cut faces is format 5. Older versions
+refuse both as newer; other drawings stay format 3.
 
 A file under an old extension opens, and saving it writes the current name beside it. The
 old file stays where it was. Assemblies and mesh references are described in
@@ -430,7 +431,7 @@ and JSON reports still go to stdout.
   from then on follow the drawing's automatic update setting, as before.
 - **Newer version available.** When the part's revision is not the pinned one, the
   marker shows in the drawing tree (the model row under the document, with the
-  out-of-date glyph and the revision, and the header), the status bar, the [banner over the
+  out-of-date glyph, and the header), the status bar, the [banner over the
   sheet](assemblies.md#views-that-are-behind) with its Update button, and the Model
   reference panel (select the model row). A part whose last change could not be built marks
   its drawing too.

@@ -4,7 +4,7 @@
 mod ribbon;
 
 use egui::{Event, Key, Modifiers, Rect, Vec2, vec2};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use ribbon::App;
 use soliddraft_app::document::FeatureKind;
 use soliddraft_app::sketch::{ConstraintKind, DistanceKind, P2, PointRef};

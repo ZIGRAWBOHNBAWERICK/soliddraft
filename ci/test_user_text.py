@@ -36,6 +36,7 @@ CRATES = [
     "soliddraft-assembly",
     "soliddraft-drawing",
     "soliddraft-exchange",
+    "soliddraft-form",
     "soliddraft-kernel-api",
     "soliddraft-kernel-catallax",
     "soliddraft-model",

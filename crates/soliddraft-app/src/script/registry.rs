@@ -1,7 +1,7 @@
 //! The script commands' registry rows.
 
 use super::functions;
-use crate::commands::{Agents, CommandSpec, Size, Undo};
+use crate::commands::{Agents, CommandSpec, Rank, Undo};
 use crate::icons::Icon;
 use crate::state::{AppAction, RibbonTab};
 
@@ -23,7 +23,7 @@ pub fn commands() -> Vec<CommandSpec> {
             )
             .undo(Undo::Step),
         CommandSpec::new("part_script", "Part script", Icon::Formula, "Show the script that makes the part, to edit and run it")
-            .on(RibbonTab::View, "Panels", Size::Small)
+            .on(RibbonTab::View, "Panels", Rank::Sometimes)
             .run(|_| AppAction::PartScript)
             .app_only("It opens the panel; run_script answers the part's script and runs a changed one"),
         CommandSpec::new("save_as_script", "Save part as script", Icon::Tree, "Write a part built by hand as a script")

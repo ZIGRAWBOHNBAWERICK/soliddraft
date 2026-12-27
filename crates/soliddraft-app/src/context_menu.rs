@@ -66,6 +66,8 @@ pub enum Entry {
     Configuration,
     /// Selects the sub-assembly the component is in.
     Outer,
+    /// Selects the part under the pointer, inside the sub-assembly selected.
+    Inner,
     /// Hands the face clicked to the open Mate panel.
     ForMate,
     /// The pattern that placed the component.
@@ -107,7 +109,7 @@ const fn group(target: Target, entries: &'static [Entry]) -> Group {
     Group { target, entries }
 }
 
-use Entry::{Colour, Command as C, Configuration, EditText, Follows, ForMate, ItsPattern, More, Outer};
+use Entry::{Colour, Command as C, Configuration, EditText, Follows, ForMate, Inner, ItsPattern, More, Outer};
 
 /// What a face or an edge offers for the feature that made it.
 const ITS_FEATURE: Group = group(
@@ -371,7 +373,7 @@ pub static MENUS: [(Target, MenuSpec); 15] = [
                 (Target::Component, "assembly_edit_part"),
             ],
             groups: &[
-                group(Target::Component, &[C("assembly_edit_part"), C("assembly_open_part"), Outer]),
+                group(Target::Component, &[C("assembly_edit_part"), C("assembly_open_part"), Inner, Outer]),
                 group(
                     Target::Component,
                     &[C("assembly_mate"), ForMate, C("assembly_move"), C("assembly_set_fixed"), C("measure")],
@@ -588,6 +590,9 @@ fn caption(state: &AppState, target: Target, selection: Option<Selection>) -> St
 /// Whether `id` means anything for what is selected now. A command that does but cannot run
 /// at the moment stays in the menu, greyed.
 fn applies(state: &AppState, id: &str) -> bool {
+    if !crate::assembly::fits(state, id) {
+        return false;
+    }
     let doc = &state.doc;
     let feature = state.selected_feature();
     let is = |test: fn(&FeatureKind) -> bool| feature.and_then(|id| doc.feature(id)).is_some_and(|f| test(&f.kind));
@@ -612,20 +617,9 @@ fn applies(state: &AppState, id: &str) -> bool {
         "edit_feature" | "rename" | "suppress" | "rollback_here" | "delete_feature" => feature.is_some(),
         "show_all_bodies" => crate::tree_visibility::any_body_hidden(doc),
         "assembly_show_all" => state.assembly.session.as_ref().is_some_and(|s| !s.doc.hidden().is_empty()),
-        // A part inside a sub-assembly is replaced, repeated and deleted in its own file.
-        "assembly_replace" | "assembly_mirror" | "assembly_pattern" => {
-            crate::assembly::aimed(state).is_some_and(|path| path.steps().len() == 1)
+        "assembly_set_flexible" | "assembly_form_subassembly" | "drawing_align" | "drawing_break_alignment" => {
+            command(id).is_enabled(state)
         }
-        "assembly_set_fixed" | "assembly_delete_component" => {
-            crate::assembly::picked(state).iter().all(crate::assembly::fixable)
-        }
-        "assembly_edit_part" | "assembly_open_part" => crate::assembly::aimed_kind(state) == Some(DocKind::Part),
-        "assembly_sketch"
-        | "assembly_set_flexible"
-        | "assembly_form_subassembly"
-        | "drawing_align"
-        | "drawing_break_alignment" => command(id).is_enabled(state),
-        "assembly_to_solid" => crate::assembly::aims_at_mesh(state),
         "assembly_mate" => !state.assembly.mate.open,
         // An assembly drawing's views are not drawn on the canvas yet.
         "drawing_projected" | "drawing_section" | "drawing_detail" => {
@@ -663,6 +657,12 @@ fn label(state: &AppState, command: &CommandSpec) -> String {
         "delete_feature" if plane => "Delete plane".into(),
         "display_shaded_edges" => "Shaded with edges".into(),
         "assembly_replace" => "Replace…".into(),
+        // Inside a sub-assembly chosen whole, the row names the part it opens.
+        "assembly_edit_part" | "assembly_open_part" if crate::assembly::part_inside(state).is_some() => {
+            let verb = if command.id == "assembly_edit_part" { "Edit" } else { "Open" };
+            let part = crate::assembly::part_inside(state).map(|(_, name)| name).unwrap_or_default();
+            format!("{verb} {part}")
+        }
         "assembly_mirror" => "Mirror…".into(),
         "assembly_pattern" => "Pattern…".into(),
         "assembly_form_subassembly" => "Form subassembly…".into(),
@@ -791,14 +791,19 @@ fn special(state: &AppState, entry: Entry) -> Option<Line> {
     use crate::drawing::{DrawingAction, DrawingSel};
     match entry {
         Entry::Command(_) | Entry::More(..) => None,
-        Entry::Colour => crate::assembly::aimed(state).map(|_| Line::Colour),
+        Entry::Colour => crate::assembly::any_drawn(state).then_some(Line::Colour),
         Entry::Configuration => crate::assembly::configurations(state).map(|_| Line::Configuration),
         Entry::Outer => {
             let s = state.assembly.session.as_ref()?;
-            let outer = crate::assembly::aimed(state)?.parent().filter(|path| !path.is_root())?;
+            let outer = crate::assembly::aimed_alone(state)?.parent().filter(|path| !path.is_root())?;
             let name = s.doc.label(s.doc.table().find(&outer)?);
             let select = AppAction::Assembly(AssemblyAction::Select(Some(outer)));
             Some(plain(Icon::Assembly, format!("Select {name}"), vec![select]))
+        }
+        Entry::Inner => {
+            let (part, name) = crate::assembly::part_inside(state)?;
+            let select = AppAction::Assembly(AssemblyAction::Select(Some(part)));
+            Some(plain(Icon::Extrude, format!("Select {name}"), vec![select]))
         }
         Entry::ForMate => {
             let (path, face) = crate::assembly::clicked_face(state).filter(|_| state.assembly.mate.open)?;
@@ -806,7 +811,9 @@ fn special(state: &AppState, entry: Entry) -> Option<Line> {
             Some(plain(Icon::Relation, "Pick for the mate", vec![AppAction::Assembly(pick)]))
         }
         Entry::ItsPattern => {
-            let (pattern, _) = crate::assembly::aimed(state)?.steps().last()?.member?;
+            // Of this assembly: one inside a sub-assembly is of that file, whose numbers are its own.
+            let [step] = crate::assembly::aimed_alone(state)?.steps() else { return None };
+            let (pattern, _) = step.member?;
             use crate::part_ops::{Operation, PartOpsAction};
             let edit = AssemblyAction::PartOps(PartOpsAction::Open(Operation::EditPattern(pattern)));
             Some(plain(Icon::Pencil, "Edit pattern", vec![AppAction::Assembly(edit)]))

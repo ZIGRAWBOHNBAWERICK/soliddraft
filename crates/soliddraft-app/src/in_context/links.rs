@@ -15,12 +15,7 @@ use soliddraft_model::{DatumAxis, EdgeRef};
 
 use super::*;
 use crate::state::Tool;
-
-/// How near a click must come to an edge to take it, in points.
-const EDGE_REACH: f32 = 7.0;
-
-/// How finely, in millimetres, an edge is sampled to tell which one a drawn edge shows.
-const EDGE_CHORD: f64 = 0.01;
+use crate::viewport::pick::{edge_through, edges_near};
 
 fn rigid(p: &soliddraft_assembly::Placement) -> Rigid {
     Rigid { rotation: p.rotation.to_array(), translation: Vec3::new(p.translation.x, p.translation.y, p.translation.z) }
@@ -324,8 +319,7 @@ pub(super) fn click(state: &mut AppState, pos: Pos2) -> bool {
     true
 }
 
-/// The drawn edge of another component nearest `pos` on screen, within [`EDGE_REACH`] and
-/// with no face in front of it: the component, and the point of the edge in the part's
+/// The drawn edge of another component nearest `pos` on screen and with no face in front of it: the component, and the point of the edge in the part's
 /// frame.
 fn edge_under(
     context: &ContextMesh,
@@ -333,26 +327,11 @@ fn edge_under(
     rect: egui::Rect,
     pos: Pos2,
 ) -> Option<(OccurrencePath, glam::Vec3)> {
-    let mut near: Vec<(f32, usize, glam::Vec3)> = Vec::new();
-    for (i, line) in context.mesh.edges.iter().enumerate() {
-        for pair in line.windows(2) {
-            let (a, b) = (glam::Vec3::from_array(pair[0]), glam::Vec3::from_array(pair[1]));
-            let (Some(p), Some(q)) = (camera.project(a, rect), camera.project(b, rect)) else { continue };
-            let along = q - p;
-            let t = if along.length_sq() > 0.0 { (pos - p).dot(along) / along.length_sq() } else { 0.0 };
-            let t = t.clamp(0.0, 1.0);
-            let off = pos.distance(p + along * t);
-            if off <= EDGE_REACH {
-                near.push((off, i, a.lerp(b, t)));
-            }
-        }
-    }
-    near.sort_by(|a, b| a.0.total_cmp(&b.0));
-    near.into_iter().find_map(|(_, i, at)| {
+    edges_near(&context.mesh.edges, |p| camera.project(p, rect), pos).into_iter().find_map(|(_, i, at)| {
         let (origin, dir) = camera.ray(camera.project(at, rect)?, rect);
         let far = (at - origin).dot(dir) / dir.length_squared();
         // The faces the edge bounds lie at its own depth, to the display mesh's rounding.
-        let hidden = hit(&context.mesh, origin, dir).is_some_and(|(d, _)| d < far * (1.0 - 1e-3));
+        let hidden = context.mesh.ray(origin, dir).is_some_and(|(d, _)| d < far * (1.0 - 1e-3));
         (!hidden).then(|| context.edge_owners.get(i).map(|(path, _)| (path.clone(), at)))?
     })
 }
@@ -393,34 +372,7 @@ fn edge_source(state: &mut AppState, path: &OccurrencePath, at: glam::Vec3) -> R
     let part = part.lock().map_err(|_| "The component is busy".to_owned())?;
     let at = into_own.inverse().apply(at.as_dvec3());
     let at = Vec3::new(at.x, at.y, at.z);
-    let mut best: Option<(f64, soliddraft_kernel_api::EdgeId)> = None;
-    for (_, body) in part.live_bodies() {
-        let topology = part.kernel().topology(body).map_err(|e| e.to_string())?;
-        for edge in &topology.edges {
-            // The box is never farther than the edge, so a farther box rules the edge out.
-            let b = &edge.bbox;
-            let out = |v: f64, lo: f64, hi: f64| (lo - v).max(v - hi).max(0.0);
-            let gap = Vec3::new(out(at.x, b.min.x, b.max.x), out(at.y, b.min.y, b.max.y), out(at.z, b.min.z, b.max.z));
-            if best.is_some_and(|(d, _)| gap.length() >= d) {
-                continue;
-            }
-            let Ok(curve) = part.kernel().edge_curve(body, edge.id) else { continue };
-            let points = curve.sample(EDGE_CHORD);
-            let d = points.windows(2).map(|w| to_segment(at, w[0], w[1])).fold(f64::INFINITY, f64::min);
-            if best.is_none_or(|(near, _)| d < near) {
-                best = Some((d, edge.id));
-            }
-        }
-    }
-    best.and_then(|(_, edge)| named_edge(&part, edge)).ok_or_else(|| UNNAMED.to_owned())
-}
-
-/// The distance from `p` to the segment from `a` to `b`.
-fn to_segment(p: Vec3, a: Vec3, b: Vec3) -> f64 {
-    let along = b - a;
-    let length = along.dot(along);
-    let t = if length > 0.0 { ((p - a).dot(along) / length).clamp(0.0, 1.0) } else { 0.0 };
-    p.distance(a + along * t)
+    edge_through(&part, at).and_then(|edge| named_edge(&part, edge)).ok_or_else(|| UNNAMED.to_owned())
 }
 
 /// What a click on the face `met` stands for: its outline with Silhouette edges, else the

@@ -228,8 +228,15 @@ fn sketch_ring_applies_a_relation_as_one_edit_and_keeps_solid_commands_hidden() 
         assert_eq!(app.state().state.sketch.as_ref().unwrap().selection, [SketchSel::Entity(id)]);
         assert!(soliddraft_app::commands::get("sketch_vertical").unwrap().is_enabled(&app.state().state));
         assert_eq!(quick_count(app), 8);
-        for hidden in ["Extrude", "Cut", "Edit feature", "Delete feature", "Face", "Feature", "Body"] {
+        for hidden in ["Edit feature", "Delete feature", "Face", "Feature", "Body"] {
             assert!(app.query_all_by_label(hidden).next().is_none(), "{hidden} stays hidden in sketch mode");
+        }
+        // The ribbon has these for the open sketch. A right-click on a line does not offer them.
+        for id in ["Extrude", "Cut"] {
+            for menu in ["Quick commands", MENU] {
+                let offered = app.query_all_by_label(menu).any(|m| m.query_all_by_label(id).next().is_some());
+                assert!(!offered, "{menu} does not offer {id}");
+            }
         }
         let before = app.state().state.sketch.as_ref().unwrap().sketch.clone();
         let revision = app.state().state.doc.revision();

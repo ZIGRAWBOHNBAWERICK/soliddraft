@@ -272,7 +272,8 @@ pub(in crate::mates) fn pulled(
                 let next = gone_by(way, times)?;
                 // One that leaves the part where it is, such as a pin that spins in it, is no way
                 // of its own.
-                goes |= held(&next).distance(held(&pose)) > STILL;
+                free |= held(&next).distance(held(&pose)) > STILL;
+                goes |= (left(&next) - far).abs() > STILL;
                 (left(&next) < far).then_some(next)
             })
         });

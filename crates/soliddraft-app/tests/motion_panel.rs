@@ -725,7 +725,7 @@ fn a_crank_taken_with_the_pointer_takes_its_slider_along() {
             // It slides and cannot turn, which is what is said when it is asked to.
             let still = drawn(app, 3);
             app.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
-            let at = take_with(app, 3, grip, grip + DVec3::X * 60.0, egui::Modifiers::ALT);
+            let at = take_with(app, 3, grip, grip + DVec3::X * 90.0, egui::Modifiers::ALT);
             let_go(app, at);
             app.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
             app.run_steps(2);

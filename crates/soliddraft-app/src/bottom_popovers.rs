@@ -371,8 +371,8 @@ fn physical_analysis_control(ui: &mut egui::Ui, state: &mut AppState) {
                     let cx = phys.length.from_mm(mp.centroid.x);
                     let cy = phys.length.from_mm(mp.centroid.y);
                     let cz = phys.length.from_mm(mp.centroid.z);
-                    if let Some(estimate) = mp.estimate() {
-                        let text = format!("Every number below is an estimate. Mass and volume: {}.", estimate.words());
+                    if mp.estimate().is_some() {
+                        let text = "Every number below is an estimate.";
                         ui.label(egui::RichText::new(text).size(11.0).color(theme::warn()));
                     }
                     egui::Grid::new("pa_results").num_columns(2).spacing([14.0, 5.0]).show(ui, |ui| {

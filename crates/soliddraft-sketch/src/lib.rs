@@ -14,7 +14,9 @@
 mod dimension;
 pub mod ellipse;
 pub mod fit;
+mod holds;
 pub mod inference;
+mod joints;
 mod links;
 pub mod profile;
 mod references;
@@ -886,7 +888,7 @@ pub enum SolveStatus {
     UnderDefined,
     /// Nothing can move.
     FullyDefined,
-    /// Constraints that cannot all hold at once; the listed ones gave way.
+    /// Constraints that do not all hold; see [`Sketch::broken_relations`].
     OverDefined {
         /// The constraints that do not hold, sorted.
         conflicting: Vec<ConstraintId>,
@@ -1048,6 +1050,23 @@ impl Sketch {
     /// Constraints that touch the entity.
     pub fn constraints_of(&self, id: EntityId) -> impl Iterator<Item = &Constraint> {
         self.constraints.iter().filter(move |c| c.entities().contains(&id))
+    }
+
+    /// Puts what this sketch shares with `other` where `other` has it. What is drawn and what is
+    /// said of it stay as they are, so two sketches that differ only in where a solve left them
+    /// are equal afterwards.
+    pub fn rest_as(&mut self, other: &Sketch) {
+        for e in &mut self.entities {
+            let Some(rests) = other.entity(e.id) else { continue };
+            for (i, p) in rests.points().into_iter().enumerate() {
+                e.set_point(i, p);
+            }
+            if let (EntityKind::Circle { radius, .. }, EntityKind::Circle { radius: at, .. }) =
+                (&mut e.kind, &rests.kind)
+            {
+                *radius = *at;
+            }
+        }
     }
 
     /// The group of points joined to `r` by coincident constraints, including `r`.

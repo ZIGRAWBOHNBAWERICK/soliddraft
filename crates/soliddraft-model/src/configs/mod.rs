@@ -289,6 +289,26 @@ impl Configurations {
     }
 }
 
+/// Leaves the sketches of `features` that say the same as `before` where those rest. What a
+/// sketch says does not settle where it is to the last digit, nor at all where it is free to
+/// move, so solving it again from the common base would make another part of it.
+pub(crate) fn rest_as(features: &mut [Feature], before: &[Feature]) {
+    for (feature, before) in features.iter_mut().zip(before) {
+        if let (crate::FeatureKind::Sketch(now), crate::FeatureKind::Sketch(before)) = (&mut feature.kind, &before.kind)
+        {
+            let mut rests = now.sketch.clone();
+            rests.rest_as(&before.sketch);
+            // The outcome of the solve is no part of what it says, and is not saved.
+            let outcome = (before.sketch.status.clone(), before.sketch.free.clone());
+            let mut says = rests.clone();
+            (says.status, says.free) = outcome;
+            if says == before.sketch {
+                now.sketch = rests;
+            }
+        }
+    }
+}
+
 fn check_name(name: &str) -> Result<(), String> {
     if name.trim().is_empty() || name.len() > 128 || name == "Default" {
         return Err("a configuration needs a nonempty name other than reserved Default".into());
@@ -627,7 +647,9 @@ impl Document {
                 }
                 _ => unreachable!(),
             };
-            features = state.validate(&mut defaults, &features)?;
+            let before = std::mem::take(&mut features);
+            features = state.validate(&mut defaults, &before)?;
+            rest_as(&mut features, &before);
             Ok(label)
         })();
         let label = result.map_err(CommandError::Invalid)?;

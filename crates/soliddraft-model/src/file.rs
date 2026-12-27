@@ -872,8 +872,9 @@ impl Document {
         }
         crate::configs::check_properties(&recipe.properties).map_err(FileError::Invalid)?;
         recipe.values.keep_file_rule(recipe.configurations.holds_formulas());
-        let resolved =
+        let mut resolved =
             recipe.configurations.validate(&mut recipe.values, &recipe.features).map_err(FileError::Invalid)?;
+        crate::configs::rest_as(&mut resolved, &recipe.features);
         // Solving a variant also fills solver caches that saved sketches omit.
         let consistent = if recipe.configurations.is_empty() {
             resolved == recipe.features

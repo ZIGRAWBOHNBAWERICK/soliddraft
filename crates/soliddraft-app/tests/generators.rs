@@ -243,7 +243,7 @@ fn ball_bearings_at_the_ends_and_the_middle_of_their_sizes() {
         let still =
             |body| soliddraft_kernel_api::PlacedBody { body, translation: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0] };
         for ring in [bodies[0], bodies[1]] {
-            let relation = state.doc.kernel().body_relation(still(ring), still(bodies[2]), Some(0.004)).unwrap();
+            let relation = state.doc.kernel().body_relation(still(ring), still(bodies[2]), Some(0.004), 0.0).unwrap();
             assert_eq!(relation.overlap.map(|overlap| overlap.positive), Ok(Some(false)), "bore {bore}");
             let gap = relation.gap.expect("a clearance asks for the gap").expect("the gap is known");
             assert_eq!(gap.exceeds_clearance, Some(true), "bore {bore}: {gap:?}");

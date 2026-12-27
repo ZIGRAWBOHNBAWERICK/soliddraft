@@ -2445,8 +2445,15 @@ type DigestKey = (u64, u64, u64, usize, usize, Option<usize>, bool, String);
 #[derive(Default)]
 struct Digests {
     of: Option<DigestKey>,
-    part: Option<ContentHash>,
-    geometry: Option<ContentHash>,
+    part: KeptDigest,
+    geometry: KeptDigest,
+}
+
+#[derive(Default)]
+struct KeptDigest {
+    hash: Option<ContentHash>,
+    /// How often it was given since it was worked out, or since something may have changed it.
+    given: u32,
 }
 
 pub struct Document {
@@ -2457,6 +2464,8 @@ pub struct Document {
     /// When its file was last read or written, on the same clock, and the revision that holds.
     filed: (u64, Option<ContentHash>),
     digests: std::sync::Mutex<Digests>,
+    /// Where each feature's values stand on the shown body.
+    pub(crate) anchors: crate::viewport::dimensions::Anchors,
     /// What the part is called: as its file, unless its script names it. See [`Self::called`].
     pub name: String,
     /// The name of its file, without the extension, once it has one.
@@ -2584,6 +2593,7 @@ impl Document {
             changed: (0, tick()),
             filed: (tick(), None),
             digests: Default::default(),
+            anchors: Default::default(),
             name: model.name().to_owned(),
             stem: None,
             named_by_script: false,
@@ -2650,6 +2660,7 @@ impl Document {
             changed: self.changed,
             filed: self.filed.clone(),
             digests: Default::default(),
+            anchors: Default::default(),
             name: self.name.clone(),
             stem: self.stem.clone(),
             named_by_script: self.named_by_script,
@@ -2853,7 +2864,7 @@ impl Document {
 
     fn kept_digest(
         &self,
-        which: fn(&mut Digests) -> &mut Option<ContentHash>,
+        which: fn(&mut Digests) -> &mut KeptDigest,
         work_out: fn(&model::Document) -> ContentHash,
     ) -> ContentHash {
         let model = &self.model;
@@ -2872,14 +2883,26 @@ impl Document {
             *last = Digests { of: Some(key), ..Digests::default() };
         }
         let kept = which(&mut last);
-        if let Some(digest) = kept {
-            // The desktop's tests check this. The browser checks drive a debug build too, and there
-            // hashing the file an imported part holds, every frame, leaves no time to take a click.
-            #[cfg(not(target_arch = "wasm32"))]
-            debug_assert_eq!(*digest, work_out(model), "the part changed without counting an edit");
+        if let Some(digest) = &kept.hash {
+            // The desktop's tests check this, at the 1st, 2nd, 4th, 8th and so on time it is given
+            // after an action. Every time would hash the whole part several times a frame. The
+            // browser checks drive a debug build too, and there one hash of a large imported file
+            // is long enough to miss a click.
+            kept.given = kept.given.saturating_add(1);
+            if cfg!(all(debug_assertions, not(target_arch = "wasm32"))) && kept.given.is_power_of_two() {
+                assert_eq!(*digest, work_out(model), "the part changed without counting an edit");
+            }
             return digest.clone();
         }
-        kept.insert(work_out(model)).clone()
+        kept.hash.insert(work_out(model)).clone()
+    }
+
+    /// Has the kept hashes checked again from the next time they are given, in the builds that
+    /// check them: an action or a tool ran, which may have changed the part.
+    pub(crate) fn check_digests_again(&self) {
+        let mut kept = self.digests.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        kept.part.given = 0;
+        kept.geometry.given = 0;
     }
 
     /// Changes whenever the tree is rebuilt: a command, undo, redo or a rollback. Work
@@ -6730,6 +6753,19 @@ impl Document {
         })
     }
 
+    /// The key the interface has for a vertex of a drawn body, when it is one of its corners.
+    pub(crate) fn corner_key(&self, vertex: soliddraft_kernel_api::VertexId) -> Option<VertexKey> {
+        let bodies = self.display_body().into_iter().chain(self.meshes.keys().copied());
+        bodies.into_iter().find_map(|body| {
+            let corners = corners(&self.kernel().topology(body).ok()?);
+            let index = corners.iter().position(|(id, _)| *id == vertex)?;
+            self.picks.iter().find_map(|p| match p {
+                PickEntry::Vertex(key, at) if key.index as usize == index && *at == corners[index].1 => Some(*key),
+                _ => None,
+            })
+        })
+    }
+
     /// The measured source deviation of an unchanged imported face. The record
     /// covers the import body only, so a later modified body never inherits it.
     pub fn import_face_tolerance(&self, id: FaceId) -> Option<&soliddraft_kernel_api::FaceTolerance> {
@@ -7664,6 +7700,21 @@ fn display_faces(mesh: &Mesh, face_picks: &HashMap<FaceId, u32>, makers: &HashMa
     out
 }
 
+/// A body's corners in the order their [`VertexKey`] counts them: vertices where three or more
+/// faces meet, which leaves out the lone vertex on a full circle's seam.
+pub(crate) fn corners(topology: &Topology) -> Vec<(soliddraft_kernel_api::VertexId, Vec3)> {
+    let faces_meet = |v: &&soliddraft_kernel_api::VertexInfo| {
+        let mut faces: Vec<FaceId> =
+            v.edges.iter().filter_map(|e| topology.edge(*e)).flat_map(|e| e.faces.clone()).collect();
+        faces.sort();
+        faces.dedup();
+        faces.len() >= 3
+    };
+    let mut corners: Vec<_> = topology.vertices.iter().filter(faces_meet).map(|v| (v.id, kv(v.position))).collect();
+    corners.sort_by(|(_, a), (_, b)| a.to_array().partial_cmp(&b.to_array()).unwrap_or(std::cmp::Ordering::Equal));
+    corners
+}
+
 /// Builds the display mesh and registers its faces, edges and corners as picks.
 /// `feature` 0 marks a preview whose picks are discarded.
 fn display_mesh(
@@ -7690,22 +7741,7 @@ fn display_mesh(
         picks.push(PickEntry::Edge(feature, e.id));
         out.edges.push(DisplayEdge { pick: picks.len() as u32, segments });
     }
-    // Corners: vertices where three or more faces meet, which leaves out the lone
-    // vertex on a full circle's seam.
-    let mut corners: Vec<Vec3> = topology
-        .vertices
-        .iter()
-        .filter(|v| {
-            let mut faces: Vec<FaceId> =
-                v.edges.iter().filter_map(|e| topology.edge(*e)).flat_map(|e| e.faces.clone()).collect();
-            faces.sort();
-            faces.dedup();
-            faces.len() >= 3
-        })
-        .map(|v| kv(v.position))
-        .collect();
-    corners.sort_by(|a, b| a.to_array().partial_cmp(&b.to_array()).unwrap_or(std::cmp::Ordering::Equal));
-    for (i, p) in corners.into_iter().enumerate() {
+    for (i, (_, p)) in corners(topology).into_iter().enumerate() {
         let k = VertexKey { feature, index: i as u32 };
         picks.push(PickEntry::Vertex(k, p));
         out.corners.push(DisplayCorner { pick: picks.len() as u32, position: p });
@@ -7850,6 +7886,33 @@ mod tests {
 
     fn volume(d: &Document) -> f64 {
         d.kernel().mass_properties(d.display_body().unwrap()).unwrap().volume
+    }
+
+    /// A change of the part that counted no edit is caught the first time its hash is given after
+    /// an action, and without an action by the time the hash was given twice as often.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_change_that_counts_no_edit_is_caught() {
+        let given = |d: &Document, times: usize| {
+            let give = || (0..times).for_each(|_| drop(d.digest()));
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(give)).is_ok()
+        };
+        let changed_behind = || {
+            let mut d = doc();
+            let add = Command::AddExtrude { params: ExtrudeParams::default(), via_assistant: false };
+            let id = model_id(d.apply(add).unwrap().unwrap());
+            let rename = |name: &str| model::Command::RenameFeature { id, name: name.into() };
+            d.model.execute(rename("Base")).unwrap();
+            assert!(given(&d, 9), "worked out once and given eight times");
+            d.model.undo().unwrap();
+            d.model.execute(rename("Block")).unwrap();
+            d
+        };
+        let d = changed_behind();
+        assert!(given(&d, 7) && !given(&d, 1), "caught the sixteenth time");
+        let d = changed_behind();
+        d.check_digests_again();
+        assert!(!given(&d, 1), "caught at once after an action");
     }
 
     /// A change still building says which part the view shows. A part still building since it was

@@ -2,13 +2,14 @@
 //! last check, pair by pair. It runs the same check as the MCP tools.
 
 use crate::behind::{Shown, banner};
+use crate::interference::motion::Asker;
 use crate::interference::tools::length;
 use crate::interference::verdict::{self, plural};
 use crate::state::{AppState, NoteKind};
 use crate::theme;
 use soliddraft_assembly::{
-    CheckReport, CheckRequest, CheckScope, ClearanceOutcome, HoleAlignmentReport, HoleAlignmentRequest, HoleOutcome,
-    OccurrencePath, Outcome,
+    AssemblyCheck, AssemblyChecked, CheckProgress, CheckReport, CheckRequest, CheckScope, CheckStage, ClearanceOutcome,
+    HoleAlignmentReport, HoleAlignmentRequest, HoleOutcome, OccurrencePath, Outcome, PairResult,
 };
 use soliddraft_document::ContentHash;
 
@@ -57,8 +58,10 @@ impl Default for Draft {
 #[derive(Clone, Debug, PartialEq)]
 pub enum InterferenceAction {
     Toggle,
-    /// Runs the check the panel describes.
+    /// Runs the check the panel describes, beside the window.
     Check,
+    /// Stops it.
+    Cancel,
     /// Selects a result's two parts.
     Show(OccurrencePath, OccurrencePath),
 }
@@ -77,9 +80,12 @@ pub fn apply(state: &mut AppState, action: InterferenceAction) {
         }
         InterferenceAction::Check => {
             if let Err(why) = check(state) {
-                state.assembly.interference.error = Some(why.clone());
-                state.note(why, NoteKind::Error);
+                refuse(state, why);
             }
+        }
+        InterferenceAction::Cancel => {
+            super::beside::stop_for_user(state);
+            state.note("Check cancelled", NoteKind::Info);
         }
         InterferenceAction::Show(a, b) => {
             let Some(s) = state.assembly.session.as_mut() else { return };
@@ -89,33 +95,67 @@ pub fn apply(state: &mut AppState, action: InterferenceAction) {
     }
 }
 
-/// Runs the check the panel describes and keeps its report.
+/// Starts the check the panel describes. [`take`] has its answer.
 pub(crate) fn check(state: &mut AppState) -> Result<(), String> {
-    state.assembly.interference.error = None;
-    if state.assembly.interference.mode == Mode::HoleAlignment {
-        return check_holes(state);
-    }
     let d = &state.assembly.interference;
-    let clearance = match d.mode {
-        Mode::Interference | Mode::HoleAlignment => None,
-        Mode::Clearance => Some(length(&d.clearance)?),
+    let s = state.assembly.session.as_ref().ok_or("no assembly is open")?;
+    let scope = if d.chosen_only { CheckScope::Occurrences(s.chosen.clone()) } else { CheckScope::Assembly };
+    let include_hidden = d.include_hidden;
+    let pairs = |scope, clearance| {
+        AssemblyCheck::Interference(CheckRequest { scope, clearance, include_hidden, ..CheckRequest::default() })
     };
-    let (chosen_only, include_hidden) = (d.chosen_only, d.include_hidden);
-    let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
-    let scope = if chosen_only { CheckScope::Occurrences(s.chosen.clone()) } else { CheckScope::Assembly };
-    let request = CheckRequest { scope, clearance, include_hidden, ..CheckRequest::default() };
-    let revision = s.doc.revision();
-    let report = s.doc.check_interference(&request).map_err(|e| e.to_string())?;
-    let said = verdict::of_check(&report);
-    state.assembly.interference.report = Some((report, revision));
+    let check = match d.mode {
+        Mode::Interference => pairs(scope, None),
+        Mode::Clearance => pairs(scope, Some(length(&d.clearance)?)),
+        Mode::HoleAlignment => {
+            let max_deviation_mm = length(&d.max_deviation)?;
+            AssemblyCheck::Holes(HoleAlignmentRequest { scope, include_hidden, max_deviation_mm })
+        }
+    };
+    state.assembly.interference.error = None;
+    super::beside::start(state, Asker::Panel, check)
+}
+
+/// Shows what the panel's check came to, on that revision of the assembly.
+pub(super) fn take(state: &mut AppState, found: AssemblyChecked, revision: ContentHash) {
+    let said = match &found {
+        AssemblyChecked::Interference(Ok(report)) => verdict::of_check(report),
+        AssemblyChecked::Holes(Ok(report)) => verdict::of_holes(report),
+        AssemblyChecked::Interference(Err(why)) | AssemblyChecked::Holes(Err(why)) => {
+            return refuse(state, why.to_string());
+        }
+    };
+    let d = &mut state.assembly.interference;
+    d.error = None;
+    match found {
+        AssemblyChecked::Interference(Ok(report)) => d.report = Some((report, revision)),
+        AssemblyChecked::Holes(Ok(report)) => d.hole_report = Some((report, revision)),
+        _ => {}
+    }
     state.note(said.text, said.kind);
-    Ok(())
+}
+
+/// Says why the panel's check has no answer. The last report stays.
+pub(super) fn refuse(state: &mut AppState, why: String) {
+    state.assembly.interference.error = Some(why.clone());
+    state.note(why, NoteKind::Error);
+}
+
+/// How far a check is, in words, and as a share of it all. Reading the parts is about half.
+fn progress(at: Option<CheckProgress>) -> (String, f32) {
+    let Some(CheckProgress { stage, done, of }) = at else { return ("Starting".into(), 0.0) };
+    let share = done as f32 / of.max(1) as f32;
+    let next = (done + 1).min(of);
+    match stage {
+        CheckStage::Reading => (format!("Reading part {next} of {of}"), 0.5 * share),
+        CheckStage::Comparing => (format!("Comparing pair {next} of {of}"), 0.5 + 0.5 * share),
+    }
 }
 
 fn colour(outcome: Outcome, clearance: Option<ClearanceOutcome>) -> egui::Color32 {
     match (clearance, outcome) {
         (_, Outcome::Interferes) | (Some(ClearanceOutcome::Below), _) => theme::error(),
-        (Some(ClearanceOutcome::Met), _) | (None, Outcome::Clear) => theme::ok(),
+        (Some(ClearanceOutcome::Met), _) | (None, Outcome::Clear | Outcome::Touching) => theme::ok(),
         _ => theme::warn(),
     }
 }
@@ -134,6 +174,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let mut update = None;
     let Some(s) = state.assembly.session.as_ref() else { return };
     let chosen = s.chosen.len();
+    let running = state.assembly.checks.runs().then(|| progress(s.doc.check_progress()));
+    let waits = state.assembly.checks.waits(Asker::Panel);
     let d = &mut state.assembly.interference;
     ui.add_space(8.0);
     theme::section_label(ui, "Interference");
@@ -156,8 +198,16 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Maximum deviation"));
     }
     ui.checkbox(&mut d.include_hidden, "Include hidden parts");
-    if ui.button("Check").clicked() {
+    if !waits && ui.button("Check").clicked() {
         actions.push(InterferenceAction::Check);
+    }
+    // The assistant or another program may have asked for it: it can be stopped here all the same.
+    if let Some((words, share)) = running {
+        ui.add(egui::ProgressBar::new(share).desired_height(8.0).fill(theme::accent()));
+        ui.label(egui::RichText::new(words).color(theme::muted()));
+        if ui.button("Cancel check").clicked() {
+            actions.push(InterferenceAction::Cancel);
+        }
     }
     if d.mode == Mode::HoleAlignment {
         ui.label("Compares the axes of holes that run the same way, within the maximum deviation. It does not compare diameters or fits.");
@@ -179,9 +229,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         update = banner::inline(ui, behind.as_ref());
         let said = verdict::of_check(report);
         ui.colored_label(said.colour(), said.text);
-        if report.pairs > 0 {
-            let text = format!("Mesh chord bound {} mm where used", report.chord_mm);
-            ui.label(egui::RichText::new(text).color(theme::muted()));
+        let about = report.parts.iter().filter(|part| part.about).count();
+        if about > 0 {
+            let (are, them) = if about == 1 { ("is", "it") } else { ("are", "them") };
+            let of = plural(report.parts.len(), "part", "parts");
+            ui.label(format!("{about} of {of} {are} not exact. Lines with {them} say “about”."));
         }
         for part in &report.skipped {
             ui.colored_label(theme::error(), format!("Left out {}: {}", part.label, part.message));
@@ -190,46 +242,19 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             ui.label(all_clear(report));
         }
         for r in &report.results {
-            let words = match r.clearance {
-                Some(c) => c.words(),
-                None => r.outcome.words(),
-            };
-            let head = ui.add(
-                egui::Label::new(
-                    egui::RichText::new(format!("{words}: {} and {}", r.a_label, r.b_label))
-                        .color(colour(r.outcome, r.clearance)),
-                )
-                .sense(egui::Sense::click()),
-            );
-            if head.clicked() {
+            let line = egui::Label::new(egui::RichText::new(&r.why).color(colour(r.outcome, r.clearance)));
+            if ui.add(line.sense(egui::Sense::click())).clicked() {
                 actions.push(InterferenceAction::Show(r.a.clone(), r.b.clone()));
             }
-            for refused in &r.exact_refused {
-                ui.colored_label(theme::warn(), &refused.message);
-            }
-            ui.label(egui::RichText::new(&r.why).color(theme::muted()));
-            if let Some(depth) = r.depth_mm {
-                ui.label(format!("Depth: {:.4} to {:.4} mm", depth.lo, depth.hi.unwrap_or(depth.lo)));
-            }
-            if let Some(v) = r.overlap_mm3 {
-                ui.label(format!("Overlap volume: {} to {} mm³", v.lo, v.hi));
-            }
-            if let Some(hi) = r.distance.hi {
-                ui.label(format!("Distance: {} to {} mm", r.distance.lo, hi));
-            }
-            if let Some(faces) = &r.contact_faces
-                && (!faces.a.is_empty() || !faces.b.is_empty())
+            if r.outcome == Outcome::Touching
+                && let Some((a, b)) = touching_faces(r)
             {
-                ui.label(format!("Contact faces on {}: {}", r.a_label, faces.a.join(", ")));
-                ui.label(format!("Contact faces on {}: {}", r.b_label, faces.b.join(", ")));
+                ui.label(egui::RichText::new(format!("At {a} and {b}")).color(theme::muted()));
             }
-            if let Some(f) = r.faces.first() {
-                ui.label(egui::RichText::new(format!("Nearest faces: {} and {}", f.a, f.b)).color(theme::muted()));
+            if r.by_tolerance {
+                let text = "They are not exactly on each other. Up to 0.000001 mm counts as touching.";
+                ui.label(egui::RichText::new(text).color(theme::muted()));
             }
-        }
-        for why in &report.refused {
-            let text = why.split_once(": ").map_or(*why, |(_, t)| t);
-            ui.label(egui::RichText::new(format!("Not reported: {text}")).color(theme::muted()));
         }
     }
     for a in actions {
@@ -240,6 +265,17 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     }
 }
 
+/// The faces two parts touch at, when one of each is known.
+fn touching_faces(pair: &PairResult) -> Option<(&str, &str)> {
+    if let Some(contact) = pair.contact.first() {
+        return Some((&contact.a, &contact.b));
+    }
+    match pair.contact_faces.as_ref().map(|faces| (&faces.a[..], &faces.b[..])) {
+        Some(([a], [b])) => Some((a, b)),
+        _ => None,
+    }
+}
+
 /// What an empty result list means when every part was compared.
 fn all_clear(report: &CheckReport) -> String {
     let pairs = plural(report.pairs, "pair", "pairs");
@@ -247,20 +283,6 @@ fn all_clear(report: &CheckReport) -> String {
         Some(_) => format!("{pairs} compared, all meeting the clearance"),
         None => format!("No interference: {pairs} compared, all clear"),
     }
-}
-
-fn check_holes(state: &mut AppState) -> Result<(), String> {
-    let d = &state.assembly.interference;
-    let max_deviation_mm = length(&d.max_deviation)?;
-    let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
-    let scope = if d.chosen_only { CheckScope::Occurrences(s.chosen.clone()) } else { CheckScope::Assembly };
-    let request = HoleAlignmentRequest { scope, include_hidden: d.include_hidden, max_deviation_mm };
-    let revision = s.doc.revision();
-    let report = s.doc.check_hole_alignment(&request).map_err(|e| e.to_string())?;
-    let said = verdict::of_holes(&report);
-    state.note(said.text, said.kind);
-    state.assembly.interference.hole_report = Some((report, revision));
-    Ok(())
 }
 
 fn show_holes(ui: &mut egui::Ui, report: &HoleAlignmentReport, actions: &mut Vec<InterferenceAction>) {

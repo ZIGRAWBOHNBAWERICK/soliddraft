@@ -448,6 +448,16 @@ pub struct Closing {
     pub title: String,
     /// Save was chosen: the tab closes once the save has left the document clean.
     saving: bool,
+    after: After,
+}
+
+/// What waits for a document to close.
+#[derive(Clone, Debug, PartialEq)]
+pub enum After {
+    Nothing,
+    Run(Box<AppAction>),
+    /// The assembly that is being opened in its place.
+    Open,
 }
 
 /// Which document tab closes.
@@ -464,7 +474,7 @@ fn unsaved_document(state: &AppState, target: CloseTarget) -> Option<String> {
     match target {
         CloseTarget::Part(_) => None,
         CloseTarget::Assembly => {
-            state.assembly.session.as_ref().filter(|s| s.doc.is_dirty()).map(|s| format!("{}.dwasm", s.doc.name()))
+            state.assembly.session.as_ref().filter(|s| s.doc.is_unsaved()).map(|s| format!("{}.dwasm", s.doc.name()))
         }
         CloseTarget::Drawing => {
             state.drawing.session.as_ref().filter(|s| s.doc.dirty).map(|s| format!("{}.dwdrw", s.title()))
@@ -484,11 +494,13 @@ fn unsaved(state: &AppState, open_parts: &OpenParts, target: CloseTarget) -> Opt
 }
 
 /// Asks Save, Discard or Cancel before an assembly or drawing with unsaved changes
-/// closes. Returns true when it asked, and the tab stays open until the answer.
-pub(crate) fn ask_before_closing(state: &mut AppState, target: CloseTarget) -> bool {
+/// closes, for `after` to follow. Returns true while it asks: the document stays until the answer.
+pub(crate) fn ask_before_closing(state: &mut AppState, target: CloseTarget, after: After) -> bool {
     match unsaved_document(state, target) {
+        // The same question is not asked over again, and an answer under way is waited for.
+        Some(_) if state.closing.as_ref().is_some_and(|c| (c.target, &c.after) == (target, &after)) => true,
         Some(title) => {
-            state.closing = Some(Closing { target, title, saving: false });
+            state.closing = Some(Closing { target, title, saving: false, after });
             true
         }
         None => false,
@@ -498,7 +510,7 @@ pub(crate) fn ask_before_closing(state: &mut AppState, target: CloseTarget) -> b
 /// Closes a document tab, or asks first when it holds unsaved changes.
 fn request_close(target: CloseTarget, state: &mut AppState, dock: &mut DockState<Tab>, open_parts: &mut OpenParts) {
     match unsaved(state, open_parts, target) {
-        Some(title) => state.closing = Some(Closing { target, title, saving: false }),
+        Some(title) => state.closing = Some(Closing { target, title, saving: false, after: After::Nothing }),
         None => close_now(target, state, dock, open_parts),
     }
 }
@@ -530,6 +542,23 @@ fn close_now(target: CloseTarget, state: &mut AppState, dock: &mut DockState<Tab
     }
 }
 
+/// Closes the document the question was about and goes on with what waited for it.
+fn close_for(closing: Closing, state: &mut AppState, dock: &mut DockState<Tab>, open_parts: &mut OpenParts) {
+    state.closing = None;
+    close_now(closing.target, state, dock, open_parts);
+    if let After::Run(action) = closing.after {
+        state.push(*action);
+    }
+}
+
+/// Leaves the document open, and what waited for it undone.
+fn keep_open(state: &mut AppState) {
+    if state.closing.take().is_some_and(|closing| closing.after == After::Open) {
+        state.assembly.opening = None;
+        state.assembly.opened_note = None;
+    }
+}
+
 #[derive(Clone, Copy)]
 enum CloseChoice {
     Save,
@@ -543,14 +572,13 @@ fn close_question(ctx: &egui::Context, state: &mut AppState, dock: &mut DockStat
     let Some(closing) = state.closing.clone() else { return };
     if unsaved(state, open_parts, closing.target).is_none() {
         // Saved, or saved and closed some other way: nothing is lost by closing.
-        state.closing = None;
-        close_now(closing.target, state, dock, open_parts);
+        close_for(closing, state, dock, open_parts);
         return;
     }
     if closing.saving {
         // The save ran with the last frame's actions and left changes unsaved: it was
         // cancelled or refused, so the tab stays open. A refusal already says why.
-        state.closing = None;
+        keep_open(state);
         if state.note.as_ref().is_none_or(|note| note.kind != NoteKind::Error) {
             state.note(format!("{} was not saved, so its tab stays open", closing.title), NoteKind::Error);
         }
@@ -563,10 +591,14 @@ fn close_question(ctx: &egui::Context, state: &mut AppState, dock: &mut DockStat
             egui::RichText::new(format!("Save changes to {}?", closing.title)).family(theme::semibold()).size(13.5),
         );
         ui.add_space(4.0);
-        ui.label(
-            egui::RichText::new("Closing the tab without saving loses the changes made since it was last saved.")
-                .color(theme::muted()),
-        );
+        let never = closing.target == CloseTarget::Assembly
+            && state.assembly.session.as_ref().is_some_and(|s| s.doc.path().is_none());
+        let loses = match (never, &closing.after) {
+            (true, _) => "It has not been saved yet, so closing it without saving loses it.",
+            (_, After::Nothing) => "Closing the tab without saving loses the changes made since it was last saved.",
+            _ => "Closing it without saving loses the changes made since it was last saved.",
+        };
+        ui.label(egui::RichText::new(loses).color(theme::muted()));
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             for (label, pick) in
@@ -586,11 +618,8 @@ fn close_question(ctx: &egui::Context, state: &mut AppState, dock: &mut DockStat
     }
     match choice {
         None => {}
-        Some(CloseChoice::Cancel) => state.closing = None,
-        Some(CloseChoice::Discard) => {
-            state.closing = None;
-            close_now(closing.target, state, dock, open_parts);
-        }
+        Some(CloseChoice::Cancel) => keep_open(state),
+        Some(CloseChoice::Discard) => close_for(closing, state, dock, open_parts),
         Some(CloseChoice::Save) => {
             let save = match closing.target {
                 CloseTarget::Part(instance) => {
@@ -600,7 +629,12 @@ fn close_question(ctx: &egui::Context, state: &mut AppState, dock: &mut DockStat
                     }
                     AppAction::Save
                 }
-                CloseTarget::Assembly => AppAction::Assembly(crate::assembly::AssemblyAction::Save(None)),
+                CloseTarget::Assembly => {
+                    use crate::assembly::AssemblyAction;
+                    // One without a file asks for its place at once: the answer is awaited here.
+                    let has_file = state.assembly.session.as_ref().is_some_and(|s| s.doc.path().is_some());
+                    AppAction::Assembly(if has_file { AssemblyAction::Save(None) } else { AssemblyAction::SaveAs })
+                }
                 CloseTarget::Drawing => AppAction::Drawing(crate::drawing::DrawingAction::Save(None)),
             };
             state.push(save);
@@ -988,7 +1022,7 @@ fn document_tabs(ui: &mut egui::Ui, state: &mut AppState, dock: &mut DockState<T
 
     if let Some(session) = state.assembly.session.as_ref() {
         let title = format!("{}.dwasm", session.doc.name());
-        match tab_pill(ui, usize::MAX - 1, Icon::Assembly, &title, session.doc.is_dirty(), asm_active) {
+        match tab_pill(ui, usize::MAX - 1, Icon::Assembly, &title, session.doc.is_unsaved(), asm_active) {
             TabClick::Select => action = Some(TabAction::SelectAssembly),
             TabClick::Close => action = Some(TabAction::CloseAssembly),
             TabClick::None => {}

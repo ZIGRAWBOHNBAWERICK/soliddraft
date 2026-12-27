@@ -153,7 +153,7 @@ pub(super) fn face_slopes(kernel: &CatallaxKernel, body: BodyId, pull: Vec3) -> 
                 let edges = crate::drawing_queries::face_drawing_loops(solid.as_ref(), body, id)?;
                 let mut sines: Vec<f64> = Vec::new();
                 for edge in edges.iter().flatten() {
-                    sines.extend(edge.curve.range(sine).into_iter().flat_map(|(least, most)| [least, most]));
+                    sines.extend(edge.curve.extremes(sine).into_iter().flatten().map(sine));
                 }
                 if !straight {
                     sines.extend(facets.flatten().map(sine));

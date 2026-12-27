@@ -249,15 +249,21 @@ impl DisplayMesh {
     /// faces in an order that can change from run to run, so display data is saved in
     /// this order.
     pub fn canonical(&self) -> DisplayMesh {
+        self.canonical_order().0
+    }
+
+    /// [`DisplayMesh::canonical`], with where each of its faces and edges was before.
+    pub fn canonical_order(&self) -> (DisplayMesh, Vec<usize>, Vec<usize>) {
         let key = |i: u32| {
             let i = i as usize;
             let (p, n) = (self.positions[i], self.normals[i]);
             [p[0], p[1], p[2], n[0], n[1], n[2]].map(f32::to_bits)
         };
-        let mut faces: Vec<(&MeshFace, Vec<[u32; 3]>)> = self
+        let mut faces: Vec<(usize, &MeshFace, Vec<[u32; 3]>)> = self
             .faces
             .iter()
-            .map(|f| {
+            .enumerate()
+            .map(|(i, f)| {
                 let range = f.first as usize * 3..(f.first + f.count) as usize * 3;
                 let mut tris: Vec<[u32; 3]> = self.indices[range]
                     .as_chunks::<3>()
@@ -269,15 +275,17 @@ impl DisplayMesh {
                     })
                     .collect();
                 tris.sort_by_key(|t| t.map(key));
-                (f, tris)
+                (i, f, tris)
             })
             .collect();
-        faces.sort_by(|(a, ta), (b, tb)| {
+        faces.sort_by(|(_, a, ta), (_, b, tb)| {
             a.name.cmp(&b.name).then_with(|| ta.first().map(|t| t.map(key)).cmp(&tb.first().map(|t| t.map(key))))
         });
-        let mut out = DisplayMesh { edges: self.edges.clone(), ..DisplayMesh::default() };
+        let mut out = DisplayMesh::default();
         let mut renumber: HashMap<u32, u32> = HashMap::new();
-        for (f, tris) in faces {
+        let mut order = Vec::with_capacity(faces.len());
+        for (i, f, tris) in faces {
+            order.push(i);
             let first = out.indices.len() as u32 / 3;
             for t in &tris {
                 for &old in t {
@@ -291,8 +299,10 @@ impl DisplayMesh {
             }
             out.faces.push(MeshFace { first, count: tris.len() as u32, name: f.name.clone(), style: f.style });
         }
-        out.edges.sort_by_cached_key(|e| e.iter().map(|p| p.map(f32::to_bits)).collect::<Vec<_>>());
-        out
+        let mut lines: Vec<usize> = (0..self.edges.len()).collect();
+        lines.sort_by_cached_key(|&i| self.edges[i].iter().map(|p| p.map(f32::to_bits)).collect::<Vec<_>>());
+        out.edges = lines.iter().map(|&i| self.edges[i].clone()).collect();
+        (out, order, lines)
     }
 
     /// A box from `min` to `max` with six named faces, two triangles each: a stand-in
@@ -502,6 +512,11 @@ mod tests {
             assert!((b - a).cross(d - a).dot(Vec3::from_array(c.normals[t[0] as usize])) > 0.0);
         }
         assert_eq!(c.canonical(), c, "canonical is a fixed point");
+        // Each face and edge says where it was.
+        shuffled.edges = vec![vec![[2.0, 0.0, 0.0], [3.0, 0.0, 0.0]], vec![[0.0; 3], [1.0, 0.0, 0.0]]];
+        let (ordered, faces, edges) = shuffled.canonical_order();
+        assert!(ordered.faces.iter().zip(&faces).all(|(face, &was)| face.name == shuffled.faces[was].name));
+        assert_eq!((edges, ordered.edges[0][0]), (vec![1, 0], [0.0; 3]));
     }
 
     #[test]

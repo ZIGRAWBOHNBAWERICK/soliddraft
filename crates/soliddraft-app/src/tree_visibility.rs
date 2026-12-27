@@ -68,7 +68,9 @@ pub fn shown(state: &AppState, item: ViewItem) -> bool {
             }
             // A feature asking for its sketch shows the ones it could use.
             Some(f) if f.is_sketch() => choice.unwrap_or(
+                // Measure's own answer stands beside a clicked face or edge, not its sketch.
                 state.selected_sketch() == Some(id)
+                    && (!state.measure.open || matches!(doc.selection, Some(Selection::Feature(_))))
                     || state.editor.as_ref().is_some_and(|e| matches!(e.params, EditorParams::PickSketch(_)))
                         && doc.consumer_of(id).is_none(),
             ),

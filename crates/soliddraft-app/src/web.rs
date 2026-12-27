@@ -34,6 +34,20 @@ pub fn feedback_event(value: serde_json::Value) {
     }
 }
 
+/// Has the browser ask before the page closes or loads again while something would be `lost`.
+pub(crate) fn ask_before_leaving(lost: bool) {
+    thread_local! {
+        static ASKS: RefCell<Option<Closure<dyn FnMut(web_sys::Event)>>> = const { RefCell::new(None) };
+    }
+    ASKS.with_borrow_mut(|asks| {
+        if asks.is_some() == lost {
+            return;
+        }
+        *asks = lost.then(|| Closure::new(|event: web_sys::Event| event.prevent_default()));
+        window().set_onbeforeunload(asks.as_ref().map(|asks| asks.as_ref().unchecked_ref()));
+    });
+}
+
 /// Opens the page's feedback form, which the Help menu and the title bar offer.
 pub fn open_feedback() {
     if let Ok(event) = web_sys::CustomEvent::new("soliddraft-feedback-open")
@@ -350,7 +364,7 @@ thread_local! {
     static SHOWN_DETAILS: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static SHOWN_NOTES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     static SHOWN_FEATURE_PANEL: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
-    static SHOWN_PART_CHECK: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    static SHOWN_PRECISION: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static SHOWN_DRAFT_CHECK: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static SHOWN_OPTIONS: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static SHOWN_FEATURE_REFUSAL: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
@@ -579,7 +593,7 @@ pub(crate) fn begin_frame() {
     SHOWN_DETAILS.with_borrow_mut(String::clear);
     SHOWN_NOTES.with_borrow_mut(Vec::clear);
     SHOWN_FEATURE_PANEL.with_borrow_mut(String::clear);
-    SHOWN_PART_CHECK.with_borrow_mut(String::clear);
+    SHOWN_PRECISION.with_borrow_mut(String::clear);
     SHOWN_DRAFT_CHECK.with_borrow_mut(String::clear);
     SHOWN_OPTIONS.with_borrow_mut(String::clear);
     SHOWN_FEATURE_REFUSAL.with_borrow_mut(String::clear);
@@ -651,17 +665,17 @@ pub fn shown_marks() -> String {
     SHOWN_MARKS.with_borrow(|marks| serde_json::Value::Array(marks.clone()).to_string())
 }
 
-/// Notes the outcome the Part check window is drawing, for [`shown_part_check`].
-pub(crate) fn show_part_check(shown: serde_json::Value) {
-    SHOWN_PART_CHECK.with_borrow_mut(|check| *check = shown.to_string());
+/// Notes what the Precision window is saying, for [`shown_precision`].
+pub(crate) fn show_precision(shown: serde_json::Value) {
+    SHOWN_PRECISION.with_borrow_mut(|check| *check = shown.to_string());
 }
 
-/// The outcome the Part check window drew in the last frame, as JSON: `checking`, the
-/// error, or the confirmed and solid step counts. Empty when that frame drew no Part
-/// check window. Read only, for browser checks.
+/// What the Precision window said in the last frame, as JSON: whether it is `measuring`,
+/// the `sentence`, and the `confirmed` and `solid` step counts once they are in. Empty
+/// when that frame drew no such window. Read only, for browser checks.
 #[wasm_bindgen]
-pub fn shown_part_check() -> String {
-    SHOWN_PART_CHECK.with_borrow(|check| check.clone())
+pub fn shown_precision() -> String {
+    SHOWN_PRECISION.with_borrow(|check| check.clone())
 }
 
 /// Notes what the Draft check window is drawing, for [`shown_draft_check`].

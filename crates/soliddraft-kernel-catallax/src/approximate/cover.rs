@@ -773,7 +773,7 @@ fn face_numbers(solid: &Solid<'_>, change: &Change<'_>) -> BTreeMap<String, (f64
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use catallax_import::tolerant::opened::BodyView;
 
@@ -781,7 +781,7 @@ mod tests {
     const HEIGHT: f64 = 6.0;
 
     /// A disc with one rim vertex written 0.1 mm off its rim, so it opens within tolerances.
-    fn disc() -> Arc<Approximate> {
+    pub(in crate::approximate) fn disc() -> Arc<Approximate> {
         let kernel = crate::CatallaxKernel::new();
         let profile = Profile::circle(Plane::XY, [0.0, 0.0].into(), RADIUS);
         let profile = kernel.create_body_from_profile(&OpTag::new("p"), &profile).unwrap().body;

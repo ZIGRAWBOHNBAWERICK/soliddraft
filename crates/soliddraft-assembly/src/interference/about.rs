@@ -154,7 +154,7 @@ fn crossed(a: &Solid, b: &Solid, margin: f64) -> Met {
             b.within(&Bounds::of(&[p, q]), &mut |t| {
                 let triangle = b.triangle(t);
                 match certified::crossing(p, q, &triangle) {
-                    certified::Crossing::Clean => hits.push(on_plane(p, q, &triangle)),
+                    certified::Crossing::In | certified::Crossing::Out => hits.push(on_plane(p, q, &triangle)),
                     certified::Crossing::Grazes => grazed = true,
                     certified::Crossing::Miss => {}
                 }

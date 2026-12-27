@@ -102,7 +102,7 @@ fn gallery(preferences: &mut Preferences, ui: &mut Ui, appearance: &mut Arc<Appe
             }
         }
     });
-    ui.collapsing("Theme file format", |ui| {
+    crate::look::fold("Theme file format").show(ui, |ui| {
         ui.label("Use a JSON file. Set a name and choose a built-in base.");
         ui.add(
             egui::Label::new(

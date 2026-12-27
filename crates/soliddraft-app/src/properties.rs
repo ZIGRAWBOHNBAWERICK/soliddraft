@@ -657,7 +657,7 @@ fn sketch_panel(ui: &mut egui::Ui, state: &mut AppState) {
             crate::sketch_tools::patterns::editors(ui,s);
             crate::sketcher::text::panel(ui, s, &mut actions);
 
-            ui.collapsing("Sketch display", |ui| {
+            crate::look::fold("Sketch display").show(ui, |ui| {
                 let mut shading = s.show_regions;
                 if crate::look::tick(ui, &mut shading, "Contour shading").changed() {
                     actions.push(AppAction::SketchShading(shading));
@@ -1558,7 +1558,7 @@ pub(crate) fn appearances(ui: &mut egui::Ui, state: &mut AppState) {
         Display(DisplayStateId, String),
     }
 
-    ui.collapsing("Appearances", |ui| {
+    crate::look::fold("Appearances").show(ui, |ui| {
         let data = state.doc.model().materials();
         let mut rows = Vec::new();
         for assignment in &data.appearances {

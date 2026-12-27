@@ -149,7 +149,7 @@ pub(crate) fn panel(ui: &mut egui::Ui, s: &mut SketchSession) {
     let dimensions = spec(s);
     if let Ok(positions) = dimensions.positions() {
         s.modify.skipped.retain(|p| positions.contains(p) && *p != [0, 0]);
-        ui.collapsing("Skip instances", |ui| {
+        crate::look::fold("Skip instances").show(ui, |ui| {
             hint(ui, "Uncheck an instance to omit it. The first instance is the source.");
             for position in positions {
                 let mut included = !s.modify.skipped.contains(&position);

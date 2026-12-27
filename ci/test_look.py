@@ -17,6 +17,7 @@ OWN = {
     "take a tick box or a choice from look": re.compile(
         r"\.(?:checkbox|radio|radio_value)\s*\(|\b(?:Checkbox|RadioButton)::(?:new|without_text)\b"
     ),
+    "fold it with look::fold": re.compile(r"\.collapsing\s*\(|\bCollapsingHeader::new\b"),
     "say it with look::message or look::result": re.compile(r"\.colored_label\s*\("),
     "take the text size from theme::text": re.compile(
         r"\b(?:font|font_medium|font_semibold|mono|proportional|monospace|size)\s*\(\s*\d+(?:\.\d+)?\s*\)"
@@ -52,6 +53,7 @@ class Look(unittest.TestCase):
             "ui.add(egui::Checkbox::new(&mut on, words));",
             "ui.radio(chosen, label);",
             "ui.colored_label(theme::error(), why);",
+            'ui.collapsing("Details", |ui| {});',
             "theme::font(11.5)",
             "RichText::new(words).size(11.0)",
         ):

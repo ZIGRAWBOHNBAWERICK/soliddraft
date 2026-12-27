@@ -1522,7 +1522,7 @@ fn form(ui: &mut egui::Ui, state: &mut AppState) {
             if form.kind == Kind::Hole && form.through {
                 form.drill_depth.clear();
             }
-            egui::CollapsingHeader::new("More").id_salt("pmi_more").show(ui, |ui| {
+            crate::look::fold("More").id_salt("pmi_more").show(ui, |ui| {
                 if matches!(form.kind, Kind::Diameter | Kind::Radius | Kind::Distance) {
                     typed(ui, "Design size", "Design size", &mut form.design, "mm, compared with the model");
                 }

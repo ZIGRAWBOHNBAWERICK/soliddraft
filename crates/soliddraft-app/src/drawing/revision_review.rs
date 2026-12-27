@@ -181,7 +181,7 @@ impl RevisionReview {
             });
         }
         if !self.issues.is_empty() {
-            ui.collapsing(format!("PMI issues ({})", self.issues.len()), |ui| {
+            crate::look::fold(format!("PMI issues ({})", self.issues.len())).show(ui, |ui| {
                 for issue in &self.issues {
                     ui.label(issue);
                 }

@@ -589,7 +589,7 @@ fn close_sketch_button(ui: &mut egui::Ui) -> egui::Response {
 
 fn sketch_status_pill(ui: &mut egui::Ui, status: &crate::sketch::SolveStatus) {
     // As wide for every state, so the tools beside it stay where they are while drawing.
-    let font = || egui::FontId::new(11.5, theme::semibold());
+    let font = || theme::font_semibold(theme::text::LABEL);
     let widest = ["Under defined", "Fully defined", "Over defined", "Solver failed"]
         .map(|text| ui.painter().layout_no_wrap(text.to_owned(), font(), Color32::PLACEHOLDER).size().x)
         .into_iter()
@@ -601,16 +601,12 @@ fn sketch_status_pill(ui: &mut egui::Ui, status: &crate::sketch::SolveStatus) {
         crate::sketch::SolveStatus::OverDefined { .. } => ("Over defined", theme::error(), theme::error_soft()),
         crate::sketch::SolveStatus::Failed(_) => ("Solver failed", theme::error(), theme::error_soft()),
     };
-    egui::Frame::new()
-        .fill(bg)
-        .corner_radius(CornerRadius::same(theme::radii().pill))
-        .inner_margin(egui::Margin::symmetric(10, 5))
-        .show(ui, |ui| {
-            let galley = ui.painter().layout_no_wrap(text.to_owned(), font(), fg);
-            let (rect, response) = ui.allocate_exact_size(vec2(widest, galley.size().y), Sense::hover());
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
-            ui.painter().galley(rect.center() - galley.size() / 2.0, galley, fg);
-        });
+    let words = ui.painter().layout_no_wrap(text.to_owned(), font(), fg);
+    // A pill of its own height, not of the strip's.
+    let (pill, response) = ui.allocate_exact_size(vec2(widest + 20.0, words.size().y + 10.0), Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+    ui.painter().rect_filled(pill, theme::radii().pill, bg);
+    ui.painter().galley(pill.center() - words.size() / 2.0, words, fg);
 }
 
 /// Opens relations beneath the Relations card on the Sketch strip.

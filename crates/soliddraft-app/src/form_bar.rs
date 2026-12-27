@@ -346,7 +346,7 @@ pub(crate) fn show_with_error_action<K: Copy + Eq + Hash + std::fmt::Debug>(
         let left = available.left() + TITLE_WIDTH + GAP;
         egui::Area::new(form.key.with("error"))
             .order(egui::Order::Foreground)
-            .fixed_pos(egui::pos2(left, available.bottom() + 4.0))
+            .fixed_pos(egui::pos2(left, available.bottom() + 8.0))
             .show(ui.ctx(), |ui| {
                 look::message_ground(Tone::Error).shadow(ui.visuals().popup_shadow).show(ui, |ui| {
                     ui.set_max_width((available.right() - left - 24.0).clamp(160.0, 680.0));

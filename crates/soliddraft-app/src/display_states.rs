@@ -84,7 +84,7 @@ pub fn show_part(ui: &mut egui::Ui, state: &mut AppState) {
     let config_list = std::iter::once((None, "Default".to_owned()))
         .chain(state.doc.model().named_configurations().map(|(id, name)| (Some(id.clone()), name.to_owned())))
         .collect::<Vec<_>>();
-    ui.collapsing("Manage display states", |ui| {
+    crate::look::fold("Manage display states").show(ui, |ui| {
         if let Some(mut active) = next.selected(current.as_ref()).cloned() {
             let before = active.clone();
             ui.label("Changes to appearances apply to this display state.");
@@ -99,7 +99,7 @@ pub fn show_part(ui: &mut egui::Ui, state: &mut AppState) {
                     }
                 }
             }
-            ui.collapsing("Assign to configurations", |ui| {
+            crate::look::fold("Assign to configurations").show(ui, |ui| {
                 scope_editor(ui, &mut active.scope, current.as_ref(), &config_list);
                 if matches!(&active.scope, DisplayScope::Only(ids) if ids.is_empty()) {
                     active.scope = before.scope.clone();
@@ -139,7 +139,7 @@ pub(crate) fn show_assembly(ui: &mut egui::Ui, session: &mut crate::assembly::As
         next.select(None, id)?;
     }
     let mut change = Ok(());
-    ui.collapsing("Manage display states", |ui| {
+    crate::look::fold("Manage display states").show(ui, |ui| {
         if let Some(mut active) = next.selected(None).cloned() {
             let before = active.clone();
             mode_picker(ui, &mut active.mode);

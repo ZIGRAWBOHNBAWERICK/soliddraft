@@ -175,7 +175,7 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut AppState) {
                         ui.label(&material.description);
                     }
                     if let Some(source) = &material.source {
-                        ui.collapsing("Source", |ui| {
+                        crate::look::fold("Source").show(ui, |ui| {
                             ui.label(source);
                         });
                     }

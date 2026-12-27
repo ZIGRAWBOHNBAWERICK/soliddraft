@@ -2040,7 +2040,7 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
             right_clicked = Some((None, r.interact_pointer_pos()));
         }
         let components = s.components();
-        section(format!("Components ({})", components.len())).default_open(true).show(ui, |ui| {
+        crate::look::fold(format!("Components ({})", components.len())).default_open(true).show(ui, |ui| {
             let mut stack: Vec<(OccurrenceIndex, u8)> = components.into_iter().rev().map(|r| (r, 0)).collect();
             while let Some((r, indent)) = stack.pop() {
                 let definition = s.doc.table().definition(r);
@@ -2121,7 +2121,7 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
             }
         });
         let assembly = s.doc.assembly();
-        section(format!("Mates ({})", assembly.mates.len())).default_open(true).show(ui, |ui| {
+        crate::look::fold(format!("Mates ({})", assembly.mates.len())).default_open(true).show(ui, |ui| {
             for entry in &assembly.mates {
                 match entry.known() {
                     Some(mate) if assembly.unresolved_mates.contains(&mate.id()) => {
@@ -2146,7 +2146,7 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                 }
             }
         });
-        section(format!("Assembly features ({})", assembly.patterns.len() + assembly.cuts.len()))
+        crate::look::fold(format!("Assembly features ({})", assembly.patterns.len() + assembly.cuts.len()))
             .default_open(true)
             .show(ui, |ui| {
                 cut_rows(ui, &s.doc, &mut actions);
@@ -2192,16 +2192,6 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
     for a in actions {
         state.push(a);
     }
-}
-
-/// A section of the tree, with the chevron and the weight the part's tree has.
-fn section(title: String) -> egui::CollapsingHeader {
-    let title = egui::RichText::new(title).font(theme::font_medium(theme::text::LABEL)).color(theme::ink());
-    egui::CollapsingHeader::new(title).icon(|ui, openness, response| {
-        let chevron = if openness > 0.5 { Icon::ChevronDown } else { Icon::ChevronRight };
-        let at = Rect::from_center_size(response.rect.center(), vec2(12.0, 12.0));
-        icons::paint(ui.painter(), chevron, at, theme::muted());
-    })
 }
 
 /// What a right-click on a mate's row offers.
@@ -2338,7 +2328,7 @@ fn root_component(path: &OccurrencePath) -> Option<soliddraft_assembly::Componen
 }
 
 fn assembly_appearances(ui: &mut egui::Ui, session: &AssemblySession, actions: &mut Vec<AppAction>) {
-    ui.collapsing("Appearances", |ui| {
+    crate::look::fold("Appearances").show(ui, |ui| {
         let assembly = session.doc.assembly();
         let display = assembly.viewport_state().map(|state| &state.id);
         let choices: Vec<_> =

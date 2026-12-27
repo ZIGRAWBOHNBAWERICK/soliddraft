@@ -152,11 +152,7 @@ pub(crate) fn typed(ui: &mut Ui, id: Option<egui::Id>, unit: &str, value: &mut S
         if focus {
             response.request_focus();
         }
-        if focus || response.gained_focus() {
-            let mut state = shown.state;
-            state.cursor.set_char_range(Some(egui::text::CCursorRange::select_all(&shown.galley)));
-            state.store(ui.ctx(), response.id);
-        }
+        select_when_reached(ui, &response, value.chars().count(), typing(ui.ctx()));
         response
     })
 }
@@ -256,7 +252,9 @@ fn boxed(ui: &mut Ui, caption: &str, unit: &str, digits: f32, add: impl FnOnce(&
                 look.fg_stroke.color = theme::ink();
             }
             style.visuals.text_edit_bg_color = Some(Color32::TRANSPARENT);
-            style.visuals.selection.stroke = Stroke::NONE;
+            // The box draws the ring. This stroke's colour is also the selected digits', so it
+            // keeps one: without it they vanish while they are selected.
+            style.visuals.selection.stroke = Stroke::new(0.0, theme::selection_ink());
             style.text_styles.insert(TextStyle::Button, value_font);
             style.drag_value_text_style = TextStyle::Button;
             style.spacing.interact_size = inner.size();
@@ -397,22 +395,28 @@ fn keeping(ui: &mut Ui, add: impl FnOnce(&mut Ui, &Typed) -> Response) -> Respon
     let now = (response.has_focus() || response.lost_focus()) && typing(ui.ctx());
     let kept = now || (typed.before && !response.gained_focus());
     ui.data_mut(|d| d.insert_temp(key, kept));
-    if response.has_focus() {
-        let (key, pass) = (id.with("focused"), ui.ctx().cumulative_pass_nr());
-        let last: Option<u64> = ui.data(|d| d.get_temp(key));
-        // Typing replaces the number, however the field came by the keyboard. egui does this for a
-        // click and the Tab key, not for a field the app gives it to.
-        if !now
-            && last.is_none_or(|last| last + 1 < pass)
-            && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id)
-        {
-            let all = egui::text::CCursor::new(typed.shown.borrow().chars().count());
-            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::default(), all)));
-            state.store(ui.ctx(), id);
-        }
-        ui.data_mut(|d| d.insert_temp(key, pass));
-    }
+    select_when_reached(ui, &response, typed.shown.borrow().chars().count(), now);
     response
+}
+
+/// Selects a field's whole value when the keyboard reaches it, so typing replaces it. egui does
+/// this for a number reached by a click or the Tab key, not for a field the app gives the
+/// keyboard to. A field that is `typed` in at once keeps what was typed.
+fn select_when_reached(ui: &Ui, response: &Response, length: usize, typed: bool) {
+    if !response.has_focus() {
+        return;
+    }
+    let (key, pass) = (response.id.with("focused"), ui.ctx().cumulative_pass_nr());
+    let last: Option<u64> = ui.data(|d| d.get_temp(key));
+    if !typed
+        && last.is_none_or(|last| last + 1 < pass)
+        && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), response.id)
+    {
+        let all = egui::text::CCursor::new(length);
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::default(), all)));
+        state.store(ui.ctx(), response.id);
+    }
+    ui.data_mut(|d| d.insert_temp(key, pass));
 }
 
 /// Whether this frame's input changes the text of a focused field.

@@ -233,43 +233,39 @@ fn show(ui: &mut egui::Ui, state: &mut AppState) {
         return;
     }
     if part && state.in_sketch() {
-        ui.allocate_ui_with_layout(
-            vec2(ui.available_width(), 30.0),
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                let more = ui.button("Sketch options");
-                sheet_anchor = more.rect;
-                if more.clicked() {
-                    state.options_details = !state.options_details;
+        ui.allocate_ui_with_layout(ui.available_size(), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let more = ui.button("Sketch options");
+            sheet_anchor = more.rect;
+            if more.clicked() {
+                state.options_details = !state.options_details;
+            }
+            let (icon, label, _) = active_tool(state);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                form_bar::title(ui, icon, &label);
+                sketch_number_box(ui, state);
+                if let Some(session) = &state.sketch
+                    && let Some(info) = state.doc.describe(Selection::Feature(session.feature))
+                {
+                    let plane =
+                        info.details.iter().find(|(label, _)| label == "Plane").map(|(_, value)| value.as_str());
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!("{} · {}", info.title, plane.unwrap_or("Sketch plane")))
+                                .color(theme::accent()),
+                        )
+                        .truncate(),
+                    );
                 }
-                let (icon, label, _) = active_tool(state);
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    form_bar::title(ui, icon, &label);
-                    sketch_number_box(ui, state);
-                    if let Some(session) = &state.sketch
-                        && let Some(info) = state.doc.describe(Selection::Feature(session.feature))
-                    {
-                        let plane =
-                            info.details.iter().find(|(label, _)| label == "Plane").map(|(_, value)| value.as_str());
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(format!("{} · {}", info.title, plane.unwrap_or("Sketch plane")))
-                                    .color(theme::accent()),
-                            )
-                            .truncate(),
-                        );
-                    }
-                    if let Some(session) = state.sketch.as_mut() {
-                        ui.separator();
-                        egui::ScrollArea::horizontal()
-                            .id_salt("sketch_switches")
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| ui.horizontal_centered(|ui| crate::measure::guides::bar(ui, session)));
-                    }
-                });
-            },
-        );
+                if let Some(session) = state.sketch.as_mut() {
+                    ui.separator();
+                    egui::ScrollArea::horizontal()
+                        .id_salt("sketch_switches")
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| ui.horizontal_centered(|ui| crate::measure::guides::bar(ui, session)));
+                }
+            });
+        });
         details_sheet(ui, state, sheet_anchor);
         crate::sketch_values::popup(ui, state);
         return;

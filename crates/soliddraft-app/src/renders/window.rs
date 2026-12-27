@@ -246,7 +246,7 @@ fn cisco(ui: &mut egui::Ui, dialog: &mut Dialog, state: &mut AppState) {
             Status::Unavailable(_) => {}
         }
         ui.label(NOTICE);
-        ui.collapsing("Cisco's terms", |ui| {
+        crate::look::fold("Cisco's terms").show(ui, |ui| {
             egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| ui.label(TERMS));
         });
     });

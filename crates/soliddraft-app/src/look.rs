@@ -85,7 +85,7 @@ impl Tone {
 
 /// The ground a message stands on.
 pub(crate) fn message_ground(tone: Tone) -> egui::Frame {
-    egui::Frame::new().fill(tone.ground()).corner_radius(theme::RADIUS).inner_margin(egui::Margin::symmetric(8, 6))
+    egui::Frame::new().fill(tone.ground()).corner_radius(theme::RADIUS).inner_margin(8)
 }
 
 /// A message's mark and words, on a ground that is already drawn.
@@ -127,6 +127,18 @@ pub(crate) fn result(ui: &mut Ui, tint: Color32, words: impl Into<String>, sense
         ui.add(egui::Label::new(words).wrap().sense(sense))
     })
     .inner
+}
+
+/// A heading that folds what is under it, with the chevron and the weight of the tree's.
+pub(crate) fn fold(title: impl Into<String>) -> egui::CollapsingHeader {
+    let title = title.into();
+    // egui names a heading by its text; the widget's id stays that of the words.
+    let words = RichText::new(&title).font(theme::font_medium(theme::text::LABEL)).color(theme::ink());
+    egui::CollapsingHeader::new(words).id_salt(title).icon(|ui, openness, response| {
+        let chevron = if openness > 0.5 { Icon::ChevronDown } else { Icon::ChevronRight };
+        let at = Rect::from_center_size(response.rect.center(), vec2(12.0, 12.0));
+        icons::paint(ui.painter(), chevron, at, theme::muted());
+    })
 }
 
 /// Dims the page behind a window that asks for an answer before the work goes on. A window

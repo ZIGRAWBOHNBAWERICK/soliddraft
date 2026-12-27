@@ -122,7 +122,7 @@ fn answer(ui: &mut egui::Ui, p: &State, stale: bool) -> bool {
         None => {}
     }
     ui.add_space(4.0);
-    ui.collapsing("Details", |ui| {
+    crate::look::fold("Details").show(ui, |ui| {
         egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
             p.measured.iter().for_each(|one| details(ui, one, p.measured.len() > 1));
             second_method(ui, p);

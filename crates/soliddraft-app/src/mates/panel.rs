@@ -1062,7 +1062,7 @@ pub fn show_suite(ui: &mut egui::Ui, state: &mut AppState) {
     let flips = draft.flips();
     let valued = matches!(draft.family, Family::Distance | Family::ProfileCenter | Family::Angle);
     let others = 190.0 + if flips { 70.0 } else { 0.0 } + if valued { 216.0 } else { 0.0 };
-    let picks = (ui.available_width() - 440.0 - others).clamp(170.0, 380.0);
+    let picks = (ui.available_width() - 456.0 - others).clamp(170.0, 380.0);
     let mut fields = Vec::new();
     if valued {
         let caption = if draft.family == Family::Angle { "Angle" } else { "Distance" };

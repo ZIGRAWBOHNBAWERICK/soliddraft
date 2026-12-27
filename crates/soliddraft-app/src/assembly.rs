@@ -808,6 +808,9 @@ pub fn insert_bytes(state: &mut AppState, files: Vec<(String, Vec<u8>)>) {
 pub(crate) fn warning(def: &soliddraft_assembly::Definition) -> Option<String> {
     match (&def.state, &def.freshness) {
         (LoadState::Stale, _) => def.problem.clone(),
+        _ if def.unsettled.is_some() => {
+            def.unsettled.as_ref().map(|why| crate::geometry_message::for_user(&why.to_string()))
+        }
         (_, Freshness::NewerAvailable { .. }) => Some("The part has changed; Update to use it".into()),
         (_, Freshness::Missing) => Some("The file cannot be found; the assembly shows its copy".into()),
         _ => None,
@@ -923,6 +926,7 @@ pub fn frame(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
         Some((path, Some(Ok((doc, scene))))) => {
             state.assembly.opening = None;
             let n = doc.assembly().components.len();
+            let settled = doc.settled_on_open();
             show(state, dock, AssemblySession::new(doc, scene));
             // One that is in no file yet cannot be opened again from the recent list.
             if state.assembly.session.as_ref().is_some_and(|s| s.doc.path().is_some()) {
@@ -934,6 +938,11 @@ pub fn frame(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
                 // Something left out: the note links to the Import report.
                 Some((note, NoteKind::Info)) => state.note_import(note, NoteKind::Info),
                 Some((note, kind)) => state.note(note, kind),
+                None if settled => state.note(
+                    "A sub-assembly has its parts elsewhere than when this was saved, so the mates on them were solved \
+                     again. Save to keep that.",
+                    NoteKind::Info,
+                ),
                 None => state.note(format!("Opened {} · {n} component{}", path.display(), plural(n)), NoteKind::Ok),
             }
         }
@@ -2603,6 +2612,11 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
                     SolverState::Underconstrained => ui.label(freedoms(solver.remaining_dof)),
                     SolverState::Error => ui.colored_label(theme::error(), "The mates cannot be solved"),
                 };
+                if solver.state != SolverState::Error {
+                    for kept in &solver.diagnostics {
+                        ui.colored_label(theme::muted(), crate::geometry_message::for_user(kept));
+                    }
+                }
             }
             ui.add_space(6.0);
             let mut on = *auto_update.get_or_insert_with(|| crate::settings::documents().update_assemblies);

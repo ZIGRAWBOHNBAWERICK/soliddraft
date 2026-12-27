@@ -78,6 +78,7 @@ pub mod store;
 pub mod subassembly;
 pub mod surface;
 pub mod timeline;
+mod worked_out;
 
 pub use binary::BinaryError;
 pub use bom::{Bom, BomLine, BomView};
@@ -141,6 +142,7 @@ pub use store::{Definition, DefinitionIndex, DefinitionKey, DefinitionStore, Fre
 pub use subassembly::{FormCode, FormPlan, FormRefusal, FormRequest, FormStatus, Formed, Migration};
 pub use timeline::beside::{MotionBasis, MotionSolved};
 pub use timeline::{CameraKey, ExplodeSpan, Moment, MotionKey, MotionTrack, Timeline, TimelineEdit};
+pub use worked_out::{Unsettled, WorkedOut};
 
 pub use interference::motion::{
     MotionAnswer, MotionFace, MotionHost, MotionReply, MotionReport, MotionRig, MotionTask,

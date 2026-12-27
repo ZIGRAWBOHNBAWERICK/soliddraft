@@ -292,7 +292,9 @@ fn show(ui: &mut egui::Ui, state: &mut AppState) {
         if response.clicked() {
             state.options_details = !state.options_details;
         }
-        details_sheet(ui, state, response.rect);
+        // The sheet stays at the bar's start when a number box moves its button along.
+        let start = egui::pos2(ui.max_rect().left(), response.rect.top());
+        details_sheet(ui, state, egui::Rect::from_min_size(start, response.rect.size()));
         return;
     }
     ui.horizontal_centered(|ui| {

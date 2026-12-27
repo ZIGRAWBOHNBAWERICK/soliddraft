@@ -4,7 +4,7 @@
 //! It is written in two halves, so a window can rebuild off its own thread: [`StepPlan::read`]
 //! takes what the open document holds, and [`StepPlan::write`] needs only that.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -100,8 +100,9 @@ impl StepPlan {
     pub fn write(self, source: &KernelSource, go: &dyn Fn(usize, usize, &str) -> bool) -> Result<StepWritten, String> {
         const STOPPED: &str = "The export was cancelled";
         let total = self.nodes.iter().filter(|n| matches!(n, Node::Part(_))).count();
+        let kernel = source.kernel().clone();
         let mut writer =
-            Writer { source, kernel: source.kernel().clone(), definitions: Vec::new(), parts: 0, notes: self.notes };
+            Writer { source, kernel, definitions: Vec::new(), bodies: Vec::new(), parts: 0, notes: self.notes };
         // Each node's definition and the parts it places, or `None` when it wrote nothing.
         let mut made: Vec<Option<(usize, usize)>> = Vec::with_capacity(self.nodes.len());
         let mut done = 0;
@@ -144,6 +145,7 @@ impl StepPlan {
             return Err(STOPPED.into());
         }
         let (root, occurrences) = made.last().copied().flatten().ok_or("The assembly has no part to write")?;
+        writer.number_bodies();
         let parts = writer.parts;
         let structure = StepStructure { root, definitions: writer.definitions, problems: Vec::new() };
         let bytes = writer.kernel.write_step_structure(&structure).map_err(said)?;
@@ -271,6 +273,8 @@ struct Writer<'a> {
     source: &'a KernelSource,
     kernel: Arc<dyn Kernel>,
     definitions: Vec<StepDefinition>,
+    /// The definitions that are one body of a part.
+    bodies: Vec<usize>,
     /// Parts written, however many bodies each has.
     parts: usize,
     notes: Vec<(String, String)>,
@@ -354,6 +358,7 @@ impl Writer<'_> {
         let root = structure.definitions.remove(structure.root);
         let first = self.definitions.len();
         self.definitions.append(&mut structure.definitions);
+        self.bodies.extend(first..self.definitions.len());
         let content = match root.content {
             StepContent::Assembly(mut components) => {
                 components.iter_mut().for_each(|component| component.definition += first);
@@ -362,6 +367,21 @@ impl Writer<'_> {
             part => part,
         };
         StepDefinition { content, ..root }
+    }
+
+    /// A body's product id is made by SolidDraft, so it gives way to every other product's:
+    /// one that is taken gets a number.
+    fn number_bodies(&mut self) {
+        let given = (0..self.definitions.len()).filter(|i| !self.bodies.contains(i));
+        let mut taken: HashSet<String> = given.map(|i| self.definitions[i].part_number.clone()).collect();
+        for &body in &self.bodies {
+            let said = self.definitions[body].part_number.clone();
+            let numbered = (2..).map(|n| format!("{said} {n}"));
+            let id = std::iter::once(said.clone()).chain(numbered).find(|id| !taken.contains(id));
+            let id = id.expect("numbers go on");
+            taken.insert(id.clone());
+            self.definitions[body].part_number = id;
+        }
     }
 
     /// The STEP file the part was imported from, when writing it keeps everything the part

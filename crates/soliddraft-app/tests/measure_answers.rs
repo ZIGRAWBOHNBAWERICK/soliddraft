@@ -11,7 +11,9 @@ use serde_json::{Value, json};
 use soliddraft_app::{
     app_tools::AppTools,
     assembly::AssemblyAction,
-    document::{Command, CutParams, Document, ExtrudeParams, PlaneKind, SketchPlane},
+    document::{
+        Command, CutParams, Document, ExtrudeParams, FilletParams, PlaneKind, ProfileKind, Selection, SketchPlane,
+    },
     drawing::DrawingAction,
     import::{Preview, Review, commit},
     sketch::{EntityKind, P2, Sketch},
@@ -306,6 +308,46 @@ fn components_are_measured_where_they_stand_imported_ones_too() {
     worked_out(&mut h);
     assert_ne!(answer(&h), before, "the answer follows the part");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Picks follow what they were made on over an edit, and go when it goes. A block gets deeper:
+/// its two far faces stay picked and are further apart. An edge that is rounded off is gone.
+#[test]
+fn picks_follow_their_faces_over_an_edit_or_go() {
+    let _gpu = gpu_lock();
+    let mut doc = Document::new("Block", Arc::new(soliddraft_kernel_catallax::CatallaxKernel::new()));
+    let block = |depth: f64| ExtrudeParams {
+        profile: ProfileKind::Rectangle { width: 40.0, height: 30.0 },
+        depth,
+        ..Default::default()
+    };
+    let id = doc.apply(Command::AddExtrude { params: block(10.0), via_assistant: false }).unwrap().unwrap();
+    let Some(mut h) = window::window(doc, "answers-follow") else { return };
+    window::button(&mut h, "Inspect tab");
+    button(&mut h, "Measure");
+    h.key_press(Key::Z);
+    window::settle(&mut h);
+    // The top face and the front edge of the foot: 10 between their levels.
+    part_click(&mut h, [5.0, 5.0, 10.0]);
+    part_click(&mut h, [-10.0, -15.0, 0.0]);
+    worked_out(&mut h);
+    assert!(answer(&h).starts_with("Distance: 10 mm"), "{}", answer(&h));
+    let edit = Command::EditExtrude { id, params: block(25.0) };
+    h.state_mut().state.doc.apply(edit).unwrap();
+    window::settle(&mut h);
+    worked_out(&mut h);
+    assert_eq!(h.state().state.measure.picks.len(), 2, "both are still there");
+    assert!(answer(&h).starts_with("Distance: 25 mm"), "{}", answer(&h));
+    // Round that very edge off: it is no more, and nothing takes its place.
+    let edge = h.state().state.measure.picks.iter().find_map(|pick| match pick {
+        soliddraft_app::measure::Pick::Part { selection: Selection::Edge(edge), .. } => Some(*edge),
+        _ => None,
+    });
+    let doc = &mut h.state_mut().state.doc;
+    let edges = vec![doc.model().edge_ref(edge.expect("the edge is still picked")).unwrap()];
+    doc.apply(Command::AddFillet { params: FilletParams { edges, radius: 3.0, style: Default::default() } }).unwrap();
+    window::settle(&mut h);
+    assert!(h.state().state.measure.picks.is_empty(), "{:?}", h.state().state.measure.picks);
 }
 
 /// Two sketches on the top plane, each extruded; the second joins or stands alone.

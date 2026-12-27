@@ -13,7 +13,7 @@ use egui::{Pos2, Rect};
 use soliddraft_document::DocKind;
 use soliddraft_drawing::measure::{CurveShape, endpoint, shape_of_curve};
 use soliddraft_drawing::project::{self, ViewTransform};
-use soliddraft_drawing::{Accuracy, Attach, Curve2, EntityRef, ViewId, display};
+use soliddraft_drawing::{Accuracy, Attach, Curve2, CurveKind, ModelEntity, ViewId, display};
 use soliddraft_kernel_api::{EdgeId, Form, MeasuredEntity, MeasuredShape, Point2, Trust, Vec3, VertexId};
 use std::sync::Arc;
 
@@ -84,7 +84,13 @@ pub(crate) fn seen(
     let v = s.doc.drawing.view(view)?;
     let curves = &v.geometry.curves;
     let (_, q) = nearest(&curves.get(curve)?.path, pointer)?;
-    let here = |i: &usize| nearest(&curves[*i].path, q).is_some_and(|(d, _)| d <= CORNER_MM);
+    let here = |i: &usize| {
+        let around = curves[*i].path.control_box().inflate(CORNER_MM, CORNER_MM);
+        // The box is far cheaper than the curve, and few of a view's lines come near.
+        (around.x0..=around.x1).contains(&q.u)
+            && (around.y0..=around.y1).contains(&q.v)
+            && nearest(&curves[*i].path, q).is_some_and(|(d, _)| d <= CORNER_MM)
+    };
     let over: Vec<usize> = (0..curves.len()).filter(here).collect();
     let front = if over.len() > 1 {
         let place = s.doc.transforms.get(&view).copied().or(v.geometry.transform);
@@ -95,21 +101,26 @@ pub(crate) fn seen(
             depth_at(&shape, place.as_ref()?, curves[i].source.section_leg, q)
         };
         let depths: Vec<_> = over.iter().map(|i| (*i, depth(*i))).collect();
-        let deepest = depths.iter().filter_map(|(_, d)| *d).reduce(f64::max);
+        let front = depths.iter().filter_map(|(_, d)| *d).reduce(f64::max);
+        let level = |d: &Option<f64>| d.zip(front).is_some_and(|(d, front)| d >= front - CORNER_MM);
+        // The one the pointer was on, then the longest, of those that may be it.
         let long = |i: &usize| kurbo::Shape::perimeter(&curves[*i].path, 1e-3);
-        match deepest {
-            // Pieces of one edge, or edges that meet there, are as deep: the visible one, and
-            // of those the one the pointer was on.
-            Some(front) => {
-                let level = depths.iter().filter(|(_, d)| d.is_some_and(|d| d >= front - CORNER_MM)).map(|(i, _)| *i);
-                level.max_by_key(|i| (curves[*i].visible, *i == curve))?
-            }
-            None => over
-                .iter()
-                .copied()
-                .filter(|i| curves[*i].visible == curves[curve].visible)
-                .max_by(|a, b| long(a).total_cmp(&long(b)))?,
-        }
+        let best = |may: &dyn Fn(usize, &Option<f64>) -> bool| {
+            let those = depths.iter().filter(|(i, d)| may(*i, d)).map(|(i, _)| *i);
+            those.max_by(|a, b| (*a == curve).cmp(&(*b == curve)).then(long(a).total_cmp(&long(b))))
+        };
+        let is = |i: usize, kind: CurveKind| curves[i].kind == kind;
+        // A section starts where it cuts: nothing is left before that. Then the edge that lies
+        // in front, by its visible piece here. The outline of a curved face is no edge and has
+        // no depth to go by, so it is taken where it is seen and that edge is not.
+        best(&|i, _| is(i, CurveKind::Section))
+            .or_else(|| best(&|i, d| curves[i].visible && level(d)))
+            .or_else(|| best(&|i, d| curves[i].visible && d.is_none() && is(i, CurveKind::Silhouette)))
+            .or_else(|| best(&|_, d| level(d)))
+            .or_else(|| {
+                let seen = |i: usize| curves[i].visible == curves[curve].visible;
+                over.iter().copied().filter(|i| seen(*i)).max_by(|a, b| long(a).total_cmp(&long(b)))
+            })?
     } else {
         curve
     };
@@ -122,17 +133,34 @@ pub(crate) fn seen(
     Some((front, end))
 }
 
-/// Finds a pick again among the lines of its view: the one that is drawn for the same edge.
-pub(super) fn again(state: &AppState, view: ViewId, curve: &mut usize, source: &EntityRef) -> bool {
-    let session = state.drawing.session.as_ref();
-    let Some(v) = session.and_then(|s| s.doc.drawing.view(view)) else { return false };
-    let same = |c: &Curve2| c.source == *source;
-    if v.geometry.curves.get(*curve).is_some_and(same) {
+/// Finds a pick again in its view: the very line, or the one line of the same edge. Of an edge
+/// that is drawn in pieces any visible one will do, but not for an end, which is a piece's own.
+pub(super) fn again(state: &AppState, view: ViewId, curve: &mut usize, end: Option<Attach>, line: &mut Curve2) -> bool {
+    let Some(s) = state.drawing.session.as_ref() else { return false };
+    let Some(v) = s.doc.drawing.view(view) else { return false };
+    let curves = &v.geometry.curves;
+    if curves.get(*curve) == Some(&*line) {
         return true;
     }
-    let mut found = v.geometry.curves.iter().enumerate().filter(|(_, c)| same(c));
-    let (Some((at, _)), None) = (found.next(), found.next()) else { return false };
-    *curve = at;
+    let same = |c: &Curve2| {
+        c.source.section_leg == line.source.section_leg
+            && match (&c.source.model, &line.source.model) {
+                (Some(ModelEntity::Edge(a)), Some(ModelEntity::Edge(b))) => a.same_edge(b),
+                _ => false,
+            }
+    };
+    let of_edge: Vec<usize> = (0..curves.len()).filter(|i| same(&curves[*i])).collect();
+    let found = curves.iter().position(|c| *c == *line).or_else(|| match (&of_edge[..], end) {
+        ([only], _) => Some(*only),
+        (pieces, None) => {
+            // The whole edge is read from the part. Without it a piece is all that is measured.
+            let whole = |i: &usize| s.edge_on_part(&state.doc, view, *i).is_some();
+            pieces.iter().copied().find(|i| curves[*i].visible && whole(i))
+        }
+        _ => None,
+    });
+    let Some(found) = found else { return false };
+    (*curve, *line) = (found, curves[found].clone());
     true
 }
 
@@ -297,8 +325,8 @@ pub(crate) fn frame(
             Some((view, curve, end)) => {
                 let session = state.drawing.session.as_ref();
                 let line = session.and_then(|s| s.doc.drawing.view(view)?.geometry.curves.get(curve));
-                if let Some(source) = line.map(|c| Box::new(c.source.clone())) {
-                    state.measure.pick(Pick::Sheet { view, curve, end, source }, Some(at));
+                if let Some(line) = line.cloned().map(Box::new) {
+                    state.measure.pick(Pick::Sheet { view, curve, end, line }, Some(at));
                 }
             }
             None => state.measure.clear(),

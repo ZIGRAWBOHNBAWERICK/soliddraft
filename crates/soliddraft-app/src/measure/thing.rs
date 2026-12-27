@@ -1,8 +1,9 @@
 //! What was picked, as it is measured and painted: a face, edge or corner of the part, of a
 //! component of the assembly, or a line of a drawing view.
 //!
-//! A pick needs no lasting name. It is the face or edge on screen now. Only Track this asks
-//! for a name, because a tracked row has to find its source again after a rebuild.
+//! A pick is the face or edge on screen now, and any can be measured, named or not. Its lasting
+//! name ([`Lasting`]) is what keeps it over a change of the part: the kernel numbers every
+//! face anew. One without a name is let go of then.
 
 use super::answer::Space;
 use crate::document::{DisplayMesh, Document, PickEntry, Selection};
@@ -11,6 +12,7 @@ use soliddraft_kernel_api::{
     BodyId, Form, Kernel, KernelResult, MeasuredEntity, MeasuredShape, MeasuredThing, Measurement, PlacedBody,
     PlacedEntity, Trust, Vec3,
 };
+use soliddraft_model::{EdgeRef, FaceRef, VertexRef};
 use std::sync::Arc;
 
 /// How far a display mesh is taken to be from the part, in millimetres. No number states it:
@@ -153,8 +155,7 @@ pub(crate) fn of_part(
         return Ok(thing);
     }
     // The body on screen is the kernel's own only once the part has finished building.
-    let settled = !doc.proof_pending() && doc.proof_state().current_proved_model();
-    let found = settled.then(|| entity_of(doc, selection)).flatten();
+    let found = settled(doc).then(|| entity_of(doc, selection)).flatten();
     let kernel: Arc<dyn Kernel> = doc.kernel().clone();
     let exact = found.and_then(|(body, entity)| Thing::of(&kernel, body, entity, title.clone()).ok());
     let mut thing = match exact {
@@ -165,6 +166,45 @@ pub(crate) fn of_part(
         thing.shape.near = near;
     }
     Ok(thing)
+}
+
+/// Whether what is drawn is the part's finished body, whose faces the kernel knows.
+pub(super) fn settled(doc: &Document) -> bool {
+    !doc.proof_pending() && doc.proof_state().current_proved_model()
+}
+
+/// The part's own name for a face, edge or corner, which finds it again after a change.
+#[derive(Clone, Debug)]
+pub(super) enum Lasting {
+    Face(FaceRef),
+    Edge(EdgeRef),
+    Corner(VertexRef),
+}
+
+impl Lasting {
+    /// The name of a selection of a finished part, when it has one.
+    pub fn of(doc: &Document, selection: Selection) -> Option<Self> {
+        let (_, entity) = entity_of(doc, selection)?;
+        let part = doc.model();
+        match entity {
+            MeasuredEntity::Face(id) => part.face_ref(id).ok().map(Self::Face),
+            MeasuredEntity::Edge(id) => part.edge_ref(id).ok().map(Self::Edge),
+            MeasuredEntity::Vertex(id) => part.vertex_ref(id).ok().map(Self::Corner),
+        }
+    }
+
+    /// What has the name in the finished part now, when one thing of one body does.
+    pub fn find(&self, doc: &Document) -> Option<Selection> {
+        let part = doc.model();
+        let mut found = part.live_bodies().into_iter().filter_map(|(_, body)| match self {
+            Self::Face(name) => part.resolve_face(name, body).ok().map(Selection::Face),
+            Self::Edge(name) => part.resolve_edge(name, body).ok().map(Selection::Edge),
+            Self::Corner(name) => {
+                part.resolve_vertex(name, body).ok().and_then(|id| doc.corner_key(id)).map(Selection::Vertex)
+            }
+        });
+        found.next().filter(|_| found.next().is_none())
+    }
 }
 
 /// The kernel's body and entity for a selection.

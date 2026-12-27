@@ -9,8 +9,9 @@ use crate::assembly::AssemblySession;
 use crate::state::AppState;
 use crate::viewport::ViewportEvents;
 use egui::Rect;
-use soliddraft_assembly::{DisplayMesh, OccurrenceIndex, OccurrencePath};
+use soliddraft_assembly::{DisplayMesh, MeshFace, OccurrenceIndex, OccurrencePath};
 use soliddraft_kernel_api::{MeasuredShape, Vec3};
+use soliddraft_model::FaceRef;
 use std::sync::Arc;
 
 fn wide(p: [f32; 3]) -> Vec3 {
@@ -36,6 +37,11 @@ pub(super) fn picture(state: &AppState, path: &OccurrencePath) -> Option<Arc<Dis
     mesh(s, s.doc.table().find(path)?)
 }
 
+/// What a component's picture is known by while [`super::session::State`] keeps it.
+pub(super) fn mesh_version(state: &AppState, path: &OccurrencePath) -> u64 {
+    picture(state, path).map_or(0, |mesh| Arc::as_ptr(&mesh) as usize as u64)
+}
+
 /// The triangles or segments drawn at a spot, in the part's own frame. A corner is an end of
 /// its edge's.
 pub(super) fn drawn(mesh: &DisplayMesh, spot: Spot) -> Vec<[Vec3; 3]> {
@@ -54,13 +60,40 @@ pub(super) fn drawn(mesh: &DisplayMesh, spot: Spot) -> Vec<[Vec3; 3]> {
     }
 }
 
-/// Finds a pick again on its component's new picture: a face by its lasting name, when one
-/// face alone has it. An edge or a corner has no such name, so it is not found.
-pub(super) fn again(state: &AppState, path: &OccurrencePath, spot: &mut Spot, name: &str) -> bool {
-    let (Spot::Face(face), Some(mesh)) = (spot, picture(state, path)) else { return false };
-    let mut named = mesh.faces.iter().enumerate().filter(|(_, f)| !name.is_empty() && f.name == name);
-    let (Some((found, _)), None) = (named.next(), named.next()) else { return false };
-    *face = found as u32;
+/// The face or edge of `mesh` that is drawn with exactly these triangles or segments; else the one
+/// face with the lasting name `name`. Nothing is known by how near it lies.
+pub(super) fn find(mesh: &DisplayMesh, spot: Spot, samples: &[[Vec3; 3]], name: &str) -> Option<usize> {
+    // Drawn coordinates are of 32 bits, which a trip as text keeps.
+    let bits = |p: &Vec3| [p.x, p.y, p.z].map(|c| (c as f32).to_bits());
+    let same = |spot: Spot| {
+        let drawn = drawn(mesh, spot);
+        drawn.len() == samples.len()
+            && drawn.iter().flatten().zip(samples.iter().flatten()).all(|(a, b)| bits(a) == bits(b))
+    };
+    let Spot::Face(_) = spot else { return (0..mesh.edges.len()).find(|i| same(Spot::Edge(*i as u32))) };
+    (0..mesh.faces.len()).find(|i| same(Spot::Face(*i as u32))).or_else(|| {
+        let name: FaceRef = serde_json::from_str(name).ok()?;
+        let named =
+            |face: &MeshFace| serde_json::from_str(&face.name).is_ok_and(|other: FaceRef| name.same_face(&other));
+        let mut named = mesh.faces.iter().enumerate().filter(|(_, face)| named(face)).map(|(i, _)| i);
+        named.next().filter(|_| named.next().is_none())
+    })
+}
+
+/// Finds a pick again on its component's new picture, by how it was drawn on the `old` one.
+pub(super) fn again(
+    state: &AppState,
+    old: Option<&Arc<DisplayMesh>>,
+    path: &OccurrencePath,
+    spot: &mut Spot,
+    name: &str,
+) -> bool {
+    let (Some(old), Some(new)) = (old, picture(state, path)) else { return false };
+    let samples = drawn(old, *spot);
+    let Some(found) = find(&new, *spot, &samples, name).filter(|_| !samples.is_empty()) else { return false };
+    match spot {
+        Spot::Face(at) | Spot::Edge(at) | Spot::Corner { edge: at, .. } => *at = found as u32,
+    }
     true
 }
 

@@ -7,7 +7,7 @@
 use super::session::{self, Pick};
 use crate::{
     document::{Document, PickEntry, Selection},
-    state::AppState,
+    state::{AppState, DisplayUnit},
     theme,
     viewport::{ViewportEvents, render::Picked},
 };
@@ -48,9 +48,20 @@ fn midpoint(cache: &mut Vec<Midpoint>, doc: &Document, edge: EdgeId) -> Option<[
 }
 
 /// "(0, -15, 0) mm", as the hover label shows a point.
-pub fn format(p: [f64; 3]) -> String {
-    let [x, y, z] = p.map(crate::document::fmt_mm);
-    format!("({x}, {y}, {z}) mm")
+pub fn format(p: [f64; 3], unit: DisplayUnit) -> String {
+    let [x, y, z] = p.map(|v| match unit {
+        DisplayUnit::Mm => crate::document::fmt_mm(v),
+        // Two places of a millimetre are four of an inch and six of a metre.
+        DisplayUnit::Cm | DisplayUnit::In => trimmed(unit.from_mm(v), 4),
+        DisplayUnit::M | DisplayUnit::Ft | DisplayUnit::Yd => trimmed(unit.from_mm(v), 6),
+    });
+    format!("({x}, {y}, {z}) {}", unit.short())
+}
+
+fn trimmed(v: f64, places: usize) -> String {
+    let text = format!("{v:.places$}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" { "0".into() } else { text.into() }
 }
 
 /// Runs after the viewport each frame: aims at the hovered edge's midpoint while Measure is
@@ -69,7 +80,7 @@ pub fn frame(ui: &mut egui::Ui, st: &mut AppState, events: &ViewportEvents) {
         && at.distance(pointer) <= REACH
     {
         st.measure.target = Some((edge, point));
-        mark(ui, at, point);
+        mark(ui, at, point, st.display_unit);
     }
     if let Some(clicked) = events.clicked {
         match clicked.and_then(|p| super::thing::clicked(&st.doc, p.pick())) {
@@ -86,14 +97,25 @@ pub fn frame(ui: &mut egui::Ui, st: &mut AppState, events: &ViewportEvents) {
     super::card::show(ui, st, rect, |p| camera.project(p, rect));
 }
 
-fn mark(ui: &mut egui::Ui, at: Pos2, point: [f64; 3]) {
+fn mark(ui: &mut egui::Ui, at: Pos2, point: [f64; 3], unit: DisplayUnit) {
     let painter = ui.painter();
     painter.circle(at, 5.0, theme::hud_bg(), Stroke::new(2.0, theme::highlight()));
     painter.circle_filled(at, 1.8, theme::highlight());
-    let text = format!("Midpoint {}", format(point));
+    let text = format!("Midpoint {}", format(point, unit));
     let size = egui::vec2(text.len() as f32 * 7.0 + 12.0, 22.0);
     ui.put(
         egui::Rect::from_min_size(at + egui::vec2(10.0, -28.0), size),
         egui::Label::new(egui::RichText::new(text).color(theme::ink()).background_color(theme::hud_bg())),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_midpoint_is_named_in_the_parts_unit() {
+        assert_eq!(format([0.0, -15.0, 2.5], DisplayUnit::Mm), "(0, -15, 2.50) mm");
+        assert_eq!(format([25.4, -12.7, 0.0], DisplayUnit::In), "(1, -0.5, 0) in");
+    }
 }

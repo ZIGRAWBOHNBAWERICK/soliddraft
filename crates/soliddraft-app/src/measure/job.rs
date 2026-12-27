@@ -76,26 +76,14 @@ fn drawn(part: &Part, quality: Option<Quality>) -> Option<Drawn> {
 
 /// The body and face, edge or corner of the part that is drawn as `picture` is.
 fn identify(part: &Part, drawn: &Drawn, picture: &Picture) -> Option<(BodyId, MeasuredEntity)> {
-    // Drawn coordinates are of 32 bits, which a trip as text keeps.
-    let same = |spot: Spot| {
-        let samples = super::components::drawn(&drawn.mesh, spot);
-        let bits = |p: &Vec3| [p.x, p.y, p.z].map(|c| (c as f32).to_bits());
-        samples.len() == picture.samples.len()
-            && samples.iter().flatten().zip(picture.samples.iter().flatten()).all(|(a, b)| bits(a) == bits(b))
-    };
+    let found = super::components::find(&drawn.mesh, picture.spot, &picture.samples, &picture.name)?;
     match picture.spot {
         Spot::Face(_) => {
-            let faces = || 0..drawn.faces.len();
-            let named = |i: &usize| !picture.name.is_empty() && drawn.mesh.faces[*i].name == picture.name;
-            let found = faces().find(|i| same(Spot::Face(*i as u32))).or_else(|| {
-                let mut named = faces().filter(named);
-                named.next().filter(|_| named.next().is_none())
-            });
-            let (body, face) = drawn.faces[found?];
+            let (body, face) = drawn.faces[found];
             Some((body, MeasuredEntity::Face(face)))
         }
         Spot::Edge(_) | Spot::Corner { .. } => {
-            let (body, edge) = drawn.edges[(0..drawn.edges.len()).find(|i| same(Spot::Edge(*i as u32)))?];
+            let (body, edge) = drawn.edges[found];
             let Spot::Corner { at, .. } = picture.spot else { return Some((body, MeasuredEntity::Edge(edge))) };
             // The end of that edge the corner was drawn at.
             let topology = part.kernel().topology(body).ok()?;

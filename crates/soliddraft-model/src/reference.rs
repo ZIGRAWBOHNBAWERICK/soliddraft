@@ -455,6 +455,21 @@ pub struct EdgeRef {
     pub label: Box<str>,
 }
 
+impl EdgeRef {
+    /// Whether both name the same edge, however they were taken: the edge, or the same piece of
+    /// it, between the same two faces. Two names that only unchanged measures tell apart are the
+    /// same while those are.
+    pub fn same_edge(&self, other: &EdgeRef) -> bool {
+        let ([a, b], [c, d]) = (&*self.faces, &*other.faces);
+        let between = (a.same_face(c) && b.same_face(d)) || (a.same_face(d) && b.same_face(c));
+        let ends = |r: &'_ EdgeRef| r.piece.as_ref().map(|piece| piece.ends.clone()).unwrap_or_default();
+        let (mine, theirs) = (ends(self), ends(other));
+        let within = |some: &[FaceRef], all: &[FaceRef]| some.iter().all(|f| all.iter().any(|g| f.same_face(g)));
+        let alike = !self.disambiguate && !other.disambiguate || self.fingerprint == other.fingerprint;
+        between && within(&mine, &theirs) && within(&theirs, &mine) && alike
+    }
+}
+
 /// One of several edges between the same two faces, as a cut or hole that splits an edge
 /// leaves it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

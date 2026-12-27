@@ -3,14 +3,14 @@
 
 use super::answer::{self, Answer};
 use super::job::{self, Home, Job, Look, Picture, Side};
-use super::thing::{self, Stand, Thing};
+use super::thing::{self, Lasting, Stand, Thing};
 use super::{components, sheet};
 use crate::document::Selection;
 use crate::state::{AppState, DisplayUnit};
 use egui::Pos2;
 use serde::{Deserialize, Serialize};
 use soliddraft_assembly::{DisplayMesh, KernelSource, OccurrencePath};
-use soliddraft_drawing::{Attach, EntityRef, ViewId};
+use soliddraft_drawing::{Attach, Curve2, ViewId};
 use soliddraft_kernel_api::{EdgeId, FaceId, MeasuredEntity, PairReading, Vec3, VertexId, read_pair};
 use std::sync::Arc;
 
@@ -44,8 +44,8 @@ pub enum Pick {
     /// A face, edge or corner of a component. `near` is where it was clicked, in the part's
     /// own frame, and `name` the face's lasting name, or empty.
     Component { path: OccurrencePath, spot: Spot, name: String, near: Vec3 },
-    /// A line of a drawing view, or one of its ends, and the edge of the model it is drawn for.
-    Sheet { view: ViewId, curve: usize, end: Option<Attach>, source: Box<EntityRef> },
+    /// A line of a drawing view, or one of its ends, by its place in the view and as it is there.
+    Sheet { view: ViewId, curve: usize, end: Option<Attach>, line: Box<Curve2> },
 }
 
 impl Pick {
@@ -62,6 +62,8 @@ struct Held {
     thing: Arc<Thing>,
     /// It was looked for on its own part. Until then it is as it is drawn.
     settled: bool,
+    /// What finds it again in the open part, once that is finished.
+    name: Option<Lasting>,
 }
 
 /// What an answer was read from.
@@ -81,9 +83,9 @@ pub struct State {
     pub picks: Vec<Pick>,
     held: Vec<Held>,
     read: Option<Read>,
-    /// The components' pictures the picks were read from. A picture kept here keeps its address,
+    /// The component's picture each pick was read from. A picture kept here keeps its address,
     /// which is what its version is.
-    pictures: Vec<Arc<DisplayMesh>>,
+    pictures: Vec<Option<Arc<DisplayMesh>>>,
     /// What finds the edge or corner under the pointer in an assembly.
     pub(super) aimers: super::aim::Aimers,
     pub(super) answer: Option<Result<Answer, String>>,
@@ -98,6 +100,8 @@ pub struct State {
     pub(super) at: Option<Pos2>,
     /// The part's selection last frame, so one made elsewhere restarts the picks.
     seen: Option<Selection>,
+    /// The open part's shape last frame. When that changes, a new selection is the part's doing.
+    shape: Option<[u64; 3]>,
     /// The hovered edge's midpoint the pointer is on this frame.
     pub target: Option<(EdgeId, [f64; 3])>,
     pub(super) midpoints: Vec<super::hover::Midpoint>,
@@ -205,9 +209,14 @@ fn other_tool(state: &AppState) -> bool {
     }
 }
 
-/// Follows a part selection made elsewhere, as in the tree or by a right-click.
+/// Follows a part selection made elsewhere, as in the tree or by a right-click. A change of the
+/// part numbers its faces anew and moves the selection with them, which chooses nothing.
 fn follow_selection(state: &mut AppState) {
     let selection = state.doc.selection;
+    let shape = Some(part_version(state));
+    if std::mem::replace(&mut state.measure.shape, shape) != shape && !state.measure.picks.is_empty() {
+        state.measure.seen = selection;
+    }
     let m = &mut state.measure;
     if selection == m.seen {
         return;
@@ -226,28 +235,54 @@ fn follow_selection(state: &mut AppState) {
     }
 }
 
-/// Keeps each pick on what it was made on when its picture is another than it was: the same face
-/// by its lasting name, the line of the same edge. Whether every pick could be kept. A place in
-/// a list says nothing across a change.
+/// Keeps each pick on what it was made on when its picture is another than it was: by the name
+/// the part has for it, by the very triangles that were drawn, as the line of the same edge.
+/// Whether every pick could be kept. A place in a list says nothing across a change.
 fn follow_changes(state: &mut AppState) -> bool {
     let Some(read) = &state.measure.read else { return true };
     let mut picks = state.measure.picks.clone();
+    let mut held = state.measure.held.clone();
     for (i, pick) in picks.iter_mut().enumerate() {
         let known = read.picks.get(i) == Some(&*pick);
         if !known || read.versions[i] == version(state, pick) {
             continue;
         }
+        let of_pick = held.iter_mut().find(|held| held.pick == *pick);
         let kept = match pick {
-            // The part's own faces and edges keep their ids from build to build.
-            Pick::Part { .. } => true,
-            Pick::Component { path, spot, name, .. } => components::again(state, path, spot, name),
-            Pick::Sheet { view, curve, source, .. } => sheet::again(state, *view, curve, source),
+            Pick::Part { selection, .. } => match of_pick.as_ref().and_then(|held| held.name.as_ref()) {
+                // Until the part is finished nobody knows what its faces are called.
+                Some(_) if !thing::settled(&state.doc) => true,
+                Some(name) => name.find(&state.doc).map(|found| *selection = found).is_some(),
+                // One revision in one state has one set of faces, however finely they are drawn.
+                None => {
+                    let ([was, _, open], [now, _, still]) = (read.versions[i], part_version(state));
+                    (was, open) == (now, still)
+                }
+            },
+            Pick::Component { path, spot, name, .. } => {
+                components::again(state, state.measure.pictures.get(i).and_then(Option::as_ref), path, spot, name)
+            }
+            Pick::Sheet { view, curve, end, line } => sheet::again(state, *view, curve, *end, line),
         };
         if !kept {
             return false;
         }
+        if let Some(held) = of_pick {
+            held.pick = pick.clone();
+        }
     }
-    state.measure.picks = picks;
+    // The part's selection was moved by what its faces are labelled. The pick knows better.
+    let was = state
+        .measure
+        .picks
+        .iter()
+        .position(|pick| matches!(pick, Pick::Part { selection, .. } if state.measure.seen == Some(*selection)));
+    if let Some(Pick::Part { selection, .. }) = was.map(|at| &picks[at])
+        && picks != state.measure.picks
+    {
+        state.doc.selection = Some(*selection);
+    }
+    (state.measure.picks, state.measure.held) = (picks, held);
     true
 }
 
@@ -265,9 +300,6 @@ pub(crate) fn update(state: &mut AppState, ctx: &egui::Context, dragging: bool) 
     }
     state.measure.other_tool = other;
     let (assembly, drawing) = (state.assembly.is_active(), state.drawing.is_active());
-    if !assembly && !drawing {
-        follow_selection(state);
-    }
     let here = |pick: &Pick| match pick {
         Pick::Part { .. } => !assembly && !drawing,
         Pick::Component { path, .. } => {
@@ -277,8 +309,15 @@ pub(crate) fn update(state: &mut AppState, ctx: &egui::Context, dragging: bool) 
             drawing && state.drawing.session.as_ref().is_some_and(|s| s.sheet().view(*view).is_some())
         }
     };
-    if !state.measure.picks.iter().all(here) || !follow_changes(state) {
+    if !state.measure.picks.iter().all(here) {
         state.measure.clear();
+    } else if !follow_changes(state) {
+        state.measure.clear();
+        // What the part selected in its place is another thing, which nobody clicked.
+        state.measure.seen = state.doc.selection;
+    }
+    if !assembly && !drawing {
+        follow_selection(state);
     }
     let picks = state.measure.picks.clone();
     if picks.is_empty() {
@@ -316,23 +355,29 @@ pub(crate) fn update(state: &mut AppState, ctx: &egui::Context, dragging: bool) 
             if let Some(held) = held {
                 return Ok(held.clone());
             }
+            let mut name = state.measure.held.iter().find(|h| h.pick == *pick).and_then(|h| h.name.clone());
             let (thing, settled) = match pick {
                 Pick::Part { selection, midpoint, near } => {
-                    (thing::of_part(&state.doc, *selection, *midpoint, *near)?, true)
+                    let settled = thing::settled(&state.doc);
+                    if settled {
+                        name = Lasting::of(&state.doc, *selection);
+                    }
+                    let thing = thing::of_part(&state.doc, *selection, *midpoint, *near);
+                    // A part that is still building draws its old faces, or none yet.
+                    (thing.map_err(|why| if settled { why } else { WORKING.into() })?, true)
                 }
                 Pick::Component { path, spot, near, .. } => (components::thing(state, path, *spot, *near)?, false),
                 Pick::Sheet { view, curve, end, .. } => (sheet::thing(state, *view, *curve, *end)?, true),
             };
-            Ok(Held { pick: pick.clone(), version: *version, thing: Arc::new(thing), settled })
+            Ok(Held { pick: pick.clone(), version: *version, thing: Arc::new(thing), settled, name })
         })
         .collect();
-    state.measure.held = looked.iter().flatten().cloned().collect();
+    // One that cannot be read now keeps its name for when it can.
+    let unread = |held: &Held| picks.contains(&held.pick) && !looked.iter().flatten().any(|l| l.pick == held.pick);
+    let waiting: Vec<_> = state.measure.held.drain(..).filter(unread).collect();
+    state.measure.held = looked.iter().flatten().cloned().chain(waiting).collect();
     state.measure.read = Some(read);
-    let pictures = picks.iter().filter_map(|pick| match pick {
-        Pick::Component { path, .. } => components::picture(state, path),
-        _ => None,
-    });
-    state.measure.pictures = pictures.collect();
+    state.measure.pictures = pictures(state, &picks);
     let mut things = Vec::new();
     for held in looked {
         match held {
@@ -360,6 +405,15 @@ pub(crate) fn update(state: &mut AppState, ctx: &egui::Context, dragging: bool) 
     if !dragging {
         ask(state, ctx, &things, &stands, reading.as_ref());
     }
+}
+
+/// The component's picture each pick is on.
+fn pictures(state: &AppState, picks: &[Pick]) -> Vec<Option<Arc<DisplayMesh>>> {
+    let picture = |pick: &Pick| match pick {
+        Pick::Component { path, .. } => components::picture(state, path),
+        Pick::Part { .. } | Pick::Sheet { .. } => None,
+    };
+    picks.iter().map(picture).collect()
 }
 
 /// Shows the answer to the things as they are known.
@@ -443,21 +497,8 @@ fn take(state: &mut AppState, look: Look) {
             session.doc.keep_exact(*definition, part.clone(), &KernelSource::new(kernel.clone()));
         }
     }
-    // Keeping a part may have drawn it anew. The things are on its own body now, so the picks
-    // stay on them.
-    let versions: Vec<_> = state.measure.picks.iter().map(|pick| version(state, pick)).collect();
-    for ((held, thing), version) in state.measure.held.iter_mut().zip(&found.things).zip(&versions) {
+    for (held, thing) in state.measure.held.iter_mut().zip(&found.things) {
         (held.thing, held.settled) = (thing.clone(), true);
-        if thing.source.is_some() {
-            held.version = *version;
-        }
-    }
-    if let Some(read) = &mut state.measure.read {
-        for ((known, version), thing) in read.versions.iter_mut().zip(versions).zip(&found.things) {
-            if thing.source.is_some() {
-                *known = version;
-            }
-        }
     }
     let stands = state.measure.read.as_ref().map(|read| read.stands.clone()).unwrap_or_default();
     say(state, &found.things, &stands, found.reading.as_ref());
@@ -466,10 +507,14 @@ fn take(state: &mut AppState, look: Look) {
 /// What the picture a pick was made on is known by: another shape has another version.
 fn version(state: &AppState, pick: &Pick) -> [u64; 3] {
     match pick {
-        Pick::Part { .. } => [state.doc.revision(), state.doc.mesh_version, u64::from(state.doc.proof_pending())],
+        Pick::Part { .. } => part_version(state),
         Pick::Component { path, .. } => [components::mesh_version(state, path), 0, 0],
         Pick::Sheet { .. } => {
             [state.drawing.session.as_ref().map_or(0, |s| s.doc.edits), state.doc.mesh_version, state.doc.revision()]
         }
     }
+}
+
+fn part_version(state: &AppState) -> [u64; 3] {
+    [state.doc.revision(), state.doc.mesh_version, u64::from(!thing::settled(&state.doc))]
 }

@@ -6625,6 +6625,19 @@ impl Document {
         })
     }
 
+    /// The key the interface has for a vertex of a drawn body, when it is one of its corners.
+    pub(crate) fn corner_key(&self, vertex: soliddraft_kernel_api::VertexId) -> Option<VertexKey> {
+        let bodies = self.display_body().into_iter().chain(self.meshes.keys().copied());
+        bodies.into_iter().find_map(|body| {
+            let corners = corners(&self.kernel().topology(body).ok()?);
+            let index = corners.iter().position(|(id, _)| *id == vertex)?;
+            self.picks.iter().find_map(|p| match p {
+                PickEntry::Vertex(key, at) if key.index as usize == index && *at == corners[index].1 => Some(*key),
+                _ => None,
+            })
+        })
+    }
+
     /// The measured source deviation of an unchanged imported face. The record
     /// covers the import body only, so a later modified body never inherits it.
     pub fn import_face_tolerance(&self, id: FaceId) -> Option<&soliddraft_kernel_api::FaceTolerance> {

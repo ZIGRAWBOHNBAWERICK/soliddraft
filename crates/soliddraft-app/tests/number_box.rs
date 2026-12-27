@@ -6,7 +6,7 @@ mod ribbon;
 use egui::{Event, Key, Modifiers, Rect, Vec2, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use ribbon::App;
-use soliddraft_app::document::FeatureKind;
+use soliddraft_app::document::{FeatureKind, Selection};
 use soliddraft_app::sketch::{ConstraintKind, DistanceKind, P2, PointRef};
 use soliddraft_app::state::{DimEdit, EditorParams};
 
@@ -33,6 +33,14 @@ fn number_box(app: &App, name: &str) -> Rect {
     field.rect()
 }
 
+/// Opens Extrude on the sketch.
+fn extrude(app: &mut App) {
+    let id = app.state().state.doc.features[0].id;
+    app.state_mut().state.doc.selection = Some(Selection::Feature(id));
+    ribbon::run_command(app, "extrude");
+    app.run_steps(6);
+}
+
 fn made(app: &App) -> f64 {
     assert!(app.state().state.editor.is_none(), "Enter accepted the form");
     match &app.state().state.doc.features.last().unwrap().kind {
@@ -52,8 +60,7 @@ fn a_number_is_typed_at_one_spot_with_the_same_keys() {
         let mut app = ribbon::app_at(ribbon::sketch(), size, 1.0);
         app.run_steps(6);
         case.run(&mut app, |app| {
-            ribbon::run_command(app, "extrude");
-            app.run_steps(6);
+            extrude(app);
             spots.push(number_box(app, "Depth number box").center());
             case.frame(app, &format!("extrude-{}", size.x));
             // Typing replaces the number, and Enter is OK.
@@ -64,8 +71,7 @@ fn a_number_is_typed_at_one_spot_with_the_same_keys() {
             app.run_steps(6);
 
             // Tab goes on past the panel's own Depth, to a tick box, where Enter is OK too.
-            ribbon::run_command(app, "extrude");
-            app.run_steps(6);
+            extrude(app);
             type_in(app, "12");
             press(app, Key::Tab);
             assert!(!app.get_by_label("Depth value").is_focused(), "the same value is not typed twice");
@@ -75,8 +81,7 @@ fn a_number_is_typed_at_one_spot_with_the_same_keys() {
             app.run_steps(6);
 
             // Escape cancels at once, from the box.
-            ribbon::run_command(app, "extrude");
-            app.run_steps(6);
+            extrude(app);
             type_in(app, "40");
             press(app, Key::Escape);
             assert!(app.state().state.editor.is_none());

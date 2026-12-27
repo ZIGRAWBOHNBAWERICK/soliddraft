@@ -150,7 +150,7 @@ fn field_label(name: &str) -> String {
 }
 
 /// Double-clicks the value, and returns the input that opens, proved focused, reachable by
-/// the pointer, and at its annotation inside the viewport.
+/// the pointer, and in the bar over the view, where every value is typed.
 fn open_value(app: &mut App, name: &str) -> Rect {
     settle(app);
     let shown = annotation(app, name);
@@ -160,9 +160,8 @@ fn open_value(app: &mut App, name: &str) -> Rect {
     settle(app);
     let input = app.get_by_label(&label).rect();
     let tolerance = manifest()["tolerance"]["control_bounds_points"].as_f64().expect("a tolerance") as f32;
-    let view = viewport(app);
-    assert!(view.expand(tolerance).contains_rect(input), "{input:?} is inside the viewport {view:?}");
-    assert!(input.expand(tolerance).contains(shown.rect.center()), "{input:?} is at {:?}", shown.rect);
+    let bar = soliddraft_app::options_bar::shown_rect(&app.ctx).expect("the bar is drawn");
+    assert!(bar.expand(tolerance).contains_rect(input), "{input:?} is in the bar {bar:?}");
     let state = &app.state().state;
     assert!(state.editor.is_none() && state.sketch.is_none(), "the value opens in place, not in a side editor");
     ribbon::click_at(app, input.center());

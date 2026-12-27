@@ -73,6 +73,15 @@ fn number(app: &mut App, index: usize, text: &str) {
     ribbon::close_options(app);
 }
 
+/// Types the tool's main value in the number box of the bar.
+fn main_number(app: &mut App, name: &str, text: &str) {
+    ribbon::double_click_at(app, app.get_by_label(name).rect().center());
+    app.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    app.event(egui::Event::Text(text.into()));
+    app.key_press(Key::Enter);
+    settle(app);
+}
+
 fn tool(app: &mut App, label: &str) {
     let id =
         soliddraft_app::commands::all().iter().find(|c| c.id.starts_with("sketch_") && c.label == label).unwrap().id;
@@ -161,7 +170,7 @@ fn transforms_preview_apply_cancel_undo_and_reopen() {
     click(&mut app, P2::new(37.0, 21.0), Modifiers::CTRL);
     tool(&mut app, "Rotate entities");
     click(&mut app, P2::new(5.0, 0.0), Modifiers::NONE);
-    number(&mut app, 2, "-90");
+    main_number(&mut app, "Rotation angle", "-90");
     let in_place_preview = session(&app).preview.as_ref().unwrap().added.clone();
     button(&mut app, "Apply");
     let in_place = session(&app).sketch.clone();
@@ -195,10 +204,10 @@ fn transforms_preview_apply_cancel_undo_and_reopen() {
     click(&mut app, P2::new(31.0, -27.0), Modifiers::CTRL);
     tool(&mut app, "Scale entities");
     click(&mut app, P2::new(5.0, 0.0), Modifiers::NONE);
-    number(&mut app, 2, "0");
+    main_number(&mut app, "Scale factor", "0");
     assert!(session(&app).preview.as_ref().unwrap().operation.is_none());
     assert_eq!(session(&app).sketch, rotated, "invalid scaling cannot mutate geometry");
-    number(&mut app, 2, "0.5");
+    main_number(&mut app, "Scale factor", "0.5");
     let preview = session(&app).preview.as_ref().unwrap().added.clone();
     button(&mut app, "Cancel");
     assert_eq!(session(&app).tool, Tool::Select);

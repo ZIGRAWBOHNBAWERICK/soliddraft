@@ -471,7 +471,6 @@ pub fn run(
         }
     }
     paint_snaps(&painter, &frame, s, hover_pos, snapped);
-    dim_editor(ui, s, &frame, doc.undo_depth(), &mut actions);
     paint_status(ui, s, rect);
     // Letting go of Ctrl after adding to the selection offers the relations for it.
     if !primary(ui)
@@ -2062,7 +2061,9 @@ fn paint_dimensions(painter: &egui::Painter, frame: &Frame<'_>, s: &SketchSessio
         _ => Vec::new(),
     };
     for c in s.sketch.constraints.iter().filter(|c| c.is_dimension()) {
-        let sel = s.selection.contains(&SketchSel::Constraint(c.id));
+        // The dimension whose value the number box holds stands out as a selected one does.
+        let typed = s.dim_edit.as_ref().is_some_and(|edit| edit.constraint == c.id);
+        let sel = typed || s.selection.contains(&SketchSel::Constraint(c.id));
         let hover = s.hover == Some(SketchSel::Constraint(c.id));
         // Broken: the solver could not hold it, or it names geometry that is gone.
         let bad = conflicting.contains(&c.id) || c.is_dangling(&s.sketch) || s.sketch.lost_its_source(c);
@@ -2664,74 +2665,34 @@ fn paint_snaps(
     painter.text(sp + vec2(12.0, -10.0), Align2::LEFT_BOTTOM, text, theme::font(10.5), theme::muted());
 }
 
-/// The popup where a dimension value is typed.
-fn dim_editor(ui: &mut egui::Ui, s: &mut SketchSession, frame: &Frame<'_>, steps: usize, actions: &mut Vec<AppAction>) {
+/// The number box while a dimension's value is typed. Enter and a click elsewhere apply it,
+/// and Escape gives it up. The dimension itself stands out in the sketch meanwhile.
+pub(crate) fn dimension_box(ui: &mut egui::Ui, s: &mut SketchSession, steps: usize, actions: &mut Vec<AppAction>) {
     let Some(edit) = s.dim_edit.clone() else { return };
-    if s.sketch.constraint(edit.constraint).is_some_and(|c| c.is_reference()) {
-        s.dim_edit = None;
-        return;
-    }
-    let Some(c) = s.sketch.constraint(edit.constraint).cloned() else {
+    let Some(c) = s.sketch.constraint(edit.constraint).filter(|c| !c.is_reference()).cloned() else {
         s.dim_edit = None;
         return;
     };
-    let Some(anchor) = c.label().and_then(|l| frame.screen(l)) else { return };
     let is_angle = matches!(c.kind, ConstraintKind::Angle { .. });
     let mut close = false;
     let mut apply = false;
-    egui::Area::new(egui::Id::new(("dim_edit", edit.constraint)))
-        .order(egui::Order::Foreground)
-        .fixed_pos(anchor + vec2(14.0, 12.0))
-        .show(ui.ctx(), |ui| {
-            egui::Frame::new()
-                .fill(theme::panel())
-                .stroke(Stroke::new(1.0, theme::line()))
-                .corner_radius(CornerRadius::same(7))
-                .shadow(ui.style().visuals.popup_shadow)
-                .inner_margin(egui::Margin::symmetric(8, 6))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(c.name()).size(11.0).color(theme::muted()));
-                        let mut text = edit.text.clone();
-                        let field = egui::TextEdit::singleline(&mut text)
-                            .desired_width(64.0)
-                            .font(theme::font_medium(12.5))
-                            .show(ui);
-                        let resp = field.response.response;
-                        resp.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Dimension value")
-                        });
-                        if edit.focus {
-                            resp.request_focus();
-                            // The old value is selected, so typing replaces it instead of
-                            // adding digits to its end.
-                            let mut state = field.state;
-                            let all = egui::text::CCursorRange::select_all(&field.galley);
-                            state.cursor.set_char_range(Some(all));
-                            state.store(ui.ctx(), resp.id);
-                        }
-                        ui.label(
-                            egui::RichText::new(if is_angle { "°" } else { "mm" })
-                                .size(11.0)
-                                .italics()
-                                .color(theme::muted()),
-                        );
-                        if let Some(e) = s.dim_edit.as_mut() {
-                            e.text = text;
-                            e.focus = false;
-                        }
-                        // Enter makes the field give up focus; Esc closes without applying.
-                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                            close = true;
-                        } else if resp.lost_focus() {
-                            apply = true;
-                        }
-                        if ui.add(egui::Button::new("OK").small()).clicked() {
-                            apply = true;
-                        }
-                    });
-                });
-        });
+    let mut text = edit.text.clone();
+    let response = crate::form_bar::number_box(ui, c.name(), edit.focus, |ui| {
+        let id = Some(egui::Id::new(("dimension value", edit.constraint)));
+        crate::number_field::typed(ui, id, if is_angle { "°" } else { "mm" }, &mut text, edit.focus)
+    });
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Dimension value"));
+    #[cfg(target_arch = "wasm32")]
+    crate::web::show_control("Dimension value", response.rect);
+    if let Some(e) = s.dim_edit.as_mut() {
+        e.text = text;
+        e.focus = false;
+    }
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        close = true;
+    } else if response.lost_focus() {
+        apply = true;
+    }
     if apply && s.dim_edit.as_ref().is_some_and(|e| e.text.trim() == e.opened_with) {
         close = true;
     } else if apply {

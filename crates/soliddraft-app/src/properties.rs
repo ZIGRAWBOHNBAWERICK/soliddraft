@@ -4,7 +4,7 @@ use crate::document::{
     Command, FeatureId, FeatureKind, FeatureStatus, Reference, Selection, SketchPlane, fmt_mm, plane_ref_label,
 };
 use crate::drag::Dimension;
-use crate::form_bar::value_cell;
+use crate::number_field::NumberField;
 use crate::icons::{self, Icon};
 use crate::sketch::{ConstraintKind, EntityKind, fmt_value, solve};
 use crate::sketcher;
@@ -84,8 +84,8 @@ fn row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui, Rect) 
 }
 
 /// A row whose cell holds a number widget, named "<label> value" for automation.
-fn number_row(ui: &mut egui::Ui, label: &str, unit: &str, widget: impl egui::Widget) -> egui::Response {
-    number_row_named(ui, label, label, unit, widget)
+fn number_row(ui: &mut egui::Ui, label: &str, unit: &str, field: NumberField<'_>) -> egui::Response {
+    number_row_named(ui, label, label, unit, field)
 }
 
 /// A number row whose widget is named "<name> value" apart from its caption.
@@ -94,9 +94,9 @@ fn number_row_named(
     caption: &str,
     name: &str,
     unit: &str,
-    widget: impl egui::Widget,
+    field: NumberField<'_>,
 ) -> egui::Response {
-    let response = row(ui, caption, |ui, cell| value_cell(ui, cell, unit, |ui, inner| ui.put(inner, widget)));
+    let response = row(ui, caption, |ui, cell| ui.put(cell, field.unit(unit)));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, format!("{name} value")));
     response
 }
@@ -155,19 +155,11 @@ pub(crate) fn size_input(
     let mut text = kept
         .filter(|t| refused.is_some() || crate::fillet_collect::parse_size(t, &what) == Ok(*value))
         .unwrap_or_else(|| crate::document::fmt_mm(*value));
-    let r = value_cell(ui, cell, "mm", |ui, inner| {
-        ui.put(
-            inner,
-            egui::TextEdit::singleline(&mut text)
-                .font(theme::font(12.5))
-                .frame(egui::Frame::NONE)
-                .horizontal_align(egui::Align::Center)
-                .vertical_align(egui::Align::Center),
-        )
-    });
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, format!("{label} value")));
+    let name = crate::number_field::name(ui, label);
+    let r = ui.put(cell, |ui: &mut egui::Ui| crate::number_field::typed(ui, None, "mm", &mut text, false));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, &name));
     #[cfg(target_arch = "wasm32")]
-    crate::web::show_control(format!("{label} value"), r.rect);
+    crate::web::show_control(name, r.rect);
     if r.changed() {
         match crate::fillet_collect::parse_size(&text, &what) {
             Ok(v) => {
@@ -424,7 +416,7 @@ pub(crate) fn grade_options(
     }
     let value = |ui: &mut egui::Ui, name: &str, v: &mut f64, unit: &str| {
         let response = row(ui, name, |ui, cell| {
-            value_cell(ui, cell, unit, |ui, inner| ui.put(inner, crate::number_field::NumberField::new(v).speed(speed)))
+            ui.put(cell, NumberField::new(v).speed(speed).unit(unit))
         });
         let info = if name.is_empty() { format!("{label} value") } else { format!("{label} {name} value") };
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, info.clone()));

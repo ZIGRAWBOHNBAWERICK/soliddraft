@@ -27,10 +27,39 @@ fn hint(ui: &mut egui::Ui, text: &str) {
     ui.label(egui::RichText::new(text).size(11.0).color(theme::muted()));
 }
 
-/// The Polygon tool's sides and circle, for the options bar while the tool is active.
+/// The size the active tool draws with, for the number box: its caption, its name for
+/// automation and its field.
+pub(crate) fn main_value(s: &mut SketchSession) -> Option<(&'static str, &'static str, NumberField<'_>)> {
+    let m = &mut s.modify;
+    let value = match s.tool {
+        Tool::Polygon => ("Sides", "Polygon sides", NumberField::new(&mut m.sides).range(3..=1000)),
+        Tool::Fillet => {
+            ("Radius", "Fillet radius", NumberField::new(&mut m.fillet_radius).speed(0.25).unit("mm"))
+        }
+        Tool::Chamfer => {
+            let (ChamferSize::Distances { first: size, .. } | ChamferSize::DistanceAngle { distance: size, .. }) =
+                &mut m.chamfer;
+            ("Setback", "Chamfer setback", NumberField::new(size).speed(0.25).unit("mm"))
+        }
+        Tool::Offset => ("Distance", "Offset distance", NumberField::new(&mut m.distance).speed(0.25).unit("mm")),
+        Tool::Rotate => ("Angle", "Rotation angle", NumberField::new(&mut m.angle).speed(1.0).unit("°")),
+        Tool::Scale => ("Factor", "Scale factor", NumberField::new(&mut m.factor).speed(0.05)),
+        Tool::FitCurve => (
+            "Tolerance",
+            "Fit tolerance",
+            NumberField::new(&mut m.fit_tolerance)
+                .speed(0.001)
+                .range(0.000_001..=10.0)
+                .max_decimals(6)
+                .unit("mm"),
+        ),
+        _ => return None,
+    };
+    Some(value)
+}
+
+/// The Polygon tool's circle, for the options bar while the tool is active.
 pub fn polygon_options(ui: &mut egui::Ui, s: &mut SketchSession) {
-    let sides = ui.add(crate::number_field::NumberField::new(&mut s.modify.sides).range(3..=1000).prefix("Sides "));
-    sides.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Polygon sides"));
     polygon_mode(ui, &mut s.modify.polygon_mode);
 }
 

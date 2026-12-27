@@ -10,7 +10,7 @@
 
 mod aimed;
 mod grab;
-mod handle;
+pub(crate) mod handle;
 pub(crate) mod members;
 pub(crate) mod tools;
 
@@ -1943,7 +1943,7 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
         None => crate::context_menu::Target::Assembly,
     };
     crate::part_ops::preview::paint(ui, &mut state.assembly.part_ops, s, rect);
-    s.paint_handle(ui, checks.push, &mut actions);
+    s.paint_handle(ui, checks.push);
     if let Some(v) = events.set_view {
         s.viewport.camera.set_view(v);
     }

@@ -8,6 +8,7 @@ pub const THEME_LIMIT: usize = 64 * 1024;
 pub const PICTURE_LIMIT: usize = 16 * 1024 * 1024;
 const STORED_PICTURE_LIMIT: usize = 768 * 1024;
 const MIN_TEXT_CONTRAST: f32 = 4.5;
+const MIN_OUTLINE_CONTRAST: f32 = 3.0;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -35,13 +36,7 @@ impl BuiltIn {
         use BuiltIn::*;
         let (id, label, dark, colors, background) = match self {
             ClearBench => return clear_bench::TOKENS,
-            ClearBenchDark => (
-                "clear-bench-dark",
-                "Clear Bench Dark",
-                true,
-                [0x171c25, 0x222b39, 0xeaf0f9, 0x91baff],
-                [0x343f53, 0x171d29],
-            ),
+            ClearBenchDark => return clear_bench::DARK_TOKENS,
             GruvboxLight => (
                 "gruvbox-light",
                 "Gruvbox Light",
@@ -58,7 +53,8 @@ impl BuiltIn {
         };
         let [chrome, panel, ink, accent] = colors.map(hex);
         let [viewport_top, viewport_bottom] = background.map(hex);
-        let mut tokens = Tokens { id, label, is_dark: dark, ..clear_bench::TOKENS };
+        let base = if dark { clear_bench::DARK_TOKENS } else { clear_bench::TOKENS };
+        let mut tokens = Tokens { id, label, ..base };
         restyle(&mut tokens, chrome, panel, ink, accent);
         let palette = &mut tokens.palette;
         palette.viewport_top = viewport_top;
@@ -104,6 +100,11 @@ fn restyle(tokens: &mut Tokens, chrome: Color32, panel: Color32, ink: Color32, a
     } else {
         fallback
     };
+    // The faintest ink that still outlines a box, inside it and around it.
+    p.field_line = (47..=100)
+        .map(|percent| mix(ink, percent as f32 / 100.0))
+        .find(|line| [p.field_bg, panel].iter().all(|ground| contrast(*line, *ground) >= MIN_OUTLINE_CONTRAST))
+        .unwrap_or(ink);
     p.chip = mix(ink, 0.09);
     p.hud_bg = panel;
     p.command_line = p.ribbon;

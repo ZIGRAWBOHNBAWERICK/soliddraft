@@ -2,7 +2,9 @@
 
 use crate::commands::{self, CommandSpec, Tab};
 use crate::document::{FeatureId, FeatureStatus, Selection, fmt_mm};
-use crate::icons::{self, Icon};
+use crate::feature_forms;
+use crate::form_bar;
+use crate::icons::Icon;
 use crate::state::{AppAction, AppState, RibbonTab};
 use crate::theme;
 use egui::{Sense, vec2};
@@ -14,6 +16,7 @@ pub const HEIGHT: f32 = theme::clear_bench::SPACING.options_height;
 pub fn is_shown(state: &AppState) -> bool {
     state.editor.is_some()
         || state.in_sketch()
+        || state.dimension_edit.is_some()
         || state.doc.selection.is_some()
         || state.measure.open
         || state.assembly.is_active()
@@ -57,6 +60,7 @@ pub fn panel(root: &mut egui::Ui, state: &mut AppState) {
     state.viewport.top_inset = 0.0;
     if !is_shown(state) {
         state.form_bar.reset();
+        state.form_bar.at_rest();
         follow_context(root.ctx(), state);
         // The browser checks read this to know a part is open with nothing selected.
         #[cfg(target_arch = "wasm32")]
@@ -156,6 +160,49 @@ fn active_tool(state: &AppState) -> (Icon, String, String) {
     (Icon::Glyph("cursor"), "Select".into(), "".into())
 }
 
+/// The open feature form's main value. It takes the keyboard when the form opens and again
+/// after a pick, so a size can be typed without going to its box.
+fn feature_number_box(ui: &mut egui::Ui, state: &mut AppState) {
+    let Some(context) = feature_forms::context(state) else { return };
+    let Some(editor) = state.editor.as_mut() else { return };
+    let Some((key, caption)) = feature_forms::main_value(&editor.params) else {
+        state.form_bar.at_rest();
+        return;
+    };
+    let kind = feature_forms::form_spec(&editor.params, &context).kind;
+    let picked = feature_forms::picked(&editor.params);
+    let focus = state.form_bar.asks((kind, editor.target, key, picked)) | std::mem::take(&mut editor.focus_depth);
+    let mut actions = Vec::new();
+    ui.push_id(("main value", kind), |ui| {
+        form_bar::number_box(ui, caption, focus, |ui| {
+            feature_forms::render(ui, key, editor, &context, &mut actions);
+        });
+    });
+    for action in actions {
+        state.push(action);
+    }
+}
+
+/// The number box of an open sketch: the dimension being typed, or else the tool's size.
+fn sketch_number_box(ui: &mut egui::Ui, state: &mut AppState) {
+    let steps = state.doc.undo_depth();
+    let Some(session) = state.sketch.as_mut() else { return };
+    let mut actions = Vec::new();
+    if session.dim_edit.is_some() {
+        crate::sketcher::dimension_box(ui, session, steps, &mut actions);
+        state.form_bar.at_rest();
+    } else if let Some((caption, name, field)) = crate::sketch_tools::main_value(session) {
+        let focus = state.form_bar.asks(("sketch tool", caption, name));
+        let response = form_bar::number_box(ui, caption, focus, |ui| ui.add(field));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, name));
+    } else {
+        state.form_bar.at_rest();
+    }
+    for action in actions {
+        state.push(action);
+    }
+}
+
 fn command(ui: &mut egui::Ui, state: &mut AppState, id: &str) {
     let command = commands::get(id).expect("options bar commands are registered");
     let enabled = command.is_enabled(state);
@@ -196,18 +243,14 @@ fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 }
                 let (icon, label, _) = active_tool(state);
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    let (rect, response) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
-                    icons::paint(ui.painter(), icon, rect, theme::accent());
-                    response.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("Active tool: {label}"))
-                    });
-                    ui.add(egui::Label::new(label).truncate());
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    form_bar::title(ui, icon, &label);
+                    sketch_number_box(ui, state);
                     if let Some(session) = &state.sketch
                         && let Some(info) = state.doc.describe(Selection::Feature(session.feature))
                     {
                         let plane =
                             info.details.iter().find(|(label, _)| label == "Plane").map(|(_, value)| value.as_str());
-                        ui.separator();
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(format!("{} · {}", info.title, plane.unwrap_or("Sketch plane")))
@@ -233,7 +276,9 @@ fn show(ui: &mut egui::Ui, state: &mut AppState) {
     if state.assembly.is_active() || state.drawing.is_active() || state.drawing.new.is_some() {
         let name = if state.assembly.is_active() { "Assembly options" } else { "Drawing options" };
         let response = ui
-            .horizontal(|ui| {
+            .horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                crate::assembly::handle::number_box(ui, state);
                 let response = ui.button(name);
                 if state.measure.open {
                     ui.separator();
@@ -254,24 +299,12 @@ fn show(ui: &mut egui::Ui, state: &mut AppState) {
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let (icon, label, prompt) = active_tool(state);
-        let width = (ui.available_width() * 0.25).clamp(120.0, 234.0);
-        let (rect, response) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
-        ui.painter().rect_filled(rect, theme::RADIUS, theme::panel());
-        icons::paint(
-            ui.painter(),
-            icon,
-            egui::Rect::from_min_size(rect.min + vec2(8.0, 6.0), vec2(18.0, 18.0)),
-            theme::accent(),
-        );
-        let mut job =
-            egui::text::LayoutJob::simple(label.clone(), theme::font_medium(12.0), theme::ink(), width - 42.0);
-        job.wrap.max_rows = 1;
-        job.wrap.break_anywhere = true;
-        let text = ui.painter().layout_job(job);
-        ui.painter().galley(rect.min + vec2(34.0, (rect.height() - text.size().y) / 2.0), text, theme::ink());
-        response
-            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("Active tool: {label}")));
-        response.on_hover_text(&label);
+        form_bar::title(ui, icon, &label);
+        if state.editor.is_some() {
+            feature_number_box(ui, state);
+        } else {
+            crate::dimension_edit::number_box(ui, state);
+        }
 
         let mut details_at = None;
         let details = state.doc.selection.is_some() || state.measure.open;

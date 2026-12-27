@@ -81,6 +81,8 @@ pub struct Palette {
     pub form_bg: Color32,
     /// Text fields and value pills.
     pub field_bg: Color32,
+    /// The outline of every box that is typed in or ticked, 3 to 1 against its ground.
+    pub field_line: Color32,
     /// Opaque hint text for an empty text field.
     pub field_hint: Color32,
     /// Tool chips and raised buttons.
@@ -183,19 +185,37 @@ const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied_const(r, g, b, a)
 }
 
+/// The text sizes of the frame, in logical pixels. A label, field or heading takes one of
+/// these (`ci/test_look.py`); only marks that are part of a drawing or of the model view have
+/// sizes of their own.
+pub mod text {
+    /// The rail's and the tool groups' names.
+    pub const CAPTION: f32 = 10.0;
+    /// Notes, hints and tool names.
+    pub const SMALL: f32 = 11.0;
+    /// Buttons, section titles and rows.
+    pub const LABEL: f32 = 12.0;
+    /// Text that is read and values that are typed.
+    pub const BODY: f32 = 13.0;
+    /// A window's title, and the digits of the number box.
+    pub const HEADING: f32 = 15.0;
+    /// A page's name.
+    pub const TITLE: f32 = 24.0;
+}
+
 /// D1 Clear Bench daylight token set (approved design direction).
 pub mod clear_bench {
-    use super::{Palette, Radii, Spacing, Tokens, Typography, rgb, rgba};
+    use super::{Palette, Radii, Spacing, Tokens, Typography, rgb, rgba, text};
     use egui::Color32;
 
     pub const PALETTE: Palette = Palette {
-        chrome: rgb(0xe9, 0xed, 0xf3),
-        ribbon: rgb(0xf5, 0xf7, 0xfa),
+        chrome: rgb(0xe2, 0xe7, 0xee),
+        ribbon: rgb(0xf6, 0xf8, 0xfa),
         panel: Color32::WHITE,
-        panel_header: rgb(0xf1, 0xf4, 0xf8),
-        line: rgb(0xd3, 0xda, 0xe4),
-        line_faint: rgb(0xe7, 0xec, 0xf3),
-        line_strong: rgb(0xb5, 0xc0, 0xd0),
+        panel_header: rgb(0xf5, 0xf7, 0xfa),
+        line: rgb(0xd9, 0xdf, 0xe7),
+        line_faint: rgb(0xeb, 0xef, 0xf4),
+        line_strong: rgb(0xaa, 0xb5, 0xc5),
         ink: rgb(0x17, 0x20, 0x30),
         muted: rgb(0x4c, 0x58, 0x6a),
         accent: rgb(0x1d, 0x52, 0xd6),
@@ -217,24 +237,69 @@ pub mod clear_bench {
         donate_line: rgb(0xf7, 0xb8, 0xb2),
         form_bg: rgb(0xf0, 0xf5, 0xff),
         field_bg: Color32::WHITE,
+        field_line: rgb(0x87, 0x92, 0xa5),
         field_hint: rgb(0x4c, 0x58, 0x6a),
         chip: rgb(0xee, 0xf2, 0xf7),
         on_accent: Color32::WHITE,
         hud_bg: rgba(255, 255, 255, 242),
-        command_line: rgb(0xf5, 0xf7, 0xfa),
+        command_line: rgb(0xf6, 0xf8, 0xfa),
         command_prompt: rgb(0x1d, 0x52, 0xd6),
         terminal_bg: rgb(0x17, 0x18, 0x1b),
         terminal_ink: rgb(0xe6, 0xe9, 0xee),
         terminal_accent: rgb(0x60, 0xa5, 0xfa),
-        viewport_top: Color32::WHITE,
-        viewport_bottom: Color32::WHITE,
-        canvas_bg: rgb(0xdf, 0xe4, 0xec),
+        viewport_top: rgb(0xf8, 0xfa, 0xfc),
+        viewport_bottom: rgb(0xdd, 0xe4, 0xed),
+        canvas_bg: rgb(0xdc, 0xe2, 0xea),
         axis_x: rgb(0xd2, 0x3b, 0x3b),
         axis_y: rgb(0x2e, 0x9e, 0x5b),
         axis_z: rgb(0x1f, 0x5f, 0xd0),
         reference_plane: rgb(0xf5, 0xa5, 0x24),
         highlight: rgb(0xf5, 0xa5, 0x24),
         on_highlight: rgb(0x23, 0x16, 0x00),
+    };
+
+    /// Clear Bench Dark, each value chosen for its place rather than mixed from a few.
+    pub const DARK_PALETTE: Palette = Palette {
+        chrome: rgb(0x12, 0x16, 0x1d),
+        ribbon: rgb(0x18, 0x1d, 0x26),
+        panel: rgb(0x1d, 0x23, 0x2d),
+        panel_header: rgb(0x23, 0x2a, 0x36),
+        line: rgb(0x33, 0x3c, 0x4b),
+        line_faint: rgb(0x29, 0x31, 0x3d),
+        line_strong: rgb(0x4d, 0x58, 0x6b),
+        ink: rgb(0xe7, 0xec, 0xf4),
+        muted: rgb(0xa9, 0xb3, 0xc2),
+        accent: rgb(0x82, 0xae, 0xff),
+        accent_hover: rgb(0x9b, 0xbe, 0xff),
+        accent_soft: rgb(0x25, 0x35, 0x53),
+        selection_bg: rgb(0x25, 0x35, 0x53),
+        selection_ink: rgb(0xa8, 0xc7, 0xff),
+        hover: rgb(0x2a, 0x33, 0x41),
+        ok: rgb(0x7f, 0xdb, 0xa0),
+        ok_soft: rgb(0x2b, 0x3d, 0x3d),
+        warn: rgb(0xf5, 0xc6, 0x6b),
+        error: rgb(0xff, 0x9a, 0x9a),
+        warn_soft: rgb(0x3b, 0x3a, 0x36),
+        error_soft: rgb(0x3d, 0x34, 0x3c),
+        danger: rgb(0xff, 0x9a, 0x9a),
+        on_danger: rgb(0x1a, 0x0b, 0x0b),
+        donate_bg: rgb(0x38, 0x31, 0x3a),
+        donate_ink: rgb(0xff, 0x9a, 0x9a),
+        donate_line: rgb(0x73, 0x50, 0x56),
+        form_bg: rgb(0x1d, 0x29, 0x40),
+        field_bg: rgb(0x14, 0x19, 0x20),
+        field_line: rgb(0x5f, 0x6b, 0x80),
+        field_hint: rgb(0x8f, 0x9a, 0xab),
+        chip: rgb(0x29, 0x31, 0x3e),
+        on_accent: rgb(0x0b, 0x12, 0x20),
+        hud_bg: rgba(29, 35, 45, 240),
+        command_line: rgb(0x18, 0x1d, 0x26),
+        command_prompt: rgb(0x82, 0xae, 0xff),
+        viewport_top: rgb(0x2a, 0x32, 0x3f),
+        viewport_bottom: rgb(0x15, 0x1a, 0x22),
+        canvas_bg: rgb(0x12, 0x16, 0x1d),
+        reference_plane: rgb(0xd9, 0xa2, 0x5e),
+        ..PALETTE
     };
 
     pub const SPACING: Spacing = Spacing {
@@ -257,17 +322,17 @@ pub mod clear_bench {
     };
 
     pub const TYPOGRAPHY: Typography = Typography {
-        heading: 14.0,
-        body: 12.5,
-        button: 12.0,
-        tool_label: 11.0,
-        small: 10.5,
-        rail_label: 9.5,
-        group_label: 9.5,
-        value: 12.0,
+        heading: text::HEADING,
+        body: text::BODY,
+        button: text::LABEL,
+        tool_label: text::SMALL,
+        small: text::SMALL,
+        rail_label: text::CAPTION,
+        group_label: text::CAPTION,
+        value: text::BODY,
     };
 
-    pub const RADII: Radii = Radii { control: 6, field: 5, tool: 7, window: 8, floating: 10, pill: 99 };
+    pub const RADII: Radii = Radii { control: 4, field: 6, tool: 7, window: 8, floating: 10, pill: 99 };
 
     pub const TOKENS: Tokens = Tokens {
         id: "clear_bench",
@@ -277,8 +342,18 @@ pub mod clear_bench {
         spacing: SPACING,
         typography: TYPOGRAPHY,
         radii: RADII,
-        nav_shadow: egui::Shadow { offset: [0, 4], blur: 16, spread: 0, color: rgba(15, 23, 42, 34) },
-        popup_shadow: egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: rgba(15, 23, 42, 38) },
+        nav_shadow: egui::Shadow { offset: [0, 6], blur: 20, spread: 0, color: rgba(15, 23, 42, 40) },
+        popup_shadow: egui::Shadow { offset: [0, 12], blur: 32, spread: 0, color: rgba(15, 23, 42, 56) },
+    };
+
+    pub const DARK_TOKENS: Tokens = Tokens {
+        id: "clear-bench-dark",
+        label: "Clear Bench Dark",
+        is_dark: true,
+        palette: DARK_PALETTE,
+        nav_shadow: egui::Shadow { color: rgba(15, 23, 42, 120), ..TOKENS.nav_shadow },
+        popup_shadow: egui::Shadow { color: rgba(15, 23, 42, 150), ..TOKENS.popup_shadow },
+        ..TOKENS
     };
 }
 
@@ -494,6 +569,9 @@ pub fn form_bg() -> Color32 {
 pub fn field_bg() -> Color32 {
     palette().field_bg
 }
+pub fn field_line() -> Color32 {
+    palette().field_line
+}
 pub fn chip() -> Color32 {
     palette().chip
 }
@@ -591,7 +669,19 @@ pub fn terminal_line() -> Color32 {
     terminal_ink().gamma_multiply(0.16)
 }
 
-/// Corner radius used by buttons, fields and cards.
+/// The width of the accent ring round what has the keyboard.
+pub const FOCUS_RING: f32 = 2.0;
+/// The soft ring outside a box that has the keyboard.
+pub(crate) fn focus_glow(rect: egui::Rect, radius: u8) -> egui::epaint::RectShape {
+    egui::epaint::RectShape::new(
+        rect.expand(1.0),
+        CornerRadius::same(radius + 1),
+        Color32::TRANSPARENT,
+        Stroke::new(3.0, accent_alpha(56)),
+        egui::StrokeKind::Outside,
+    )
+}
+/// Corner radius used by buttons, tick boxes and cards.
 pub const RADIUS: u8 = clear_bench::RADII.control;
 /// Corner radius of windows, menus and popups.
 pub const WINDOW_RADIUS: u8 = clear_bench::RADII.window;
@@ -719,7 +809,7 @@ fn visuals() -> egui::Visuals {
     v.override_text_color = None;
     v.panel_fill = p.panel;
     v.window_fill = p.panel;
-    v.window_stroke = Stroke::new(1.0, p.line_strong);
+    v.window_stroke = Stroke::new(1.0, p.line);
     v.window_corner_radius = CornerRadius::same(t.radii.window);
     v.window_shadow = t.popup_shadow;
     v.popup_shadow = t.nav_shadow;
@@ -733,7 +823,8 @@ fn visuals() -> egui::Visuals {
     v.warn_fg_color = p.warn;
     v.error_fg_color = p.error;
     v.selection.bg_fill = p.selection_bg;
-    v.selection.stroke = Stroke::new(1.0, p.accent);
+    // The one focus mark: a ring on whatever has the keyboard.
+    v.selection.stroke = Stroke::new(FOCUS_RING, p.accent);
     v.text_cursor.stroke = Stroke::new(1.5, p.accent);
     v.striped = false;
     v.button_frame = true;

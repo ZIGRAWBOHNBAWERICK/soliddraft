@@ -136,6 +136,10 @@ pub enum Key {
     RevolveFlip,
     /// Whether a revolve takes material away.
     RevolveCut,
+    /// A blind hole's depth.
+    HoleDepth,
+    /// The main value of a form whose other fields are drawn as one group.
+    MainSize,
     /// Holds the place of a section a tick box has turned off, so its header shows.
     SectionOff,
     /// A field of the Base flange or Edge flange form.
@@ -154,6 +158,72 @@ pub const DIRECTION_2: &str = "Direction 2";
 pub const THIN: &str = "Thin feature";
 /// The section listing the closed regions to use.
 pub const CONTOURS: &str = "Selected contours";
+
+/// The value a form is opened for, with its name: the bar's number box types it, and the panel
+/// keeps its field among the others. A form with no number that comes before its others, such
+/// as a loft, has none.
+pub(crate) fn main_value(params: &EditorParams) -> Option<(Key, &'static str)> {
+    use crate::{plastic::form::PlasticKey, sheet_metal::form::SheetKey};
+    use soliddraft_model::{DirectFaceOperation, plastic::Plastic};
+    let value = match params {
+        EditorParams::Extrude(p) if p.end == EndKind::Blind => (Key::Depth, "Depth"),
+        EditorParams::Cut(p) if p.end() == EndKind::Blind => (Key::Depth, "Depth"),
+        EditorParams::Revolve(_) | EditorParams::Draft(_) => (Key::Angle, "Angle"),
+        EditorParams::Fillet(_) => (Key::Radius, "Radius"),
+        EditorParams::Chamfer(_) => (Key::Distance, "Distance"),
+        EditorParams::Hole(p) if p.blind_depth().is_some() => (Key::HoleDepth, "Depth"),
+        EditorParams::Thread(form) if form.thread.length.is_some() => (Key::MainSize, "Length"),
+        EditorParams::Slot(_) => (Key::Width, "Width"),
+        EditorParams::Pattern(p) => match p.layout {
+            PatternSpec::Linear { .. } => (Key::Spacing, "Spacing"),
+            PatternSpec::Circular { .. } => (Key::Count, "Copies"),
+        },
+        EditorParams::ReferencePlane(_) | EditorParams::Offset(_) => (Key::Offset, "Offset"),
+        EditorParams::Parting(_) => (Key::Plastic(PlasticKey::Offset), "Offset"),
+        EditorParams::Plastic(form) => match form.part {
+            Plastic::Rib(_) => (Key::Plastic(PlasticKey::Height), "Height"),
+            Plastic::Boss(_) => (Key::Plastic(PlasticKey::Diameter), "Diameter"),
+            Plastic::Lip(_) => (Key::Plastic(PlasticKey::Width), "Width"),
+            Plastic::Snap(_) => (Key::Plastic(PlasticKey::Length), "Length"),
+        },
+        EditorParams::DirectFace(p) => match p.edit {
+            DirectFaceOperation::Offset { .. } => (Key::MainSize, "Distance"),
+            _ => return None,
+        },
+        EditorParams::Shell(p) if matches!(p.thickness, Grade::Constant(_)) => (Key::Thickness, "Thickness"),
+        EditorParams::Thicken(p) if matches!(p.thickness, Grade::Constant(_)) => (Key::Thickness, "Thickness"),
+        EditorParams::Shape(ShapeEdit::Twist { .. }) => (Key::MainSize, "Rotation"),
+        EditorParams::Shape(ShapeEdit::Bend { .. }) => (Key::MainSize, "Radius"),
+        EditorParams::Wrap(w) if w.mode != soliddraft_kernel_api::WrapMode::Scribe => (Key::WrapHeight, "Height"),
+        EditorParams::BaseFlange(_) => (Key::Sheet(SheetKey::Thickness), "Thickness"),
+        EditorParams::EdgeFlange(_) => (Key::Sheet(SheetKey::Length), "Length"),
+        EditorParams::Lattice(_) => (Key::CellSize, "Cell size"),
+        EditorParams::Gyroid(_) => (Key::Period, "Period"),
+        _ => return None,
+    };
+    Some(value)
+}
+
+/// How much a form has picked: the number box takes the keyboard back after each pick.
+pub(crate) fn picked(params: &EditorParams) -> usize {
+    match params {
+        EditorParams::Fillet(p) => p.edges.len(),
+        EditorParams::Chamfer(p) => p.edges.len(),
+        EditorParams::Hole(p) => p.points.len(),
+        EditorParams::Thread(form) => usize::from(form.edge.is_some()),
+        EditorParams::Plastic(form) => usize::from(form.picked),
+        EditorParams::Draft(p) => p.faces.len(),
+        EditorParams::DirectFace(p) => usize::from(p.face.is_some()),
+        EditorParams::Shell(soliddraft_model::ShellFeature {
+            open_faces: soliddraft_model::ShellOpenings::Faces(faces),
+            ..
+        }) => faces.len(),
+        EditorParams::Thicken(p) => p.faces.len(),
+        EditorParams::Wrap(w) => usize::from(w.face.is_some()),
+        EditorParams::EdgeFlange(form) => usize::from(form.edge.is_some()),
+        _ => 0,
+    }
+}
 
 pub struct Spec {
     pub kind: &'static str,
@@ -1010,27 +1080,14 @@ fn draft_option(ui: &mut egui::Ui, key: Key, draft: &mut Option<crate::document:
     }
 }
 
-pub(crate) fn number(ui: &mut egui::Ui, label: &str, unit: &str, widget: impl egui::Widget) {
-    number_field(ui, label, unit, widget);
-}
-
-fn number_field(ui: &mut egui::Ui, label: &str, unit: &str, widget: impl egui::Widget) -> egui::Response {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(36.0), 24.0), egui::Sense::hover());
-    let response = crate::form_bar::value_cell(ui, rect, unit, |ui, inner| ui.put(inner, widget));
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, format!("{label} value")));
-    response
-}
-
-/// An extrusion's Depth, which takes the keyboard when `focus`, as a double-click on the
-/// preview's depth asks.
-fn depth_field(ui: &mut egui::Ui, value: &mut f64, focus: bool) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(36.0), 24.0), egui::Sense::hover());
-    let widget = crate::number_field::NumberField::new(value).speed(0.5).range(0.01..=100_000.0).fixed_decimals(2);
-    let response = crate::form_bar::value_cell(ui, rect, "mm", |ui, inner| ui.put(inner, widget));
-    if focus {
-        response.request_focus();
-    }
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Depth value"));
+/// A number's field, as wide as its row, named "<label> value" for automation.
+pub(crate) fn number(ui: &mut egui::Ui, label: &str, unit: &str, field: crate::number_field::NumberField<'_>) {
+    let cell = crate::number_field::cell(ui);
+    let response = ui.put(cell, field.unit(unit));
+    let name = crate::number_field::name(ui, label);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, &name));
+    #[cfg(target_arch = "wasm32")]
+    crate::web::show_visible_control(ui, name, response.rect);
 }
 
 pub(crate) fn mm(ui: &mut egui::Ui, label: &str, value: &mut f64) {
@@ -1410,9 +1467,7 @@ fn shared(
 fn thickness(ui: &mut egui::Ui, label: &str, grade: &mut soliddraft_model::FieldGrade, available: bool) -> bool {
     match grade {
         Grade::Constant(value) => {
-            let _response = number_field(ui, label, "mm", crate::number_field::NumberField::new(value).speed(0.1));
-            #[cfg(target_arch = "wasm32")]
-            crate::web::show_control("Thickness value", _response.rect);
+            number(ui, label, "mm", crate::number_field::NumberField::new(value).speed(0.1));
         }
         Grade::Linear(_) if available => return ui.button("Linear grade").clicked(),
         // A grade this wall cannot take here: offer the constant it starts from.
@@ -1512,7 +1567,6 @@ pub(crate) fn render(
     }
     let sketch_name =
         |id| context.sketches.iter().find(|(i, _)| *i == id).map(|(_, n)| n.as_str()).unwrap_or("Missing sketch");
-    let mut editor_focus = key == Key::Depth && std::mem::take(&mut editor.focus_depth);
     match (&mut editor.params, key) {
         (EditorParams::Shape(edit), Key::ShapeFields) => {
             shape_fields(ui, edit, &context.imprint_tools, context.editing)
@@ -1633,10 +1687,7 @@ pub(crate) fn render(
             shared(ui, key, &mut p.choices, false, linked, context)
         }
         (EditorParams::Cut(p), key) if shared_key(key) => shared(ui, key, &mut p.choices, true, true, context),
-        (EditorParams::Extrude(p), Key::Depth) => {
-            let focus = std::mem::take(&mut editor_focus);
-            depth_field(ui, &mut p.depth, focus)
-        }
+        (EditorParams::Extrude(p), Key::Depth) => mm(ui, "Depth", &mut p.depth),
         (EditorParams::Extrude(p), Key::UpToFace) => {
             if let EndKind::UpToFace(face) = &p.end {
                 readout(ui, face.as_ref().map(|f| f.label.as_str()).unwrap_or("Click a planar face"));
@@ -1659,10 +1710,7 @@ pub(crate) fn render(
                 p.set_end(value);
             }
         }
-        (EditorParams::Cut(p), Key::Depth) => {
-            let focus = std::mem::take(&mut editor_focus);
-            depth_field(ui, &mut p.depth, focus)
-        }
+        (EditorParams::Cut(p), Key::Depth) => mm(ui, "Depth", &mut p.depth),
         (EditorParams::Cut(p), Key::UpToFace) => {
             if let EndKind::UpToFace(face) = p.end() {
                 readout(ui, face.as_ref().map(|f| f.label.as_str()).unwrap_or("Click a planar face"));
@@ -1776,7 +1824,7 @@ pub(crate) fn render(
                 _ => None,
             };
             if let Some((label, size)) = second_size {
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::hover());
+                let rect = crate::number_field::cell(ui);
                 properties::size_input(
                     ui,
                     label,
@@ -1809,7 +1857,7 @@ pub(crate) fn render(
             }
         }
         (EditorParams::Fillet(p), Key::Radius) => {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::hover());
+            let rect = crate::number_field::cell(ui);
             properties::size_input(
                 ui,
                 "Radius",
@@ -1820,7 +1868,7 @@ pub(crate) fn render(
             );
         }
         (EditorParams::Chamfer(p), Key::Distance) => {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::hover());
+            let rect = crate::number_field::cell(ui);
             properties::size_input(
                 ui,
                 "Distance",
@@ -1839,7 +1887,7 @@ pub(crate) fn render(
         }
         (EditorParams::Chamfer(p), Key::Distance2) => {
             if let Some(other) = &mut p.other_distance {
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::hover());
+                let rect = crate::number_field::cell(ui);
                 properties::size_input(
                     ui,
                     "Distance 2",
@@ -1850,6 +1898,28 @@ pub(crate) fn render(
                 );
             }
         }
+        (EditorParams::Hole(p), Key::HoleDepth) => {
+            crate::hole_form::depth(ui, p);
+        }
+        (EditorParams::Thread(form), Key::MainSize) => {
+            if let Some(length) = &mut form.thread.length {
+                mm(ui, "Thread length", length);
+            }
+        }
+        (EditorParams::DirectFace(p), Key::MainSize) => {
+            if let soliddraft_model::DirectFaceOperation::Offset { distance } = &mut p.edit {
+                number(ui, "Distance", "mm", crate::number_field::NumberField::new(distance).speed(0.5));
+            }
+        }
+        (EditorParams::Shape(edit), Key::MainSize) => match edit {
+            ShapeEdit::Twist { angle, .. } => {
+                number(ui, "Rotation", "°", crate::number_field::NumberField::new(angle).speed(0.1));
+            }
+            ShapeEdit::Bend { radius, .. } => {
+                number(ui, "Radius", "mm", crate::number_field::NumberField::new(radius).speed(0.1));
+            }
+            _ => {}
+        },
         (EditorParams::Thread(form), key) => crate::shaft_thread::control(ui, form, key),
         (EditorParams::Lattice(_), Key::Body) | (EditorParams::Gyroid(_), Key::Body) => readout(ui, "Part body"),
         (EditorParams::Pattern(p), Key::Layout) => readout(

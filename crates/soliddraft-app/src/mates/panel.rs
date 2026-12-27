@@ -1061,19 +1061,23 @@ pub fn show_suite(ui: &mut egui::Ui, state: &mut AppState) {
     // What is picked stays in sight: it takes what room the others leave, down to its bare words.
     let flips = draft.flips();
     let valued = matches!(draft.family, Family::Distance | Family::ProfileCenter | Family::Angle);
-    let others = 190.0 + if flips { 70.0 } else { 0.0 } + if valued { 158.0 } else { 0.0 };
-    let picks = (ui.available_width() - 408.0 - others).clamp(170.0, 380.0);
-    let mut fields = vec![Field::new(Key::Type, "Type", "Mate", 182.0), Field::new(Key::Picks, "", "Mate", picks)];
+    let others = 190.0 + if flips { 70.0 } else { 0.0 } + if valued { 216.0 } else { 0.0 };
+    let picks = (ui.available_width() - 440.0 - others).clamp(170.0, 380.0);
+    let mut fields = Vec::new();
+    if valued {
+        let caption = if draft.family == Family::Angle { "Angle" } else { "Distance" };
+        fields.push(Field::number_box(Key::Value, caption, "Mate"));
+    }
+    fields.push(Field::new(Key::Type, "Type", "Mate", 182.0));
+    fields.push(Field::new(Key::Picks, "", "Mate", picks));
     if flips {
         fields.push(Field::new(Key::Alignment, "", "Mate", 62.0));
     }
-    if valued {
-        let label = if draft.family == Family::Angle { "Degrees" } else { "Value" };
-        fields.push(Field::new(Key::Value, label, "Mate", 150.0));
-    }
     fields.push(Field::new(Key::Details, "", "Mate", 0.0).sheet());
     let error = draft.error.clone();
+    let asked = (draft.family, draft.picks().len());
     let mut bar = std::mem::take(&mut state.form_bar);
+    let focus = valued && bar.asks(("mate", asked));
     let mut actions = Vec::new();
     let mut entered = false;
     let response = crate::form_bar::show(
@@ -1086,6 +1090,7 @@ pub fn show_suite(ui: &mut egui::Ui, state: &mut AppState) {
             fields: &fields,
             can_confirm: true,
             error: error.as_deref(),
+            focus,
         },
         |ui, key| {
             match key {
@@ -1106,11 +1111,15 @@ pub fn show_suite(ui: &mut egui::Ui, state: &mut AppState) {
                 }
                 Key::Value => {
                     let draft = &mut state.assembly.mate;
-                    let (cell, _) =
-                        ui.allocate_exact_size(egui::vec2(ui.available_width().min(130.0), 24.0), egui::Sense::hover());
-                    let response = crate::form_bar::value_cell(ui, cell, "", |ui, inner| {
-                        ui.put(inner, egui::TextEdit::singleline(&mut draft.distance).frame(egui::Frame::NONE))
-                    });
+                    // The unit is typed with the value, "1.2 cm" or "40 mm"; a bare number
+                    // takes the one shown.
+                    let bare = draft.distance.trim().parse::<f64>().is_ok();
+                    let unit = match (bare, draft.family) {
+                        (false, _) => "",
+                        (true, Family::Angle) => "°",
+                        (true, _) => "mm",
+                    };
+                    let response = crate::number_field::typed(ui, None, unit, &mut draft.distance, false);
                     #[cfg(target_arch = "wasm32")]
                     crate::web::show_control("Mate value", response.rect);
                     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Mate value"));

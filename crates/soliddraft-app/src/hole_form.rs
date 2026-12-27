@@ -105,6 +105,22 @@ pub(crate) fn sections(ui: &mut egui::Ui, state: &mut AppState) {
     }
 }
 
+/// The depth of a blind hole, for the section and for the number box. True when it changed.
+pub(crate) fn depth(ui: &mut egui::Ui, params: &mut HoleParams) -> bool {
+    let Some(before) = params.blind_depth() else { return false };
+    let mut depth = before;
+    let field = crate::number_field::NumberField::new(&mut depth).speed(0.5).range(0.1..=5000.0);
+    crate::feature_forms::number(ui, "Depth", "mm", field);
+    if depth == before {
+        return false;
+    }
+    params.depth = HoleDepth::Blind { depth };
+    if let Some(wizard) = params.wizard.as_mut() {
+        wizard.end_condition = HoleEndCondition::Blind { depth };
+    }
+    true
+}
+
 /// One foldable section of the form, with the header the other feature forms have.
 fn section(
     ui: &mut egui::Ui,
@@ -631,17 +647,13 @@ fn show_type_tab_fields(
             ui.label(RichText::new(end.refusal()).size(11.0).color(theme::muted()));
         } else if let Some(w) = params.wizard.as_mut() {
             match &mut w.end_condition {
-                HoleEndCondition::Blind { depth } => {
-                    let before = *depth;
-                    ui.horizontal(|ui| {
-                        ui.label("Depth");
-                        let field = crate::number_field::NumberField::new(depth).speed(0.5).range(0.1..=5000.0);
-                        crate::feature_forms::number(ui, "Depth", "mm", field);
-                    });
-                    if *depth != before {
-                        params.depth = HoleDepth::Blind { depth: *depth };
-                        changed = true;
-                    }
+                HoleEndCondition::Blind { .. } => {
+                    changed |= ui
+                        .horizontal(|ui| {
+                            ui.label("Depth");
+                            depth(ui, params)
+                        })
+                        .inner;
                 }
                 HoleEndCondition::UpToVertex { vertex } => {
                     let picking = params.picking_target == Some(HolePickTarget::Vertex);

@@ -16,8 +16,8 @@ pub fn offered(auto_relations: bool, raw: P2, inferred: (P2, Vec<Snap>)) -> (P2,
 }
 
 /// Snap and construction controls, in the options bar beside the sketch's name, so they
-/// never cover the sketch. With the Polygon tool active its sides and its inscribed or
-/// circumscribed circle come first: they shape the next polygon.
+/// never cover the sketch. With the Polygon tool active its inscribed or circumscribed
+/// circle comes first: it shapes the next polygon.
 pub fn bar(ui: &mut egui::Ui, s: &mut SketchSession) {
     if s.tool == Tool::Polygon {
         crate::sketch_tools::polygon_options(ui, s);

@@ -62,7 +62,7 @@ impl FeatureField {
     }
 }
 
-/// A value being typed at its dimension in the viewport.
+/// A value of the part being typed in the number box.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DimensionEdit {
     pub feature: FeatureId,
@@ -95,7 +95,7 @@ pub enum DimensionAction {
     Show,
     /// Selects a feature and shows its own dimensions and its sketch's.
     ShowFeature(FeatureId),
-    /// Opens a value for typing at its dimension.
+    /// Opens a value for typing.
     Open { feature: FeatureId, field: FeatureField },
     /// Applies a typed value, as one undo step.
     Commit(f64),
@@ -132,6 +132,42 @@ fn shows_in_place(state: &AppState, id: FeatureId) -> bool {
                 && f.status != FeatureStatus::Inactive
                 && (FeatureField::Depth.get(&f.kind).is_some() || crate::viewport::dimensions::has_values(&f.kind))
         })
+}
+
+/// The number box while a value of the part is typed. Enter applies it; Escape or a click
+/// elsewhere gives up. A value that was refused stays, with the reason beside it.
+pub(crate) fn number_box(ui: &mut egui::Ui, state: &mut AppState) {
+    let Some(edit) = state.dimension_edit.as_mut() else {
+        state.form_bar.at_rest();
+        return;
+    };
+    let focus = std::mem::take(&mut edit.focus);
+    let response = crate::form_bar::number_box(ui, edit.field.label(), focus, |ui| {
+        let id = Some(egui::Id::new("dimension_value_text"));
+        crate::number_field::typed(ui, id, "mm", &mut edit.text, focus)
+    });
+    let name = format!("{} dimension value", edit.field.label());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, name.clone()));
+    if let Some(error) = &edit.error {
+        crate::look::error(ui, error.as_str());
+    }
+    if !response.lost_focus() {
+        return;
+    }
+    let action = if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        match edit.typed() {
+            Ok(Some(value)) => DimensionAction::Commit(value),
+            Ok(None) => DimensionAction::Cancel,
+            Err(message) => {
+                edit.error = Some(message);
+                edit.focus = true;
+                return;
+            }
+        }
+    } else {
+        DimensionAction::Cancel
+    };
+    state.push(AppAction::Dimension(action));
 }
 
 /// A typed length: a positive finite number of millimetres, with or without its unit.

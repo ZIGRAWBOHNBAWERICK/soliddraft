@@ -14,7 +14,7 @@ pub use profile::ProfileAction;
 use crate::document::{Command, Document, FeatureKind, Reference, Selection, SketchPlane};
 use crate::file;
 use crate::panels::{Layout, Side};
-use crate::state::{AppAction, EditorParams, FeatureEditor, NoteKind, ProfileFeature, SketchSession};
+use crate::state::{AppAction, EditorParams, FeatureEditor, LeftSketch, NoteKind, ProfileFeature, SketchSession};
 use crate::theme;
 use crate::viewport::dimensions::DimensionTarget;
 use crate::viewport::render::{DisplayMode, Picked};
@@ -57,6 +57,14 @@ fn order_sheet_title_edits(actions: &mut Vec<AppAction>) {
     actions.extend(edits);
     actions.retain(|action| title_sheet(action).flatten().is_none_or(|sheet| !deleted.contains(&sheet)));
     actions.extend(rest);
+}
+
+/// A form OK closed, with what it takes to open it again as it was.
+struct Reopen {
+    target: Option<crate::document::FeatureId>,
+    params: EditorParams,
+    then_feature: Option<ProfileFeature>,
+    left_sketch: Option<LeftSketch>,
 }
 
 impl SolidDraftApp {
@@ -130,9 +138,20 @@ impl SolidDraftApp {
         Some(e)
     }
 
-    /// Opens an editor; an existing feature is shown as the body before it.
+    /// Closes the open form without applying it. The sketch that was left for it opens again.
+    /// Returns whether a form was open.
+    pub(super) fn leave_editor(&mut self) -> bool {
+        let Some(editor) = self.close_editor() else { return false };
+        if let Some(left) = editor.left_sketch {
+            self.reopen_sketch(left);
+        }
+        true
+    }
+
+    /// Opens an editor; an existing feature is shown as the body before it. A form opened in
+    /// place of another one takes over the sketch that was left for it.
     pub(super) fn open_editor(&mut self, target: Option<crate::document::FeatureId>, params: EditorParams) {
-        self.close_editor();
+        let left_sketch = self.close_editor().and_then(|e| e.left_sketch);
         self.state.chat.preview = None;
         let saved = self.state.doc.rollback;
         if let Some(id) = target
@@ -144,7 +163,9 @@ impl SolidDraftApp {
             self.state.doc.rollback = Some(i);
             let _ = self.state.doc.rebuild();
         }
-        self.state.editor = Some(FeatureEditor::new(target, params, saved));
+        let mut editor = FeatureEditor::new(target, params, saved);
+        editor.left_sketch = left_sketch;
+        self.state.editor = Some(editor);
         self.state.ribbon_tab = crate::state::RibbonTab::Solid;
     }
 
@@ -163,14 +184,11 @@ impl SolidDraftApp {
     /// Opens the form OK closed again, with the values it had and why they were refused.
     /// The reason shows in the form's message area, not the status bar, and is no
     /// diagnostic: the shape is unsupported, nothing went wrong.
-    fn refuse(
-        &mut self,
-        (target, params, then): (Option<crate::document::FeatureId>, EditorParams, Option<ProfileFeature>),
-        why: String,
-    ) {
+    fn refuse(&mut self, Reopen { target, params, then_feature, left_sketch }: Reopen, why: String) {
         self.open_editor(target, params);
         if let Some(editor) = self.state.editor.as_mut() {
-            editor.then_feature = then;
+            editor.then_feature = then_feature;
+            editor.left_sketch = left_sketch;
             editor.refuse(why);
         }
     }
@@ -219,6 +237,43 @@ impl SolidDraftApp {
             Some(DepthView::Oblique(from)) => camera.look_from("Oblique", from),
             None => {}
         }
+    }
+
+    /// Closes the open sketch and selects it, so a feature started next takes it.
+    fn close_sketch(&mut self) -> Option<SketchSession> {
+        let session = self.state.sketch.take()?;
+        self.restore_rollback(&session);
+        self.state.viewport.camera.orthographic = session.was_orthographic;
+        self.state.ribbon_tab = crate::state::RibbonTab::Solid;
+        self.state.doc.selection = Some(Selection::Feature(session.feature));
+        Some(session)
+    }
+
+    /// Starts a feature that is built from a sketch. An open sketch closes first and the
+    /// feature starts on it; Cancel on the feature's form opens the sketch again.
+    fn start_from_sketch(&mut self, action: ProfileAction) {
+        if self.state.in_sketch() && crate::commands::no_profile(&self.state).is_some() {
+            return;
+        }
+        let camera = self.state.viewport.camera.clone();
+        let left = self.close_sketch().map(|session| LeftSketch { session, camera });
+        self.dispatch_profile(action);
+        if let (Some(left), Some(editor)) = (left, self.state.editor.as_mut()) {
+            editor.left_sketch = Some(left);
+        }
+    }
+
+    /// Opens the sketch that was left for a form again: the same tool, view and half-drawn shape.
+    pub(super) fn reopen_sketch(&mut self, left: LeftSketch) {
+        let LeftSketch { mut session, camera } = left;
+        self.open_sketch(session.feature);
+        let Some(opened) = self.state.sketch.take() else { return };
+        session.plane = opened.plane;
+        session.was_orthographic = opened.was_orthographic;
+        session.restore_rollback = opened.restore_rollback;
+        self.state.sketch = Some(session);
+        self.state.viewport.camera = camera;
+        self.sync_sketch_session();
     }
 
     pub(super) fn open_sketch(&mut self, id: crate::document::FeatureId) {
@@ -434,7 +489,11 @@ impl SolidDraftApp {
                 if let Some(drag) = self.state.drag_preview.take() {
                     drag.cancel(&mut self.state.doc);
                 }
-                self.close_editor();
+                // An open form was begun last, so it is all that is taken back. The step before
+                // it can be a stroke of the sketch it was started from, which nobody sees go.
+                if self.leave_editor() {
+                    return;
+                }
                 match self.state.doc.undo_interactive() {
                     Ok(l) => self.state.note(format!("Undid {l}"), NoteKind::Info),
                     Err(e) => self.state.note(e, NoteKind::Error),
@@ -451,7 +510,7 @@ impl SolidDraftApp {
                 if let Some(drag) = self.state.drag_preview.take() {
                     drag.cancel(&mut self.state.doc);
                 }
-                self.close_editor();
+                self.leave_editor();
                 match self.state.doc.redo_interactive() {
                     Ok(l) => self.state.note(format!("Redid {l}"), NoteKind::Info),
                     Err(e) => self.state.note(e, NoteKind::Error),
@@ -516,7 +575,12 @@ impl SolidDraftApp {
                         }
                     }
                     Ok(None) => {}
-                    Err(e) => self.state.note(e, NoteKind::Error),
+                    Err(e) => {
+                        if let Some(left) = closed.and_then(|editor| editor.left_sketch) {
+                            self.reopen_sketch(left);
+                        }
+                        self.state.note(e, NoteKind::Error);
+                    }
                 }
             }
             AppAction::EditSketch(id) => {
@@ -536,10 +600,7 @@ impl SolidDraftApp {
                     self.dispatch_hole(HoleAction::ClosePositionSketch);
                     return;
                 }
-                let Some(session) = self.state.sketch.take() else { return };
-                self.restore_rollback(&session);
-                self.state.viewport.camera.orthographic = session.was_orthographic;
-                self.state.ribbon_tab = crate::state::RibbonTab::Solid;
+                let Some(session) = self.close_sketch() else { return };
                 let id = session.feature;
                 let empty = self.state.doc.feature(id).and_then(|f| f.sketch()).is_some_and(|s| s.sketch.is_empty());
                 if empty && self.state.doc.consumer_of(id).is_none() {
@@ -552,12 +613,11 @@ impl SolidDraftApp {
                     }
                     return;
                 }
-                self.state.doc.selection = Some(Selection::Feature(id));
                 if let Some(feature) = session.then_feature {
                     self.apply(ctx, feature.start());
                 }
             }
-            AppAction::Profile(action) => self.dispatch_profile(action),
+            AppAction::Profile(action) => self.start_from_sketch(action),
             AppAction::Body(action) => self.dispatch_body(action),
             AppAction::Hole(action) => self.dispatch_hole(action),
             AppAction::Editor(action) => self.dispatch_editor(ctx, action),
@@ -961,15 +1021,15 @@ impl SolidDraftApp {
                 camera.orthographic = !camera.orthographic;
             }
             AppAction::PreviewProposal(id) => {
-                self.close_editor();
+                self.leave_editor();
                 self.state.preview_proposal(&id);
             }
             AppAction::ApplyProposal(id) => {
-                self.close_editor();
+                self.leave_editor();
                 self.state.apply_proposal(&id);
             }
             AppAction::UndoProposal(id) => {
-                self.close_editor();
+                self.leave_editor();
                 self.state.undo_proposal(&id);
                 self.sync_sketch_session();
             }
@@ -1471,7 +1531,7 @@ pub(super) fn selection_of(doc: &Document, picked: Picked) -> Option<Selection> 
 }
 
 /// Why sketch `id` cannot start another feature: the feature that already uses it.
-fn sketch_in_use(doc: &Document, id: crate::document::FeatureId) -> Option<String> {
+pub(crate) fn sketch_in_use(doc: &Document, id: crate::document::FeatureId) -> Option<String> {
     let user = doc.feature(doc.consumer_of(id)?)?;
     let sketch = doc.feature(id).map_or("The sketch", |f| f.name.as_str());
     Some(format!("{sketch} is already used by {}; pick another sketch or draw a new one", user.name))

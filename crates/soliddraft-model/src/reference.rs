@@ -800,14 +800,14 @@ pub(crate) enum Candidates {
     /// These, in this order.
     Listed(Vec<Candidate>),
     /// The faces most like the fingerprint, of these or of all.
-    Faces(FaceFingerprint, Option<Vec<FaceId>>),
+    Faces(Box<FaceFingerprint>, Option<Vec<FaceId>>),
     /// The edges most like the fingerprint, of these or of all.
-    Edges(EdgeFingerprint, Option<Vec<EdgeId>>),
+    Edges(Box<EdgeFingerprint>, Option<Vec<EdgeId>>),
 }
 
 impl Candidates {
     fn edges(fingerprint: &EdgeFingerprint, edges: &[&EdgeInfo]) -> Self {
-        Candidates::Edges(fingerprint.clone(), Some(edges.iter().map(|edge| edge.id).collect()))
+        Candidates::Edges(Box::new(fingerprint.clone()), Some(edges.iter().map(|edge| edge.id).collect()))
     }
 
     /// How many there are, which takes no ranking.
@@ -897,7 +897,7 @@ fn face_set(r: &FaceRef, view: &View, names: &NameMap) -> Result<Vec<FaceId>, Un
     let missing = |message: String| Unresolved {
         reason: RepairReason::Missing,
         message,
-        candidates: Candidates::Faces(r.fingerprint.clone(), None),
+        candidates: Candidates::Faces(Box::new(r.fingerprint.clone()), None),
     };
     if names.get(r.feature).is_none() {
         return Err(missing(format!("{} is not built before this feature", r.feature)));
@@ -954,7 +954,7 @@ pub(crate) fn resolve_face(r: &FaceRef, view: &View, names: &NameMap) -> Result<
         return Err(Unresolved {
             reason: RepairReason::Ambiguous,
             message: format!("the {} of {} was split into {} faces", r.generator, r.feature, set.len()),
-            candidates: Candidates::Faces(r.fingerprint.clone(), Some(set)),
+            candidates: Candidates::Faces(Box::new(r.fingerprint.clone()), Some(set)),
         });
     }
     let face = view.topology.face(set[0]).expect("face_set returns faces of the topology");
@@ -986,7 +986,7 @@ pub(crate) fn resolve_plane(r: &FaceRef, view: &View, names: &NameMap) -> Result
         Some(detail) => Err(Unresolved {
             reason: RepairReason::Mismatch { detail: detail.clone() },
             message: format!("the {} of {}: {detail}", r.generator, r.feature),
-            candidates: Candidates::Faces(r.fingerprint.clone(), Some(set)),
+            candidates: Candidates::Faces(Box::new(r.fingerprint.clone()), Some(set)),
         }),
         None if set.len() > 1 && !coplanar => Err(Unresolved {
             reason: RepairReason::Ambiguous,
@@ -996,7 +996,7 @@ pub(crate) fn resolve_plane(r: &FaceRef, view: &View, names: &NameMap) -> Result
                 r.feature,
                 set.len()
             ),
-            candidates: Candidates::Faces(r.fingerprint.clone(), Some(set)),
+            candidates: Candidates::Faces(Box::new(r.fingerprint.clone()), Some(set)),
         }),
         None => Ok(first.id),
     }
@@ -1043,7 +1043,7 @@ pub(crate) fn resolve_faces(r: &FaceRef, view: &View, names: &NameMap) -> Result
         return Err(Unresolved {
             reason: RepairReason::Mismatch { detail: detail.clone() },
             message: format!("the {} of {}: {detail}", r.generator, r.feature),
-            candidates: Candidates::Faces(r.fingerprint.clone(), Some(set)),
+            candidates: Candidates::Faces(Box::new(r.fingerprint.clone()), Some(set)),
         });
     }
     Ok(fits)
@@ -1074,7 +1074,7 @@ fn edges_between<'a>(
     let mut sets = Vec::new();
     for (side, fr) in sides.into_iter().zip(r.faces.iter()) {
         let set = side.map_err(|u| Unresolved {
-            candidates: Candidates::Edges(r.fingerprint.clone(), None),
+            candidates: Candidates::Edges(Box::new(r.fingerprint.clone()), None),
             message: format!("its face: {}", u.message),
             ..u
         })?;
@@ -1085,7 +1085,7 @@ fn edges_between<'a>(
             return Err(Unresolved {
                 reason: RepairReason::Mismatch { detail: detail.clone() },
                 message: format!("its face, the {} of {}: {detail}", fr.generator, fr.feature),
-                candidates: Candidates::Edges(r.fingerprint.clone(), None),
+                candidates: Candidates::Edges(Box::new(r.fingerprint.clone()), None),
             });
         }
         sets.push(fits);
@@ -1134,7 +1134,7 @@ pub(crate) fn resolve_edge(r: &EdgeRef, view: &View, names: &NameMap) -> Result<
         [] => Err(Unresolved {
             reason: RepairReason::Missing,
             message: format!("no edge is left between the {label}"),
-            candidates: Candidates::Edges(r.fingerprint.clone(), None),
+            candidates: Candidates::Edges(Box::new(r.fingerprint.clone()), None),
         }),
         [e] if r.piece.is_none() && e.curve != r.fingerprint.curve => {
             let detail = format!("the edge became {:?} instead of {:?}", e.curve, r.fingerprint.curve);

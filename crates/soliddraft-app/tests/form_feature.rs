@@ -112,7 +112,8 @@ fn a_script_makes_a_ring_and_sets_its_size() {
     script::run(&mut doc, source, "").unwrap_or_else(|failure| panic!("{failure}"));
     assert!(matches!(doc.features[0].kind, FeatureKind::Form(_)));
     let bounds = doc.kernel().topology(doc.display_body().unwrap()).unwrap().bbox;
-    assert!((bounds.max.z - bounds.min.z - 16.0).abs() < 1e-6, "{bounds:?}");
+    // The box round a body is padded by the display's tolerance.
+    assert!((bounds.max.z - bounds.min.z - 16.0).abs() < 0.05, "{bounds:?}");
 
     // A tool whose names came with an older format leaves the part at the freeform one.
     call(&mut doc, "parting_plane", json!({}));

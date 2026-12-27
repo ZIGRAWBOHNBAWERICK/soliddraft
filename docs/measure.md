@@ -39,7 +39,7 @@ What the shapes settle shows at once. Otherwise the card shows the drawn shapes'
 
 ### In an assembly
 
-Parts are measured where they stand, at the revision the assembly shows. The face or edge under the pointer lights up. Triangles and lines are kept in a tree of boxes for that, made beside the window for a large mesh (`crates/soliddraft-app/src/measure/aim.rs`).
+Parts are measured where they stand, at the revision the assembly shows. The face, edge or corner under the pointer lights up. An edge or corner of any part within a few points is taken before a face, also from just outside the part's outline, unless something hides it. Triangles and lines are kept in a tree of boxes for that, made beside the window for a large mesh (`crates/soliddraft-app/src/measure/aim.rs`).
 
 Its part is rebuilt from its file to read it, beside the window, and kept for the next pick. The rebuilt part is drawn again with the body and face behind each piece (`Document::drawn`). The same part is always drawn the same, to the bit, so the piece with the very same triangles is the one that was clicked, however close another body lies. A picture that an older build saved may differ. A face is then known by its lasting name, and an edge stays as it is drawn, which says "about". A mesh, a lattice or a part whose file is missing is measured on what is drawn. The answer follows a part that moves: while it is dragged from what is known, and exactly once it is let go.
 

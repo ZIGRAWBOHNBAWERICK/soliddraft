@@ -1,7 +1,7 @@
 //! Measuring in an assembly: the face, edge or corner of a component the pointer is on, and the
 //! part it is read from, where it stands.
 
-use super::aim::aim;
+use super::aim::{Aimed, aim};
 use super::job::Home;
 use super::session::{Pick, Spot};
 use super::thing::{Stand, Thing, drawn_shape};
@@ -139,18 +139,17 @@ pub(super) fn home(state: &AppState, path: &OccurrencePath) -> Home {
 /// pointer, takes the click and shows the answer.
 pub(crate) fn frame(ui: &mut egui::Ui, state: &mut AppState, events: &ViewportEvents) {
     let rect = state.assembly.session.as_ref().map_or(Rect::NOTHING, |s| s.viewport.rect);
-    let pointer = ui.input(|i| i.pointer.latest_pos()).filter(|p| rect.contains(*p));
     let clicked = events.clicked_texel.is_some();
+    let latest = ui.input(|i| i.pointer.latest_pos()).filter(|p| rect.contains(*p) && clicked);
+    // The view says where the pointer is while it is on the view and turns nothing.
+    let pointer = state.assembly.session.as_ref().and_then(|s| s.viewport.pointer).or(latest);
+    state.measure.aimers.prune();
     let aimed = state.assembly.session.as_ref().and_then(|s| {
-        let texel = events.clicked_texel.flatten().or(events.hover_texel)?;
-        let picked = s.scene.lock().expect("the scene lock").decode(texel)?;
-        let mesh = mesh(s, picked.occurrence)?;
-        let aimer = state.measure.aimers.of(&mesh, ui.ctx(), clicked);
-        let (spot, near) = aim(s, picked.occurrence, &mesh, aimer.as_deref(), picked.face, (pointer?, rect))?;
-        Some((picked.occurrence, mesh, spot, Vec3::new(near.x, near.y, near.z)))
+        let texel = events.clicked_texel.flatten().or(events.hover_texel);
+        let front = texel.and_then(|texel| s.scene.lock().expect("the scene lock").decode(texel));
+        aim(s, front, |mesh| state.measure.aimers.of(mesh, ui.ctx(), clicked), (pointer?, rect))
     });
-    let hovered = events.hover_texel.is_some() || clicked;
-    if let Some((row, mesh, spot, near)) = aimed.filter(|_| hovered)
+    if let Some(Aimed { row, mesh, spot, near }) = aimed
         && let Some(s) = &state.assembly.session
     {
         if clicked {
@@ -159,6 +158,7 @@ pub(crate) fn frame(ui: &mut egui::Ui, state: &mut AppState, events: &ViewportEv
                 Spot::Edge(_) | Spot::Corner { .. } => String::new(),
             };
             let path = s.doc.table().path(row);
+            let near = Vec3::new(near.x, near.y, near.z);
             state.measure.pick(Pick::Component { path, spot, name, near }, pointer);
         } else {
             let at = s.doc.table().world(row);

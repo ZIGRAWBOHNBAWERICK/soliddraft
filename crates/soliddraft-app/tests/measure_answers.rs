@@ -415,6 +415,17 @@ fn a_click_reads_the_body_under_it_and_askew_axes_say_so() {
     assert_eq!(disc, "Area: 77.913 mm²", "pi times 4.98 squared");
     assert_eq!(pick_words(&mut h, [15.0, -15.0, 10.0], None), "Area: 1521.460 mm²", "1600 less the hole");
 
+    // The outline has nothing of the part on its far side. A click there still takes the corner.
+    let at = |h: &App<'_>, p: [f32; 3]| {
+        let s = h.state().state.assembly.session.as_ref().unwrap();
+        s.viewport.camera.project(Vec3::from(p), s.viewport.rect).unwrap()
+    };
+    let (corner, middle) = (at(&h, [-20.0, -20.0, 10.0]), at(&h, [0.0, 0.0, 5.0]));
+    click(&mut h, corner + (corner - middle).normalized() * 4.0);
+    assert_eq!(answer(&h), "Point: −20, −20, 10 mm");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+
     // One degree is not parallel: the lines meet, far above both shafts.
     let camera = |h: &App<'_>, at: Vec3| {
         let s = h.state().state.assembly.session.as_ref().unwrap();
@@ -632,9 +643,18 @@ fn pairs_nobody_designed_for_read_their_true_values() {
     h.run_steps(8);
     window::button(&mut h, "Inspect tab");
     button(&mut h, "Measure");
+    // Close enough to click a face and not the edges round it.
+    let close = |h: &mut App<'_>, at: [f32; 3]| {
+        let camera = &mut h.state_mut().state.assembly.session.as_mut().unwrap().viewport.camera;
+        (camera.target, camera.distance) = (Vec3::from(at), 110.0);
+        h.run_steps(4);
+        assembly_click(h, at);
+    };
     for row in scene["assembly"].as_array().unwrap() {
-        check_pair(&mut h, row, &mut |h, i| assembly_click(h, point(row, i)), &mut misses);
+        check_pair(&mut h, row, &mut |h, i| close(h, point(row, i)), &mut misses);
     }
+    h.state_mut().state.push(AppAction::Assembly(AssemblyAction::ZoomFit));
+    h.run_steps(8);
     let first = &scene["assembly"][0];
     assembly_click(&mut h, point(first, 0));
     assembly_click(&mut h, point(first, 1));

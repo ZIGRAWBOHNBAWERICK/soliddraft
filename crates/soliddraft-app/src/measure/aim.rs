@@ -8,7 +8,7 @@ use super::session::Spot;
 use crate::assembly::AssemblySession;
 use egui::{Pos2, Rect};
 use glam::{DVec3, Vec3};
-use soliddraft_assembly::{DisplayMesh, OccurrenceIndex};
+use soliddraft_assembly::{DisplayMesh, OccurrenceIndex, Picked};
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc;
@@ -21,8 +21,6 @@ const LARGE: usize = 50_000;
 /// How many things the browser puts in boxes at one frame.
 #[cfg(target_arch = "wasm32")]
 const STEP: usize = 400_000;
-/// How many meshes keep their tree.
-const KEPT: usize = 8;
 
 /// Boxes around numbered things, halved until few are left in each.
 struct Boxes {
@@ -201,7 +199,7 @@ impl Aimer {
     }
 }
 
-/// The trees of the meshes the pointer was on last.
+/// The trees of the meshes the pointer came near while Measure is open.
 #[derive(Default)]
 pub(super) struct Aimers(Vec<(Arc<DisplayMesh>, Made)>);
 
@@ -216,13 +214,15 @@ enum Made {
 }
 
 impl Aimers {
+    /// Lets go of the trees of meshes that nothing shows any more.
+    pub fn prune(&mut self) {
+        self.0.retain(|(mesh, _)| Arc::strong_count(mesh) > 1);
+    }
+
     /// The tree of `mesh`: at once for a small one or with `wait`, else once it is made.
     pub fn of(&mut self, mesh: &Arc<DisplayMesh>, ctx: &egui::Context, wait: bool) -> Option<Arc<Aimer>> {
         let known = self.0.iter().position(|(of, _)| Arc::ptr_eq(of, mesh));
         let index = known.unwrap_or_else(|| {
-            if self.0.len() == KEPT {
-                self.0.remove(0);
-            }
             self.0.push((mesh.clone(), make(mesh, ctx)));
             self.0.len() - 1
         });
@@ -276,55 +276,86 @@ fn make(mesh: &Arc<DisplayMesh>, ctx: &egui::Context) -> Made {
     }
 }
 
-/// What is under the pointer: a corner or an edge within reach, else the face, and where.
-/// Without the tree of a large mesh, which is still being made, only the face is known.
+/// What the pointer is on, in the frame of its part.
+pub(super) struct Aimed {
+    pub row: OccurrenceIndex,
+    pub mesh: Arc<DisplayMesh>,
+    pub spot: Spot,
+    pub near: DVec3,
+}
+
+/// The corners of a box on screen come within reach of `pos`, or it reaches behind the eye and
+/// may be anywhere.
+fn near(project: impl Fn(DVec3) -> Option<Pos2>, low: DVec3, high: DVec3, pos: Pos2) -> bool {
+    let mut around = Rect::NOTHING;
+    for i in 0..8_u32 {
+        let pick = |bit: u32, k: usize| if i & bit == 0 { low[k] } else { high[k] };
+        let Some(p) = project(DVec3::new(pick(1, 0), pick(2, 1), pick(4, 2))) else { return true };
+        around.extend_with(p);
+    }
+    around.expand(CORNER_REACH).contains(pos)
+}
+
+/// What is under the pointer: a corner or an edge of any part within reach, else the face of
+/// `front`, which the picture shows right there. An outline has nothing of its part on its far
+/// side, so the part under the pointer alone does not tell. `tree` gives a mesh its tree; while
+/// a large one's is still being made only its faces are known.
 pub(super) fn aim(
     s: &AssemblySession,
-    row: OccurrenceIndex,
-    mesh: &DisplayMesh,
-    aimer: Option<&Aimer>,
-    face: Option<u32>,
+    front: Option<Picked>,
+    mut tree: impl FnMut(&Arc<DisplayMesh>) -> Option<Arc<Aimer>>,
     (pos, rect): (Pos2, Rect),
-) -> Option<(Spot, DVec3)> {
-    let stand = s.doc.table().world(row);
+) -> Option<Aimed> {
+    let table = s.doc.table();
     let camera = &s.viewport.camera;
     let (origin, dir) = camera.ray(pos, rect);
     let (origin, dir) = (origin.as_dvec3(), dir.as_dvec3());
-    let back = stand.rotation.inverse();
-    let (from, along) = (back * (origin - stand.translation), back * dir);
-    let project = camera.projector(rect);
-    let project = |p: DVec3| project((stand.rotation * p + stand.translation).as_vec3());
-    let near = |low: Vec3, high: Vec3| {
-        let mut around = Rect::NOTHING;
-        for i in 0..8_u32 {
-            let pick = |bit: u32, k: usize| if i & bit == 0 { low[k] } else { high[k] };
-            // A box that reaches behind the eye may be anywhere on screen.
-            let Some(p) = project(Vec3::new(pick(1, 0), pick(2, 1), pick(4, 2)).as_dvec3()) else { return true };
-            around.extend_with(p);
-        }
-        around.expand(CORNER_REACH).contains(pos)
+    let on_screen = camera.projector(rect);
+    let on_screen = |p: DVec3| on_screen(p.as_vec3());
+    let mesh_of = |row: OccurrenceIndex| s.doc.store().get(table.definition(row)).mesh.clone();
+    // The faces an edge lies on may cover it by less than a point, where they are drawn a little
+    // off it.
+    let cover = f64::from(camera.mm_per_point(rect.height())) + 1e-3;
+    let covers = |row: OccurrenceIndex, mesh: &DisplayMesh, aimer: &Aimer, p: DVec3| {
+        let back = table.world(row).inverse();
+        let to_eye = if camera.orthographic { -dir } else { (origin - p).normalize_or(-dir) };
+        aimer.covers(mesh, back.apply(p), back.rotate(to_eye), cover)
     };
-    let mut edge: Option<(f32, u32, DVec3)> = None;
-    let mut corner: Option<(f32, Spot, DVec3)> = None;
-    if let Some(aimer) = aimer {
-        // Only what the part itself does not hide can be meant. The faces an edge lies on may
-        // cover it by less than a point, where they are drawn a little off it.
-        let cover = f64::from(camera.mm_per_point(rect.height())) + 1e-3;
+    let shown = front.as_ref().and_then(|front| {
+        let mesh = mesh_of(front.occurrence)?;
+        let aimer = tree(&mesh)?;
+        Some((front.occurrence, mesh, aimer))
+    });
+    let mut edge: Option<(f32, Aimed)> = None;
+    let mut corner: Option<(f32, Aimed)> = None;
+    for row in (1..table.len() as u32).map(OccurrenceIndex) {
+        let bounds = table.bounds(row);
+        if !table.flags(row).drawn_part() || !near(on_screen, bounds.min, bounds.max, pos) {
+            continue;
+        }
+        let Some(mesh) = mesh_of(row) else { continue };
+        let Some(aimer) = tree(&mesh) else { continue };
+        let world = table.world(row);
+        let project = |p: DVec3| on_screen(world.apply(p));
+        // Only what neither its own part nor the one the picture shows here hides can be meant.
         let seen = |p: DVec3| {
-            let back = if camera.orthographic { -along } else { (from - p).normalize_or(-along) };
-            !aimer.covers(mesh, p, back, cover)
+            let p = world.apply(p);
+            let other = shown.as_ref().filter(|(other, ..)| *other != row);
+            !covers(row, &mesh, &aimer, p) && !other.is_some_and(|(row, mesh, aimer)| covers(*row, mesh, aimer, p))
         };
-        aimer.lines.visit(near, |piece| {
+        let aimed = |spot: Spot, near: DVec3| Aimed { row, mesh: mesh.clone(), spot, near };
+        let within = |low: Vec3, high: Vec3| near(project, low.as_dvec3(), high.as_dvec3(), pos);
+        aimer.lines.visit(within, |piece| {
             let [line, first] = aimer.pieces[piece as usize];
             let points = &mesh.edges[line as usize];
             let ends = [points[first as usize], points[first as usize + 1]].map(at);
-            let [Some(a), Some(b)] = ends.map(&project) else { return false };
+            let [Some(a), Some(b)] = ends.map(project) else { return false };
             let run = b - a;
             let t = if run.length_sq() > 0.0 { ((pos - a).dot(run) / run.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
             let d = (a + run * t).distance(pos);
             let p = ends[0].lerp(ends[1], f64::from(t));
-            if d <= EDGE_REACH && edge.is_none_or(|(best, ..)| d < best) && seen(p) {
-                edge = Some((d, line, p));
+            if d <= EDGE_REACH && edge.as_ref().is_none_or(|(best, _)| d < *best) && seen(p) {
+                edge = Some((d, aimed(Spot::Edge(line), p)));
             }
             // A closed edge starts where its loop happens to begin, which is no corner.
             if at(points[0]).distance(at(points[points.len() - 1])) < 1e-6 {
@@ -333,23 +364,24 @@ pub(super) fn aim(
             let last = first as usize + 2 == points.len();
             for (is_end, p, shown, last) in [(first == 0, ends[0], a, false), (last, ends[1], b, true)] {
                 let d = shown.distance(pos);
-                if is_end && d <= CORNER_REACH && corner.is_none_or(|(best, ..)| d < best) && seen(p) {
-                    corner = Some((d, Spot::Corner { edge: line, last, at: [p.x, p.y, p.z].into() }, p));
+                if is_end && d <= CORNER_REACH && corner.as_ref().is_none_or(|(best, _)| d < *best) && seen(p) {
+                    corner = Some((d, aimed(Spot::Corner { edge: line, last, at: [p.x, p.y, p.z].into() }, p)));
                 }
             }
             false
         });
     }
-    if let Some((_, spot, p)) = corner {
-        return Some((spot, p));
+    if let Some((_, aimed)) = corner.or(edge) {
+        return Some(aimed);
     }
-    if let Some((_, line, p)) = edge {
-        return Some((Spot::Edge(line), p));
-    }
-    let face = face?;
+    let front = front?;
+    let (row, face, mesh) = (front.occurrence, front.face?, mesh_of(front.occurrence)?);
+    let back = table.world(row).inverse();
+    let (from, along) = (back.apply(origin), back.rotate(dir));
     let drawn = mesh.faces.get(face as usize)?;
-    let hits = (drawn.first..drawn.first + drawn.count).filter_map(|t| meets(from, along, triangle(mesh, t)));
-    Some((Spot::Face(face), from + along * hits.min_by(f64::total_cmp)?))
+    let hits = (drawn.first..drawn.first + drawn.count).filter_map(|t| meets(from, along, triangle(&mesh, t)));
+    let near = from + along * hits.min_by(f64::total_cmp)?;
+    Some(Aimed { row, mesh, spot: Spot::Face(face), near })
 }
 
 #[cfg(test)]

@@ -117,77 +117,77 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let mut actions = Vec::new();
     let mut open_all = false;
     ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-    crate::form_keys::form(ui);
-    egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 8, bottom: 6 }).show(ui, |ui| {
-        header(ui, state, &title, spec.icon, spec.confirm, &mut actions);
-        // The message box is drawn every frame, empty without a message, so the fields
-        // below keep their ids: a field being typed in keeps the keyboard when its value
-        // brings or clears a message. egui drops the focus of a widget whose id changes.
-        let (stroke, margin) = match message {
-            Some(_) => (egui::Stroke::new(1.0, theme::error()), 8),
-            None => (egui::Stroke::NONE, 0),
-        };
-        egui::Frame::new().stroke(stroke).corner_radius(theme::RADIUS).inner_margin(margin).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            if let Some(message) = &message
-                && crate::form_bar::show_error(ui, message, correction.as_deref())
-                && let Some(radius) = suggested
-            {
-                actions.push(AppAction::Editor(crate::app::EditorAction::ApplySuggestedFilletRadius(radius)));
+    crate::form_keys::form(ui, |ui, accept| {
+        egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 8, bottom: 6 }).show(ui, |ui| {
+            header(ui, state, &title, spec.icon, spec.confirm, accept, &mut actions);
+            // The message box is drawn every frame, empty without a message, so the fields
+            // below keep their ids: a field being typed in keeps the keyboard when its value
+            // brings or clears a message. egui drops the focus of a widget whose id changes.
+            let (stroke, margin) = match message {
+                Some(_) => (egui::Stroke::new(1.0, theme::error()), 8),
+                None => (egui::Stroke::NONE, 0),
+            };
+            egui::Frame::new().stroke(stroke).corner_radius(theme::RADIUS).inner_margin(margin).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if let Some(message) = &message
+                    && crate::form_bar::show_error(ui, message, correction.as_deref())
+                    && let Some(radius) = suggested
+                {
+                    actions.push(AppAction::Editor(crate::app::EditorAction::ApplySuggestedFilletRadius(radius)));
+                }
+            });
+            // A hole's sections come under two tabs.
+            let hole = spec.kind == "hole";
+            if hole {
+                crate::hole_form::tabs(ui, state);
             }
-        });
-        // A hole's sections come under two tabs.
-        let hole = spec.kind == "hole";
-        if hole {
-            crate::hole_form::tabs(ui, state);
-        }
-        let above = ui.cursor().top() - drawn.top();
-        ui.push_id("feature_panel_body", |ui| {
-            let shown = egui::ScrollArea::vertical()
-                .id_salt(("feature_panel_scroll", spec.kind, target))
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    if hole {
-                        crate::hole_form::sections(ui, state);
-                        return;
-                    }
-                    let Some(editor) = state.editor.as_mut() else { return };
-                    let sections = sections(&spec.fields, &editor.params);
-                    #[cfg(target_arch = "wasm32")]
-                    let mut drawn = Vec::new();
-                    for section in sections {
-                        let mut open = state.feature_panel.is_open(spec.kind, section.title, section.opens);
-                        let mut on = section.toggle;
-                        let changed = section_header(ui, section.title, &mut open, on.as_mut());
-                        if let Some(on) = on.filter(|_| changed) {
-                            feature_forms::set_section(&mut editor.params, section.title, on);
-                            open = on;
+            let above = ui.cursor().top() - drawn.top();
+            ui.push_id("feature_panel_body", |ui| {
+                let shown = egui::ScrollArea::vertical()
+                    .id_salt(("feature_panel_scroll", spec.kind, target))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if hole {
+                            crate::hole_form::sections(ui, state);
+                            return;
                         }
-                        state.feature_panel.set_open(spec.kind, section.title, open);
+                        let Some(editor) = state.editor.as_mut() else { return };
+                        let sections = sections(&spec.fields, &editor.params);
                         #[cfg(target_arch = "wasm32")]
-                        drawn.push(serde_json::json!({ "title": section.title, "open": open, "on": on }));
-                        if !open || section.toggle == Some(false) {
-                            continue;
-                        }
-                        egui::Frame::new().inner_margin(egui::Margin { left: 6, right: 0, top: 2, bottom: 8 }).show(
-                            ui,
-                            |ui| {
-                                for field in &section.fields {
-                                    ui.push_id((spec.kind, field.id), |ui| {
-                                        open_all |= row(ui, field, |ui| {
-                                            feature_forms::render(ui, field.id, editor, &context, &mut actions)
+                        let mut drawn = Vec::new();
+                        for section in sections {
+                            let mut open = state.feature_panel.is_open(spec.kind, section.title, section.opens);
+                            let mut on = section.toggle;
+                            let changed = section_header(ui, section.title, &mut open, on.as_mut());
+                            if let Some(on) = on.filter(|_| changed) {
+                                feature_forms::set_section(&mut editor.params, section.title, on);
+                                open = on;
+                            }
+                            state.feature_panel.set_open(spec.kind, section.title, open);
+                            #[cfg(target_arch = "wasm32")]
+                            drawn.push(serde_json::json!({ "title": section.title, "open": open, "on": on }));
+                            if !open || section.toggle == Some(false) {
+                                continue;
+                            }
+                            egui::Frame::new()
+                                .inner_margin(egui::Margin { left: 6, right: 0, top: 2, bottom: 8 })
+                                .show(ui, |ui| {
+                                    for field in &section.fields {
+                                        ui.push_id((spec.kind, field.id), |ui| {
+                                            open_all |= row(ui, field, |ui| {
+                                                feature_forms::render(ui, field.id, editor, &context, &mut actions)
+                                            });
                                         });
-                                    });
-                                }
-                            },
-                        );
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    crate::web::show_feature_panel(serde_json::json!({ "title": title, "sections": drawn }));
-                });
-            // What the panel needs to show everything, for a side area that shares its height.
-            let needed = above + shown.content_size.y + 16.0;
-            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(NEEDED), needed));
+                                    }
+                                });
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        crate::web::show_feature_panel(serde_json::json!({ "title": title, "sections": drawn }));
+                    });
+                // What the panel needs to show everything, for a side area that shares its height.
+                let needed = above + shown.content_size.y + 16.0;
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(NEEDED), needed));
+            });
         });
     });
     if open_all {
@@ -209,6 +209,7 @@ fn header(
     title: &str,
     icon: Icon,
     can_confirm: bool,
+    accept: bool,
     actions: &mut Vec<AppAction>,
 ) {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
@@ -228,7 +229,7 @@ fn header(
             let ok = action_button(ui, Icon::Check, "OK", true).on_hover_text("OK (Enter)");
             #[cfg(target_arch = "wasm32")]
             crate::web::show_control("Form OK", ok.rect);
-            if ok.clicked() {
+            if ok.clicked() || accept {
                 actions.push(AppAction::Editor(crate::app::EditorAction::Commit));
             }
         }

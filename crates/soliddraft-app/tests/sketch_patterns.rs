@@ -62,7 +62,9 @@ fn number(app: &mut App, label: &str, value: f64) {
     app.key_press_modifiers(Modifiers::COMMAND, Key::A);
     app.event(egui::Event::Text(value.to_string()));
     app.run_steps(2);
-    app.key_press(Key::Enter);
+    // Enter would apply the tool.
+    let typed = app.ctx.memory(|m| m.focused()).expect("the field has the keyboard");
+    app.ctx.memory_mut(|m| m.surrender_focus(typed));
     app.run_steps(6);
     assert!(app.state().state.sketch.is_some(), "stayed in sketch after {label}");
     let m = &session(app).modify;
@@ -81,6 +83,39 @@ fn number(app: &mut App, label: &str, value: f64) {
     };
     assert_eq!(actual, value, "committed {label}");
 }
+/// Enter in a sketch tool's tick box or value box applies the tool, as its Apply button
+/// does, and leaves the box as it was.
+#[test]
+fn enter_applies_a_sketch_tool_from_its_boxes() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut app, _, _) = setup("keys");
+    pick(&mut app, p(12.0, 10.0));
+    ribbon::run_command(&mut app, "sketch_linear_pattern");
+    number(&mut app, "First step u", 12.0);
+    number(&mut app, "First count", 3.0);
+    let before = session(&app).sketch.clone();
+    let enter = |app: &mut App| {
+        app.key_press(Key::Enter);
+        app.run_steps(8);
+        assert!(app.state().state.sketch.is_some(), "the sketch stays open");
+    };
+    ribbon::open_options(&mut app);
+    app.get_by_label("Second direction").focus();
+    app.run_steps(4);
+    enter(&mut app);
+    assert!(!session(&app).modify.two_directions, "Enter does not tick");
+    assert_eq!(session(&app).sketch.drawn().count(), 3, "Enter on the tick box applies");
+    undo(&mut app);
+    assert_eq!(session(&app).sketch, before);
+    pick(&mut app, p(12.0, 10.0));
+    ribbon::run_command(&mut app, "sketch_linear_pattern");
+    ribbon::open_options(&mut app);
+    app.get_by_role_and_label(egui::accesskit::Role::SpinButton, "First count").focus();
+    app.run_steps(4);
+    enter(&mut app);
+    assert_eq!(session(&app).sketch.drawn().count(), 3, "Enter in a value box applies");
+}
+
 fn scroll_top(app: &mut App) {
     let pane = pane(app);
     app.hover_at(Pos2::new(pane.right() - 15.0, pane.bottom() - 40.0));

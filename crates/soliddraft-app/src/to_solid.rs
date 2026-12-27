@@ -137,81 +137,83 @@ fn find(session: &mut AssemblySession, chosen: &[OccurrencePath]) -> Result<Foun
 
 /// The panel in the property area.
 pub(crate) fn panel(ui: &mut egui::Ui, state: &mut AppState) {
-    theme::section_label(ui, "Convert to solid");
-    let running = state.assembly.solids.job.is_some();
-    let solids = &mut state.assembly.solids;
-    let Some(session) = state.assembly.session.as_mut() else { return };
-    // The panel follows the selection while it is open.
-    let now = chosen(session);
-    if !now.is_empty() && now != solids.seen {
-        solids.paths.clone_from(&now);
-        solids.seen = now;
-        solids.found = None;
-    }
-    let revision = session.doc.revision();
-    if solids.found.as_ref().is_none_or(|(of, _)| *of != revision) {
-        solids.found = Some((revision, find(session, &solids.paths)));
-    }
-    for path in &solids.paths {
-        let name = session.doc.table().find(path).map_or_else(|| path.to_string(), |row| session.doc.label(row));
-        ui.label(name);
-    }
-    ui.add_space(4.0);
-    let mut start = false;
-    match &solids.found {
-        Some((_, Ok(found))) => {
-            for note in &found.notes {
-                ui.add(egui::Label::new(note).wrap());
-            }
-            if found.same > found.alone {
-                let words = format!("Every part of the same shape ({})", found.same);
-                ui.checkbox(&mut solids.same_shape, words);
-            }
-            let mut given = solids.within.is_some();
-            if ui.checkbox(&mut given, "Set how far faces may lie from the mesh").changed() {
-                solids.within = given.then_some(found.within.unwrap_or(0.05));
-            }
-            match (&mut solids.within, found.within) {
-                (Some(within), _) => {
-                    let field = crate::number_field::NumberField::new(within);
-                    let response = ui.add(field.speed(0.01).range(0.001..=100.0).max_decimals(4).suffix(" mm"));
-                    response.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Distance from the mesh")
-                    });
-                }
-                (None, Some(mm)) => {
-                    ui.label(format!("Faces are fitted within {} of the mesh.", millimetres(mm)));
-                }
-                (None, None) => {
-                    ui.label("The distance is chosen for each mesh.");
-                }
-            }
-            ui.label(
-                egui::RichText::new("Each part takes the mesh's place in a new part file. The mesh file stays.")
-                    .size(11.0)
-                    .color(theme::muted()),
-            );
-            let button = ui.add_enabled(!running, egui::Button::new("Convert"));
-            #[cfg(target_arch = "wasm32")]
-            crate::web::show_control("Convert to solid", button.rect);
-            start = button.clicked();
+    crate::form_keys::form(ui, |ui, accept| {
+        theme::section_label(ui, "Convert to solid");
+        let running = state.assembly.solids.job.is_some();
+        let solids = &mut state.assembly.solids;
+        let Some(session) = state.assembly.session.as_mut() else { return };
+        // The panel follows the selection while it is open.
+        let now = chosen(session);
+        if !now.is_empty() && now != solids.seen {
+            solids.paths.clone_from(&now);
+            solids.seen = now;
+            solids.found = None;
         }
-        Some((_, Err(why))) => {
-            ui.add(egui::Label::new(why).wrap());
+        let revision = session.doc.revision();
+        if solids.found.as_ref().is_none_or(|(of, _)| *of != revision) {
+            solids.found = Some((revision, find(session, &solids.paths)));
         }
-        None => {}
-    }
-    let close = ui.button("Cancel").clicked();
-    if start {
-        let wanted = SolidsWanted { chosen: solids.paths.clone(), same_shape: solids.same_shape };
-        let within = solids.within;
-        match begin(state, &wanted, within, AskedBy::default()) {
-            Ok(()) => crate::part_ops::close(state),
-            Err(e) => state.note(e, NoteKind::Error),
+        for path in &solids.paths {
+            let name = session.doc.table().find(path).map_or_else(|| path.to_string(), |row| session.doc.label(row));
+            ui.label(name);
         }
-    } else if close {
-        crate::part_ops::close(state);
-    }
+        ui.add_space(4.0);
+        let mut start = false;
+        match &solids.found {
+            Some((_, Ok(found))) => {
+                for note in &found.notes {
+                    ui.add(egui::Label::new(note).wrap());
+                }
+                if found.same > found.alone {
+                    let words = format!("Every part of the same shape ({})", found.same);
+                    ui.checkbox(&mut solids.same_shape, words);
+                }
+                let mut given = solids.within.is_some();
+                if ui.checkbox(&mut given, "Set how far faces may lie from the mesh").changed() {
+                    solids.within = given.then_some(found.within.unwrap_or(0.05));
+                }
+                match (&mut solids.within, found.within) {
+                    (Some(within), _) => {
+                        let field = crate::number_field::NumberField::new(within);
+                        let response = ui.add(field.speed(0.01).range(0.001..=100.0).max_decimals(4).suffix(" mm"));
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Distance from the mesh")
+                        });
+                    }
+                    (None, Some(mm)) => {
+                        ui.label(format!("Faces are fitted within {} of the mesh.", millimetres(mm)));
+                    }
+                    (None, None) => {
+                        ui.label("The distance is chosen for each mesh.");
+                    }
+                }
+                ui.label(
+                    egui::RichText::new("Each part takes the mesh's place in a new part file. The mesh file stays.")
+                        .size(11.0)
+                        .color(theme::muted()),
+                );
+                let button = ui.add_enabled(!running, egui::Button::new("Convert"));
+                #[cfg(target_arch = "wasm32")]
+                crate::web::show_control("Convert to solid", button.rect);
+                start = button.clicked() || (accept && !running);
+            }
+            Some((_, Err(why))) => {
+                ui.add(egui::Label::new(why).wrap());
+            }
+            None => {}
+        }
+        let close = ui.button("Cancel").clicked();
+        if start {
+            let wanted = SolidsWanted { chosen: solids.paths.clone(), same_shape: solids.same_shape };
+            let within = solids.within;
+            match begin(state, &wanted, within, AskedBy::default()) {
+                Ok(()) => crate::part_ops::close(state),
+                Err(e) => state.note(e, NoteKind::Error),
+            }
+        } else if close {
+            crate::part_ops::close(state);
+        }
+    });
 }
 
 /// Parts being made of meshes, one shape after another.

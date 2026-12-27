@@ -1,15 +1,18 @@
-//! The keys of an open form (a feature, a mate, a new drawing): Enter accepts it from any
-//! value box or tick box, Space ticks, and Tab goes from one value box to the next in the
-//! order they are drawn.
+//! The keys of an open form or dialog: Enter accepts it from any value box, text box or tick
+//! box, Space ticks, and Tab goes from one value box to the next in the order they are drawn.
+//! A form is whatever its [`form`] call draws, in view or scrolled out of it.
 
 use egui::output::OutputEvent;
-use egui::{Context, FocusDirection, Id, Key, LayerId, Modifiers, Rect, Ui, WidgetType};
+use egui::{Context, FocusDirection, Id, IdMap, IdSet, Key, Modifiers, Response, Ui, WidgetType};
 
 /// What a frame drew that the keys of the next one act on.
 #[derive(Clone, Default)]
 struct Drawn {
-    forms: Vec<(LayerId, Rect)>,
+    /// The form each widget of a form was drawn in, the innermost where forms nest.
+    form_of: IdMap<Id>,
     values: Vec<Id>,
+    /// Text boxes whose Enter is their own.
+    own_enter: IdSet,
 }
 
 #[derive(Clone, Default)]
@@ -19,52 +22,72 @@ struct Keys {
     last: Drawn,
     /// The widget with keyboard focus, when it is a tick box.
     tick: Option<Id>,
+    /// The form Enter accepts this frame.
+    accepted: Option<Id>,
 }
 
 fn keys<R>(ctx: &Context, f: impl FnOnce(&mut Keys) -> R) -> R {
     ctx.data_mut(|data| f(data.get_temp_mut_or_default(Id::new("form_keys"))))
 }
 
-/// Notes that `ui` draws a form.
-pub(crate) fn form(ui: &Ui) {
-    let drawn = (ui.layer_id(), ui.max_rect());
-    keys(ui.ctx(), |k| k.now.forms.push(drawn));
-}
-
-/// Notes a value box.
-pub(crate) fn value(ctx: &Context, id: Id) {
-    keys(ctx, |k| k.now.values.push(id));
-}
-
-fn in_form(ctx: &Context, id: Id, forms: &[(LayerId, Rect)]) -> bool {
-    ctx.read_response(id).is_some_and(|response| {
-        forms.iter().any(|(layer, rect)| *layer == response.layer_id && rect.contains(response.rect.center()))
-    })
-}
-
-/// Whether Enter, pressed on a value box or tick box of a form, accepts the form. Call
-/// before the form is drawn: a tick box's Enter is taken here, so that it does not also
-/// tick it. A value box still gets the key, to take its value.
-pub(crate) fn accepts(ctx: &Context) -> bool {
-    let Some(focused) = ctx.memory(|m| m.focused()) else { return false };
+/// Takes this frame's Tab and Enter for the open forms. Call before any form is drawn.
+pub(crate) fn begin_frame(ctx: &Context) {
+    tab(ctx);
+    let Some(focused) = ctx.memory(|m| m.focused()) else { return };
     if !ctx.input(|i| i.key_pressed(Key::Enter) && i.modifiers.is_none()) {
-        return false;
+        return;
     }
-    let (forms, values, tick) = keys(ctx, |k| (k.last.forms.clone(), k.last.values.clone(), k.tick == Some(focused)));
-    if !in_form(ctx, focused, &forms) {
-        return false;
-    }
+    let (form, value, tick) = keys(ctx, |k| {
+        let form = k.last.form_of.get(&focused).filter(|_| !k.last.own_enter.contains(&focused));
+        (form.copied(), k.last.values.contains(&focused), k.tick == Some(focused))
+    });
+    // Enter never ticks a box, in a form or out of one: Space does.
     if tick {
         ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
-        return true;
     }
-    values.contains(&focused) || egui::text_edit::TextEditState::load(ctx, focused).is_some()
+    // A value box still gets the key, to take its value.
+    if tick || value || egui::text_edit::TextEditState::load(ctx, focused).is_some() {
+        keys(ctx, |k| k.accepted = form);
+    }
+}
+
+/// Draws a form. `add` is told whether Enter accepts the form this frame, and then does what
+/// the form's OK button does.
+#[track_caller]
+pub(crate) fn form<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui, bool) -> R) -> R {
+    let id = ui.id().with(std::panic::Location::caller());
+    let layer = ui.layer_id();
+    let drawn = |ctx: &Context| -> IdSet {
+        ctx.viewport(|viewport| viewport.this_pass.widgets.get_layer(layer).map(|widget| widget.id).collect())
+    };
+    let before = drawn(ui.ctx());
+    let accepted = keys(ui.ctx(), |k| k.accepted == Some(id));
+    let out = add(ui, accepted);
+    let after = drawn(ui.ctx());
+    keys(ui.ctx(), |k| {
+        for widget in after.iter().filter(|widget| !before.contains(widget)) {
+            k.now.form_of.entry(*widget).or_insert(id);
+        }
+    });
+    out
+}
+
+/// Notes a value box, and brings it into view when the keyboard reaches it.
+pub(crate) fn value(response: &Response) {
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
+    keys(&response.ctx, |k| k.now.values.push(response.id));
+}
+
+/// Notes a text box whose Enter is its own, such as a search box or one that takes new lines.
+pub(crate) fn own_enter(response: &Response) {
+    keys(&response.ctx, |k| k.now.own_enter.insert(response.id));
 }
 
 /// Tab and Shift+Tab on a value box of a form go to the next and the last value box. Past
-/// the last one, Tab goes on as egui has it, to the other controls. Call before the form
-/// is drawn.
-pub(crate) fn tab(ctx: &Context) {
+/// the last one, Tab goes on as egui has it, to the other controls.
+fn tab(ctx: &Context) {
     let Some(focused) = ctx.memory(|m| m.focused()) else { return };
     let Some(back) = ctx.input(|i| {
         let plain = !i.modifiers.command && !i.modifiers.alt;
@@ -72,14 +95,17 @@ pub(crate) fn tab(ctx: &Context) {
     }) else {
         return;
     };
-    let (forms, values) = keys(ctx, |k| (k.last.forms.clone(), k.last.values.clone()));
-    let Some(at) = values.iter().position(|id| *id == focused) else { return };
-    if !in_form(ctx, focused, &forms) {
-        return;
-    }
-    let ours = |id: &&Id| in_form(ctx, **id, &forms);
-    let next = if back { values[..at].iter().rev().find(ours) } else { values[at + 1..].iter().find(ours) };
-    if let Some(&next) = next {
+    let next = keys(ctx, |k| {
+        let at = k.last.values.iter().position(|id| *id == focused)?;
+        k.last.form_of.get(&focused)?;
+        let mut values = k.last.values.iter();
+        let ours = |id: &&Id| k.last.form_of.contains_key(*id);
+        match back {
+            true => k.last.values[..at].iter().rev().find(ours).copied(),
+            false => values.by_ref().skip(at + 1).find(ours).copied(),
+        }
+    });
+    if let Some(next) = next {
         ctx.input_mut(|i| i.consume_key(if back { Modifiers::SHIFT } else { Modifiers::NONE }, Key::Tab));
         ctx.memory_mut(|m| {
             // egui has already set off toward the next widget; this goes to the value.
@@ -105,6 +131,7 @@ pub(crate) fn end_frame(ctx: &Context) {
         } else if k.tick != focused {
             k.tick = None;
         }
+        k.accepted = None;
         k.last = std::mem::take(&mut k.now);
     });
 }

@@ -1076,9 +1076,6 @@ pub fn show_suite(ui: &mut egui::Ui, state: &mut AppState) {
     let mut bar = std::mem::take(&mut state.form_bar);
     let mut actions = Vec::new();
     let mut entered = false;
-    // Enter on a tick box is Enter in the form, and is taken before the box draws.
-    let ticked =
-        !egui::Popup::is_any_open(ui.ctx()) && !state.command_line.session_open && crate::form_keys::accepts(ui.ctx());
     let response = crate::form_bar::show(
         ui,
         &mut bar,
@@ -1129,7 +1126,7 @@ pub fn show_suite(ui: &mut egui::Ui, state: &mut AppState) {
         && !ui.ctx().egui_wants_keyboard_input()
         && !state.command_line.session_open;
     let pressed = |key| shortcuts && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key));
-    let confirm = pressed(egui::Key::Enter) || entered || ticked || response.confirm;
+    let confirm = pressed(egui::Key::Enter) || entered || response.confirm;
     let mut cancel = response.cancel;
     if pressed(egui::Key::Escape) {
         // Escape closes what is in front: the sheet, then the tool.
@@ -1304,26 +1301,41 @@ fn details(ui: &mut egui::Ui, state: &mut AppState) {
         let names: Vec<_> = drivers.iter().map(|(_, name, _)| *name).collect();
         ui.label(format!("Drives {}", names.join(", ")));
     }
-    named_field(ui, &mut d.controller_mates, "Mates, such as D1, A1", "Controller mates");
-    named_button(ui, "Set driven mates", "Set driven mates", || actions.push(MateAction::ControllerSet));
-    if !drivers.is_empty() {
-        for (i, (id, mate, _)) in drivers.into_iter().enumerate() {
-            ui.push_id(id, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(mate);
-                    named_field(
-                        ui,
-                        &mut d.controller_values.get_mut(&id).expect("synced draft").text,
-                        "mm, degrees or percent",
-                        &format!("Controller value {}", i + 1),
-                    );
-                });
-            });
+    crate::form_keys::form(ui, |ui, accept| {
+        named_field(ui, &mut d.controller_mates, "Mates, such as D1, A1", "Controller mates");
+        named_button(ui, "Set driven mates", "Set driven mates", || actions.push(MateAction::ControllerSet));
+        if accept {
+            actions.push(MateAction::ControllerSet);
         }
-        named_button(ui, "Apply values", "Apply values", || actions.push(MateAction::ControllerValues));
-        ui.horizontal(|ui| {
-            named_field(ui, &mut d.position, "Position name", "Position name");
-            named_button(ui, "Save position", "Save position", || actions.push(MateAction::ControllerSave));
+    });
+    if !drivers.is_empty() {
+        crate::form_keys::form(ui, |ui, accept| {
+            for (i, (id, mate, _)) in drivers.into_iter().enumerate() {
+                ui.push_id(id, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(mate);
+                        named_field(
+                            ui,
+                            &mut d.controller_values.get_mut(&id).expect("synced draft").text,
+                            "mm, degrees or percent",
+                            &format!("Controller value {}", i + 1),
+                        );
+                    });
+                });
+            }
+            named_button(ui, "Apply values", "Apply values", || actions.push(MateAction::ControllerValues));
+            if accept {
+                actions.push(MateAction::ControllerValues);
+            }
+        });
+        crate::form_keys::form(ui, |ui, accept| {
+            ui.horizontal(|ui| {
+                named_field(ui, &mut d.position, "Position name", "Position name");
+                named_button(ui, "Save position", "Save position", || actions.push(MateAction::ControllerSave));
+            });
+            if accept {
+                actions.push(MateAction::ControllerSave);
+            }
         });
         let positions: Vec<(String, Vec<f64>)> = s
             .doc

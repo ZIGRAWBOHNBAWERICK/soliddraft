@@ -392,90 +392,92 @@ fn destination(ui: &mut egui::Ui, draft: &mut Draft, doc: &mut AssemblyDocument)
 }
 
 pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState) {
-    let mut actions = Vec::new();
-    let draft = &mut state.assembly.cuts;
-    let (Some(tool), Some(s)) = (draft.open, state.assembly.session.as_mut()) else { return };
-    let doc = &mut s.doc;
-    theme::section_label(
-        ui,
-        match (tool, draft.editing.and_then(|id| doc.assembly().cut(id))) {
-            (_, Some(cut)) => &cut.name,
-            (CutTool::Holes, None) => "Hole series",
-            (CutTool::Cut, None) => "Assembly cut",
-        },
-    );
-    let label = |doc: &AssemblyDocument, path: &OccurrencePath| {
-        doc.table().find(path).map_or_else(|| path.to_string(), |row| doc.label(row))
-    };
-    match &draft.start {
-        None => {
-            ui.label("Click a flat face in the view where it starts");
+    crate::form_keys::form(ui, |ui, accept| {
+        let mut actions = Vec::new();
+        let draft = &mut state.assembly.cuts;
+        let (Some(tool), Some(s)) = (draft.open, state.assembly.session.as_mut()) else { return };
+        let doc = &mut s.doc;
+        theme::section_label(
+            ui,
+            match (tool, draft.editing.and_then(|id| doc.assembly().cut(id))) {
+                (_, Some(cut)) => &cut.name,
+                (CutTool::Holes, None) => "Hole series",
+                (CutTool::Cut, None) => "Assembly cut",
+            },
+        );
+        let label = |doc: &AssemblyDocument, path: &OccurrencePath| {
+            doc.table().find(path).map_or_else(|| path.to_string(), |row| doc.label(row))
+        };
+        match &draft.start {
+            None => {
+                ui.label("Click a flat face in the view where it starts");
+            }
+            Some(start) => {
+                ui.label(format!("Starts on {}", label(doc, &start.path)));
+                ui.horizontal(|ui| {
+                    ui.label("Move");
+                    for value in &mut draft.nudge {
+                        ui.add(NumberField::new(value).speed(0.1).suffix(" mm"));
+                    }
+                });
+                note(ui, "Click another face to start there instead.");
+            }
         }
-        Some(start) => {
-            ui.label(format!("Starts on {}", label(doc, &start.path)));
-            ui.horizontal(|ui| {
-                ui.label("Move");
-                for value in &mut draft.nudge {
-                    ui.add(NumberField::new(value).speed(0.1).suffix(" mm"));
+        ui.add_space(4.0);
+        match tool {
+            CutTool::Holes => hole_fields(ui, draft),
+            CutTool::Cut => cut_fields(ui, draft),
+        }
+        if draft.start.is_some() {
+            draft.follow(doc);
+            ui.add_space(4.0);
+            ui.label(if draft.offered.is_empty() { "It reaches no part" } else { "Parts" });
+            for (path, note) in &draft.offered {
+                if let Some((_, on)) = draft.ticks.iter_mut().find(|(p, _)| p == path) {
+                    ui.checkbox(on, format!("{}{note}", label(doc, path)));
                 }
-            });
-            note(ui, "Click another face to start there instead.");
-        }
-    }
-    ui.add_space(4.0);
-    match tool {
-        CutTool::Holes => hole_fields(ui, draft),
-        CutTool::Cut => cut_fields(ui, draft),
-    }
-    if draft.start.is_some() {
-        draft.follow(doc);
-        ui.add_space(4.0);
-        ui.label(if draft.offered.is_empty() { "It reaches no part" } else { "Parts" });
-        for (path, note) in &draft.offered {
-            if let Some((_, on)) = draft.ticks.iter_mut().find(|(p, _)| p == path) {
-                ui.checkbox(on, format!("{}{note}", label(doc, path)));
             }
         }
-    }
-    if let Some(id) = draft.editing {
-        for result in doc.cut_results().iter().filter(|r| r.cut == id).map(super::spoken) {
-            if let Some(why) = &result.problem {
-                ui.colored_label(theme::warn(), format!("{}: {why}", result.label));
+        if let Some(id) = draft.editing {
+            for result in doc.cut_results().iter().filter(|r| r.cut == id).map(super::spoken) {
+                if let Some(why) = &result.problem {
+                    ui.colored_label(theme::warn(), format!("{}: {why}", result.label));
+                }
             }
         }
-    }
-    ui.add_space(4.0);
-    if tool == CutTool::Holes {
-        destination(ui, draft, doc);
-    } else {
-        note(ui, "The cut is made in this assembly. The part files are not changed.");
-    }
-    if draft.editing.is_none() && !doc.assembly().configurations.is_empty() {
         ui.add_space(4.0);
-        ui.radio_value(&mut draft.everywhere, false, "This configuration only");
-        ui.radio_value(&mut draft.everywhere, true, "Every configuration");
-    }
-    ui.add_space(6.0);
-    let ready = draft.cut().is_some_and(|c| !c.parts.is_empty());
-    let words = match (tool, draft.editing) {
-        (_, Some(_)) => "Apply",
-        (CutTool::Holes, None) => "Create hole series",
-        (CutTool::Cut, None) => "Create cut",
-    };
-    if ui.add_enabled(ready, egui::Button::new(words)).clicked() {
-        actions.push(CutAction::Apply);
-    }
-    if let Some(id) = draft.editing
-        && ui.button("Delete").clicked()
-    {
-        actions.push(CutAction::Delete(id));
-    }
-    if ui.button("Cancel").clicked() {
-        actions.push(CutAction::Close);
-    }
-    for action in actions {
-        super::apply(state, action);
-    }
+        if tool == CutTool::Holes {
+            destination(ui, draft, doc);
+        } else {
+            note(ui, "The cut is made in this assembly. The part files are not changed.");
+        }
+        if draft.editing.is_none() && !doc.assembly().configurations.is_empty() {
+            ui.add_space(4.0);
+            ui.radio_value(&mut draft.everywhere, false, "This configuration only");
+            ui.radio_value(&mut draft.everywhere, true, "Every configuration");
+        }
+        ui.add_space(6.0);
+        let ready = draft.cut().is_some_and(|c| !c.parts.is_empty());
+        let words = match (tool, draft.editing) {
+            (_, Some(_)) => "Apply",
+            (CutTool::Holes, None) => "Create hole series",
+            (CutTool::Cut, None) => "Create cut",
+        };
+        if ui.add_enabled(ready, egui::Button::new(words)).clicked() || (accept && ready) {
+            actions.push(CutAction::Apply);
+        }
+        if let Some(id) = draft.editing
+            && ui.button("Delete").clicked()
+        {
+            actions.push(CutAction::Delete(id));
+        }
+        if ui.button("Cancel").clicked() {
+            actions.push(CutAction::Close);
+        }
+        for action in actions {
+            super::apply(state, action);
+        }
+    });
 }
 
 #[cfg(test)]

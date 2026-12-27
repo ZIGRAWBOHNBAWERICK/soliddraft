@@ -108,6 +108,7 @@ pub(super) fn show(p: &mut Preferences, ui: &mut egui::Ui) {
                     .hint_text("Search preferences")
                     .desired_width(240.0),
             );
+            crate::form_keys::own_enter(&edit);
             edit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Search settings"));
             if ctrl_f {
                 edit.request_focus();
@@ -849,10 +850,11 @@ fn shortcuts_page(p: &mut Preferences, ui: &mut egui::Ui) {
     control(lit(p, "search_commands"), ui, |ui| {
         ui.horizontal(|ui| {
             ui.label("Search commands");
-            ui.add(
+            let search = ui.add(
                 egui::TextEdit::singleline(&mut p.shortcut_search).hint_text("Search commands").desired_width(280.0),
-            )
-            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Search commands"));
+            );
+            crate::form_keys::own_enter(&search);
+            search.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Search commands"));
             if !p.shortcut_search.is_empty() && ui.small_button("Clear search").clicked() {
                 p.shortcut_search.clear();
             }

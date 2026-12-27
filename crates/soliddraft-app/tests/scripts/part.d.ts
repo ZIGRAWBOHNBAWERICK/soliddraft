@@ -1450,6 +1450,8 @@ interface Part {
       point_ids: number[];
       /** The points */
       points: string[][];
+      /** Each face a loop made, with the face it was cut from */
+      split_from?: number[][];
     };
     /** Keep the two sides matching across these planes */
     mirror?: Array<"x" | "y" | "z">;
@@ -1498,6 +1500,8 @@ interface Part {
       point_ids: number[];
       /** The points */
       points: string[][];
+      /** Each face a loop made, with the face it was cut from */
+      split_from?: number[][];
     };
     /** Changes made in order */
     changes?: Array<{

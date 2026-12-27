@@ -28,7 +28,7 @@
 {"name": "boss top / foot of the front", "clicks": [[9.507931908876152, 3.507931908876153, 23.0], [-8.400000000000002, -20.0, 0.0]], "sizes": [["Area", 169.95207834833525], ["Length", 60.0]], "distance": 29.607979864697963, "angle": 0.0, "centre": null},
 {"name": "boss side / right rim", "clicks": [[18.252842162156973, -0.2528421621569743, 14.5625], [30.0, -5.600000000000001, 8.0]], "sizes": [["Area", 830.456092014071], ["Length", 40.0]], "distance": 8.0, "angle": 90.0, "centre": ["Axis line to edge line", 18.0]},
 {"name": "boss rim / right side", "clicks": [[17.290812776929343, 0.8907214917134851, 23.0], [30.0, -8.333333333333332, 4.0]], "sizes": [["Diameter", 14.710190578746051], ["Area", 320.0]], "distance": 18.393313902022342, "angle": 90.0, "centre": ["From the centre", 18.0]},
-{"name": "upright right front edge / boss side", "clicks": [[30.0, -20.0, 2.88], [18.252842162156973, -0.2528421621569743, 14.5625]], "sizes": [["Length", 8.0], ["Area", 830.456092014071]], "distance": 21.622776601683793, "angle": 0.0, "centre": ["From the centre", 31.622776601683793]}
+{"name": "middle of the upright right front edge / boss side", "clicks": [[30.0, -20.0, 4.0], [18.252842162156973, -0.2528421621569743, 14.5625]], "sizes": [["Length", 8.0], ["Area", 830.456092014071]], "distance": 21.989644562073394, "angle": null, "centre": ["From the centre", 31.622776601683793]}
 ],
 "drawing": [
 {"name": "front view, both slanted ends", "views": ["Front view", "Front view"], "clicks": [[11.84245948869755, -7.84245948869755, 4.32], [-11.84245948869755, -7.84245948869755, 4.32]], "sizes": [["Length", 12.83267196185788], ["Length", 12.83267196185788]], "distance": 19.569219381653056, "angle": 29.021637398139728, "centre": null},

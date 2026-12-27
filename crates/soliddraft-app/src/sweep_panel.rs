@@ -133,7 +133,7 @@ pub fn orientation(ui: &mut egui::Ui, path: &mut Sweep) {
     let spline = path.segments.iter().any(|s| matches!(s, PathSegment::Spline { .. }));
     let arcs = path.segments.iter().any(|s| matches!(s, PathSegment::Arc { .. }));
     if arcs {
-        ui.add_enabled(false, egui::RadioButton::new(false, "Keep direction")).on_disabled_hover_text(cannot(
+        ui.add_enabled(false, crate::look::choice_box(false, "Keep direction")).on_disabled_hover_text(cannot(
             "A path with an arc turns its profile",
             "use lines or a spline to keep the direction",
         ));
@@ -141,7 +141,7 @@ pub fn orientation(ui: &mut egui::Ui, path: &mut Sweep) {
         crate::look::choice(ui, &mut path.orientation, SweepOrientation::Fixed, "Keep direction");
     }
     if spline {
-        ui.add_enabled(false, egui::RadioButton::new(false, "Turn with the path")).on_disabled_hover_text(cannot(
+        ui.add_enabled(false, crate::look::choice_box(false, "Turn with the path")).on_disabled_hover_text(cannot(
             "A profile cannot turn along a spline",
             "use lines and arcs, or keep the direction",
         ));

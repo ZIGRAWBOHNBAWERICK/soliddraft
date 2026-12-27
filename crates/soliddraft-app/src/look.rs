@@ -52,7 +52,12 @@ pub(crate) fn choice<'a, T: PartialEq>(
 
 /// The round button of a choice that is held elsewhere.
 pub(crate) fn one_of<'a>(ui: &mut Ui, chosen: bool, words: impl egui::IntoAtoms<'a>) -> Response {
-    ui.add(outlined(egui::RadioButton::new(chosen, words)))
+    ui.add(choice_box(chosen, words))
+}
+
+/// [`one_of`] as a widget, to add disabled.
+pub(crate) fn choice_box<'a>(chosen: bool, words: impl egui::IntoAtoms<'a>) -> impl Widget {
+    outlined(egui::RadioButton::new(chosen, words))
 }
 
 /// What a message is about, which its mark and its ground show. The words stay in ink.

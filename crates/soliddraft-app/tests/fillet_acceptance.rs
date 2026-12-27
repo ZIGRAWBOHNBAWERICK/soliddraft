@@ -1020,12 +1020,11 @@ fn owner_pocket_rim_takes_r2() {
     }
 }
 
-/// Catallax's one model (3.0B) drills a through hole in a body with fitted faces. The
-/// owner's pocket with its rim rounded at R2 by the rolling ball takes a 6 mm hole along
-/// its length, through the two planar end caps and clear of the pocket and the rounds.
-/// The part stays approximate, the rounds keep their names, the hole names its walls, and
-/// the part saves, reopens and exports to STEP. A blind hole there has no construction
-/// and is refused, leaving the part as it was.
+/// A body with fitted faces is drilled as it stands. The owner's pocket with its rim rounded at
+/// R2 by the rolling ball takes a 6 mm hole along its length, through the two planar end caps
+/// and clear of the pocket and the rounds. The part stays approximate, the rounds keep their
+/// names, the hole names its wall, and the part saves, reopens and exports to STEP. A blind
+/// hole there builds too, and undo takes it away.
 #[test]
 fn owner_pocket_rim_at_r2_takes_a_through_hole_along_its_length() {
     use soliddraft_app::document::{APPROXIMATE_BODY_NAME, FeatureStatus};
@@ -1088,19 +1087,23 @@ fn owner_pocket_rim_at_r2_takes_a_through_hole_along_its_length() {
         hole
     };
 
-    // A blind hole has a floor, which the construction for tolerant bodies does not make.
     let kept = part.doc().model().part_json();
     let blind = part.tool("hole", drill(Some(10.0)));
-    assert!(blind.is_error, "a blind hole must not build in the rounded part: {}", blind.content);
-    assert_eq!(part.doc().model().part_json(), kept, "a refused hole changed the part");
-    standing(&part, OWNER_FACES + 6, "after the refused blind hole");
+    assert!(!blind.is_error, "a blind hole: {}", blind.content);
+    standing(&part, OWNER_FACES + 6 + 2, "a wall and a floor");
+    let removed = rounded - volume(&part, "Hole1");
+    assert!((removed - 90.0 * std::f64::consts::PI).abs() < 0.5, "the blind hole removed {removed}");
+    let undone = part.tool("undo", json!({}));
+    assert!(!undone.is_error, "undo: {}", undone.content);
+    assert_eq!(part.doc().model().part_json(), kept, "undo left the part changed");
+    standing(&part, OWNER_FACES + 6, "after the blind hole was undone");
 
     let drilled = part.tool("hole", drill(None));
     assert!(!drilled.is_error, "through hole: {}", drilled.content);
     let hole = part.doc().features.last().unwrap().name.clone();
-    assert_eq!(made_by(part.doc(), &hole).len(), 4, "the hole's wall is four quarter cylinders");
+    assert_eq!(made_by(part.doc(), &hole).len(), 1, "the hole has one wall");
     assert_eq!(made_by(part.doc(), &fillet), rounds, "the rounds keep their names through the hole");
-    standing(&part, OWNER_FACES + 6 + 4, "drilled");
+    standing(&part, OWNER_FACES + 6 + 1, "drilled");
     let drilled_topology = part.topology();
     let doc = part.doc().model();
     let hole_history = doc.kernel().history(doc.body().unwrap()).unwrap().pop().unwrap();
@@ -1124,7 +1127,7 @@ fn owner_pocket_rim_at_r2_takes_a_through_hole_along_its_length() {
         "the drill is clear of every existing vertex: {:?}",
         hole_history.vertices
     );
-    assert_eq!(hole_history.faces.created.len(), 4, "only the hole wall is new");
+    assert_eq!(hole_history.faces.created.len(), 1, "only the hole wall is new");
     let modified: BTreeSet<_> = hole_history.faces.modified.into_iter().collect();
     assert_eq!(modified, caps.iter().map(|cap| cap.id).collect(), "only the end caps get new trims");
     assert!(hole_history.faces.deleted.is_empty() && hole_history.faces.split.is_empty());
@@ -1144,9 +1147,9 @@ fn owner_pocket_rim_at_r2_takes_a_through_hole_along_its_length() {
         reopened
     };
     let mut part = save_and_reopen(&mut part, "owner-pocket-rim-r2-drilled.dwprt");
-    standing(&part, OWNER_FACES + 6 + 4, "reopened");
+    standing(&part, OWNER_FACES + 6 + 1, "reopened");
     assert_eq!(made_by(part.doc(), &fillet), rounds, "the rounds keep their names through save and reopen");
-    assert_eq!(made_by(part.doc(), &hole).len(), 4);
+    assert_eq!(made_by(part.doc(), &hole).len(), 1);
     let fillet_prefix = format!("{fillet} · ");
     assert_eq!(
         part.topology()
@@ -1165,17 +1168,17 @@ fn owner_pocket_rim_at_r2_takes_a_through_hole_along_its_length() {
     );
 
     let step = part.export("owner-pocket-rim-r2-drilled");
-    assert!(step.starts_with("exported") && step.contains("23 faces"), "{step}");
+    assert!(step.starts_with("exported") && step.contains("20 faces"), "{step}");
     eprintln!("owner rim drilled: volume {rounded} to {at_drilled}, reopened {reopened}; {step}");
 
     let edited = part.tool("edit_hole", json!({"feature": hole, "diameter": 8.0}));
     assert!(!edited.is_error, "edit the reopened hole: {}", edited.content);
-    standing(&part, OWNER_FACES + 6 + 4, "edited");
+    standing(&part, OWNER_FACES + 6 + 1, "edited");
     let at_edited = volume(&part, &hole);
     check_bore(rounded, at_edited, 8.0);
 
     let mut part = save_and_reopen(&mut part, "owner-pocket-rim-r2-edited.dwprt");
-    standing(&part, OWNER_FACES + 6 + 4, "reopened after edit");
+    standing(&part, OWNER_FACES + 6 + 1, "reopened after edit");
     let reopened = volume(&part, &hole);
     assert!((at_edited - reopened).abs() < at_edited * 1e-9, "the edited bore changed on reopen");
 

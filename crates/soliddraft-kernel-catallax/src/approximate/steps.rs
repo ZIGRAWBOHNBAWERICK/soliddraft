@@ -149,8 +149,63 @@ pub(crate) struct Input {
 /// A body a step went on from as it stood, with the step that stands for it in the recipe.
 pub(crate) struct Before {
     pub step: String,
-    pub body: Arc<Approximate>,
-    pub input: Arc<Input>,
+    pub file: Arc<OpenedStep>,
+    /// The one solid of the file that is meant, where it holds others.
+    pub only: Option<String>,
+    /// The body's faces by their names in the file, and by the names they have here.
+    faces: BTreeMap<String, FaceId>,
+    face_origins: BTreeMap<FaceId, Vec<Origin>>,
+    topology: Arc<Topology>,
+    accuracy: BodyAccuracy,
+}
+
+impl Before {
+    pub fn of(step: String, body: &Approximate) -> KernelResult<Self> {
+        let input = body.input()?;
+        Ok(Before {
+            step,
+            file: input.file.clone(),
+            only: input.only.clone(),
+            faces: input.faces.clone(),
+            face_origins: body.face_origins.clone(),
+            topology: body.topology()?,
+            accuracy: body.accuracy(),
+        })
+    }
+
+    /// An exact body that came from a file, as it would stand within a tolerance: for a step
+    /// that has no exact construction on it.
+    pub fn of_exact(step: String, solid: &crate::Solid, topology: Arc<Topology>) -> KernelResult<Self> {
+        let built = solid.app.checkpoint.built();
+        let written = on_request_allowance(RequestPolicy::Edit, "write_body", |dec| {
+            EditSolid::of_model(&built.model, built.result, dec)?.publish(dec)
+        })
+        .map_err(|refusal| crate::query_error("write_body", refusal))?;
+        // Faces that were made alike are listed in one order in the model and in the file.
+        let mut alike: BTreeMap<&[Named], Vec<FaceId>> = BTreeMap::new();
+        for face in built.model.faces_of_body(built.result) {
+            alike.entry(built.model.face_origins(face)).or_default().push(solid.ids.faces[&face]);
+        }
+        let mut there: Vec<_> = written.origins.iter().collect();
+        there.sort_by_key(|(name, _)| listed(name));
+        let mut met: BTreeMap<&[Named], usize> = BTreeMap::new();
+        let mut faces = BTreeMap::new();
+        for (name, origins) in there {
+            let Some(own) = alike.get(origins.as_slice()) else { continue };
+            let place = met.entry(origins.as_slice()).or_default();
+            faces.insert(name.clone(), *own.get(*place).unwrap_or(&own[0]));
+            *place += 1;
+        }
+        Ok(Before {
+            step,
+            file: written.opened,
+            only: None,
+            faces,
+            face_origins: solid.ids.face_origins.clone(),
+            topology,
+            accuracy: BodyAccuracy::Tolerant,
+        })
+    }
 }
 
 /// The number in a face's name, such as 17 in `#17/2`, and its piece, so that names sort as
@@ -269,8 +324,6 @@ struct Names<'a> {
     exact: &'a [&'a convert::Ids],
     tags: &'a BTreeMap<String, OpTag>,
     selected: &'a [EdgeId],
-    /// Each body before the step, by its entities.
-    topologies: Vec<Option<Arc<Topology>>>,
 }
 
 impl Names<'_> {
@@ -278,7 +331,7 @@ impl Names<'_> {
     fn standing(&self, origin: &Named) -> Option<(usize, FaceId)> {
         let Role::Imported { key } = &origin.role else { return None };
         let place = self.before.iter().position(|before| before.step == origin.step.as_str())?;
-        Some((place, *self.before[place].input.faces.get(key)?))
+        Some((place, *self.before[place].faces.get(key)?))
     }
 
     /// The one face before the step that a face with this origin was, if one is.
@@ -290,7 +343,7 @@ impl Names<'_> {
     }
 
     fn origins(&self, place: usize, face: FaceId) -> &[Origin] {
-        self.before[place].body.face_origins.get(&face).map_or(&[], Vec::as_slice)
+        self.before[place].face_origins.get(&face).map_or(&[], Vec::as_slice)
     }
 
     fn named(&self, origin: &Named) -> Vec<Origin> {
@@ -320,7 +373,7 @@ impl Names<'_> {
     fn edge(&self, name: &EdgeName) -> Option<EdgeId> {
         let [a, b] = name.between();
         let ((place, a), (_, b)) = (self.standing(a)?, self.standing(b)?);
-        let topology = self.topologies[place].as_ref()?;
+        let topology = &self.before[place].topology;
         let between: Vec<EdgeId> = topology
             .edges
             .iter()
@@ -397,13 +450,7 @@ impl Approximate {
         if outline.faces.is_empty() {
             return Err(KernelError::Unsupported(NOTHING_LEFT.into()));
         }
-        let names = Names {
-            before: step.before,
-            exact: step.exact,
-            tags: step.tags,
-            selected: step.selected,
-            topologies: step.before.iter().map(|before| before.body.topology().ok()).collect(),
-        };
+        let names = Names { before: step.before, exact: step.exact, tags: step.tags, selected: step.selected };
         let mut id = || {
             *next += 1;
             *next
@@ -440,13 +487,13 @@ impl Approximate {
             face_ids.push(own);
             face_origins.insert(own, named);
         }
-        let old_topologies = || names.topologies.iter().flatten().map(|topology| &**topology);
+        let old_topologies = || step.before.iter().map(|before| &*before.topology);
         let old_faces = step
             .before
             .iter()
-            .flat_map(|before| before.body.faces.values())
-            .chain(step.exact.iter().flat_map(|ids| ids.faces.values()));
-        for old in old_faces.copied().collect::<BTreeSet<_>>() {
+            .flat_map(|before| before.topology.faces.iter().map(|face| face.id))
+            .chain(step.exact.iter().flat_map(|ids| ids.faces.values().copied()));
+        for old in old_faces.collect::<BTreeSet<_>>() {
             let into: Vec<usize> = became.get(&old).cloned().unwrap_or_default();
             match into[..] {
                 [place] if face_ids[place] == old => {
@@ -462,7 +509,8 @@ impl Approximate {
                         let corners: BTreeSet<usize> =
                             edges.iter().flat_map(|edge| outline.edges[*edge].ends.iter().copied()).collect();
                         let now: Vec<Vec3> = corners.iter().map(|corner| outline.vertices[*corner].1).collect();
-                        edges.len() == info.edges.len() && same_places(&now, &ends(&info.edges))
+                        let held: BTreeSet<EdgeId> = info.edges.iter().copied().collect();
+                        edges.len() == held.len() && same_places(&now, &ends(&info.edges))
                     });
                     if !unchanged {
                         face_changes.modified.push(old);
@@ -527,10 +575,10 @@ impl Approximate {
             vertices.insert(key.clone(), own);
         }
         let exact_edges = step.exact.iter().flat_map(|ids| ids.edges.values().copied());
-        let old = step.before.iter().flat_map(|before| before.body.edges.values().copied()).chain(exact_edges);
+        let old = old_topologies().flat_map(|topology| topology.edges.iter().map(|edge| edge.id)).chain(exact_edges);
         edge_changes.deleted = old.filter(|old| !kept_edges.contains(old)).collect();
         let exact_vertices = step.exact.iter().flat_map(|ids| ids.vertices.values().copied());
-        let old = step.before.iter().flat_map(|before| before.body.vertices.values().copied()).chain(exact_vertices);
+        let old = old_topologies().flat_map(|topology| topology.vertices.iter().map(|v| v.id)).chain(exact_vertices);
         vertex_changes.deleted = old.filter(|old| !kept_vertices.contains(old)).collect();
 
         let mut face_roles = Vec::new();
@@ -585,9 +633,8 @@ fn stated_after(measured: f64, before: &[Before]) -> BodyAccuracy {
         _ => f64::INFINITY,
     };
     for body in before {
-        let stated = body.body.accuracy();
-        if number(&stated) >= number(&widest) {
-            widest = stated;
+        if number(&body.accuracy) >= number(&widest) {
+            widest = body.accuracy.clone();
         }
     }
     widest

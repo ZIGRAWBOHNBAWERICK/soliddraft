@@ -1,5 +1,5 @@
-//! A freeform part, whose faces are splines that no exact construction takes, goes through a cut,
-//! a hole and a round like any other body, with its faces' names and the planned volumes.
+//! Imported parts with no exact construction for a step: a freeform part, whose faces are splines,
+//! and an exact ring cut beside its axis. Both go on within a tolerance, with their faces' names.
 
 use serde_json::{Value, json};
 use soliddraft_kernel_api::*;
@@ -25,16 +25,13 @@ fn joint() -> Vec<u8> {
     catallax_step::numerical::build(body.body(), &Default::default(), &mut dec).unwrap().bytes().to_vec()
 }
 
-#[test]
-fn a_freeform_part_is_cut_drilled_and_rounded() {
-    let k = CatallaxKernel::new();
-    let source = joint();
-    let feature = soliddraft_model::ImportStepFeature::new("joint.step", source.clone());
+fn imported(k: &CatallaxKernel, source: &[u8]) -> BodyId {
+    let feature = soliddraft_model::ImportStepFeature::new("part.step", source.to_vec());
     let options = ImportOptions::default();
     let request = ImportStepRequest {
         source_solid: None,
-        name: "joint.step",
-        source: &source,
+        name: "part.step",
+        source,
         sha256: &feature.sha256,
         options: &options,
         decisions: &[],
@@ -43,7 +40,61 @@ fn a_freeform_part_is_cut_drilled_and_rounded() {
         numbering: None,
         pose: None,
     };
-    let whole = k.import_step(&OpTag::new("form"), &request).unwrap().bodies[0].result.body;
+    k.import_step(&OpTag::new("part"), &request).unwrap().bodies[0].result.body
+}
+
+/// A block standing on a plane, as a cut's tool.
+fn tool(k: &CatallaxKernel, on: Plane, size: [f64; 2], depth: f64) -> BodyId {
+    let profile = Profile::rectangle(on, [0.0, 0.0].into(), size[0], size[1]);
+    let sheet = k.create_body_from_profile(&OpTag::new("sketch"), &profile).unwrap().body;
+    let along = Extrude { distance: depth, direction: Some(on.normal) };
+    k.extrude(&OpTag::new("tool"), sheet, &along).unwrap().body
+}
+
+/// A ring that opens exact is cut by a plane beside its axis, where the section is no line,
+/// circle or ellipse and has no exact construction.
+#[test]
+fn an_exact_import_takes_a_cut_that_has_no_exact_construction() {
+    let recipe = json!({"format":catallax_recipe::FORMAT_V6, "name":"ring", "result":"ring",
+        "steps":[{"id":"ring","op":"torus","major":"5","minor":"1"}]});
+    let recipe = catallax_recipe::Recipe::parse(&recipe.to_string()).unwrap();
+    let mut dec = catallax_numbers::Decider::default();
+    let app = catallax_app::build_incremental_without_display(&recipe, None, &mut dec).unwrap();
+    let built = app.checkpoint.built();
+    let mut source = Vec::new();
+    catallax_step::write_step(&built.model, &[built.result], &Default::default(), &mut dec, &mut source).unwrap();
+
+    let k = CatallaxKernel::new();
+    let ring = imported(&k, &source);
+    assert_eq!(k.body_accuracy(ring).unwrap(), BodyAccuracy::Exact);
+    let block = tool(&k, Plane::YZ.with_origin(Vec3::new(2.0, 0.0, 0.0)), [20.0, 20.0], 20.0);
+    let cut = k.boolean(&OpTag::new("cut"), BooleanOp::Subtract, ring, block).unwrap();
+    assert_eq!(k.body_accuracy(cut.body).unwrap(), BodyAccuracy::Tolerant);
+
+    // The height of the ring over a point is twice the root of what is left of the tube's square.
+    let height = |x: f64, y: f64| 2.0 * (1.0 - (x.hypot(y) - 5.0).powi(2)).max(0.0).sqrt();
+    let step = 0.005;
+    let at = |i: i32| (f64::from(i) + 0.5) * step;
+    let left: f64 = (-1200..400).flat_map(|i| (-1200..1200).map(move |j| height(at(i), at(j)))).sum();
+    let volume = k.mass_properties(cut.body).unwrap().volume;
+    assert!((volume - left * step * step).abs() < 0.01, "{volume} is not {}", left * step * step);
+
+    let topology = k.topology(cut.body).unwrap();
+    let round = |face: &&FaceInfo| face.surface == SurfaceKind::Torus;
+    let imported = topology
+        .faces
+        .iter()
+        .filter(round)
+        .all(|face| face.origins.iter().any(|origin| matches!(origin.role, FaceRole::Imported { .. })));
+    assert!(imported && topology.faces.iter().any(|face| round(&face)), "{:?}", topology.faces);
+    let flat = topology.faces.iter().filter(|face| face.normal == Some(Vec3::X));
+    assert!(flat.clone().count() == 2 && flat.clone().all(|face| !face.origins.is_empty()), "the two ends");
+}
+
+#[test]
+fn a_freeform_part_is_cut_drilled_and_rounded() {
+    let k = CatallaxKernel::new();
+    let whole = imported(&k, &joint());
     let is = |body: BodyId, wanted: f64| {
         assert_eq!(k.body_accuracy(body).unwrap(), BodyAccuracy::Tolerant);
         let volume = k.mass_properties(body).unwrap().volume;
@@ -53,10 +104,8 @@ fn a_freeform_part_is_cut_drilled_and_rounded() {
     let named = |body: BodyId| k.topology(body).unwrap().faces.into_iter().map(|f| f.origins).collect::<Vec<_>>();
     let before = named(whole);
 
-    let below = Profile::rectangle(Plane::XY.with_origin(Vec3::new(0.0, 0.0, 8.0)), [0.0, 0.0].into(), 400.0, 400.0);
-    let sheet = k.create_body_from_profile(&OpTag::new("sketch"), &below).unwrap().body;
-    let down = Extrude { distance: 100.0, direction: Some(-Vec3::Z) };
-    let tool = k.extrude(&OpTag::new("tool"), sheet, &down).unwrap().body;
+    let below = Plane { origin: Vec3::new(0.0, 0.0, 8.0), normal: -Vec3::Z, x_dir: Vec3::X };
+    let tool = tool(&k, below, [400.0, 400.0], 100.0);
     let cut = k.boolean(&OpTag::new("cut"), BooleanOp::Subtract, whole, tool).unwrap().body;
     is(cut, 147_520.47);
     // What the cut left of the smooth faces has the names it had; the flat face has the tool's.

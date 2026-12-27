@@ -273,7 +273,9 @@ fn a_part_saved_with_holes_in_an_import_opens_as_it_was() {
 
     let mut areas = std::collections::BTreeMap::<String, [f64; 2]>::new();
     for face in facts["faces"].as_array().unwrap() {
-        areas.entry(face["name"].as_str().unwrap().into()).or_default()[0] += face["area"].as_f64().unwrap();
+        // A wall in four read "wall 1", and one alone reads "wall".
+        let name = face["name"].as_str().unwrap().replace(" wall 1", " wall");
+        areas.entry(name).or_default()[0] += face["area"].as_f64().unwrap();
     }
     for face in part.faces() {
         let named = part.doc.named_face(face.id).unwrap();

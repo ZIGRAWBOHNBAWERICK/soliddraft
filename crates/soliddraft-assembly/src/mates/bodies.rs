@@ -21,7 +21,7 @@ use crate::mates::{
     WidthConstraint,
 };
 use crate::occurrence::{Flags, OccurrenceIndex, OccurrenceTable};
-use crate::path::{OccurrencePath, Step};
+use crate::path::{ComponentId, OccurrencePath, Step};
 use crate::placement::Placement;
 use crate::schema::Assembly;
 use crate::store::DefinitionStore;

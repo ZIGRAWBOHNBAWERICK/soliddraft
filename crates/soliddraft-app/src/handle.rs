@@ -145,7 +145,7 @@ impl Handle {
                 Arm::Even => {
                     // Across from the arrows, where nothing else is.
                     let arrows = AxisKind::ALL.iter().filter_map(|axis| Some(along(*axis, ARROW)? - middle));
-                    let across = -arrows.sum::<Vec2>();
+                    let across = -arrows.fold(Vec2::ZERO, |sum, arrow| sum + arrow);
                     let across = if across.length() < SHORTEST { vec2(-1.0, 1.0) } else { across };
                     Some(vec![middle + across.normalized() * EVEN])
                 }

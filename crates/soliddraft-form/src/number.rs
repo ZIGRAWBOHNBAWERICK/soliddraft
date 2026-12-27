@@ -64,7 +64,7 @@ impl Num {
     }
 
     /// A value rounded to nine places. None when it is not finite or over ten million.
-    pub(crate) fn nearest(value: f64) -> Option<Num> {
+    pub fn nearest(value: f64) -> Option<Num> {
         let units = (value * SCALE as f64).round();
         if !units.is_finite() || units.abs() > LIMIT as f64 {
             return None;

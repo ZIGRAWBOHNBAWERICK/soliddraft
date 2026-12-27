@@ -269,6 +269,39 @@ rules. Relations, dimensions, construction flags and undo remain document behavi
 changing the frame must not change them. See [modelling.md](modelling.md) for the
 model and persistent-reference rules.
 
+## Freeform shapes
+
+Freeform, in Create, opens a box or a ring to pull. Its panel is the ordinary feature panel
+with Finish in place of OK, and the shape takes the pointer as an open sketch does.
+
+There is no mode for points, edges or faces: a click takes the one under the pointer, a
+point before an edge before a face, and only what the viewer can see. Shift-click adds or
+takes away, a double-click on an edge takes its loop, and a drag over empty space takes
+what the box covers, right through the shape. Dragging a thing moves it straight out or
+in. Picked things that look one way move that way together; of faces that look different
+ways, such as the front and the back, each goes along its own normal. Alt or Ctrl held while pulling a face adds faces behind it; Pull out in the panel does
+the same for one pull. Add loop shows the new loop dashed under the pointer before the
+click. The mirrors repeat every change on the other side, whose picks show paler.
+
+When a pull comes to rest, faces that pass through each other turn red and the line under
+the view says so. Box, Both and Smooth sit over the view. The smooth body is the kernel's own surface at
+every moment of a pull, so nothing changes on Finish. Escape puts an unfinished pull back,
+then puts the tool down, then lets go of the picks. It never closes the shape: Finish or
+Enter keeps it and Cancel leaves the part as it was. Undo steps through the shape's own
+changes while it is open, and Finish is one step of the part. A pull and the number typed
+after it are one change. A typed number that cannot be done stays in its field with the
+reason, and Finish waits until it is put right. The part's other bodies, and the assembly
+around it, stay in the view, dimmed.
+
+Two fingers zoom and carry the view, here and wherever the view is shown. While they are
+down nothing is pulled, drawn or picked, and what the first finger began is taken back.
+
+`handle.rs` is the app's one move handle: an arrow along each axis, an arc about each, a
+square on each arrow that scales along it and a square across from them that scales evenly.
+Its middle stays free, so pulling a picked thing again from where it stands is the same pull.
+The caller says which of these to offer and applies the number. A field beside the handle,
+clear of its letters, shows the number and takes a typed one. Do not draw another handle.
+
 ## Right-click and history
 
 Every right-click menu in the app is the one component in `menu.rs`: the part's menus,

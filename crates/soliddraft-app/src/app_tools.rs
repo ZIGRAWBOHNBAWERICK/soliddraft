@@ -345,6 +345,14 @@ impl AppTools<'_> {
         if let Some(result) = crate::pmi::tools::run(&mut self.state.doc, name, input) {
             return Some(result);
         }
+        if matches!(name, "open" | "new_part")
+            && let Some(form) = self.state.editor.as_ref().filter(|form| form.holds_work())
+        {
+            let name = form.title();
+            return Some(Err(format!(
+                "{name} is open with changes that are not in the part. Ask the user to finish or cancel it first."
+            )));
+        }
         let drawing_active = self.state.drawing.is_active();
         let assembly_active = self.state.assembly.is_active();
         Some(match name {

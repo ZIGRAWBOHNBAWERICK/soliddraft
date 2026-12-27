@@ -20,6 +20,10 @@ impl SolidDraftApp {
         if self.preferences.as_ref().is_some_and(crate::preferences::Preferences::is_capturing_key) {
             return;
         }
+        // The keys answer a question that is up, not what is underneath it.
+        if self.state.leaving.is_some() || self.state.closing.is_some() {
+            return;
+        }
         // The open palette takes the plain keys, as a focused text field does.
         // A Parameters cell that had the keyboard keeps the Escape that ended its edit.
         let typing = ctx.egui_wants_keyboard_input()
@@ -205,6 +209,7 @@ impl SolidDraftApp {
         crate::file_notice::show(ctx, &mut self.state);
         crate::scan::window(ctx, &mut self.state);
         crate::recovery::window(ctx, &mut self.state);
+        crate::leaving::question(ctx, &mut self.state);
         #[cfg(target_arch = "wasm32")]
         crate::journal_browser::window(ctx, &mut self.state);
     }

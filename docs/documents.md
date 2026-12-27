@@ -373,7 +373,7 @@ the status bar says so.
 
 ## Autosave and recovery
 
-While a part or drawing has unsaved changes, autosave writes a recovery copy of it into
+While a part or drawing has unsaved changes, a part in another tab included, autosave writes a recovery copy of it into
 this run's session folder, `recovery/session-<pid>-<time>/` in the config directory. A
 copy is due when the interval has passed since the first unsaved edit, or sooner after
 the set number of edits (`soliddraft_document::autosave`). The interface captures an
@@ -381,18 +381,26 @@ immutable snapshot of the document data. A writer thread hashes, serializes and 
 it without display meshes or the drawing's thumbnail. A part snapshot holds no kernel
 bodies, build cache or undo history. The copy is written atomically and never touches
 the user's file.
+
+An open form counts too. Once something in it was changed, the part is unsaved, each change
+is an edit, and the copy keeps the form beside the part (`open_form` in `recovery.json`), so
+Restore opens the part with the form as it was. The same rule (`leaving.rs`) asks "Finish
+first?" before a command, another tab, another document or a save would leave the form's
+changes behind, whichever form it is. Finish and Cancel are the form's own ways out and ask
+nothing, and a form nobody touched gives way. Closing the tab, quitting and leaving the page
+ask as they do for any unsaved document.
 Saving a document, or replacing it with New or Open, deletes its copy; quitting deletes
 the session folder.
 
 A recovery copy, `<id>.dwprt.recovery` or `<id>.dwdrw.recovery`, is a zip of
 `recovery.json` (`soliddraft-recovery/1`: id, kind, name, the file's path, when it was
-written, its revision) and `document`, the document file's bytes.
+written, its revision, the open form if there was one) and `document`, the document file's bytes.
 
 Each running app holds a lock on its session folder's `session.lock`. At start, a session
 folder whose lock is free belonged to an app that ended without quitting. Its copies are
 offered for restore when the document was never saved, its file is gone or unreadable,
-or the file has another identity, kind or revision. A later file timestamp does not prove
-that a divergent unsaved branch was saved. Copies matching the file's identity, kind
+the file has another identity, kind or revision, or a form was open with changes in it. A later file timestamp does not prove
+that a divergent unsaved branch was saved. Other copies matching the file's identity, kind
 and revision need no recovery and are deleted. Damaged copies are reported once and moved to
 `recovery/damaged/`. A restored document opens with unsaved changes at its old path, and
 its copy stays protected until it is saved. Offers left undecided stay for the next

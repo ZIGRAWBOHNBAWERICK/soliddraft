@@ -85,6 +85,8 @@ pub enum OpKind {
     Lattice,
     /// Terminal field gyroid.
     Gyroid,
+    /// A freeform solid from a control cage.
+    Form,
 }
 
 impl OpKind {
@@ -124,6 +126,7 @@ impl OpKind {
             OpKind::ImportIges => "import_iges",
             OpKind::ImportMesh => "import_mesh",
             OpKind::ScanFit => "scan_fit",
+            OpKind::Form => "form",
         }
     }
 }
@@ -307,6 +310,11 @@ pub enum FaceRole {
         /// The face's entity name in the source file, such as `#1234`. The saved source
         /// never changes, so neither does the name.
         key: String,
+    },
+    /// A face of a freeform solid.
+    Form {
+        /// The lasting number of the cage face it follows.
+        face: u32,
     },
     /// A face the operation made that fits none of the other roles, such as a patch a
     /// boolean added.

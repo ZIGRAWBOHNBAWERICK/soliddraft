@@ -912,6 +912,7 @@ part, including features that are suppressed or below the rollback bar.
 | `soliddraft-part/20` | Sketch relations to edges and corners of the part ([below](#sketch-relations-to-the-part)). A part without one keeps the format it had. |
 | `soliddraft-part/21` | A parting plane, ribs, bosses, lips and snap hooks, a formula that drives or reads an extrusion's taper, and a script that ran one of the plastic part commands. A part without any keeps the format it had. |
 | `soliddraft-part/22` | A display state that draws hidden edges. A part without one keeps the format it had. |
+| `soliddraft-part/23` | Freeform shapes. The feature keeps the control cage (points and faces with lasting numbers, and any mirrors), never the surface, which every rebuild makes again. Each face of the solid is named after its cage face. A part without one keeps the format it had. |
 
 A sketch's projected curves are saved where the last build placed them, so a curve whose
 source is lost opens where it was last shown. Files from before that hold them where they

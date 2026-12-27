@@ -547,6 +547,12 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     assert!(!edited.is_null(), "edit_gyroid must succeed");
     s.call("undo", json!({}));
     s.call("undo", json!({}));
+    // A freeform shape and a pull of its cage are one undo step each.
+    s.call("new_part", json!({}));
+    s.call("form", json!({"box":{"size":[40, 30, 20]}}));
+    s.call("edit_form", json!({"feature":"Form1", "changes":[{"action":"move", "faces":[6], "by":[0, 0, 5]}]}));
+    s.call("undo", json!({}));
+    s.call("undo", json!({}));
     // D0 of the graded-field design: its grade, its moments and its mass stand-in.
     s.call("new_part", json!({}));
     s.call(

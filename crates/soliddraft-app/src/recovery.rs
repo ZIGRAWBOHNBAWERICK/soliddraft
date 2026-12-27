@@ -1,6 +1,6 @@
 //! Autosave and crash recovery.
 //!
-//! Autosave writes the open part's and the open drawing's recovery copies
+//! Autosave writes the open parts' and the open drawing's recovery copies
 //! (`soliddraft_document::recovery`) when [`Trigger`] says one is due. Saving a
 //! document deletes its copy, and so does replacing it with another (New, Open). The
 //! user's own files are never written. Where the copies go depends on the platform:
@@ -25,6 +25,7 @@
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) mod offers;
 
+use std::collections::HashSet;
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -40,7 +41,7 @@ use web_time::Instant;
 
 use crate::document::Document;
 use crate::drawing::document::DrawingDoc;
-use crate::state::{AppAction, AppState};
+use crate::state::{AppAction, AppState, FeatureEditor};
 
 #[cfg(not(target_arch = "wasm32"))]
 const LOCK: &str = "session.lock";
@@ -58,6 +59,7 @@ enum Job {
         snapshot: Box<soliddraft_model::file::Snapshot>,
         name: String,
         path: Option<PathBuf>,
+        open_form: Option<serde_json::Value>,
     },
     Drawing {
         drawing: Box<soliddraft_drawing::Drawing>,
@@ -97,11 +99,13 @@ trait Shelf {
 fn perform(job: Job, shelf: &impl Shelf) -> Option<Report> {
     let copy = job.copy_token();
     let message = match job {
-        Job::Part { snapshot, name, path, .. } => snapshot
+        Job::Part { snapshot, name, path, open_form, .. } => snapshot
             .encode()
             .map_err(|e| e.to_string())
             .and_then(|(manifest, bytes)| {
-                let record = Record::new(manifest.id, DocKind::Part, &name, path.as_deref(), manifest.semantic_hash);
+                let mut record =
+                    Record::new(manifest.id, DocKind::Part, &name, path.as_deref(), manifest.semantic_hash);
+                record.open_form = open_form;
                 shelf.put(&record, &bytes)
             })
             .err()
@@ -179,7 +183,8 @@ pub struct Recovery {
     #[cfg(target_arch = "wasm32")]
     starting: bool,
     pub policy: AutosavePolicy,
-    part: Watch,
+    /// One for each open part, in front or waiting in its tab.
+    parts: Vec<Watch>,
     drawing: Watch,
     /// Copies from sessions that ended without quitting, newest first. In the browser a
     /// copy's `file` is its key in the browser's storage.
@@ -198,12 +203,13 @@ pub struct Recovery {
 }
 
 impl Recovery {
-    /// Looks at the open part and drawing after a frame: counts their edits, writes a
-    /// copy of each that is due and deletes the copy of one that was saved or closed.
+    /// Looks at the open parts and the drawing after a frame: counts their edits, writes a
+    /// copy of each that is due and deletes the copy of one that was saved or closed. A part
+    /// comes with the form open on it when that holds work: its changes count as the part's.
     /// Returns how long until the next copy is due, so an idle app can wake for it.
     pub fn tick(
         &mut self,
-        part: &Document,
+        parts: &[(&Document, Option<&FeatureEditor>)],
         drawing: Option<&DrawingDoc>,
         kernel: &str,
         now: Instant,
@@ -214,15 +220,35 @@ impl Recovery {
         }
         let policy = self.policy;
         let mut jobs = Vec::new();
-        let id = part.model().id();
-        if watch(&mut self.part, DocKind::Part, Some((id, part.edits, part.dirty)), &policy, now, &mut jobs) {
-            jobs.push(Job::Part {
-                id,
-                edits: part.edits,
-                snapshot: Box::new(part.model().snapshot()),
-                name: part.name.clone(),
-                path: part.path.clone(),
+        // Two tabs can show one document. Its one copy is of the tab with something unsaved.
+        let mut open = parts.to_vec();
+        open.sort_by_key(|(part, form)| !part.dirty && form.is_none());
+        let mut ids = HashSet::new();
+        open.retain(|(part, _)| ids.insert(part.model().id()));
+        self.parts.retain(|w| {
+            let closed = w.id.filter(|id| !ids.contains(id));
+            // It closed, or another document took its place: its copy is not wanted.
+            jobs.extend(closed.filter(|_| w.written).map(|id| Job::Remove(id, DocKind::Part)));
+            closed.is_none()
+        });
+        for (part, form) in open {
+            let id = part.model().id();
+            let edits = part.edits + form.map_or(0, |form| form.changes);
+            let unsaved = part.dirty || form.is_some();
+            let at = self.parts.iter().position(|w| w.id == Some(id)).unwrap_or_else(|| {
+                self.parts.push(Watch::default());
+                self.parts.len() - 1
             });
+            if watch(&mut self.parts[at], DocKind::Part, Some((id, edits, unsaved)), &policy, now, &mut jobs) {
+                jobs.push(Job::Part {
+                    id,
+                    edits,
+                    open_form: form.and_then(crate::leaving::KeptForm::of),
+                    snapshot: Box::new(part.model().snapshot()),
+                    name: part.name.clone(),
+                    path: part.path.clone(),
+                });
+            }
         }
         let seen = drawing.map(|d| (d.id, d.edits, d.dirty));
         if watch(&mut self.drawing, DocKind::Drawing, seen, &policy, now, &mut jobs)
@@ -239,8 +265,9 @@ impl Recovery {
         for job in jobs {
             self.send(job);
         }
-        [&self.part, &self.drawing]
-            .into_iter()
+        self.parts
+            .iter()
+            .chain([&self.drawing])
             .filter_map(|w| {
                 let retry = w.retry.filter(|_| policy.enabled).map(|at| at.saturating_duration_since(now));
                 let pending = w.pending.map(|_| Duration::from_secs(1));
@@ -251,18 +278,23 @@ impl Recovery {
 
     /// The restored document is open with `edits` edits counted; its copy is on disk.
     pub fn restored(&mut self, id: DocumentId, kind: DocKind, edits: u64) {
-        let watch = if kind == DocKind::Drawing { &mut self.drawing } else { &mut self.part };
-        if let Some(old) = watch.id.filter(|old| *old != id && watch.written) {
-            self.send(Job::Remove(old, kind));
+        let watch = Watch { id: Some(id), edits, written: true, ..Watch::default() };
+        if kind == DocKind::Drawing {
+            if let Some(old) = self.drawing.id.filter(|old| *old != id && self.drawing.written) {
+                self.send(Job::Remove(old, kind));
+            }
+            self.drawing = watch;
+        } else {
+            // The next look drops the watch of a part this one took the place of.
+            self.parts.retain(|w| w.id != Some(id));
+            self.parts.push(watch);
         }
-        let watch = if kind == DocKind::Drawing { &mut self.drawing } else { &mut self.part };
-        *watch = Watch { id: Some(id), edits, written: true, ..Watch::default() };
     }
 
     fn record_report(&mut self, report: Report, now: Instant) {
-        if let Some((id, kind, edits)) = report.copy {
-            let watch = if kind == DocKind::Drawing { &mut self.drawing } else { &mut self.part };
-            if watch.id == Some(id) && watch.pending == Some(edits) {
+        if let Some((id, _, edits)) = report.copy {
+            let mut watches = self.parts.iter_mut().chain([&mut self.drawing]);
+            if let Some(watch) = watches.find(|w| w.id == Some(id) && w.pending == Some(edits)) {
                 watch.pending = None;
                 if report.message.is_some() && watch.edits == edits {
                     watch.retry = Some(now + self.policy.interval().min(Duration::from_secs(30)));
@@ -299,7 +331,7 @@ impl Recovery {
                 writer: Some(writer),
             },
             policy,
-            part: Watch::default(),
+            parts: Vec::new(),
             drawing: Watch::default(),
             offers: Vec::new(),
             journals: soliddraft_document::journal::abandoned(&root.join("journals")),
@@ -462,7 +494,10 @@ fn move_offer(copy: &RecoveryCopy, offered: &Path) -> std::io::Result<()> {
         Err(error) => Err(std::io::Error::other(error.to_string())),
     };
     let same = |record: &Record| {
-        record.id == copy.record.id && record.kind == copy.record.kind && record.revision == copy.record.revision
+        record.id == copy.record.id
+            && record.kind == copy.record.kind
+            && record.revision == copy.record.revision
+            && record.open_form == copy.record.open_form
     };
     let mut to = offered.join(copy.file.file_name().unwrap_or_default());
     let mut there = existing(&to)?;
@@ -554,7 +589,7 @@ impl Recovery {
         Recovery {
             starting: true,
             policy,
-            part: Watch::default(),
+            parts: Vec::new(),
             drawing: Watch::default(),
             offers: Vec::new(),
             journals: Vec::new(),
@@ -784,18 +819,18 @@ mod tests {
         let policy = AutosavePolicy { enabled: true, interval_seconds: 10, edits: 1 };
         let mut session = Recovery::start(&root, policy).unwrap();
         let id = DocumentId::new();
-        session.part = Watch { id: Some(id), edits: 2, written: true, pending: Some(2), ..Watch::default() };
+        session.parts = vec![Watch { id: Some(id), edits: 2, written: true, pending: Some(2), ..Watch::default() }];
         let now = Instant::now();
         for retry in [(id, DocKind::Part, 1), (DocumentId::new(), DocKind::Part, 2)] {
             session.record_report(Report { message: Some("old write failed".into()), copy: Some(retry) }, now);
-            assert!(session.part.retry.is_none());
+            assert!(session.parts[0].retry.is_none());
         }
         session.record_report(Report { message: Some("write failed".into()), copy: Some((id, DocKind::Part, 2)) }, now);
         let mut jobs = Vec::new();
         let seen = Some((id, 2, true));
-        assert!(!watch(&mut session.part, DocKind::Part, seen, &policy, now + Duration::from_secs(1), &mut jobs));
-        assert!(watch(&mut session.part, DocKind::Part, seen, &policy, now + Duration::from_secs(10), &mut jobs));
-        assert!(!watch(&mut session.part, DocKind::Part, seen, &policy, now + Duration::from_secs(60), &mut jobs));
+        assert!(!watch(&mut session.parts[0], DocKind::Part, seen, &policy, now + Duration::from_secs(1), &mut jobs));
+        assert!(watch(&mut session.parts[0], DocKind::Part, seen, &policy, now + Duration::from_secs(10), &mut jobs));
+        assert!(!watch(&mut session.parts[0], DocKind::Part, seen, &policy, now + Duration::from_secs(60), &mut jobs));
         session.close();
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -350,6 +350,7 @@ fn values(kind: &FeatureKind) -> Vec<(AnnotationValue, String)> {
         | FeatureKind::EdgeFlange(_)
         | FeatureKind::Lattice(_)
         | FeatureKind::Gyroid(_)
+        | FeatureKind::Form(_)
         | FeatureKind::Scan(_)
         | FeatureKind::Shape(_)
         | FeatureKind::ImportStep(_) => Vec::new(),

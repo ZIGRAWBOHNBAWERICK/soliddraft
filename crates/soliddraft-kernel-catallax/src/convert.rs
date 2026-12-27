@@ -616,6 +616,7 @@ fn face_role(role: &Role, parents: &[&Ids], selected_edges: &[EdgeId]) -> Option
         }
         Role::Imported { key } => Some(FaceRole::Imported { key: key.clone() }),
         Role::Cut => Some(FaceRole::Cut),
+        Role::Form { face } => u32::try_from(*face).ok().map(|face| FaceRole::Form { face }),
         _ => None,
     }
 }

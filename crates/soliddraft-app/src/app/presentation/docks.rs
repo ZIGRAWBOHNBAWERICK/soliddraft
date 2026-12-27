@@ -3,7 +3,7 @@
 use crate::document::Selection;
 use crate::icons::{self, Icon};
 use crate::panels::Pane;
-use crate::state::{AppAction, AppState};
+use crate::state::{AppAction, AppState, EditorParams, FeatureEditor};
 use crate::theme;
 use crate::tree;
 use crate::viewport::Overlay;
@@ -455,7 +455,8 @@ impl TabViewer for Panels<'_> {
                     if section_allowed && section_mesh.is_none() { st.section.gpu_plane(&st.doc) } else { None };
                 st.viewport.section_unpickable = section_mesh.is_some() && st.section.display_only(&st.doc);
                 let ghost = st.ghost();
-                let preview = section_mesh.or_else(|| st.preview_body());
+                let forming = st.refresh_form();
+                let preview = forming.clone().or(section_mesh).or_else(|| st.preview_body());
                 let selection = st.doc.selection;
                 let hover_label = st.hover_info.as_ref().map(|i| i.title.clone());
                 // The part's manufacturing information beside its faces, listed before the
@@ -485,21 +486,34 @@ impl TabViewer for Panels<'_> {
                     st.selection_filter()
                 };
                 st.viewport.context_menus = true;
+                // The assembly around the part, and the part's own bodies behind a freeform
+                // shape, are dimmed.
+                let mut context: Vec<_> = crate::in_context::mesh(st).into_iter().collect();
+                if forming.is_some() {
+                    let mut bodies: Vec<_> = visible.meshes(&st.doc).collect();
+                    bodies.sort_by_key(|(body, _)| *body);
+                    context.extend(bodies.into_iter().map(|(_, mesh)| mesh.clone()));
+                }
+                let (form, editor) = match st.editor.as_mut() {
+                    Some(FeatureEditor { params: EditorParams::Form(form), .. }) => (Some(&mut **form), None),
+                    editor => (None, editor.map(|e| &*e)),
+                };
                 let overlay = Overlay {
                     pick_filter,
                     // Measure's own answer stands beside what was clicked.
                     dimensions_on_geometry: !st.measure.open,
                     ghost,
                     preview,
-                    context: crate::in_context::mesh(st),
+                    context,
                     sketch: st.sketch.as_mut(),
+                    form,
                     passive_sketches: passive,
                     dimension_edit: st.dimension_edit.as_mut(),
                     visible,
-                    rounding: st.editor.as_ref().and_then(crate::viewport::RoundingOverlay::of),
-                    guides: st.editor.as_ref().map(|e| e.preview.guides.clone()).filter(|g| *g != Default::default()),
-                    hole_ghost: match st.editor.as_ref().map(|e| &e.params) {
-                        Some(crate::state::EditorParams::Hole(h)) if h.face.is_none() => Some((
+                    rounding: editor.and_then(crate::viewport::RoundingOverlay::of),
+                    guides: editor.map(|e| e.preview.guides.clone()).filter(|g| *g != Default::default()),
+                    hole_ghost: match editor.map(|e| &e.params) {
+                        Some(EditorParams::Hole(h)) if h.face.is_none() => Some((
                             h.diameter,
                             match h.depth {
                                 soliddraft_kernel_api::HoleDepth::Blind { depth } => Some(depth),

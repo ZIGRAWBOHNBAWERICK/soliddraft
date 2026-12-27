@@ -38,6 +38,7 @@ mod evaluate;
 mod exact;
 mod feature;
 pub mod file;
+mod form;
 pub mod hole_stack;
 pub mod hole_wizard;
 pub mod import_record;
@@ -88,6 +89,7 @@ pub use feature::{
     ThickenFeature, ThinFeature, ThinSide, WrapFeature, sha256_hex,
 };
 pub use file::{FileError, StepHead};
+pub use form::FormFeature;
 pub use materials::{
     AppearanceAssignment, AppearanceTable, AppearanceTarget, LostAppearance, MassError, MaterialAssignment,
     PartDisplay, PartMaterials,

@@ -6268,6 +6268,7 @@ dependencies = [
  "soliddraft-document",
  "soliddraft-drawing",
  "soliddraft-exchange",
+ "soliddraft-form",
  "soliddraft-kernel-api",
  "soliddraft-kernel-catallax",
  "soliddraft-materials",
@@ -6433,6 +6434,7 @@ version = "0.11.2"
 dependencies = [
  "serde",
  "serde_json",
+ "soliddraft-form",
  "thiserror 2.0.21",
 ]
 

@@ -127,6 +127,8 @@ pub enum Icon {
     StandardPart,
     /// A screw above the hole it goes in, for Screws.
     Screws,
+    /// A smooth body in the box it is pulled by, for Freeform.
+    Freeform,
     /// A label laid round a rod, for Wrap.
     Wrap,
     /// A closed boundary with a patch spanning it, for Fill.
@@ -813,6 +815,14 @@ fn paint_drawn(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
             g.line(p, &[(6.5, 4.5), (6.5, 10.5), (9.5, 10.5), (9.5, 4.5)]);
             g.line(p, &[(1.5, 8.0), (4.5, 8.0), (4.5, 14.0), (1.5, 14.0)]);
             g.line(p, &[(14.5, 8.0), (11.5, 8.0), (11.5, 14.0), (14.5, 14.0)]);
+        }
+        Icon::Freeform => {
+            // A round body inside its square cage, with a dot at each corner to pull.
+            g.closed(p, &[(2.8, 2.8), (13.2, 2.8), (13.2, 13.2), (2.8, 13.2)]);
+            g.circle(p, 8.0, 8.0, 3.9);
+            for (x, y) in [(2.8, 2.8), (13.2, 2.8), (13.2, 13.2), (2.8, 13.2)] {
+                g.dot(p, x, y, 1.5);
+            }
         }
         Icon::Thread => {
             // A shaft on end, with the turns of its thread across it.

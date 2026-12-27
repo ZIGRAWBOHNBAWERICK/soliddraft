@@ -6,7 +6,7 @@
 use super::depth::Level;
 use super::sweep::{Course, Found, Gap, Map, Part, Sample, Stretch, Through, Watch, into, search};
 use super::*;
-use crate::mates::{Foot, MateRefusal};
+use crate::mates::{Foot, MateRefusal, ReachAsk, Reached};
 use crate::path::ComponentId;
 use crate::schema::Assembly;
 use crate::timeline::Frame;
@@ -80,6 +80,8 @@ pub(crate) enum Task {
     Clashes,
     /// The timeline's motion from frame `first` on. `from` is the one before it.
     Play { first: usize, from: Option<Box<Frame>> },
+    /// What the mates buried where they put the parts, and where it is clear.
+    Reach(Box<ReachAsk>),
 }
 
 impl MotionTask {
@@ -89,6 +91,7 @@ impl MotionTask {
             Task::Drag { .. } => "guarded_drag",
             Task::Clashes => "motion_clashes",
             Task::Play { .. } => "motion_play",
+            Task::Reach(_) => "mate_reach",
         }
     }
 }
@@ -116,6 +119,7 @@ pub(crate) enum Answer {
     Played {
         stopped: Option<Box<MateRefusal>>,
     },
+    Reach(Box<Reached>),
 }
 
 /// Runs motion checks where the document has no thread to run them on.
@@ -391,6 +395,10 @@ impl AssemblyDocument {
             Task::Play { first, from } => {
                 let stopped = self.play_beside(*first, from.as_deref().cloned(), tell)?;
                 Ok(MotionAnswer(Answer::Played { stopped }))
+            }
+            Task::Reach(ask) => {
+                let reached = self.reached(ask).map_err(|e| e.to_string())?;
+                Ok(MotionAnswer(Answer::Reach(Box::new(reached))))
             }
             Task::Drag { held, at, target, clearance, push } => {
                 let base = self.assembly.clone();

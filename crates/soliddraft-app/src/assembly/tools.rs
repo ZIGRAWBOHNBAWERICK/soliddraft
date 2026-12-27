@@ -67,7 +67,7 @@ pub(crate) fn summary(state: &mut AppState) -> Option<Value> {
     }).collect();
     let (mates, values, solver) = crate::mates::tools::rows(s);
     let occurrences = occurrences(s);
-    Some(json!({
+    let mut out = json!({
         "active": state.assembly.active, "name": s.doc.assembly().name, "path": s.doc.path(),
         "revision": s.doc.revision(), "geometry_hash": s.doc.assembly().geometry_hash(), "dirty": s.doc.is_dirty(), "undo": s.doc.undo_label(),
         "components": components, "occurrences": occurrences, "mates": mates, "values": values, "solver": solver,
@@ -76,7 +76,12 @@ pub(crate) fn summary(state: &mut AppState) -> Option<Value> {
         "configured": crate::configurations::tools::describe(&s.doc),
         "accepted_state": accepted_state(s),
         "import": imported(s),
-    }))
+    });
+    // What the last command buried, or moved clear, for whoever asked for it.
+    if let Some(said) = state.assembly.session.as_ref().and_then(|s| crate::mates::reached(&s.doc)) {
+        out["note"] = json!(said);
+    }
+    Some(out)
 }
 
 /// The names of the mates a replaced part left without their face or edge.

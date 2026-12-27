@@ -340,7 +340,7 @@ fn print_report(file: &str, r: &ReplayReport, steps: bool) {
                         "  {:<14} {:<9} failed as expected, inputs unchanged: {}",
                         s.id,
                         s.op.name(),
-                        refusal(&error)
+                        refusal(error)
                     )
                 }
             }
@@ -409,7 +409,7 @@ fn part(args: &[String]) -> ExitCode {
             Some(Err(KernelError::Unsupported(why))) if approximate => Some(refusal(why)),
             Some(Err(e)) => {
                 ok = false;
-                eprintln!("{file}: {}", refusal(&e));
+                eprintln!("{file}: {}", refusal(e));
                 None
             }
             _ => None,

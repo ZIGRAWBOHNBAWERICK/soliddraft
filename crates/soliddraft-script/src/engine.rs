@@ -347,12 +347,15 @@ fn records_script(names: &Names) -> String {
     )
 }
 
-/// The written line of the innermost frame of the program in a stack trace.
+/// The written line of the innermost frame of the program in a stack trace. A frame at a
+/// record, where calls can go too deep, is its caller's.
 fn line_in(stack: &str, program: &Stripped) -> Option<u32> {
-    let frame = stack.split(&format!("{FILE}:")).nth(1)?;
-    let mut numbers = frame.split(|c: char| !c.is_ascii_digit()).map(str::parse::<u32>);
-    let line = numbers.next()?.ok()?;
-    let column = numbers.next().and_then(Result::ok).unwrap_or(1);
+    let mut places = stack.split(&format!("{FILE}:")).skip(1).filter_map(|frame| {
+        let mut numbers = frame.split(|c: char| !c.is_ascii_digit()).map(str::parse::<u32>);
+        let line = numbers.next()?.ok()?;
+        Some((line, numbers.next().and_then(Result::ok).unwrap_or(1)))
+    });
+    let (line, column) = places.find(|(line, column)| !program.is_record(*line, *column))?;
     program.written_line(line, column)
 }
 
@@ -780,8 +783,17 @@ mod tests {
             "function f() { return f() + 1 }\nf();",
         ];
         for source in programs.into_iter().chain(chains.iter().map(String::as_str)) {
-            assert_eq!(ran(source, true), ran(source, false), "{source}");
+            let ((printed, ended), plain) = (ran(source, true), ran(source, false));
+            // Without records the engine knows no line for a thrown value; where it does know
+            // one, the records must not change it.
+            let ended =
+                ended.map(|(why, line)| (why, line.filter(|_| plain.1.as_ref().is_some_and(|e| e.1.is_some()))));
+            assert_eq!((printed, ended), plain, "{source}");
         }
+        assert_eq!(
+            ran("const k = () => 1;\nfunction f() {\n  k();\n  throw 'deep';\n}\nk();\nf();", true).1.unwrap().1,
+            Some(4)
+        );
         assert_eq!(ran(programs[0], true).0, ["7 7 7 7 7 7 7"]);
         assert_eq!(ran(&chains[1], true).0, ["300"]);
     }

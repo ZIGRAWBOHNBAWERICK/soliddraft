@@ -91,6 +91,13 @@ impl Recorded {
         Self { code: code.to_owned(), added: Vec::new() }
     }
 
+    /// Whether the place `at` in `code` is in a record.
+    pub fn is_record(&self, at: u32) -> bool {
+        let next = self.added.partition_point(|(end, _)| *end <= at);
+        let before = next.checked_sub(1).map_or(0, |last| self.added[last].1);
+        self.added.get(next).is_some_and(|(end, total)| at >= end - (total - before))
+    }
+
     /// Where the place `at` in `code` is in the program without its records.
     pub fn without(&self, at: u32) -> u32 {
         let before = self.added.partition_point(|(end, _)| *end <= at);

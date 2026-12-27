@@ -78,6 +78,12 @@ pub struct Stripped {
 }
 
 impl Stripped {
+    /// Whether a place the engine names is in a record, which the program did not write.
+    pub(crate) fn is_record(&self, line: u32, column: u32) -> bool {
+        let start = line.checked_sub(1).and_then(|line| self.starts.get(line as usize));
+        start.is_some_and(|start| self.recorded.is_record(start + column.saturating_sub(1)))
+    }
+
     /// The line as written of a place the engine names, all from 1.
     pub fn written_line(&self, line: u32, column: u32) -> Option<u32> {
         // The records add no lines, so only the column is moved by them.

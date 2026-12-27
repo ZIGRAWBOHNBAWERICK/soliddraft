@@ -360,11 +360,17 @@ fn sketched(st: &mut AppState, bodies: &[(Value, f64)], joined: bool, to: &std::
     tool(st, "save", json!({ "path": to }));
 }
 
-fn pick_words(h: &mut App<'_>, at: [f32; 3]) -> String {
+/// What one click says. Escape drops the answer after it; with nothing picked it would close
+/// Measure.
+fn pick_words(h: &mut App<'_>, at: [f32; 3], shot: Option<&str>) -> String {
+    assembly_click(h, at);
+    let said = answer(h);
+    if let Some(name) = shot {
+        window::snapshot(h, name);
+    }
     h.key_press(Key::Escape);
     h.run_steps(3);
-    assembly_click(h, at);
-    answer(h)
+    said
 }
 
 /// A part of two bodies, a pin with 0.02 around it in a block's hole, and two shafts of which
@@ -405,18 +411,15 @@ fn a_click_reads_the_body_under_it_and_askew_axes_say_so() {
     button(&mut h, "Measure");
 
     // The pin's flat end: a disc of 77.9 mm², not the hole around it.
-    let disc = pick_words(&mut h, [0.0, 0.0, 10.0]);
+    let disc = pick_words(&mut h, [0.0, 0.0, 10.0], Some("answers-pin"));
     assert_eq!(disc, "Area: 77.913 mm²", "pi times 4.98 squared");
-    window::snapshot(&mut h, "answers-pin");
-    assert_eq!(pick_words(&mut h, [15.0, -15.0, 10.0]), "Area: 1521.460 mm²", "1600 less the hole");
+    assert_eq!(pick_words(&mut h, [15.0, -15.0, 10.0], None), "Area: 1521.460 mm²", "1600 less the hole");
 
     // One degree is not parallel: the lines meet, far above both shafts.
     let camera = |h: &App<'_>, at: Vec3| {
         let s = h.state().state.assembly.session.as_ref().unwrap();
         (s.viewport.camera.eye() - at).normalize()
     };
-    h.key_press(Key::Escape);
-    h.run_steps(3);
     for (x, radius, z) in [(60.0, 3.0, 5.0), (79.0, 4.0, 60.0)] {
         let middle = Vec3::new(x, 0.0, z);
         let to = camera(&h, middle);

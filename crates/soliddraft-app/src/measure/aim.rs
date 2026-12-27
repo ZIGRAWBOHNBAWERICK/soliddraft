@@ -1,20 +1,26 @@
 //! What of a component is under the pointer: a corner or an edge within reach, else the face.
 //!
 //! A pointer that moves asks at every frame, so the triangles and lines of a mesh are kept in
-//! a tree of boxes. A large mesh's is made beside the window.
+//! a tree of boxes. A large mesh's is made beside the window: on a thread, or in the browser,
+//! which has none to spare, a little at every frame.
 
 use super::session::Spot;
 use crate::assembly::AssemblySession;
 use egui::{Pos2, Rect};
 use glam::{DVec3, Vec3};
 use soliddraft_assembly::{DisplayMesh, OccurrenceIndex};
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::mpsc;
 
 /// How close the pointer must be to an edge and to a corner, in points.
 const EDGE_REACH: f32 = 6.0;
 const CORNER_REACH: f32 = 8.0;
 /// A mesh of more triangles and line pieces than this gets its tree beside the window.
 const LARGE: usize = 50_000;
+/// How many things the browser puts in boxes at one frame.
+#[cfg(target_arch = "wasm32")]
+const STEP: usize = 400_000;
 /// How many meshes keep their tree.
 const KEPT: usize = 8;
 
@@ -22,6 +28,9 @@ const KEPT: usize = 8;
 struct Boxes {
     order: Vec<u32>,
     nodes: Vec<Node>,
+    /// The box of each thing, and the nodes still to halve, until all are.
+    bounds: Vec<(Vec3, Vec3)>,
+    open: Vec<u32>,
 }
 
 struct Node {
@@ -37,40 +46,46 @@ struct Node {
 const LEAF: u32 = 4;
 
 impl Boxes {
-    fn new(count: usize, bounds: impl Fn(u32) -> (Vec3, Vec3)) -> Self {
-        let boxes: Vec<_> = (0..count as u32).map(bounds).collect();
-        let mut made = Self { order: (0..count as u32).collect(), nodes: Vec::new() };
+    fn new(bounds: Vec<(Vec3, Vec3)>) -> Self {
+        let count = bounds.len() as u32;
+        let mut made = Self { order: (0..count).collect(), nodes: Vec::new(), bounds, open: Vec::new() };
         if count > 0 {
-            made.build(&boxes, 0, count as u32);
+            made.add(0, count);
         }
         made
     }
 
-    fn build(&mut self, boxes: &[(Vec3, Vec3)], from: u32, to: u32) -> u32 {
-        let held = &mut self.order[from as usize..to as usize];
-        let around = held.iter().map(|i| boxes[*i as usize]);
+    fn add(&mut self, from: u32, to: u32) -> u32 {
+        let around = self.order[from as usize..to as usize].iter().map(|i| self.bounds[*i as usize]);
         let (low, high) = around.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))).expect("a box holds something");
-        let index = self.nodes.len();
-        let mut node = Node { low, high, from, to, halves: [0; 2] };
-        let half = (to - from) / 2;
-        if to - from > LEAF {
-            let size = high - low;
-            let axis = if size.x >= size.y && size.x >= size.z {
-                0
-            } else if size.y >= size.z {
-                1
-            } else {
-                2
-            };
-            let middle = |i: &u32| boxes[*i as usize].0[axis] + boxes[*i as usize].1[axis];
-            held.select_nth_unstable_by(half as usize, |a, b| middle(a).total_cmp(&middle(b)));
-        }
+        let index = self.nodes.len() as u32;
         self.nodes.push(Node { low, high, from, to, halves: [0; 2] });
         if to - from > LEAF {
-            node.halves = [self.build(boxes, from, from + half), self.build(boxes, from + half, to)];
-            self.nodes[index] = node;
+            self.open.push(index);
         }
-        index as u32
+        index
+    }
+
+    /// Halves boxes until about `work` things were looked at. Whether the tree is made.
+    fn grow(&mut self, mut work: usize) -> bool {
+        while let Some(index) = self.open.pop() {
+            let Node { low, high, from, to, .. } = self.nodes[index as usize];
+            let (size, bounds) = (high - low, &self.bounds);
+            let axis = (0..3).fold(0, |most, k| if size[k] > size[most] { k } else { most });
+            let middle = |i: &u32| bounds[*i as usize].0[axis] + bounds[*i as usize].1[axis];
+            let half = (to - from) / 2;
+            self.order[from as usize..to as usize]
+                .select_nth_unstable_by(half as usize, |a, b| middle(a).total_cmp(&middle(b)));
+            self.nodes[index as usize].halves = [self.add(from, from + half), self.add(from + half, to)];
+            work = work.saturating_sub((to - from) as usize);
+            if work == 0 {
+                break;
+            }
+        }
+        if self.open.is_empty() {
+            self.bounds = Vec::new();
+        }
+        self.open.is_empty()
     }
 
     /// Hands `met` everything in the boxes `enter` lets through, until it says it has enough.
@@ -151,15 +166,25 @@ impl Aimer {
         let corners = |t: u32| -> [[f32; 3]; 3] {
             std::array::from_fn(|k| mesh.positions[mesh.indices[t as usize * 3 + k] as usize])
         };
-        let triangles = Boxes::new(mesh.triangle_count(), |t| around(&corners(t)));
+        let triangles = Boxes::new((0..mesh.triangle_count() as u32).map(|t| around(&corners(t))).collect());
         let lines = mesh.edges.iter().enumerate();
         let pieces: Vec<_> =
             lines.flat_map(|(line, points)| (1..points.len() as u32).map(move |i| [line as u32, i - 1])).collect();
-        let lines = Boxes::new(pieces.len(), |i| {
-            let [line, from] = pieces[i as usize];
-            around(&mesh.edges[line as usize][from as usize..from as usize + 2])
-        });
+        let piece = |[line, from]: &[u32; 2]| around(&mesh.edges[*line as usize][*from as usize..*from as usize + 2]);
+        let lines = Boxes::new(pieces.iter().map(piece).collect());
         Self { triangles, pieces, lines }
+    }
+
+    /// The whole tree at once.
+    fn whole(mesh: &DisplayMesh) -> Self {
+        let mut aimer = Self::new(mesh);
+        aimer.grow(usize::MAX);
+        aimer
+    }
+
+    /// Makes a part of the tree. Whether all of it is made.
+    fn grow(&mut self, work: usize) -> bool {
+        self.triangles.grow(work) && self.lines.grow(work)
     }
 
     /// Whether the mesh covers `from` along `dir`, farther off than `cover`.
@@ -182,7 +207,12 @@ pub(super) struct Aimers(Vec<(Arc<DisplayMesh>, Made)>);
 
 enum Made {
     Ready(Arc<Aimer>),
+    /// By a thread.
+    #[cfg(not(target_arch = "wasm32"))]
     Making(mpsc::Receiver<Aimer>),
+    /// A little at every frame.
+    #[cfg(target_arch = "wasm32")]
+    Growing(Box<Aimer>),
 }
 
 impl Aimers {
@@ -193,44 +223,57 @@ impl Aimers {
             if self.0.len() == KEPT {
                 self.0.remove(0);
             }
-            self.0.push((mesh.clone(), make(mesh, ctx, wait)));
+            self.0.push((mesh.clone(), make(mesh, ctx)));
             self.0.len() - 1
         });
         let made = &mut self.0[index].1;
+        #[cfg(not(target_arch = "wasm32"))]
         if let Made::Making(answer) = made {
-            let arrived = if wait {
-                answer.recv().ok()
-            } else {
-                match answer.try_recv() {
-                    Ok(aimer) => Some(aimer),
-                    Err(mpsc::TryRecvError::Empty) => return None,
-                    Err(mpsc::TryRecvError::Disconnected) => None,
-                }
+            let arrived = match answer.try_recv() {
+                Err(mpsc::TryRecvError::Empty) if !wait => return None,
+                Err(mpsc::TryRecvError::Empty) => answer.recv().ok(),
+                arrived => arrived.ok(),
             };
             // A maker that failed leaves the work to this thread.
-            *made = Made::Ready(Arc::new(arrived.unwrap_or_else(|| Aimer::new(mesh))));
+            *made = Made::Ready(Arc::new(arrived.unwrap_or_else(|| Aimer::whole(mesh))));
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Made::Growing(aimer) = made {
+            if !aimer.grow(if wait { usize::MAX } else { STEP }) {
+                ctx.request_repaint();
+                return None;
+            }
+            let aimer = std::mem::replace(&mut **aimer, Aimer::new(&DisplayMesh::default()));
+            *made = Made::Ready(Arc::new(aimer));
         }
         let Made::Ready(aimer) = made else { return None };
         Some(aimer.clone())
     }
 }
 
-fn make(mesh: &Arc<DisplayMesh>, ctx: &egui::Context, wait: bool) -> Made {
+fn make(mesh: &Arc<DisplayMesh>, ctx: &egui::Context) -> Made {
     let pieces: usize = mesh.edges.iter().map(Vec::len).sum();
+    if mesh.triangle_count() + pieces <= LARGE {
+        return Made::Ready(Arc::new(Aimer::whole(mesh)));
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        ctx.request_repaint();
+        Made::Growing(Box::new(Aimer::new(mesh)))
+    }
     #[cfg(not(target_arch = "wasm32"))]
-    if !wait && mesh.triangle_count() + pieces > LARGE {
+    {
         let (send, answer) = mpsc::channel();
-        let (mesh, ctx) = (mesh.clone(), ctx.clone());
+        let (of, ctx) = (mesh.clone(), ctx.clone());
         let work = move || {
-            let _ = send.send(Aimer::new(&mesh));
+            let _ = send.send(Aimer::whole(&of));
             ctx.request_repaint();
         };
-        if std::thread::Builder::new().name("aim".into()).spawn(work).is_ok() {
-            return Made::Making(answer);
+        match std::thread::Builder::new().name("aim".into()).spawn(work) {
+            Ok(_) => Made::Making(answer),
+            Err(_) => Made::Ready(Arc::new(Aimer::whole(mesh))),
         }
     }
-    let _ = (ctx, wait, pieces, LARGE);
-    Made::Ready(Arc::new(Aimer::new(mesh)))
 }
 
 /// What is under the pointer: a corner or an edge within reach, else the face, and where.
@@ -332,7 +375,11 @@ mod tests {
             mesh.positions.extend([[x, y, z], [x + 1.0, y, 0.0], [x, y + 1.0, 0.0]]);
             mesh.indices.extend([base, base + 1, base + 2]);
         }
-        let aimer = Aimer::new(&mesh);
+        let aimer = Aimer::whole(&mesh);
+        // Made a little at a time it is the same tree.
+        let mut slow = Aimer::new(&mesh);
+        let steps = (0..).take_while(|_| !slow.grow(1000)).count();
+        assert!(steps > 10 && slow.triangles.order == aimer.triangles.order, "{steps} steps");
         for k in 0..200 {
             let from = DVec3::new(f64::from(k * 37 % 97) + 0.21, f64::from(k * 53 % 89) + 0.33, -1.0);
             let dir = DVec3::new(f64::from(k % 7) * 0.05, f64::from(k % 5) * -0.05, 1.0).normalize();

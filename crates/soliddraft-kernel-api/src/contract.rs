@@ -1343,8 +1343,9 @@ pub fn parallel_face_distance_respects_trims_and_completion(k: &dyn Kernel) {
     }
 }
 
-/// V2 batch 2 K3: named refusals for every unsupported pair, with the valid request
-/// still answering after each one.
+/// Any two faces or edges have a shortest distance, and an angle where both have a
+/// direction. Only a request that makes no sense is refused, by name, with the valid
+/// request still answering after each one.
 pub fn query_domains_and_work_are_explicit(k: &dyn Kernel) {
     use PairEndpoint::{Edge, EdgeMidpoint, Face};
     use PairQuantity::{DirectionAngle, MinimumDistance, PointDistance};
@@ -1361,17 +1362,25 @@ pub fn query_domains_and_work_are_explicit(k: &dyn Kernel) {
         assert!(error.contains(code), "{code}: {error}");
     };
     let valid = || encloses_root(k.measure_pair(body, Edge(e0), Edge(e1), MinimumDistance).unwrap(), 1000.0);
+    // The bore of radius 6 is 15 from the front face, and the back edge 10 above the floor.
+    for (a, b, q, expected) in [
+        (Edge(e0), Edge(rim), MinimumDistance, 9.0),
+        (Edge(rim), Edge(e0), DirectionAngle, 0.0),
+        (Edge(e0), Face(f0), MinimumDistance, 0.0),
+        (Face(f0), Edge(e1), MinimumDistance, 10.0),
+        (Face(f0), Face(front), DirectionAngle, 90.0),
+        (Face(wall), Face(f0), MinimumDistance, 0.0),
+        (Face(wall), Face(front), MinimumDistance, 9.0),
+        (Face(wall), Edge(e1), MinimumDistance, 9.0),
+        (Face(f0), Face(front), MinimumDistance, 0.0),
+    ] {
+        encloses(k.measure_pair(body, a, b, q).unwrap(), expected);
+        valid();
+    }
     let cases = [
-        ("measure.unsupported-curve", Edge(e0), Edge(rim), MinimumDistance),
-        ("measure.unsupported-curve", Edge(rim), Edge(e0), DirectionAngle),
         ("measure.unsupported-curve", EdgeMidpoint(e0), EdgeMidpoint(rim), PointDistance),
-        ("measure.unsupported-pair", Edge(e0), Face(f0), MinimumDistance),
-        ("measure.unsupported-pair", Face(f0), Edge(e0), MinimumDistance),
-        ("measure.unsupported-pair", Face(f0), Face(front), DirectionAngle),
         ("measure.unsupported-pair", Edge(e0), Edge(e1), PointDistance),
         ("measure.unsupported-pair", EdgeMidpoint(e0), EdgeMidpoint(e1), MinimumDistance),
-        ("measure.nonplanar-face", Face(wall), Face(f0), MinimumDistance),
-        ("measure.nonparallel-faces", Face(f0), Face(front), MinimumDistance),
     ];
     for (code, a, b, q) in cases {
         refused(code, body, a, b, q);
@@ -1396,7 +1405,7 @@ pub fn query_domains_and_work_are_explicit(k: &dyn Kernel) {
     let w = k.topology(wedge).unwrap();
     let x = line_between(&w, v(0.0, 0.0, 0.0), v(10.0, 0.0, 0.0));
     let diagonal = line_between(&w, v(0.0, 0.0, 0.0), v(10.0, 10.0, 0.0));
-    refused("measure.angle-domain", wedge, Edge(diagonal), Edge(x), DirectionAngle);
+    exactly(k.measure_pair(wedge, Edge(diagonal), Edge(x), DirectionAngle).unwrap(), 45.0);
     exactly(k.measure_pair(wedge, Edge(diagonal), Edge(x), MinimumDistance).unwrap(), 0.0);
 
     // Handles from another body, or unknown ones, keep their typed errors.

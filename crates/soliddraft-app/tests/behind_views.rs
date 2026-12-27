@@ -43,7 +43,7 @@ fn settle(app: &mut ribbon::App) {
         let state = &app.state().state;
         !state.doc.proof_pending()
             && state.assembly.drawing_job.is_none()
-            && state.assembly.session.as_ref().is_none_or(|s| !s.doc.is_loading())
+            && state.assembly.session.as_ref().is_none_or(|s| !s.doc.is_loading() && !s.doc.check_pending())
     });
     app.run_steps(4);
 }
@@ -307,12 +307,13 @@ fn a_part_open_in_two_tabs_is_one_part() {
     act(&mut app, AssemblyAction::Show);
     assert_eq!(height(&app), 25.0);
 
-    push(&mut app, AppAction::CheckPart);
     act(&mut app, AssemblyAction::ShowPart);
+    push(&mut app, AppAction::Precision);
+    ribbon::until(&mut app, "the measurement", |app| app.query_by_label("This part is exact.").is_some());
     push(&mut app, AppAction::BringPartForward(block));
     let older = "block was changed in another tab. This tab shows it as it was.";
     assert_eq!(text(&app, Shown::Part), older);
-    assert_eq!(text(&app, Shown::PartCheck), "This report is of block. The part in front is block.");
+    assert_eq!(text(&app, Shown::Precision), "This report is of block. The part in front is block.");
     case.frame(&mut app, "older-tab");
     app.state_mut().state.assembly.session.as_mut().unwrap().assume_quick();
     act(&mut app, AssemblyAction::Show);
@@ -320,7 +321,7 @@ fn a_part_open_in_two_tabs_is_one_part() {
     let show = said(&app, Shown::Part).unwrap().buttons[0].1.clone();
     push(&mut app, show);
     assert_eq!(said(&app, Shown::Part), None);
-    assert_eq!(said(&app, Shown::PartCheck), None);
+    assert_eq!(said(&app, Shown::Precision), None);
 }
 
 /// A part inside a sub-assembly: the banner, the status line, Update and the files all say the

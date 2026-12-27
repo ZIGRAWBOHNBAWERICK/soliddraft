@@ -2,7 +2,9 @@
 
 use crate::state::AppState;
 use serde_json::{Value, json};
-use soliddraft_assembly::{CheckRefusal, CheckRequest, CheckScope, HoleAlignmentRequest, OccurrencePath};
+use soliddraft_assembly::{
+    AssemblyCheck, AssemblyChecked, CheckRefusal, CheckRequest, CheckScope, HoleAlignmentRequest, OccurrencePath,
+};
 use soliddraft_model::ValueTable;
 
 /// A refusal as a tool's error: typed JSON.
@@ -43,7 +45,32 @@ fn request(input: &Value, clearance: Option<f64>) -> Result<CheckRequest, String
     Ok(request)
 }
 
-/// Runs the check tools. `None` hands the call on.
+/// The check a tool call asks for, by a check's own tool or by the assistant's tool that holds it.
+/// `None` when it asks for none.
+pub(crate) fn wanted(name: &str, input: &Value) -> Option<Result<AssemblyCheck, String>> {
+    let (name, input) = crate::part_ops::tools::unfolded(name, input).ok()?;
+    let text = |field: &str| input[field].as_str().ok_or_else(|| format!("{field} is required")).and_then(length);
+    let pairs = |clearance| request(&input, clearance).map(AssemblyCheck::Interference);
+    Some(match name.as_str() {
+        "assembly_check_interference" => pairs(None),
+        "assembly_check_clearance" => text("clearance").and_then(|clearance| pairs(Some(clearance))),
+        "assembly_check_hole_alignment" => text("max_deviation").and_then(|max_deviation_mm| {
+            let CheckRequest { scope, include_hidden, .. } = request(&input, None)?;
+            Ok(AssemblyCheck::Holes(HoleAlignmentRequest { scope, include_hidden, max_deviation_mm }))
+        }),
+        _ => return None,
+    })
+}
+
+/// What a check came to, as a tool answers it.
+pub(crate) fn answered(found: &AssemblyChecked) -> Result<Value, String> {
+    Ok(json!({ "report": match found {
+        AssemblyChecked::Interference(found) => json!(found.as_ref().map_err(|r| refused(r.clone()))?),
+        AssemblyChecked::Holes(found) => json!(found.as_ref().map_err(|r| refused(r.clone()))?),
+    } }))
+}
+
+/// Runs the check tools here and now. `None` hands the call on.
 pub(crate) fn run(state: &mut AppState, name: &str, input: &Value) -> Option<Result<Value, String>> {
     if super::motion::asks(name, input) {
         return Some((|| {
@@ -51,34 +78,9 @@ pub(crate) fn run(state: &mut AppState, name: &str, input: &Value) -> Option<Res
             Ok(super::motion::said(&s.doc.motion_clashes().map_err(refused)?))
         })());
     }
-    if name == "assembly_check_hole_alignment" {
-        return Some((|| {
-            let scope = request(input, None)?;
-            let max_deviation_mm = length(input["max_deviation"].as_str().ok_or("max_deviation is required")?)?;
-            let request =
-                HoleAlignmentRequest { scope: scope.scope, include_hidden: scope.include_hidden, max_deviation_mm };
-            let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
-            let report = s.doc.check_hole_alignment(&request).map_err(refused)?;
-            Ok(json!({ "report": report }))
-        })());
-    }
-    let clearance = match name {
-        "assembly_check_interference" => None,
-        "assembly_check_clearance" => {
-            let text = input["clearance"].as_str().ok_or_else(|| "clearance is required".to_owned());
-            match text.and_then(length) {
-                Ok(c) => Some(c),
-                Err(e) => return Some(Err(e)),
-            }
-        }
-        _ => return None,
-    };
-    Some(call(state, input, clearance))
-}
-
-fn call(state: &mut AppState, input: &Value, clearance: Option<f64>) -> Result<Value, String> {
-    let request = request(input, clearance)?;
-    let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
-    let report = s.doc.check_interference(&request).map_err(refused)?;
-    Ok(json!({ "report": report }))
+    let check = wanted(name, input)?;
+    Some(check.and_then(|check| {
+        let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
+        answered(&s.doc.check(&check))
+    }))
 }

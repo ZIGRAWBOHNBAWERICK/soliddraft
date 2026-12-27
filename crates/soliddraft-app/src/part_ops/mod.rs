@@ -209,7 +209,7 @@ pub(crate) fn refusal_words(e: soliddraft_assembly::EditError) -> String {
     crate::geometry_message::for_user(&e.to_string())
 }
 
-/// Files a page without folders keeps to download.
+/// Files kept while there is no folder for them.
 #[derive(Default)]
 struct PageFiles(Vec<(PathBuf, Vec<u8>)>);
 
@@ -232,8 +232,9 @@ pub(crate) fn mirror(
 ) -> Result<Mirrored, String> {
     crate::assembly::refresh(state);
     let mut page = PageFiles::default();
+    let held = crate::assembly::members::no_folder(state);
     let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
-    let done = if cfg!(target_arch = "wasm32") {
+    let done = if held {
         s.doc.mirror(plane, items, inner, &mut page)
     } else {
         s.doc.mirror(plane, items, inner, &mut soliddraft_assembly::DiskFiles)

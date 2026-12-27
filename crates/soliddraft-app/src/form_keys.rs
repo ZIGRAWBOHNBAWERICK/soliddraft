@@ -82,7 +82,9 @@ pub(crate) fn value(response: &Response) {
 
 /// Notes a text box whose Enter is its own, such as a search box or one that takes new lines.
 pub(crate) fn own_enter(response: &Response) {
-    keys(&response.ctx, |k| k.now.own_enter.insert(response.id));
+    keys(&response.ctx, |k| {
+        k.now.own_enter.insert(response.id);
+    });
 }
 
 /// Tab and Shift+Tab on a value box of a form go to the next and the last value box. Past
@@ -98,11 +100,10 @@ fn tab(ctx: &Context) {
     let next = keys(ctx, |k| {
         let at = k.last.values.iter().position(|id| *id == focused)?;
         k.last.form_of.get(&focused)?;
-        let mut values = k.last.values.iter();
         let ours = |id: &&Id| k.last.form_of.contains_key(*id);
         match back {
             true => k.last.values[..at].iter().rev().find(ours).copied(),
-            false => values.by_ref().skip(at + 1).find(ours).copied(),
+            false => k.last.values[at + 1..].iter().find(ours).copied(),
         }
     });
     if let Some(next) = next {

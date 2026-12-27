@@ -106,7 +106,7 @@ impl Document {
             |id: EdgeId| curves.entry(id).or_insert_with(|| self.kernel().edge_curve(body, id).ok()).clone();
         // The setbacks of the picked edges, by edge and face.
         let mut setbacks: HashMap<(EdgeId, FaceId), Setback> = HashMap::new();
-        for e in edges.iter().filter_map(|id| infos.get(id)) {
+        for e in edges.iter().filter_map(|id| infos.get(id).copied()) {
             let Some(line) = curve(e.id) else { continue };
             for face in e.faces.iter().filter_map(|&f| topology.face(f)).filter(|f| f.surface == SurfaceKind::Plane) {
                 if let Some(setback) = self.setback(topology, body, (e, &line), face, b, chamfer) {
@@ -115,7 +115,7 @@ impl Document {
             }
         }
         let mut first: Option<Reached> = None;
-        for e in edges.iter().filter_map(|id| infos.get(id)) {
+        for e in edges.iter().filter_map(|id| infos.get(id).copied()) {
             let Some(line) = curve(e.id) else { continue };
             for face in e.faces.iter().filter_map(|&f| topology.face(f)) {
                 let Some(&own) = setbacks.get(&(e.id, face.id)) else { continue };

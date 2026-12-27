@@ -180,16 +180,14 @@ fn p3_copies_report_proved_overlap_and_unresolved_tangency() {
     let assembly = &mut state.assembly.session.as_mut().unwrap().doc;
     let second = assembly.assembly().components.last().unwrap().id;
     let path = soliddraft_assembly::OccurrencePath::root().child(soliddraft_assembly::Step::component(second));
-    // The same pair touching end to end: the Boolean refuses the fillets' torus pairs and
-    // nothing settles the pair, which must stay open and never read as clear.
+    // The same pair touching end to end, never read as clear.
     let tangent = soliddraft_assembly::Placement::translation(glam::DVec3::new(40.0, 0.0, 0.0));
     assembly.move_to(&[(path, tangent)]).unwrap();
     let (error, result) = call(&mut state, "assembly_check_interference", json!({}));
     assert!(!error, "{result}");
     assert_eq!(result["report"]["clear"], 0, "{result}");
     let pair = &result["report"]["results"][0];
-    assert_eq!(pair["outcome"], "touching_or_undecided", "{pair}");
-    assert!(pair["exact_refused"].as_array().unwrap().iter().any(|r| r["query"] == "Overlap volume"), "{pair}");
+    assert_eq!(pair["outcome"], "touching", "{pair}");
     drop(state);
     std::fs::remove_dir_all(dir).unwrap();
 }

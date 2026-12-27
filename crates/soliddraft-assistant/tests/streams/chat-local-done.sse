@@ -1,0 +1,2 @@
+data: {"id":"chatcmpl-1","object":"chat.completion.chunk","model":"kimi-k3","choices":[{"index":0,"delta":{"role":"assistant","content":"Done: 2."},"finish_reason":"stop"}]}
+

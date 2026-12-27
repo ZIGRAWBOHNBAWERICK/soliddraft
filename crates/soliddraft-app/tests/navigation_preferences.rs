@@ -138,7 +138,8 @@ fn every_category_in_the_list_has_a_page() {
             "interface.shortcuts",
             "appearance_graphics.appearance",
             "appearance_graphics.graphics",
-            "general_documents.autosave"
+            "general_documents.autosave",
+            "assistant.ai"
         ]
     );
     for category in preferences::categories() {

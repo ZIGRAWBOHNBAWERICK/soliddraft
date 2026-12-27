@@ -38,12 +38,18 @@ pub struct Generator {
 }
 
 /// Every generator, in the order the form lists them.
-pub static GENERATORS: [Generator; 4] = [
+pub static GENERATORS: [Generator; 9] = [
     Generator {
         id: "bolt",
         title: "Hexagon head screw",
         standard: "ISO 4017",
         source: include_str!("../../generators/bolt.ts"),
+    },
+    Generator {
+        id: "nut",
+        title: "Hexagon nut",
+        standard: "ISO 4032",
+        source: include_str!("../../generators/nut.ts"),
     },
     Generator {
         id: "washer",
@@ -52,16 +58,40 @@ pub static GENERATORS: [Generator; 4] = [
         source: include_str!("../../generators/washer.ts"),
     },
     Generator {
+        id: "bearing",
+        title: "Ball bearing",
+        standard: "ISO 15, 62 series",
+        source: include_str!("../../generators/bearing.ts"),
+    },
+    Generator {
+        id: "gear",
+        title: "Spur gear",
+        standard: "ISO 53 profile A",
+        source: include_str!("../../generators/gear.ts"),
+    },
+    Generator {
         id: "spline_shaft",
         title: "Splined shaft",
-        standard: "ISO 14, light series",
+        standard: "ISO 14",
         source: include_str!("../../generators/spline-shaft.ts"),
     },
     Generator {
         id: "spline_hub",
         title: "Splined hub",
-        standard: "ISO 14, light series",
+        standard: "ISO 14",
         source: include_str!("../../generators/spline-hub.ts"),
+    },
+    Generator {
+        id: "pulley",
+        title: "XL belt pulley",
+        standard: "ISO 19347",
+        source: include_str!("../../generators/pulley.ts"),
+    },
+    Generator {
+        id: "belt",
+        title: "XL timing belt",
+        standard: "ISO 19347",
+        source: include_str!("../../generators/belt.ts"),
     },
 ];
 
@@ -134,7 +164,7 @@ pub fn place(state: &mut AppState) {
             state.generators.panel.close();
             return Ok(());
         }
-        job::start(state, Task::Run { source, fresh: true }, Whose::Place(Box::new(placing)))
+        job::start(state, Task::Place { source }, Whose::Place(Box::new(placing)))
     });
     state.generators.panel.failed = started.err();
 }

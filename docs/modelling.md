@@ -87,10 +87,10 @@ An extrusion or cut has these choices besides its end and depth:
   as the wall of a spline extrusion or the side of a loft. The face may lie on another
   body, so a new body with Merge result off can grow up to a face of the part. A profile
   that reaches past the face is refused with the reason, as are a ring (torus) face and the
-  tip of a cone. With a profile of straight lines the new solid can join the part, or cut
-  it, along the wall of a spline extrusion. With a round profile, or along another spline
-  face, joining and cutting are refused with the reason; with Merge result off the new
-  solid is a body of its own.
+  tip of a cone. With a profile of straight lines the new solid can join the
+  part, or cut it, along the wall of a spline extrusion. With a round profile, or along
+  another spline face, joining and cutting are refused with the reason; with Merge result
+  off the new solid is a body of its own.
 - Flip direction turns the first direction round. An offset start turns with it.
 - Merge result joins an extrusion or revolve to the body it grows from. Off makes it the
   first feature of a new body. Turning it on again moves it back into the body of the
@@ -821,10 +821,30 @@ hash, not the geometry hash.
 ## Standard parts
 
 **Standard part** (Solid, Create, and Component in an assembly) makes a part from its
-sizes: a hexagon head screw (ISO 4017), a plain washer (ISO 7089), and a splined shaft and
-its hub (ISO 14, light series). A size that its standard lists is a list, any other is a number. In a
-part the new part opens in a tab. In an assembly it is saved beside the assembly and placed in
-it; the browser downloads it.
+sizes:
+
+| Part | Standard | Sizes |
+| --- | --- | --- |
+| Hexagon head screw | ISO 4017 | M3 to M24, any length from 4 to 200 |
+| Hexagon nut | ISO 4032 | M3 to M24 |
+| Plain washer | ISO 7089 | M3 to M24 |
+| Ball bearing | ISO 15, 62 series | bore 10 to 50 |
+| Spur gear | ISO 53 profile A, ISO 21771 | module 1 to 5, 17 to 100 teeth, any width and bore |
+| Splined shaft and hub | ISO 14, light and medium | bore 23 to 62 |
+| XL belt pulley | ISO 19347 | 10 to 72 teeth |
+| XL timing belt | ISO 19347 | 30 to 130 teeth, round two pulleys |
+
+A size that its standard lists is a list, any other is a number. In a part the new part opens
+in a tab. In an assembly it is saved beside the assembly and placed in it; the browser
+downloads it.
+
+A screw's thread and a nut's are marks, as a tapped hole has: the shank and the hole stay
+plain. A bearing's inside is the generator's own, since ISO 15 sets only the outer sizes:
+balls, two grooved rings and no cage. A gear's teeth are each 0.05 thinner than the basic rack
+allows, and a belt is drawn with 0.05 of play, so that a
+pair turns without touching. Two gears of one module stand at half the module times the sum
+of their teeth; a belt's name states how far apart its pulleys stand, and a gear's and a pulley's
+name states the bore.
 
 What comes of it is an ordinary part that keeps its script ([code mode](code-mode.md)). Its
 sizes are its named values: change one in the values table and the part rebuilds. Its name

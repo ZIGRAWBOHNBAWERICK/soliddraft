@@ -10,6 +10,10 @@ fn run(home: &Path, args: &[&str], vars: &[(&str, &str)]) -> String {
             command.env_remove(format!("{brand}_{suffix}"));
         }
     }
+    // Only the keys below, whatever the machine has.
+    for kind in soliddraft_assistant::ProviderKind::ALL {
+        command.env_remove(kind.key_var());
+    }
     command
         .args(args)
         .env("HOME", home)
@@ -38,7 +42,7 @@ fn old_settings_and_environment_work_until_current_values_exist() {
     assert!(run(&home, &["key", "status"], &[]).contains("OpenRouter with old-saved-model"));
     assert!(
         run(&home, &["key", "status"], &[("DRAFTWELL_PROVIDER", "anthropic"), ("DRAFTWELL_MODEL", "old-env-model")])
-            .contains("Anthropic with old-env-model")
+            .contains("Claude with old-env-model")
     );
     let both = [
         ("DRAFTWELL_PROVIDER", "anthropic"),

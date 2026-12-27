@@ -309,17 +309,23 @@ fn suppressing_the_first_body_removes_it_when_the_last_body_is_unchanged() {
 }
 
 #[test]
-fn export_refuses_to_silently_drop_a_body() {
-    let doc = pair();
-    assert_eq!(
-        doc.model().export(soliddraft_exchange::Format::Step).unwrap_err(),
-        "Only one body can be exported at a time and this part has several, so \
-         combine them first or export IGES."
-    );
+fn export_writes_every_body_in_step_and_never_drops_one() {
+    let mut doc = pair();
+    // Two bodies may share a name; the products they leave as never share an id.
+    doc.set_body_name(0, "Ring");
+    doc.set_body_name(1, "Ring");
+    let written = doc.model().export(soliddraft_exchange::Format::Step).unwrap();
+    let step = String::from_utf8(written.bytes).unwrap();
+    assert_eq!(step.matches("MANIFOLD_SOLID_BREP").count(), 2);
+    for product in ["'Several bodies Ring','Ring'", "'Several bodies Ring 2','Ring'"] {
+        assert!(step.contains(product), "{product}: {step}");
+    }
+    let soliddraft_exchange::Report::Step(report) = written.report else { panic!("not a STEP report") };
+    assert_eq!((report.solids, report.faces), (2, 12));
     assert_eq!(
         doc.model().export_at(soliddraft_exchange::Format::Stl, Some(0.01)).unwrap_err(),
         "Only one body can be exported at a time and this part has several, so \
-         combine them first or export IGES."
+         combine them first or export STEP or IGES."
     );
 }
 

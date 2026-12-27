@@ -51,20 +51,24 @@ const HALVINGS: u32 = 48;
 const BOXES: usize = 1_500;
 const THOROUGH: usize = 20_000;
 /// Two parts may be apart for this long, in seconds, without its being seen.
-const BLINK: f64 = 1e-3;
+pub(super) const BLINK: f64 = 1e-3;
 
-/// A part that takes part, with its certified mesh in its own frame.
+/// A body that takes part, with its certified mesh in its part's frame. The search is told of closed
+/// solids, a point of which is always behind one of its own faces, and bodies of one part that touch
+/// or share space are not one: so a part of several bodies is one of these for each.
 pub(super) struct Part {
     pub path: OccurrencePath,
     pub label: String,
     /// The rigid sub-assembly it is in, or itself: parts with one mover never meet.
     pub mover: OccurrencePath,
     pub mesh: Arc<LocalMesh>,
+    /// Which of the mesh's bodies it is.
+    pub body: usize,
 }
 
 impl Part {
     pub fn solid(&self) -> &Solid {
-        self.mesh.solid()
+        &self.mesh.solids()[self.body]
     }
 
     /// The label and the display reference of the face triangle `t` is on.

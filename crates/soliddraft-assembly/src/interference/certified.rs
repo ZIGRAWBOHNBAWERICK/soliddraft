@@ -699,8 +699,10 @@ pub(crate) fn segments(p1: DVec3, q1: DVec3, p2: DVec3, q2: DVec3, tol: f64) -> 
 /// How a containment ray meets a triangle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Crossing {
-    /// Through the inside, from strictly one side to strictly the other.
-    Clean,
+    /// Through the inside from in front of it: into what it bounds.
+    In,
+    /// Through the inside from behind it: out of what it bounds.
+    Out,
     /// Not at all.
     Miss,
     /// Through an edge or a corner, along the plane, or from a start on the triangle:
@@ -733,7 +735,11 @@ fn crossing_in<N: Num>(p: &V<N>, q: &V<N>, t: &[V<N>; 3]) -> Option<Crossing> {
         return None;
     }
     // The line meets the plane once, inside the triangle or on its edge.
-    if has(Equal) || sp == Equal || sq == Equal { Some(Crossing::Grazes) } else { Some(Crossing::Clean) }
+    Some(match sp {
+        _ if has(Equal) || sp == Equal || sq == Equal => Crossing::Grazes,
+        Greater => Crossing::In,
+        _ => Crossing::Out,
+    })
 }
 
 /// How segment `pq` meets triangle `t`, decided exactly.
@@ -964,17 +970,18 @@ mod tests {
     fn crossings_are_decided_exactly() {
         let t = [d(0.0, 0.0, 0.0), d(1.0, 0.0, 0.0), d(0.0, 1.0, 0.0)];
         let up = |x: f64, y: f64| crossing(d(x, y, -1.0), d(x, y, 1.0), &t);
-        assert_eq!(up(0.25, 0.25), Crossing::Clean);
+        assert_eq!(up(0.25, 0.25), Crossing::Out);
+        assert_eq!(crossing(d(0.25, 0.25, 1.0), d(0.25, 0.25, -1.0), &t), Crossing::In);
         assert_eq!(up(2.0, 0.25), Crossing::Miss);
         assert_eq!(up(0.5, 0.0), Crossing::Grazes, "through an edge");
         assert_eq!(up(0.5, 0.5), Crossing::Grazes, "through the hypotenuse");
         assert_eq!(up(0.5, 0.5 + f64::EPSILON), Crossing::Miss, "a hair outside");
-        assert_eq!(up(0.5, 0.5 - f64::EPSILON / 2.0), Crossing::Clean, "a hair inside");
+        assert_eq!(up(0.5, 0.5 - f64::EPSILON / 2.0), Crossing::Out, "a hair inside");
         assert_eq!(crossing(d(0.25, 0.25, 0.0), d(0.25, 0.25, 1.0), &t), Crossing::Grazes, "from the triangle");
         assert_eq!(crossing(d(5.0, 5.0, 0.0), d(5.0, 5.0, 1.0), &t), Crossing::Miss, "from its plane, outside");
         // A sliver far thinner than any relative tolerance is still crossed.
         let sliver = [d(0.0, 0.0, 0.0), d(1e4, 0.0, 0.0), d(1e4, 1e-9, 0.0)];
-        assert_eq!(crossing(d(5e3, 2.5e-10, -1.0), d(5e3, 2.5e-10, 1.0), &sliver), Crossing::Clean);
+        assert_eq!(crossing(d(5e3, 2.5e-10, -1.0), d(5e3, 2.5e-10, 1.0), &sliver), Crossing::Out);
     }
 
     #[test]

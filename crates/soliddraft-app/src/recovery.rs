@@ -64,7 +64,7 @@ enum Job {
         id: DocumentId,
         edits: u64,
         path: Option<PathBuf>,
-        kernel: String,
+        meta: soliddraft_drawing::file::FileMeta,
     },
     Remove(DocumentId, DocKind),
     #[cfg(not(target_arch = "wasm32"))]
@@ -106,12 +106,8 @@ fn perform(job: Job, shelf: &impl Shelf) -> Option<Report> {
             })
             .err()
             .map(|e| format!("Autosave could not copy {name}: {e}")),
-        Job::Drawing { drawing, id, path, kernel, .. } => {
+        Job::Drawing { drawing, id, path, meta, .. } => {
             let name = &drawing.meta.title;
-            let meta = soliddraft_drawing::file::FileMeta {
-                id,
-                ..soliddraft_drawing::file::FileMeta::new(&kernel, drawing.meta.units)
-            };
             let copy = || {
                 let revision = drawing.semantic_hash().map_err(|e| e.to_string())?;
                 let record = Record::new(id, DocKind::Drawing, name, path.as_deref(), revision);
@@ -237,7 +233,7 @@ impl Recovery {
                 id: d.id,
                 edits: d.edits,
                 path: d.path.clone(),
-                kernel: kernel.to_owned(),
+                meta: d.meta(kernel),
             });
         }
         for job in jobs {

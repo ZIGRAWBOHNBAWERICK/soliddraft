@@ -1,0 +1,15 @@
+event: response.created
+data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_2","status":"in_progress"}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":0,"output_index":0,"item":{"id":"msg_2","type":"message","role":"assistant","content":[]}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":0,"item_id":"msg_2","output_index":0,"content_index":0,"delta":"Done: 2."}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":0,"output_index":0,"item":{"id":"msg_2","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Done: 2.","annotations":[]}]}}
+
+event: response.completed
+data: {"type":"response.completed","sequence_number":0,"response":{"id":"resp_2","status":"completed","model":"gpt-6.3-astra","incomplete_details":null,"usage":{"input_tokens":40,"output_tokens":4}}}
+

@@ -127,15 +127,15 @@ fn turn(q: Vec3, w: f64, v: Vec3) -> Vec3 {
     v + t * w + q.cross(t)
 }
 
-/// One part of an assembly as a drawing sees it.
+/// One part of an assembly as a drawing sees it. A part of several bodies is one of these for each
+/// body, all with that part's component, place and namer.
 #[derive(Clone)]
 pub struct PlacedPart<'k> {
     /// The part's read-only drawing geometry, in its own frame.
     pub geometry: Arc<dyn DrawingGeometry + 'k>,
     /// Where the assembly places it.
     pub placement: Rigid,
-    /// The component's occurrence path, unique in the assembly, such as `c2` or
-    /// `c4/c1`. Names of the part's entities start with it.
+    /// The component's occurrence path, such as `c2` or `c4/c1`: another part's is another. Names of the part's entities start with it.
     pub component: String,
     /// The name the interface shows, such as "Bracket<1>". Refusals name the part with it.
     pub label: String,
@@ -358,6 +358,11 @@ impl<'k> PlacedBodies<'k> {
     /// The part an edge of this assembly geometry is on, and its id in that part.
     pub fn edge_of(&self, edge: EdgeId) -> Option<(usize, EdgeId)> {
         self.edges.get((edge.raw() as usize).checked_sub(1)?).copied()
+    }
+
+    /// Which of `parts` are the bodies of `component`.
+    fn bodies_of(&self, component: &str) -> Vec<usize> {
+        (0..self.parts.len()).filter(|&i| self.parts[i].component == component).collect()
     }
 
     fn source(&self, i: usize, source: CurveSource) -> CurveSource {
@@ -813,17 +818,19 @@ impl Namer for PlacedBodies<'_> {
     }
 
     fn flat_pattern(&self, component: &str) -> Option<Result<(FlatPattern, FlatNames), String>> {
-        let Some(i) = self.parts.iter().position(|p| p.component == component) else {
+        let bodies = self.bodies_of(component);
+        let Some(&i) = bodies.first() else {
             return Some(Err("The sheet metal part is no longer in the assembly.".to_owned()));
         };
         let found = self.parts[i].namer.as_deref()?.flat_pattern("")?;
         // The pattern is the part's own, in its plane; only its names are the assembly's.
         Some(found.map(|(pattern, names)| {
             let edges = |lines: Vec<Vec<EdgeId>>| -> Vec<Vec<EdgeId>> {
-                let placed = |own: &EdgeId| self.edge_ids[i].get(own).copied();
+                let placed = |own: &EdgeId| bodies.iter().find_map(|&i| self.edge_ids[i].get(own).copied());
                 lines.into_iter().map(|line| line.iter().filter_map(placed).collect()).collect()
             };
-            let faces = |bend: Vec<FaceId>| bend.iter().filter_map(|f| self.face_ids[i].get(f).copied()).collect();
+            let placed = |own: &FaceId| bodies.iter().find_map(|&i| self.face_ids[i].get(own).copied());
+            let faces = |bend: Vec<FaceId>| bend.iter().filter_map(placed).collect();
             let names = FlatNames {
                 outline: edges(names.outline),
                 holes: names.holes.into_iter().map(edges).collect(),
@@ -835,11 +842,16 @@ impl Namer for PlacedBodies<'_> {
 
     fn resolve(&self, r: &EntityRef) -> Option<Resolution> {
         let (component, feature) = r.feature.rsplit_once('/')?;
-        let i = self.parts.iter().position(|p| p.component == component)?;
+        let bodies = self.bodies_of(component);
         let own = EntityRef { feature: feature.to_owned(), ..r.clone() };
-        Some(match self.parts[i].namer.as_deref()?.resolve(&own)? {
-            Resolution::Found(Entity::Edge(e)) => Resolution::Found(Entity::Edge(*self.edge_ids[i].get(&e)?)),
-            Resolution::Found(Entity::Face(f)) => Resolution::Found(Entity::Face(*self.face_ids[i].get(&f)?)),
+        // The part's names reach all its bodies; the entity is on one of them.
+        Some(match self.parts[*bodies.first()?].namer.as_deref()?.resolve(&own)? {
+            Resolution::Found(Entity::Edge(e)) => {
+                Resolution::Found(Entity::Edge(*bodies.iter().find_map(|&i| self.edge_ids[i].get(&e))?))
+            }
+            Resolution::Found(Entity::Face(f)) => {
+                Resolution::Found(Entity::Face(*bodies.iter().find_map(|&i| self.face_ids[i].get(&f))?))
+            }
             lost => lost,
         })
     }

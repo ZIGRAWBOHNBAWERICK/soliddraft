@@ -51,9 +51,7 @@ impl<'a> PartContext<'a> {
     /// The part as `soliddraft-drawing` takes it for Catallax line work.
     pub fn part(&self) -> Part<'_> {
         let mut properties = self.doc.model().resolved_properties();
-        if self.doc.named_by_script() {
-            properties.entry(soliddraft_drawing::PART_NAME.to_owned()).or_insert_with(|| super::part_title(&self.name));
-        }
+        properties.entry(soliddraft_drawing::PART_NAME.to_owned()).or_insert_with(|| self.name.clone());
         Part {
             geometry: Box::new(KernelBody::new(self.kernel.as_ref(), self.body)),
             digest: self.digest.clone(),

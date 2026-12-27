@@ -34,6 +34,7 @@ ROADMAP = ROOT / "ROADMAP.md"
 CRATES = [
     "soliddraft-app",
     "soliddraft-assembly",
+    "soliddraft-assistant",
     "soliddraft-drawing",
     "soliddraft-exchange",
     "soliddraft-form",

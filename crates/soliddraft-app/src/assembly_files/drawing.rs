@@ -44,10 +44,10 @@ struct Gathered {
     view: BomView,
 }
 
-/// One shown part occurrence with its exact body.
+/// One shown part occurrence with its exact bodies.
 struct ExactPart {
     kernel: Arc<dyn Kernel>,
-    body: BodyId,
+    bodies: Vec<BodyId>,
     shown: ShownPart,
 }
 
@@ -55,8 +55,8 @@ struct ExactPart {
 /// them: a note on the assembly's drawing stays on its edge while the part changes.
 struct PartNames {
     document: Arc<Mutex<PartDocument>>,
-    body: BodyId,
-    topology: Topology,
+    /// Of each of its bodies.
+    topologies: Vec<Topology>,
 }
 
 impl PartNames {
@@ -67,7 +67,7 @@ impl PartNames {
 
 impl Namer for PartNames {
     fn edge_ref(&self, id: EdgeId) -> Option<EntityRef> {
-        let edge = self.topology.edges.iter().find(|e| e.id == id)?;
+        let edge = self.topologies.iter().flat_map(|t| &t.edges).find(|e| e.id == id)?;
         let document = self.document();
         let name = document.edge_ref(id).ok()?;
         let feature = name.faces[0].feature;
@@ -79,7 +79,7 @@ impl Namer for PartNames {
     }
 
     fn face_ref(&self, id: FaceId) -> Option<EntityRef> {
-        let face = self.topology.faces.iter().find(|f| f.id == id)?;
+        let face = self.topologies.iter().flat_map(|t| &t.faces).find(|f| f.id == id)?;
         let document = self.document();
         let name = document.face_ref(id).ok()?;
         let role = format!("{} · {}", document.feature(name.feature)?.name, name.generator);
@@ -96,8 +96,8 @@ impl Namer for PartNames {
     fn resolve(&self, r: &EntityRef) -> Option<Resolution> {
         let document = self.document();
         let found = match r.model.as_ref()? {
-            ModelEntity::Edge(e) => document.resolve_edge(e, self.body).map(Entity::Edge),
-            ModelEntity::Face(f) => document.resolve_face(f, self.body).map(Entity::Face),
+            ModelEntity::Edge(e) => document.find_edge(e).map(|(_, edge)| Entity::Edge(edge)),
+            ModelEntity::Face(f) => document.find_face(f).map(|(_, face)| Entity::Face(face)),
         };
         Some(found.map_or_else(|repair| Resolution::Lost(repair.message), Resolution::Found))
     }
@@ -124,28 +124,31 @@ impl ExactParts {
             .iter()
             .filter_map(|(definition, document)| {
                 let part = self.parts.iter().find(|p| p.shown.definition == *definition)?;
-                let topology = part.kernel.topology(part.body).ok()?;
-                let names = PartNames { document: document.clone(), body: part.body, topology };
+                let topologies =
+                    part.bodies.iter().map(|body| part.kernel.topology(*body).ok()).collect::<Option<_>>()?;
+                let names = PartNames { document: document.clone(), topologies };
                 Some((*definition, Arc::new(names)))
             })
             .collect();
+        // Every body of a part is drawn as that part: at its path and place, under its item.
+        let bodies: Vec<(&ExactPart, BodyId)> =
+            self.parts.iter().flat_map(|part| part.bodies.iter().map(move |body| (part, *body))).collect();
         AssemblyModel {
             reference: Some(self.reference.clone()),
-            parts: self
-                .parts
+            parts: bodies
                 .iter()
-                .map(|p| {
+                .map(|(p, body)| {
                     let s = &p.shown;
                     let (path, label) = (s.path.clone(), s.label.clone());
-                    let part = PlacedPart::from_kernel(p.kernel.as_ref(), p.body, s.placement, path, label);
+                    let part = PlacedPart::from_kernel(p.kernel.as_ref(), *body, s.placement, path, label);
                     match names.get(&s.definition) {
                         Some(names) => part.named_by(names.clone()),
                         None => part,
                     }
                 })
                 .collect(),
-            items: self.parts.iter().map(|p| p.shown.item).collect(),
-            exploded: if self.exploded { self.parts.iter().map(|p| p.shown.exploded).collect() } else { Vec::new() },
+            items: bodies.iter().map(|(p, _)| p.shown.item).collect(),
+            exploded: if self.exploded { bodies.iter().map(|(p, _)| p.shown.exploded).collect() } else { Vec::new() },
             bom: self.bom.clone(),
             views: Default::default(),
             bom_view: recorded(self.view).to_owned(),
@@ -271,7 +274,7 @@ impl Gathered {
         let mut parts = Vec::new();
         for shown in &self.parts {
             let failed = |e: &str| format!("{}: {e}", shown.label);
-            let (kernel, body) = match built.get(&shown.definition) {
+            let (kernel, bodies): (Arc<dyn Kernel>, Vec<BodyId>) = match built.get(&shown.definition) {
                 Some(known) => Clone::clone(known),
                 None => {
                     let input = self.inputs.iter().find(|(definition, _)| *definition == shown.definition);
@@ -279,15 +282,18 @@ impl Gathered {
                     let exact = input.build(&source).map_err(|e| failed(&e))?;
                     let found = {
                         let part = exact.lock().map_err(|_| failed("the part is unavailable"))?;
-                        let body = part.body().ok_or_else(|| failed("the part has no body"))?;
-                        (part.kernel().clone(), body)
+                        let bodies = part.solid_bodies();
+                        if bodies.is_empty() {
+                            return Err(failed("the part has no body"));
+                        }
+                        (part.kernel().clone(), bodies)
                     };
                     documents.push((shown.definition, exact));
                     built.insert(shown.definition, found.clone());
                     found
                 }
             };
-            parts.push(ExactPart { kernel, body, shown: shown.clone() });
+            parts.push(ExactPart { kernel, bodies, shown: shown.clone() });
         }
         Ok(ExactParts {
             reference: self.reference.clone(),
@@ -351,7 +357,7 @@ fn prepare_drawing(state: &mut AppState, request: &AssemblyDrawingRequest) -> Re
     if parts.parts.is_empty() {
         return Err("the assembly shows no parts to draw".into());
     }
-    let name = s.doc.assembly().name.clone();
+    let name = s.doc.name().to_owned();
     let new = NewAssemblyDrawing {
         template: library::template(&request.template).template(),
         meta: DrawingMeta {
@@ -381,7 +387,9 @@ struct Made {
 fn draw(making: &Making) -> Result<Made, String> {
     let exact = making.parts.build()?;
     let model = exact.model();
-    let drawing = assembly::make_assembly_drawing(&model, &making.new).map_err(|e| e.to_string())?;
+    let mut drawing = assembly::make_assembly_drawing(&model, &making.new).map_err(|e| e.to_string())?;
+    // The title follows the assembly's name. One typed over it stays.
+    drawing.source_properties.insert(soliddraft_drawing::PART_NAME.to_owned(), making.new.meta.title.clone());
     let (incomplete, rows) = (model.views.incomplete(), model.bom.len());
     drop(model);
     Ok(Made { exact, drawing, incomplete, rows })
@@ -405,6 +413,7 @@ fn show_made(state: &mut AppState, making: &Making, made: Made) -> String {
         exact.keep(&mut a.doc);
     }
     let mut doc = DrawingDoc::new(drawing);
+    doc.named_after(&making.name);
     doc.touch();
     let session = DrawingSession::new(doc);
     state.assembly.active = false;

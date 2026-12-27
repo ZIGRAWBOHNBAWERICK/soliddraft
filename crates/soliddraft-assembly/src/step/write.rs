@@ -4,8 +4,7 @@
 //! It is written in two halves, so a window can rebuild off its own thread: [`StepPlan::read`]
 //! takes what the open document holds, and [`StepPlan::write`] needs only that.
 
-use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -100,7 +99,9 @@ impl StepPlan {
     pub fn write(self, source: &KernelSource, go: &dyn Fn(usize, usize, &str) -> bool) -> Result<StepWritten, String> {
         const STOPPED: &str = "The export was cancelled";
         let total = self.nodes.iter().filter(|n| matches!(n, Node::Part(_))).count();
-        let mut writer = Writer { source, kernel: source.kernel().clone(), definitions: Vec::new(), notes: self.notes };
+        let kernel = source.kernel().clone();
+        let mut writer =
+            Writer { source, kernel, definitions: Vec::new(), bodies: Vec::new(), parts: 0, notes: self.notes };
         // Each node's definition and the parts it places, or `None` when it wrote nothing.
         let mut made: Vec<Option<(usize, usize)>> = Vec::with_capacity(self.nodes.len());
         let mut done = 0;
@@ -143,7 +144,8 @@ impl StepPlan {
             return Err(STOPPED.into());
         }
         let (root, occurrences) = made.last().copied().flatten().ok_or("The assembly has no part to write")?;
-        let parts = writer.definitions.iter().filter(|d| matches!(d.content, StepContent::Part { .. })).count();
+        writer.number_bodies();
+        let parts = writer.parts;
         let structure = StepStructure { root, definitions: writer.definitions, problems: Vec::new() };
         let bytes = writer.kernel.write_step_structure(&structure).map_err(said)?;
         Ok(StepWritten { bytes, parts, occurrences, notes: writer.notes })
@@ -236,8 +238,7 @@ impl Reader {
 /// that import wrote, and otherwise its file's name.
 fn assembly_name(doc: &AssemblyDocument, row: OccurrenceIndex) -> (String, String) {
     let (stem, name, record) = if row == OccurrenceIndex::ROOT {
-        let stem = doc.path().and_then(Path::file_stem).map(|s| s.to_string_lossy().into_owned());
-        (stem, doc.assembly().name.clone(), doc.assembly().import.clone())
+        (doc.path().map(|_| doc.name().to_owned()), doc.assembly().name.clone(), doc.assembly().import.clone())
     } else {
         let def = doc.table().definition(row);
         let d = doc.store().get(def);
@@ -270,6 +271,10 @@ struct Writer<'a> {
     source: &'a KernelSource,
     kernel: Arc<dyn Kernel>,
     definitions: Vec<StepDefinition>,
+    /// The definitions that are one body of a part.
+    bodies: Vec<usize>,
+    /// Parts written, however many bodies each has.
+    parts: usize,
     notes: Vec<(String, String)>,
 }
 
@@ -283,7 +288,10 @@ impl Writer<'_> {
     fn part(&mut self, job: PartJob) -> Option<usize> {
         let label = job.stem.clone();
         match self.part_definition(job) {
-            Ok(definition) => Some(self.add(definition)),
+            Ok(definition) => {
+                self.parts += 1;
+                Some(self.add(definition))
+            }
             Err(e) => {
                 self.notes.push((format!("{label} (left out)"), e));
                 None
@@ -312,24 +320,66 @@ impl Writer<'_> {
             self.notes.push((name.clone(), kept.into()));
         }
         let colour = assembly_colour.or(head.colour);
+        let part_number = head.part_number.clone().unwrap_or_else(|| name.clone());
+        let shown = colour.map(|c| c.map(|v| f64::from(v) / 255.0));
         // A part cut in the assembly is no longer the file it was imported from.
         let step = match self.own_file(&head, colour).filter(|_| cuts.is_empty()) {
             Some(file) => file,
             None => {
                 let mut part = self.source.exact(&bytes, configuration)?;
                 apply_features(&mut part, &cuts);
-                let out = part.export(soliddraft_exchange::Format::Step)?;
-                if let soliddraft_exchange::Report::Step(report) = &out.report
-                    && (report.tolerant || report.approximate.is_some() || !report.within_tolerance)
-                {
-                    self.notes.push((name.clone(), out.report.summary()));
+                // Several bodies are written as their own assembly under the part's name.
+                if part.live_bodies().len() > 1 {
+                    let (structure, report) = part.step_bodies(&name, &part_number, shown)?;
+                    self.note(&name, soliddraft_exchange::Report::Step(report));
+                    return Ok(self.splice(structure));
                 }
+                let out = part.export(soliddraft_exchange::Format::Step)?;
+                self.note(&name, out.report);
                 out.bytes
             }
         };
-        let part_number = head.part_number.clone().unwrap_or_else(|| name.clone());
-        let colour = colour.map(|c| c.map(|v| f64::from(v) / 255.0));
-        Ok(StepDefinition { name, part_number, content: StepContent::Part { step, colour } })
+        Ok(StepDefinition { name, part_number, content: StepContent::Part { step, colour: shown } })
+    }
+
+    /// Says where a part is written less exactly than asked.
+    fn note(&mut self, name: &str, report: soliddraft_exchange::Report) {
+        if let soliddraft_exchange::Report::Step(written) = &report
+            && (written.tolerant || written.approximate.is_some() || !written.within_tolerance)
+        {
+            self.notes.push((name.to_owned(), report.summary()));
+        }
+    }
+
+    /// Takes in the definitions of a structure and answers its root, which the caller adds.
+    fn splice(&mut self, mut structure: StepStructure) -> StepDefinition {
+        let root = structure.definitions.remove(structure.root);
+        let first = self.definitions.len();
+        self.definitions.append(&mut structure.definitions);
+        self.bodies.extend(first..self.definitions.len());
+        let content = match root.content {
+            StepContent::Assembly(mut components) => {
+                components.iter_mut().for_each(|component| component.definition += first);
+                StepContent::Assembly(components)
+            }
+            part => part,
+        };
+        StepDefinition { content, ..root }
+    }
+
+    /// A body's product id is made by SolidDraft, so it gives way to every other product's:
+    /// one that is taken gets a number.
+    fn number_bodies(&mut self) {
+        let given = (0..self.definitions.len()).filter(|i| !self.bodies.contains(i));
+        let mut taken: HashSet<String> = given.map(|i| self.definitions[i].part_number.clone()).collect();
+        for &body in &self.bodies {
+            let said = self.definitions[body].part_number.clone();
+            let numbered = (2..).map(|n| format!("{said} {n}"));
+            let id = std::iter::once(said.clone()).chain(numbered).find(|id| !taken.contains(id));
+            let id = id.expect("numbers go on");
+            taken.insert(id.clone());
+            self.definitions[body].part_number = id;
+        }
     }
 
     /// The STEP file the part was imported from, when writing it keeps everything the part

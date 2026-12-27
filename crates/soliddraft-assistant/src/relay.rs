@@ -5,9 +5,13 @@
 //! when it calls the model. The lines carry the provider-neutral [`StreamEvent`]s and
 //! [`ProviderResponse`], so the relay works with any provider the server runs.
 
-use crate::provider::{Provider, ProviderError, ProviderResponse, StreamEvent};
+use crate::provider::{Delivery, Provider, ProviderError, ProviderResponse, StreamEvent};
+use crate::stop::Stop;
 use crate::wire::ChatRequest;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::time::Duration;
 
 /// One line of a relayed reply. A reply is any number of events, then one `done` or
 /// `error`.
@@ -34,15 +38,55 @@ impl RelayLine {
     }
 }
 
+/// How long the model may say nothing before an empty line asks whether the client is there.
+const QUIET: Duration = Duration::from_secs(2);
+
 /// Runs `request` on `provider` and writes each line of the reply with `write`, which
-/// returns `false` once the client has gone; the request then stops.
-pub fn serve(provider: &dyn Provider, request: &ChatRequest, write: &mut dyn FnMut(&str) -> bool) {
-    let result = provider.send(request, &mut |event| write(&RelayLine::Event(event).encode()));
-    let last = match result {
-        Ok(response) => RelayLine::Done(response),
-        Err(e) => RelayLine::Error(e),
+/// returns `false` once the client has gone; the request then stops. `write` has to pass each
+/// line on at once, or a client that has gone is never noticed.
+///
+/// A failure leaves here only in the words made for the person: the service's own answer can
+/// hold the site's key.
+pub fn serve(provider: Arc<dyn Provider>, request: ChatRequest, write: &mut dyn FnMut(&str) -> bool) {
+    let (tx, lines) = channel();
+    let (events, stop) = (tx.clone(), Stop::default());
+    let words = provider.clone();
+    let told = move |error: ProviderError| match error {
+        ProviderError::Cancelled => ProviderError::Cancelled,
+        error => {
+            let said = words.explain(&error);
+            log::warn!("the site's AI did not answer: {said}");
+            ProviderError::Told(said)
+        }
     };
-    write(&last.encode());
+    provider.start(
+        request,
+        Delivery {
+            on_event: Box::new(move |event| events.send(RelayLine::Event(event)).is_ok()),
+            on_done: Box::new(move |result| {
+                let _ = tx.send(result.map_or_else(|error| RelayLine::Error(told(error)), RelayLine::Done));
+            }),
+            stop: stop.clone(),
+        },
+    );
+    loop {
+        let line = match lines.recv_timeout(QUIET) {
+            Ok(line) => Some(line),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => {
+                Some(RelayLine::Error(ProviderError::Told("The answer ended early. Try again.".into())))
+            }
+        };
+        let last = matches!(line, Some(RelayLine::Done(_) | RelayLine::Error(_)));
+        // A reader passes over an empty line.
+        if !write(&line.map(|line| line.encode()).unwrap_or_default()) {
+            stop.stop();
+            return;
+        }
+        if last {
+            return;
+        }
+    }
 }
 
 /// Splits a relayed reply into lines as its bytes arrive.
@@ -87,7 +131,7 @@ mod tests {
     fn a_relayed_reply_reads_back_whole() {
         let provider = MockProvider::new(vec![MockTurn::text("Two holes, 6 mm.")]);
         let mut wire = String::new();
-        serve(&provider, &request(), &mut |line| {
+        serve(Arc::new(provider), request(), &mut |line| {
             wire.push_str(line);
             wire.push('\n');
             true
@@ -115,11 +159,11 @@ mod tests {
     fn a_failed_request_relays_its_error() {
         let provider = MockProvider::new(Vec::new());
         let mut lines = Vec::new();
-        serve(&provider, &request(), &mut |line| {
+        serve(Arc::new(provider), request(), &mut |line| {
             lines.push(line.to_owned());
             true
         });
         assert_eq!(lines.len(), 1);
-        assert!(matches!(RelayLine::decode(&lines[0]), Ok(RelayLine::Error(ProviderError::Protocol(_)))));
+        assert!(matches!(RelayLine::decode(&lines[0]), Ok(RelayLine::Error(ProviderError::Told(_)))));
     }
 }

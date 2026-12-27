@@ -179,6 +179,7 @@ impl SolidDraftApp {
         log::debug!("renderer installed");
         #[cfg(target_arch = "wasm32")]
         crate::web::set_context(&cc.egui_ctx);
+        let open_parts = crate::top_bar::OpenParts::starting_with(&doc);
         let mut state = AppState::new(doc);
         state.appearance = std::sync::Arc::new(appearance);
         state.saved_appearance = state.appearance.clone();
@@ -205,8 +206,9 @@ impl SolidDraftApp {
         }
         let ctx = cc.egui_ctx.clone();
         let waker: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(move || ctx.request_repaint());
+        state.ai = crate::ai::Ai::load();
         if automation.connect_assistant {
-            state.chat = crate::chat::ChatState::from_environment();
+            state.chat = crate::chat::ChatState::from_settings(&state.ai.settings);
         }
         state.chat.set_waker(waker.clone());
         if let Some(port) = automation.mcp_port {
@@ -214,10 +216,12 @@ impl SolidDraftApp {
                 Ok(url) => {
                     log::info!("MCP server at {url}");
                     eprintln!("SolidDraft MCP server: {url}");
-                    state.chat.status.push_str(&format!(" · MCP {url}"));
+                    state.ai.one_run = state.chat.mcp.as_ref().map(|mcp| mcp.server.addr().port());
                 }
                 Err(e) => state.note(e, NoteKind::Error),
             }
+        } else if automation.connect_assistant {
+            state.agents_at_start();
         }
         let bench = automation.bench.then(|| Bench {
             reported: false,
@@ -233,7 +237,7 @@ impl SolidDraftApp {
             saved_create_pins: state.create_pins.clone(),
             state,
             dock: center_dock(),
-            open_parts: crate::top_bar::OpenParts::default(),
+            open_parts,
             automation,
             frame: 0,
             bench,
@@ -631,7 +635,8 @@ impl SolidDraftApp {
                 self.state.chat.preview = None;
                 let n = doc.features.len();
                 self.state.scan = Default::default();
-                if std::mem::take(&mut self.state.open_in_new_tab) {
+                let replaces_blank = self.open_parts.retire_blank(&self.state.doc);
+                if std::mem::take(&mut self.state.open_in_new_tab) && !replaces_blank {
                     self.open_parts.park_active(&mut self.state, doc);
                 } else {
                     self.state.doc = doc;
@@ -1117,6 +1122,7 @@ impl eframe::App for SolidDraftApp {
         }
         self.request_assembly_levels();
         self.state.poll_assistant();
+        self.state.poll_ai();
         if self.state.service_mcp() {
             ctx.request_repaint_after(Duration::from_millis(16));
         }

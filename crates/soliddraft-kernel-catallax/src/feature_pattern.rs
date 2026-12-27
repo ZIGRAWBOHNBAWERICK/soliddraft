@@ -28,6 +28,10 @@ pub(super) fn refusal(code: &str) -> KernelError {
     KernelError::InvalidInput(message.into())
 }
 
+/// What follows the name of a body that goes on as it stands, in the recipe of a pattern that
+/// adds copies to it: its own name is there for the step the copies are made of.
+pub(super) const STANDING: &str = "_body";
+
 fn id(value: &str) -> KernelResult<StepId> {
     StepId::new(value).map_err(|_| refusal("pattern.expansion"))
 }
@@ -65,6 +69,7 @@ pub(super) fn expand(converted: &mut Converted, saved: &Value) -> KernelResult<(
     let pattern = id(saved["id"].as_str().ok_or_else(|| refusal("pattern.expansion"))?)?;
     let source = id(saved["source"].as_str().ok_or_else(|| refusal("pattern.expansion"))?)?;
     let base = id(saved["base"].as_str().ok_or_else(|| refusal("pattern.expansion"))?)?;
+    let standing = base.as_str().ends_with(STANDING);
     let before = saved["before"].as_str().map(id).transpose()?;
     let layout: PatternLayout =
         serde_json::from_value(saved["layout"].clone()).map_err(|_| refusal("pattern.expansion"))?;
@@ -141,9 +146,20 @@ pub(super) fn expand(converted: &mut Converted, saved: &Value) -> KernelResult<(
             converted.steps.insert(target.as_str().into(), target);
         }
     }
-    recipe.steps.push(Step { id: pattern.clone(), op: union(&recipe.result, &recipe.result) });
-    recipe.steps.extend(suffix);
-    recipe.result = final_result;
+    if standing {
+        // The last copy is the result. What only the source was made of is not built again.
+        let mut wanted = BTreeSet::from([recipe.result.clone()]);
+        for step in recipe.steps.iter().rev() {
+            if wanted.contains(&step.id) {
+                wanted.extend(step.op.inputs().into_iter().map(|(id, _)| id.clone()));
+            }
+        }
+        recipe.steps.retain(|step| wanted.contains(&step.id));
+    } else {
+        recipe.steps.push(Step { id: pattern.clone(), op: union(&recipe.result, &recipe.result) });
+        recipe.steps.extend(suffix);
+        recipe.result = final_result;
+    }
     recipe.check().map_err(|_| refusal("pattern.expansion"))?;
     converted.recipe = recipe;
     Ok(())

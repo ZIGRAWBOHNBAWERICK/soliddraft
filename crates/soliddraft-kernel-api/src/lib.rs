@@ -1549,9 +1549,8 @@ pub struct OpResult {
     pub record: HistoryRecord,
 }
 
-/// Why a feature that reads an approximate body is refused: a backend builds only a
-/// through hole after the feature that made a body approximate, for now. The interface
-/// shows these words as they are.
+/// Why a feature that reads an approximate body is refused, where the backend has no way on
+/// for it from such a body. The interface shows these words as they are.
 pub const AFTER_APPROXIMATE_BODY: &str = "This feature cannot follow the one that made this body approximate, so add it \
      before that one in the history.";
 

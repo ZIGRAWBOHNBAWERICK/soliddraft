@@ -26,8 +26,8 @@ impl Approximate {
                 .map_or(edge.midpoint, |v| Vec3::from(sample.positions[*v]))
         };
         // A healed body is a checked model: its edges are where its faces meet.
-        if let Geometry::Imported { opened, index } = &self.geometry
-            && imported::healed(opened, *index)
+        if let Geometry::Opened(opened) = &self.geometry
+            && opened.healed().is_some()
         {
             return Ok(topology
                 .edges

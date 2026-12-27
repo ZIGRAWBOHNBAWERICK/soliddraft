@@ -100,7 +100,7 @@ fn shows_code(text: &str) -> bool {
 }
 
 /// The first words of the kernel's codes.
-const KERNEL_FAMILIES: [&str; 32] = [
+const KERNEL_FAMILIES: [&str; 33] = [
     "app",
     "application",
     "blend",
@@ -132,6 +132,7 @@ const KERNEL_FAMILIES: [&str; 32] = [
     "shapes",
     "step",
     "sweep",
+    "tolerant",
     "topology",
 ];
 

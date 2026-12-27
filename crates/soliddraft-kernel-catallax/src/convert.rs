@@ -331,6 +331,12 @@ impl Ids {
         self.by_origin.find(origin, items).filter(move |id| self.origins[id].contains(origin))
     }
 
+    /// The face that carries a Catallax origin, where only one does.
+    pub(crate) fn only_face_from(&self, origin: &Origin) -> Option<FaceId> {
+        let mut faces = self.faces_from(origin);
+        faces.next().filter(|_| faces.next().is_none())
+    }
+
     /// The faces with exactly these origins, in the order of their handles.
     pub fn faces_with<'a>(
         &'a self,

@@ -147,6 +147,7 @@ fn operands(k: &CatallaxKernel, a: BodyId, b: BodyId) -> KernelResult<Operands> 
         prefix.as_ref().map(|s| &s.app),
         None,
         &files,
+        &Default::default(),
         None,
         &Default::default(),
         &[],

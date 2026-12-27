@@ -165,18 +165,24 @@ impl Approximate {
     }
 
     fn read(&self) -> KernelResult<Reading> {
-        // A healed body is its checked model, whose entities the interface ids are keyed by.
-        if let Geometry::Imported { opened, index } = &self.geometry
-            && let Some(catallax_import::tolerant::opened::BodyView::Certified { model, body }) = opened.body(*index)
-        {
-            return Ok(Reading::of_model(model, body));
+        use catallax_import::{direct::DirectSolid, tolerant::opened::BodyView};
+
+        let Geometry::Opened(opened) = &self.geometry else {
+            return Ok(Reading::of_definition(self.body()?.definition()));
+        };
+        let mut whole = Reading::default();
+        for index in &opened.bodies {
+            whole.append(match opened.file.body(*index) {
+                // A healed body is its checked model, whose entities the interface ids are keyed by.
+                Some(BodyView::Certified { model, body }) => Reading::of_model(model, body),
+                Some(BodyView::Numerical(body)) => Reading::of_definition(body.definition()),
+                _ => {
+                    let solid = DirectSolid::from_opened(opened.file.clone(), *index, &mut Decider::default());
+                    Reading::of_source(solid.map_err(|_| crate::import::fixed_faces())?.faces())
+                }
+            });
         }
-        if let Ok(body) = self.body() {
-            return Ok(Reading::of_definition(body.definition()));
-        }
-        let mut dec = Decider::default();
-        let solid = self.direct_input(&mut dec)?;
-        Ok(Reading::of_source(solid.faces()))
+        Ok(whole)
     }
 
     /// Each face's plane or cylinder by the body's own definition, with no mesh.
@@ -269,6 +275,20 @@ impl Reading {
 }
 
 impl Reading {
+    /// Sets another body's faces, edges and vertices beside these.
+    fn append(&mut self, other: Self) {
+        let (edges, vertices) = (self.edges.len(), self.vertices.len());
+        self.faces.extend(other.faces.into_iter().map(|mut face| {
+            face.loops.iter_mut().flatten().for_each(|(edge, _)| *edge += edges);
+            face
+        }));
+        self.edges.extend(other.edges.into_iter().map(|mut edge| {
+            edge.vertices.iter_mut().flatten().for_each(|vertex| *vertex += vertices);
+            edge
+        }));
+        self.vertices.extend(other.vertices);
+    }
+
     fn of_definition(definition: &catallax_topology::numerical::NumericalDefinition) -> Self {
         Self {
             faces: definition

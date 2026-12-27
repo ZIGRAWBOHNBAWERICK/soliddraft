@@ -813,9 +813,9 @@ pub(super) mod tests {
         use std::f64::consts::PI;
 
         let disc = disc();
-        let Geometry::Imported { opened, index } = &disc.geometry else { unreachable!() };
+        let Geometry::Opened(opened) = &disc.geometry else { unreachable!() };
         let mut dec = Decider::default();
-        let surfaces = imported::surfaces(opened, *index, &mut dec).unwrap();
+        let surfaces = imported::surfaces(opened, &mut dec).unwrap();
         let coarse = catallax_mesh::MeshOptions {
             chord_tolerance: Rational::from_ratio(1, 4).unwrap(),
             angular_deviation: None,
@@ -893,10 +893,10 @@ pub(super) mod tests {
     fn a_display_that_strays_from_the_faces_gives_no_numbers() {
         let disc = disc();
         let sample = pulled(&disc);
-        let Geometry::Imported { opened, index } = &disc.geometry else { unreachable!() };
-        assert!(matches!(opened.body(*index), Some(BodyView::Tolerant { .. })));
+        let Geometry::Opened(opened) = &disc.geometry else { unreachable!() };
+        assert!(matches!(opened.file.body(opened.bodies[0]), Some(BodyView::Tolerant { .. })));
         let mut dec = Decider::default();
-        let surfaces = imported::surfaces(opened, *index, &mut dec).unwrap();
+        let surfaces = imported::surfaces(opened, &mut dec).unwrap();
         let refused = measure(&sample, &surfaces, 0.01, WALK_WORK, &mut dec);
         assert!(matches!(refused, Err(Gap::Uncovered)));
     }
@@ -904,8 +904,9 @@ pub(super) mod tests {
     #[test]
     fn a_refused_part_is_measured_once_and_its_faces_give_the_same_reason() {
         let disc = disc();
-        let Geometry::Imported { opened, index } = &disc.geometry else { unreachable!() };
-        let refused = Approximate::imported(opened.clone(), *index, &OpTag::new("disc"), &mut 0).unwrap();
+        let Geometry::Opened(opened) = &disc.geometry else { unreachable!() };
+        let refused =
+            Approximate::imported(opened.file.clone(), opened.bodies[0], &OpTag::new("disc"), &mut 0).unwrap();
         let sample = pulled(&disc);
         refused.samples.get(crate::display_key(&Default::default()), || Ok(sample)).unwrap();
         let first = refused.mass_properties().unwrap_err();
@@ -1005,9 +1006,9 @@ pub(super) mod tests {
         use std::f64::consts::PI;
 
         let disc = disc();
-        let Geometry::Imported { opened, index } = &disc.geometry else { unreachable!() };
+        let Geometry::Opened(opened) = &disc.geometry else { unreachable!() };
         let mut dec = Decider::default();
-        let surfaces = imported::surfaces(opened, *index, &mut dec).unwrap();
+        let surfaces = imported::surfaces(opened, &mut dec).unwrap();
         // The disc's display is too small to sample, so each triangle is cut into four.
         let sample = quartered(&disc.sample(&Default::default()).unwrap(), &surfaces, &mut dec);
         assert!(sample.triangles.len() > 2 * SAMPLE, "{}", sample.triangles.len());

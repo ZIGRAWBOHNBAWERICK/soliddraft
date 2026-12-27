@@ -1,7 +1,9 @@
-//! Unproved bodies: numerical constructions and tolerant imports.
+//! Unproved bodies: numerical constructions, tolerant imports and what steps make of them.
 //!
 //! Numerical bodies have no exact model. Tolerant imports may retain a checked healed
-//! model, whose certificate does not cover the original source. Display, picking,
+//! model, whose certificate does not cover the original source. A step on a body known
+//! only within a tolerance gives an opened file back, as an import is ([`steps`]), so the
+//! two are drawn, measured, written and gone on from alike. Display, picking,
 //! measurements and mass properties use unproved samples and remain estimates.
 //! Every one of them is drawn from its own charts.
 
@@ -23,16 +25,19 @@ mod imported;
 mod mesh;
 mod reading;
 mod shapes;
+mod steps;
 mod written;
 
 pub(crate) use cover::{WALK_WORK, measure as measure_on_faces};
 pub(crate) use imported::{earlier_faces, faces_from_checkpoint, imported_tolerance, listed_faces, model_surfaces};
 pub(crate) use reading::recognise_import;
+use steps::Opened;
+pub(crate) use steps::{Before, Input};
 
 enum Geometry {
     Sheet(Box<SplineSurfaceBody>),
     Numerical(Arc<NumericalApplicationBody>),
-    Imported { opened: Arc<catallax_import::tolerant::opened::OpenedStep>, index: usize },
+    Opened(Opened),
     Direct(Arc<catallax_import::direct::DirectSolid>),
 }
 
@@ -42,9 +47,9 @@ pub(crate) type Sample = PreviewMesh<String, String>;
 /// A numerical body, its interface ids and what has been read from its sample.
 pub(crate) struct Approximate {
     geometry: Geometry,
-    /// For a body read from a STEP file to a tolerance, as it was read or after features,
-    /// what it states of its accuracy. Its recipe cannot be built again from the file.
-    imported: Option<BodyAccuracy>,
+    /// What a body held as an opened file states of its accuracy. Steps go on from the body
+    /// as it stands, not from its recipe.
+    stated: Option<BodyAccuracy>,
     /// The rational fit a numerical body was admitted from, when the adapter built it,
     /// which measures it within Catallax's enclosures.
     fitted: Option<Arc<crate::sweep::Fitted>>,
@@ -61,6 +66,8 @@ pub(crate) struct Approximate {
     // A measurement's refusal is kept too, when the caller had the whole allowance: the
     // next would be refused the same, after the same work.
     mass: OnceLock<KernelResult<Arc<cover::Measured>>>,
+    /// The body as the next step reads it.
+    input: OnceLock<Arc<Input>>,
 }
 
 /// A planar face's support plane in exact numbers: its normal, a point on it, and whether
@@ -110,7 +117,7 @@ impl Approximate {
     /// What a command that reads an exact body says of this one. The body knows whether a
     /// file or an earlier feature made it approximate, and the caller does not.
     pub(crate) fn needs_exact(&self) -> KernelError {
-        if self.imported_solid() {
+        if self.stated == Some(BodyAccuracy::Tolerant) {
             KernelError::cannot("This needs an exact body and this imported body is approximate", "use an exact body")
         } else {
             KernelError::cannot(
@@ -165,7 +172,7 @@ impl Approximate {
             .collect();
         Approximate {
             geometry: Geometry::Numerical(outcome),
-            imported: before.and_then(|b| b.imported.clone()),
+            stated: None,
             fitted,
             faces,
             edges,
@@ -175,6 +182,7 @@ impl Approximate {
             topology: OnceLock::new(),
             reading: OnceLock::new(),
             mass: OnceLock::new(),
+            input: OnceLock::new(),
         }
     }
 
@@ -189,13 +197,14 @@ impl Approximate {
             edges: entity_ids(definition.edges.iter().map(|e| &e.key), None, || EdgeId::from_raw(id())),
             vertices: entity_ids(definition.vertices.iter().map(|v| &v.key), None, || VertexId::from_raw(id())),
             geometry: Geometry::Sheet(Box::new(sheet)),
-            imported: None,
+            stated: None,
             fitted: None,
             face_origins: BTreeMap::new(),
             samples: crate::MeshCache::new(),
             topology: OnceLock::new(),
             reading: OnceLock::new(),
             mass: OnceLock::new(),
+            input: OnceLock::new(),
         }
     }
 
@@ -211,22 +220,18 @@ impl Approximate {
                 catallax_import::tolerant::opened::BodyView::Numerical(body) => Ok(body),
                 _ => unreachable!("a completed direct edit is numerical"),
             },
-            Geometry::Imported { opened, index } => match opened.body(*index) {
-                Some(catallax_import::tolerant::opened::BodyView::Numerical(body)) => Ok(body),
-                _ => Err(self.needs_exact()),
-            },
+            Geometry::Opened(opened) => opened.numerical().ok_or_else(|| self.needs_exact()),
         }
     }
 
     pub(crate) fn accuracy(&self) -> BodyAccuracy {
-        // A feature leaves an imported part stating what it stated.
-        if let Some(stated) = &self.imported {
+        if let Some(stated) = &self.stated {
             return stated.clone();
         }
         match &self.geometry {
             Geometry::Numerical(outcome) => within(outcome.body()),
             Geometry::Sheet(sheet) => within(sheet.body()),
-            Geometry::Imported { .. } | Geometry::Direct(_) => unreachable!("an imported body states its accuracy"),
+            Geometry::Opened(_) | Geometry::Direct(_) => unreachable!("an opened body states its accuracy"),
         }
     }
 
@@ -248,14 +253,17 @@ impl Approximate {
 
         match &self.geometry {
             Geometry::Direct(solid) => Ok(Arc::clone(solid)),
-            Geometry::Imported { opened, index } => DirectSolid::from_opened(Arc::clone(opened), *index, dec)
-                .map(Arc::new)
-                .map_err(|_| crate::import::fixed_faces()),
-            // Faces of a drilled import are still imported faces; editing them waits.
-            Geometry::Numerical(_) if self.imported_solid() => Err(KernelError::cannot(
-                "The faces of an imported body cannot be edited after it is drilled",
-                "move the face edit above the hole in the history",
-            )),
+            Geometry::Opened(opened) => {
+                let [index] = opened.bodies[..] else {
+                    return Err(KernelError::cannot(
+                        "The faces of a body in several pieces cannot be edited",
+                        "move the face edit above the feature that parted it",
+                    ));
+                };
+                DirectSolid::from_opened(Arc::clone(&opened.file), index, dec)
+                    .map(Arc::new)
+                    .map_err(|_| crate::import::fixed_faces())
+            }
             Geometry::Sheet(_) | Geometry::Numerical(_) => {
                 Err(KernelError::InvalidInput("Pick a face on an imported STEP body".into()))
             }
@@ -296,10 +304,10 @@ impl Approximate {
             vertices: changes(&vertices, std::iter::empty(), None),
             face_roles: vec![],
         });
-        let imported = Some(within(body));
+        let stated = Some(within(body));
         Self {
             geometry: Geometry::Direct(Arc::new(solid)),
-            imported,
+            stated,
             fitted: None,
             faces,
             edges,
@@ -309,75 +317,19 @@ impl Approximate {
             topology: OnceLock::new(),
             reading: OnceLock::new(),
             mass: OnceLock::new(),
+            input: OnceLock::new(),
         }
     }
 
     /// Whether a feature built this body, so that its recipe builds it again.
     pub(crate) fn numerical(&self) -> bool {
-        !self.imported_solid() && matches!(self.geometry, Geometry::Numerical(_))
+        matches!(self.geometry, Geometry::Numerical(_))
     }
 
-    /// Whether the body was read from a file to a tolerance, before or after features.
-    pub(crate) fn imported_solid(&self) -> bool {
-        self.imported.is_some()
-    }
-
-    /// Drills `hole`, a Hole step of the body, as Catallax drills any body with tolerant
-    /// entities. The answer holds the body and the origins of its new walls.
-    pub(crate) fn drill(
-        &self,
-        hole: &catallax_recipe::Operation,
-        step: &catallax_recipe::StepId,
-        dec: &mut Decider,
-    ) -> Result<(NumericalBody, BTreeMap<String, Vec<catallax_recipe::Origin>>), Refusal> {
-        use catallax_features::hole::{HoleTool, through_tolerant};
-        use catallax_numbers::Sign;
-        use catallax_recipe::{HoleDepth, HolePart, Operation, Role};
-
-        let Operation::Hole { at, diameter, depth, tip, head, .. } = hole else {
-            unreachable!("a hole step");
-        };
-        if !matches!(depth, HoleDepth::Through) || head.is_some() {
-            return Err(Refusal::new("hole.numerical-tool", "only a plain through hole has a construction here"));
-        }
-        let mut body = self
-            .body()
-            .map_err(|_| Refusal::new("hole.numerical-tool", "the body has no numerical definition"))?
-            .clone();
-        // The tool only has to pass the whole body: a size no coordinate exceeds serves.
-        let far = body
-            .definition()
-            .vertices
-            .iter()
-            .flat_map(|vertex| &vertex.position)
-            .map(|value| value.to_f64_nearest().abs())
-            .fold(1.0, f64::max);
-        let far = Rational::from_f64_exact((far * 4.0).ceil())
-            .ok_or_else(|| Refusal::new("hole.numerical-tool", "the body has no finite size"))?;
-        let mut walls = BTreeMap::new();
-        // A plain through hole has no cone, so no angle for a plan to settle.
-        let angles = catallax_features::AnglePlan::default();
-        for place in at {
-            let tool = HoleTool::new(place, diameter.value(), depth, tip, None, &far, &angles, dec)?;
-            let drilled = through_tolerant::through(&body, &format!("{step}/{}", place.id), &tool, dec)?;
-            if drilled.walls.is_empty() {
-                return Err(Refusal::new(MISSES, "the hole meets no material"));
-            }
-            for (wall, [low, high]) in drilled.walls {
-                // The placement point parts the tool's entry from its wall.
-                let parts = [
-                    (low.sign() == Sign::Negative).then_some(HolePart::Entry),
-                    (high.sign() == Sign::Positive).then_some(HolePart::Wall),
-                ];
-                let origin = |part| catallax_recipe::Origin {
-                    step: step.clone(),
-                    role: Role::Hole { at: place.id.clone(), part },
-                };
-                walls.insert(wall, parts.into_iter().flatten().map(origin).collect());
-            }
-            body = drilled.body;
-        }
-        Ok((body, walls))
+    /// Whether the body is held as an opened file: an import, or what a step made on a body
+    /// known only within a tolerance.
+    pub(crate) fn opened_solid(&self) -> bool {
+        self.stated.is_some()
     }
 
     /// The support plane of a planar face, in exact numbers: its
@@ -392,7 +344,9 @@ impl Approximate {
         if matches!(self.geometry, Geometry::Sheet(_)) {
             return Ok(None);
         }
-        let Ok(definition) = self.body().map(NumericalBody::definition) else { return Ok(None) };
+        let Ok(definition) = self.body().map(NumericalBody::definition) else {
+            return self.stated_plane(face, key);
+        };
         let Some(face) = definition.faces.iter().find(|f| &f.key == key) else { return Ok(None) };
         let catallax_shapes::Surface::Plane(plane) = &face.surface else { return Ok(None) };
         let exact = |x: &catallax_numbers::Real, y: &catallax_numbers::Real, z: &catallax_numbers::Real| {
@@ -437,7 +391,7 @@ impl Approximate {
     pub(crate) fn kind(&self) -> BodyKind {
         match &self.geometry {
             Geometry::Sheet(_) => BodyKind::Sheet,
-            Geometry::Imported { .. } | Geometry::Direct(_) => BodyKind::Solid,
+            Geometry::Opened(_) | Geometry::Direct(_) => BodyKind::Solid,
             Geometry::Numerical(outcome) => match outcome.body().kind() {
                 catallax_topology::BodyKind::Surface => BodyKind::Sheet,
                 _ => BodyKind::Solid,
@@ -464,7 +418,7 @@ impl Approximate {
             before.map(|b| &b.vertices),
         );
         if let Some(before) = before
-            && (self.imported_solid() || matches!(before.geometry, Geometry::Numerical(_)))
+            && matches!(before.geometry, Geometry::Numerical(_))
             && let Geometry::Numerical(new) = &self.geometry
             && let Ok(old) = before.body()
         {
@@ -504,7 +458,7 @@ impl Approximate {
             on_request_allowance(RequestPolicy::Display, "approximate_display", |dec| {
                 let options = PreviewOptions::from(options);
                 match &self.geometry {
-                    Geometry::Imported { opened, index } => imported::sample(opened, *index, &options, dec),
+                    Geometry::Opened(opened) => imported::sample(opened, &options, dec),
                     _ => {
                         let body = self.body().map_err(|_| Refusal::new(INCOMPLETE, "the body has no display"))?;
                         catallax_mesh::preview_numerical_body(body, &options, dec)
@@ -528,7 +482,7 @@ impl Approximate {
         Ok(Mesh { unproved: true, ..convert::triangles(&sample.positions, triangles) })
     }
 
-    /// The mesh to write an imported body with, as close to its faces as `chord` asks
+    /// The mesh to write the body with, as close to its faces as `chord` asks
     /// where they allow, with how far it was found to stray.
     pub(crate) fn export_mesh(&self, options: &catallax_mesh::MeshOptions, chord: f64) -> KernelResult<SampledMesh> {
         // A request that names no chord height gets the display's, as `tessellate` does.
@@ -537,8 +491,8 @@ impl Approximate {
         asked.chord_tolerance = Rational::from_f64_exact(chord)
             .ok_or_else(|| KernelError::InvalidInput("the chord height must be a number".into()))?;
         // A healed body has a checked model, which Catallax meshes to the chord itself.
-        if let Geometry::Imported { opened, index } = &self.geometry
-            && let Some((mesh, keys, stray)) = imported::healed_mesh(opened, *index, &asked)
+        if let Geometry::Opened(opened) = &self.geometry
+            && let Some((mesh, keys, stray)) = imported::healed_mesh(opened, &asked)
         {
             let positions = mesh.positions;
             let triangles = mesh.triangles.into_iter().map(|t| (t.vertices, self.faces[&keys[&t.face]]));
@@ -611,8 +565,8 @@ impl Approximate {
     }
 
     fn compute_topology(&self) -> KernelResult<Topology> {
-        if let Geometry::Imported { opened, index } = &self.geometry {
-            return imported::topology(self, opened, *index);
+        if let Geometry::Opened(opened) = &self.geometry {
+            return imported::topology(self, opened);
         }
         self.compute_numerical_topology(self.body()?)
     }
@@ -743,7 +697,7 @@ impl Approximate {
                 "A surface body encloses no volume, so it has no mass properties.".into(),
             ));
         }
-        if self.imported_solid() {
+        if self.opened_solid() {
             return self.measure_faces();
         }
         if let Some(mass) = self.fitted_mass() {
@@ -762,22 +716,22 @@ impl Approximate {
     /// A body measured on its real faces. The display only divides them up, and one that
     /// strays from them gives no numbers.
     fn measure_faces(&self) -> KernelResult<cover::Measured> {
-        if let Geometry::Imported { opened, index } = &self.geometry {
-            if let Some(mass) = imported::healed_mass(opened, *index) {
+        if let Geometry::Opened(opened) = &self.geometry {
+            if let Some(mass) = imported::healed_mass(opened) {
                 return Ok(shown(mass, true));
             }
             // A healed body's display is Catallax's mesh of a checked model, which follows it.
-            if imported::healed(opened, *index) {
+            if opened.healed().is_some() {
                 return Ok(shown(self.display_mass()?, false));
             }
         }
         self.on_faces(|sample, surfaces, chord, dec| cover::measure(sample, surfaces, chord, cover::WALK_WORK, dec))
     }
 
-    /// Each face's surface of an imported body, to carry its display onto.
+    /// Each face's surface, to carry its display onto.
     fn surfaces(&self, dec: &mut Decider) -> Result<cover::Surfaces<'_>, Refusal> {
         match &self.geometry {
-            Geometry::Imported { opened, index } => imported::surfaces(opened, *index, dec),
+            Geometry::Opened(opened) => imported::surfaces(opened, dec),
             _ => imported::written_surfaces(
                 self.body().map_err(|_| Refusal::new("approximate.surfaces", "the body has no surfaces"))?,
                 dec,
@@ -785,7 +739,7 @@ impl Approximate {
         }
     }
 
-    /// Runs `run` over the display sample and the surface of each face of an imported body.
+    /// Runs `run` over the display sample and the surface of each face.
     fn on_faces<T>(
         &self,
         run: impl FnOnce(&Sample, &cover::Surfaces<'_>, f64, &mut Decider) -> Result<T, cover::Gap>,
@@ -869,7 +823,7 @@ impl Approximate {
     /// One face's area and area centroid: measured on the real face of an imported solid,
     /// and otherwise estimated on the display sample. A body that is refused gives none.
     pub(crate) fn face_numbers(&self, face: FaceId) -> KernelResult<(f64, Vec3)> {
-        if self.kind() == BodyKind::Solid && self.imported_solid() {
+        if self.kind() == BodyKind::Solid && self.opened_solid() {
             let key = self.faces.iter().find(|(_, id)| **id == face).map(|(key, _)| key.as_str());
             let key = key.ok_or_else(|| KernelError::InvalidInput(format!("no face {face:?}")))?;
             if let cover::Faces::Measured(faces) = &self.measured()?.faces {
@@ -888,8 +842,8 @@ impl Approximate {
     /// The body as a numerical STEP file: the file states that it is approximate. Catallax
     /// bounds the rounding of each written length, not the file's distance from the body.
     pub(crate) fn export_step(&self, options: &StepOptions) -> KernelResult<StepExport> {
-        if let Geometry::Imported { opened, index } = &self.geometry {
-            return imported::export_step(opened, *index, options);
+        if let Geometry::Opened(opened) = &self.geometry {
+            return imported::export_step(opened, options);
         }
         let limit = Rational::from_f64_exact(options.tolerance)
             .filter(|limit| limit.sign() == catallax_numbers::Sign::Positive)
@@ -931,7 +885,7 @@ impl Approximate {
                 removed_faces: 0,
                 removed_edges: 0,
                 warnings: Vec::new(),
-                tolerant: self.imported_solid(),
+                tolerant: self.opened_solid(),
                 approximate: Some(ApproximateStep {
                     tolerance_mm: body.options().tolerance_mm.to_f64_nearest(),
                     max_length_rounding_mm: crate::step::f64_up(rounding),
@@ -989,9 +943,6 @@ fn on_request_allowance<T>(
     }
     result.map(|answer| answer.value)
 }
-
-/// The refusal of a hole whose tool passes the body by.
-pub(crate) const MISSES: &str = "hole.misses";
 
 /// Why a display leaves out a face whose boundary runs out and back along one trace.
 const WITHOUT_AREA: &str = "mesh.preview-face-without-area";
@@ -1094,15 +1045,15 @@ fn step_string(value: &str) -> String {
     out
 }
 
-/// Said of an imported part whose display strays from its faces.
-const UNCOVERED: &str = "The drawing of this imported part does not follow its faces closely enough to measure it, \
+/// Said of a part whose display strays from its faces.
+const UNCOVERED: &str = "The drawing of this part does not follow its faces closely enough to measure it, \
                          so its volume, area and mass are not given.";
 
-/// Said of an imported part that takes more than the allowance to measure.
-const TOO_DETAILED: &str = "This imported part is too detailed to measure closely enough, so its volume, area and \
+/// Said of a part that takes more than the allowance to measure.
+const TOO_DETAILED: &str = "This part is too detailed to measure closely enough, so its volume, area and \
                             mass are not given.";
 
-/// Said of a face of an imported part that was not measured with the rest.
+/// Said of a face that was not measured with the rest.
 const FACE_NOT_MEASURED: &str = "This face could not be measured, so its area is not given.";
 
 /// A value with no claimed bound.

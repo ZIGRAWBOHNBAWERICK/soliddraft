@@ -127,7 +127,7 @@ impl Approximate {
     fn tolerance(&self) -> f64 {
         match (&self.geometry, self.accuracy()) {
             (_, BodyAccuracy::Approximate { tolerance_mm }) => tolerance_mm.parse().unwrap_or(0.0),
-            (Geometry::Imported { opened, index }, _) => imported_tolerance(opened, *index),
+            (Geometry::Opened(opened), _) => opened.tolerance(),
             _ => 0.0,
         }
     }
@@ -135,7 +135,7 @@ impl Approximate {
     /// Whether an edge is straight, by its kind or by the curve the body keeps for it.
     fn straight(&self, edge: &EdgeInfo) -> bool {
         let kept = |key: &String| match &self.geometry {
-            Geometry::Imported { opened, index } => imported::straight(opened, *index, key),
+            Geometry::Opened(opened) => imported::straight(opened, key),
             _ => self.body().is_ok_and(|body| imported::straight_edge(body, key)),
         };
         let key = || self.edges.iter().find_map(|(key, id)| (*id == edge.id).then_some(key));

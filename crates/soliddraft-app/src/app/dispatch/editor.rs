@@ -68,11 +68,6 @@ impl SolidDraftApp {
                     FeatureKind::DirectFace(d) => EditorParams::DirectFace(d.clone()),
                     // An import has no editor; its repair questions have their own dialog.
                     FeatureKind::ImportStep(_) => return,
-                    // The cage has no editor yet; scripts change it.
-                    FeatureKind::Form(_) => {
-                        self.state.note("Coming soon", NoteKind::Error);
-                        return;
-                    }
                     FeatureKind::BaseFlange(b) => {
                         let mut flange = b.clone();
                         fit_to_sketch(&self.state.doc, &mut flange);

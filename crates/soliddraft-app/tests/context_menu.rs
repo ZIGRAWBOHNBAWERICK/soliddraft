@@ -694,7 +694,16 @@ fn a_part_in_an_assembly_has_one_menu_and_sketches_on_the_face_clicked() {
         assert_eq!(session(app).selected, None, "empty space lets go of the part");
         assert_eq!(
             rows(app),
-            ["Insert part…", "Zoom to fit", "View", "Display style", "Scene", "Show all parts", "Mouse buttons…"]
+            [
+                "Insert part…",
+                "Zoom to fit",
+                "View",
+                "Display style",
+                "Scene",
+                "Measure",
+                "Show all parts",
+                "Mouse buttons…"
+            ]
         );
         case.frame(app, "empty");
         choose(app, "Show all parts");

@@ -14,7 +14,6 @@ use soliddraft_app::{
     document::{Command, CutParams, Document, ExtrudeParams, PlaneKind, SketchPlane},
     drawing::DrawingAction,
     import::{Preview, Review, commit},
-    measure,
     sketch::{EntityKind, P2, Sketch},
     state::{AppAction, AppState},
 };
@@ -411,14 +410,14 @@ fn lines_of_a_drawing_measure_at_the_models_size() {
     assert_eq!(why, "These are in different views. Rebuild the drawing to measure it");
     window::snapshot(&mut h, "answers-drawing-older");
     // A line a break parts in two: the gap between its pieces is no length of the part.
-    let picked = h.state().state.measure.picks[0].clone();
-    let measure::Pick::Sheet { view: of, curve, .. } = picked else { panic!("{picked:?}") };
+    // The block's upper and lower edges lie over one another here, so every line is parted.
     {
         let session = h.state_mut().state.drawing.session.as_mut().unwrap();
         let mut views = session.doc.drawing.sheets.iter_mut().flat_map(|sheet| &mut sheet.views);
-        let path = &mut views.find(|v| v.id == of).unwrap().geometry.curves[curve].path;
-        path.move_to((500.0, 0.0));
-        path.line_to((510.0, 0.0));
+        for curve in &mut views.find(|v| v.id == top).unwrap().geometry.curves {
+            curve.path.move_to((500.0, 0.0));
+            curve.path.line_to((510.0, 0.0));
+        }
     }
     h.key_press(Key::Escape);
     h.run_steps(3);

@@ -314,9 +314,8 @@ fn a_lid_takes_a_lip_and_hooks() {
     lid.undo().unwrap();
 }
 
-#[test]
-fn a_lid_with_a_lip_and_hooks_closes_the_housing() {
-    // The windows let the hooks in, and the two parts share no material.
+/// Whether the lid and the housing share material with the lid pulled up by this much.
+fn the_lid_meets_the_housing(pulled: f64) -> bool {
     let (mut lid, parting) = part("Lid", on_top(1.0, 2.0));
     wall(&mut lid, parting, 2.0, (ExtrudeOp::Boss, true), rounded(100.0, 60.0, 6.0));
     let inner = face(&lid, Vec3::Z, 0.0);
@@ -331,35 +330,45 @@ fn a_lid_with_a_lip_and_hooks_closes_the_housing() {
         translation: [0.0, 0.0, z],
         rotation: [0.0, 0.0, 0.0, 1.0],
     };
-    let overlap = |z: f64| {
-        let ask = || lid.kernel().body_relation(at(&lid, z), at(&base, 0.0), None);
-        let (relation, _) = with_request_allowance(1_000_000_000, ask);
-        relation.unwrap().overlap.unwrap().positive
-    };
-    assert_eq!(overlap(0.0), Some(false));
-    // Pulled up by more than the play, the catches hold.
-    assert_eq!(overlap(-0.15), Some(true));
+    let ask = || lid.kernel().body_relation(at(&lid, -pulled), at(&base, 0.0), None);
+    let (relation, _) = with_request_allowance(1_000_000_000, ask);
+    relation.unwrap().overlap.unwrap().positive.unwrap()
 }
 
 #[test]
-fn a_round_housing_on_a_tilted_parting_plane_builds_the_same_way() {
-    // Not one of the agreed parts: round, draft 1.5, wall 2.5, its parting plane tilted both ways.
+fn a_lid_with_a_lip_and_hooks_closes_the_housing() {
+    // The windows let the hooks in.
+    assert!(!the_lid_meets_the_housing(0.0));
+}
+
+#[test]
+fn a_lid_pulled_up_by_more_than_the_play_is_held_by_its_hooks() {
+    assert!(the_lid_meets_the_housing(0.15));
+}
+
+/// Not one of the agreed parts: round, draft 1.5, wall 2.5, its parting plane tilted both ways.
+/// With the parting plane and the floor inside.
+fn tilted_round_housing() -> (Document, FeatureId, FaceRef) {
     let parting = PartingFeature { tilt_x_deg: 12.0, tilt_y_deg: -7.0, ..on_top(1.5, 2.5) };
     let (mut doc, id) = part("Round housing", parting);
     wall(&mut doc, id, 30.0, (ExtrudeOp::Boss, false), round(80.0));
     wall(&mut doc, id, 27.5, (ExtrudeOp::Cut, false), round(75.0));
-    let t = tan(1.5);
-    let shell = |t: f64| cone(40.0, 30.0, t) - cone(37.5, 27.5, t);
-    assert_volume(&doc, shell(t));
-
     let pull = doc.reference_plane(id).unwrap().normal;
     let floor = face(&doc, -pull, -27.5);
+    (doc, id, floor)
+}
+
+#[test]
+fn a_round_housing_on_a_tilted_parting_plane_takes_bosses() {
+    let (mut doc, id, floor) = tilted_round_housing();
+    let shell = |t: f64| cone(40.0, 30.0, t) - cone(37.5, 27.5, t);
+    assert_volume(&doc, shell(tan(1.5)));
     let posts = [(20.0, 5.0), (-12.0, 17.0), (-9.0, -20.0)].map(|(u, v)| P2::new(u, v)).to_vec();
     let bosses = add(
         &mut doc,
         FeatureKind::Boss(BossFeature {
             parting: id,
-            start: PlasticStart::Face { face: floor.clone() },
+            start: PlasticStart::Face { face: floor },
             points: posts,
             diameter: 7.0,
             height: 18.0,
@@ -368,11 +377,26 @@ fn a_round_housing_on_a_tilted_parting_plane_builds_the_same_way() {
         }),
     );
     let posts = |t: f64| 3.0 * (cone(3.5, 18.0, t) - cone(1.5, 14.0, t));
-    assert_volume(&doc, shell(t) + posts(t));
-    let check = doc.check_draft(None).unwrap();
-    assert_eq!((check.sloped().count(), check.listed().count()), (8, 0), "{}", check.summary());
+    for draft in [1.5, 1.0] {
+        set_parting(&mut doc, |p| p.draft_deg = draft);
+        assert_volume(&doc, shell(tan(draft)) + posts(tan(draft)));
+        let check = doc.check_draft(None).unwrap();
+        assert_eq!((check.sloped().count(), check.listed().count()), (8, 0), "{}", check.summary());
+    }
 
-    // A rib between two places on the round wall.
+    // The feature says what is wrong with it instead of building something else.
+    edit(&mut doc, bosses, |kind| {
+        let FeatureKind::Boss(boss) = kind else { panic!("bosses") };
+        boss.draft_deg = Some(20.0);
+    });
+    let FeatureStatus::Failed(why) = doc.status(bosses).unwrap() else { panic!("{:?}", doc.status(bosses)) };
+    assert!(why.contains("closes the boss"), "{why}");
+}
+
+#[test]
+fn a_round_housing_on_a_tilted_parting_plane_takes_a_rib() {
+    let (mut doc, id, floor) = tilted_round_housing();
+    // Between two places on the round wall.
     add(
         &mut doc,
         FeatureKind::Rib(RibFeature {
@@ -391,20 +415,12 @@ fn a_round_housing_on_a_tilted_parting_plane_builds_the_same_way() {
     assert_built(&doc);
     assert_eq!(doc.kernel().pieces(doc.body().unwrap()).unwrap(), 1);
     let check = doc.check_draft(None).unwrap();
-    assert_eq!((check.sloped().count(), check.listed().count()), (10, 2), "{}", check.summary());
+    assert_eq!((check.sloped().count(), check.listed().count()), (4, 2), "{}", check.summary());
     assert!(check.listed().all(|f| (f.angle - 1.0).abs() < 1e-9 && f.name.contains("side")), "{check:?}");
     set_parting(&mut doc, |p| p.draft_deg = 1.0);
     assert_built(&doc);
     let check = doc.check_draft(None).unwrap();
-    assert_eq!((check.sloped().count(), check.listed().count()), (10, 0), "{}", check.summary());
-
-    // The feature says what is wrong with it instead of building something else.
-    edit(&mut doc, bosses, |kind| {
-        let FeatureKind::Boss(boss) = kind else { panic!("bosses") };
-        boss.draft_deg = Some(20.0);
-    });
-    let FeatureStatus::Failed(why) = doc.status(bosses).unwrap() else { panic!("{:?}", doc.status(bosses)) };
-    assert!(why.contains("closes the boss"), "{why}");
+    assert_eq!((check.sloped().count(), check.listed().count()), (4, 0), "{}", check.summary());
 }
 
 /// Adds a feature and answers how much material it added, or why it was refused.

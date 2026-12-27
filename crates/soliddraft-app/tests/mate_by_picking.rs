@@ -370,10 +370,12 @@ fn each_mate_starts_afresh_and_keeps_what_was_typed() {
     let list = b.app.get_by_value("Coincident").rect().center();
     b.press(list);
     b.button("Distance");
-    let value = b.app.get_by_label("Mate value").rect().center();
-    b.press(value);
-    b.app.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
-    b.app.get_by_label("Mate value").type_text("12 mm");
+    // The distance has the bar's number box at this width too, and the keyboard with it.
+    let field = b.app.get_by_label("Mate value");
+    assert!(field.is_focused(), "the distance is typed at once");
+    let (from, bar) = (field.rect().left(), b.app.get_by_label("Active tool: Mate").rect());
+    assert!(from > bar.right() && from < bar.right() + 100.0, "right after the tool's name: {from} {bar:?}");
+    b.app.event(egui::Event::Text("12".into()));
     b.app.run_steps(6);
     // The cover shows where the mate would put it.
     let [x, y, z] = b.shown(COVER).map(|v| v as f32);

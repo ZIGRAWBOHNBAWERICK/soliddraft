@@ -105,6 +105,9 @@ pub(crate) fn tab(ctx: &Context) {
             m.move_focus(FocusDirection::None);
             m.request_focus(next);
         });
+    } else if let Some(twin) = twin.filter(|_| number_box == Some(focused)) {
+        // egui goes on from the panel's field for the same value, to the control beside it.
+        ctx.memory_mut(|m| m.request_focus(twin));
     }
 }
 

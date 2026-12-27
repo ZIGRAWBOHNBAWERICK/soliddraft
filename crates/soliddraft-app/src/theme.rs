@@ -814,8 +814,7 @@ fn visuals() -> egui::Visuals {
     v.window_shadow = t.popup_shadow;
     v.popup_shadow = t.nav_shadow;
     v.menu_corner_radius = CornerRadius::same(t.radii.window);
-    // Keep the shared fallback surface and give editors their own themed fill.
-    v.extreme_bg_color = clear_bench::PALETTE.field_bg;
+    v.extreme_bg_color = p.field_bg;
     v.text_edit_bg_color = Some(p.field_bg);
     v.faint_bg_color = p.panel_header;
     v.code_bg_color = p.chip;

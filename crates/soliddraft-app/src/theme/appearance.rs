@@ -83,7 +83,6 @@ fn restyle(tokens: &mut Tokens, chrome: Color32, panel: Color32, ink: Color32, a
     p.line = mix(ink, 0.25);
     p.line_faint = mix(ink, 0.12);
     p.line_strong = mix(ink, 0.47);
-    p.muted = mix(ink, 0.76);
     p.accent_hover = accent.lerp_to_gamma(ink, 0.18);
     p.accent_soft = mix(accent, 0.16);
     p.selection_bg = p.accent_soft;
@@ -100,13 +99,6 @@ fn restyle(tokens: &mut Tokens, chrome: Color32, panel: Color32, ink: Color32, a
     } else {
         fallback
     };
-    // The faintest ink that still outlines a box, inside it and around it.
-    p.field_line = (47..=100)
-        .map(|percent| mix(ink, percent as f32 / 100.0))
-        .find(|line| {
-            [p.field_bg, panel, p.form_bg].iter().all(|ground| contrast(*line, *ground) >= MIN_OUTLINE_CONTRAST)
-        })
-        .unwrap_or(ink);
     p.chip = mix(ink, 0.09);
     p.hud_bg = panel;
     p.command_line = p.ribbon;
@@ -126,6 +118,23 @@ fn restyle(tokens: &mut Tokens, chrome: Color32, panel: Color32, ink: Color32, a
         p.error_soft = mix(p.error, 0.14);
         p.reference_plane = hex(0xffbc6b);
     }
+    // The faintest quiet text and the faintest outline that can be read on every ground they
+    // stand on, and the colours that say how something went, moved toward the ink as far as
+    // that takes.
+    let grounds = [p.chrome, p.ribbon, panel, p.panel_header, p.hover, p.chip, p.form_bg, p.selection_bg, p.field_bg];
+    p.muted = readable(mix(ink, 0.76), ink, &grounds, MIN_TEXT_CONTRAST);
+    p.ok = readable(p.ok, ink, &grounds, MIN_TEXT_CONTRAST);
+    p.warn = readable(p.warn, ink, &grounds, MIN_TEXT_CONTRAST);
+    p.error = readable(p.error, ink, &grounds, MIN_TEXT_CONTRAST);
+    p.field_line = readable(p.line_strong, ink, &[p.field_bg, panel, p.form_bg], MIN_OUTLINE_CONTRAST);
+}
+
+/// `color`, moved toward `ink` only as far as it takes to reach `least` on every ground.
+fn readable(color: Color32, ink: Color32, grounds: &[Color32], least: f32) -> Color32 {
+    (0..=100)
+        .map(|percent| color.lerp_to_gamma(ink, percent as f32 / 100.0))
+        .find(|found| grounds.iter().all(|ground| contrast(*found, *ground) >= least))
+        .unwrap_or(ink)
 }
 
 /// The theme's accent as drawn over a drawing sheet, for hover, selection, handles and

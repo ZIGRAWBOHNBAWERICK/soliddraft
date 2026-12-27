@@ -20,6 +20,8 @@ pub(super) struct Shown {
     pub(super) faces: Arc<Vec<u32>>,
     /// The body's lowest and highest point on each axis.
     pub(super) body: [[f64; 2]; 3],
+    /// Made for one moment of a pull: fewer pieces, and the size of those alone.
+    pub(super) passing: bool,
 }
 
 /// The weights of the four control points a cubic spline takes at a parameter, and of its
@@ -81,18 +83,20 @@ fn point(patch: &FormPatch, u: &Weights, v: &Weights) -> [DVec3; 3] {
 
 /// Pieces along each side of a face: finer where there are few faces, and the same for all, so
 /// that neighbours meet at the same points of their edge.
-fn pieces(faces: usize) -> usize {
+fn pieces(faces: usize, passing: bool) -> usize {
     match faces {
-        0..=150 => 16,
-        151..=600 => 8,
+        0..=150 if !passing => 16,
+        0..=150 => 8,
+        151..=600 if !passing => 8,
         _ => 4,
     }
 }
 
-/// The smooth body of a cage.
-pub(super) fn smooth(cage: &Cage, kernel: &dyn Kernel) -> Result<Shown, String> {
+/// The smooth body of a cage. One that is `passing` is quicker to make and to draw, for a pull
+/// that changes it again in the next frame.
+pub(super) fn smooth(cage: &Cage, kernel: &dyn Kernel, passing: bool) -> Result<Shown, String> {
     let patches = kernel.form_surface(cage).map_err(|error| error.to_string())?;
-    let n = pieces(patches.len());
+    let n = pieces(patches.len(), passing);
     let mut mesh = Mesh::default();
     let mut weights: Vec<(Vec<f64>, Vec<Weights>)> = Vec::new();
     let mut faces = Vec::new();
@@ -136,13 +140,22 @@ pub(super) fn smooth(cage: &Cage, kernel: &dyn Kernel) -> Result<Shown, String> 
             }
         }
     }
+    let body = if passing { reach(&mesh.0.positions) } else { form_bounds(&patches) };
     Ok(Shown {
         cage: cage.clone(),
         smooth: Arc::new(mesh.0),
         flat: Arc::new(flat(cage)),
         faces: Arc::new(faces),
-        body: form_bounds(&patches),
+        body,
+        passing,
     })
+}
+
+/// The lowest and highest of some points on each axis.
+fn reach(points: &[Vec3]) -> [[f64; 2]; 3] {
+    let ends = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+    let (low, high) = points.iter().fold(ends, |(low, high), p| (low.min(*p), high.max(*p)));
+    [0, 1, 2].map(|axis| [f64::from(low[axis]), f64::from(high[axis])])
 }
 
 /// The cage's own faces, each as two triangles.

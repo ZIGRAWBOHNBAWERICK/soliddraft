@@ -55,6 +55,8 @@ pub(crate) fn run(
         form.cancel_drag();
     }
     if response.drag_stopped() && !down {
+        // The next frame draws the shape as it rests.
+        ui.ctx().request_repaint();
         match form.drag.take() {
             Some(Drag::Pull { .. }) => form.keep(),
             Some(Drag::Box { from, adds }) => {

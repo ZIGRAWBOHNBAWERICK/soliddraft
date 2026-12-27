@@ -106,7 +106,7 @@ impl Start {
             }
         };
         let cage = cage.map_err(said)?;
-        let body = surface::smooth(&cage, kernel)?.body;
+        let body = surface::smooth(&cage, kernel, false)?.body;
         cage.apply(&Edit::Resize { body, to: wanted.map(Some) }).map_err(said)
     }
 }
@@ -249,12 +249,14 @@ impl FormEditor {
 
     /// Makes the picture follow the cage.
     pub(crate) fn refresh(&mut self, kernel: &dyn Kernel) {
-        if self.shown.as_ref().is_some_and(|shown| shown.cage == self.cage) {
+        let passing = matches!(self.drag, Some(Drag::Pull { .. }));
+        if self.shown.as_ref().is_some_and(|shown| shown.cage == self.cage && (passing || !shown.passing)) {
             return;
         }
-        match surface::smooth(&self.cage, kernel) {
+        match surface::smooth(&self.cage, kernel, passing) {
             Ok(shown) => {
-                self.size = shown.body.map(|[low, high]| tidy(high - low));
+                let digits = if passing { 10.0 } else { 1000.0 };
+                self.size = shown.body.map(|[low, high]| ((high - low) * digits).round() / digits);
                 self.shown = Some(shown);
             }
             Err(why) => self.refusal = Some(why),
@@ -577,9 +579,4 @@ impl FormEditor {
 /// An edge as its two points, the smaller first.
 fn edge(a: u32, b: u32) -> Item {
     Item::Edge([a.min(b), a.max(b)])
-}
-
-/// A length without the noise below a thousandth.
-fn tidy(value: f64) -> f64 {
-    (value * 1000.0).round() / 1000.0
 }

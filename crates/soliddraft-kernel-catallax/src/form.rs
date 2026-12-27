@@ -7,47 +7,35 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::sync::{Mutex, PoisonError};
 
 use soliddraft_kernel_api::*;
 
 use crate::CatallaxKernel;
+use crate::form_draw::{FormCage, FormFace, FormLayout};
 
-/// Each cage face as a bicubic patch.
-pub(super) fn surface(cage: &Cage) -> KernelResult<Vec<FormPatch>> {
-    let points = places(cage);
-    if true {
-        return drawn(cage, &points);
-    }
-    let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
-    let patch = |(face, corners): (&u32, &[u32; 4])| {
-        let [a, b, c, d] = corners.map(|p| points[p as usize]);
-        let row = |i: i32| {
-            let u = f64::from(i) / 3.0;
-            let (from, to) = (a + (b - a) * u, d + (c - d) * u);
-            (0..4).map(|j| from + (to - from) * (f64::from(j) / 3.0)).collect()
-        };
-        let points = (0..4).map(row).collect();
-        FormPatch { face: *face, knots_u: knots.clone(), knots_v: knots.clone(), points }
-    };
-    Ok(cage.face_ids().iter().zip(cage.faces()).map(patch).collect())
+/// How the smooth faces of a cage are made, which only its faces decide.
+struct Layout {
+    faces: Vec<[u32; 4]>,
+    layout: FormLayout,
 }
 
-fn drawn(cage: &Cage, points: &[Vec3]) -> KernelResult<Vec<FormPatch>> {
-    use crate::form_draw::{FormCage, FormLayout};
-    let own = FormCage::new(
-        cage.points()
-            .iter()
-            .map(|p| p.each_ref().map(|v| catallax_numbers::Rational::parse(&v.to_string()).expect("a number")))
-            .collect(),
-        cage.point_ids().iter().copied().map(u64::from).collect(),
-        cage.faces().iter().map(|f| f.map(|p| p as usize)).collect(),
-        cage.face_ids().iter().copied().map(u64::from).collect(),
-        &[],
-    )
-    .map_err(|fault| KernelError::InvalidInput(fault.detail))?;
-    let places: Vec<[f64; 3]> = points.iter().map(|p| [p.x, p.y, p.z]).collect();
-    let faces = FormLayout::new(&own).surface(&places).faces;
-    let patch = |(f, face): (crate::form_draw::FormFace, &u32)| FormPatch {
+/// The last cage's layout. A pull moves points and leaves the faces, so every picture of it
+/// after the first needs only the new places.
+#[derive(Default)]
+pub(super) struct Recent(Mutex<Option<Layout>>);
+
+/// Each cage face as a bicubic patch.
+pub(super) fn surface(recent: &Recent, cage: &Cage) -> KernelResult<Vec<FormPatch>> {
+    let places: Vec<[f64; 3]> = places(cage).iter().map(|p| [p.x, p.y, p.z]).collect();
+    let mut held = recent.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let kept = held.take().filter(|kept| kept.faces == cage.faces());
+    let layout = match kept {
+        Some(kept) => kept,
+        None => Layout { faces: cage.faces().to_vec(), layout: FormLayout::new(&read(cage)?) },
+    };
+    let layout = held.insert(layout);
+    let patch = |(f, face): (FormFace, &u32)| FormPatch {
         face: *face,
         knots_u: f.knots.clone(),
         knots_v: f.knots,
@@ -57,7 +45,20 @@ fn drawn(cage: &Cage, points: &[Vec3]) -> KernelResult<Vec<FormPatch>> {
             .map(|row| row.iter().map(|p| Vec3::new(p[0], p[1], p[2])).collect())
             .collect(),
     };
-    Ok(faces.into_iter().zip(cage.face_ids()).map(patch).collect())
+    Ok(layout.layout.surface(&places).faces.into_iter().zip(cage.face_ids()).map(patch).collect())
+}
+
+/// The cage as the smooth build reads it.
+fn read(cage: &Cage) -> KernelResult<FormCage> {
+    let number = |v: &soliddraft_form::Num| {
+        catallax_numbers::Rational::parse(&v.to_string())
+            .map_err(|_| KernelError::InvalidInput("This shape has a number that cannot be read.".into()))
+    };
+    let points = cage.points().iter().map(|[x, y, z]| -> KernelResult<_> { Ok([number(x)?, number(y)?, number(z)?]) });
+    let ids = |ids: &[u32]| ids.iter().copied().map(u64::from).collect();
+    let faces = cage.faces().iter().map(|f| f.map(|p| p as usize)).collect();
+    FormCage::new(points.collect::<KernelResult<_>>()?, ids(cage.point_ids()), faces, ids(cage.face_ids()), &[])
+        .map_err(|fault| KernelError::InvalidInput(fault.detail))
 }
 
 /// The cage's solid.

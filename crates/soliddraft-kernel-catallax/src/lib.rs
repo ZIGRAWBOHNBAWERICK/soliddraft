@@ -76,6 +76,8 @@ pub struct CatallaxKernel {
     recent_areas: face_areas::Recent,
     /// The descriptions of the last GPU previews, for the points of picks on them.
     descriptions: gpu_preview::Recent,
+    /// How the last cage's smooth faces are made, for the next one that only moves its points.
+    form_layout: form::Recent,
 }
 
 #[derive(Clone, Copy)]
@@ -596,6 +598,7 @@ impl CatallaxKernel {
             diagnostics: Some(diagnostics::Diagnostics::new(max_work)),
             recent_areas: face_areas::Recent::default(),
             descriptions: gpu_preview::Recent::default(),
+            form_layout: form::Recent::default(),
         }
     }
 
@@ -2121,7 +2124,7 @@ impl Kernel for CatallaxKernel {
     }
 
     fn form_surface(&self, cage: &Cage) -> KernelResult<Vec<FormPatch>> {
-        form::surface(cage)
+        form::surface(&self.form_layout, cage)
     }
 
     fn form_solid(&self, tag: &OpTag, cage: &Cage) -> KernelResult<OpResult> {

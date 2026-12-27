@@ -44,6 +44,7 @@ use soliddraft_kernel_api::{
     BodyId, EdgeId, FaceAxis, FaceId, FaceRole, HolePart, ImportFormat, Kernel, KernelError, SurfaceKind, Topology,
 };
 use soliddraft_kernel_api::{FaceCarrier, Vec3};
+use std::sync::Arc;
 
 use crate::Command;
 use crate::document::Document;
@@ -952,7 +953,7 @@ impl Document {
     /// then those its threaded holes state.
     pub fn pmi_rows(&self) -> Vec<PmiRow> {
         // The bodies an item can be on: the part's one body, or each of several.
-        let bodies: Vec<(BodyId, Result<Topology, String>)> = match self.body() {
+        let bodies: Vec<(BodyId, Result<Arc<Topology>, String>)> = match self.body() {
             Some(body) => vec![(body, self.view_of(body).map_err(|e| e.to_string()))],
             None => self
                 .live_bodies()
@@ -1131,7 +1132,7 @@ impl Document {
         topology: &Topology,
         names: &reference::NameMap,
     ) -> Result<PmiItem<FaceId>, String> {
-        let view = View { topology };
+        let view = View::new(topology);
         item.map_attachments(
             &mut (),
             |_, feature| {
@@ -1244,7 +1245,7 @@ impl Document {
     fn pmi_feature_on_body(&self, feature: &Feature<FaceRef>) -> Option<Feature<FaceId>> {
         let body = self.body()?;
         let topology = self.view_of(body).ok()?;
-        let view = View { topology: &topology };
+        let view = View::new(&topology);
         let names = self.name_map();
         let mut faces: Feature<FaceId> = Vec::new();
         for face in feature {

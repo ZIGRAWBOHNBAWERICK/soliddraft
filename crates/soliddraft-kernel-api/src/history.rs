@@ -323,12 +323,24 @@ fn is_first(place: &u32) -> bool {
 /// of that operation that made it. A face keeps its origins through later operations:
 /// every piece of a split face keeps the whole set, and a face merged from several
 /// carries all of theirs. [`FaceInfo::origins`](crate::FaceInfo::origins) lists them.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(not(feature = "comparisons"), derive(PartialEq))]
+#[cfg_attr(
+    feature = "comparisons",
+    allow(clippy::derived_hash_with_manual_eq, reason = "it is the derived one, counted")
+)]
 pub struct Origin {
     /// The operation's tag.
     pub tag: OpTag,
     /// What part of it made the face.
     pub role: FaceRole,
+}
+
+#[cfg(feature = "comparisons")]
+impl PartialEq for Origin {
+    fn eq(&self, other: &Self) -> bool {
+        crate::comparisons::note(self.tag == other.tag && self.role == other.role)
+    }
 }
 
 /// The role of one created face.

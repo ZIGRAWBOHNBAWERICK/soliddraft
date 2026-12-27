@@ -19,6 +19,7 @@ use crate::path::{ComponentId, OccurrencePath, Step};
 use crate::placement::{Aabb, Placement};
 use crate::schema::{Assembly, Invalid};
 use crate::store::{DefinitionIndex, DefinitionKey, LoadState};
+use crate::worked_out::Unsettled;
 
 /// What showing another configuration did that the user should know.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -28,13 +29,18 @@ pub struct Reconfigured {
     pub broken_mates: Vec<String>,
     /// Anything else, such as a pattern that lost what it follows.
     pub notes: Vec<String>,
+    /// The parts that could not be read, so that what follows from them is as it was.
+    pub unread: Vec<String>,
 }
 
 impl Reconfigured {
     /// Each thing to tell the user, in words.
     pub fn messages(&self) -> Vec<String> {
         let broken = self.broken_mates.iter().map(|m| format!("mate {m} needs fixing: its face or edge is not there"));
-        broken.chain(self.notes.iter().cloned()).collect()
+        let unread = self.unread.iter();
+        let unread =
+            unread.map(|part| format!("{part} cannot be read, so what is mated to it or follows it stays as it was"));
+        broken.chain(self.notes.iter().cloned()).chain(unread).collect()
     }
 }
 
@@ -292,12 +298,26 @@ impl AssemblyDocument {
     pub(crate) fn reshow_with(
         &mut self,
         label: &str,
+        truth: Assembly,
+        files: Vec<FileChange>,
+    ) -> Result<Reconfigured, EditError> {
+        let (done, missed) = self.noting_missed(|doc| doc.remembering_mates(|doc| doc.shown_as(label, truth, files)));
+        let mut done = done?;
+        done.unread.extend(missed);
+        done.unread.sort();
+        done.unread.dedup();
+        Ok(done)
+    }
+
+    fn shown_as(
+        &mut self,
+        label: &str,
         mut truth: Assembly,
         files: Vec<FileChange>,
     ) -> Result<Reconfigured, EditError> {
         let shown = self.exploded;
         let mut done = Reconfigured::default();
-        self.leave_gone_configurations(&mut truth, &mut done.notes);
+        self.leave_gone_configurations(&mut truth, &mut done);
         // The components that show another configuration now, which must be there.
         let configuration =
             |a: &Assembly, c: ComponentId| a.source(a.component(c)?.source).map(|s| s.document.configuration.clone());
@@ -326,10 +346,16 @@ impl AssemblyDocument {
                 let why = definition.problem.clone().unwrap_or_else(|| "the configuration cannot be shown".into());
                 return Err(EditError::Invalid(why));
             }
+            match &definition.unsettled {
+                Some(Unsettled::Refused(why)) => return Err(EditError::Invalid(why.clone())),
+                Some(unread) => done.notes.push(unread.to_string()),
+                None => {}
+            }
         }
         // With the proofs this document has: a proof is of a revision, whichever reads it.
         std::mem::swap(&mut self.proofs, &mut candidate.proofs);
         candidate.match_mates(Recheck::Unsuppressed);
+        candidate.follow_patterns(None, &mut done.notes);
         std::mem::swap(&mut self.proofs, &mut candidate.proofs);
         done.broken_mates = candidate
             .assembly
@@ -337,7 +363,6 @@ impl AssemblyDocument {
             .filter(|m| candidate.assembly.unresolved_mates.contains(&m.id()) && !unresolved.contains(&m.id()))
             .map(|m| m.name().to_owned())
             .collect();
-        candidate.follow_patterns(None, &mut done.notes);
         candidate.assembly.format = candidate.assembly.written_format().into();
         candidate.assembly.validate().map_err(|e| EditError::Invalid(e.0))?;
         self.solve_into(&mut candidate)?;
@@ -350,7 +375,7 @@ impl AssemblyDocument {
 
     /// Shows a component whose configuration its file no longer has in the one the file
     /// was saved in, and notes it: the rest of what was asked for still holds.
-    fn leave_gone_configurations(&mut self, truth: &mut Assembly, notes: &mut Vec<String>) {
+    fn leave_gone_configurations(&mut self, truth: &mut Assembly, done: &mut Reconfigured) {
         let shown: Vec<ComponentId> = truth.components.iter().filter(|c| !c.suppressed).map(|c| c.id).collect();
         for id in shown {
             let Some(c) = truth.component(id) else { continue };
@@ -358,18 +383,21 @@ impl AssemblyDocument {
             let (source, document) = (source.id, source.document.clone());
             let Some(wanted) = &document.configuration else { continue };
             // A file that cannot be read says nothing about what it has.
-            let Ok(choices) = self.choices_of(&document) else { continue };
+            let Ok(choices) = self.choices_of(&document) else {
+                done.unread.push(label_of(&document));
+                continue;
+            };
             if choices.iter().any(|(id, _)| id == wanted) {
                 continue;
             }
             let name = c.name.clone().unwrap_or_else(|| label_of(&document));
-            notes.push(format!(
+            done.notes.push(format!(
                 "{name}: its file no longer has the configuration it showed; it shows the one the file was saved in"
             ));
             truth.show(id, &Shows { source, configuration: None });
         }
         truth.prune_sources();
-        notes.sort();
+        done.notes.sort();
     }
 
     /// Renames configuration `id`. One undo step.

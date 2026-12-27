@@ -27,11 +27,12 @@ use soliddraft_model::{
 use super::files::{FileChange, save_all, take_back};
 use super::shape::{drilled, feature_id, takes};
 use super::{NewCut, WrittenPart};
-use crate::configuration::{Shows, configured_truth};
+use crate::configuration::Shows;
 use crate::document::{AssemblyDocument, EditError};
 use crate::file::AssemblyPackage;
 use crate::mates::{Entity, MateEntry};
 use crate::occurrence::{Flags, OccurrenceIndex};
+use crate::part_ops::Recheck;
 use crate::path::{ComponentId, OccurrencePath};
 use crate::schema::Assembly;
 use crate::source::KernelSource;
@@ -127,6 +128,8 @@ struct Wants {
     groups: BTreeMap<(DocumentId, Need), Vec<Feature>>,
     /// The series active in some configuration.
     active: HashSet<u32>,
+    /// What the user should know of the configurations.
+    notes: Vec<String>,
 }
 
 /// A part file opened to write.
@@ -298,7 +301,7 @@ impl AssemblyDocument {
             records.sort_by(|a, b| (&a.path, &a.configuration).cmp(&(&b.path, &b.configuration)));
             cut.written = Some(records);
         }
-        let mut done = PartsWrite::default();
+        let mut done = PartsWrite { notes: wants.notes.clone(), ..Default::default() };
         let mut changes = Vec::new();
         let mut renamed = Vec::new();
         for one in laid {
@@ -338,18 +341,20 @@ impl AssemblyDocument {
         let states: Vec<Option<u32>> = std::iter::once(None).chain(others).collect();
         let mut wants = Wants::default();
         for state in states {
-            let mut there = match state {
-                None => truth.clone(),
-                Some(id) => configured_truth(truth, &ConfigurationId(id.to_string())).map_err(EditError::Invalid)?,
+            let mut doc = match state {
+                None => {
+                    // Only shapes and places are asked about, and a mate may name a face not made yet.
+                    let mut there = truth.clone();
+                    there.mates.clear();
+                    there.unresolved_mates.clear();
+                    there.timeline = Default::default();
+                    there.normalize();
+                    self.read_candidate(there)?
+                }
+                Some(id) => self.in_configuration(truth, id, &mut wants.notes)?,
             };
-            wants.active.extend(there.cuts.iter().filter(|c| !c.suppressed).map(|c| c.id));
-            // Only shapes and places are asked about, and a mate may name a face not made yet.
-            there.mates.clear();
-            there.unresolved_mates.clear();
-            there.timeline = Default::default();
-            there.normalize();
-            let mut doc = self.read_candidate(there)?;
             doc.finish_loading();
+            wants.active.extend(doc.assembly().cuts.iter().filter(|c| !c.suppressed).map(|c| c.id));
             let mut needs: BTreeMap<ComponentId, BTreeSet<Need>> = BTreeMap::new();
             for wanted in &doc.cuts_wanted {
                 let component = doc.writable(&wanted.path)?;
@@ -384,6 +389,42 @@ impl AssemblyDocument {
             }
         }
         Ok(wants)
+    }
+
+    /// This assembly with `truth` as its own in configuration `id`, as activating that would show
+    /// it: what the configuration was when it was last left says where its parts were then.
+    fn in_configuration(
+        &self,
+        truth: &Assembly,
+        id: u32,
+        notes: &mut Vec<String>,
+    ) -> Result<AssemblyDocument, EditError> {
+        let name = truth.configurations.iter().find(|c| c.id == id).map(|c| c.name.clone()).unwrap_or_default();
+        let mut there = truth.clone();
+        // A mate may name a face not made yet: matched to what is there, it waits.
+        let mates = std::mem::take(&mut there.mates);
+        let unresolved = std::mem::take(&mut there.unresolved_mates);
+        there.timeline = Default::default();
+        there.normalize();
+        let mut doc = self.read_candidate(there)?;
+        doc.assembly.mates = mates;
+        doc.assembly.unresolved_mates = unresolved;
+        doc.proofs = self.proofs.clone();
+        doc.match_mates(Recheck::Unsuppressed);
+        match doc.activate_configuration(id) {
+            Ok(done) if done.unread.is_empty() => {}
+            Ok(done) => notes.push(format!(
+                "{} cannot be read, so in {name} what is mated to it or follows it is taken to be where it last was",
+                done.unread.join(", ")
+            )),
+            Err(why) => {
+                return refuse(format!(
+                    "where the holes go in configuration {name} is not known, because it cannot be shown: {why}. Fix or \
+                     delete that configuration, or keep the holes in this assembly"
+                ));
+            }
+        }
+        Ok(doc)
     }
 
     /// Where a root component is placed, its pattern's copies included, without what is

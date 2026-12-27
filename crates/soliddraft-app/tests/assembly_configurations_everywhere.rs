@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use soliddraft_app::app_tools::AppTools;
+use soliddraft_app::behind::{Shown, notice};
 use soliddraft_app::command_tools::board_bracket;
 use soliddraft_app::document::Command;
 use soliddraft_app::state::AppState;
@@ -29,8 +30,9 @@ struct Session {
 }
 
 impl Session {
-    fn new() -> Session {
-        let dir = std::env::temp_dir().join(format!("soliddraft-configurations-everywhere-{}", std::process::id()));
+    fn new(name: &str) -> Session {
+        let folder = format!("soliddraft-configurations-{name}-{}", std::process::id());
+        let dir = std::env::temp_dir().join(folder);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         Session { state: AppState::new(board_bracket()), dir }
@@ -224,7 +226,7 @@ fn walk(folder: &Path) -> Vec<PathBuf> {
 
 #[test]
 fn every_assembly_tool_uses_the_selected_configurations() {
-    let mut s = Session::new();
+    let mut s = Session::new("everywhere");
     let [plate_file, block_file, pin_file] = s.parts();
 
     // Insert.
@@ -385,5 +387,59 @@ fn every_assembly_tool_uses_the_selected_configurations() {
     let summary = s.summary();
     let row = summary["components"].as_array().unwrap().iter().find(|c| c["path"] == a.to_string().as_str()).cloned();
     assert_eq!(row.unwrap()["configuration"], "Tall");
+    let _ = std::fs::remove_dir_all(&s.dir);
+}
+
+/// A sub-assembly's configuration was left with the block 77 mm up, and the mate that puts it on
+/// the plate came later. An assembly placing it so has the block on the plate everywhere.
+#[test]
+fn a_drawing_and_an_export_have_a_sub_assembly_as_its_mates_put_it_now() {
+    let mut s = Session::new("placed");
+    let [plate_file, block_file, _] = s.parts();
+    s.call("assembly_show_part", json!({}));
+    s.call("open", json!({ "path": plate_file }));
+    s.call("make_assembly", json!({}));
+    let plate = s.summary()["components"][0]["path"].as_str().unwrap().parse::<u64>().unwrap();
+    let sub = s.path("sub.dwasm");
+    s.call("assembly_save", json!({ "path": sub }));
+    let a = s.insert(&block_file, [0.0, 0.0, 77.0]);
+    s.call("assembly_add_configuration", json!({ "name": "Open" }));
+    let cap = |c: u64, g: &str| json!({ "component": c, "feature": "Boss-Extrude1", "generator": g });
+    let on = json!({ "name": "On", "a": cap(plate, "end_cap"), "b": cap(a, "start_cap"), "alignment": "opposed" });
+    s.call("assembly_mate_coincident", on);
+    s.call("assembly_save", json!({ "path": sub }));
+
+    s.call("assembly_show_part", json!({}));
+    s.call("make_assembly", json!({}));
+    s.call("assembly_save", json!({ "path": s.path("top.dwasm") }));
+    let placed = s.insert(&sub, [100.0, 0.0, 0.0]);
+    s.call("assembly_component_configuration", json!({ "component": placed, "configuration": "Open" }));
+    s.call("assembly_save", json!({ "path": s.path("top.dwasm") }));
+    assert_eq!(s.height(placed), 15.0, "the plate and the block on it");
+    s.call("assembly_make_drawing", json!({}));
+    assert_eq!(s.drawn_height(), 15.0);
+    s.call("show_assembly", json!({}));
+    let step = s.path("top.step");
+    s.call("assembly_export_step", json!({ "path": step }));
+    let text = std::fs::read_to_string(&step).unwrap();
+    assert!(text.contains("NEXT_ASSEMBLY_USAGE_OCCURRENCE(") && !text.contains("77."), "{text}");
+    assert!(notice(&s.state, Shown::Assembly).is_none() && notice(&s.state, Shown::Drawing).is_none());
+
+    // Placed anew while the block is missing: the window, the drawing and the tools say so.
+    let block_bytes = std::fs::read(&block_file).unwrap();
+    std::fs::remove_file(&block_file).unwrap();
+    // Started again: a session keeps the parts it has read.
+    s.state = AppState::new(board_bracket());
+    s.call("open", json!({ "path": plate_file }));
+    s.call("make_assembly", json!({}));
+    s.call("assembly_save", json!({ "path": s.path("doubt.dwasm") }));
+    let placed = s.insert(&sub, [100.0, 0.0, 0.0]);
+    s.call("assembly_component_configuration", json!({ "component": placed, "configuration": "Open" }));
+    let said = notice(&s.state, Shown::Assembly).expect("the assembly says it may be out of date");
+    assert!(said.head.ends_with("may be out of date") && said.detail.contains("block cannot be read"), "{said:?}");
+    std::fs::write(&block_file, block_bytes).unwrap();
+    s.state.assembly.session.as_mut().unwrap().doc.rebuild();
+    assert!(notice(&s.state, Shown::Assembly).is_none_or(|said| !said.head.contains("out of date")));
+    assert_eq!(s.height(placed), 15.0);
     let _ = std::fs::remove_dir_all(&s.dir);
 }

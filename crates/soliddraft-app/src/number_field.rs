@@ -245,31 +245,27 @@ pub(crate) fn boxed(
     let frame = ui.painter().add(egui::Shape::Noop);
     let builder =
         egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::centered_and_justified(egui::Direction::TopDown));
-    let response = ui
-        .scope_builder(builder, |ui| {
-            let style = ui.style_mut();
-            for look in [
-                &mut style.visuals.widgets.inactive,
-                &mut style.visuals.widgets.hovered,
-                &mut style.visuals.widgets.active,
-            ] {
-                look.bg_fill = Color32::TRANSPARENT;
-                look.weak_bg_fill = Color32::TRANSPARENT;
-                look.bg_stroke = Stroke::NONE;
-                look.expansion = 0.0;
-                look.fg_stroke.color = theme::ink();
-            }
-            style.visuals.text_edit_bg_color = Some(Color32::TRANSPARENT);
-            // The box draws the ring. This stroke's colour is also the selected digits', so it
-            // keeps one: without it they vanish while they are selected.
-            style.visuals.selection.stroke = Stroke::new(0.0, theme::selection_ink());
-            style.text_styles.insert(TextStyle::Button, value_font);
-            style.drag_value_text_style = TextStyle::Button;
-            style.spacing.interact_size = inner.size();
-            style.spacing.button_padding = vec2(4.0, 1.0);
-            add(ui)
-        })
-        .inner;
+    // A child of its own: the row goes on after the cell, not after the value in it.
+    let mut inside = ui.new_child(builder);
+    let style = inside.style_mut();
+    for look in
+        [&mut style.visuals.widgets.inactive, &mut style.visuals.widgets.hovered, &mut style.visuals.widgets.active]
+    {
+        look.bg_fill = Color32::TRANSPARENT;
+        look.weak_bg_fill = Color32::TRANSPARENT;
+        look.bg_stroke = Stroke::NONE;
+        look.expansion = 0.0;
+        look.fg_stroke.color = theme::ink();
+    }
+    style.visuals.text_edit_bg_color = Some(Color32::TRANSPARENT);
+    // The box draws the ring. This stroke's colour is also the selected digits', so it
+    // keeps one: without it they vanish while they are selected.
+    style.visuals.selection.stroke = Stroke::new(0.0, theme::selection_ink());
+    style.text_styles.insert(TextStyle::Button, value_font);
+    style.drag_value_text_style = TextStyle::Button;
+    style.spacing.interact_size = inner.size();
+    style.spacing.button_padding = vec2(4.0, 1.0);
+    let response = add(&mut inside);
     if bar.as_ref().is_some_and(|bar| bar.focus) && ui.is_enabled() {
         response.request_focus();
     }

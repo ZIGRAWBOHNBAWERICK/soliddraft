@@ -180,7 +180,8 @@ fn feature_number_box(ui: &mut egui::Ui, state: &mut AppState) {
         return;
     };
     let kind = feature_forms::form_spec(&editor.params, &context).kind;
-    let picked = feature_forms::picked(&editor.params);
+    // A pick that was refused gives the keyboard back too.
+    let picked = (feature_forms::picked(&editor.params), editor.feedback.pick.is_some());
     let focus = state.form_bar.asks((kind, editor.target, key, picked)) | std::mem::take(&mut editor.focus_depth);
     let mut actions = Vec::new();
     crate::form_keys::form(ui);
@@ -281,6 +282,7 @@ fn show(ui: &mut egui::Ui, state: &mut AppState) {
         return;
     }
     if state.assembly.is_active() || state.drawing.is_active() || state.drawing.new.is_some() {
+        state.form_bar.at_rest();
         let name = if state.assembly.is_active() { "Assembly options" } else { "Drawing options" };
         let response = ui
             .horizontal_centered(|ui| {

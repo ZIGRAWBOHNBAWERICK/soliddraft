@@ -257,6 +257,7 @@ fn look_and_display_writes_preserve_each_other() {
     settings::save_reference_display(&ReferenceDisplay { always_show_origin_axes: false, ..seeded }).unwrap();
     expected["view"]["always_show_origin_axes"] = json!(false);
     expected["view"]["show_floor"] = json!(true);
+    expected["view"]["keep_origin_planes"] = json!(false);
     assert_eq!(case.settings_json(), expected, "only the display choice changed");
 
     // And back the other way.

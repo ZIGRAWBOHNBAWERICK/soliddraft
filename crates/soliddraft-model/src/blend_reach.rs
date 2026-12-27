@@ -12,8 +12,9 @@ use soliddraft_kernel_api::{
 use crate::document::{Document, RUNS_INTO};
 use crate::feature::BlendFeature;
 
-/// How finely, in millimetres, edges are followed to measure between them.
-const CHORD: f64 = 0.001;
+/// How finely, in millimetres, edges are followed to measure between them: finely enough
+/// that a limit rounded to a thousandth is the true one.
+const CHORD: f64 = 0.0001;
 
 /// Refusals that say what they mean, and so take no other reason.
 const OWN_REASONS: [&str; 8] = [

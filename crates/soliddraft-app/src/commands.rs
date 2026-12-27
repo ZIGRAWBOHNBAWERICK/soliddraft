@@ -321,6 +321,12 @@ impl Context {
     }
 }
 
+/// Whether a chord fires even while a text field has focus. Chords with Ctrl do, except
+/// Ctrl+A: a field selects its own text with it.
+fn chord_fires_while_typing(modifiers: Modifiers, key: Key) -> bool {
+    (modifiers.command || modifiers.ctrl) && !(key == Key::A && !modifiers.shift && !modifiers.alt)
+}
+
 /// A key with modifiers, in a scope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shortcut {
@@ -540,7 +546,7 @@ impl CommandSpec {
     }
 
     pub(crate) fn key(mut self, scope: Scope, modifiers: Modifiers, key: Key) -> Self {
-        let while_typing = modifiers.command || modifiers.ctrl;
+        let while_typing = chord_fires_while_typing(modifiers, key);
         self.keys.push(Shortcut { scope, modifiers, key, while_typing });
         self
     }
@@ -920,7 +926,9 @@ impl KeyChord {
     }
 
     pub fn while_typing_for(self, command_id: &str) -> bool {
-        self.ctrl || command_id == "toggle_tree" || command_id == crate::command_line::AI_COMMAND
+        chord_fires_while_typing(self.modifiers(), self.key)
+            || command_id == "toggle_tree"
+            || command_id == crate::command_line::AI_COMMAND
     }
 
     pub fn to_shortcut(self, scope: Scope, command_id: &str) -> Shortcut {
@@ -1041,7 +1049,7 @@ impl ShortcutPreset {
             scope,
             modifiers,
             key,
-            while_typing: modifiers.command || modifiers.ctrl,
+            while_typing: chord_fires_while_typing(modifiers, key),
         };
         match (self, id) {
             (ShortcutPreset::Solidworks, "zoom_fit") => vec![
@@ -3782,8 +3790,10 @@ mod tests {
         for c in all() {
             for k in &c.keys {
                 let ctrl = k.modifiers.command || k.modifiers.ctrl;
+                // A text field selects its own text with Ctrl+A.
+                let fields = k.key == Key::A && !k.modifiers.shift && !k.modifiers.alt;
                 let panel_key = c.id == "toggle_tree" || c.id == crate::command_line::AI_COMMAND;
-                assert_eq!(k.fires_while_typing(), ctrl || panel_key, "{} {}", c.id, k.text());
+                assert_eq!(k.fires_while_typing(), (ctrl && !fields) || panel_key, "{} {}", c.id, k.text());
             }
         }
     }

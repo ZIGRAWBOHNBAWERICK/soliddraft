@@ -508,6 +508,8 @@ fn click_before_the_sample_arrives(case: &mut Case, app: &mut App, at: egui::Pos
 fn a_projection_toggle_retires_the_pick_sample() {
     let mut case = Case::gpu("sample_after_projection");
     let mut app = launch_eager(box_part());
+    // A part has its planes hidden until they are asked for.
+    set_display(&mut app, |d| d.keep_origin_planes = true);
     // What every projection control sends, so that the pointer can stay where it rests.
     let toggle = |app: &mut App| app.state_mut().state.push(AppAction::ToggleProjection);
     toggle(&mut app);
@@ -527,6 +529,7 @@ fn a_projection_toggle_retires_the_pick_sample() {
 fn a_resize_retires_the_pick_sample() {
     let mut case = Case::gpu("sample_after_resize");
     let mut app = launch_eager(box_part());
+    set_display(&mut app, |d| d.keep_origin_planes = true);
     let narrower = SIZE - vec2(60.0, 0.0);
     app.set_size(narrower);
     settle(&mut app);
@@ -660,4 +663,30 @@ fn a_tree_choice_wins_over_the_selection_and_the_tools() {
     escape(&mut app);
     click_empty(&mut app);
     assert_eq!(shown(&app), [false; 3], "until it closes");
+}
+
+/// A part with a body shows no origin planes until asked, and a click on its top face,
+/// where the sketch it grew from lies beneath, takes the face.
+#[test]
+fn a_click_on_a_face_over_its_sketch_takes_the_face() {
+    use soliddraft_app::document::{Command, ExtrudeParams, SketchPlane};
+    let mut case = Case::gpu("face_over_its_sketch");
+    let mut doc = empty();
+    let plane = SketchPlane::Reference { plane: PlaneKind::Top, offset: 0.0 };
+    let sketch = doc.apply(Command::AddSketch { plane }).unwrap().unwrap();
+    let mut drawing = soliddraft_sketch::Sketch::new();
+    drawing.rectangle(soliddraft_sketch::P2::new(0.0, 0.0), 60.0, 40.0).unwrap();
+    doc.apply(Command::EditSketch { id: sketch, sketch: drawing }).unwrap();
+    let params = ExtrudeParams { sketch: Some(sketch), depth: 20.0, ..Default::default() };
+    doc.apply(Command::AddExtrude { params, via_assistant: false }).unwrap();
+    let mut app = launch(doc);
+    assert!(!soliddraft_app::tree_visibility::origin_planes_shown(&app.state().state));
+
+    // The sketch's far side shows through the top face.
+    let (min, max) = app.state().state.doc.bounds().expect("a part");
+    let at = projected(&app, Vec3::new((min.x + max.x) / 2.0, max.y, min.z)).expect("in view");
+    pick(&mut app, at);
+    case.frame(&mut app, "picked");
+    let picked = app.state().state.doc.selection;
+    assert!(matches!(picked, Some(Selection::Face(_))), "{picked:?}");
 }

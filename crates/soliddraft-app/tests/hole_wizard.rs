@@ -285,6 +285,7 @@ fn hole_wizard_iso_m6_four_holes_edit_positions_switch_ansi_inch_favorites_save_
         h.favorite_name = "M6 SHCS Plate".into();
     }
     settle(&mut app);
+    click(&mut app, "Unfold Favorite");
     click(&mut app, "Save favorite");
     assert_eq!(settings::hole_favorites().len(), 1);
     assert_eq!(settings::hole_favorites()[0].name, "M6 SHCS Plate");

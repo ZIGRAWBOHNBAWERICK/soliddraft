@@ -344,6 +344,10 @@ fn numbers_and_pulls_do_what_they_say() {
     ux_tools::undo(&mut app);
 
     // A number that cannot be done stays to be put right, and Finish waits for it.
+    app.state_mut().state.push(AppAction::Editor(EditorAction::Cancel));
+    settle(&mut app);
+    ribbon::run_command(&mut app, "freeform");
+    settle(&mut app);
     let panel = ribbon::feature_panel(&app);
     ribbon::click_button(&mut app, "Ring", panel);
     settle(&mut app);

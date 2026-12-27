@@ -38,7 +38,10 @@ fn cage(app: &mut App) -> Option<Cage> {
 }
 
 fn answer(app: &mut App, label: &str) {
-    let at = app.get_by_label(label).rect().center();
+    // The question stands in the middle of the window; the form's own Finish is at its side.
+    let middle = app.ctx.content_rect().center();
+    let buttons = app.get_all_by_role_and_label(egui::accesskit::Role::Button, label).map(|n| n.rect().center());
+    let at = buttons.min_by(|a, b| a.distance(middle).total_cmp(&b.distance(middle))).unwrap();
     ribbon::click_at(app, at);
     app.run_steps(6);
 }

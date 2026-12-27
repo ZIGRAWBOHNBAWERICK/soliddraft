@@ -16,7 +16,7 @@ const AXES: [Axis; 3] = [Axis::X, Axis::Y, Axis::Z];
 pub(crate) fn show(ui: &mut Ui, form: &mut FormEditor, kernel: &dyn Kernel) {
     // Escape in a field only leaves the field.
     form.typing = ui.memory(|m| m.focused().is_some());
-    if let Some(start) = form.asked.or(form.untouched()) {
+    if let Some(start) = form.asked.or(form.start) {
         titled(ui, "Start from");
         start_shape(ui, form, start, kernel);
         ui.separator();

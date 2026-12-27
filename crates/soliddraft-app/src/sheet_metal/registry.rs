@@ -196,6 +196,12 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         row("edit_edge_flange", "Edit edge flange", Icon::EdgeFlange, "Change an edge flange's size, angle, position or relief")
             .agents(Agents::Verb, "Only supplied settings change.", edit_edge_flange_params)
             .undo(Undo::Step),
+        tile("flatten", "Flatten", Icon::Flatten, "See the flat pattern before exporting it")
+            .run(|_| AppAction::Flatten)
+            .when(has_flange)
+            .hint(needs_flange)
+            .lit(|s| s.flat_view.is_some())
+            .app_only("It shows the flat pattern on screen; agents and scripts read it with flat_pattern"),
         row("flat_pattern", "Flat pattern", Icon::BaseFlange, "Unfold the sheet metal part as it is now").agents(
             Agents::Tool,
             "Returns the size, the outline, the holes and every bend line with its direction, angle and radius, in \

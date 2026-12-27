@@ -1131,15 +1131,15 @@ impl Document {
         edges: &[EdgeId],
         body: BodyId,
     ) -> Result<OpResult, String> {
-        if chamfer {
-            return self
-                .kernel
-                .chamfer_distances(tag, body, edges, b.size, b.other_distance)
-                .map_err(|e| e.to_string());
-        }
-        self.kernel
-            .fillet_with_style(tag, body, edges, b.size, b.fillet_style)
-            .map_err(|e| self.fillet_reaches(&e, body).unwrap_or_else(|| e.to_string()))
+        let made = if chamfer {
+            self.kernel.chamfer_distances(tag, body, edges, b.size, b.other_distance)
+        } else {
+            self.kernel.fillet_with_style(tag, body, edges, b.size, b.fillet_style)
+        };
+        made.map_err(|e| {
+            let message = self.fillet_reaches(&e, body).unwrap_or_else(|| e.to_string());
+            self.with_what_blocks(message, &e, body, edges, b, chamfer)
+        })
     }
 
     /// A fillet of `body` refused because it would run into other faces, or does not fit

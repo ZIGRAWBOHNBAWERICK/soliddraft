@@ -375,7 +375,9 @@ A sheet metal part starts with one base flange, which holds the sheet settings f
 whole part: the thickness, the inside radius, and a K factor or a bend table. Edge flanges
 fold from its edges.
 
-The Sheet metal group on the Solid tab has Base flange, Edge flange and Flat DXF. Base
+The Sheet metal group on the Solid tab has Base flange, Edge flange, Flatten and Flat DXF.
+Flatten shows the flat pattern on screen, with its size and every bend line, and exports it
+from there. Base
 flange starts from a sketch, and its form holds the sheet settings and the bend table. Edge
 flange folds from the edge you click, also offered in that edge's right-click menu. Edit
 feature opens either form again. A setting the flange works out for itself, such as its

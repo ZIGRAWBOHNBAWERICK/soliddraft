@@ -982,10 +982,7 @@ impl SolidDraftApp {
             self.state.pmi.open = crate::pmi::panel::pane_open(&self.state);
             crate::pmi::panel::follow_selection(&mut self.state);
             let window_width = root.available_width();
-            if self.state.tree_shown()
-                || crate::feature_panel::active(&self.state)
-                || crate::hole_wizard_panel::active(&self.state)
-            {
+            if self.state.tree_shown() || crate::feature_panel::shown(&self.state) {
                 self.side_panel(root, Side::Tree, window_width);
             }
             // Contextual inline form strip sits over the viewport without shifting the side column.
@@ -1225,6 +1222,7 @@ impl eframe::App for SolidDraftApp {
         crate::precision::window(ctx, &mut self.state);
         // After the frame's controls are cleared, so the browser check finds its buttons.
         crate::assembly::show_choice(ctx, &mut self.state);
+        crate::sheet_metal::view::show(ctx, &mut self.state);
         crate::import::report::notice(ctx, &self.state);
         crate::script::job::window(ctx, &mut self.state);
         crate::script::panel::window(ctx, &mut self.state);

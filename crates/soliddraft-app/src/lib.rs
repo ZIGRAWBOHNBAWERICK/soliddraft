@@ -45,7 +45,7 @@ pub mod geometry_message;
 pub mod graphics;
 mod grid;
 pub mod history_panel;
-pub mod hole_wizard_panel;
+pub mod hole_form;
 pub mod icons;
 pub mod import;
 pub mod in_context;

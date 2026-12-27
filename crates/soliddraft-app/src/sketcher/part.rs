@@ -77,7 +77,7 @@ type Meshes = Vec<(BodyId, Arc<DisplayMesh>)>;
 
 /// The part's triangles around one place of the view.
 #[derive(Default)]
-struct Over {
+pub(crate) struct Over {
     /// The mesh shown, where it is seen from and the place on screen.
     from: Option<(u64, Vec3, Vec3, Pos2)>,
     /// The bodies' triangles, with the mesh they are of. A preview the graphics card draws has
@@ -92,7 +92,7 @@ const LOOK: f32 = 24.0;
 
 impl Over {
     /// Picks out what lies around `pos`, unless the last look took it in.
-    fn look(&mut self, doc: &Document, shown: &Shown, frame: &Frame<'_>, pos: Pos2) {
+    pub(super) fn look(&mut self, doc: &Document, hidden: &HashSet<BodyId>, frame: &Frame<'_>, pos: Pos2) {
         let (mesh, eye, forward) = (doc.mesh_version, frame.camera.eye(), frame.camera.forward());
         let taken =
             |(m, e, f, p): (u64, Vec3, Vec3, Pos2)| (m, e, f) == (mesh, eye, forward) && p.distance(pos) <= LOOK;
@@ -108,13 +108,13 @@ impl Over {
             self.meshes = Some((mesh, read.collect()));
         }
         let meshes = self.meshes.iter().flat_map(|(_, meshes)| meshes);
-        for (_, mesh) in meshes.filter(|(body, _)| !shown.hidden.contains(body)) {
+        for (_, mesh) in meshes.filter(|(body, _)| !hidden.contains(body)) {
             self.triangles.extend(crate::viewport::pick::along_ray(mesh, origin, sight, reach));
         }
     }
 
     /// Whether the view shows a place of the part, with nothing of the part in front of it.
-    fn shows(&self, frame: &Frame<'_>, at: Vec3) -> bool {
+    pub(super) fn shows(&self, frame: &Frame<'_>, at: Vec3) -> bool {
         let Some(screen) = frame.camera.project(at, frame.rect) else { return false };
         let pixel = frame.camera.mm_per_point(frame.rect.height());
         // An edge borders what hides it as often as not, so a step to any side may clear it.
@@ -348,7 +348,7 @@ impl PartGeometry {
             }
             let at = place(p, height);
             let Some(pos) = frame.camera.project(at, frame.rect) else { return false };
-            self.over.look(doc, &self.shown, frame, pos);
+            self.over.look(doc, &self.shown.hidden, frame, pos);
             return self.over.shows(frame, at);
         }
         // The centre of a round edge is no place on the part: some of the edge has to show.
@@ -360,7 +360,7 @@ impl PartGeometry {
             let at = place(*q, *height);
             let mut over = Over::default();
             let Some(pos) = frame.camera.project(at, frame.rect) else { return false };
-            over.look(doc, &self.shown, frame, pos);
+            over.look(doc, &self.shown.hidden, frame, pos);
             over.shows(frame, at)
         });
         self.items[i].round = Some((forward, shows));

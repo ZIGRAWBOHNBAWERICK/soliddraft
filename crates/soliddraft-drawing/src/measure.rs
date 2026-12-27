@@ -3,7 +3,7 @@
 //! from the circle, never from line work.
 
 use soliddraft_kernel_api::drawing::Curve3;
-use soliddraft_kernel_api::{Point2, Vec3};
+use soliddraft_kernel_api::{DimensionSide, Point2, Vec3, dimension_side};
 
 use kurbo::{BezPath, ParamCurve, PathEl, Shape};
 
@@ -673,7 +673,8 @@ fn propose_from<'a>(
 }
 
 /// The orientation a placement gives a linear dimension between two points: above or
-/// below the span measures horizontally, beside it vertically, inside it along the line.
+/// below the span measures horizontally, beside it vertically, between them or off a corner
+/// along the line, as [`dimension_side`] reads it.
 pub fn orientation_for(points: &[Point2], placement: Point2) -> LinearOrientation {
     let [a, b] = [points[0], points[1]];
     let (du, dv) = ((b.u - a.u).abs(), (b.v - a.v).abs());
@@ -683,14 +684,10 @@ pub fn orientation_for(points: &[Point2], placement: Point2) -> LinearOrientatio
     if du < 1e-6 {
         return LinearOrientation::Vertical;
     }
-    let (u0, u1) = (a.u.min(b.u), a.u.max(b.u));
-    let (v0, v1) = (a.v.min(b.v), a.v.max(b.v));
-    let outside_u = placement.u < u0 || placement.u > u1;
-    let outside_v = placement.v < v0 || placement.v > v1;
-    match (outside_u, outside_v) {
-        (true, false) => LinearOrientation::Vertical,
-        (false, true) => LinearOrientation::Horizontal,
-        _ => LinearOrientation::Aligned,
+    match dimension_side([a.u, a.v], [b.u, b.v], [placement.u, placement.v]) {
+        DimensionSide::Across => LinearOrientation::Horizontal,
+        DimensionSide::Up => LinearOrientation::Vertical,
+        DimensionSide::Along => LinearOrientation::Aligned,
     }
 }
 

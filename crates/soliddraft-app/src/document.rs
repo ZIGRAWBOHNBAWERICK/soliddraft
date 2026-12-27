@@ -1042,6 +1042,26 @@ impl HoleParams {
         Ok(hole)
     }
 
+    /// The positions that do not start on the face the holes start on, by index.
+    pub(crate) fn positions_off_face(&self, doc: &Document) -> Vec<usize> {
+        let Ok(hole) = self.to_preview_model() else { return Vec::new() };
+        let head = match hole.head {
+            Some(
+                soliddraft_kernel_api::HoleHead::Counterbore { diameter, .. }
+                | soliddraft_kernel_api::HoleHead::Countersink { diameter, .. },
+            ) => diameter,
+            None => 0.0,
+        };
+        let stages = hole.stages.iter().map(|s| s.shape.diameter());
+        let slot = self
+            .wizard
+            .as_ref()
+            .filter(|w| w.hole_type.is_slot())
+            .map_or(0.0, |w| w.slot_length.unwrap_or_else(|| w.size_row().default_slot_length_mm()));
+        let reach = stages.fold(hole.diameter.max(head), f64::max) + slot;
+        doc.model().hole_positions_off_face(&hole.face, &hole.points, reach)
+    }
+
     /// Taps the holes with `thread`, or makes them plain, and drills them with the
     /// thread's tap drill.
     pub fn set_thread(&mut self, thread: Option<model::thread::HoleThread>) {

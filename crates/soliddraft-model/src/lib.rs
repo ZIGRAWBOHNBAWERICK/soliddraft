@@ -27,6 +27,7 @@
 //!
 //! Units are millimetres and degrees.
 
+mod blend_reach;
 mod carry;
 mod command;
 pub mod configs;
@@ -38,6 +39,7 @@ mod evaluate;
 mod exact;
 mod feature;
 pub mod file;
+mod hole_faces;
 pub mod hole_stack;
 pub mod hole_wizard;
 pub mod import_record;

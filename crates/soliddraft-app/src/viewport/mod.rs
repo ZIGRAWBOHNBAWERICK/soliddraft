@@ -38,6 +38,30 @@ use render::{DisplayMode, FrameInput, PickSample, PickView, Picked, ViewportCall
 use soliddraft_kernel_api::{BodyId, Plane};
 use std::sync::{Arc, Mutex};
 
+/// The reference geometry a viewport click can take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReferencePicks {
+    pub planes: bool,
+    pub axes: bool,
+    pub origin: bool,
+}
+
+impl Default for ReferencePicks {
+    fn default() -> Self {
+        Self { planes: true, axes: true, origin: true }
+    }
+}
+
+impl ReferencePicks {
+    fn permits(self, reference: &Reference) -> bool {
+        match reference {
+            Reference::Plane(_) => self.planes,
+            Reference::Axis(_) => self.axes,
+            Reference::Origin => self.origin,
+        }
+    }
+}
+
 /// Entity kinds a free viewport click can select.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PickFilter {
@@ -132,6 +156,7 @@ const NO_PART: u64 = u64::MAX - 1;
 /// What the viewport draws besides the document this frame.
 pub struct Overlay<'a> {
     pub pick_filter: PickFilter,
+    pub reference_picks: ReferencePicks,
     pub dimensions_on_geometry: bool,
     /// Material a feature adds or removes, with whether it removes.
     pub ghost: Option<(Arc<DisplayMesh>, bool)>,
@@ -276,6 +301,8 @@ pub struct ViewportState {
     /// The thread marks drawn last, with the part, display and revision they were made
     /// for.
     threads: Option<(ThreadsKey, Option<Arc<DisplayMesh>>)>,
+    /// The body's triangles round the pointer, which hide shown sketches behind it.
+    over: crate::sketcher::part::Over,
 }
 
 /// What thread marks are made for: the part, its display version and its revision.
@@ -319,6 +346,7 @@ impl Default for ViewportState {
             router: Router::new(&NavigationSettings::new(crate::settings::InstallKind::Existing), false),
             pick: Arc::new(Mutex::new(PickSample::default())),
             cube_hover: None,
+            over: Default::default(),
             navigation_bar: navigation_bar::NavigationBar::default(),
             top_inset: 0.0,
             all_dimensions: false,
@@ -425,6 +453,7 @@ impl ViewportState {
     ) -> ViewportEvents {
         let Overlay {
             pick_filter,
+            reference_picks,
             dimensions_on_geometry,
             ghost,
             preview,
@@ -518,21 +547,24 @@ impl ViewportState {
                 let (o, d) = self.camera.ray(pos, rect);
                 self.hover_point = pick::hit_point(doc, picked, o, d);
             } else if current && !on_model {
-                self.hover_reference = scene.hit(&self.camera, rect, pos);
+                self.hover_reference = scene.hit(&self.camera, rect, pos).filter(|r| reference_picks.permits(r));
             }
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
         }
         // A shown sketch's curves are drawn over the model, so they take the pick first,
         // except where a body edge is under the pointer: a sketch outline on the body's
-        // own edges would otherwise leave those edges unpickable.
+        // own edges would otherwise leave those edges unpickable. Where the body covers a
+        // curve it is not there to pick, so a click on a face takes the face and not the
+        // sketch inside the body.
         let on_edge =
             matches!(self.hover.and_then(|p| pick::selection(doc, p)), Some(Selection::Edge(_) | Selection::Vertex(_)));
         if let Some(pos) = hover_pos.filter(|_| !on_edge && !sketching) {
-            self.hover_sketch = passive_sketches
-                .iter()
-                .rev()
-                .find(|(_, plane, sk)| crate::sketcher::passive_hit(&self.camera, rect, *plane, sk, pos))
-                .map(|(id, _, _)| *id);
+            let hidden = doc.hidden_display_bodies().into_iter().chain(visible.hidden_bodies.iter().copied()).collect();
+            let covers =
+                !self.section_active && doc.display_state().map_or(self.display, |s| s.mode) != DisplayMode::Wireframe;
+            let over = covers.then_some(&mut self.over);
+            self.hover_sketch =
+                crate::sketcher::passive_pick(over, doc, &hidden, &self.camera, rect, &passive_sketches, pos);
         }
         if self.hover_sketch.is_some() {
             self.hover = None;
@@ -704,7 +736,8 @@ impl ViewportState {
         }
         self.paint_plane_names(ui, &scene, rect);
         if !sketching {
-            self.paint_reference_planes(ui, doc, rect, can_pick_references, &response, &mut events);
+            let can_pick = can_pick_references && reference_picks.planes;
+            self.paint_reference_planes(ui, doc, rect, can_pick, &response, &mut events);
         }
         if visible.body && !self.section_active {
             self.paint_highlights(&painter, doc, selection, rect, pick_filter);

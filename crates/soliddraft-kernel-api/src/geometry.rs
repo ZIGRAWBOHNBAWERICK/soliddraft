@@ -218,3 +218,50 @@ impl Aabb {
         (self.min + self.max) * 0.5
     }
 }
+
+/// Which way a linear dimension between two points measures, as where its value is placed
+/// says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DimensionSide {
+    /// Placed above or below the points: it measures across.
+    Across,
+    /// Placed beside them: it measures up.
+    Up,
+    /// Placed between them, or off a corner: it measures along the line that joins them.
+    Along,
+}
+
+/// The way a dimension between `a` and `b` measures with its value at `at`. Outside the box
+/// the two points span, the side the value is further out on decides, by the direction it
+/// lies in from the box: within 30° of straight above or below measures across, within 30°
+/// of straight beside measures up, and off a corner between them measures along. A span
+/// that is narrow one way, as between a circle near an axis and the origin, is then no
+/// harder to place above than a wide one.
+pub fn dimension_side(a: [f64; 2], b: [f64; 2], at: [f64; 2]) -> DimensionSide {
+    let beyond = |i: usize| (a[i].min(b[i]) - at[i]).max(at[i] - a[i].max(b[i])).max(0.0);
+    let (beside, above) = (beyond(0), beyond(1));
+    if above > beside * 3.0_f64.sqrt() {
+        DimensionSide::Across
+    } else if beside > above * 3.0_f64.sqrt() {
+        DimensionSide::Up
+    } else {
+        DimensionSide::Along
+    }
+}
+
+#[cfg(test)]
+mod dimension_side_tests {
+    use super::{DimensionSide, dimension_side};
+
+    /// A centre 1.4 mm off the axis and 30 mm up, from the origin: above it measures across,
+    /// however little to the side the value lands.
+    #[test]
+    fn the_side_a_value_is_placed_on_decides_what_it_measures() {
+        let (origin, centre) = ([0.0, 0.0], [1.4, 30.0]);
+        assert_eq!(dimension_side(origin, centre, [11.0, 70.0]), DimensionSide::Across);
+        assert_eq!(dimension_side(origin, centre, [0.7, -20.0]), DimensionSide::Across);
+        assert_eq!(dimension_side(origin, centre, [25.0, 36.0]), DimensionSide::Up);
+        assert_eq!(dimension_side(origin, centre, [25.0, 55.0]), DimensionSide::Along);
+        assert_eq!(dimension_side(origin, centre, [0.7, 15.0]), DimensionSide::Along);
+    }
+}

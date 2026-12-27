@@ -529,6 +529,7 @@ pub fn drag_held(app: &mut App, button: egui::PointerButton, modifiers: Modifier
 pub const SHOW_GRID: &str = "Show grid";
 pub const SHOW_FLOOR: &str = "Show floor";
 pub const SHOW_PLANES: &str = "Show origin planes";
+pub const KEEP_PLANES: &str = "Keep origin planes once the part has a body";
 pub const ALWAYS_SHOW_AXES: &str = "Always show origin axes";
 
 /// Clicks a control and gives the window time to take it. Quicker than `click_label`,
@@ -577,10 +578,15 @@ pub fn set_display(app: &mut App, change: impl FnOnce(&mut ReferenceDisplay)) {
     let mut after = before;
     change(&mut after);
     open_grid_and_planes(app);
+    let show = (SHOW_PLANES, before.show_origin_planes, after.show_origin_planes);
+    let keep = (KEEP_PLANES, before.keep_origin_planes, after.keep_origin_planes);
+    // Keeping the planes takes a press only while they show.
+    let planes = if before.show_origin_planes { [keep, show] } else { [show, keep] };
     for (label, was, now) in [
         (SHOW_GRID, before.show_grid, after.show_grid),
         (SHOW_FLOOR, before.show_floor, after.show_floor),
-        (SHOW_PLANES, before.show_origin_planes, after.show_origin_planes),
+        planes[0],
+        planes[1],
         (ALWAYS_SHOW_AXES, before.always_show_origin_axes, after.always_show_origin_axes),
     ] {
         if was != now {

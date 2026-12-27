@@ -535,9 +535,8 @@ pub(crate) fn show_visible_control(ui: &egui::Ui, name: impl Into<String>, rect:
 /// `Placement X` to `Placement Rotate Z`. Feature forms note `Form OK`, size fields
 /// like `Radius value`, and any refusal correction by its button label. The Hole form
 /// notes `Hole thread`, `Thread size` and `Thread pitch`, with open entries as
-/// `<choice>: <entry>`. The Hole Wizard panel notes its tabs as `Hole Wizard Type tab`
-/// and `Hole Wizard Positions tab`, its type tiles as `Hole type: <type>` and its commit
-/// button as `Apply Hole Wizard`, and a target still to pick as `Wizard Target`. The
+/// `<choice>: <entry>`, its tabs as `Hole Wizard Type tab` and `Hole Wizard Positions tab`,
+/// its type tiles as `Hole type: <type>`, and a target still to pick as `Wizard Target`. The
 /// top bar notes its document tabs as `Tab <title>` and `Close <title>`, the `New tab`
 /// button with its `New part (.dwprt)` and `New drawing (.dwdrw)` entries, and its Save,
 /// Undo and Redo as `Quick <label>`; the question a closed unsaved tab asks notes

@@ -188,8 +188,10 @@ fn hole_positions_and_blind_depth_are_in_the_sheet_without_moving_ok() {
         ribbon::run_command(app, "hole");
         settle(app);
         let ok = app.get_by_label("OK").rect();
-        ribbon::open_options(app);
-        click(app, "Add point");
+        click_panel(app, "Hole Wizard Positions tab");
+        app.get_by_label("Add hole point").scroll_to_me();
+        app.run_steps(24);
+        click(app, "Add hole point");
         assert!(
             matches!(&app.state().state.editor.as_ref().unwrap().params, EditorParams::Hole(p) if p.points.len() == 2)
         );

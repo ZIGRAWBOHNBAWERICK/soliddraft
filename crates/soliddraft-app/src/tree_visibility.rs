@@ -47,13 +47,10 @@ pub fn shown(state: &AppState, item: ViewItem) -> bool {
     match item {
         ViewItem::Body(key) => body_shown_at(doc, key),
         ViewItem::Plane(plane) => {
-            state
-                .editor
-                .as_ref()
-                .is_some_and(|editor| matches!(editor.params, EditorParams::PickPlane | EditorParams::PickSketch(_)))
+            // A form that takes a plane shows the ones there are to pick.
+            state.editor.as_ref().is_some_and(|editor| editor.takes_planes())
                 || choice.unwrap_or(
-                    references.show_origin_planes
-                        || doc.selection == Some(Selection::Reference(Reference::Plane(plane))),
+                    origin_planes_shown(state) || doc.selection == Some(Selection::Reference(Reference::Plane(plane))),
                 )
         }
         ViewItem::Axis(_) => choice.unwrap_or(
@@ -78,6 +75,13 @@ pub fn shown(state: &AppState, item: ViewItem) -> bool {
             None => false,
         },
     }
+}
+
+/// Whether the origin planes show without being asked: while the part has no body to sketch
+/// on, or always where the user keeps them.
+pub fn origin_planes_shown(state: &AppState) -> bool {
+    let references = &state.viewport.references;
+    references.show_origin_planes && (references.keep_origin_planes || state.doc.display_bodies().is_empty())
 }
 
 /// An axis is one of the open editor's inputs, so it has to be there to pick.
@@ -155,7 +159,7 @@ pub(crate) fn selected_item(state: &AppState) -> Option<ViewItem> {
 pub(crate) fn stays_shown(state: &AppState) -> Option<bool> {
     let item = selected_item(state)?;
     Some(state.doc.view_choice(item).unwrap_or(match item {
-        ViewItem::Plane(_) => state.viewport.references.show_origin_planes,
+        ViewItem::Plane(_) => origin_planes_shown(state),
         _ => state.doc.plane_item(state.doc.selection?).is_some(),
     }))
 }

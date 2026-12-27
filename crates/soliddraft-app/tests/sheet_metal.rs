@@ -540,6 +540,32 @@ fn has_corner(pattern: &Value, at: [f64; 2]) {
     assert!(found, "no corner at {at:?}: {pattern:#}");
 }
 
+/// A rectangle drawn by hand lands on sizes with many decimals. It unfolds like any
+/// other: one outline of four sides, no holes.
+#[test]
+fn a_sheet_drawn_by_hand_unfolds() {
+    for (center, width, height) in [
+        ([0.284_713_9, -0.135_268_4], 80.006_067_3, 49.999_794_1),
+        ([0.497_512_4, 0.124_378_1], 79.601_990_2, 59.701_492_5),
+        ([-0.398_009_9, 0.248_756_2], 80.597_014_9, 49.751_243_8),
+        ([0.133_334_1, -0.266_668_7], 99.466_665_4, 59.733_331_3),
+    ] {
+        let mut doc = blank();
+        let at = [center[0], center[1], 0.0];
+        let shape = json!({"shape":"rectangle","center":at,"width":width,"height":height});
+        call(&mut doc, "sketch", json!({"plane":"top","shapes":[shape]}));
+        call(&mut doc, "base_flange", json!({"sketch":"Sketch1","thickness":1,"radius":1}));
+        let right = [(center[0] + width / 2.0) as f32, center[1] as f32, 1.0];
+        let fold = edge(&doc, right);
+        call(&mut doc, "edge_flange", json!({"edge":fold,"length":20}));
+        let answer = invoke(&mut doc, "flat_pattern", json!({}));
+        assert!(!answer.is_error, "{width} × {height} at {center:?}: {}", answer.content);
+        let pattern: Value = serde_json::from_str(&answer.content).unwrap();
+        assert_eq!(pattern["outline"].as_array().unwrap().len(), 4, "{pattern:#}");
+        assert_eq!(pattern["holes"], json!([]), "{width} × {height}");
+    }
+}
+
 #[test]
 fn a_bend_is_not_cut_from_sheet_that_has_a_gap() {
     const HOLE: &str = "This hole crosses a bend. Keep holes on the flat parts of the sheet.";

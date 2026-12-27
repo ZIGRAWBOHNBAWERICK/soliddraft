@@ -84,18 +84,6 @@ pub(in crate::app) fn pane(ui: &mut egui::Ui, state: &mut AppState) {
         }
     }
 
-    // An assembly and a drawing have no history steps yet. Their History pane only says
-    // so, and takes the height of that note instead of its share of the column.
-    let note_only = state.assembly.is_active() || state.drawing.is_active();
-    if let Some(history) = active.iter().position(|p| *p == Pane::History).filter(|_| note_only && active.len() > 1) {
-        let note = (theme::spacing().pane_header_height + 76.0).min(heights[history]);
-        let others: f32 = heights.iter().sum::<f32>() - heights[history];
-        let scale = if others > 0.0 { (usable_h - note) / others } else { 1.0 };
-        for (i, h) in heights.iter_mut().enumerate() {
-            *h = if i == history { note } else { *h * scale };
-        }
-    }
-
     // Panes too low for what they say are cut at the end of the column, not drawn on what is
     // under it.
     let clip = full.intersect(ui.clip_rect());
@@ -525,6 +513,7 @@ impl TabViewer for Panels<'_> {
                 };
                 let events = st.viewport.show(ui, &st.doc, overlay, selection, hover_label.as_deref(), &st.navigation);
                 crate::scan::paint(ui, st);
+                crate::behind::show(ui, st, crate::behind::Shown::Part, st.viewport.rect);
                 st.after_viewport(ui, &events);
                 let linked = crate::in_context::after_viewport(ui, st, &events);
                 if let Some(response) = &events.context_response {

@@ -235,12 +235,22 @@ pub(crate) fn apply(
 
 /// Runs a script on the part and applies it when it runs clean, all before it returns.
 pub fn run(doc: &mut Document, source: &str, name: &str) -> Result<(Value, Option<Vec<u8>>), Failure> {
+    let tried = tried_and_applied(doc, source, name, How::default())?;
+    Ok((tried.report, tried.snapshot))
+}
+
+/// [`run`] for a caller that reads no report: the part is not measured.
+pub fn build(doc: &mut Document, source: &str) -> Result<(), Failure> {
+    tried_and_applied(doc, source, "", How { quiet: true, ..How::default() }).map(drop)
+}
+
+fn tried_and_applied(doc: &mut Document, source: &str, name: &str, how: How) -> Result<Tried, Failure> {
     let refused = |message| Failure { message, line: None };
     sync::follow_now(doc).map_err(refused)?;
-    let tried = attempt(doc, source, How::default(), &alike(doc), &|| false)?;
+    let tried = attempt(doc, source, how, &alike(doc), &|| false)?;
     apply(doc, &tried, name, &label(name), false).map_err(refused)?;
     sync::follow_now(doc).map_err(refused)?;
-    Ok((tried.report, tried.snapshot))
+    Ok(tried)
 }
 
 /// The part as a script, for a part that keeps none: a program that makes the same features

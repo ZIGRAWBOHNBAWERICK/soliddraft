@@ -51,7 +51,7 @@ pub trait DisplaySource: Send + Sync {
             (Level::Coarse, None) => display::read(part_file, Level::Coarse)
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| "the part file has no coarse display data for its current shape".into()),
-            _ => Err(format!("the {level} level needs a kernel")),
+            _ => Err(format!("the {level} display level cannot be made here")),
         }
     }
 
@@ -68,7 +68,7 @@ pub struct FileSource;
 impl DisplaySource for FileSource {
     fn part_mesh(&self, part_file: &[u8]) -> Result<(DisplayMesh, String), String> {
         display::read(part_file, Level::Standard).map_err(|e| e.to_string())?.ok_or_else(|| {
-            "the part file has no display data for its current shape; open it with a kernel to make some".into()
+            "the part file has no display data for its current shape; open and save the part to make some".into()
         })
     }
 }
@@ -136,7 +136,7 @@ impl KernelSource {
         let quality = quality.copied().unwrap_or(doc.settings().viewport);
         let mut data =
             doc.display_data(&quality, &[level]).ok_or("the part has no body")?.map_err(|e| e.to_string())?;
-        let d = data.pop().ok_or("the kernel made no mesh")?;
+        let d = data.pop().ok_or("the part could not be displayed")?;
         Ok((d.mesh, d.made_by))
     }
 }

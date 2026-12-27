@@ -10,7 +10,7 @@
 
 *Fit the model to the picture* moves the camera along its view until the model, over the whole motion for a clip, fills the picture. Turned off, the camera is the window's. A timeline with camera keys moves the camera itself.
 
-An export runs beside the window with its progress and a Cancel. The code is `crates/soliddraft-app/src/renders/`.
+An export runs beside the window with its progress and a Cancel. A file made from a model that is behind is named in the view's banner, and Update makes it again from the same camera unless it was changed since (see [Views that are behind](assemblies.md#views-that-are-behind)). The code is `crates/soliddraft-app/src/renders/`.
 
 ## Video
 

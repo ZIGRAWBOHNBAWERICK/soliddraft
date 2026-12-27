@@ -9,7 +9,7 @@
 //! Skips itself when no GPU adapter is available (plain CI runners).
 
 use egui::{Color32, Rect, vec2};
-use egui_kittest::Harness;
+use egui_kittest::{Harness, kittest::Queryable};
 use soliddraft_app::app::{Automation, SolidDraftApp};
 use soliddraft_app::drawing::DrawingAction;
 use soliddraft_app::state::AppAction;
@@ -86,10 +86,9 @@ fn the_sheet_keeps_its_ink_under_every_theme() {
         });
     harness.state_mut().state.push(AppAction::Drawing(DrawingAction::OpenFile(path)));
     harness.run_steps(8);
-    // The fixture's part is nowhere to be found. Close what says so over the sheet.
+    // The fixture's part is nowhere to be found, which the banner over the sheet goes on saying.
     harness.state_mut().state.drawing.repair = None;
     let session = harness.state_mut().state.drawing.session.as_mut().expect("the drawing opens");
-    session.marker_dismissed = true;
     session.show_grid = true;
 
     // Every role is on the sheet, so the comparison below covers each.
@@ -131,14 +130,26 @@ fn the_sheet_keeps_its_ink_under_every_theme() {
         // What floats over the sheet follows the theme and still reads there.
         let marked = contrast(theme::paper_accent(), white);
         assert!(marked >= 4.5, "{builtin:?}: a mark on the paper is {marked:.2}:1");
-        // The update banner and the reference bar over the sheet.
+        // The banner over the sheet.
         let p = theme::palette();
         for (ground, name) in [(p.warn_soft, "warning"), (p.error_soft, "error")] {
             let ratio = contrast(p.ink, ground);
             assert!(ratio >= 4.5, "{builtin:?}: the {name} banner's words are {ratio:.2}:1");
         }
 
-        let image = harness.render().expect("the sheet renders");
+        let mut image = harness.render().expect("the sheet renders");
+        // The banner has the theme's colours, so what it covers is left out.
+        let banner = harness
+            .query_all_by_label_contains(" cannot be found. There is no file at ")
+            .next()
+            .expect("the banner")
+            .rect();
+        let banner = banner.expand(2.0);
+        for (x, y) in (banner.left() as u32..banner.right() as u32)
+            .flat_map(|x| (banner.top() as u32..banner.bottom() as u32).map(move |y| (x, y)))
+        {
+            image.put_pixel(x, y, image::Rgba([255; 4]));
+        }
         image.save(dir.join(format!("{}.png", builtin.tokens().id))).unwrap();
         let session = harness.state().state.drawing.session.as_ref().unwrap();
         let (width, height) = (420.0, 297.0);

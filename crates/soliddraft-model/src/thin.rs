@@ -41,10 +41,10 @@ pub(crate) fn walls(sketch: &Sketch, thin: &ThinFeature) -> Result<Vec<Wall>, St
             EntityKind::Point { .. } => continue,
             EntityKind::Text { .. } => return Err("a thin wall cannot follow sketch text".into()),
             EntityKind::Spline { .. } | EntityKind::Ellipse { .. } | EntityKind::EllipticArc { .. } => {
-                return Err(
-                    "a thin wall along a spline or an ellipse is coming soon; it follows lines, arcs and circles"
-                        .into(),
-                );
+                return Err(soliddraft_kernel_api::cannot(
+                    "A thin wall cannot follow a spline or an ellipse",
+                    "draw the path with lines, arcs and circles",
+                ));
             }
             EntityKind::Line { .. } | EntityKind::Arc { .. } | EntityKind::Circle { .. } => {}
         }

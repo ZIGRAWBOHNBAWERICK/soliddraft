@@ -339,6 +339,39 @@ impl SolidDraftApp {
         acc
     }
 
+    /// Shows or hides `bodies`. A display state keeps its own hidden bodies, and changing it is
+    /// one change of the part, so one undo takes it back whole. Without one each body's own view
+    /// choice decides. Show clears both: a body the base view hides stays hidden under every
+    /// display state until its own choice shows it again.
+    fn set_bodies_visible(&mut self, bodies: &[(u32, bool)]) {
+        let shown = |doc: &crate::document::Document, key| crate::tree_visibility::body_shown_at(doc, key);
+        let state = self.state.doc.display_state().cloned();
+        let in_state = state.is_some();
+        if let Some(mut display) = state {
+            let before = display.view.hidden.clone();
+            for (key, show) in bodies {
+                if *show {
+                    display.view.hidden.remove(key);
+                } else {
+                    display.view.hidden.insert(*key);
+                }
+            }
+            if display.view.hidden != before {
+                let mut states = self.state.doc.display_states().clone();
+                let result = states.put(display).and_then(|_| self.state.doc.change_display_states(states));
+                if let Err(error) = result {
+                    self.state.note(error, NoteKind::Error);
+                }
+            }
+        }
+        for &(key, show) in bodies {
+            // A display state hides a body itself, and only lets one show that the view shows.
+            if (show || !in_state) && shown(&self.state.doc, key) != show {
+                self.state.doc.set_view_choice(crate::document::ViewItem::Body(key), Some(show));
+            }
+        }
+    }
+
     pub(super) fn apply(&mut self, ctx: &egui::Context, action: AppAction) {
         match action {
             AppAction::Command(mut cmd) => {
@@ -394,6 +427,17 @@ impl SolidDraftApp {
                 self.apply(ctx, AppAction::Assembly(crate::assembly::AssemblyAction::Redo));
             }
             AppAction::Drawing(a) => crate::drawing::apply(&mut self.state, &mut self.dock, ctx, a),
+            AppAction::BringUpToDate(shown) => crate::behind::bring(&mut self.state, shown),
+            AppAction::UpdateByItself(shown) => crate::behind::bring_by_itself(&mut self.state, shown),
+            AppAction::WriteOver(shown) => crate::behind::write_over(&mut self.state, shown),
+            AppAction::BringPartForward(id) => self.open_parts.bring_forward(id, &mut self.state),
+            AppAction::SavePart(id) => {
+                self.open_parts.bring_forward(id, &mut self.state);
+                self.apply(ctx, AppAction::Save);
+            }
+            AppAction::OpenSubassembly(shown, path) => crate::behind::open_subassembly(&mut self.state, shown, &path),
+            AppAction::UndoUpdate(shown) => crate::behind::undo_update(&mut self.state, shown),
+            AppAction::CloseNotice(shown) => crate::behind::close(&mut self.state, shown),
             AppAction::Assembly(crate::assembly::AssemblyAction::FromPart) => {
                 // The assembly references the part's file, so the part is saved first.
                 if self.state.doc.dirty || self.state.doc.path.is_none() {
@@ -938,56 +982,28 @@ impl SolidDraftApp {
             AppAction::SetPreset(p) => {
                 let viewport = self.state.active_viewport_mut();
                 // Realistic leaves edges off; switching to or from it moves the shaded
-                // modes along, and a wireframe stays a wireframe.
-                if p.shows_edges() != viewport.preset.shows_edges() && viewport.display != DisplayMode::Wireframe {
+                // modes along; a wireframe and hidden edges stay as they are.
+                if p.shows_edges() != viewport.preset.shows_edges()
+                    && !matches!(viewport.display, DisplayMode::Wireframe | DisplayMode::HiddenEdges)
+                {
                     viewport.display = if p.shows_edges() { DisplayMode::ShadedWithEdges } else { DisplayMode::Shaded };
                 }
                 viewport.preset = p;
             }
-            AppAction::SetBodyVisible(show) => {
-                // A display state keeps its own hidden bodies; without one the body's own view
-                // choice decides. Show clears both: a body the base view hides stays hidden
-                // under every display state until its own choice shows it again.
-                if let Some(mut display) = self.state.doc.display_state().cloned() {
-                    let key = self.state.doc.active_body;
-                    let changed = if show { display.view.hidden.remove(&key) } else { display.view.hidden.insert(key) };
-                    if changed {
-                        let mut states = self.state.doc.display_states().clone();
-                        let result = states.put(display).and_then(|_| self.state.doc.change_display_states(states));
-                        if let Err(error) = result {
-                            self.state.note(error, NoteKind::Error);
-                        }
-                    }
-                    let doc = &mut self.state.doc;
-                    if show && !crate::tree_visibility::body_shown(doc) {
-                        doc.set_view_choice(crate::document::ViewItem::Body(doc.active_body), Some(true));
-                    }
-                } else {
-                    let doc = &mut self.state.doc;
-                    if crate::tree_visibility::body_shown(doc) != show {
-                        doc.set_view_choice(crate::document::ViewItem::Body(doc.active_body), Some(show));
-                    }
-                }
+            AppAction::SetBodyVisible(show) => self.set_bodies_visible(&[(self.state.doc.active_body, show)]),
+            AppAction::IsolateBody => {
+                let kept = self.state.doc.active_body;
+                let bodies: Vec<_> =
+                    self.state.doc.display_bodies().into_iter().map(|(key, _)| (key, key == kept)).collect();
+                self.set_bodies_visible(&bodies);
             }
             AppAction::SetShown(item, show) => self.state.doc.set_view_choice(item, Some(show)),
             AppAction::ShowAllBodies => {
-                // The active display state's hidden bodies show again too.
-                if let Some(mut display) = self.state.doc.display_state().cloned()
-                    && !display.view.hidden.is_empty()
-                {
-                    display.view.hidden.clear();
-                    let mut states = self.state.doc.display_states().clone();
-                    let result = states.put(display).and_then(|_| self.state.doc.change_display_states(states));
-                    if let Err(error) = result {
-                        self.state.note(error, NoteKind::Error);
-                    }
-                }
-                let doc = &mut self.state.doc;
-                for (key, _) in doc.display_bodies() {
-                    if !crate::tree_visibility::body_shown_at(doc, key) {
-                        doc.set_view_choice(crate::document::ViewItem::Body(key), Some(true));
-                    }
-                }
+                let doc = &self.state.doc;
+                let hidden = doc.display_state().map(|state| state.view.hidden.clone()).unwrap_or_default();
+                let bodies: Vec<_> =
+                    doc.display_bodies().into_iter().map(|(key, _)| key).chain(hidden).map(|key| (key, true)).collect();
+                self.set_bodies_visible(&bodies);
             }
             AppAction::SetReferenceDisplay(display) => {
                 let _ = self.state.set_reference_display(display);
@@ -1056,14 +1072,10 @@ impl SolidDraftApp {
                     self.sync_sketch_session();
                 }
             }
-            // The web build's provider, model and key are set on its server.
-            #[cfg(target_arch = "wasm32")]
             AppAction::ShowProviderSettings => {
-                self.state.note("The assistant's provider and key are set on the SolidDraft server", NoteKind::Info)
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            AppAction::ShowProviderSettings => {
-                self.state.provider_dialog = Some(crate::chat::ProviderDialog::new(&crate::settings::assistant()))
+                // The panel lies over the window's lower half.
+                self.state.command_line.close_session();
+                self.open_preferences().open_page(crate::preferences::AI);
             }
             AppAction::RunScript => crate::script::choose(&mut self.state),
             AppAction::PartScript => self.state.script.panel.open = !self.state.script.panel.open,
@@ -1425,16 +1437,7 @@ impl SolidDraftApp {
                 self.state.locations_dialog = Some(crate::locations::LocationsDialog::new(kind));
             }
             AppAction::ShowPreferences => {
-                self.preferences.get_or_insert_with(|| {
-                    crate::preferences::Preferences::new(
-                        &self.state.navigation,
-                        self.state.viewport.references,
-                        self.state.viewport.grid_style,
-                    )
-                    .with_appearance(self.state.saved_appearance.clone())
-                    .with_shortcuts(&self.state.shortcuts)
-                    .with_autosave(self.state.autosave_policy())
-                });
+                self.open_preferences();
             }
             AppAction::ShowMouseButtons => {
                 self.apply(ctx, AppAction::ShowPreferences);
@@ -1482,6 +1485,20 @@ impl SolidDraftApp {
             }
             AppAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
+    }
+
+    /// The Preferences window, opened if it was not.
+    fn open_preferences(&mut self) -> &mut crate::preferences::Preferences {
+        self.preferences.get_or_insert_with(|| {
+            crate::preferences::Preferences::new(
+                &self.state.navigation,
+                self.state.viewport.references,
+                self.state.viewport.grid_style,
+            )
+            .with_appearance(self.state.saved_appearance.clone())
+            .with_shortcuts(&self.state.shortcuts)
+            .with_autosave(self.state.autosave_policy())
+        })
     }
 
     /// After the document changed under an open sketch (undo, redo, a command),

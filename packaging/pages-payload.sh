@@ -14,4 +14,4 @@ cp -R "$web/." "$root/site/app/dist/pages/app/"
 test -f "$root/site/app/dist/pages/index.html"
 test -f "$root/site/app/dist/pages/app/index.html"
 # Static hosting runs the kernel locally, with no assistant relay or bundled key.
-! grep -rl "sk-ant-" "$root/site/app/dist/pages/app" >/dev/null
+bash "$root/packaging/no-keys.sh" "$root/site/app/dist/pages/app"

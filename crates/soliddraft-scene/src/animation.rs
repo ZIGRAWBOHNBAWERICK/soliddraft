@@ -160,7 +160,7 @@ impl Export {
         doc.finish_loading();
         let timeline = doc.timeline().clone();
         let mut notes = Vec::new();
-        let name = doc.assembly().name.clone();
+        let name = doc.name().to_owned();
         let tree = Tree::of(&name, &doc.placed_occurrences(), !timeline.camera.is_empty(), &mut notes);
         if tree.parts.is_empty() {
             return Err("the assembly has no part that is shown".into());

@@ -314,7 +314,8 @@ impl AssemblyDocument {
         };
         let path = file.unwrap_or_else(|| PathBuf::from(format!("{}.dwasm", file_stem(&definition.label))));
         let candidate = self.swapped(Some(path.clone()), id, truth, swaps, targets, renewed)?;
-        let bytes = candidate.assembly.to_bytes(id, None, &candidate.copies()).map_err(failed)?;
+        let called = before.as_deref().and_then(|b| soliddraft_document::stated_name(std::io::Cursor::new(b)));
+        let bytes = candidate.assembly.bytes_stating(id, None, &candidate.copies(), called).map_err(failed)?;
         let revision = candidate.assembly.semantic_hash();
         if let Some(store) = &self.options.revisions {
             store.record(id, &revision, &bytes);

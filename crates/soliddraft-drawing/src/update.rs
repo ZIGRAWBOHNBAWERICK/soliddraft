@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use soliddraft_kernel_api::{KernelError, Point2};
+use soliddraft_kernel_api::Point2;
 
 use crate::annotation::{Annotation, AnnotationKind, AnnotationState, Attach, DimValue};
 use crate::entity::{EntityKind, EntityRef};
@@ -203,18 +203,19 @@ pub fn update_from_model(drawing: &mut Drawing, part: &Part) -> Result<UpdateRep
     Ok(report)
 }
 
+/// `text` with a capital at its start.
+fn sentence(text: &str) -> String {
+    let mut rest = text.chars();
+    rest.next().map(|first| first.to_uppercase().collect::<String>() + rest.as_str()).unwrap_or_default()
+}
+
 /// Why a view could not be made, in words for the Needs attention panel.
 fn view_cause(e: &DrawingError) -> String {
     match e {
         DrawingError::ViewRefused { source, .. } => source.to_string(),
-        DrawingError::LostReference(why) => {
-            let mut c = why.chars();
-            c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
-        }
-        DrawingError::Kernel(KernelError::QueryFailed { message, .. }) => {
-            format!("The kernel refused to draw it: {message}")
-        }
-        DrawingError::Kernel(k) => format!("The part cannot be cut there any more: {k}"),
+        DrawingError::LostReference(why) => sentence(why),
+        // What the kernel gave as its reason, which is not always about a cut.
+        DrawingError::Kernel(why) => sentence(&why.to_string()),
         other => other.to_string(),
     }
 }

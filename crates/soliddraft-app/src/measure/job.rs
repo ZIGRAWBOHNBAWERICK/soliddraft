@@ -21,7 +21,7 @@ use soliddraft_tessellation::{Level, Quality};
 use std::sync::{Arc, Mutex, mpsc};
 
 /// Where a thing can be read from.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "the worker builds parts on a kernel of its own"))]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "the worker builds its own copies of the parts"))]
 pub(super) enum Home {
     /// Its own body, which a kernel holds: the thing says where.
     Held,

@@ -450,7 +450,17 @@ fn a_display_state_saves_occurrence_colours_and_visibility_without_changing_geom
     let mut states = doc.assembly().viewport_states.clone();
     states.put(state).unwrap();
     states.select(None, Some(id.clone())).unwrap();
+    // Hidden edges need a format of their own; every older way of drawing keeps the one it had.
+    let mut lined = states.clone();
+    lined.put(DisplayState::new("Lines".into(), DisplayScope::All, DisplayMode::HiddenEdges)).unwrap();
+    let format = |doc: &AssemblyDocument| {
+        let bytes = doc.assembly().to_bytes(DocumentId::new(), None, &[]).unwrap();
+        AssemblyPackage::from_bytes(bytes).unwrap().manifest().format.clone()
+    };
+    doc.change_viewport_states(lined).unwrap();
+    assert_eq!(format(&doc), soliddraft_assembly::schema::HIDDEN_EDGES_FORMAT);
     doc.change_viewport_states(states).unwrap();
+    assert_eq!(format(&doc), soliddraft_assembly::schema::MODES_FORMAT, "it places a rigid sub-assembly too");
     doc.set_colour(std::slice::from_ref(&left), Some(red.clone())).unwrap();
     doc.set_hidden(std::slice::from_ref(&right), true).unwrap();
     let scene = Scene::new(&mut doc);

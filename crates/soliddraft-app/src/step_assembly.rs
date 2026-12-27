@@ -21,6 +21,7 @@ use soliddraft_assembly::{StepDocuments, StepPlan};
 #[cfg(not(target_arch = "wasm32"))]
 use soliddraft_kernel_api::Interrupt;
 
+use crate::behind::{self, Again, Over, Shown};
 use crate::state::{AppState, NoteKind};
 
 /// The command line and MCP parameters of `import_step_assembly`.
@@ -66,6 +67,8 @@ fn note_of(state: &mut AppState, documents: &soliddraft_assembly::StepDocuments,
 pub(crate) struct Saving {
     title: &'static str,
     name: String,
+    /// The file an export writes.
+    exports: Option<PathBuf>,
     said: String,
     progress: Receiver<String>,
     answer: Receiver<Saved>,
@@ -155,7 +158,8 @@ impl Saving {
         match spawned {
             Ok(_) => {
                 let said = "Working…".to_owned();
-                state.step_saving = Some(Saving { title, name, said, progress, answer, interrupt, gate });
+                state.step_saving =
+                    Some(Saving { title, name, exports: None, said, progress, answer, interrupt, gate });
                 ctx.request_repaint();
             }
             Err(error) => state.note(format!("Could not start: {error}"), NoteKind::Error),
@@ -178,11 +182,26 @@ pub(crate) fn saving_window(ctx: &egui::Context, state: &mut AppState) {
         cancel = ui.button("Cancel").clicked();
     });
     ctx.request_repaint();
+    let ended = |state: &mut AppState, done: Result<(), String>| {
+        if let Some(path) = &saving.exports {
+            behind::wrote(state, path, done.map(|()| vec![path.clone()]));
+        }
+    };
     if (cancel || !open) && saving.gate.claim(Gate::CANCELLED) {
-        state.note(format!("Cancelled: {} was not written", saving.name), NoteKind::Info);
+        let said = format!("Cancelled: {} was not written", saving.name);
+        ended(state, Err(said.clone()));
+        state.note(said, NoteKind::Info);
         return;
     }
-    match saving.answer.try_recv() {
+    let answer = saving.answer.try_recv();
+    match &answer {
+        Ok(Saved::Exported(result)) => {
+            ended(state, result.as_ref().map(drop).map_err(|e| crate::geometry_message::for_user(e)));
+        }
+        Err(TryRecvError::Disconnected) => ended(state, Err("The work stopped unexpectedly".into())),
+        _ => {}
+    }
+    match answer {
         Err(TryRecvError::Empty) => state.step_saving = Some(saving),
         Err(TryRecvError::Disconnected) => state.note("The work stopped unexpectedly.", NoteKind::Error),
         Ok(Saved::Imported { source, result: Ok((path, documents)) }) => {
@@ -407,13 +426,17 @@ pub(crate) fn frame(ctx: &egui::Context, state: &mut AppState) {
 
 /// Writes the open assembly to `path` as STEP. In the browser the file downloads.
 pub(crate) fn export(state: &mut AppState, path: &Path) -> Result<StepWritten, String> {
-    let kernel = state.doc.kernel().clone();
-    let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
-    let written = soliddraft_assembly::write_step(&mut s.doc, &KernelSource::new(kernel))?;
-    deliver(written, path)
+    let over = Over::named();
+    behind::recorded(state, (Shown::Assembly, path, Again::Step), &over, |state| {
+        let kernel = state.doc.kernel().clone();
+        let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
+        let written = soliddraft_assembly::write_step(&mut s.doc, &KernelSource::new(kernel))?;
+        Ok((deliver(written, path, &over)?, vec![path.to_owned()]))
+    })
 }
 
-fn deliver(mut written: StepWritten, path: &Path) -> Result<StepWritten, String> {
+fn deliver(mut written: StepWritten, path: &Path, over: &Over) -> Result<StepWritten, String> {
+    over.allows([path])?;
     for (_, reason) in &mut written.notes {
         *reason = crate::geometry_message::for_user(reason);
     }
@@ -423,7 +446,7 @@ fn deliver(mut written: StepWritten, path: &Path) -> Result<StepWritten, String>
 
 /// Asks where File > Export STEP writes.
 pub(crate) fn export_path(state: &AppState) -> Option<PathBuf> {
-    let name = format!("{}.step", state.assembly.session.as_ref()?.doc.assembly().name);
+    let name = format!("{}.step", state.assembly.session.as_ref()?.doc.name());
     crate::platform::save_path("Export STEP AP242", "STEP AP242", "step", &name)
 }
 
@@ -435,27 +458,53 @@ pub(crate) fn export_in_window(ctx: &egui::Context, state: &mut AppState) {
         return;
     }
     if let Some(path) = export_path(state) {
-        start_export(ctx, state, path);
+        start_export(ctx, state, path, Over::named());
     }
 }
 
+/// Writes the open assembly to `path` as File > Export STEP does, once the user has named it.
+pub(crate) fn export_to(state: &mut AppState, path: PathBuf, over: Over) -> Result<(), String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if state.step_saving.is_some() {
+            return Err("Wait for the STEP file being written, or cancel it".into());
+        }
+        let ctx = state.script.ctx.clone();
+        start_export(&ctx, state, path, over);
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = over;
+        let result = export(state, &path);
+        export_note(state, result);
+    }
+    Ok(())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
-fn start_export(ctx: &egui::Context, state: &mut AppState, path: PathBuf) {
+fn start_export(ctx: &egui::Context, state: &mut AppState, path: PathBuf, over: Over) {
     let kernel = state.doc.kernel().clone();
     let Some(s) = state.assembly.session.as_mut() else { return };
     let plan = StepPlan::read(&mut s.doc);
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    behind::writing(state, Shown::Assembly, &path, Again::Step, &over);
+    let exports = path.clone();
     Saving::start(ctx, state, "Exporting STEP", name, move |job| {
         let written = plan.write(&KernelSource::new(kernel), &|done, total, next| {
             job.say(if next.is_empty() { "Writing the file".into() } else { progress(done, total, next) })
         });
-        Saved::Exported(written.and_then(|written| {
+        let written = written.and_then(|written| {
             if !job.commit() {
                 return Err("The export was cancelled".into());
             }
-            deliver(written, &path)
-        }))
+            deliver(written, &path, &over)
+        });
+        Saved::Exported(written)
     });
+    match state.step_saving.as_mut() {
+        Some(saving) => saving.exports = Some(exports),
+        None => behind::wrote(state, &exports, Err("The export could not start".into())),
+    }
 }
 
 /// Says on the status line what an export came to.
@@ -555,7 +604,7 @@ mod tests {
         crate::assembly::tools::open(app.state_mut(), out).unwrap();
 
         let exported = dir.join("out.step");
-        start_export(&ctx, app.state_mut(), exported.clone());
+        start_export(&ctx, app.state_mut(), exported.clone(), Over::named());
         finish(&mut app);
         let back = kernel.read_step_structure(&std::fs::read(&exported).unwrap()).unwrap();
         assert_eq!(back.definitions.len(), 2);

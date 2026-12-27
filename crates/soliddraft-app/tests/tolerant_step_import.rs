@@ -141,10 +141,13 @@ fn a_tolerant_part_is_measured_read_and_written_as_a_mesh() {
         let square = json!({ "a": top, "b": side, "quantity": "direction_angle" });
         let square = tool(doc, "measure", square).unwrap();
         assert!((square["value"].as_f64().unwrap() - 90.0).abs() < 1e-6, "{square}");
-        // Work Catallax cannot do on such a body yet says that and no more, and changes nothing.
+        // A command that needs an exact body says so and what works instead, and changes nothing.
         let mirror = json!({ "plane": "right", "keep_original": false });
         let refused = tool(doc, "mirror", mirror).unwrap_err();
-        assert!(refused.ends_with("Coming soon") && doc.features.len() == 1, "{refused}");
+        assert!(
+            refused.contains("this imported body is approximate, so use an exact body") && doc.features.len() == 1,
+            "{refused}"
+        );
         for edge in summary["edges"].as_array().unwrap() {
             tool(doc, "measure_entity", json!({ "entity": edge["name"] })).unwrap();
         }
@@ -579,6 +582,26 @@ fn a_straight_spline_edge_of_an_import_has_a_direction() {
     assert!((gap.value - 20.0).abs() < 1e-9 && gap.hi - gap.lo < 0.02, "{gap:?}");
 }
 
+/// A hole an imported part cannot take says its own reason. Moving a blind hole never helps, so
+/// only a hole that is too near something is told to move.
+#[test]
+fn a_hole_refused_in_a_tolerant_part_says_the_cause_it_has() {
+    let mut doc = bored_block(include_str!("data/bored-block.step"));
+    let summary = tool(&mut doc, "feature", json!({ "name": "Import1" })).unwrap();
+    let top = summary["faces"].as_array().unwrap().iter().find(|f| f["normal"] == json!([0.0, 0.0, 1.0])).unwrap();
+    let mut refused = |more: Value| {
+        let mut input = json!({ "face": top["name"], "points": [[7.0, 5.0, 6.0]], "diameter": 2.0 });
+        input.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let why = tool(&mut doc, "hole", input.clone()).expect_err(&input.to_string());
+        soliddraft_app::geometry_message::for_user(&why)
+    };
+    let plain = "Only a plain through hole can be drilled in this imported body";
+    let blind = refused(json!({ "depth": 3.0 }));
+    assert!(blind.contains(plain) && !blind.contains("move it"), "{blind}");
+    let near = refused(json!({ "diameter": 9.0 }));
+    assert!(near.contains("too close to an edge or a corner") && near.contains("move it"), "{near}");
+}
+
 /// Moves the side facing +x out by 1 mm.
 fn offset_side(doc: &mut Document) -> Result<(), String> {
     let body = doc.display_body().unwrap();
@@ -597,13 +620,14 @@ fn drill(doc: &mut Document) {
     tool(doc, "hole", json!({ "face": top["name"], "points": [[7.0, 5.0, 6.0]], "diameter": 2.0 })).unwrap();
 }
 
-/// A face edit after a hole waits, and says only that.
+/// A face edit after a hole says where it goes instead.
 #[test]
-fn a_face_edit_after_a_hole_says_coming_soon() {
+fn a_face_edit_after_a_hole_says_to_move_it() {
     let mut doc = bored_block(include_str!("data/bored-block.step"));
     drill(&mut doc);
     let features = doc.features.len();
-    assert_eq!(offset_side(&mut doc), Err("Coming soon".to_owned()));
+    let refused = offset_side(&mut doc).unwrap_err();
+    assert!(refused.contains("move the face edit above the hole"), "{refused}");
     assert_eq!(doc.features.len(), features);
 }
 
@@ -620,12 +644,12 @@ fn a_hole_keeps_the_tolerance_of_a_face_edited_import() {
 }
 
 #[test]
-fn a_tool_refusal_of_unfinished_work_says_only_coming_soon() {
+fn a_tool_refusal_says_which_format_to_use() {
     let mut state = soliddraft_app::state::AppState::new(bored_block(include_str!("data/bored-block.step")));
     let path = std::env::temp_dir().join(format!("soliddraft-tolerant-{}.igs", std::process::id()));
     let mut tools = soliddraft_app::app_tools::AppTools { state: &mut state };
     let out = tools.call("export_iges", json!({ "path": path }), &Caller::Mcp { client: "iges".into() });
-    assert_eq!((out.is_error, out.content.as_str()), (true, "Coming soon"));
+    assert!(out.is_error && out.content.contains("export it as STEP"), "{}", out.content);
 }
 
 /// SolidDraft 0.11.2 saved this part: a box beside a stepped block read from a closed shell,

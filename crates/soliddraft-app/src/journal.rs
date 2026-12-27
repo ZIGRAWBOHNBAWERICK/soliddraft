@@ -64,6 +64,8 @@ pub fn open_part(
     kernel: Arc<dyn Kernel>,
     source: Option<&soliddraft_model::Document>,
 ) -> Result<Document, String> {
+    // A replay has no file: the name the path gives is the part's.
+    let mut name = crate::file::part_name(path);
     let model = match file_input("read_part", path) {
         Some(input) => soliddraft_model::Document::from_journal_state(
             &input.map_err(|e| format!("{}: {e}", path.display()))?,
@@ -72,6 +74,7 @@ pub fn open_part(
         None => {
             let mut captured = false;
             let decoded = std::fs::read(path).map_err(|e| e.to_string()).and_then(|bytes| {
+                name = crate::file::base_name(&bytes, path);
                 soliddraft_model::Document::from_bytes_with_input(&bytes, kernel, source, |doc| {
                     captured = true;
                     journal::input(|| {
@@ -91,14 +94,16 @@ pub fn open_part(
         }
     };
     let mut doc = Document::from_model(model);
-    doc.called(&crate::file::part_name(path));
+    doc.called(&name);
     Ok(doc)
 }
 
-/// Serializes normally, but replays the recorded filesystem outcome without a write.
-/// Returns the bytes saved.
-pub fn save_part(doc: &Document, path: &Path) -> Result<Vec<u8>, String> {
-    let bytes = doc.model().to_bytes().map_err(|e| format!("cannot save {}: {e}", path.display()))?;
+/// Serializes as a save of `path` under `name` does, but replays the recorded filesystem
+/// outcome without a write. Returns the bytes saved.
+pub fn save_part(doc: &mut Document, path: &Path, name: &str) -> Result<Vec<u8>, String> {
+    let bytes = doc
+        .bytes_called(name, &crate::file::Extras::default())
+        .map_err(|e| format!("cannot save {}: {e}", path.display()))?;
     let result = match file_input("write_part", path) {
         Some(input) => input.map(|_| ()),
         None => {

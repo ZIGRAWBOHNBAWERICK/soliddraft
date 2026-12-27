@@ -282,7 +282,7 @@ fn imports_with_repair_answers_refuse_a_file_replacement_and_change_nothing() {
     let error = Preview::from_bytes(&doc, "renumbered.step", renumbered(STEP))
         .and_then(|preview| preview.replacing(&doc, first))
         .unwrap_err();
-    assert!(error.contains("repair answers") && error.contains("Nothing was changed"), "{error}");
+    assert!(error.contains("repairs, which replacing") || error.contains("imported with repairs"), "{error}");
     assert_eq!(doc.model().to_bytes().unwrap(), saved);
     assert_eq!(sources(&doc), old_sources);
     assert_eq!(fillet_faces(&doc), old_faces);
@@ -337,7 +337,7 @@ fn a_reviewed_new_file_with_repair_answers_refuses_and_changes_nothing() {
         .unwrap()
         .replacing(&doc, first)
         .unwrap_err();
-    assert!(error.contains("repair answers"), "{error}");
+    assert!(error.contains("repairs, which replacing"), "{error}");
     assert!(!error.contains("import.invalid-decision") && !error.contains("import_0"), "{error}");
     assert_eq!(doc.model().to_bytes().unwrap(), saved);
     assert_eq!(sources(&doc), old_sources);

@@ -115,6 +115,8 @@ pub enum AppAction {
     SetPreset(Preset),
     SetScene(crate::viewport::scenes::Scene),
     SetBodyVisible(bool),
+    /// Shows only the active body, or every body again when only it shows.
+    IsolateBody,
     /// Shows or hides a plane or a sketch, as its eye in the tree does.
     SetShown(crate::document::ViewItem, bool),
     ShowAllBodies,
@@ -137,7 +139,7 @@ pub enum AppAction {
     /// Sends a ready-made question to the assistant.
     Ask(String),
     ToggleAutoApply,
-    /// Opens the Provider dialog: which provider and model the assistant uses.
+    /// Opens Preferences, AI: the services connected, the one in use, and the agents.
     ShowProviderSettings,
     /// Opens the File locations page, on one kind of reference file or the first.
     ShowFileLocations(Option<soliddraft_document::LocationKind>),
@@ -213,6 +215,24 @@ pub enum AppAction {
     Quit,
     /// Everything the drawing tab does.
     Drawing(crate::drawing::DrawingAction),
+    /// Brings what is shown up to date with the documents it is made from.
+    BringUpToDate(crate::behind::Shown),
+    /// [`AppAction::BringUpToDate`] without anyone asking for it: files written before stay as
+    /// they are.
+    UpdateByItself(crate::behind::Shown),
+    /// Writes the files Update left alone, as they were changed since they were written.
+    WriteOver(crate::behind::Shown),
+    /// Makes this part, or this open copy of one, the active one without leaving what the window
+    /// shows.
+    BringPartForward(soliddraft_document::DocumentId),
+    /// Saves this open copy of a part.
+    SavePart(soliddraft_document::DocumentId),
+    /// Opens the sub-assembly that holds a changed part, for its own update.
+    OpenSubassembly(crate::behind::Shown, soliddraft_assembly::OccurrencePath),
+    /// Undoes the update a banner tells of.
+    UndoUpdate(crate::behind::Shown),
+    /// Closes the banner's message over what is shown.
+    CloseNotice(crate::behind::Shown),
     /// Everything the assembly tab does.
     Assembly(crate::assembly::AssemblyAction),
     OpenComponentPart(soliddraft_assembly::OccurrencePath),
@@ -1480,12 +1500,36 @@ impl DisplayUnit {
     }
 }
 
+/// One open copy of a part, as the documents that show the part see it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenPart {
+    pub document: soliddraft_document::OpenDocument,
+    /// The copy, told from another tab of the same file.
+    pub instance: soliddraft_document::DocumentId,
+    pub name: String,
+    /// It has something its file does not.
+    pub unsaved: bool,
+    /// What failed in it, as [`AppState::failed_feature`] says it.
+    pub failed: Option<String>,
+    changed: (u64, u64),
+    pub(crate) filed_at: u64,
+}
+
+impl OpenPart {
+    /// Whether both are the part in one file.
+    pub(crate) fn is_copy_of(&self, other: &OpenPart) -> bool {
+        self.document.id == other.document.id && self.document.path == other.document.path
+    }
+}
+
 pub struct AppState {
     pub doc: Document,
     pub measure: crate::measure::State,
     pub pmi: crate::pmi::panel::State,
     /// Where the tools' picks were made; see [`crate::picks`].
     pub(crate) picked_in: Option<crate::picks::Place>,
+    /// What the banners over views that are behind remember.
+    pub behind: crate::behind::State,
     pub part_check: Option<crate::part_check::Inspection>,
     pub draft_check: crate::plastic::check::Panel,
     pub print_check: Option<crate::print_check::Dialog>,
@@ -1566,7 +1610,8 @@ pub struct AppState {
     /// Saved part files being read back; see [`AppState::save_part`].
     pub saved_checks: crate::file::SavedChecks,
     pub scan: crate::scan::Workspace,
-    pub provider_dialog: Option<crate::chat::ProviderDialog>,
+    /// The AI services connected, the one in use, and the agents let in.
+    pub ai: crate::ai::Ai,
     /// The open File locations page.
     pub locations_dialog: Option<crate::locations::LocationsDialog>,
     /// Bumped when File locations are saved, so cached lookups refresh.
@@ -1606,6 +1651,8 @@ pub struct AppState {
     /// Where pinned revisions of referenced documents come from. Cache-only for now: the
     /// revisions this session opened or saved.
     pub revisions: Arc<dyn soliddraft_document::RevisionStore>,
+    /// The parts open in the other part tabs.
+    pub parked: Vec<OpenPart>,
     /// The commands run lately and the pinned ones, for the command search.
     pub commands: crate::commands::History,
     /// The create commands pinned to the tool strip from the Create menu.
@@ -1779,6 +1826,7 @@ impl AppState {
             measure: Default::default(),
             pmi: Default::default(),
             picked_in: None,
+            behind: Default::default(),
             part_check: None,
             draft_check: Default::default(),
             print_check: None,
@@ -1835,7 +1883,7 @@ impl AppState {
             cancelling: false,
             saved_checks: Default::default(),
             scan: Default::default(),
-            provider_dialog: None,
+            ai: Default::default(),
             locations_dialog: None,
             locations_epoch: 0,
             rename: None,
@@ -1856,6 +1904,7 @@ impl AppState {
             layout: crate::panels::Layout::load(),
             command_line: crate::command_line::CommandLine::load(),
             revisions: Arc::new(soliddraft_document::CacheOnlyStore::new()),
+            parked: Vec::new(),
             commands: crate::settings::command_history(),
             create_pins: crate::settings::create_pins(),
             navigation: crate::settings::navigation(crate::settings::install_kind()),
@@ -2063,6 +2112,61 @@ impl AppState {
         if let Ok(bytes) = model.to_bytes() {
             self.revisions.record(model.id(), &model.semantic_hash(), &bytes);
         }
+    }
+
+    /// Hands the revision store the open part's unsaved edits, which are in no file, for the
+    /// documents that show the part.
+    pub fn remember_unsaved(&self) {
+        let model = self.doc.model();
+        if self.doc.dirty && !self.revisions.has(model.id(), &model.semantic_hash()) {
+            self.remember_revision();
+        }
+    }
+
+    /// The part in the active part tab, as the documents that show it see it.
+    pub fn open_part(&self) -> OpenPart {
+        OpenPart {
+            document: soliddraft_document::OpenDocument {
+                id: self.doc.model().id(),
+                kind: soliddraft_document::DocKind::Part,
+                path: self.doc.path.clone(),
+                revision: self.doc.digest(),
+            },
+            instance: self.doc.instance(),
+            name: self.doc.shown_name(),
+            unsaved: self.doc.unsaved(),
+            failed: self.failed_feature(),
+            changed: self.doc.changed(),
+            filed_at: self.doc.filed_at(),
+        }
+    }
+
+    /// The first feature of the open part that failed, with the part's name: "Fillet1 in Bracket".
+    pub fn failed_feature(&self) -> Option<String> {
+        let failed = |status: &FeatureStatus| matches!(status, FeatureStatus::NeedsRepair(_) | FeatureStatus::Error(_));
+        let feature = self.doc.features.iter().find(|f| failed(&f.status))?;
+        Some(format!("{} in {}", feature.name, self.doc.shown_name()))
+    }
+
+    /// Every part open in this session, the one changed last first: their unsaved edits count over
+    /// their files. A file open in two tabs is one part, as the tab changed last has it. A copy
+    /// without edits whose file was changed outside the app leaves its place to the file.
+    pub fn open_parts(&self) -> Vec<OpenPart> {
+        let copies = std::iter::once(self.open_part()).chain(self.parked.iter().cloned());
+        let mut parts: Vec<OpenPart> = copies.filter(|part| !self.behind.file_is_newer(part)).collect();
+        parts.sort_by_key(|part| std::cmp::Reverse(part.changed));
+        let mut seen: Vec<OpenPart> = Vec::with_capacity(parts.len());
+        for part in parts {
+            if !seen.iter().any(|newer| newer.is_copy_of(&part)) {
+                seen.push(part);
+            }
+        }
+        seen
+    }
+
+    /// Whether the active part tab has the part as the documents that show it see it.
+    pub(crate) fn part_tab_stands(&self) -> bool {
+        self.open_parts().iter().any(|part| part.instance == self.doc.instance())
     }
 
     /// Remembers the open part's revision as `saved`, the bytes it was just opened from,

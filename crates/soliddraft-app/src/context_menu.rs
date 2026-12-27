@@ -141,7 +141,8 @@ const ITS_BODY: Group = group(
 );
 const DELETE_FEATURE: Group = group(Target::Feature, &[C("delete_feature")]);
 const VIEWS: Entry = More("View", &[&["view_isometric"], &["view_front", "view_top", "view_right"]]);
-const DISPLAY: Entry = More("Display style", &[&["display_shaded_edges", "display_shaded", "display_wireframe"]]);
+const DISPLAY: Entry =
+    More("Display style", &[&["display_shaded_edges", "display_hidden_edges", "display_shaded", "display_wireframe"]]);
 const SCENES: Entry = More("Scene", &[&["scene_white", "scene_studio", "scene_faded", "scene_spot", "scene_graphite"]]);
 /// The sketch itself, below what a right-click on its geometry offers.
 const ITS_SKETCH: Group =
@@ -156,14 +157,7 @@ pub static MENUS: [(Target, MenuSpec); 15] = [
             groups: &[
                 group(
                     Target::Face,
-                    &[
-                        C("convert_entities"),
-                        C("normal_to"),
-                        C("reference_plane"),
-                        C("measure"),
-                        C("select_loop"),
-                        C("appearance"),
-                    ],
+                    &[C("convert_entities"), C("normal_to"), C("reference_plane"), C("measure"), C("appearance")],
                 ),
                 ITS_FEATURE,
                 ITS_BODY,
@@ -176,7 +170,7 @@ pub static MENUS: [(Target, MenuSpec); 15] = [
                 q(Target::Face, "normal_to", ""),
                 q(Target::Body, "isolate", ""),
                 q(Target::Feature, "edit_sketch", ""),
-                q(Target::Face, "select_other", ""),
+                q(Target::Face, "appearance", ""),
             ],
         },
     ),
@@ -185,17 +179,7 @@ pub static MENUS: [(Target, MenuSpec); 15] = [
         MenuSpec {
             lead: &[(Target::Edge, "fillet")],
             groups: &[
-                group(
-                    Target::Edge,
-                    &[
-                        C("chamfer"),
-                        C("edge_flange"),
-                        C("measure"),
-                        C("convert_entities"),
-                        C("select_tangent_chain"),
-                        C("select_loop"),
-                    ],
-                ),
+                group(Target::Edge, &[C("chamfer"), C("edge_flange"), C("measure"), C("convert_entities")]),
                 ITS_FEATURE,
                 ITS_BODY,
             ],
@@ -204,10 +188,10 @@ pub static MENUS: [(Target, MenuSpec); 15] = [
                 q(Target::Edge, "measure", ""),
                 q(Target::Edge, "chamfer", ""),
                 q(Target::Body, "hide_body", ""),
-                q(Target::Edge, "select_tangent_chain", "Tangent chain"),
+                q(Target::Edge, "convert_entities", ""),
                 q(Target::Body, "isolate", ""),
                 q(Target::Feature, "edit_feature", ""),
-                q(Target::Edge, "select_other", ""),
+                q(Target::Edge, "edge_flange", ""),
             ],
         },
     ),
@@ -719,7 +703,6 @@ fn icon(state: &AppState, command: &CommandSpec) -> Mark {
         "hide_body" => shown(crate::tree_visibility::active_body_shown(&state.doc)),
         "show_or_hide" => shown(crate::tree_visibility::stays_shown(state) == Some(true)),
         "isolate" | "assembly_isolate" | "zoom_fit" => Icon::Fit,
-        "select_other" | "select_tangent_chain" | "select_loop" => Icon::Views,
         "sketch_horizontal" | "sketch_vertical" | "sketch_fix" => {
             let name = &command.id["sketch_".len()..];
             let sets =
@@ -752,7 +735,7 @@ fn command(id: &str) -> &'static CommandSpec {
     commands::get(id).expect("context commands are registered")
 }
 
-/// The command `id` for `target`, or none when it does not work yet or means nothing here.
+/// The command `id` for `target`, or none when it means nothing here.
 fn item(
     state: &mut AppState,
     id: &'static str,
@@ -763,7 +746,7 @@ fn item(
     state.doc.selection = selection_for(&state.doc, target, clicked);
     let command = command(id);
     let context = Context::of(state);
-    if !command.is_working() || !command.available(context) || !(command.shown)(state) || !applies(state, id) {
+    if !command.available(context) || !(command.shown)(state) || !applies(state, id) {
         return None;
     }
     // A rebuild that cannot run says why here, not after the click.

@@ -64,12 +64,12 @@ pub fn pane_label(state: &AppState, pane: Pane) -> &'static str {
     }
 }
 
-/// True for a pane the active document has: an assembly has no part parameters, and
-/// only a part carries manufacturing information.
+/// True for a pane the active document has: an assembly has no part parameters, and only a
+/// part has history steps and carries manufacturing information.
 pub fn pane_offered(state: &AppState, pane: Pane) -> bool {
     match pane {
         Pane::Values => !state.assembly.is_active(),
-        Pane::Pmi => !state.assembly.is_active() && !state.drawing.is_active(),
+        Pane::History | Pane::Pmi => !state.assembly.is_active() && !state.drawing.is_active(),
         _ => true,
     }
 }

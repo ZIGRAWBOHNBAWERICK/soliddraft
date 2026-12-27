@@ -2,7 +2,9 @@ version(1);
 // A plain washer, product grade A: ISO 7089.
 const diameter = size("diameter", 8, { choices: [3, 4, 5, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24], label: "Thread size" });
 
-// The hole, the outside diameter and the thickness, by thread size.
+// The hole, the outside diameter and the thickness, by thread size. Every number agrees in two
+// tables of ISO 7089: Normtorial's and Mechcodex's; for M22, which Mechcodex leaves out,
+// Normtorial's and Engineering Hardware's.
 const washers: Record<number, [number, number, number]> = {
   3: [3.2, 7, 0.5],
   4: [4.3, 9, 0.8],

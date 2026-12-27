@@ -215,11 +215,7 @@ pub struct PmiImport {
 
 /// A kernel refusal about one item, without the item's name in front.
 fn reason(error: KernelError, id: &str) -> String {
-    let text = match error {
-        KernelError::InvalidInput(detail) => detail,
-        KernelError::Unsupported(_) => "Coming soon".to_owned(),
-        other => other.to_string(),
-    };
+    let text = error.to_string();
     text.strip_prefix(&format!("{id}: ")).map(str::to_owned).unwrap_or(text)
 }
 

@@ -69,7 +69,9 @@ pub(super) fn ends(kernel: &CatallaxKernel, body: BodyId, direction: Vec3) -> Ke
                 }
             }
         }
-        out.push(found.ok_or_else(|| KernelError::Unsupported("Coming soon".into()))?);
+        out.push(found.ok_or_else(|| {
+            KernelError::cannot("How far this body reaches could not be measured", "use another body")
+        })?);
     }
     Ok(out)
 }

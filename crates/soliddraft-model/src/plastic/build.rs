@@ -341,7 +341,7 @@ impl Document {
                     built
                 })?;
                 if own.normal.cross(pull.normal).length() > SQUARE {
-                    return Err(failed("Coming soon"));
+                    return Err(failed("This face is not parallel to the parting plane, so pick one that is."));
                 }
                 let frame = Plane { normal: pull.normal * own.normal.dot(pull.normal).signum(), ..pull };
                 let up = (own.origin - frame.origin).dot(frame.normal);
@@ -411,7 +411,7 @@ impl Document {
             // A wall fitted with splines can bulge past the edges its reach was read from.
             let shown = work.faces_from(&[&made])?;
             if (0..2).any(|end| hidden[end] && shown.iter().any(|role| side(role) == Some([3, 1][end]))) {
-                return refuse("Coming soon");
+                return refuse("The rib cannot end inside this wall, so let it end as drawn.");
             }
             Ok(())
         })
@@ -476,7 +476,7 @@ impl Document {
         self.plastic(f, current, self.site(lip.parting, &start, lip.draft_deg, current), |site, work| {
             let (body, face) = site.face.ok_or_else(|| KernelError::InvalidInput("Pick a face for the lip.".into()))?;
             let loops = self.kernel.face_loops(body, face)?;
-            let Some((outline, holes)) = Outline::of(&loops, &site.plane) else { return refuse("Coming soon") };
+            let Some((outline, holes)) = Outline::of(&loops, &site.plane) else { return refuse(NO_OUTLINE) };
             // A groove takes the lip with room all round.
             let room = if lip.groove { lip.clearance } else { 0.0 };
             let span = (0.0, if lip.groove { -(lip.height + lip.clearance) } else { lip.height });
@@ -511,6 +511,9 @@ impl Document {
         })
     }
 }
+
+const NO_OUTLINE: &str =
+    "A lip cannot follow the outline of this face, so pick a face with only straight and circular edges.";
 
 /// What a lip or groove takes up on its face: the places between `near` and `far` from the
 /// face's edge, and from the edge of every hole in its way, so it goes round those holes.

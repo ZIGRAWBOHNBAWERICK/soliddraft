@@ -969,6 +969,12 @@ fn what_does_not_meet_the_part_is_refused() {
     let foot = PlasticStart::Face { face: top };
     adds(&mut slab, boss(on, &foot, &[(50.0, 0.0)], (6.0, 8.0), None), cone(3.0, 8.0, t));
 
+    // A side of the slab leans from the pull by the draft, so it is not parallel to the parting plane.
+    let faces = slab.kernel().topology(slab.body().unwrap()).unwrap().faces;
+    let side = faces.iter().find(|f| f.normal.is_some_and(|n| n.z.abs() < 0.5)).unwrap().id;
+    let side = PlasticStart::Face { face: slab.plane_ref(side).unwrap() };
+    refuses(&mut slab, boss(on, &side, &[(0.0, 0.0)], (1.0, 1.0), None), "not parallel to the parting plane");
+
     // A wall thicker than the part's, which the window does not get through.
     let (mut thick, parting) = part("Thick", on_top(1.0, 2.0));
     wall(&mut thick, parting, 25.0, (ExtrudeOp::Boss, false), rounded(100.0, 60.0, 6.0));
@@ -1030,6 +1036,20 @@ fn a_lip_and_its_groove_keep_to_their_face() {
     for inset in [None, Some(2.5), Some(3.5)] {
         refuses(&mut doc, lip(parting, top.clone(), inset, false), "does not fit inside this face");
     }
+
+    // An outline of anything but lines and circular arcs.
+    let (mut oval, parting) = part("Oval", on_top(1.0, 2.0));
+    let mut sketch = Sketch::new();
+    let [center, major, minor] = [(0.0, 0.0), (30.0, 0.0), (0.0, 20.0)].map(|(u, v)| P2::new(u, v));
+    sketch.add(EntityKind::Ellipse { center, major, minor }, false);
+    let plane = SketchPlane::Feature { feature: parting, offset: 0.0 };
+    let profile =
+        ProfileSource::Sketch { feature: add(&mut oval, FeatureKind::Sketch(SketchFeature { plane, sketch })) };
+    let end = EndCondition::Blind { depth: 4.0 };
+    let (operation, options) = (ExtrudeOp::Boss, ExtrudeOptions::default());
+    add(&mut oval, FeatureKind::Extrude(ExtrudeFeature { profile, operation, end, reverse: true, options }));
+    let top = face(&oval, Vec3::Z, 0.0);
+    refuses(&mut oval, lip(parting, top, None, false), "cannot follow the outline of this face");
 
     // A groove as deep as the plate would cut it in two.
     let (mut thin, parting, top) = plate(rounded(100.0, 60.0, 6.0), 1.5, &[]);

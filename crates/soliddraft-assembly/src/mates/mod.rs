@@ -1427,7 +1427,7 @@ pub struct MateRefusal {
     pub free: Vec<FreeMotion>,
     /// How much of a change was done when its parts stopped, in percent.
     #[serde(skip)]
-    pub(crate) reached: Option<u8>,
+    pub reached: Option<u8>,
 }
 
 impl MateRefusal {

@@ -124,7 +124,7 @@ impl RibLine {
             [blade, inside, bar].into_iter().for_each(|body| work.used(body));
             return nothing;
         };
-        let open = work.apart(BooleanOp::Subtract, blade, inside, "rib.open")?.ok_or_else(coming_soon)?;
+        let open = work.apart(BooleanOp::Subtract, blade, inside, "rib.open")?.ok_or_else(no_ends)?;
         work.used(blade);
         let (material, rooms) = (stretches(met)?, stretches(open)?);
         work.used(met);
@@ -159,10 +159,10 @@ impl RibLine {
             return Ok(ends);
         }
 
-        let gaps = work.apart(BooleanOp::Subtract, bar, inside, "rib.gaps")?.ok_or_else(coming_soon)?;
+        let gaps = work.apart(BooleanOp::Subtract, bar, inside, "rib.gaps")?.ok_or_else(no_ends)?;
         [inside, bar].into_iter().for_each(|body| work.used(body));
         let holding: Option<Vec<usize>> = kernel.pieces_holding(gaps, open)?.into_iter().collect();
-        let holding = holding.ok_or_else(coming_soon)?;
+        let holding = holding.ok_or_else(no_ends)?;
         work.used(open);
 
         // The rib fills every room on its line up to the walls that shut it.
@@ -191,7 +191,7 @@ impl RibLine {
                     let points = ends.iter().enumerate().filter(|(i, _)| of(*i)).map(|(_, ends)| ends[side]);
                     points.max_by(|a, b| (a.dot(direction) * sign).total_cmp(&(b.dot(direction) * sign)))
                 };
-                most(1, 1.0, &near).zip(most(0, -1.0, &far)).ok_or_else(coming_soon)
+                most(1, 1.0, &near).zip(most(0, -1.0, &far)).ok_or_else(no_ends)
             })?;
             let Some(found) = found else {
                 return refuse(
@@ -230,8 +230,8 @@ fn hundredth(v: f64) -> f64 {
     tidy((v * 100.0).round() / 100.0)
 }
 
-fn coming_soon() -> KernelError {
-    KernelError::Unsupported("Coming soon".into())
+fn no_ends() -> KernelError {
+    KernelError::cannot("The ends of this rib could not be found", "let the rib end as drawn")
 }
 
 /// Takes away what lies past a plane.

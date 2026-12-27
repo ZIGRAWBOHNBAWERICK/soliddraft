@@ -46,8 +46,8 @@
 //! `soliddraft run <command> [JSON]` and `soliddraft run --script FILE` run the registry's
 //! commands without a window, as the MCP server's tools; see [`run::USAGE`].
 //!
-//! `soliddraft key set|delete openrouter|anthropic` manages a provider's API key in the OS
-//! keychain; `soliddraft key status` says which keys exist and which provider the assistant uses.
+//! `soliddraft key set|delete SERVICE` manages an AI service's API key in the OS keychain;
+//! `soliddraft key status` says which keys exist and which service the assistant uses.
 
 mod asm;
 mod asm_config;
@@ -87,7 +87,7 @@ usage: soliddraft replay [--json] [--steps] <recipe.json>...
        soliddraft journal export <journal.jsonl> <report.jsonl>
        soliddraft run [--demo | --open <file>] <command> [<arguments>] | --script <file>
        soliddraft script run <script.ts> [--open <part.dwprt>] [--save <part.dwprt>] | types
-       soliddraft key set|delete openrouter|anthropic
+       soliddraft key set|delete anthropic|openai|gemini|opencode|openrouter|other
        soliddraft key status
        soliddraft draw <part.dwprt | recipe.json> [--template iso-a3] [--out <file>]...
        soliddraft draw --update <drawing.dwdrw>
@@ -111,7 +111,7 @@ part    Opens SolidDraft part files, rebuilds them on the Catallax kernel and re
           --json    print one JSON report per file, one per line
 
 mcp     Serves a part's command layer to an MCP client such as Claude Code, on
-        stdin and stdout (the default) or at http://127.0.0.1:PORT/mcp.
+        stdin and stdout (the default) or on 127.0.0.1:PORT, at the address it prints.
         `soliddraft mcp --help` lists the options and the tools.
 
 commands
@@ -124,12 +124,11 @@ run     Runs commands of the registry without a window, one or a script of them,
 script  Builds or edits a part with one TypeScript program, and writes the declarations
         of what a script can call. `soliddraft script --help` describes it.
 
-key     The assistant's API keys in the OS keychain, one per provider: OpenRouter or
-        Anthropic. `set` reads the named provider's key from standard input;
-        `delete` removes its keychain entry; `status` says where each key comes
-        from, without printing it, and which provider and model the assistant
-        uses. OPENROUTER_API_KEY and ANTHROPIC_API_KEY, when set, take precedence
-        over the keychain.
+key     The assistant's API keys in the OS keychain, one per AI service. `set`
+        reads the named service's key from standard input; `delete` removes its
+        keychain entry; `status` says where each key comes from, without printing
+        it, and which service and model the assistant uses. A key in the
+        environment, such as ANTHROPIC_API_KEY, comes before the keychain.
 
 draw    `soliddraft draw --help` describes the draw command.
 
@@ -187,7 +186,10 @@ fn dispatch(args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("script") => script::run(&args[1..]),
-        Some("key") => key(&args[1..]),
+        Some("key") => {
+            soliddraft_assistant::live::allow();
+            key(&args[1..])
+        }
         Some("draw") if args[1..].iter().any(|a| a == "-h" || a == "--help") => {
             print!("{}", draw::USAGE);
             ExitCode::SUCCESS
@@ -584,7 +586,8 @@ fn mcp(args: &[String]) -> ExitCode {
             }
         },
         Some(port) => {
-            let (server, calls) = match HttpServer::start(port, None) {
+            soliddraft_app::ai::agents::keep_token();
+            let (server, calls) = match HttpServer::start(port, &soliddraft_app::ai::agents::token(), None) {
                 Ok(s) => s,
                 Err(e) => {
                     eprintln!("mcp: cannot listen on 127.0.0.1:{port}: {e}");
@@ -609,14 +612,30 @@ fn mcp(args: &[String]) -> ExitCode {
     result
 }
 
+/// Notes whether the key kept here is the one to use for a service, or the environment's.
+fn decide(kind: soliddraft_assistant::ProviderKind, here: bool) {
+    let mut settings = soliddraft_app::settings::assistant();
+    let before = settings.clone();
+    if here {
+        settings.own.insert(kind, soliddraft_assistant::choice::Given::Kept);
+    } else {
+        settings.own.remove(&kind);
+    }
+    settings.keyless &= kind != soliddraft_assistant::ProviderKind::Other;
+    if settings != before
+        && let Err(why) = soliddraft_app::settings::save_assistant(&settings)
+    {
+        eprintln!("key: the choice was not saved: {why}");
+    }
+}
+
 fn key(args: &[String]) -> ExitCode {
     use soliddraft_assistant::{ProviderKind, choice, key};
     let provider = |verb: &str| match args.get(1).and_then(|a| ProviderKind::parse(a)) {
         Some(kind) => Ok(kind),
         None => {
-            eprintln!(
-                "key {verb}: name the provider: `soliddraft key {verb} openrouter` or `soliddraft key {verb} anthropic`"
-            );
+            let ids: Vec<&str> = ProviderKind::ALL.iter().map(|k| k.id()).collect();
+            eprintln!("key {verb}: name the service: `soliddraft key {verb} SERVICE`, one of {}", ids.join(", "));
             Err(ExitCode::from(2))
         }
     };
@@ -635,8 +654,10 @@ fn key(args: &[String]) -> ExitCode {
                 eprintln!("key: standard input held no key");
                 return ExitCode::FAILURE;
             };
-            match key::store_in_keychain(kind, &k) {
+            match key::keep(kind, &k) {
                 Ok(()) => {
+                    // The key given is the one used, also when the environment holds another.
+                    decide(kind, true);
                     println!(
                         "stored the {kind} key in the OS keychain ({} / {})",
                         key::KEYCHAIN_SERVICE,
@@ -651,16 +672,17 @@ fn key(args: &[String]) -> ExitCode {
             }
         }
         Some("status") => {
+            let settings = soliddraft_app::settings::assistant();
             for kind in ProviderKind::ALL {
-                match key::find(kind) {
-                    Some((_, source)) => println!("{kind}: {}", source.describe()),
+                match settings.access(kind) {
+                    Some(access) => println!("{kind}: {}", access.source.describe()),
                     None => {
                         println!("{kind}: no key: set {} or run `soliddraft key set {}`", kind.key_var(), kind.id())
                     }
                 }
             }
-            match choice::choose(&soliddraft_app::settings::assistant()) {
-                Ok(c) => println!("the assistant uses {} with {}", c.kind, c.model),
+            match choice::choose(&settings) {
+                Ok(c) => println!("the assistant uses {} with {}", c.kind, c.model.id),
                 Err(why) => println!("{why}"),
             }
             ExitCode::SUCCESS
@@ -670,8 +692,9 @@ fn key(args: &[String]) -> ExitCode {
                 Ok(k) => k,
                 Err(code) => return code,
             };
-            match key::delete_from_keychain(kind) {
+            match key::forget(kind) {
                 Ok(()) => {
+                    decide(kind, false);
                     println!("removed the {kind} keychain entry");
                     ExitCode::SUCCESS
                 }

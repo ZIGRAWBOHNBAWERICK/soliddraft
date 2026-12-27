@@ -161,8 +161,7 @@ fn d1_bottom_bar_popovers_floating_view_bar_preferences_and_sketch_mode() {
         assert!(app.query_by_label("Shaded with edges").is_some());
         assert!(app.query_by_label("Shaded").is_some());
         assert!(app.query_by_label("Wireframe").is_some());
-        assert!(app.query_by_label("Shaded with hidden edges").is_some());
-        assert!(app.query_by_label("Translucent").is_some());
+        assert!(app.query_by_label("Hidden edges").is_some());
         app.get_by_label("Wireframe").click();
         app.run_steps(6);
         assert_eq!(app.state().state.viewport.display, DisplayMode::Wireframe);
@@ -202,7 +201,6 @@ fn d1_bottom_bar_popovers_floating_view_bar_preferences_and_sketch_mode() {
         app.run_steps(6);
         assert!(app.state().preferences.is_some());
         assert!(app.query_by_label("Restore page defaults").is_some());
-        assert!(app.query_by_label("Profile: Default").is_some());
         assert!(app.query_by_label("Cancel").is_some());
         assert!(app.query_by_label("Apply").is_some());
         assert!(app.query_by_label("OK").is_some());

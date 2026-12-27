@@ -254,7 +254,7 @@ fn compute_auxiliary(
 fn take_pending(s: &mut DrawingSession, doc: &Document, pending: PendingDerived, push: &mut impl FnMut(DrawingAction)) {
     if pending.sheet != s.sheet {
         if let Err(error) = pending_view_source(s, doc, &pending.view) {
-            s.say(error);
+            s.refuse(error);
             return;
         }
         let id = pending.view.id;
@@ -493,11 +493,14 @@ fn place_pending(
     card(sheet2.painter, sheet2.s(pending.view.position) + vec2(30.0, -30.0), &name, &line2);
     if clicked {
         if let Err(error) = pending_view_source(s, doc, &pending.view) {
-            s.say(error);
+            s.refuse(error);
             return;
         }
         let id = pending.view.id;
         s.doc.remember(id, &pending.projected);
+        if matches!(pending.view.kind, ViewKind::Section { .. }) {
+            pending.view.display.cut_only = s.draft.cut_only;
+        }
         push(DrawingAction::Command(Command::PlaceView { sheet: pending.sheet, view: pending.view.clone() }));
         if let (ViewKind::Section { .. }, Some(hatch)) = (&pending.view.kind, s.draft.hatch.clone()) {
             let mut kind = pending.view.kind.clone();
@@ -551,7 +554,7 @@ fn section_tool(
                         take_pending(s, doc, pending, push);
                     }
                     Err(e) => {
-                        s.say(format!("Section: {e}"));
+                        s.refuse(format!("Section: {e}"));
                         s.draft.reset();
                     }
                 },
@@ -651,7 +654,7 @@ fn finish_cut(s: &mut DrawingSession, doc: &Document, replace: Option<ViewId>, p
         if replace.is_some() {
             s.draft.clear_view_picks();
         }
-        s.say(error);
+        s.refuse(error);
         return;
     }
     cache_picking(s, doc, view);
@@ -666,7 +669,7 @@ fn finish_cut(s: &mut DrawingSession, doc: &Document, replace: Option<ViewId>, p
     let line = match derived::extend_cutting_line(&s.doc.drawing, view, xf, bent_line(s.draft.cut, &points)) {
         Ok(line) => line,
         Err(e) => {
-            s.say(format!("Section: {e}"));
+            s.refuse(format!("Section: {e}"));
             if replace.is_some() {
                 s.draft.clear_view_picks();
             } else {
@@ -683,7 +686,7 @@ fn finish_cut(s: &mut DrawingSession, doc: &Document, replace: Option<ViewId>, p
                 take_pending(s, doc, pending, push);
             }
             Err(e) => {
-                s.say(format!("Section: {e}"));
+                s.refuse(format!("Section: {e}"));
                 s.draft.reset();
             }
         },
@@ -755,7 +758,7 @@ fn break_tool(
             push(DrawingAction::Select(Some(DrawingSel::View(view))));
             s.say("Break set");
         }
-        Err(e) => s.say(format!("Break: {e}")),
+        Err(e) => s.refuse(format!("Break: {e}")),
     }
     s.draft.reset();
 }
@@ -812,7 +815,7 @@ fn half_section_tool(
             push(DrawingAction::Select(Some(DrawingSel::View(view))));
             s.say("Half section made");
         }
-        Err(e) => s.say(format!("Half section: {e}")),
+        Err(e) => s.refuse(format!("Half section: {e}")),
     }
     s.draft.reset();
 }
@@ -844,10 +847,10 @@ fn redraw_section(
                 model_line,
                 hatch: s.draft.hatch.clone(),
             };
-            push(DrawingAction::Command(Command::EditView { view: section, kind }));
+            push(DrawingAction::Command(Command::RedrawSection { view: section, kind, cut_only: s.draft.cut_only }));
         }
         Err(e) => {
-            s.say(format!("Section: {e}"));
+            s.refuse(format!("Section: {e}"));
             s.draft.clear_view_picks();
         }
     }
@@ -916,7 +919,7 @@ fn target_sheet(s: &mut DrawingSession) -> usize {
             match s.doc.apply(Command::AddSheet { name, template }, None) {
                 Ok(()) => s.doc.drawing.sheets.len() - 1,
                 Err(e) => {
-                    s.say(e);
+                    s.refuse(e);
                     s.sheet
                 }
             }
@@ -929,7 +932,7 @@ fn target_sheet(s: &mut DrawingSession) -> usize {
 fn finish_detail(s: &mut DrawingSession, doc: &Document, push: &mut impl FnMut(DrawingAction)) {
     let Some(view) = s.draft.view else { return };
     if let Err(e) = s.doc.check_part(doc) {
-        s.say(format!("Detail: {e}"));
+        s.refuse(format!("Detail: {e}"));
         s.draft.reset();
         return;
     }
@@ -951,7 +954,7 @@ fn finish_detail(s: &mut DrawingSession, doc: &Document, push: &mut impl FnMut(D
             take_pending(s, doc, pending, push);
         }
         Err(e) => {
-            s.say(format!("Detail: {e}"));
+            s.refuse(format!("Detail: {e}"));
             s.draft.reset();
         }
     }
@@ -981,7 +984,7 @@ fn auxiliary_tool(
     match compute_auxiliary(s, doc, s.sheet, view, c.source.clone(), s.draft.flip) {
         Ok(pending) => take_pending(s, doc, pending, push),
         Err(e) => {
-            s.say(format!("Auxiliary view: {e}"));
+            s.refuse(format!("Auxiliary view: {e}"));
             s.draft.reset();
         }
     }
@@ -1090,7 +1093,7 @@ pub fn flip_pending(state: &mut AppState) {
             s.draft.pending = Some(p);
             s.say("Flipped: the view looks the other way");
         }
-        Err(e) => s.say(e),
+        Err(e) => s.refuse(e),
     }
 }
 
@@ -1538,7 +1541,7 @@ pub(super) fn bend_table_tool(
         return;
     }
     if let Err(error) = s.doc.check_view_part(doc, view) {
-        s.say(error);
+        s.refuse(error);
         return;
     }
     let rows = with_part(doc, |part, index| Ok(derived::context(&s.doc.drawing, part, index, view)?.bend_rows()));
@@ -1550,7 +1553,7 @@ pub(super) fn bend_table_tool(
             push(DrawingAction::SetTool(DrawingTool::Select));
             push(DrawingAction::Select(Some(DrawingSel::HoleTable(index))));
         }
-        Err(error) => s.say(error),
+        Err(error) => s.refuse(error),
     }
 }
 
@@ -1577,7 +1580,7 @@ pub(super) fn hole_table_tool(
         return;
     }
     if let Err(error) = s.doc.check_view_part(doc, view) {
-        s.say(error);
+        s.refuse(error);
         return;
     }
     cache_picking(s, doc, view);

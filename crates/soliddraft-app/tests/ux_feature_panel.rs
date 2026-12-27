@@ -530,19 +530,12 @@ fn assert_asks_for_edges(app: &App, what: &str) {
     assert!(!shows(app, "select at least one edge"), "{what}: no error text is shown");
 }
 
-/// How many tree nodes have `text` as their label or value.
-fn nodes_reading(app: &App, text: &str) -> usize {
-    app.query_all(By::new().predicate(|n| n.label().as_deref() == Some(text) || n.value().as_deref() == Some(text)))
-        .count()
-}
-
 /// A circular fillet keeps the basic form and does not show unfinished options as warnings.
 #[test]
 fn the_circular_fillet_form_keeps_the_radius_control() {
     let mut case = Case::new("feature-panel/fillet-options");
     let mut app = launch(ribbon::plate(), STANDARD);
     case.run(&mut app, |case, app| {
-        let soon_before = nodes_reading(app, "Coming soon");
         open(app, AppAction::Body(soliddraft_app::app::BodyAction::StartFillet));
         case.frame(app, "fillet-nothing-picked");
         assert_asks_for_edges(app, "fillet");
@@ -559,7 +552,6 @@ fn the_circular_fillet_form_keeps_the_radius_control() {
         app.run_steps(8);
         assert!(shows(app, "Circular"), "the active profile is visible");
         assert!(!shows(app, "End radius"), "the circular profile has only one radius");
-        assert_eq!(nodes_reading(app, "Coming soon"), soon_before, "nothing in the form waits as Coming soon");
         assert_fields(app, "Fillet", &["Radius value"]);
 
         // The radius previews and commits.

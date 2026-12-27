@@ -499,10 +499,13 @@ fn enter_accepts_a_form_from_any_field_and_space_ticks() {
         };
         let made = |app: &App| {
             assert!(app.state().state.editor.is_none(), "Enter accepted the form");
-            match &app.state().state.doc.features.last().unwrap().kind {
-                FeatureKind::Extrude(p) => (p.depth, p.draft.as_ref().map(|d| (d.angle, d.outward))),
-                other => panic!("{other:?}"),
-            }
+            // A draft adds its own feature after the extrude.
+            let extrude = app.state().state.doc.features.iter().rev().find_map(|f| match &f.kind {
+                FeatureKind::Extrude(p) => Some(p),
+                _ => None,
+            });
+            let p = extrude.expect("an extrude");
+            (p.depth, p.draft.as_ref().map(|d| (d.angle, d.outward)))
         };
         let press = |app: &mut App, key: Key| {
             app.key_press(key);

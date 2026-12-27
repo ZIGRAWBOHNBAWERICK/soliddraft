@@ -784,7 +784,7 @@ fn an_extrusion_stops_on_a_twisted_loft_side() {
     let mass = doc.kernel().mass_properties(doc.model().live_bodies()[1].1).unwrap();
     let stated = mass.estimate().and_then(|estimate| estimate.volume_error).expect("an estimate");
     assert_eq!(
-        (mass.volume, doc.kernel().body_accuracy(doc.model().live_bodies()[1].1)),
+        (mass.volume.without_mark(), doc.kernel().body_accuracy(doc.model().live_bodies()[1].1)),
         (post, Ok(BodyAccuracy::Exact))
     );
     assert!((post - expected).abs() <= stated * expected && stated < 3e-3, "{post} != {expected} within {stated}");

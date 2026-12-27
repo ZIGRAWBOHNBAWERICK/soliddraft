@@ -40,7 +40,7 @@ fn membership(doc: &Document) -> BodyMembership {
             let mass = doc.kernel().mass_properties(body).unwrap();
             Some((
                 import.source_solid.clone().expect("source selector"),
-                (feature.body_key, body, mass.volume, mass.centroid.into()),
+                (feature.body_key, body, mass.volume.without_mark(), mass.centroid.into()),
             ))
         })
         .collect()

@@ -337,7 +337,10 @@ fn import_exported_step(name: &str, faces: usize) -> (KernelResult<f64>, Aabb) {
     }
     let FeatureKind::ImportStep(import) = &doc.features[0].kind else { panic!("import feature") };
     assert_eq!(import.source, std::fs::read(&path).unwrap(), "{name}: source bytes changed");
-    let measured = (doc.kernel().mass_properties(body).map(|m| m.volume), doc.kernel().topology(body).unwrap().bbox);
+    let measured = (
+        doc.kernel().mass_properties(body).map(|m| m.volume.without_mark()),
+        doc.kernel().topology(body).unwrap().bbox,
+    );
     case.frame(&mut app, "imported");
     measured
 }
@@ -926,7 +929,7 @@ fn owner_pocket_rim_saves_reopens_edits_and_keeps_its_solid_when_an_edit_is_refu
         assert_eq!(doc.body_name(0), APPROXIMATE_BODY_NAME, "{stage}");
         assert!(doc.triangle_count() > 0, "{stage}: the part shows nothing");
         assert_eq!(part.topology().faces.len(), OWNER_FACES + 6, "{stage}");
-        doc.mass_properties(feature.id).map(|mass| mass.volume)
+        doc.mass_properties(feature.id).map(|mass| mass.volume.without_mark())
     }
 
     let (mut part, rim) = owner_part();
@@ -1046,7 +1049,10 @@ fn owner_pocket_rim_at_r2_takes_a_through_hole_along_its_length() {
     fn volume(part: &Part, feature: &str) -> f64 {
         let doc = part.doc();
         let id = doc.features.iter().find(|f| f.name == feature).expect("the feature is in the tree").id;
-        doc.mass_properties(id).unwrap_or_else(|| panic!("{feature}: volume measurement unavailable")).volume
+        doc.mass_properties(id)
+            .unwrap_or_else(|| panic!("{feature}: volume measurement unavailable"))
+            .volume
+            .without_mark()
     }
 
     fn check_bore(before: f64, after: f64, diameter: f64) {

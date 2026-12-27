@@ -105,7 +105,7 @@ fn mass(doc: &soliddraft_model::Document, key: u32) -> soliddraft_kernel_api::Ma
 }
 
 fn volume_of(app: &App, key: u32) -> f64 {
-    mass(app.state().state.doc.model(), key).volume
+    mass(app.state().state.doc.model(), key).volume.without_mark()
 }
 
 /// How high body `key`'s centre of mass is.

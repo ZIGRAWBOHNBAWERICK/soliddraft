@@ -255,11 +255,7 @@ impl CatallaxKernel {
                 &ImportStepRequest { source_solid: None, source, sha256, ..*request },
                 record,
                 name,
-                |ids| {
-                    if let Some(faces) = faces.as_ref() {
-                        ids.rename_imported(faces);
-                    }
-                },
+                faces.as_ref(),
             )?;
             for body in &mut built.bodies {
                 body.earlier_faces.clone_from(&earlier_faces);

@@ -65,7 +65,7 @@ pub use request::{
 };
 
 /// The pinned Catallax application entry revision.
-pub const CATALLAX_REVISION: &str = "fc7042638ba4c9db37374ec791d360d4b5f77f3e";
+pub const CATALLAX_REVISION: &str = "d9daf22b798cbaccd692ee6ca2f1af5a80307c65";
 
 /// An in-process Catallax backend. There is no global kernel state or kernel thread.
 #[derive(Default)]
@@ -1722,6 +1722,9 @@ fn loft_fillet_refusal(error: &Error) -> Option<&'static str> {
 }
 
 fn build_error(op: OpKind, error: Error) -> KernelError {
+    if op == OpKind::Form {
+        return form::refusal(&error);
+    }
     if error.code() == "mesh-boolean.non-manifold" {
         return KernelError::InvalidInput(
             "These meshes would meet only along an edge or at a point. Move one so they overlap or stand apart".into(),

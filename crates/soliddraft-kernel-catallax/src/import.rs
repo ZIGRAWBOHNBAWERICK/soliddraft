@@ -713,7 +713,7 @@ impl CatallaxKernel {
             ImportFormat::Iges => OpKind::ImportIges,
             ImportFormat::Mesh => unreachable!(),
         };
-        self.build_imported_body(kind, tag, request, record, name, |_| {})
+        self.build_imported_body(kind, tag, request, record, name, None)
     }
 
     fn import_mesh_body(&self, tag: &OpTag, request: &ImportStepRequest<'_>) -> KernelResult<ImportStepResult> {
@@ -730,54 +730,11 @@ impl CatallaxKernel {
             source_incidence: Vec::new(),
             tolerant: None,
         };
-        self.build_imported_body(OpKind::ImportMesh, tag, request, record, request.name, |_| {})
+        self.build_imported_body(OpKind::ImportMesh, tag, request, record, request.name, None)
     }
 
-    /// The exact body of a cage's STEP file, its faces named by their cage faces.
-    pub(super) fn build_form_file(
-        &self,
-        tag: &OpTag,
-        source: &[u8],
-        faces: &BTreeMap<String, u32>,
-    ) -> KernelResult<OpResult> {
-        let sha256 = catallax_import::sha256_hex(source);
-        let options = ImportOptions::default();
-        let request = ImportStepRequest {
-            source_solid: None,
-            name: "form.step",
-            source,
-            sha256: &sha256,
-            options: &options,
-            decisions: &[],
-            route: None,
-            was_exact: false,
-            numbering: None,
-            pose: None,
-        };
-        let record = RepairRecord {
-            format: "soliddraft-form/1".into(),
-            source: RepairSource { name: request.name.into(), sha256: sha256.clone() },
-            derivative: None,
-            changes: Vec::new(),
-            face_tolerances: Vec::new(),
-            source_incidence: Vec::new(),
-            tolerant: None,
-        };
-        let name_faces = |ids: &mut convert::Ids| {
-            ids.rename_roles(|role| {
-                if let FaceRole::Imported { key } = role
-                    && let Some(face) = faces.get(key)
-                {
-                    *role = FaceRole::Form { face: *face };
-                }
-            });
-        };
-        let mut built = self.build_imported_body(OpKind::Form, tag, &request, record, request.name, name_faces)?;
-        Ok(built.bodies.remove(0).result)
-    }
-
-    /// Builds the body on its exact checkpoint. `name_faces` changes the roles its faces take
-    /// from the file, before anything records them.
+    /// Builds the body on its exact checkpoint. `faces` maps the face keys of `request`'s
+    /// file to those of the file the user imported, when they are not the same file.
     fn build_imported_body(
         &self,
         kind: OpKind,
@@ -785,7 +742,7 @@ impl CatallaxKernel {
         request: &ImportStepRequest<'_>,
         record: RepairRecord,
         name: &str,
-        name_faces: impl FnOnce(&mut convert::Ids),
+        faces: Option<&BTreeMap<String, String>>,
     ) -> KernelResult<ImportStepResult> {
         let mut state = self.state()?;
         let seq = state.id();
@@ -805,9 +762,7 @@ impl CatallaxKernel {
                 .map_err(|e| KernelError::InvalidInput(e.into()))?;
             saved.insert(question_id(request.sha256, index), answer);
         }
-        // A cage's file is read as any STEP file is.
-        let op = if kind == OpKind::Form { OpKind::ImportStep } else { kind };
-        let mut step = json!({"id":result, "op":op.name(), "file":{"name":request.name,"sha256":request.sha256},
+        let mut step = json!({"id":result, "op":kind.name(), "file":{"name":request.name,"sha256":request.sha256},
             "pose":pose(request), "decisions":saved});
         if let Some(entity) = request.source_solid {
             step["source_solid"] = json!(entity);
@@ -845,7 +800,9 @@ impl CatallaxKernel {
         state.files.entry(request.sha256.to_owned()).or_insert_with(|| request.source.into());
         let tags = BTreeMap::from([(result.clone(), tag.clone())]);
         let mut ids = convert::Ids::new(&app, &[], &tags, &mut state.next, &[]);
-        name_faces(&mut ids);
+        if let Some(faces) = faces {
+            ids.rename_imported(faces);
+        }
         let history = ids.record(seq, tag, kind, &result, &[]);
         let body = BodyId::from_raw(state.id());
         state.bodies.insert(

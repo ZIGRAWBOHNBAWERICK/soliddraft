@@ -1725,6 +1725,10 @@ fn build_error(op: OpKind, error: Error) -> KernelError {
     if op == OpKind::Form {
         return form::refusal(&error);
     }
+    // A step that has no construction yet on a body built within a tolerance.
+    if ["features.tolerant", "boolean.tolerant"].iter().any(|unbuilt| error.code().starts_with(unbuilt)) {
+        return KernelError::InvalidInput("Coming soon".into());
+    }
     if error.code() == "mesh-boolean.non-manifold" {
         return KernelError::InvalidInput(
             "These meshes would meet only along an edge or at a point. Move one so they overlap or stand apart".into(),

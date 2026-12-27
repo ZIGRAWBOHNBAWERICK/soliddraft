@@ -23,16 +23,16 @@ pub fn bar(ui: &mut egui::Ui, s: &mut SketchSession) {
         crate::sketch_tools::polygon_options(ui, s);
         ui.separator();
     }
-    ui.checkbox(&mut s.auto_relations, "Auto relations");
+    crate::look::tick(ui, &mut s.auto_relations, "Auto relations");
     let centreline = s.tool == Tool::Centreline;
     let mut construction = s.draws_construction();
-    ui.add_enabled(!centreline, egui::Checkbox::new(&mut construction, "Draw construction")).on_disabled_hover_text(
+    ui.add_enabled(!centreline, crate::look::tick_box(&mut construction, "Draw construction")).on_disabled_hover_text(
         "Centrelines always use construction geometry. Other tools keep their drawing setting.",
     );
     if !centreline {
         s.construction = construction;
     }
-    ui.checkbox(&mut s.grid_snap, "Snap to grid").on_hover_text(
+    crate::look::tick(ui, &mut s.grid_snap, "Snap to grid").on_hover_text(
         "Use the current minor grid spacing. Geometry snaps and explicit Quick snap choices take priority.",
     );
     if s.tool.places_points() {

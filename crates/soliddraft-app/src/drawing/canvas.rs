@@ -464,7 +464,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             at + vec2(16.0, -16.0),
             Align2::LEFT_BOTTOM,
             "Review",
-            theme::font_semibold(11.0),
+            theme::font_semibold(theme::text::SMALL),
             theme::paper_accent(),
         );
     }
@@ -769,10 +769,10 @@ fn hover_label(s: &DrawingSession, owner: Owner) -> Option<String> {
 }
 
 fn pill(painter: &egui::Painter, at: Pos2, text: &str, anchor: Align2) -> Rect {
-    let galley = painter.layout_no_wrap(text.to_owned(), theme::font(11.0), theme::ink());
+    let galley = painter.layout_no_wrap(text.to_owned(), theme::font(theme::text::SMALL), theme::ink());
     let size = galley.size() + vec2(18.0, 10.0);
     let r = anchor.anchor_size(at, size);
-    painter.rect(r, CornerRadius::same(99), theme::hud_bg(), Stroke::new(1.0, theme::line()), StrokeKind::Inside);
+    painter.rect_filled(r, theme::radii().pill, theme::hud_bg());
     painter.galley(r.center() - galley.size() / 2.0, galley, theme::ink());
     r
 }
@@ -1216,8 +1216,8 @@ fn place_tool(
 }
 
 fn hover_card(painter: &egui::Painter, at: Pos2, line1: &str, line2: &str) {
-    let g1 = painter.layout_no_wrap(line1.to_owned(), theme::font_medium(12.0), theme::ink());
-    let g2 = painter.layout_no_wrap(line2.to_owned(), theme::font(11.0), theme::muted());
+    let g1 = painter.layout_no_wrap(line1.to_owned(), theme::font_medium(theme::text::LABEL), theme::ink());
+    let g2 = painter.layout_no_wrap(line2.to_owned(), theme::font(theme::text::SMALL), theme::muted());
     let w = g1.size().x.max(g2.size().x) + 20.0;
     let h = g1.size().y + g2.size().y + 16.0;
     let r = Rect::from_min_size(at, vec2(w, h));
@@ -1602,7 +1602,7 @@ fn palette(
                                 d,
                             ))
                             .family(theme::semibold())
-                            .size(12.5)
+                            .size(theme::text::BODY)
                             .color(theme::ink()),
                         );
                         ui.separator();
@@ -1682,7 +1682,9 @@ fn palette(
                         }
                         ui.separator();
                         let mut text = edited.text.clone();
-                        let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(70.0).hint_text("<DIM>"));
+                        let r = ui.add(crate::look::outlined(
+                            egui::TextEdit::singleline(&mut text).desired_width(70.0).hint_text("<DIM>"),
+                        ));
                         r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Dimension text"));
                         if r.lost_focus() && text != edited.text {
                             edited.text = if text.trim().is_empty() { Dimension::VALUE_TEXT.to_owned() } else { text };

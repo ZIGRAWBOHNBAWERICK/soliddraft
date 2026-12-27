@@ -175,6 +175,7 @@ impl SolidDraftApp {
         if st.show_shortcuts {
             let shortcuts = st.shortcuts.clone();
             let mut open = true;
+            crate::look::dim_page(ctx);
             egui::Window::new("Keyboard shortcuts").collapsible(false).resizable(false).open(&mut open).show(
                 ctx,
                 |ui| {
@@ -187,10 +188,11 @@ impl SolidDraftApp {
             st.show_shortcuts = open;
         }
         if st.show_about {
+            crate::look::dim_page(ctx);
             egui::Window::new("About SolidDraft").collapsible(false).resizable(false).open(&mut st.show_about).show(
                 ctx,
                 |ui| {
-                    ui.label(egui::RichText::new("SolidDraft").family(theme::semibold()).size(16.0));
+                    ui.label(egui::RichText::new("SolidDraft").family(theme::semibold()).size(theme::text::HEADING));
                     ui.label("A parametric CAD application written in Rust.");
                     ui.label(
                         egui::RichText::new(format!(

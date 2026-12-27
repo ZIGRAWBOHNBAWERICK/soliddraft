@@ -108,7 +108,9 @@ fn built_in(kind: LocationKind) -> Vec<String> {
 
 /// `text` cut from the start with an ellipsis until it fits in `width`.
 fn fit_end(ui: &egui::Ui, text: &str, width: f32) -> String {
-    let measure = |t: &str| ui.fonts_mut(|f| f.layout_no_wrap(t.to_owned(), theme::font(12.0), theme::ink()).size().x);
+    let measure = |t: &str| {
+        ui.fonts_mut(|f| f.layout_no_wrap(t.to_owned(), theme::font(theme::text::LABEL), theme::ink()).size().x)
+    };
     if measure(text) <= width {
         return text.to_owned();
     }
@@ -140,6 +142,7 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
         Cancel,
     }
     let mut done: Option<Done> = None;
+    crate::look::dim_page(ctx);
     egui::Window::new("File locations")
         .collapsible(false)
         .resizable(false)
@@ -153,7 +156,7 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
                     "Where SolidDraft looks for reference files, in order. Built-in content stays compiled in; \
                      these add to it.",
                 )
-                .size(11.5)
+                .size(theme::text::LABEL)
                 .color(theme::muted()),
             );
             ui.add_space(6.0);
@@ -177,12 +180,12 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
                         } else {
                             (Color32::TRANSPARENT, theme::ink())
                         };
-                        ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
+                        ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS), bg);
                         ui.painter().text(
                             egui::pos2(rect.left() + 10.0, rect.center().y),
                             egui::Align2::LEFT_CENTER,
                             kind.label(),
-                            theme::font(12.0),
+                            theme::font(theme::text::LABEL),
                             ink,
                         );
                         if n > 0 {
@@ -190,7 +193,7 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
                                 egui::pos2(rect.right() - 10.0, rect.center().y),
                                 egui::Align2::RIGHT_CENTER,
                                 n.to_string(),
-                                theme::font(11.0),
+                                theme::font(theme::text::SMALL),
                                 theme::muted(),
                             );
                         }
@@ -205,8 +208,8 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
                 // The entries of the chosen kind.
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(egui::RichText::new(d.kind.label()).family(theme::semibold()).size(13.0));
-                    ui.label(egui::RichText::new(describe(d.kind)).size(11.0).color(theme::muted()));
+                    ui.label(egui::RichText::new(d.kind.label()).family(theme::semibold()).size(theme::text::BODY));
+                    ui.label(egui::RichText::new(describe(d.kind)).size(theme::text::SMALL).color(theme::muted()));
                     ui.add_space(6.0);
                     let built = built_in(d.kind);
                     if !built.is_empty() {
@@ -214,8 +217,10 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
                         for b in &built {
                             ui.horizontal(|ui| {
                                 ui.add_space(6.0);
-                                ui.label(egui::RichText::new(b).size(12.0).color(theme::muted()));
-                                ui.label(egui::RichText::new("· read-only").size(10.5).color(theme::muted()));
+                                ui.label(egui::RichText::new(b).size(theme::text::LABEL).color(theme::muted()));
+                                ui.label(
+                                    egui::RichText::new("· read-only").size(theme::text::SMALL).color(theme::muted()),
+                                );
                             });
                         }
                         ui.add_space(6.0);
@@ -226,7 +231,7 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
                         egui::Frame::new()
                             .fill(theme::field_bg())
                             .stroke(Stroke::new(1.0, theme::line()))
-                            .corner_radius(CornerRadius::same(6))
+                            .corner_radius(CornerRadius::same(theme::RADIUS))
                             .inner_margin(egui::Margin::same(4))
                             .show(ui, |ui| {
                                 ui.set_width(list_w - 8.0);
@@ -234,7 +239,11 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
                                 let entries: Vec<PathBuf> = d.locations.get(d.kind).to_vec();
                                 if entries.is_empty() {
                                     ui.add_space(4.0);
-                                    ui.label(egui::RichText::new("Nothing added").size(11.5).color(theme::muted()));
+                                    ui.label(
+                                        egui::RichText::new("Nothing added")
+                                            .size(theme::text::LABEL)
+                                            .color(theme::muted()),
+                                    );
                                 }
                                 for (i, p) in entries.iter().enumerate() {
                                     let on = d.selected == Some(i);
@@ -262,14 +271,14 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
                                         egui::pos2(rect.left() + 6.0, rect.center().y),
                                         egui::Align2::LEFT_CENTER,
                                         shown,
-                                        theme::font(12.0),
+                                        theme::font(theme::text::LABEL),
                                         if on { theme::selection_ink() } else { theme::ink() },
                                     );
                                     ui.painter().text(
                                         egui::pos2(rect.right() - 6.0, rect.center().y),
                                         egui::Align2::RIGHT_CENTER,
                                         what,
-                                        theme::font(10.5),
+                                        theme::font(theme::text::SMALL),
                                         if what == "missing" { theme::warn() } else { theme::muted() },
                                     );
                                     if resp.clicked() {
@@ -327,14 +336,14 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
                         }
                     });
                     if let Some(e) = &d.error {
-                        ui.label(egui::RichText::new(e).size(11.5).color(theme::error()));
+                        crate::look::error(ui, e);
                     }
                 });
             });
             ui.add_space(8.0);
             let frame = egui::Frame::new()
                 .fill(theme::accent_soft())
-                .corner_radius(CornerRadius::same(6))
+                .corner_radius(CornerRadius::same(theme::RADIUS))
                 .stroke(Stroke::new(1.0, theme::line()))
                 .inner_margin(egui::Margin::symmetric(8, 5));
             frame.show(ui, |ui| {
@@ -344,7 +353,7 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
                         "Search folders apply as soon as you press OK. Templates, sheet formats and styles added \
                          here are read when SolidDraft starts.",
                     )
-                    .size(11.0)
+                    .size(theme::text::SMALL)
                     .color(theme::selection_ink()),
                 );
             });

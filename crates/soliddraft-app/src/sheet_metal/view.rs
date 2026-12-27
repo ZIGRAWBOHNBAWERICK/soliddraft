@@ -135,7 +135,7 @@ fn paint(painter: &egui::Painter, rect: Rect, pattern: &FlatPattern) {
 }
 
 fn label(painter: &egui::Painter, at: Pos2, align: Align2, text: &str, color: Color32) {
-    let galley = painter.layout_no_wrap(text.to_owned(), theme::font(11.0), color);
+    let galley = painter.layout_no_wrap(text.to_owned(), theme::font(theme::text::SMALL), color);
     let rect = align.anchor_size(at, galley.size());
     painter.rect_filled(rect.expand(2.0), theme::RADIUS, theme::field_bg());
     painter.galley(rect.min, galley, color);

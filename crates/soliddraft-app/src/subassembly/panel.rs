@@ -109,13 +109,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     theme::section_label(ui, "Form subassembly");
     ui.label(
         egui::RichText::new("The parts move into a new file placed where they were. Nothing moves.")
-            .size(11.0)
+            .size(theme::text::SMALL)
             .color(theme::muted()),
     );
     for (i, label) in labels.iter().enumerate() {
         ui.label(if i == 0 { format!("{label}  (frame)") } else { label.clone() });
     }
-    ui.add(egui::TextEdit::singleline(&mut d.file).hint_text("modules/name.dwasm"))
+    ui.add(crate::look::outlined(egui::TextEdit::singleline(&mut d.file).hint_text("modules/name.dwasm")))
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Subassembly file"));
     ui.horizontal(|ui| {
         if ui.button("Apply").clicked() {
@@ -126,7 +126,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         }
     });
     if let Some(e) = &d.error {
-        ui.label(egui::RichText::new(e).color(theme::error()));
+        crate::look::error(ui, e);
     }
     for a in actions {
         state.push(AppAction::Assembly(AssemblyAction::Form(a)));

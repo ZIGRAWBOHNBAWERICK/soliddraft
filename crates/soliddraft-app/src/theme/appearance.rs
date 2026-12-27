@@ -103,7 +103,9 @@ fn restyle(tokens: &mut Tokens, chrome: Color32, panel: Color32, ink: Color32, a
     // The faintest ink that still outlines a box, inside it and around it.
     p.field_line = (47..=100)
         .map(|percent| mix(ink, percent as f32 / 100.0))
-        .find(|line| [p.field_bg, panel].iter().all(|ground| contrast(*line, *ground) >= MIN_OUTLINE_CONTRAST))
+        .find(|line| {
+            [p.field_bg, panel, p.form_bg].iter().all(|ground| contrast(*line, *ground) >= MIN_OUTLINE_CONTRAST)
+        })
         .unwrap_or(ink);
     p.chip = mix(ink, 0.09);
     p.hud_bg = panel;

@@ -1194,7 +1194,7 @@ pub(super) fn set_tool(
                 at + vec2(6.0, -6.0),
                 egui::Align2::LEFT_BOTTOM,
                 if i == 0 { "0".to_owned() } else { i.to_string() },
-                theme::font_medium(11.0),
+                theme::font_medium(theme::text::SMALL),
                 theme::paper_accent(),
             );
         }

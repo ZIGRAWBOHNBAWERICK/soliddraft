@@ -19,8 +19,8 @@ use std::rc::Rc;
 
 use egui::emath::Numeric;
 use egui::{
-    Align2, Color32, CornerRadius, DragValue, Event, FontId, Key, Rect, Response, Sense, Slider, SliderClamping, Stroke,
-    TextStyle, Ui, Widget, pos2, vec2,
+    Align2, Color32, CornerRadius, DragValue, Event, FontId, Key, Rect, Response, Sense, Slider, SliderClamping,
+    Stroke, TextStyle, Ui, Widget, pos2, vec2,
 };
 
 use crate::theme::{self, text};
@@ -106,23 +106,28 @@ impl Widget for NumberField<'_> {
         let key = ui.next_auto_id().with("digits");
         let digits = ui.data(|d| d.get_temp(key)).unwrap_or(DIGITS);
         let mut wide = digits;
-        let response = boxed(ui, caption.trim(), if unit.is_empty() { &shown_unit } else { unit.trim() }, digits, |ui| {
-            keeping(ui, |ui, typed| {
-                let response = ui.add(
-                    value.clamp_existing_to_range(false).custom_formatter(typed.formatter()).custom_parser(typed.parser()),
-                );
-                // A screen reader hears the name and the unit that the box shows.
-                if !response.has_focus() {
-                    ui.ctx().accesskit_node_builder(response.id, |node| {
-                        node.set_value(format!("{caption}{}{unit}", typed.shown.borrow()));
-                    });
-                    let font = theme::font_medium(text::BODY);
-                    let shown = ui.painter().layout_no_wrap(typed.shown.borrow().clone(), font, Color32::PLACEHOLDER);
-                    wide = ((shown.size().x + 6.0) / 8.0).ceil() * 8.0;
-                }
-                response
-            })
-        });
+        let response =
+            boxed(ui, caption.trim(), if unit.is_empty() { &shown_unit } else { unit.trim() }, digits, |ui| {
+                keeping(ui, |ui, typed| {
+                    let response = ui.add(
+                        value
+                            .clamp_existing_to_range(false)
+                            .custom_formatter(typed.formatter())
+                            .custom_parser(typed.parser()),
+                    );
+                    // A screen reader hears the name and the unit that the box shows.
+                    if !response.has_focus() {
+                        ui.ctx().accesskit_node_builder(response.id, |node| {
+                            node.set_value(format!("{caption}{}{unit}", typed.shown.borrow()));
+                        });
+                        let font = theme::font_medium(text::BODY);
+                        let shown =
+                            ui.painter().layout_no_wrap(typed.shown.borrow().clone(), font, Color32::PLACEHOLDER);
+                        wide = ((shown.size().x + 6.0) / 8.0).ceil() * 8.0;
+                    }
+                    response
+                })
+            });
         ui.data_mut(|d| d.insert_temp(key, wide.max(DIGITS)));
         response
     }
@@ -143,6 +148,7 @@ pub(crate) fn typed(ui: &mut Ui, id: Option<egui::Id>, unit: &str, value: &mut S
         }
         let shown = field.show(ui);
         let response = shown.response.response;
+        crate::form_keys::value(ui.ctx(), response.id, bar(ui).is_some());
         if focus {
             response.request_focus();
         }
@@ -233,9 +239,8 @@ fn boxed(ui: &mut Ui, caption: &str, unit: &str, digits: f32, add: impl FnOnce(&
     let inner = Rect::from_min_max(cell.min + vec2(left - 4.0, 1.0), cell.max - vec2(right - 4.0, 1.0));
     let glow = ui.painter().add(egui::Shape::Noop);
     let frame = ui.painter().add(egui::Shape::Noop);
-    let builder = egui::UiBuilder::new()
-        .max_rect(inner)
-        .layout(egui::Layout::centered_and_justified(egui::Direction::TopDown));
+    let builder =
+        egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::centered_and_justified(egui::Direction::TopDown));
     let response = ui
         .scope_builder(builder, |ui| {
             let style = ui.style_mut();
@@ -388,7 +393,7 @@ fn keeping(ui: &mut Ui, add: impl FnOnce(&mut Ui, &Typed) -> Response) -> Respon
         before: ui.data(|d| d.get_temp(key)).unwrap_or(false),
     };
     let response = add(ui, &typed);
-    crate::form_keys::value(ui.ctx(), response.id);
+    crate::form_keys::value(ui.ctx(), response.id, bar(ui).is_some());
     let now = (response.has_focus() || response.lost_focus()) && typing(ui.ctx());
     let kept = now || (typed.before && !response.gained_focus());
     ui.data_mut(|d| d.insert_temp(key, kept));

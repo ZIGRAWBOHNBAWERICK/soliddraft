@@ -296,7 +296,7 @@ fn bar(ui: &mut Ui, rect: Rect, s: &AssemblySession, d: &mut Draft, solved: &Mot
     let ui = &mut ui;
     let (mark, _) = ui.allocate_exact_size(vec2(15.0, 15.0), Sense::hover());
     icons::paint(ui.painter(), Icon::Motion, mark, theme::muted());
-    ui.label(egui::RichText::new("Motion").family(theme::semibold()).size(12.0));
+    ui.label(egui::RichText::new("Motion").family(theme::semibold()).size(theme::text::LABEL));
     ui.add_space(8.0);
     if tool(ui, Icon::ToStart, "Go to the start", false).clicked() {
         asks.push(Ask::Seek(0.0));
@@ -344,7 +344,7 @@ fn progress(
     asks: &mut Vec<Ask>,
 ) {
     let text = |ui: &mut Ui, text: &str, ink: Color32| {
-        let galley = line(ui, text, theme::font(11.5), ink, (ui.available_width() * 0.5).max(120.0));
+        let galley = line(ui, text, theme::font(theme::text::LABEL), ink, (ui.available_width() * 0.5).max(120.0));
         let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
         response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
         ui.painter().galley(rect.min, galley, ink);
@@ -378,7 +378,7 @@ fn progress(
 /// What is selected, its numbers and what can be done with it.
 fn selected(ui: &mut Ui, s: &AssemblySession, item: Item, asks: &mut Vec<Ask>) {
     let title = |ui: &mut Ui, text: &str| {
-        let galley = line(ui, text, theme::font_medium(12.0), theme::ink(), 150.0);
+        let galley = line(ui, text, theme::font_medium(theme::text::LABEL), theme::ink(), 150.0);
         let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
         ui.painter().galley(rect.min, galley, theme::ink());
         response.on_hover_text(text);
@@ -515,7 +515,7 @@ fn draw_ruler(
                 pos2(x, rect.top() + 2.0),
                 Align2::CENTER_TOP,
                 seconds(time),
-                theme::font(10.5),
+                theme::font(theme::text::SMALL),
                 theme::muted(),
             );
         }
@@ -594,7 +594,7 @@ fn row(ui: &mut Ui, height: f32) -> (Rect, Rect) {
 }
 
 fn row_name(ui: &mut Ui, rect: Rect, name: &str, room: f32) {
-    let galley = line(ui, name, theme::font_medium(12.0), theme::ink(), room);
+    let galley = line(ui, name, theme::font_medium(theme::text::LABEL), theme::ink(), room);
     let at = pos2(rect.left() + 2.0, rect.center().y - galley.size().y / 2.0);
     ui.painter().galley(at, galley, theme::ink());
 }
@@ -688,7 +688,7 @@ fn key(
             at - vec2(0.0, 9.0),
             Align2::CENTER_BOTTOM,
             seconds(scale.time(at.x)),
-            theme::font(10.5),
+            theme::font(theme::text::SMALL),
             theme::ink(),
         );
     }
@@ -847,7 +847,7 @@ fn steps_row(ui: &mut Ui, s: &AssemblySession, d: &mut Draft, scale: &Scale, ask
         let corners = CornerRadius::same(4);
         painter.rect(block, corners, fill, Stroke::new(1.0, edge), StrokeKind::Inside);
         let ink = if here { theme::ink() } else { theme::muted() };
-        let galley = line(ui, &name, theme::font(11.0), ink, block.width() - 12.0);
+        let galley = line(ui, &name, theme::font(theme::text::SMALL), ink, block.width() - 12.0);
         if block.width() > 26.0 {
             painter.galley(pos2(block.left() + 7.0, block.center().y - galley.size().y / 2.0), galley, ink);
         }
@@ -880,7 +880,13 @@ fn clashes(
     let mut update = None;
     let timeline = s.doc.timeline();
     let head = Rect::from_min_size(rect.min, vec2(rect.width(), RULER + 2.0)).shrink2(vec2(10.0, 0.0));
-    ui.painter().text(head.left_center(), Align2::LEFT_CENTER, "Clashes", theme::font_semibold(12.0), theme::ink());
+    ui.painter().text(
+        head.left_center(),
+        Align2::LEFT_CENTER,
+        "Clashes",
+        theme::font_semibold(theme::text::LABEL),
+        theme::ink(),
+    );
     let mut tools = area(ui, "motion_clash_tools", head, egui::Layout::right_to_left(egui::Align::Center));
     let share = looking.map(|time| 100.0 * (time / motion_end(timeline).max(1e-9)).min(1.0));
     if let Some(share) = share {
@@ -889,7 +895,8 @@ fn clashes(
         if cancel.clicked() {
             asks.push(Ask::StopClashes);
         }
-        tools.label(egui::RichText::new(format!("Looking, {share:.0}%")).size(11.5).color(theme::muted()));
+        tools
+            .label(egui::RichText::new(format!("Looking, {share:.0}%")).size(theme::text::LABEL).color(theme::muted()));
     } else if !timeline.motion_keys().is_empty() {
         let find = tools.small_button("Find clashes");
         named(&find, WidgetType::Button, "Find clashes");
@@ -903,7 +910,7 @@ fn clashes(
         ui.spacing_mut().item_spacing.y = 0.0;
         let say = |ui: &mut Ui, text: String, ink: Color32| {
             egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 3)).show(ui, |ui| {
-                ui.label(egui::RichText::new(text).size(11.5).color(ink));
+                ui.label(egui::RichText::new(text).size(theme::text::LABEL).color(ink));
             });
         };
         let Some(found) = &d.clashes else {
@@ -955,9 +962,10 @@ fn clash_row(ui: &mut Ui, when: &str, who: &str, lit: bool) -> Response {
     ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
     ui.painter().circle_filled(Pos2::new(rect.left() + 14.0, rect.top() + 11.0), 3.5, theme::danger());
     let room = rect.width() - 34.0;
-    for (text, y, font, ink) in
-        [(when, 4.0, theme::font_semibold(11.5), theme::ink()), (who, 19.0, theme::font(11.0), theme::muted())]
-    {
+    for (text, y, font, ink) in [
+        (when, 4.0, theme::font_semibold(theme::text::LABEL), theme::ink()),
+        (who, 19.0, theme::font(theme::text::SMALL), theme::muted()),
+    ] {
         let galley = line(ui, text, font, ink, room);
         ui.painter().galley(pos2(rect.left() + 24.0, rect.top() + y), galley, ink);
     }

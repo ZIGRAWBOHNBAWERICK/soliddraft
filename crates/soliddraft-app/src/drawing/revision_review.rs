@@ -234,8 +234,10 @@ impl RevisionReview {
                 ui.label(format!("On drawing sheet {}", place.sheet + 1));
             }
             let label = ui.label("Comment");
-            ui.add(egui::TextEdit::multiline(&mut draft.text).desired_rows(3).desired_width(f32::INFINITY))
-                .labelled_by(label.id);
+            ui.add(crate::look::outlined(
+                egui::TextEdit::multiline(&mut draft.text).desired_rows(3).desired_width(f32::INFINITY),
+            ))
+            .labelled_by(label.id);
         } else {
             ui.label("Select a candidate item to attach a comment.");
         }

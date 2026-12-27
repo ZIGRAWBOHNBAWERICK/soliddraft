@@ -173,6 +173,7 @@ fn feature_number_box(ui: &mut egui::Ui, state: &mut AppState) {
     let picked = feature_forms::picked(&editor.params);
     let focus = state.form_bar.asks((kind, editor.target, key, picked)) | std::mem::take(&mut editor.focus_depth);
     let mut actions = Vec::new();
+    crate::form_keys::form(ui);
     ui.push_id(("main value", kind), |ui| {
         form_bar::number_box(ui, caption, focus, |ui| {
             feature_forms::render(ui, key, editor, &context, &mut actions);
@@ -339,9 +340,10 @@ fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         selection_options(ui, state, selection);
                     } else {
                         ui.label(egui::RichText::new("Pick").color(theme::muted()));
-                        ui.checkbox(&mut state.pick_filter.faces, "Faces").on_hover_text("Pick faces");
-                        ui.checkbox(&mut state.pick_filter.edges, "Edges").on_hover_text("Pick edges and vertices");
-                        ui.checkbox(&mut state.pick_filter.bodies, "Bodies")
+                        crate::look::tick(ui, &mut state.pick_filter.faces, "Faces").on_hover_text("Pick faces");
+                        crate::look::tick(ui, &mut state.pick_filter.edges, "Edges")
+                            .on_hover_text("Pick edges and vertices");
+                        crate::look::tick(ui, &mut state.pick_filter.bodies, "Bodies")
                             .on_hover_text("Pick the whole body when face or edge picking is off");
                         ui.separator();
                         ui.label(egui::RichText::new("View").color(theme::muted()));
@@ -398,7 +400,7 @@ fn value_label(ui: &mut egui::Ui, label: &str, value: &str) {
     egui::Frame::new().inner_margin(egui::Margin::symmetric(4, 4)).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(label).color(theme::muted()));
-            ui.label(egui::RichText::new(value).font(theme::font_medium(12.0)));
+            ui.label(egui::RichText::new(value).font(theme::font_medium(theme::text::LABEL)));
         });
     });
 }

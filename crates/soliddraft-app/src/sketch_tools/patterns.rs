@@ -126,7 +126,7 @@ pub(crate) fn panel(ui: &mut egui::Ui, s: &mut SketchSession) {
         number(ui, "First step u", &mut s.modify.step.u);
         number(ui, "First step v", &mut s.modify.step.v);
         count(ui, "First count", &mut s.modify.count);
-        ui.checkbox(&mut s.modify.two_directions, "Second direction");
+        crate::look::tick(ui, &mut s.modify.two_directions, "Second direction");
         if s.modify.two_directions {
             number(ui, "Second step u", &mut s.modify.second_step.u);
             number(ui, "Second step v", &mut s.modify.second_step.v);
@@ -158,7 +158,7 @@ pub(crate) fn panel(ui: &mut egui::Ui, s: &mut SketchSession) {
                 } else {
                     format!("Instance {}, {}", position[0] + 1, position[1] + 1)
                 };
-                if ui.add_enabled(position != [0, 0], egui::Checkbox::new(&mut included, label)).changed() {
+                if ui.add_enabled(position != [0, 0], crate::look::tick_box(&mut included, label)).changed() {
                     if included {
                         s.modify.skipped.retain(|p| *p != position);
                     } else {

@@ -777,6 +777,7 @@ pub fn window(ctx: &egui::Context, prefs: &mut Option<Preferences>, state: &mut 
         p.cancel_and_close();
     }
     // The D1 header inside the window is its title and holds its close button.
+    crate::look::dim_page(ctx);
     egui::Window::new("Preferences")
         .title_bar(false)
         .pivot(egui::Align2::CENTER_CENTER)

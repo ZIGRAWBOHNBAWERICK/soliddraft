@@ -451,7 +451,7 @@ pub fn run(
             pos2(rect.left() + 18.0, rect.bottom() - 48.0),
             Align2::LEFT_BOTTOM,
             format!("Dynamic mirror · Line {axis} · Esc stops"),
-            theme::font_semibold(11.0),
+            theme::font_semibold(theme::text::SMALL),
             theme::highlight(),
         );
     }
@@ -1944,10 +1944,10 @@ pub(crate) fn paint_glyph(painter: &egui::Painter, kind: &ConstraintKind, r: Rec
             painter.circle_stroke(pos2(cx + 2.0, cy), 2.5, st);
         }
         ConstraintKind::Horizontal { .. } => {
-            painter.text(g.center(), Align2::CENTER_CENTER, "H", theme::font_semibold(9.5), fg);
+            painter.text(g.center(), Align2::CENTER_CENTER, "H", theme::font_semibold(theme::text::CAPTION), fg);
         }
         ConstraintKind::Vertical { .. } => {
-            painter.text(g.center(), Align2::CENTER_CENTER, "V", theme::font_semibold(9.5), fg);
+            painter.text(g.center(), Align2::CENTER_CENTER, "V", theme::font_semibold(theme::text::CAPTION), fg);
         }
         ConstraintKind::Parallel { .. } => {
             painter.line_segment([pos2(l + 1.0, b), pos2(cx - 0.5, t)], st);
@@ -1983,7 +1983,7 @@ pub(crate) fn paint_glyph(painter: &egui::Painter, kind: &ConstraintKind, r: Rec
             painter.line_segment([pos2(cx, cy - 3.0), pos2(cx, cy + 3.0)], st);
         }
         ConstraintKind::OffsetCap { .. } => {
-            painter.text(g.center(), Align2::CENTER_CENTER, "C", theme::font_semibold(9.5), fg);
+            painter.text(g.center(), Align2::CENTER_CENTER, "C", theme::font_semibold(theme::text::CAPTION), fg);
         }
         ConstraintKind::Symmetric { .. } => {
             painter.line_segment([pos2(cx, t), pos2(cx, b)], st);
@@ -2035,7 +2035,7 @@ fn label_rects(frame: &Frame<'_>, sketch: &Sketch, ui: &egui::Ui) -> Vec<(Constr
         .filter_map(|c| {
             let sp = frame.screen(c.label()?)?;
             let text = dim_text(c, sketch);
-            let galley = ui.painter().layout_no_wrap(text, theme::font_medium(11.5), theme::ink());
+            let galley = ui.painter().layout_no_wrap(text, theme::font_medium(theme::text::LABEL), theme::ink());
             Some((c.id, Rect::from_center_size(sp, galley.size() + vec2(12.0, 6.0))))
         })
         .collect()
@@ -2289,7 +2289,7 @@ fn paint_dimension_lines(
 
 /// Draws a dimension's value pill centred on `at` and returns its rectangle.
 pub fn value_pill(painter: &egui::Painter, at: Pos2, text: String, ink: Color32, bg: Color32, stroke: Stroke) -> Rect {
-    let galley = painter.layout_no_wrap(text, theme::font_medium(11.5), ink);
+    let galley = painter.layout_no_wrap(text, theme::font_medium(theme::text::LABEL), ink);
     let r = Rect::from_center_size(at, galley.size() + vec2(12.0, 6.0));
     // The selection, hover and error tints are see-through: on a light sheet alone they
     // let the curve under the label show and wash out its text.
@@ -2335,7 +2335,8 @@ pub fn paint_closed_dimensions(
             let Some(projected) = camera.project(world, rect) else { continue };
             let text = dim_text(c, sketch);
             let size =
-                painter.layout_no_wrap(text.clone(), theme::font_medium(11.5), theme::ink()).size() + vec2(12.0, 6.0);
+                painter.layout_no_wrap(text.clone(), theme::font_medium(theme::text::LABEL), theme::ink()).size()
+                    + vec2(12.0, 6.0);
             taken.extend(previous.by_ref());
             let at = if authored { projected } else { clear_dimension_spot(projected, size, &taken) };
             if at != projected {
@@ -2645,10 +2646,22 @@ fn paint_snaps(
                 painter.line_segment([g.left_center() - vec2(0.0, 2.0), g.right_center() - vec2(0.0, 2.0)], st);
             }
             Snap::Horizontal => {
-                painter.text(g.center(), Align2::CENTER_CENTER, "H", theme::font_semibold(9.5), accent);
+                painter.text(
+                    g.center(),
+                    Align2::CENTER_CENTER,
+                    "H",
+                    theme::font_semibold(theme::text::CAPTION),
+                    accent,
+                );
             }
             Snap::Vertical => {
-                painter.text(g.center(), Align2::CENTER_CENTER, "V", theme::font_semibold(9.5), accent);
+                painter.text(
+                    g.center(),
+                    Align2::CENTER_CENTER,
+                    "V",
+                    theme::font_semibold(theme::text::CAPTION),
+                    accent,
+                );
             }
         }
         x += 18.0;
@@ -2662,7 +2675,7 @@ fn paint_snaps(
     }
     // Coordinates by the cursor.
     let text = format!("{}, {}", fmt_value((p.u * 100.0).round() / 100.0), fmt_value((p.v * 100.0).round() / 100.0));
-    painter.text(sp + vec2(12.0, -10.0), Align2::LEFT_BOTTOM, text, theme::font(10.5), theme::muted());
+    painter.text(sp + vec2(12.0, -10.0), Align2::LEFT_BOTTOM, text, theme::font(theme::text::SMALL), theme::muted());
 }
 
 /// The number box while a dimension's value is typed. Enter and a click elsewhere apply it,
@@ -2872,11 +2885,11 @@ fn paint_status(ui: &mut egui::Ui, s: &mut SketchSession, rect: Rect) {
             hint.to_owned()
         }
     });
-    let g1 = painter.layout_no_wrap(status.clone(), theme::font_semibold(11.5), status_color);
-    let g2 = painter.layout_no_wrap(line2, theme::font(11.0), theme::muted());
+    let g1 = painter.layout_no_wrap(status.clone(), theme::font_semibold(theme::text::LABEL), status_color);
+    let g2 = painter.layout_no_wrap(line2, theme::font(theme::text::SMALL), theme::muted());
     let w = g1.size().x.max(g2.size().x) + 20.0;
     let r = Rect::from_min_size(pos2(rect.left() + 12.0, rect.top() + 12.0), vec2(w, 40.0));
-    painter.rect(r, CornerRadius::same(8), theme::hud_bg(), Stroke::new(1.0, theme::line()), StrokeKind::Inside);
+    painter.rect_filled(r, theme::WINDOW_RADIUS, theme::hud_bg());
     painter.circle_filled(pos2(r.left() + 10.0, r.top() + 13.0), 3.5, status_color);
     painter.galley(pos2(r.left() + 18.0, r.top() + 6.0), g1, status_color);
     painter.galley(pos2(r.left() + 10.0, r.top() + 22.0), g2, theme::muted());
@@ -2989,7 +3002,7 @@ pub fn add_relations(s: &mut SketchSession, kinds: &[ConstraintKind]) -> AppActi
 
 /// The supported relation types, including choices unavailable for the current selection.
 pub fn relations_menu(ui: &mut egui::Ui, s: &mut SketchSession) -> Option<AppAction> {
-    if ui.checkbox(&mut s.show_relations, "Show all relations").changed() && !s.show_relations {
+    if crate::look::tick(ui, &mut s.show_relations, "Show all relations").changed() && !s.show_relations {
         s.selection.retain(|sel| match sel {
             SketchSel::Constraint(id) => s.sketch.constraint(*id).is_some_and(|c| c.is_dimension()),
             _ => true,

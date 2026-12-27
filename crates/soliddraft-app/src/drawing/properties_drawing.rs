@@ -29,7 +29,7 @@ pub(super) fn header(ui: &mut egui::Ui, icon: Icon, title: &str) -> Rect {
         pos2(head.left() + 34.0, head.center().y),
         Align2::LEFT_CENTER,
         title,
-        theme::font_semibold(12.5),
+        theme::font_semibold(theme::text::BODY),
         theme::ink(),
     );
     ui.painter().hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, theme::line()));
@@ -44,7 +44,7 @@ pub(super) fn small_button(ui: &mut egui::Ui, rect: Rect, icon: Icon, tip: &str,
     } else {
         (if resp.hovered() { theme::line() } else { theme::hover() }, theme::ink())
     };
-    ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
+    ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS), bg);
     icons::paint(ui.painter(), icon, rect.shrink(4.0), fg);
     resp.on_hover_text(tip)
 }
@@ -56,20 +56,23 @@ pub(super) fn section_gap(ui: &mut egui::Ui) {
 }
 
 pub(super) fn hint(ui: &mut egui::Ui, text: &str) {
-    ui.label(egui::RichText::new(text).size(11.0).color(theme::muted()));
+    ui.label(egui::RichText::new(text).size(theme::text::SMALL).color(theme::muted()));
 }
 
 pub(super) fn value_row(ui: &mut egui::Ui, label: &str, value: &str) {
     ui.horizontal(|ui| {
-        ui.add_sized(vec2(68.0, 22.0), egui::Label::new(egui::RichText::new(label).size(12.0).color(theme::muted())));
+        ui.add_sized(
+            vec2(68.0, 22.0),
+            egui::Label::new(egui::RichText::new(label).size(theme::text::LABEL).color(theme::muted())),
+        );
         egui::Frame::new()
             .fill(theme::field_bg())
             .stroke(Stroke::new(1.0, theme::line()))
-            .corner_radius(CornerRadius::same(6))
+            .corner_radius(CornerRadius::same(theme::RADIUS))
             .inner_margin(egui::Margin::symmetric(8, 3))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width() - 16.0);
-                ui.label(egui::RichText::new(value).size(12.0));
+                ui.label(egui::RichText::new(value).size(theme::text::LABEL));
             });
     });
 }
@@ -85,14 +88,20 @@ pub(super) fn choice(ui: &mut egui::Ui, on: bool, label: &str, tag: Option<&str>
     } else {
         (theme::panel(), theme::line(), theme::ink())
     };
-    ui.painter().rect(rect, CornerRadius::same(6), bg, Stroke::new(1.0, stroke), StrokeKind::Inside);
-    ui.painter().text(pos2(rect.left() + 10.0, rect.center().y), Align2::LEFT_CENTER, label, theme::font(12.0), ink);
+    ui.painter().rect(rect, CornerRadius::same(theme::RADIUS), bg, Stroke::new(1.0, stroke), StrokeKind::Inside);
+    ui.painter().text(
+        pos2(rect.left() + 10.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        theme::font(theme::text::LABEL),
+        ink,
+    );
     if let Some(t) = tag {
         ui.painter().text(
             pos2(rect.right() - 10.0, rect.center().y),
             Align2::RIGHT_CENTER,
             t,
-            theme::font(10.5),
+            theme::font(theme::text::SMALL),
             theme::muted(),
         );
     }
@@ -149,7 +158,7 @@ pub fn new_drawing(ui: &mut egui::Ui, state: &mut AppState) {
             theme::section_label(ui, "Sheet");
             let template = templates::template(&new.template);
             ui.horizontal(|ui| {
-                ui.add_sized(vec2(68.0, 22.0), egui::Label::new(egui::RichText::new("Scale").size(12.0).color(theme::muted())));
+                ui.add_sized(vec2(68.0, 22.0), egui::Label::new(egui::RichText::new("Scale").size(theme::text::LABEL).color(theme::muted())));
                 let label = new.scale.map(|s| s.to_string()).unwrap_or("Auto (fit the part)".into());
                 egui::ComboBox::from_id_salt("new_drawing_scale").width(ui.available_width() - 20.0).selected_text(label).show_ui(ui, |ui| {
                     ui.selectable_value(&mut new.scale, None, "Auto (fit the part)");
@@ -159,7 +168,7 @@ pub fn new_drawing(ui: &mut egui::Ui, state: &mut AppState) {
                 });
             });
             ui.horizontal(|ui| {
-                ui.add_sized(vec2(68.0, 22.0), egui::Label::new(egui::RichText::new("Projection").size(12.0).color(theme::muted())));
+                ui.add_sized(vec2(68.0, 22.0), egui::Label::new(egui::RichText::new("Projection").size(theme::text::LABEL).color(theme::muted())));
                 let label = match new.projection {
                     Projection::FirstAngle => "First angle",
                     Projection::ThirdAngle => "Third angle",
@@ -182,10 +191,10 @@ pub fn new_drawing(ui: &mut egui::Ui, state: &mut AppState) {
                     let name = standard_label(*view).trim_end_matches(" view").to_owned();
                     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, *on, format!("Place {name}")));
                     let (bg, stroke) = if *on { (theme::selection_bg(), theme::accent()) } else { (theme::panel(), theme::line()) };
-                    ui.painter().rect(rect, CornerRadius::same(6), bg, Stroke::new(1.0, stroke), StrokeKind::Inside);
+                    ui.painter().rect(rect, CornerRadius::same(theme::RADIUS), bg, Stroke::new(1.0, stroke), StrokeKind::Inside);
                     let glyph = Rect::from_center_size(pos2(rect.center().x, rect.top() + 16.0), vec2(18.0, 18.0));
                     view_glyph(ui.painter(), *view, glyph, if *on { theme::selection_ink() } else { theme::muted() });
-                    ui.painter().text(pos2(rect.center().x, rect.bottom() - 9.0), Align2::CENTER_CENTER, &name, theme::font(10.5), if *on { theme::selection_ink() } else { theme::muted() });
+                    ui.painter().text(pos2(rect.center().x, rect.bottom() - 9.0), Align2::CENTER_CENTER, &name, theme::font(theme::text::SMALL), if *on { theme::selection_ink() } else { theme::muted() });
                     if resp.clicked() {
                         *on = !*on;
                     }
@@ -196,7 +205,7 @@ pub fn new_drawing(ui: &mut egui::Ui, state: &mut AppState) {
             });
             if let Some(e) = &new.error {
                 ui.add_space(6.0);
-                ui.label(egui::RichText::new(e).size(11.5).color(theme::error()));
+                crate::look::error(ui, e);
             }
             ui.add_space(10.0);
             if primary_button(ui, "Create drawing") {
@@ -341,18 +350,30 @@ fn needs_attention(ui: &mut egui::Ui, s: &mut DrawingSession, actions: &mut Vec<
                 ui.horizontal(|ui| {
                     ui.painter().circle_filled(ui.cursor().left_top() + vec2(4.0, 10.0), 3.5, theme::error());
                     ui.add_space(12.0);
-                    ui.label(egui::RichText::new(&name).family(theme::semibold()).size(12.5).color(theme::error()));
-                    ui.label(egui::RichText::new(format!("· {}", kind_words(a))).size(11.5).color(theme::muted()));
-                    ui.label(egui::RichText::new(format!("· {view_name}")).size(11.5).color(theme::muted()));
+                    ui.label(
+                        egui::RichText::new(&name)
+                            .family(theme::semibold())
+                            .size(theme::text::BODY)
+                            .color(theme::error()),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!("· {}", kind_words(a)))
+                            .size(theme::text::LABEL)
+                            .color(theme::muted()),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!("· {view_name}")).size(theme::text::LABEL).color(theme::muted()),
+                    );
                 });
                 ui.add_space(2.0);
-                ui.label(egui::RichText::new(cause).size(11.0).color(theme::muted()).italics());
+                ui.label(egui::RichText::new(cause).size(theme::text::SMALL).color(theme::muted()).italics());
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     let end = lost.first().copied().unwrap_or(0);
-                    let reattach =
-                        egui::Button::new(egui::RichText::new("Reattach…").color(theme::on_accent()).size(11.5))
-                            .fill(theme::accent());
+                    let reattach = egui::Button::new(
+                        egui::RichText::new("Reattach…").color(theme::on_accent()).size(theme::text::LABEL),
+                    )
+                    .fill(theme::accent());
                     if ui
                         .add(reattach)
                         .on_hover_text("One pick per lost end: click the new edge or point in the view")
@@ -360,12 +381,12 @@ fn needs_attention(ui: &mut egui::Ui, s: &mut DrawingSession, actions: &mut Vec<
                     {
                         actions.push(DrawingAction::StartReattach { annotation: a.id, end });
                     }
-                    if ui.add(egui::Button::new(egui::RichText::new("Delete").size(11.5))).clicked() {
+                    if ui.add(egui::Button::new(egui::RichText::new("Delete").size(theme::text::LABEL))).clicked() {
                         actions.push(DrawingAction::Select(Some(DrawingSel::Annotation(a.id))));
                         actions.push(DrawingAction::DeleteSelection);
                     }
                     if ui
-                        .add(egui::Button::new(egui::RichText::new("Keep as note").size(11.5)))
+                        .add(egui::Button::new(egui::RichText::new("Keep as note").size(theme::text::LABEL)))
                         .on_hover_text("Freeze the text as a note with a reference mark")
                         .clicked()
                     {
@@ -402,16 +423,19 @@ fn needs_attention(ui: &mut egui::Ui, s: &mut DrawingSession, actions: &mut Vec<
                             ui.label(
                                 egui::RichText::new(format!("{previous} → {name}"))
                                     .family(theme::semibold())
-                                    .size(12.0)
+                                    .size(theme::text::LABEL)
                                     .color(theme::warn()),
                             );
                             ui.label(
                                 egui::RichText::new(format!("· {} · {view_name}", kind_words(a)))
-                                    .size(11.0)
+                                    .size(theme::text::SMALL)
                                     .color(theme::muted()),
                             );
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.add(egui::Button::new(egui::RichText::new("Accept").size(11.0))).clicked() {
+                                if ui
+                                    .add(egui::Button::new(egui::RichText::new("Accept").size(theme::text::SMALL)))
+                                    .clicked()
+                                {
                                     actions.push(DrawingAction::AcceptChange(a.id));
                                 }
                             });
@@ -521,7 +545,7 @@ fn view_panel(
             ui.horizontal(|ui| {
                 ui.add_sized(
                     vec2(68.0, 22.0),
-                    egui::Label::new(egui::RichText::new("Custom").size(12.0).color(theme::muted())),
+                    egui::Label::new(egui::RichText::new("Custom").size(theme::text::LABEL).color(theme::muted())),
                 );
                 let current = match v.scale {
                     ViewScale::Custom { factor } => soliddraft_drawing::display::scale_text(factor),
@@ -560,7 +584,7 @@ fn view_panel(
             }
             if matches!(v.kind, soliddraft_drawing::ViewKind::Section { .. }) {
                 let mut cut_only = v.display.cut_only;
-                if ui.checkbox(&mut cut_only, "Cut faces only").changed() {
+                if crate::look::tick(ui, &mut cut_only, "Cut faces only").changed() {
                     actions.push(DrawingAction::Command(Command::SetViewDisplay {
                         view: id,
                         display: soliddraft_drawing::ViewDisplay { cut_only, ..v.display },
@@ -571,7 +595,7 @@ fn view_panel(
             ui.horizontal(|ui| {
                 ui.add_sized(
                     vec2(68.0, 22.0),
-                    egui::Label::new(egui::RichText::new("Tangent edges").size(12.0).color(theme::muted())),
+                    egui::Label::new(egui::RichText::new("Tangent edges").size(theme::text::LABEL).color(theme::muted())),
                 );
                 let label = match v.display.tangent {
                     TangentEdges::Removed => "Removed",
@@ -629,7 +653,7 @@ fn view_panel(
             section_gap(ui);
             theme::section_label(ui, "Automatic update");
             let mut excluded = v.excluded_from_update;
-            if ui.checkbox(&mut excluded, "Exclude this view from updates").changed() {
+            if crate::look::tick(ui, &mut excluded, "Exclude this view from updates").changed() {
                 actions.push(DrawingAction::Command(Command::SetViewExcluded { view: id, excluded }));
             }
             if v.excluded_from_update && update_reason.is_some() {
@@ -718,7 +742,7 @@ fn annotation_panel(
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
                         icons::paint(ui.painter(), Icon::Axis, r, if lost { theme::error() } else { theme::ink() });
-                        let rich = egui::RichText::new(text).size(11.5);
+                        let rich = egui::RichText::new(text).size(theme::text::LABEL);
                         ui.label(if lost { rich.strikethrough().color(theme::error()) } else { rich });
                     });
                     if lost && ui.small_button("Reattach this end…").clicked() {
@@ -778,8 +802,8 @@ fn annotation_panel(
                     ui.add_space(4.0);
                     let mut text = d.text.clone();
                     ui.horizontal(|ui| {
-                        ui.add_sized(vec2(68.0, 22.0), egui::Label::new(egui::RichText::new("Text").size(12.0).color(theme::muted())));
-                        let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(ui.available_width() - 20.0));
+                        ui.add_sized(vec2(68.0, 22.0), egui::Label::new(egui::RichText::new("Text").size(theme::text::LABEL).color(theme::muted())));
+                        let r = ui.add(crate::look::outlined(egui::TextEdit::singleline(&mut text).desired_width(ui.available_width() - 20.0)));
                         if r.lost_focus() && text != d.text {
                             edited.text = if text.trim().is_empty() { soliddraft_drawing::Dimension::VALUE_TEXT.into() } else { text.clone() };
                             changed = true;
@@ -796,7 +820,7 @@ fn annotation_panel(
                     if edit.annotation != id {
                         *edit = super::NoteEdit { annotation: id, text: text.clone(), focus: false };
                     }
-                    let r = ui.add(egui::TextEdit::multiline(&mut edit.text).desired_rows(4).desired_width(ui.available_width() - 4.0).font(theme::font(12.0)));
+                    let r = ui.add(crate::look::outlined(egui::TextEdit::multiline(&mut edit.text).desired_rows(4).desired_width(ui.available_width() - 4.0).font(theme::font(theme::text::LABEL))));
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Note text"));
                     if edit.focus {
                         r.request_focus();
@@ -829,14 +853,14 @@ fn annotation_panel(
             match &a.state {
                 AnnotationState::Changed { previous } => {
                     section_gap(ui);
-                    ui.label(egui::RichText::new(format!("Changed from {previous} in the last update")).size(11.5).color(theme::warn()));
+                    crate::look::warning(ui, format!("Changed from {previous} in the last update"));
                     if ui.button("Accept the new value").clicked() {
                         actions.push(DrawingAction::AcceptChange(id));
                     }
                 }
                 AnnotationState::Dangling { cause, .. } => {
                     section_gap(ui);
-                    ui.label(egui::RichText::new(cause).size(11.5).color(theme::error()));
+                    crate::look::error(ui, cause);
                 }
                 AnnotationState::Ok => {}
             }
@@ -933,7 +957,7 @@ fn sheet_panel(ui: &mut egui::Ui, s: &mut DrawingSession, actions: &mut Vec<Draw
             ui.horizontal(|ui| {
                 ui.add_sized(
                     vec2(68.0, 22.0),
-                    egui::Label::new(egui::RichText::new("Name").size(12.0).color(theme::muted())),
+                    egui::Label::new(egui::RichText::new("Name").size(theme::text::LABEL).color(theme::muted())),
                 );
                 let mut text = s
                     .sheet_rename
@@ -941,7 +965,9 @@ fn sheet_panel(ui: &mut egui::Ui, s: &mut DrawingSession, actions: &mut Vec<Draw
                     .filter(|(i, _)| *i == si)
                     .map(|(_, t)| t.clone())
                     .unwrap_or_else(|| sheet.name.clone());
-                let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(ui.available_width() - 20.0));
+                let r = ui.add(crate::look::outlined(
+                    egui::TextEdit::singleline(&mut text).desired_width(ui.available_width() - 20.0),
+                ));
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Sheet name field"));
                 if r.has_focus() || r.changed() {
                     s.sheet_rename = Some((si, text.clone()));
@@ -986,7 +1012,7 @@ fn sheet_panel(ui: &mut egui::Ui, s: &mut DrawingSession, actions: &mut Vec<Draw
             section_gap(ui);
             theme::section_label(ui, "Automatic update");
             let mut on = auto;
-            if ui.checkbox(&mut on, "Rebuild after every change of the open part").changed() {
+            if crate::look::tick(ui, &mut on, "Rebuild after every change of the open part").changed() {
                 actions.push(DrawingAction::ToggleAutomaticUpdate);
             }
             if let Some(guidance) = s.doc.rebuild_guidance() {
@@ -1134,14 +1160,14 @@ fn sheet_text_field(
         .horizontal(|ui| {
             ui.add_sized(
                 vec2(68.0, 22.0),
-                egui::Label::new(egui::RichText::new(label).size(12.0).color(theme::muted())),
+                egui::Label::new(egui::RichText::new(label).size(theme::text::LABEL).color(theme::muted())),
             );
-            let response = ui.add(
+            let response = ui.add(crate::look::outlined(
                 egui::TextEdit::singleline(&mut text)
                     .id(id)
                     .hint_text(hint_text)
                     .desired_width(ui.available_width() - 20.0),
-            );
+            ));
             response
                 .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, format!("{label} field")));
             response
@@ -1222,7 +1248,7 @@ fn format_panel(ui: &mut egui::Ui, s: &mut DrawingSession, actions: &mut Vec<Dra
             ui.horizontal(|ui| {
                 ui.add_sized(
                     vec2(68.0, 22.0),
-                    egui::Label::new(egui::RichText::new(&field.label).size(12.0).color(theme::muted())).truncate(),
+                    egui::Label::new(egui::RichText::new(&field.label).size(theme::text::LABEL).color(theme::muted())).truncate(),
                 );
                 for (i, part) in ["x", "y", "width", "height"].into_iter().enumerate() {
                     let r = ui.add(crate::number_field::NumberField::new(&mut cell[i]).speed(0.5).range(0.0..=2000.0).max_decimals(1).update_while_editing(true));

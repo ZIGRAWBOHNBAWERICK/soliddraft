@@ -17,14 +17,14 @@ use serde_json::Value;
 
 fn point(ui: &mut egui::Ui, label: &str, value: &mut P2) {
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(label).size(11.5));
+        ui.label(egui::RichText::new(label).size(theme::text::LABEL));
         ui.add(crate::number_field::NumberField::new(&mut value.u).speed(0.5).prefix("u "));
         ui.add(crate::number_field::NumberField::new(&mut value.v).speed(0.5).prefix("v "));
     });
 }
 
 fn hint(ui: &mut egui::Ui, text: &str) {
-    ui.label(egui::RichText::new(text).size(11.0).color(theme::muted()));
+    ui.label(egui::RichText::new(text).size(theme::text::SMALL).color(theme::muted()));
 }
 
 /// The size the active tool draws with, for the number box: its caption, its name for
@@ -33,9 +33,7 @@ pub(crate) fn main_value(s: &mut SketchSession) -> Option<(&'static str, &'stati
     let m = &mut s.modify;
     let value = match s.tool {
         Tool::Polygon => ("Sides", "Polygon sides", NumberField::new(&mut m.sides).range(3..=1000)),
-        Tool::Fillet => {
-            ("Radius", "Fillet radius", NumberField::new(&mut m.fillet_radius).speed(0.25).unit("mm"))
-        }
+        Tool::Fillet => ("Radius", "Fillet radius", NumberField::new(&mut m.fillet_radius).speed(0.25).unit("mm")),
         Tool::Chamfer => {
             let (ChamferSize::Distances { first: size, .. } | ChamferSize::DistanceAngle { distance: size, .. }) =
                 &mut m.chamfer;
@@ -47,11 +45,7 @@ pub(crate) fn main_value(s: &mut SketchSession) -> Option<(&'static str, &'stati
         Tool::FitCurve => (
             "Tolerance",
             "Fit tolerance",
-            NumberField::new(&mut m.fit_tolerance)
-                .speed(0.001)
-                .range(0.000_001..=10.0)
-                .max_decimals(6)
-                .unit("mm"),
+            NumberField::new(&mut m.fit_tolerance).speed(0.001).range(0.000_001..=10.0).max_decimals(6).unit("mm"),
         ),
         _ => return None,
     };
@@ -399,7 +393,7 @@ pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppActi
                 },
             );
             if let Some(why) = s.preview.as_ref().and_then(|p| p.refused.as_deref()) {
-                ui.label(egui::RichText::new(why).size(11.0).color(theme::error()));
+                crate::look::error(ui, why);
             }
         }
         Tool::TrimInside | Tool::TrimOutside => {
@@ -425,7 +419,7 @@ pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppActi
                 },
             );
             if let Some(why) = s.preview.as_ref().and_then(|p| p.refused.as_deref()) {
-                ui.label(egui::RichText::new(why).size(11.0).color(theme::error()));
+                crate::look::error(ui, why);
             }
         }
         Tool::Fillet => {
@@ -440,7 +434,7 @@ pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppActi
         Tool::Chamfer => {
             hint(ui, "Pick each line on the portion to keep. Setbacks are measured from their corner.");
             let mut angle = matches!(s.modify.chamfer, ChamferSize::DistanceAngle { .. });
-            if ui.checkbox(&mut angle, "Distance and angle").changed() {
+            if crate::look::tick(ui, &mut angle, "Distance and angle").changed() {
                 s.modify.chamfer = match s.modify.chamfer {
                     ChamferSize::Distances { first, .. } => {
                         ChamferSize::DistanceAngle { distance: first, angle_degrees: 45.0 }
@@ -509,8 +503,8 @@ pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppActi
                 }
             });
             if !editing {
-                ui.checkbox(&mut s.modify.offset.chain, "Chain selection");
-                let both = ui.checkbox(&mut s.modify.offset.both_sides, "Both sides").changed();
+                crate::look::tick(ui, &mut s.modify.offset.chain, "Chain selection");
+                let both = crate::look::tick(ui, &mut s.modify.offset.both_sides, "Both sides").changed();
                 let old_cap = s.modify.offset.cap;
                 egui::ComboBox::from_label("End caps")
                     .selected_text(match old_cap {
@@ -527,7 +521,7 @@ pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppActi
                     s.modify.offset.make_base_construction = s.modify.offset.both_sides;
                 }
                 if s.modify.offset.cap == OffsetCap::None || s.modify.offset.both_sides {
-                    ui.checkbox(&mut s.modify.offset.make_base_construction, "Make originals construction");
+                    crate::look::tick(ui, &mut s.modify.offset.make_base_construction, "Make originals construction");
                 }
                 hint(ui, "Caps apply to open chains. One-sided caps use the originals as their other boundary.");
             }
@@ -563,7 +557,7 @@ pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppActi
                 point(ui, "Axis start", &mut s.modify.axis_start);
                 point(ui, "Axis end", &mut s.modify.axis_end);
             }
-            ui.checkbox(&mut s.modify.keep_symmetry, "Keep symmetry");
+            crate::look::tick(ui, &mut s.modify.keep_symmetry, "Keep symmetry");
             if ui.add_enabled(s.modify.mirror_axis.is_some(), egui::Button::new("Start dynamic mirror")).clicked() {
                 s.dynamic_mirror = s.modify.mirror_axis;
                 s.set_tool(Tool::Line);
@@ -597,7 +591,7 @@ pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppActi
             hint(ui, "Select entities, click the centre, then enter the rotation angle and Apply.");
             point(ui, "Centre", &mut s.modify.center);
             ui.add(crate::number_field::NumberField::new(&mut s.modify.angle).speed(1.0).suffix(" degrees"));
-            ui.checkbox(&mut s.modify.copy, "Copy entities");
+            crate::look::tick(ui, &mut s.modify.copy, "Copy entities");
         }
         Tool::Scale => {
             hint(ui, "Select entities, click the base point, then enter a positive scale factor and Apply.");
@@ -608,8 +602,10 @@ pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppActi
     }
     if tool.trims() {
         let keep =
-            ui.checkbox(&mut s.trim_options.keep_as_construction, "Keep trimmed pieces as construction").changed();
-        let ignore = ui.checkbox(&mut s.trim_options.ignore_construction, "Ignore construction targets").changed();
+            crate::look::tick(ui, &mut s.trim_options.keep_as_construction, "Keep trimmed pieces as construction")
+                .changed();
+        let ignore =
+            crate::look::tick(ui, &mut s.trim_options.ignore_construction, "Ignore construction targets").changed();
         if keep || ignore {
             s.cancel_trim();
             s.preview = None;
@@ -647,7 +643,7 @@ pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppActi
         );
         let preview = selection_preview(s);
         if let Some(why) = preview.as_ref().and_then(|p| p.refused.as_deref()) {
-            ui.label(egui::RichText::new(why).size(11.0).color(theme::error()));
+            crate::look::error(ui, why);
         }
         let operation = preview.and_then(|p| p.operation);
         ui.horizontal(|ui| {

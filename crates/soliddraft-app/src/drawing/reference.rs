@@ -317,6 +317,7 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
     let missing = session.missing().cloned();
     let model_id = model.id;
     let model_path = model.path.clone();
+    crate::look::dim_page(ctx);
     egui::Window::new(title)
         .collapsible(false)
         .resizable(false)
@@ -335,7 +336,9 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
                 } else {
                     format!("{drawing_name} references a part at {model_path}")
                 };
-                ui.label(egui::RichText::new(head).family(theme::semibold()).size(12.5).color(theme::ink()));
+                ui.label(
+                    egui::RichText::new(head).family(theme::semibold()).size(theme::text::BODY).color(theme::ink()),
+                );
             });
             ui.add_space(2.0);
             if dialog.replace {
@@ -344,11 +347,11 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
                         "Choose another part. The views keep what they show and re-project onto the new \
                          part at the next Rebuild; dimensions that find no edge there are listed for repair.",
                     )
-                    .size(11.5)
+                    .size(theme::text::LABEL)
                     .color(theme::muted()),
                 );
             } else if let Some(m) = &missing {
-                ui.label(egui::RichText::new(problem_words(m)).size(11.5).color(theme::ink()));
+                ui.label(egui::RichText::new(problem_words(m)).size(theme::text::LABEL).color(theme::ink()));
                 let searched = match &drawing_dir {
                     Some(d) => format!(
                         "Not found by id in {} or the search folders. The drawing keeps what it shows.",
@@ -358,7 +361,7 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
                         "The drawing is not saved, so there is no folder to search. It keeps what it shows.".to_owned()
                     }
                 };
-                ui.label(egui::RichText::new(searched).size(11.0).color(theme::muted()));
+                ui.label(egui::RichText::new(searched).size(theme::text::SMALL).color(theme::muted()));
             }
             ui.add_space(8.0);
 
@@ -383,7 +386,7 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
                     egui::RichText::new(
                         "Add the folder it moved to under Referenced documents in File locations, or pick the file.",
                     )
-                    .size(11.0)
+                    .size(theme::text::SMALL)
                     .color(theme::muted()),
                 );
             }
@@ -414,12 +417,12 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
                 }
             });
             if !dialog.replace {
-                ui.checkbox(&mut next.allow_different, "Allow a different part to take the reference")
+                crate::look::tick(ui, &mut next.allow_different, "Allow a different part to take the reference")
                     .on_hover_text("A same-named file with another id is never taken by itself");
             }
             if let Some(e) = &dialog.error {
                 ui.add_space(4.0);
-                ui.label(egui::RichText::new(e).size(11.5).color(theme::error()));
+                crate::look::error(ui, e);
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -475,7 +478,9 @@ fn candidate_card(
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.add_space(4.0);
-                ui.label(egui::RichText::new(&name).family(theme::semibold()).size(12.5).color(theme::ink()));
+                ui.label(
+                    egui::RichText::new(&name).family(theme::semibold()).size(theme::text::BODY).color(theme::ink()),
+                );
                 let tag = if same_id {
                     "same part"
                 } else if c.same_name {
@@ -483,17 +488,18 @@ fn candidate_card(
                 } else {
                     "different part"
                 };
-                ui.label(egui::RichText::new(format!("· {tag}")).size(11.5).color(theme::muted()));
+                ui.label(egui::RichText::new(format!("· {tag}")).size(theme::text::LABEL).color(theme::muted()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let use_it =
-                        egui::Button::new(egui::RichText::new("Use this part").color(theme::on_accent()).size(11.5))
-                            .fill(theme::accent());
+                    let use_it = egui::Button::new(
+                        egui::RichText::new("Use this part").color(theme::on_accent()).size(theme::text::LABEL),
+                    )
+                    .fill(theme::accent());
                     if ui.add(use_it).clicked() {
                         actions.push(DrawingAction::RepairModel { path: c.path.clone(), replace: !same_id });
                     }
                 });
             });
-            ui.label(egui::RichText::new(shown).size(11.0).color(theme::muted()));
+            ui.label(egui::RichText::new(shown).size(theme::text::SMALL).color(theme::muted()));
         })
         .response
         .rect;
@@ -517,16 +523,16 @@ pub fn panel(
         ui.horizontal(|ui| {
             ui.add_sized(
                 vec2(68.0, 22.0),
-                egui::Label::new(egui::RichText::new(label).size(12.0).color(theme::muted())),
+                egui::Label::new(egui::RichText::new(label).size(theme::text::LABEL).color(theme::muted())),
             );
             egui::Frame::new()
                 .fill(theme::field_bg())
                 .stroke(Stroke::new(1.0, theme::line()))
-                .corner_radius(CornerRadius::same(6))
+                .corner_radius(CornerRadius::same(theme::RADIUS))
                 .inner_margin(egui::Margin::symmetric(8, 3))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width() - 16.0);
-                    ui.add(egui::Label::new(egui::RichText::new(value).size(12.0)).truncate());
+                    ui.add(egui::Label::new(egui::RichText::new(value).size(theme::text::LABEL)).truncate());
                 });
         });
     };
@@ -544,7 +550,7 @@ pub fn panel(
             }
             LinkState::Missing => ("Not found".to_owned(), theme::error()),
         };
-        ui.label(egui::RichText::new(status).family(theme::semibold()).size(12.5).color(colour));
+        ui.label(egui::RichText::new(status).family(theme::semibold()).size(theme::text::BODY).color(colour));
         ui.add_space(6.0);
         value_row(ui, "Part", &s.doc.drawing.meta.title);
         value_row(ui, "File", &model.path);
@@ -555,7 +561,7 @@ pub fn panel(
             ui.add_space(4.0);
             ui.label(
                 egui::RichText::new(format!("The file moved; the drawing stores {p} when it is next saved."))
-                    .size(11.0)
+                    .size(theme::text::SMALL)
                     .color(theme::muted()),
             );
         }

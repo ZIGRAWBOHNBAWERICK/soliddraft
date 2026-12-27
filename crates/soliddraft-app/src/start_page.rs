@@ -9,13 +9,16 @@
 use egui::{Align, Layout, Rect, Sense, Stroke, StrokeKind, vec2};
 use soliddraft_document::DocumentId;
 
+use crate::icons::{self, Icon};
 use crate::recent::{self, RecentDoc, Source};
 use crate::state::{AppAction, AppState};
 use crate::theme;
 
 const CARD_WIDTH: f32 = 216.0;
 const PICTURE_HEIGHT: f32 = 140.0;
-const TILE: egui::Vec2 = vec2(168.0, 76.0);
+const TILE: egui::Vec2 = vec2(228.0, 92.0);
+/// The page is one column in the middle of the window, at most this wide.
+const COLUMN: f32 = 1040.0;
 
 /// What the open documents were when the page appeared. The page closes once they change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,23 +83,30 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let Some(mut page) = state.start.take() else { return };
     page.poll();
     egui::ScrollArea::vertical().id_salt("start_page").auto_shrink([false, false]).show(ui, |ui| {
-        let margin = if ui.available_width() < 900.0 { 16 } else { 40 };
-        egui::Frame::new().inner_margin(egui::Margin::symmetric(margin, 32)).show(ui, |ui| {
-            ui.label(egui::RichText::new("Start").font(theme::font_semibold(24.0)).color(theme::ink()));
+        let margin = if ui.available_width() < 900.0 { 16.0 } else { 40.0 };
+        let side = margin + ((ui.available_width() - COLUMN) / 2.0).max(0.0);
+        let column = ui.available_rect_before_wrap().shrink2(vec2(side, 0.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+            ui.add_space(64.0);
+            ui.label(egui::RichText::new("Start").font(theme::font_semibold(theme::text::TITLE)).color(theme::ink()));
             ui.add_space(14.0);
             let tile_width = TILE.x.min(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
-                if tile(ui, "New part", "A solid body from sketches and features", tile_width, true).clicked() {
+                if tile(ui, Icon::Extrude, "New part", "A solid body from sketches and features", tile_width, true)
+                    .clicked()
+                {
                     state.push(AppAction::NewPart);
                 }
-                if tile(ui, "New assembly", "Parts placed and mated together", tile_width, true).clicked() {
+                if tile(ui, Icon::Assembly, "New assembly", "Parts placed and mated together", tile_width, true)
+                    .clicked()
+                {
                     run(state, "new_assembly");
                 }
-                if tile(ui, "New drawing", "Sheets with views of a part", tile_width, true).clicked() {
+                if tile(ui, Icon::Sheet, "New drawing", "Sheets with views of a part", tile_width, true).clicked() {
                     state.push(AppAction::NewDrawing);
                 }
-                if tile(ui, "Open…", "A part, assembly or drawing file", tile_width, true).clicked() {
+                if tile(ui, Icon::Open, "Open…", "A part, assembly or drawing file", tile_width, true).clicked() {
                     run(state, "open");
                 }
             });
@@ -105,7 +115,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 recovery_banner(ui, state);
             }
             ui.add_space(28.0);
-            ui.label(egui::RichText::new("Recent documents").font(theme::font_semibold(16.0)).color(theme::ink()));
+            ui.label(
+                egui::RichText::new("Recent documents")
+                    .font(theme::font_semibold(theme::text::HEADING))
+                    .color(theme::ink()),
+            );
             ui.add_space(10.0);
             match page.docs.as_ref() {
                 None => {
@@ -154,7 +168,7 @@ fn open(state: &mut AppState, doc: &RecentDoc) {
 
 /// One of the four large buttons at the top.
 /// A start tile. A disabled one is greyed, takes no click, and its caption says why.
-fn tile(ui: &mut egui::Ui, title: &str, caption: &str, width: f32, enabled: bool) -> egui::Response {
+fn tile(ui: &mut egui::Ui, icon: Icon, title: &str, caption: &str, width: f32, enabled: bool) -> egui::Response {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(vec2(width, TILE.y), sense);
     let response = if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response };
@@ -166,31 +180,29 @@ fn tile(ui: &mut egui::Ui, title: &str, caption: &str, width: f32, enabled: bool
     painter.rect(rect, 8, fill, Stroke::new(1.0, stroke), StrokeKind::Inside);
     let inner = rect.shrink2(vec2(14.0, 12.0));
     let ink = if enabled { theme::ink() } else { theme::muted() };
-    painter.text(inner.left_top(), egui::Align2::LEFT_TOP, title, theme::font_semibold(15.0), ink);
-    let galley = painter.layout(caption.to_owned(), theme::font(11.5), theme::muted(), inner.width());
+    let mark = Rect::from_min_size(inner.left_top(), vec2(20.0, 20.0));
+    icons::paint(&painter, icon, mark, if enabled { theme::accent() } else { theme::muted() });
+    let at = inner.left_top() + vec2(28.0, 1.0);
+    painter.text(at, egui::Align2::LEFT_TOP, title, theme::font_semibold(theme::text::HEADING), ink);
+    let galley = painter.layout(caption.to_owned(), theme::font(theme::text::LABEL), theme::muted(), inner.width());
     painter.galley(inner.left_bottom() - vec2(0.0, galley.size().y), galley, theme::muted());
     response
 }
 
 fn recovery_banner(ui: &mut egui::Ui, state: &mut AppState) {
-    egui::Frame::new()
-        .fill(theme::warn_soft())
-        .stroke(Stroke::new(1.0, theme::warn()))
-        .corner_radius(6)
-        .inner_margin(egui::Margin::symmetric(12, 8))
-        .show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                let text = if cfg!(target_arch = "wasm32") {
-                    "Changes from an earlier visit were not saved. They can be recovered."
-                } else {
-                    "SolidDraft did not close properly. Unsaved work can be recovered."
-                };
-                ui.label(egui::RichText::new(text).color(theme::ink()));
-                if ui.button("Recover documents…").clicked() {
-                    state.push(AppAction::ShowRecovery);
-                }
-            });
+    crate::look::message_ground(crate::look::Tone::Warning).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            let text = if cfg!(target_arch = "wasm32") {
+                "Changes from an earlier visit were not saved. They can be recovered."
+            } else {
+                "SolidDraft did not close properly. Unsaved work can be recovered."
+            };
+            ui.label(egui::RichText::new(text).color(theme::ink()));
+            if ui.button("Recover documents…").clicked() {
+                state.push(AppAction::ShowRecovery);
+            }
         });
+    });
 }
 
 /// The texture of a document's picture, made the first time it is drawn.
@@ -239,7 +251,13 @@ fn card(ui: &mut egui::Ui, doc: &RecentDoc, picture: Option<&egui::TextureHandle
         }
         None => {
             let kind = recent::kind_name(doc.kind);
-            painter.text(frame.center(), egui::Align2::CENTER_CENTER, kind, theme::font_medium(13.0), theme::muted());
+            painter.text(
+                frame.center(),
+                egui::Align2::CENTER_CENTER,
+                kind,
+                theme::font_medium(theme::text::BODY),
+                theme::muted(),
+            );
         }
     }
     let text = Rect::from_min_max(frame.left_bottom() + vec2(2.0, 8.0), rect.right_bottom() - vec2(8.0, 6.0));
@@ -250,12 +268,12 @@ fn card(ui: &mut egui::Ui, doc: &RecentDoc, picture: Option<&egui::TextureHandle
     let line = |child: &mut egui::Ui, s: &str, font: egui::FontId, color: egui::Color32| {
         child.add(egui::Label::new(egui::RichText::new(s).font(font).color(color)).truncate().selectable(false));
     };
-    line(&mut child, doc.title(), theme::font_semibold(13.0), theme::ink());
+    line(&mut child, doc.title(), theme::font_semibold(theme::text::BODY), theme::ink());
     let kind = recent::kind_name(doc.kind);
     let when = doc.when_ms.map(recent::when_text).unwrap_or_default();
     let meta = if when.is_empty() { kind.to_owned() } else { format!("{kind} · {when}") };
-    line(&mut child, &meta, theme::font(11.5), theme::muted());
-    line(&mut child, &doc.location, theme::font(11.5), theme::muted());
+    line(&mut child, &meta, theme::font(theme::text::LABEL), theme::muted());
+    line(&mut child, &doc.location, theme::font(theme::text::LABEL), theme::muted());
     response.on_hover_text(match &doc.source {
         Source::File(path) => path.display().to_string(),
         #[cfg(target_arch = "wasm32")]

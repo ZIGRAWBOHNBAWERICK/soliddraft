@@ -206,6 +206,7 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut AppState) {
     let Some(job) = &state.assembly.blender.job else { return };
     let mut open = true;
     let mut cancel = false;
+    crate::look::dim_page(ctx);
     egui::Window::new("Export for Blender").collapsible(false).open(&mut open).show(ctx, |ui| {
         ui.label(file_name(&job.path));
         ui.add(egui::ProgressBar::new(job.done as f32).desired_width(240.0).show_percentage());

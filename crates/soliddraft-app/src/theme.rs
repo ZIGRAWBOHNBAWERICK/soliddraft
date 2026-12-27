@@ -237,7 +237,7 @@ pub mod clear_bench {
         donate_line: rgb(0xf7, 0xb8, 0xb2),
         form_bg: rgb(0xf0, 0xf5, 0xff),
         field_bg: Color32::WHITE,
-        field_line: rgb(0x87, 0x92, 0xa5),
+        field_line: rgb(0x82, 0x8d, 0xa0),
         field_hint: rgb(0x4c, 0x58, 0x6a),
         chip: rgb(0xee, 0xf2, 0xf7),
         on_accent: Color32::WHITE,
@@ -288,7 +288,7 @@ pub mod clear_bench {
         donate_line: rgb(0x73, 0x50, 0x56),
         form_bg: rgb(0x1d, 0x29, 0x40),
         field_bg: rgb(0x14, 0x19, 0x20),
-        field_line: rgb(0x5f, 0x6b, 0x80),
+        field_line: rgb(0x68, 0x74, 0x8a),
         field_hint: rgb(0x8f, 0x9a, 0xab),
         chip: rgb(0x29, 0x31, 0x3e),
         on_accent: rgb(0x0b, 0x12, 0x20),
@@ -399,7 +399,7 @@ pub mod edit_suite {
     pub const MENU_LINE_HEIGHT: f32 = 9.0;
     pub const MENU_MIN_WIDTH: f32 = 216.0;
     pub const MENU_PADDING: i8 = 5;
-    pub const MENU_ROW_RADIUS: u8 = 5;
+    pub const MENU_ROW_RADIUS: u8 = clear_bench::RADII.control;
     pub const COLUMN_GAP: f32 = 4.0;
     pub const TOOL_PADDING: f32 = clear_bench::SPACING.tool_padding;
     pub const GROUP_GAP: f32 = clear_bench::SPACING.group_gap;

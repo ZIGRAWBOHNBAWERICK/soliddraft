@@ -199,7 +199,7 @@ fn said(ui: &mut Ui, panel: &Panel) {
 
 /// The text with its line numbers, which the messages name.
 fn text(ui: &mut Ui, panel: &mut Panel) {
-    let font = FontId::monospace(12.5);
+    let font = crate::theme::mono(crate::theme::text::BODY);
     let height = ui.fonts_mut(|fonts| fonts.row_height(&font));
     let color = ui.visuals().text_color();
     ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {

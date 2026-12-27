@@ -31,7 +31,7 @@ pub(crate) fn tick<'a>(ui: &mut Ui, on: &'a mut bool, words: impl egui::IntoAtom
 }
 
 /// [`tick`] as a widget, to add disabled or in a place of its own.
-pub(crate) fn tick_box<'a>(on: &'a mut bool, words: impl egui::IntoAtoms<'a>) -> impl Widget + 'a {
+pub(crate) fn tick_box<'a>(on: &'a mut bool, words: impl egui::IntoAtoms<'a>) -> impl Widget {
     outlined(egui::Checkbox::new(on, words))
 }
 
@@ -42,12 +42,17 @@ pub(crate) fn choice<'a, T: PartialEq>(
     value: T,
     words: impl egui::IntoAtoms<'a>,
 ) -> Response {
-    let mut response = ui.add(outlined(egui::RadioButton::new(*held == value, words)));
+    let mut response = one_of(ui, *held == value, words);
     if response.clicked() && *held != value {
         *held = value;
         response.mark_changed();
     }
     response
+}
+
+/// The round button of a choice that is held elsewhere.
+pub(crate) fn one_of<'a>(ui: &mut Ui, chosen: bool, words: impl egui::IntoAtoms<'a>) -> Response {
+    ui.add(outlined(egui::RadioButton::new(chosen, words)))
 }
 
 /// What a message is about, which its mark and its ground show. The words stay in ink.
@@ -119,10 +124,17 @@ pub(crate) fn result(ui: &mut Ui, tint: Color32, words: impl Into<String>, sense
     .inner
 }
 
-/// Dims the page behind a window that must be answered before anything else. A window used
-/// beside the model leaves the page as it is.
+/// Dims the page behind a window that asks for an answer before the work goes on. A window
+/// used beside the model leaves the page as it is.
 pub(crate) fn dim_page(ctx: &egui::Context) {
-    let layer = egui::LayerId::new(egui::Order::Background, egui::Id::new("dimmed page"));
+    // Two such windows dim the page once.
+    let (key, pass) = (egui::Id::new("dimmed page"), ctx.cumulative_pass_nr());
+    if ctx.data_mut(|d| d.get_temp_mut_or(key, u64::MAX) == &pass) {
+        return;
+    }
+    ctx.data_mut(|d| d.insert_temp(key, pass));
+    // Between the panels and the windows.
+    let layer = egui::LayerId::new(egui::Order::PanelResizeLine, key);
     let page: Rect = ctx.content_rect();
     ctx.layer_painter(layer).rect_filled(page, 0, Color32::from_black_alpha(96));
 }

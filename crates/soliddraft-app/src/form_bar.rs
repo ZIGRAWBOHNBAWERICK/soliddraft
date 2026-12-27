@@ -35,12 +35,7 @@ pub(crate) fn title(ui: &mut egui::Ui, icon: Icon, name: &str) {
 
 /// The number box: where the tool's main value is typed, right after its name. `add` draws
 /// the value's own field. With `focus` it takes the keyboard, its old value selected.
-pub(crate) fn number_box<R>(
-    ui: &mut egui::Ui,
-    caption: &str,
-    focus: bool,
-    add: impl FnOnce(&mut egui::Ui) -> R,
-) -> R {
+pub(crate) fn number_box<R>(ui: &mut egui::Ui, caption: &str, focus: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let (cell, _) = ui.allocate_exact_size(crate::number_field::BAR_BOX, Sense::hover());
     crate::number_field::in_bar(ui, cell, caption, focus, add)
 }
@@ -218,7 +213,9 @@ pub(crate) fn show_with_error_action<K: Copy + Eq + Hash + std::fmt::Debug>(
                             |ui| {
                                 ui.add(
                                     egui::Label::new(
-                                        egui::RichText::new(&field.label).font(theme::font(text::LABEL)).color(theme::muted()),
+                                        egui::RichText::new(&field.label)
+                                            .font(theme::font(text::LABEL))
+                                            .color(theme::muted()),
                                     )
                                     .truncate(),
                                 )
@@ -351,12 +348,10 @@ pub(crate) fn show_with_error_action<K: Copy + Eq + Hash + std::fmt::Debug>(
             .order(egui::Order::Foreground)
             .fixed_pos(egui::pos2(left, available.bottom() + 4.0))
             .show(ui.ctx(), |ui| {
-                look::message_ground(Tone::Error)
-                    .shadow(ui.visuals().popup_shadow)
-                    .show(ui, |ui| {
-                        ui.set_max_width((available.right() - left - 24.0).clamp(160.0, 680.0));
-                        response.chose_error_action = show_error(ui, error, error_action);
-                    });
+                look::message_ground(Tone::Error).shadow(ui.visuals().popup_shadow).show(ui, |ui| {
+                    ui.set_max_width((available.right() - left - 24.0).clamp(160.0, 680.0));
+                    response.chose_error_action = show_error(ui, error, error_action);
+                });
             });
     }
     response

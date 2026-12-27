@@ -14,10 +14,13 @@ use std::ops::RangeInclusive;
 const FULL_OPACITY: f32 = 0.6;
 /// Minor lines are drawn at this share of the major lines' opacity.
 const MINOR_SHARE: f32 = 0.55;
-/// A line over the dark theme's background stands out about twice as much as the same
+/// A line over the dark theme's background stands out over three times as much as the same
 /// opacity over the light one, so the dark theme draws at this share, and one strength
 /// looks alike in both.
-const DARK_SHARE: f32 = 0.45;
+const DARK_SHARE: f32 = 0.29;
+/// The default strength before the calmer view. Settings from then hold it whether or not the
+/// user had touched it, so it stands for the default of today.
+const FIRST_STRENGTH: f32 = 0.4;
 /// Line widths in points: minor, then major.
 pub const LINE_WIDTH: (f32, f32) = (1.0, 1.5);
 
@@ -45,7 +48,7 @@ pub struct GridStyle {
 
 impl Default for GridStyle {
     fn default() -> Self {
-        Self { strength: 0.4, follow_zoom: true, gap: 16.0, fixed_mm: 10.0, major_every: 5, color: None }
+        Self { strength: 0.22, follow_zoom: true, gap: 16.0, fixed_mm: 10.0, major_every: 5, color: None }
     }
 }
 
@@ -70,7 +73,7 @@ impl GridStyle {
     /// The style as the settings file keeps it.
     pub fn to_json(&self) -> Value {
         json!({
-            "strength": self.strength,
+            "line_strength": self.strength,
             "follow_zoom": self.follow_zoom,
             "gap": self.gap,
             "fixed_mm": self.fixed_mm,
@@ -86,7 +89,9 @@ impl GridStyle {
         let number = |key: &str| value[key].as_f64().filter(|n| n.is_finite());
         let clamp = |n: f64, r: RangeInclusive<f32>| (n as f32).clamp(*r.start(), *r.end());
         GridStyle {
-            strength: number("strength").map_or(d.strength, |n| clamp(n, Self::STRENGTH)),
+            strength: number("line_strength")
+                .or_else(|| number("strength").filter(|n| *n as f32 != FIRST_STRENGTH))
+                .map_or(d.strength, |n| clamp(n, Self::STRENGTH)),
             follow_zoom: value["follow_zoom"].as_bool().unwrap_or(d.follow_zoom),
             gap: number("gap").map_or(d.gap, |n| clamp(n, Self::GAP)),
             fixed_mm: number("fixed_mm")
@@ -381,6 +386,9 @@ mod tests {
         let d = GridStyle::default();
         assert_eq!(GridStyle::from_json(&Value::Null), d);
         let mixed = json!({"strength": "loud", "follow_zoom": false, "gap": 1000, "major_every": 1, "color": "blue"});
+        let first = json!({"strength": 0.4, "gap": 24.0});
+        assert_eq!(GridStyle::from_json(&first).strength, d.strength, "the first default stands for today's");
+        assert_eq!(GridStyle::from_json(&json!({"strength": 0.8})).strength, 0.8, "a chosen strength is kept");
         let back = GridStyle::from_json(&mixed);
         assert_eq!(back.strength, d.strength, "a wrong type falls back");
         assert!(!back.follow_zoom, "a good key next to bad ones is kept");

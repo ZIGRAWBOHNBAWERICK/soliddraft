@@ -10,6 +10,9 @@ use egui::{Context, FocusDirection, Id, Key, LayerId, Modifiers, Rect, Ui, Widge
 struct Drawn {
     forms: Vec<(LayerId, Rect)>,
     values: Vec<Id>,
+    /// The bar's number box, and the panel's field for the same value.
+    number_box: Option<Id>,
+    twin: Option<Id>,
 }
 
 #[derive(Clone, Default)]
@@ -31,9 +34,24 @@ pub(crate) fn form(ui: &Ui) {
     keys(ui.ctx(), |k| k.now.forms.push(drawn));
 }
 
-/// Notes a value box.
-pub(crate) fn value(ctx: &Context, id: Id) {
-    keys(ctx, |k| k.now.values.push(id));
+/// Notes a value box. A form's number box takes the place of the panel's field for the same
+/// value, so Tab goes from it to the value after.
+pub(crate) fn value(ctx: &Context, id: Id, in_bar: bool) {
+    keys(ctx, |k| {
+        if in_bar && k.now.twin.is_some() {
+            k.now.number_box = Some(id);
+        } else {
+            k.now.values.push(id);
+        }
+    });
+}
+
+/// Draws the panel's field for the value that the bar's number box also types.
+pub(crate) fn twin<R>(ctx: &Context, add: impl FnOnce() -> R) -> R {
+    let before = keys(ctx, |k| k.now.values.len());
+    let drawn = add();
+    keys(ctx, |k| k.now.twin = k.now.values.get(before).copied());
+    drawn
 }
 
 fn in_form(ctx: &Context, id: Id, forms: &[(LayerId, Rect)]) -> bool {
@@ -72,8 +90,9 @@ pub(crate) fn tab(ctx: &Context) {
     }) else {
         return;
     };
-    let (forms, values) = keys(ctx, |k| (k.last.forms.clone(), k.last.values.clone()));
-    let Some(at) = values.iter().position(|id| *id == focused) else { return };
+    let Drawn { forms, values, number_box, twin } = keys(ctx, |k| k.last.clone());
+    let place = if number_box == Some(focused) { twin } else { Some(focused) };
+    let Some(at) = values.iter().position(|id| Some(*id) == place) else { return };
     if !in_form(ctx, focused, &forms) {
         return;
     }

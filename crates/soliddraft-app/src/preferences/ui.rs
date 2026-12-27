@@ -80,7 +80,7 @@ pub(super) fn show(p: &mut Preferences, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         let (ir, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
         icons::paint(ui.painter(), Icon::Gear, ir, theme::accent());
-        ui.label(egui::RichText::new("Preferences").strong().size(14.5).color(theme::ink()));
+        ui.label(egui::RichText::new("Preferences").strong().size(theme::text::HEADING).color(theme::ink()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // The header is the window's only title, so it carries the close button too.
             // Closing keeps what was changed; Cancel is the way back.
@@ -100,14 +100,16 @@ pub(super) fn show(p: &mut Preferences, ui: &mut egui::Ui) {
                 .corner_radius(CornerRadius::same(4))
                 .inner_margin(egui::Margin::symmetric(5, 2))
                 .show(ui, |ui| {
-                    ui.label(egui::RichText::new("Ctrl F").monospace().size(10.0).color(theme::muted()));
+                    ui.label(
+                        egui::RichText::new("Ctrl F").monospace().size(theme::text::CAPTION).color(theme::muted()),
+                    );
                 });
-            let edit = ui.add(
+            let edit = ui.add(crate::look::outlined(
                 egui::TextEdit::singleline(&mut p.search)
                     .id(search_id)
                     .hint_text("Search preferences")
                     .desired_width(240.0),
-            );
+            ));
             edit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Search settings"));
             if ctrl_f {
                 edit.request_focus();
@@ -199,7 +201,11 @@ pub(super) fn show(p: &mut Preferences, ui: &mut egui::Ui) {
                     if done.clicked() {
                         p.confirm_and_close();
                     }
-                    ui.label(egui::RichText::new("Changes here take effect at once").size(12.0).color(theme::muted()));
+                    ui.label(
+                        egui::RichText::new("Changes here take effect at once")
+                            .size(theme::text::LABEL)
+                            .color(theme::muted()),
+                    );
                     return;
                 }
                 let ok_btn = egui::Button::new(egui::RichText::new("OK").strong().color(theme::on_accent()))
@@ -229,7 +235,7 @@ pub(super) fn show(p: &mut Preferences, ui: &mut egui::Ui) {
 
 fn nav_group_header(ui: &mut egui::Ui, label: &str) {
     ui.add_space(6.0);
-    ui.label(egui::RichText::new(label).strong().size(9.5).color(theme::muted()));
+    ui.label(egui::RichText::new(label).strong().size(theme::text::CAPTION).color(theme::muted()));
     ui.add_space(1.0);
 }
 
@@ -245,7 +251,7 @@ fn categories_list(p: &mut Preferences, ui: &mut egui::Ui) {
         nav_group_header(ui, group_name);
         for cat_id in cat_ids {
             let Some(c) = all_cats.iter().find(|x| x.id == *cat_id) else { continue };
-            ui.label(egui::RichText::new(c.label).strong().size(11.5).color(theme::ink()));
+            ui.label(egui::RichText::new(c.label).strong().size(theme::text::LABEL).color(theme::ink()));
             for page in super::available_pages().iter().filter(|x| x.category == c.id) {
                 let selected = p.page == page.id && p.search.trim().is_empty();
                 let btn = egui::Button::selectable(selected, page.title).min_size(vec2(ui.available_width(), 24.0));
@@ -318,7 +324,7 @@ fn mouse_page(p: &mut Preferences, ui: &mut egui::Ui) {
                 let lit = p.highlight.as_deref() == Some(&format!("preset.{}", preset.id)[..]);
                 let text =
                     if lit { egui::RichText::new(preset.label).color(theme::accent()) } else { preset.label.into() };
-                if ui.radio(active == preset.id, text).clicked() {
+                if crate::look::one_of(ui, active == preset.id, text).clicked() {
                     chosen = Some(preset.id);
                 }
             }
@@ -453,7 +459,13 @@ fn practice(p: &mut Preferences, ui: &mut egui::Ui) {
 /// An original drawing of a three-button mouse, for the practice area.
 fn paint_schematic(ui: &egui::Ui, rect: Rect, hovered: bool) {
     let painter = ui.painter_at(rect);
-    painter.rect(rect, CornerRadius::same(6), theme::panel(), Stroke::new(1.0, theme::line()), StrokeKind::Inside);
+    painter.rect(
+        rect,
+        CornerRadius::same(theme::RADIUS),
+        theme::panel(),
+        Stroke::new(1.0, theme::line()),
+        StrokeKind::Inside,
+    );
     let body = Rect::from_center_size(rect.center(), vec2(54.0, 84.0));
     let ink = if hovered { theme::accent() } else { theme::muted() };
     painter.rect_stroke(body, CornerRadius::same(26), Stroke::new(1.5, ink), StrokeKind::Inside);
@@ -472,7 +484,7 @@ fn paint_schematic(ui: &egui::Ui, rect: Rect, hovered: bool) {
         rect.left_bottom() + vec2(8.0, -8.0),
         Align2::LEFT_BOTTOM,
         "Drag or scroll here",
-        egui::FontId::proportional(11.0),
+        theme::font(theme::text::SMALL),
         theme::muted(),
     );
 }
@@ -506,15 +518,17 @@ fn orbit_zoom_page(p: &mut Preferences, ui: &mut egui::Ui) {
     slider(p, ui, "pan_sensitivity", "Pan sensitivity", 0.25..=4.0, |s| &mut s.camera.pan_sensitivity);
     slider(p, ui, "wheel_speed", "Wheel speed", 0.25..=4.0, |s| &mut s.wheel.speed);
     let mut invert = p.draft.wheel.invert;
-    if control(lit(p, "wheel_direction"), ui, |ui| ui.checkbox(&mut invert, "Wheel direction: invert")).changed() {
+    if control(lit(p, "wheel_direction"), ui, |ui| crate::look::tick(ui, &mut invert, "Wheel direction: invert"))
+        .changed()
+    {
         p.edit(|s| s.wheel.invert = invert);
     }
     let anchor = p.draft.camera.zoom_anchor;
     let mut chosen = anchor;
     control(lit(p, "zoom_anchor"), ui, |ui| {
         ui.horizontal(|ui| {
-            ui.radio_value(&mut chosen, ZoomAnchor::Cursor, "Zoom toward the cursor");
-            ui.radio_value(&mut chosen, ZoomAnchor::Center, "Zoom toward the centre");
+            crate::look::choice(ui, &mut chosen, ZoomAnchor::Cursor, "Zoom toward the cursor");
+            crate::look::choice(ui, &mut chosen, ZoomAnchor::Center, "Zoom toward the centre");
         });
     });
     if chosen != anchor {
@@ -534,20 +548,22 @@ fn orbit_zoom_page(p: &mut Preferences, ui: &mut egui::Ui) {
 fn grid_and_planes_page(p: &mut Preferences, ui: &mut egui::Ui) {
     heading(ui, GRID_AND_PLANES);
     let mut d = p.display;
-    control(lit(p, "show_grid"), ui, |ui| ui.checkbox(&mut d.show_grid, "Show grid"));
+    control(lit(p, "show_grid"), ui, |ui| crate::look::tick(ui, &mut d.show_grid, "Show grid"));
     grid_style(p, ui);
-    control(lit(p, "show_floor"), ui, |ui| ui.checkbox(&mut d.show_floor, "Show floor"));
+    control(lit(p, "show_floor"), ui, |ui| crate::look::tick(ui, &mut d.show_floor, "Show floor"));
     ui.label(egui::RichText::new("The floor is the shadow the part casts on the ground.").color(theme::muted()));
     ui.add_space(8.0);
-    control(lit(p, "show_origin_planes"), ui, |ui| ui.checkbox(&mut d.show_origin_planes, "Show origin planes"));
+    control(lit(p, "show_origin_planes"), ui, |ui| {
+        crate::look::tick(ui, &mut d.show_origin_planes, "Show origin planes")
+    });
     control(lit(p, "keep_origin_planes"), ui, |ui| {
         ui.add_enabled(
             d.show_origin_planes,
-            egui::Checkbox::new(&mut d.keep_origin_planes, "Keep origin planes once the part has a body"),
+            crate::look::tick_box(&mut d.keep_origin_planes, "Keep origin planes once the part has a body"),
         )
     });
     control(lit(p, "always_show_origin_axes"), ui, |ui| {
-        ui.checkbox(&mut d.always_show_origin_axes, "Always show origin axes")
+        crate::look::tick(ui, &mut d.always_show_origin_axes, "Always show origin axes")
     });
     ui.label(
         egui::RichText::new("The origin axes also show while the origin, a plane or an axis is selected.")
@@ -577,8 +593,8 @@ fn grid_style(p: &mut Preferences, ui: &mut egui::Ui) {
         control(lit(p, "grid_spacing"), ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Spacing");
-                ui.radio_value(&mut g.follow_zoom, true, "Follow the zoom");
-                ui.radio_value(&mut g.follow_zoom, false, "Fixed");
+                crate::look::choice(ui, &mut g.follow_zoom, true, "Follow the zoom");
+                crate::look::choice(ui, &mut g.follow_zoom, false, "Fixed");
             });
             if g.follow_zoom {
                 ui.add(
@@ -614,8 +630,8 @@ fn grid_style(p: &mut Preferences, ui: &mut egui::Ui) {
             ui.horizontal(|ui| {
                 ui.label("Colour");
                 let mut custom = g.color.is_some();
-                ui.radio_value(&mut custom, false, "Follow the theme");
-                ui.radio_value(&mut custom, true, "Custom");
+                crate::look::choice(ui, &mut custom, false, "Follow the theme");
+                crate::look::choice(ui, &mut custom, true, "Custom");
                 let [red, green, blue, _] = g.color.unwrap_or_else(theme::ink).to_array();
                 let mut rgb = [red, green, blue];
                 let picked =
@@ -645,7 +661,9 @@ fn autosave_page(p: &mut Preferences, ui: &mut egui::Ui) {
         .color(theme::muted()),
     );
     ui.add_space(6.0);
-    control(lit(p, "autosave_enabled"), ui, |ui| ui.checkbox(&mut a.enabled, "Keep recovery copies of unsaved work"));
+    control(lit(p, "autosave_enabled"), ui, |ui| {
+        crate::look::tick(ui, &mut a.enabled, "Keep recovery copies of unsaved work")
+    });
     ui.add_enabled_ui(a.enabled, |ui| {
         ui.indent("autosave", |ui| {
             control(lit(p, "autosave_interval"), ui, |ui| {
@@ -671,7 +689,7 @@ fn autosave_page(p: &mut Preferences, ui: &mut egui::Ui) {
             control(lit(p, "autosave_edits"), ui, |ui| {
                 ui.horizontal(|ui| {
                     let mut sooner = a.edits > 0;
-                    if ui.checkbox(&mut sooner, "Sooner, after").changed() {
+                    if crate::look::tick(ui, &mut sooner, "Sooner, after").changed() {
                         a.edits = if sooner { soliddraft_document::AutosavePolicy::default().edits } else { 0 };
                     }
                     let response = ui.add_enabled(
@@ -711,7 +729,7 @@ fn view_keys_page(p: &mut Preferences, ui: &mut egui::Ui) {
         ui.label("Keyboard profile");
         ui.horizontal_wrapped(|ui| {
             for v in view_keys::profiles() {
-                if ui.radio(current == v.id, v.label).clicked() {
+                if crate::look::one_of(ui, current == v.id, v.label).clicked() {
                     chosen = Some(v.id);
                 }
             }
@@ -830,7 +848,7 @@ fn shortcuts_page(p: &mut Preferences, ui: &mut egui::Ui) {
                 } else {
                     preset.label().into()
                 };
-                if ui.radio(current == preset, text).clicked() {
+                if crate::look::one_of(ui, current == preset, text).clicked() {
                     chosen_preset = Some(preset);
                 }
             }
@@ -849,9 +867,9 @@ fn shortcuts_page(p: &mut Preferences, ui: &mut egui::Ui) {
     control(lit(p, "search_commands"), ui, |ui| {
         ui.horizontal(|ui| {
             ui.label("Search commands");
-            ui.add(
+            ui.add(crate::look::outlined(
                 egui::TextEdit::singleline(&mut p.shortcut_search).hint_text("Search commands").desired_width(280.0),
-            )
+            ))
             .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Search commands"));
             if !p.shortcut_search.is_empty() && ui.small_button("Clear search").clicked() {
                 p.shortcut_search.clear();
@@ -861,9 +879,9 @@ fn shortcuts_page(p: &mut Preferences, ui: &mut egui::Ui) {
 
     if let Some(conflict) = p.shortcut_conflict.clone() {
         ui.add_space(4.0);
-        egui::Frame::new().stroke(Stroke::new(1.5, theme::error())).inner_margin(6.0).corner_radius(4).show(ui, |ui| {
+        crate::look::message_ground(crate::look::Tone::Error).show(ui, |ui| {
+            crate::look::message_words(ui, crate::look::Tone::Error, conflict.message());
             ui.horizontal_wrapped(|ui| {
-                ui.label(egui::RichText::new(conflict.message()).color(theme::error()));
                 if conflict.can_swap() && ui.button("Swap").clicked() {
                     p.swap_shortcut();
                 }

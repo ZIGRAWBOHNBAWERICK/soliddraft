@@ -46,7 +46,7 @@ pub(crate) fn scope_editor(
     configs: &[(Option<ConfigurationId>, String)],
 ) {
     let mut all = matches!(scope, DisplayScope::All);
-    if ui.checkbox(&mut all, "All configurations").changed() {
+    if crate::look::tick(ui, &mut all, "All configurations").changed() {
         *scope = if all { DisplayScope::All } else { DisplayScope::Only(vec![current.cloned()]) };
     }
     if let DisplayScope::Only(selected) = scope {
@@ -55,7 +55,7 @@ pub(crate) fn scope_editor(
         }
         for (id, name) in configs {
             let mut checked = selected.contains(id);
-            if ui.checkbox(&mut checked, name).changed() {
+            if crate::look::tick(ui, &mut checked, name).changed() {
                 if checked {
                     selected.push(id.clone());
                 } else {
@@ -91,7 +91,7 @@ pub fn show_part(ui: &mut egui::Ui, state: &mut AppState) {
             mode_picker(ui, &mut active.mode);
             for (key, _) in state.doc.model().live_bodies() {
                 let mut shown = !active.view.hidden.contains(&key);
-                if ui.checkbox(&mut shown, state.doc.body_name(key)).changed() {
+                if crate::look::tick(ui, &mut shown, state.doc.body_name(key)).changed() {
                     if shown {
                         active.view.hidden.remove(&key);
                     } else {
@@ -113,7 +113,7 @@ pub fn show_part(ui: &mut egui::Ui, state: &mut AppState) {
         }
         let id = ui.id().with("new_display_state");
         let mut name = ui.data_mut(|d| d.get_temp::<String>(id).unwrap_or_default());
-        ui.add(egui::TextEdit::singleline(&mut name).hint_text("New display state name"));
+        ui.add(crate::look::outlined(egui::TextEdit::singleline(&mut name).hint_text("New display state name")));
         if ui.add_enabled(!name.trim().is_empty(), egui::Button::new("Add display state")).clicked() && change.is_ok() {
             let scope = DisplayScope::Only(vec![current.clone()]);
             let mode = next.selected(current.as_ref()).map_or(state.viewport.display, |d| d.mode);
@@ -151,7 +151,7 @@ pub(crate) fn show_assembly(ui: &mut egui::Ui, session: &mut crate::assembly::As
         }
         let id = ui.id().with("new_assembly_display_state");
         let mut name = ui.data_mut(|d| d.get_temp::<String>(id).unwrap_or_default());
-        ui.add(egui::TextEdit::singleline(&mut name).hint_text("New display state name"));
+        ui.add(crate::look::outlined(egui::TextEdit::singleline(&mut name).hint_text("New display state name")));
         if ui.add_enabled(!name.trim().is_empty(), egui::Button::new("Add display state")).clicked() && change.is_ok() {
             let mode = next.selected(None).map_or(session.viewport.display, |d| d.mode);
             let display = DisplayState::new(name.clone(), DisplayScope::All, mode);

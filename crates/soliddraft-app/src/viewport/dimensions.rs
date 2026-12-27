@@ -401,7 +401,7 @@ fn paint_leader(
     dark: bool,
 ) -> Option<Rect> {
     let (a, p) = (camera.project(at, rect)?, camera.project(label, rect)?);
-    let size = painter.layout_no_wrap(text.to_owned(), theme::font_medium(11.5), theme::ink()).size();
+    let size = painter.layout_no_wrap(text.to_owned(), theme::font_medium(theme::text::LABEL), theme::ink()).size();
     let r = Rect::from_center_size(p, size + vec2(12.0, 6.0));
     let hover = pointer.is_some_and(|p| r.contains(p));
     painter.line_segment([a, r.clamp(a)], Stroke::new(1.0, line_color(hover, dark)));
@@ -440,7 +440,7 @@ fn paint_depth(
     let (b, t, bo, to) = (b?, t?, bo?, to?);
     let at = camera.project(world, rect)?;
     let text = fmt_mm(depth.abs());
-    let size = painter.layout_no_wrap(text.clone(), theme::font_medium(11.5), theme::ink()).size();
+    let size = painter.layout_no_wrap(text.clone(), theme::font_medium(theme::text::LABEL), theme::ink()).size();
     let color =
         line_color(pointer.is_some_and(|p| Rect::from_center_size(at, size + vec2(12.0, 6.0)).contains(p)), dark);
     let ext = |from: Pos2, to: Pos2| {

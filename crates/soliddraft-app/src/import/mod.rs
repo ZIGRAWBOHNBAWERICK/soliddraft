@@ -1023,7 +1023,8 @@ fn proposal_group(ui: &mut egui::Ui, proposal: &Proposal, allowed: &mut BTreeMap
         (Disposition::Ask, Some(value)) => {
             ui.horizontal(|ui| {
                 let label = ui.label("Allowed movement");
-                ui.add(egui::TextEdit::singleline(value).desired_width(90.0)).labelled_by(label.id);
+                ui.add(crate::look::outlined(egui::TextEdit::singleline(value).desired_width(90.0)))
+                    .labelled_by(label.id);
                 ui.label("mm");
             });
             if !covers_gap(value.trim(), proposal) {
@@ -1061,6 +1062,7 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
     } else {
         format!("Import {}", format.label())
     };
+    crate::look::dim_page(ctx);
     egui::Window::new(title).collapsible(false).open(&mut open).show(ctx, |ui| {
         ui.label(&preview.feature.source_name);
         ui.label("Review repairs before importing. The original file stays unchanged.");

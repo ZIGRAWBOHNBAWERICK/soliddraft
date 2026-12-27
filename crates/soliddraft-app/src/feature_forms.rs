@@ -641,8 +641,8 @@ fn shape_fields(ui: &mut egui::Ui, edit: &mut soliddraft_model::ShapeEdit, tools
     if let Some((first, other)) = switch {
         let mut chosen = second;
         ui.horizontal(|ui| {
-            ui.radio_value(&mut chosen, false, first);
-            ui.radio_value(&mut chosen, true, other);
+            crate::look::choice(ui, &mut chosen, false, first);
+            crate::look::choice(ui, &mut chosen, true, other);
         });
         if chosen != second {
             *edit = switched(edit, tools);
@@ -652,8 +652,8 @@ fn shape_fields(ui: &mut egui::Ui, edit: &mut soliddraft_model::ShapeEdit, tools
         ShapeEdit::Split { point, normal, keep_above } => {
             vector(ui, "Point on plane (mm)", point);
             vector(ui, "Plane normal", normal);
-            ui.radio_value(keep_above, true, "Keep above");
-            ui.radio_value(keep_above, false, "Keep below");
+            crate::look::choice(ui, keep_above, true, "Keep above");
+            crate::look::choice(ui, keep_above, false, "Keep below");
         }
         ShapeEdit::SplitBySheet { path, direction, keep_above } => {
             crate::sweep_panel::page(ui, path, 10.0, crate::sweep_panel::PathRole::Sheet, properties::coord);
@@ -663,26 +663,26 @@ fn shape_fields(ui: &mut egui::Ui, edit: &mut soliddraft_model::ShapeEdit, tools
                 egui::RichText::new(
                     "The path sweeps a sheet both ways along the direction. It must cut through the body.",
                 )
-                .size(11.0)
+                .size(crate::theme::text::SMALL)
                 .color(crate::theme::muted()),
             );
-            ui.radio_value(keep_above, true, "Keep above")
+            crate::look::choice(ui, keep_above, true, "Keep above")
                 .on_hover_text("The side the path's direction turned toward the sweep direction faces");
-            ui.radio_value(keep_above, false, "Keep below");
+            crate::look::choice(ui, keep_above, false, "Keep below");
         }
         ShapeEdit::Imprint { tool } => {
             if tools.is_empty() {
                 ui.label("Create a second body to use as the imprint tool.");
             }
             for (key, name) in tools {
-                ui.radio_value(tool, *key, name.as_str());
+                crate::look::choice(ui, tool, *key, name.as_str());
             }
         }
         ShapeEdit::ImprintPath { path, direction, faces } => {
             crate::sweep_panel::page(ui, path, 10.0, crate::sweep_panel::PathRole::Sheet, properties::coord);
             crate::sweep_panel::offset(ui, path, direction.unwrap_or([0.0, 0.0, 1.0]), properties::coord);
             let mut project = direction.is_some();
-            if ui.checkbox(&mut project, "Project along a direction").changed() {
+            if crate::look::tick(ui, &mut project, "Project along a direction").changed() {
                 *direction = project.then_some([0.0, 0.0, 1.0]);
                 faces.clear();
             }
@@ -694,12 +694,12 @@ fn shape_fields(ui: &mut egui::Ui, edit: &mut soliddraft_model::ShapeEdit, tools
                         1 => "1 face picked. Click a face again to remove it.".to_owned(),
                         n => format!("{n} faces picked. Click a face again to remove it."),
                     };
-                    ui.label(egui::RichText::new(picked).size(11.0).color(crate::theme::muted()));
+                    ui.label(egui::RichText::new(picked).size(crate::theme::text::SMALL).color(crate::theme::muted()));
                 }
                 None => {
                     ui.label(
                         egui::RichText::new("The path's curves divide the faces they lie on.")
-                            .size(11.0)
+                            .size(crate::theme::text::SMALL)
                             .color(crate::theme::muted()),
                     );
                 }
@@ -709,7 +709,7 @@ fn shape_fields(ui: &mut egui::Ui, edit: &mut soliddraft_model::ShapeEdit, tools
             crate::sweep_panel::page(ui, path, 10.0, crate::sweep_panel::PathRole::Sheet, properties::coord);
             ui.label(
                 egui::RichText::new("The path ends where it starts. The fill is a body of its own.")
-                    .size(11.0)
+                    .size(crate::theme::text::SMALL)
                     .color(crate::theme::muted()),
             );
         }
@@ -718,12 +718,12 @@ fn shape_fields(ui: &mut egui::Ui, edit: &mut soliddraft_model::ShapeEdit, tools
                 None => "Click the face to fill.".to_owned(),
                 Some(face) => format!("{} picked. Click another face to fill it instead.", face.label),
             };
-            ui.label(egui::RichText::new(picked).size(11.0).color(crate::theme::muted()));
+            ui.label(egui::RichText::new(picked).size(crate::theme::text::SMALL).color(crate::theme::muted()));
         }
         ShapeEdit::ExtendSurface { along_v, target } => {
             ui.horizontal(|ui| {
-                ui.radio_value(along_v, false, "Extend U");
-                ui.radio_value(along_v, true, "Extend V");
+                crate::look::choice(ui, along_v, false, "Extend U");
+                crate::look::choice(ui, along_v, true, "Extend V");
             });
             scalar(ui, "New boundary parameter", "", target);
         }
@@ -1009,7 +1009,7 @@ fn draft_with(
             if choices.taper.is_none() {
                 if choices.direction2.is_some() {
                     ui.add_enabled_ui(false, |ui| {
-                        ui.checkbox(&mut false, "Draft");
+                        crate::look::tick(ui, &mut false, "Draft");
                     })
                     .response
                     .on_disabled_hover_text(ONE_WAY_DRAFT);
@@ -1038,7 +1038,7 @@ fn draft_with(
             if key == Key::TaperOn {
                 *draft = None;
                 ui.add_enabled_ui(false, |ui| {
-                    ui.checkbox(&mut false, "Draft");
+                    crate::look::tick(ui, &mut false, "Draft");
                 })
                 .response
                 .on_disabled_hover_text(why);
@@ -1049,7 +1049,7 @@ fn draft_with(
 
 fn sharp_taper(ui: &mut egui::Ui, choices: &mut crate::document::ExtrudeChoices) {
     let mut enabled = choices.taper.is_some();
-    if ui.checkbox(&mut enabled, "Sharp taper").changed() {
+    if crate::look::tick(ui, &mut enabled, "Sharp taper").changed() {
         choices.taper = enabled.then_some(3.0);
     }
     if let Some(angle) = &mut choices.taper {
@@ -1063,7 +1063,10 @@ fn draft_option(ui: &mut egui::Ui, key: Key, draft: &mut Option<crate::document:
     match (key, draft.as_mut()) {
         (Key::TaperOn, _) => {
             let mut on = draft.is_some();
-            if ui.checkbox(&mut on, "Draft").on_hover_text("Taper the side faces from the sketch plane").changed() {
+            if crate::look::tick(ui, &mut on, "Draft")
+                .on_hover_text("Taper the side faces from the sketch plane")
+                .changed()
+            {
                 *draft = on.then(Default::default);
             }
         }
@@ -1074,7 +1077,8 @@ fn draft_option(ui: &mut egui::Ui, key: Key, draft: &mut Option<crate::document:
             crate::number_field::NumberField::new(&mut d.angle).speed(0.25).range(0.01..=89.0).fixed_decimals(2),
         ),
         (Key::TaperOutward, Some(d)) => {
-            ui.checkbox(&mut d.outward, "Outward").on_hover_text("Widen the sides as they grow, not narrow them");
+            crate::look::tick(ui, &mut d.outward, "Outward")
+                .on_hover_text("Widen the sides as they grow, not narrow them");
         }
         _ => {}
     }
@@ -1195,7 +1199,7 @@ fn pattern_cells(ui: &mut egui::Ui, p: &mut soliddraft_model::PatternFeature) {
                 let name =
                     format!("Copy {}", soliddraft_kernel_api::copy_label(i + soliddraft_kernel_api::GRID_STRIDE * j));
                 let response = ui
-                    .add_enabled(cell != [0, 0], egui::Checkbox::without_text(&mut kept))
+                    .add_enabled(cell != [0, 0], crate::look::tick_box(&mut kept, ()))
                     .on_hover_text(&name)
                     .on_disabled_hover_text("The original stays");
                 response.widget_info(|| {
@@ -1274,8 +1278,8 @@ fn end(ui: &mut egui::Ui, salt: &str, value: &mut crate::document::EndKind, cut:
 fn merge(ui: &mut egui::Ui, merge: &mut bool, can_merge: bool) {
     ui.add_enabled_ui(can_merge, |ui| {
         let mut shown = *merge || !can_merge;
-        let response =
-            ui.checkbox(&mut shown, "Merge result").on_hover_text("Join the body it grows from. Off makes a new body");
+        let response = crate::look::tick(ui, &mut shown, "Merge result")
+            .on_hover_text("Join the body it grows from. Off makes a new body");
         #[cfg(target_arch = "wasm32")]
         crate::web::show_visible_control(ui, "Merge result", response.rect);
         if response.changed() {
@@ -1380,7 +1384,8 @@ fn shared(
         }
         Key::StartReverse => {
             if let StartKind::Offset { reverse, .. } = &mut choices.from {
-                ui.checkbox(reverse, "Reverse offset").on_hover_text("Measure the offset against the first direction");
+                crate::look::tick(ui, reverse, "Reverse offset")
+                    .on_hover_text("Measure the offset against the first direction");
             }
         }
         Key::End2 => {
@@ -1428,7 +1433,8 @@ fn shared(
         }
         Key::ThinReverse => {
             if let Some(soliddraft_model::ThinFeature { side: ThinSide::One { reverse }, .. }) = &mut choices.thin {
-                ui.checkbox(reverse, "Reverse side").on_hover_text("Put the wall on the other side of the sketch");
+                crate::look::tick(ui, reverse, "Reverse side")
+                    .on_hover_text("Put the wall on the other side of the sketch");
             }
         }
         Key::ThinOther => {
@@ -1447,7 +1453,7 @@ fn shared(
             }
             for (contour, label) in &context.contours {
                 let mut on = choices.contours.contains(contour);
-                if ui.checkbox(&mut on, label).changed() {
+                if crate::look::tick(ui, &mut on, label).changed() {
                     if on {
                         choices.contours.push(contour.clone());
                     } else {
@@ -1455,9 +1461,13 @@ fn shared(
                     }
                 }
             }
-            ui.colored_label(
-                crate::theme::muted(),
-                if choices.contours.is_empty() { "None ticked: every contour" } else { "Only the ticked contours" },
+            ui.label(
+                egui::RichText::new(if choices.contours.is_empty() {
+                    "None ticked: every contour"
+                } else {
+                    "Only the ticked contours"
+                })
+                .color(crate::theme::muted()),
             );
         }
         _ => {}
@@ -1584,7 +1594,7 @@ pub(crate) fn render(
                 None => "Click the face to wrap onto: a flat face, or a round one.".to_owned(),
                 Some(face) => format!("{} picked. Click another face to wrap onto it instead.", face.label),
             };
-            ui.label(egui::RichText::new(picked).size(11.0).color(crate::theme::muted()));
+            ui.label(egui::RichText::new(picked).size(crate::theme::text::SMALL).color(crate::theme::muted()));
         }
         (EditorParams::Wrap(w), Key::WrapMode) => {
             use soliddraft_kernel_api::WrapMode;
@@ -1666,7 +1676,7 @@ pub(crate) fn render(
         (EditorParams::Revolve(p), Key::RevolveCut) => {
             let mut cut = !p.operation.is_boss();
             let words = "Take the turned shape out of the part instead of adding it";
-            let response = ui.checkbox(&mut cut, "Remove material").on_hover_text(words);
+            let response = crate::look::tick(ui, &mut cut, "Remove material").on_hover_text(words);
             #[cfg(target_arch = "wasm32")]
             crate::web::show_visible_control(ui, "Remove material", response.rect);
             if response.changed() {
@@ -1694,7 +1704,7 @@ pub(crate) fn render(
             }
         }
         (EditorParams::Extrude(p), Key::Flip) => {
-            ui.checkbox(&mut p.flip, "Flip direction");
+            crate::look::tick(ui, &mut p.flip, "Flip direction");
         }
         (EditorParams::Extrude(p), key @ (Key::TaperOn | Key::TaperAngle | Key::TaperOutward)) => {
             draft_with(ui, key, &mut p.draft, &mut p.choices)
@@ -1717,7 +1727,7 @@ pub(crate) fn render(
             }
         }
         (EditorParams::Cut(p), Key::Flip) => {
-            ui.checkbox(&mut p.flip, "Flip direction");
+            crate::look::tick(ui, &mut p.flip, "Flip direction");
         }
         (EditorParams::Revolve(p), Key::Profile) => readout(ui, sketch_name(p.sketch.0 as u64)),
         (EditorParams::Revolve(p), Key::RevolveAxis) => {
@@ -1852,7 +1862,7 @@ pub(crate) fn render(
         }
         (EditorParams::Fillet(p), Key::ReverseFillet) => {
             if let FilletStyle::Variable { reverse, .. } = &mut p.style {
-                ui.checkbox(reverse, "Reverse taper")
+                crate::look::tick(ui, reverse, "Reverse taper")
                     .on_hover_text("The start radius is at the lower X, Y, Z endpoint unless reversed.");
             }
         }
@@ -1880,7 +1890,7 @@ pub(crate) fn render(
         }
         (EditorParams::Chamfer(p), Key::TwoDistances) => {
             let mut unequal = p.other_distance.is_some();
-            if ui.checkbox(&mut unequal, "Two distances").changed() {
+            if crate::look::tick(ui, &mut unequal, "Two distances").changed() {
                 p.other_distance = unequal.then_some(p.distance);
                 editor.feedback.second_size = None;
             }
@@ -1941,7 +1951,7 @@ pub(crate) fn render(
         (EditorParams::Pattern(p), Key::SecondRow) => {
             if let PatternSpec::Linear { direction, spacing, second, .. } = &mut p.layout {
                 let mut grid = second.is_some();
-                if ui.checkbox(&mut grid, "Second direction").changed() {
+                if crate::look::tick(ui, &mut grid, "Second direction").changed() {
                     use soliddraft_kernel_api::Vec3;
                     // Rows run along the first axis square to the copies' direction.
                     let across = if direction.cross(Vec3::Y).length() > 1e-9 { Vec3::Y } else { Vec3::X };
@@ -2021,7 +2031,7 @@ pub(crate) fn render(
             properties::plane_combo(ui, "mirror_plane", &mut p.plane, &context.planes)
         }
         (EditorParams::Mirror(p), Key::KeepOriginal) => {
-            ui.checkbox(&mut p.keep_original, "Keep original");
+            crate::look::tick(ui, &mut p.keep_original, "Keep original");
         }
         (EditorParams::Slot(s), Key::PlaneSource) => {
             properties::plane_combo(ui, "slot_plane", &mut s.plane, &context.planes)
@@ -2073,7 +2083,7 @@ pub(crate) fn render(
             let shaped = !matches!(s.section, soliddraft_model::slot::SlotSection::Flat);
             ui.horizontal(|ui| {
                 let mut through = matches!(s.depth, HoleDepth::Through);
-                if !shaped && ui.checkbox(&mut through, "Through").changed() {
+                if !shaped && crate::look::tick(ui, &mut through, "Through").changed() {
                     s.depth = if through { HoleDepth::Through } else { HoleDepth::Blind { depth: s.width } };
                 }
                 if let HoleDepth::Blind { depth } = &mut s.depth {
@@ -2094,7 +2104,7 @@ pub(crate) fn render(
             });
         }
         (EditorParams::Slot(s), Key::SlotFlip) => {
-            ui.checkbox(&mut s.flip, "Cut the other way");
+            crate::look::tick(ui, &mut s.flip, "Cut the other way");
         }
         (EditorParams::DirectFace(p), Key::DirectFace) => {
             direct_face_pick(ui, &mut p.face, "Click the face to edit");
@@ -2125,7 +2135,7 @@ pub(crate) fn render(
                     properties::coord(ui, "direct_move_y", "Translate Y", &mut translation.y);
                     properties::coord(ui, "direct_move_z", "Translate Z", &mut translation.z);
                     let mut turning = turn.is_some();
-                    if ui.checkbox(&mut turning, "Rotate").changed() {
+                    if crate::look::tick(ui, &mut turning, "Rotate").changed() {
                         *turn = turning.then_some(soliddraft_kernel_api::FaceTurn {
                             origin: soliddraft_kernel_api::Vec3::ZERO,
                             axis: soliddraft_kernel_api::Vec3::Z,
@@ -2168,7 +2178,7 @@ pub(crate) fn render(
             ui.menu_button(crate::document::plane_ref_label(&p.neutral), |ui| {
                 ui.set_min_width(260.0);
                 properties::plane_combo(ui, "draft_neutral", &mut p.neutral, &context.planes);
-                if ui.checkbox(&mut p.picking_neutral, "Next face click sets the neutral plane").changed() {
+                if crate::look::tick(ui, &mut p.picking_neutral, "Next face click sets the neutral plane").changed() {
                     p.picking_pull = false;
                 }
             });
@@ -2190,10 +2200,10 @@ pub(crate) fn render(
                         p.picking_pull = false;
                     }
                 }
-                if ui.checkbox(&mut p.picking_pull, "Next face click sets the pull direction").changed() {
+                if crate::look::tick(ui, &mut p.picking_pull, "Next face click sets the pull direction").changed() {
                     p.picking_neutral = false;
                 }
-                ui.colored_label(crate::theme::muted(), "Or click an edge or an origin axis");
+                ui.label(egui::RichText::new("Or click an edge or an origin axis").color(crate::theme::muted()));
             });
         }
         (EditorParams::Draft(p), Key::Angle) => number(
@@ -2203,11 +2213,11 @@ pub(crate) fn render(
             crate::number_field::NumberField::new(&mut p.angle).speed(0.5).range(0.01..=100_000.0).fixed_decimals(2),
         ),
         (EditorParams::Draft(p), Key::Reverse) => {
-            ui.checkbox(&mut p.reverse, "Reverse pull");
+            crate::look::tick(ui, &mut p.reverse, "Reverse pull");
         }
         (EditorParams::Shell(p), Key::OpenFaces) => {
             let mut all = p.open_faces.is_all();
-            if ui.checkbox(&mut all, "Open every face").changed() {
+            if crate::look::tick(ui, &mut all, "Open every face").changed() {
                 p.open_faces = if all {
                     soliddraft_model::ShellOpenings::All
                 } else {

@@ -213,7 +213,7 @@ fn workspace_tab(
     enabled: bool,
     selected: bool,
 ) -> egui::Response {
-    let font = theme::font_semibold(12.0);
+    let font = theme::font_semibold(theme::text::LABEL);
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
     let size = vec2((galley.size().x + 24.0).max(52.0), 24.0);
     let sense = if enabled { Sense::click() } else { Sense::hover() };
@@ -295,7 +295,8 @@ fn holds_switches(group: &str) -> bool {
 
 /// The width of the card that stands for a whole group and carries its name.
 fn menu_width(ui: &egui::Ui, group: &str) -> f32 {
-    let galley = ui.painter().layout_no_wrap(group.to_owned(), theme::font_medium(11.0), Color32::PLACEHOLDER);
+    let galley =
+        ui.painter().layout_no_wrap(group.to_owned(), theme::font_medium(theme::text::SMALL), Color32::PLACEHOLDER);
     (galley.size().x + 12.0).max(MORE - GAP)
 }
 
@@ -339,7 +340,7 @@ fn fit(groups: &[Group], lead: f32, room: f32) -> Vec<Vec<bool>> {
 /// The width `tool_card` gives a command's card: room for the widest label it can show, so the
 /// cards after it stay where they are when the label changes.
 fn card_width(ui: &egui::Ui, state: &AppState, command: &CommandSpec, primary: bool) -> f32 {
-    let font = if primary { theme::font_semibold(11.0) } else { theme::font_medium(11.0) };
+    let font = if primary { theme::font_semibold(theme::text::SMALL) } else { theme::font_medium(theme::text::SMALL) };
     let width = |text: String| ui.painter().layout_no_wrap(text, font.clone(), Color32::PLACEHOLDER).size().x;
     let changes = command.labels.iter().chain((!command.labels.is_empty()).then_some(&command.label));
     let widest = changes.map(|label| width((*label).to_owned())).fold(width(card_caption(command, state)), f32::max);
@@ -357,7 +358,7 @@ fn more_card(
     pending: &mut Option<&'static CommandSpec>,
 ) -> Rect {
     let ink = Color32::PLACEHOLDER;
-    let galley = ui.painter().layout_no_wrap(caption.to_owned(), theme::font_medium(11.0), ink);
+    let galley = ui.painter().layout_no_wrap(caption.to_owned(), theme::font_medium(theme::text::SMALL), ink);
     let width = (galley.size().x + 12.0).max(MORE - GAP);
     let (rect, response) = ui.allocate_exact_size(vec2(width, 48.0), Sense::click());
     // It lights up for the tool in hand, not for a switch of the view that happens to be on.
@@ -407,7 +408,7 @@ fn more_card(
                                             ui.label(
                                                 egui::RichText::new(group.to_uppercase())
                                                     .family(theme::semibold())
-                                                    .size(10.0)
+                                                    .size(theme::text::CAPTION)
                                                     .color(theme::muted()),
                                             )
                                         })
@@ -490,7 +491,7 @@ fn menu_row(ui: &mut egui::Ui, state: &AppState, command: &'static CommandSpec) 
         pos2(rect.left() + 30.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         &accessible,
-        theme::font(12.0),
+        theme::font(theme::text::LABEL),
         ink,
     );
     if let Some(shortcut) = state.shortcuts.shortcut_text(command.id) {
@@ -498,7 +499,7 @@ fn menu_row(ui: &mut egui::Ui, state: &AppState, command: &'static CommandSpec) 
             pos2(rect.right() - 8.0, rect.center().y),
             egui::Align2::RIGHT_CENTER,
             shortcut,
-            theme::font(11.0),
+            theme::font(theme::text::SMALL),
             theme::muted(),
         );
     }
@@ -516,7 +517,7 @@ fn tool_card(ui: &mut egui::Ui, state: &AppState, command: &'static CommandSpec,
     let caption = card_caption(command, state);
     let accessible = label(command, state);
 
-    let font = if primary { theme::font_semibold(11.0) } else { theme::font_medium(11.0) };
+    let font = if primary { theme::font_semibold(theme::text::SMALL) } else { theme::font_medium(theme::text::SMALL) };
     let galley = ui.painter().layout_no_wrap(caption, font, Color32::PLACEHOLDER);
     let width = card_width(ui, state, command, primary);
     let height = 48.0;
@@ -571,7 +572,8 @@ fn tool_card(ui: &mut egui::Ui, state: &AppState, command: &'static CommandSpec,
 
 fn close_sketch_button(ui: &mut egui::Ui) -> egui::Response {
     let text = "Close sketch";
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), theme::font_semibold(12.5), theme::on_danger());
+    let galley =
+        ui.painter().layout_no_wrap(text.to_owned(), theme::font_semibold(theme::text::BODY), theme::on_danger());
     let size = vec2(galley.size().x + 28.0, 36.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text));

@@ -169,7 +169,7 @@ impl NavigationBar {
         events: &mut ViewportEvents,
     ) {
         ui.set_min_width(308.0);
-        ui.label(egui::RichText::new("Scenes").font(theme::font_semibold(12.5)));
+        ui.label(egui::RichText::new("Scenes").font(theme::font_semibold(crate::theme::text::BODY)));
         if self.favourites.is_empty() {
             ui.label("Choose scenes in Manage favourites.");
         }
@@ -191,8 +191,10 @@ impl NavigationBar {
         );
         ui.separator();
         let mut shown = references;
-        ui.checkbox(&mut shown.show_grid, "Show grid").on_hover_text("The modelling grid and the scene's own grid");
-        ui.checkbox(&mut shown.show_floor, "Show floor").on_hover_text("The shadow the part casts on the ground");
+        crate::look::tick(ui, &mut shown.show_grid, "Show grid")
+            .on_hover_text("The modelling grid and the scene's own grid");
+        crate::look::tick(ui, &mut shown.show_floor, "Show floor")
+            .on_hover_text("The shadow the part casts on the ground");
         if shown != references {
             events.actions.push(AppAction::SetReferenceDisplay(shown));
         }
@@ -202,7 +204,7 @@ impl NavigationBar {
             ui.close();
         }
         if let Some(error) = &self.error {
-            ui.colored_label(theme::error(), error);
+            crate::look::error(ui, error);
         }
     }
 
@@ -212,11 +214,12 @@ impl NavigationBar {
         }
         let mut open = true;
         let mut done = false;
+        crate::look::dim_page(ctx);
         egui::Window::new("Manage favourites").collapsible(false).resizable(false).open(&mut open).show(ctx, |ui| {
             ui.label("Choose the scenes shown in the gallery.");
             for scene in Scene::ALL {
                 let mut chosen = self.favourites.contains(&scene);
-                if ui.checkbox(&mut chosen, scene.label()).changed() {
+                if crate::look::tick(ui, &mut chosen, scene.label()).changed() {
                     if chosen {
                         self.favourites.push(scene);
                     } else {
@@ -229,7 +232,7 @@ impl NavigationBar {
                 }
             }
             if let Some(error) = &self.error {
-                ui.colored_label(theme::error(), error);
+                crate::look::error(ui, error);
             }
             done = ui.button("Done").clicked();
         });
@@ -238,12 +241,13 @@ impl NavigationBar {
 }
 
 fn labeled_button(ui: &mut egui::Ui, caption: &str, accessible: &str, icon: Icon) -> egui::Response {
-    let galley = ui.painter().layout_no_wrap(caption.to_owned(), theme::font_medium(11.5), theme::ink());
+    let galley =
+        ui.painter().layout_no_wrap(caption.to_owned(), theme::font_medium(crate::theme::text::LABEL), theme::ink());
     let width = galley.size().x + 32.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, accessible));
     if resp.hovered() || resp.has_focus() {
-        ui.painter().rect_filled(rect, CornerRadius::same(6), theme::hover());
+        ui.painter().rect_filled(rect, CornerRadius::same(crate::theme::RADIUS), theme::hover());
     }
     icons::paint(
         ui.painter(),
@@ -270,9 +274,9 @@ fn display_style_menu(ui: &mut egui::Ui, current: DisplayMode, events: &mut View
         let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 28.0), Sense::click());
         resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, mode.label()));
         if selected {
-            ui.painter().rect_filled(rect, CornerRadius::same(6), theme::accent_soft());
+            ui.painter().rect_filled(rect, CornerRadius::same(crate::theme::RADIUS), theme::accent_soft());
         } else if resp.hovered() {
-            ui.painter().rect_filled(rect, CornerRadius::same(6), theme::hover());
+            ui.painter().rect_filled(rect, CornerRadius::same(crate::theme::RADIUS), theme::hover());
         }
         let ink = if selected { theme::accent() } else { theme::ink() };
         icons::paint(
@@ -285,7 +289,11 @@ fn display_style_menu(ui: &mut egui::Ui, current: DisplayMode, events: &mut View
             pos2(rect.left() + 30.0, rect.center().y),
             Align2::LEFT_CENTER,
             mode.label(),
-            if selected { theme::font_semibold(12.0) } else { theme::font(12.0) },
+            if selected {
+                theme::font_semibold(crate::theme::text::LABEL)
+            } else {
+                theme::font(crate::theme::text::LABEL)
+            },
             ink,
         );
         if selected {
@@ -293,7 +301,7 @@ fn display_style_menu(ui: &mut egui::Ui, current: DisplayMode, events: &mut View
                 pos2(rect.right() - 10.0, rect.center().y),
                 Align2::RIGHT_CENTER,
                 "✓",
-                theme::font_semibold(12.0),
+                theme::font_semibold(crate::theme::text::LABEL),
                 theme::accent(),
             );
         }
@@ -311,12 +319,17 @@ fn button(ui: &mut egui::Ui, label: &str, icon: Icon, active: bool, drag: bool) 
     if active || response.hovered() || response.has_focus() {
         ui.painter().rect_filled(
             rect,
-            CornerRadius::same(6),
+            CornerRadius::same(crate::theme::RADIUS),
             if active { theme::accent_soft() } else { theme::hover() },
         );
     }
     if response.has_focus() {
-        ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.5, theme::accent()), StrokeKind::Inside);
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(crate::theme::RADIUS),
+            Stroke::new(1.5, theme::accent()),
+            StrokeKind::Inside,
+        );
     }
     icons::paint(ui.painter(), icon, rect.shrink(6.0), if active { theme::accent() } else { theme::ink() });
     response.on_hover_text(if drag { format!("{label}: drag to move the view") } else { label.to_owned() })
@@ -327,12 +340,12 @@ fn thumbnail(ui: &mut egui::Ui, scene: Scene, selected: bool) -> egui::Response 
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, scene.label()));
     let image = Rect::from_min_size(rect.min, vec2(96.0, 52.0));
     let texture = preview_texture(ui.ctx(), scene);
-    egui::Image::new((texture.id(), image.size())).corner_radius(6).paint_at(ui, image);
+    egui::Image::new((texture.id(), image.size())).corner_radius(crate::theme::RADIUS).paint_at(ui, image);
     let ink = if scene.is_dark() { Color32::WHITE } else { Color32::from_rgb(40, 45, 55) };
     icons::paint(ui.painter(), Icon::Home, Rect::from_center_size(image.center(), vec2(24.0, 24.0)), ink);
     ui.painter().rect_stroke(
         image,
-        CornerRadius::same(6),
+        CornerRadius::same(crate::theme::RADIUS),
         Stroke::new(
             if selected { 2.0 } else { 1.0 },
             if selected || response.has_focus() { theme::accent() } else { theme::line_strong() },
@@ -343,7 +356,7 @@ fn thumbnail(ui: &mut egui::Ui, scene: Scene, selected: bool) -> egui::Response 
         pos2(rect.center().x, image.bottom() + 5.0),
         Align2::CENTER_TOP,
         scene.label(),
-        theme::font(10.5),
+        theme::font(crate::theme::text::SMALL),
         theme::muted(),
     );
     response.on_hover_text(scene.label())

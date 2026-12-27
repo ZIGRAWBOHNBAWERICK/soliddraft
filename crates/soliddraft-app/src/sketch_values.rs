@@ -299,7 +299,9 @@ pub fn popup(ui: &mut egui::Ui, state: &mut AppState) {
             });
             let name_label = ui.label("Shared value name");
             let response = ui
-                .add(egui::TextEdit::singleline(&mut form.name).desired_width(ui.available_width()))
+                .add(crate::look::outlined(
+                    egui::TextEdit::singleline(&mut form.name).desired_width(ui.available_width()),
+                ))
                 .labelled_by(name_label.id);
             if form.focus {
                 response.request_focus();
@@ -378,7 +380,12 @@ pub fn popup(ui: &mut egui::Ui, state: &mut AppState) {
             let editable = global.is_none_or(|r| cell(r, table.active).is_some_and(literal));
             let value_label = ui.label(format!("Shared numeric value ({unit})"));
             let response = ui
-                .add_enabled(editable, egui::TextEdit::singleline(&mut form.value).desired_width(ui.available_width()))
+                .add_enabled(
+                    editable,
+                    crate::look::outlined(
+                        egui::TextEdit::singleline(&mut form.value).desired_width(ui.available_width()),
+                    ),
+                )
                 .labelled_by(value_label.id);
             if response.gained_focus() {
                 form.existing_open = false;
@@ -390,7 +397,7 @@ pub fn popup(ui: &mut egui::Ui, state: &mut AppState) {
             ui.label("Changing this value updates every linked member.");
             ui.label("Linking replaces expressions on the selected dimensions.");
             if let Some(error) = &form.error {
-                ui.colored_label(theme::error(), error);
+                crate::look::error(ui, error);
             }
             ui.horizontal(|ui| {
                 if ui.button("Link selected").clicked() {

@@ -150,7 +150,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             if total == 0 {
                 ui.add_space(12.0);
                 ui.vertical_centered(|ui| {
-                    ui.label(egui::RichText::new("No history steps yet").size(11.5).color(theme::muted()));
+                    ui.label(
+                        egui::RichText::new("No history steps yet").size(theme::text::LABEL).color(theme::muted()),
+                    );
                 });
                 return;
             }
@@ -195,14 +197,18 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     pos2(rect.left() + 30.0, rect.center().y),
                     Align2::LEFT_CENTER,
                     &feat.name,
-                    if active_step { theme::font_semibold(12.0) } else { theme::font(12.0) },
+                    if active_step {
+                        theme::font_semibold(theme::text::LABEL)
+                    } else {
+                        theme::font(theme::text::LABEL)
+                    },
                     ink,
                 );
                 ui.painter().text(
                     pos2(rect.right() - 10.0, rect.center().y),
                     Align2::RIGHT_CENTER,
                     summary,
-                    theme::font(11.0),
+                    theme::font(theme::text::SMALL),
                     muted,
                 );
                 let resp = resp.on_hover_text("Click to select · Double-click to roll back to this step");

@@ -912,7 +912,7 @@ fn headline(r: &MateRefusal) -> &'static str {
 
 /// A text field the browser checks can find by `name`.
 fn named_field(ui: &mut egui::Ui, value: &mut String, hint: &str, name: &str) {
-    let field = ui.add(egui::TextEdit::singleline(value).hint_text(hint));
+    let field = ui.add(crate::look::outlined(egui::TextEdit::singleline(value).hint_text(hint)));
     field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, name));
     #[cfg(target_arch = "wasm32")]
     crate::web::show_control(name, field.rect);
@@ -933,7 +933,7 @@ fn named_button(ui: &mut egui::Ui, text: &str, name: &str, clicked: impl FnOnce(
 }
 
 fn labelled(ui: &mut egui::Ui, value: &mut String, hint: &str, name: &'static str) {
-    ui.add(egui::TextEdit::singleline(value).hint_text(hint))
+    ui.add(crate::look::outlined(egui::TextEdit::singleline(value).hint_text(hint)))
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, name));
 }
 
@@ -1114,15 +1114,21 @@ pub fn show_suite(ui: &mut egui::Ui, state: &mut AppState) {
                 }
                 Key::Value => {
                     let draft = &mut state.assembly.mate;
-                    // The unit is typed with the value, "1.2 cm" or "40 mm"; a bare number
-                    // takes the one shown.
-                    let bare = draft.distance.trim().parse::<f64>().is_ok();
-                    let unit = match (bare, draft.family) {
-                        (false, _) => "",
-                        (true, Family::Angle) => "°",
-                        (true, _) => "mm",
+                    // A value may bring its own unit, "1.2 cm"; a bare number takes the one
+                    // the box shows.
+                    let bare = |text: &str| text.trim().parse::<f64>().is_ok();
+                    let turns = draft.family == Family::Angle;
+                    let held = draft.distance.strip_suffix(" mm").filter(|held| !turns && bare(held));
+                    let mut shown = held.unwrap_or(&draft.distance).to_owned();
+                    let unit = match turns {
+                        true => "°",
+                        false if held.is_some() || shown.trim().is_empty() => "mm",
+                        false => "",
                     };
-                    let response = crate::number_field::typed(ui, None, unit, &mut draft.distance, false);
+                    let response = crate::number_field::typed(ui, None, unit, &mut shown, false);
+                    if response.changed() {
+                        draft.distance = if !turns && bare(&shown) { format!("{shown} mm") } else { shown };
+                    }
                     #[cfg(target_arch = "wasm32")]
                     crate::web::show_control("Mate value", response.rect);
                     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Mate value"));
@@ -1209,7 +1215,7 @@ fn details(ui: &mut egui::Ui, state: &mut AppState) {
     }
 
     if d.family == Family::Hinge {
-        ui.checkbox(&mut d.hinge_limits, "Angular stops");
+        crate::look::tick(ui, &mut d.hinge_limits, "Angular stops");
         ui.horizontal(|ui| {
             ui.label("Planes");
             ui.selectable_value(&mut d.plane_alignment, Alignment::Opposed, "Planes opposed");
@@ -1217,7 +1223,7 @@ fn details(ui: &mut egui::Ui, state: &mut AppState) {
         });
     }
     if matches!(d.family, Family::Concentric | Family::ProfileCenter | Family::Slot) {
-        ui.checkbox(&mut d.lock_rotation, "Lock rotation");
+        crate::look::tick(ui, &mut d.lock_rotation, "Lock rotation");
     }
     labelled(ui, &mut d.name, "Name", "Mate name");
     if d.family == Family::Width {
@@ -1233,7 +1239,7 @@ fn details(ui: &mut egui::Ui, state: &mut AppState) {
             WidthMode::Percent => labelled(ui, &mut d.percent, "Percent of the play", "Mate percent"),
         }
         if matches!(d.width_mode, WidthMode::Dimension | WidthMode::Percent) {
-            ui.checkbox(&mut d.flipped, "From the second groove face");
+            crate::look::tick(ui, &mut d.flipped, "From the second groove face");
         }
     }
     if matches!(d.family, Family::Slot | Family::Path) {
@@ -1251,7 +1257,7 @@ fn details(ui: &mut egui::Ui, state: &mut AppState) {
         }
         if matches!(d.slot_mode, SlotMode::Distance | SlotMode::Percent) {
             let from = if d.family == Family::Path { "The other way round" } else { "From the second end" };
-            ui.checkbox(&mut d.flipped, from);
+            crate::look::tick(ui, &mut d.flipped, from);
         }
     }
 
@@ -1272,7 +1278,7 @@ fn details(ui: &mut egui::Ui, state: &mut AppState) {
             labelled(ui, &mut d.travel, "Millimetres per revolution", "Travel per turn");
         }
         if d.family != Family::Gear {
-            ui.checkbox(&mut d.reverse, "Reverse motion");
+            crate::look::tick(ui, &mut d.reverse, "Reverse motion");
         }
     }
     if matches!(d.family, Family::LinearCoupler | Family::Gear) {
@@ -1282,7 +1288,7 @@ fn details(ui: &mut egui::Ui, state: &mut AppState) {
             ui.label(":");
             labelled(ui, &mut d.ratio_b, if gear { "Second turns" } else { "Second slides" }, "Mate ratio second");
         });
-        ui.checkbox(&mut d.reverse, "Reverse");
+        crate::look::tick(ui, &mut d.reverse, "Reverse");
     }
     ui.horizontal(|ui| {
         if ui.button("Clear faces").clicked() {
@@ -1481,7 +1487,7 @@ fn details(ui: &mut egui::Ui, state: &mut AppState) {
             }
             Some("origin") => format!("{name}: on the origin"),
             _ => {
-                ui.colored_label(theme::error(), format!("{name}: this version cannot solve it"));
+                crate::look::error(ui, format!("{name}: this version cannot solve it"));
                 continue;
             }
         };
@@ -1504,7 +1510,7 @@ fn details(ui: &mut egui::Ui, state: &mut AppState) {
         },
     });
     for w in warnings {
-        ui.colored_label(theme::error(), w);
+        crate::look::error(ui, w);
     }
     for a in actions {
         apply(state, a);
@@ -1514,7 +1520,7 @@ fn details(ui: &mut egui::Ui, state: &mut AppState) {
 /// A mate's row, in the error colour when the Conflicts list names it.
 fn show_row(ui: &mut egui::Ui, named: &[String], name: &str, line: String) {
     if named.iter().any(|n| n == name) {
-        ui.colored_label(theme::error(), line);
+        crate::look::error(ui, line);
     } else {
         ui.label(line);
     }
@@ -1525,7 +1531,7 @@ fn show_row(ui: &mut egui::Ui, named: &[String], name: &str, line: String) {
 fn conflicts(ui: &mut egui::Ui, c: &MateRefusal, mates: &serde_json::Value, actions: &mut Vec<MateAction>) {
     ui.add_space(6.0);
     theme::section_label(ui, "Conflicts");
-    ui.colored_label(theme::error(), headline(c));
+    crate::look::error(ui, headline(c));
     for name in &c.mates {
         let row = mates.as_array().into_iter().flatten().find(|m| m["name"].as_str() == Some(name.as_str()));
         // The mate the refused command would have added is not in the list.

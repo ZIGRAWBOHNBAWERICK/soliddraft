@@ -165,10 +165,10 @@ pub(crate) fn panel(ui: &mut egui::Ui, state: &mut AppState) {
             }
             if found.same > found.alone {
                 let words = format!("Every part of the same shape ({})", found.same);
-                ui.checkbox(&mut solids.same_shape, words);
+                crate::look::tick(ui, &mut solids.same_shape, words);
             }
             let mut given = solids.within.is_some();
-            if ui.checkbox(&mut given, "Set how far faces may lie from the mesh").changed() {
+            if crate::look::tick(ui, &mut given, "Set how far faces may lie from the mesh").changed() {
                 solids.within = given.then_some(found.within.unwrap_or(0.05));
             }
             match (&mut solids.within, found.within) {
@@ -188,7 +188,7 @@ pub(crate) fn panel(ui: &mut egui::Ui, state: &mut AppState) {
             }
             ui.label(
                 egui::RichText::new("Each part takes the mesh's place in a new part file. The mesh file stays.")
-                    .size(11.0)
+                    .size(theme::text::SMALL)
                     .color(theme::muted()),
             );
             let button = ui.add_enabled(!running, egui::Button::new("Convert"));

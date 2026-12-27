@@ -374,7 +374,13 @@ impl AssemblySession {
                 let along = (*tip - *first).normalized();
                 crate::sketcher::arrow(&painter, *tip + along * 4.0, along, color);
                 let at = *tip + along * 14.0;
-                painter.text(at, Align2::CENTER_CENTER, &arm.axis.label()[..1], theme::font_semibold(11.0), color);
+                painter.text(
+                    at,
+                    Align2::CENTER_CENTER,
+                    &arm.axis.label()[..1],
+                    theme::font_semibold(theme::text::SMALL),
+                    color,
+                );
             }
         }
         painter.circle(drawn.middle, 4.5, theme::hud_bg(), Stroke::new(2.0, theme::highlight()));

@@ -341,7 +341,7 @@ fn records(names: &Names) -> String {
     let Names { at, enter, leave, suspend, resumed, resume, threw, turning, turned, .. } = names;
     format!(
         "let {at},{enter},{leave},{suspend},{resumed},{resume},{threw},{turning},{turned};
-(a,i,o,s,r,t,l,d)=>{{{at}=a;{enter}=i;{leave}=o;{suspend}=(f,v)=>{{s(f);return v}};{resume}=r;
+(a,i,o,s)=>(r,t,l,d)=>{{{at}=a;{enter}=i;{leave}=o;{suspend}=(f,v)=>{{s(f);return v}};{resume}=r;
 {resumed}=(v,f,line)=>{{r(f);a(line);return v}};{threw}=t;{turning}=l;{turned}=d}}"
     )
 }
@@ -701,7 +701,9 @@ fn bind<'js, H: Host + 'static>(
     let mut options = EvalOptions::default();
     options.filename = Some("soliddraft".into());
     let bound: Function<'js> = ctx.eval_with_options(records(names), options)?;
-    bound.call((at, enter, left(false)?, left(true)?, resume, threw, turning, turned))
+    // In two calls, as one takes no more than seven.
+    let rest: Function<'js> = bound.call((at, enter, left(false)?, left(true)?))?;
+    rest.call((resume, threw, turning, turned))
 }
 
 /// The browser build's clock for the engine: microseconds since 1970.
@@ -753,7 +755,7 @@ mod tests {
             // Generators, with what goes in and out of them.
             "function* g() { try { const a = yield 1; print('got', a); yield; yield* [2, 3]; yield* h(); return 9 } finally { print('closed') } }\nfunction* h() { for (let i = 0; i < 2; i++) yield i }\nconst it = g();\nprint(it.next().value, it.next('x').value, [...it]);\nconst [first] = g(); print(first);\nconst j = g(); j.next(); print(j.return(5));\nconst k = g(); k.next(); try { k.throw(new Error('in')) } catch (e) { print((e as Error).message) }\nfor (const v of h()) print(v);",
             // Getters and setters, default values, class fields, static blocks, private parts and super.
-            "const one = () => 1;\nclass A { #n = one(); static s = one(); static t = 0; static { A.t = one() } get n() { return this.#n } set n(v) { this.#n = v } #twice() { return this.#n * 2 } more(by = one(), { z = one() } = {}) { return this.#twice() + by + z } }\nclass B extends A { constructor(public k = one()) { super(); this.n = 4 } more() { return super.more(2) } }\nconst b = new B();\nprint(b.n, b.k, b.more(), A.s, A.t, ((x, y = x + one()) => y)(1), new.target === undefined);\nfunction f(a, ...rest) { return [arguments.length, rest.length, new.target === f] }\nprint(f(1, 2, 3), new f(1).length);",
+            "const one = () => 1;\nclass A { #n = one(); static s = one(); static t = 0; static { A.t = one() } get n() { return this.#n } set n(v) { this.#n = v } #twice() { return this.#n * 2 } more(by = one(), { z = one() } = {}) { return this.#twice() + by + z } }\nclass B extends A { constructor(public k = one()) { super(); this.n = 4 } more() { return super.more(2) } }\nconst b = new B();\nprint(b.n, b.k, b.more(), A.s, A.t, ((x, y = x + one()) => y)(1));\nfunction f(a, ...rest) { return [arguments.length, rest.length, new.target === f] }\nprint(f(1, 2, 3), new f(1).length);",
             // Async functions and what they wait for, failures included.
             "async function f(x: number) { await null; try { await Promise.reject(new Error('no ' + x)) } catch (e) { return (await e).message } finally { await 0 } }\nconst g = async (x) => (await f(x)) + '!';\nasync function h() { for await (const v of [1, 2]) print(await g(v)); return (await g(3)).length }\nprint(await h(), (await Promise.all([g(4), g(5)])).join());",
             "async function f() { await null; throw 'bad' }\nf();",

@@ -6412,6 +6412,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "soliddraft-form"
+version = "0.11.2"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "soliddraft-kernel-api"
 version = "0.11.2"
 dependencies = [

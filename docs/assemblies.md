@@ -1510,7 +1510,8 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
   active one marked, Activate and Delete for the others, a name field and Add, then the
   exploded view's steps with their distances, Explode or Collapse, Auto explode, and the
   six directions to move the chosen components along. **Explode** on the ribbon shows the
-  exploded view or the assembled positions.
+  exploded view or the assembled positions. Before there is an exploded view it opens the
+  panel that makes one.
 - **Mass props** (Inspect tab) and **Bill of materials** open their
   [reports](#mass-properties) in the property area; the bill has **Export CSV**.
 - **Right-click** a part in the view or its row in the tree for one menu: Start sketch on
@@ -1520,8 +1521,10 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
   handle on the part (below). Isolate
   hides everything else and is one undo step; **Show all parts**, on the menu of empty
   space, brings back all that is hidden. The menu acts on every chosen part when the click
-  is on one of them. A right-click in the view takes the part itself, also inside a
-  sub-assembly, and offers to select the sub-assembly.
+  is on one of them, and leaves out what takes only one. A right-click in the view takes the
+  part itself, also inside a sub-assembly, and offers to select the sub-assembly. On a
+  sub-assembly that is selected it keeps it: Hide, Move, Fix, Replace and Delete are for all
+  of it, and Start sketch, Edit and Open for the part under the pointer, named in the row.
 - **Drag a part** in the view to move it. The point taken hold of follows the pointer in the
   plane facing the viewer, as near as the part's mates allow, so a crank turns and takes its
   slider along ([how](mates.md#pull-a-part)). Alt and drag (Option on a Mac) turns the part about
@@ -1542,7 +1545,7 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
   assembly's own components as one undo step.
 - **Make drawing** makes a drawing of the saved assembly with the chosen
   [bill of materials](#bill-of-materials) and balloons and opens it; Rebuild in the drawing, and its BOM and Balloon tiles, bring it to the assembly.
-- **Pack and Go** asks for an empty folder and packs the saved assembly, its parts and the
+- **Pack and Go** (File menu) asks for an empty folder and packs the saved assembly, its parts and the
   drawings beside it there; **Pack and Go to zip** (File menu) asks for a zip file
   instead.
 - **Robot export** opens a window with the [checks](#robotics-export), each part's collision

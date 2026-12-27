@@ -15,6 +15,7 @@ use soliddraft_model::ValueTable;
 
 use crate::document::{AssemblyDocument, EditError, Edited, key_of};
 use crate::mates::bodies::{End, Gathered, Problem, Rule, Scope, Ties, same};
+use crate::mates::fit::{self, Form};
 use crate::mates::motion::{self, DistanceEntity, Groups, Heading, Mated, Relation, Went};
 use crate::mates::pull::{Freedom, Pull};
 use crate::mates::reference::{Shape, ShapeKind};
@@ -672,9 +673,15 @@ impl AssemblyDocument {
         self.finish_loading();
         let mut candidate = self.assembly.clone();
         let out = edit(self, &mut candidate)?;
+        for mate in &mut candidate.mates {
+            if let MateEntry::Known(mate) = mate {
+                mate.store_what_it_reads();
+            }
+        }
         self.check_apart(&candidate)?;
         let accepted = self.assembly.clone();
-        let solved = self.solve_change(&accepted, &candidate)?;
+        self.restart_reach();
+        let solved = self.solve_change(&accepted, &candidate).map_err(|r| self.both_fixed(&candidate).unwrap_or(r))?;
         if strict && solved.status.remaining_dof > 0 {
             let free: Vec<String> = solved.status.free.iter().map(solver::describe).collect();
             return Err(MateRefusal {
@@ -696,16 +703,39 @@ impl AssemblyDocument {
         let kept = crate::mates::bodies::locals(&Scope::new(&candidate, &self.table, &self.store), &solved.placements);
         crate::mates::bodies::keep(&mut candidate, kept);
         candidate.heading = solved.heading;
+        let (mut candidate, reach) = self.within_reach(candidate);
         self.refresh_mechanical(&mut candidate, None)?;
         let mut status = solved.status;
         if !status.bounded.is_empty() {
             let problem = self.gather(&Scope::new(&candidate, &self.table, &self.store))?;
             status = self.verify_problem(problem)?;
         }
-        if candidate != self.assembly && !self.publish(label, candidate)? {
+        if self.previewing {
+            self.show_preview(label, candidate, status);
+        } else if candidate != self.assembly && !self.publish(label, candidate)? {
             self.solver_status = Some(status);
         }
+        self.add_reach(reach);
         Ok(out)
+    }
+
+    /// The refusal of a mate `truth` adds or changes between parts that are all fixed: neither
+    /// can move, whatever else is chosen.
+    fn both_fixed(&self, truth: &Assembly) -> Option<MateRefusal> {
+        let scope = Scope::new(truth, &self.table, &self.store);
+        let mut new = truth.known_mates().filter(|m| !self.assembly.known_mates().any(|old| old == *m));
+        new.find_map(|mate| {
+            let movers: BTreeSet<OccurrencePath> = mate.ends().iter().map(|e| scope.mover(e.path)).collect();
+            if movers.len() < 2 || !movers.iter().all(|m| scope.fixed(m)) {
+                return None;
+            }
+            let names: Vec<String> = movers.iter().map(|m| scope.name_of(m)).collect();
+            let message = match &names[..] {
+                [a, b] => format!("{a} and {b} are both fixed, so neither can move; float one of them first"),
+                all => format!("{} are all fixed, so none can move; float one of them first", all.join(", ")),
+            };
+            Some(named(MateRefusal::new(RefusalCode::BothFixed, message), mate.name()))
+        })
     }
 
     /// Refuses a mate `truth` adds between parts of one rigid sub-assembly: nothing in it
@@ -820,6 +850,7 @@ impl AssemblyDocument {
             let support = self.stored_end(&source, &end.entity, end.support.as_ref())?;
             if let MateEntry::Known(m) = &mut self.assembly.mates[i] {
                 m.faces_mut()[j].support = support;
+                m.store_what_it_reads();
             }
         }
         Ok(())
@@ -1100,7 +1131,11 @@ impl AssemblyDocument {
         Ok(PartEndpoint { path: path.clone(), document, configuration: source.configuration })
     }
 
-    fn endpoint(&mut self, truth: &Assembly, selector: &EndpointSelector) -> Result<FaceEndpoint, MateRefusal> {
+    pub(super) fn endpoint(
+        &mut self,
+        truth: &Assembly,
+        selector: &EndpointSelector,
+    ) -> Result<FaceEndpoint, MateRefusal> {
         self.endpoint_as(truth, selector, None, "")
     }
 
@@ -1490,7 +1525,9 @@ impl AssemblyDocument {
             };
             let axes = axis(&a) && axis(&b);
             if lock_rotation && !axes {
-                return Err(MateRefusal::invalid("Lock rotation holds the turn between two axes"));
+                return Err(MateRefusal::invalid(
+                    "Lock rotation takes two round faces or straight edges, not a ball or a corner",
+                ));
             }
             let id = MateId(truth.take_id());
             let alignment = axes.then_some(alignment);
@@ -1513,7 +1550,8 @@ impl AssemblyDocument {
         })
     }
 
-    /// Lays a cylinder or sphere `b` against the plane `a`, one radius from it. One undo step.
+    /// Lays a cylinder or sphere against a plane, one radius from it, or against another one.
+    /// The flat one may be either end. One undo step.
     pub fn mate_tangent(
         &mut self,
         name: &str,
@@ -1523,6 +1561,13 @@ impl AssemblyDocument {
         strict: bool,
     ) -> Result<MateId, MateRefusal> {
         self.mate_between("Tangent mate", name, [a, b], strict, |id, name, [a, b]| {
+            // The plane is stored first.
+            let flat = |e: &FaceEndpoint| match &e.support {
+                None => true,
+                Some(StoredSupport::Enclosed { support }) => matches!(**support, EnclosedSupport::Plane { .. }),
+                Some(_) => false,
+            };
+            let (a, b) = if flat(&b) { (b, a) } else { (a, b) };
             Ok(Mate::Tangent { id, name, a, b, alignment })
         })
     }
@@ -1871,7 +1916,8 @@ impl AssemblyDocument {
         let (min, max) = (literal(min)?, literal(max)?);
         check_limits(&min, &max)?;
         self.mate_between("Limit Distance mate", name, [a, b], strict, |id, name, [a, b]| {
-            Ok(Mate::LimitDistance { id, name, a, b, alignment, min, max })
+            let (a, b, picked) = fit::stored_as_picked(a, b, false);
+            Ok(Mate::LimitDistance { id, name, a, b, alignment, min, max, picked })
         })
     }
 
@@ -2197,9 +2243,10 @@ impl AssemblyDocument {
         let label = if distance.is_some() { "Distance mate" } else { "Coincident mate" };
         let distance = distance.map(literal).transpose()?;
         self.mate_between(label, name, [a, b], strict, |id, name, [a, b]| {
+            let (a, b, picked) = fit::stored_as_picked(a, b, distance.is_none());
             Ok(match distance {
-                Some(distance) => Mate::Distance { id, name, a, b, alignment, distance },
-                None => Mate::Coincident { id, name, a, b, alignment },
+                Some(distance) => Mate::Distance { id, name, a, b, alignment, distance, picked },
+                None => Mate::Coincident { id, name, a, b, alignment, picked },
             })
         })
     }
@@ -2662,7 +2709,7 @@ fn read_shape(body: Body, shape: Shape) -> Read {
             pieces: o.pieces.into_iter().map(|p| (p.from, p.arc, p.spline)).collect(),
         }),
     };
-    Read { body, local, radius: None }
+    Read { body, local, radius: None, slope: None }
 }
 
 /// The way an end slides and how far it lies that way from its part's origin: a plane's
@@ -2701,6 +2748,15 @@ pub(crate) struct Read {
     pub body: Body,
     pub local: Local,
     pub radius: Option<Radius>,
+    /// A cone's radius gained per unit along its axis, and whether its outward side looks away
+    /// from the axis.
+    pub slope: Option<(BigRational, bool)>,
+}
+
+/// The plane `axis` crosses at its point, facing along it.
+pub(super) fn plane_across(axis: &LocalAxis) -> LocalPlane {
+    let along = axis.direction.iter().zip(&axis.through).map(|(d, p)| BigRational::from_integer((*d).into()) * p);
+    LocalPlane { normal: axis.direction, offset: along.sum() }
 }
 
 /// The exact square root of a rational, when it has one.
@@ -2729,19 +2785,24 @@ fn read_of(mate: &str, body: Body, proof: &SupportProof) -> Result<Read, MateRef
         Ok([c(0)?, c(1)?, c(2)?])
     };
     Ok(match &proof.support {
-        ExactSupport::Enclosed(support) => Read { body, local: Local::Native(support.clone()), radius: None },
+        ExactSupport::Enclosed(support) => {
+            Read { body, local: Local::Native(support.clone()), radius: None, slope: None }
+        }
         ExactSupport::Plane(plane) => {
             let offset = solver::rational(&plane.offset).ok_or_else(|| {
                 MateRefusal::new(RefusalCode::UnsupportedPlane, format!("{mate}: the plane has no exact offset"))
             })?;
-            Read { body, local: Local::Plane(LocalPlane { normal: plane.normal(), offset }), radius: None }
+            Read { body, local: Local::Plane(LocalPlane { normal: plane.normal(), offset }), radius: None, slope: None }
         }
         ExactSupport::Axis(a) => Read {
             body,
             local: Local::Axis(LocalAxis { direction: a.direction(), through: point(&a.through)? }),
             radius: radius_of(&a.radius),
+            slope: a.slope.as_ref().and_then(|s| Some((solver::rational(&s.gain)?, s.outward))),
         },
-        ExactSupport::Point(p) => Read { body, local: Local::Point(point(&p.at)?), radius: radius_of(&p.radius) },
+        ExactSupport::Point(p) => {
+            Read { body, local: Local::Point(point(&p.at)?), radius: radius_of(&p.radius), slope: None }
+        }
     })
 }
 
@@ -2751,12 +2812,12 @@ fn stored_read(end: &End) -> Option<Read> {
     read_stored_support(&end.body, &end.entity, end.support.as_ref())
 }
 
-fn read_stored_support(body: &Body, entity: &Entity, support: Option<&StoredSupport>) -> Option<Read> {
+pub(super) fn read_stored_support(body: &Body, entity: &Entity, support: Option<&StoredSupport>) -> Option<Read> {
     let exact = |v: f64| solver::exact(v).unwrap_or_default();
     let radius = |r: &Option<f64>, outward: &Option<bool>| r.map(|r| Radius { value: Ok(exact(r)), outward: *outward });
     let (local, radius) = match support {
         Some(StoredSupport::Enclosed { support }) => (Local::Native(support.clone()), None),
-        Some(StoredSupport::Axis { direction, through, radius: r, outward }) => {
+        Some(StoredSupport::Axis { direction, through, radius: r, outward, .. }) => {
             (Local::Axis(LocalAxis { direction: *direction, through: through.map(exact) }), radius(r, outward))
         }
         Some(StoredSupport::Point { at, radius: r, outward }) => (Local::Point(at.map(exact)), radius(r, outward)),
@@ -2792,7 +2853,11 @@ fn read_stored_support(body: &Body, entity: &Entity, support: Option<&StoredSupp
             (Local::Plane(LocalPlane { normal, offset: BigRational::zero() }), None)
         }
     };
-    Some(Read { body: body.clone(), local, radius })
+    let slope = match support {
+        Some(StoredSupport::Axis { slope: Some(s), outward: Some(o), .. }) => Some((exact(*s), *o)),
+        _ => None,
+    };
+    Some(Read { body: body.clone(), local, radius, slope })
 }
 
 /// The signed degrees a hinge has turned at the supplied poses, measured from the
@@ -2827,6 +2892,21 @@ fn constraint(mate: String, reads: Vec<Read>, rule: &Rule) -> Result<Vec<Constra
         ..MateRefusal::new(code, format!("{mate}: {message}"))
     };
     let unsupported = |message: &str| named(RefusalCode::UnsupportedReference, message);
+    let unfit = || fit::refusal(&mate, rule);
+    let forms: Vec<Form> = reads.iter().map(Form::of).collect();
+    if !fit::takes(rule, &forms) {
+        return Err(unfit());
+    }
+    let plain;
+    let (rule, reads) = match rule {
+        Rule::Picked(inner) => {
+            let (rule, reads) = fit::as_picked(&mate, inner, reads)?;
+            plain = rule;
+            (&plain, reads)
+        }
+        _ => (rule, reads),
+    };
+    let unfit = || fit::refusal(&mate, rule);
     let exact =
         |d: f64| solver::exact(d).ok_or_else(|| MateRefusal::invalid(format!("{mate}: the distance is not finite")));
     let nonparallel_width = matches!(rule, Rule::Width { .. })
@@ -2838,6 +2918,7 @@ fn constraint(mate: String, reads: Vec<Read>, rule: &Rule) -> Result<Vec<Constra
         rule,
         Rule::Mechanical { .. } | Rule::Hinge { limits: Some(_), .. } | Rule::Path { .. } | Rule::Cam { .. }
     ) || nonparallel_width
+        || (matches!(rule, Rule::Tangent { .. }) && reads.iter().any(|r| r.slope.is_some()))
         || reads.iter().any(|r| matches!(r.local, Local::Native(_) | Local::ArcSlot(_)))
     {
         return motion::native_constraint(mate, reads, rule);
@@ -2847,8 +2928,8 @@ fn constraint(mate: String, reads: Vec<Read>, rule: &Rule) -> Result<Vec<Constra
     let second = reads.next().expect("two ends");
     let (a, b) = (first.body, second.body);
     let out = match rule {
-        Rule::Mechanical { .. } | Rule::Path { .. } | Rule::Cam { .. } => {
-            unreachable!("mechanical, path and cam relations use bounded residuals")
+        Rule::Picked(_) | Rule::Mechanical { .. } | Rule::Path { .. } | Rule::Cam { .. } => {
+            unreachable!("picked rules are made plain, and mechanical, path and cam ones use bounded residuals")
         }
         Rule::Angle { min, max, limit } => {
             check_angle_limits([*min, *max])?;
@@ -2856,9 +2937,7 @@ fn constraint(mate: String, reads: Vec<Read>, rule: &Rule) -> Result<Vec<Constra
             let dir = |l: Local| match l {
                 Local::Plane(p) => Ok(p.normal),
                 Local::Axis(x) => Ok(x.direction),
-                _ => Err(unsupported(
-                    "an Angle reads plane normals or axis directions, including its explicit reference",
-                )),
+                _ => Err(unfit()),
             };
             let directions = [dir(first.local)?, dir(second.local)?, dir(third.local)?];
             vec![Constraint::Motion {
@@ -2928,24 +3007,15 @@ fn constraint(mate: String, reads: Vec<Read>, rule: &Rule) -> Result<Vec<Constra
                     if *d < 0.0 {
                         return Err(named(
                             RefusalCode::InvalidValue,
-                            "a point-point or axis-axis distance is nonnegative",
+                            "a distance between two points or two centre lines cannot be less than zero",
                         ));
                     }
                     let end = |l| match l {
                         Local::Point(p) => Ok(DistanceEntity::Point(p)),
                         Local::Axis(x) => Ok(DistanceEntity::Axis(x)),
-                        _ => Err(unsupported(
-                            "Distance takes two planes, a plane and a point or axis, two points, or two axes",
-                        )),
+                        _ => Err(unfit()),
                     };
                     let ends = [end(x)?, end(y)?];
-                    if !matches!(
-                        &ends,
-                        [DistanceEntity::Point(_), DistanceEntity::Point(_)]
-                            | [DistanceEntity::Axis(_), DistanceEntity::Axis(_)]
-                    ) {
-                        return Err(unsupported("Distance takes two points or two axes"));
-                    }
                     let distance = exact(*d)?;
                     vec![Constraint::Motion {
                         mate,
@@ -2958,7 +3028,7 @@ fn constraint(mate: String, reads: Vec<Read>, rule: &Rule) -> Result<Vec<Constra
                         }),
                     }]
                 }
-                (_, _, None) => return Err(unsupported("Parallel takes two planes or two axes")),
+                (_, _, None) => return Err(unfit()),
             }
         }
         Rule::Perpendicular => match (first.local, second.local) {
@@ -2968,12 +3038,12 @@ fn constraint(mate: String, reads: Vec<Read>, rule: &Rule) -> Result<Vec<Constra
             (Local::Axis(axis_a), Local::Axis(axis_b)) => {
                 vec![Constraint::Axes { mate, a, b, axis_a, axis_b, sign: 0, coaxial: false }]
             }
-            _ => return Err(unsupported("Perpendicular takes two planes or two axes")),
+            _ => return Err(unfit()),
         },
         Rule::Width { sign, mode } => {
             let plane = |l: Local| match l {
                 Local::Plane(p) => Ok(p),
-                _ => Err(named(RefusalCode::UnsupportedPlane, "a Width reads four planar faces")),
+                _ => Err(unfit()),
             };
             let (plane_a, groove) = (plane(first.local)?, plane(second.local)?);
             let (t, u) = (reads.next().expect("four planes"), reads.next().expect("four planes"));
@@ -3003,15 +3073,13 @@ fn constraint(mate: String, reads: Vec<Read>, rule: &Rule) -> Result<Vec<Constra
                 (Local::Point(point_a), Local::Point(point_b)) => {
                     vec![Constraint::Points { mate: m, a: a.clone(), point_a, b: b.clone(), point_b }]
                 }
-                _ => {
-                    return Err(unsupported(
-                        "Concentric takes cylinders, cones, spheres, circles, lines and points, not planes",
-                    ));
-                }
+                _ => return Err(unfit()),
             };
             if let Some(turn) = lock {
                 if !matches!(out[0], Constraint::Axes { .. }) {
-                    return Err(MateRefusal::invalid(format!("{mate}: Lock rotation holds the turn between two axes")));
+                    return Err(MateRefusal::invalid(format!(
+                        "{mate}: Lock rotation takes two round faces or straight edges, not a ball or a corner"
+                    )));
                 }
                 out.push(Constraint::Turn { mate, a, b, relative: turn.rotation()? });
             }
@@ -3022,7 +3090,7 @@ fn constraint(mate: String, reads: Vec<Read>, rule: &Rule) -> Result<Vec<Constra
                 let radius = |r: Option<Radius>| -> Result<(BigRational, bool), MateRefusal> {
                     let Some(Radius { value: Ok(r), outward: Some(outward) }) = r else {
                         return Err(unsupported(
-                            "curved Tangent requires two cylindrical or spherical faces with rational radii",
+                            "the size of these round faces is not known well enough to touch them",
                         ));
                     };
                     Ok((r, outward))
@@ -3031,13 +3099,15 @@ fn constraint(mate: String, reads: Vec<Read>, rule: &Rule) -> Result<Vec<Constra
                 let (rb, ob) = radius(second.radius)?;
                 let external = (oa == ob) == (*sign < 0);
                 if !external && ra == rb {
-                    return Err(unsupported("equal-radius internal Tangent is degenerate; use Concentric"));
+                    return Err(unsupported(
+                        "both faces are the same size, so one fits the other all round; use Concentric",
+                    ));
                 }
                 let distance = if external { ra + rb } else { (ra - rb).abs() };
                 let end = |l| match l {
                     Local::Axis(x) => Ok(DistanceEntity::Axis(x)),
                     Local::Point(p) => Ok(DistanceEntity::Point(p)),
-                    _ => Err(unsupported("curved Tangent requires two cylinders or spheres")),
+                    _ => Err(unfit()),
                 };
                 let ends = [end(first.local)?, end(second.local)?];
                 return Ok(vec![Constraint::Motion {
@@ -3046,11 +3116,10 @@ fn constraint(mate: String, reads: Vec<Read>, rule: &Rule) -> Result<Vec<Constra
                 }]);
             };
             let Some(Radius { value, outward: Some(outward) }) = second.radius else {
-                return Err(unsupported("a Tangent's second end is a cylinder or a sphere"));
+                return Err(unfit());
             };
-            let r = value.map_err(|squared| {
-                unsupported(&format!("its radius is not rational: the radius squared is {}", solver::text(&squared)))
-            })?;
+            let r =
+                value.map_err(|_| unsupported("the size of this round face is not known well enough to touch it"))?;
             // The axis or centre sits one radius in front of the plane, or behind it: in
             // front when a shaft's outward side meets the plane's opposed, or a bore's
             // aligned.
@@ -3069,18 +3138,16 @@ fn constraint(mate: String, reads: Vec<Read>, rule: &Rule) -> Result<Vec<Constra
                 | Local::Profile(_)
                 | Local::Slot(_)
                 | Local::ArcSlot(_)
-                | Local::Outline(_) => {
-                    return Err(unsupported("a Tangent's second end is a cylinder or a sphere"));
-                }
+                | Local::Outline(_) => return Err(unfit()),
             }
         }
         Rule::Hinge { sign, plane_sign, .. } => {
             let (Local::Axis(axis_a), Local::Axis(axis_b)) = (first.local, second.local) else {
-                return Err(unsupported("a Hinge's first two ends are axes"));
+                return Err(unfit());
             };
             let (p, q) = (reads.next().expect("four ends"), reads.next().expect("four ends"));
             let (Local::Plane(plane_a), Local::Plane(plane_b)) = (p.local, q.local) else {
-                return Err(unsupported("a Hinge's last two ends are planes"));
+                return Err(unfit());
             };
             vec![
                 Constraint::Axes { mate: mate.clone(), a, b, axis_a, axis_b, sign: *sign, coaxial: true },
@@ -3098,9 +3165,7 @@ fn constraint(mate: String, reads: Vec<Read>, rule: &Rule) -> Result<Vec<Constra
         Rule::Symmetric { sign } => {
             let third = reads.next().expect("three ends");
             let Local::Plane(plane) = third.local else {
-                return Err(unsupported(
-                    "a Symmetric's third end is the symmetry plane: a planar face or a reference plane",
-                ));
+                return Err(unfit());
             };
             if let (Some(ra), Some(rb)) = (&first.radius, &second.radius)
                 && ra.value != rb.value
@@ -3113,7 +3178,7 @@ fn constraint(mate: String, reads: Vec<Read>, rule: &Rule) -> Result<Vec<Constra
                 (Local::Plane(p), Local::Plane(q)) => (Mirrored::Planes(p, q), directed()?),
                 (Local::Axis(p), Local::Axis(q)) => (Mirrored::Axes(p, q), directed()?),
                 (Local::Point(p), Local::Point(q)) => (Mirrored::Points(p, q), 1),
-                _ => return Err(unsupported("Symmetric mirrors two planes, two axes or two points, of one kind")),
+                _ => return Err(unfit()),
             };
             vec![Constraint::Symmetric { mate, a, b, s: third.body, plane, ends, sign }]
         }
@@ -3154,16 +3219,12 @@ fn constraint(mate: String, reads: Vec<Read>, rule: &Rule) -> Result<Vec<Constra
                 (Local::Point(point), Local::Plane(plane)) => {
                     vec![Constraint::FromPlane { mate, a: b, plane, b: a, point, direction: None, gap, upto, says }]
                 }
-                _ => {
-                    return Err(unsupported(
-                        "a Limit Distance measures from a plane to a plane, an axis or a point; a length across two axes or points is not solved exactly in this version",
-                    ));
-                }
+                _ => return Err(unfit()),
             }
         }
         Rule::Profile { sign, distance, lock } => {
             let (Local::Profile(pa), Local::Profile(pb)) = (first.local, second.local) else {
-                return Err(unsupported("Profile Center reads two profiles: planar faces or circular edges"));
+                return Err(unfit());
             };
             let kind = |sides: Option<u32>| match sides {
                 None => "a circle".to_owned(),
@@ -3210,18 +3271,10 @@ fn constraint(mate: String, reads: Vec<Read>, rule: &Rule) -> Result<Vec<Constra
         }
         Rule::Slot { sign, mode, lock } => {
             let Local::Slot(slot) = first.local else {
-                return Err(unsupported("a Slot's first end is the slot"));
+                return Err(unfit());
             };
-            let axis = match second.local {
-                Local::Axis(axis) => axis,
-                Local::Slot(_) => {
-                    return Err(unsupported("a slot in a slot is not supported in this version; mate a pin's axis"));
-                }
-                _ => {
-                    return Err(unsupported(
-                        "a Slot's second end is the pin's axis: a cylinder, or a circular or straight edge",
-                    ));
-                }
+            let Local::Axis(axis) = second.local else {
+                return Err(unfit());
             };
             let mut out = vec![Constraint::Slot {
                 mate: mate.clone(),
@@ -3279,7 +3332,12 @@ mod tests {
     }
 
     fn plane(normal: [i8; 3], offset: i64) -> Read {
-        Read { body: body(2), local: Local::Plane(LocalPlane { normal, offset: q(offset, 1) }), radius: None }
+        Read {
+            body: body(2),
+            local: Local::Plane(LocalPlane { normal, offset: q(offset, 1) }),
+            radius: None,
+            slope: None,
+        }
     }
 
     fn shaft(squared: BigRational, outward: Option<bool>) -> Read {
@@ -3288,6 +3346,7 @@ mod tests {
             body: body(4),
             local: Local::Axis(LocalAxis { direction: [0, 0, 1], through: [q(0, 1), q(0, 1), q(0, 1)] }),
             radius: Some(Radius { value, outward }),
+            slope: None,
         }
     }
 
@@ -3323,7 +3382,7 @@ mod tests {
         let reads = vec![plane([0, 0, 1], 10), shaft(q(2, 1), Some(true))];
         let refused = constraint("T".into(), reads, &Rule::Tangent { sign: -1 }).unwrap_err();
         assert_eq!((refused.code, refused.mates.clone()), (RefusalCode::UnsupportedReference, vec!["T".to_owned()]));
-        assert!(refused.message.contains("radius squared is 2"), "{}", refused.message);
+        assert!(refused.message.contains("size of this round face"), "{}", refused.message);
         let reads = vec![plane([0, 0, 1], 10), shaft(q(16, 1), None)];
         let refused = constraint("T".into(), reads, &Rule::Tangent { sign: -1 }).unwrap_err();
         assert_eq!(refused.code, RefusalCode::UnsupportedReference);

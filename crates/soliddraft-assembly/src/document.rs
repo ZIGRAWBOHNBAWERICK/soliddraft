@@ -245,6 +245,29 @@ pub(crate) struct TruthImage {
     pub(crate) next_id: u32,
 }
 
+impl TruthImage {
+    /// Takes the records of `later`, an image from before an edit that followed, that it has not.
+    fn fill(&mut self, later: TruthImage) {
+        fn add<K: PartialEq, V>(own: &mut Vec<(K, V)>, later: Vec<(K, V)>) {
+            for (key, was) in later {
+                if !own.iter().any(|(k, _)| *k == key) {
+                    own.push((key, was));
+                }
+            }
+        }
+        if self.whole.is_some() {
+            return;
+        }
+        add(&mut self.components, later.components);
+        add(&mut self.overrides, later.overrides);
+        add(&mut self.sources, later.sources);
+        add(&mut self.patterns, later.patterns);
+        self.design = self.design.take().or(later.design);
+        self.cuts = self.cuts.take().or(later.cuts);
+        self.item_numbers = self.item_numbers.take().or(later.item_numbers);
+    }
+}
+
 /// What a placed file can show, and what it shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShownConfiguration {
@@ -362,6 +385,27 @@ pub struct AssemblyDocument {
     /// undone step's are shown: its poses were solved on them.
     pub(crate) solved_on: Option<Vec<(OccurrencePath, ContentHash)>>,
     pub(crate) drag: Option<crate::mates::drag::Drag>,
+    /// A mate shown and not accepted.
+    pub(crate) preview: Option<crate::mates::drag::Preview>,
+    /// The next mate command is shown and not accepted.
+    pub(crate) previewing: bool,
+    /// The mates are edited by someone at the window ([`AssemblyDocument::in_window`]).
+    pub(crate) in_window: bool,
+    /// What the last edit of the mates did with the parts it would have buried.
+    pub(crate) reach: crate::mates::Reach,
+    /// That is not told yet.
+    pub(crate) reach_news: bool,
+    /// What the parts are asked about their overlaps by.
+    pub(crate) reach_solids: crate::mates::Solids,
+    /// Whether that is found out beside the window's thread, for edits at the window.
+    pub(crate) reach_beside: bool,
+    /// Whether what mates bury now is only told of, not moved clear.
+    pub(crate) reach_still: bool,
+    /// Counts what there is to find out, and which of it is being found out.
+    pub(crate) reach_turn: u64,
+    pub(crate) reach_job: Option<(u64, crate::interference::motion::Job)>,
+    /// The document at this revision as a motion host takes it.
+    pub(crate) reach_rig: Option<(ContentHash, Arc<Vec<u8>>)>,
     /// True while the exploded view is shown.
     pub(crate) exploded: bool,
     /// True while a simulator's pose is shown ([`AssemblyDocument::show_pose`]).
@@ -550,6 +594,17 @@ impl AssemblyDocument {
             solved_on: None,
             shown_configurations: HashMap::new(),
             drag: None,
+            preview: None,
+            previewing: false,
+            in_window: false,
+            reach: Default::default(),
+            reach_news: false,
+            reach_solids: Default::default(),
+            reach_beside: false,
+            reach_still: false,
+            reach_turn: 0,
+            reach_job: None,
+            reach_rig: None,
             exploded: false,
             explode_moved: Vec::new(),
             posed: false,
@@ -1042,6 +1097,7 @@ impl AssemblyDocument {
     /// follow the cuts.
     pub(crate) fn record(&mut self, label: &str, mut edited: Edited) -> Result<bool, MateRefusal> {
         self.solver_status = None;
+        self.restart_reach();
         let settled = self.settle(&mut edited);
         let Edited { before, rows: rows_before, removed, files } = edited;
         let after = self.reimage(&before);
@@ -1054,6 +1110,29 @@ impl AssemblyDocument {
         self.undo.push(record);
         self.redo.clear();
         settled
+    }
+
+    /// Makes `truth`, with parts moved on after the last edit, part of that edit's undo step. True as
+    /// [`Self::publish`] says it.
+    pub(crate) fn publish_with_last(&mut self, truth: Assembly) -> Result<bool, MateRefusal> {
+        let solved = self.publish("Move clear", truth)?;
+        if self.undo.len() < 2 {
+            return Ok(solved);
+        }
+        let (Some(last), Some(mut step)) = (self.undo.pop(), self.undo.pop()) else { return Ok(solved) };
+        step.before.fill(last.before);
+        for row in last.rows_before {
+            if !step.rows_before.iter().any(|r| r.path == row.path) {
+                step.rows_before.push(row);
+            }
+        }
+        step.removed.extend(last.removed);
+        step.files.extend(last.files);
+        step.after = self.reimage(&step.before);
+        let rows = step.rows_before.iter().filter_map(|r| self.table.find(&r.path));
+        step.rows_after = rows.map(|row| self.row_state(row)).collect();
+        self.undo.push(step);
+        Ok(solved)
     }
 
     /// Works out what follows from the truth as it is. A mate may hold a part to a hole that a
@@ -1207,6 +1286,8 @@ impl AssemblyDocument {
     /// each. A part inside a rigid sub-assembly takes the sub-assembly along. One undo step.
     pub fn move_to(&mut self, moves: &[(OccurrencePath, Placement)]) -> Result<(), EditError> {
         self.cancel_drag();
+        // They stay where they are put by hand.
+        self.forget_reach();
         for (path, _) in moves {
             self.row(path)?;
             self.check_free(path)?;
@@ -1333,8 +1414,8 @@ impl AssemblyDocument {
         self.show_and_hide(if hidden { "Hide" } else { "Show" }, &choices)
     }
 
-    /// Shows the occurrences at `keep`, with all that is in them, and hides the rest. One
-    /// undo step.
+    /// Shows the occurrences at `keep` and hides the rest. What is inside one of them stays
+    /// as it is, unless it is named too. One undo step.
     pub fn isolate(&mut self, keep: &[OccurrencePath]) -> Result<(), EditError> {
         for path in keep {
             self.row(path)?;
@@ -1349,7 +1430,8 @@ impl AssemblyDocument {
             let path = self.table.path(row);
             let holds_one = keep.iter().any(|k| *k != path && k.starts_with(&path));
             let hidden = !holds_one && !keep.contains(&path);
-            if flags.has(Flags::HIDDEN_SELF) != hidden {
+            let inside = keep.iter().any(|k| *k != path && path.starts_with(k));
+            if flags.has(Flags::HIDDEN_SELF) != hidden && !(hidden && inside) {
                 choices.push((path, hidden));
             }
             if holds_one {
@@ -1978,6 +2060,7 @@ impl AssemblyDocument {
     pub fn undo(&mut self) -> bool {
         self.cancel_drag();
         let Some(r) = self.undo.pop() else { return false };
+        self.forget_reach();
         self.apply_record(&r, true);
         self.redo.push(r);
         self.steps_back += 1;
@@ -1988,6 +2071,7 @@ impl AssemblyDocument {
     pub fn redo(&mut self) -> bool {
         self.cancel_drag();
         let Some(r) = self.redo.pop() else { return false };
+        self.forget_reach();
         self.apply_record(&r, false);
         self.undo.push(r);
         self.steps_back += 1;
@@ -2565,8 +2649,10 @@ impl AssemblyDocument {
         doc.cut_shapes = self.cut_shapes.clone();
         doc.cut_revisions = self.cut_revisions.clone();
         doc.cut_effects = self.cut_effects.clone();
+        self.share_reach(&mut doc);
         doc.drag = self.drag.clone();
         doc.proofs.learn(self.proofs.known());
+        doc.preview = self.preview.clone();
         doc
     }
 
@@ -2578,6 +2664,9 @@ impl AssemblyDocument {
         self.finish_loading();
         let mut copy = self.drag_snapshot();
         copy.drag = None;
+        if let Some(shown) = copy.preview.take() {
+            copy.restore_drag_rows(&shown.shown);
+        }
         copy.explode_moved = self.explode_moved.clone();
         copy.exploded = self.exploded;
         copy.posed = self.posed;
@@ -2600,6 +2689,7 @@ impl AssemblyDocument {
         let mut candidate = AssemblyDocument::from_parts(path, id, truth, packages.clone(), self.options.clone());
         // Meshes already loaded are kept for the definitions the candidate still shows.
         candidate.store = self.store.clone();
+        self.share_reach(&mut candidate);
         candidate.cut_shapes = self.cut_shapes.clone();
         candidate.cut_revisions = self.cut_revisions.clone();
         candidate.cut_effects = self.cut_effects.clone();
@@ -2658,7 +2748,9 @@ impl AssemblyDocument {
         self.bvh_moved.clear();
         self.generation += 1;
         self.changes = Changes { structure: true, ..Changes::default() };
-        self.record(label, edited)
+        let solved = self.record(label, edited)?;
+        self.add_reach(candidate.reach);
+        Ok(solved)
     }
 
     /// True when moving the occurrence at `path` moves a part a mate reads: it is one, or
@@ -2713,7 +2805,11 @@ impl AssemblyDocument {
                 self.solve_problem(free)?
             }
         };
-        self.take_solved(solved, edited)
+        // Moving one clear would move its holes too, so what is buried here is only told.
+        let was = std::mem::replace(&mut self.reach_still, true);
+        let taken = self.take_solved(solved, edited);
+        self.reach_still = was;
+        taken
     }
 
     /// Puts the parts where a solve placed them.
@@ -2722,6 +2818,8 @@ impl AssemblyDocument {
         let scope = Scope::new(&self.assembly, &self.table, &self.store);
         bodies::keep(&mut truth, bodies::locals(&scope, &solved.placements));
         truth.heading = solved.heading;
+        let (mut truth, reach) = self.within_reach(truth);
+        self.add_reach(reach);
         self.refresh_mechanical(&mut truth, None)?;
         if !solved.status.bounded.is_empty() {
             let problem = self.gather(&Scope::new(&truth, &self.table, &self.store))?;
@@ -2821,6 +2919,7 @@ impl AssemblyDocument {
                 self.options.clone(),
             );
             candidate.store = self.store.clone();
+            self.share_reach(&mut candidate);
             candidate.cut_revisions = self.cut_revisions.clone();
             candidate.cut_effects = self.cut_effects.clone();
             let mut lookup = Lookup::with_packages(self.packages.clone(), self.path.as_deref(), &self.options);

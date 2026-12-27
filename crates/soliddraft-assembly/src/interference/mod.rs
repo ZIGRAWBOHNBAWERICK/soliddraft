@@ -690,7 +690,7 @@ impl AssemblyDocument {
     fn placed(&mut self, entry: &Entry, chord: f64) -> Result<Placed, (CheckCode, String)> {
         let (source, mesh) = self.part_mesh(entry.row, &entry.path, &entry.label, chord)?;
         let Some(mesh) = mesh else { return Ok(Placed { mesh: None, usual: None, source }) };
-        let solid = mesh.solid().placed(&self.table.world(entry.row));
+        let solid = mesh.solid().placed(&self.checked_world(entry.row));
         if !(0..solid.count() as u32).all(|t| solid.triangle(t).iter().all(|p| p.is_finite())) {
             return Err((
                 CheckCode::UnsupportedBody,
@@ -699,7 +699,7 @@ impl AssemblyDocument {
         }
         let mut usual = None;
         if chord != DEFAULT_CHORD_MM {
-            let at = self.table.world(entry.row);
+            let at = self.checked_world(entry.row);
             usual = self.certified_mesh(&source, DEFAULT_CHORD_MM)?.map(|mesh| mesh.solid().placed(&at));
         }
         Ok(Placed { mesh: Some((solid, mesh)), usual, source })
@@ -1023,6 +1023,14 @@ fn clear_by(a: &Solid, b: &Solid, clearance: Option<f64>) -> bool {
     let outside =
         |s: &Solid, other: &Solid| s.pieces().iter().all(|t| other.contains(s.triangle(*t)[0]) == Some(false));
     geometry::apart(a, b, reach) && outside(a, b) && outside(b, a)
+}
+
+/// How deep two parts are into each other, in millimetres, where each has its solid in its own frame:
+/// nothing when they share no space beyond what their meshes leave open.
+pub(crate) fn sunk(a: (&Solid, &Placement), b: (&Solid, &Placement)) -> Option<f64> {
+    let at = sweep::Map::seen(a.1, b.1);
+    let point = depth::shared(a.0, b.0, at, depth::Level::Clash)?;
+    Some(depth::deepest(a.0, b.0, at, point, depth::Level::Clash).1.max(0.0))
 }
 
 /// A point two placed solids share where they are into each other ([`depth`]).

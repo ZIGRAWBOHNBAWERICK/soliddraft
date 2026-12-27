@@ -1284,18 +1284,18 @@ mod tests {
     fn tab_rebuilds_cached_names_after_the_command_context_changes() {
         for session_open in [false, true] {
             let mut cl = CommandLine {
-                input: "lo".into(),
+                input: "re".into(),
                 history: vec!["zoom_fit".into()],
                 session_open,
                 ..Default::default()
             };
             cl.complete(part());
-            assert!(cl.completion.as_ref().unwrap().names.contains(&"loft"));
+            assert!(cl.completion.as_ref().unwrap().names.contains(&"replace_face"));
             let sketch = Context { sketch: true, ..part() };
             cl.complete(sketch);
-            assert_eq!(cl.input, "look_");
+            assert_eq!(cl.input, "re", "several names still fit");
             let names = cl.completion.as_ref().unwrap().names.clone();
-            assert!(!names.contains(&"loft"));
+            assert!(!names.contains(&"replace_face"));
             assert!(!names.is_empty());
             for _ in 0..names.len() * 2 {
                 cl.complete(sketch);

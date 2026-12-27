@@ -295,8 +295,7 @@ impl AssemblySession {
         let placed = table.world(row);
         let into = placed.inverse();
         let mesh = self.doc.store().get(table.definition(row)).mesh.as_ref();
-        let hit = mesh
-            .and_then(|mesh| crate::in_context::hit(mesh, into.apply(origin).as_vec3(), into.rotate(along).as_vec3()));
+        let hit = mesh.and_then(|mesh| mesh.ray(into.apply(origin).as_vec3(), into.rotate(along).as_vec3()));
         let middle = table.bounds(row).center();
         origin + along * hit.map_or((middle - origin).dot(along), |(far, _)| f64::from(far))
     }

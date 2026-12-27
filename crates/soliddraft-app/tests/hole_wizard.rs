@@ -24,8 +24,8 @@ use soliddraft_sketch::P2;
 use ux_tools::{STANDARD, launch, settle};
 
 fn click(app: &mut App, label: &str) {
-    // The wizard shares the side column with the hole's form and scrolls: bring the
-    // control into view first, or the pointer lands on whatever covers its place.
+    // The hole's form scrolls: bring the control into view first, or the pointer lands on
+    // whatever covers its place.
     app.get_by_label(label).scroll_to_me();
     app.run_steps(24);
     let rect = app.get_by_label(label).rect();
@@ -209,7 +209,7 @@ fn legacy_hole_position_round_trip(open: impl FnOnce(Document) -> App) -> Docume
     let edited = h.position_sketch.clone().unwrap();
     settle(&mut app);
     let undo_before = app.state().state.doc.undo_depth();
-    click(&mut app, "Apply Hole Wizard");
+    click(&mut app, "OK");
     ux_tools::rebuilt(&mut app);
     let doc = &app.state().state.doc;
     assert_eq!(doc.undo_depth(), undo_before + 1);
@@ -331,7 +331,7 @@ fn hole_wizard_iso_m6_four_holes_edit_positions_switch_ansi_inch_favorites_save_
     assert!(app.state().state.editor.is_some());
 
     // 6. Commit Hole Wizard.
-    click(&mut app, "Apply Hole Wizard");
+    click(&mut app, "OK");
     ux_tools::rebuilt(&mut app);
     assert!(app.state().state.editor.is_none());
 
@@ -378,7 +378,7 @@ fn hole_wizard_iso_m6_four_holes_edit_positions_switch_ansi_inch_favorites_save_
     settle(&mut app);
     assert_eq!(hole_params(&app).wizard.as_ref().unwrap().standard, HoleStandard::AnsiInch);
     assert_eq!(hole_params(&app).wizard.as_ref().unwrap().size, "1/4");
-    click(&mut app, "Apply Hole Wizard");
+    click(&mut app, "OK");
     ux_tools::rebuilt(&mut app);
     let vol_inch_5 = volume(&app.state().state.doc);
     assert!((vol_inch_5 - vol_iso_5).abs() > 1.0, "switching to ANSI Inch 1/4 changes geometry");
@@ -427,7 +427,7 @@ fn hole_wizard_through_all_tapped_hole_with_cosmetic_thread_and_non_planar_refus
         assert_eq!(p.points, [soliddraft_sketch::P2::new(0.0, 0.0), soliddraft_sketch::P2::new(20.0, 10.0)]);
         assert_eq!(p.face, first_face);
     }
-    click(&mut app, "Apply Hole Wizard");
+    click(&mut app, "OK");
     ux_tools::rebuilt(&mut app);
 
     let doc = &app.state().state.doc;

@@ -180,6 +180,12 @@ fn translate(message: &str) -> String {
         None => (message, None),
     };
     if let Some(reaches) = reaches.filter(|faces| !faces.is_empty()) {
+        if message.contains("chamfer") {
+            return match radius_limit(message) {
+                Some(limit) => format!("This chamfer runs into {reaches}. Try setbacks under {limit} mm."),
+                None => format!("This chamfer runs into {reaches}. Try smaller setbacks."),
+            };
+        }
         return match radius_limit(message) {
             Some(limit) => format!("This fillet runs into {reaches}. Try a radius under {limit} mm."),
             None => format!("This fillet runs into {reaches}. Reduce the radius or round fewer edges."),

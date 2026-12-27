@@ -72,7 +72,7 @@ pub use field::{
     DistanceGrade, ExactRange, ExchangedMoments, FieldMass, FieldMassAccuracy, Grade, GradeAxis, GradeFaces, GradeKind,
     GradedField, LinearGrade, PointGrade, ProxyMoments, RadialGrade, StandInExport, StandInReport,
 };
-pub use geometry::{Aabb, Plane, Point2, Vec3};
+pub use geometry::{Aabb, DimensionSide, Plane, Point2, Vec3, dimension_side};
 pub use gpu_preview::GpuPreview;
 pub use history::{EntityChanges, FaceOrigin, FaceRole, HistoryRecord, HolePart, OpKind, Origin, Split};
 pub use ids::{BodyId, EdgeId, FaceId, OpTag, VertexId};

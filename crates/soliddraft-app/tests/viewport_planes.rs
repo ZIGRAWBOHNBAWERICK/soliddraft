@@ -37,7 +37,7 @@ fn plane_frames(case: &mut Case, app: &mut App, name: &str) -> (image::RgbaImage
     let on = case.frame(app, &format!("{name}-planes-on"));
     set_display(app, |d| d.show_origin_planes = false);
     let off = case.frame(app, &format!("{name}-planes-off"));
-    set_display(app, |d| d.show_origin_planes = true);
+    set_display(app, |d| (d.show_origin_planes, d.keep_origin_planes) = (true, true));
     (on, off)
 }
 
@@ -220,7 +220,7 @@ fn strongly_changed(on: &image::RgbaImage, off: &image::RgbaImage, app: &App) ->
 fn all_overlays(app: &mut App, on: bool) {
     set_display(app, |d| {
         d.show_grid = on;
-        d.show_origin_planes = on;
+        (d.show_origin_planes, d.keep_origin_planes) = (on, on);
     });
 }
 

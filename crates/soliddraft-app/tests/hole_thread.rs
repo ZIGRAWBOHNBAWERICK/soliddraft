@@ -151,7 +151,7 @@ fn a_tapped_hole_is_made_in_the_form_edited_milled_saved_and_reopened() {
         assert_eq!(editing(app).diameter, 7.0);
         // 12 mm deep, threaded for 9.
         more(app);
-        choose(app, "Through", "Blind");
+        choose(app, "Through All", "Blind");
         // Blind brings its depth in a section of its own, folded like the rest.
         more(app);
         ribbon::type_field(app, "Depth value", "12");

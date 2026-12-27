@@ -697,3 +697,30 @@ fn json_shape_matches_the_app_files() {
         r#"{"entities":[{"id":0,"kind":{"type":"point","p":{"u":0.0,"v":0.0}},"construction":true},{"id":1,"kind":{"type":"line","a":{"u":1.0,"v":2.0},"b":{"u":3.0,"v":2.0}},"construction":false}],"constraints":[{"id":1,"kind":{"type":"horizontal","target":1}}],"next_entity":2,"next_constraint":2}"#
     );
 }
+
+/// A circle off both axes: its height from the origin, once dimensioned, cannot drive a second
+/// time, while its width from the origin still can. A line held level sets its length with its
+/// width, and its height already.
+#[test]
+fn a_size_the_sketch_already_sets_cannot_drive_again() {
+    let mut s = Sketch::new();
+    let circle = s.add(EntityKind::Circle { center: P2::new(1.4, 30.0), radius: 5.0 }, false);
+    let (origin, centre) = (PointRef::ORIGIN, PointRef::new(circle, 0));
+    let between = |kind, value| ConstraintKind::Distance { a: origin, b: centre, kind, value, label: P2::ZERO };
+    solve(&mut s, None, true);
+    assert!(!s.already_sets(&between(DistanceKind::Vertical, 30.0)));
+    s.constrain(between(DistanceKind::Vertical, 30.0));
+    solve(&mut s, None, true);
+    assert!(s.already_sets(&between(DistanceKind::Vertical, 30.0)));
+    assert!(!s.already_sets(&between(DistanceKind::Horizontal, 1.4)));
+
+    let line = s.add(EntityKind::Line { a: P2::new(10.0, 5.0), b: P2::new(50.0, 5.0) }, false);
+    s.constrain(ConstraintKind::Horizontal { target: Align::Line(line) });
+    let (a, b) = (PointRef::new(line, 0), PointRef::new(line, 1));
+    let span = |kind, value| ConstraintKind::Distance { a, b, kind, value, label: P2::ZERO };
+    solve(&mut s, None, true);
+    assert!(!s.already_sets(&span(DistanceKind::Aligned, 40.0)));
+    s.constrain(span(DistanceKind::Horizontal, 40.0));
+    solve(&mut s, None, true);
+    assert!(s.already_sets(&span(DistanceKind::Aligned, 40.0)));
+}

@@ -44,7 +44,7 @@ pub(super) const VIEW_KEY_CONTROLS: [(&str, &str); 5] = [
 ];
 
 /// The Grid and planes page's controls, for search.
-pub(super) const GRID_AND_PLANES_CONTROLS: [(&str, &str); 9] = [
+pub(super) const GRID_AND_PLANES_CONTROLS: [(&str, &str); 10] = [
     ("show_grid", "Show grid"),
     ("show_floor", "Show floor"),
     ("grid_strength", "Grid strength"),
@@ -53,6 +53,7 @@ pub(super) const GRID_AND_PLANES_CONTROLS: [(&str, &str); 9] = [
     ("grid_color", "Grid colour"),
     ("reset_grid", "Reset grid"),
     ("show_origin_planes", "Show origin planes"),
+    ("keep_origin_planes", "Keep origin planes once the part has a body"),
     ("always_show_origin_axes", "Always show origin axes"),
 ];
 
@@ -539,6 +540,12 @@ fn grid_and_planes_page(p: &mut Preferences, ui: &mut egui::Ui) {
     ui.label(egui::RichText::new("The floor is the shadow the part casts on the ground.").color(theme::muted()));
     ui.add_space(8.0);
     control(lit(p, "show_origin_planes"), ui, |ui| ui.checkbox(&mut d.show_origin_planes, "Show origin planes"));
+    control(lit(p, "keep_origin_planes"), ui, |ui| {
+        ui.add_enabled(
+            d.show_origin_planes,
+            egui::Checkbox::new(&mut d.keep_origin_planes, "Keep origin planes once the part has a body"),
+        )
+    });
     control(lit(p, "always_show_origin_axes"), ui, |ui| {
         ui.checkbox(&mut d.always_show_origin_axes, "Always show origin axes")
     });

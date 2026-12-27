@@ -180,6 +180,7 @@ fn the_bracket_in_light_and_dark() {
     soliddraft_app::settings::save_reference_display(&soliddraft_app::settings::ReferenceDisplay {
         show_grid: false,
         show_origin_planes: false,
+        keep_origin_planes: false,
         always_show_origin_axes: false,
         ..Default::default()
     })

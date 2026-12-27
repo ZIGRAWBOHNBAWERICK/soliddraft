@@ -56,6 +56,13 @@ pub fn active(state: &AppState) -> bool {
     state.editor.is_some() && !state.in_sketch() && !state.assembly.is_active() && !state.drawing.is_active()
 }
 
+/// True while the side column holds the feature's form: outside a sketch, and while a
+/// hole's position sketch is open, whose form closes it.
+pub fn shown(state: &AppState) -> bool {
+    active(state)
+        || (crate::hole_form::position_sketch_open(state) && !state.assembly.is_active() && !state.drawing.is_active())
+}
+
 /// One section of the form: its title, its fields in order, whether it opens by
 /// default and, for a section a tick box turns on, whether it is on.
 struct Section<'a> {
@@ -128,12 +135,21 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 actions.push(AppAction::Editor(crate::app::EditorAction::ApplySuggestedFilletRadius(radius)));
             }
         });
+        // A hole's sections come under two tabs.
+        let hole = spec.kind == "hole";
+        if hole {
+            crate::hole_form::tabs(ui, state);
+        }
         let above = ui.cursor().top() - drawn.top();
         ui.push_id("feature_panel_body", |ui| {
             let shown = egui::ScrollArea::vertical()
                 .id_salt(("feature_panel_scroll", spec.kind, target))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    if hole {
+                        crate::hole_form::sections(ui, state);
+                        return;
+                    }
                     let Some(editor) = state.editor.as_mut() else { return };
                     let sections = sections(&spec.fields, &editor.params);
                     #[cfg(target_arch = "wasm32")]

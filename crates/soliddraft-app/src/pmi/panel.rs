@@ -1091,8 +1091,7 @@ pub fn pane_open(state: &AppState) -> bool {
     state.start.is_none()
         && state.pane_shown(crate::panels::Pane::Pmi)
         && !state.in_sketch()
-        && !crate::feature_panel::active(state)
-        && !crate::hole_wizard_panel::active(state)
+        && !crate::feature_panel::shown(state)
 }
 
 /// Follows the viewport while the pane shows: a face selected since last frame goes into

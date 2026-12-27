@@ -4,16 +4,16 @@
 // STEP is the P1 bracket (ci/fixtures/pmi/p1-bracket-pmi.step), a plate with a boss and
 // fourteen items of manufacturing information. The visitor makes a part, imports the file
 // and shows the Manufacturing information pane. Then Hole from the command palette opens
-// the Hole Wizard panel in the tree's place. A click on the plate's top places the first
-// hole there; the panel's Straight Tap tile makes it an ISO M6 coarse tapped hole through
+// the Hole form, with the Hole Wizard's sections, in the tree's place. A click on the plate's top places the first
+// hole there; the form's Straight Tap tile makes it an ISO M6 coarse tapped hole through
 // all with a cosmetic thread; on the Positions tab a second click on the plate adds a
-// second hole; Apply commits the feature. The panel must then list the thread as a
+// second hole; OK commits the feature. The pane must then list the thread as a
 // fifteenth item, `2× M6x1-6H THRU` on two hole walls where the clicks were, and the
 // viewport must draw the thread's marks. The visitor saves the part (a download), loads the
 // site again and opens the saved file: the same item on the same walls, and the same marks.
 //
 // The app draws into one canvas and takes only trusted input: keys and clicks sent as the
-// browser's own, through the DevTools protocol. The panel's tiles, tabs and Apply button
+// browser's own, through the DevTools protocol. The form's tiles, tabs and OK button
 // are found through the read-only `shown_controls` export, the plate through
 // `part_screen_point`, and the hole through `shown_manufacturing_information` and
 // `shown_threads`.
@@ -350,7 +350,7 @@ async function main() {
   await clickPlate('the second hole', SECOND);
   await v.shot('2-positions-tab');
   step('Apply');
-  await v.click(await v.control('Apply Hole Wizard'));
+  await v.click(await v.control('Form OK'));
   await v.ready('after the hole');
   const made = await v.panel('after the hole', IMPORTED + 1);
   checkHole(made, 'after the hole');

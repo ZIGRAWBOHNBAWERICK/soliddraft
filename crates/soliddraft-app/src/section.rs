@@ -50,7 +50,7 @@ struct Cut {
 type Answer = Result<Cut, String>;
 
 /// What the window says over a cap cut from the display mesh.
-const DISPLAY_ONLY_CAP: &str = "The kernel could not cut this plane. Showing a display-only cap.";
+const DISPLAY_ONLY_CAP: &str = "The exact cut could not be made at this plane, so the section shown is approximate.";
 
 struct Pending {
     request: Request,

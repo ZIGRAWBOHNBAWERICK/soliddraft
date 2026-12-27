@@ -1,25 +1,43 @@
 //! What a right-click in an assembly is for. It selects the part under the pointer, unless
-//! that part is among those chosen already, and the shared menu
-//! ([`crate::context_menu`]) then acts on the selection. The view and the tree open the
-//! same menu.
+//! the click is on something chosen already, and the shared menu ([`crate::context_menu`])
+//! then acts on what is chosen. The view and the tree open the same menu.
+//!
+//! One rule says what a row of that menu acts on: everything chosen, and for a row that
+//! needs a part, the one under the pointer inside the sub-assembly chosen. [`fits`] holds
+//! it for every command: a row that cannot take what is chosen is not in the menu.
 
 use super::{AssemblyAction, AssemblySession};
 use crate::icons::Icon;
 use crate::menu::{self, Row};
 use crate::state::{AppAction, AppState};
-use soliddraft_assembly::{ComponentId, Flags, OccurrenceIndex, OccurrencePath, Selection, ShownConfiguration};
+use soliddraft_assembly::{
+    ComponentId, Flags, LoadState, OccurrenceIndex, OccurrencePath, Selection, ShownConfiguration,
+};
 use soliddraft_document::DocKind;
 use soliddraft_tessellation::mesh::{DisplayMesh, MeshFace};
 use std::sync::Arc;
 
 impl AssemblySession {
-    /// Takes a right-click on `picked`: a part, with the face met in the view, or nothing.
-    pub(crate) fn aim(&mut self, picked: Option<Selection>) {
-        let path = picked.as_ref().map(|p| p.path.clone());
-        match path {
+    /// Takes a right-click in the view, which met `picked`. One on anything inside a chosen
+    /// sub-assembly is on the sub-assembly, as a click selects it whole.
+    pub(crate) fn aim_in_view(&mut self, picked: Option<Selection>) {
+        let on = picked.as_ref().map(|p| {
+            let around = self.chosen.iter().filter(|chosen| p.path.starts_with(chosen));
+            around.max_by_key(|chosen| chosen.steps().len()).unwrap_or(&p.path).clone()
+        });
+        self.aim(on, picked);
+    }
+
+    /// Takes a right-click on the row at `path`, or on the assembly's own.
+    pub(crate) fn aim_at_row(&mut self, path: Option<OccurrencePath>) {
+        self.aim(path.clone(), path.map(|path| Selection { path, face: None }));
+    }
+
+    fn aim(&mut self, on: Option<OccurrencePath>, picked: Option<Selection>) {
+        match on {
             // The menu is for all that is chosen when the click is on one of them.
             Some(path) if self.chosen.contains(&path) => self.selected = Some(path),
-            path => self.select(path),
+            on => self.select(on),
         }
         self.picked = picked;
         self.choices = self.selected_row().and_then(|row| {
@@ -43,6 +61,63 @@ pub(crate) fn aimed(state: &AppState) -> Option<&OccurrencePath> {
     state.assembly.session.as_ref()?.selected.as_ref()
 }
 
+/// [`aimed`], when it is all that is chosen.
+pub(crate) fn aimed_alone(state: &AppState) -> Option<&OccurrencePath> {
+    aimed(state).filter(|_| super::picked(state).len() == 1)
+}
+
+/// The part Edit part, Open part and Start sketch are for: the one selected, or the one
+/// the click met inside the sub-assembly selected.
+pub(crate) fn aimed_part(state: &AppState) -> Option<OccurrencePath> {
+    aimed_alone(state)?;
+    let s = state.assembly.session.as_ref()?;
+    let path = super::edit_target(s)?;
+    let row = s.doc.table().find(&path)?;
+    (s.doc.store().get(s.doc.table().definition(row)).kind == DocKind::Part).then_some(path)
+}
+
+/// The part the click met inside the sub-assembly selected, with its name.
+pub(crate) fn part_inside(state: &AppState) -> Option<(OccurrencePath, String)> {
+    let part = aimed_part(state).filter(|part| aimed(state) != Some(part))?;
+    let s = state.assembly.session.as_ref()?;
+    let name = s.doc.label(s.doc.table().find(&part)?);
+    Some((part, name))
+}
+
+/// Whether the command `id` can act on what is chosen. One that is not about components
+/// can.
+pub(crate) fn fits(state: &AppState, id: &str) -> bool {
+    let chosen = super::picked(state);
+    let own = || chosen.iter().all(|path| path.steps().len() == 1);
+    match id {
+        "assembly_sketch" => flat_face(state).is_some(),
+        "assembly_edit_part" | "assembly_open_part" => aimed_part(state).is_some(),
+        "assembly_move" => chosen.len() == 1 && any_drawn(state),
+        "assembly_hide" | "assembly_isolate" | "assembly_mate" => any_drawn(state),
+        "assembly_set_flexible" => chosen.len() == 1,
+        // A part inside a sub-assembly is replaced, repeated, fixed and deleted in that file.
+        "assembly_replace" => chosen.len() == 1 && own(),
+        "assembly_mirror" | "assembly_pattern" => own(),
+        "assembly_set_fixed" | "assembly_delete_component" | "assembly_form_subassembly" => {
+            chosen.iter().all(super::fixable)
+        }
+        "assembly_to_solid" => aims_at_mesh(state),
+        _ => true,
+    }
+}
+
+/// Whether anything chosen has a part to draw: one that is suppressed or not loaded has
+/// nothing to hide, move or show alone.
+pub(crate) fn any_drawn(state: &AppState) -> bool {
+    let Some(s) = state.assembly.session.as_ref() else { return false };
+    let table = s.doc.table();
+    let drawn = |r: OccurrenceIndex| {
+        let gone = [Flags::REMOVED, Flags::SUPPRESSED, Flags::ASSEMBLY].iter().any(|flag| table.flags(r).has(*flag));
+        !gone && s.doc.store().get(table.definition(r)).state != LoadState::Failed
+    };
+    super::picked(state).iter().filter_map(|path| table.find(path)).any(|row| table.subtree(row).into_iter().any(drawn))
+}
+
 fn row(state: &AppState) -> Option<(&AssemblySession, OccurrenceIndex)> {
     let s = state.assembly.session.as_ref()?;
     Some((s, s.selected_row()?))
@@ -58,18 +133,16 @@ pub(crate) fn aimed_at(state: &AppState) -> String {
     }
 }
 
-pub(crate) fn aimed_kind(state: &AppState) -> Option<DocKind> {
-    let (s, row) = row(state)?;
-    Some(s.doc.store().get(s.doc.table().definition(row)).kind)
-}
-
-/// Whether it is a mesh of an imported scene, or a sub-assembly that places one.
-pub(crate) fn aims_at_mesh(state: &AppState) -> bool {
-    let Some((s, row)) = row(state) else { return false };
+/// Whether anything chosen is a mesh of an imported scene, or a sub-assembly that places one.
+fn aims_at_mesh(state: &AppState) -> bool {
+    let Some(s) = state.assembly.session.as_ref() else { return false };
     let table = s.doc.table();
     let live = |r: &OccurrenceIndex| !table.flags(*r).has(Flags::REMOVED);
     let mesh = |r: OccurrenceIndex| s.doc.store().get(table.definition(r)).kind == DocKind::Mesh;
-    mesh(row) || table.flags(row).has(Flags::ASSEMBLY) && table.subtree(row).into_iter().filter(live).any(mesh)
+    let holds = |row| {
+        mesh(row) || table.flags(row).has(Flags::ASSEMBLY) && table.subtree(row).into_iter().filter(live).any(mesh)
+    };
+    super::picked(state).iter().filter_map(|path| table.find(path)).any(holds)
 }
 
 /// Whether everything chosen is hidden, so the switch shows it.
@@ -79,14 +152,29 @@ pub(crate) fn all_hidden(state: &AppState) -> bool {
     !picked.is_empty() && picked.iter().all(|path| hidden.contains(path))
 }
 
-/// Whether it can be moved: not fixed, nor in a sub-assembly that is.
-pub(crate) fn moves(state: &AppState) -> bool {
-    let Some(s) = state.assembly.session.as_ref() else { return false };
-    s.selected.as_ref().is_some_and(|path| !s.doc.is_fixed(&s.doc.mover(path)))
+/// Why what is chosen cannot be moved, if it cannot.
+pub(crate) fn held(state: &AppState) -> Option<String> {
+    let chosen = super::picked(state);
+    let [path] = chosen.as_slice() else {
+        return Some(if chosen.is_empty() { "Select a part" } else { "Select one part" }.to_owned());
+    };
+    let s = state.assembly.session.as_ref()?;
+    let mover = s.doc.mover(path);
+    if !s.doc.is_fixed(&mover) {
+        return None;
+    }
+    if mover == *path {
+        let why =
+            if super::fixable(path) { "It is fixed. Choose Float first" } else { "It is fixed as its original is" };
+        return Some(why.to_owned());
+    }
+    let name = s.doc.table().find(&mover).map(|row| s.doc.label(row))?;
+    Some(format!("{name} is fixed and holds it. Select {name}, then choose Float"))
 }
 
 /// The configurations it can show, with the one it shows.
 pub(crate) fn configurations(state: &AppState) -> Option<&(ComponentId, Arc<ShownConfiguration>)> {
+    aimed_alone(state)?;
     state.assembly.session.as_ref()?.choices.as_ref()
 }
 
@@ -99,18 +187,21 @@ pub(crate) fn configuration_panel(ui: &mut egui::Ui, state: &AppState, actions: 
     }
 }
 
-/// The colour it shows in this assembly, picked in place.
+/// The colour of everything chosen in this assembly, picked in place.
 pub(crate) fn colour_panel(ui: &mut egui::Ui, state: &AppState, actions: &mut Vec<AppAction>) {
     use soliddraft_materials::{Appearance, Srgb};
     let Some((s, row)) = row(state) else { return };
-    let path = s.doc.table().path(row);
+    let paths = super::picked(state);
     let assembly = s.doc.assembly();
     let existing = match assembly.viewport_state() {
-        Some(display) => display.view.appearances.iter().any(|(p, _)| *p == path),
-        None => assembly.appearances.iter().any(|a| a.path == path && a.scope == soliddraft_document::ConfigScope::All),
+        Some(display) => display.view.appearances.iter().any(|(p, _)| paths.contains(p)),
+        None => {
+            let all = soliddraft_document::ConfigScope::All;
+            assembly.appearances.iter().any(|a| paths.contains(&a.path) && a.scope == all)
+        }
     };
     let shown = s.doc.table().colour(row).cloned().unwrap_or_else(Appearance::default_part);
-    let id = ui.id().with(&path);
+    let id = ui.id().with(&paths);
     let c = shown.base_color;
     let mut rgb = ui.data_mut(|d| d.get_temp::<[u8; 3]>(id).unwrap_or([c.r, c.g, c.b]));
     // The picker itself: a button that opens it would close the menu it stands in.
@@ -124,11 +215,11 @@ pub(crate) fn colour_panel(ui: &mut egui::Ui, state: &AppState, actions: &mut Ve
     let colour = Srgb::new(rgb[0], rgb[1], rgb[2]);
     if Row::new(Icon::Check, "Apply colour").show(ui) {
         let appearance = crate::properties::painted(&shown, colour, 1.0);
-        actions.push(AppAction::Assembly(AssemblyAction::SetColour(path.clone(), Some(appearance))));
+        actions.push(AppAction::Assembly(AssemblyAction::SetColour(paths.clone(), Some(appearance))));
     }
     if existing && Row::new(Icon::Close, "Remove colour").show(ui) {
         ui.data_mut(|d| d.remove::<[u8; 3]>(id));
-        actions.push(AppAction::Assembly(AssemblyAction::SetColour(path, None)));
+        actions.push(AppAction::Assembly(AssemblyAction::SetColour(paths, None)));
     }
 }
 
@@ -140,8 +231,10 @@ pub(crate) fn clicked_face(state: &AppState) -> Option<(OccurrencePath, String)>
     Some((picked.path.clone(), name.clone()))
 }
 
-/// That face, when it is flat and of a part: where a sketch can start.
+/// That face, when it is flat and of a part, and nothing beside it is chosen: where a
+/// sketch can start.
 pub(crate) fn flat_face(state: &AppState) -> Option<(OccurrencePath, String)> {
+    aimed_alone(state)?;
     let (path, name) = clicked_face(state)?;
     let s = state.assembly.session.as_ref()?;
     let definition = s.doc.store().get(s.doc.table().definition(s.doc.table().find(&path)?));

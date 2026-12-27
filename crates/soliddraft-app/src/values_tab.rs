@@ -36,6 +36,27 @@ pub enum Field {
     NewPropertyText,
 }
 
+impl Field {
+    /// The configuration's column the field belongs to. A field that has one is another
+    /// configuration's once the columns move.
+    fn column(&self) -> Option<usize> {
+        match self {
+            Field::Cell(_, column) | Field::Shown(_, column) | Field::Property(_, column) => Some(*column),
+            _ => None,
+        }
+    }
+
+    /// The same field in another column.
+    fn at(self, column: usize) -> Field {
+        match self {
+            Field::Cell(name, _) => Field::Cell(name, column),
+            Field::Shown(name, _) => Field::Shown(name, column),
+            Field::Property(name, _) => Field::Property(name, column),
+            field => field,
+        }
+    }
+}
+
 /// What the tab asks for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ValuesAction {
@@ -632,17 +653,20 @@ pub fn shown_values(
                     ui.spacing_mut().item_spacing.x = 5.0;
                     ui.label(RichText::new(&title).color(theme::muted()));
                     let font = theme::font_medium(12.0);
-                    let wide = ui.painter().layout_no_wrap(current.clone(), font, theme::ink()).size().x;
+                    let text = state.values.drafts.get(&key).unwrap_or(&current).clone();
+                    let wide = ui.painter().layout_no_wrap(text, font, theme::ink()).size().x;
                     let width = (wide + 8.0).clamp(24.0, 160.0);
                     let text = Text { current: &current, hint: "", label: &title };
                     let (typed, field) = field_response(ui, &mut state.values, key.clone(), text, width, false);
-                    // Typing replaces the number, as at a dimension on the part.
+                    // Typing replaces all that the field shows, as at a dimension on the part.
+                    // From the next frame on that is the formula, where there is one.
                     if field.gained_focus()
                         && let Some(mut edit) = egui::text_edit::TextEditState::load(ui.ctx(), field.id)
                     {
+                        let text = state.values.drafts.get(&key).or(formula.as_ref()).unwrap_or(&current);
                         let all = egui::text::CCursorRange::two(
                             egui::text::CCursor::new(0),
-                            egui::text::CCursor::new(current.chars().count()),
+                            egui::text::CCursor::new(text.chars().count()),
                         );
                         edit.cursor.set_char_range(Some(all));
                         edit.store(ui.ctx(), field.id);
@@ -826,10 +850,8 @@ fn tool(ui: &mut egui::Ui, icon: Icon, text: &str, tip: &str, enabled: bool) -> 
 
 /// Notes the formula field being edited and the configuration a cell belongs to.
 fn remember_formula(tab: &mut ValuesTab, key: &Field, text: &str) {
-    let configuration = match key {
-        Field::Cell(_, column) => tab.table.as_ref().and_then(|(_, t)| t.columns.get(*column).cloned()),
-        _ => None,
-    };
+    let columns = tab.table.as_ref().map(|(_, table)| &table.columns);
+    let configuration = key.column().and_then(|column| columns?.get(column).cloned());
     tab.last_formula = Some(LastFormula { field: key.clone(), configuration, text: text.to_owned() });
 }
 
@@ -840,11 +862,9 @@ fn insert_function(state: &mut AppState, name: &str) {
     let columns = table(state).columns;
     let tab = &mut state.values;
     let last = tab.last_formula.take().and_then(|last| {
-        let field = match last.field {
-            Field::Cell(row, _) => {
-                Field::Cell(row, columns.iter().position(|c| Some(c) == last.configuration.as_ref())?)
-            }
-            field => field,
+        let field = match last.field.column() {
+            Some(_) => last.field.at(columns.iter().position(|c| Some(c) == last.configuration.as_ref())?),
+            None => last.field,
         };
         Some((field, last.text))
     });
@@ -1289,7 +1309,7 @@ pub fn apply(state: &mut AppState, action: ValuesAction) {
                             state.values.last_formula = None;
                         }
                         if changed_order {
-                            let is_current = |field: &Field| !matches!(field, Field::Cell(..) | Field::Property(..));
+                            let is_current = |field: &Field| field.column().is_none();
                             state.values.drafts.retain(|key, _| is_current(key));
                             state.values.errors.retain(|key, _| is_current(key));
                             state.values.formula_errors.retain(|key, _| is_current(key));
@@ -1590,6 +1610,20 @@ mod tests {
         apply(&mut state, ValuesAction::InsertFunction("ROUND".into()));
         assert_eq!(state.values.drafts.get(&Field::NewGlobalFormula).map(String::as_str), Some("=ROUND("));
         assert_eq!(state.values.drafts.len(), 1, "the other part's cell took the formula");
+    }
+
+    /// The field over the view belongs to a configuration, as the table's cell does.
+    #[test]
+    fn a_field_over_the_view_goes_by_its_configuration() {
+        let shown = |column| Field::Shown("Gap".into(), column);
+        let mut state = configured(&["A", "B"]);
+        remember_formula(&mut state.values, &shown(1), "=Gap*2+");
+        state.values.drafts.insert(shown(1), "=1/0".into());
+        state.values.errors.insert(shown(1), "This divides by zero".into());
+        apply(&mut state, ValuesAction::Edit(Edit::Move { configuration: "B".into(), offset: -1 }));
+        assert!(state.values.drafts.is_empty() && state.values.errors.is_empty(), "B shows what was typed for A");
+        apply(&mut state, ValuesAction::InsertFunction("PI".into()));
+        assert_eq!(state.values.drafts.get(&shown(2)).map(String::as_str), Some("=Gap*2+PI("));
     }
 
     /// A tab dragged past 127 others lands where it was dropped.

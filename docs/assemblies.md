@@ -1519,8 +1519,10 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
   face clicked. Move opens the placement fields with the keyboard in the first. Isolate
   hides everything else and is one undo step; **Show all parts**, on the menu of empty
   space, brings back all that is hidden. The menu acts on every chosen part when the click
-  is on one of them. A right-click in the view takes the part itself, also inside a
-  sub-assembly, and offers to select the sub-assembly.
+  is on one of them, and leaves out what takes only one. A right-click in the view takes the
+  part itself, also inside a sub-assembly, and offers to select the sub-assembly. On a
+  sub-assembly that is selected it keeps it: Hide, Move, Fix, Replace and Delete are for all
+  of it, and Start sketch, Edit and Open for the part under the pointer, named in the row.
 - **Delete** on that menu, or the Delete key, removes the
   assembly's own components as one undo step.
 - **Make drawing** makes a drawing of the saved assembly with the chosen

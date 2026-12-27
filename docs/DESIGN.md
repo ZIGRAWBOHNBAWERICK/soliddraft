@@ -270,7 +270,9 @@ commands.
 | Empty paper | Smart Dimension |
 
 A right-click selects what is under it, and the menu acts on the selection. A right-click
-on one of several chosen parts keeps them all, and the menu is then for all of them. A
+on one of several chosen parts keeps them all, and one inside a chosen sub-assembly keeps
+that whole. Every row then acts on all that is chosen: a row that takes one thing, such as
+Edit part or Move, is left out when there are more. A
 thing has the same menu in the view and in the tree; only the view knows which face was
 met. About ten rows come before a "More" row. With a drawing tool in hand, a right-click on
 the sheet puts the tool down first, as it does in a sketch.

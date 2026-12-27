@@ -281,3 +281,31 @@ fn sketch_tools_follow_the_palette_and_the_bar_fits_small_windows() {
         });
     }
 }
+
+/// A reference dimension is measured, so it is read and not typed, but it is there.
+#[test]
+fn a_sketch_shows_its_reference_dimensions_beside_the_driving_ones() {
+    use soliddraft_sketch::{ConstraintKind, DistanceKind, P2, PointRef};
+    let mut doc = ribbon::sketch();
+    let id = doc.features[0].id;
+    let mut sketch = doc.features[0].sketch().unwrap().sketch.clone();
+    let lines: Vec<_> = sketch.entities.iter().filter(|e| e.is_line()).map(|e| e.id).collect();
+    let mut length = |line, value| {
+        let (a, b) = (PointRef::new(line, 0), PointRef::new(line, 1));
+        let label = P2::new(0.0, 0.0);
+        sketch.constrain(ConstraintKind::Distance { a, b, kind: DistanceKind::Aligned, value, label })
+    };
+    let (_, height) = (length(lines[0], 60.0), length(lines[1], 40.0));
+    sketch.set_dimension_reference(height, true).unwrap();
+    doc.apply(soliddraft_app::document::Command::EditSketch { id, sketch }).unwrap();
+    let mut case = Case::new("options-bar-reference");
+    let mut app = launch(doc, STANDARD);
+    case.run(&mut app, |case, app| {
+        app.state_mut().state.doc.selection = Some(Selection::Feature(id));
+        settle(app);
+        for expected in ["D1", "60", "D2", "(40 mm)"] {
+            text(app, expected);
+        }
+        case.frame(app, "reference");
+    });
+}

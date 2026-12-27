@@ -123,34 +123,31 @@ pub(super) fn registry() -> Vec<CommandSpec> {
         cmd("assembly_open_part", "Open part", Icon::Open, "Open the selected component's part on its own")
             .assembly()
             .run(|s| {
-                let path = crate::assembly::aimed(s).cloned().expect("enabled with a selected part");
+                let path = crate::assembly::aimed_part(s).expect("enabled with a selected part");
                 AppAction::OpenComponentPart(path)
             })
-            .when(|s| crate::assembly::aimed_kind(s) == Some(soliddraft_document::DocKind::Part))
-            .hint(|s| crate::assembly::aimed(s).is_none().then(|| "Select a part".to_owned()))
+            .when(|s| crate::assembly::aimed_part(s).is_some())
+            .hint(|s| crate::assembly::aimed_part(s).is_none().then(|| "Select a part".to_owned()))
             .app_only("It shows the part's tab; agents open the part file itself"),
         cmd("assembly_move", "Move", Icon::Pan, "Type where the selected component is and how it is turned")
             .assembly()
             .run(|_| AppAction::Assembly(AssemblyAction::Move))
-            .when(crate::assembly::moves)
-            .hint(|s| {
-                let why = if crate::assembly::aimed(s).is_none() { "Select a part" } else { "It is fixed. Choose Float first" };
-                (!crate::assembly::moves(s)).then(|| why.to_owned())
-            })
+            .when(|s| crate::assembly::held(s).is_none())
+            .hint(crate::assembly::held)
             .app_only("It opens the placement fields; assembly_drag moves a component without them"),
         cmd("assembly_hide", "Hide", Icon::Eye, "Hide the selected components, or show them again")
             .assembly()
             .label_now(|s| crate::assembly::all_hidden(s).then(|| "Show".to_owned()))
             .run(|s| AppAction::Assembly(AssemblyAction::HideChosen(!crate::assembly::all_hidden(s))))
-            .when(|s| crate::assembly::aimed(s).is_some())
-            .hint(|s| crate::assembly::aimed(s).is_none().then(|| "Select a part".to_owned()))
+            .when(crate::assembly::any_drawn)
+            .hint(|s| (!crate::assembly::any_drawn(s)).then(|| "Select a part that is shown in the view".to_owned()))
             .app_only(VISIBLE)
             .undo(Undo::Step),
         cmd("assembly_isolate", "Isolate", Icon::Fit, "Hide everything but the selected components")
             .assembly()
             .run(|_| AppAction::Assembly(AssemblyAction::Isolate))
-            .when(|s| crate::assembly::aimed(s).is_some())
-            .hint(|s| crate::assembly::aimed(s).is_none().then(|| "Select a part".to_owned()))
+            .when(crate::assembly::any_drawn)
+            .hint(|s| (!crate::assembly::any_drawn(s)).then(|| "Select a part that is shown in the view".to_owned()))
             .app_only(VISIBLE)
             .undo(Undo::Step),
         cmd("assembly_show_all", "Show all parts", Icon::Eye, "Show every hidden component again")

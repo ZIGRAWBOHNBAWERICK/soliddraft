@@ -456,7 +456,7 @@ fn a_screw_has_room_from_its_head_to_its_tip() {
     assert_eq!(rows, [screw(1, "Hexagon head screw M6 x 20"), screw(1, "Socket head screw M6 x 12")]);
     let p = stack(st, &folder, &[("clear", [0.0; 3]), ("clear", [0.0, 0.0, 10.0]), ("clear", [0.0, 0.0, 20.0])]);
     assert_eq!(click(st, &p[2]), [screw(1, "Hexagon head screw M6 x 40")]);
-    let middle = [p[1].parse().unwrap()];
+    let middle: [OccurrencePath; 1] = [p[1].parse().unwrap()];
     st.assembly.session.as_mut().unwrap().doc.set_hidden(&middle, true).unwrap();
     assert_eq!(panel::offered(st), [screw(1, "Hexagon head screw M6 x 20")]);
     st.assembly.session.as_mut().unwrap().doc.set_hidden(&middle, false).unwrap();

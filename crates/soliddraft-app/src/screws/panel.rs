@@ -123,8 +123,8 @@ impl Draft {
         let holes = self.holes.iter().map(|h| (&h.pick, &h.line, self.wishes(h)));
         let given = arrange(holes, &self.catalogue);
         let mut rows: Vec<Row> = Vec::new();
-        for (i, (hole, given)) in self.holes.iter().zip(&given).enumerate() {
-            let offer = match given {
+        for (i, (hole, own)) in self.holes.iter().zip(&given).enumerate() {
+            let offer = match own {
                 Given::Screw(offer) => Ok((**offer).clone()),
                 Given::Same => continue,
                 Given::None(why) => Err(crate::geometry_message::for_user(why)),

@@ -142,6 +142,12 @@ fn begin_drag(form: &mut FormEditor, seen: &Seen, handle: Option<&Handle>, press
     if let Some(arm) = handle.and_then(|handle| handle.arm_at(press)) {
         form.begin(Way::Arm(arm), grows(modifiers));
         form.drag = Some(Drag::Pull { press });
+    } else if handle.is_some_and(|handle| handle.at_middle(press))
+        && let Some(out) = form.out()
+    {
+        // The middle pulls all that is picked, even where only empty space is behind it.
+        form.begin(Way::Out(out), grows(modifiers));
+        form.drag = Some(Drag::Pull { press });
     } else if let Some(item) = seen.item_at(form, press) {
         if !form.picks.contains(&item) {
             form.pick([item], adds);

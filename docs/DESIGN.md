@@ -255,8 +255,9 @@ changes while it is open, and Finish is one step of the part. A pull and the num
 after it are one change.
 
 `handle.rs` is the app's one move handle: an arrow along each axis, an arc about each, a
-square on each arrow that scales along it and a ring in the middle that scales evenly. The
-caller says which of these to offer and applies the number. A field beside the handle,
+square on each arrow that scales along it and a square across from them that scales evenly.
+Its middle stays free, so pulling a picked thing again from where it stands is the same pull.
+The caller says which of these to offer and applies the number. A field beside the handle,
 clear of its letters, shows the number and takes a typed one. Do not draw another handle.
 
 ## Right-click and history

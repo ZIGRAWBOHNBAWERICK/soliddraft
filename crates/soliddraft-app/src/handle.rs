@@ -1,6 +1,6 @@
 //! The handle that moves, turns and scales whatever it stands on: an arrow along each axis, an
-//! arc about each, a small square on each arrow that scales along it and a ring in the middle
-//! that scales evenly.
+//! arc about each, a small square on each arrow that scales along it and one on the free side
+//! that scales evenly. Its middle belongs to the caller, for a pull of the thing itself.
 //!
 //! It knows nothing of what it moves. A caller says where it stands and which parts of it to
 //! offer, asks what is under the pointer and how far a pull went, and applies the number
@@ -16,9 +16,10 @@ use glam::DVec3;
 const ARROW: f32 = 84.0;
 const ARC: f32 = 58.0;
 const SQUARE: f32 = 38.0;
-/// Where an arrow starts, as a share of its length: clear of the ring.
+/// How far from the middle the square that scales evenly is.
+const EVEN: f32 = 32.0;
+/// Where an arrow starts, as a share of its length: clear of the middle.
 const FROM: f64 = 0.18;
-const RING: f32 = 7.0;
 /// How far past the tip of its arrow a letter stands.
 const LETTER: f32 = 14.0;
 /// How near the pointer has to be.
@@ -141,7 +142,13 @@ impl Handle {
                     let at = along(axis, SQUARE)?;
                     (at.distance(middle) >= SHORTEST).then(|| vec![at])
                 }
-                Arm::Even => Some(vec![middle]),
+                Arm::Even => {
+                    // Across from the arrows, where nothing else is.
+                    let arrows = AxisKind::ALL.iter().filter_map(|axis| Some(along(*axis, ARROW)? - middle));
+                    let across = -arrows.sum::<Vec2>();
+                    let across = if across.length() < SHORTEST { vec2(-1.0, 1.0) } else { across };
+                    Some(vec![middle + across.normalized() * EVEN])
+                }
             }
         };
         let arms = offered.iter().filter_map(|arm| Some((*arm, line(*arm)?))).collect();
@@ -153,7 +160,12 @@ impl Handle {
         self.arms.iter().find(|(own, _)| *own == arm).map(|(_, line)| line.as_slice())
     }
 
-    /// The arm at `at`. The ring and the squares lie over the arrows and win.
+    /// Whether `at` is on the handle's middle.
+    pub(crate) fn at_middle(&self, at: Pos2) -> bool {
+        at.distance(self.middle) <= REACH
+    }
+
+    /// The arm at `at`. The squares lie over the arrows and win.
     pub(crate) fn arm_at(&self, at: Pos2) -> Option<Arm> {
         let off = |line: &[Pos2]| match line {
             [only] => at.distance(*only),
@@ -183,11 +195,10 @@ impl Handle {
                 // sight.
                 (turned * if self.away[axis as usize] >= 0.0 { 1.0 } else { -1.0 }).round()
             }
-            Arm::Scale(_) => {
+            Arm::Scale(_) | Arm::Even => {
                 let Some([at]) = self.line(arm) else { return arm.rest() };
                 self.stretched((*at - self.middle).normalized(), by)
             }
-            Arm::Even => self.stretched(vec2(1.0, -1.0).normalized(), by),
         }
     }
 
@@ -251,18 +262,17 @@ impl Handle {
                 (Arm::Turn(_), line) => {
                     painter.circle(line[line.len() / 2], width + 1.0, color, Stroke::new(1.5, halo));
                 }
-                (Arm::Scale(_), [at]) => {
+                (_, [at]) => {
+                    if *arm == Arm::Even {
+                        painter.line_segment([self.middle, *at], Stroke::new(1.5, color));
+                    }
                     let square = Rect::from_center_size(*at, Vec2::splat(if lit { 12.0 } else { 10.0 }));
                     painter.rect(square, CornerRadius::same(2), color, Stroke::new(1.5, halo), StrokeKind::Outside);
                 }
-                _ => {
-                    painter.circle(self.middle, RING, halo, Stroke::new(3.0, color));
-                }
+                _ => {}
             }
         }
-        if self.line(Arm::Even).is_none() {
-            painter.circle(self.middle, 4.5, halo, Stroke::new(2.0, theme::highlight()));
-        }
+        painter.circle(self.middle, 4.5, halo, Stroke::new(2.0, theme::highlight()));
         #[cfg(target_arch = "wasm32")]
         for (arm, line) in &self.arms {
             let at = if matches!(arm, Arm::Turn(_)) { line.get(line.len() / 2) } else { line.last() };

@@ -63,8 +63,16 @@ pub enum Job {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         checked: bool,
     },
-    /// Estimate or run a whole-edge proof in a worker isolated from viewport jobs.
-    PartProof { estimate: bool },
+    /// Measure how precise the part is, as `configuration` of it shows with the `cuts` an
+    /// assembly makes in it, in a worker isolated from viewport jobs.
+    Precision {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        configuration: Option<soliddraft_document::ConfigurationId>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cuts: Vec<model::Feature>,
+    },
+    /// Build the part's steps a second way.
+    BuildSteps,
     /// Run a script on a copy of the part, or write the part or its last edit as one, and
     /// answer with what that made. The page times the program and replaces the worker when it
     /// is past its time.
@@ -95,7 +103,8 @@ impl Job {
             Job::MassProperties { .. } => "mass_properties",
             Job::Build { .. } => "build",
             Job::Remesh { .. } => "remesh",
-            Job::PartProof { .. } => "part_proof",
+            Job::Precision { .. } => "precision",
+            Job::BuildSteps => "build_steps",
             Job::Script { .. } => SCRIPT,
             Job::StepPart { .. } => "step_part",
             Job::MeshSolid { .. } => "mesh_solid",
@@ -165,7 +174,9 @@ impl Host {
             // The page only places the file, so it is offered none of the builds.
             let _ = self.take_hand_over();
             let built = built?;
-            return Ok(serde_json::json!({ "bytes": built.bytes, "whole": built.whole, "drawn": built.drawn }));
+            return Ok(
+                serde_json::json!({ "bytes": built.bytes, "whole": built.whole, "drawn": built.drawn, "exact": built.exact, "solid": built.solid }),
+            );
         }
         if let Job::MeshSolid { parts } = job {
             let (mesh, _) = soliddraft_assembly::DisplayMesh::decode(part).map_err(|error| error.to_string())?;
@@ -186,6 +197,17 @@ impl Host {
             // The page takes places and times, and none of the builds.
             let _ = self.take_hand_over();
             return serde_json::to_value(answer?).map_err(|error| error.to_string());
+        }
+        if let Job::Precision { configuration, cuts } = job {
+            let input = soliddraft_assembly::ExactInput::File {
+                bytes: part.to_vec(),
+                configuration: configuration.clone(),
+                cuts: Arc::new(cuts.clone()),
+            };
+            let report = crate::precision::measure_input(&kernel, &input, &soliddraft_kernel_api::Interrupt::new());
+            // The page takes the numbers, and none of the builds.
+            let _ = self.take_hand_over();
+            return serde_json::to_value(report?).map_err(|error| error.to_string());
         }
         let doc = self.open(part)?;
         match job {
@@ -271,20 +293,11 @@ impl Host {
             Job::Script { task, assistant, active_body } => {
                 Ok(crate::script::job::in_worker(doc, task, *assistant, *active_body))
             }
-            Job::PartProof { estimate: true } => {
-                let estimate = crate::measure::part_proof::estimate(doc)?;
-                serde_json::to_value(estimate).map_err(|error| error.to_string())
+            Job::BuildSteps => {
+                serde_json::to_value(crate::precision::measure::steps(doc)?).map_err(|error| error.to_string())
             }
-            Job::StepPart { .. } | Job::MeshSolid { .. } | Job::Motion { .. } => {
+            Job::StepPart { .. } | Job::MeshSolid { .. } | Job::Motion { .. } | Job::Precision { .. } => {
                 unreachable!("answered before the part is opened")
-            }
-            Job::PartProof { estimate: false } => {
-                let report = crate::measure::part_proof::prove(
-                    doc,
-                    &soliddraft_kernel_api::Interrupt::new(),
-                    crate::measure::part_proof::kernel_prover,
-                )?;
-                serde_json::to_value(report).map_err(|error| error.to_string())
             }
         }
     }
@@ -1255,6 +1268,46 @@ mod tests {
             send.send(answer).unwrap();
             reply
         }
+    }
+
+    /// The browser's route for a check of parts that stand still: it says how far it is, and comes to
+    /// what the desktop finds.
+    #[test]
+    fn parts_compared_by_the_worker_are_as_the_desktop_compares_them() {
+        use soliddraft_assembly::{AssemblyCheck, AssemblyChecked, CheckRequest, HoleAlignmentRequest};
+        let same = soliddraft_document::DocumentId::new();
+        let checked = |host: bool| {
+            let (mut doc, _) = crate::interference::motion::tests::driven_blocks();
+            if host {
+                let kernel = Arc::new(soliddraft_kernel_catallax::CatallaxKernel::new());
+                let beside = (Host::new(kernel), super::SentRig::default());
+                doc.set_motion_host(Arc::new(Beside(std::sync::Mutex::new(beside), Default::default())));
+            }
+            let holes = HoleAlignmentRequest::default();
+            [
+                AssemblyCheck::Interference(CheckRequest::default()),
+                AssemblyCheck::Interference(CheckRequest { clearance: Some(500.0), ..CheckRequest::default() }),
+                AssemblyCheck::Interference(CheckRequest { clearance: Some(-1.0), ..CheckRequest::default() }),
+                AssemblyCheck::Holes(holes),
+            ]
+            .map(|check| {
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(300);
+                doc.begin_check(check).unwrap();
+                loop {
+                    if let Some(found) = doc.poll_check() {
+                        let mut found = found.unwrap().0;
+                        // Each call has blocks of its own.
+                        if let AssemblyChecked::Interference(Ok(report)) = &mut found {
+                            report.parts.iter_mut().for_each(|part| part.document = same);
+                        }
+                        break found;
+                    }
+                    assert!(std::time::Instant::now() < until, "the check never ended");
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            })
+        };
+        assert_eq!(checked(true), checked(false));
     }
 
     /// The browser's route for guarded drags, clashes and playing: the assembly goes to the worker

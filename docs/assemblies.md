@@ -1038,7 +1038,8 @@ face of any imported part.
 replaced in that sub-assembly's file, so every placement of it shows the part, and each assembly
 above takes its new revision. It is one undo step, and undo puts the files back too. A
 sub-assembly file that changed since the assembly was last updated refuses the whole step. A page
-has no folder: the new files stay with the open assembly, and Pack and Go saves them.
+has no folder, nor has an assembly that was never saved: the new files stay with the open
+assembly, and its next save writes them with it.
 
 A mesh that encloses no volume stays a mesh, and the answer says why: open edges, triangles that
 face the wrong way, or a surface that crosses itself. In the window the work runs on a thread of
@@ -1248,13 +1249,13 @@ A view, a list of results and a written file each show documents as they were at
 `behind/banner.rs` draws what it says: a yellow banner with one **Update** button.
 
 - **The chain.** A part feeds the assemblies that place it. An assembly feeds its drawing, its
-  interference, hole and motion results, its mass properties and its parts list. `notice`
+  interference, hole and motion results, its mass properties, its [Precision](modelling.md#precision) and its parts list. `notice`
   follows the chain, so after a part changes each of these says so, wherever the user looks.
   Update brings up to date everything between the part and the view that was clicked. Results
   are worked out again only when they are asked for.
 - **Where.** Over the assembly's view, exploded or not and with its motion at any time; over a
   drawing's sheet, flat patterns included; over a part whose last change is not in the view;
-  above results in their panel; and in the robot export, part check and print check windows.
+  above results in their panel; and in the robot export, Precision and print check windows.
 - **What is remembered** between frames (a refusal, the last update with its undo, the files
   written from an old state) is kept with the document it is about. Another assembly, drawing or
   part in the same view does not show it or act on it.
@@ -1555,7 +1556,7 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
 - **Standard part** (Component) makes a screw, nut, washer, ball bearing, spur gear, splined
   shaft or hub, belt pulley or timing belt from its sizes, saves it beside the assembly and
   places it; see [modelling.md](modelling.md#standard-parts). An assembly that is not saved
-  yet asks where the part goes.
+  yet holds the part until its first save.
 - **Update** accepts every source together or keeps the previous assembly and says why.
   Undo and redo act only on the active document. See [Views that are
   behind](#views-that-are-behind) for the banner that offers it.

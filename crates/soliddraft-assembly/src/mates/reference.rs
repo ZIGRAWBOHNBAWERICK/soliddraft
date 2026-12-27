@@ -314,7 +314,7 @@ type ShapeKey = (DocumentId, ContentHash, Option<ConfigurationId>, ShapeKind, St
 
 /// Proofs and the rebuilt parts behind them. All of it is derived: dropping it changes
 /// nothing but how soon the next proof comes.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Proofs {
     parts: HashMap<PartKey, Arc<Mutex<PartDocument>>>,
     supports: HashMap<PlaneKey, SupportProof>,

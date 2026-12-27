@@ -3,7 +3,9 @@
 Interference Detection asks whether two placed parts overlap. Clearance Verification asks
 whether they stay a given distance apart. Both compare every pair of parts in scope and
 change nothing in the assembly. The code is `crates/soliddraft-assembly/src/interference/`;
-the commands and the Interference panel are in `crates/soliddraft-app/src/interference/`.
+the commands and the Interference panel are in `crates/soliddraft-app/src/interference/`. The
+checks run on a copy of the assembly beside the window, on a thread of their own or the browser's
+kernel worker, with progress and Cancel ([below](#beside-the-window)).
 
 ## What this version supports
 
@@ -28,8 +30,8 @@ take part.
 Each part is rebuilt from the bytes of the revision its assembly pins, as mate proofs are,
 and the kernel tessellates it with a requested chord bound, 0.01 mm unless the request names
 another between 0.001 mm and 1 mm. The display copy and the screen's preview mesh never take
-part. A mesh the kernel marks unproved, or one whose chord bound it could not certify, is
-refused.
+part. A mesh whose chord bound the kernel could not certify is refused. A part that is not
+exact is compared [as it is](#parts-that-are-not-exact).
 
 A part of several bodies, such as a ball bearing with its rings and balls, is one part here: its
 mesh is all its bodies' meshes together and its material is what any of them holds. Its bodies
@@ -43,6 +45,10 @@ one clash for as long as any two are into each other. A ball that lies across bo
 or share space can be wider than in either. The depth is then a range: at least what one
 pair of bodies holds, at most what the shared volume, or the one body all the pairs have in common,
 has room for. A part that starts a drag inside one body of another part stops at the next body.
+
+Each body keeps its own bound and its own inside. One that is [not exact](#parts-that-are-not-exact)
+makes the pair "about", and one that does not close leaves the pair undecided only where the
+other part is near it: the part's other bodies are settled as they are.
 
 Catallax proves the bound per triangle over the whole patch of face the triangle covers:
 each point of the patch and the matching point of the triangle are at most the bound apart.
@@ -99,6 +105,37 @@ has seven orders of magnitude in hand.
 
 A pair whose meshes' boxes are farther apart than the margin is clear from the boxes alone
 and is not measured further; its distance has a lower bound only.
+
+## Parts that are not exact
+
+An imported part may have faces that meet only to within a tolerance, and a feature may build
+one within a stated tolerance. Such a part has no certified mesh. The kernel gives it a mesh
+and the greatest distance it was found to stray from the part's faces and edges
+(`Kernel::measured_mesh`), and that distance stands where the chord bound does. The
+comparison is the same one.
+
+The distance is measured at points, not proven, so every result with such a part in it
+carries `about`, the panel says "about", and the exact queries are not asked: they could add
+nothing. A clearance is met or not by the meshes' own distance. A part whose mesh could not be
+measured is left out by name, since nothing can be said of how near another part comes to it.
+
+A pair whose meshes come within what they may stray, the margin, is `touching` only when a
+search shows that neither goes farther into the other than that
+(`crates/soliddraft-assembly/src/interference/about.rs`). What the search does not settle stays
+`touching_or_undecided`; nothing is said to touch by default. It depends on what is known of the
+two insides:
+
+| Parts | What is searched for |
+|---|---|
+| Two solids | A point of either that is deeper in the other than the margin, however thin its own solid is there (`depth::sunk`). |
+| Surfaces and a solid | A point of the surfaces that is deeper in the solid than the margin. Each triangle is divided until every piece is near one triangle of the solid, all outside, or holds such a point, so it does not matter where the corners are. |
+| Surfaces and surfaces | An edge of one that goes through the other from farther than the margin on one side to farther than that on the other, away from its rim. One that goes less far leaves the pair undecided. |
+
+A part that is surfaces encloses nothing, so no point is inside it. The exact queries are about
+solids, so a pair with exact surfaces in it that they leave open is settled this way too. A part that should be a solid
+and whose mesh does not close has an unknown inside: it interferes where something goes through its
+faces, it is clear where nothing comes into its box, and else it is undecided. Drags and motions
+take parts that are not exact with the same meshes, and leave both kinds out.
 
 ## Parts that move
 
@@ -173,21 +210,36 @@ depth from the volume at once. All the looks for one depth take no more boxes th
 exact overlap is not known either, a thin one stays undecided. A caller that shows only whether parts
 overlap, as a robot export does, asks for the outcome alone (`outcome_only`), and no depth is measured.
 
-## Exact touching from mates
+## Where two parts touch
 
-SolidWorks reports coincident faces as a sliver of interference. Here an exact mate settles
-them. When a root Coincident mate, or a Distance mate that measures zero, holds two opposed
-faces on one plane, and the mate's proof on the accepted placements reads exactly `0`, those
-faces lie on one plane. The proof holds only when each placement takes its face's normal
-exactly onto the same world axis (see [mates.md](mates.md)), and both placed meshes must lie
-across that axis. If the two faces' meshes overlap in that plane by more than their
-bounds, the faces share a point, and the pair's result lists the contact with the mate, both
-faces and the shared point. Its distance is then exactly zero, so a clearance check reports
-it `below` any clearance.
+Parts that are mated or drawn to touch share a plane, or a cylinder, and no material. SolidWorks
+reports coincident faces as a sliver of interference; here they touch.
 
-The mate alone does not prove the parts overlap nowhere else. An exact zero overlap volume
-and a proved shared boundary settle the pair as `touching`. If an exact query refuses, the
-mesh and mate proofs remain available, with the refused quantity and reason listed.
+A placement is kept in binary64 and the mates are solved to 1e-9 mm and 1e-9 radians. So a lid 12.3 mm
+up on its box, or a shaft that leans in its hole, is off its seat by the last digits of those numbers.
+Neither the sliver nor the gap that leaves is meant. One rule decides for every pair: two solids touch
+when whatever they share, or whatever separates them where they meet, is nowhere thicker than the contact
+tolerance, 0.000001 mm (`CONTACT_MM` in `crates/soliddraft-kernel-api/src/body_relation.rs`). To it comes
+what binary64 rounds of the coordinates at that place, a few units in the last place: 0.00000002 mm ten
+kilometres out. It does not grow with how far out a part is drawn otherwise. Parasolid takes 1e-5 mm for
+the same purpose, OpenCASCADE 1e-7. The placements go to the exact query as they are: no part is moved,
+turned or rounded to be on its seat, since one motion can put only some of its faces there.
+
+The exact query answers `touching`, or `interferes` for material thicker than that anywhere. When it
+cannot tell, the pair stays `touching_or_undecided`. That a mate holds two faces together never settles a
+pair, since the parts may overlap elsewhere. A pair that touches only by the tolerance has
+`by_tolerance` in its result, and the panel says so under it.
+
+The pinned Catallax does not take the tolerance yet and decides a contact exactly. Until it does, a pair
+that is off its seat by rounding still reads as an overlap or a gap of that size. The cases wait as
+ignored tests in `crates/soliddraft-assembly/tests/touching.rs`.
+
+The mates name the faces. When a root Coincident mate, or a Distance mate that measures zero, holds two
+opposed faces on one plane, and the mate's proof on the accepted placements reads exactly `0`, the
+pair's result lists the contact with the mate, both faces and a point they share. The proof holds only
+when each placement takes its face's normal exactly onto the same world axis (see [mates.md](mates.md)),
+and both placed meshes must lie across that axis. The pair's distance is then exactly zero, so a
+clearance check reports it `below` any clearance.
 
 ## What it refuses
 
@@ -208,7 +260,7 @@ Motion panel's clashes and Hole alignment follow the same rule
 | Code | Why |
 |---|---|
 | `mesh_reference` | A mesh reference body has no exact solid |
-| `unsupported_body` | The kernel will not give the body a certified mesh, such as a lattice |
+| `unsupported_body` | The kernel will not give the body a mesh, such as a lattice |
 | `unsupported_configuration` | The part is in a configuration other than the default |
 | `proof_unavailable` | The pinned revision's bytes, a kernel or a body are not available, or a sub-assembly's structure cannot be read |
 
@@ -238,6 +290,22 @@ proven on, the pair counts, and every pair not proven clear (for a clearance che
 pair not proven to meet it), interfering pairs first. Each result names its parts, its
 outcome, the proven distance bounds, the faces whose meshes come nearest, any exact contact
 and a sentence saying what was proven.
+
+## Beside the window
+
+`AssemblyDocument::begin_check` takes an `AssemblyCheck` (interference, a clearance or hole alignment) and
+runs it on a copy of the assembly where the motion checks run. `check_progress` says which part is read or
+which pair is compared, `poll_check` has the answer with the revision it is of, and `cancel_check` stops it,
+inside one pair too. The panel, the assistant and MCP clients ask at once: one check runs at a time and
+answers all who asked the same of the same revision. An edit ends a check of the assembly before it, and
+those who waited are told to ask again. The panel shows whichever check runs, and its Cancel stops it
+whoever asked. The parts are shared with the window, so none is held while it is meshed (`crates/soliddraft-app/src/interference/beside.rs`). A script, and a client
+without a window, wait for the check where they are.
+
+Every pair has one sentence, `why` (`crates/soliddraft-assembly/src/interference/said.rs`), and the panel
+shows that. A size stands in it only where its range leaves no more open than it tells: an overlap known to
+be from 0.001 to 4,000 mm³ is an overlap of unknown size. One under 0.000001 is said to be less than that,
+never to be nothing. The bounds stay in the report.
 
 ## In the app
 

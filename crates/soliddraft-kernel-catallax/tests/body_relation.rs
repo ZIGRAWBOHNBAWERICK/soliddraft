@@ -17,7 +17,7 @@ fn empty_touching_and_positive_intersections_keep_the_source_bodies() {
     let b = contract::block(&k);
     let before = [k.body_recipe(a).unwrap(), k.body_recipe(b).unwrap()];
     for (z, expected, area_contact) in [(10.0, 0.0, true), (9.0, 1200.0, true), (10.015625, 0.0, false)] {
-        let report = k.body_relation(placed(a, 0.0), placed(b, z), Some(0.015625)).unwrap();
+        let report = k.body_relation(placed(a, 0.0), placed(b, z), Some(0.015625), 0.0).unwrap();
         let volume = report.overlap.unwrap();
         assert!(volume.volume.lo <= expected && volume.volume.hi >= expected, "{volume:?}");
         assert_eq!(volume.positive, Some(expected > 0.0));
@@ -43,7 +43,7 @@ fn exact_placement_keeps_quarter_turns_and_small_gaps() {
     let mut b = placed(a, 10.0001);
     // Any two equal nonzero components encode an exact quarter turn.
     b.rotation = [0.0, 0.0, 0.7, 0.7];
-    let report = k.body_relation(placed(a, 0.0), b, Some(0.00005)).unwrap();
+    let report = k.body_relation(placed(a, 0.0), b, Some(0.00005), 0.0).unwrap();
     assert_eq!(report.overlap.unwrap().positive, Some(false));
     let gap = report.gap.unwrap().unwrap();
     assert!(gap.distance.lo > 0.00005 && gap.distance.hi < 0.00015);
@@ -56,7 +56,7 @@ fn an_exhausted_query_refuses_and_preserves_both_bodies() {
     let a = contract::block(&k);
     let b = contract::block(&k);
     let before = [k.body_recipe(a).unwrap(), k.body_recipe(b).unwrap()];
-    let (answer, work) = with_request_allowance(0, || k.body_relation(placed(a, 0.0), placed(b, 10.0), None));
+    let (answer, work) = with_request_allowance(0, || k.body_relation(placed(a, 0.0), placed(b, 10.0), None, 0.0));
     assert!(work.exhausted);
     match answer {
         Err(error) => assert!(error.to_string().contains("budget"), "{error}"),
@@ -117,7 +117,7 @@ fn copies_one_millimetre_apart_are_clear_and_a_clearance_of_exactly_that_is_not_
     let k = CatallaxKernel::new();
     let a = p3(&k);
     for (clearance, exceeds) in [(1.0, Some(false)), (0.5, Some(true)), (1.5, Some(false))] {
-        let report = k.body_relation(along_x(a, 0.0), along_x(a, 41.0), Some(clearance)).unwrap();
+        let report = k.body_relation(along_x(a, 0.0), along_x(a, 41.0), Some(clearance), 0.0).unwrap();
         assert_eq!(report.overlap.as_ref().unwrap().positive, Some(false), "{report:?}");
         let gap = report.gap.as_ref().unwrap().as_ref().unwrap();
         let d = &gap.distance;
@@ -133,7 +133,7 @@ fn a_proved_overlap_is_a_clash_however_wide_its_volume() {
     let a = p3(&k);
     // Copies overlapping by half: the Boolean refuses, a ball inside both proves the
     // clash, and the volume lies between the ball's and the boxes' overlap.
-    let report = k.body_relation(along_x(a, 0.0), along_x(a, 20.0), None).unwrap();
+    let report = k.body_relation(along_x(a, 0.0), along_x(a, 20.0), None, 0.0).unwrap();
     let overlap = report.overlap.as_ref().unwrap();
     assert_eq!(overlap.positive, Some(true), "{report:?}");
     assert!(overlap.volume.lo > 0.0 && overlap.volume.hi > 2.0 * overlap.volume.lo, "{overlap:?}");
@@ -163,12 +163,12 @@ fn a_lattice_part_is_never_related_through_its_envelope() {
         .body;
     let other = contract::block(&k);
     for (a, b) in [(lattice, other), (other, lattice)] {
-        let report = k.body_relation(placed(a, 0.0), placed(b, 50.0), Some(1.0)).unwrap();
+        let report = k.body_relation(placed(a, 0.0), placed(b, 50.0), Some(1.0), 0.0).unwrap();
         assert_eq!(report.overlap.unwrap_err().code, "app.relation-envelope");
         assert_eq!(report.contact.unwrap_err().code, "app.relation-envelope");
         assert_eq!(report.gap.unwrap().unwrap_err().code, "app.relation-envelope");
     }
     // The region itself is an ordinary solid.
-    let report = k.body_relation(placed(region, 0.0), placed(other, 50.0), None).unwrap();
+    let report = k.body_relation(placed(region, 0.0), placed(other, 50.0), None, 0.0).unwrap();
     assert_eq!(report.overlap.unwrap().positive, Some(false));
 }

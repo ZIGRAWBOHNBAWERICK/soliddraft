@@ -423,6 +423,8 @@ pub struct AssemblyDocument {
     pub(crate) pulls: crate::mates::Pulls,
     /// The search for the motion's clashes under way.
     pub(crate) clash_check: Option<crate::interference::motion::ClashCheck>,
+    /// A check of the parts where they stand, under way.
+    pub(crate) static_check: Option<crate::interference::beside::StaticCheck>,
     /// The timeline's motion being solved beside the window.
     pub(crate) solving: Option<crate::timeline::beside::Solving>,
     /// What runs motion checks, when not a thread of their own.
@@ -633,6 +635,7 @@ impl AssemblyDocument {
             motion_report: None,
             pulls: Default::default(),
             clash_check: None,
+            static_check: None,
             solving: None,
             motion_host: None,
             undo: Vec::new(),
@@ -951,6 +954,17 @@ impl AssemblyDocument {
     /// but still being solved included.
     pub fn is_dirty(&self) -> bool {
         self.drag_released() || *self.assembly.revision() != self.saved || self.assembly.settings != self.saved_settings
+    }
+
+    /// True when closing it would lose something: edits since the last save or open, or an
+    /// assembly that has parts and has never had a file, as one a STEP file brought in.
+    pub fn is_unsaved(&self) -> bool {
+        self.is_dirty() || (self.path.is_none() && !self.assembly.components.is_empty())
+    }
+
+    /// Whether the assembly places the document `id`, at any depth.
+    pub fn places(&self, id: DocumentId) -> bool {
+        self.store.iter().any(|(_, d)| d.key.document == id)
     }
 
     /// The display settings: a quality for every part, and components shown at their
@@ -2401,6 +2415,28 @@ impl AssemblyDocument {
         path: Option<&Path>,
         write: impl FnOnce(&Path, &[u8]) -> Result<(), FileError>,
     ) -> Result<PathBuf, FileError> {
+        self.save_placing(path, &BTreeMap::new(), write)
+    }
+
+    /// The documents the assembly's own components place, or placed before an edit that
+    /// undo can take back.
+    pub(crate) fn placed_ever(&self) -> Vec<DocumentId> {
+        let steps = self.undo.iter().chain(&self.redo).flat_map(|record| [&record.before, &record.after]);
+        let before = steps.flat_map(|image| {
+            let whole = image.whole.iter().flat_map(|truth| &truth.sources);
+            image.sources.iter().filter_map(|(_, source)| source.as_ref()).chain(whole)
+        });
+        self.assembly.sources.iter().chain(before).filter_map(|source| source.document.id).collect()
+    }
+
+    /// Saves as [`AssemblyDocument::save_with`] does, with each document in `places` referred
+    /// to where it says: a member that had no file until this save.
+    pub fn save_placing(
+        &mut self,
+        path: Option<&Path>,
+        places: &BTreeMap<DocumentId, PathBuf>,
+        write: impl FnOnce(&Path, &[u8]) -> Result<(), FileError>,
+    ) -> Result<PathBuf, FileError> {
         self.settle_drag();
         let path = match path.or(self.path.as_deref()) {
             Some(p) => soliddraft_document::kind::saved_path(p, DocKind::Assembly),
@@ -2410,10 +2446,13 @@ impl AssemblyDocument {
         // assembly saved for the first time holds them as they were given: absolute, or
         // relative to the working folder.
         let old = self.path.clone().unwrap_or_default();
-        let rebasing = self.path.is_none() || old.parent() != path.parent();
+        let moved = self.path.is_none() || old.parent() != path.parent();
+        let rebasing = moved || !places.is_empty();
         let original = rebasing.then(|| self.assembly.sources.clone());
         let rebase = |s: &mut Source| {
-            if !s.document.path.is_empty() {
+            if let Some(file) = s.document.id.and_then(|id| places.get(&id)) {
+                s.document.set_path(&path, file);
+            } else if moved && !s.document.path.is_empty() {
                 let target = s.document.stored_path(&old);
                 s.document.set_path(&path, &target);
             }
@@ -2452,6 +2491,13 @@ impl AssemblyDocument {
                     let whole = image.whole.iter_mut().flat_map(|truth| &mut truth.sources);
                     for source in image.sources.iter_mut().filter_map(|(_, source)| source.as_mut()).chain(whole) {
                         rebase(source);
+                    }
+                }
+                // A file held until now is on the disk from here on, for undo as well.
+                for change in &mut record.files {
+                    if let Some(file) = places.get(&change.document) {
+                        change.path.clone_from(file);
+                        change.on_disk = cfg!(not(target_arch = "wasm32"));
                     }
                 }
             }
@@ -2521,6 +2567,12 @@ impl AssemblyDocument {
         if let Some(e) = self.exact.get(&def) {
             return Ok(ExactInput::Built(e.clone()));
         }
+        self.exact_file(def)
+    }
+
+    /// [`AssemblyDocument::exact_input`] as the file and what the assembly's cuts add to it,
+    /// also when the part is built already: what a thread or a worker of its own can take.
+    pub fn exact_file(&self, def: DefinitionIndex) -> Result<ExactInput, String> {
         let d = self.store.get(def);
         if d.kind == DocKind::Mesh {
             return Err(format!("{} is a mesh reference body; it has no exact solid", d.label));
@@ -2769,7 +2821,8 @@ impl AssemblyDocument {
         doc.cut_effects = self.cut_effects.clone();
         self.share_reach(&mut doc);
         doc.drag = self.drag.clone();
-        doc.proofs.learn(self.proofs.known());
+        // What is read and rebuilt already is not read again for the copy.
+        doc.proofs = self.proofs.clone();
         doc.preview = self.preview.clone();
         doc
     }

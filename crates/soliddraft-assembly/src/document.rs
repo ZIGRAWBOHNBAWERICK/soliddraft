@@ -2213,9 +2213,14 @@ impl AssemblyDocument {
     ) -> Result<T, E> {
         let steps = self.undo.len();
         let redo = std::mem::take(&mut self.redo);
-        let made = edit(self).and_then(|value| {
-            judge(self, &value).map(|()| value).inspect_err(|_| while self.undo.len() > steps && self.undo() {})
-        });
+        let made = edit(self).and_then(|value| judge(self, &value).map(|()| value));
+        // Taken back without counting as Undo: nothing chosen before the edit is let go.
+        while made.is_err() && self.undo.len() > steps {
+            let Some(refused) = self.undo.pop() else { break };
+            self.cancel_drag();
+            self.forget_reach();
+            self.apply_record(&refused, true);
+        }
         if made.is_err() {
             self.redo = redo;
         }

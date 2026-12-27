@@ -100,7 +100,7 @@ fn adoption_rejects_stale_unbuilt_and_foreign_completions() {
     let unbuilt = doc.fork();
     assert!(doc.rebuild_reusing(&unbuilt).unwrap_err().contains("unbuilt definitions"));
     let foreign = Document::new("Other part", kernel);
-    assert!(doc.rebuild_reusing(&foreign).unwrap_err().contains("another document"));
+    assert!(doc.rebuild_reusing(&foreign).unwrap_err().contains("another part"));
     doc.rebuild();
     assert_eq!(volume(&doc), 21600.0);
 }

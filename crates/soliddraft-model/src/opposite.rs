@@ -66,6 +66,7 @@ impl Document {
         let mut doc = Document::from_bytes(source, kernel).map_err(|e| e.to_string())?;
         let (document, revision) = (doc.id, doc.semantic_hash());
         doc.id = id.unwrap_or_default();
+        doc.called = None;
         doc.opposite_of = None;
         // The script makes the source, not its opposite hand.
         doc.script = None;

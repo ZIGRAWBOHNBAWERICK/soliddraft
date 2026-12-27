@@ -1,7 +1,8 @@
 //! The Preferences window: a searchable list of categories on the left and the chosen
 //! page on the right. It fills Navigation > Mouse, Navigation > Orbit and zoom,
 //! Navigation > View keys, Viewport > Grid and planes, Interface > Shortcuts, Appearance
-//! and graphics, and General and documents > Autosave and recovery.
+//! and graphics, General and documents > Autosave and recovery, and Assistant > AI
+//! (`crate::ai::page`).
 //!
 //! [`Preferences`] holds the window's state and a draft of the settings it edits. Every
 //! accepted change is handed back as a [`Change`]; the app saves it
@@ -49,7 +50,9 @@ pub const APPEARANCE: &str = "appearance_graphics.appearance";
 
 pub const GRAPHICS: &str = "appearance_graphics.graphics";
 
-const PAGES: [Page; 8] = [
+pub const AI: &str = "assistant.ai";
+
+const PAGES: [Page; 9] = [
     Page { id: MOUSE, category: "navigation", title: "Mouse" },
     Page { id: ORBIT_ZOOM, category: "navigation", title: "Orbit and zoom" },
     Page { id: VIEW_KEYS, category: "navigation", title: "View keys" },
@@ -58,6 +61,7 @@ const PAGES: [Page; 8] = [
     Page { id: APPEARANCE, category: "appearance_graphics", title: "Appearance" },
     Page { id: GRAPHICS, category: "appearance_graphics", title: "Graphics" },
     Page { id: AUTOSAVE, category: "general_documents", title: "Autosave and recovery" },
+    Page { id: AI, category: "assistant", title: "Services and agents" },
 ];
 
 /// The pages with controls, in the order the list shows them.
@@ -76,12 +80,13 @@ pub struct Category {
     pub label: &'static str,
 }
 
-const CATEGORIES: [Category; 5] = [
+const CATEGORIES: [Category; 6] = [
     Category { id: "navigation", label: "Navigation" },
     Category { id: "viewport", label: "Viewport" },
     Category { id: "interface", label: "Interface" },
     Category { id: "appearance_graphics", label: "Appearance and graphics" },
     Category { id: "general_documents", label: "General and documents" },
+    Category { id: "assistant", label: "Assistant" },
 ];
 
 pub fn categories() -> &'static [Category] {
@@ -164,6 +169,9 @@ fn index() -> Vec<Hit> {
     for &(control, label) in graphics::CONTROLS {
         all.push(hit(GRAPHICS, Some(control.to_owned()), label.to_owned()));
     }
+    for (control, label) in crate::ai::page::CONTROLS {
+        all.push(hit(AI, Some(control.to_owned()), label.to_owned()));
+    }
     all
 }
 
@@ -199,6 +207,9 @@ pub enum Change {
     },
     Graphics(crate::graphics::Graphics),
     CurrentView(crate::graphics::CurrentView),
+    /// Connect, choose or disconnect an AI, or let agents in. Done at once; Cancel does not
+    /// take it back.
+    Ai(crate::ai::Act),
 }
 
 /// A line the window shows under its page.
@@ -255,6 +266,10 @@ pub struct Preferences {
     initial_grid: GridStyle,
     initial_shortcuts: Shortcuts,
     initial_autosave: AutosavePolicy,
+    /// The AI page: what it shows and what is being typed on it.
+    pub ai: crate::ai::page::Page,
+    /// The AI page is on screen, so the services have been asked.
+    ai_open: bool,
     /// Set by Cancel or OK so the hosting window closes.
     pub close_requested: bool,
     pub message: Option<Message>,
@@ -305,6 +320,8 @@ impl Preferences {
             initial_grid: grid,
             initial_shortcuts: shortcuts,
             initial_autosave: autosave,
+            ai: Default::default(),
+            ai_open: false,
             close_requested: false,
             message: None,
             capture: None,
@@ -449,6 +466,11 @@ impl Preferences {
             self.changes.push(Change::Autosave(self.autosave));
             self.autosave_pending = false;
         }
+    }
+
+    /// Hands the app more to do.
+    pub(crate) fn changes_of(&mut self, changes: impl IntoIterator<Item = Change>) {
+        self.changes.extend(changes);
     }
 
     /// The changes made since the last call, for the app to save.
@@ -737,6 +759,16 @@ pub fn window(ctx: &egui::Context, prefs: &mut Option<Preferences>, state: &mut 
     p.camera_editable = state.assembly.is_active() || state.sketch.is_none();
     p.has_spline_faces = !state.assembly.is_active()
         && state.doc.faces.iter().any(|face| !crate::graphics::supports_curved_surfaces(face.surface));
+    if p.page == AI {
+        if !std::mem::replace(&mut p.ai_open, true) {
+            state.ai_opened();
+        }
+        p.ai.follow(&state.ai, state.agent_lights(), state.chat.mcp.is_some());
+        // The lights change when an agent comes or goes, which nothing else on screen does.
+        ctx.request_repaint_after(std::time::Duration::from_secs(2));
+    } else {
+        p.ai_open = false;
+    }
     if !p.is_capturing_key()
         && p.capture.is_none()
         && !egui::Popup::is_any_open(ctx)
@@ -791,6 +823,7 @@ pub fn window(ctx: &egui::Context, prefs: &mut Option<Preferences>, state: &mut 
                 }
             }
             Change::CurrentView(view) => state.set_current_view(view),
+            Change::Ai(act) => state.ai(act),
             Change::Autosave(policy) => {
                 if let Err(why) = state.set_autosave(policy) {
                     p.not_kept(&why);

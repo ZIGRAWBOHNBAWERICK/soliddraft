@@ -12,12 +12,12 @@
 //! it is removed whole, which leaves every earlier message as it was.
 
 use crate::provider::{Delivery, Provider, ProviderError, ProviderResponse, StreamEvent};
+use crate::stop::Stop;
 use crate::tools::{Caller, ToolHost, ToolOutput, ToolSpec, call_checked};
 use crate::wire::{ChatRequest, Effort, Message, Role, block_type, echo_content, text_block, tool_result_block};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 /// Settings fixed for a conversation.
@@ -100,7 +100,7 @@ enum WorkerMsg {
 
 struct Pending {
     rx: Receiver<WorkerMsg>,
-    cancel: Arc<AtomicBool>,
+    stop: Stop,
     /// Tool-use ids by block index, for the streaming events.
     ids: Vec<(usize, String)>,
 }
@@ -151,6 +151,14 @@ impl Conversation {
         self.waker = Some(waker);
     }
 
+    /// Goes on from another conversation, on this one's service and model. The words, the tool
+    /// calls and their results come along; what only the other model can read stays behind.
+    pub fn go_on_from(&mut self, mut other: Conversation) {
+        other.cancel();
+        self.history = other.history;
+        crate::formats::for_another_model(&mut self.history);
+    }
+
     /// The model id requests use.
     pub fn model(&self) -> String {
         self.provider.model()
@@ -190,9 +198,8 @@ impl Conversation {
         Ok(())
     }
 
-    /// Stops the running turn at once and removes it from the history. The worker
-    /// thread notices on its next event and ends; nothing it sends is read. Returns
-    /// whether a turn was running. The host stops a tool that still works.
+    /// Stops the running turn at once and removes it from the history. The request ends
+    /// where it is, and nothing it still sends is read. Returns whether a turn was running. The host stops a tool that still works.
     pub fn cancel(&mut self) -> bool {
         if self.calling.take().is_some() {
             self.history.truncate(self.turn_start);
@@ -200,7 +207,7 @@ impl Conversation {
         }
         match self.pending.take() {
             Some(p) => {
-                p.cancel.store(true, Ordering::SeqCst);
+                p.stop.stop();
                 self.history.truncate(self.turn_start);
                 true
             }
@@ -268,8 +275,7 @@ impl Conversation {
             max_tokens: self.config.max_tokens,
         };
         let (tx, rx) = channel();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let stop = cancel.clone();
+        let stop = Stop::default();
         let wake = {
             let waker = self.waker.clone();
             move || {
@@ -285,15 +291,16 @@ impl Conversation {
                 on_event: Box::new(move |e| {
                     let open = tx.send(WorkerMsg::Event(e)).is_ok();
                     wake();
-                    open && !stop.load(Ordering::SeqCst)
+                    open
                 }),
                 on_done: Box::new(move |result| {
                     let _ = done_tx.send(WorkerMsg::Done(result));
                     done_wake();
                 }),
+                stop: stop.clone(),
             },
         );
-        self.pending = Some(Pending { rx, cancel, ids: Vec::new() });
+        self.pending = Some(Pending { rx, stop, ids: Vec::new() });
     }
 
     fn handle(&mut self, msg: WorkerMsg, host: &mut dyn ToolHost, out: &mut Vec<ChatEvent>) {
@@ -319,7 +326,7 @@ impl Conversation {
                 self.respond(resp, host, out);
             }
             WorkerMsg::Done(Err(ProviderError::Cancelled)) => self.fail("stopped".into(), out),
-            WorkerMsg::Done(Err(e)) => self.fail(e.to_string(), out),
+            WorkerMsg::Done(Err(e)) => self.fail(self.provider.explain(&e), out),
         }
     }
 

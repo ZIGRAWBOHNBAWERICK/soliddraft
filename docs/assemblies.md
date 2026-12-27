@@ -147,6 +147,10 @@ level of detail.
 - **A display state with hidden edges.** A file with one is written as
   `soliddraft-assembly/12`, which earlier versions do not open; it also holds anything
   `/11` holds.
+- **Instance numbers** ([Names](documents.md#names)): the number each component keeps and
+  the highest each part has had, in the optional entry `numbers.json`. Outside every hash,
+  so numbering an older assembly changes no revision; earlier versions open the file and
+  leave the entry behind.
 - **Reserved.** `display_states` is kept exactly as read until its format is defined.
 
 ## Fix and float
@@ -1062,8 +1066,9 @@ what the card shows, Apply refuses it.
 ### Replace
 
 A component takes another part or sub-assembly file, alone or together with every
-component placing the same file. It keeps its place, name and colour, and pattern copies
-follow their seeds. Each mate on it is matched against the new file by the same persistent
+component placing the same file. It keeps its place and colour and takes the new part's name,
+unless a name is stored on it (see [Names](documents.md#names)). Pattern copies follow their
+seeds. Each mate on it is matched against the new file by the same persistent
 face, edge or vertex name. A mate that finds it stays and is solved again; one that does
 not goes to `unresolved_mates`, shows as "needs fixing" in the tree and is named in the
 result. Nothing is dropped. Delete it and make it again to fix it, or replace with a file

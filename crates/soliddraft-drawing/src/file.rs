@@ -29,7 +29,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use soliddraft_document::manifest::{self, Entry, Manifest, Package, Section};
-use soliddraft_document::{DocKind, DocRef, DocumentId, EnvelopeError, kind::format_major};
+use soliddraft_document::{DocKind, DocRef, DocumentId, EnvelopeError, StatedName, kind::format_major};
 
 use crate::{Drawing, DrawingError, Units, ViewKind, display, export};
 
@@ -72,6 +72,8 @@ pub struct FileMeta {
     pub kernel: String,
     /// Units of dimensions.
     pub units: Units,
+    /// The name the file is saved under ([`StatedName`]), when its writer had one.
+    pub called: Option<StatedName>,
 }
 
 impl FileMeta {
@@ -83,13 +85,14 @@ impl FileMeta {
             app: manifest::writer(),
             kernel: kernel.to_owned(),
             units,
+            called: None,
         }
     }
 
     /// The same drawing as this version writes it, with line work from `kernel`: the
-    /// id is kept.
+    /// id and the name its file was saved under are kept.
     pub fn rewritten(&self, kernel: &str, units: Units) -> FileMeta {
-        FileMeta { id: self.id, ..FileMeta::new(kernel, units) }
+        FileMeta { id: self.id, called: self.called.clone(), ..FileMeta::new(kernel, units) }
     }
 }
 
@@ -126,6 +129,7 @@ fn holds_view_styles(drawing: &Drawing) -> bool {
 /// The drawing's manifest as this version writes it.
 pub fn manifest(drawing: &Drawing, meta: &FileMeta) -> Result<Manifest, DrawingError> {
     let mut m = Manifest::new(meta.id, DocKind::Drawing, drawing.semantic_hash()?);
+    m.called = meta.called.clone();
     m.kernel = Some(meta.kernel.clone());
     m.sections = vec![Section::required(DRAWING), Section::optional(VIEWS), Section::optional(THUMBNAIL)];
     m.references = vec![drawing.model.clone()];
@@ -203,8 +207,14 @@ pub fn from_bytes(bytes: &[u8]) -> Result<(Drawing, FileMeta), DrawingError> {
                 return Err(DrawingError::Format(format!("wireframe views and slices require {VIEW_STYLES_FORMAT}")));
             }
             let units = drawing.meta.units;
-            let meta =
-                FileMeta { id: m.id, format: m.format, app: m.writer, kernel: m.kernel.unwrap_or_default(), units };
+            let meta = FileMeta {
+                id: m.id,
+                format: m.format,
+                app: m.writer,
+                kernel: m.kernel.unwrap_or_default(),
+                units,
+                called: m.called,
+            };
             (drawing, meta)
         }
         None => {
@@ -218,7 +228,8 @@ pub fn from_bytes(bytes: &[u8]) -> Result<(Drawing, FileMeta), DrawingError> {
             let id = manifest::legacy_identity(DocKind::Drawing, &truth, Vec::new()).id;
             truth["model"] = serde_json::to_value(&model)?;
             let drawing: Drawing = serde_json::from_value(truth)?;
-            let meta = FileMeta { id, format: old.format, app: old.app, kernel: old.kernel, units: old.units };
+            let meta =
+                FileMeta { id, format: old.format, app: old.app, kernel: old.kernel, units: old.units, called: None };
             (drawing, meta)
         }
     };

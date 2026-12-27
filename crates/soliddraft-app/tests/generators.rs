@@ -1062,8 +1062,10 @@ fn the_name_the_parts_list_and_the_drawing_follow_the_size_until_the_user_rename
     let title = |state: &AppState| state.drawing.session.as_ref().unwrap().doc.drawing.meta.title.clone();
     assert_eq!(title(&state), "Plain washer M8");
 
+    state.drawing.session.as_mut().unwrap().doc.drawing.settings.automatic_update = false;
     tool(&mut state, "set_value", json!({ "name": "diameter", "expression": "12" }));
     assert_eq!((state.doc.name.as_str(), state.doc.file_name().as_str()), ("Plain washer M12", "Plain washer"));
+    assert_eq!(title(&state), "Plain washer M8", "the title waits for the views");
     state.doc.undo().unwrap();
     assert_eq!(state.doc.name, "Plain washer M8");
     state.doc.redo().unwrap();
@@ -1071,7 +1073,7 @@ fn the_name_the_parts_list_and_the_drawing_follow_the_size_until_the_user_rename
     let drawn = tool(&mut state, "drawing_rebuild", json!({}));
     assert_eq!(title(&state), "Plain washer M12", "{drawn}");
     let sheet = &state.drawing.session.as_ref().unwrap().doc.drawing.sheets[0];
-    assert!(!sheet.format_overrides.contains_key("title") && sheet.title_bindings["title"] == "Name", "{drawn}");
+    assert!(!sheet.format_overrides.contains_key("title"), "{drawn}");
     tool(&mut state, "assembly_update", json!({}));
     assert_eq!(parts_list(&mut state), [row("Plain washer M12", "Plain washer.dwprt", 1)]);
 
@@ -1079,6 +1081,24 @@ fn the_name_the_parts_list_and_the_drawing_follow_the_size_until_the_user_rename
     soliddraft_app::file::save(&mut state.doc, &folder.join("Spacer.dwprt")).unwrap();
     tool(&mut state, "set_value", json!({ "name": "diameter", "expression": "10" }));
     assert_eq!(state.doc.name, "Spacer");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn a_placed_standard_part_keeps_the_size_it_is_pinned_at() {
+    let folder = std::env::temp_dir().join(format!("soliddraft-pinned-washer-{}", std::process::id()));
+    let mut state = washers(&folder, 1);
+    let file = folder.join("Plain washer.dwprt");
+    tool(&mut state, "open", json!({ "path": file }));
+    tool(&mut state, "set_value", json!({ "name": "diameter", "expression": "12" }));
+    tool(&mut state, "save", json!({ "path": file }));
+    // Another part placed reads the structure again, with the washer's file a size on.
+    state.assembly.active = true;
+    place(&mut state, "bolt", 2);
+    assert_eq!(parts_list(&mut state)[0], row("Plain washer M8", "Plain washer.dwprt", 1));
+    let doc = &state.assembly.session.as_ref().unwrap().doc;
+    let washer = doc.table().children(soliddraft_assembly::OccurrenceIndex::ROOT).next().unwrap();
+    assert_eq!(doc.label(washer), "Plain washer M8<1>");
     std::fs::remove_dir_all(&folder).unwrap();
 }
 

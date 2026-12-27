@@ -255,6 +255,8 @@ fn assembly_workspaces_route_named_tools_and_keep_the_part_camera() {
 fn drawing_has_four_workspaces_and_asks_for_help_on_the_ai_line() {
     use soliddraft_app::drawing::DrawingAction;
     use soliddraft_app::state::AppAction;
+    use soliddraft_assistant::{MockProvider, MockTurn};
+    use std::sync::Arc;
     let case = ribbon::case("drawing-workspaces");
     let mut app = ribbon::app(ribbon::plate());
     ribbon::until(&mut app, "the plate proof", |app| !app.state().state.doc.proof_pending());
@@ -264,6 +266,9 @@ fn drawing_has_four_workspaces_and_asks_for_help_on_the_ai_line() {
     app.state_mut().state.push(AppAction::Drawing(DrawingAction::CreateDrawing));
     app.run_steps(16);
     app.state_mut().state.drawing.session.as_mut().unwrap().doc.drawing.meta.designer = "SolidDraft".into();
+    // Without an AI, asking opens Preferences to connect one.
+    let answers = (0..4).map(|_| MockTurn::text("The sheet is complete.")).collect();
+    app.state_mut().state.chat = soliddraft_app::chat::ChatState::connected(Arc::new(MockProvider::new(answers)));
     case.run(&mut app, |app| {
         assert!(app.state().state.drawing.is_active());
         assert!(app.state().state.tree_shown(), "drawing tree starts open");

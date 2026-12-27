@@ -209,16 +209,29 @@ impl Drawing {
         Ok(truth)
     }
 
+    /// Takes `name` as what the model is called now. The drawing's title, which every
+    /// sheet and the printed files show, follows it while it is still the model's name:
+    /// a title somebody typed stays. True when anything changed.
+    pub fn follow_model_name(&mut self, name: &str) -> bool {
+        let old = self.source_properties.get(PART_NAME);
+        if old.is_some_and(|old| old == name) {
+            return false;
+        }
+        if old.is_some_and(|old| *old == self.meta.title) {
+            self.meta.title = name.to_owned();
+        }
+        self.source_properties.insert(PART_NAME.to_owned(), name.to_owned());
+        true
+    }
+
     /// Pins the drawing at the part's revision, configuration and properties, together.
     pub(crate) fn accept_source(&mut self, part: &Part<'_>) {
         self.model.pinned = part.digest.clone();
         self.model.configuration = part.source.configuration.clone();
-        self.source_properties = part.source.properties.clone();
-        // A title that reads the part's name is the drawing's title too, for its files.
-        let named = self.sheets.iter().any(|s| s.title_bindings.get("title").is_some_and(|name| name == PART_NAME));
-        if let Some(name) = self.source_properties.get(PART_NAME).filter(|_| named) {
-            self.meta.title = name.clone();
+        if let Some(name) = part.source.properties.get(PART_NAME) {
+            self.follow_model_name(name);
         }
+        self.source_properties = part.source.properties.clone();
         self.part_notes = part.requirements.notes.clone();
     }
 

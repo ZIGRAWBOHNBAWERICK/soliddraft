@@ -12,6 +12,7 @@ from pathlib import Path
 import platform
 import plistlib
 import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -235,7 +236,10 @@ def native_env(out):
 
 def build_fixture(app, out, env):
     port = free_port()
-    url = f'http://127.0.0.1:{port}/mcp'
+    # The app lets in only who has its token, which it keeps in its settings folder.
+    token = secrets.token_hex(16)
+    (out / 'config' / 'agent-key').write_text(token, encoding='utf-8')
+    url = f'http://127.0.0.1:{port}/mcp/{token}'
     seq = 0
 
     def rpc(method, params=None, timeout=120):

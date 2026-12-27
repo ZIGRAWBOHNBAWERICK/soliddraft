@@ -671,7 +671,7 @@ fn quality_info(file: &Path, a: &Args) -> Result<bool, String> {
         });
         println!("{out}");
     } else {
-        println!("{}", doc.assembly().name);
+        println!("{}", doc.name());
         let every = if s.viewport == Quality::Auto { "each part's own".to_owned() } else { s.viewport.describe() };
         println!("  every part  {every}");
         for o in &s.overrides {
@@ -881,7 +881,7 @@ fn tree(file: &Path, a: &Args) -> Result<bool, String> {
             .collect();
         println!("{}", json!(list));
     } else {
-        println!("{}", doc.assembly().name);
+        println!("{}", doc.name());
         for ((r, d), configuration) in rows.into_iter().zip(shown) {
             let f = t.flags(r);
             let mut marks = configuration.map(|name| format!(" <{name}>")).unwrap_or_default();

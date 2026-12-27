@@ -563,7 +563,9 @@ fn old_and_future_assembly_truth_survives() {
     assert_ne!(doc.solver().state, SolverState::Error);
     let floating = doc.assembly().components[0].clone();
     assert!(floating.placement.is_identity());
-    assert_eq!(doc.assembly(), &**written.assembly(), "opening solves nothing and moves nothing");
+    // Opening gives the components their numbers, which are no part of the truth.
+    let json = |assembly: &Assembly| assembly.truth_entries().json;
+    assert_eq!(json(doc.assembly()), json(written.assembly()), "opening solves nothing and moves nothing");
     assert!(!doc.is_dirty());
     doc.save(None).unwrap();
     let saved = AssemblyPackage::open(&root).unwrap();
@@ -589,7 +591,7 @@ fn old_and_future_assembly_truth_survives() {
     assert!(status.diagnostics[0].contains("mate"), "{status:?}");
     let refused = doc.set_value("gap", "5 mm").unwrap_err();
     assert_eq!(refused.code, RefusalCode::UnknownMate);
-    assert_eq!(doc.assembly(), &kept);
+    assert_eq!(json(doc.assembly()), json(&kept));
     assert!(!doc.is_dirty(), "a proof or a status never changes truth");
     let _ = std::fs::remove_dir_all(dir);
 
@@ -1168,7 +1170,7 @@ fn a_fixed_part_is_held_against_drags_moves_and_mates() {
     assert_eq!(r.doc.assembly().format, "soliddraft-assembly/7");
 
     let said = r.doc.begin_drag(a.into()).unwrap_err().to_string();
-    assert_eq!(said, "a<2> is fixed. Float it to move it.");
+    assert_eq!(said, "a<1> is fixed. Float it to move it.");
     r.doc.move_by(&[a.into()], &Placement::translation(DVec3::X)).unwrap_err();
 
     // The later part is held instead, so the mate moves the earlier one.

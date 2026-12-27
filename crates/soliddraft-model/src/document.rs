@@ -161,6 +161,9 @@ pub struct Document {
     /// The revision this version gave the part on opening and the one its file states,
     /// when an earlier version counted something else in it.
     pub(crate) stated_revision: Option<(soliddraft_document::ContentHash, soliddraft_document::ContentHash)>,
+    /// What the file the part came from says it was saved as, so that whoever writes that
+    /// file again says it too: see [`soliddraft_document::StatedName`]. Outside the truth.
+    pub(crate) called: Option<soliddraft_document::StatedName>,
     /// What the readers made of the files the part holds, and the names of those files'
     /// faces: kept in the file's `readings.json`, outside the part's truth and hashes.
     pub(crate) readings: crate::import_record::Readings,
@@ -227,6 +230,7 @@ impl Document {
             pmi: crate::pmi::PartPmi::default(),
             opposite_of: None,
             stated_revision: None,
+            called: None,
             readings: Default::default(),
             settings: Settings::default(),
             view: PartView::default(),
@@ -256,6 +260,12 @@ impl Document {
     /// Gives the part a new id, for Save as copy: the copy is a different document.
     pub fn new_identity(&mut self) {
         self.id = DocumentId::new();
+        self.called = None;
+    }
+
+    /// Says the part's file is now saved as `stem`, its name without the extension.
+    pub fn set_saved_as(&mut self, stem: &str) {
+        self.called = self.called_in(Some(stem));
     }
 
     /// The part's name.

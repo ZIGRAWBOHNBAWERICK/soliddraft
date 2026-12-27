@@ -1700,7 +1700,7 @@ fn palette(
 /// The polyline in pieces that never turn straight back. A circle seen edge-on is a line run
 /// there and back, and egui's join at such a turn draws it twice as wide, tapering away.
 fn unfolded(poly: Vec<Pos2>) -> Vec<Vec<Pos2>> {
-    let mut pieces = vec![Vec::with_capacity(poly.len())];
+    let mut pieces: Vec<Vec<Pos2>> = vec![Vec::with_capacity(poly.len())];
     let mut last: Option<egui::Vec2> = None;
     for point in poly {
         let piece = pieces.last_mut().expect("there is always a piece");

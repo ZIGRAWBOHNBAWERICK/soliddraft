@@ -233,6 +233,10 @@ volume and mass properties and can be saved, reopened and exported. Each planar 
 name that lasts, after its first triangle in the file, so sketches, holes, fillets, colours
 and mates can use it. Import scene continues to load reference meshes into assemblies.
 
+Every triangle that is a face of its own takes about 24 kB of memory while the part is open, so
+200,000 of them take about 5 GB. Saving opens the written file once more to check it, which
+takes as much again while it runs.
+
 MCP clients use `preview_import` with `format: "mesh"`, then `import_mesh` with
 the same path and preview token. Mesh solids take no repair answers.
 

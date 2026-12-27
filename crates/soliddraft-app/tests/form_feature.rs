@@ -4,6 +4,7 @@
 use serde_json::{Value, json};
 use soliddraft_app::command_tools::{CommandTools, ProposalBook, Surface};
 use soliddraft_app::document::{Document, FeatureKind};
+use soliddraft_app::script;
 use soliddraft_assistant::{Caller, ToolHost};
 
 fn call(doc: &mut Document, name: &str, input: Value) -> Value {
@@ -61,7 +62,7 @@ fn a_cage_edit_carries_the_cut_and_round_after_it_and_names_outlast_a_loop() {
     assert!((volume(&doc) - 24_000.0).abs() < 1e-6);
     let square = json!({"shape":"rectangle","center":[0,0,10],"width":10,"height":10});
     call(&mut doc, "sketch", json!({"plane":"top","offset":10,"shapes":[square]}));
-    call(&mut doc, "cut", json!({"sketch":"Sketch1","through_all":true}));
+    call(&mut doc, "cut", json!({"sketch":"Sketch1","through_all":true,"depth":1,"flip":false}));
     let feature = call(&mut doc, "feature", json!({"name":"Form1"}));
     let upright = |edge: &&Value| {
         edge["length_mm"].as_f64().unwrap() == 20.0 && edge["midpoint"][0] == 20.0 && edge["midpoint"][1] == 15.0
@@ -103,11 +104,13 @@ fn a_cage_edit_carries_the_cut_and_round_after_it_and_names_outlast_a_loop() {
 
 #[test]
 fn a_script_makes_a_ring_and_sets_its_size() {
+    // The app is its own script engine, and this process is the test runner.
+    script::use_engine(env!("CARGO_BIN_EXE_soliddraft-app"));
     let mut doc = Document::new("Ring", soliddraft_app::startup::kernel());
-    let script = "part.form({ ring: { diameter: 80, width: 20, height: 10, around: 12 }, mirror: ['x', 'y'] });\n\
+    let source = "part.form({ ring: { diameter: 80, width: 20, height: 10, around: 12 }, mirror: ['x', 'y'] });\n\
                   part.edit_form({ feature: 'Form1', changes: [{ action: 'resize', size: [null, null, 16] }] });";
-    let report = call(&mut doc, "run_script", json!({ "script": script }));
-    assert!(matches!(doc.features[0].kind, FeatureKind::Form(_)), "{report}");
+    script::run(&mut doc, source, "").unwrap_or_else(|failure| panic!("{failure}"));
+    assert!(matches!(doc.features[0].kind, FeatureKind::Form(_)));
     let bounds = doc.kernel().topology(doc.display_body().unwrap()).unwrap().bbox;
     assert!((bounds.max.z - bounds.min.z - 16.0).abs() < 1e-6, "{bounds:?}");
 

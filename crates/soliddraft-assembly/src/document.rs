@@ -370,6 +370,8 @@ pub struct AssemblyDocument {
     pub(crate) in_window: bool,
     /// What the last edit of the mates did with the parts it would have buried.
     pub(crate) reach: crate::mates::Reach,
+    /// That is not told yet.
+    pub(crate) reach_news: bool,
     /// True while the exploded view is shown.
     pub(crate) exploded: bool,
     /// True while a simulator's pose is shown ([`AssemblyDocument::show_pose`]).
@@ -560,6 +562,7 @@ impl AssemblyDocument {
             previewing: false,
             in_window: false,
             reach: Default::default(),
+            reach_news: false,
             exploded: false,
             explode_moved: Vec::new(),
             posed: false,
@@ -1051,6 +1054,7 @@ impl AssemblyDocument {
     /// follow the cuts.
     pub(crate) fn record(&mut self, label: &str, mut edited: Edited) -> Result<bool, MateRefusal> {
         self.solver_status = None;
+        (self.reach, self.reach_news) = Default::default();
         let settled = self.settle(&mut edited);
         let Edited { before, rows: rows_before, removed, files } = edited;
         let after = self.reimage(&before);
@@ -1988,6 +1992,7 @@ impl AssemblyDocument {
     pub fn undo(&mut self) -> bool {
         self.cancel_drag();
         let Some(r) = self.undo.pop() else { return false };
+        (self.reach, self.reach_news) = Default::default();
         self.apply_record(&r, true);
         self.redo.push(r);
         self.steps_back += 1;
@@ -1998,6 +2003,7 @@ impl AssemblyDocument {
     pub fn redo(&mut self) -> bool {
         self.cancel_drag();
         let Some(r) = self.redo.pop() else { return false };
+        (self.reach, self.reach_news) = Default::default();
         self.apply_record(&r, false);
         self.undo.push(r);
         self.steps_back += 1;
@@ -2626,6 +2632,7 @@ impl AssemblyDocument {
         let mut candidate = AssemblyDocument::from_parts(path, id, truth, packages.clone(), self.options.clone());
         // Meshes already loaded are kept for the definitions the candidate still shows.
         candidate.store = self.store.clone();
+        candidate.in_window = self.in_window;
         candidate.cut_shapes = self.cut_shapes.clone();
         candidate.cut_revisions = self.cut_revisions.clone();
         candidate.cut_effects = self.cut_effects.clone();
@@ -2684,7 +2691,9 @@ impl AssemblyDocument {
         self.bvh_moved.clear();
         self.generation += 1;
         self.changes = Changes { structure: true, ..Changes::default() };
-        self.record(label, edited)
+        let solved = self.record(label, edited)?;
+        self.found(candidate.reach);
+        Ok(solved)
     }
 
     /// True when moving the occurrence at `path` moves a part a mate reads: it is one, or
@@ -2739,7 +2748,11 @@ impl AssemblyDocument {
                 self.solve_problem(free)?
             }
         };
-        self.take_solved(solved, edited)
+        // Moving one clear would move its holes too, so what is buried here is only told.
+        let window = std::mem::replace(&mut self.in_window, false);
+        let taken = self.take_solved(solved, edited);
+        self.in_window = window;
+        taken
     }
 
     /// Puts the parts where a solve placed them.
@@ -2748,6 +2761,8 @@ impl AssemblyDocument {
         let scope = Scope::new(&self.assembly, &self.table, &self.store);
         bodies::keep(&mut truth, bodies::locals(&scope, &solved.placements));
         truth.heading = solved.heading;
+        let (mut truth, reach) = self.within_reach(truth);
+        self.found(reach);
         self.refresh_mechanical(&mut truth, None)?;
         if !solved.status.bounded.is_empty() {
             let problem = self.gather(&Scope::new(&truth, &self.table, &self.store))?;

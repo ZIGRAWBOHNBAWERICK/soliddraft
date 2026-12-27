@@ -661,7 +661,7 @@ impl AssemblyDocument {
         let out = edit(self, &mut candidate)?;
         self.check_apart(&candidate)?;
         let accepted = self.assembly.clone();
-        self.reach = Default::default();
+        self.reach = Reach::default();
         let solved = self.solve_change(&accepted, &candidate).map_err(|r| self.both_fixed(&candidate).unwrap_or(r))?;
         if strict && solved.status.remaining_dof > 0 {
             let free: Vec<String> = solved.status.free.iter().map(solver::describe).collect();
@@ -684,10 +684,7 @@ impl AssemblyDocument {
         let kept = crate::mates::bodies::locals(&Scope::new(&candidate, &self.table, &self.store), &solved.placements);
         crate::mates::bodies::keep(&mut candidate, kept);
         candidate.heading = solved.heading;
-        let mut reach = Reach::default();
-        if (&candidate.mates, &candidate.values) != (&accepted.mates, &accepted.values) {
-            (candidate, reach) = self.within_reach(candidate);
-        }
+        let (mut candidate, reach) = self.within_reach(candidate);
         self.refresh_mechanical(&mut candidate, None)?;
         let mut status = solved.status;
         if !status.bounded.is_empty() {
@@ -699,7 +696,7 @@ impl AssemblyDocument {
         } else if candidate != self.assembly && !self.publish(label, candidate)? {
             self.solver_status = Some(status);
         }
-        self.reach = reach;
+        self.found(reach);
         Ok(out)
     }
 

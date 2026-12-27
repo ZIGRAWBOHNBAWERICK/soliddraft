@@ -214,8 +214,7 @@ pub fn replay(kernel: &dyn Kernel, recipe: &Recipe) -> Result<ReplayReport, Reci
 /// Replays a recipe like [`replay`] but keeps the result body, which the caller then
 /// owns and releases. Every other body the replay creates is released.
 pub fn build(kernel: &dyn Kernel, recipe: &Recipe) -> Result<(ReplayReport, BodyId), RecipeError> {
-    let (report, run, body) = build_with_report(kernel, recipe, true, false)?;
-    drop(run);
+    let (report, _, body) = build_with_report(kernel, recipe, true, false)?;
     Ok((report.expect("replay report requested"), body))
 }
 

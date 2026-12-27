@@ -425,8 +425,15 @@ fn collect(drawing: &Drawing, report: &mut UpdateReport) {
 
 /// Gives a point saved by its coordinates its place on the edge or face it is on, which then
 /// follows the part. `false` when the entity has changed since and nothing says where on it
-/// the point was. The entity still has the fingerprint it was last read with.
-pub(crate) fn settle_place(anchor: &mut crate::Anchor, found: Entity, index: &PartIndex, ctx: &ViewContext) -> bool {
+/// the point was; a leader, which is not `measured`, still points at the face it is on. The
+/// entity still has the fingerprint it was last read with.
+pub(crate) fn settle_place(
+    anchor: &mut crate::Anchor,
+    found: Entity,
+    index: &PartIndex,
+    ctx: &ViewContext,
+    measured: bool,
+) -> bool {
     let Attach::Point { at } = anchor.attach else { return true };
     let was = anchor.entity.fingerprint;
     let Some(now) = index.entity_ref(found).map(|e| e.fingerprint) else { return false };
@@ -443,9 +450,10 @@ pub(crate) fn settle_place(anchor: &mut crate::Anchor, found: Entity, index: &Pa
             let place = project::place_by_edge(curve, now.point + (at - was.point) * grown);
             matches!(place, Attach::EdgeParameter { .. }).then_some(place)
         }),
-        Entity::Face(face) if still => {
+        Entity::Face(face) if still || !measured => {
             let toward = ctx.xf.in_leg(anchor.entity.section_leg).frame.direction;
-            index.place_on_face(face, at, toward).map(|at| Attach::OnFace { at })
+            let moved = now.point - was.point;
+            index.place_on_face(face, at + moved, toward).map(|at| Attach::OnFace { at })
         }
         Entity::Face(_) => None,
     };
@@ -453,6 +461,11 @@ pub(crate) fn settle_place(anchor: &mut crate::Anchor, found: Entity, index: &Pa
         anchor.attach = place;
     }
     place.is_some()
+}
+
+/// Whether a note reads a number from where its ends are.
+pub(crate) fn is_measured(a: &Annotation) -> bool {
+    matches!(a.body, AnnotationKind::Dimension(_) | AnnotationKind::DimensionSet(_))
 }
 
 /// Whether a note's ends stay where the part states them, by coordinates.
@@ -484,14 +497,14 @@ pub(crate) fn re_resolve(
         return None;
     }
     let index = &*index.in_view(ctx);
-    let stated = stated_by_coordinates(a);
+    let (stated, measured) = (stated_by_coordinates(a), is_measured(a));
     let found: Vec<Result<Entity, String>> = a
         .anchors
         .iter_mut()
         .map(|anchor| {
             if !stated
                 && let Resolution::Found(e) = project::resolve_in_view(index, ctx, &anchor.entity)
-                && !settle_place(anchor, e, index, ctx)
+                && !settle_place(anchor, e, index, ctx, measured)
             {
                 let what = if anchor.entity.kind == EntityKind::Face { "face" } else { "edge" };
                 return Err(format!("the {what} of {} {MOVED}", feature_name(&anchor.entity)));
@@ -665,9 +678,8 @@ fn remeasure(
             }
             for ((anchor, g), entity) in a.anchors.iter_mut().zip(&geometry).zip(entities) {
                 let point = ctx.xf.point(anchor_point(g, &ctx.xf, Default::default()));
-                anchor.cached = if matches!(entity, Entity::Face(_))
-                    && matches!(anchor.attach, Attach::Point { .. } | Attach::OnFace { .. })
-                {
+                // A leader to a face ends on a line the view draws of it, when there is one.
+                anchor.cached = if matches!(entity, Entity::Face(_)) {
                     let segments = ctx
                         .projected
                         .geometry
@@ -770,6 +782,7 @@ pub(crate) fn reattach_with(
     let symbols = library::template(template).style_file().symbols.clone();
     let mut repaired = drawing.annotation(id).ok_or(DrawingError::UnknownAnnotation(id))?.clone();
     let a = &mut repaired;
+    let measured = is_measured(a);
     let anchor = a.anchors.get_mut(end).ok_or(DrawingError::BadRequest(format!("{id} has no end {end}")))?;
     anchor.entity = entity;
     if let Some(attach) = attachment {
@@ -782,7 +795,6 @@ pub(crate) fn reattach_with(
         let round = crate::measure::radius_of(curve).is_some();
         // A place on the edge or face before says nothing of the new edge. A leader goes to
         // the new line; a measured end of a round is its centre.
-        let measured = matches!(a.body, AnnotationKind::Dimension(_) | AnnotationKind::DimensionSet(_));
         let placed = matches!(
             anchor.attach,
             Attach::EdgeParameter { .. } | Attach::Beside { .. } | Attach::OnFace { .. } | Attach::Point { .. }

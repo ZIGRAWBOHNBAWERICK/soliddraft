@@ -11,10 +11,10 @@
 //! A part with no exact solid, such as an approximate body, is drawn by its own view, and
 //! so are all parts when the kernel cannot view them together; a section cuts each part
 //! alone. Where such a part hides another or is hidden, and where the kernel left a line
-//! undecided, the visibility is measured against the parts' meshes: certified meshes for an exported view, the screen's meshes
-//! for a preview. A view where that measurement decided a curve carries the code
-//! [`PART_VISIBILITY`] and is labelled approximate, as a view is whose cuts or
-//! visibility the kernel measured.
+//! undecided, the visibility is measured against the parts' meshes: certified meshes for
+//! an exported view, the screen's meshes for a preview. A view where that measurement
+//! decided a curve carries the code [`PART_VISIBILITY`] and is labelled approximate, as a
+//! view is whose cuts or visibility the kernel measured.
 //!
 //! Entities get ids of their own. The parts' history comes back with each tag prefixed
 //! by its component, so a name in the drawing says which component an entity is on:

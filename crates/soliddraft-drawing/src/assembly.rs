@@ -589,6 +589,7 @@ fn follow(
     }
     // A marked note has not been read since: only what is still just where it left it.
     let marked = matches!(a.state, AnnotationState::Dangling { .. });
+    let measured = crate::update::is_measured(a);
     let (mut lost, mut causes) = (Vec::new(), Vec::new());
     for (i, anchor) in a.anchors.iter_mut().enumerate() {
         let component = component_of(&anchor.entity.feature).unwrap_or_default().to_owned();
@@ -615,18 +616,21 @@ fn follow(
         let named = model.parts.iter().find(|p| p.component == component);
         let name = named.map_or(component.as_str(), |p| p.label.as_str());
         match project::resolve_in_view(index, ctx, &anchor.entity) {
-            Resolution::Lost(_) => {
+            Resolution::Lost(why) => {
                 lost.push(i);
                 // What its part gives no name is found only where and as it was.
-                causes.push(match anchor.entity.model {
-                    Some(_) => format!("{name} no longer has the {what} this was on"),
-                    None => format!("{name} {MOVED}"),
+                causes.push(if why.ends_with(MOVED) {
+                    format!("{name} {MOVED}")
+                } else {
+                    format!("{name} no longer has the {what} this was on")
                 });
             }
             Resolution::Found(found) => {
                 let at = anchor.entity.fingerprint.point;
                 let still = index.entity_ref(found).is_some_and(|e| e.fingerprint.point.distance(at) <= UNMOVED);
-                if ((marked || moved.is_none()) && !still) || !crate::update::settle_place(anchor, found, index, ctx) {
+                if ((marked || moved.is_none()) && !still)
+                    || !crate::update::settle_place(anchor, found, index, ctx, measured)
+                {
                     lost.push(i);
                     causes.push(format!("{name} {MOVED}"));
                 }

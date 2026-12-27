@@ -1402,8 +1402,11 @@ fn note_tool(
 ) {
     let id = s.doc.next_annotation_id();
     let (view, anchors, placement, leader) = match hit {
-        Some(hit @ Hit { owner: Owner::Curve(view, ..), .. })
-            if s.sheet().view(view).is_some_and(|v| !v.geometry.breaks.is_empty()) =>
+        Some(hit @ Hit { owner: Owner::Curve(view, index), .. })
+            if s.sheet().view(view).is_some_and(|v| {
+                let outline = |c: &soliddraft_drawing::Curve2| c.source.kind == soliddraft_drawing::EntityKind::Face;
+                !v.geometry.breaks.is_empty() || v.geometry.curves.get(index).is_some_and(outline)
+            }) =>
         {
             let Some((view, anchor)) = tools::anchor_from_hit(s, doc, hit, p) else {
                 s.say("Pick edges with measurable model geometry");

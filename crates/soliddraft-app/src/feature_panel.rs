@@ -87,7 +87,7 @@ fn sections<'a>(fields: &'a [Field<Key>], params: &crate::state::EditorParams) -
         };
         let section = &mut out[index];
         // The multi-row shape controls need the panel, not the compact form bar.
-        section.opens |= field.primary || field.id == Key::ShapeFields;
+        section.opens |= field.primary || matches!(field.id, Key::ShapeFields | Key::Freeform);
         if field.id != Key::SectionOff {
             section.fields.push(field);
         }
@@ -117,7 +117,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let mut actions = Vec::new();
     let mut open_all = false;
     ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-    crate::form_keys::form(ui);
+    // Enter in a freeform shape's fields takes that number; Enter again finishes the shape.
+    if spec.kind != "freeform" {
+        crate::form_keys::form(ui);
+    }
     egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 8, bottom: 6 }).show(ui, |ui| {
         header(ui, state, &title, spec.icon, spec.confirm, &mut actions);
         // The message box is drawn every frame, empty without a message, so the fields
@@ -136,6 +139,14 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 actions.push(AppAction::Editor(crate::app::EditorAction::ApplySuggestedFilletRadius(radius)));
             }
         });
+        if let Some(crate::state::EditorParams::Form(form)) = state.editor.as_mut().map(|e| &mut e.params) {
+            let above = ui.cursor().top() - drawn.top();
+            let area = egui::ScrollArea::vertical().id_salt("freeform panel").auto_shrink([false, false]);
+            let shown = area.show(ui, |ui| crate::form::panel(ui, form, &**state.doc.kernel()));
+            let needed = above + shown.content_size.y + 16.0;
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(NEEDED), needed));
+            return;
+        }
         // A hole's sections come under two tabs.
         let hole = spec.kind == "hole";
         if hole {
@@ -234,7 +245,9 @@ fn header(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         if can_confirm {
-            let ok = action_button(ui, Icon::Check, "OK", true).on_hover_text("OK (Enter)");
+            let form = matches!(state.editor.as_ref().map(|e| &e.params), Some(crate::state::EditorParams::Form(_)));
+            let name = if form { "Finish" } else { "OK" };
+            let ok = action_button(ui, Icon::Check, name, true).on_hover_text("OK (Enter)");
             #[cfg(target_arch = "wasm32")]
             crate::web::show_control("Form OK", ok.rect);
             if ok.clicked() {
@@ -244,7 +257,8 @@ fn header(
         if action_button(ui, Icon::Close, "Cancel", false).on_hover_text("Cancel (Esc)").clicked() {
             actions.push(AppAction::Editor(crate::app::EditorAction::Cancel));
         }
-        if let Some(editor) = state.editor.as_mut() {
+        if let Some(editor) = state.editor.as_mut().filter(|e| !matches!(e.params, crate::state::EditorParams::Form(_)))
+        {
             let shown = editor.show_preview;
             let preview = ui.add(egui::Button::selectable(shown, "Preview")).on_hover_text(if shown {
                 "Hide the preview"

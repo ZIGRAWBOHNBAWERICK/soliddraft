@@ -166,6 +166,8 @@ pub struct Overlay<'a> {
     pub context: Option<Arc<DisplayMesh>>,
     /// The open sketch, which takes the pointer.
     pub sketch: Option<&'a mut SketchSession>,
+    /// The freeform shape being pulled, which takes the pointer too.
+    pub form: Option<&'a mut crate::form::FormEditor>,
     /// Closed sketches to show quietly on their planes, with their features.
     pub passive_sketches: Vec<(FeatureId, Plane, &'a Sketch)>,
     /// The feature value being typed at its dimension.
@@ -459,6 +461,7 @@ impl ViewportState {
             preview,
             context,
             sketch,
+            form,
             passive_sketches,
             dimension_edit,
             visible,
@@ -476,11 +479,13 @@ impl ViewportState {
         let preview = preview.filter(|shown| visible.body || !is_provisional(shown));
         let preview_pickable = preview.as_ref().is_some_and(is_provisional);
         let sketching = sketch.is_some();
+        let forming = form.is_some();
         // Convert entities and Silhouette edges pick edges and faces of the part from
         // inside a sketch.
         let model_pick = sketch.as_ref().is_some_and(|s| s.tool.picks_model());
         let sketch_dimensions = sketch.as_ref().map(|s| s.show_dimensions);
-        let menu_ready = self.context_menus && sketch.as_ref().is_none_or(|s| s.tool == crate::state::Tool::Select);
+        let menu_ready =
+            self.context_menus && !forming && sketch.as_ref().is_none_or(|s| s.tool == crate::state::Tool::Select);
         let mut events = ViewportEvents::default();
         let rect = ui.available_rect_before_wrap();
         self.rect = rect;
@@ -496,7 +501,7 @@ impl ViewportState {
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "3D viewport"));
         let ppp = ui.ctx().pixels_per_point();
-        let annotation_gesture = if !self.section_active && !sketching && dimension_edit.is_none() {
+        let annotation_gesture = if !self.section_active && !sketching && !forming && dimension_edit.is_none() {
             annotation_drag::input(
                 &mut self.annotation_drag,
                 &self.dimensions,
@@ -511,7 +516,8 @@ impl ViewportState {
             false
         };
         if !annotation_gesture {
-            events.fit = self.navigate(ui, &response, rect, sketching, nav, false);
+            // The left button belongs to the shape's own pulls, as it does to a sketch's tools.
+            events.fit = self.navigate(ui, &response, rect, sketching || forming, nav, false);
         }
         let scene = ReferenceScene::new(&visible, sketching, doc.bounds(), &self.camera);
 
@@ -520,7 +526,7 @@ impl ViewportState {
 
         // Hover pick from the last id-buffer readback. The readback lags one
         // frame, so keep repainting briefly while the pointer rests on the view.
-        let hover_pos = if response.hovered() && !response.dragged() && (!sketching || model_pick) {
+        let hover_pos = if response.hovered() && !response.dragged() && !forming && (!sketching || model_pick) {
             response.hover_pos()
         } else {
             None
@@ -571,7 +577,7 @@ impl ViewportState {
             self.hover_reference = None;
             self.hover_point = None;
         }
-        if response.clicked_by(egui::PointerButton::Primary) && (!sketching || model_pick) {
+        if response.clicked_by(egui::PointerButton::Primary) && !forming && (!sketching || model_pick) {
             if let Some(id) = self.hover_sketch {
                 events.clicked_sketch = Some(id);
             } else {
@@ -731,11 +737,14 @@ impl ViewportState {
             );
             ui.ctx().request_repaint();
         }
+        if let Some(form) = form {
+            crate::form::run(ui, form, &self.camera, rect, &response, self.router.dragging(), self.dark_scene());
+        }
         if scene.axes.contains(&true) {
             self.paint_origin_axes(&painter, scene.reach, rect, scene.axes);
         }
         self.paint_plane_names(ui, &scene, rect);
-        if !sketching {
+        if !sketching && !forming {
             let can_pick = can_pick_references && reference_picks.planes;
             self.paint_reference_planes(ui, doc, rect, can_pick, &response, &mut events);
         }

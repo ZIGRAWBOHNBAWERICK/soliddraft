@@ -142,6 +142,8 @@ pub struct Cage {
     pub(crate) next_id: u32,
     /// At most one per axis, in axis order.
     pub(crate) mirrors: Vec<Mirror>,
+    /// For each face a loop made: its id and the id of the face it was cut from.
+    pub(crate) split_from: Vec<[u32; 2]>,
 }
 
 /// The cage as the file spells it.
@@ -156,6 +158,8 @@ struct Written {
     next_id: u32,
     #[serde(default)]
     mirror: Vec<WrittenMirror>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    split_from: Vec<[u32; 2]>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -187,6 +191,7 @@ impl From<Cage> for Written {
             face_ids: cage.face_ids,
             next_id: cage.next_id,
             mirror,
+            split_from: cage.split_from,
         }
     }
 }
@@ -247,6 +252,7 @@ impl TryFrom<Written> for Cage {
             face_ids: written.face_ids,
             next_id: written.next_id,
             mirrors,
+            split_from: written.split_from,
         })
     }
 }
@@ -262,6 +268,33 @@ impl Cage {
     /// The cage in its file form.
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).expect("strings and numbers always write")
+    }
+
+    /// The cage as it takes the place of `earlier`, the one a part holds. Numbers are never
+    /// used again: the next one does not go down, and a number below `earlier`'s next one
+    /// is taken only if `earlier` has it. What loops have cut from what is never forgotten.
+    pub fn in_place_of(mut self, earlier: &Cage) -> Result<Cage, Refusal> {
+        let had: BTreeSet<u32> = earlier.point_ids.iter().chain(&earlier.face_ids).copied().collect();
+        let mut ids = self.point_ids.iter().chain(&self.face_ids);
+        if let Some(&id) = ids.find(|&&id| id < earlier.next_id && !had.contains(&id)) {
+            return Err(Refusal::edit(format!(
+                "Number {id} belonged to something this cage no longer has. A new point or face takes a number from {} up.",
+                earlier.next_id
+            )));
+        }
+        self.next_id = self.next_id.max(earlier.next_id);
+        for &[face, from] in &earlier.split_from {
+            if self.split_from.iter().all(|&[own, _]| own != face) {
+                self.split_from.push([face, from]);
+            }
+        }
+        self.split_from.sort_unstable();
+        Cage::checked(self)
+    }
+
+    /// For each face a loop has made: its id and the id of the face it was cut from.
+    pub fn split_from(&self) -> &[[u32; 2]] {
+        &self.split_from
     }
 
     /// The points.
@@ -341,6 +374,13 @@ impl Cage {
         }
         if self.mirrors.windows(2).any(|pair| pair[0].axis == pair[1].axis) {
             return format("a mirror axis is listed twice");
+        }
+        // A piece's number is newer than the number of the face it was cut from, so following
+        // them back always ends.
+        let mut pieces = BTreeSet::new();
+        let older = |&[face, from]: &[u32; 2]| from < face && face < self.next_id && pieces.insert(face);
+        if !self.split_from.iter().all(older) {
+            return format("split_from must pair a face with an older one, once each");
         }
         Ok(())
     }

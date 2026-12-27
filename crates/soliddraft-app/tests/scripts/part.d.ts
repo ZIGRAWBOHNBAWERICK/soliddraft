@@ -1417,6 +1417,138 @@ interface Part {
   };
 
   /**
+   * Add a freeform shape from a box, a ring or a cage. A smooth body follows a cage of four-sided
+   * faces. Start from a box or a ring around the origin, or give a whole cage, then pull it with
+   * edit_form. part.feature answers the cage with the numbers of its points and faces. Each face
+   * of the body is named after its cage face.
+   */
+  form(input?: {
+    box?: {
+      /** Cage faces along x, y and z; one each when left out */
+      faces?: number[];
+      /** Size along x, y and z, mm */
+      size: number[];
+    };
+    /** A whole cage, as part.feature answers one */
+    cage?: {
+      /** The lasting number of each face */
+      face_ids: number[];
+      /** Faces, counter-clockwise seen from outside */
+      faces: number[][];
+      /** 1 */
+      form: number;
+      /** The mirrors kept */
+      mirror?: Array<{
+        /** The axis the plane is square to */
+        axis: "x" | "y" | "z";
+        /** Positions in points of each point and its image */
+        points: number[][];
+      }>;
+      /** The next unused number */
+      next_id: number;
+      /** The lasting number of each point */
+      point_ids: number[];
+      /** The points */
+      points: string[][];
+      /** Each face a loop made, with the face it was cut from */
+      split_from?: number[][];
+    };
+    /** Keep the two sides matching across these planes */
+    mirror?: Array<"x" | "y" | "z">;
+    ring?: {
+      /** Steps around the ring, 3 or more */
+      around: number;
+      /** Diameter through the middle of the section, mm */
+      diameter: number;
+      /** Cage faces across the width and the height; one each when left out */
+      faces?: number[];
+      /** Height of the section, mm */
+      height: number;
+      /** Width of the section, mm */
+      width: number;
+    };
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
+   * Pull a freeform shape's cage. Move, turn or scale points, edges and faces, pull faces out, add
+   * a loop, keep a mirror or set the overall size, in order. Later cuts and rounds follow.
+   */
+  edit_form(input: {
+    /** A whole cage, as part.feature answers one */
+    cage?: {
+      /** The lasting number of each face */
+      face_ids: number[];
+      /** Faces, counter-clockwise seen from outside */
+      faces: number[][];
+      /** 1 */
+      form: number;
+      /** The mirrors kept */
+      mirror?: Array<{
+        /** The axis the plane is square to */
+        axis: "x" | "y" | "z";
+        /** Positions in points of each point and its image */
+        points: number[][];
+      }>;
+      /** The next unused number */
+      next_id: number;
+      /** The lasting number of each point */
+      point_ids: number[];
+      /** The points */
+      points: string[][];
+      /** Each face a loop made, with the face it was cut from */
+      split_from?: number[][];
+    };
+    /** Changes made in order */
+    changes?: Array<{
+      /** Point that stays; the middle of what is chosen when left out */
+      about?: number[];
+      /**
+       * move: by. turn: axis, degrees, about. scale: factors, about. place: one point, to.
+       * pull_out: faces, distance or by. add_loop: one edge, at. mirror: mirror, on. resize: size
+       */
+      action: "move" | "turn" | "scale" | "place" | "pull_out" | "add_loop" | "mirror" | "resize";
+      /** Where the loop crosses its edge, 0 to 1; half way when left out */
+      at?: number;
+      /** Direction of the line turned about */
+      axis?: number[];
+      /** Distance moved along x, y and z, mm */
+      by?: number[];
+      /** Angle, degrees */
+      degrees?: number;
+      /** Distance along the faces' own direction, mm; negative goes in */
+      distance?: number;
+      /** Cage edges, each by its two points */
+      edges?: number[][];
+      /** Cage faces by number */
+      faces?: number[];
+      /** Scale along x, y and z */
+      factors?: number[];
+      /** Mirror */
+      mirror?: "x" | "y" | "z";
+      /** Whether to keep the mirror */
+      on?: boolean;
+      /** Cage points by number */
+      points?: number[];
+      /** Overall size along x, y and z, mm; null keeps one */
+      size?: Array<number | null>;
+      /** Position, mm */
+      to?: number[];
+    }>;
+    /** The freeform shape's tree name, such as Form1 */
+    feature: string;
+  }): {
+    /** The feature it made or changed; null when it was neither */
+    feature: string | null;
+    /** Every feature it made */
+    made: string[];
+  };
+
+  /**
    * Remove material: cut a sketch into the part. Every profile cuts against the sketch normal
    * (into the face it sits on) unless flipped. Several circles in one sketch cut several holes at
    * once.

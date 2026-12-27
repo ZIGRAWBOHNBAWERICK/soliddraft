@@ -11,6 +11,8 @@ pub enum EditorAction {
     EditFeature(FeatureId),
     Cancel,
     Commit,
+    /// Escape in a freeform shape.
+    FormEscape,
     ApplySuggestedFilletRadius(f64),
     /// The open Extrude's or Cut's depth, from its arrow on the preview.
     Depth(f64),
@@ -87,6 +89,7 @@ impl SolidDraftApp {
                     // The lattice's controls arrive with its editor slice.
                     FeatureKind::Lattice(l) => EditorParams::Lattice(l.clone()),
                     FeatureKind::Gyroid(g) => EditorParams::Gyroid(g.clone()),
+                    FeatureKind::Form(f) => EditorParams::Form(Box::new(crate::form::FormEditor::of(f.cage.clone()))),
                 };
                 if self.state.in_sketch() {
                     self.apply(ctx, AppAction::ExitSketch);
@@ -291,6 +294,13 @@ impl SolidDraftApp {
                         Some(id) => Command::EditFeature { id, kind: FeatureKind::Draft(d.to_model()) },
                         None => Command::AddFeature(FeatureKind::Draft(d.to_model())),
                     },
+                    (target, EditorParams::Form(form)) => {
+                        let kind = FeatureKind::Form(form.feature());
+                        match target {
+                            Some(id) => Command::EditFeature { id, kind },
+                            None => Command::AddFeature(kind),
+                        }
+                    }
                     (_, EditorParams::PickPlane | EditorParams::PickSketch(_)) => return,
                     (Some(id), EditorParams::Repair { items, chosen, .. }) => {
                         let mut applied = 0;
@@ -346,6 +356,12 @@ impl SolidDraftApp {
             }
             EditorAction::Cancel => {
                 self.leave_editor();
+            }
+            EditorAction::FormEscape => {
+                let Some(EditorParams::Form(form)) = self.state.editor.as_mut().map(|e| &mut e.params) else { return };
+                if !form.escape() {
+                    self.state.note("Finish keeps the shape, Cancel leaves the part as it was", NoteKind::Info);
+                }
             }
             EditorAction::ApplySuggestedFilletRadius(radius) => {
                 let Some(editor) = self.state.editor.as_ref().filter(|e| e.suggested_fillet_radius() == Some(radius))

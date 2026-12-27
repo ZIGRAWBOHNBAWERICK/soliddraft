@@ -1208,6 +1208,7 @@ pub enum FeatureKind {
     Scan(model::ScanFeature),
     Lattice(model::LatticeFeature),
     Gyroid(model::GyroidFeature),
+    Form(model::FormFeature),
 }
 
 impl FeatureKind {
@@ -1247,6 +1248,7 @@ impl FeatureKind {
             FeatureKind::Scan(_) => "Scan",
             FeatureKind::Lattice(_) => "Lattice",
             FeatureKind::Gyroid(_) => "Gyroid",
+            FeatureKind::Form(_) => "Form",
         }
     }
 
@@ -1292,6 +1294,7 @@ impl FeatureKind {
             FeatureKind::Scan(_) => "scan",
             FeatureKind::Lattice(_) => "lattice",
             FeatureKind::Gyroid(_) => "gyroid",
+            FeatureKind::Form(_) => "form",
         }
     }
 
@@ -1363,6 +1366,7 @@ impl FeatureKind {
             FeatureKind::Scan(s) => model::FeatureKind::Scan(s.clone()),
             FeatureKind::Lattice(l) => model::FeatureKind::Lattice(l.clone()),
             FeatureKind::Gyroid(g) => model::FeatureKind::Gyroid(g.clone()),
+            FeatureKind::Form(f) => model::FeatureKind::Form(f.clone()),
         }
     }
 
@@ -1475,6 +1479,7 @@ impl FeatureKind {
             model::FeatureKind::Scan(s) => FeatureKind::Scan(s.clone()),
             model::FeatureKind::Lattice(l) => FeatureKind::Lattice(l.clone()),
             model::FeatureKind::Gyroid(g) => FeatureKind::Gyroid(g.clone()),
+            model::FeatureKind::Form(f) => FeatureKind::Form(f.clone()),
         }
     }
 }
@@ -1841,6 +1846,7 @@ impl Feature {
             ),
             FeatureKind::Lattice(l) => self.field_summary(l.accuracy_mm),
             FeatureKind::Gyroid(g) => self.field_summary(g.accuracy_mm),
+            FeatureKind::Form(f) => format!("{} faces", f.cage.faces().len()),
         }
     }
 
@@ -6251,7 +6257,7 @@ impl Document {
             let Some(model::FeatureKind::Draft(d)) = fork.feature(*id).map(|f| &f.kind) else { continue };
             // A draft tilts faces it names, so they carry the mark too.
             for r in &d.faces {
-                if let Ok(face) = fork.resolve_face(r, body) {
+                for face in fork.resolve_picked_faces(r, body).unwrap_or_default() {
                     made.insert(face, PREVIEW_MADE as FeatureId);
                 }
             }
@@ -6432,8 +6438,8 @@ impl Document {
         }
         let mut edges = Vec::new();
         for r in &b.edges {
-            let e = self.model.resolve_edge(r, base).map_err(|repair| format!("{}: {}", r.label, repair.message))?;
-            edges.push(e);
+            let found = self.model.resolve_picked_edges(r, base);
+            edges.extend(found.map_err(|repair| format!("{}: {}", r.label, repair.message))?);
         }
         let k = self.kernel();
         let r = self.model.round(&OpTag::new("preview"), b, chamfer, &edges, base)?;
@@ -6464,7 +6470,8 @@ impl Document {
     /// the viewport to mark. An edge that no longer resolves is left out.
     pub fn edge_paths(&self, refs: &[EdgeRef], body: Option<BodyId>) -> Vec<Vec<Vec3>> {
         let Some(body) = body else { return Vec::new() };
-        let picked: Vec<EdgeId> = refs.iter().filter_map(|r| self.model.resolve_edge(r, body).ok()).collect();
+        let picked: Vec<EdgeId> =
+            refs.iter().flat_map(|r| self.model.resolve_picked_edges(r, body).unwrap_or_default()).collect();
         if picked.is_empty() {
             return Vec::new();
         }
@@ -6489,16 +6496,11 @@ impl Document {
                 guides: Default::default(),
             });
         }
-        let faces = shell
-            .open_faces
-            .picked()
-            .iter()
-            .map(|reference| {
-                self.model
-                    .resolve_face(reference, body)
-                    .map_err(|repair| format!("{}: {}", reference.label, repair.message))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut faces = Vec::new();
+        for reference in shell.open_faces.picked() {
+            let found = self.model.resolve_picked_faces(reference, body);
+            faces.extend(found.map_err(|repair| format!("{}: {}", reference.label, repair.message))?);
+        }
         let result = self
             .kernel()
             .shell_with_grade(&OpTag::new("preview"), body, &faces, wall_grade(&shell.thickness)?)
@@ -6522,11 +6524,10 @@ impl Document {
 
     pub fn preview_thicken(&self, thicken: &model::ThickenFeature, before: Option<BodyId>) -> Result<Preview, String> {
         let body = before.ok_or("Thicken needs a body")?;
-        let faces = thicken
-            .faces
-            .iter()
-            .map(|f| self.model.resolve_face(f, body).map_err(|r| r.message))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut faces = Vec::new();
+        for face in &thicken.faces {
+            faces.extend(self.model.resolve_picked_faces(face, body).map_err(|r| r.message)?);
+        }
         thicken.thickness.check_thickness()?;
         let result = self
             .kernel()
@@ -7018,6 +7019,10 @@ impl Document {
                                 format!("{:.4} mm", fit.part_to_scan.max_mm),
                             ));
                         }
+                    }
+                    FeatureKind::Form(f) => {
+                        details.push(("Cage faces".to_owned(), f.cage.faces().len().to_string()));
+                        details.push(("Cage points".to_owned(), f.cage.points().len().to_string()));
                     }
                     FeatureKind::ImportStep(i) => {
                         details.push(("File".to_owned(), i.source_name.clone()));

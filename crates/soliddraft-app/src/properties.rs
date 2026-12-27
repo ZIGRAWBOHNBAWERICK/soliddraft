@@ -1025,6 +1025,7 @@ fn selection(ui: &mut egui::Ui, state: &mut AppState) {
             Selection::Feature(_),
             Some(crate::document::FeatureKind::Lattice(_) | crate::document::FeatureKind::Gyroid(_)),
         ) => Icon::Cad("lattice"),
+        (Selection::Feature(_), Some(crate::document::FeatureKind::Form(_))) => Icon::Freeform,
         (Selection::Feature(_), _) => Icon::Extrude,
         (Selection::Body, _) => Icon::Extrude,
         (Selection::Face(_), _) => Icon::Plane,

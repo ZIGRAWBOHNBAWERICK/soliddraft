@@ -1038,6 +1038,22 @@ impl Document {
             .map_err(|u| u.into_repair(ReferenceSlot::SketchPlane))
     }
 
+    /// The faces a feature that works on faces takes for `r`: one, or every piece of a
+    /// freeform face that loops have cut since the reference was made.
+    pub fn resolve_picked_faces(&self, r: &FaceRef, body: BodyId) -> Result<Vec<FaceId>, RepairNeeded> {
+        let t = self.view_of(body).map_err(|e| kernel_repair(ReferenceSlot::SketchPlane, e))?;
+        reference::resolve_picked(r, &View { topology: &t }, &self.name_map())
+            .map_err(|u| u.into_repair(ReferenceSlot::SketchPlane))
+    }
+
+    /// The edges a feature that works on edges takes for `r`: one, or each piece of an edge
+    /// whose faces loops have cut since the reference was made.
+    pub fn resolve_picked_edges(&self, r: &EdgeRef, body: BodyId) -> Result<Vec<EdgeId>, RepairNeeded> {
+        let slot = ReferenceSlot::Edge { index: 0 };
+        let t = self.view_of(body).map_err(|e| kernel_repair(slot, e))?;
+        reference::resolve_picked_edges(r, &View { topology: &t }, &self.name_map()).map_err(|u| u.into_repair(slot))
+    }
+
     /// Finds an edge reference in a body, as a feature reading that body would.
     pub fn resolve_edge(&self, r: &EdgeRef, body: BodyId) -> Result<EdgeId, RepairNeeded> {
         let slot = ReferenceSlot::Edge { index: 0 };
@@ -1292,6 +1308,10 @@ impl Document {
     /// `generator` made: a lone one shows no number. A face that had a name in earlier builds
     /// counts the names they gave, so it is called what it was.
     fn alike(&self, feature: FeatureId, generator: &Generator, ordinal: u32) -> usize {
+        // A cage face's number is its own; the count with it says when the name was made.
+        if matches!(generator, Generator::Form { .. }) {
+            return 1;
+        }
         let kind = kind_of(generator);
         let made: Vec<&NamedFace> =
             self.generated_faces(feature).iter().filter(|n| kind_of(&n.generator) == kind).collect();

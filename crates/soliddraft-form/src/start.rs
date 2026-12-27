@@ -31,6 +31,7 @@ impl Cage {
             face_ids: (1..=sides).collect(),
             next_id: count.max(sides) + 1,
             mirrors: Vec::new(),
+            split_from: Vec::new(),
         })?;
         // A size under the grid rounds to nothing, whatever it was before.
         if !cage.closed_edges().is_empty() {

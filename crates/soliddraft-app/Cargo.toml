@@ -27,6 +27,7 @@ soliddraft-sketch.workspace = true
 soliddraft-document.workspace = true
 soliddraft-materials.workspace = true
 soliddraft-drawing.workspace = true
+soliddraft-form.workspace = true
 soliddraft-exchange.workspace = true
 soliddraft-script.workspace = true
 soliddraft-video.workspace = true

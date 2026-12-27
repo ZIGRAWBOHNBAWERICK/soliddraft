@@ -152,7 +152,12 @@ fn active_tool(state: &AppState) -> (Icon, String, String) {
     if let Some(editor) = &state.editor {
         let feature = |c: &&CommandSpec| c.ribbon.iter().any(|p| p.tab == Tab::Part(RibbonTab::Solid));
         let icon = commands::all().iter().find(|c| feature(c) && (c.active)(state)).map_or(Icon::Config, |c| c.icon);
-        return (icon, editor.title(), "Set it up in the side panel. Enter applies it, Esc cancels".into());
+        let hint = if matches!(editor.params, crate::state::EditorParams::Form(_)) {
+            "Pull its points, edges and faces. Enter finishes it"
+        } else {
+            "Set it up in the side panel. Enter applies it, Esc cancels"
+        };
+        return (icon, editor.title(), hint.into());
     }
     if state.measure.open {
         return (Icon::Measure, "Measure".into(), state.measure.bar());
@@ -163,6 +168,11 @@ fn active_tool(state: &AppState) -> (Icon, String, String) {
 /// The open feature form's main value. It takes the keyboard when the form opens and again
 /// after a pick, so a size can be typed without going to its box.
 fn feature_number_box(ui: &mut egui::Ui, state: &mut AppState) {
+    // A freeform shape is open for one pull after another: its box types the one just made.
+    if let Some(crate::state::EditorParams::Form(form)) = state.editor.as_mut().map(|editor| &mut editor.params) {
+        crate::form::number_box(ui, form);
+        return;
+    }
     let Some(context) = feature_forms::context(state) else { return };
     let Some(editor) = state.editor.as_mut() else { return };
     let Some((key, caption)) = feature_forms::main_value(&editor.params) else {

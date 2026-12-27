@@ -19,6 +19,7 @@ mod face_areas;
 mod face_levels;
 mod feature_pattern;
 mod field_preview;
+mod form;
 mod frames;
 pub mod gpu_preview;
 mod identity;
@@ -64,7 +65,7 @@ pub use request::{
 };
 
 /// The pinned Catallax application entry revision.
-pub const CATALLAX_REVISION: &str = "f03ebacdcf5f06be1e5690bae2bb9d8a7eefa31b";
+pub const CATALLAX_REVISION: &str = "d9daf22b798cbaccd692ee6ca2f1af5a80307c65";
 
 /// An in-process Catallax backend. There is no global kernel state or kernel thread.
 #[derive(Default)]
@@ -74,6 +75,8 @@ pub struct CatallaxKernel {
     recent_areas: face_areas::Recent,
     /// The descriptions of the last GPU previews, for the points of picks on them.
     descriptions: gpu_preview::Recent,
+    /// How the last cage's smooth faces are made, for the next one that only moves its points.
+    form_layout: form::Recent,
 }
 
 #[derive(Clone, Copy)]
@@ -597,6 +600,7 @@ impl CatallaxKernel {
             diagnostics: Some(diagnostics::Diagnostics::new(max_work)),
             recent_areas: face_areas::Recent::default(),
             descriptions: gpu_preview::Recent::default(),
+            form_layout: form::Recent::default(),
         }
     }
 
@@ -1737,6 +1741,16 @@ fn imported_hole_refusal(refusal: &catallax_numbers::Refusal) -> KernelError {
 }
 
 fn build_error(op: OpKind, error: Error) -> KernelError {
+    if op == OpKind::Form {
+        return form::refusal(&error);
+    }
+    // A step that has no construction on a body built within a tolerance.
+    if ["features.tolerant", "boolean.tolerant"].iter().any(|unbuilt| error.code().starts_with(unbuilt)) {
+        return KernelError::cannot(
+            "This step does not work on a freeform shape or a body built within a tolerance",
+            "use an exact body",
+        );
+    }
     if error.code() == "mesh-boolean.non-manifold" {
         return KernelError::InvalidInput(
             "These meshes would meet only along an edge or at a point. Move one so they overlap or stand apart".into(),
@@ -2177,6 +2191,18 @@ impl Kernel for CatallaxKernel {
 
     fn propose_import(&self, source: &[u8], options: &ImportOptions) -> KernelResult<ProposalSet> {
         self.observe("propose_import", || import::propose(self, ImportFormat::Step, source, options))
+    }
+
+    fn form_surface(&self, cage: &Cage) -> KernelResult<Vec<FormPatch>> {
+        form::surface(&self.form_layout, cage)
+    }
+
+    fn form_crossing(&self, cage: &Cage) -> KernelResult<Vec<u32>> {
+        form::crossing(cage)
+    }
+
+    fn form_solid(&self, tag: &OpTag, cage: &Cage) -> KernelResult<OpResult> {
+        self.observe("form_solid", || form::solid(self, tag, cage))
     }
 
     fn import_step(&self, tag: &OpTag, request: &ImportStepRequest<'_>) -> KernelResult<ImportStepResult> {

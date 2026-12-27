@@ -636,9 +636,9 @@ impl AssemblyDocument {
             let cause = def.problem.as_ref().map(|p| format!(": {p}")).unwrap_or_default();
             match (&def.assembly, def.state) {
                 (None, _) => Some(format!("its structure could not be read, so its parts are not known{cause}")),
-                (Some(_), LoadState::Stale) => {
-                    Some(format!("its pinned revision could not be read, so where its parts sit is not known{cause}"))
-                }
+                (Some(_), LoadState::Stale) => Some(format!(
+                    "the version this assembly was saved with could not be read, so where its parts sit is not known{cause}"
+                )),
                 _ => None,
             }
         };
@@ -690,7 +690,7 @@ impl AssemblyDocument {
     fn placed(&mut self, entry: &Entry, chord: f64) -> Result<Placed, (CheckCode, String)> {
         let (source, mesh) = self.part_mesh(entry.row, &entry.path, &entry.label, chord)?;
         let Some(mesh) = mesh else { return Ok(Placed { mesh: None, usual: None, source }) };
-        let solid = mesh.solid().placed(&self.table.world(entry.row));
+        let solid = mesh.solid().placed(&self.checked_world(entry.row));
         if !(0..solid.count() as u32).all(|t| solid.triangle(t).iter().all(|p| p.is_finite())) {
             return Err((
                 CheckCode::UnsupportedBody,
@@ -699,7 +699,7 @@ impl AssemblyDocument {
         }
         let mut usual = None;
         if chord != DEFAULT_CHORD_MM {
-            let at = self.table.world(entry.row);
+            let at = self.checked_world(entry.row);
             usual = self.certified_mesh(&source, DEFAULT_CHORD_MM)?.map(|mesh| mesh.solid().placed(&at));
         }
         Ok(Placed { mesh: Some((solid, mesh)), usual, source })

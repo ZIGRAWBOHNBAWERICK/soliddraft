@@ -1,7 +1,7 @@
 //! Sheet metal command registry rows.
 
 use crate::app::{BodyAction, ProfileAction};
-use crate::commands::{Agents, CommandSpec, Size, Undo, after_field, editing, field_open};
+use crate::commands::{Agents, CommandSpec, Rank, Undo, after_field, editing, field_open, no_profile};
 use crate::document::FeatureKind;
 use crate::icons::Icon;
 use crate::sheet_metal::tools::is_sheet_metal;
@@ -153,18 +153,20 @@ fn needs_flange(s: &AppState) -> Option<String> {
 pub(crate) fn commands() -> Vec<CommandSpec> {
     let row = CommandSpec::new;
     let tile = |id, label, icon, doc| {
-        CommandSpec::new(id, label, icon, doc).on(RibbonTab::Solid, PANEL, Size::Small).outside_sketch()
+        CommandSpec::new(id, label, icon, doc).on(RibbonTab::Solid, PANEL, Rank::Sometimes).outside_sketch()
     };
     vec![
-        tile("base_flange", "Base flange", Icon::BaseFlange, "Start a sheet metal part from a sketch")
+        row("base_flange", "Base flange", Icon::BaseFlange, "Start a sheet metal part from a sketch")
+            .on(RibbonTab::Solid, PANEL, Rank::Sometimes)
+            .on(RibbonTab::Sketch, "Create", Rank::Rare)
             .run(|_| AppAction::Profile(ProfileAction::BaseFlange))
-            .when(|s| field_open(s) && base_flange_refusal(s).is_none())
+            .when(|s| no_profile(s).is_none() && base_flange_refusal(s).is_none())
             .lit(|s| {
                 editing(s, |p| {
                     matches!(p, EditorParams::BaseFlange(_) | EditorParams::PickSketch(ProfileFeature::BaseFlange))
                 })
             })
-            .hint(|s| after_field(s).or_else(|| base_flange_refusal(s).map(Into::into)))
+            .hint(|s| no_profile(s).or_else(|| base_flange_refusal(s).map(Into::into)))
             .agents(
                 Agents::Verb,
                 "A closed outline makes a flat plate. An open chain of lines makes a strip with a bend at each corner \

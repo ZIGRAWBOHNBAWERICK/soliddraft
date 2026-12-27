@@ -123,7 +123,7 @@ pub async fn connect(
         None if kind == ProviderKind::Other => {
             Some("This service has no model yet. Add one there, then try again.".into())
         }
-        None => Some("This key opens no model the assistant can use.".into()),
+        None => Some("This key opens no model the assistant can use. Try a key from another account.".into()),
     };
     Ok(Found { models, model, trouble, address })
 }

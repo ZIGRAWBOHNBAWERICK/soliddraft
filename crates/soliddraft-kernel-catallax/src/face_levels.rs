@@ -93,9 +93,7 @@ fn run(
     let levels: BTreeMap<_, _> = faces.iter().copied().zip(chosen.into_iter().map(native)).collect();
     let mesh = plan.emit_selected(|face| levels.get(&face).copied().unwrap_or(catallax_mesh::FaceLevel::Proven))?;
     if mesh.positions.iter().flatten().any(|v| !(*v as f32).is_finite()) {
-        return Ok(Err(KernelError::Unsupported(
-            "preview coordinates beyond f32 display range is not available in the Catallax application entry".into(),
-        )));
+        return Ok(Err(crate::too_far_to_display()));
     }
     Ok(Ok((counts, Some(convert::preview(&mesh, &solid.ids)))))
 }

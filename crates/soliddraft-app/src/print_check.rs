@@ -7,6 +7,7 @@ use std::{path::PathBuf, sync::mpsc};
 
 pub struct Dialog {
     document: soliddraft_document::DocumentId,
+    name: String,
     revision: u64,
     path: PathBuf,
     format: Format,
@@ -38,6 +39,7 @@ pub fn start(state: &mut AppState, format: Format, path: PathBuf, ctx: &egui::Co
     };
     let mut dialog = Dialog {
         document: state.doc.instance(),
+        name: state.doc.shown_name(),
         revision: state.doc.revision(),
         path,
         format,
@@ -53,6 +55,16 @@ pub fn start(state: &mut AppState, format: Format, path: PathBuf, ctx: &egui::Co
 }
 
 impl Dialog {
+    /// The open copy of a part it is of and its name, and whether it is of `doc` as it was.
+    pub(crate) fn of(&self, doc: &crate::document::Document) -> (soliddraft_document::DocumentId, &str, bool) {
+        (self.document, &self.name, self.revision != doc.revision())
+    }
+
+    /// What it writes, and where.
+    pub(crate) fn file(self) -> (Format, PathBuf) {
+        (self.format, self.path)
+    }
+
     fn request(&mut self, state: &AppState, accuracy: Option<f64>, ctx: &egui::Context) {
         self.result = None;
         self.write_error = None;
@@ -83,8 +95,10 @@ impl Dialog {
 }
 
 pub fn show(ctx: &egui::Context, state: &mut AppState) {
+    let behind = crate::behind::notice(state, crate::behind::Shown::PrintCheck);
     let Some(mut dialog) = state.print_check.take() else { return };
-    let stale = dialog.document != state.doc.instance() || dialog.revision != state.doc.revision();
+    let stale = behind.is_some();
+    let mut update = None;
     if let Some(pending) = &dialog.pending {
         match pending.try_recv() {
             Ok(result) => {
@@ -122,7 +136,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
         }));
         ui.label(format!("{} export to {}", dialog.format.name(), dialog.path.display()));
         if stale {
-            ui.label("The part changed. Close this report and export again.");
+            update = crate::behind::banner::inline(ui, behind.as_ref());
             return;
         }
         ui.label(format!("Print route: {}", if dialog.field_route { "distance field" } else { "boundary model" }));
@@ -223,6 +237,9 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
     if open && !cancel {
         state.print_check = Some(dialog);
     }
+    if let Some(update) = update {
+        state.push(update);
+    }
 }
 
 /// Whether another explicit accuracy request can address this print refusal.
@@ -250,8 +267,6 @@ fn refusal_message(error: &str) -> String {
         "SolidDraft could not orient the print surface outward.".into()
     } else if error.contains("field.print-disconnected") {
         "The print output has disconnected pieces. Edit the part before exporting.".into()
-    } else if error.contains("unsupported") {
-        "Coming soon".into()
     } else {
         crate::geometry_message::for_user(error)
     }

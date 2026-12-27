@@ -57,7 +57,9 @@ fn release(state: &mut AppState) {
     if let Some(drawing) = state.drawing.session.as_mut() {
         drawing.release_picks();
     }
-    if let Some(sketch) = state.sketch.as_mut() {
+    // The open sketch, or the one an open feature's form would open again.
+    let left = state.editor.as_mut().and_then(|e| e.left_sketch.as_mut()).map(|left| &mut left.session);
+    for sketch in state.sketch.as_mut().into_iter().chain(left) {
         sketch.release_picks();
     }
     // These two take the selected face as a pick, so it is let go too.

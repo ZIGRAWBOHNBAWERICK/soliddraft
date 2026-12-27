@@ -66,8 +66,8 @@ pub fn collect(editor: &mut FeatureEditor, doc: &Document, pick: Selection) {
 /// be told apart from another one between the same faces.
 fn unnamed(doc: &Document, edge: soliddraft_kernel_api::EdgeId) -> String {
     match doc.model().edge_ref(edge) {
-        Err(soliddraft_model::NamingError::NotUnique(_, why)) if doc.exact_display_current() => {
-            format!("That edge cannot be named uniquely ({why}); pick a neighbouring edge or face instead")
+        Err(soliddraft_model::NamingError::NotUnique(..)) if doc.exact_display_current() => {
+            "That edge cannot be told apart from another one beside it, so pick a neighbouring edge or face.".to_owned()
         }
         _ => "That edge has no name yet; pick it again once the part has rebuilt".to_owned(),
     }
@@ -102,7 +102,7 @@ fn outward_normal(kernel: &dyn Kernel, body: BodyId, topology: &Topology, face: 
         SurfaceKind::Plane => return info.normal?.normalized(),
         SurfaceKind::Cylinder | SurfaceKind::Sphere => {
             match kernel.entity_support_enclosed(body, SupportEntity::Face(face)).ok()? {
-                EnclosedSupport::Axis { direction, through, radius_squared: Some(_), outward } => {
+                EnclosedSupport::Axis { direction, through, radius_squared: Some(_), outward, .. } => {
                     let axis = point(&direction)?.normalized()?;
                     let offset = at - point(&through)?;
                     (offset - axis * offset.dot(axis), outward?)

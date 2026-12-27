@@ -528,7 +528,7 @@ pub(super) fn choose_model(
             Some(vec![Act::Model(kind, Model::known(kind, name)), Act::Check(kind)])
         }
         Some([]) => {
-            muted(ui, "This key opens no model the assistant can use.");
+            muted(ui, "This key opens no model the assistant can use. Try a key from another account.");
             None
         }
         Some(models) => model_list(ui, models, chosen, typed).map(|model| vec![Act::Model(kind, model)]),

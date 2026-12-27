@@ -27,7 +27,7 @@ OWNERS = {
     'step-opencascade': {'soliddraft-cli', 'soliddraft-exchange'},
     'web': {'soliddraft-web'},
     'msrv': {'soliddraft-kernel-api', 'soliddraft-recipe', 'soliddraft-drawing', 'soliddraft-sketch',
-             'soliddraft-assistant', 'soliddraft-materials', 'soliddraft-assembly'},
+             'soliddraft-assistant', 'soliddraft-materials', 'soliddraft-assembly', 'soliddraft-form'},
     'interactive-linux': {'soliddraft-app'},
     'application-loop': {'soliddraft-cli'},
 }

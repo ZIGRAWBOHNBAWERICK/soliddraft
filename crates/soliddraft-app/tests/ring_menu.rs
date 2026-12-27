@@ -86,12 +86,10 @@ fn face_ring_opens_alone_with_working_commands_and_body_visibility_uses_the_exis
         app.key_press(Key::Escape);
         app.run_steps(4);
         secondary(app, at, true);
-        // Isolate and Select other are not built yet and the plate has no sketch to edit, so
-        // five of the eight slots hold a command.
-        assert_eq!(quick_count(app), 5);
-        for soon in ["Isolate", "Select other"] {
-            assert!(app.query_all_by_label(soon).next().is_none(), "{soon} is hidden until it works");
-        }
+        // The plate has no second body to isolate from and no sketch to edit, so six of the
+        // eight slots hold a command.
+        assert_eq!(quick_count(app), 6);
+        assert!(app.query_all_by_label("Isolate").next().is_none(), "one body has no others to hide");
         assert!(quick_rect(app).center().distance(at) <= ribbon::TOLERANCE);
         assert!(!menu_open(app), "the ring opens without the menu");
         case.frame(app, "open");
@@ -230,8 +228,15 @@ fn sketch_ring_applies_a_relation_as_one_edit_and_keeps_solid_commands_hidden() 
         assert_eq!(app.state().state.sketch.as_ref().unwrap().selection, [SketchSel::Entity(id)]);
         assert!(soliddraft_app::commands::get("sketch_vertical").unwrap().is_enabled(&app.state().state));
         assert_eq!(quick_count(app), 8);
-        for hidden in ["Extrude", "Cut", "Edit feature", "Delete feature", "Face", "Feature", "Body"] {
+        for hidden in ["Edit feature", "Delete feature", "Face", "Feature", "Body"] {
             assert!(app.query_all_by_label(hidden).next().is_none(), "{hidden} stays hidden in sketch mode");
+        }
+        // The ribbon has these for the open sketch. A right-click on a line does not offer them.
+        for id in ["Extrude", "Cut"] {
+            for menu in ["Quick commands", MENU] {
+                let offered = app.query_all_by_label(menu).any(|m| m.query_all_by_label(id).next().is_some());
+                assert!(!offered, "{menu} does not offer {id}");
+            }
         }
         let before = app.state().state.sketch.as_ref().unwrap().sketch.clone();
         let revision = app.state().state.doc.revision();

@@ -341,7 +341,6 @@ fn the_complete_icon_catalogue_survives_real_size_rendering() {
     for (id, key) in [
         ("linear_pattern", "linear"),
         ("circular_pattern", "circular"),
-        ("reference_point", "refpoint"),
         ("sketch_point", "sk_point"),
         ("slot", "slot"),
         ("sketch_slot", "slot_sketch"),

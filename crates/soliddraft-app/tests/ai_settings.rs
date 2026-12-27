@@ -231,6 +231,8 @@ fn an_ai_is_connected_switched_and_disconnected_in_the_window() {
 }
 
 fn connect_and_use(app: &mut App, look: &str, seen: &Seen) {
+    let found = preferences::search("ollama");
+    assert!(found.iter().any(|hit| hit.page == preferences::AI), "the page is found by what it connects");
     // Asking with nothing connected leads to the page.
     ribbon::type_command(app, "ai");
     app.run_steps(8);

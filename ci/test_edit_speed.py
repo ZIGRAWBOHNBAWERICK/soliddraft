@@ -5,6 +5,7 @@ import pathlib
 import tempfile
 import types
 import unittest
+import zipfile
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parent
@@ -139,6 +140,44 @@ class Answers(unittest.TestCase):
             (right / "commands/0001/command.json").write_text(text)
             with self.assertRaisesRegex(AssertionError, "0001/command.json"):
                 edit_speed.compare_answers(self.comparator(["0001/command.json"]), left, right, None)
+
+    def test_a_listed_name_may_differ_in_an_answer_and_a_saved_file(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            left, right = (self.bundle(root / side, 1) for side in ("left", "right"))
+
+            def write(bundle, name, called, faces=6):
+                command = dict(rebuild={}, summary=dict(faces=faces, part=name))
+                (bundle / "commands/0001/command.json").write_text(json.dumps(command))
+                with zipfile.ZipFile(bundle / "commands/0001/part.dwprt", "w") as z:
+                    entry = zipfile.ZipInfo("manifest.json")
+                    z.writestr(entry, json.dumps(dict(id=str(bundle), format="soliddraft-part/2", **called)))
+
+            write(left, "Part1", {})
+            write(right, "bracket", dict(called=dict(name="bracket")))
+            manifest = root / "expected.json"
+            manifest.write_text(json.dumps([
+                dict(scenario="drawing", file="0001/command.json", pointer="/summary/part",
+                     baseline="Part1", candidate="bracket", reason="Named after its file."),
+                dict(scenario="drawing", file="0001/part.dwprt:manifest.json", pointer="/called",
+                     candidate=dict(name="bracket"), reason="Named after its file."),
+            ]))
+            expected = edit_speed.load_expected_differences(manifest)["drawing"]
+            bundles = edit_speed.load(ROOT / "compare-scenario-bundles.py", "bundles")
+            both = ["0001/command.json", "0001/part.dwprt:manifest.json"]
+            comparator = types.SimpleNamespace(problems=lambda *_: both, text=bundles.text,
+                                               normalise=bundles.normalise, zip_entries=bundles.zip_entries)
+            edit_speed.compare_answers(comparator, left, right, None, expected)
+            for name, called, faces, problem in (
+                ("bracket", dict(called=dict(name="bracket")), 7, "answers differ"),
+                ("other", dict(called=dict(name="bracket")), 6, "unexpected value.*/summary/part"),
+                ("bracket", dict(called=dict(name="other")), 6, "unexpected value.*/called"),
+                ("bracket", {}, 6, "unexpected value.*/called"),
+            ):
+                with self.subTest(name=name, called=called, faces=faces):
+                    write(right, name, called, faces)
+                    with self.assertRaisesRegex(AssertionError, problem):
+                        edit_speed.compare_answers(comparator, left, right, None, expected)
 
     def test_only_listed_question_fields_may_differ_and_must_occur(self):
         with tempfile.TemporaryDirectory() as temp:

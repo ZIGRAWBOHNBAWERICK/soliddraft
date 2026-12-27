@@ -99,18 +99,24 @@ def heading(pins, kernels, pairs):
             "These figures show the pin and the application change together.\n\n" + line)
 
 
+# Answers the comparator reads as values, not bytes. A field may be new or gone in them.
+PARSED = re.compile(r"\d{4}/(?:command\.json|part\.dwprt:manifest\.json)")
+ABSENT = object()
+
+
 def load_expected_differences(path):
     """Read exact, reviewable JSON differences for this PR's baseline/candidate pair."""
     expected = {}
     for entry in json.loads(path.read_bytes()):
         scenario, file, pointer = (entry[key] for key in ("scenario", "file", "pointer"))
-        before, after = entry["baseline"], entry["candidate"]
+        before, after = entry.get("baseline", ABSENT), entry.get("candidate", ABSENT)
+        scalars = all(type(value) in (str, int, float, bool, type(None)) for value in (before, after))
+        added_or_gone = (before is ABSENT) != (after is ABSENT)
         if (scenario not in TARGETS
-                or not re.fullmatch(r"\d{4}/(?:question-\d+|recipe)\.json", file)
+                or not (PARSED.fullmatch(file) or re.fullmatch(r"\d{4}/(?:question-\d+|recipe)\.json", file))
                 or not re.fullmatch(r"(?:/(?:[^~/]|~[01])*)+", pointer)
-                or type(before) not in (str, int, float, bool, type(None))
-                or type(after) not in (str, int, float, bool, type(None))
-                or json.dumps(before) == json.dumps(after)
+                or not (scalars or (added_or_gone and PARSED.fullmatch(file)))
+                or (scalars and json.dumps(before) == json.dumps(after))
                 or not entry["reason"].strip()):
             raise ValueError(f"invalid expected edit difference: {entry}")
         fields = expected.setdefault(scenario, {}).setdefault(file, {})
@@ -170,25 +176,56 @@ def mask_expected(text, expected, side, label):
     return "".join((*chunks, text[end:]))
 
 
+def parsed_answer(comparator, bundle, name, pins):
+    """A command answer or a saved part's manifest, without what may differ in every run."""
+    if name.endswith("/command.json"):
+        value = json.loads(comparator.text(bundle / "commands" / name, bundle, pins))
+        value["rebuild"].pop("background_meshes_rebuilt", None)
+        return value, None
+    file, entry = name.split(":")
+    written, data = comparator.zip_entries(bundle / "commands" / file)[entry]
+    value = json.loads(comparator.normalise(data, pins))
+    value.pop("id")
+    return value, written
+
+
+def take_expected(value, expected, side, label):
+    """Removes each listed field from a parsed answer, after checking what it holds."""
+    for pointer, sides in expected.items():
+        *parents, last = [key.replace("~1", "/").replace("~0", "~") for key in pointer.split("/")[1:]]
+        holder = value
+        for key in parents:
+            holder = holder[int(key)] if isinstance(holder, list) else holder.get(key, {})
+        last = int(last) if isinstance(holder, list) else last
+        there = isinstance(last, int) or last in holder
+        found = holder[last] if there else ABSENT
+        same = found is sides[side] if ABSENT in (found, sides[side]) else json.dumps(found) == json.dumps(sides[side])
+        if not same:
+            raise AssertionError(f"unexpected value in {label}: {pointer}")
+        if isinstance(holder, dict):
+            holder.pop(last, None)
+        else:
+            holder[last] = None
+
+
 def compare_answers(comparator, left, right, pins, expected=None):
     """Accept only exact listed field changes and differences in background mesh delivery."""
     pending = {} if expected is None else expected.copy()
     for difference in comparator.problems(left, right, pins):
-        if difference in pending:
-            fields = pending.pop(difference)
+        fields = pending.pop(difference, {})
+        if PARSED.fullmatch(difference):
+            answers = [parsed_answer(comparator, root, difference, pins) for root in (left, right)]
+            for side, (value, _) in enumerate(answers):
+                take_expected(value, fields, side, f"{(left, right)[side]}: {difference}")
+            if answers[0] == answers[1]:
+                continue
+        elif fields:
             masked = [
                 mask_expected(comparator.normalise((root / "commands" / difference).read_bytes(), pins),
                               fields, side, f"{root}: {difference}")
                 for side, root in enumerate((left, right))
             ]
             if masked[0] == masked[1]:
-                continue
-        if re.fullmatch(r"\d{4}/command.json", difference):
-            values = [json.loads(comparator.text(root / "commands" / difference, root, pins))
-                      for root in (left, right)]
-            for value in values:
-                value["rebuild"].pop("background_meshes_rebuilt", None)
-            if values[0] == values[1]:
                 continue
         raise AssertionError(f"application answers differ in {right}: {difference}")
     if pending:

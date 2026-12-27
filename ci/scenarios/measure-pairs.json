@@ -1666,7 +1666,7 @@
         "b_point": "midpoint"
       },
       "label": "T6 refused E0/rim midpoints",
-      "refused": "measure.unsupported-curve",
+      "refused": "no single middle",
       "same_geometry_as_step": 7,
       "checks": [
         {
@@ -1702,7 +1702,7 @@
         "b_point": "midpoint"
       },
       "label": "T6 refused E0/rim Track",
-      "refused": "measure.unsupported-curve",
+      "refused": "no single middle",
       "same_geometry_as_step": 7,
       "checks": [
         {

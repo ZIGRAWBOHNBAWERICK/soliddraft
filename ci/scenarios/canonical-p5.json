@@ -192,7 +192,7 @@
           "format": "stl",
           "attempt": "requested",
           "max_work": 20000000,
-          "refused": "numbers.operation-budget",
+          "refused": "reached its calculation limit",
           "sentinel": "previous requested STL"
         },
         {
@@ -212,7 +212,7 @@
         "min_detail": 0.5
       },
       "label": "field-refused",
-      "refused": "measure.unsupported-surface",
+      "refused": "could not be done with this shape",
       "same_geometry_as_step": 4,
       "checks": [
         {
@@ -312,7 +312,7 @@
         "radius": 3.5
       },
       "label": "refused",
-      "refused": "shapes.rolling-envelope",
+      "refused": "cannot be made on the selected edges",
       "same_geometry_as_step": 10,
       "checks": [
         {

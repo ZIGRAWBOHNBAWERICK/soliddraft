@@ -325,7 +325,7 @@ fn export_writes_every_body_in_step_and_never_drops_one() {
     assert_eq!(
         doc.model().export_at(soliddraft_exchange::Format::Stl, Some(0.01)).unwrap_err(),
         "Only one body can be exported at a time and this part has several, so \
-         combine them first or export IGES."
+         combine them first or export STEP or IGES."
     );
 }
 

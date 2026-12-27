@@ -478,8 +478,7 @@ impl Document {
         colour: Option<[f64; 3]>,
     ) -> Result<(soliddraft_kernel_api::StepStructure, soliddraft_kernel_api::StepReport), String> {
         if !self.pmi.is_empty() || !self.thread_items().is_empty() {
-            let why = "Several-body export with manufacturing information is coming soon.";
-            return Err(why.into());
+            return Err(crate::one_body("exported with its manufacturing information", "combine them first"));
         }
         self.every_feature_built()?;
         let bodies: Vec<_> = self

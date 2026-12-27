@@ -281,31 +281,59 @@ impl AppState {
         }
     }
 
-    /// Applies the value through the same command the side editor uses, or else the parameter
-    /// table's. A refusal stays at the field, which keeps its text. The body, or the one
-    /// feature whose dimensions were shown, stays selected, so the rebuilt dimensions stay
-    /// on screen.
+    /// Applies every field that was typed in, as one undo step. A value typed on the model is
+    /// the shown configuration's, as a cell of the values table is, whichever kind of value it
+    /// is. A refusal stays at the field, which keeps its text. The body, or the one feature
+    /// whose dimensions were shown, stays selected, so the rebuilt dimensions stay on screen.
     fn commit_dimension(&mut self, at: usize) {
         let Some(edit) = &self.dimension_edit else { return };
-        let Some(typed) = edit.values.get(at) else { return };
-        let Ok(Some(text)) = typed.typed() else { return };
+        let mut changed = Vec::new();
+        for (i, typed) in edit.values.iter().enumerate() {
+            match typed.typed() {
+                Ok(Some(text)) => changed.push((typed.clone(), text)),
+                Ok(None) => {}
+                Err(message) => {
+                    if let Some(edit) = self.dimension_edit.as_mut() {
+                        (edit.error, edit.focus) = (Some(message), Some(i));
+                    }
+                    return;
+                }
+            }
+        }
+        let Some((typed, text)) = changed.first() else {
+            self.dimension_edit = None;
+            return;
+        };
         let id = crate::document::app_id(edit.key.feature);
-        // An extrusion's own sizes rebuild off the interface thread, as its drag does.
-        let field = FeatureField::of(&typed.input).filter(|_| !text.starts_with('='));
-        let scalar = field.zip(text.parse::<f64>().ok()).and_then(|(field, value)| {
-            let f = self.doc.feature(id).filter(|f| field.get(&f.kind).is_some())?;
-            crate::drag::edit_command(id, field.with(&f.kind, value))
-        });
-        let command = scalar.unwrap_or_else(|| Command::SetValueCell {
-            configuration: typed.configuration.clone(),
-            name: typed.name.clone(),
-            expression: Some(text.clone()),
-        });
-        let said = match typed.unit.as_str() {
+        let configured = self.doc.model().active_configuration().is_some();
+        let command = if changed.len() > 1 {
+            let cells = changed.iter().map(|(typed, text)| (typed.name.clone(), text.clone())).collect();
+            Command::SetValueCells { configuration: typed.configuration.clone(), cells }
+        } else {
+            // An extrusion's own sizes rebuild off the interface thread, as its drag does. The
+            // side editor's command writes what every configuration inherits, so it serves only
+            // while that is what is shown.
+            let field = FeatureField::of(&typed.input).filter(|_| !configured && !text.starts_with('='));
+            let scalar = field.zip(text.parse::<f64>().ok()).and_then(|(field, value)| {
+                let f = self.doc.feature(id).filter(|f| field.get(&f.kind).is_some())?;
+                crate::drag::edit_command(id, field.with(&f.kind, value))
+            });
+            scalar.unwrap_or_else(|| Command::SetValueCell {
+                configuration: typed.configuration.clone(),
+                name: typed.name.clone(),
+                expression: Some(text.clone()),
+            })
+        };
+        let said = changed.iter().map(|(typed, text)| match typed.unit.as_str() {
             "mm" => format!("{} {text} mm", typed.label),
             "deg" => format!("{} {text}°", typed.label),
             _ => format!("{} {text}", typed.label),
-        };
+        });
+        let mut said = said.collect::<Vec<_>>().join(", ");
+        // With more than one configuration, the status line says which one changed.
+        if self.doc.model().named_configurations().next().is_some() {
+            said = format!("{said} in {}", typed.configuration);
+        }
         if let Some(drag) = self.drag_preview.take() {
             drag.cancel(&mut self.doc);
         }
@@ -373,5 +401,36 @@ mod tests {
         assert_eq!(widths(&state), 120.0);
         state.doc.undo().unwrap();
         assert_eq!(widths(&state), 100.0, "one Undo takes it back");
+    }
+
+    #[test]
+    fn a_typed_size_and_a_typed_depth_are_both_the_shown_configurations() {
+        let mut state = AppState::new(crate::startup::new_document());
+        let square = json!({ "shape": "rectangle", "center": [0, 0, 0], "width": 60, "height": 40 });
+        tool(&mut state, "sketch", json!({ "plane": "top", "shapes": [square] }));
+        tool(&mut state, "extrude", json!({ "sketch": "Sketch1", "depth": 10, "flip": false }));
+        state.doc.apply(Command::AddConfiguration { name: "B".into() }).unwrap();
+        state.doc.apply(Command::ActivateConfiguration { name: "B".into() }).unwrap();
+        let (sketch, extrude) = (state.doc.features[0].id, state.doc.features[1].id);
+        let constraint = state.doc.features[0].sketch().unwrap().sketch.constraints.iter();
+        let width = constraint.filter(|c| c.value() == Some(60.0)).map(|c| c.id).next().unwrap();
+        let size = |state: &AppState| {
+            let (lo, hi) = state.doc.bounds().expect("a body");
+            (f64::from(hi.x - lo.x).round(), f64::from(hi.z - lo.z).round())
+        };
+        for (feature, value, typed) in
+            [(sketch, AnnotationValue::Sketch(width), "90"), (extrude, AnnotationValue::Depth, "25")]
+        {
+            let key = AnnotationKey { feature: crate::document::model_id(feature), value };
+            let otherwise = DimensionTarget::Feature(feature);
+            state.dimension(DimensionAction::Open { key, inputs: inputs(key, None), otherwise });
+            state.dimension_edit.as_mut().expect("a field on the model").values[0].text = typed.into();
+            state.dimension(DimensionAction::Commit(0));
+            let said = state.note.as_ref().map(|note| note.text.clone()).unwrap_or_default();
+            assert!(said.contains(" in B"), "{said}");
+        }
+        assert_eq!(size(&state), (90.0, 25.0));
+        state.doc.apply(Command::ActivateConfiguration { name: "Default".into() }).unwrap();
+        assert_eq!(size(&state), (60.0, 10.0), "Default keeps both");
     }
 }

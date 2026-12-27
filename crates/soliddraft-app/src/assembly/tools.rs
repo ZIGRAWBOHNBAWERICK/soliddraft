@@ -179,7 +179,7 @@ fn occurrences(s: &mut AssemblySession) -> Value {
                 .collect()
         };
         out.insert(path.to_string(), json!({
-            "path": path, "parent": parent, "kind": kind, "name": s.doc.label(row),
+            "path": path, "parent": parent, "kind": kind, "name": s.doc.tree_label(row),
             "document": def.key.document, "configuration": def.key.configuration, "pinned": reference.map(|r| &r.pinned),
             "definition": { "document": def.key.document, "revision": def.key.revision, "quality": def.key.quality },
             "display": def.state.as_str(), "warning": warning(def), "status": freshness(def).0,

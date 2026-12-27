@@ -733,7 +733,7 @@ impl AssemblyDocument {
             if let (Some(mover), true) = (movers.first(), movers.len() == 1 && ends.len() > 1)
                 && ends.iter().any(|e| e.path != mover)
             {
-                let name = self.table.find(mover).map_or_else(|| mover.to_string(), |row| self.label(row));
+                let name = self.table.find(mover).map_or_else(|| mover.to_string(), |row| self.listed_label(row));
                 return Err(named(
                     MateRefusal::invalid(format!(
                         "both parts are in {name}, which is rigid and moves as one body; make it flexible to mate \
@@ -755,7 +755,7 @@ impl AssemblyDocument {
         let row = self.table.find(path).filter(|_| !path.is_root());
         let row = row.ok_or_else(|| MateRefusal::invalid(format!("the assembly has no occurrence {path}")))?;
         if !self.table.flags(row).has(Flags::ASSEMBLY) {
-            return Err(MateRefusal::invalid(format!("{} is a part, not a subassembly", self.label(row))));
+            return Err(MateRefusal::invalid(format!("{} is a part, not a subassembly", self.listed_label(row))));
         }
         if path.steps().iter().any(|s| s.member.is_some()) {
             return Err(MateRefusal::invalid("a pattern's copies are rigid; make the seed flexible instead"));

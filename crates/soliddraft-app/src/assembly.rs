@@ -863,7 +863,9 @@ pub fn frame(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
     // One that would lose something is not replaced without a question. The other waits for it.
     let waits = state.assembly.opening.is_some() && {
         use crate::top_bar::{After, CloseTarget, ask_before_closing};
-        ask_before_closing(state, CloseTarget::Assembly, After::Open)
+        // While a question is up the other waits, also once a save has made this one clean:
+        // the answer closes what is open, which must still be this one.
+        state.closing.is_some() || ask_before_closing(state, CloseTarget::Assembly, After::Open)
     };
     let opening = state.assembly.opening.as_ref().filter(|_| !waits);
     let opened = opening.map(|(path, opening)| (path.clone(), opening.try_take()));
@@ -968,7 +970,7 @@ fn shown_component(s: &AssemblySession, r: OccurrenceIndex) -> serde_json::Value
         table.children(r).filter(|c| !table.flags(*c).has(Flags::REMOVED)).map(|c| shown_component(s, c)).collect();
     serde_json::json!({
         "path": table.path(r).to_string(),
-        "label": s.doc.label(r),
+        "label": s.doc.tree_label(r),
         "state": format!("{:?}", def.state),
         "freshness": freshness,
         "warning": warning(def),
@@ -1423,7 +1425,7 @@ fn act(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAction) 
 /// What the status line says of the component just placed at `path`.
 fn inserted(s: &AssemblySession, path: &OccurrencePath) -> String {
     let row = s.doc.table().find(path);
-    format!("Inserted {}", row.map_or_else(|| path.to_string(), |row| s.doc.label(row)))
+    format!("Inserted {}", row.map_or_else(|| path.to_string(), |row| s.doc.listed_label(row)))
 }
 
 /// A file to place: where it is, or, handed to the page, its name and bytes.
@@ -1766,7 +1768,7 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
     let Some(s) = state.assembly.session.as_mut() else { return };
     let ctx = ui.ctx().clone();
     let frame = s.frame(&ctx, state.graphics_device.display_budget);
-    let hover_label = s.shown.1.as_ref().and_then(|p| s.doc.table().find(p)).map(|r| s.doc.label(r));
+    let hover_label = s.shown.1.as_ref().and_then(|p| s.doc.table().find(p)).map(|r| s.doc.listed_label(r));
     let hover_label = s.pointed.take().or(hover_label);
     let empty = s.components().is_empty();
     let picking =
@@ -1981,7 +1983,7 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                 let def = s.doc.store().get(table.definition(r));
                 let sub = flags.has(Flags::ASSEMBLY);
                 let open = sub && s.expanded.contains(&path);
-                let name = s.doc.label(r);
+                let name = s.doc.tree_label(r);
                 let problem = match (&def.state, &def.freshness) {
                     (LoadState::Failed, _) => Some(def.problem.clone().unwrap_or_else(|| "Not loaded".into())),
                     _ => None,
@@ -2270,7 +2272,8 @@ fn assembly_appearances(ui: &mut egui::Ui, session: &AssemblySession, actions: &
             ui.label("No component appearance overrides");
         }
         for (i, (path, appearance, in_state)) in choices.into_iter().enumerate() {
-            let name = session.doc.table().find(path).map_or_else(|| path.to_string(), |row| session.doc.label(row));
+            let name =
+                session.doc.table().find(path).map_or_else(|| path.to_string(), |row| session.doc.listed_label(row));
             let scope = in_state.map_or("Default", |state| state.name.as_str());
             ui.push_id(i, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -2367,7 +2370,7 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
     // A report is of the whole assembly, whatever is selected.
     let selected = s.selected_row().filter(|_| !reporting && !operating && !cutting);
     let title = match selected {
-        Some(r) => s.doc.label(r),
+        Some(r) => s.doc.listed_label(r),
         None => s.doc.name().to_owned(),
     };
     icons::paint(

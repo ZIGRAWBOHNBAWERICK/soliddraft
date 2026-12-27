@@ -361,7 +361,7 @@ impl AssemblyDocument {
                     doc.cuts_wanted.iter().any(|w| w.path == *path && (w.cut, mark(&w.group)) == need)
                 };
                 if !doc.live_places(component).iter().all(same) {
-                    let label = doc.table().find(&wanted.path).map(|row| doc.label(row)).unwrap_or_default();
+                    let label = doc.listed_names([&wanted.path]).remove(0);
                     return refuse(format!(
                         "the copies of {label} need different holes or none; keep the holes in this assembly"
                     ));

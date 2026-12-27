@@ -80,7 +80,7 @@ pub(crate) fn aimed_part(state: &AppState) -> Option<OccurrencePath> {
 pub(crate) fn part_inside(state: &AppState) -> Option<(OccurrencePath, String)> {
     let part = aimed_part(state).filter(|part| aimed(state) != Some(part))?;
     let s = state.assembly.session.as_ref()?;
-    let name = s.doc.label(s.doc.table().find(&part)?);
+    let name = s.doc.listed_label(s.doc.table().find(&part)?);
     Some((part, name))
 }
 
@@ -93,7 +93,7 @@ pub(crate) fn sub_to_open(state: &AppState) -> Option<(OccurrencePath, String)> 
     let chosen = table.find(&path)?;
     let sub = if table.flags(chosen).has(Flags::ASSEMBLY) { path } else { path.parent()? };
     let row = table.find(&sub).filter(|_| !sub.is_root())?;
-    Some((sub, s.doc.label(row)))
+    Some((sub, s.doc.listed_label(row)))
 }
 
 /// Why what is chosen cannot be replaced, fixed or deleted in this assembly: some of it is a
@@ -106,7 +106,7 @@ pub(crate) fn changed_elsewhere(state: &AppState) -> Option<String> {
             return Some("A pattern's copies follow their original: change the original".to_owned());
         }
         let parent = path.parent().filter(|parent| !parent.is_root())?;
-        let name = |p: &OccurrencePath| table.find(p).map(|row| s.doc.label(row));
+        let name = |p: &OccurrencePath| table.find(p).map(|row| s.doc.listed_label(row));
         let (part, sub) = (name(path)?, name(&parent)?);
         Some(format!("{part} is part of {sub}: open {sub} to change its parts"))
     })
@@ -155,7 +155,7 @@ fn row(state: &AppState) -> Option<(&AssemblySession, OccurrenceIndex)> {
 pub(crate) fn aimed_at(state: &AppState) -> String {
     let Some(s) = state.assembly.session.as_ref() else { return String::new() };
     match (s.chosen.len(), s.selected_row()) {
-        (0 | 1, Some(row)) => s.doc.label(row),
+        (0 | 1, Some(row)) => s.doc.listed_label(row),
         (0 | 1, None) => s.doc.name().to_owned(),
         (n, _) => format!("{n} parts"),
     }
@@ -196,7 +196,7 @@ pub(crate) fn held(state: &AppState) -> Option<String> {
             if super::fixable(path) { "It is fixed. Choose Float first" } else { "It is fixed as its original is" };
         return Some(why.to_owned());
     }
-    let name = s.doc.table().find(&mover).map(|row| s.doc.label(row))?;
+    let name = s.doc.table().find(&mover).map(|row| s.doc.listed_label(row))?;
     Some(format!("{name} is fixed and holds it. Select {name}, then choose Float"))
 }
 

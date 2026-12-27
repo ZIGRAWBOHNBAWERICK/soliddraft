@@ -924,6 +924,33 @@ pub struct DrawingState {
     /// True while the drawing tab is the active document: the ribbon, tree, property
     /// panel and status bar show the drawing.
     pub active: bool,
+    /// A drawing waiting for the open one, which has unsaved changes and is being asked about.
+    pub(crate) waiting: Option<Arrival>,
+}
+
+/// What puts a drawing that was opened or made in the open drawing's place.
+pub(crate) type Arrival = Box<dyn FnOnce(&mut AppState)>;
+
+/// Runs `arrive`, which replaces the open drawing. One with unsaved changes is asked about first,
+/// and `arrive` waits for the answer. Every way the window gets a drawing comes through here.
+pub(crate) fn take_place(state: &mut AppState, arrive: impl FnOnce(&mut AppState) + 'static) {
+    state.drawing.waiting = Some(Box::new(arrive));
+    admit(state);
+}
+
+/// Lets the waiting drawing in once nothing unsaved stands in its way. While a question is up,
+/// that one or another, it keeps waiting.
+fn admit(state: &mut AppState) {
+    use crate::top_bar::{After, CloseTarget, ask_before_closing};
+    if state.drawing.waiting.is_none()
+        || state.closing.is_some()
+        || ask_before_closing(state, CloseTarget::Drawing, After::Open)
+    {
+        return;
+    }
+    if let Some(arrive) = state.drawing.waiting.take() {
+        arrive(state);
+    }
 }
 
 impl DrawingState {
@@ -1196,6 +1223,7 @@ pub(crate) fn show_part_tab(dock: &mut DockState<Tab>) {
 /// drawing opened, such as the part loaded from the drawing's reference, is first
 /// contact: the drawing keeps its pinned views and offers a Rebuild.
 pub fn frame(state: &mut AppState, dock: &mut DockState<Tab>) {
+    admit(state);
     if let Some((_, tab)) = dock.find_active_focused() {
         match tab {
             Tab::Viewport => state.drawing.active = false,
@@ -1448,7 +1476,7 @@ pub(crate) fn update_views(state: &mut AppState) -> Result<String, String> {
 /// Opens a drawing file in the drawing tab. The drawing shows the part revision it is
 /// pinned at. Its part is opened in the part tab when the reference resolves to a
 /// file and the part tab holds nothing unsaved; a missing part opens the repair dialog.
-fn open_file(state: &mut AppState, dock: &mut DockState<Tab>, path: PathBuf) {
+fn open_file(state: &mut AppState, path: PathBuf) {
     let doc = match DrawingDoc::open(&path) {
         Ok(doc) => doc,
         Err(e) => {
@@ -1458,17 +1486,25 @@ fn open_file(state: &mut AppState, dock: &mut DockState<Tab>, path: PathBuf) {
     };
     crate::file::remember(&path);
     state.recent = crate::file::recent();
-    show_opened(state, dock, doc, "Opened");
+    take_place(state, move |state| show_opened(state, doc, "Opened"));
 }
 
 /// Shows a drawing restored from a recovery copy, as an opened one is shown.
-pub fn restore(state: &mut AppState, dock: &mut DockState<Tab>, doc: DrawingDoc) {
-    show_opened(state, dock, doc, "Restored");
+pub fn restore(state: &mut AppState, doc: DrawingDoc) {
+    take_place(state, move |state| show_opened(state, doc, "Restored"));
 }
 
-fn show_opened(state: &mut AppState, dock: &mut DockState<Tab>, doc: DrawingDoc, verb: &str) {
+/// Shows a drawing read from the bytes of the file `name`, which the page has no path for.
+pub(crate) fn open_read(state: &mut AppState, doc: DrawingDoc, name: String) {
+    take_place(state, move |state| {
+        show_opened(state, doc, "Opened");
+        state.note(format!("Opened {name}"), NoteKind::Ok);
+    });
+}
+
+fn show_opened(state: &mut AppState, doc: DrawingDoc, verb: &str) {
     let said = put_opened(state, doc);
-    show_drawing_tab(dock);
+    state.tool_document = Some(Tab::Drawing);
     state.note(format!("{verb} {said}"), NoteKind::Ok);
     let Some(session) = state.drawing.session.as_ref() else { return };
     let part_open = session.model_is(state.doc.model().id());
@@ -1615,9 +1651,10 @@ pub(crate) fn aimed_at(state: &AppState) -> String {
 /// Opens the drawing's part in the part tab when that tab holds nothing unsaved.
 fn open_model(state: &mut AppState) {
     use crate::state::AppAction;
-    // A part that waits in a tab comes forward as it is, unsaved changes and all.
+    // A part that waits in a tab comes forward as it is, unsaved changes and all, unless the
+    // tab in front holds it already.
     let part = state.drawing.session.as_ref().filter(|s| s.doc.drawing.model.kind != DocKind::Assembly);
-    let wanted = part.and_then(|s| s.doc.drawing.model.id);
+    let wanted = part.and_then(|s| s.doc.drawing.model.id).filter(|id| *id != state.doc.model().id());
     if let Some(open) = state.parked.iter().find(|open| Some(open.document.id) == wanted) {
         return state.push(AppAction::BringPartForward(open.instance));
     }
@@ -1710,19 +1747,20 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
         DrawingAction::CreateDrawing => {
             let Some(new) = state.drawing.new.clone() else { return };
             match create_drawing(state, &new) {
-                Ok(session) => {
+                // The form stays until the drawing is in, so Cancel at the question keeps it.
+                Ok(session) => take_place(state, move |state| {
                     state.options_details = false;
                     let n = session.doc.drawing.sheets[0].views.iter().filter(|v| v.is_printed()).count();
                     state.drawing.tree_hidden = false;
                     state.drawing.session = Some(session);
                     state.drawing.new = None;
                     state.drawing.active = true;
-                    show_drawing_tab(dock);
+                    state.tool_document = Some(Tab::Drawing);
                     state.note(
                         format!("Drawing created · {n} view{} on {}", if n == 1 { "" } else { "s" }, new.template),
                         NoteKind::Ok,
                     );
-                }
+                }),
                 Err(e) => {
                     if let Some(n) = state.drawing.new.as_mut() {
                         n.error = Some(e.clone());
@@ -1904,7 +1942,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
             }
         }
         DrawingAction::Rebuild => crate::behind::bring(state, crate::behind::Shown::Drawing),
-        DrawingAction::OpenFile(path) => open_file(state, dock, path),
+        DrawingAction::OpenFile(path) => open_file(state, path),
         DrawingAction::OpenModel => open_model(state),
         DrawingAction::ShowRepair { replace } => {
             state.drawing.repair = RepairDialog::new(state, replace);

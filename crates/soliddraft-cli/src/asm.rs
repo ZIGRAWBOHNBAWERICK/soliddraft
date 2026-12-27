@@ -868,7 +868,7 @@ fn tree(file: &Path, a: &Args) -> Result<bool, String> {
                 let f = t.flags(*r);
                 let p = t.world(*r);
                 json!({
-                    "path": t.path(*r).to_string(), "depth": d, "label": doc.label(*r),
+                    "path": t.path(*r).to_string(), "depth": d, "label": doc.tree_label(*r),
                     "configuration": configuration,
                     "kind": if f.has(Flags::ASSEMBLY) { "assembly" } else { "part" },
                     "hidden": f.has(Flags::HIDDEN), "suppressed": f.has(Flags::SUPPRESSED),
@@ -899,7 +899,7 @@ fn tree(file: &Path, a: &Args) -> Result<bool, String> {
             {
                 marks.push_str(&format!(" ({})", a.base_color));
             }
-            println!("{}{}  [{}]{marks}", "  ".repeat(d), doc.label(r), t.path(r));
+            println!("{}{}  [{}]{marks}", "  ".repeat(d), doc.tree_label(r), t.path(r));
         }
     }
     Ok(true)

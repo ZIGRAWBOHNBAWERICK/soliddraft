@@ -801,7 +801,7 @@ fn special(state: &AppState, entry: Entry) -> Option<Line> {
         Entry::Outer => {
             let s = state.assembly.session.as_ref()?;
             let outer = crate::assembly::aimed_alone(state)?.parent().filter(|path| !path.is_root())?;
-            let name = s.doc.label(s.doc.table().find(&outer)?);
+            let name = s.doc.listed_label(s.doc.table().find(&outer)?);
             let select = AppAction::Assembly(AssemblyAction::Select(Some(outer)));
             Some(plain(Icon::Assembly, format!("Select {name}"), vec![select]))
         }

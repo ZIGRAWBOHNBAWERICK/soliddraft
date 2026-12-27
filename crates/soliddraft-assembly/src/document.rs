@@ -1000,8 +1000,9 @@ impl AssemblyDocument {
 
     /// The label the tree shows for an occurrence: the component's name, or what its
     /// document is called with its number among those of that name ("bolt<2>"); a pattern
-    /// member adds its index.
-    pub fn label(&self, i: OccurrenceIndex) -> String {
+    /// member adds its index. Outside the tree, where nothing shows what holds it, use
+    /// [`Self::listed_label`].
+    pub fn tree_label(&self, i: OccurrenceIndex) -> String {
         if i == OccurrenceIndex::ROOT {
             return self.name().to_owned();
         }
@@ -1010,30 +1011,32 @@ impl AssemblyDocument {
 
     /// [`Self::listed_labels`] of one row. A list of many asks for them all at once.
     pub fn listed_label(&self, i: OccurrenceIndex) -> String {
-        self.listed_labels().swap_remove(i.0 as usize)
+        if i == OccurrenceIndex::ROOT {
+            return self.name().to_owned();
+        }
+        Scope::new(&self.assembly, &self.table, &self.store).listed_label(i)
     }
 
     /// What each row is called in a list that does not show the tree, by row: the tree's label,
     /// after the sub-assemblies it is in, outermost first, while another row reads the same.
     pub fn listed_labels(&self) -> Vec<String> {
-        let rows = (0..self.table.len() as u32).map(OccurrenceIndex);
-        let own: Vec<String> = rows.clone().map(|i| self.label(i)).collect();
-        let mut times: HashMap<&str, usize> = HashMap::new();
-        for i in rows.clone().filter(|i| !self.table.flags(*i).has(Flags::REMOVED)) {
-            *times.entry(&own[i.0 as usize]).or_default() += 1;
+        let mut labels = Scope::new(&self.assembly, &self.table, &self.store).listed_labels();
+        // The assembly is called what the tabs call it, which a new one's file does not yet say.
+        if let Some(root) = labels.first_mut() {
+            *root = self.name().to_owned();
         }
-        rows.map(|i| {
-            let mut chain = vec![own[i.0 as usize].as_str()];
-            if times.get(chain[0]).is_some_and(|n| *n > 1) {
-                let mut at = i;
-                while let Some(parent) = self.table.parent(at).filter(|p| *p != OccurrenceIndex::ROOT) {
-                    chain.insert(0, &own[parent.0 as usize]);
-                    at = parent;
-                }
-            }
-            chain.join(" / ")
-        })
-        .collect()
+        labels
+    }
+
+    /// What lists and messages call the occurrences at `paths`: their listed labels, and a path
+    /// that names no occurrence as it is written.
+    pub fn listed_names<'a>(&self, paths: impl IntoIterator<Item = &'a OccurrencePath>) -> Vec<String> {
+        let labels = std::cell::OnceCell::new();
+        let name = |path: &OccurrencePath| match self.table.find(path) {
+            Some(row) => labels.get_or_init(|| self.listed_labels())[row.0 as usize].clone(),
+            None => path.to_string(),
+        };
+        paths.into_iter().map(name).collect()
     }
 
     /// What a pick names, as a selection that outlives this session: the occurrence's

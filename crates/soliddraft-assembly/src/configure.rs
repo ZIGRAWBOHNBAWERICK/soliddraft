@@ -675,7 +675,7 @@ impl AssemblyDocument {
         PlacedOccurrence {
             row,
             path: self.table.path(row),
-            label: self.label(row),
+            label: self.tree_label(row),
             definition: def_index,
             key: def.key.clone(),
             kind: def.kind,

@@ -496,8 +496,7 @@ impl AppTools<'_> {
     fn new_part(&mut self) -> Result<Value, String> {
         let st = &mut *self.state;
         let kernel = st.doc.kernel().clone();
-        st.editor = None;
-        st.sketch = None;
+        st.end_document_views();
         st.chat.preview = None;
         st.drag_preview = None;
         st.assembly.active = false;

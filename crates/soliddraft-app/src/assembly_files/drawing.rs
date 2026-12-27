@@ -406,8 +406,8 @@ pub fn incomplete_note(parts: &[String]) -> String {
     format!(" · Some lines of {named} could not be worked out; what is drawn of them is marked approximate")
 }
 
-/// Makes the worked-out drawing the open drawing.
-fn show_made(state: &mut AppState, making: &Making, made: Made) -> String {
+/// The worked-out drawing as a session, and what the status line says of it.
+fn made_session(state: &mut AppState, making: &Making, made: Made) -> (DrawingSession, String) {
     let Made { exact, drawing, incomplete, rows } = made;
     if let Some(a) = state.assembly.session.as_mut() {
         exact.keep(&mut a.doc);
@@ -416,19 +416,35 @@ fn show_made(state: &mut AppState, making: &Making, made: Made) -> String {
     doc.named_after(&making.name);
     doc.touch();
     let session = DrawingSession::new(doc);
+    let said = format!(
+        "Drawing of {} · {} · {rows} BOM row{}{}",
+        making.name,
+        if making.new.exploded { "exploded" } else { "assembled" },
+        if rows == 1 { "" } else { "s" },
+        incomplete_note(&incomplete)
+    );
+    (session, said)
+}
+
+/// Makes a worked-out drawing the open drawing.
+fn put_made(state: &mut AppState, session: DrawingSession) {
     state.assembly.active = false;
     state.drawing.tree_hidden = false;
     state.drawing.session = Some(session);
     state.drawing.new = None;
     state.drawing.active = true;
     state.tool_document = Some(crate::app::Tab::Drawing);
-    format!(
-        "Drawing of {} · {} · {rows} BOM row{}{}",
-        making.name,
-        if making.new.exploded { "exploded" } else { "assembled" },
-        if rows == 1 { "" } else { "s" },
-        incomplete_note(&incomplete)
-    )
+}
+
+/// [`put_made`] for the window, which asks first about unsaved changes in the drawing it replaces:
+/// one made before this began, or changed while the views were worked out.
+fn arrive_made(state: &mut AppState, making: &Making, made: Made, took: std::time::Duration) {
+    let (mut session, said) = made_session(state, making, made);
+    session.redraw_took = Some(took);
+    crate::drawing::take_place(state, move |state| {
+        put_made(state, session);
+        state.note(said, crate::state::NoteKind::Ok);
+    });
 }
 
 /// Makes a drawing of the open assembly, its first view ballooned, and makes it the open
@@ -436,7 +452,9 @@ fn show_made(state: &mut AppState, making: &Making, made: Made) -> String {
 pub fn make_drawing(state: &mut AppState, request: &AssemblyDrawingRequest) -> Result<String, String> {
     let making = prepare_drawing(state, request)?;
     let made = draw(&making)?;
-    Ok(show_made(state, &making, made))
+    let (session, said) = made_session(state, &making, made);
+    put_made(state, session);
+    Ok(said)
 }
 
 /// [`make_drawing`] for the window: the views are worked out off the interface thread. The
@@ -445,19 +463,24 @@ pub(crate) fn start_drawing(state: &mut AppState, request: &AssemblyDrawingReque
     #[cfg(target_arch = "wasm32")]
     {
         let began = web_time::Instant::now();
-        let said = make_drawing(state, request)?;
-        if let Some(session) = state.drawing.session.as_mut() {
-            session.redraw_took = Some(began.elapsed());
-        }
-        state.note(said, crate::state::NoteKind::Ok);
+        let making = prepare_drawing(state, request)?;
+        let made = draw(&making)?;
+        arrive_made(state, &making, made, began.elapsed());
         Ok(())
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
         let making = prepare_drawing(state, request)?;
+        let began = std::time::Instant::now();
         job::start(state, move || {
             let made = draw(&making);
-            Box::new(move |state: &mut AppState| made.map(|made| show_made(state, &making, made)))
+            // It says what it made itself, once it is in.
+            Box::new(move |state: &mut AppState| {
+                made.map(|made| {
+                    arrive_made(state, &making, made, began.elapsed());
+                    None
+                })
+            })
         })
     }
 }
@@ -551,7 +574,7 @@ pub(crate) fn start_update(state: &mut AppState, asked: crate::behind::Asked) ->
                     session.say(said.clone());
                 }
                 crate::behind::brought(state, crate::behind::Shown::Drawing, said.clone().map(drop), asked);
-                said
+                said.map(Some)
             })
         })?;
         Ok(false)

@@ -171,9 +171,11 @@ impl SolidDraftApp {
                 .in_middle(ctx)
                 .open(&mut open)
                 .show(ctx, |ui| {
+                    // As tall as the list wants, and no taller than the room under the title.
+                    let room = crate::windows::below_menu(ui.ctx()).height() - 60.0;
                     egui::ScrollArea::vertical()
-                        .min_scrolled_height(600.0)
-                        .max_height(640.0)
+                        .min_scrolled_height(room.min(600.0))
+                        .max_height(room.min(640.0))
                         .show(ui, |ui| shortcuts_grid(ui, &shortcuts, st));
                 });
             st.show_shortcuts = open;

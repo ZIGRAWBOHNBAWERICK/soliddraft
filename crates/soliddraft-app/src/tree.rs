@@ -459,6 +459,7 @@ pub fn show_contents(ui: &mut egui::Ui, state: &mut AppState) {
                 resp
             } else {
                 let shown = tree_visibility::shown(state, ViewItem::Feature(item.id));
+                let mark = state.doc.feature(item.id).and_then(|feature| status_of(state, feature));
                 let resp = row(
                     ui,
                     RowSpec {
@@ -478,6 +479,7 @@ pub fn show_contents(ui: &mut egui::Ui, state: &mut AppState) {
                         under_defined: item.under_defined,
                         fixed: false,
                         badge: true,
+                        mark: mark.as_ref(),
                         drop_above: dragging.is_some_and(|d| d != item.id)
                             && pointer_pos.is_some_and(|p| {
                                 let r = Rect::from_min_size(pos2(0.0, last_bottom), vec2(10_000.0, theme::ROW_HEIGHT));
@@ -486,12 +488,11 @@ pub fn show_contents(ui: &mut egui::Ui, state: &mut AppState) {
                     },
                 );
                 tree_visibility::eye(ui, state, resp.rect, ViewItem::Feature(item.id), &item.name);
-                if let Some(feature) = state.doc.feature(item.id) {
-                    #[cfg(target_arch = "wasm32")]
-                    if matches!(feature.kind, FeatureKind::Shell(_) | FeatureKind::Thicken(_)) {
-                        crate::web::show_control(format!("Wall feature: {}", item.name), resp.rect);
-                    }
-                    status_mark(ui, state, feature, resp.rect);
+                #[cfg(target_arch = "wasm32")]
+                if let Some(feature) = state.doc.feature(item.id)
+                    && matches!(feature.kind, FeatureKind::Shell(_) | FeatureKind::Thicken(_))
+                {
+                    crate::web::show_control(format!("Wall feature: {}", item.name), resp.rect);
                 }
                 resp
             };
@@ -831,8 +832,10 @@ pub(crate) struct RowSpec<'a> {
     pub(crate) under_defined: bool,
     /// A component fixed in place: its name reads `(f) Name`.
     pub(crate) fixed: bool,
-    /// Keeps room before the eye for the feature's status mark (see [`status_mark`]).
+    /// Keeps room before the eye for the feature's status mark.
     pub(crate) badge: bool,
+    /// The mark there, when the feature has one to show.
+    pub(crate) mark: Option<&'a StatusMark>,
     pub(crate) drop_above: bool,
 }
 
@@ -855,6 +858,7 @@ impl RowSpec<'static> {
             under_defined: false,
             fixed: false,
             badge: false,
+            mark: None,
             drop_above: false,
         }
     }
@@ -876,6 +880,9 @@ pub(crate) fn row(ui: &mut egui::Ui, spec: RowSpec<'_>) -> egui::Response {
     let hidden = spec.shown == Some(false);
     let dim = spec.dim || hidden;
     if !ui.is_rect_visible(rect) {
+        if let Some(mark) = spec.mark {
+            status_mark(ui, mark, rect);
+        }
         return resp;
     }
     let painter = ui.painter();
@@ -972,8 +979,15 @@ pub(crate) fn row(ui: &mut egui::Ui, spec: RowSpec<'_>) -> egui::Response {
             theme::warn(),
         );
     }
-    // The row's one tooltip, so its callers add none: what is wrong, and the summary it could
-    // not show whole.
+    // The row's one tooltip, so its callers add none: over the status mark why the feature has
+    // it, else what is wrong and the summary that could not be shown whole.
+    if let Some(mark) = spec.mark {
+        let over = status_mark(ui, mark, rect);
+        if over.hovered() {
+            over.on_hover_text(format!("{}: {}", mark.label, mark.reason));
+            return resp;
+        }
+    }
     let tip = spec.error.or(spec.warn).into_iter().chain(cut_short.then_some(spec.sub)).collect::<Vec<_>>();
     if tip.is_empty() {
         return resp;
@@ -1013,10 +1027,17 @@ fn under_defined(state: &AppState, feature: &Feature) -> bool {
     matches!(status, Some(crate::sketch::SolveStatus::UnderDefined))
 }
 
-/// The mark before a feature row's eye. An open amber ring says the feature is still
-/// working, a red cross that it was refused, and a grey ring that it is inactive. A built
-/// feature has no mark. Hover gives the reason.
-fn status_mark(ui: &mut egui::Ui, state: &AppState, feature: &Feature, row: Rect) {
+/// What the mark before a feature row's eye says.
+pub(crate) struct StatusMark {
+    feature: u64,
+    name: String,
+    label: &'static str,
+    reason: String,
+}
+
+/// The mark `feature` has: it is still working, it was refused, or it is inactive. A built
+/// feature has none.
+fn status_of(state: &AppState, feature: &Feature) -> Option<StatusMark> {
     let id = feature.id;
     let (label, reason) = if let Some(drag) = state.drag_preview.as_ref().filter(|drag| drag.feature() == id) {
         let (reason, failed) = drag.label();
@@ -1025,7 +1046,7 @@ fn status_mark(ui: &mut egui::Ui, state: &AppState, feature: &Feature, row: Rect
         } else if drag.pending() {
             (WORKING, crate::geometry_message::for_user(&reason))
         } else {
-            return;
+            return None;
         }
     } else if let Some(editor) = state.editor.as_ref().filter(|editor| editor.target == Some(id)) {
         match &editor.error {
@@ -1047,7 +1068,7 @@ fn status_mark(ui: &mut egui::Ui, state: &AppState, feature: &Feature, row: Rect
         (WORKING, format!("Waiting for {name} to build. Repair that feature before exporting."))
     } else {
         match &feature.status {
-            FeatureStatus::Ok | FeatureStatus::AnsweredWithinBound(_) => return,
+            FeatureStatus::Ok | FeatureStatus::AnsweredWithinBound(_) => return None,
             FeatureStatus::Pending => (WORKING, "The current edit is still building. Export waits for it.".to_owned()),
             FeatureStatus::Error(reason) => (REFUSED, crate::geometry_message::for_user(reason)),
             FeatureStatus::NeedsRepair(_) => {
@@ -1056,10 +1077,16 @@ fn status_mark(ui: &mut egui::Ui, state: &AppState, feature: &Feature, row: Rect
             FeatureStatus::Inactive => (INACTIVE, "This feature is suppressed or past the rollback bar.".to_owned()),
         }
     };
+    Some(StatusMark { feature: id, name: feature.name.clone(), label, reason })
+}
+
+/// Paints the mark before the row's eye and returns its hover: an open amber ring for working,
+/// a red cross for refused, a grey ring for inactive.
+fn status_mark(ui: &mut egui::Ui, mark: &StatusMark, row: Rect) -> egui::Response {
     let centre = pos2(row.right() - 4.0 - tree_visibility::EYE_WIDTH - BADGE_WIDTH / 2.0, row.center().y);
     if ui.is_rect_visible(Rect::from_center_size(centre, vec2(8.0, 8.0))) {
         let painter = ui.painter();
-        match label {
+        match mark.label {
             REFUSED => {
                 for sign in [-1.0, 1.0] {
                     painter.line_segment(
@@ -1078,15 +1105,15 @@ fn status_mark(ui: &mut egui::Ui, state: &AppState, feature: &Feature, row: Rect
     }
     let response = ui.interact(
         Rect::from_center_size(centre, vec2(BADGE_WIDTH, theme::ROW_HEIGHT - 6.0)),
-        ui.id().with(("status", id)),
+        ui.id().with(("status", mark.feature)),
         Sense::hover(),
     );
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{} status: {label}", feature.name))
+        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{} status: {}", mark.name, mark.label))
     });
     #[cfg(target_arch = "wasm32")]
-    crate::web::show_mark(&feature.name, label, &reason);
-    response.on_hover_text(format!("{label}: {reason}"));
+    crate::web::show_mark(&mark.name, mark.label, &mark.reason);
+    response
 }
 
 /// The status mark's words.

@@ -292,6 +292,8 @@ impl SolidDraftApp {
     /// Opens a STEP file the browser uploaded as the desktop opens one from the same bytes.
     /// `opened` says File > Open asked for it, rather than File > Import.
     fn open_step_upload(&mut self, ctx: &egui::Context, name: &str, bytes: Vec<u8>, opened: bool) {
+        // From a drawing or an assembly the part comes to the front, as from the file window.
+        self.show_part_workspace();
         // A file that holds an assembly opens as one instead.
         #[cfg(target_arch = "wasm32")]
         match soliddraft_assembly::StepImport::read(self.state.doc.kernel().clone(), &bytes) {
@@ -364,8 +366,7 @@ impl SolidDraftApp {
             Some(DocKind::Drawing) => match crate::drawing::document::DrawingDoc::from_bytes(bytes) {
                 Ok(mut doc) => {
                     doc.path = Some(PathBuf::from(name));
-                    crate::drawing::restore(&mut self.state, &mut self.dock, doc);
-                    self.state.note(format!("Opened {name}"), NoteKind::Ok);
+                    crate::drawing::open_read(&mut self.state, doc, name.to_owned());
                     #[cfg(target_arch = "wasm32")]
                     crate::documents_browser::remember(name, DocKind::Drawing, bytes);
                 }
@@ -373,8 +374,12 @@ impl SolidDraftApp {
             },
             Some(DocKind::Assembly) => crate::assembly::open_bytes(&mut self.state, name, bytes.to_vec()),
             #[cfg(target_arch = "wasm32")]
-            _ if self.opening.is_none() => self.open_in_worker(name, bytes),
+            _ if self.opening.is_none() => {
+                self.show_part_workspace();
+                self.open_in_worker(name, bytes);
+            }
             _ => {
+                self.show_part_workspace();
                 let opened =
                     file::open_bytes(name, bytes, self.state.doc.kernel().clone(), Some(self.state.doc.model()));
                 #[cfg(target_arch = "wasm32")]
@@ -568,6 +573,18 @@ impl SolidDraftApp {
             Part(Box<Document>),
             Drawing(Box<crate::drawing::document::DrawingDoc>),
         }
+        // Restoring takes the copy off the offered list, so an unsaved drawing it would replace
+        // is asked about before that.
+        let drawing = self.state.recovery.as_ref().is_some_and(|recovery| {
+            recovery.offers.iter().any(|copy| copy.file == file && copy.record.kind == DocKind::Drawing)
+        });
+        if drawing {
+            use crate::top_bar::{After, CloseTarget, ask_before_closing};
+            let again = After::Run(Box::new(AppAction::RestoreRecovery(file.to_owned())));
+            if ask_before_closing(&mut self.state, CloseTarget::Drawing, again) {
+                return;
+            }
+        }
         let Some(recovery) = self.state.recovery.as_mut() else { return };
         let (record, opened) = match recovery.restore(file, |record, bytes| match record.kind {
             DocKind::Drawing => {
@@ -584,7 +601,7 @@ impl SolidDraftApp {
                 doc.path = record.path.clone();
                 doc.touch();
                 let edits = doc.edits;
-                crate::drawing::restore(&mut self.state, &mut self.dock, *doc);
+                crate::drawing::restore(&mut self.state, *doc);
                 (DocKind::Drawing, edits)
             }
             Opened::Part(mut doc) => {
@@ -643,11 +660,6 @@ impl SolidDraftApp {
     pub(super) fn opened_from(&mut self, opened: Result<Document, String>, saved: Option<&[u8]>) {
         match opened {
             Ok(doc) => {
-                // An editor or sketch puts back the rollback it set for its view first: the
-                // part may stay open in its tab.
-                self.state.end_document_views();
-                self.close_editor();
-                self.state.sketch = None;
                 self.state.chat.preview = None;
                 let n = doc.features.len();
                 self.state.scan = Default::default();
@@ -1017,14 +1029,13 @@ impl SolidDraftApp {
     /// the first close waits for it. Closing again quits at once. An assembly that would lose
     /// something is asked about first: no recovery copy is kept of one.
     fn hold_close(&mut self, ctx: &egui::Context) {
-        use crate::top_bar::{After, CloseTarget, ask_before_closing};
         #[cfg(target_arch = "wasm32")]
         crate::web::ask_before_leaving(self.state.assembly.session.as_ref().is_some_and(|s| s.doc.is_unsaved()));
         // A run that closes the window itself has nobody to ask.
         let attended = self.automation.screenshot.is_none() && !self.automation.bench;
         if attended
             && ctx.input(|i| i.viewport().close_requested())
-            && ask_before_closing(&mut self.state, CloseTarget::Assembly, After::Run(Box::new(AppAction::Quit)))
+            && crate::top_bar::ask_before_quitting(&mut self.state, &self.open_parts)
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             return;

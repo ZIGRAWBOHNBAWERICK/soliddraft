@@ -1,9 +1,17 @@
 //! Where a floating window first opens. egui's own choice is the top left corner, over the File
-//! menu, so every window says its place; the user drags it anywhere after. A question, a
-//! report or work under way opens in the middle. A tool used while the model is looked at
-//! opens in the view's top left corner, clear of the middle.
+//! menu, so every window says its place; the user drags it anywhere under the menu bar after. A
+//! question, a report or work under way opens in the middle. A tool used while the model is
+//! looked at opens in the view's top left corner, clear of the middle. None lies over the menu
+//! bar, however tall it is for the program's window.
 
 use egui::{Align2, Rect, Window, vec2};
+
+/// The program's window under its menu bar, where floating windows stay.
+pub(crate) fn below_menu(ctx: &egui::Context) -> Rect {
+    let mut room = ctx.content_rect();
+    room.min.y += crate::theme::MENU_HEIGHT;
+    room
+}
 
 pub(crate) trait Place {
     /// The middle of the program's window.
@@ -14,14 +22,14 @@ pub(crate) trait Place {
 
 impl Place for Window<'_> {
     fn in_middle(self, ctx: &egui::Context) -> Self {
-        self.pivot(Align2::CENTER_CENTER).default_pos(ctx.content_rect().center())
+        self.constrain_to(below_menu(ctx)).pivot(Align2::CENTER_CENTER).default_pos(ctx.content_rect().center())
     }
 
     fn beside(self, ctx: &egui::Context, view: Rect) -> Self {
         if !view.is_positive() || !view.is_finite() {
             return self.in_middle(ctx);
         }
-        self.default_pos(view.left_top() + vec2(12.0, 12.0))
+        self.constrain_to(below_menu(ctx)).default_pos(view.left_top() + vec2(12.0, 12.0))
     }
 }
 

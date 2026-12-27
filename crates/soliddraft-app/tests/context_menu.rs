@@ -530,7 +530,7 @@ fn the_colour_panel_stays_while_its_picker_is_dragged() {
         });
         app.run_steps(12);
         let session = app.state().state.assembly.session.as_ref().unwrap();
-        let name = session.doc.label(session.components()[0]);
+        let name = session.doc.tree_label(session.components()[0]);
         let row = tree_row(app, &name);
         right_click(app, row, false);
         open_beside(app, "Colour");
@@ -642,7 +642,7 @@ fn session(app: &App) -> &soliddraft_app::assembly::AssemblySession {
 fn component(app: &App, at: usize) -> (soliddraft_assembly::OccurrencePath, String) {
     let s = session(app);
     let row = s.components()[at];
-    (s.doc.table().path(row), s.doc.label(row))
+    (s.doc.table().path(row), s.doc.tree_label(row))
 }
 
 /// A right-click in the assembly's view, once the id buffer has answered under the pointer.
@@ -835,7 +835,7 @@ fn the_assembly_menu_acts_on_what_is_chosen() {
         let sub = sub_assembly(app);
         let label = |app: &App, path: &soliddraft_assembly::OccurrencePath| {
             let doc = &session(app).doc;
-            doc.label(doc.table().find(path).unwrap())
+            doc.tree_label(doc.table().find(path).unwrap())
         };
         let sub_name = label(app, &sub);
         let has = |app: &App, row: &str| rows(app).iter().any(|r| r == row);

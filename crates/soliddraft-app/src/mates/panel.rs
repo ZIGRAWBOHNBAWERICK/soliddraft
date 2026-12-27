@@ -1155,7 +1155,7 @@ fn details(ui: &mut egui::Ui, state: &mut AppState) {
     let last = state.assembly.mate.picks().last().map(|p| p.path.clone());
     let part = state.assembly.session.as_ref().and_then(|s| {
         let path = s.selected.clone().or(last)?;
-        Some((s.doc.label(s.doc.table().find(&path)?), path))
+        Some((s.doc.listed_label(s.doc.table().find(&path)?), path))
     });
     let selected = part.as_ref().and_then(|(_, path)| match path.steps() {
         [step] if step.member.is_none() => Some(step.component),
@@ -1174,7 +1174,7 @@ fn details(ui: &mut egui::Ui, state: &mut AppState) {
     let doc = &s.doc;
     let face = |p: &Option<MatePick>| {
         let Some(p) = p else { return "Pick a face".to_owned() };
-        let part = doc.table().find(&p.path).map_or_else(String::new, |row| doc.label(row));
+        let part = doc.table().find(&p.path).map_or_else(String::new, |row| doc.listed_label(row));
         format!("{part}: {}", p.label)
     };
     let slots: &[&str] = match d.family {

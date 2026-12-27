@@ -1098,7 +1098,7 @@ fn a_placed_standard_part_keeps_the_size_it_is_pinned_at() {
     assert_eq!(parts_list(&mut state)[0], row("Plain washer M8", "Plain washer.dwprt", 1));
     let doc = &state.assembly.session.as_ref().unwrap().doc;
     let washer = doc.table().children(soliddraft_assembly::OccurrenceIndex::ROOT).next().unwrap();
-    assert_eq!(doc.label(washer), "Plain washer M8<1>");
+    assert_eq!(doc.tree_label(washer), "Plain washer M8<1>");
     std::fs::remove_dir_all(&folder).unwrap();
 }
 

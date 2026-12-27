@@ -8,8 +8,8 @@ use soliddraft_kernel_api::Interrupt;
 
 use crate::state::{AppState, NoteKind};
 
-/// What the interface does with a finished job.
-type Finish = Box<dyn FnOnce(&mut AppState) -> Result<String, String> + Send>;
+/// What the interface does with a finished job, and what it has to say of it.
+type Finish = Box<dyn FnOnce(&mut AppState) -> Result<Option<String>, String> + Send>;
 
 /// A drawing being worked out off the interface thread. Dropping it cancels the work.
 pub struct DrawingJob {
@@ -80,12 +80,13 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
             state.note("The assembly or the drawing changed meanwhile; try again", NoteKind::Error);
         }
         Ok(finish) => match finish(state) {
-            Ok(said) => {
+            Ok(Some(said)) => {
                 if let Some(session) = state.drawing.session.as_mut() {
                     session.redraw_took = Some(job.began.elapsed());
                 }
                 state.note(said, NoteKind::Ok)
             }
+            Ok(None) => {}
             Err(e) => state.note(e, NoteKind::Error),
         },
     }
@@ -108,7 +109,7 @@ mod tests {
         let (release, held) = mpsc::channel::<()>();
         start(&mut state, move || {
             let _ = held.recv();
-            Box::new(|_: &mut AppState| Ok("finished".to_owned()))
+            Box::new(|_: &mut AppState| Ok(Some("finished".to_owned())))
         })
         .unwrap();
         let mut harness = Harness::new_ui_state(|ui, state: &mut AppState| window(ui.ctx(), state), state);

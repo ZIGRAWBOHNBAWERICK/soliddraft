@@ -34,8 +34,16 @@ pub fn feedback_event(value: serde_json::Value) {
     }
 }
 
+thread_local!(static WAITING_UNSAVED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// Says whether a part waiting in its tab has unsaved changes, which no recovery copy holds.
+pub(crate) fn keep_for_waiting_parts(unsaved: bool) {
+    WAITING_UNSAVED.set(unsaved);
+}
+
 /// Has the browser ask before the page closes or loads again while something would be `lost`.
 pub(crate) fn ask_before_leaving(lost: bool) {
+    let lost = lost || WAITING_UNSAVED.get();
     thread_local! {
         static ASKS: RefCell<Option<Closure<dyn FnMut(web_sys::Event)>>> = const { RefCell::new(None) };
     }

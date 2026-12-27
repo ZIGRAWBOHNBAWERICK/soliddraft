@@ -426,21 +426,6 @@ impl SolidDraftApp {
             AppAction::Redo if self.state.assembly.is_active() => {
                 self.apply(ctx, AppAction::Assembly(crate::assembly::AssemblyAction::Redo));
             }
-            // And an open drawing gives way to these.
-            AppAction::Drawing(
-                a @ (crate::drawing::DrawingAction::OpenFile(_) | crate::drawing::DrawingAction::MakeDrawing),
-            ) if crate::top_bar::ask_before_closing(
-                &mut self.state,
-                crate::top_bar::CloseTarget::Drawing,
-                crate::top_bar::After::Run(Box::new(AppAction::Drawing(a.clone()))),
-            ) => {}
-            AppAction::Assembly(
-                a @ crate::assembly::AssemblyAction::Files(crate::assembly_files::FilesAction::MakeDrawing),
-            ) if crate::top_bar::ask_before_closing(
-                &mut self.state,
-                crate::top_bar::CloseTarget::Drawing,
-                crate::top_bar::After::Run(Box::new(AppAction::Assembly(a.clone()))),
-            ) => {}
             AppAction::Drawing(a) => crate::drawing::apply(&mut self.state, &mut self.dock, ctx, a),
             // The open assembly gives way to these: one that would lose something is asked about.
             AppAction::Assembly(
@@ -1119,8 +1104,6 @@ impl SolidDraftApp {
             AppAction::NewPart => {
                 self.state.start = None;
                 self.state.drawing_after_open = false;
-                self.close_editor();
-                self.state.sketch = None;
                 self.state.chat.preview = None;
                 self.state.import_dialog = None;
                 self.state.scan = Default::default();

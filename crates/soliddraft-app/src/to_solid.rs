@@ -154,7 +154,7 @@ pub(crate) fn panel(ui: &mut egui::Ui, state: &mut AppState) {
         solids.found = Some((revision, find(session, &solids.paths)));
     }
     for path in &solids.paths {
-        let name = session.doc.table().find(path).map_or_else(|| path.to_string(), |row| session.doc.label(row));
+        let name = session.doc.table().find(path).map_or_else(|| path.to_string(), |row| session.doc.listed_label(row));
         ui.label(name);
     }
     ui.add_space(4.0);
@@ -676,7 +676,7 @@ mod tests {
         let session = state.assembly.session.as_ref().unwrap();
         let table = session.doc.table();
         let mut rows = (1..table.len() as u32).map(soliddraft_assembly::OccurrenceIndex);
-        let ring = table.path(rows.find(|row| session.doc.label(*row) == "ring").unwrap());
+        let ring = table.path(rows.find(|row| session.doc.tree_label(*row) == "ring").unwrap());
         let input = serde_json::json!({ "action": "to_solid", "paths": [ring.to_string()] });
         let caller = soliddraft_assistant::Caller::Assistant { prompt: "p".into(), model: "m".into() };
         let card = propose(&mut state, "assembly_parts", &input, &caller).unwrap().unwrap();

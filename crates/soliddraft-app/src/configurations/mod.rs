@@ -238,11 +238,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         }
     });
     for (i, step) in truth.explode.iter().enumerate() {
-        let what: Vec<String> = step
-            .occurrences
-            .iter()
-            .map(|p| s.doc.table().find(p).map(|r| s.doc.label(r)).unwrap_or_else(|| p.to_string()))
-            .collect();
+        let what = s.doc.listed_names(&step.occurrences);
         ui.horizontal(|ui| {
             ui.label(format!("{}. {}", i + 1, what.join(", ")));
             let mut mm = step.distance;

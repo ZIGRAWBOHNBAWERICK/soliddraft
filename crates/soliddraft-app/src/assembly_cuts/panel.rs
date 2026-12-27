@@ -613,7 +613,7 @@ pub(crate) mod tests {
         let (mut state, [upper, middle, lower], _) = stack("ticks");
         let name = |state: &mut AppState, path: &OccurrencePath| {
             let row = doc(state).table().find(path).unwrap();
-            doc(state).label(row)
+            doc(state).tree_label(row)
         };
         let names = [&upper, &middle, &lower].map(|path| name(&mut state, path));
         doc(&mut state).set_hidden(std::slice::from_ref(&middle), true).unwrap();

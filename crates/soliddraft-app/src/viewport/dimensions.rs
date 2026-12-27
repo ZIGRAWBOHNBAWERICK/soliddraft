@@ -551,14 +551,7 @@ pub fn value_editor(
                 });
         });
     if let Some(i) = submitted {
-        match edit.values[i].typed() {
-            Ok(Some(_)) => actions.push(AppAction::Dimension(DimensionAction::Commit(i))),
-            Ok(None) => actions.push(AppAction::Dimension(DimensionAction::Cancel)),
-            Err(message) => {
-                edit.error = Some(message);
-                edit.focus = Some(i);
-            }
-        }
+        actions.push(AppAction::Dimension(DimensionAction::Commit(i)));
     } else if left && !held && focus.is_none() {
         actions.push(AppAction::Dimension(DimensionAction::Cancel));
     }

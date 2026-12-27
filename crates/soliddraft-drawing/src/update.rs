@@ -8,6 +8,7 @@
 //! it is reattached, deleted or kept as a note. Nothing is removed by an update.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 use soliddraft_kernel_api::Point2;
 
@@ -115,6 +116,7 @@ pub fn update_from_model(drawing: &mut Drawing, part: &Part) -> Result<UpdateRep
             .take(17)
             .count()
     });
+    let outlines = outlines(drawing);
     for &id in &ids {
         let view = drawing.view(id).expect("listed");
         if view.excluded_from_update {
@@ -157,6 +159,7 @@ pub fn update_from_model(drawing: &mut Drawing, part: &Part) -> Result<UpdateRep
         }
         report.projections.push((id, ctx.projected.clone()));
     }
+    keep_clear(drawing, &outlines);
     for id in ids {
         remap_parent(drawing, id, &previous, &contexts);
         follow_parent(drawing, id, &contexts);
@@ -201,6 +204,28 @@ pub fn update_from_model(drawing: &mut Drawing, part: &Part) -> Result<UpdateRep
     drawing.refused_views.clone_from(&report.dangling_views);
     drawing.accept_source(part);
     Ok(report)
+}
+
+/// Every view's outline as it is drawn now.
+pub(crate) fn outlines(drawing: &Drawing) -> BTreeMap<ViewId, [f64; 4]> {
+    drawing.sheets.iter().flat_map(|sheet| &sheet.views).map(|view| (view.id, view.geometry.bbox)).collect()
+}
+
+/// What stands off a view's outline keeps its distance from it when the outline grows or
+/// shrinks, so no dimension, note or balloon ends up inside the part it stood beside.
+pub(crate) fn keep_clear(drawing: &mut Drawing, was: &BTreeMap<ViewId, [f64; 4]>) {
+    let now = outlines(drawing);
+    for a in drawing.sheets.iter_mut().flat_map(|sheet| &mut sheet.annotations) {
+        let (Some(was), Some(now)) = (was.get(&a.view), now.get(&a.view)) else { continue };
+        let at = &mut a.placement;
+        for (value, low, high) in [(&mut at.u, 0, 2), (&mut at.v, 1, 3)] {
+            if *value < was[low] {
+                *value += now[low] - was[low];
+            } else if *value > was[high] {
+                *value += now[high] - was[high];
+            }
+        }
+    }
 }
 
 /// `text` with a capital at its start.

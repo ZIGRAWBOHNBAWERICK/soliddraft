@@ -664,6 +664,7 @@ fn follow(
 /// update keeps its line work, its balloons and its notes.
 pub fn update_assembly_drawing(drawing: &Drawing, model: &AssemblyModel<'_>) -> Result<Drawing, DrawingError> {
     let mut out = drawing.clone();
+    let outlines = crate::update::outlines(&out);
     if let Some(r) = &model.reference {
         out.model.pinned = r.pinned.clone();
     }
@@ -776,6 +777,7 @@ pub fn update_assembly_drawing(drawing: &Drawing, model: &AssemblyModel<'_>) -> 
             }
         }
     }
+    crate::update::keep_clear(&mut out, &outlines);
     // A BOM taken off the sheet comes back; balloons go on the first view when none is left.
     if !out.sheets.iter().any(|s| s.tables.iter().any(|t| t.kind == TableKind::Bom))
         && let Some(sheet) = out.sheets.first_mut()

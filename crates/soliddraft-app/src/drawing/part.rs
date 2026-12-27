@@ -444,10 +444,23 @@ pub fn digest(doc: &Document) -> ContentHash {
 }
 
 /// The dimensions the part's features define, for Model items: each extrusion's depth
-/// along its sketch normal, and the diameter of every circle its extrusions and cuts
-/// were sketched with.
+/// along its sketch normal, the diameter of every circle its extrusions and cuts were
+/// sketched with, and the distances those sketches are dimensioned by.
 pub fn feature_dimensions(doc: &Document) -> Vec<ModelDimension> {
     let mut out = Vec::new();
+    let mut sketches = Vec::new();
+    for f in doc.features.iter().filter(|f| !f.suppressed) {
+        let used = match &f.kind {
+            FeatureKind::Extrude(p) => p.sketch,
+            FeatureKind::Cut(p) => Some(p.sketch),
+            _ => None,
+        };
+        // A sketch two features share is dimensioned once.
+        if let Some(used) = used.filter(|used| !sketches.contains(used)) {
+            sketches.push(used);
+            out.extend(sketch_distances(doc, used));
+        }
+    }
     for f in doc.features.iter().filter(|f| !f.suppressed) {
         let (plane, circles) = match &f.kind {
             FeatureKind::Extrude(p) => {
@@ -491,6 +504,33 @@ pub fn feature_dimensions(doc: &Document) -> Vec<ModelDimension> {
         }
     }
     out
+}
+
+/// The driving distances of a sketch feature, between their two points on the model.
+fn sketch_distances(doc: &Document, sketch: u64) -> Vec<ModelDimension> {
+    use crate::sketch::{ConstraintKind, DistanceKind};
+    let Some(f) = doc.feature(sketch) else { return Vec::new() };
+    let (Some(plane), Some(s)) = (f.plane, f.sketch()) else { return Vec::new() };
+    let world = |p: crate::sketch::P2| plane.to_world(Point2::new(p.u, p.v));
+    s.sketch
+        .constraints
+        .iter()
+        .filter_map(|c| {
+            let ConstraintKind::Distance { a, b, kind, .. } = c.kind else { return None };
+            let (from, to) = (world(s.sketch.point(a)?), world(s.sketch.point(b)?));
+            let axis = match kind {
+                DistanceKind::Horizontal => plane.x_dir,
+                DistanceKind::Vertical => plane.y_dir(),
+                DistanceKind::Aligned => (to - from).normalized()?,
+            };
+            Some(ModelDimension {
+                feature: f.name.clone(),
+                name: c.name().to_lowercase(),
+                measure: ModelMeasure::Distance { axis, from, to, sketch_normal: Some(plane.normal) },
+                count: 1,
+            })
+        })
+        .collect()
 }
 
 /// The circles of a sketch feature, as model centre and radius.

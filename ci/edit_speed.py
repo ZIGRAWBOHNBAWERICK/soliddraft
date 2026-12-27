@@ -100,8 +100,22 @@ def heading(pins, kernels, pairs):
 
 
 # Answers the comparator reads as values, not bytes. A field may be new or gone in them.
-PARSED = re.compile(r"\d{4}/(?:command\.json|part\.dwprt:manifest\.json)")
+PARSED = re.compile(r"\d{4}/(?:command\.json|part\.dwprt:manifest\.json)|protocol\.json")
 ABSENT = object()
+
+
+def opened(value):
+    """The value with every text that is a JSON object read as one, so that a pointer goes on into it."""
+    if isinstance(value, dict):
+        return {key: opened(inner) for key, inner in value.items()}
+    if isinstance(value, list):
+        return [opened(inner) for inner in value]
+    if isinstance(value, str) and value.startswith("{"):
+        try:
+            return opened(json.loads(value))
+        except json.JSONDecodeError:
+            pass
+    return value
 
 
 def load_expected_differences(path):
@@ -177,11 +191,13 @@ def mask_expected(text, expected, side, label):
 
 
 def parsed_answer(comparator, bundle, name, pins):
-    """A command answer or a saved part's manifest, without what may differ in every run."""
+    """The protocol, a command answer or a saved part's manifest, without what may differ in every run."""
+    if name == "protocol.json":
+        return opened(json.loads(comparator.text(bundle / name, bundle, pins))), None
     if name.endswith("/command.json"):
         value = json.loads(comparator.text(bundle / "commands" / name, bundle, pins))
         value["rebuild"].pop("background_meshes_rebuilt", None)
-        return value, None
+        return opened(value), None
     file, entry = name.split(":")
     written, data = comparator.zip_entries(bundle / "commands" / file)[entry]
     value = json.loads(comparator.normalise(data, pins))
@@ -213,7 +229,8 @@ def compare_answers(comparator, left, right, pins, expected=None):
     pending = {} if expected is None else expected.copy()
     for difference in comparator.problems(left, right, pins):
         fields = pending.pop(difference, {})
-        if PARSED.fullmatch(difference):
+        # Every byte of the protocol counts unless a field of it is listed.
+        if PARSED.fullmatch(difference) and (fields or difference != "protocol.json"):
             answers = [parsed_answer(comparator, root, difference, pins) for root in (left, right)]
             for side, (value, _) in enumerate(answers):
                 take_expected(value, fields, side, f"{(left, right)[side]}: {difference}")

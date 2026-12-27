@@ -774,6 +774,7 @@ impl Document {
             }
         }
         let names_plastic = recipe.names_plastic();
+        let names_form = recipe.names_form();
         let mut materials = PartMaterials {
             material: recipe.material,
             appearances: recipe.appearances,
@@ -840,7 +841,7 @@ impl Document {
                 "parting planes, what stands on them and driven tapers require {PLASTIC_FORMAT} or later"
             )));
         }
-        if version < FORM_VERSION && recipe.names_form() {
+        if version < FORM_VERSION && names_form {
             return Err(FileError::Invalid(format!("freeform shapes require {FORM_FORMAT} or later")));
         }
         if version < SCRIPT_VERSION && recipe.script.is_some() {

@@ -371,3 +371,27 @@ fn the_handle_on_a_part_of_a_sub_assembly_moves_it_as_far_as_asked() {
         }
     });
 }
+
+/// A part with no mates that collision detection stops is not said to be held by mates.
+#[test]
+fn a_part_stopped_by_another_says_that_it_is_in_the_way() {
+    with_pair("part-handle-contact", |app, _| {
+        app.state_mut().state.navigation.preset_id = "fusion".into();
+        app.state_mut().state.assembly.collision_drag = true;
+        let start = placed(app, 1);
+        let second = component(app, 1);
+        act(app, AssemblyAction::Select(Some(second)));
+        act(app, AssemblyAction::Move);
+        app.run_steps(6);
+        let middle = start.apply(DVec3::new(0.0, 0.0, 10.0));
+        let (o, x) = (on_screen(app, middle), on_screen(app, middle + DVec3::X * 20.0));
+        ribbon::click_at(app, o + (x - o).normalized() * 60.0);
+        app.run_steps(4);
+        typed(app, "Move along X by", "-70");
+        let met = placed(app, 1);
+        assert!(met.translation.x < start.translation.x - 1.0 && met.translation.x > 10.0, "{met:?}");
+        typed(app, "Move along X by", "-70");
+        assert_eq!(placed(app, 1), met);
+        assert!(said(app).ends_with("cannot go further: another part is in the way"), "{}", said(app));
+    });
+}

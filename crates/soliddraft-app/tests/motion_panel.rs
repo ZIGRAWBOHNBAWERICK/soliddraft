@@ -624,6 +624,10 @@ fn the_side_column_ends_above_the_panel() {
 
 /// Presses on the part `i` at `grip`, a point in its own frame, and takes it to where `to` is seen.
 fn take(app: &mut App, i: usize, grip: DVec3, to: DVec3) -> Pos2 {
+    take_with(app, i, grip, to, egui::Modifiers::NONE)
+}
+
+fn take_with(app: &mut App, i: usize, grip: DVec3, to: DVec3, modifiers: egui::Modifiers) -> Pos2 {
     let seen = |app: &App, point: DVec3| {
         let view = &session(app).viewport;
         view.camera.project(point.as_vec3(), view.rect).unwrap()
@@ -631,12 +635,7 @@ fn take(app: &mut App, i: usize, grip: DVec3, to: DVec3) -> Pos2 {
     let s = session(app);
     let from = seen(app, s.doc.table().world(s.components()[i]).apply(grip));
     let to = seen(app, to);
-    let button = |pos, pressed| egui::Event::PointerButton {
-        pos,
-        button: PointerButton::Primary,
-        pressed,
-        modifiers: Default::default(),
-    };
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
     app.hover_at(from);
     app.run_steps(12);
     app.event(button(from, true));
@@ -722,6 +721,17 @@ fn a_crank_taken_with_the_pointer_takes_its_slider_along() {
             assert!((turned(app) - 180.0).abs() > 20.0, "it turns the crank: {}", turned(app));
             app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Undo));
             app.run_steps(6);
+
+            // It slides and cannot turn, which is what is said when it is asked to.
+            let still = drawn(app, 3);
+            app.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+            let at = take_with(app, 3, grip, grip + DVec3::X * 60.0, egui::Modifiers::ALT);
+            let_go(app, at);
+            app.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+            app.run_steps(2);
+            assert_eq!(drawn(app, 3), still);
+            let said = app.state().state.note.as_ref().map(|n| n.text.clone()).unwrap_or_default();
+            assert!(said.ends_with("cannot turn that way: its mates hold it"), "{said}");
 
             // The arc of Move's handle takes a number, and the crank turns by it about its pin.
             let s = session(app);

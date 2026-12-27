@@ -1,0 +1,255 @@
+//! Every step on an imported part that is known only within a tolerance: the same commands, names,
+//! colours, undo and saving as on any other part, with volumes worked out by hand.
+
+use std::f64::consts::PI;
+
+use serde_json::{Value, json};
+use soliddraft_app::command_tools::{CommandTools, ProposalBook, Surface};
+use soliddraft_app::document::{Document, FeatureStatus};
+use soliddraft_assistant::{Caller, ToolHost};
+use soliddraft_kernel_api::{BodyAccuracy, FaceInfo, StepOptions, Vec3, drawing};
+use soliddraft_materials::{Appearance, Srgb};
+use soliddraft_model::AppearanceTarget;
+
+/// A 20 x 16 x 6 mm block with a 6 mm bore down its middle, one corner written 0.003 mm high.
+const BLOCK: &str = include_str!("data/bored-block.step");
+const WHOLE: f64 = 20.0 * 16.0 * 6.0 - 54.0 * PI;
+
+struct Part {
+    doc: Document,
+    book: ProposalBook,
+}
+
+impl Part {
+    fn opened(name: &str, source: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("soliddraft-steps-{name}-{}.step", std::process::id()));
+        std::fs::write(&path, source).unwrap();
+        let mut part =
+            Self { doc: Document::new(name, soliddraft_app::startup::kernel()), book: ProposalBook::default() };
+        let preview = part.call("preview_import", json!({ "path": path })).unwrap();
+        part.ok("import_step", json!({ "path": path, "preview_token": preview["token"], "decline": [] }));
+        std::fs::remove_file(path).unwrap();
+        part.tolerant();
+        part
+    }
+
+    fn call(&mut self, name: &str, input: Value) -> Result<Value, String> {
+        let mut tools = CommandTools { doc: &mut self.doc, book: &mut self.book, surface: Surface::Mcp, drawing: None };
+        let out = tools.call(name, input, &Caller::Mcp { client: "tolerant steps".into() });
+        if out.is_error { Err(out.content) } else { Ok(serde_json::from_str(&out.content).unwrap_or(Value::Null)) }
+    }
+
+    fn ok(&mut self, name: &str, input: Value) {
+        if let Err(why) = self.call(name, input.clone()) {
+            panic!("{name} {input}: {why}");
+        }
+        self.sound(name);
+    }
+
+    fn sound(&self, after: &str) {
+        for feature in &self.doc.features {
+            assert_eq!(feature.status, FeatureStatus::Ok, "{after}: {}", feature.name);
+        }
+    }
+
+    fn body(&self) -> soliddraft_kernel_api::BodyId {
+        self.doc.display_body().expect("the part has a body")
+    }
+
+    fn tolerant(&self) {
+        assert_eq!(self.doc.kernel().body_accuracy(self.body()).unwrap(), BodyAccuracy::Tolerant);
+    }
+
+    fn volume(&self) -> f64 {
+        let mass = self.doc.kernel().mass_properties(self.body()).unwrap();
+        assert!(mass.estimate.is_some(), "a tolerant part's numbers are estimates");
+        mass.volume
+    }
+
+    /// The step made the volume it should, on a part that is still one known within a tolerance.
+    fn is(&self, step: &str, expected: f64) {
+        self.tolerant();
+        let volume = self.volume();
+        assert!((volume - expected).abs() < 2e-3, "{step}: {volume} is not {expected}");
+        let topology = self.doc.kernel().topology(self.body()).unwrap();
+        for face in &topology.faces {
+            assert!(self.doc.any_face_ref(face.id).is_some(), "{step}: a face without a name: {face:?}");
+        }
+        assert!(self.doc.meshes.values().all(|mesh| mesh.triangle_count() > 0), "{step} is drawn");
+    }
+
+    fn faces(&self) -> Vec<FaceInfo> {
+        self.doc.kernel().topology(self.body()).unwrap().faces
+    }
+
+    /// The name of the largest flat face that looks this way.
+    fn face(&self, normal: Vec3) -> String {
+        let faces = self.faces();
+        let flat = faces.iter().filter(|face| face.normal.is_some_and(|n| n.distance(normal) < 1e-6));
+        let largest = flat.max_by(|a, b| a.area.total_cmp(&b.area)).expect("a face that looks this way");
+        self.doc.any_face_ref(largest.id).unwrap().label
+    }
+
+    /// The name of the edge whose middle is here.
+    fn edge(&self, middle: Vec3) -> String {
+        let topology = self.doc.kernel().topology(self.body()).unwrap();
+        let away = |at: Vec3| at.distance(middle);
+        let edge = topology.edges.iter().min_by(|a, b| away(a.midpoint).total_cmp(&away(b.midpoint))).unwrap();
+        assert!(away(edge.midpoint) < 0.01, "no edge at {middle:?}: {edge:?}");
+        self.doc.model().edge_ref(edge.id).unwrap().label.to_string()
+    }
+
+    fn reopened(&mut self) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "soliddraft-steps-{}-{:?}.dwprt",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        soliddraft_app::file::save(&mut self.doc, &path).unwrap();
+        let doc = soliddraft_app::file::open(&path, soliddraft_app::startup::kernel(), None).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let part = Self { doc, book: ProposalBook::default() };
+        part.sound("reopened");
+        part
+    }
+
+    /// Every face's name with where it is.
+    fn names(&self) -> Vec<(String, [i64; 3])> {
+        let place = |at: Vec3| [at.x, at.y, at.z].map(|v| (v * 1e3).round() as i64);
+        let name = |face: &FaceInfo| (self.doc.any_face_ref(face.id).unwrap().label, place(face.centroid));
+        let mut names: Vec<_> = self.faces().iter().map(name).collect();
+        names.sort();
+        names
+    }
+}
+
+#[test]
+fn every_step_goes_on_from_a_tolerant_part_and_from_each_other() {
+    let mut part = Part::opened("chain", BLOCK);
+    part.is("import", WHOLE);
+    let top = part.face(Vec3::Z);
+    let painted = part.faces().into_iter().find(|f| f.normal == Some(Vec3::Z)).unwrap().id;
+    let face = part.doc.any_face_ref(painted).unwrap();
+    let red = Srgb::new(200, 20, 20);
+    let colour = Appearance::new("red".to_owned(), "Red".to_owned(), red);
+    part.doc.set_appearance(AppearanceTarget::Face { face }, Some(colour)).unwrap();
+
+    let boss = json!({ "shape": "circle", "center": [7, 3, 6], "diameter": 3 });
+    part.ok("sketch", json!({ "plane": top, "shapes": [boss] }));
+    part.ok("extrude", json!({ "sketch": "Sketch1", "depth": 5, "flip": false }));
+    let mut expected = WHOLE + 11.25 * PI;
+    part.is("boss", expected);
+
+    let pocket = json!({ "shape": "rectangle", "center": [-6.5, 3, 6], "width": 4, "height": 3 });
+    part.ok("sketch", json!({ "plane": top, "shapes": [pocket] }));
+    part.ok("cut", json!({ "sketch": "Sketch2", "through_all": false, "depth": 2, "flip": false }));
+    expected -= 24.0;
+    part.is("cut", expected);
+
+    // A stepped, blind hole: 2 mm wide and 4 deep, with 3 mm wide and 1 deep at its mouth.
+    let stepped = json!({ "face": top, "points": [[7, -5.5, 6]], "diameter": 2, "depth": 4,
+        "counterbore": { "diameter": 3, "depth": 1 } });
+    part.ok("hole", stepped);
+    expected -= 3.0 * PI + 2.25 * PI;
+    part.is("hole", expected);
+
+    let edge = part.edge(Vec3::new(0.0, 8.0, 6.0));
+    part.ok("fillet", json!({ "edges": [edge], "radius": 1 }));
+    expected -= (1.0 - PI / 4.0) * 20.0;
+    part.is("fillet", expected);
+
+    let edge = part.edge(Vec3::new(0.0, 8.0, 0.0));
+    part.ok("chamfer", json!({ "edges": [edge], "distance": 1 }));
+    expected -= 10.0;
+    part.is("chamfer", expected);
+
+    let row = json!({ "source": "Boss-Extrude1", "direction": [0, -1, 0], "spacing": 4, "count": 2 });
+    part.ok("linear_pattern", row);
+    expected += 11.25 * PI;
+    part.is("pattern", expected);
+
+    // The colour stayed on the face it was given to.
+    let table = part.doc.model().appearance_table(None);
+    let coloured: Vec<_> = part.faces().into_iter().filter(|face| table.of(face.id).base_color == red).collect();
+    assert!(table.lost.is_empty());
+    assert!(coloured.len() == 1 && coloured[0].normal == Some(Vec3::Z), "{coloured:?}");
+
+    let right = part.face(Vec3::X);
+    part.ok("mirror", json!({ "plane": right, "keep_original": true }));
+    expected *= 2.0;
+    part.is("mirror", expected);
+
+    // It opens again as it was saved, with every name on the same face.
+    let mut reopened = part.reopened();
+    reopened.is("reopened", expected);
+    assert_eq!(reopened.names(), part.names());
+
+    // A change to an early step runs through the later ones.
+    reopened.ok("edit_cut", json!({ "feature": "Cut-Extrude1", "through_all": false, "depth": 3, "flip": false }));
+    reopened.is("edited", expected - 24.0);
+    reopened.doc.undo().unwrap();
+    reopened.is("undone", expected);
+
+    // And each step is undone by itself.
+    for back in [expected / 2.0, expected / 2.0 - 11.25 * PI] {
+        part.doc.undo().unwrap();
+        part.sound("undo");
+        part.is("undo", back);
+    }
+}
+
+/// A slot that parts the block leaves one body in two pieces, which is measured, drawn, cut
+/// through, written and gone on from as one.
+#[test]
+fn a_part_cut_in_two_goes_on_as_one_body() {
+    let mut part = Part::opened("parted", BLOCK);
+    let top = part.face(Vec3::Z);
+    let slot = json!({ "shape": "rectangle", "center": [-5, 0, 6], "width": 1, "height": 30 });
+    part.ok("sketch", json!({ "plane": top, "shapes": [slot] }));
+    part.ok("cut", json!({ "sketch": "Sketch1", "through_all": true, "depth": 1, "flip": false }));
+    let mut expected = WHOLE - 96.0;
+    part.is("slot", expected);
+    let kernel = part.doc.kernel();
+    assert_eq!(kernel.pieces(part.body()).unwrap(), 2);
+
+    let front = drawing::ViewSpec::standard(drawing::StandardView::Front);
+    assert!(!kernel.view_curves(part.body(), &front).unwrap().curves.is_empty());
+    let across = drawing::section::SectionSpec { view: front, origin: Vec3::new(0.0, 5.0, 3.0), along: None };
+    let section = kernel.section_view(part.body(), &across).unwrap();
+    // 19 x 6 mm of material at y = 5, clear of the bore.
+    let area: f64 = section.region_areas(&front.frame().unwrap()).iter().sum();
+    assert!((area - 114.0).abs() < 0.05, "{area}");
+    let step = kernel.export_step(part.body(), &StepOptions::default()).unwrap();
+    assert!(step.report.tolerant && step.report.solids == 2, "{:?}", step.report);
+
+    // One hole in each piece.
+    let holes = json!({ "face": top, "points": [[-8, 5, 6], [8, 5, 6]], "diameter": 2 });
+    part.ok("hole", holes);
+    expected -= 12.0 * PI;
+    part.is("holes", expected);
+    assert_eq!(part.doc.kernel().pieces(part.body()).unwrap(), 2);
+    assert_eq!(part.reopened().names(), part.names());
+}
+
+/// What still needs an exact body, and a hole or a round with no room, says so in plain words
+/// and leaves the part as it was.
+#[test]
+fn what_cannot_be_done_on_a_tolerant_part_says_so() {
+    let mut part = Part::opened("refused", BLOCK);
+    let top = part.face(Vec3::Z);
+    let edge = part.edge(Vec3::new(0.0, 8.0, 6.0));
+    let depth = part.doc.undo_depth();
+    for (tool, input, says) in [
+        ("shell", json!({ "open_faces": [top], "thickness": 1 }), "use an exact body"),
+        ("offset", json!({ "distance": 1 }), "use an exact body"),
+        ("hole", json!({ "face": top, "points": [[40, 0, 6]], "diameter": 2 }), "does not meet the part"),
+        ("fillet", json!({ "edges": [edge], "radius": 30 }), "radius"),
+    ] {
+        let why = part.call(tool, input).expect_err(tool);
+        let why = soliddraft_app::geometry_message::for_user(&why);
+        assert!(why.contains(says), "{tool}: {why}");
+        assert!(!why.contains("tolerant.") && !why.contains("kernel"), "{tool}: {why}");
+        assert_eq!(part.doc.undo_depth(), depth, "{tool} left the part changed");
+    }
+    part.is("refusals", WHOLE);
+}

@@ -381,8 +381,6 @@ pub(crate) struct Step<'a> {
     pub exact: &'a [&'a convert::Ids],
     pub tags: &'a BTreeMap<String, OpTag>,
     pub selected: &'a [EdgeId],
-    /// Whether a file read within a tolerance is behind it.
-    pub from_file: bool,
 }
 
 impl Approximate {
@@ -553,11 +551,7 @@ impl Approximate {
             vertices: vertex_changes,
             face_roles,
         };
-        let stated = if step.from_file {
-            BodyAccuracy::Tolerant
-        } else {
-            BodyAccuracy::Approximate { tolerance_mm: rounded_up(evaluation.tolerance_mm().to_f64_nearest()) }
-        };
+        let stated = stated_after(evaluation.tolerance_mm().to_f64_nearest(), step.before);
         let written = evaluation.step_bytes().map(|bytes| Arc::new(bytes.to_vec()));
         let made = Approximate {
             geometry: Geometry::Opened(Opened { file, bodies, written }),
@@ -575,6 +569,28 @@ impl Approximate {
         };
         Ok((made, record))
     }
+}
+
+/// What a step's result states of its accuracy, with the tolerance its edges were measured to
+/// hold. A part read from a file within its own tolerances goes on saying so, and one that
+/// states a tolerance never states a smaller one after a step.
+fn stated_after(measured: f64, before: &[Before]) -> BodyAccuracy {
+    let mut widest = BodyAccuracy::Approximate { tolerance_mm: rounded_up(measured) };
+    // With nothing but exact bodies before it, the step went on from an exact import's file.
+    if before.is_empty() {
+        return BodyAccuracy::Tolerant;
+    }
+    let number = |stated: &BodyAccuracy| match stated {
+        BodyAccuracy::Approximate { tolerance_mm } => tolerance_mm.parse().unwrap_or(0.0),
+        _ => f64::INFINITY,
+    };
+    for body in before {
+        let stated = body.body.accuracy();
+        if number(&stated) >= number(&widest) {
+            widest = stated;
+        }
+    }
+    widest
 }
 
 /// A measured tolerance to two digits, never less than it is.

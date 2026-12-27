@@ -857,9 +857,6 @@ impl CatallaxKernel {
             }
             Outcome::Tolerant(made) => {
                 let exact = parents.iter().map(|p| &p.ids).collect::<Vec<_>>();
-                // A part read from a file states what the reading of it states, whatever is
-                // done to it.
-                let from_file = steps.values().any(|step| step["op"] == OpKind::ImportStep.name());
                 let step = approximate::Step {
                     seq,
                     tag,
@@ -868,7 +865,6 @@ impl CatallaxKernel {
                     exact: &exact,
                     tags: &tags,
                     selected: selected_edges,
-                    from_file,
                 };
                 let (approximate, record) = approximate::Approximate::made(&made, &step, &mut state.next)?;
                 let bored = |at: usize| {
@@ -3275,6 +3271,10 @@ impl Kernel for CatallaxKernel {
             let state = self.state()?;
             if state.within_tolerance(body).is_none() {
                 state.solid(body)?;
+                // The steps of an approximate source would build again as exact ones.
+                if state.within_tolerance(source).is_some() {
+                    return Err(approximate::feature_after());
+                }
             }
             drop(state);
             self.either_way(&[body], |way| {

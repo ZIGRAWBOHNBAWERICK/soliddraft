@@ -136,6 +136,7 @@ pub fn mate_axis(end: &FaceEndpoint, world: Placement) -> Option<(DVec3, DVec3)>
 /// A rule with its stops taken off, or `None` for one that is only a stop or a coupling.
 fn without_stops(rule: Rule, planes: bool) -> Option<Rule> {
     Some(match rule {
+        Rule::Picked(inner) => Rule::Picked(Box::new(without_stops(*inner, planes)?)),
         Rule::Mechanical { .. } | Rule::Coupler { .. } => return None,
         Rule::Angle { limit: true, .. } => return None,
         Rule::Limit { sign, .. } if planes => Rule::Parallel { sign, distance: None, coincident: false },

@@ -6,9 +6,17 @@ use std::sync::mpsc;
 
 pub struct Inspection {
     document: soliddraft_document::DocumentId,
+    name: String,
     revision: u64,
     pending: Option<mpsc::Receiver<Result<IndependentCheck, String>>>,
     pub result: Option<Result<IndependentCheck, String>>,
+}
+
+impl Inspection {
+    /// The open copy of a part it is of and its name, and whether it is of `doc` as it was.
+    pub(crate) fn of(&self, doc: &crate::document::Document) -> (soliddraft_document::DocumentId, &str, bool) {
+        (self.document, &self.name, self.revision != doc.revision())
+    }
 }
 
 pub fn start(state: &mut AppState, ctx: &egui::Context) {
@@ -24,6 +32,7 @@ pub fn start(state: &mut AppState, ctx: &egui::Context) {
         let _ = ctx;
         state.part_check = Some(Inspection {
             document: state.doc.instance(),
+            name: state.doc.shown_name(),
             revision: state.doc.revision(),
             pending: None,
             result: Some(state.doc.model().independent_check()),
@@ -42,6 +51,7 @@ pub fn start(state: &mut AppState, ctx: &egui::Context) {
             Ok(_) => {
                 state.part_check = Some(Inspection {
                     document: state.doc.instance(),
+                    name: state.doc.shown_name(),
                     revision: state.doc.revision(),
                     pending: Some(pending),
                     result: None,
@@ -53,8 +63,10 @@ pub fn start(state: &mut AppState, ctx: &egui::Context) {
 }
 
 pub fn show(ctx: &egui::Context, state: &mut AppState) {
+    let behind = crate::behind::notice(state, crate::behind::Shown::PartCheck);
+    let mut update = None;
     let Some(inspection) = &mut state.part_check else { return };
-    let stale = inspection.document != state.doc.instance() || inspection.revision != state.doc.revision();
+    let stale = behind.is_some();
     if let Some(pending) = &inspection.pending {
         match pending.try_recv() {
             Ok(result) => {
@@ -81,7 +93,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
             }),
         });
         if stale {
-            ui.label("The part changed. This report belongs to an earlier revision.");
+            update = crate::behind::banner::inline(ui, behind.as_ref());
             return;
         }
         ui.label("The boundary model and distance field build each solid step independently.");
@@ -116,8 +128,6 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
                             let (model, detail) = reason.split_once(": ").unwrap_or(("Unconfirmed", reason));
                             let message = if detail.contains("compare.envelope-only") {
                                 "This field has no independent boundary construction.".to_owned()
-                            } else if detail.contains("unsupported") {
-                                "Coming soon".to_owned()
                             } else {
                                 crate::geometry_message::for_user(detail)
                             };
@@ -130,5 +140,8 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
     });
     if !open {
         state.part_check = None;
+    }
+    if let Some(update) = update {
+        state.push(update);
     }
 }

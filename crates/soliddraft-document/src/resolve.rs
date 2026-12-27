@@ -249,7 +249,7 @@ impl Resolver {
     pub fn resolve(&self, r: &DocRef) -> Resolution {
         // 1. An open document.
         if let Some(id) = r.id
-            && let Some(doc) = self.open.iter().find(|d| d.id == id && d.kind == r.kind)
+            && let Some(doc) = self.open_copy(r, id)
         {
             let new_path = doc.path.as_deref().and_then(|p| self.new_path(r, p));
             return Resolution::Found(Target {
@@ -308,6 +308,15 @@ impl Resolver {
         }
         // 4. Missing.
         Resolution::Missing(Missing { stored, candidates: self.candidates(r) })
+    }
+
+    /// The open document `r` names. Files copied on the disk share an id: the one at the stored
+    /// path comes first.
+    fn open_copy(&self, r: &DocRef, id: DocumentId) -> Option<&OpenDocument> {
+        let copies = || self.open.iter().filter(|d| d.id == id && d.kind == r.kind);
+        let stored = self.referencing.as_deref().map(|from| normalize(&r.stored_path(from)));
+        let there = |d: &&OpenDocument| stored.is_some() && d.path.as_deref().map(normalize) == stored;
+        copies().find(there).or_else(|| copies().next())
     }
 
     fn found_file(

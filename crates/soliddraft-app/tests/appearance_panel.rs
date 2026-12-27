@@ -501,7 +501,7 @@ fn assembly_colour_replaces_and_reveals_the_part_finish_after_reopen() {
         "expected two blue components, got {pixels:?} from {draws} draws"
     );
     let red = Appearance::new("override-red", "Red", Srgb::new(210, 33, 22));
-    app.state_mut().state.push(AppAction::Assembly(AssemblyAction::SetColour(path.clone(), Some(red))));
+    app.state_mut().state.push(AppAction::Assembly(AssemblyAction::SetColour(vec![path.clone()], Some(red))));
     app.run_steps(10);
     let [a, b] = sample(&mut app, "component-override");
     assert!(a[0] > a[2] + 30.0 && b[2] > b[0] + 30.0);
@@ -512,7 +512,7 @@ fn assembly_colour_replaces_and_reveals_the_part_finish_after_reopen() {
     let row = reopened.table().find(&path).unwrap();
     assert_eq!(reopened.table().colour(row).unwrap().id.as_str(), "override-red");
     open(&mut app);
-    app.state_mut().state.push(AppAction::Assembly(AssemblyAction::SetColour(path, None)));
+    app.state_mut().state.push(AppAction::Assembly(AssemblyAction::SetColour(vec![path], None)));
     app.run_steps(10);
     assert!(sample(&mut app, "colour-removed").iter().all(|c| c[2] > c[0] + 30.0));
 }

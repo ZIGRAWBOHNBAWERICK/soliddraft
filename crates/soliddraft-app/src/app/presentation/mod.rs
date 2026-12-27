@@ -181,7 +181,7 @@ impl SolidDraftApp {
                     ui.label("A parametric CAD application written in Rust.");
                     ui.label(
                         egui::RichText::new(format!(
-                            "Version {} · kernel: {}",
+                            "Version {} · geometry: {}",
                             env!("CARGO_PKG_VERSION"),
                             st.doc.backend_name()
                         ))
@@ -360,6 +360,7 @@ fn part_status(st: &AppState) -> Status {
                 color: theme::error(),
                 fresh: true,
                 report: false,
+                lasts: true,
             })
             .or_else(|| st.note.as_ref().filter(|note| note.kind == NoteKind::Error).map(StatusNote::of))
             .or_else(|| {
@@ -369,6 +370,7 @@ fn part_status(st: &AppState) -> Status {
                     color: theme::warn(),
                     fresh: true,
                     report: false,
+                    lasts: true,
                 })
             })
             .or_else(|| st.note.as_ref().map(StatusNote::of)),

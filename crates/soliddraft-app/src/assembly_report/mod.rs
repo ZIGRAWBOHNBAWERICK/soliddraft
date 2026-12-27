@@ -7,6 +7,7 @@ pub(crate) mod panel;
 pub(crate) mod registry;
 pub(crate) mod tools;
 
+use crate::behind::{self, Again, Over, Shown};
 use crate::measure::MASS_WORK_LIMIT;
 use crate::state::{AppState, NoteKind};
 use soliddraft_assembly::{Bom, BomView, KernelSource, MassReport};
@@ -51,7 +52,7 @@ pub struct Draft {
 pub fn apply(state: &mut AppState, action: ReportAction) {
     match action {
         ReportAction::Toggle(report) => toggle(state, report),
-        ReportAction::Measure => measure(state),
+        ReportAction::Measure => measure_and_say(state),
         ReportAction::View(view) => state.assembly.report.view = view,
         ReportAction::ExportCsv => {
             let Some(s) = state.assembly.session.as_ref() else { return };
@@ -59,16 +60,33 @@ pub fn apply(state: &mut AppState, action: ReportAction) {
             let Some(path) = crate::platform::save_path("Export bill of materials", "CSV table", "csv", &name) else {
                 return;
             };
-            let view = state.assembly.report.view;
-            match export_csv(state, &path, view) {
-                Ok(bom) => {
-                    let rows = bom.lines.len();
-                    let what = if rows == 1 { "row" } else { "rows" };
-                    state.note(format!("Exported {rows} {what} to {}", path.display()), NoteKind::Ok)
-                }
-                Err(e) => state.note(e, NoteKind::Error),
-            }
+            export_to(state, &path, state.assembly.report.view, &Over::named());
         }
+    }
+}
+
+/// Writes the bill in `view` to `path` and says so.
+pub(crate) fn export_to(state: &mut AppState, path: &Path, view: BomView, over: &Over) {
+    match export_csv(state, path, view, over) {
+        Ok(bom) => {
+            let rows = bom.lines.len();
+            let what = if rows == 1 { "row" } else { "rows" };
+            state.note(format!("Exported {rows} {what} to {}", path.display()), NoteKind::Ok);
+        }
+        Err(e) => state.note(e, NoteKind::Error),
+    }
+}
+
+fn measure_and_say(state: &mut AppState) {
+    if let Err(why) = measure(state) {
+        state.note(why, NoteKind::Error);
+    }
+}
+
+impl Draft {
+    /// The assembly's revision the mass properties shown were measured at.
+    pub(crate) fn measured_at(&self) -> Option<&ContentHash> {
+        self.mass.as_ref().map(|(_, at)| at)
     }
 }
 
@@ -88,19 +106,16 @@ fn toggle(state: &mut AppState, report: Report) {
     // Where the property area is a sheet, as in the browser, the panel opens it.
     state.options_details = !showing;
     if !showing && report == Report::Mass {
-        measure(state);
+        measure_and_say(state);
     }
 }
 
 /// Measures the assembly and keeps the answer for the panel.
-fn measure(state: &mut AppState) {
-    match mass_report(state) {
-        Ok(report) => {
-            let revision = state.assembly.session.as_ref().map(|s| s.doc.revision());
-            state.assembly.report.mass = revision.map(|r| (report, r));
-        }
-        Err(e) => state.note(e, NoteKind::Error),
-    }
+pub(crate) fn measure(state: &mut AppState) -> Result<(), String> {
+    let report = mass_report(state)?;
+    let revision = state.assembly.session.as_ref().map(|s| s.doc.revision());
+    state.assembly.report.mass = revision.map(|r| (report, r));
+    Ok(())
 }
 
 /// The mass properties of the open assembly, each part measured exactly.
@@ -109,9 +124,7 @@ pub fn mass_report(state: &mut AppState) -> Result<MassReport, String> {
     let source = KernelSource::new(crate::startup::kernel());
     let mut report = s.doc.mass_report(&source, &measure_body);
     for named in report.left_out.iter_mut().chain(&mut report.unknown_mass) {
-        // A refusal's class is not part of what the user reads.
-        let why = named.why.strip_prefix("unsupported: ").or_else(|| named.why.strip_prefix("invalid input: "));
-        named.why = crate::geometry_message::for_user(why.unwrap_or(&named.why));
+        named.why = crate::geometry_message::for_user(&named.why);
     }
     Ok(report)
 }
@@ -149,8 +162,11 @@ pub fn csv(bom: &Bom) -> Vec<u8> {
 }
 
 /// Writes the bill in `view` to `path` as CSV; the browser downloads it.
-pub(crate) fn export_csv(state: &mut AppState, path: &Path, view: BomView) -> Result<Bom, String> {
-    let bom = bill(state, view)?;
-    crate::platform::write_export(path, vec![(path.to_path_buf(), csv(&bom))])?;
-    Ok(bom)
+pub(crate) fn export_csv(state: &mut AppState, path: &Path, view: BomView, over: &Over) -> Result<Bom, String> {
+    behind::recorded(state, (Shown::Assembly, path, Again::Bill(view)), over, |state| {
+        let bom = bill(state, view)?;
+        over.allows([path])?;
+        crate::platform::write_export(path, vec![(path.to_path_buf(), csv(&bom))])?;
+        Ok((bom, vec![path.to_owned()]))
+    })
 }

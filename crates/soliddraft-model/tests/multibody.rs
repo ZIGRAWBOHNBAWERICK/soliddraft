@@ -292,6 +292,36 @@ fn display_states_follow_the_configuration_and_keep_their_view_through_a_file() 
     assert_eq!(back.appearance_table(back.active_configuration()).of_body(1), &red);
 }
 
+/// A display state that draws hidden edges says the format it needs, so an older version refuses
+/// the part as newer.
+#[test]
+fn a_display_state_with_hidden_edges_takes_a_format_of_its_own() {
+    use soliddraft_document::display_state::{DisplayMode, DisplayScope, DisplayState};
+    use soliddraft_model::file::{HIDDEN_EDGES_FORMAT, PART_RELATIONS_FORMAT};
+
+    let (mut doc, ..) = pair();
+    for (mode, needs) in [(DisplayMode::Wireframe, false), (DisplayMode::HiddenEdges, true)] {
+        let mut states = doc.materials().display_states.clone();
+        states.put(DisplayState::new(format!("{mode:?}"), DisplayScope::All, mode)).unwrap();
+        doc.execute(Command::SetDisplayStates { states: Box::new(states) }).unwrap();
+        assert_eq!(doc.truth()["format"] == HIDDEN_EDGES_FORMAT, needs, "{mode:?}");
+    }
+    let kernel = || Arc::new(CatallaxKernel::new());
+    let back = Document::from_bytes(&doc.to_bytes().unwrap(), kernel()).unwrap();
+    assert_eq!(back.part_json(), doc.part_json());
+    let older = doc.part_json().replace(HIDDEN_EDGES_FORMAT, PART_RELATIONS_FORMAT);
+    let refused = Document::from_part_json(&older, kernel()).unwrap_err();
+    assert!(refused.to_string().contains(HIDDEN_EDGES_FORMAT), "{refused}");
+
+    // A plastic part tool needs an older format than that, so it takes nothing back.
+    let on_top = soliddraft_model::SketchPlane::Datum { datum: soliddraft_model::DatumPlane::Top, offset: 0.0 };
+    let kind = FeatureKind::Parting(soliddraft_model::plastic::PartingFeature::on(on_top));
+    doc.execute(Command::AddFeature { kind, name: None, position: None, via_assistant: false }).unwrap();
+    assert_eq!(doc.truth()["format"], HIDDEN_EDGES_FORMAT);
+    let back = Document::from_bytes(&doc.to_bytes().unwrap(), kernel()).unwrap();
+    assert_eq!(back.part_json(), doc.part_json());
+}
+
 #[test]
 fn configured_formulas_materials_and_display_states_share_one_part_file() {
     use soliddraft_document::{

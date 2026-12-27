@@ -167,6 +167,9 @@
     "ci/test_glyphs.py": [
       "lint"
     ],
+    "ci/coming-soon.json": [
+      "lint"
+    ],
     "ci/user-text-allowlist.json": [
       "lint"
     ],

@@ -149,6 +149,8 @@ pub struct StatusNote {
     pub fresh: bool,
     /// The details link to the import report.
     pub report: bool,
+    /// Shows for as long as its cause lasts, so it leaves the pointer's position in its place.
+    pub lasts: bool,
 }
 
 impl StatusNote {
@@ -160,13 +162,30 @@ impl StatusNote {
             NoteKind::Error => theme::error(),
         };
         Self {
-            text: if note.plain { note.text.clone() } else { crate::geometry_message::for_user(&note.text) },
+            // A note that something was done names files and views, and gives no refusal to word.
+            text: if note.plain || note.kind == NoteKind::Ok {
+                note.text.clone()
+            } else {
+                crate::geometry_message::for_user(&note.text)
+            },
             color,
             fresh: note.at.elapsed() < NOTE_ON_BAR,
             report: note.report,
+            lasts: false,
         }
     }
 }
+
+/// A message the bar has shown, kept so it can be read again.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shown {
+    pub text: String,
+    pub color: Color32,
+    pub at: web_time::Instant,
+}
+
+/// How many messages the details keep.
+const KEPT_MESSAGES: usize = 12;
 
 /// What is dragged onto the chip row: a command, from the ribbon or from the row itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -205,12 +224,26 @@ pub struct CommandLine {
     adding: String,
     idle_since: Option<f64>,
     session_rect: Option<Rect>,
+    /// The last messages the bar has shown, the newest first.
+    pub messages: std::collections::VecDeque<Shown>,
 }
 
 impl CommandLine {
     /// The bar as the settings file left it.
     pub fn load() -> Self {
         Self { settings: crate::settings::command_line(), ..Default::default() }
+    }
+
+    /// Keeps `note` with the last messages, once however long the bar shows it.
+    fn keep_message(&mut self, note: &StatusNote) {
+        if note.fresh && self.messages.front().is_none_or(|last| last.text != note.text) {
+            self.messages.push_front(Shown {
+                text: note.text.clone(),
+                color: note.color,
+                at: web_time::Instant::now(),
+            });
+            self.messages.truncate(KEPT_MESSAGES);
+        }
     }
 
     pub fn open_session(&mut self) {
@@ -578,6 +611,9 @@ pub fn panel(root: &mut egui::Ui, state: &mut AppState, status: &Status) {
 /// typing happens above, then the status. The chips scroll sideways once they would crowd
 /// out the other two.
 fn bar(ui: &mut egui::Ui, state: &mut AppState, status: &Status, session_open: bool) {
+    if let Some(note) = &status.note {
+        state.command_line.keep_message(note);
+    }
     let rect = ui.max_rect();
     ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, theme::line()));
     ui.horizontal_centered(|ui| {
@@ -599,7 +635,12 @@ fn bar(ui: &mut egui::Ui, state: &mut AppState, status: &Status, session_open: b
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
             ui.add_space(6.0);
-            status_row(ui, status, (ui.available_width() - PROMPT_MIN_WIDTH - 200.0).max(STATUS_MIN_WIDTH));
+            status_row(
+                ui,
+                status,
+                &state.command_line.messages,
+                (ui.available_width() - PROMPT_MIN_WIDTH - 200.0).max(STATUS_MIN_WIDTH),
+            );
             if state.start.is_none() {
                 crate::bottom_popovers::show_right_controls(ui, state);
             }
@@ -628,21 +669,33 @@ fn status_text(ui: &egui::Ui, text: &str, font: egui::FontId, color: Color32, wi
 
 /// The status on the bar, at most `room` wide: the headline and the position first, then
 /// a fresh note and as many details as fit. A click lists all of it.
-fn status_row(ui: &mut egui::Ui, status: &Status, room: f32) {
+fn status_row(ui: &mut egui::Ui, status: &Status, messages: &std::collections::VecDeque<Shown>, room: f32) {
     const GAP: f32 = 14.0;
     const MARGIN: f32 = 6.0;
     let room = room.max(STATUS_MIN_WIDTH) - 2.0 * MARGIN;
     let small = egui::FontId::proportional(11.5);
     let (headline, color) = &status.headline;
     let headline = status_text(ui, headline, theme::font_semibold(11.5), *color, room * 0.6);
-    let position = status_text(ui, &status.position, small.clone(), theme::muted(), room - headline.size().x - GAP);
+    let mut position = status_text(ui, &status.position, small.clone(), theme::muted(), room - headline.size().x - GAP);
     let widest = ui.painter().layout_no_wrap(WIDEST_POSITION.to_owned(), small.clone(), theme::muted()).size().x;
     let mut left = room - headline.size().x - GAP - widest.max(position.size().x);
     let mut middle = Vec::new();
-    if let Some(note) = status.note.as_ref().filter(|n| n.fresh && left > GAP + 40.0) {
-        let galley = status_text(ui, &note.text, small.clone(), note.color, left - GAP);
-        left -= GAP + galley.size().x;
-        middle.push(galley);
+    let mut cut = None;
+    if let Some(note) = status.note.as_ref().filter(|n| n.fresh) {
+        let whole = ui.painter().layout_no_wrap(note.text.clone(), small.clone(), note.color).size().x;
+        // A message that does not fit takes the pointer's place too while it is new.
+        if whole > left - GAP && !note.lasts {
+            position = status_text(ui, "", small.clone(), theme::muted(), 1.0);
+            left = room - headline.size().x - GAP;
+        }
+        if whole > left - GAP {
+            cut = Some(note.text.clone());
+        }
+        if left > GAP + 40.0 {
+            let galley = status_text(ui, &note.text, small.clone(), note.color, left - GAP);
+            left -= GAP + galley.size().x;
+            middle.push(galley);
+        }
     }
     for detail in &status.details {
         let galley = ui.painter().layout_no_wrap(detail.clone(), small.clone(), theme::muted());
@@ -664,16 +717,21 @@ fn status_row(ui: &mut egui::Ui, status: &Status, room: f32) {
         ui.painter().galley(at, galley.clone(), theme::ink());
         x += galley.size().x + GAP;
     }
-    let resp = resp.on_hover_text("Click for the full status");
+    let resp = resp.on_hover_text(cut.unwrap_or_else(|| "Click for the full status and the last messages".to_owned()));
     egui::Popup::menu(&resp)
         .align(RectAlign::TOP_END)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| status_details(ui, status));
+        .show(|ui| status_details(ui, status, messages));
 }
 
-/// Everything the status has to say, one line each.
-fn status_details(ui: &mut egui::Ui, status: &Status) {
-    ui.set_min_width(220.0);
+/// Everything the status has to say, one line each, then the messages before the last one.
+fn status_details(ui: &mut egui::Ui, status: &Status, messages: &std::collections::VecDeque<Shown>) {
+    // A menu justifies its rows, which would stretch the words of a wrapped message.
+    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| status_lines(ui, status, messages));
+}
+
+fn status_lines(ui: &mut egui::Ui, status: &Status, messages: &std::collections::VecDeque<Shown>) {
+    ui.set_width(340.0);
     let row = |ui: &mut egui::Ui, text: &str, color: Color32| {
         ui.add(egui::Label::new(egui::RichText::new(text).size(11.5).color(color)).wrap());
     };
@@ -689,7 +747,30 @@ fn status_details(ui: &mut egui::Ui, status: &Status) {
     for detail in &status.details {
         row(ui, detail, theme::muted());
     }
-    row(ui, &status.position, theme::muted());
+    if !status.position.is_empty() {
+        row(ui, &status.position, theme::muted());
+    }
+    let earlier: Vec<&Shown> =
+        messages.iter().filter(|m| status.note.as_ref().is_none_or(|note| note.text != m.text)).collect();
+    if earlier.is_empty() {
+        return;
+    }
+    ui.separator();
+    ui.label(egui::RichText::new("Last messages").family(theme::semibold()).size(11.5).color(theme::ink()));
+    egui::ScrollArea::vertical().id_salt("last_messages").max_height(220.0).show(ui, |ui| {
+        for message in earlier {
+            row(ui, &format!("{} · {}", ago(message.at.elapsed()), message.text), message.color);
+        }
+    });
+}
+
+/// How long ago a message showed, in words.
+fn ago(since: std::time::Duration) -> String {
+    match since.as_secs() {
+        0..60 => "Just now".to_owned(),
+        s @ 60..3600 => format!("{} min ago", s / 60),
+        s => format!("{} h ago", s / 3600),
+    }
 }
 
 /// The prompt's text field, with Tab, Up, Down, Enter and Escape taken before it sees them.
@@ -1237,6 +1318,19 @@ mod tests {
         assert!(matches!(resolve("model_summary", part(), false), Typed::Unknown(_)), "agent-only commands stay out");
     }
 
+    /// Only a refusal is worded for the user. A file the user named is shown as it is named.
+    #[test]
+    fn a_note_that_something_was_done_is_shown_as_it_is() {
+        let note = |text: &str, kind| {
+            let note = Note { text: text.into(), kind, at: web_time::Instant::now(), report: false, plain: false };
+            StatusNote::of(&note).text
+        };
+        for done in ["Exported part-numbers.pdf", "Saved kernel proof 2.dwprt", "Exported numbers.top-view.pdf"] {
+            assert_eq!(note(done, NoteKind::Ok), done);
+        }
+        assert!(note("mass_properties failed (status 0): x", NoteKind::Error).starts_with("The mass properties"));
+    }
+
     #[test]
     fn edits_count_single_character_changes() {
         assert_eq!(edits("filet", "fillet"), 1);
@@ -1284,18 +1378,18 @@ mod tests {
     fn tab_rebuilds_cached_names_after_the_command_context_changes() {
         for session_open in [false, true] {
             let mut cl = CommandLine {
-                input: "lo".into(),
+                input: "re".into(),
                 history: vec!["zoom_fit".into()],
                 session_open,
                 ..Default::default()
             };
             cl.complete(part());
-            assert!(cl.completion.as_ref().unwrap().names.contains(&"loft"));
+            assert!(cl.completion.as_ref().unwrap().names.contains(&"replace_face"));
             let sketch = Context { sketch: true, ..part() };
             cl.complete(sketch);
-            assert_eq!(cl.input, "look_");
+            assert_eq!(cl.input, "re", "several names still fit");
             let names = cl.completion.as_ref().unwrap().names.clone();
-            assert!(!names.contains(&"loft"));
+            assert!(!names.contains(&"replace_face"));
             assert!(!names.is_empty());
             for _ in 0..names.len() * 2 {
                 cl.complete(sketch);

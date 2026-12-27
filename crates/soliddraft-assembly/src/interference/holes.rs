@@ -177,7 +177,7 @@ impl AssemblyDocument {
                 Ok(self.rebased_source(&r, &scope.chain(&entry.path)))
             })();
             let found = source
-                .and_then(|source| self.hole_axes(&source, self.table.world(entry.row), &entry.path, &entry.label));
+                .and_then(|source| self.hole_axes(&source, self.checked_world(entry.row), &entry.path, &entry.label));
             match found {
                 Ok(found) => {
                     parts += 1;
@@ -256,7 +256,7 @@ impl AssemblyDocument {
     ) -> Result<Vec<Axis>, (CheckCode, String)> {
         let part = self.proof_part(source).map_err(from_mate)?;
         let part = part.lock().expect("the part lock");
-        let body = part.body().ok_or((CheckCode::ProofUnavailable, "the pinned part has no solid body".into()))?;
+        let body = part.body().ok_or((CheckCode::ProofUnavailable, "the part has no solid body".into()))?;
         let topology = part.kernel().topology(body).map_err(|e| (CheckCode::UnsupportedBody, e.to_string()))?;
         let mut found: Vec<Axis> = Vec::new();
         for face in topology.faces.iter().filter(|f| f.surface == SurfaceKind::Cylinder) {
@@ -303,6 +303,7 @@ mod tests {
             positive: true,
             through: [2, 3, 4].map(|v| ExactRational { numerator: v.to_string(), denominator: "1".into() }),
             radius: None,
+            slope: None,
             source: SupportSource::Cylinder,
         }
     }

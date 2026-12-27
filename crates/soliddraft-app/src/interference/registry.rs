@@ -1,7 +1,7 @@
 //! Interference command registry rows.
 
 use crate::assembly::AssemblyAction;
-use crate::commands::{Agents, CommandSpec, Size, Tab};
+use crate::commands::{Agents, CommandSpec, Rank, Tab};
 use crate::icons::Icon;
 use crate::interference::InterferenceAction;
 use crate::state::AppAction;
@@ -41,7 +41,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "assembly_check_hole_alignment",
             "Check hole alignment",
             Icon::Cad("interference"),
-            "Compare internal cylinder axes on the pinned parts without moving them",
+            "Compare the axes of holes in different parts without moving them",
         )
         .agents(Agents::Mcp, "Exact coaxial or parallel offset axes within max_deviation; unsupported cylinders are listed as unchecked. Does not test diameter or fit.", hole_params),
         row(
@@ -50,9 +50,9 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             Icon::Cad("interference"),
             "Check parts for interference, touching faces or a clearance",
         )
-        .on(Tab::Assembly, "Component", Size::Large)
+        .on(Tab::Assembly, "Component", Rank::Core)
         .shown(|s| !s.in_sketch())
-        .on(Tab::AssemblyInspect, "Check", Size::Large)
+        .on(Tab::AssemblyInspect, "Check", Rank::Core)
         .run(|_| AppAction::Assembly(AssemblyAction::Interference(InterferenceAction::Toggle)))
         .lit(|s| s.assembly.interference.open)
         .app_only("It opens the Interference panel; the assembly_check tools run the same checks without it"),

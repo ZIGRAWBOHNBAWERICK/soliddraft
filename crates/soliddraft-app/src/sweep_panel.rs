@@ -1,6 +1,6 @@
 //! Sweep path controls and edits that keep saved path identities.
 
-use soliddraft_kernel_api::{ArcTurn, PathOffset, PathSegment, Sweep, SweepOrientation};
+use soliddraft_kernel_api::{ArcTurn, PathOffset, PathSegment, Sweep, SweepOrientation, cannot};
 
 use crate::theme;
 
@@ -133,16 +133,25 @@ pub fn orientation(ui: &mut egui::Ui, path: &mut Sweep) {
     let spline = path.segments.iter().any(|s| matches!(s, PathSegment::Spline { .. }));
     let arcs = path.segments.iter().any(|s| matches!(s, PathSegment::Arc { .. }));
     if arcs {
-        ui.add_enabled(false, egui::RadioButton::new(false, "Keep direction · Coming soon"));
+        ui.add_enabled(false, egui::RadioButton::new(false, "Keep direction")).on_disabled_hover_text(cannot(
+            "A path with an arc turns its profile",
+            "use lines or a spline to keep the direction",
+        ));
     } else {
         ui.radio_value(&mut path.orientation, SweepOrientation::Fixed, "Keep direction");
     }
     if spline {
-        ui.add_enabled(false, egui::RadioButton::new(false, "Turn with the path · Coming soon"));
+        ui.add_enabled(false, egui::RadioButton::new(false, "Turn with the path")).on_disabled_hover_text(cannot(
+            "A profile cannot turn along a spline",
+            "use lines and arcs, or keep the direction",
+        ));
     } else {
         ui.radio_value(&mut path.orientation, SweepOrientation::FollowPath, "Turn with the path");
     }
 }
+
+/// What a path of several pieces says of a guide and a twist.
+pub const ONE_PIECE_PATH: &str = "A guide or a twist needs a path of one piece, so use a single line, arc or spline.";
 
 /// Whether a guide or a twist can turn the profile along `path`: one line, arc or spline.
 pub fn turnable(path: &Sweep) -> bool {
@@ -187,7 +196,7 @@ pub fn guide_beside(path: &Sweep, radius: f64) -> Sweep {
 }
 
 /// A sweep's guide: a button that adds one beside `path`, or its controls and a button
-/// that removes it. Along a path that no guide can follow yet it says Coming soon.
+/// that removes it. Along a path of several pieces it says what to change.
 pub(crate) fn guide(
     ui: &mut egui::Ui,
     guide: &mut Option<Sweep>,
@@ -201,7 +210,7 @@ pub(crate) fn guide(
                 *guide = Some(guide_beside(path, radius));
             }
         } else {
-            ui.add_enabled(false, egui::Button::new("Add guide · Coming soon"));
+            ui.add_enabled(false, egui::Button::new("Add guide")).on_disabled_hover_text(ONE_PIECE_PATH);
         }
         return;
     };

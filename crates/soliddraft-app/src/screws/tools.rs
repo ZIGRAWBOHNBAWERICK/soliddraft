@@ -3,10 +3,10 @@
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use soliddraft_assembly::fasteners::{Hold, HolePick, Offer, Wishes};
+use soliddraft_assembly::fasteners::{Given, Hold, HolePick, Offer, Wishes, arrange};
 use soliddraft_assistant::tools::schema::{array, boolean, non_empty_array, number, object, one_of, optional, string};
 
-use super::{SCREWS, called, catalogue, held_by};
+use super::{SCREWS, called, catalogue, held_by, remarks};
 use crate::document::fmt_mm;
 use crate::part_ops::tools::{Card, label_of};
 use crate::state::AppState;
@@ -102,13 +102,14 @@ fn offered(state: &mut AppState, input: &Value) -> Result<Offered, String> {
             }
         }
     }
-    let catalogue = catalogue();
+    let lines: Vec<_> = picks.iter().map(|pick| s.doc.screw_line(pick)).collect();
+    let holes = picks.iter().zip(&lines).map(|(pick, line)| (pick, line, wishes.clone()));
     let (mut offers, mut left) = (Vec::new(), Vec::new());
-    for pick in picks {
-        let offer = s.doc.screw_line(&pick).and_then(|line| line.offer(&catalogue, &wishes));
-        match offer.and_then(|offer| s.doc.screw_room(&offer, &catalogue).map_or(Ok(offer), Err)) {
-            Ok(offer) => offers.push(offer),
-            Err(why) => left.push((pick.path, crate::geometry_message::for_user(&why))),
+    for (pick, given) in picks.iter().zip(arrange(holes, &catalogue())) {
+        match given {
+            Given::Screw(offer) => offers.push(*offer),
+            Given::Same => {}
+            Given::None(why) => left.push((pick.path.clone(), crate::geometry_message::for_user(&why))),
         }
     }
     let left: Vec<(String, String)> = left.into_iter().map(|(path, why)| (label_of(state, &path), why)).collect();
@@ -132,6 +133,7 @@ pub(crate) fn execute(state: &mut AppState, input: &Value) -> Result<Value, Stri
             json!({
                 "screw": called(o), "size": o.size, "length": o.length, "held_by": held_by(o.hold).to_lowercase(),
                 "grip_mm": o.grip, "in_thread_mm": o.engaged,
+                "note": remarks(o).join(". "),
                 "through": o.line.layers.iter().map(|l| l.path.to_string()).collect::<Vec<_>>(),
             })
         })
@@ -181,6 +183,9 @@ pub(crate) fn card(state: &mut AppState, input: &Value) -> Result<Card, String> 
         }
         if offer.nut_washer.is_some() {
             said += ", washer under the nut";
+        }
+        for remark in remarks(offer) {
+            said += &format!(". {remark}");
         }
         rows.push((called(offer), said));
     }

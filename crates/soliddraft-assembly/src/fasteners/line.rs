@@ -3,15 +3,16 @@
 
 use std::sync::Arc;
 
-use glam::DVec3;
-use soliddraft_document::DocKind;
+use glam::{DVec2, DVec3, Vec3};
+use soliddraft_document::{DocKind, DocRef};
 use soliddraft_kernel_api::SupportEntity;
 use soliddraft_model::FaceRef;
 
-use super::bores::{self, Bore};
-use super::offer::{Catalogue, Offer, Stand};
+use super::bores::{self, Bore, Core, PartRead};
+use super::solid::{Solid, Triangle};
 use crate::document::AssemblyDocument;
 use crate::mates::bodies::Scope;
+use crate::mates::reach::flattened;
 use crate::mates::{EndpointSelector, Entity};
 use crate::mesh::DisplayMesh;
 use crate::occurrence::OccurrenceIndex;
@@ -21,21 +22,21 @@ use crate::placement::{Aabb, Placement};
 /// Parts drawn less than this apart touch. It is under the thinnest shim and over what files
 /// round their places to.
 const TOUCHING: f64 = 0.05;
-/// How far a hole's axis may lie off the line, by its width, and still be a hole of the line.
-/// ISO 273's coarse holes leave a screw this much play.
-const OFF_LINE: f64 = 0.1;
-/// How far off a face something that stands on it is looked for: over what drawn faces are off.
-const ABOVE: f64 = 0.02;
+/// How far round the line parts are looked at, by the width of the picked hole. A screw is at the
+/// most a quarter wider than its hole, and its head, nut and washers 2.4 times as wide as it.
+pub(crate) const ROUND: f64 = 3.0;
 /// Two lengths that are the same one but for rounding.
 const EVEN: f64 = 1e-6;
 
 /// A hole of a part placed in the assembly, by its number among the holes of the part as it
 /// is now.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HolePick {
     /// The part's occurrence.
     pub path: OccurrencePath,
     pub(crate) hole: usize,
+    /// The part as it was then.
+    pub(crate) part: PartRead,
     /// Whether the screw goes in along the hole's own direction, as the pick says.
     pub(crate) along: bool,
 }
@@ -48,7 +49,7 @@ impl HolePick {
 }
 
 /// A thread the part says a hole has. Positions are along the line.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ThreadedHole {
     /// The nominal size, such as 6 for M6.
     pub size: f64,
@@ -58,6 +59,10 @@ pub struct ThreadedHole {
     pub from: f64,
     /// Where it ends along the line.
     pub to: f64,
+    /// What a drawing calls it.
+    pub name: String,
+    /// Whether it is an ISO metric thread.
+    pub metric: bool,
 }
 
 /// A flat face round a hole and square to the line.
@@ -84,14 +89,64 @@ pub struct Layer {
     pub to: f64,
     /// How wide it is where it is narrowest.
     pub diameter: f64,
-    /// How far its axis is from the line.
-    pub off: f64,
+    /// Where its axis is from the line, across it, at either end.
+    pub(crate) axis: [DVec2; 2],
     /// Whether it is open where the line enters it and where it leaves.
     pub open: [bool; 2],
     /// The thread the part says it has.
     pub thread: Option<ThreadedHole>,
+    /// Which hole of the part it is.
+    pub(crate) hole: usize,
+    pub(crate) core: Core,
     pub(crate) wall: FaceRef,
     pub(crate) flats: Vec<Seat>,
+}
+
+impl Layer {
+    /// How far its axis is from the line.
+    pub fn off(&self) -> f64 {
+        self.off_from(DVec2::ZERO)
+    }
+
+    /// What it looks like, with positions from `start`: its size, its thread and the faces round it.
+    pub fn looks(&self, start: f64) -> String {
+        let thread = self.thread.as_ref().map(|t| format!("{} {:.3}-{:.3}", t.name, t.from - start, t.to - start));
+        let flats = self.flats.iter().map(|f| (f.at - start, f.along, f.under, f.room));
+        let flats = flats.map(|(at, along, under, room)| format!("{at:.3} {along} {under:.3} {room:.3?}"));
+        format!(
+            "{:.3}-{:.3} {:.3} {:.3} {:?} {thread:?} {}",
+            self.from - start,
+            self.to - start,
+            self.diameter,
+            self.off(),
+            self.open,
+            flats.collect::<Vec<_>>().join(" ")
+        )
+    }
+
+    pub(crate) fn off_from(&self, line: DVec2) -> f64 {
+        self.axis.iter().map(|a| a.distance(line)).fold(0.0, f64::max)
+    }
+
+    /// The middle of its axis.
+    pub(crate) fn middle(&self) -> DVec2 {
+        (self.axis[0] + self.axis[1]) / 2.0
+    }
+
+    /// Where a screw is held by its thread, marked or not.
+    pub(crate) fn threaded(&self) -> [f64; 2] {
+        self.thread.as_ref().map_or(self.core.at, |t| [t.from, t.to])
+    }
+
+    /// The same with the cones the thread runs out through.
+    pub(crate) fn cut(&self) -> [f64; 2] {
+        let threaded = self.threaded();
+        std::array::from_fn(
+            |i| {
+                if (threaded[i] - self.core.at[i]).abs() < EVEN { self.core.leads[i] } else { threaded[i] }
+            },
+        )
+    }
 }
 
 /// A line of holes, in the order a screw goes through them.
@@ -101,16 +156,14 @@ pub struct ScrewLine {
     pub point: DVec3,
     /// The way the screw goes in.
     pub direction: DVec3,
+    /// A direction across the line, the x of what is measured across it.
+    pub(crate) side: DVec3,
     /// Every hole the clear line goes through.
     pub layers: Vec<Layer>,
-    /// How many parts lie one on the other, the picked one among them.
-    pub touching: usize,
-    /// The first thing in the way ahead, and behind: where, and what it is called.
-    pub ahead: Option<(f64, String)>,
-    /// The first thing in the way behind.
-    pub behind: Option<(f64, String)>,
-    /// How many parts on the clear line come before the first of those.
-    pub(crate) before: usize,
+    /// The one that was picked.
+    pub(crate) picked: usize,
+    /// What a screw here could run into.
+    pub(crate) around: Vec<Arc<Solid>>,
     /// The parts beside the line whose holes cannot be read, so that the screw does not count them.
     pub unread: Vec<String>,
 }
@@ -118,30 +171,64 @@ pub struct ScrewLine {
 impl ScrewLine {
     /// The same line gone along the other way.
     pub(crate) fn turned(&self) -> ScrewLine {
+        let back = |[a, b]: [f64; 2]| [-b, -a];
+        let across = |p: DVec2| DVec2::new(p.x, -p.y);
         let turn = |layer: &Layer| Layer {
             from: -layer.to,
             to: -layer.from,
+            axis: [across(layer.axis[1]), across(layer.axis[0])],
             open: [layer.open[1], layer.open[0]],
-            thread: layer.thread.map(|t| ThreadedHole { from: -t.to, to: -t.from, ..t }),
+            thread: layer.thread.clone().map(|t| ThreadedHole { from: -t.to, to: -t.from, ..t }),
+            core: Core { at: back(layer.core.at), leads: back(layer.core.leads), ..layer.core },
             flats: layer.flats.iter().map(|f| Seat { at: -f.at, along: !f.along, ..f.clone() }).collect(),
             ..layer.clone()
         };
-        let away = |stop: &Option<(f64, String)>| stop.clone().map(|(at, label)| (-at, label));
         ScrewLine {
             point: self.point,
             direction: -self.direction,
+            side: self.side,
             layers: self.layers.iter().rev().map(turn).collect(),
-            ahead: away(&self.behind),
-            behind: away(&self.ahead),
-            touching: self.touching,
-            before: self.layers.len() - self.before - self.touching,
+            picked: self.layers.len() - 1 - self.picked,
+            around: self.around.iter().map(|s| s.placed(|p| DVec3::new(p.x, -p.y, -p.z)).into()).collect(),
             unread: self.unread.clone(),
         }
+    }
+
+    /// The same line moved across to `axis`.
+    pub(crate) fn moved(self, axis: DVec2) -> ScrewLine {
+        if axis.length() < EVEN {
+            return self;
+        }
+        let point = self.point + self.side * axis.x + self.direction.cross(self.side) * axis.y;
+        let layers = self.layers.into_iter().map(|l| Layer { axis: l.axis.map(|a| a - axis), ..l }).collect();
+        let around = self.around.iter().map(|s| s.placed(|p| p - axis.extend(0.0)).into()).collect();
+        ScrewLine { point, layers, around, ..self }
     }
 
     /// The point `at` along the line, in the assembly.
     pub fn at(&self, at: f64) -> DVec3 {
         self.point + self.direction * at
+    }
+
+    /// A point of the assembly as the line has it: across it and along it.
+    pub(crate) fn seen(&self, point: DVec3) -> DVec3 {
+        let from = point - self.point;
+        DVec3::new(from.dot(self.side), from.dot(self.direction.cross(self.side)), from.dot(self.direction))
+    }
+
+    /// The holes of the parts that lie one on the other, the picked one among them.
+    pub(crate) fn touching(&self) -> std::ops::Range<usize> {
+        let (mut first, mut end) = (0, f64::NEG_INFINITY);
+        for (i, layer) in self.layers.iter().enumerate() {
+            if layer.from - end > TOUCHING {
+                if i > self.picked {
+                    return first..i;
+                }
+                first = i;
+            }
+            end = end.max(layer.to);
+        }
+        first..self.layers.len()
     }
 }
 
@@ -190,6 +277,11 @@ fn line_meets(b: &Aabb, point: DVec3, direction: DVec3, near: f64) -> bool {
     low <= high
 }
 
+fn part_read(source: &DocRef) -> Result<PartRead, String> {
+    let id = source.id.ok_or("the part has no document id")?;
+    Ok((id, source.pinned.clone(), source.configuration.clone()))
+}
+
 /// A part shown in the assembly.
 struct Shown {
     path: OccurrencePath,
@@ -202,8 +294,7 @@ impl AssemblyDocument {
     /// The holes of the part placed at `path`, as the assembly shows it.
     fn holes_of(&mut self, path: &OccurrencePath) -> Result<Arc<Vec<Bore>>, String> {
         let source = self.shown_part(path)?;
-        let id = source.id.ok_or("the part has no document id")?;
-        let key = (id, source.pinned.clone(), source.configuration.clone());
+        let key = part_read(&source)?;
         if let Some(holes) = self.proofs.bores.get(&key) {
             return Ok(holes.clone());
         }
@@ -216,7 +307,7 @@ impl AssemblyDocument {
         Ok(holes)
     }
 
-    fn shown_part(&self, path: &OccurrencePath) -> Result<soliddraft_document::DocRef, String> {
+    fn shown_part(&self, path: &OccurrencePath) -> Result<DocRef, String> {
         let scope = Scope::new(&self.assembly, &self.table, &self.store);
         let source = scope.part_shown(path).map_err(|e| e.message)?;
         Ok(self.rebased_source(&source, &scope.chain(path)))
@@ -261,7 +352,7 @@ impl AssemblyDocument {
             (_, Some(seen)) if seen.abs() > 1e-3 => seen > 0.0,
             _ => bore.open[0],
         };
-        Ok(HolePick { path: selector.path.clone(), hole, along })
+        Ok(HolePick { path: selector.path.clone(), hole, part: part_read(&source)?, along })
     }
 
     /// The holes of the same part that go with `pick`, itself first: those as wide that
@@ -302,7 +393,7 @@ impl AssemblyDocument {
                 None => continue,
             };
             if same_face || group.is_some() {
-                out.push(HolePick { path: pick.path.clone(), hole, along });
+                out.push(HolePick { hole, along, ..pick.clone() });
             }
         }
         Ok(out)
@@ -321,37 +412,71 @@ impl AssemblyDocument {
             .collect()
     }
 
+    /// A number that changes when a part shown moves, changes, comes or goes: what lines of
+    /// holes were read from.
+    pub fn shown_stamp(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::hash::DefaultHasher::new();
+        for (_, definition) in self.store.iter() {
+            (&definition.key, definition.mesh.is_some()).hash(&mut hasher);
+        }
+        for row in (1..self.table.len() as u32).map(OccurrenceIndex) {
+            let world = self.checked_world(row);
+            let numbers = world.rotation.to_array().into_iter().chain(world.translation.to_array());
+            (self.table.definition(row).0, self.table.flags(row)).hash(&mut hasher);
+            numbers.for_each(|n| n.to_bits().hash(&mut hasher));
+        }
+        hasher.finish()
+    }
+
     /// Follows the axis of the picked hole both ways through the parts shown.
     pub fn screw_line(&mut self, pick: &HolePick) -> Result<ScrewLine, String> {
         self.finish_loading();
         let shown = self.parts_shown();
-        let own = shown.iter().find(|s| s.path == pick.path).ok_or("the part is hidden or no longer there")?;
+        let own = shown.iter().find(|s| s.path == pick.path).ok_or("The part is hidden or no longer there.")?;
+        if part_read(&self.shown_part(&pick.path)?)? != pick.part {
+            return Err(format!("{} has changed. Click its hole again.", own.label));
+        }
         let bore = self.holes_of(&pick.path)?.get(pick.hole).cloned().ok_or("the hole is no longer there")?;
         let point = own.world.apply(bore.point + bore.direction * ((bore.reach[0] + bore.reach[1]) / 2.0));
         let direction = own.world.rotate(bore.direction).normalize() * if pick.along { 1.0 } else { -1.0 };
+        let side = direction.any_orthonormal_vector();
+        let mut line =
+            ScrewLine { point, direction, side, layers: Vec::new(), picked: 0, around: Vec::new(), unread: Vec::new() };
 
+        let reach = bore.diameter * ROUND;
         let near: Vec<&Shown> =
-            shown.iter().filter(|s| line_meets(&self.placed_bounds(s.row), point, direction, bore.diameter)).collect();
-        let mut stops: [Option<(f64, String)>; 2] = [None, None];
+            shown.iter().filter(|s| line_meets(&self.placed_bounds(s.row), point, direction, reach)).collect();
+        // The clear stretch of the axis round the picked hole.
+        let mut clear = [f64::NEG_INFINITY, f64::INFINITY];
         for part in &near {
             let Some(mesh) = self.store.get(self.table.definition(part.row)).mesh.as_deref() else { continue };
             let into = part.world.inverse();
-            for (stop, way) in stops.iter_mut().zip([direction, -direction]) {
-                let Some((t, leaves)) = first_met(mesh, into.apply(point), into.rotate(way)) else { continue };
+            for (end, sign) in [1.0, -1.0].into_iter().enumerate() {
+                let met = first_met(mesh, into.apply(point), into.rotate(direction * sign));
+                let Some((t, leaves)) = met else { continue };
                 if leaves && part.path != pick.path {
                     return Err(format!("{} is in this hole already.", part.label));
                 }
-                if stop.as_ref().is_none_or(|(at, _)| t < *at) {
-                    *stop = Some((t, part.label.clone()));
+                if end == 0 {
+                    clear[1] = clear[1].min(t);
+                } else {
+                    clear[0] = clear[0].max(-t);
                 }
             }
+            let corners: Vec<DVec3> =
+                mesh.positions.iter().map(|p| line.seen(part.world.apply(Vec3::from_array(*p).as_dvec3()))).collect();
+            let triangles = mesh.indices.as_chunks::<3>().0.iter().enumerate().filter_map(|(i, t)| {
+                let triangle: Triangle = t.map(|k| corners[k as usize]);
+                let beside = |of: fn(&DVec3) -> f64| {
+                    triangle.iter().all(|p| of(p) > reach) || triangle.iter().all(|p| of(p) < -reach)
+                };
+                (!beside(|p| p.x) && !beside(|p| p.y)).then(|| (triangle, flattened(mesh, i)))
+            });
+            line.around.extend(Solid::near(part.label.clone(), triangles, reach).map(Arc::new));
         }
-        let [ahead, behind] = stops;
-        let behind = behind.map(|(t, label)| (-t, label));
-        let clear = [behind.as_ref().map_or(f64::NEG_INFINITY, |b| b.0), ahead.as_ref().map_or(f64::INFINITY, |a| a.0)];
 
         let mut layers: Vec<Layer> = Vec::new();
-        let (mut picked, mut unread) = (None, Vec::new());
         for part in &near {
             if self.store.get(self.table.definition(part.row)).kind != DocKind::Part {
                 continue;
@@ -361,78 +486,39 @@ impl AssemblyDocument {
                 Ok(holes) => holes,
                 Err(why) if part.path == pick.path => return Err(why),
                 Err(_) => {
-                    unread.push(part.label.clone());
+                    line.unread.push(part.label.clone());
                     continue;
                 }
             };
-            for (hole, b) in holes.iter().enumerate() {
-                let is_picked = part.path == pick.path && hole == pick.hole;
-                let Some(found) = met(b, &part.world, point, direction, clear).filter(|_| b.diameter > 0.0) else {
-                    continue;
-                };
-                let layer = self.layer(part, b, found)?;
-                if is_picked {
-                    picked = Some(layer.clone());
+            for (hole, b) in holes.iter().enumerate().filter(|(_, b)| b.diameter > 0.0) {
+                if let Some(met) = met(b, &part.world, &line, clear) {
+                    layers.push(self.layer(part, hole, b, met)?);
                 }
-                layers.push(layer);
             }
         }
         layers.sort_by(|a, b| a.from.total_cmp(&b.from).then_with(|| a.path.cmp(&b.path)));
-        let picked = picked.and_then(|p| layers.iter().position(|l| *l == p)).ok_or("the hole is no longer there")?;
-        // From the picked hole to the first and the last part that touch.
-        let touch = |a: &Layer, b: &Layer| b.from - a.to <= TOUCHING;
-        let first =
-            (1..=picked).rev().take_while(|i| touch(&layers[i - 1], &layers[*i])).last().map_or(picked, |i| i - 1);
-        let last =
-            (picked + 1..layers.len()).take_while(|i| touch(&layers[i - 1], &layers[*i])).last().unwrap_or(picked);
-        Ok(ScrewLine { point, direction, layers, touching: last + 1 - first, ahead, behind, before: first, unread })
-    }
-
-    /// Why the head, the washers or the nut of a screw offered have no room where they would
-    /// stand, or nothing. The line itself is clear; this looks round it, as wide as they are.
-    pub fn screw_room(&self, offer: &Offer, catalogue: &Catalogue) -> Option<String> {
-        const ROUND: u32 = 16;
-        let line = &offer.line;
-        let shown = self.parts_shown();
-        for Stand { at, along, across, height, what } in offer.stands(catalogue) {
-            let up = line.direction * if along { 1.0 } else { -1.0 };
-            let foot = line.at(at) + up * ABOVE;
-            let side = up.any_orthonormal_vector();
-            let other = up.cross(side);
-            for part in shown.iter().filter(|s| line_meets(&self.placed_bounds(s.row), foot, up, across)) {
-                let Some(mesh) = self.store.get(self.table.definition(part.row)).mesh.as_deref() else { continue };
-                let into = part.world.inverse();
-                let stopped = (0..ROUND).any(|i| {
-                    let turn = f64::from(i) * std::f64::consts::TAU / f64::from(ROUND);
-                    let from = foot + (side * turn.cos() + other * turn.sin()) * (across / 2.0 - ABOVE);
-                    first_met(mesh, into.apply(from), into.rotate(up))
-                        // Leaving something first, it starts inside it.
-                        .is_some_and(|(t, leaves)| leaves || t < height - 2.0 * ABOVE)
-                });
-                if stopped {
-                    return Some(format!("{} leaves no room for {what}.", part.label));
-                }
-            }
-        }
-        None
+        let is_picked = |l: &Layer| l.path == pick.path && l.hole == pick.hole;
+        line.picked = layers.iter().position(is_picked).ok_or("the hole is no longer there")?;
+        line.layers = layers;
+        Ok(line)
     }
 
     /// The hole `b` of `part` as the line goes through it.
-    fn layer(&mut self, part: &Shown, b: &Bore, found: Met) -> Result<Layer, String> {
+    fn layer(&mut self, part: &Shown, hole: usize, b: &Bore, found: Met) -> Result<Layer, String> {
         let source = self.shown_part(&part.path)?;
         let document = self.proof_part(&source).map_err(|e| e.message)?;
         let document = document.lock().map_err(|_| "the part is busy")?;
         let name = |face| document.face_ref(face).map_err(|e| e.to_string());
-        let Met { way, start, off } = found;
+        let Met { way, start, axis } = found;
         let at = |t: f64| start + way * t;
         let span = |[a, z]: [f64; 2]| [at(a).min(at(z)), at(a).max(at(z))];
         let [from, to] = span(b.reach);
         let flats = b.flats.iter().map(|f| {
             Ok(Seat { face: name(f.face)?, at: at(f.at), along: f.along == (way > 0.0), under: f.under, room: f.room })
         });
-        let thread = b.thread.map(|(size, pitch, reach)| {
-            let [from, to] = span(reach);
-            ThreadedHole { size, pitch, from, to }
+        let thread = b.thread.as_ref().map(|t| {
+            let [from, to] = span(t.at);
+            ThreadedHole { size: t.size, pitch: t.pitch, from, to, name: t.name.clone(), metric: t.metric }
         });
         Ok(Layer {
             path: part.path.clone(),
@@ -440,7 +526,9 @@ impl AssemblyDocument {
             from,
             to,
             diameter: b.diameter,
-            off,
+            hole,
+            axis,
+            core: Core { at: span(b.core.at), leads: span(b.core.leads), ..b.core },
             open: if way > 0.0 { b.open } else { [b.open[1], b.open[0]] },
             thread,
             wall: name(b.wall)?,
@@ -449,28 +537,30 @@ impl AssemblyDocument {
     }
 }
 
-/// How a hole lies along a line: which way, where its own zero is, and how far off it is.
+/// How a hole lies along a line: which way, where its own zero is, and where its axis is at
+/// either end.
 struct Met {
     way: f64,
     start: f64,
-    off: f64,
+    axis: [DVec2; 2],
 }
 
-/// How `b`, placed at `world`, lies on the line, when its axis runs along it and it is within
-/// the `clear` stretch.
-fn met(b: &Bore, world: &Placement, point: DVec3, direction: DVec3, clear: [f64; 2]) -> Option<Met> {
+/// How `b`, placed at `world`, lies on the line, when the line goes through it the long way in
+/// the `clear` stretch. Whether a screw does too is for the sizing to say.
+fn met(b: &Bore, world: &Placement, line: &ScrewLine, clear: [f64; 2]) -> Option<Met> {
     let (own, axis) = (world.apply(b.point), world.rotate(b.direction));
-    let way = axis.dot(direction);
+    let way = axis.dot(line.direction);
     if way.abs() < 0.9 {
         return None;
     }
-    let ends = b.reach.map(|t| own + axis * t - point);
-    let off = ends.iter().map(|p| (*p - direction * p.dot(direction)).length()).fold(0.0, f64::max);
-    let along = ends.map(|p| p.dot(direction));
-    let (low, high) = (along[0].min(along[1]), along[0].max(along[1]));
-    if off > b.diameter * OFF_LINE || low < clear[0] - TOUCHING || high > clear[1] + TOUCHING {
+    let ends = b.reach.map(|t| line.seen(own + axis * t));
+    let (low, high) = (ends[0].z.min(ends[1].z), ends[0].z.max(ends[1].z));
+    let inside = ends.iter().all(|p| p.truncate().length() < b.diameter / 2.0);
+    if !inside || high < clear[0] + TOUCHING || low > clear[1] - TOUCHING {
         return None;
     }
     let way = way.signum();
-    Some(Met { way, start: along[0] - way * b.reach[0], off })
+    let across = ends.map(DVec3::truncate);
+    let axis = if way > 0.0 { across } else { [across[1], across[0]] };
+    Some(Met { way, start: ends[0].z - way * b.reach[0], axis })
 }

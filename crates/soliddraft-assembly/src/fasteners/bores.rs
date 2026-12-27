@@ -6,19 +6,23 @@ use std::sync::Arc;
 
 use glam::DVec3;
 use soliddraft_document::{ConfigurationId, ContentHash, DocumentId};
-use soliddraft_kernel_api::recognition::{Recognised, StageFound};
+use soliddraft_kernel_api::recognition::{CompoundHead, Recognised, StageFound};
 use soliddraft_kernel_api::{
     BodyId, EdgeId, EnclosedSupport, FaceId, Kernel, SupportBounds, SupportEntity, Topology, Vec3,
 };
 use soliddraft_model::Document as PartDocument;
+use soliddraft_model::thread::ThreadedWall;
 
 use crate::mates::solver::{nearest, rational};
 
 /// How far a face's normal may lean from a hole's axis and the face still be square to it.
 const SQUARE: f64 = 1e-6;
 
-/// The holes read so far, by the part, its revision and its configuration.
-pub(crate) type Bores = HashMap<(DocumentId, ContentHash, Option<ConfigurationId>), Arc<Vec<Bore>>>;
+/// A part as its holes were read: which one, its revision and its configuration.
+pub(crate) type PartRead = (DocumentId, ContentHash, Option<ConfigurationId>);
+
+/// The holes read so far.
+pub(crate) type Bores = HashMap<PartRead, Arc<Vec<Bore>>>;
 
 /// One round hole. Positions are millimetres along `direction` from `point`, in the part's
 /// own frame.
@@ -34,12 +38,36 @@ pub(crate) struct Bore {
     /// Whether it opens at either end.
     pub open: [bool; 2],
     pub flats: Vec<Flat>,
-    /// A thread the part says it has: the size, the pitch and where it runs.
-    pub thread: Option<(f64, f64, [f64; 2])>,
+    /// The wall that would hold a screw: the one the part says is threaded, else the narrowest.
+    pub core: Core,
+    /// The thread the part says it has.
+    pub thread: Option<Marked>,
     /// Every face of its walls.
     pub faces: Vec<FaceId>,
     /// The edges of those faces.
     pub edges: Vec<EdgeId>,
+}
+
+/// The wall of a hole that holds a screw by its thread. Heads and other stages are no part of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Core {
+    pub width: f64,
+    /// Where it starts and ends.
+    pub at: [f64; 2],
+    /// The same with the cones beside it, which a thread runs out through.
+    pub leads: [f64; 2],
+}
+
+/// A thread the part says a hole has.
+#[derive(Clone, Debug)]
+pub(crate) struct Marked {
+    pub size: f64,
+    pub pitch: f64,
+    pub at: [f64; 2],
+    /// What a drawing calls it.
+    pub name: String,
+    /// Whether it is an ISO metric thread.
+    pub metric: bool,
 }
 
 /// A flat face round the hole and square to it: a mouth or the floor of a counterbore.
@@ -59,24 +87,28 @@ pub(super) fn dvec(v: Vec3) -> DVec3 {
     DVec3::new(v.x, v.y, v.z)
 }
 
-/// A hole's walls as the finder lists them: the faces of each and its width at its mouth.
+/// A hole's walls as the finder lists them.
 struct Walls {
-    /// The narrowest first.
-    walls: Vec<(Vec<FaceId>, f64)>,
+    /// The narrowest first: its faces, its width at its mouth and whether it is a cone.
+    walls: Vec<(Vec<FaceId>, f64, bool)>,
     through: bool,
 }
 
 fn listed(found: Recognised) -> Vec<Walls> {
-    let plain = found.holes.into_iter().map(|h| Walls { walls: vec![(h.faces, h.diameter)], through: h.through });
+    let plain =
+        found.holes.into_iter().map(|h| Walls { walls: vec![(h.faces, h.diameter, false)], through: h.through });
     let compound = found.compound_holes.into_iter().map(|h| Walls {
-        walls: vec![(h.pilot_faces, h.pilot_diameter), (h.head_faces, h.head_diameter)],
+        walls: vec![
+            (h.pilot_faces, h.pilot_diameter, false),
+            (h.head_faces, h.head_diameter, matches!(h.head, CompoundHead::Countersink { .. })),
+        ],
         through: h.through,
     });
     let stepped = found.stepped_holes.into_iter().map(|h| {
-        let mut walls = vec![(h.core_faces, h.core_diameter)];
+        let mut walls = vec![(h.core_faces, h.core_diameter, false)];
         walls.extend(h.ends.into_iter().flat_map(|end| end.stages).map(|stage| {
             let (StageFound::Bore { diameter, .. } | StageFound::Cone { diameter, .. }) = stage.shape;
-            (stage.faces, diameter)
+            (stage.faces, diameter, matches!(stage.shape, StageFound::Cone { .. }))
         }));
         Walls { walls, through: h.through }
     });
@@ -139,10 +171,18 @@ impl Faces<'_> {
     }
 }
 
+/// One wall of a hole and the stretch of the axis it covers.
+struct Wall {
+    faces: Vec<FaceId>,
+    width: f64,
+    cone: bool,
+    at: [f64; 2],
+}
+
 /// The flat faces that share an edge with a wall and are square to the axis.
-fn flats(faces_of: &mut Faces, walls: &[(Vec<FaceId>, f64, [f64; 2])], point: DVec3, direction: DVec3) -> Vec<Flat> {
+fn flats(faces_of: &mut Faces, walls: &[Wall], point: DVec3, direction: DVec3) -> Vec<Flat> {
     let mut out: Vec<Flat> = Vec::new();
-    for (faces, width, [low, high]) in walls {
+    for Wall { faces, width, at: [low, high], .. } in walls {
         let topology = &faces_of.topology;
         let edges = faces.iter().filter_map(|f| topology.face(*f)).flat_map(|f| &f.edges);
         let beside: Vec<FaceId> = edges.filter_map(|e| topology.edge(*e)).flat_map(|e| e.faces.clone()).collect();
@@ -191,36 +231,54 @@ pub(crate) fn read(part: &PartDocument) -> Result<Vec<Bore>, String> {
     Ok(out)
 }
 
-fn bore(hole: Walls, of: &mut Faces, threads: &[soliddraft_model::thread::ThreadedWall]) -> Option<Bore> {
-    let (core, diameter) = hole.walls.first()?.clone();
-    let wall = *core.first()?;
-    let (point, direction) = core.iter().find_map(|f| of.axis(*f))?;
+fn bore(hole: Walls, of: &mut Faces, threads: &[ThreadedWall]) -> Option<Bore> {
+    let (narrowest, diameter, _) = hole.walls.first()?;
+    let (wall, diameter) = (*narrowest.first()?, *diameter);
+    let (point, direction) = narrowest.iter().find_map(|f| of.axis(*f))?;
     let along = |p: Vec3| (dvec(p) - point).dot(direction);
     let walls: Vec<_> = hole
         .walls
         .into_iter()
-        .map(|(faces, width)| {
-            let reach = reach(&of.topology, &faces, along);
-            (faces, width, reach)
+        .map(|(faces, width, cone)| {
+            let at = reach(&of.topology, &faces, along);
+            Wall { faces, width, cone, at }
         })
         .collect();
-    let whole = walls
-        .iter()
-        .fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], (_, _, [a, b])| [low.min(*a), high.max(*b)]);
+    let whole =
+        walls.iter().fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], w| [low.min(w.at[0]), high.max(w.at[1])]);
     let flats = flats(of, &walls, point, direction);
     // A blind hole opens at the end that has a mouth: a face there looks out of it.
     let mouth = |end: usize| flats.iter().any(|f| f.along == (end == 1) && (f.at - whole[end]).abs() < 1e-6);
     let open = if hole.through { [true, true] } else { [mouth(0), mouth(1)] };
-    let thread = threads.iter().find(|t| !t.on_shaft && t.body == of.body && t.faces.iter().any(|f| core.contains(f)));
-    let thread = thread.map(|t| {
+    let marked = walls.iter().enumerate().find_map(|(i, w)| {
+        let on = |t: &&ThreadedWall| !t.on_shaft && t.body == of.body && t.faces.iter().any(|f| w.faces.contains(f));
+        threads.iter().find(on).map(|t| (i, t))
+    });
+    let holding = &walls[marked.map_or(0, |(i, _)| i)];
+    let mut core = Core { width: holding.width, at: holding.at, leads: holding.at };
+    for cone in walls.iter().filter(|w| w.cone) {
+        if (cone.at[1] - core.at[0]).abs() < 1e-6 {
+            core.leads[0] = cone.at[0];
+        }
+        if (cone.at[0] - core.at[1]).abs() < 1e-6 {
+            core.leads[1] = cone.at[1];
+        }
+    }
+    let thread = marked.map(|(_, t)| {
         let (entry, way) = (along(t.entry), dvec(t.direction).dot(direction).signum());
         let ends = [entry + way * t.start(), entry + way * t.end()];
-        (t.thread.size, t.thread.pitch, [ends[0].min(ends[1]), ends[0].max(ends[1])])
+        Marked {
+            size: t.thread.size,
+            pitch: t.thread.pitch,
+            at: [ends[0].min(ends[1]).max(core.at[0]), ends[0].max(ends[1]).min(core.at[1])],
+            name: t.thread.designation(),
+            metric: t.thread.designation_override.is_none(),
+        }
     });
-    let faces: Vec<FaceId> = walls.into_iter().flat_map(|(faces, _, _)| faces).collect();
+    let faces: Vec<FaceId> = walls.into_iter().flat_map(|w| w.faces).collect();
     let mut edges: Vec<EdgeId> =
         faces.iter().filter_map(|f| of.topology.face(*f)).flat_map(|f| f.edges.iter().copied()).collect();
     edges.sort();
     edges.dedup();
-    Some(Bore { point, direction, wall, diameter, reach: whole, open, flats, thread, faces, edges })
+    Some(Bore { point, direction, wall, diameter, reach: whole, open, flats, core, thread, faces, edges })
 }

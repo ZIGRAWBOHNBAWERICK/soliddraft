@@ -11,7 +11,7 @@ use std::collections::VecDeque;
 
 use glam::DVec3;
 use soliddraft_assembly::fasteners::{
-    Catalogue, HeadSize, Hold, Offer, Piece, PlacedScrew, ScrewIn, ScrewKind, WasherSize,
+    Catalogue, HeadSize, Hold, Layer, Offer, Piece, PlacedScrew, ScrewIn, ScrewKind, WasherSize,
 };
 use soliddraft_document::{DocRef, DocumentId};
 
@@ -109,6 +109,8 @@ fn script_of(piece: &Piece) -> Result<(&'static Generator, String), String> {
 /// The screws on their way into an assembly while their parts are made.
 pub(crate) struct Making {
     assembly: DocumentId,
+    /// The assembly as the offers were worked out for it.
+    shown: u64,
     offers: Vec<Offer>,
     /// What is still to be made, the first of them now.
     left: VecDeque<(Piece, &'static Generator, String)>,
@@ -121,7 +123,8 @@ fn wanted(state: &AppState, offers: Vec<Offer>) -> Result<Making, String> {
         return Err("Click the wall or the rim of a hole first.".into());
     }
     let s = state.assembly.session.as_ref().ok_or("no assembly is open")?;
-    let mut making = Making { assembly: s.doc.id(), offers, left: VecDeque::new(), parts: Vec::new() };
+    let mut making =
+        Making { assembly: s.doc.id(), shown: s.doc.shown_stamp(), offers, left: VecDeque::new(), parts: Vec::new() };
     for piece in making.offers.iter().flat_map(Offer::pieces).collect::<Vec<_>>() {
         if making.parts.iter().map(|p| &p.0).chain(making.left.iter().map(|p| &p.0)).any(|there| *there == piece) {
             continue;
@@ -178,6 +181,9 @@ fn put_in(state: &mut AppState, making: &Making) -> Result<(String, Vec<PlacedSc
     crate::assembly::refresh(state);
     let s = state.assembly.session.as_mut().filter(|s| s.doc.id() == making.assembly);
     let s = s.ok_or("Its assembly was closed before the screws were made, so none was placed.")?;
+    if s.doc.shown_stamp() != making.shown {
+        return Err("The assembly changed while the screws were made. Look at them and place them again.".into());
+    }
     let screws: Vec<ScrewIn> = making.offers.iter().cloned().map(ScrewIn).collect();
     let placed = s.doc.place_screws(&screws, &making.parts).map_err(crate::part_ops::refusal_words)?;
     s.doc.finish_loading();
@@ -211,6 +217,25 @@ pub(crate) fn make_and_put_in(state: &mut AppState, offers: Vec<Offer>) -> Resul
 pub(crate) fn called(offer: &Offer) -> String {
     let title = generators::get(&offer.kind).map_or("Screw", |generator| generator.title);
     format!("{title} M{} x {}", fmt_mm(offer.size), fmt_mm(offer.length))
+}
+
+/// What the user should know about a screw before it is put in, for people.
+pub(crate) fn remarks(offer: &Offer) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(engaged) = offer.engaged.filter(|e| *e < offer.size - 1e-6) {
+        let (engaged, size) = (fmt_mm(engaged), fmt_mm(offer.size));
+        out.push(format!("Only {engaged} mm in the thread, less than its {size} mm diameter"));
+    }
+    if let Some(inch) = offer.or_inch {
+        out.push(format!("The hole is taken as tapped M{}; it is as wide as one for {inch}", fmt_mm(offer.size)));
+    }
+    let unread = offer.line.unread.iter();
+    out.extend(unread.map(|part| format!("The holes of {part} can't be read, so the screw does not count them")));
+    let off = offer.line.layers.iter().map(Layer::off).fold(0.0, f64::max);
+    if off > 0.02 {
+        out.push(format!("The holes are {} mm off one line", fmt_mm((off * 100.0).round() / 100.0)));
+    }
+    out
 }
 
 /// What holds it, for people.

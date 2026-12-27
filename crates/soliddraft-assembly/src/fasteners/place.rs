@@ -112,41 +112,53 @@ fn standing(at: DVec3, up: DVec3) -> Placement {
     Placement::new(DQuat::from_rotation_arc(DVec3::Z, up), at)
 }
 
-/// A part to be put in and what it is held to.
+/// A part to be put in and what it is held to: the round wall it is centred on and the flat
+/// face it stands on.
 struct Standing {
     piece: Piece,
     at: Placement,
-    /// The round wall it is centred on and the face it stands on.
-    on: On,
+    round: On,
+    flat: On,
 }
 
 enum On {
-    /// Faces of a part of the assembly.
-    Part(Box<(OccurrencePath, FaceRef, FaceRef)>),
-    /// The washer put in just before it.
-    Washer,
+    /// A face of a part of the assembly.
+    Part(Box<(OccurrencePath, FaceRef)>),
+    /// The same kind of face of another part of this screw, by its number: its round wall, or
+    /// its top.
+    Own(usize),
 }
 
-/// What one line takes, each after what it stands on, the screw marked.
-fn standings(offer: &Offer) -> Vec<(bool, Standing)> {
+/// What one line takes, the screw first. The screw is centred on its hole and all else on the
+/// screw, so that they stay one screw where the holes are a little off one another.
+fn standings(offer: &Offer) -> Vec<Standing> {
     let line = &offer.line;
-    let mut out = Vec::new();
     let (size, down) = (offer.size, line.direction);
-    let mut side = |layer: &super::Layer, seat: usize, up: DVec3, washer: Option<f64>, last: Piece, is_screw: bool| {
-        let flat = &layer.flats[seat];
-        let mut at = line.at(flat.at);
-        let mut on = On::Part(Box::new((layer.path.clone(), layer.wall.clone(), flat.face.clone())));
-        if let Some(thick) = washer {
-            let on = std::mem::replace(&mut on, On::Washer);
-            out.push((false, Standing { piece: Piece::Washer { size }, at: standing(at, up), on }));
-            at += up * thick;
-        }
-        out.push((is_screw, Standing { piece: last, at: standing(at, up), on }));
-    };
+    let part = |layer: &super::Layer, face: &FaceRef| On::Part(Box::new((layer.path.clone(), face.clone())));
+    let (centre, first) = (&line.layers[offer.centre], &line.layers[0]);
+    let seat = &first.flats[offer.seat];
     let screw = Piece::Screw { kind: offer.kind.clone(), size, length: offer.length };
-    side(&line.layers[0], offer.seat, -down, offer.washer, screw, true);
+    let under = line.at(seat.at - offer.washer.unwrap_or(0.0));
+    let on_seat = part(first, &seat.face);
+    let (flat, washer) = if offer.washer.is_some() { (On::Own(1), Some(on_seat)) } else { (on_seat, None) };
+    let mut out = vec![Standing { piece: screw, at: standing(under, -down), round: part(centre, &centre.wall), flat }];
+    let round = || On::Own(0);
+    out.extend(washer.map(|flat| Standing {
+        piece: Piece::Washer { size },
+        at: standing(line.at(seat.at), -down),
+        round: round(),
+        flat,
+    }));
     if let (Some(far), Some(last)) = (offer.far, line.layers.last()) {
-        side(last, far, down, offer.nut_washer, Piece::Nut { size }, false);
+        let far = &last.flats[far];
+        let mut flat = part(last, &far.face);
+        if offer.nut_washer.is_some() {
+            let on = std::mem::replace(&mut flat, On::Own(out.len()));
+            let at = standing(line.at(far.at), down);
+            out.push(Standing { piece: Piece::Washer { size }, at, round: round(), flat: on });
+        }
+        let at = standing(line.at(far.at + offer.nut_washer.unwrap_or(0.0)), down);
+        out.push(Standing { piece: Piece::Nut { size }, at, round: round(), flat });
     }
     out
 }
@@ -163,22 +175,20 @@ impl AssemblyDocument {
         self.finish_loading();
         let mut truth = self.assembly.clone();
         let mut placed = Vec::new();
-        let mut put: Vec<(ComponentId, usize, On)> = Vec::new();
+        let mut put: Vec<Vec<(ComponentId, usize, [On; 2])>> = Vec::new();
         for ScrewIn(offer) in screws {
-            let mut there = PlacedScrew { screw: OccurrencePath::root(), others: Vec::new() };
-            for (is_screw, standing) in standings(offer) {
+            let mut own = Vec::new();
+            for standing in standings(offer) {
                 let which = parts.iter().position(|(piece, _)| *piece == standing.piece);
                 let which = which.ok_or_else(|| invalid("a part of the screw was not made".into()))?;
                 let source = truth.add_source(parts[which].1.clone());
                 let id = truth.add_component(source, standing.at);
-                if is_screw {
-                    there.screw = id.into();
-                } else {
-                    there.others.push(id.into());
-                }
-                put.push((id, which, standing.on));
+                own.push((id, which, [standing.round, standing.flat]));
             }
-            placed.push(there);
+            let mut ids = own.iter().map(|(id, ..)| OccurrencePath::from(*id));
+            let screw = ids.next().unwrap_or_else(OccurrencePath::root);
+            placed.push(PlacedScrew { screw, others: ids.collect() });
+            put.push(own);
         }
         truth.normalize();
         truth.format = truth.written_format().into();
@@ -199,10 +209,10 @@ impl AssemblyDocument {
         Ok(placed)
     }
 
-    /// Adds the mates of the parts just put in to a candidate.
-    fn hold_screws(&mut self, put: &[(ComponentId, usize, On)]) -> Result<(), EditError> {
+    /// Adds the mates of the parts just put in to a candidate, each screw's together.
+    fn hold_screws(&mut self, put: &[Vec<(ComponentId, usize, [On; 2])>]) -> Result<(), EditError> {
         let mut faces: HashMap<usize, Held> = HashMap::new();
-        for (id, which, _) in put {
+        for (id, which, _) in put.iter().flatten() {
             if !faces.contains_key(which) {
                 let source = self.placed_document(*id)?;
                 let part = self.proof_part(&source)?;
@@ -210,26 +220,20 @@ impl AssemblyDocument {
                 faces.insert(*which, held(&part).map_err(EditError::Invalid)?);
             }
         }
-        let end = |path: &OccurrencePath, face: &FaceRef| EndpointSelector {
-            path: path.clone(),
-            face: FaceSelector::Picked(face.clone()),
-        };
+        let end =
+            |path: OccurrencePath, face: &FaceRef| EndpointSelector { path, face: FaceSelector::Picked(face.clone()) };
         let mut pairs = Vec::new();
-        for (i, (id, which, on)) in put.iter().enumerate() {
-            let (path, own) = (OccurrencePath::from(*id), &faces[which]);
-            let (round, flat) = match on {
-                On::Part(on) => {
-                    let (part, wall, seat) = on.as_ref();
-                    (end(part, wall), end(part, seat))
-                }
-                On::Washer => {
-                    let (washer, which, _) = &put[i - 1];
-                    let (washer, faces) = (OccurrencePath::from(*washer), &faces[which]);
-                    (end(&washer, &faces.round), end(&washer, &faces.top))
-                }
+        for own in put {
+            // What a part is held to: its round wall and the face it stands on.
+            let to = |on: &On, of: fn(&Held) -> &FaceRef| match on {
+                On::Part(face) => end(face.0.clone(), &face.1),
+                On::Own(i) => end(own[*i].0.into(), of(&faces[&own[*i].1])),
             };
-            pairs.push((true, [round, end(&path, &own.round)]));
-            pairs.push((false, [flat, end(&path, &own.under)]));
+            for (id, which, [round, flat]) in own {
+                let held = &faces[which];
+                pairs.push((true, [to(round, |h| &h.round), end((*id).into(), &held.round)]));
+                pairs.push((false, [to(flat, |h| &h.top), end((*id).into(), &held.under)]));
+            }
         }
         Ok(self.add_mates_in_place(&pairs)?)
     }

@@ -1241,23 +1241,38 @@ both ways, until a part is in the way. The holes on that line say what the screw
   ISO 273 clearance holes have that width goes through, and a nut holds it. A single hole right
   through that is a tap drill and no clearance hole is taken as tapped. A fine thread is
   refused, as the standard screws have the coarse one.
+  Where only the width says so and an inch thread is drilled as wide, the panel says that the
+  hole is taken as metric. An inch thread the part marks is refused by its name.
 - **Head side.** The side the hole was picked from, unless only the other one leads to a thread
-  or has a face to sit on. The head sits on the outermost flat face it bears on all round and
-  has room on: outside a chamfer, or on the floor of a counterbore. The first screw that fits
-  is offered, so a counterbore gets the socket head.
+  or has room. The head sits on the outermost flat face it bears on all round and has room on:
+  outside a chamfer, or on the floor of a counterbore. A washer does not make a face wide enough.
+  A part whose hole the head would fall through stands round the joint and is no part of it.
 - **Length.** The next ISO 888 length that goes through what the screw passes, with the
   washers, and then one diameter into the thread, or through the nut and two pitches out of it.
-  In a blind thread it is at the most as long as the thread is deep, and the panel says when
-  less than one diameter holds. A screw does not reach into a part ahead.
+  The thread is that of the wall that holds the screw: it starts below a counterbore or a
+  countersink. In a blind one the screw is at the most as long as the thread is deep, and the
+  panel says when less than one diameter holds.
+- **Room.** The whole screw is checked where it will stand: head, washers, shank to its tip and
+  nut, as cylinders round its axis (`fasteners/solid.rs`), against the drawn faces of every part
+  shown and against the screws of the same placement. In its thread the shank counts as wide as
+  the drilled hole. Where the first screw has no room the next kind is tried, then a shorter
+  length, then the other side. A smaller size is not taken instead: the lists show which sizes
+  fit. Overlaps under 0.02 mm, and under what a drawn round face is off, are not seen.
+- **Holes off one line.** The screw is centred on the hole its head sits on, or on the thread
+  where that is off it, and goes through the others only where they leave it room. The panel
+  says how far off they are.
 
-Holes that look alike get one choice of kind, size, hold and length; what does not fit is not
-listed. Washers go under the head and under the nut when asked for. Holes that get no screw say
-why, such as one that has its screw already.
+Holes that look alike, the faces round them included, and get the same screw are one row with
+one choice of kind, size, hold and length. The rows follow the assembly as it is shown: hide a
+part and the screws are worked out again. A hole a screw of the placement goes through already
+gets none of its own. Washers go under the head and under the nut when asked for. Holes that get
+no screw say why, such as one that has its screw already.
 
 **What is made.** Each different part is made once by its [standard part](modelling.md#standard-parts)
-script, or taken from the assembly when it is there, and saved beside it. The screw, or the
-washer under it, is held by a Concentric mate to the hole's wall and a Coincident one to the
-face it sits on; a screw on a washer is held to the washer. The turn about the axis stays free.
+script, or taken from the assembly when it is there, and saved beside it. The screw is held by a
+Concentric mate to the hole's wall and a Coincident one to the face it sits on, or to its
+washer. Its washers and its nut are Concentric with the screw and Coincident with what they sit
+on. The turn about the axis stays free.
 These are ordinary mates, so the screws follow when a part changes; their length does not.
 Everything is one undo step.
 

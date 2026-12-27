@@ -3,10 +3,10 @@
 
 use egui::{ComboBox, RichText};
 use glam::DVec3;
-use soliddraft_assembly::AssemblyDocument;
-use soliddraft_assembly::fasteners::{Catalogue, Hold, HolePick, Offer, ScrewLine, Wishes};
+use soliddraft_assembly::fasteners::{Catalogue, Given, Hold, HolePick, Offer, ScrewLine, Wishes, arrange};
+use soliddraft_assembly::{AssemblyDocument, EndpointSelector};
 
-use super::{Making, ScrewAction, called, catalogue, held_by};
+use super::{Making, ScrewAction, called, catalogue, held_by, remarks};
 use crate::assembly::{AssemblyAction, AssemblySession};
 use crate::document::fmt_mm;
 use crate::mates::MatePick;
@@ -22,11 +22,11 @@ pub struct Draft {
     washer: bool,
     nut_washer: bool,
     other_side: bool,
-    /// What the user chose, by what the holes look like.
-    chosen: Vec<(String, Wishes)>,
-    groups: Vec<Group>,
-    /// Whether `groups` is worked out for the fields as they are.
+    rows: Vec<Row>,
+    /// Whether `rows` is worked out for the fields as they are.
     ready: bool,
+    /// The assembly as the lines of holes were read from it.
+    read: u64,
     pub(super) making: Option<Making>,
     pub(super) failed: Option<String>,
     catalogue: Catalogue,
@@ -41,9 +41,9 @@ impl Default for Draft {
             washer: false,
             nut_washer: false,
             other_side: false,
-            chosen: Vec::new(),
-            groups: Vec::new(),
+            rows: Vec::new(),
             ready: false,
+            read: 0,
             making: None,
             failed: None,
             catalogue: Catalogue::default(),
@@ -54,32 +54,31 @@ impl Default for Draft {
 struct Picked {
     pick: HolePick,
     line: Result<ScrewLine, String>,
+    /// What the user chose for it. The switches for every hole are not in it.
+    wishes: Wishes,
 }
 
-/// Holes that look the same, which get the same screw.
-struct Group {
+/// Holes that look the same and get the same screw.
+struct Row {
     looks: String,
-    picks: Vec<HolePick>,
-    offers: Vec<Offer>,
-    /// Why they get none, or why some of them do not.
-    why: Option<String>,
+    /// Which holes, by their place among the picked ones.
+    holes: Vec<usize>,
+    /// The screw of each, or why they get none.
+    offers: Result<Vec<Offer>, String>,
     kinds: Vec<String>,
     sizes: Vec<f64>,
     holds: Vec<Hold>,
 }
 
-/// What a line of holes looks like: lines that look the same get the same screw.
+/// What a line of holes looks like, with the faces a head could sit on: lines that look the same
+/// are changed together.
 fn looks(line: &Result<ScrewLine, String>) -> String {
     let line = match line {
         Ok(line) => line,
         Err(why) => return why.clone(),
     };
     let start = line.layers.first().map_or(0.0, |l| l.from);
-    let layers = line.layers.iter().map(|l| {
-        let thread = l.thread.map(|t| (t.size, t.pitch, format!("{:.3}", t.to - t.from)));
-        format!("{:.3} {:.3} {:.3} {:?} {thread:?}", l.from - start, l.to - start, l.diameter, l.open)
-    });
-    layers.collect::<Vec<_>>().join("; ")
+    line.layers.iter().map(|l| l.looks(start)).collect::<Vec<_>>().join("; ")
 }
 
 impl Draft {
@@ -89,49 +88,68 @@ impl Draft {
         self.ready = false;
     }
 
-    /// The wishes for the holes that look so.
-    fn wishes(&self, looks: &str) -> Wishes {
-        let chosen = self.chosen.iter().find(|(there, _)| there == looks).map(|(_, wishes)| wishes.clone());
-        Wishes {
-            washer: self.washer,
-            nut_washer: self.nut_washer,
-            other_side: self.other_side,
-            ..chosen.unwrap_or_default()
-        }
+    /// The wishes for a hole, with the switches for all of them.
+    fn wishes(&self, hole: &Picked) -> Wishes {
+        Wishes { washer: self.washer, nut_washer: self.nut_washer, other_side: self.other_side, ..hole.wishes.clone() }
     }
 
-    fn choose(&mut self, looks: &str, change: impl FnOnce(&mut Wishes)) {
-        let at = self.chosen.iter().position(|(there, _)| there == looks).unwrap_or_else(|| {
-            self.chosen.push((looks.to_owned(), Wishes::default()));
-            self.chosen.len() - 1
-        });
-        change(&mut self.chosen[at].1);
+    fn choose(&mut self, row: usize, change: impl Fn(&mut Wishes)) {
+        for hole in &self.rows[row].holes {
+            change(&mut self.holes[*hole].wishes);
+        }
         self.ready = false;
     }
 
-    /// Works out the groups and their screws when a field changed.
-    fn follow(&mut self, doc: &AssemblyDocument) {
+    /// Reads the lines of holes again when a part shown has moved, changed, come or gone.
+    fn reread(&mut self, doc: &mut AssemblyDocument) {
+        let now = doc.shown_stamp();
+        if std::mem::replace(&mut self.read, now) == now {
+            return;
+        }
+        for hole in &mut self.holes {
+            hole.line = doc.screw_line(&hole.pick);
+        }
+        self.ready = false;
+    }
+
+    /// Works out the rows and their screws when a field changed.
+    fn follow(&mut self) {
         if std::mem::replace(&mut self.ready, true) {
             return;
         }
         if self.catalogue.screws.is_empty() {
             self.catalogue = catalogue();
         }
-        let mut groups: Vec<(String, Vec<&Picked>)> = Vec::new();
-        for hole in &self.holes {
+        let holes = self.holes.iter().map(|h| (&h.pick, &h.line, self.wishes(h)));
+        let given = arrange(holes, &self.catalogue);
+        let mut rows: Vec<Row> = Vec::new();
+        for (i, (hole, given)) in self.holes.iter().zip(&given).enumerate() {
+            let offer = match given {
+                Given::Screw(offer) => Ok((**offer).clone()),
+                Given::Same => continue,
+                Given::None(why) => Err(crate::geometry_message::for_user(why)),
+            };
             let looks = looks(&hole.line);
-            match groups.iter_mut().find(|(there, _)| *there == looks) {
-                Some((_, holes)) => holes.push(hole),
-                None => groups.push((looks, vec![hole])),
+            let same = |row: &&mut Row| {
+                row.looks == looks
+                    && match (&row.offers, &offer) {
+                        (Ok(there), Ok(offer)) => (called(&there[0]), there[0].hold) == (called(offer), offer.hold),
+                        (Err(there), Err(why)) => there == why,
+                        _ => false,
+                    }
+            };
+            if let Some(row) = rows.iter_mut().find(same) {
+                row.holes.push(i);
+                if let (Ok(there), Ok(offer)) = (&mut row.offers, offer) {
+                    there.push(offer);
+                }
+                continue;
             }
-        }
-        let grouped = groups.into_iter().map(|(looks, holes)| {
-            let picks = holes.iter().map(|h| h.pick.clone()).collect();
-            let wishes = self.wishes(&looks);
-            let offers: Result<Vec<Offer>, String> =
-                holes.iter().map(|h| h.line.as_ref().map_err(Clone::clone)?.offer(&self.catalogue, &wishes)).collect();
             let (mut kinds, mut sizes, mut holds) = (Vec::new(), Vec::new(), Vec::new());
-            if let Ok(line) = &holes[0].line {
+            if let Ok(line) = &hole.line {
+                // What else goes there, beside the screws of the other holes.
+                let others = given_beside(&given, i);
+                let (line, wishes) = (line.among(&others), self.wishes(hole));
                 (kinds, sizes) = line.choices(&self.catalogue, &Wishes { kind: None, ..wishes.clone() });
                 holds = [Hold::Thread, Hold::Nut].to_vec();
                 holds.retain(|hold| {
@@ -139,29 +157,33 @@ impl Draft {
                     line.offer(&self.catalogue, &other).is_ok()
                 });
             }
-            let (mut offers, mut why) = match offers {
-                Ok(offers) => (offers, None),
-                Err(why) => (Vec::new(), Some(crate::geometry_message::for_user(&why))),
-            };
-            // Alike in their holes, they may still differ in what stands beside them.
-            offers.retain(|offer| match doc.screw_room(offer, &self.catalogue) {
-                Some(taken) => {
-                    why = Some(taken);
-                    false
-                }
-                None => true,
-            });
-            Group { looks, picks, offers, why, kinds, sizes, holds }
-        });
-        self.groups = grouped.collect();
+            rows.push(Row { looks, holes: vec![i], offers: offer.map(|o| vec![o]), kinds, sizes, holds });
+        }
+        self.rows = rows;
     }
+
+    /// Every screw the panel would put in.
+    fn offers(&self) -> impl Iterator<Item = &Offer> {
+        self.rows.iter().flat_map(|row| row.offers.iter().flatten())
+    }
+}
+
+/// The screws of every hole but one.
+fn given_beside(given: &[Given], hole: usize) -> Vec<&Offer> {
+    given.iter().enumerate().filter(|(i, _)| *i != hole).filter_map(|(_, given)| given.screw()).collect()
+}
+
+/// The panel's fields, worked out for the assembly as it is shown now.
+fn current(state: &mut AppState) -> Option<&mut Draft> {
+    let (Some(s), draft) = (state.assembly.session.as_mut(), &mut state.assembly.screws) else { return None };
+    draft.reread(&mut s.doc);
+    draft.follow();
+    Some(draft)
 }
 
 /// Every screw the panel would put in.
 pub(super) fn offers(state: &mut AppState) -> Vec<Offer> {
-    let (Some(s), draft) = (state.assembly.session.as_ref(), &mut state.assembly.screws) else { return Vec::new() };
-    draft.follow(&s.doc);
-    draft.groups.iter().flat_map(|g| g.offers.iter().cloned()).collect()
+    current(state).map_or_else(Vec::new, |draft| draft.offers().cloned().collect())
 }
 
 /// Opens the panel, and closes every other one of the assembly.
@@ -191,11 +213,20 @@ pub(super) fn close(state: &mut AppState) {
 
 /// Takes the hole under a click with those that go with it, or takes it out again.
 pub(super) fn take(state: &mut AppState, offered: &[MatePick], look: DVec3) {
+    let picks: Vec<_> = offered.iter().map(MatePick::selector).collect();
+    pick(state, &picks, look);
+}
+
+/// Takes the first of `offered` that is a hole, seen along `look`. Also for the tests.
+pub fn pick(state: &mut AppState, offered: &[EndpointSelector], look: DVec3) {
+    if current(state).is_none() {
+        return;
+    }
     let (Some(s), draft) = (state.assembly.session.as_mut(), &mut state.assembly.screws) else { return };
     let mut why = None;
     let mut found = None;
     for pick in offered {
-        match s.doc.screw_hole(&pick.selector(), Some(look)) {
+        match s.doc.screw_hole(pick, Some(look)) {
             Ok(hole) => {
                 found = Some(hole);
                 break;
@@ -214,13 +245,24 @@ pub(super) fn take(state: &mut AppState, offered: &[MatePick], look: DVec3) {
         return;
     }
     let holes = if draft.whole_pattern { s.doc.holes_like(&hole) } else { Ok(vec![hole.clone()]) };
+    let mut taken = false;
     for pick in holes.unwrap_or_else(|_| vec![hole]) {
-        if !draft.holes.iter().any(|h| h.pick.same_hole(&pick)) {
-            let line = s.doc.screw_line(&pick);
-            draft.holes.push(Picked { pick, line });
+        // The next part's hole on the same line has its screw with the first one's.
+        if draft.holes.iter().any(|h| h.pick.same_hole(&pick)) || draft.offers().any(|o| o.goes_through(&pick)) {
+            continue;
         }
+        let line = s.doc.screw_line(&pick);
+        // A hole like one that is there gets what was chosen for that.
+        let seen = looks(&line);
+        let alike = draft.holes.iter().find(|h| looks(&h.line) == seen);
+        let wishes = alike.map_or_else(Wishes::default, |h| h.wishes.clone());
+        draft.holes.push(Picked { pick, line, wishes });
+        taken = true;
     }
     draft.ready = false;
+    if !taken {
+        state.note("A screw goes through that hole already", NoteKind::Info);
+    }
 }
 
 fn note(ui: &mut egui::Ui, words: impl Into<String>) {
@@ -231,18 +273,19 @@ fn holes(n: usize) -> String {
     if n == 1 { "1 hole".into() } else { format!("{n} holes") }
 }
 
-/// A list to choose from, or its one entry as text. Answers what was picked.
+/// A list to choose from. Answers what was picked.
 fn list<T: Clone + PartialEq>(
     ui: &mut egui::Ui,
     label: &str,
-    now: &T,
+    now: Option<&T>,
     all: &[T],
     said: impl Fn(&T) -> String,
 ) -> Option<T> {
     let mut picked = None;
-    let shown = ComboBox::from_label(label).selected_text(said(now)).show_ui(ui, |ui| {
+    let chosen = now.map_or_else(|| "Choose".to_owned(), &said);
+    let shown = ComboBox::from_label(label).selected_text(chosen).show_ui(ui, |ui| {
         for one in all {
-            let row = ui.selectable_label(one == now, said(one));
+            let row = ui.selectable_label(Some(one) == now, said(one));
             #[cfg(target_arch = "wasm32")]
             crate::web::show_control(format!("{label} {}", said(one)), row.rect);
             if row.clicked() {
@@ -257,68 +300,61 @@ fn list<T: Clone + PartialEq>(
     picked
 }
 
-/// The screw of one group, with what can be changed about it.
-fn group(ui: &mut egui::Ui, draft: &mut Draft, at: usize) {
-    let group = &draft.groups[at];
-    let looks = group.looks.clone();
-    let count = holes(group.picks.len());
-    let Some(offer) = group.offers.first().cloned() else {
-        ui.label(count);
-        ui.colored_label(theme::warn(), group.why.clone().unwrap_or_default());
-        let chosen = draft.chosen.iter().any(|(there, _)| *there == looks);
+/// The screw of one row, with what can be changed about it, or why there is none and what else
+/// goes there.
+fn row(ui: &mut egui::Ui, draft: &mut Draft, at: usize) {
+    let row = &draft.rows[at];
+    let count = holes(row.holes.len());
+    let offer = match &row.offers {
+        Ok(offers) => Some(offers[0].clone()),
+        Err(why) => {
+            ui.label(&count);
+            ui.colored_label(theme::warn(), why);
+            None
+        }
+    };
+    if let Some(offer) = &offer {
+        let end = if offer.hold == Hold::Thread { "the thread" } else { "the nut" };
+        ui.label(format!("{count}, {} mm to {end}", fmt_mm(offer.grip)));
+    }
+    let (kinds, sizes, holds) = (row.kinds.clone(), row.sizes.clone(), row.holds.clone());
+    let title = |id: &String| crate::generators::get(id).map_or_else(String::new, |g| g.title.to_owned());
+    if !kinds.is_empty()
+        && let Some(kind) = list(ui, "Screw", offer.as_ref().map(|o| &o.kind), &kinds, title)
+    {
+        draft.choose(at, |w| (w.kind, w.length) = (Some(kind.clone()), None));
+    }
+    if !sizes.is_empty()
+        && let Some(size) = list(ui, "Size", offer.as_ref().map(|o| &o.size), &sizes, |s| format!("M{}", fmt_mm(*s)))
+    {
+        // Another size may be held another way.
+        draft.choose(at, |w| (w.size, w.length, w.hold) = (Some(size), None, None));
+    }
+    let Some(offer) = offer else {
+        let chosen = draft.rows[at].holes.iter().any(|i| draft.holes[*i].wishes != Wishes::default());
         if chosen && ui.button("Offer a screw again").clicked() {
-            draft.chosen.retain(|(there, _)| *there != looks);
-            draft.ready = false;
+            draft.choose(at, |w| *w = Wishes::default());
         }
         return;
     };
-    let end = if offer.hold == Hold::Thread { "the thread" } else { "the nut" };
-    ui.label(format!("{count}, {} mm to {end}", fmt_mm(offer.grip)));
-    let (kinds, sizes, holds) = (group.kinds.clone(), group.sizes.clone(), group.holds.clone());
-    let title = |id: &String| crate::generators::get(id).map_or_else(String::new, |g| g.title.to_owned());
-    if let Some(kind) = list(ui, "Screw", &offer.kind, &kinds, title) {
-        draft.choose(&looks, |w| (w.kind, w.length) = (Some(kind), None));
+    if let Some(hold) = list(ui, "Held by", Some(&offer.hold), &holds, |h| held_by(*h).to_owned()) {
+        draft.choose(at, |w| (w.hold, w.length, w.size) = (Some(hold), None, None));
     }
-    if let Some(size) = list(ui, "Size", &offer.size, &sizes, |s| format!("M{}", fmt_mm(*s))) {
-        // Another size may be held another way.
-        draft.choose(&looks, |w| (w.size, w.length, w.hold) = (Some(size), None, None));
+    if let Some(length) = list(ui, "Length", Some(&offer.length), &offer.lengths, |l| format!("{} mm", fmt_mm(*l))) {
+        draft.choose(at, |w| w.length = Some(length));
     }
-    if let Some(hold) = list(ui, "Held by", &offer.hold, &holds, |h| held_by(*h).to_owned()) {
-        draft.choose(&looks, |w| (w.hold, w.length, w.size) = (Some(hold), None, None));
+    if let Some(engaged) = offer.engaged.filter(|e| *e >= offer.size - 1e-6) {
+        note(ui, format!("{} mm in the thread", fmt_mm(engaged)));
     }
-    if let Some(length) = list(ui, "Length", &offer.length, &offer.lengths, |l| format!("{} mm", fmt_mm(*l))) {
-        draft.choose(&looks, |w| w.length = Some(length));
-    }
-    if let Some(engaged) = offer.engaged {
-        let said = format!("{} mm in the thread", fmt_mm(engaged));
-        if engaged < offer.size - 1e-6 {
-            ui.colored_label(theme::warn(), format!("Only {said}, less than its {} mm diameter", fmt_mm(offer.size)));
-        } else {
-            note(ui, said);
-        }
-    }
-    if let Some(why) = draft.groups[at].why.clone() {
-        let left = draft.groups[at].picks.len() - draft.groups[at].offers.len();
-        ui.colored_label(theme::warn(), format!("{} left out: {why}", holes(left)));
-    }
-    for part in &offer.line.unread {
-        ui.colored_label(theme::warn(), format!("The holes of {part} can't be read, so the screw does not count them"));
-    }
-    let off = offer.line.layers.iter().map(|l| l.off).fold(0.0, f64::max);
-    if off > 0.02 {
-        ui.colored_label(
-            theme::warn(),
-            format!("The holes are {} mm off one line", fmt_mm((off * 100.0).round() / 100.0)),
-        );
+    for remark in remarks(&offer) {
+        ui.colored_label(theme::warn(), remark);
     }
 }
 
 pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let mut actions = Vec::new();
-    let (Some(s), draft) = (state.assembly.session.as_ref(), &mut state.assembly.screws) else { return };
-    let doc = &s.doc;
     theme::section_label(ui, "Screws in holes");
-    draft.follow(doc);
+    let Some(draft) = current(state) else { return };
     if draft.holes.is_empty() {
         ui.label("Click the wall or the rim of a hole in the view");
     } else {
@@ -326,22 +362,22 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState) {
     }
     ui.checkbox(&mut draft.whole_pattern, "Take the whole pattern")
         .on_hover_text("Also the holes of the same width on the same face, and those the hole repeats at");
-    for at in 0..draft.groups.len() {
+    for at in 0..draft.rows.len() {
         ui.push_id(at, |ui| {
             ui.separator();
-            group(ui, draft, at);
+            row(ui, draft, at);
         });
     }
     if !draft.holes.is_empty() {
         ui.separator();
         let mut changed = ui.checkbox(&mut draft.washer, "Washer under the head").changed();
-        if draft.groups.iter().flat_map(|g| &g.offers).any(|o| o.hold == Hold::Nut) {
+        if draft.nut_washer || draft.offers().any(|o| o.hold == Hold::Nut) {
             changed |= ui.checkbox(&mut draft.nut_washer, "Washer under the nut").changed();
         }
         changed |= ui.checkbox(&mut draft.other_side, "Head on the other side").changed();
         if changed {
             // A length chosen before may not reach any more.
-            draft.chosen.iter_mut().for_each(|(_, wishes)| wishes.length = None);
+            draft.holes.iter_mut().for_each(|hole| hole.wishes.length = None);
             draft.ready = false;
         }
     }
@@ -349,8 +385,8 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState) {
         ui.colored_label(ui.visuals().error_fg_color, why);
     }
     ui.add_space(6.0);
-    draft.follow(doc);
-    let screws: usize = draft.groups.iter().map(|g| g.offers.len()).sum();
+    draft.follow();
+    let screws = draft.offers().count();
     let making = draft.making.is_some();
     let words = match screws {
         _ if making => "Making the screws…".to_owned(),
@@ -376,11 +412,11 @@ pub(crate) fn paint(painter: &egui::Painter, draft: &mut Draft, s: &AssemblySess
     if !draft.open {
         return;
     }
-    draft.follow(&s.doc);
+    draft.follow();
     let painter = painter.with_clip_rect(rect);
     let project = s.viewport.camera.projector(rect);
     let stroke = egui::Stroke::new(1.8, theme::highlight());
-    for offer in draft.groups.iter().flat_map(|g| &g.offers) {
+    for offer in draft.offers() {
         for line in offer.outline(&draft.catalogue) {
             let points: Vec<_> = line.iter().filter_map(|p| project(p.as_vec3())).collect();
             painter.add(egui::Shape::line(points, stroke));
@@ -388,13 +424,9 @@ pub(crate) fn paint(painter: &egui::Painter, draft: &mut Draft, s: &AssemblySess
     }
 }
 
-/// What the panel offers, for the tests and the page: each group's holes, its screw or why none.
+/// What the panel offers, for the tests and the page: each row's holes, its screw or why none.
 pub fn offered(state: &mut AppState) -> Vec<(usize, Result<String, String>)> {
-    let (Some(s), draft) = (state.assembly.session.as_ref(), &mut state.assembly.screws) else { return Vec::new() };
-    draft.follow(&s.doc);
-    let said = |g: &Group| match (g.offers.first(), &g.why) {
-        (Some(offer), _) => Ok(called(offer)),
-        (None, why) => Err(why.clone().unwrap_or_default()),
-    };
-    draft.groups.iter().map(|g| (g.picks.len(), said(g))).collect()
+    let Some(draft) = current(state) else { return Vec::new() };
+    let said = |row: &Row| row.offers.as_ref().map(|o| called(&o[0])).map_err(Clone::clone);
+    draft.rows.iter().map(|row| (row.holes.len(), said(row))).collect()
 }

@@ -33,7 +33,7 @@ pub use mechanical::Mechanism;
 mod between;
 mod fit;
 mod motion;
-mod reach;
+pub(crate) mod reach;
 mod reference;
 pub(crate) mod solver;
 mod sparse;

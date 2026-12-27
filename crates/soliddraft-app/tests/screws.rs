@@ -17,6 +17,7 @@ use soliddraft_app::app::{Automation, SolidDraftApp};
 use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::assembly::AssemblyAction;
 use soliddraft_app::import::{Preview, Review, commit};
+use soliddraft_app::screws::{ScrewAction, panel};
 use soliddraft_app::script;
 use soliddraft_app::state::{AppAction, AppState};
 use soliddraft_app::theme;
@@ -264,6 +265,206 @@ fn a_turned_flange_takes_socket_heads_washers_and_nuts() {
     no_clash(&mut state, &[("screw", "nut")]);
     let why = tried(&mut state, "assembly_screws", json!({ "holes": holes, "screw": "bolt", "size": 8 })).unwrap_err();
     assert!(why.contains("in this hole already"), "{why}");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// A slab whose bottom is at zero, with `cuts` made in its top.
+fn slab(state: &mut AppState, folder: &Path, name: &str, [across, deep, thick]: [f64; 3], cuts: &str) {
+    let source = format!(
+        "version(1);\npart.start_over({{ name: \"{name}\" }});\npart.sketch({{ plane: \"top\", shapes: [{{ shape: \"rectangle\", center: [0, 0], width: {across}, height: {deep} }}] }});\npart.extrude({{ sketch: \"previous\", depth: {thick}, flip: false }});\nconst top = () => part.face({{ side: \"top\", surface: \"plane\" }});\n{cuts}"
+    );
+    part(state, &folder.join(format!("{name}.dwprt")), &source);
+}
+
+/// A new assembly of those slabs, each moved, and their paths in it.
+fn stack(state: &mut AppState, folder: &Path, slabs: &[(&str, [f64; 3])]) -> Vec<String> {
+    let mut dock = egui_dock::DockState::new(vec![soliddraft_app::app::Tab::Viewport]);
+    soliddraft_app::assembly::apply(state, &mut dock, AssemblyAction::New);
+    state.assembly.active = true;
+    let file = (0..).map(|i| folder.join(format!("stack{i}.dwasm"))).find(|f| !f.exists()).unwrap();
+    tool(state, "assembly_save", json!({ "path": file }));
+    for (name, at) in slabs {
+        let place = json!({ "translation": at, "rotation": [0, 0, 0, 1] });
+        tool(state, "insert_component", json!({ "paths": [folder.join(format!("{name}.dwprt"))], "placement": place }));
+    }
+    let session = state.assembly.session.as_ref().unwrap();
+    session.components().iter().map(|r| session.doc.table().path(*r).to_string()).collect()
+}
+
+const WALL: &str = "Hole1 · Hole 1 wall";
+
+/// The whole screw is checked where it stands: its head, shank, tip and nut, against the parts and
+/// the other screws. Each fault once found is here with a like one that is not it.
+#[test]
+fn a_screw_has_room_from_its_head_to_its_tip() {
+    let folder = folder("room");
+    let mut state = state();
+    let st = &mut state;
+    let hole = |points: &str, what: &str| format!("part.hole({{ face: top(), points: {points}, {what} }});");
+    let plate = [40.0, 40.0, 10.0];
+    for (name, size, cuts) in [
+        ("clear", plate, hole("[[0, 0, 10]]", "diameter: 6.6")),
+        ("tap", [40.0, 40.0, 30.0], hole("[[0, 0, 30]]", "diameter: 5, depth: 16")),
+        ("near", plate, hole("[[-4.25, 0, 10], [4.25, 0, 10]]", "diameter: 6.6")),
+        ("beside", [40.0, 40.0, 30.0], hole("[[-5.5, 0, 30], [5.5, 0, 30]]", "diameter: 5, depth: 16")),
+        ("thin", [40.0, 40.0, 8.0], hole("[[0, 0, 8]]", "diameter: 5")),
+        (
+            "sunk",
+            [40.0, 40.0, 30.0],
+            hole("[[0, 0, 30]]", "diameter: 5, depth: 20, counterbore: { diameter: 11, depth: 8 }"),
+        ),
+        (
+            "cone",
+            [40.0, 40.0, 30.0],
+            hole("[[0, 0, 30]]", "diameter: 5, depth: 20, countersink: { diameter: 8, angle: 90 }"),
+        ),
+        ("thread", [40.0, 40.0, 4.0], hole("[[0, 0, 4]]", "diameter: 5")),
+        ("pin", plate, hole("[[0, 0, 10]]", "diameter: 4")),
+        (
+            "slot",
+            [40.0, 40.0, 4.0],
+            "part.sketch({ plane: \"top\", shapes: [{ shape: \"rectangle\", center: [0, 0], width: 20, height: 5 }] });\npart.cut({ sketch: \"previous\", through_all: true, depth: 4, flip: true });".to_owned(),
+        ),
+        ("bored", plate, hole("[[0, 0, 10]]", "diameter: 6.6, counterbore: { diameter: 11, depth: 6 }")),
+        ("wide", plate, hole("[[0, 0, 10]]", "diameter: 6.6, counterbore: { diameter: 15, depth: 6 }")),
+        ("wall", [10.0, 40.0, 20.0], String::new()),
+        ("housing", [70.0, 70.0, 40.0], hole("[[0, 0, 40]]", "diameter: 60")),
+        (
+            "both",
+            plate,
+            hole("[[-10, 0, 10]]", "diameter: 6.6")
+                + &hole("[[10, 0, 10]]", "diameter: 6.6, counterbore: { diameter: 11, depth: 6 }"),
+        ),
+    ] {
+        slab(st, &folder, name, size, &cuts);
+    }
+    // The screws put in by naming the hole of these parts, and what is said of those left out.
+    let named = |st: &mut AppState, paths: &[&String], more: Value| {
+        let holes: Vec<Value> = paths.iter().map(|p| json!({ "path": p, "face": WALL })).collect();
+        let mut call = json!({ "holes": holes });
+        call.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        tried(st, "assembly_screws", call)
+    };
+    let screws = |done: &Value| -> Vec<String> {
+        done["placed"].as_array().unwrap().iter().map(|s| s["screw"].as_str().unwrap().to_owned()).collect()
+    };
+    let threads = [("screw", "nut"), ("screw", "tap"), ("screw", "thin"), ("screw", "beside"), ("screw", "sunk")];
+
+    // One line of holes gets one screw, whichever of its holes are named.
+    for order in [[0, 1], [1, 0]] {
+        let p = stack(st, &folder, &[("tap", [0.0; 3]), ("clear", [0.0, 0.0, 30.0])]);
+        let done = named(st, &[&p[order[0]], &p[order[1]]], json!({})).unwrap();
+        assert_eq!(screws(&done), ["Hexagon head screw M6 x 16"], "{done}");
+        no_clash(st, &threads);
+    }
+    // Two heads that would overlap: none for the second, or the narrower kind where that fits.
+    let p = stack(st, &folder, &[("near", [0.0; 3])]);
+    let done = named(st, &[&p[0]], json!({})).unwrap();
+    assert_eq!(screws(&done).len(), 1, "{done}");
+    assert!(done["left_out"][0]["why"].as_str().unwrap().contains("Another of these screws"), "{done}");
+    let p = stack(st, &folder, &[("beside", [0.0; 3])]);
+    let done = named(st, &[&p[0]], json!({})).unwrap();
+    assert_eq!(screws(&done), ["Hexagon head screw M6 x 6", "Socket head screw M6 x 6"], "{done}");
+    no_clash(st, &threads);
+    // Two that meet tip to tip in one thread: the second is as short as the first leaves it.
+    let p = stack(st, &folder, &[("clear", [0.0; 3]), ("thin", [0.0, 0.0, 10.0]), ("clear", [0.0, 0.0, 18.0])]);
+    let done = named(st, &[&p[2], &p[0]], json!({})).unwrap();
+    assert_eq!(screws(&done), ["Hexagon head screw M6 x 16", "Hexagon head screw M6 x 12"], "{done}");
+    assert!(done["placed"][1]["note"].as_str().unwrap().contains("Only 2 mm"), "{done}");
+    no_clash(st, &threads);
+
+    // The thread under a counterbore or a countersink starts below it.
+    let p = stack(st, &folder, &[("sunk", [0.0; 3])]);
+    let done = named(st, &[&p[0]], json!({})).unwrap();
+    assert_eq!(screws(&done), ["Socket head screw M6 x 6"], "{done}");
+    assert!((done["placed"][0]["in_thread_mm"].as_f64().unwrap() - 6.0).abs() < 1e-6, "{done}");
+    for (name, screw, held) in
+        [("sunk", "Hexagon head screw M6 x 25", 7.0), ("cone", "Hexagon head screw M6 x 20", 8.5)]
+    {
+        let p = stack(st, &folder, &[(name, [0.0; 3]), ("clear", [0.0, 0.0, 30.0])]);
+        let done = named(st, &[&p[1]], json!({})).unwrap();
+        assert_eq!(screws(&done), [screw], "{done}");
+        assert!((done["placed"][0]["in_thread_mm"].as_f64().unwrap() - held).abs() < 1e-6, "{done}");
+    }
+
+    // What the axis clears and the shank does not: a narrower hole, a slot, a hole off the line.
+    let p = stack(st, &folder, &[("pin", [0.0; 3]), ("thread", [0.0, 0.0, 10.0]), ("clear", [0.0, 0.0, 14.0])]);
+    let done = named(st, &[&p[2]], json!({})).unwrap();
+    assert_eq!(screws(&done), ["Hexagon head screw M6 x 12"], "{done}");
+    no_clash(st, &[("screw", "thread")]);
+    let p = stack(st, &folder, &[("tap", [0.0; 3]), ("slot", [0.0, 0.0, 30.0]), ("clear", [0.0, 0.0, 34.0])]);
+    let why = named(st, &[&p[2]], json!({})).unwrap_err();
+    assert!(why.contains("slot<1>"), "{why}");
+    let p = stack(st, &folder, &[("tap", [0.0; 3]), ("clear", [1.0, 0.0, 30.0]), ("clear", [0.0, 0.0, 40.0])]);
+    let why = named(st, &[&p[2]], json!({})).unwrap_err();
+    assert!(why.contains("1 mm off one line"), "{why}");
+
+    // A washer does not bridge a counterbore, and goes into one with room for it.
+    let p = stack(st, &folder, &[("bored", [0.0; 3])]);
+    let washer = json!({ "washer": true, "screw": "cap_screw" });
+    let why = named(st, &[&p[0]], washer.clone()).unwrap_err();
+    assert!(why.contains("bored<1> has no room"), "{why}");
+    let p = stack(st, &folder, &[("wide", [0.0; 3])]);
+    let done = named(st, &[&p[0]], washer).unwrap();
+    let seen = held(st, 6);
+    assert_eq!(at(&seen, done["placed"][0]["path"].as_str().unwrap())[2], 5.6, "{done}");
+    no_clash(st, &threads);
+
+    // A wall beside the hole leaves room for the narrower head, or for none.
+    for (at, fits) in [(10.4, true), (9.9, false)] {
+        let p = stack(st, &folder, &[("tap", [0.0; 3]), ("wall", [at, 0.0, 30.0])]);
+        match named(st, &[&p[0]], json!({})) {
+            Ok(done) => assert!(fits && screws(&done) == ["Socket head screw M6 x 6"], "{done}"),
+            Err(why) => assert!(!fits && why.contains("wall<1> leaves no room"), "{why}"),
+        }
+    }
+    // A part round the joint is no part of it.
+    let p = stack(st, &folder, &[("tap", [0.0; 3]), ("clear", [0.0, 0.0, 30.0]), ("housing", [0.0, 0.0, 20.0])]);
+    let why = named(st, &[&p[2]], json!({})).unwrap_err();
+    assert!(why.contains("60 mm wide"), "{why}");
+    let done = named(st, &[&p[1]], json!({})).unwrap();
+    assert_eq!(screws(&done), ["Hexagon head screw M6 x 16"], "{done}");
+    no_clash(st, &threads);
+
+    // Holes a little off one another: the nut is on the screw, and the screw in its thread.
+    for (below, x) in [("clear", 0.0), ("tap", 0.25)] {
+        let z = if below == "tap" { -30.0 } else { -10.0 };
+        let p = stack(st, &folder, &[(below, [0.25, 0.0, z]), ("clear", [0.0; 3])]);
+        // From the upper plate's rim, so that the head is on it.
+        let holes = json!([{ "path": p[1], "edge": ["Boss-Extrude1 · End cap", WALL] }]);
+        let done = tool(st, "assembly_screws", json!({ "holes": holes }));
+        let seen = held(st, if below == "tap" { 2 } else { 4 });
+        for path in std::iter::once(&done["placed"][0]["path"]).chain(done["placed"][0]["with"].as_array().unwrap()) {
+            assert_eq!(at(&seen, path.as_str().unwrap())[0], x, "{done}");
+        }
+        no_clash(st, &threads);
+    }
+
+    // In the panel each kind of screw is a row of its own, and it follows what is shown.
+    let click = |st: &mut AppState, path: &str| {
+        let mut dock = egui_dock::DockState::new(vec![soliddraft_app::app::Tab::Viewport]);
+        for action in [ScrewAction::Close, ScrewAction::Open] {
+            soliddraft_app::assembly::apply(st, &mut dock, AssemblyAction::Screws(action));
+        }
+        let wall = EndpointSelector { path: path.parse().unwrap(), face: FaceSelector::Label(WALL.into()) };
+        panel::pick(st, &[wall], -DVec3::Z);
+        panel::offered(st)
+    };
+    let screw = |n: usize, name: &str| (n, Ok(name.to_owned()));
+    let p = stack(st, &folder, &[("both", [0.0; 3])]);
+    let rows = click(st, &p[0]);
+    assert_eq!(rows, [screw(1, "Hexagon head screw M6 x 20"), screw(1, "Socket head screw M6 x 12")]);
+    let p = stack(st, &folder, &[("clear", [0.0; 3]), ("clear", [0.0, 0.0, 10.0]), ("clear", [0.0, 0.0, 20.0])]);
+    assert_eq!(click(st, &p[2]), [screw(1, "Hexagon head screw M6 x 40")]);
+    let middle = [p[1].parse().unwrap()];
+    st.assembly.session.as_mut().unwrap().doc.set_hidden(&middle, true).unwrap();
+    assert_eq!(panel::offered(st), [screw(1, "Hexagon head screw M6 x 20")]);
+    st.assembly.session.as_mut().unwrap().doc.set_hidden(&middle, false).unwrap();
+    assert_eq!(panel::offered(st), [screw(1, "Hexagon head screw M6 x 40")]);
+    // The next plate's hole on the same line is that screw's too.
+    let next = EndpointSelector { path: p[0].parse().unwrap(), face: FaceSelector::Label(WALL.into()) };
+    panel::pick(st, &[next], -DVec3::Z);
+    assert_eq!(panel::offered(st), [screw(1, "Hexagon head screw M6 x 40")]);
     std::fs::remove_dir_all(&folder).unwrap();
 }
 

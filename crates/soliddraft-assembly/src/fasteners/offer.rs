@@ -3,13 +3,18 @@
 //! The holes are read against two tables: ISO 273's clearance holes and the drill each
 //! coarse thread is tapped in. A mark the part carries is taken before either. The length is
 //! the next standard one (ISO 888) that goes through what the screw passes and then one
-//! diameter into the thread, or through the nut and two pitches out of it.
+//! diameter into the thread, or through the nut and two pitches out of it. A screw is only
+//! offered where the whole of it has room ([`super::solid`]): beside the parts, and beside the
+//! screws put in with it.
 
-use glam::DVec3;
+use std::sync::Arc;
+
+use glam::{DVec2, DVec3};
 use soliddraft_model::hole_wizard::{HoleStandard, HoleType, fastener_tables};
 use soliddraft_model::thread::metric;
 
-use super::line::{Layer, ScrewLine};
+use super::line::{HolePick, Layer, ScrewLine};
+use super::solid::{Rod, Solid};
 
 /// The lengths screws are sold in (ISO 888), as far as the standard screws here go.
 pub const LENGTHS: [f64; 29] = [
@@ -21,6 +26,8 @@ pub const LENGTHS: [f64; 29] = [
 const SAME: f64 = 0.03;
 /// What rounding may take off a width that has to be passed.
 const SLACK: f64 = 1e-3;
+/// Axes this near are one: a screw is centred on the hole its head sits on and is in the thread too.
+const ONE_AXIS: f64 = 0.01;
 
 /// A head or a nut: how much it takes up and what it bears on, in millimetres.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -115,6 +122,10 @@ pub struct Offer {
     pub(crate) seat: usize,
     /// Which one of the last part the nut sits on.
     pub(crate) far: Option<usize>,
+    /// Whose hole it is centred on: the one its head sits on, or the thread's where that is off it.
+    pub(crate) centre: usize,
+    /// All of it as it stands along the line.
+    pub(crate) rods: Vec<Rod>,
     /// How thick the washer under the head is, when there is one.
     pub washer: Option<f64>,
     /// How thick the washer under the nut is, when there is one.
@@ -123,6 +134,49 @@ pub struct Offer {
     pub engaged: Option<f64>,
     /// How much there is between the head's side and the thread or the nut's.
     pub grip: f64,
+    /// The inch thread its last hole could be drilled for as well, where only the width says.
+    pub or_inch: Option<&'static str>,
+}
+
+/// What a hole of a placement gets.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Given {
+    /// This screw.
+    Screw(Box<Offer>),
+    /// None of its own: a screw of the same placement goes through it.
+    Same,
+    /// None, and why, for people.
+    None(String),
+}
+
+/// The screws of one placement, in the order the holes were picked. Each has room beside the
+/// ones before it, and holes on one line that one screw goes through get that one.
+pub fn arrange<'a>(
+    holes: impl Iterator<Item = (&'a HolePick, &'a Result<ScrewLine, String>, Wishes)>,
+    catalogue: &Catalogue,
+) -> Vec<Given> {
+    let mut out: Vec<Given> = Vec::new();
+    for (pick, line, wishes) in holes {
+        let there: Vec<&Offer> = out.iter().filter_map(Given::screw).collect();
+        let given = if there.iter().any(|o| o.goes_through(pick)) {
+            Given::Same
+        } else {
+            let offer = line.as_ref().map_err(Clone::clone).and_then(|l| l.among(&there).offer(catalogue, &wishes));
+            offer.map_or_else(Given::None, |offer| Given::Screw(Box::new(offer)))
+        };
+        out.push(given);
+    }
+    out
+}
+
+impl Given {
+    /// The screw, when it gets one.
+    pub fn screw(&self) -> Option<&Offer> {
+        match self {
+            Given::Screw(offer) => Some(offer),
+            _ => None,
+        }
+    }
 }
 
 /// The clearance holes of ISO 273 for a size: fine, medium and coarse.
@@ -141,71 +195,101 @@ fn tapped(size: f64) -> Option<[f64; 2]> {
     Some([least, least + grade_6])
 }
 
-/// Whether the screw goes through this hole without touching it.
-fn passes(layer: &Layer, size: f64) -> bool {
-    layer.thread.is_none() && size / 2.0 + layer.off <= layer.diameter / 2.0 + SLACK && layer.open == [true; 2]
+/// Whether a screw about `axis` goes through this hole without touching it.
+fn passes(layer: &Layer, size: f64, axis: DVec2) -> bool {
+    layer.thread.is_none()
+        && size / 2.0 + layer.off_from(axis) <= layer.diameter / 2.0 + SLACK
+        && layer.open == [true; 2]
 }
 
 /// Whether the hole holds the screw by its thread: one marked so, or one of the width such a
 /// thread is cut in.
 fn holds(layer: &Layer, size: f64) -> bool {
-    match layer.thread {
-        Some(t) => (t.size - size).abs() < 1e-9 && metric(size).is_some_and(|m| (m.coarse - t.pitch).abs() < 1e-9),
+    match &layer.thread {
+        Some(t) => {
+            t.metric && (t.size - size).abs() < 1e-9 && metric(size).is_some_and(|m| (m.coarse - t.pitch).abs() < 1e-9)
+        }
         None => tapped(size).is_some_and(|[low, high]| (low - SAME..=high + SAME).contains(&layer.diameter)),
     }
 }
 
-/// One way to hold a screw in the first `parts` holes of a line.
+/// The inch thread (ASME B1.1) this width is drilled for, when it is nearer to that drill than to
+/// the metric one of `size`.
+fn inch_drill(width: f64, size: f64) -> Option<&'static str> {
+    let off = metric(size).map_or(f64::INFINITY, |m| (m.coarse_drill - width).abs());
+    let rows = fastener_tables(HoleStandard::AnsiInch, HoleType::StraightTap).iter().flat_map(|t| t.sizes.iter());
+    let drills = rows.filter_map(|r| Some((r.name, (r.tap_drill_mm? - width).abs())));
+    let nearest = drills.min_by(|a, b| a.1.total_cmp(&b.1))?;
+    (nearest.1 <= SAME && nearest.1 < off).then_some(nearest.0)
+}
+
+/// One way to hold a screw in some holes of a line.
 struct Fit {
     /// How likely it is what the holes were made for, zero first.
     rank: u8,
-    parts: usize,
+    /// The holes it goes through, in order.
+    through: Vec<usize>,
+    /// The one of them it is centred on.
+    centre: usize,
     size: f64,
     hold: Hold,
 }
 
-/// The ways a screw of these sizes goes in the holes and is held, the likeliest first.
-/// `touching` of the parts lie one on the other: a nut holds those together, and a thread
-/// holds from wherever it lies ahead.
-fn fits(layers: &[Layer], touching: usize, sizes: &[f64]) -> Vec<Fit> {
+/// The ways a screw of this size goes in the holes and is held. A nut holds together what lies
+/// one on the other, and a thread holds from wherever it lies ahead. A part whose hole the head
+/// falls through stands round the joint, or keeps its parts apart: it is no part of it.
+fn fits(line: &ScrewLine, size: f64, own: &HeadSize, sizes: &[f64]) -> Vec<Fit> {
+    let layers = &line.layers;
+    let holds_the_head = |i: &usize| layers[*i].diameter / 2.0 - layers[*i].off() < own.bearing / 2.0 - SLACK;
+    let touching = line.touching();
+    let order: Vec<usize> = (touching.start..layers.len()).filter(holds_the_head).collect();
+    let touching = order.iter().filter(|i| touching.contains(i)).count();
     let mut out: Vec<Fit> = Vec::new();
-    for parts in 1..=layers.len() {
-        let (last, before) = (&layers[parts - 1], &layers[..parts - 1]);
+    for parts in 1..=order.len() {
+        let through = &order[..parts];
+        let (first, last, before) = (&layers[through[0]], &layers[through[parts - 1]], &through[..parts - 1]);
         if !last.open[0] {
             break;
         }
-        let narrowest = layers[..parts].iter().map(|l| l.diameter).fold(f64::INFINITY, f64::min);
+        if !through.contains(&line.picked) {
+            continue;
+        }
+        let narrowest = through.iter().map(|i| layers[*i].diameter).fold(f64::INFINITY, f64::min);
         let near = |a: f64| (a - narrowest).abs() <= SAME;
         let of_clearance = sizes.iter().any(|s| clearance(*s).is_some_and(|c| c.into_iter().any(near)));
         // The first of several parts is one the screw goes through, unless it is marked.
         let may_hold = last.thread.is_some() || parts > 1 || touching == 1;
-        let held = out.iter().any(|f| f.hold == Hold::Thread);
-        for size in sizes {
-            if may_hold && !held && holds(last, *size) && before.iter().all(|l| passes(l, *size)) {
-                // One hole right through may be either. The tables tell, and a hole both of
-                // them have is a clearance hole, which a nut always holds in.
-                let drilled = metric(*size).is_some_and(|m| near(m.coarse_drill)) && !of_clearance;
-                let sure = last.thread.is_some() || parts > 1 || !last.open[1] || drilled;
-                out.push(Fit { rank: if sure { 0 } else { 2 }, parts, size: *size, hold: Hold::Thread });
-            }
-            if parts == touching && layers[..parts].iter().all(|l| passes(l, *size)) {
-                let made_for = clearance(*size)
-                    .is_some_and(|[fine, _, coarse]| (fine - SAME..=coarse + SAME).contains(&narrowest));
-                // A hole drawn as wide as the screw leaves it no play, so a smaller one comes first.
-                let loose = narrowest - *size > SAME;
-                let rank = if made_for {
-                    1
-                } else if loose {
-                    3
-                } else {
-                    4
-                };
-                out.push(Fit { rank, parts, size: *size, hold: Hold::Nut });
-            }
+        // A thread leaves no play, so a screw is where the thread is.
+        let centre = if first.middle().distance(last.middle()) > ONE_AXIS { parts - 1 } else { 0 };
+        let axis = layers[through[centre]].middle();
+        if may_hold && holds(last, size) && before.iter().all(|i| passes(&layers[*i], size, axis)) {
+            // One hole right through may be either. The tables tell, and a hole both of
+            // them have is a clearance hole, which a nut always holds in.
+            let drilled = metric(size).is_some_and(|m| near(m.coarse_drill)) && !of_clearance;
+            let sure = last.thread.is_some() || parts > 1 || !last.open[1] || drilled;
+            out.push(Fit {
+                rank: if sure { 0 } else { 2 },
+                through: through.to_vec(),
+                centre,
+                size,
+                hold: Hold::Thread,
+            });
+        }
+        if parts == touching && through.iter().all(|i| passes(&layers[*i], size, first.middle())) {
+            let made_for =
+                clearance(size).is_some_and(|[fine, _, coarse]| (fine - SAME..=coarse + SAME).contains(&narrowest));
+            // A hole drawn as wide as the screw leaves it no play, so a smaller one comes first.
+            let loose = narrowest - size > SAME;
+            let rank = if made_for {
+                1
+            } else if loose {
+                3
+            } else {
+                4
+            };
+            out.push(Fit { rank, through: through.to_vec(), centre: 0, size, hold: Hold::Nut });
         }
     }
-    // The largest that goes in a hole is the one it was made for.
-    out.sort_by(|a, b| a.rank.cmp(&b.rank).then(b.size.total_cmp(&a.size)));
     out
 }
 
@@ -242,80 +326,114 @@ impl ScrewLine {
         (kinds, sizes)
     }
 
-    fn on_this_side(&self, catalogue: &Catalogue, wishes: &Wishes) -> Result<Offer, String> {
-        let mut choices = fits(&self.layers[self.before..], self.touching, &sizes(catalogue));
-        choices.retain(|f| {
-            wishes.size.is_none_or(|s| (s - f.size).abs() < 1e-9) && wishes.hold.is_none_or(|h| h == f.hold)
-        });
-        if choices.is_empty() {
-            return Err(self.why_none(wishes));
+    /// The same line with the screws `there` standing beside it.
+    pub fn among(&self, there: &[&Offer]) -> ScrewLine {
+        let mut line = self.clone();
+        let reach = self.layers[self.picked].diameter * super::line::ROUND;
+        for offer in there {
+            let placed = |p: DVec3| {
+                let (across, down) = (offer.line.side, offer.line.direction);
+                self.seen(offer.line.point + across * p.x + down.cross(across) * p.y + down * p.z)
+            };
+            let triangles = offer.rods.iter().flat_map(Rod::drawn).map(|t| (t.map(placed), 0.0));
+            line.around.extend(Solid::near("Another of these screws".into(), triangles, reach).map(Arc::new));
         }
+        line
+    }
+
+    fn on_this_side(&self, catalogue: &Catalogue, wishes: &Wishes) -> Result<Offer, String> {
+        let sizes = sizes(catalogue);
+        let mut choices: Vec<(Fit, &ScrewKind)> = Vec::new();
+        for kind in catalogue.screws.iter().filter(|k| wishes.kind.as_ref().is_none_or(|id| *id == k.id)) {
+            for own in kind.heads.iter().filter(|h| wishes.size.is_none_or(|s| (s - h.size).abs() < 1e-9)) {
+                choices.extend(fits(self, own.size, own, &sizes).into_iter().map(|fit| (fit, kind)));
+            }
+        }
+        choices.retain(|(f, _)| wishes.hold.is_none_or(|h| h == f.hold));
+        // The largest that goes in a hole is the one it was made for. Where that has no room, a
+        // smaller one is for the user to choose.
+        choices.sort_by(|(a, _), (b, _)| a.rank.cmp(&b.rank).then(b.size.total_cmp(&a.size)));
+        let Some(size) = choices.first().map(|(f, _)| f.size) else {
+            return Err(self.why_none(catalogue, wishes));
+        };
         let mut why = None;
-        for Fit { parts, size, hold, .. } in choices {
-            for kind in catalogue.screws.iter().filter(|k| wishes.kind.as_ref().is_none_or(|id| *id == k.id)) {
-                match self.fitted(catalogue, wishes, kind, parts, size, hold) {
-                    Ok(offer) => return Ok(offer),
-                    Err(e) => _ = why.get_or_insert(e),
-                }
+        for (fit, kind) in choices.iter().filter(|(f, _)| f.size == size) {
+            match self.fitted(catalogue, wishes, kind, fit) {
+                Ok(offer) => return Ok(offer),
+                Err(e) => _ = why.get_or_insert(e),
             }
         }
         Err(why.unwrap_or_else(|| "There is no such screw.".into()))
     }
 
     /// Why no size goes with these holes.
-    fn why_none(&self, wishes: &Wishes) -> String {
-        let layers = &self.layers[self.before..][..self.touching];
-        let odd = layers.iter().filter_map(|l| l.thread).find(|t| metric(t.size).is_none_or(|m| m.coarse != t.pitch));
-        if let Some(t) = odd {
+    fn why_none(&self, catalogue: &Catalogue, wishes: &Wishes) -> String {
+        let layers = &self.layers[self.touching()];
+        let narrowest = layers.iter().map(|l| l.diameter).fold(f64::INFINITY, f64::min);
+        let picked = self.layers[self.picked].diameter;
+        // No head of the sizes that go on along the line would sit on the picked part.
+        let mut heads = catalogue.screws.iter().flat_map(|k| &k.heads).filter(|h| h.size < narrowest * 1.3);
+        if narrowest < picked && heads.all(|h| h.bearing <= picked) {
+            return format!("No standard screw goes with a hole {} mm wide.", said(picked));
+        }
+        let coarse = |size: f64| metric(size).map(|m| m.coarse);
+        let odd = layers.iter().filter_map(|l| l.thread.as_ref());
+        if let Some(t) = odd.clone().find(|t| !t.metric) {
+            return format!("The thread is {}, and the standard screws here are metric.", t.name);
+        }
+        if let Some(t) = odd.clone().find(|t| coarse(t.size) != Some(t.pitch)) {
             return format!(
                 "The thread is M{} x {}, and the standard screws have the coarse pitch.",
                 said(t.size),
                 said(t.pitch)
             );
         }
-        let narrowest = layers.iter().min_by(|a, b| a.diameter.total_cmp(&b.diameter));
-        let across = narrowest.map_or(0.0, |l| l.diameter);
+        let off = layers.iter().map(Layer::off).fold(0.0, f64::max);
+        if off > ONE_AXIS && wishes.size.is_none() {
+            return format!("The holes are {} mm off one line, and no standard screw goes through them.", said(off));
+        }
         if let Some(size) = wishes.size {
             let held = if wishes.hold == Some(Hold::Thread) { " and holds there" } else { "" };
-            return format!("No M{} screw goes through a hole {} mm wide{held}.", said(size), said(across));
+            return format!("No M{} screw goes through a hole {} mm wide{held}.", said(size), said(narrowest));
         }
         if layers.iter().any(|l| l.open != [true; 2]) {
             return format!(
                 "The hole is {} mm wide and closed at its end, and no standard thread is cut in that width.",
-                said(across)
+                said(narrowest)
             );
         }
-        format!("No standard screw goes with a hole {} mm wide.", said(across))
+        format!("No standard screw goes with a hole {} mm wide.", said(narrowest))
     }
 
-    fn fitted(
-        &self,
-        catalogue: &Catalogue,
-        wishes: &Wishes,
-        kind: &ScrewKind,
-        n: usize,
-        size: f64,
-        hold: Hold,
-    ) -> Result<Offer, String> {
-        let layers = &self.layers[self.before..][..n];
-        let (first, last) = (&layers[0], &layers[n - 1]);
+    /// The first thing one of the rods runs into.
+    fn in_the_way(&self, rods: &[Rod]) -> Option<&str> {
+        self.around.iter().find(|solid| rods.iter().any(|rod| solid.meets(rod))).map(|solid| solid.label.as_str())
+    }
+
+    fn fitted(&self, catalogue: &Catalogue, wishes: &Wishes, kind: &ScrewKind, fit: &Fit) -> Result<Offer, String> {
+        let (size, hold) = (fit.size, fit.hold);
+        // The line as this screw goes along it: about its own axis, through its own parts.
+        let picked = fit.through.iter().position(|i| *i == self.picked).unwrap_or(0);
+        let layers = fit.through.iter().map(|i| self.layers[*i].clone()).collect();
+        let line = ScrewLine { layers, picked, ..self.clone() }.moved(self.layers[fit.through[fit.centre]].middle());
+        let (first, last) = (&line.layers[0], &line.layers[line.layers.len() - 1]);
         let named = format!("{} M{}", kind.title, said(size));
         let own = head(&kind.heads, size).ok_or_else(|| format!("There is no {named}."))?;
         let washer = |wanted: bool| -> Result<Option<&WasherSize>, String> {
             let there = || catalogue.washers.iter().find(|w| (w.size - size).abs() < 1e-9);
             wanted.then(|| there().ok_or_else(|| format!("There is no washer M{}.", said(size)))).transpose()
         };
-        // The outermost face the head bears on all round and has room on. `along` is how the
-        // face looks.
+        // The outermost face the head bears on all round and has room on. A washer does not
+        // bridge a hole the head would fall in. `along` is how the face looks.
         let seat = |layer: &Layer, along: bool, head: &HeadSize, washer: Option<&WasherSize>| {
-            let bearing = washer.map_or(head.bearing, |w| w.outside);
-            let across = washer.map_or(head.across, |w| w.outside.max(head.across));
+            let (off, across) = (layer.off(), washer.map_or(head.across, |w| w.outside.max(head.across)));
             let mut order: Vec<usize> = (0..layer.flats.len()).filter(|i| layer.flats[*i].along == along).collect();
             let outward = |i: &usize| if along { -layer.flats[*i].at } else { layer.flats[*i].at };
             order.sort_by(|a, b| outward(a).total_cmp(&outward(b)));
             order.into_iter().find(|i| {
                 let flat = &layer.flats[*i];
-                flat.under < bearing - SLACK && flat.room.is_none_or(|room| across <= room + SLACK)
+                flat.under / 2.0 + off < head.bearing / 2.0 - SLACK
+                    && flat.room.is_none_or(|room| across / 2.0 + off <= room / 2.0 + SLACK)
             })
         };
         let no_seat = |layer: &Layer, along: bool, what: &str| {
@@ -327,55 +445,80 @@ impl ScrewLine {
                 layer.label
             )
         };
+        let no_room = |label: &str, what: &str| format!("{label} leaves no room for {what}.");
+
         let under = washer(wishes.washer)?;
-        let head_seat =
-            seat(first, false, own, under).ok_or_else(|| no_seat(first, false, &format!("the head of {named}")))?;
+        let the_head = format!("the head of {named}");
+        let head_seat = seat(first, false, own, under).ok_or_else(|| no_seat(first, false, &the_head))?;
         let at = first.flats[head_seat].at;
         let thick = under.map_or(0.0, |w| w.thickness);
-        if let Some((back, label)) = &self.behind
-            && at - thick - own.height < back - SLACK
-        {
-            return Err(format!("{label} leaves no room for the head of {named}."));
+        let top = at - thick;
+        let mut rods = vec![Rod { from: top - own.height, to: top, radius: own.across / 2.0 }];
+        rods.extend(under.map(|w| Rod { from: top, to: at, radius: w.outside / 2.0 }));
+        if let Some(label) = line.in_the_way(&rods) {
+            return Err(no_room(label, &the_head));
         }
+
         let pitch = metric(size).map_or(0.0, |m| m.coarse);
-        let clear = self.ahead.as_ref().map_or(f64::INFINITY, |(to, _)| *to);
         // Where the tip must come at the least, where it should, and how far it can.
         let (least, wanted, most, far, below) = match hold {
             Hold::Thread => {
-                let [from, to] = last.thread.map_or([last.from, last.to], |t| [t.from, t.to]);
-                let closed = !last.open[1] || to < last.to - SLACK;
-                let most = if closed { to } else { clear };
-                (from + pitch, (from + size).min(to), most, None, None)
+                let [from, to] = last.threaded();
+                let closed = !last.open[1] || to < last.core.at[1] - SLACK;
+                (from + pitch, (from + size).min(to), if closed { to } else { f64::INFINITY }, None, None)
             }
             Hold::Nut => {
                 let own = head(&catalogue.nuts, size).ok_or_else(|| format!("There is no nut M{}.", said(size)))?;
                 let below = washer(wishes.nut_washer)?;
                 let nut = format!("a nut M{}", said(size));
                 let far = seat(last, true, own, below).ok_or_else(|| no_seat(last, true, &nut))?;
-                let top = last.flats[far].at + below.map_or(0.0, |w| w.thickness) + own.height;
-                (top, top + 2.0 * pitch, clear, Some(far), below.map(|w| w.thickness))
+                let on = last.flats[far].at;
+                let foot = on + below.map_or(0.0, |w| w.thickness);
+                let mut held = vec![Rod { from: foot, to: foot + own.height, radius: own.across / 2.0 }];
+                held.extend(below.map(|w| Rod { from: on, to: foot, radius: w.outside / 2.0 }));
+                if let Some(label) = line.in_the_way(&held) {
+                    return Err(no_room(label, &nut));
+                }
+                rods.extend(held);
+                let end = foot + own.height;
+                (end, end + 2.0 * pitch, f64::INFINITY, Some(far), below.map(|w| w.thickness))
             }
         };
-        let tip = |length: f64| at - thick + length;
-        let lengths: Vec<f64> =
-            LENGTHS.into_iter().filter(|l| tip(*l) >= least - SLACK && tip(*l) <= most + SLACK).collect();
-        let offered = lengths.iter().copied().find(|l| tip(*l) >= wanted - SLACK).or(lengths.last().copied());
-        let Some(length) = offered else {
-            let needs = least - at + thick;
-            return Err(match &self.ahead {
-                Some((_, label)) if most == clear => {
-                    format!(
-                        "{label} is in the way: the screw needs {} mm and there are {}.",
-                        said(needs),
-                        said(most - at)
-                    )
+        // The shank down to its tip. In the thread that holds it, it is as wide as the drilled hole:
+        // what is over that is the thread.
+        let shank = |tip: f64| {
+            let rod = |from: f64, to: f64, width: f64| Rod { from, to: to.min(tip), radius: width / 2.0 };
+            match hold {
+                Hold::Nut => vec![rod(top, tip, size)],
+                Hold::Thread => {
+                    let [from, to] = last.cut();
+                    vec![
+                        rod(top, from, size),
+                        rod(from.max(top), to, last.core.width.min(size)),
+                        rod(to.max(top), tip, size),
+                    ]
                 }
-                _ if most.is_finite() => format!(
-                    "No standard length fits: it takes more than {} mm and there is room for {}.",
-                    said(needs),
-                    said(most - at + thick)
+            }
+        };
+        let (mut lengths, mut stopped) = (Vec::new(), None);
+        for length in LENGTHS.into_iter().filter(|l| top + l >= least - SLACK && top + l <= most + SLACK) {
+            // What stops one stops every longer one.
+            stopped = line.in_the_way(&shank(top + length));
+            if stopped.is_some() {
+                break;
+            }
+            lengths.push(length);
+        }
+        let offered = lengths.iter().copied().find(|l| top + l >= wanted - SLACK).or(lengths.last().copied());
+        let Some(length) = offered else {
+            let needs = said(least - top);
+            return Err(match stopped {
+                Some(label) => format!("{label} is in the way: {named} has to be over {needs} mm long to hold."),
+                None if most.is_finite() => format!(
+                    "No standard length fits: it takes more than {needs} mm and there is room for {}.",
+                    said(most - top)
                 ),
-                _ => format!("It takes a screw longer than {} mm.", said(LENGTHS[LENGTHS.len() - 1])),
+                None => format!("It takes a screw longer than {} mm.", said(LENGTHS[LENGTHS.len() - 1])),
             });
         };
         let length = match wishes.length {
@@ -383,14 +526,13 @@ impl ScrewLine {
             Some(l) => return Err(format!("A length of {} mm does not hold here or has no room.", said(l))),
             None => length,
         };
-        let engaged = (hold == Hold::Thread).then(|| {
-            let [from, to] = last.thread.map_or([last.from, last.to], |t| [t.from, t.to]);
-            tip(length).min(to) - from
-        });
-        let end = far.map_or_else(|| last.thread.map_or(last.from, |t| t.from), |far| last.flats[far].at);
-        let line = ScrewLine { layers: layers.to_vec(), touching: self.touching.min(n), before: 0, ..self.clone() };
+        rods.extend(shank(top + length).into_iter().filter(|rod| rod.to > rod.from));
+        let [from, to] = last.threaded();
+        let engaged = (hold == Hold::Thread).then(|| (top + length).min(to) - from.max(top));
+        let end = far.map_or(from.max(at), |far| last.flats[far].at);
+        let unmarked = hold == Hold::Thread && last.thread.is_none();
+        let or_inch = unmarked.then(|| inch_drill(last.core.width, size)).flatten();
         Ok(Offer {
-            line,
             kind: kind.id.clone(),
             size,
             hold,
@@ -398,49 +540,22 @@ impl ScrewLine {
             lengths,
             seat: head_seat,
             far,
+            centre: fit.centre,
+            rods,
             washer: under.map(|w| w.thickness),
             nut_washer: below,
             engaged,
             grip: end - at,
+            or_inch,
+            line,
         })
     }
 }
 
-/// Something that stands on a face round the line: where, which way, how wide and how high.
-pub(crate) struct Stand {
-    pub at: f64,
-    /// Whether it stands along the line, or back from it.
-    pub along: bool,
-    pub across: f64,
-    pub height: f64,
-    pub what: &'static str,
-}
-
 impl Offer {
-    /// What stands on either side: the head and the nut, each on its washer.
-    pub(crate) fn stands(&self, catalogue: &Catalogue) -> Vec<Stand> {
-        let kind = catalogue.screws.iter().find(|k| k.id == self.kind);
-        let wide = |thick: Option<f64>| {
-            let washer = catalogue.washers.iter().find(|w| (w.size - self.size).abs() < 1e-9);
-            washer.filter(|_| thick.is_some()).map_or(0.0, |w| w.outside)
-        };
-        let mut out = Vec::new();
-        let mut side = |at: f64, along: bool, own: Option<&HeadSize>, washer: Option<f64>, what| {
-            let way = if along { 1.0 } else { -1.0 };
-            if let Some(thick) = washer {
-                out.push(Stand { at, along, across: wide(washer), height: thick, what: "the washer" });
-            }
-            if let Some(own) = own {
-                let at = at + way * washer.unwrap_or(0.0);
-                out.push(Stand { at, along, across: own.across, height: own.height, what });
-            }
-        };
-        let own = kind.and_then(|k| head(&k.heads, self.size));
-        side(self.line.layers[0].flats[self.seat].at, false, own, self.washer, "the head");
-        if let (Some(far), Some(last)) = (self.far, self.line.layers.last()) {
-            side(last.flats[far].at, true, head(&catalogue.nuts, self.size), self.nut_washer, "the nut");
-        }
-        out
+    /// Whether the screw goes through this hole, or into it.
+    pub fn goes_through(&self, pick: &HolePick) -> bool {
+        self.line.layers.iter().any(|l| (&l.path, l.hole) == (&pick.path, pick.hole))
     }
 
     /// The outline of the screw where it would stand, as lines in the assembly: its head, its
@@ -477,10 +592,11 @@ fn sizes(catalogue: &Catalogue) -> Vec<f64> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::bores::Core;
     use super::super::line::{Seat, ThreadedHole};
+    use super::super::solid::tests::block;
     use super::*;
     use crate::path::OccurrencePath;
-    use glam::DVec3;
     use soliddraft_kernel_api::SurfaceKind;
     use soliddraft_model::{FaceFingerprint, FaceRef, FeatureId, Generator};
 
@@ -509,9 +625,11 @@ mod tests {
             from,
             to,
             diameter,
-            off: 0.0,
+            axis: [DVec2::ZERO; 2],
             open: [true, true],
             thread: None,
+            hole: 0,
+            core: Core { width: diameter, at: [from, to], leads: [from, to] },
             wall: face(),
             flats: vec![flat(from, false), flat(to, true)],
         }
@@ -522,16 +640,23 @@ mod tests {
         Layer { open: [true, false], flats: whole.flats[..1].to_vec(), ..whole }
     }
 
+    /// A hole of 5 whose core starts 8 deep, under a counterbore of 11.
+    fn counterbored(from: f64) -> Layer {
+        let mut whole = blind(from, from + 20.0, 5.0);
+        whole.flats[0].under = 11.0;
+        whole.flats.push(Seat { face: face(), at: from + 8.0, along: false, under: 5.0, room: Some(11.0) });
+        whole.core = Core { width: 5.0, at: [from + 8.0, from + 20.0], leads: [from + 8.0, from + 20.0] };
+        whole
+    }
+
     fn line(layers: Vec<Layer>) -> ScrewLine {
-        let touching = layers.len();
         ScrewLine {
             point: DVec3::ZERO,
             direction: -DVec3::Z,
+            side: DVec3::X,
             layers,
-            touching,
-            ahead: None,
-            behind: None,
-            before: 0,
+            picked: 0,
+            around: Vec::new(),
             unread: Vec::new(),
         }
     }
@@ -588,14 +713,25 @@ mod tests {
         assert_eq!(offered(&line(vec![plate(0.0, 12.0, 9.0)]), &any).0, 8.0);
         assert_eq!(offered(&line(vec![plate(0.0, 12.0, 9.0)]), &any).1, Hold::Nut);
         // A mark is taken before the width.
-        let marked = |size, pitch| Layer {
-            thread: Some(ThreadedHole { size, pitch, from: 10.0, to: 22.0 }),
+        let marked = |size, pitch, name: &str, metric| Layer {
+            thread: Some(ThreadedHole { size, pitch, from: 10.0, to: 22.0, name: name.into(), metric }),
             ..blind(10.0, 30.0, 5.1)
         };
-        let made = line(vec![plate(0.0, 10.0, 6.6), marked(6.0, 1.0)]);
+        let made = line(vec![plate(0.0, 10.0, 6.6), marked(6.0, 1.0, "M6x1-6H", true)]);
         assert_eq!(offered(&made, &any), hexagon(6.0, Hold::Thread, 16.0));
-        let fine = line(vec![plate(0.0, 10.0, 9.0), marked(8.0, 1.0)]);
-        assert!(fine.offer(&catalogue(), &any).unwrap_err().contains("M8 x 1"));
+        let why = |thread| line(vec![plate(0.0, 10.0, 9.0), thread]).offer(&catalogue(), &any).unwrap_err();
+        assert!(why(marked(8.0, 1.0, "M8x1-6H", true)).contains("M8 x 1"));
+        // An inch thread is called what it is, also one as wide as a metric one.
+        for size in [6.35, 8.0] {
+            assert!(why(marked(size, 1.25, "1/4-20 UNC-2B", false)).contains("1/4-20 UNC-2B"));
+        }
+        // By its width alone 5.105 is a hole for M6 and for 1/4-20, and the offer says so.
+        let or_inch = |width| {
+            let taken = line(vec![plate(0.0, 10.0, 6.6), blind(10.0, 30.0, width)]).offer(&catalogue(), &any).unwrap();
+            (taken.size, taken.or_inch)
+        };
+        assert_eq!(or_inch(5.105), (6.0, Some("1/4-20")));
+        assert_eq!(or_inch(5.0), (6.0, None));
     }
 
     #[test]
@@ -616,8 +752,27 @@ mod tests {
         let bored = line(vec![bored]);
         let offer = bored.offer(&catalogue(), &any).unwrap();
         assert_eq!((offer.kind.as_str(), offer.size, offer.grip), ("socket", 6.0, 13.5));
-        let hexagon = Wishes { kind: Some("hexagon".into()), size: Some(6.0), ..any };
+        let hexagon = Wishes { kind: Some("hexagon".into()), size: Some(6.0), ..any.clone() };
         assert!(bored.offer(&catalogue(), &hexagon).is_err());
+        // A washer of 12 has no room in it and does not bridge it.
+        assert!(bored.on_this_side(&catalogue(), &Wishes { washer: true, ..any.clone() }).is_err());
+        // A housing round the joint is no part of it.
+        let inside = line(vec![plate(-5.0, 40.0, 50.0), plate(0.0, 10.0, 6.6), blind(10.0, 30.0, 5.0)]);
+        let offer = ScrewLine { picked: 1, ..inside.clone() }.offer(&catalogue(), &any).unwrap();
+        assert_eq!((offer.length, offer.line.layers.len()), (16.0, 2));
+        assert!(inside.offer(&catalogue(), &any).is_err(), "its own hole takes none");
+    }
+
+    #[test]
+    fn a_screw_is_where_its_thread_is() {
+        let shifted = |layer: Layer, x| Layer { axis: [DVec2::new(x, 0.0); 2], ..layer };
+        let offered = |second| line(vec![plate(0.0, 10.0, 6.6), second]).offer(&catalogue(), &Wishes::default());
+        let threaded = offered(shifted(blind(10.0, 30.0, 5.0), 0.25)).unwrap();
+        assert_eq!((threaded.centre, threaded.line.point), (1, DVec3::X * 0.25));
+        // A nut goes with the screw, and that with the hole of its head.
+        let nut = offered(shifted(plate(10.0, 20.0, 6.6), 0.25)).unwrap();
+        assert_eq!((nut.centre, nut.line.point), (0, DVec3::ZERO));
+        assert!(offered(shifted(plate(10.0, 20.0, 6.6), 1.0)).unwrap_err().contains("1 mm off"));
     }
 
     #[test]
@@ -627,15 +782,37 @@ mod tests {
         let shallow = line(vec![plate(0.0, 10.0, 6.6), blind(10.0, 14.0, 5.0)]);
         let offer = shallow.offer(&catalogue(), &any).unwrap();
         assert_eq!((offer.length, offer.engaged), (12.0, Some(2.0)));
+        // Under a counterbore the thread starts at its floor.
+        let sunk = line(vec![counterbored(0.0)]).offer(&catalogue(), &any).unwrap();
+        assert_eq!((sunk.kind.as_str(), sunk.length, sunk.engaged, sunk.grip), ("socket", 6.0, Some(6.0), 0.0));
+        let below = line(vec![plate(0.0, 10.0, 6.6), counterbored(10.0)]).offer(&catalogue(), &any).unwrap();
+        assert_eq!((below.length, below.engaged), (25.0, Some(7.0)));
+        // A wall ahead leaves the head room and not the nut, and a lid behind neither.
         let mut near = line(vec![plate(0.0, 10.0, 6.6)]);
-        near.ahead = Some((14.5, "wall".into()));
-        assert!(near.offer(&catalogue(), &Wishes { other_side: false, ..any.clone() }).is_ok(), "from the other side");
-        near.behind = Some((-2.0, "lid".into()));
-        assert!(near.offer(&catalogue(), &any).is_err());
+        near.around.push(block("wall", [-20.0, -20.0, 14.5], [20.0, 20.0, 30.0]).into());
+        assert_eq!(near.offer(&catalogue(), &any).unwrap().line.direction, DVec3::Z, "from the other side");
+        near.around.push(block("lid", [-20.0, -20.0, -9.0], [20.0, 20.0, -2.0]).into());
+        assert!(near.offer(&catalogue(), &any).unwrap_err().contains("lid leaves no room"));
+        // What stands beside the axis stops the shank: 16 would go 2 into it.
+        let mut narrow = line(vec![plate(0.0, 10.0, 6.6), plate(10.0, 14.0, 5.0)]);
+        narrow.around.push(block("pin", [2.5, -5.0, 14.0], [20.0, 5.0, 24.0]).into());
+        let offer = narrow.on_this_side(&catalogue(), &any).unwrap();
+        assert_eq!((offer.length, offer.engaged, offer.lengths.as_slice()), (12.0, Some(2.0), &[12.0][..]));
+        // Beside the hole it leaves room for the narrower head only.
+        let mut beside = line(vec![plate(0.0, 10.0, 6.6), blind(10.0, 30.0, 5.0)]);
+        beside.around.push(block("wall", [5.4, -20.0, -30.0], [9.0, 20.0, 0.0]).into());
+        assert_eq!(offered(&beside, &any), (6.0, Hold::Thread, 16.0, "socket".to_owned()));
+        // A second screw in the same line stands where the first one is.
+        let first = tapped().offer(&catalogue(), &any).unwrap();
+        assert!(tapped().among(&[&first]).offer(&catalogue(), &any).unwrap_err().contains("these screws"));
         // A thread further on, past a gap, still holds.
-        let mut gap = line(vec![plate(0.0, 10.0, 6.6), blind(15.0, 35.0, 5.0)]);
-        gap.touching = 1;
+        let gap = line(vec![plate(0.0, 10.0, 6.6), blind(15.0, 35.0, 5.0)]);
         let offer = gap.offer(&catalogue(), &any).unwrap();
         assert_eq!((offer.hold, offer.length), (Hold::Thread, 25.0));
+    }
+
+    /// A clearance plate on a tapped block.
+    fn tapped() -> ScrewLine {
+        line(vec![plate(0.0, 10.0, 6.6), blind(10.0, 30.0, 5.0)])
     }
 }

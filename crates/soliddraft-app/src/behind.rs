@@ -133,8 +133,8 @@ struct Refused {
 /// What an update is judged on, as it is now.
 #[derive(Clone, Debug, PartialEq)]
 struct Basis {
-    /// Every open part with its revision and what failed in it.
-    parts: Vec<(DocumentId, ContentHash, Option<String>)>,
+    /// Every open part with its revision, whether its file has that, and what failed in it.
+    parts: Vec<(DocumentId, ContentHash, bool, Option<String>)>,
     /// How far the part in front is built, for what is made from it.
     built: Option<(u64, bool)>,
     assembly: Option<(ContentHash, bool)>,
@@ -145,7 +145,10 @@ struct Basis {
 
 impl Basis {
     fn of(state: &AppState, shown: Shown) -> Basis {
-        let parts = state.open_parts().into_iter().map(|part| (part.instance, part.document.revision, part.failed));
+        let parts = state
+            .open_parts()
+            .into_iter()
+            .map(|part| (part.instance, part.document.revision, part.unsaved, part.failed));
         Basis {
             parts: parts.collect(),
             built: (!shown.is_of_assembly(state)).then(|| (state.doc.mesh_version, state.doc.proof_pending())),

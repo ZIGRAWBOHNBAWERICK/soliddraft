@@ -295,13 +295,16 @@ fn a_rebuild_refused_for_an_unsaved_part_stops_saying_so_once_it_is_saved() {
     // Saved before, so saving it again changes nothing about it but that it is saved.
     call(&mut state, "save", json!({ "path": other }));
     call(&mut state, "edit_extrude", json!({"feature":"Boss-Extrude1","depth":12,"flip":false}));
-    let refusal = |state: &AppState| state.drawing.session.as_ref().unwrap().rebuild_refusal.clone();
+    let refusal = |state: &AppState| {
+        let banner = soliddraft_app::behind::notice(state, soliddraft_app::behind::Shown::Drawing);
+        banner.map(|banner| banner.text()).filter(|text| text.starts_with("Not updated"))
+    };
     let mut dock = egui_dock::DockState::new(vec![soliddraft_app::app::Tab::Drawing]);
     let rebuild = soliddraft_app::drawing::DrawingAction::Rebuild;
     soliddraft_app::drawing::apply(&mut state, &mut dock, &egui::Context::default(), rebuild);
     soliddraft_app::drawing::follow_part(&mut state);
     let said = refusal(&state).unwrap();
-    assert!(said.starts_with("Save or close"), "{said}");
+    assert!(said.contains("Save or close"), "{said}");
     call(&mut state, "save", json!({ "path": other }));
     assert_eq!(refusal(&state), None);
     std::fs::remove_dir_all(dir).unwrap();

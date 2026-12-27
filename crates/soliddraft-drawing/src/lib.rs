@@ -94,9 +94,6 @@ pub enum DrawingError {
     /// No annotation has this id.
     #[error("no {0} in the drawing")]
     UnknownAnnotation(AnnotationId),
-    /// The operation is not built yet.
-    #[error("{0} is coming soon.")]
-    NotYetImplemented(&'static str),
     /// The command reads the part; run it with [`apply_with`].
     #[error("{0} needs the part")]
     NeedsModel(&'static str),
@@ -111,7 +108,7 @@ pub enum DrawingError {
     #[error("lost reference: {0}")]
     LostReference(String),
     /// The kernel failed.
-    #[error("kernel: {0}")]
+    #[error("{0}")]
     Kernel(#[from] soliddraft_kernel_api::KernelError),
     /// A named view whose drawing query failed.
     #[error("{view}: {source}")]

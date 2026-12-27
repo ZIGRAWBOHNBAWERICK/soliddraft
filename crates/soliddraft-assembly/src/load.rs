@@ -271,16 +271,10 @@ impl Lookup {
         }
         match found? {
             Some((bytes, now)) => {
-                let now = now.short();
-                let stale =
-                    format!("revision {} has no copy here; showing the current revision {now}", r.pinned.short());
-                Ok(opened(AssemblyPackage::from_bytes(bytes).map_err(|e| e.to_string())?, Some(stale)))
+                debug_assert!(now != r.pinned, "the current file was tried above");
+                Ok(opened(AssemblyPackage::from_bytes(bytes).map_err(|e| e.to_string())?, Some(SHOWS_NEWEST.into())))
             }
-            None => Err(format!(
-                "no copy of revision {} and {} cannot be found; Rebuild or repair the reference",
-                r.pinned.short(),
-                r.path
-            )),
+            None => Err(not_found(r)),
         }
     }
 
@@ -311,9 +305,10 @@ impl Lookup {
                 Some(q) => display.part_mesh_at(&bytes, q),
             }
         };
-        let display = self.display.as_ref().ok_or_else(|| {
-            format!("the file has no display copy of revision {}; Rebuild to make one", r.pinned.short())
-        })?;
+        let display = self
+            .display
+            .as_ref()
+            .ok_or("This assembly's file holds no picture of the part, so press Update to make one.")?;
         let found = self.current(r);
         if let Ok(Some((bytes, now))) = &found
             && *now == r.pinned
@@ -327,17 +322,27 @@ impl Lookup {
             return made(display.as_ref(), &bytes).map(|(m, _)| (m, None));
         }
         match found? {
-            Some((bytes, now)) => {
-                let (m, _) = made(display.as_ref(), &bytes)?;
-                let now = now.short();
-                Ok((
-                    m,
-                    Some(format!("revision {} has no copy here; showing the current revision {now}", r.pinned.short())),
-                ))
-            }
-            None => Err(format!("no copy of revision {} and {} cannot be found", r.pinned.short(), r.path)),
+            Some((bytes, _)) => made(display.as_ref(), &bytes).map(|(m, _)| (m, Some(SHOWS_NEWEST.into()))),
+            None => Err(not_found(r)),
         }
     }
+}
+
+/// What a component says when the version the assembly was saved with is nowhere.
+const SHOWS_NEWEST: &str =
+    "The version this assembly was saved with is not here, so the newest one shows. Press Update to keep it.";
+
+/// A document that is neither in the assembly's file nor at its path.
+pub(crate) fn not_found(r: &DocRef) -> String {
+    soliddraft_kernel_api::cannot(format!("{} cannot be found", r.path), "put the file back or replace the component")
+}
+
+/// The version an assembly was saved with, asked for where only a newer one exists.
+pub(crate) fn older_version(name: &str) -> String {
+    soliddraft_kernel_api::cannot(
+        format!("{name} has changed since this assembly was saved"),
+        "press Update to use it as it is now",
+    )
 }
 
 impl Lookup {
@@ -354,16 +359,10 @@ impl Lookup {
         match self.current(r)? {
             Some((bytes, now)) => {
                 let (m, _) = crate::reference_mesh::display(&bytes)?;
-                let problem = (now != r.pinned).then(|| {
-                    format!(
-                        "revision {} has no copy here; showing the current revision {}",
-                        r.pinned.short(),
-                        now.short()
-                    )
-                });
+                let problem = (now != r.pinned).then(|| SHOWS_NEWEST.into());
                 Ok((m, problem))
             }
-            None => Err(format!("no copy of revision {} and {} cannot be found", r.pinned.short(), r.path)),
+            None => Err(not_found(r)),
         }
     }
 
@@ -401,8 +400,7 @@ impl Lookup {
             let bytes = configured(display.as_ref(), &bytes, r)?;
             return display.part_mesh_level(&bytes, quality, level).map(|(m, _)| m);
         }
-        found?;
-        Err(format!("revision {} of {} is not available", r.pinned.short(), r.path))
+        Err(if found?.is_some() { older_version(&r.path) } else { not_found(r) })
     }
 }
 
@@ -416,7 +414,7 @@ fn configured<'a>(
     match (&r.configuration, display.kernel_source()) {
         (None, _) => Ok(std::borrow::Cow::Borrowed(bytes)),
         (Some(_), Some(kernel)) => kernel.configured(bytes, r.configuration.as_ref()),
-        (Some(c), None) => Err(format!("showing configuration {} of {} needs the kernel", c.0, r.path)),
+        (Some(c), None) => Err(format!("configuration {} of {} cannot be shown here", c.0, r.path)),
     }
 }
 

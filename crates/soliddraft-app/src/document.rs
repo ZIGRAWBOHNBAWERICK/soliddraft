@@ -1030,9 +1030,6 @@ impl HoleParams {
             wizard: self.wizard.clone(),
             stages: self.stages.clone(),
         };
-        if let Some(reason) = hole.wizard.as_ref().and_then(|w| w.coming_soon_refusal()) {
-            return Err(reason.to_owned());
-        }
         match hole.thread_problem() {
             Some(problem) => Err(problem),
             None => Ok(hole),
@@ -1589,10 +1586,9 @@ impl AnswerBound {
 
     pub fn description(&self) -> String {
         if let Some(display) = &self.display {
-            let revision = ContentHash::of_bytes(display.definition.as_bytes());
             return format!(
-                "Kind: {}\nMeasured bound: {} mm\nRule limit: {} mm\nMeasurement: {}\nKept boundary revision: {}",
-                display.kind, display.measured_mm, display.level_mm, display.method, revision
+                "Kind: {}\nMeasured bound: {} mm\nRule limit: {} mm\nMeasurement: {}",
+                display.kind, display.measured_mm, display.level_mm, display.method
             );
         }
         format!(
@@ -2435,8 +2431,23 @@ struct PendingBuild {
     completed: Option<Result<crate::drag::ProvedBuild, String>>,
 }
 
+/// The next moment on the clock that orders what happens to the open copies of a part.
+pub(crate) fn tick() -> u64 {
+    static CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    CLOCK.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What the last answer of [`Document::digest`] was worked out from.
+type DigestKey = (u64, u64, u64, usize, usize, Option<usize>, bool, String);
+
 pub struct Document {
     instance: DocumentId,
+    /// When this copy was last edited or saved, and when it was opened, on one clock for all
+    /// copies.
+    changed: (u64, u64),
+    /// When its file was last read or written, on the same clock, and the revision that holds.
+    filed: (u64, Option<ContentHash>),
+    digest: std::sync::Mutex<Option<(DigestKey, ContentHash)>>,
     /// What the part is called: as its file, unless its script names it. See [`Self::called`].
     pub name: String,
     /// The name of its file, without the extension, once it has one.
@@ -2561,6 +2572,9 @@ impl Document {
         let active_body = model.live_bodies().first().map_or(0, |(key, _)| *key);
         let mut doc = Self {
             instance: DocumentId::new(),
+            changed: (0, tick()),
+            filed: (tick(), None),
+            digest: Default::default(),
             name: model.name().to_owned(),
             stem: None,
             named_by_script: false,
@@ -2624,6 +2638,9 @@ impl Document {
     pub(crate) fn fork(&self) -> Self {
         Self {
             instance: self.instance,
+            changed: self.changed,
+            filed: self.filed.clone(),
+            digest: Default::default(),
             name: self.name.clone(),
             stem: self.stem.clone(),
             named_by_script: self.named_by_script,
@@ -2775,8 +2792,66 @@ impl Document {
         }
         self.dirty = true;
         self.edits += 1;
+        self.changed.0 = tick();
         // A preview belongs to the part as it was when the drag began.
         self.void_appearance_gesture();
+    }
+
+    /// Notes that the file holds the part as it is now.
+    pub(crate) fn saved(&mut self) {
+        self.as_filed();
+        self.changed.0 = self.filed.0;
+    }
+
+    /// Notes that the part was just read from its file.
+    pub(crate) fn as_filed(&mut self) {
+        self.dirty = false;
+        self.filed = (tick(), Some(self.digest()));
+    }
+
+    /// When the file was last read or written here.
+    pub(crate) fn filed_at(&self) -> u64 {
+        self.filed.0
+    }
+
+    /// Whether the part has something its file does not.
+    pub(crate) fn unsaved(&self) -> bool {
+        self.dirty && self.filed.1.as_ref() != Some(&self.digest())
+    }
+
+    /// What the part's tab and the documents that show it call it: its file's name, or without a
+    /// file its own.
+    pub(crate) fn shown_name(&self) -> String {
+        self.path.as_deref().map_or_else(|| self.name.clone(), crate::file::part_name)
+    }
+
+    /// Orders the open copies of a part: the one changed last is the greatest.
+    pub(crate) fn changed(&self) -> (u64, u64) {
+        self.changed
+    }
+
+    /// The part's revision: its semantic hash, equal while nothing about the part changed. It is
+    /// asked for every frame, and worked out again only after a change.
+    pub fn digest(&self) -> ContentHash {
+        let model = &self.model;
+        let key = (
+            self.edits,
+            self.revision,
+            self.mesh_version,
+            model.undo_depth(),
+            model.redo_depth(),
+            self.rollback,
+            model.is_dirty(),
+            model.name().to_owned(),
+        );
+        let mut last = self.digest.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, digest)) = last.as_ref().filter(|(at, _)| *at == key) {
+            debug_assert_eq!(*digest, model.semantic_hash(), "the part changed without counting an edit");
+            return digest.clone();
+        }
+        let digest = model.semantic_hash();
+        *last = Some((key, digest.clone()));
+        digest
     }
 
     /// Changes whenever the tree is rebuilt: a command, undo, redo or a rollback. Work
@@ -6090,7 +6165,7 @@ impl Document {
             match fork.status(*id) {
                 Some(model::FeatureStatus::Ok) => {}
                 Some(model::FeatureStatus::Failed(message)) => return Err(message.clone()),
-                _ => return Err("This feature cannot be previewed yet".into()),
+                _ => return Err("This feature could not be previewed, so apply it to see it.".into()),
             }
         }
         let last = built.iter().copied().max_by_key(|id| fork.index_of(*id)).ok_or("Nothing to preview")?;
@@ -6187,13 +6262,9 @@ impl Document {
         let (profiles, _) = self.sketch_profiles(app_id(params.sketch))?;
         let k = self.kernel();
         let failure = |error: soliddraft_kernel_api::KernelError| match error {
-            soliddraft_kernel_api::KernelError::InvalidInput(message) => message,
+            soliddraft_kernel_api::KernelError::InvalidInput(message)
+            | soliddraft_kernel_api::KernelError::Unsupported(message) => message,
             soliddraft_kernel_api::KernelError::Profile(error) => error.to_string(),
-            soliddraft_kernel_api::KernelError::Unsupported(message)
-                if message == "Coming soon" || message.ends_with(" is coming soon.") =>
-            {
-                "Coming soon".into()
-            }
             _ => "This sweep could not finish. Try a simpler profile or path".into(),
         };
         let mut made = Vec::new();
@@ -7383,12 +7454,10 @@ fn unmeshable(message: &str) -> bool {
 /// The display mesh of a body that is only previewed: no picks, so nothing in it can be
 /// selected or confused with the document's own body.
 fn display_unavailable(reason: String) -> String {
-    let message =
-        reason.strip_prefix("invalid input: ").or_else(|| reason.strip_prefix("unsupported: ")).unwrap_or(&reason);
-    if message.starts_with("Spline display ") && message.contains("(SD-DISPLAY-") {
-        return message.to_owned();
+    if reason.starts_with("Spline display ") && reason.contains("(SD-DISPLAY-") {
+        return reason;
     }
-    format!("Display unavailable: {message}")
+    format!("Display unavailable: {reason}")
 }
 
 pub(crate) fn preview_mesh(

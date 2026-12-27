@@ -7,7 +7,7 @@ use soliddraft_kernel_api::{
     Aabb, BodyId, BooleanOp, Draft, EdgeId, Extrude, ExtrudeLimit, FaceEdit, FaceId, FacePoint, FaceRole, FaceSupport,
     Gyroid, HistoryRecord, Hole, HoleDepth, HoleHead, HolePlacement, HoleTip, ImportFormat, ImportOptions, ImportRoute,
     ImportStepRequest, ImportStepResult, ImportedBody, KernelError, KernelResult, Lattice, Mirror, OpResult, OpTag,
-    Origin, PatternLayout, Plane, Point2, Profile, ShapeEdit, Vec3, drawing::Curve3, scan::ScanDeviation,
+    Origin, PatternLayout, Plane, Point2, Profile, ShapeEdit, Vec3, cannot, drawing::Curve3, scan::ScanDeviation,
 };
 
 use crate::derived::{self, Sources};
@@ -48,6 +48,19 @@ enum HoleLimit {
     },
 }
 
+/// A stepped hole ends only on a plane square to it.
+fn stepped_on_a_slope() -> String {
+    cannot("A stepped hole cannot end on a curved or tilted face", "give it a depth or end it on a flat face")
+}
+
+/// A hole up to the next face has one plain diameter.
+fn next_needs_plain_hole() -> String {
+    cannot(
+        "A hole with a counterbore, a countersink or a drill point cannot go up to the next face",
+        "give it a depth or use Through all",
+    )
+}
+
 /// Which caps of one sweep of an extrusion keep their names.
 #[derive(Clone, Copy, Debug)]
 enum Caps {
@@ -64,8 +77,8 @@ const PARALLEL: f64 = 1e-9;
 
 /// Why an extrusion from a curved face cannot stop at a face or the next face: a sweep
 /// from a curved start ends only at that face moved along the direction.
-const CURVED_START_LIMIT: &str = "an extrusion from a curved face goes a set length or through all for now; \
-     Up to next and Up to face cannot start on a curved face yet";
+const CURVED_START_LIMIT: &str = "Up to next and Up to face cannot start on a curved face, so choose Blind or \
+     Through all.";
 
 /// Why an extrusion from a tilted start cannot end at a face that crosses the start.
 const LIMIT_CROSSES_START: &str = "the face the extrusion ends at crosses the start, so part of the profile \
@@ -153,13 +166,7 @@ fn along_face(error: KernelError, reach: &Extent, curved_start: bool) -> KernelE
 }
 
 pub(crate) fn feature_error(error: KernelError) -> String {
-    match error {
-        KernelError::InvalidInput(message) => message,
-        KernelError::Unsupported(message) if message == "Coming soon" || message.ends_with(" is coming soon.") => {
-            message
-        }
-        other => other.to_string(),
-    }
+    error.to_string()
 }
 
 impl Document {
@@ -222,7 +229,7 @@ impl Document {
     /// become live before trimming, so a small budget cannot evict them during adoption.
     pub fn rebuild_reusing(&mut self, source: &Document) -> Result<(), String> {
         if self.id != source.id || !Arc::ptr_eq(&self.kernel, &source.kernel) {
-            return Err("the completed build belongs to another document or kernel".into());
+            return Err("the completed build belongs to another part".into());
         }
         if source.is_dirty() {
             return Err("the completed build still has unbuilt definitions".into());
@@ -443,7 +450,7 @@ impl Document {
                                 let message = match error {
                                     KernelError::InvalidInput(message) => message,
                                     KernelError::Unsupported(message) if message == soliddraft_kernel_api::NOTHING_LEFT => "This combine would leave no solid body.".into(),
-                                    KernelError::Unsupported(_) => "Combine for these bodies is coming soon.".into(),
+                                    KernelError::Unsupported(message) => message,
                                     _ => "These bodies cannot be combined with this operation. Check that their boundaries are closed and overlap.".into(),
                                 };
                                 KernelError::InvalidInput(message)
@@ -849,13 +856,9 @@ impl Document {
                 }
                 let message = if matches!(f.kind, FeatureKind::Sweep(_)) {
                     match error {
-                        soliddraft_kernel_api::KernelError::InvalidInput(message) => message,
+                        soliddraft_kernel_api::KernelError::InvalidInput(message)
+                        | soliddraft_kernel_api::KernelError::Unsupported(message) => message,
                         soliddraft_kernel_api::KernelError::Profile(error) => error.to_string(),
-                        soliddraft_kernel_api::KernelError::Unsupported(message)
-                            if message == "Coming soon" || message.ends_with(" is coming soon.") =>
-                        {
-                            message
-                        }
                         _ => "This sweep could not be built from this profile and path".into(),
                     }
                 } else {
@@ -957,10 +960,16 @@ impl Document {
             // Each direction tapers from the start over a length, set or through all.
             let length = |end: &EndCondition| matches!(end, EndCondition::Blind { .. } | EndCondition::ThroughAll);
             if !length(&e.end) || e.options.direction2.as_ref().is_some_and(|end| !length(end)) {
-                return Built::failed(current, "A sharp taper up to the next face or up to a face is coming soon.");
+                return Built::failed(
+                    current,
+                    cannot("A sharp taper needs a set depth", "choose Blind or Through all, or use Draft instead"),
+                );
             }
             if e.options.thin.is_some() {
-                return Built::failed(current, "A sharp taper on a thin feature is coming soon.");
+                return Built::failed(
+                    current,
+                    cannot("A thin feature cannot take a sharp taper", "turn one of them off"),
+                );
             }
         }
         let shape_sketch;
@@ -1117,7 +1126,10 @@ impl Document {
             }
         };
         if e.options.taper.is_some() && (tilted.is_some() || curved.is_some()) {
-            return Built::failed(current, "A sharp taper from a tilted or curved start is coming soon.");
+            return Built::failed(
+                current,
+                cannot("A sharp taper cannot start from a tilted or curved face", "start it from the sketch plane"),
+            );
         }
         let start = sk.plane.with_origin(sk.plane.origin + normal * shift);
         // The box of the body a curved start face lies on: no point of the face lies
@@ -1179,12 +1191,10 @@ impl Document {
                 EndCondition::UpToNext | EndCondition::UpToFace { .. } if curved.is_some() => {
                     failed(CURVED_START_LIMIT.into())
                 }
-                EndCondition::UpToNext if tilted.is_some() => failed(
-                    "Up to next cannot start on a plane or face that is not parallel to the sketch: \
-                     the kernel finds the next face only from a parallel start. Choose Up to face, Blind or \
-                     Through all"
-                        .into(),
-                ),
+                EndCondition::UpToNext if tilted.is_some() => failed(cannot(
+                    "Up to next cannot start on a plane or face that is not parallel to the sketch",
+                    "choose Up to face, Blind or Through all",
+                )),
                 EndCondition::UpToNext => match current {
                     Some(body) => Ok(Extent::Limit(ExtrudeLimit::UpToNext, body)),
                     None => failed("an extrusion up to the next face needs a body".into()),
@@ -1793,9 +1803,6 @@ impl Document {
     fn build_hole(&self, f: &Feature, h: &HoleFeature, current: Option<BodyId>) -> Built {
         use crate::hole_wizard::HoleEndCondition;
         let Some(body) = current else { return Built::failed(current, "there is no body to drill") };
-        if let Some(reason) = h.wizard.as_ref().and_then(|w| w.coming_soon_refusal()) {
-            return Built::failed(current, reason);
-        }
         let points = match self.hole_points(h) {
             Ok(pts) => pts,
             Err(why) => return Built::failed(current, why),
@@ -1832,7 +1839,7 @@ impl Document {
         }
 
         // A hole with stages ends on a plane square to it. Ending on a curved or tilted face
-        // is coming soon for it.
+        // is refused for it.
         let staged = !h.stack().is_plain();
         let resolved_end = if let Some(wizard) = &h.wizard {
             match &wizard.end_condition {
@@ -1891,7 +1898,7 @@ impl Document {
                     // A curved or tilted face: the kernel finds where each sweep meets it.
                     if tinfo.normal.is_none_or(|n| n.dot(plane.normal).abs() < 1.0 - 1e-6) {
                         if staged {
-                            return Built::failed(current, "Coming soon");
+                            return Built::failed(current, stepped_on_a_slope());
                         }
                         return self.build_holes_to_limit(
                             f,
@@ -1929,11 +1936,17 @@ impl Document {
                         return Built::failed(current, "the target surface is no longer in the body");
                     };
                     let Some(tnormal) = tinfo.normal else {
-                        return Built::failed(current, "Offset from surface on a curved face is coming soon.");
+                        return Built::failed(
+                            current,
+                            cannot(
+                                "A hole cannot end at an offset from a curved face",
+                                "end it on the face itself or give it a depth",
+                            ),
+                        );
                     };
                     if tnormal.dot(plane.normal).abs() < 1.0 - 1e-6 {
                         if staged {
-                            return Built::failed(current, "Coming soon");
+                            return Built::failed(current, stepped_on_a_slope());
                         }
                         // A tilted plane: the hole ends on the face's plane moved the offset
                         // along its normal, short of the face or, reversed, past it.
@@ -1965,7 +1978,13 @@ impl Document {
             && (h.wizard.as_ref().is_some_and(|w| w.hole_type.is_slot())
                 || matches!(resolved_end, ResolvedEnd::UpToNext))
         {
-            return Built::failed(current, "Coming soon");
+            return Built::failed(
+                current,
+                cannot(
+                    "A slot, or a hole up to the next face, cannot have steps",
+                    "remove the steps or give the hole a depth",
+                ),
+            );
         }
 
         // Slot and CounterboreSlot build via exact stadium profile extrusion + boolean subtraction.
@@ -1987,17 +2006,24 @@ impl Document {
                 }
                 ResolvedEnd::UpToNext => {
                     if effective_head.is_some() {
-                        return Built::failed(
-                            current,
-                            "Up to next on counterbored, countersunk or drill-point holes is coming soon.",
-                        );
+                        return Built::failed(current, next_needs_plain_hole());
                     }
                     (0.0, true)
                 }
             };
             let cbore = match effective_head {
                 Some(HoleHead::Counterbore { diameter, depth }) => Some((diameter, depth)),
-                _ => None,
+                // Left out, the slot would look finished without it.
+                Some(HoleHead::Countersink { .. }) => {
+                    return Built::failed(
+                        current,
+                        cannot(
+                            "A slot cannot take a countersink",
+                            "use a counterbore slot or turn the countersink off",
+                        ),
+                    );
+                }
+                None => None,
             };
             return self.build_slot_cuts(
                 f,
@@ -2019,10 +2045,7 @@ impl Document {
         // Circular UpToNext: supported for plain flat holes via Catallax's exact ExtrudeNext.
         if matches!(resolved_end, ResolvedEnd::UpToNext) {
             if effective_head.is_some() || !matches!(h.tip, HoleTip::Flat) {
-                return Built::failed(
-                    current,
-                    "Up to next on counterbored, countersunk or drill-point holes is coming soon.",
-                );
+                return Built::failed(current, next_needs_plain_hole());
             }
             if let Some(thread) = &h.thread
                 && let Some(problem) = thread.problem(h.diameter, &HoleDepth::Through, None)
@@ -2405,7 +2428,10 @@ impl Document {
                     return Err("The far end of this hole could not be found.".to_owned());
                 };
                 if normal.dot(drilled.direction) < 1.0 - 1e-9 {
-                    return Err("Coming soon".to_owned());
+                    return Err(cannot(
+                        "The far end of this hole comes out of a tilted face and cannot be stepped",
+                        "step the near end only",
+                    ));
                 }
                 let frame = plane_on_face(normal, face.centroid);
                 let out = mouth + drilled.direction * depth - frame.origin;
@@ -2602,7 +2628,10 @@ impl Document {
         if matches!(head, Some(HoleHead::Countersink { .. })) || !matches!(h.tip, HoleTip::Flat) {
             return Built::failed(
                 current,
-                "Up to or offset from a curved or tilted surface with a countersink or drill point is coming soon.",
+                cannot(
+                    "A hole with a countersink or a drill point cannot end on a curved or tilted face",
+                    "give it a flat bottom or a depth",
+                ),
             );
         }
         if let Some(thread) = &h.thread
@@ -3223,8 +3252,6 @@ impl Document {
                     }),
                 }
             }
-            Err(KernelError::Unsupported(_)) => Built::failed(current, "Coming soon"),
-            Err(KernelError::InvalidInput(message)) => Built::failed(current, message),
             Err(err) => Built::failed(current, feature_error(err)),
         }
     }

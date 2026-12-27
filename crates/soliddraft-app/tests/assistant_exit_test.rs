@@ -153,7 +153,7 @@ fn the_three_board_exchanges_with_the_mock_provider() {
         MockTurn::text("A 40 × 12 slot through the flange, centred 35 mm up."),
     ]));
     let mut st = AppState::new(doc);
-    st.chat = ChatState::connected(provider.clone(), "mock provider");
+    st.chat = ChatState::connected(provider.clone());
     let mut transcript = String::new();
 
     let p = exchange(&mut st, FILLET, &mut transcript).expect("a fillet proposal");
@@ -183,15 +183,17 @@ fn the_three_board_exchanges_with_the_real_model() {
     let choice = match soliddraft_assistant::choice::choose(&Default::default()) {
         Ok(c) => c,
         Err(why) => {
-            eprintln!("skipped the real-model exit test: {why}");
+            // No test sees a key unless it is told to: `soliddraft_assistant::live`.
+            let ask = soliddraft_assistant::live::TESTS_VAR;
+            eprintln!("skipped the real-model exit test, which {ask}=1 runs with your key: {why}");
             return;
         }
     };
     let how = choice.source.describe();
-    let provider = choice.connect().expect("provider");
+    let provider = choice.connect();
     eprintln!("real-model exit test on {} {} with the {how}", provider.name(), provider.model());
     let mut st = AppState::new(board_bracket());
-    st.chat = ChatState::connected(provider, &how);
+    st.chat = ChatState::connected(provider);
     let mut transcript = String::new();
     let check = |st: &mut AppState, prompt: &str, change: f64, tolerance: f64, transcript: &mut String| {
         let id =

@@ -73,6 +73,8 @@ pub struct ParkedPart {
     pub viewport: ViewportState,
     /// The units this part's readouts use.
     pub unit: crate::state::DisplayUnit,
+    /// The part as the documents that show it see it: it does not change while it is parked.
+    open: crate::state::OpenPart,
 }
 
 /// Manages open part tabs alongside the active part in `AppState::doc`.
@@ -181,6 +183,21 @@ impl OpenParts {
         state.note(format!("Opened new tab {name}"), NoteKind::Info);
     }
 
+    /// Takes the active part out of `state` for its tab, `doc` and `viewport` in its place. Its
+    /// unsaved edits are in no file, so the revision store has them for the documents that show it.
+    fn take_active(state: &mut AppState, doc: Document, viewport: ViewportState) -> ParkedPart {
+        state.remember_unsaved();
+        let open = state.open_part();
+        let doc = std::mem::replace(&mut state.doc, doc);
+        let viewport = std::mem::replace(&mut state.viewport, viewport);
+        ParkedPart { doc, viewport, unit: std::mem::take(&mut state.display_unit), open }
+    }
+
+    /// Tells the documents that show these parts which are open beside the active one.
+    fn tell(&self, state: &mut AppState) {
+        state.parked = self.before.iter().chain(&self.after).map(|p| p.open.clone()).collect();
+    }
+
     /// Parks the active part and its view, and makes `new_doc` the active part in a new
     /// tab at the end of the strip. An open editor or sketch ends first, and puts back the
     /// rollback it set for its view, so the parked part keeps the rollback the user left.
@@ -195,11 +212,20 @@ impl OpenParts {
         new_viewport.display = state.viewport.display;
         new_viewport.camera.fit_framed(None);
 
-        let old_doc = std::mem::replace(&mut state.doc, new_doc);
-        let old_vp = std::mem::replace(&mut state.viewport, new_viewport);
-        let unit = std::mem::take(&mut state.display_unit);
-        self.before.push(ParkedPart { doc: old_doc, viewport: old_vp, unit });
+        self.before.push(Self::take_active(state, new_doc, new_viewport));
         self.before.append(&mut self.after);
+        self.tell(state);
+    }
+
+    /// Makes the parked part `id` the active one, whatever the window shows: one open copy by its
+    /// instance, or the copy of that document changed last.
+    pub fn bring_forward(&mut self, id: DocumentId, state: &mut AppState) {
+        let named = |p: &&ParkedPart| p.open.instance == id || p.open.document.id == id;
+        let parked = self.before.iter().chain(&self.after).filter(named);
+        let Some(instance) = parked.max_by_key(|p| p.doc.changed()).map(|p| p.open.instance) else { return };
+        if let Some(index) = self.index_of(instance, &state.doc) {
+            self.swap_in(index, state);
+        }
     }
 
     /// Switches to the part tab at `index`.
@@ -209,6 +235,10 @@ impl OpenParts {
         state.drawing.active = false;
         state.assembly.active = false;
 
+        self.swap_in(index, state);
+    }
+
+    fn swap_in(&mut self, index: usize, state: &mut AppState) {
         let active = self.before.len();
         if index == active || index >= self.total() {
             return;
@@ -221,9 +251,8 @@ impl OpenParts {
         // Flatten all parts into one ordered list, swap the chosen one into `state`.
         let mut all: Vec<ParkedPart> = Vec::with_capacity(self.total());
         all.append(&mut self.before);
-        let current_doc = std::mem::replace(&mut state.doc, Document::new("_swap", crate::startup::kernel()));
-        let current_vp = std::mem::take(&mut state.viewport);
-        all.push(ParkedPart { doc: current_doc, viewport: current_vp, unit: state.display_unit });
+        let swap = Document::new("_swap", crate::startup::kernel());
+        all.push(Self::take_active(state, swap, ViewportState::default()));
         all.append(&mut self.after);
 
         let chosen = all.remove(index);
@@ -234,11 +263,18 @@ impl OpenParts {
         let rest = all.split_off(index);
         self.before = all;
         self.after = rest;
+        self.tell(state);
     }
 
     /// Closes the part tab at `index`. Returns true if no other open document remains
     /// (caller should open the Start page).
     pub fn close(&mut self, index: usize, state: &mut AppState, dock: &mut DockState<Tab>) -> bool {
+        let last = self.close_tab(index, state, dock);
+        self.tell(state);
+        last
+    }
+
+    fn close_tab(&mut self, index: usize, state: &mut AppState, dock: &mut DockState<Tab>) -> bool {
         let active = self.before.len();
         if index < active {
             self.before.remove(index);

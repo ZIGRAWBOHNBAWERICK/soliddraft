@@ -245,7 +245,7 @@ fn nonparallel_width_centres_real_sloping_faces_and_names_the_other_modes() {
         WidthInput::Percent { percent: 25.0, flipped: false },
     ] {
         let error = r.doc.mate_width("W", [&g0, &g1], [&t0, &t1], Alignment::Aligned, &mode, false).unwrap_err();
-        assert!(error.message.contains("Width between nonparallel faces supports Centered for now"), "{error}");
+        assert!(error.message.contains("so the tab can only be centred"), "{error}");
     }
     r.doc.mate_width("W", [&g0, &g1], [&t0, &t1], Alignment::Aligned, &WidthInput::Centered, false).unwrap();
     bounded(&mut r.doc, "W");

@@ -1170,6 +1170,7 @@ jobs:
           server=$!
           trap 'kill "$server"' EXIT
           node ci/browser-preferences.mjs /usr/bin/google-chrome http://127.0.0.1:8767/ "$RUNNER_TEMP/browser-preferences"
+          node ci/browser-ai.mjs /usr/bin/google-chrome http://127.0.0.1:8767/ "$RUNNER_TEMP/browser-preferences/ai"
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -1369,7 +1370,7 @@ jobs:
           cache-bin: false
           shared-key: native-dev
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo check -p soliddraft-kernel-api -p soliddraft-recipe -p soliddraft-drawing -p soliddraft-sketch -p soliddraft-assistant -p soliddraft-materials -p soliddraft-assembly --all-features
+      - run: cargo check -p soliddraft-kernel-api -p soliddraft-recipe -p soliddraft-drawing -p soliddraft-sketch -p soliddraft-assistant -p soliddraft-materials -p soliddraft-assembly -p soliddraft-form --all-features
       - name: Clean Blade build output
         if: always() && startsWith(runner.name, 'blade-sd-')
         run: |

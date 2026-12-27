@@ -438,9 +438,9 @@ pub fn hole_callout(ctx: &PartContext<'_>, circle: &CircleInfo, projected: &Proj
     ctx.hole_callout(circle, projected, symbols).unwrap_or_default()
 }
 
-/// The part's revision: its semantic hash, equal while nothing about the part changed.
+/// The part's revision, as documents that show it pin it.
 pub fn digest(doc: &Document) -> ContentHash {
-    doc.model().semantic_hash()
+    doc.digest()
 }
 
 /// The dimensions the part's features define, for Model items: each extrusion's depth

@@ -145,7 +145,7 @@ fn check_interference_and_clearance_from_the_panel() {
     let st = &h.state().state.assembly.interference;
     assert!(st.error.is_none(), "{:?}", st.error);
     let (report, _) = st.report.clone().expect("a report");
-    assert!(has(&h, "Exact geometry and mesh bounds at each part's pinned revision."));
+    assert!(has(&h, "Compares the parts as this assembly shows them."));
     assert_eq!(
         (report.pairs, report.interferes, report.touching, report.touching_or_undecided, report.clear),
         (3, 1, 1, 0, 1)
@@ -221,7 +221,12 @@ fn check_interference_and_clearance_from_the_panel() {
         tool(st, "assembly_delete_mate", json!({ "mate": "Sink" }));
     }
     settle(&mut h);
-    assert!(has(&h, "The assembly changed since this check"), "{:?}", texts(&h));
+    assert!(has(&h, "The assembly has changed. These results are of it as it was."), "{:?}", texts(&h));
+    // The banner's button checks again; the ribbon has one of the same name.
+    h.state_mut().state.assembly.interference.clearance = "12 mm".into();
+    h.get_all_by_role_and_label(egui::accesskit::Role::Button, "Update").last().unwrap().click();
+    settle(&mut h);
+    assert!(!has(&h, "The assembly has changed"), "{:?}", texts(&h));
 }
 
 #[test]
@@ -287,5 +292,5 @@ fn check_hole_alignment_from_the_panel() {
         tool(st, "insert_component", json!({ "paths": [a], "placement": { "translation": [0, 0, 20] } }));
     }
     settle(&mut h);
-    assert!(has(&h, "The assembly changed since this check"));
+    assert!(has(&h, "The assembly has changed. These results are of it as it was."));
 }

@@ -595,7 +595,7 @@ fn move_to(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> Result<(), 
             let mut moves = Vec::new();
             for p in &paths {
                 let row = doc.table().find(p).ok_or(format!("no occurrence at {p}"))?;
-                let r = rot.unwrap_or(doc.table().local(row).rotation);
+                let r = rot.unwrap_or(doc.placed_local(row).rotation);
                 moves.push((p.clone(), Placement::new(r, to)));
             }
             doc.move_to(&moves).map_err(|e| e.to_string())

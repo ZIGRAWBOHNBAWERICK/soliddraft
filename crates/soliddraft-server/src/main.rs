@@ -2,7 +2,6 @@
 
 use std::path::PathBuf;
 
-use soliddraft_assistant::AssistantSettings;
 use soliddraft_server::{Config, Server};
 
 const USAGE: &str = "soliddraft-server [--listen ADDR] [--web DIR]
@@ -10,13 +9,14 @@ const USAGE: &str = "soliddraft-server [--listen ADDR] [--web DIR]
   --listen ADDR           address to listen on (default 127.0.0.1:8766)
   --web DIR               the web build to serve (default ./web)
 
-The assistant uses the provider, key and model the environment gives, as the desktop app
-does: OPENROUTER_API_KEY or ANTHROPIC_API_KEY, and SOLIDDRAFT_PROVIDER and SOLIDDRAFT_MODEL
-to choose. Set SOLIDDRAFT_NO_KEYCHAIN=1 on a server. Without a key the assistant is off and
-everything else works. SOLIDDRAFT_COMMIT names the commit the build was made from, which
+The site lends its visitors an AI when ANTHROPIC_API_KEY or OPENROUTER_API_KEY is set. To lend
+another service, name it too: SOLIDDRAFT_PROVIDER=openai with OPENAI_API_KEY, and so on.
+SOLIDDRAFT_MODEL picks the model. Set SOLIDDRAFT_NO_KEYCHAIN=1 on a server. Without a key
+visitors connect their own AI and everything else works. SOLIDDRAFT_COMMIT names the commit the build was made from, which
 GET /version reports.";
 
 fn main() {
+    soliddraft_assistant::live::allow();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let mut listen = "127.0.0.1:8766".to_owned();
     let mut web_dir = PathBuf::from("web");
@@ -45,16 +45,12 @@ fn main() {
         eprintln!("no index.html in {}; build the web app first (see docs/web.md)", web_dir.display());
         std::process::exit(1);
     }
-    // The environment picks the provider, key and model, as for the desktop app without a
-    // settings file: SOLIDDRAFT_PROVIDER, SOLIDDRAFT_MODEL, and whichever key is set.
-    let provider = soliddraft_assistant::choice::choose(&AssistantSettings::default())
-        .map_err(|why| why.to_string())
-        .and_then(|choice| {
-            let how = choice.source.describe();
-            let provider = choice.connect().map_err(|e| format!("The assistant could not start: {e}"))?;
-            log::info!("assistant on: {} {} ({how})", provider.name(), provider.model());
-            Ok(provider)
-        });
+    let provider = soliddraft_assistant::choice::lend().map_err(|why| why.to_string()).map(|choice| {
+        let how = choice.source.describe();
+        let provider = choice.connect();
+        log::info!("assistant on: {} {} ({how})", provider.name(), provider.model());
+        provider
+    });
     // The browser gets a reason that fits it; the desktop's hints (the keychain) do not.
     let provider = provider.map_err(|reason| {
         log::warn!("{reason}");

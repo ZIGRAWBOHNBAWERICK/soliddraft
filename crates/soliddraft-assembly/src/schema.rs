@@ -84,8 +84,11 @@ pub const SIMULATION_FORMAT: &str = "soliddraft-assembly/10";
 /// Assembly truth with a timeline, which earlier versions do not know. It holds anything the
 /// versions before it hold. A Mate Controller alone needs no more than it did before.
 pub const TIMELINE_FORMAT: &str = "soliddraft-assembly/11";
+/// Assembly truth with a display state that draws hidden edges, which earlier versions do not
+/// know. It holds anything the versions before it hold.
+pub const HIDDEN_EDGES_FORMAT: &str = "soliddraft-assembly/12";
 /// The newest assembly major version this reader accepts.
-pub const NEWEST_FORMAT: u32 = 11;
+pub const NEWEST_FORMAT: u32 = 12;
 /// The number below it kept for what this version does not have: references between its
 /// parts in the assembly's own truth. It does not read it.
 pub const RESERVED_FORMAT: u32 = 9;
@@ -767,7 +770,9 @@ impl Assembly {
     }
 
     pub(crate) fn written_format(&self) -> &'static str {
-        if !self.timeline.is_empty() && self.timeline.controller_only().is_none() {
+        if self.viewport_states.draws_hidden_edges() {
+            HIDDEN_EDGES_FORMAT
+        } else if !self.timeline.is_empty() && self.timeline.controller_only().is_none() {
             TIMELINE_FORMAT
         } else if !self.simulation.is_empty() {
             SIMULATION_FORMAT

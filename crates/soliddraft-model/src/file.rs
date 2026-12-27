@@ -158,12 +158,16 @@ const PART_RELATIONS_VERSION: u32 = 20;
 /// reader knows none of those names.
 pub const PLASTIC_FORMAT: &str = "soliddraft-part/21";
 const PLASTIC_VERSION: u32 = 21;
+/// Parts with a display state that draws hidden edges require this version, which also reads
+/// everything before it. An older reader does not know that way of drawing.
+pub const HIDDEN_EDGES_FORMAT: &str = "soliddraft-part/22";
+const HIDDEN_EDGES_VERSION: u32 = 22;
 /// Development builds wrote extrusion options, the first part options or Hole Wizard
 /// features under this tag. All still open: each is read by what it holds.
 const EARLY_OPTIONS_FORMAT: &str = "soliddraft-part/4";
 const EARLY_OPTIONS_VERSION: u32 = 4;
 /// The newest part major version this reader accepts.
-pub const NEWEST_FORMAT: u32 = PLASTIC_VERSION;
+pub const NEWEST_FORMAT: u32 = HIDDEN_EDGES_VERSION;
 /// The format tag of part files from before the document envelope.
 pub const LEGACY_FORMAT: &str = "soliddraft-part/1";
 /// The file name extension parts are saved under.
@@ -190,7 +194,7 @@ pub enum FileError {
     Json(#[from] serde_json::Error),
     /// The format tag is not one this version reads.
     #[error(
-        "the file {}, this version reads {PLASTIC_FORMAT}, {PART_RELATIONS_FORMAT}, {THREAD_MARK_FORMAT}, {IMPORT_POSE_FORMAT}, {READINGS_FORMAT}, {IN_CONTEXT_FORMAT}, {SCRIPT_FORMAT}, {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
+        "the file {}, this version reads {HIDDEN_EDGES_FORMAT}, {PLASTIC_FORMAT}, {PART_RELATIONS_FORMAT}, {THREAD_MARK_FORMAT}, {IMPORT_POSE_FORMAT}, {READINGS_FORMAT}, {IN_CONTEXT_FORMAT}, {SCRIPT_FORMAT}, {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
         found_tag(.found)
     )]
     Format {
@@ -360,7 +364,9 @@ impl Document {
         let holds = |needs: fn(&[Feature]) -> bool| {
             needs(&self.features) || unsaid_edits.iter().any(|edit| needs(&edit.before.features))
         };
-        let format = if holds(crate::sketch_links::needs_format) {
+        let format = if self.materials.display_states.draws_hidden_edges() {
+            HIDDEN_EDGES_FORMAT
+        } else if holds(crate::sketch_links::needs_format) {
             PART_RELATIONS_FORMAT
         } else if holds(uses_thread_marks) {
             THREAD_MARK_FORMAT
@@ -418,7 +424,7 @@ impl Document {
             script: self.filed_script(),
             unsaid_edits,
         };
-        if recipe.names_plastic() {
+        if recipe.format != HIDDEN_EDGES_FORMAT && recipe.names_plastic() {
             recipe.format = PLASTIC_FORMAT.into();
         }
         recipe
@@ -829,6 +835,9 @@ impl Document {
             return Err(FileError::Invalid(format!(
                 "parting planes, what stands on them and driven tapers require {PLASTIC_FORMAT} or later"
             )));
+        }
+        if version < HIDDEN_EDGES_VERSION && materials.display_states.draws_hidden_edges() {
+            return Err(FileError::Invalid(format!("display states with hidden edges require {HIDDEN_EDGES_FORMAT}")));
         }
         if version < SCRIPT_VERSION && recipe.script.is_some() {
             return Err(FileError::Invalid(format!("a part's script requires {SCRIPT_FORMAT} or later")));
@@ -1351,7 +1360,7 @@ impl Document {
     /// Restores a journal's starting part without reading any user file.
     pub fn from_journal_state(state: &serde_json::Value, kernel: Arc<dyn Kernel>) -> Result<Self, String> {
         if state["backend"] != serde_json::to_value(kernel.backend()).map_err(|e| e.to_string())? {
-            return Err("journal kernel backend or version differs from this build".into());
+            return Err("the kept history was written by another version".into());
         }
         let mut doc = Self::from_part_json_unbuilt(&state["part"].to_string(), kernel).map_err(|e| e.to_string())?;
         doc.id = serde_json::from_value(state["id"].clone()).map_err(|e| e.to_string())?;

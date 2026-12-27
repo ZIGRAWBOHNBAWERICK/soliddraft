@@ -24,7 +24,7 @@ use soliddraft_recipe::{Command as Step, Recipe, Shape};
 
 pub(crate) const USAGE: &str = "\
 usage: soliddraft draw <part.dwprt | recipe.json> [--template <id>] [--views <view>,...] [--dims model|none]
-                      [--hidden removed|visible] [--title <text>] [--number <text>]
+                      [--hidden removed|visible|wireframe] [--title <text>] [--number <text>]
                       [--designer <name>] [--date <yyyy-mm-dd>] [--out <file>]... [--json]
                       [derived views, view edits and annotations, below]
        soliddraft draw --update <drawing.dwdrw> [--accept] [--delete <id>]...
@@ -85,7 +85,8 @@ letter, or a view id. View edits:
                                              cut open the side left of the symmetry line
                                              through two model points, to the plane
                                              through it; flip cuts the right side
-  --display <view>:hidden=removed|visible   hidden lines
+  --display <view>:hidden=removed|visible|wireframe
+                                             hidden lines
   --display <view>:tangent=removed|phantom|visible
                                              tangent edges
 
@@ -511,7 +512,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 o.hidden = match value("--hidden")?.as_str() {
                     "removed" => HiddenLines::Removed,
                     "visible" => HiddenLines::Visible,
-                    other => return Err(format!("--hidden is removed or visible, not {other}")),
+                    "wireframe" => HiddenLines::Wireframe,
+                    other => return Err(format!("--hidden is removed, visible or wireframe, not {other}")),
                 }
             }
             "--title" => o.title = Some(value("--title")?),
@@ -1270,12 +1272,13 @@ fn apply_steps(drawing: &mut Drawing, part: &Part, steps: &[Step2]) -> Result<()
                 match (key.as_str(), value.as_str()) {
                     ("hidden", "removed") => display.hidden = HiddenLines::Removed,
                     ("hidden", "visible") => display.hidden = HiddenLines::Visible,
+                    ("hidden", "wireframe") => display.hidden = HiddenLines::Wireframe,
                     ("tangent", "removed") => display.tangent = TangentEdges::Removed,
                     ("tangent", "phantom") => display.tangent = TangentEdges::Phantom,
                     ("tangent", "visible") => display.tangent = TangentEdges::Visible,
                     _ => {
                         return Err(format!(
-                            "--display takes hidden=removed|visible or tangent=removed|phantom|visible, not {key}={value}"
+                            "--display takes hidden=removed|visible|wireframe or tangent=removed|phantom|visible, not {key}={value}"
                         ));
                     }
                 }

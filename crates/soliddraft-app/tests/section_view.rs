@@ -533,7 +533,7 @@ fn check_drag(
             outline
         });
         if let Some(code) = refusal {
-            let notice = "The kernel could not cut this plane. Showing a display-only cap.";
+            let notice = "The exact cut could not be made at this plane, so the section shown is approximate.";
             ribbon::until(app, notice, |app| {
                 app.query_by_label(notice).is_some() || app.state().state.section.mesh(&app.state().state.doc).is_some()
             });

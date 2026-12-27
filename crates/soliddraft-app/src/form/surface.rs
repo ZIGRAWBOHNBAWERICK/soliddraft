@@ -20,7 +20,10 @@ pub(super) struct Shown {
     pub(super) faces: Arc<Vec<u32>>,
     /// The body's lowest and highest point on each axis.
     pub(super) body: [[f64; 2]; 3],
-    /// Made for one moment of a pull: fewer pieces, and the size of those alone.
+    /// The cage faces whose smooth faces pass through each other, or the one that folds.
+    pub(super) crossing: Vec<u32>,
+    /// Made for one moment of a pull: fewer pieces, the size of those alone and no search for
+    /// faces that cross.
     pub(super) passing: bool,
 }
 
@@ -141,12 +144,15 @@ pub(super) fn smooth(cage: &Cage, kernel: &dyn Kernel, passing: bool) -> Result<
         }
     }
     let body = if passing { reach(&mesh.0.positions) } else { form_bounds(&patches) };
+    // A search that gives up says nothing here; the build has the last word.
+    let crossing = if passing { Vec::new() } else { kernel.form_crossing(cage).unwrap_or_default() };
     Ok(Shown {
         cage: cage.clone(),
         smooth: Arc::new(mesh.0),
         flat: Arc::new(flat(cage)),
         faces: Arc::new(faces),
         body,
+        crossing,
         passing,
     })
 }

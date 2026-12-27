@@ -20,7 +20,6 @@ mod face_levels;
 mod feature_pattern;
 mod field_preview;
 mod form;
-mod form_draw;
 mod frames;
 pub mod gpu_preview;
 mod identity;
@@ -66,7 +65,7 @@ pub use request::{
 };
 
 /// The pinned Catallax application entry revision.
-pub const CATALLAX_REVISION: &str = "fc7042638ba4c9db37374ec791d360d4b5f77f3e";
+pub const CATALLAX_REVISION: &str = "d9daf22b798cbaccd692ee6ca2f1af5a80307c65";
 
 /// An in-process Catallax backend. There is no global kernel state or kernel thread.
 #[derive(Default)]
@@ -2125,6 +2124,10 @@ impl Kernel for CatallaxKernel {
 
     fn form_surface(&self, cage: &Cage) -> KernelResult<Vec<FormPatch>> {
         form::surface(&self.form_layout, cage)
+    }
+
+    fn form_crossing(&self, cage: &Cage) -> KernelResult<Vec<u32>> {
+        form::crossing(cage)
     }
 
     fn form_solid(&self, tag: &OpTag, cage: &Cage) -> KernelResult<OpResult> {

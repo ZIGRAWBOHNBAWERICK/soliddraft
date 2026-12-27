@@ -1899,6 +1899,14 @@ pub trait Kernel: Send + Sync {
         Err(KernelError::Unsupported("Coming soon".into()))
     }
 
+    /// The cage faces whose smooth faces pass through each other, or the one that folds over
+    /// itself, by lasting number. None when the shape is whole. [`Kernel::form_solid`]
+    /// refuses a cage that has any.
+    fn form_crossing(&self, cage: &Cage) -> KernelResult<Vec<u32>> {
+        let _ = cage;
+        Ok(Vec::new())
+    }
+
     /// The solid a cage makes, checked. Its faces take [`FaceRole::Form`] with the cage face
     /// each comes from. A cage whose surface passes through itself is refused.
     fn form_solid(&self, tag: &OpTag, cage: &Cage) -> KernelResult<OpResult> {

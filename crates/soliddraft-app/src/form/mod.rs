@@ -247,6 +247,11 @@ impl FormEditor {
         self.shown.as_ref().map(|shown| shown.body)
     }
 
+    /// The faces that pass through each other in the shape as it rests, or the one that folds.
+    pub fn crossing(&self) -> &[u32] {
+        self.shown.as_ref().filter(|shown| shown.cage == self.cage).map_or(&[], |shown| shown.crossing.as_slice())
+    }
+
     /// Makes the picture follow the cage.
     pub(crate) fn refresh(&mut self, kernel: &dyn Kernel) {
         let passing = matches!(self.drag, Some(Drag::Pull { .. }));

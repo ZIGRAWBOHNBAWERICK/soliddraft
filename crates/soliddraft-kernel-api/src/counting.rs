@@ -497,6 +497,10 @@ impl Kernel for Counting {
         self.inner.form_surface(cage)
     }
 
+    fn form_crossing(&self, cage: &crate::Cage) -> KernelResult<Vec<u32>> {
+        self.inner.form_crossing(cage)
+    }
+
     fn form_solid(&self, tag: &OpTag, cage: &crate::Cage) -> KernelResult<OpResult> {
         self.op(tag);
         self.inner.form_solid(tag, cage)

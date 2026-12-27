@@ -280,7 +280,8 @@ in. Alt or Ctrl held while pulling a face adds faces behind it; Pull out in the 
 the same for one pull. Add loop shows the new loop dashed under the pointer before the
 click. The mirrors repeat every change on the other side, whose picks show paler.
 
-Box, Both and Smooth sit over the view. The smooth body is the kernel's own surface at
+When a pull comes to rest, faces that pass through each other turn red and the line under
+the view says so. Box, Both and Smooth sit over the view. The smooth body is the kernel's own surface at
 every moment of a pull, so nothing changes on Finish. Escape puts an unfinished pull back,
 then puts the tool down, then lets go of the picks. It never closes the shape: Finish or
 Enter keeps it and Cancel leaves the part as it was. Undo steps through the shape's own

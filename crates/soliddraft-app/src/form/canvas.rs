@@ -214,10 +214,13 @@ fn paint_cage(form: &FormEditor, seen: &Seen, painter: &egui::Painter, hover: Op
     };
     let cage = &form.cage;
     for (f, face) in cage.faces().iter().enumerate() {
-        if let Some(level) = level(&Item::Face(cage.face_ids()[f]))
+        let id = cage.face_ids()[f];
+        let crosses = form.crossing().contains(&id);
+        if let Some(level) = level(&Item::Face(id)).or(crosses.then_some(1.0))
             && let Some(corners) = face.iter().map(|p| seen.points[*p as usize]).collect::<Option<Vec<Pos2>>>()
         {
-            let level = if seen.front_faces[f] { level } else { level * 0.3 };
+            let highlight = if crosses { theme::error() } else { highlight };
+            let level = if seen.front_faces[f] || crosses { level } else { level * 0.3 };
             let mut mesh = egui::Mesh::default();
             for corner in &corners {
                 mesh.colored_vertex(*corner, highlight.gamma_multiply(0.38 * level));
@@ -379,8 +382,14 @@ fn views(ui: &mut Ui, form: &mut FormEditor, rect: Rect) {
 fn hint(form: &FormEditor, painter: &egui::Painter, rect: Rect, splitting: bool) {
     let grows = form.step.as_ref().is_some_and(|step| step.grows) || form.tool == FormTool::PullOut;
     let faces = !form.picked_faces().is_empty();
-    let text = match (&form.refusal, form.tool, form.drag) {
-        (Some(why), ..) => why.as_str(),
+    let crosses = match form.crossing() {
+        [] => None,
+        [_] => Some("The red face folds over itself. Pull it apart before you finish"),
+        _ => Some("The red faces pass through each other. Pull them apart before you finish"),
+    };
+    let wrong = form.refusal.as_deref().or(crosses);
+    let text = match (wrong, form.tool, form.drag) {
+        (Some(why), ..) => why,
         (_, FormTool::AddLoop, _) if splitting => "Click to add the loop here",
         (_, FormTool::AddLoop, _) => "Point at an edge to add a loop across it. Escape stops",
         (_, _, Some(Drag::Pull { .. })) if grows => "Let go to keep the new faces, Escape to take them back",
@@ -391,7 +400,7 @@ fn hint(form: &FormEditor, painter: &egui::Painter, rect: Rect, splitting: bool)
         _ if form.picks.is_empty() => "Drag a point, an edge or a face to pull it. Drag over empty space to pick many",
         _ => "Drag it straight out, or use the handle. Shift-click for more, double-click an edge for its loop",
     };
-    let (fill, line, ink) = if form.refusal.is_some() {
+    let (fill, line, ink) = if wrong.is_some() {
         (theme::error_soft(), theme::error(), theme::error())
     } else {
         (theme::hud_bg(), theme::line(), theme::muted())

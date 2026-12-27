@@ -112,6 +112,16 @@ fn a_box_is_pulled_grown_mirrored_and_finished() {
         ribbon::type_field(app, "Pull by", "15");
         settle(app);
         close(f64::from(from.y - middle(form(app), face).y), 15.0, "the typed pull");
+        assert!(form(app).crossing().is_empty(), "a whole shape has no red faces");
+
+        // Pushed right through the shape, the faces that meet there turn red.
+        ribbon::type_field(app, "Pull by", "-90");
+        settle(app);
+        assert!(!form(app).crossing().is_empty(), "the shape says where it passes through itself");
+        case.frame(app, "2-crossing");
+        ribbon::type_field(app, "Pull by", "15");
+        settle(app);
+        assert!(form(app).crossing().is_empty());
         ux_tools::undo(app);
         assert_eq!(form(app).cage(), &start, "the pull and its number are one step");
         ux_tools::redo(app);

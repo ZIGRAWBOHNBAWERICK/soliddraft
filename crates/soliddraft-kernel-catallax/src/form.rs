@@ -9,10 +9,11 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::{Mutex, PoisonError};
 
+use catallax_numbers::{Decider, Rational};
+use catallax_shapes::form::{FormCage, FormFace, FormLayout};
 use soliddraft_kernel_api::*;
 
 use crate::CatallaxKernel;
-use crate::form_draw::{FormCage, FormFace, FormLayout};
 
 /// How the smooth faces of a cage are made, which only its faces decide.
 struct Layout {
@@ -48,15 +49,26 @@ pub(super) fn surface(recent: &Recent, cage: &Cage) -> KernelResult<Vec<FormPatc
     Ok(layout.layout.surface(&places).faces.into_iter().zip(cage.face_ids()).map(patch).collect())
 }
 
+/// The cage faces whose smooth faces pass through each other, or the one that folds.
+pub(super) fn crossing(cage: &Cage) -> KernelResult<Vec<u32>> {
+    let own = read(cage)?;
+    let places: Vec<[f64; 3]> = places(cage).iter().map(|p| [p.x, p.y, p.z]).collect();
+    let surface = FormLayout::new(&own).surface(&places);
+    let found = catallax_features::form::form_crossing(&own, &surface, &mut Decider::default())
+        .map_err(|refusal| KernelError::InvalidInput(refusal.to_string()))?;
+    let faces = found.map(|fault| fault.faces).unwrap_or_default();
+    Ok(faces.into_iter().filter_map(|face| u32::try_from(face).ok()).collect())
+}
+
 /// The cage as the smooth build reads it.
 fn read(cage: &Cage) -> KernelResult<FormCage> {
     let number = |v: &soliddraft_form::Num| {
-        catallax_numbers::Rational::parse(&v.to_string())
+        Rational::parse(&v.to_string())
             .map_err(|_| KernelError::InvalidInput("This shape has a number that cannot be read.".into()))
     };
     let points = cage.points().iter().map(|[x, y, z]| -> KernelResult<_> { Ok([number(x)?, number(y)?, number(z)?]) });
     let ids = |ids: &[u32]| ids.iter().copied().map(u64::from).collect();
-    let faces = cage.faces().iter().map(|f| f.map(|p| p as usize)).collect();
+    let faces = cage.faces().iter().map(|f| f.map(|p| p as usize).to_vec()).collect();
     FormCage::new(points.collect::<KernelResult<_>>()?, ids(cage.point_ids()), faces, ids(cage.face_ids()), &[])
         .map_err(|fault| KernelError::InvalidInput(fault.detail))
 }

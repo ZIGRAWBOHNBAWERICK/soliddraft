@@ -48,7 +48,13 @@ pub(crate) fn run(
         pull(form, camera, rect, press, at, modifiers);
         ui.ctx().request_repaint();
     }
-    if response.drag_stopped() {
+    // Escape stops egui's own drag with the button still down. That is not letting go: the drag
+    // stays for the Escape command to take back.
+    let down = ui.input(|i| i.pointer.primary_down());
+    if form.drag.is_some() && !down && !response.drag_stopped() {
+        form.cancel_drag();
+    }
+    if response.drag_stopped() && !down {
         match form.drag.take() {
             Some(Drag::Pull { .. }) => form.keep(),
             Some(Drag::Box { from, adds }) => {

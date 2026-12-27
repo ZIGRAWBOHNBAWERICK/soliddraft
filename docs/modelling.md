@@ -47,17 +47,31 @@ or takes it out. Every command starts pinned. The pins are kept in the settings 
 
 ## Precision
 
-Select a body and choose **Show precision** under **Precision** in Properties.
-It covers every edge of the part, including edges on other bodies. Complex parts
-ask for confirmation first. You can cancel a running calculation from Properties.
-It does not change the viewport.
+**Precision** on the Inspect tab says how precise the part is, and the whole assembly on an
+assembly's Inspect tab, imported or made here. One press measures it while you keep working,
+with progress and Cancel, and answers in one sentence:
 
-**Open precision report** shows each edge's distance bound or **no bound**, plus
-the geometry counts, mass properties and computing cost. **Every edge has a
-precision bound** means each edge has a bound on its distance to its incident
-surfaces; it is not a claim that the part is fit for manufacture. An edit clears
-the result. The report is not saved in the part file.
-For numerical geometry, the proof looks for bounds within 0.01 mm.
+- A part that is exact is said to be. Faces fitted to a shape no face can hold exactly are
+  named with how far off they are.
+- Of a part that is not, it says how well its faces meet: at points along each edge, how far
+  the edge is from the faces that join there. The largest distance is marked on the model, and
+  **Show** brings it into view. It is measured, so it reads "about"; for a part built here the
+  sentence adds the distance no edge exceeds, where one can be given.
+- Of an assembly, it says how many of the parts shown are exact and which is the least
+  precise. Each distinct part is measured once, with the holes and cuts the assembly makes in
+  it. Parts that are surfaces, a part whose faces could not be measured everywhere, a lattice
+  and a part that could not be measured, as a mesh or one whose file is gone, are each counted
+  apart, and the volume says how many parts it leaves out.
+
+Volume and area follow, each with how sure it is. **Details** has the ten worst places, the
+kinds of faces, the mass where the density is known, each part of an assembly, and how many of
+the part's own steps a second method, the distance field, could build too. That last count
+says how the part was built, not how closely it was printed or cut.
+
+Precision measures and changes nothing: it does not make an imported part exact, and the
+answer is not saved. After an edit the window has [the same banner](assemblies.md#views-that-are-behind)
+as every view that is behind, and Update measures again. The code is `crates/soliddraft-app/src/precision/`; the kernel measures the
+edges in `Kernel::edge_gaps`.
 
 ## Extrusion options
 
@@ -466,10 +480,10 @@ angle to the pull is refused with the reason.
 
 | Feature | Sizes |
 |---|---|
-| Rib | A centre line, a height, and a thickness at the foot: 60% of the wall, another share, or its own millimetres. Each end runs on from where it is drawn into the first wall that takes in all of it, and stops as drawn where nothing is in the way. A wall that takes in only a part of the end is refused with the reason. |
+| Rib | A centre line, a height, and a thickness at the foot: 60% of the wall, another share, or its own millimetres. Each end runs on from where it is drawn to the first thing on its line. A wall as high and as wide as the rib takes the end in, and the rib fills the room up to the wall's face, also where the wall leans or curves. At something lower or narrower, such as a low rib or boss, the rib ends inside it with a face of its own. Where nothing is in the way it stops as drawn. |
 | Boss | Centres, a diameter at the foot and a height, with or without a hole. The hole's diameter is at the boss's top, and it can go deeper than the boss. It is cut through whatever the boss stands on or in. |
 | Lip | A width and a height. It follows the outline of the face it stands on, inside it by the wall and the clearance, or by an inset of its own. As a groove it is cut, wider and deeper by the clearance. It goes round the holes in its way at the same distance as from the outline. Outlines of lines and circular arcs only. |
-| Snap hook | Places with the way each catch points, a width, a thickness, a length to the catch, how far the catch stands out, and the slope that bends the hook on the way in. As windows it cuts the openings for those hooks through the other part's wall. |
+| Snap hook | Places with the way each catch points, a width, a thickness, a length to the catch, how far the catch stands out, and the slope that bends the hook on the way in. As windows it cuts the openings for those hooks through the other part's wall, flat or round, at any angle. |
 
 Each of them stays one piece with the part. One that would stand apart, a cut that takes
 nothing away or parts the body, and a window that does not go through the wall are refused with

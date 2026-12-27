@@ -1,12 +1,21 @@
-//! Proven picked quantities and tracked checks.
+//! Measuring what is picked, in a part, an assembly and a drawing, and tracked checks.
 
+mod aim;
+pub mod answer;
+pub(crate) mod card;
+pub(crate) mod components;
 pub mod guides;
 pub mod hover;
+pub(crate) mod job;
 pub(crate) mod mass;
 pub mod panel;
-pub(crate) mod part_proof;
 pub(crate) mod registry;
+pub mod session;
+pub(crate) mod sheet;
+pub(crate) mod thing;
 pub(crate) mod tools;
+
+pub use session::{Pick, State};
 
 /// Work allowance for requested body mass properties in the desktop and its evidence captures.
 /// Half of it may go to proving an exact body's, which every other request is given too. The
@@ -46,7 +55,7 @@ pub fn measure(doc: &Document, selection: Selection) -> Result<Value, String> {
     Ok(json!({"entity": source.label(), "kind": match selection { Selection::Edge(_) => "edge", _ => "face" },
         "quantity": source.quantity(), "value": m.value, "unit": source.unit(),
         "certainty": m.certainty, "lo": m.lo, "hi": m.hi, "frame": "part",
-        "geometry": doc.model().geometry_hash(), "source_revision": doc.revision()}))
+        "geometry": doc.geometry_digest(), "source_revision": doc.revision()}))
 }
 
 /// One end of a pair request, from a picked edge or face.
@@ -69,14 +78,14 @@ pub fn pair(doc: &Document, a: Selection, b: Selection, quantity: PairQuantity) 
     Ok(source)
 }
 
-/// A pair proof with both persistent sources. `distance_mm` and `gap_mm` keep the
-/// earlier two-entity tool's fields, now carrying the proven minimum distance.
+/// A pair measured with both persistent sources. `distance_mm` and `gap_mm` keep the
+/// earlier two-entity tool's fields, now carrying the minimum distance.
 pub fn measure_pair(doc: &Document, source: &Source) -> Result<Value, String> {
     let Source::Pair { quantity, a, b } = source else { return Err("a pair needs two sources".into()) };
     let m = doc.model().measure_source(source)?;
     let sources = [a, b].map(|e| json!({"source": e.label(), "point": e.point(), "reference": e}));
     let mut v = json!({"quantity": source.quantity(), "unit": source.unit(), "value": m.value, "lo": m.lo, "hi": m.hi,
-        "certainty": m.certainty, "frame": "part", "geometry": doc.model().geometry_hash(),
+        "certainty": m.certainty, "frame": "part", "geometry": doc.geometry_digest(),
         "source_revision": doc.revision(), "sources": sources});
     if *quantity == PairQuantity::MinimumDistance {
         v["distance_mm"] = m.value.into();
@@ -94,7 +103,7 @@ pub fn midpoint(doc: &Document, selection: Selection) -> Result<Value, String> {
     let p = doc.model().measure_midpoint(reference)?;
     Ok(json!({"quantity": "midpoint", "unit": "mm",
         "coordinates": p.coordinates.map(|c| json!({"value": c.value, "lo": c.lo, "hi": c.hi, "certainty": c.certainty})),
-        "frame": "part", "geometry": doc.model().geometry_hash(), "source_revision": doc.revision(),
+        "frame": "part", "geometry": doc.geometry_digest(), "source_revision": doc.revision(),
         "sources": [{"source": end.label(), "point": "midpoint", "reference": end}]}))
 }
 

@@ -383,6 +383,10 @@ impl AssemblySession {
     /// What came of a drag, in a line. Nothing when it was not asked to go anywhere.
     fn outcome(&self, left: &Leaving) -> Option<(String, NoteKind)> {
         let Leaving { name, turns, asked, depth, .. } = left;
+        // Stopped is what matters, whether it still came a little closer or not.
+        if *asked && self.doc.drag_report().is_some_and(|report| report.stopped && report.error.is_none()) {
+            return Some((format!("{name} stops at another part"), NoteKind::Info));
+        }
         if self.doc.undo_depth() > *depth {
             return Some((format!("Moved {name}"), NoteKind::Ok));
         }
@@ -393,8 +397,6 @@ impl AssemblySession {
             why
         } else if !asked {
             return None;
-        } else if self.doc.drag_report().is_some_and(|report| report.stopped) {
-            format!("{name} cannot go further: another part is in the way")
         } else {
             format!("{name} cannot go further that way")
         };

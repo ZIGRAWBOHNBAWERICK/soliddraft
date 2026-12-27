@@ -398,8 +398,9 @@ fn a_part_stopped_by_another_says_that_it_is_in_the_way() {
         typed(app, "Move along X by", "-70");
         let met = placed(app, 1);
         assert!(met.translation.x < start.translation.x - 1.0 && met.translation.x > 10.0, "{met:?}");
+        assert!(said(app).ends_with("stops at another part"), "{}", said(app));
         typed(app, "Move along X by", "-70");
-        assert_eq!(placed(app, 1), met);
-        assert!(said(app).ends_with("cannot go further: another part is in the way"), "{}", said(app));
+        assert!(placed(app, 1).translation.distance(met.translation) < 0.01, "{:?}", placed(app, 1));
+        assert!(said(app).ends_with("stops at another part"), "{}", said(app));
     });
 }

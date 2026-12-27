@@ -827,6 +827,7 @@ impl AssemblyDocument {
     /// mates read and they were solved again.
     pub(crate) fn publish(&mut self, label: &str, candidate: Assembly) -> Result<bool, MateRefusal> {
         self.cancel_drag();
+        self.out_of_place = None;
         let mut edited = Edited::of(self.image(&[], &[]));
         self.take_poses(candidate, &mut edited);
         self.record(label, edited)
@@ -959,6 +960,19 @@ impl AssemblyDocument {
                 Some((held, false))
             }
         }
+    }
+
+    /// Whether every mate solved here holds where the parts are now. Refuses when that cannot be
+    /// told.
+    pub(crate) fn mates_hold(&mut self) -> Result<bool, MateRefusal> {
+        let problem = self.gather(&Scope::new(&self.assembly, &self.table, &self.store))?;
+        if problem.mates.is_empty() {
+            return Ok(true);
+        }
+        let mut p = self.prove_problem(problem)?;
+        let bodies = p.bodies.clone();
+        p.count_turns(&bodies);
+        Ok(motion::holds(&bodies, &p.mated(false)))
     }
 
     pub(crate) fn verify_problem(&mut self, problem: Problem) -> Result<SolverStatus, MateRefusal> {
@@ -1115,6 +1129,9 @@ impl AssemblyDocument {
     pub fn solver(&mut self) -> SolverStatus {
         if let Some(s) = &self.solver_status {
             return s.clone();
+        }
+        if let Some(why) = &self.out_of_place {
+            return SolverStatus::error(why.clone());
         }
         let status = match self.read_status() {
             Ok(Some(status)) => status,

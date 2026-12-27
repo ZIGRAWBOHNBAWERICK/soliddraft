@@ -160,8 +160,9 @@ pub struct Definition {
     /// The sub-assembly's truth as its file holds it, when the configuration a placement
     /// names made `assembly` differ from it: what a display copy of it keeps.
     pub original: Option<Arc<Assembly>>,
-    /// Why a sub-assembly shows its parts where they last were in the configuration it is
-    /// placed in, when that could not be worked out from them.
+    /// Whether `assembly` was worked out from the parts, and is not simply what the file holds.
+    pub worked: bool,
+    /// Why it is not certain that a sub-assembly shows its parts where they belong.
     pub unsettled: Option<Unsettled>,
     /// The quality a part is shown at instead of its own, as in its key.
     pub quality: Option<Quality>,
@@ -205,6 +206,7 @@ impl Definition {
             bounds: Aabb::EMPTY,
             assembly: None,
             original: None,
+            worked: false,
             unsettled: None,
             quality: None,
             coarse: None,

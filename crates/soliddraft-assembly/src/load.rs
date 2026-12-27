@@ -103,6 +103,8 @@ pub(crate) struct Lookup {
     /// Load on the caller's thread ([`OpenOptions::loads_here`]).
     pub here: bool,
     pub worked: WorkedOut,
+    /// The sub-assemblies' structures read, by document and pinned revision.
+    read: Mutex<HashMap<(DocumentId, ContentHash), Fetched>>,
 }
 
 impl Lookup {
@@ -122,6 +124,7 @@ impl Lookup {
             open: options.open.clone(),
             here: options.loads_here(),
             worked: options.worked.clone(),
+            read: Mutex::default(),
         };
         l.resolver = Mutex::new(l.resolver_for(path));
         l
@@ -258,11 +261,52 @@ pub(crate) fn matches_reference(bytes: &[u8], reference: &DocRef) -> bool {
 }
 
 impl Lookup {
+    /// `r`, held by the file at `holder`, with the path it has from anywhere.
+    fn from_anywhere(r: &DocRef, holder: Option<&Path>) -> DocRef {
+        let mut reference = r.clone();
+        if !reference.path.is_empty()
+            && let Some(holder) = holder
+        {
+            let target = reference.stored_path(holder);
+            reference.path = std::path::absolute(&target).unwrap_or(target).to_string_lossy().into_owned();
+        }
+        reference
+    }
+
+    /// Where the document `reference` names is, or was.
+    fn location(&self, reference: &DocRef) -> Option<PathBuf> {
+        let found = self.resolve(reference).map(|(path, _)| path);
+        found.or_else(|| (!reference.path.is_empty()).then(|| PathBuf::from(&reference.path)))
+    }
+
+    /// The sub-assembly `r` names as the file at `holder` holds it: its structure, what and at which
+    /// revision it is, and its file.
+    pub fn below(
+        &self,
+        r: &DocRef,
+        holder: Option<&Path>,
+    ) -> Option<(Arc<Assembly>, (DocumentId, ContentHash), Option<PathBuf>)> {
+        let reference = Lookup::from_anywhere(r, holder);
+        let fetched = self.fetch_structure(&reference).ok()?;
+        let at = (reference.id?, fetched.revision(&reference));
+        Some((fetched.assembly, at, self.location(&reference)))
+    }
+
     /// A sub-assembly's structure at the pinned revision, with a problem when it is of
     /// another revision, and the file it came from when that was not one of the
     /// lookup's own.
     pub fn fetch_structure(&self, r: &DocRef) -> Result<Fetched, String> {
         let id = r.id.ok_or("the reference has no document id")?;
+        let key = (id, r.pinned.clone());
+        if let Some(known) = self.read.lock().expect("the structures lock").get(&key) {
+            return Ok(known.clone());
+        }
+        let fetched = self.read_structure(r, id)?;
+        self.read.lock().expect("the structures lock").insert(key, fetched.clone());
+        Ok(fetched)
+    }
+
+    fn read_structure(&self, r: &DocRef, id: DocumentId) -> Result<Fetched, String> {
         // A file the lookup already holds may be the sub-assembly itself at that revision.
         if let Some(p) = self.packages.iter().find(|p| p.id() == id && p.manifest().semantic_hash == r.pinned) {
             return Ok(Fetched { assembly: p.assembly().clone(), stale: None, package: None });
@@ -526,12 +570,20 @@ impl LevelWorker {
 }
 
 /// A sub-assembly's structure, fetched.
+#[derive(Clone)]
 pub(crate) struct Fetched {
     pub assembly: Arc<Assembly>,
     /// Why it is of another revision than the pinned one.
     pub stale: Option<String>,
     /// The file it was read from, when it was not one the lookup already had.
     pub package: Option<AssemblyPackage>,
+}
+
+impl Fetched {
+    /// The revision it is of, asked for as `r`.
+    fn revision(&self, r: &DocRef) -> ContentHash {
+        if self.stale.is_none() { r.pinned.clone() } else { self.assembly.semantic_hash() }
+    }
 }
 
 /// An assembly's structure, read.
@@ -573,13 +625,8 @@ pub(crate) fn structure(
                 let Some(doc) = s.document.id else { continue };
                 let key = DefinitionKey::new(doc, s.document.configuration.clone(), s.document.pinned.clone());
                 let i = store.intern(key, s.document.kind, label_of(&s.document));
-                let mut reference = s.document.clone();
-                if !reference.path.is_empty()
-                    && let Some(holder) = locations.get(&a).and_then(|path| path.as_deref())
-                {
-                    let target = reference.stored_path(holder);
-                    reference.path = std::path::absolute(&target).unwrap_or(target).to_string_lossy().into_owned();
-                }
+                let holder = locations.get(&a).and_then(|path| path.as_deref());
+                let reference = Lookup::from_anywhere(&s.document, holder);
                 if let std::collections::hash_map::Entry::Vacant(first) = refs.entry(i) {
                     store.get_mut(i).label = lookup.called(first.insert(reference.clone()));
                 }
@@ -593,34 +640,26 @@ pub(crate) fn structure(
         for ((i, reference), f) in wanted.into_iter().zip(fetched) {
             match f {
                 Ok(f) => {
-                    let location = lookup
-                        .resolve(&reference)
-                        .map(|(path, _)| path)
-                        .or_else(|| (!reference.path.is_empty()).then(|| PathBuf::from(&reference.path)));
+                    let location = lookup.location(&reference);
                     locations.insert(i, location.clone());
-                    // A sub-assembly placed in one of its configurations shows that one.
-                    let assembly = match &reference.configuration {
-                        None => f.assembly,
-                        Some(_) => match worked_out::placed_in(
-                            &f.assembly,
-                            &reference,
-                            if f.stale.is_none() { reference.pinned.clone() } else { f.assembly.semantic_hash() },
-                            location.as_deref(),
-                            lookup,
-                            f.package.as_ref(),
-                        ) {
-                            Ok(placed) => {
-                                let d = store.get_mut(i);
-                                d.original = Some(f.assembly.clone());
-                                d.unsettled = placed.unsettled;
-                                placed.truth
-                            }
-                            Err(e) => {
-                                store.fail(i, e);
-                                continue;
-                            }
-                        },
+                    // A sub-assembly placed in one of its configurations shows that one, as its parts
+                    // make it.
+                    let revision = f.revision(&reference);
+                    let (path, package) = (location.as_deref(), f.package.as_ref());
+                    let placed = match worked_out::placed_in(&f.assembly, &reference, revision, path, lookup, package) {
+                        Ok(placed) => placed,
+                        Err(e) => {
+                            store.fail(i, e);
+                            continue;
+                        }
                     };
+                    let d = store.get_mut(i);
+                    if placed.worked || reference.configuration.is_some() {
+                        d.original = Some(f.assembly.clone());
+                    }
+                    d.worked = placed.worked;
+                    d.unsettled = placed.unsettled;
+                    let assembly = placed.truth;
                     store.set_assembly(i, assembly);
                     if let Some(p) = f.stale {
                         let d = store.get_mut(i);

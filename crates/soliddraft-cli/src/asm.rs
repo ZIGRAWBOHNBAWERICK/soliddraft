@@ -759,8 +759,7 @@ fn info(file: &Path, a: &Args) -> Result<bool, String> {
         .filter(|(_, d)| d.state == LoadState::Failed)
         .map(|(_, d)| (d.label.clone(), d.problem.clone().unwrap_or_default()))
         .collect();
-    let unsettled: Vec<(String, String)> =
-        store.iter().filter_map(|(_, d)| Some((d.label.clone(), d.unsettled.as_ref()?.to_string()))).collect();
+    let unsettled = doc.doubts();
     let triangles: usize = doc
         .table()
         .all_flags()
@@ -829,8 +828,8 @@ fn info(file: &Path, a: &Args) -> Result<bool, String> {
         for (l, p) in &failed {
             println!("  failed: {l}: {p}");
         }
-        for (_, p) in &unsettled {
-            println!("  out of date: {p}");
+        for (l, p) in &unsettled {
+            println!("  out of date: {l}: {p}");
         }
         let phase =
             |d: Option<std::time::Duration>| d.map(|d| format!("{:.3} s", d.as_secs_f64())).unwrap_or("-".into());
@@ -847,9 +846,10 @@ fn info(file: &Path, a: &Args) -> Result<bool, String> {
 }
 
 fn tree(file: &Path, a: &Args) -> Result<bool, String> {
-    let mut doc =
-        AssemblyDocument::open(file, OpenOptions { search: search_folders(&a.search), ..OpenOptions::default() })
-            .map_err(|e| format!("{}: {e}", file.display()))?;
+    let mut doc = AssemblyDocument::open(file, options(a)).map_err(|e| format!("{}: {e}", file.display()))?;
+    for (name, why) in doc.doubts() {
+        eprintln!("{name}: {why}");
+    }
     let depth: usize =
         a.value("--depth").map(|d| d.parse().map_err(|_| "--depth takes a number")).transpose()?.unwrap_or(usize::MAX);
     let t = doc.table();

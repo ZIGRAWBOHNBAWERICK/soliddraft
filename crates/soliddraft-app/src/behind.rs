@@ -262,6 +262,12 @@ fn moved(s: &AssemblySession) -> Moved {
     moved
 }
 
+/// That a sub-assembly may not have its parts where they belong, and why.
+fn in_doubt(s: &AssemblySession, shown: Shown) -> Option<Notice> {
+    let (name, why) = s.doc.doubts().into_iter().next()?;
+    Some(behind(shown, format!("{name} may be out of date"), format!("{}.", crate::geometry_message::for_user(&why))))
+}
+
 fn moved_in(state: &AppState) -> Moved {
     state.assembly.session.as_ref().map(moved).unwrap_or_default()
 }
@@ -440,6 +446,7 @@ fn assembly(state: &AppState) -> Option<Notice> {
         .or_else(|| updated(state, Shown::Assembly))
         .or_else(|| unsaved(state))
         .or_else(inside)
+        .or_else(|| in_doubt(s, Shown::Assembly))
         .or_else(|| files::notice(state, Shown::Assembly))
 }
 
@@ -477,7 +484,7 @@ fn drawing(state: &AppState) -> Option<Notice> {
             "Some of its views do not show the part as it is now.".into(),
         )
     } else {
-        return drawn.and_then(|s| moved.inside(s, Shown::Drawing, &shows));
+        return drawn.and_then(|s| moved.inside(s, Shown::Drawing, &shows).or_else(|| in_doubt(s, Shown::Drawing)));
     };
     notice.settling = state.doc.proof_pending() && crate::drawing::part_is_model(state);
     notice.detail.push_str(&files::so_do(state, Shown::Drawing, true));
@@ -565,7 +572,8 @@ fn results(state: &AppState, shown: Shown) -> Option<Notice> {
         let what = if shown == Shown::Motion { "motion" } else { "assembly" };
         old.then(|| behind(shown, format!("The {what} has changed"), format!("{these} it as it was.")))
     };
-    moved.own(shown, these).or_else(changed).or_else(|| moved.inside(s, shown, these))
+    let found = moved.own(shown, these).or_else(changed).or_else(|| moved.inside(s, shown, these));
+    found.or_else(|| in_doubt(s, shown))
 }
 
 fn updated(state: &AppState, shown: Shown) -> Option<Notice> {
@@ -685,7 +693,8 @@ fn start(state: &mut AppState, shown: Shown, asked: Asked) {
 
 /// [`bring`]'s steps. `false` when the last goes on beside the window and calls [`brought`].
 fn through(state: &mut AppState, shown: Shown, asked: Asked) -> Result<bool, String> {
-    if shown.is_of_assembly(state) && !moved_in(state).own.is_empty() {
+    let doubtful = state.assembly.session.as_ref().is_some_and(|s| !s.doc.doubts().is_empty());
+    if shown.is_of_assembly(state) && (doubtful || !moved_in(state).own.is_empty()) {
         update_assembly(state, None)?;
     }
     let checked = match shown {

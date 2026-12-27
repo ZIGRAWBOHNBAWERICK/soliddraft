@@ -922,6 +922,7 @@ pub fn frame(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
         Some((path, Some(Ok((doc, scene))))) => {
             state.assembly.opening = None;
             let n = doc.assembly().components.len();
+            let settled = doc.settled_on_open();
             show(state, dock, AssemblySession::new(doc, scene));
             // One that is in no file yet cannot be opened again from the recent list.
             if state.assembly.session.as_ref().is_some_and(|s| s.doc.path().is_some()) {
@@ -933,6 +934,11 @@ pub fn frame(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
                 // Something left out: the note links to the Import report.
                 Some((note, NoteKind::Info)) => state.note_import(note, NoteKind::Info),
                 Some((note, kind)) => state.note(note, kind),
+                None if settled => state.note(
+                    "A sub-assembly has its parts elsewhere than when this was saved, so the mates on them were solved \
+                     again. Save to keep that.",
+                    NoteKind::Info,
+                ),
                 None => state.note(format!("Opened {} · {n} component{}", path.display(), plural(n)), NoteKind::Ok),
             }
         }

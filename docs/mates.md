@@ -924,7 +924,8 @@ mated to the part goes where it goes. The status says which part cannot be read 
 kept. A mate is kept only while it asks the same of the same faces at the same revisions as when it
 was accepted. A new mate on the part, another value for one, a new revision of the part at its other
 end, or a configuration that has the two elsewhere refuses as `proof_unavailable`, naming the
-mate, and changes nothing.
+mate, and changes nothing. When a part mated to it was suppressed in this session and comes back,
+it goes where the mate last held it.
 
 ## Limits for later batches
 

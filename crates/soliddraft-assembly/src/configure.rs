@@ -298,6 +298,20 @@ impl AssemblyDocument {
     pub(crate) fn reshow_with(
         &mut self,
         label: &str,
+        truth: Assembly,
+        files: Vec<FileChange>,
+    ) -> Result<Reconfigured, EditError> {
+        let (done, missed) = self.noting_missed(|doc| doc.remembering_mates(|doc| doc.shown_as(label, truth, files)));
+        let mut done = done?;
+        done.unread.extend(missed);
+        done.unread.sort();
+        done.unread.dedup();
+        Ok(done)
+    }
+
+    fn shown_as(
+        &mut self,
+        label: &str,
         mut truth: Assembly,
         files: Vec<FileChange>,
     ) -> Result<Reconfigured, EditError> {
@@ -352,9 +366,6 @@ impl AssemblyDocument {
         candidate.assembly.format = candidate.assembly.written_format().into();
         candidate.assembly.validate().map_err(|e| EditError::Invalid(e.0))?;
         self.solve_into(&mut candidate)?;
-        done.unread.extend(self.proofs.unread_parts());
-        done.unread.sort();
-        done.unread.dedup();
         self.commit(label, candidate, files)?;
         if shown && !self.assembly.explode.is_empty() {
             self.show_explode();

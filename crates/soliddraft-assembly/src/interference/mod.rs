@@ -779,7 +779,7 @@ impl AssemblyDocument {
                 (Some(_), LoadState::Stale) => Some(format!(
                     "the version this assembly was saved with could not be read, so where its parts sit is not known{cause}"
                 )),
-                _ => None,
+                (Some(_), _) => def.unsettled.as_ref().map(|why| format!("where its parts sit is not certain: {why}")),
             }
         };
         // Down from the root, an occurrence's own hidden or suppressed flag is trusted only

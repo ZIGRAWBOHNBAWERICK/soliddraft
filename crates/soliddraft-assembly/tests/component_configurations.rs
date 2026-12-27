@@ -10,8 +10,9 @@ use std::sync::Arc;
 
 use glam::DVec3;
 use soliddraft_assembly::{
-    Alignment, AssemblyDocument, BomView, ComponentId, EndpointSelector, FaceSelector, GeneratorChoice, KernelSource,
-    MateEdit, OccurrencePath, OpenOptions, Placement, RefusalCode, SolverState, Unsettled, component_path, write_step,
+    Alignment, AssemblyDocument, BomView, CheckRequest, ComponentId, EndpointSelector, FaceSelector, GeneratorChoice,
+    KernelSource, MateEdit, OccurrencePath, OpenOptions, Placement, RefusalCode, SolverState, Unsettled,
+    component_path, write_step,
 };
 use soliddraft_document::{CacheOnlyStore, DocRef, identify_file};
 use soliddraft_kernel_api::Kernel;
@@ -787,4 +788,228 @@ fn mates_solve_beside_a_part_that_cannot_be_read() {
     own.edit_mates(&edit("Lid", "8 mm")).unwrap();
     let gap = world(&mut own, &[c]).z - world(&mut own, &[m]).z;
     assert!((gap - 11.3).abs() < 1e-7, "{gap}");
+}
+
+/// Block A with B 77 mm up in configuration Raised, which was left before mate Z put B 5 mm above
+/// A, at z = 19. Saved in Default as `rig.dwasm`.
+fn raised_rig(dir: &Path) -> (PathBuf, PathBuf, ComponentId) {
+    let (a_file, b_file) = (dir.join("a.dwprt"), dir.join("b.dwprt"));
+    block(40.0, 30.0, 14.0).save(&a_file).unwrap();
+    block(20.0, 10.0, 6.0).save(&b_file).unwrap();
+    let (mut sub, sub_file, a) = rig_of(dir, &a_file);
+    let b = sub.insert(reference(&sub_file, &b_file), Placement::translation(DVec3::new(0.0, 0.0, 30.0))).unwrap();
+    sub.finish_loading();
+    let raised = sub.add_configuration("Raised").unwrap();
+    sub.activate_configuration(raised).unwrap();
+    sub.move_to(&[(component_path(b), Placement::translation(DVec3::new(0.0, 0.0, 77.0)))]).unwrap();
+    sub.activate_configuration(sub.configuration_id("Default").unwrap()).unwrap();
+    sub.mate_origin("O", a, true, false).unwrap();
+    let (high, low) = (face(a, GeneratorChoice::EndCap, None), face(b, GeneratorChoice::StartCap, None));
+    sub.mate_distance("Z", &high, &low, "5 mm", Alignment::Opposed, false).unwrap();
+    sub.save(None).unwrap();
+    (sub_file, a_file, b)
+}
+
+fn beside(dir: &Path, name: &str) -> PathBuf {
+    let folder = dir.join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+/// A cap stands 2 mm above B, which showed at z = 77 while A was missing. With A back B is at 19,
+/// and the cap follows: on opening, two assemblies up, at Update and after Undo, and it stays so
+/// in a file opened without the parts.
+#[test]
+fn mates_on_a_sub_assembly_follow_its_parts_when_they_are_worked_out_later() {
+    let dir = folder("later");
+    let (rig, a_file, b) = raised_rig(&dir);
+    let cap_file = dir.join("cap.dwprt");
+    block(8.0, 8.0, 3.0).save(&cap_file).unwrap();
+    let a_bytes = std::fs::read(&a_file).unwrap();
+    std::fs::remove_file(&a_file).unwrap();
+    let (mut middle, middle_file, s) = rig_of(&beside(&dir, "middle"), &rig);
+    middle.set_configuration(s, Some("Raised")).unwrap();
+    let cap = reference(&middle_file, &cap_file);
+    let k = middle.insert(cap, Placement::translation(DVec3::new(0.0, 0.0, 120.0))).unwrap();
+    middle.finish_loading();
+    middle.set_fixed(&[s], true).unwrap();
+    let on_b = EndpointSelector { path: nested(&[s, b]), face: face(b, GeneratorChoice::EndCap, None).face };
+    let under = face(k, GeneratorChoice::StartCap, None);
+    middle.mate_distance("T", &on_b, &under, "2 mm", Alignment::Opposed, false).unwrap();
+    near(world(&mut middle, &[k]), [0.0, 0.0, 85.0]);
+    middle.save(None).unwrap();
+    let (mut top, top_file, m) = rig_of(&beside(&dir, "top"), &middle_file);
+    top.save(None).unwrap();
+    std::fs::write(&a_file, a_bytes).unwrap();
+
+    // Opened again: here, and one above, whose own file knows nothing of it.
+    let mut back = AssemblyDocument::open(&middle_file, options()).unwrap();
+    near(world(&mut back, &[s, b]), [0.0, 0.0, 19.0]);
+    near(world(&mut back, &[k]), [0.0, 0.0, 27.0]);
+    assert!(back.settled_on_open() && back.is_dirty() && back.undo_depth() == 0);
+    let mut above = AssemblyDocument::open(&top_file, options()).unwrap();
+    near(world(&mut above, &[m, k]), [0.0, 0.0, 27.0]);
+    above.save(None).unwrap();
+
+    // Open all the while: Update puts it right, and undoing that does not put the cap in the air.
+    for (doc, path) in [(&mut middle, vec![k]), (&mut top, vec![m, k])] {
+        assert_eq!(doc.rebuild().refusal, None);
+        near(world(doc, &path), [0.0, 0.0, 27.0]);
+        assert!(doc.undo());
+        near(world(doc, &path), [0.0, 0.0, 27.0]);
+        assert!(doc.redo());
+        near(world(doc, &path), [0.0, 0.0, 27.0]);
+        assert_eq!((doc.rebuild().refusal, doc.doubts()), (None, vec![]));
+    }
+
+    // Saved so, it opens as it is without a part to read.
+    back.save(None).unwrap();
+    std::fs::remove_dir_all(dir.join("middle")).ok();
+    for file in [&a_file, &cap_file, &rig] {
+        std::fs::remove_file(file).unwrap();
+    }
+    let mut alone = AssemblyDocument::open(&top_file, options()).unwrap();
+    near(world(&mut alone, &[m, k]), [0.0, 0.0, 27.0]);
+    assert_eq!((alone.settled_on_open(), alone.parts_rebuilt_for_proofs(), alone.doubts()), (false, 0, vec![]));
+}
+
+/// The mates of the assembly above cannot hold where the sub-assembly has its parts now: it opens
+/// with its parts where they were, says so, and goes on saying so once saved.
+#[test]
+fn mates_that_cannot_follow_a_sub_assembly_are_named() {
+    let dir = folder("cannot-follow");
+    let (rig, a_file, b) = raised_rig(&dir);
+    let a_bytes = std::fs::read(&a_file).unwrap();
+    std::fs::remove_file(&a_file).unwrap();
+    let (mut top, top_file, s) = rig_of(&beside(&dir, "top"), &rig);
+    top.set_configuration(s, Some("Raised")).unwrap();
+    let cap = reference(&top_file, &dir.join("b.dwprt"));
+    let k = top.insert(cap, Placement::translation(DVec3::new(0.0, 0.0, 120.0))).unwrap();
+    top.finish_loading();
+    let on_b = EndpointSelector { path: nested(&[s, b]), face: face(b, GeneratorChoice::EndCap, None).face };
+    let under = face(k, GeneratorChoice::StartCap, None);
+    top.mate_distance("T", &on_b, &under, "2 mm", Alignment::Opposed, false).unwrap();
+    top.set_fixed(&[s, k], true).unwrap();
+    top.save(None).unwrap();
+    std::fs::write(&a_file, a_bytes).unwrap();
+    for _ in 0..2 {
+        let mut back = AssemblyDocument::open(&top_file, options()).unwrap();
+        near(world(&mut back, &[s, b]), [0.0, 0.0, 19.0]);
+        assert_eq!(back.solver().state, SolverState::Error);
+        assert!(back.doubts()[0].1.contains('T'), "{:?}", back.doubts());
+        assert!(back.rebuild().refusal.unwrap().contains('T'));
+        back.save(None).unwrap();
+    }
+}
+
+/// A part that is missing keeps only what depends on it: the rest of the configuration is worked
+/// out, here and an assembly further up, and all that reads the places says it is not certain.
+#[test]
+fn an_unrelated_missing_part_leaves_the_rest_worked_out() {
+    let dir = folder("unrelated");
+    let (rig, _, b) = raised_rig(&dir);
+    let [c_file, d_file] = ["c", "d"].map(|n| dir.join(format!("{n}.dwprt")));
+    block(12.0, 12.0, 4.0).save(&c_file).unwrap();
+    block(8.0, 8.0, 3.0).save(&d_file).unwrap();
+    let mut sub = AssemblyDocument::open(&rig, options()).unwrap();
+    let raised = sub.configuration_id("Raised").unwrap();
+    let c = sub.insert(reference(&rig, &c_file), Placement::translation(DVec3::new(90.0, 0.0, 0.0))).unwrap();
+    let d = sub.insert(reference(&rig, &d_file), Placement::translation(DVec3::new(90.0, 0.0, 30.0))).unwrap();
+    sub.finish_loading();
+    let (high, low) = (face(c, GeneratorChoice::EndCap, None), face(d, GeneratorChoice::StartCap, None));
+    sub.mate_distance("Y", &high, &low, "2 mm", Alignment::Opposed, false).unwrap();
+    sub.save(None).unwrap();
+    std::fs::remove_file(&d_file).unwrap();
+
+    let mut own = AssemblyDocument::open(&rig, options()).unwrap();
+    own.activate_configuration(raised).unwrap();
+    near(world(&mut own, &[b]), [0.0, 0.0, 19.0]);
+    let (mut middle, middle_file, s) = rig_of(&beside(&dir, "middle"), &rig);
+    let said = middle.set_configuration(s, Some("Raised")).unwrap().messages();
+    assert!(said[0].starts_with("d in rig in configuration Raised cannot be read"), "{said:?}");
+    middle.save(None).unwrap();
+    let (mut top, top_file, m) = rig_of(&beside(&dir, "top"), &middle_file);
+    top.save(None).unwrap();
+    let mut back = AssemblyDocument::open(&top_file, options()).unwrap();
+    for (doc, path) in [(&mut middle, vec![s, b]), (&mut top, vec![m, s, b]), (&mut back, vec![m, s, b])] {
+        near(world(doc, &path), [0.0, 0.0, 19.0]);
+        assert!(matches!(&unsettled(doc)[..], [Unsettled::Unread(_)]), "{:?}", unsettled(doc));
+        let step = write_step(doc, &KernelSource::new(kernel())).unwrap();
+        assert!(step.notes.iter().any(|(_, why)| why.contains("d in rig")), "{:?}", step.notes);
+        let check = doc.check_interference(&CheckRequest::default()).unwrap();
+        assert!(!check.complete && check.skipped[0].message.contains("not certain"), "{:?}", check.skipped);
+    }
+
+    // A view that reads no part files says that, and not that a file is gone.
+    let old = beside(&dir, "old");
+    let (placed, placed_file, p) = rig_of(&old, &rig);
+    let mut truth = placed.assembly().clone();
+    truth.sources[0].document.configuration = Some(soliddraft_document::ConfigurationId(raised.to_string()));
+    truth.save(&placed_file, placed.id(), None, &[]).unwrap();
+    let bare = AssemblyDocument::open(&placed_file, OpenOptions { display: None, ..options() }).unwrap();
+    assert!(unsettled(&bare)[0].to_string().contains("does not read part files"), "{:?}", unsettled(&bare));
+    assert!(bare.assembly().component(p).is_some());
+}
+
+/// What a missing part leaves uncertain is worked out once for each assembly in a chain of them,
+/// not again for each one above it or for an edit, and again when Update is asked for.
+#[test]
+fn what_cannot_be_settled_is_worked_out_once() {
+    let dir = folder("once");
+    let (rig, a_file, _) = raised_rig(&dir);
+    let b_file = dir.join("b.dwprt");
+    let mut sub = AssemblyDocument::open(&rig, options()).unwrap();
+    sub.add_configuration("Other").unwrap();
+    sub.save(None).unwrap();
+    std::fs::remove_file(&a_file).unwrap();
+    let mut below = (rig, "Other");
+    for level in 1..=4 {
+        let (mut doc, file, s) = rig_of(&beside(&dir, &format!("l{level}")), &below.0);
+        doc.set_configuration(s, Some(below.1)).unwrap();
+        doc.save(None).unwrap();
+        let fresh = options();
+        let mut open = AssemblyDocument::open(&file, fresh.clone()).unwrap();
+        assert_eq!((fresh.worked.attempts(), open.doubts().len()), (level, 1));
+        open.insert(reference(&file, &b_file), Placement::IDENTITY).unwrap();
+        open.finish_loading();
+        assert_eq!(fresh.worked.attempts(), level, "an edit asks nothing again");
+        open.rebuild();
+        assert_eq!(fresh.worked.attempts(), 2 * level);
+        doc.add_configuration("Up").unwrap();
+        doc.set_configuration(s, None).unwrap();
+        doc.save(None).unwrap();
+        below = (file, "Up");
+    }
+}
+
+/// The partner of a missing part comes back beside it: after a change of configuration, after
+/// Suppress, and where the missing part was moved in between.
+#[test]
+fn a_suppressed_partner_of_a_missing_part_comes_back_beside_it() {
+    let dir = folder("partner");
+    let [m_file, c_file] = ["m", "c"].map(|n| dir.join(format!("{n}.dwprt")));
+    block(40.0, 30.0, 14.0).save(&m_file).unwrap();
+    block(20.0, 10.0, 6.0).save(&c_file).unwrap();
+    let (mut doc, root, m) = rig_of(&dir, &m_file);
+    let c = doc.insert(reference(&root, &c_file), Placement::translation(DVec3::new(0.1, 0.2, 30.0))).unwrap();
+    doc.finish_loading();
+    let (high, low) = (face(m, GeneratorChoice::EndCap, None), face(c, GeneratorChoice::StartCap, None));
+    doc.mate_distance("Lid", &high, &low, "5 mm", Alignment::Opposed, false).unwrap();
+    let no_lid = doc.add_configuration("NoLid").unwrap();
+    let default = doc.configuration_id("Default").unwrap();
+    doc.activate_configuration(no_lid).unwrap();
+    doc.set_suppressed(&[component_path(c)], true).unwrap();
+    doc.activate_configuration(default).unwrap();
+    doc.save(None).unwrap();
+    std::fs::remove_file(&m_file).unwrap();
+
+    let mut back = AssemblyDocument::open(&root, options()).unwrap();
+    let apart = world(&mut back, &[c]) - world(&mut back, &[m]);
+    back.activate_configuration(no_lid).unwrap();
+    back.activate_configuration(default).unwrap();
+    near(world(&mut back, &[c]) - world(&mut back, &[m]), apart.to_array());
+    back.set_suppressed(&[component_path(c)], true).unwrap();
+    back.move_to(&[(component_path(m), Placement::translation(DVec3::new(7.3, 0.0, 11.0)))]).unwrap();
+    back.set_suppressed(&[component_path(c)], false).unwrap();
+    near(world(&mut back, &[c]) - world(&mut back, &[m]), apart.to_array());
 }

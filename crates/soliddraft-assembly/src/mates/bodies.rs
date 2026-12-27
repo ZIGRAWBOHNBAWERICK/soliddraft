@@ -40,6 +40,7 @@ pub(crate) struct Scope<'a> {
 }
 
 /// One face, plane, edge or vertex a mate reads.
+#[derive(Clone)]
 pub(crate) struct End {
     pub body: Body,
     /// The part, pinned where its containing assembly pins it.
@@ -173,6 +174,7 @@ impl Rule {
 
 /// A mate, read from the assembly that holds it and placed in the root.
 #[allow(clippy::large_enum_variant, reason = "a mate list is short and read one by one")]
+#[derive(Clone)]
 pub(crate) enum Gathered {
     /// `frame` is the flexible sub-assembly that holds the mate, whose frame moves too.
     Origin {
@@ -270,15 +272,49 @@ pub(crate) enum HeldBy {
 pub(crate) struct Held {
     mates: Vec<Gathered>,
     worlds: BTreeMap<Body, Placement>,
+    left: Arc<Vec<Left>>,
+}
+
+/// A mate that was left out when a part it ties was suppressed, and where it held its parts
+/// then. That it holds with them so to each other stays true of those faces at those revisions,
+/// so when the part is back and cannot be read, or its partner cannot, it goes back there.
+#[derive(Clone)]
+pub(crate) struct Left {
+    mate: Gathered,
+    worlds: BTreeMap<Body, Placement>,
 }
 
 impl Held {
+    /// What this holds and `now` does not, beside what was left out before.
+    fn left_out_of(self, now: &Held) -> Arc<Vec<Left>> {
+        let gone = |m: &Gathered| matches!(m, Gathered::Between { .. }) && !now.mates.iter().any(|n| n.asks_as(m));
+        let (worlds, left) = (self.worlds, self.left);
+        let mut new: Vec<Left> = Vec::new();
+        for mate in self.mates.into_iter().filter(gone) {
+            let worlds = mate.bodies().into_iter().filter_map(|b| Some((b.clone(), *worlds.get(b)?))).collect();
+            new.push(Left { mate, worlds });
+        }
+        if new.is_empty() {
+            return left;
+        }
+        new.extend(left.iter().cloned());
+        // The last place a mate held is the one to go back to.
+        let mut out: Vec<Left> = Vec::new();
+        for l in new {
+            if !out.iter().any(|o| o.mate.asks_as(&l.mate)) {
+                out.push(l);
+            }
+        }
+        Arc::new(out)
+    }
+
     /// What keeps the parts of `mate` together as they are here; `None` when it asks something
     /// new, or, with `now`, when its parts are not as they are here.
     pub(super) fn keeping(&self, mate: &Gathered, now: Option<&BTreeMap<Body, Placement>>) -> Option<Vec<Gathered>> {
-        if !self.mates.iter().any(|m| m.asks_as(mate)) {
-            return None;
-        }
+        let (held, now) = match self.mates.iter().any(|m| m.asks_as(mate)) {
+            true => (&self.worlds, now),
+            false => (&self.left.iter().find(|l| l.mate.asks_as(mate))?.worlds, None),
+        };
         let mut bodies = mate.bodies();
         bodies.sort();
         bodies.dedup();
@@ -286,7 +322,7 @@ impl Held {
         let between =
             |worlds: &BTreeMap<Body, Placement>, b: &Body| Some(worlds.get(*first)?.inverse().compose(worlds.get(b)?));
         let keep = |b: &&Body| {
-            let relative = between(&self.worlds, b)?;
+            let relative = between(held, b)?;
             if let Some(now) = now
                 && !together(&between(now, b)?, &relative)
             {
@@ -773,10 +809,21 @@ impl AssemblyDocument {
     pub(crate) fn held_now(&self) -> Held {
         let scope = Scope::new(&self.assembly, &self.table, &self.store);
         let read = self.gather_in(&scope, true).or_else(|_| self.gather(&scope));
-        let Ok(problem) = read else { return Held { mates: Vec::new(), worlds: BTreeMap::new() } };
+        let left = self.left_mates.clone();
+        let Ok(problem) = read else { return Held { mates: Vec::new(), worlds: BTreeMap::new(), left } };
         let mut worlds = problem.bodies;
         problem.ties.spread(&mut worlds);
-        Held { mates: problem.mates, worlds }
+        Held { mates: problem.mates, worlds, left }
+    }
+
+    /// Runs `work`, which may suppress parts, and remembers the mates that leave with them.
+    pub(crate) fn remembering_mates<T, E>(&mut self, work: impl FnOnce(&mut Self) -> Result<T, E>) -> Result<T, E> {
+        let before = (!self.assembly.mates.is_empty() || self.mate_holders().len() > 1).then(|| self.held_now());
+        let out = work(self)?;
+        if let Some(before) = before {
+            self.left_mates = before.left_out_of(&self.held_now());
+        }
+        Ok(out)
     }
 
     fn gather_in(&self, scope: &Scope, rigid: bool) -> Result<Problem, MateRefusal> {

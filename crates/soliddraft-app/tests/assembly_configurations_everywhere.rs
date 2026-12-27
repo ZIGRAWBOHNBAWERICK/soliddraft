@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use soliddraft_app::app_tools::AppTools;
+use soliddraft_app::behind::{Shown, notice};
 use soliddraft_app::command_tools::board_bracket;
 use soliddraft_app::document::Command;
 use soliddraft_app::state::AppState;
@@ -422,5 +423,21 @@ fn a_drawing_and_an_export_have_a_sub_assembly_as_its_mates_put_it_now() {
     s.call("assembly_export_step", json!({ "path": step }));
     let text = std::fs::read_to_string(&step).unwrap();
     assert!(text.contains("NEXT_ASSEMBLY_USAGE_OCCURRENCE(") && !text.contains("77."), "{text}");
+    assert!(notice(&s.state, Shown::Assembly).is_none() && notice(&s.state, Shown::Drawing).is_none());
+
+    // Placed anew while the block is missing: the window, the drawing and the tools say so.
+    let block_bytes = std::fs::read(&block_file).unwrap();
+    std::fs::remove_file(&block_file).unwrap();
+    s.call("assembly_show_part", json!({}));
+    s.call("make_assembly", json!({}));
+    s.call("assembly_save", json!({ "path": s.path("doubt.dwasm") }));
+    let placed = s.insert(&sub, [100.0, 0.0, 0.0]);
+    s.call("assembly_component_configuration", json!({ "component": placed, "configuration": "Open" }));
+    let said = notice(&s.state, Shown::Assembly).expect("the assembly says it may be out of date");
+    assert!(said.head.ends_with("may be out of date") && said.detail.contains("block cannot be read"), "{said:?}");
+    std::fs::write(&block_file, block_bytes).unwrap();
+    s.state.assembly.session.as_mut().unwrap().doc.rebuild();
+    assert!(notice(&s.state, Shown::Assembly).is_none_or(|said| !said.head.contains("out of date")));
+    assert_eq!(s.height(placed), 15.0);
     let _ = std::fs::remove_dir_all(&s.dir);
 }

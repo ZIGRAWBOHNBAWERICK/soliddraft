@@ -664,7 +664,6 @@ fn add_hook(site: &Site, work: &mut Work<'_>, snap: &SnapFeature, i: usize) -> K
 
 /// One window: an opening through the wall the hook's catch faces, with drafted sides.
 fn cut_window(site: &Site, work: &mut Work<'_>, snap: &SnapFeature, i: usize) -> KernelResult<()> {
-    let k = &{ work.doc }.kernel;
     let place = snap.places[i];
     let (foot, out, index) = (site.place(place.point), site.heading(place.angle_deg), i as u32);
     let low = snap.length - snap.clearance;
@@ -677,28 +676,31 @@ fn cut_window(site: &Site, work: &mut Work<'_>, snap: &SnapFeature, i: usize) ->
     if narrow <= 0.0 {
         return refuse("The draft closes the window. Make the hook wider.");
     }
-    let across = site.direction(Point2::new(-out.v, out.u)) * -site.sense;
-    // Seen looking in through the wall: x across, y up.
-    let corners =
-        [Point2::new(-wide, low), Point2::new(wide, low), Point2::new(narrow, high), Point2::new(-narrow, high)];
-    let outward = site.direction(out);
-    let plane = Plane { origin: site.at(foot, 0.0), normal: outward, x_dir: -across }.settled();
-    let profile = Profile { plane, outer: polygon(&corners.map(tidy_point)), holes: Vec::new() };
-    let sheet = k.create_body_from_profile(&work.tag(&format!("s{i}.window.profile")), &profile)?;
-    let distance = tidy(snap.thickness / 2.0 + snap.clearance + site.wall + LIFT);
-    let extrude = Extrude { distance, direction: Some(plane.normal) };
-    let made = k.extrude(&work.tag(&format!("s{i}.window")), sheet.body, &extrude);
-    let _ = k.release(sheet.body);
-    let made = work.keep(made)?;
-    work.name(&made, index, |role| match side(role) {
-        Some(0) => Some(PlasticPart::WindowLedge),
-        Some(1) => Some(PlasticPart::WindowLeft),
-        Some(2) => Some(PlasticPart::WindowTop),
-        Some(3) => Some(PlasticPart::WindowRight),
+    // Its sides lean by the same exact draft as the walls. Where such a side cuts a round wall
+    // the section is a parabola. A side drawn to a rounded slope instead makes an ellipse that
+    // reaches a million million times further, and the kernel did not get to the end of it.
+    let through = tidy(snap.thickness / 2.0 + snap.clearance + site.wall + LIFT + lean(site.draft, high - low));
+    let opening = rectangle((0.0, through), (-wide, wide));
+    let made = work.taper(
+        site,
+        Spot::new(foot, out),
+        opening,
+        Vec::new(),
+        (tidy(low), tidy(high - low)),
+        &format!("s{i}.window"),
+    )?;
+    let [right, left] = site.hands([PlasticPart::WindowRight, PlasticPart::WindowLeft]);
+    work.name(&made, index, |role| match (role, side(role)) {
+        (FaceRole::StartCap, _) => Some(PlasticPart::WindowLedge),
+        (FaceRole::EndCap, _) => Some(PlasticPart::WindowTop),
+        (_, Some(0)) => Some(right),
+        (_, Some(2)) => Some(left),
         _ => None,
     });
+    // The two ends along the way the hook points stay in the open.
     let blind = "The window does not go through the wall. Move it closer to the wall, or check the part's wall \
                  thickness.";
-    let open = [(FaceRole::StartCap, blind), (FaceRole::EndCap, blind)];
+    let ends = made.record.face_roles.iter().map(|face| &face.role).filter(|role| matches!(side(role), Some(1 | 3)));
+    let open: Vec<(FaceRole, &str)> = ends.map(|role| (role.clone(), blind)).collect();
     work.cut(made.body, &[&made], &open, &format!("s{i}.cut"))
 }

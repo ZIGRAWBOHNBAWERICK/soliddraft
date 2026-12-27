@@ -659,6 +659,56 @@ fn a_rib_fills_the_room_up_to_a_wall_that_leans_or_curves_away() {
 }
 
 #[test]
+fn a_window_goes_through_a_curved_wall_at_any_angle() {
+    // The hook's window: 3 wide with 0.1 room all round, from 0.1 under the catch to 0.1 over the lead-in.
+    let windows = |parting: FeatureId, places: &[(f64, f64, f64)]| {
+        let start = PlasticStart::Parting { flip: false };
+        let FeatureKind::Snap(mut snap) = hooks(parting, start, true) else { panic!("hooks") };
+        // Thick enough to keep its catch at the most draft below.
+        (snap.width, snap.thickness) = (3.0, 2.0);
+        let place = |(u, v, angle_deg): &(f64, f64, f64)| SnapPlace { point: P2::new(*u, *v), angle_deg: *angle_deg };
+        snap.places = places.iter().map(place).collect();
+        FeatureKind::Snap(snap)
+    };
+    // What one takes from between two circles that narrow with the draft.
+    let taken = |inner: f64, outer: f64, t: f64| {
+        summed(0.6 / tan(30.0) + 0.2, |h| {
+            let (z, w) = (7.9 + h, 3.2 - 2.0 * t * h);
+            (strip(outer - t * z, w) - strip(inner - t * z, w)) / 2.0
+        })
+    };
+    let at = |(u, v): (f64, f64), r: f64, angle: f64| {
+        let (s, c) = angle.to_radians().sin_cos();
+        (u + r * c, v + r * s, angle)
+    };
+    for (draft, tilt) in [(0.0, 0.0), (1.0, 0.0), (3.0, 0.0), (1.0, 12.0)] {
+        let t = tan(draft);
+        let tilted = || PartingFeature { tilt_x_deg: tilt, tilt_y_deg: -tilt / 2.0, ..on_top(draft, 2.0) };
+        // Three hooks a third of a turn apart, first along an axis and then not.
+        for first in [0.0, 45.0, 77.7] {
+            let (mut doc, parting) = part("Round", tilted());
+            wall(&mut doc, parting, 25.0, (ExtrudeOp::Boss, false), round(80.0));
+            wall(&mut doc, parting, 23.0, (ExtrudeOp::Cut, false), round(76.0));
+            let places = [0.0, 120.0, 240.0].map(|on| at((0.0, 0.0), 37.0, first + on));
+            adds(&mut doc, windows(parting, &places), -3.0 * taken(38.0, 40.0, t));
+        }
+        // Through the round corner of the housing, and at 20 degrees partly through its flat side.
+        for angle in [20.0, 30.0, 45.0, 60.0] {
+            let (mut doc, parting) = part("Housing", tilted());
+            wall(&mut doc, parting, 25.0, (ExtrudeOp::Boss, false), rounded(100.0, 60.0, 6.0));
+            wall(&mut doc, parting, 23.0, (ExtrudeOp::Cut, false), rounded(96.0, 56.0, 4.0));
+            let kind = windows(parting, &[at((44.0, 24.0), 3.3, angle)]);
+            if angle == 20.0 {
+                let added = try_add(&mut doc, kind).unwrap();
+                assert!((-9.0..-7.0).contains(&added), "{added}");
+            } else {
+                adds(&mut doc, kind, -taken(4.0, 6.0, t));
+            }
+        }
+    }
+}
+
+#[test]
 fn left_and_right_are_seen_from_the_top_of_the_feature_whichever_way_it_rises() {
     for flip in [false, true] {
         let up = if flip { -Vec3::Z } else { Vec3::Z };

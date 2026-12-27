@@ -64,7 +64,7 @@ fn release(state: &mut AppState) {
     }
     // These two take the selected face as a pick, so it is let go too.
     if (state.measure.open || state.pmi.open)
-        && matches!(state.doc.selection, Some(Selection::Face(_) | Selection::Edge(_)))
+        && matches!(state.doc.selection, Some(Selection::Face(_) | Selection::Edge(_) | Selection::Vertex(_)))
     {
         state.doc.selection = None;
     }

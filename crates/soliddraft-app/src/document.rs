@@ -6702,6 +6702,19 @@ impl Document {
         })
     }
 
+    /// The key the interface has for a vertex of a drawn body, when it is one of its corners.
+    pub(crate) fn corner_key(&self, vertex: soliddraft_kernel_api::VertexId) -> Option<VertexKey> {
+        let bodies = self.display_body().into_iter().chain(self.meshes.keys().copied());
+        bodies.into_iter().find_map(|body| {
+            let corners = corners(&self.kernel().topology(body).ok()?);
+            let index = corners.iter().position(|(id, _)| *id == vertex)?;
+            self.picks.iter().find_map(|p| match p {
+                PickEntry::Vertex(key, at) if key.index as usize == index && *at == corners[index].1 => Some(*key),
+                _ => None,
+            })
+        })
+    }
+
     /// The measured source deviation of an unchanged imported face. The record
     /// covers the import body only, so a later modified body never inherits it.
     pub fn import_face_tolerance(&self, id: FaceId) -> Option<&soliddraft_kernel_api::FaceTolerance> {
@@ -7636,6 +7649,21 @@ fn display_faces(mesh: &Mesh, face_picks: &HashMap<FaceId, u32>, makers: &HashMa
     out
 }
 
+/// A body's corners in the order their [`VertexKey`] counts them: vertices where three or more
+/// faces meet, which leaves out the lone vertex on a full circle's seam.
+pub(crate) fn corners(topology: &Topology) -> Vec<(soliddraft_kernel_api::VertexId, Vec3)> {
+    let faces_meet = |v: &&soliddraft_kernel_api::VertexInfo| {
+        let mut faces: Vec<FaceId> =
+            v.edges.iter().filter_map(|e| topology.edge(*e)).flat_map(|e| e.faces.clone()).collect();
+        faces.sort();
+        faces.dedup();
+        faces.len() >= 3
+    };
+    let mut corners: Vec<_> = topology.vertices.iter().filter(faces_meet).map(|v| (v.id, kv(v.position))).collect();
+    corners.sort_by(|(_, a), (_, b)| a.to_array().partial_cmp(&b.to_array()).unwrap_or(std::cmp::Ordering::Equal));
+    corners
+}
+
 /// Builds the display mesh and registers its faces, edges and corners as picks.
 /// `feature` 0 marks a preview whose picks are discarded.
 fn display_mesh(
@@ -7662,22 +7690,7 @@ fn display_mesh(
         picks.push(PickEntry::Edge(feature, e.id));
         out.edges.push(DisplayEdge { pick: picks.len() as u32, segments });
     }
-    // Corners: vertices where three or more faces meet, which leaves out the lone
-    // vertex on a full circle's seam.
-    let mut corners: Vec<Vec3> = topology
-        .vertices
-        .iter()
-        .filter(|v| {
-            let mut faces: Vec<FaceId> =
-                v.edges.iter().filter_map(|e| topology.edge(*e)).flat_map(|e| e.faces.clone()).collect();
-            faces.sort();
-            faces.dedup();
-            faces.len() >= 3
-        })
-        .map(|v| kv(v.position))
-        .collect();
-    corners.sort_by(|a, b| a.to_array().partial_cmp(&b.to_array()).unwrap_or(std::cmp::Ordering::Equal));
-    for (i, p) in corners.into_iter().enumerate() {
+    for (i, (_, p)) in corners(topology).into_iter().enumerate() {
         let k = VertexKey { feature, index: i as u32 };
         picks.push(PickEntry::Vertex(k, p));
         out.corners.push(DisplayCorner { pick: picks.len() as u32, position: p });

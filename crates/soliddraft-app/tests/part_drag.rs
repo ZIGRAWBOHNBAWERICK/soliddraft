@@ -149,6 +149,14 @@ fn a_part_follows_the_pointer_that_took_hold_of_it() {
         assert_eq!(session(app).selected, Some(component(app, 0)));
         assert_eq!(session(app).doc.undo_depth(), depth);
 
+        // While Measure is open a face is for measuring.
+        app.state_mut().state.measure.open = true;
+        drag(app, from, to, Modifiers::NONE);
+        release(app, to);
+        assert_eq!((placed(app, 1), session(app).doc.undo_depth()), (start, depth));
+        app.state_mut().state.measure.open = false;
+        app.run_steps(2);
+
         // The first part went in fixed. It stays, says so and leaves the view alone.
         let eye = session(app).viewport.camera.eye();
         drag(app, fixed, fixed + vec2(60.0, 0.0), Modifiers::NONE);

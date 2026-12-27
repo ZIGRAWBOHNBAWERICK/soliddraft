@@ -1830,7 +1830,7 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
     let picking =
         state.assembly.cuts.open.is_some() || state.assembly.part_ops.open == Some(crate::part_ops::Operation::Mirror);
     // A panel that takes faces or parts has the pointer to itself.
-    let allowed = !picking && !state.assembly.mate.open && !state.assembly.form.open;
+    let allowed = !picking && !state.assembly.mate.open && !state.assembly.form.open && !state.measure.open;
     let nav = &state.navigation;
     let Some(s) = state.assembly.session.as_mut() else { return };
     let ctx = ui.ctx().clone();
@@ -1854,6 +1854,8 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
         let scene = s.scene.lock().expect("the scene lock");
         texel.and_then(|t| scene.decode(t)).map(|p| p.occurrence)
     };
+    // While Measure is open it lights the face or edge under the pointer and takes the click.
+    let measuring = state.measure.open;
     let mate_open = state.assembly.mate.open;
     let mirroring = state.assembly.part_ops.open == Some(crate::part_ops::Operation::Mirror);
     let cutting = state.assembly.cuts.open.is_some();
@@ -1869,7 +1871,7 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
             }
         }
     };
-    let taking = mate_open || mirroring || cutting;
+    let taking = !measuring && (mate_open || mirroring || cutting);
     let pointer = s.viewport.pointer.filter(|_| taking);
     let front = if pointer.is_some() { on(s, events.hover_texel, pointer).first().copied() } else { None };
     let held = || state.assembly.mate.picks().filter(|_| mate_open);
@@ -1877,14 +1879,14 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
     s.scene.lock().expect("the scene lock").set_lit([&s.lights[..], &s.contacts].concat());
     crate::mates::pick::paint(ui.painter(), s, rect, held(), front);
     s.pointed = front.map(|front| crate::mates::pick::words(s, front));
-    let hovered = picked(s, events.hover_texel).filter(|_| !taking);
+    let hovered = picked(s, events.hover_texel).filter(|_| !taking && !measuring);
     let hovered_path = hovered.map(|r| s.doc.table().path(r));
     if hovered_path != s.shown.1 {
         s.scene.lock().expect("the scene lock").set_hover(s.doc.table(), hovered);
         s.shown.1 = hovered_path;
     }
     let mut actions = Vec::new();
-    if let Some(texel) = events.clicked_texel {
+    if let Some(texel) = events.clicked_texel.filter(|_| !measuring) {
         let row = picked(s, texel);
         // A click names the face under it; with the Mate panel open it also picks it.
         let face = texel.and_then(|t| s.scene.lock().expect("the scene lock").decode(t));
@@ -1963,6 +1965,9 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
     crate::precision::mark(ui, state);
     if let Some(response) = &events.context_response {
         crate::context_menu::show_at(state, response, target, None, events.context_position, events.context_ring);
+    }
+    if measuring {
+        crate::measure::components::frame(ui, state, &events);
     }
     crate::behind::show(ui, state, Shown::Assembly, rect);
     let dropping = ctx.input(|i| !i.raw.hovered_files.is_empty());

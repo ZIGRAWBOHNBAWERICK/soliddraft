@@ -1524,7 +1524,7 @@ impl OpenPart {
 
 pub struct AppState {
     pub doc: Document,
-    pub measure: crate::measure::panel::State,
+    pub measure: crate::measure::State,
     pub pmi: crate::pmi::panel::State,
     /// Where the tools' picks were made; see [`crate::picks`].
     pub(crate) picked_in: Option<crate::picks::Place>,

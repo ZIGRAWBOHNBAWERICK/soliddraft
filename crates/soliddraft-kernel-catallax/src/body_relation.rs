@@ -79,6 +79,18 @@ struct Operands {
     bounds: Result<Option<[queries::MaterialBounds; 2]>, Refusal>,
 }
 
+/// Two exact bodies in one model where they stand.
+pub(super) fn placed_bodies(
+    k: &CatallaxKernel,
+    a: PlacedBody,
+    b: PlacedBody,
+) -> KernelResult<(Model, [NativeBodyId; 2])> {
+    let Operands { mut model, bodies, .. } = operands(k, a.body, b.body)?;
+    let motions = [isometry(a.rotation, a.translation)?, isometry(b.rotation, b.translation)?];
+    let bodies = std::array::from_fn(|i| transformed_body(&mut model, bodies[i], &motions[i], Clone::clone));
+    Ok((model, bodies))
+}
+
 fn approximate_pair() -> KernelError {
     KernelError::cannot("One of these bodies is approximate", "measure between two of their faces or edges instead")
 }

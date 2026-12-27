@@ -117,10 +117,9 @@ fn replay_cannot_turn_a_numerical_body_exact_with_an_edge_edit() {
     let error = k.fillet(&OpTag::new("round"), body, &[edge], 1.0).unwrap_err().to_string();
     assert!(error.contains(AFTER_APPROXIMATE_BODY), "{error}");
     // Nothing here was imported, and a command that only reads the body adds no feature.
-    for error in [k.face_carriers(body).unwrap_err(), k.edge_midpoint(body, edge).unwrap_err()].map(|e| e.to_string()) {
-        assert!(error.contains("an earlier feature made this one approximate, so turn that feature off"), "{error}");
-        assert!(!error.contains("imported"), "{error}");
-    }
+    let error = k.face_carriers(body).unwrap_err().to_string();
+    assert!(error.contains("an earlier feature made this one approximate, so turn that feature off"), "{error}");
+    assert!(!error.contains("imported"), "{error}");
     // The body is unchanged by the refusal and frees like any other.
     assert!((k.mass_properties(body).unwrap().volume - 480.0).abs() < 1e-6);
     assert!(k.retained_bytes(body).unwrap() > 0);
@@ -129,7 +128,7 @@ fn replay_cannot_turn_a_numerical_body_exact_with_an_edge_edit() {
 }
 
 /// Only an imported body is written as a mesh and read: one built within a tolerance here
-/// refuses as before.
+/// refuses as before. It is measured like any other body, as an estimate.
 #[test]
 fn a_numerical_body_has_no_mesh_export_or_feature_reading() {
     let k = CatallaxKernel::with_numerical_stand_in(&[OpKind::Extrude]);
@@ -145,10 +144,25 @@ fn a_numerical_body_has_no_mesh_export_or_feature_reading() {
     let gaps = k.edge_gaps(body).unwrap();
     assert!(gaps.len() == 12 && gaps.iter().all(|g| g.gap_mm.is_some_and(|mm| mm < 1e-6)), "{gaps:?}");
     assert!(k.recognise(body).is_err());
-    assert!(k.edge_midpoint(body, topology.edges[0].id).is_err());
+    // The middle of an edge is as uncertain as the body, and so is what is measured from it.
+    let middle = k.edge_midpoint(body, topology.edges[0].id).unwrap();
+    for c in middle.coordinates {
+        assert_eq!(c.certainty, Certainty::Approximate);
+        assert!((c.hi - c.value - 0.01).abs() < 1e-9 && (c.value - c.lo - 0.01).abs() < 1e-9, "{c:?}");
+    }
+    let edges: Vec<_> = topology.edges.iter().filter(|e| e.curve == CurveKind::Line).collect();
+    let between = |x: EdgeId, y: EdgeId| {
+        k.measure_pair(body, PairEndpoint::EdgeMidpoint(x), PairEndpoint::EdgeMidpoint(y), PairQuantity::PointDistance)
+    };
+    let gap = between(edges[0].id, edges[1].id).unwrap();
+    assert_eq!(gap.certainty, Certainty::Approximate);
+    let truth = edges[0].midpoint.distance(edges[1].midpoint);
+    assert!((gap.value - truth).abs() < 1e-9 && gap.hi - gap.value >= 0.02, "{gap:?} is not {truth}");
     let face = |z: Vec3| PairEndpoint::Face(topology.faces.iter().find(|f| f.normal == Some(z)).unwrap().id);
     let (top, bottom) = (face(Vec3::Z), face(-Vec3::Z));
-    assert!(k.measure_pair(body, top, bottom, PairQuantity::MinimumDistance).is_err());
+    let height = k.measure_pair(body, top, bottom, PairQuantity::MinimumDistance).unwrap();
+    assert_eq!(height.certainty, Certainty::Approximate);
+    assert!((height.value - 6.0).abs() < 1e-9 && height.lo < 6.0 && height.hi > 6.0, "{height:?}");
 }
 
 /// A hole is drilled in a numerical build by rebuilding its recipe, where Catallax has a

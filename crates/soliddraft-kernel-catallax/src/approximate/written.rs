@@ -107,6 +107,35 @@ fn turned(source: &ParsedStep, curve: EntityId, axis_at: (Vec3, Vec3), dec: &mut
     })
 }
 
+/// Whether every one of `points` lies on one line, for their size. A spline whose control
+/// points do is that line, however it is placed or scaled.
+pub(super) fn in_line(points: &[Vec3]) -> bool {
+    let Some(first) = points.first() else { return false };
+    let Some(last) = points.iter().max_by(|a, b| a.distance(*first).total_cmp(&b.distance(*first))) else {
+        return false;
+    };
+    let size = points.iter().fold(0.0, |size: f64, p| size.max(p.length()));
+    let Some(along) = (*last - *first).normalized() else { return false };
+    points.iter().all(|p| (*p - *first).cross(along).length() <= IN_LINE * size)
+}
+
+/// Control points this close to a line, for their size, are on it: files round them.
+const IN_LINE: f64 = 1e-9;
+
+/// Whether the curve `entity` is straight.
+pub(super) fn straight(source: &ParsedStep, entity: EntityId, dec: &mut Decider) -> bool {
+    let Ok(Geometry::Curve(curve)) = source.geometry(entity, dec) else { return false };
+    match curve {
+        Curve::Line(..) => true,
+        Curve::BSpline(spline) => {
+            let points: Option<Vec<_>> = spline.controls.iter().map(|at| point(source, *at, dec)).collect();
+            points.is_some_and(|points| in_line(&points))
+        }
+        Curve::Trimmed(basis, ..) | Curve::SurfaceCurve(basis, ..) => straight(source, basis, dec),
+        _ => false,
+    }
+}
+
 fn point(source: &ParsedStep, entity: EntityId, dec: &mut Decider) -> Option<Vec3> {
     let Geometry::Point(at) = source.geometry(entity, dec).ok()? else { return None };
     let [x, y, z] = at.as_slice() else { return None };
@@ -136,6 +165,14 @@ fn direction(source: &ParsedStep, entity: EntityId, dec: &mut Decider) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn points_are_in_line_for_their_size() {
+        let on = |t: f64| Vec3::new(100.0 + t, 2.0 * t, -3.0 * t);
+        assert!(in_line(&[on(0.0), on(7.5), on(2.0), on(40.0)]));
+        assert!(!in_line(&[on(0.0), on(7.5) + Vec3::Z * 1e-5, on(40.0)]));
+        assert!(!in_line(&[on(1.0), on(1.0)]) && !in_line(&[]));
+    }
 
     /// Lines and circles turned about an axis off the origin, each trimmed as writers do.
     #[test]

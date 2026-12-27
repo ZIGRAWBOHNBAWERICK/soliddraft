@@ -1595,8 +1595,8 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
   - The mouse buttons of the [navigation preset](DESIGN.md) keep their work. In a preset where a
     plain left drag turns the view (SolidDraft legacy), only the selected part is taken: click a
     part, then drag it. A drag with a key or modifier that turns or moves the view always does.
-  - Parts are not taken while the Mate, Form subassembly, Mirror, Hole series or Assembly cut
-    panel is open, nor while the exploded view or a motion is shown.
+  - Parts are not taken while Measure or the Mate, Form subassembly, Mirror, Hole series or
+    Assembly cut panel is open, nor while the exploded view or a motion is shown.
   - The **handle** Move shows has an arrow along each axis of the assembly that holds the part and
     an arc about each. Drag one, or click it and type how far in the field beside it. On a part of a
     rigid sub-assembly it moves the sub-assembly, as a drag does. It goes when another part is

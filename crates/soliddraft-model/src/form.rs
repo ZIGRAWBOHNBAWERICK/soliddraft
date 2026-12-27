@@ -49,7 +49,7 @@ impl Document {
                 let _ = kernel.release(made.body);
                 joined.map_err(|error| match error {
                     KernelError::InvalidInput(message) => KernelError::InvalidInput(message),
-                    _ => KernelError::InvalidInput("This shape cannot be joined to the part yet. Coming soon".into()),
+                    _ => KernelError::InvalidInput("Coming soon".into()),
                 })
             }
         };

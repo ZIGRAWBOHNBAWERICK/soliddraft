@@ -1905,7 +1905,7 @@ pub trait Kernel: Send + Sync {
     /// builds nothing and is quick enough to call as a point is dragged.
     fn form_surface(&self, cage: &Cage) -> KernelResult<Vec<FormPatch>> {
         let _ = cage;
-        Err(KernelError::Unsupported("Coming soon".into()))
+        Err(KernelError::not_offered("Freeform shaping"))
     }
 
     /// The cage faces whose smooth faces pass through each other, or the one that folds over
@@ -1920,7 +1920,7 @@ pub trait Kernel: Send + Sync {
     /// each comes from. A cage whose surface passes through itself is refused.
     fn form_solid(&self, tag: &OpTag, cage: &Cage) -> KernelResult<OpResult> {
         let _ = (tag, cage);
-        Err(KernelError::Unsupported("Coming soon".into()))
+        Err(KernelError::not_offered("Freeform shaping"))
     }
 
     /// Whether this body can be used as the source of a terminal field.

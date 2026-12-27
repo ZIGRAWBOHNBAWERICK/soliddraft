@@ -64,7 +64,7 @@ pub use request::{
 };
 
 /// The pinned Catallax application entry revision.
-pub const CATALLAX_REVISION: &str = "fc7042638ba4c9db37374ec791d360d4b5f77f3e";
+pub const CATALLAX_REVISION: &str = "695b9d9f078e5290f1cf7c33cfacace9e829ebd8";
 
 /// An in-process Catallax backend. There is no global kernel state or kernel thread.
 #[derive(Default)]

@@ -13,24 +13,24 @@ soliddraft-kernel-api.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 sha2.workspace = true
-catallax-import = { git = "https://github.com/BohnBawerick/catallax", rev = "fc7042638ba4c9db37374ec791d360d4b5f77f3e" }
-catallax-boolean = { git = "https://github.com/BohnBawerick/catallax", rev = "fc7042638ba4c9db37374ec791d360d4b5f77f3e" }
-catallax-app = { git = "https://github.com/BohnBawerick/catallax", rev = "fc7042638ba4c9db37374ec791d360d4b5f77f3e" }
-catallax-mesh = { git = "https://github.com/BohnBawerick/catallax", rev = "fc7042638ba4c9db37374ec791d360d4b5f77f3e" }
-catallax-numbers = { git = "https://github.com/BohnBawerick/catallax", rev = "fc7042638ba4c9db37374ec791d360d4b5f77f3e" }
-catallax-topology = { git = "https://github.com/BohnBawerick/catallax", rev = "fc7042638ba4c9db37374ec791d360d4b5f77f3e" }
-catallax-recipe = { git = "https://github.com/BohnBawerick/catallax", rev = "fc7042638ba4c9db37374ec791d360d4b5f77f3e" }
-catallax-shapes = { git = "https://github.com/BohnBawerick/catallax", rev = "fc7042638ba4c9db37374ec791d360d4b5f77f3e" }
-catallax-measure = { git = "https://github.com/BohnBawerick/catallax", rev = "fc7042638ba4c9db37374ec791d360d4b5f77f3e" }
-catallax-iges = { git = "https://github.com/BohnBawerick/catallax", rev = "fc7042638ba4c9db37374ec791d360d4b5f77f3e" }
-catallax-step = { git = "https://github.com/BohnBawerick/catallax", rev = "fc7042638ba4c9db37374ec791d360d4b5f77f3e" }
+catallax-import = { git = "https://github.com/BohnBawerick/catallax", rev = "695b9d9f078e5290f1cf7c33cfacace9e829ebd8" }
+catallax-boolean = { git = "https://github.com/BohnBawerick/catallax", rev = "695b9d9f078e5290f1cf7c33cfacace9e829ebd8" }
+catallax-app = { git = "https://github.com/BohnBawerick/catallax", rev = "695b9d9f078e5290f1cf7c33cfacace9e829ebd8" }
+catallax-mesh = { git = "https://github.com/BohnBawerick/catallax", rev = "695b9d9f078e5290f1cf7c33cfacace9e829ebd8" }
+catallax-numbers = { git = "https://github.com/BohnBawerick/catallax", rev = "695b9d9f078e5290f1cf7c33cfacace9e829ebd8" }
+catallax-topology = { git = "https://github.com/BohnBawerick/catallax", rev = "695b9d9f078e5290f1cf7c33cfacace9e829ebd8" }
+catallax-recipe = { git = "https://github.com/BohnBawerick/catallax", rev = "695b9d9f078e5290f1cf7c33cfacace9e829ebd8" }
+catallax-shapes = { git = "https://github.com/BohnBawerick/catallax", rev = "695b9d9f078e5290f1cf7c33cfacace9e829ebd8" }
+catallax-measure = { git = "https://github.com/BohnBawerick/catallax", rev = "695b9d9f078e5290f1cf7c33cfacace9e829ebd8" }
+catallax-iges = { git = "https://github.com/BohnBawerick/catallax", rev = "695b9d9f078e5290f1cf7c33cfacace9e829ebd8" }
+catallax-step = { git = "https://github.com/BohnBawerick/catallax", rev = "695b9d9f078e5290f1cf7c33cfacace9e829ebd8" }
 
-catallax-field = { git = "https://github.com/BohnBawerick/catallax", rev = "fc7042638ba4c9db37374ec791d360d4b5f77f3e" }
-catallax-features = { git = "https://github.com/BohnBawerick/catallax", rev = "fc7042638ba4c9db37374ec791d360d4b5f77f3e" }
+catallax-field = { git = "https://github.com/BohnBawerick/catallax", rev = "695b9d9f078e5290f1cf7c33cfacace9e829ebd8" }
+catallax-features = { git = "https://github.com/BohnBawerick/catallax", rev = "695b9d9f078e5290f1cf7c33cfacace9e829ebd8" }
 
-catallax-compare = { git = "https://github.com/BohnBawerick/catallax", rev = "fc7042638ba4c9db37374ec791d360d4b5f77f3e" }
+catallax-compare = { git = "https://github.com/BohnBawerick/catallax", rev = "695b9d9f078e5290f1cf7c33cfacace9e829ebd8" }
 # The unproved GPU preview mesher, on the renderer's own wgpu device.
-catallax-preview = { git = "https://github.com/BohnBawerick/catallax", rev = "fc7042638ba4c9db37374ec791d360d4b5f77f3e" }
+catallax-preview = { git = "https://github.com/BohnBawerick/catallax", rev = "695b9d9f078e5290f1cf7c33cfacace9e829ebd8" }
 wgpu.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

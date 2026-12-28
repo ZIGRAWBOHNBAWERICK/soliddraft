@@ -283,7 +283,8 @@ fn width<N: Number>(out: &mut Vec<Row<N>>, a: (V<N>, N, N), b: (V<N>, N, N), mod
     let (glo, ghi) = if oa.middle() < ga.middle() { (oa, ga) } else { (ga, oa) };
     let (tlo, thi) = if b.middle() < t.middle() { (b, t) } else { (t, b) };
     let play = (ghi - glo) - (thi - tlo);
-    let gap = tlo - glo;
+    // The gap is from the first face picked. It is the upper one when the two look outwards.
+    let gap = if oa.middle() < ga.middle() { tlo - glo } else { ghi - thi };
     match mode {
         WidthMode::Free => range(out, gap, N::f(0.0), play, false, rank),
         WidthMode::Centered => scalar(out, gap - play / N::f(2.0), false),

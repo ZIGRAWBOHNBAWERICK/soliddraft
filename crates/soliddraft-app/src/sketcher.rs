@@ -21,8 +21,9 @@ use crate::theme;
 use crate::viewport::camera::Camera;
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 use glam::Vec3;
-use soliddraft_kernel_api::Plane;
+use soliddraft_kernel_api::{BodyId, DimensionSide, Plane, dimension_side};
 use soliddraft_sketch::inference::{self, InferenceOptions, SnapFilter, apply_snaps};
+use std::collections::HashSet;
 use std::ops::{Add, Sub};
 
 mod circular;
@@ -353,7 +354,7 @@ pub fn run(
         }
         Tool::Dimension => {
             if clicked && let Some(pos) = hover_pos {
-                dimension_click(s, &frame, pos, &mut actions);
+                dimension_click(s, &frame, pos, doc.undo_depth(), &mut actions);
             }
         }
         Tool::TrimCorner | Tool::Fillet | Tool::Chamfer => {
@@ -470,7 +471,7 @@ pub fn run(
         }
     }
     paint_snaps(&painter, &frame, s, hover_pos, snapped);
-    dim_editor(ui, s, &frame, &mut actions);
+    dim_editor(ui, s, &frame, doc.undo_depth(), &mut actions);
     paint_status(ui, s, rect);
     // Letting go of Ctrl after adding to the selection offers the relations for it.
     if !primary(ui)
@@ -1317,7 +1318,10 @@ fn draw_click(
 }
 
 /// Smart dimension: pick one or two items, then place the value.
-fn dimension_click(s: &mut SketchSession, frame: &Frame<'_>, pos: Pos2, actions: &mut Vec<AppAction>) {
+/// Takes a Smart Dimension click: a pick, or the place of the dimension the picks make.
+/// `steps` is how deep the undo stack is, so a value typed as the dimension is placed joins
+/// its placing into one step.
+fn dimension_click(s: &mut SketchSession, frame: &Frame<'_>, pos: Pos2, steps: usize, actions: &mut Vec<AppAction>) {
     let own = hit_test(frame, &s.sketch, pos, &[]).filter(|h| !matches!(h, SketchSel::Constraint(_)));
     let Some(at) = frame.plane_at(pos) else { return };
     let hit = own.or_else(|| part::dimension_pick(s));
@@ -1337,8 +1341,10 @@ fn dimension_click(s: &mut SketchSession, frame: &Frame<'_>, pos: Pos2, actions:
         (Some(first), _) => {
             let kind = dimension_kind(&s.sketch, first, s.dim_second, at);
             let held = kind.as_ref().is_some_and(|kind| s.sketch.is_held(kind));
-            let kind =
-                kind.and_then(|kind| if s.reference_dimensions || held { kind.as_reference() } else { Some(kind) });
+            // A size the other dimensions and relations already set cannot drive as well.
+            let set = !held && !s.reference_dimensions && kind.as_ref().is_some_and(|kind| s.sketch.already_sets(kind));
+            let kind = kind
+                .and_then(|kind| if s.reference_dimensions || held || set { kind.as_reference() } else { Some(kind) });
             s.dim_first = None;
             s.dim_second = None;
             if let Some(kind) = kind {
@@ -1346,9 +1352,11 @@ fn dimension_click(s: &mut SketchSession, frame: &Frame<'_>, pos: Pos2, actions:
                 solve::solve(&mut s.sketch, None, true);
                 commit(s, actions);
                 if let Some(value) = s.sketch.constraint(id).and_then(|c| c.value()) {
-                    s.dim_edit = Some(DimEdit::new(id, value));
+                    s.dim_edit = Some(DimEdit { placed: Some(steps), ..DimEdit::new(id, value) });
                 } else if held {
                     s.say("The part sets this size, so it is measured here and follows the part");
+                } else if set {
+                    s.say("Other dimensions or relations already set this size, so this one only measures it");
                 }
             } else {
                 s.say("Those two cannot be dimensioned together");
@@ -1397,16 +1405,13 @@ fn dimension_kind(sketch: &Sketch, first: SketchSel, second: Option<SketchSel>, 
     };
     let between = |a: PointRef, b: PointRef| {
         let (pa, pb) = (sketch.point(a)?, sketch.point(b)?);
-        let (lo, hi) = (P2::new(pa.u.min(pb.u), pa.v.min(pb.v)), P2::new(pa.u.max(pb.u), pa.v.max(pb.v)));
         let axis_aligned = (pa.u - pb.u).abs() < 1e-6 || (pa.v - pb.v).abs() < 1e-6;
-        let kind = if axis_aligned {
-            DistanceKind::Aligned
-        } else if label.u < lo.u || label.u > hi.u {
-            DistanceKind::Vertical
-        } else if label.v < lo.v || label.v > hi.v {
-            DistanceKind::Horizontal
-        } else {
-            DistanceKind::Aligned
+        let side = dimension_side([pa.u, pa.v], [pb.u, pb.v], [label.u, label.v]);
+        let kind = match side {
+            _ if axis_aligned => DistanceKind::Aligned,
+            DimensionSide::Across => DistanceKind::Horizontal,
+            DimensionSide::Up => DistanceKind::Vertical,
+            DimensionSide::Along => DistanceKind::Aligned,
         };
         let value = match kind {
             DistanceKind::Aligned => pa.dist(pb),
@@ -2660,7 +2665,7 @@ fn paint_snaps(
 }
 
 /// The popup where a dimension value is typed.
-fn dim_editor(ui: &mut egui::Ui, s: &mut SketchSession, frame: &Frame<'_>, actions: &mut Vec<AppAction>) {
+fn dim_editor(ui: &mut egui::Ui, s: &mut SketchSession, frame: &Frame<'_>, steps: usize, actions: &mut Vec<AppAction>) {
     let Some(edit) = s.dim_edit.clone() else { return };
     if s.sketch.constraint(edit.constraint).is_some_and(|c| c.is_reference()) {
         s.dim_edit = None;
@@ -2743,6 +2748,10 @@ fn dim_editor(ui: &mut egui::Ui, s: &mut SketchSession, frame: &Frame<'_>, actio
                     s.say("The solver could not apply that value");
                 } else {
                     commit(s, actions);
+                    // Placing the dimension and giving it its first value are one step.
+                    if let Some(placed) = edit.placed.filter(|&placed| placed + 1 == steps) {
+                        actions.push(AppAction::JoinUndo(placed));
+                    }
                 }
                 close = true;
             }
@@ -2912,10 +2921,60 @@ fn paint_status(ui: &mut egui::Ui, s: &mut SketchSession, rect: Rect) {
     painter.galley(pos2(r.left() + 10.0, r.top() + 22.0), g2, theme::muted());
 }
 
-/// Whether a curve of a closed sketch shown on `plane` lies under `pos`.
-pub fn passive_hit(camera: &Camera, rect: Rect, plane: Plane, sketch: &Sketch, pos: Pos2) -> bool {
-    let frame = Frame { plane, camera, rect };
-    sketch.drawn().any(|e| entity_distance(&frame, e, pos) <= POINT_REACH)
+/// The shown sketch with a curve under `pos`, the last drawn first. With `over`, a curve the
+/// body covers, bodies in `hidden` apart, is not there to pick.
+pub(crate) fn passive_pick(
+    mut over: Option<&mut part::Over>,
+    doc: &Document,
+    hidden: &HashSet<BodyId>,
+    camera: &Camera,
+    rect: Rect,
+    sketches: &[(crate::document::FeatureId, Plane, &Sketch)],
+    pos: Pos2,
+) -> Option<crate::document::FeatureId> {
+    sketches
+        .iter()
+        .rev()
+        .find(|(_, plane, sketch)| {
+            let frame = Frame { plane: *plane, camera, rect };
+            let near = points_near(&frame, sketch, pos);
+            let Some(over) = over.as_deref_mut() else { return !near.is_empty() };
+            if !near.is_empty() {
+                over.look(doc, hidden, &frame, pos);
+            }
+            near.into_iter().any(|at| over.shows(&frame, at))
+        })
+        .map(|(id, _, _)| *id)
+}
+
+/// The nearest point to `pos` of each drawn run of `sketch` that passes within reach of it,
+/// in the part's frame.
+fn points_near(frame: &Frame<'_>, sketch: &Sketch, pos: Pos2) -> Vec<Vec3> {
+    let mut near = Vec::new();
+    for entity in sketch.drawn() {
+        for path in entity.polylines(64) {
+            let run: Vec<(Pos2, Vec3)> =
+                path.iter().filter_map(|&p| Some((frame.screen(p)?, frame.world(p)))).collect();
+            let best = match run[..] {
+                [(at, world)] => Some(((at - pos).length(), world)),
+                _ => run
+                    .windows(2)
+                    .map(|w| {
+                        let ((a, from), (b, to)) = (w[0], w[1]);
+                        let along = b - a;
+                        let t = if along.length_sq() > 0.0 {
+                            ((pos - a).dot(along) / along.length_sq()).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        (pos.distance(a + along * t), from.lerp(to, t))
+                    })
+                    .min_by(|a, b| a.0.total_cmp(&b.0)),
+            };
+            near.extend(best.filter(|(off, _)| *off <= POINT_REACH).map(|(_, world)| world));
+        }
+    }
+    near
 }
 
 /// Draws a sketch that is not open, in a quiet colour, for selected sketches.

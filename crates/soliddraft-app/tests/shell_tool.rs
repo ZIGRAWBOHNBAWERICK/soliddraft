@@ -55,7 +55,8 @@ fn field(app: &mut App, value: &str) {
     app.key_press_modifiers(Modifiers::COMMAND, Key::A);
     app.get_by_label("Wall thickness value").type_text(value);
     app.run_steps(3);
-    app.key_press(Key::Enter);
+    // Enter would accept the form: leave the field, as a click elsewhere does.
+    app.ctx.memory_mut(|m| m.focused().into_iter().for_each(|id| m.surrender_focus(id)));
     app.run_steps(4);
 }
 

@@ -3,3 +3,4 @@
 pub mod form;
 pub mod registry;
 pub mod tools;
+pub mod view;

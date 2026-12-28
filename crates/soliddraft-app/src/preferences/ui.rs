@@ -44,7 +44,7 @@ pub(super) const VIEW_KEY_CONTROLS: [(&str, &str); 5] = [
 ];
 
 /// The Grid and planes page's controls, for search.
-pub(super) const GRID_AND_PLANES_CONTROLS: [(&str, &str); 9] = [
+pub(super) const GRID_AND_PLANES_CONTROLS: [(&str, &str); 10] = [
     ("show_grid", "Show grid"),
     ("show_floor", "Show floor"),
     ("grid_strength", "Grid strength"),
@@ -53,6 +53,7 @@ pub(super) const GRID_AND_PLANES_CONTROLS: [(&str, &str); 9] = [
     ("grid_color", "Grid colour"),
     ("reset_grid", "Reset grid"),
     ("show_origin_planes", "Show origin planes"),
+    ("keep_origin_planes", "Keep origin planes once the part has a body"),
     ("always_show_origin_axes", "Always show origin axes"),
 ];
 
@@ -107,6 +108,7 @@ pub(super) fn show(p: &mut Preferences, ui: &mut egui::Ui) {
                     .hint_text("Search preferences")
                     .desired_width(240.0),
             );
+            crate::form_keys::own_enter(&edit);
             edit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Search settings"));
             if ctrl_f {
                 edit.request_focus();
@@ -539,6 +541,12 @@ fn grid_and_planes_page(p: &mut Preferences, ui: &mut egui::Ui) {
     ui.label(egui::RichText::new("The floor is the shadow the part casts on the ground.").color(theme::muted()));
     ui.add_space(8.0);
     control(lit(p, "show_origin_planes"), ui, |ui| ui.checkbox(&mut d.show_origin_planes, "Show origin planes"));
+    control(lit(p, "keep_origin_planes"), ui, |ui| {
+        ui.add_enabled(
+            d.show_origin_planes,
+            egui::Checkbox::new(&mut d.keep_origin_planes, "Keep origin planes once the part has a body"),
+        )
+    });
     control(lit(p, "always_show_origin_axes"), ui, |ui| {
         ui.checkbox(&mut d.always_show_origin_axes, "Always show origin axes")
     });
@@ -842,10 +850,11 @@ fn shortcuts_page(p: &mut Preferences, ui: &mut egui::Ui) {
     control(lit(p, "search_commands"), ui, |ui| {
         ui.horizontal(|ui| {
             ui.label("Search commands");
-            ui.add(
+            let search = ui.add(
                 egui::TextEdit::singleline(&mut p.shortcut_search).hint_text("Search commands").desired_width(280.0),
-            )
-            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Search commands"));
+            );
+            crate::form_keys::own_enter(&search);
+            search.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Search commands"));
             if !p.shortcut_search.is_empty() && ui.small_button("Clear search").clicked() {
                 p.shortcut_search.clear();
             }

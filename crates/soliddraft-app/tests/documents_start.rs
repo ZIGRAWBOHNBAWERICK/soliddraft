@@ -322,6 +322,11 @@ fn preferences_set_the_autosave_interval() {
         let policy = app.state().state.recovery.as_ref().unwrap().policy;
         assert_eq!(policy.interval_seconds, 300, "the running autosave follows the new interval");
         assert_eq!(soliddraft_app::settings::documents().autosave.interval_seconds, 300, "and it is saved");
+        // Enter in a value box is the window's OK.
+        assert!(app.query_by_label("Minutes between recovery copies").is_none(), "Enter closed Preferences");
+        app.state_mut().state.push(AppAction::ShowPreferences);
+        app.run_steps(4);
+        click(app, "Autosave and recovery");
         click(app, "Keep recovery copies of unsaved work");
         assert!(!app.state().state.recovery.as_ref().unwrap().policy.enabled);
         assert!(!soliddraft_app::settings::documents().autosave.enabled);

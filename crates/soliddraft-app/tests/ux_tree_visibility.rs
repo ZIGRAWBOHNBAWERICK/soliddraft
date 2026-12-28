@@ -395,6 +395,10 @@ fn show_planes(case: &mut Case, app: &mut App, on: bool) {
     if app.state().state.viewport.references.show_origin_planes != on {
         press(app, "Show origin planes");
     }
+    // The cases look at the planes on a part with a body, where they are kept only on asking.
+    if on && !app.state().state.viewport.references.keep_origin_planes {
+        press(app, "Keep origin planes once the part has a body");
+    }
     assert_eq!(app.state().state.viewport.references.show_origin_planes, on, "the checkbox took the click");
     press(app, "Close window");
     assert!(app.state().preferences.is_none(), "the window closed");

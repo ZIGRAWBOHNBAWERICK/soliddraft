@@ -53,38 +53,43 @@ pub struct PolygonEdit {
 
 /// Edit one selected retained polygon through any side or its construction circle.
 pub fn polygon_inspector(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppAction>) {
-    if s.tool != Tool::Select {
-        s.modify.polygon_edit = None;
-        return;
-    }
-    let selected = selected_in_order(s);
-    let groups: Vec<_> = selected.iter().filter_map(|id| s.sketch.polygon_of(*id)).collect();
-    let Some(group) = groups
-        .first()
-        .filter(|first| groups.len() == selected.len() && groups.iter().all(|p| p.circle == first.circle))
-    else {
-        s.modify.polygon_edit = None;
-        return;
-    };
-    let circle = group.circle;
-    let original = (group.edges.len() as u32, s.sketch.entity(circle).unwrap().radius().unwrap(), group.mode);
-    if s.modify.polygon_edit.as_ref().is_none_or(|e| e.circle != circle || e.original != original) {
-        s.modify.polygon_edit =
-            Some(PolygonEdit { circle, original, sides: original.0, radius: original.1, mode: original.2 });
-    }
-    let edit = s.modify.polygon_edit.as_mut().unwrap();
-    theme::section_label(ui, "Regular polygon");
-    ui.add(crate::number_field::NumberField::new(&mut edit.sides).range(3..=1000).prefix("Sides "));
-    ui.add(crate::number_field::NumberField::new(&mut edit.radius).speed(0.5).prefix("Radius ").suffix(" mm"));
-    polygon_mode(ui, &mut edit.mode);
-    hint(ui, "Radius sizes the construction circle. External edge relations must be released before a parameter edit.");
-    let changed = (edit.sides, edit.radius, edit.mode) != edit.original;
-    if ui.add_enabled(changed, egui::Button::new("Apply polygon")).clicked() {
-        let operation = Operation::EditPolygon { circle, sides: edit.sides, radius: edit.radius, mode: edit.mode };
-        if apply(s, &operation, actions) {
+    crate::form_keys::form(ui, |ui, accept| {
+        if s.tool != Tool::Select {
             s.modify.polygon_edit = None;
+            return;
         }
-    }
+        let selected = selected_in_order(s);
+        let groups: Vec<_> = selected.iter().filter_map(|id| s.sketch.polygon_of(*id)).collect();
+        let Some(group) = groups
+            .first()
+            .filter(|first| groups.len() == selected.len() && groups.iter().all(|p| p.circle == first.circle))
+        else {
+            s.modify.polygon_edit = None;
+            return;
+        };
+        let circle = group.circle;
+        let original = (group.edges.len() as u32, s.sketch.entity(circle).unwrap().radius().unwrap(), group.mode);
+        if s.modify.polygon_edit.as_ref().is_none_or(|e| e.circle != circle || e.original != original) {
+            s.modify.polygon_edit =
+                Some(PolygonEdit { circle, original, sides: original.0, radius: original.1, mode: original.2 });
+        }
+        let edit = s.modify.polygon_edit.as_mut().unwrap();
+        theme::section_label(ui, "Regular polygon");
+        ui.add(crate::number_field::NumberField::new(&mut edit.sides).range(3..=1000).prefix("Sides "));
+        ui.add(crate::number_field::NumberField::new(&mut edit.radius).speed(0.5).prefix("Radius ").suffix(" mm"));
+        polygon_mode(ui, &mut edit.mode);
+        hint(
+            ui,
+            "Radius sizes the construction circle. External edge relations must be released before a parameter edit.",
+        );
+        let changed = (edit.sides, edit.radius, edit.mode) != edit.original;
+        if ui.add_enabled(changed, egui::Button::new("Apply polygon")).clicked() || (accept && changed) {
+            let operation = Operation::EditPolygon { circle, sides: edit.sides, radius: edit.radius, mode: edit.mode };
+            if apply(s, &operation, actions) {
+                s.modify.polygon_edit = None;
+            }
+        }
+    });
 }
 
 /// The entities the selection names, in the order they were picked. A picked point
@@ -325,317 +330,326 @@ pub(crate) fn apply_with_analysis(
 /// The active Modify tool's section of the sketch properties: what to do with the pointer,
 /// the values it needs, and Apply and Cancel for the tools that work on the selection.
 pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppAction>) {
-    let tool = s.tool;
-    if !tool.modifies() {
-        return;
-    }
-    if tool.trims() {
-        ui.horizontal_wrapped(|ui| {
-            if ui.selectable_label(s.tool == Tool::Trim, "Power / closest").clicked() {
-                s.set_tool(Tool::Trim);
-            }
-            if ui.selectable_label(s.tool == Tool::TrimCorner, "Corner").clicked() {
-                s.set_tool(Tool::TrimCorner);
-            }
-            if ui.selectable_label(s.tool == Tool::TrimInside, "Inside").clicked() {
-                s.set_tool(Tool::TrimInside);
-            }
-            if ui.selectable_label(s.tool == Tool::TrimOutside, "Outside").clicked() {
-                s.set_tool(Tool::TrimOutside);
-            }
-        });
-    }
-    let tool = s.tool;
-    theme::section_label(ui, tool.label());
-    match tool {
-        Tool::Polygon => {
-            hint(
-                ui,
-                "Click the centre, then a vertex (inscribed) or side midpoint (circumscribed). Sides are in the options bar.",
-            );
+    crate::form_keys::form(ui, |ui, accept| {
+        let tool = s.tool;
+        if !tool.modifies() {
+            return;
         }
-        Tool::Trim => {
-            hint(
-                ui,
-                "Click a piece to trim to its closest crossings. Drag from empty space to power trim, or grab a line or arc to extend it. Retrace a red marker to undo a cut. Esc cancels a drag.",
-            );
-        }
-        Tool::TrimCorner => {
-            hint(
-                ui,
-                if s.corner_first.is_none() {
-                    "Pick the part of the first line or arc to keep."
-                } else {
-                    "Pick the part of the second line or arc to keep. Both ends will meet at the previewed corner."
-                },
-            );
-            if let Some(why) = s.preview.as_ref().and_then(|p| p.refused.as_deref()) {
-                ui.label(egui::RichText::new(why).size(11.0).color(theme::error()));
-            }
-        }
-        Tool::TrimInside | Tool::TrimOutside => {
-            if !s.trim_bounds.is_empty() && ui.button("Choose bounds again").clicked() {
-                s.trim_bounds.clear();
-                s.selection.clear();
-                s.preview = None;
-            }
-            hint(
-                ui,
-                match s.trim_bounds.len() {
-                    0 => "Pick the first bounding line, arc or circle.",
-                    1 => "Pick a different second bounding curve.",
-                    _ => "Pick a line or arc crossing each bound once.",
-                },
-            );
-            hint(
-                ui,
-                if tool == Tool::TrimInside {
-                    "Remove inside. Ignore other crossings."
-                } else {
-                    "Keep inside. Ignore other crossings."
-                },
-            );
-            if let Some(why) = s.preview.as_ref().and_then(|p| p.refused.as_deref()) {
-                ui.label(egui::RichText::new(why).size(11.0).color(theme::error()));
-            }
-        }
-        Tool::Fillet => {
-            hint(ui, "Pick each line or arc on the portion to keep. The preview inserts a tangent radius.");
-            ui.add(
-                crate::number_field::NumberField::new(&mut s.modify.fillet_radius)
-                    .speed(0.25)
-                    .prefix("Radius ")
-                    .suffix(" mm"),
-            );
-        }
-        Tool::Chamfer => {
-            hint(ui, "Pick each line on the portion to keep. Setbacks are measured from their corner.");
-            let mut angle = matches!(s.modify.chamfer, ChamferSize::DistanceAngle { .. });
-            if ui.checkbox(&mut angle, "Distance and angle").changed() {
-                s.modify.chamfer = match s.modify.chamfer {
-                    ChamferSize::Distances { first, .. } => {
-                        ChamferSize::DistanceAngle { distance: first, angle_degrees: 45.0 }
-                    }
-                    ChamferSize::DistanceAngle { distance, .. } => {
-                        ChamferSize::Distances { first: distance, second: distance }
-                    }
-                };
-            }
-            match &mut s.modify.chamfer {
-                ChamferSize::Distances { first, second } => {
-                    ui.add(
-                        crate::number_field::NumberField::new(first).speed(0.25).prefix("First setback ").suffix(" mm"),
-                    );
-                    ui.add(
-                        crate::number_field::NumberField::new(second)
-                            .speed(0.25)
-                            .prefix("Second setback ")
-                            .suffix(" mm"),
-                    );
+        if tool.trims() {
+            ui.horizontal_wrapped(|ui| {
+                if ui.selectable_label(s.tool == Tool::Trim, "Power / closest").clicked() {
+                    s.set_tool(Tool::Trim);
                 }
-                ChamferSize::DistanceAngle { distance, angle_degrees } => {
-                    ui.add(
-                        crate::number_field::NumberField::new(distance)
-                            .speed(0.25)
-                            .prefix("First setback ")
-                            .suffix(" mm"),
-                    );
-                    ui.add(
-                        crate::number_field::NumberField::new(angle_degrees)
-                            .speed(1.0)
-                            .prefix("Angle ")
-                            .suffix(" degrees"),
-                    );
+                if ui.selectable_label(s.tool == Tool::TrimCorner, "Corner").clicked() {
+                    s.set_tool(Tool::TrimCorner);
                 }
-            }
-        }
-        Tool::Split => {
-            hint(
-                ui,
-                "Click inside a line or arc to split it. For a circle, pick two distinct points. No interval is removed.",
-            );
-        }
-        Tool::Extend => {
-            hint(ui, "Point at the end of a line or arc and click. It lengthens to the nearest curve in its way.");
-        }
-        Tool::Offset => {
-            let editing = s.modify.offset_group.is_some();
-            hint(
-                ui,
-                if editing {
-                    "Change the linked distance, then Apply. The preview respects existing constraints. Esc cancels."
-                } else {
-                    "Pick a seed curve. Chain selection follows connected curves without branches. Drag to set the side and distance, or enter a distance."
-                },
-            );
-            ui.horizontal(|ui| {
-                ui.add(
-                    crate::number_field::NumberField::new(&mut s.modify.distance)
-                        .speed(0.25)
-                        .prefix("Distance ")
-                        .suffix(" mm"),
-                );
-                if ui.button("Reverse").clicked() {
-                    s.modify.distance = -s.modify.distance;
+                if ui.selectable_label(s.tool == Tool::TrimInside, "Inside").clicked() {
+                    s.set_tool(Tool::TrimInside);
+                }
+                if ui.selectable_label(s.tool == Tool::TrimOutside, "Outside").clicked() {
+                    s.set_tool(Tool::TrimOutside);
                 }
             });
-            if !editing {
-                ui.checkbox(&mut s.modify.offset.chain, "Chain selection");
-                let both = ui.checkbox(&mut s.modify.offset.both_sides, "Both sides").changed();
-                let old_cap = s.modify.offset.cap;
-                egui::ComboBox::from_label("End caps")
-                    .selected_text(match old_cap {
-                        OffsetCap::None => "None",
-                        OffsetCap::Lines => "Lines",
-                        OffsetCap::Round => "Round",
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut s.modify.offset.cap, OffsetCap::None, "None");
-                        ui.selectable_value(&mut s.modify.offset.cap, OffsetCap::Lines, "Lines");
-                        ui.selectable_value(&mut s.modify.offset.cap, OffsetCap::Round, "Round");
-                    });
-                if (both || old_cap != s.modify.offset.cap) && s.modify.offset.cap != OffsetCap::None {
-                    s.modify.offset.make_base_construction = s.modify.offset.both_sides;
-                }
-                if s.modify.offset.cap == OffsetCap::None || s.modify.offset.both_sides {
-                    ui.checkbox(&mut s.modify.offset.make_base_construction, "Make originals construction");
-                }
-                hint(ui, "Caps apply to open chains. One-sided caps use the originals as their other boundary.");
-            }
         }
-        Tool::Mirror => {
-            hint(
-                ui,
-                "Select entities to reflect. Choose an axis line, or place two axis points. Apply adds the copies.",
-            );
-            let old_axis = s.modify.mirror_axis;
-            egui::ComboBox::from_label("Mirror axis")
-                .selected_text(s.modify.mirror_axis.map_or_else(|| "Two points".into(), |id| format!("Line {id}")))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut s.modify.mirror_axis, None, "Two points");
-                    for e in s.sketch.drawn().filter(|e| e.is_line()) {
-                        ui.selectable_value(&mut s.modify.mirror_axis, Some(e.id), format!("Line {}", e.id));
+        let tool = s.tool;
+        theme::section_label(ui, tool.label());
+        match tool {
+            Tool::Polygon => {
+                hint(
+                    ui,
+                    "Click the centre, then a vertex (inscribed) or side midpoint (circumscribed). Sides are in the options bar.",
+                );
+            }
+            Tool::Trim => {
+                hint(
+                    ui,
+                    "Click a piece to trim to its closest crossings. Drag from empty space to power trim, or grab a line or arc to extend it. Retrace a red marker to undo a cut. Esc cancels a drag.",
+                );
+            }
+            Tool::TrimCorner => {
+                hint(
+                    ui,
+                    if s.corner_first.is_none() {
+                        "Pick the part of the first line or arc to keep."
+                    } else {
+                        "Pick the part of the second line or arc to keep. Both ends will meet at the previewed corner."
+                    },
+                );
+                if let Some(why) = s.preview.as_ref().and_then(|p| p.refused.as_deref()) {
+                    ui.label(egui::RichText::new(why).size(11.0).color(theme::error()));
+                }
+            }
+            Tool::TrimInside | Tool::TrimOutside => {
+                if !s.trim_bounds.is_empty() && ui.button("Choose bounds again").clicked() {
+                    s.trim_bounds.clear();
+                    s.selection.clear();
+                    s.preview = None;
+                }
+                hint(
+                    ui,
+                    match s.trim_bounds.len() {
+                        0 => "Pick the first bounding line, arc or circle.",
+                        1 => "Pick a different second bounding curve.",
+                        _ => "Pick a line or arc crossing each bound once.",
+                    },
+                );
+                hint(
+                    ui,
+                    if tool == Tool::TrimInside {
+                        "Remove inside. Ignore other crossings."
+                    } else {
+                        "Keep inside. Ignore other crossings."
+                    },
+                );
+                if let Some(why) = s.preview.as_ref().and_then(|p| p.refused.as_deref()) {
+                    ui.label(egui::RichText::new(why).size(11.0).color(theme::error()));
+                }
+            }
+            Tool::Fillet => {
+                hint(ui, "Pick each line or arc on the portion to keep. The preview inserts a tangent radius.");
+                ui.add(
+                    crate::number_field::NumberField::new(&mut s.modify.fillet_radius)
+                        .speed(0.25)
+                        .prefix("Radius ")
+                        .suffix(" mm"),
+                );
+            }
+            Tool::Chamfer => {
+                hint(ui, "Pick each line on the portion to keep. Setbacks are measured from their corner.");
+                let mut angle = matches!(s.modify.chamfer, ChamferSize::DistanceAngle { .. });
+                if ui.checkbox(&mut angle, "Distance and angle").changed() {
+                    s.modify.chamfer = match s.modify.chamfer {
+                        ChamferSize::Distances { first, .. } => {
+                            ChamferSize::DistanceAngle { distance: first, angle_degrees: 45.0 }
+                        }
+                        ChamferSize::DistanceAngle { distance, .. } => {
+                            ChamferSize::Distances { first: distance, second: distance }
+                        }
+                    };
+                }
+                match &mut s.modify.chamfer {
+                    ChamferSize::Distances { first, second } => {
+                        ui.add(
+                            crate::number_field::NumberField::new(first)
+                                .speed(0.25)
+                                .prefix("First setback ")
+                                .suffix(" mm"),
+                        );
+                        ui.add(
+                            crate::number_field::NumberField::new(second)
+                                .speed(0.25)
+                                .prefix("Second setback ")
+                                .suffix(" mm"),
+                        );
+                    }
+                    ChamferSize::DistanceAngle { distance, angle_degrees } => {
+                        ui.add(
+                            crate::number_field::NumberField::new(distance)
+                                .speed(0.25)
+                                .prefix("First setback ")
+                                .suffix(" mm"),
+                        );
+                        ui.add(
+                            crate::number_field::NumberField::new(angle_degrees)
+                                .speed(1.0)
+                                .prefix("Angle ")
+                                .suffix(" degrees"),
+                        );
+                    }
+                }
+            }
+            Tool::Split => {
+                hint(
+                    ui,
+                    "Click inside a line or arc to split it. For a circle, pick two distinct points. No interval is removed.",
+                );
+            }
+            Tool::Extend => {
+                hint(ui, "Point at the end of a line or arc and click. It lengthens to the nearest curve in its way.");
+            }
+            Tool::Offset => {
+                let editing = s.modify.offset_group.is_some();
+                hint(
+                    ui,
+                    if editing {
+                        "Change the linked distance, then Apply. The preview respects existing constraints. Esc cancels."
+                    } else {
+                        "Pick a seed curve. Chain selection follows connected curves without branches. Drag to set the side and distance, or enter a distance."
+                    },
+                );
+                ui.horizontal(|ui| {
+                    ui.add(
+                        crate::number_field::NumberField::new(&mut s.modify.distance)
+                            .speed(0.25)
+                            .prefix("Distance ")
+                            .suffix(" mm"),
+                    );
+                    if ui.button("Reverse").clicked() {
+                        s.modify.distance = -s.modify.distance;
                     }
                 });
-            if s.modify.mirror_axis != old_axis {
-                s.pending.clear();
-                s.say(if s.modify.mirror_axis.is_some() {
-                    "Mirror: select entities, then Apply"
-                } else {
-                    "Mirror: click the axis start"
-                });
-            }
-            if let Some(entity) = s.modify.mirror_axis {
-                if let Some(crate::sketch::EntityKind::Line { a, b }) = s.sketch.entity(entity).map(|e| &e.kind) {
-                    s.modify.axis_start = *a;
-                    s.modify.axis_end = *b;
+                if !editing {
+                    ui.checkbox(&mut s.modify.offset.chain, "Chain selection");
+                    let both = ui.checkbox(&mut s.modify.offset.both_sides, "Both sides").changed();
+                    let old_cap = s.modify.offset.cap;
+                    egui::ComboBox::from_label("End caps")
+                        .selected_text(match old_cap {
+                            OffsetCap::None => "None",
+                            OffsetCap::Lines => "Lines",
+                            OffsetCap::Round => "Round",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut s.modify.offset.cap, OffsetCap::None, "None");
+                            ui.selectable_value(&mut s.modify.offset.cap, OffsetCap::Lines, "Lines");
+                            ui.selectable_value(&mut s.modify.offset.cap, OffsetCap::Round, "Round");
+                        });
+                    if (both || old_cap != s.modify.offset.cap) && s.modify.offset.cap != OffsetCap::None {
+                        s.modify.offset.make_base_construction = s.modify.offset.both_sides;
+                    }
+                    if s.modify.offset.cap == OffsetCap::None || s.modify.offset.both_sides {
+                        ui.checkbox(&mut s.modify.offset.make_base_construction, "Make originals construction");
+                    }
+                    hint(ui, "Caps apply to open chains. One-sided caps use the originals as their other boundary.");
                 }
-            } else {
-                point(ui, "Axis start", &mut s.modify.axis_start);
-                point(ui, "Axis end", &mut s.modify.axis_end);
             }
-            ui.checkbox(&mut s.modify.keep_symmetry, "Keep symmetry");
-            if ui.add_enabled(s.modify.mirror_axis.is_some(), egui::Button::new("Start dynamic mirror")).clicked() {
-                s.dynamic_mirror = s.modify.mirror_axis;
-                s.set_tool(Tool::Line);
+            Tool::Mirror => {
+                hint(
+                    ui,
+                    "Select entities to reflect. Choose an axis line, or place two axis points. Apply adds the copies.",
+                );
+                let old_axis = s.modify.mirror_axis;
+                egui::ComboBox::from_label("Mirror axis")
+                    .selected_text(s.modify.mirror_axis.map_or_else(|| "Two points".into(), |id| format!("Line {id}")))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut s.modify.mirror_axis, None, "Two points");
+                        for e in s.sketch.drawn().filter(|e| e.is_line()) {
+                            ui.selectable_value(&mut s.modify.mirror_axis, Some(e.id), format!("Line {}", e.id));
+                        }
+                    });
+                if s.modify.mirror_axis != old_axis {
+                    s.pending.clear();
+                    s.say(if s.modify.mirror_axis.is_some() {
+                        "Mirror: select entities, then Apply"
+                    } else {
+                        "Mirror: click the axis start"
+                    });
+                }
+                if let Some(entity) = s.modify.mirror_axis {
+                    if let Some(crate::sketch::EntityKind::Line { a, b }) = s.sketch.entity(entity).map(|e| &e.kind) {
+                        s.modify.axis_start = *a;
+                        s.modify.axis_end = *b;
+                    }
+                } else {
+                    point(ui, "Axis start", &mut s.modify.axis_start);
+                    point(ui, "Axis end", &mut s.modify.axis_end);
+                }
+                ui.checkbox(&mut s.modify.keep_symmetry, "Keep symmetry");
+                if ui.add_enabled(s.modify.mirror_axis.is_some(), egui::Button::new("Start dynamic mirror")).clicked() {
+                    s.dynamic_mirror = s.modify.mirror_axis;
+                    s.set_tool(Tool::Line);
+                }
+                hint(ui, "Dynamic mirror draws reflected pairs about an existing line. Esc stops it.");
             }
-            hint(ui, "Dynamic mirror draws reflected pairs about an existing line. Esc stops it.");
+            Tool::FitCurve => {
+                hint(
+                    ui,
+                    "Select points in the order the spline passes them, or curves along one chain. The spline takes the curves' place in profiles; they stay as construction.",
+                );
+                ui.add(
+                    crate::number_field::NumberField::new(&mut s.modify.fit_tolerance)
+                        .speed(0.001)
+                        .range(0.000_001..=10.0)
+                        .max_decimals(6)
+                        .prefix("Tolerance ")
+                        .suffix(" mm"),
+                );
+            }
+            Tool::LinearPattern | Tool::CircularPattern => patterns::panel(ui, s),
+            Tool::Move | Tool::Copy => {
+                hint(
+                    ui,
+                    "Select entities, then click a base point and destination, or enter a displacement. Apply commits the preview.",
+                );
+                point(ui, "Base", &mut s.modify.base);
+                point(ui, "Displacement", &mut s.modify.step);
+            }
+            Tool::Rotate => {
+                hint(ui, "Select entities, click the centre, then enter the rotation angle and Apply.");
+                point(ui, "Centre", &mut s.modify.center);
+                ui.add(crate::number_field::NumberField::new(&mut s.modify.angle).speed(1.0).suffix(" degrees"));
+                ui.checkbox(&mut s.modify.copy, "Copy entities");
+            }
+            Tool::Scale => {
+                hint(ui, "Select entities, click the base point, then enter a positive scale factor and Apply.");
+                point(ui, "Base", &mut s.modify.base);
+                ui.add(crate::number_field::NumberField::new(&mut s.modify.factor).speed(0.05).prefix("Factor "));
+            }
+            _ => {}
         }
-        Tool::FitCurve => {
+        if tool.trims() {
+            let keep =
+                ui.checkbox(&mut s.trim_options.keep_as_construction, "Keep trimmed pieces as construction").changed();
+            let ignore = ui.checkbox(&mut s.trim_options.ignore_construction, "Ignore construction targets").changed();
+            if keep || ignore {
+                s.cancel_trim();
+                s.preview = None;
+            }
+        }
+        if tool.selects() {
             hint(
                 ui,
-                "Select points in the order the spline passes them, or curves along one chain. The spline takes the curves' place in profiles; they stay as construction.",
+                if tool == Tool::Offset {
+                    "Offsets retain their source links. Select a resulting curve or relation to edit the distance."
+                } else if tool == Tool::FitCurve {
+                    "The spline passes within the tolerance of every point and curve."
+                } else if tool == Tool::Mirror && s.modify.keep_symmetry {
+                    "Mirrored entities keep symmetry about the chosen axis. Coordinates are u, v in mm."
+                } else if matches!(tool, Tool::LinearPattern | Tool::CircularPattern) {
+                    "Instances follow their source geometry. Counts include the source."
+                } else {
+                    "Coordinates are u, v in the sketch plane, in mm. Copies are independent; counts include the seed."
+                },
             );
-            ui.add(
-                crate::number_field::NumberField::new(&mut s.modify.fit_tolerance)
-                    .speed(0.001)
-                    .range(0.000_001..=10.0)
-                    .max_decimals(6)
-                    .prefix("Tolerance ")
-                    .suffix(" mm"),
-            );
-        }
-        Tool::LinearPattern | Tool::CircularPattern => patterns::panel(ui, s),
-        Tool::Move | Tool::Copy => {
+            if tool.transforms() {
+                hint(
+                    ui,
+                    "In-place edits retain relations and driving dimensions. Incompatible transforms are refused. Copies retain construction state and join matching copied endpoints, without copying driving relations.",
+                );
+            }
+            let selected = selected_in_order(s).len();
             hint(
                 ui,
-                "Select entities, then click a base point and destination, or enter a displacement. Apply commits the preview.",
+                &if s.modify.pattern_group.is_some() {
+                    format!("{selected} source entities. Esc or Cancel returns to Select.")
+                } else {
+                    format!(
+                        "{selected} selected. Ctrl-click adds or removes entities. Esc or Cancel returns to Select."
+                    )
+                },
             );
-            point(ui, "Base", &mut s.modify.base);
-            point(ui, "Displacement", &mut s.modify.step);
-        }
-        Tool::Rotate => {
-            hint(ui, "Select entities, click the centre, then enter the rotation angle and Apply.");
-            point(ui, "Centre", &mut s.modify.center);
-            ui.add(crate::number_field::NumberField::new(&mut s.modify.angle).speed(1.0).suffix(" degrees"));
-            ui.checkbox(&mut s.modify.copy, "Copy entities");
-        }
-        Tool::Scale => {
-            hint(ui, "Select entities, click the base point, then enter a positive scale factor and Apply.");
-            point(ui, "Base", &mut s.modify.base);
-            ui.add(crate::number_field::NumberField::new(&mut s.modify.factor).speed(0.05).prefix("Factor "));
-        }
-        _ => {}
-    }
-    if tool.trims() {
-        let keep =
-            ui.checkbox(&mut s.trim_options.keep_as_construction, "Keep trimmed pieces as construction").changed();
-        let ignore = ui.checkbox(&mut s.trim_options.ignore_construction, "Ignore construction targets").changed();
-        if keep || ignore {
-            s.cancel_trim();
-            s.preview = None;
-        }
-    }
-    if tool.selects() {
-        hint(
-            ui,
-            if tool == Tool::Offset {
-                "Offsets retain their source links. Select a resulting curve or relation to edit the distance."
-            } else if tool == Tool::FitCurve {
-                "The spline passes within the tolerance of every point and curve."
-            } else if tool == Tool::Mirror && s.modify.keep_symmetry {
-                "Mirrored entities keep symmetry about the chosen axis. Coordinates are u, v in mm."
-            } else if matches!(tool, Tool::LinearPattern | Tool::CircularPattern) {
-                "Instances follow their source geometry. Counts include the source."
-            } else {
-                "Coordinates are u, v in the sketch plane, in mm. Copies are independent; counts include the seed."
-            },
-        );
-        if tool.transforms() {
-            hint(
-                ui,
-                "In-place edits retain relations and driving dimensions. Incompatible transforms are refused. Copies retain construction state and join matching copied endpoints, without copying driving relations.",
-            );
-        }
-        let selected = selected_in_order(s).len();
-        hint(
-            ui,
-            &if s.modify.pattern_group.is_some() {
-                format!("{selected} source entities. Esc or Cancel returns to Select.")
-            } else {
-                format!("{selected} selected. Ctrl-click adds or removes entities. Esc or Cancel returns to Select.")
-            },
-        );
-        let preview = selection_preview(s);
-        if let Some(why) = preview.as_ref().and_then(|p| p.refused.as_deref()) {
-            ui.label(egui::RichText::new(why).size(11.0).color(theme::error()));
-        }
-        let operation = preview.and_then(|p| p.operation);
-        ui.horizontal(|ui| {
-            let apply_now = ui
-                .add_enabled(operation.is_some(), egui::Button::new("Apply"))
-                .on_hover_text("Apply the preview as one undo step")
-                .clicked();
-            if apply_now && let Some(operation) = operation {
-                apply(s, &operation, actions);
+            let preview = selection_preview(s);
+            if let Some(why) = preview.as_ref().and_then(|p| p.refused.as_deref()) {
+                ui.label(egui::RichText::new(why).size(11.0).color(theme::error()));
             }
-            if ui.button("Cancel").on_hover_text("Back to Select (Esc)").clicked() {
-                s.set_tool(Tool::Select);
-            }
-        });
-    } else {
-        hint(ui, "Esc or a right-click returns to Select.");
-    }
+            let operation = preview.and_then(|p| p.operation);
+            ui.horizontal(|ui| {
+                let apply_now = ui
+                    .add_enabled(operation.is_some(), egui::Button::new("Apply"))
+                    .on_hover_text("Apply the preview as one undo step")
+                    .clicked();
+                if (apply_now || accept)
+                    && let Some(operation) = operation
+                {
+                    apply(s, &operation, actions);
+                }
+                if ui.button("Cancel").on_hover_text("Back to Select (Esc)").clicked() {
+                    s.set_tool(Tool::Select);
+                }
+            });
+        } else {
+            hint(ui, "Esc or a right-click returns to Select.");
+        }
+    });
 }
 
 /// Inspect a selected offset without turning every new Offset command into an edit.

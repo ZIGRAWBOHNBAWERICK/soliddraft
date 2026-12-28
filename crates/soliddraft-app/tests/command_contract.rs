@@ -1019,7 +1019,7 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
             ),
             ("Pattern", &["linear_pattern", "circular_pattern", "mirror"]),
             ("Reference", &["reference_plane"]),
-            ("Sheet metal", &["base_flange", "edge_flange", "export_flat_dxf"]),
+            ("Sheet metal", &["base_flange", "edge_flange", "flatten", "export_flat_dxf"]),
             ("Plastic", &["parting_plane", "rib", "boss", "lip", "snap_hook"]),
         ],
     );

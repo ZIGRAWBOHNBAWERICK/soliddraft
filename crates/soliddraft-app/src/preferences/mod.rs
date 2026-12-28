@@ -785,7 +785,15 @@ pub fn window(ctx: &egui::Context, prefs: &mut Option<Preferences>, state: &mut 
         // page to page and moves under the pointer.
         .fixed_size((ctx.content_rect().size() - egui::vec2(48.0, 48.0)).min(egui::vec2(960.0, 620.0)))
         .collapsible(false)
-        .show(ctx, |ui| p.ui(ui));
+        .show(ctx, |ui| {
+            crate::form_keys::form(ui, |ui, accept| {
+                p.ui(ui);
+                // The AI page does each thing at once and has its own Enter.
+                if accept && p.page != AI {
+                    p.confirm_and_close();
+                }
+            });
+        });
     for change in p.take_changes() {
         match change {
             Change::Navigation(s) => match state.set_navigation(s) {

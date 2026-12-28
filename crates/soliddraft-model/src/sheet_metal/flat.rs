@@ -461,6 +461,10 @@ fn overlap_refusal(document: &Document, a: FeatureId, b: FeatureId) -> String {
 
 /// Joins curves end to end into closed chains.
 fn rings(mut loose: Vec<Traced>) -> Result<Vec<Ring>, String> {
+    // A straight edge shorter than the joining distance is a point: rounding leaves one
+    // where a bend ends a hair from a corner. Its neighbours meet without it, and on its
+    // own it would read as a hole.
+    loose.retain(|piece| !matches!(&piece.curve, FlatCurve::Line { from, to } if from.dist(*to) <= JOIN));
     let mut out = Vec::new();
     while let Some(first) = loose.pop() {
         let Some((start, mut at)) = first.curve.ends() else {

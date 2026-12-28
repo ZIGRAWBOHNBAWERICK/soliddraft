@@ -92,40 +92,42 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut AppState) {
     let (mut open, mut asked, mut picked, mut screws) = (true, false, panel.generator, false);
     let form = egui::Window::new("Standard part").collapsible(false).resizable(false).beside(ctx, view).open(&mut open);
     form.show(ctx, |ui| {
-        // Tall enough for every generator: a list that scrolls hides its last ones.
-        let shown = ComboBox::from_id_salt("standard_part").width(220.0).height(400.0);
-        let shown = shown.selected_text(panel.generator.title);
-        let shown = shown.show_ui(ui, |ui| {
-            for generator in &GENERATORS {
-                let row = ui.selectable_label(generator.id == picked.id, generator.title);
-                #[cfg(target_arch = "wasm32")]
-                crate::web::show_control(format!("Standard part {}", generator.title), row.rect);
-                if row.clicked() {
-                    picked = generator;
+        crate::form_keys::form(ui, |ui, accept| {
+            // Tall enough for every generator: a list that scrolls hides its last ones.
+            let shown = ComboBox::from_id_salt("standard_part").width(220.0).height(400.0);
+            let shown = shown.selected_text(panel.generator.title);
+            let shown = shown.show_ui(ui, |ui| {
+                for generator in &GENERATORS {
+                    let row = ui.selectable_label(generator.id == picked.id, generator.title);
+                    #[cfg(target_arch = "wasm32")]
+                    crate::web::show_control(format!("Standard part {}", generator.title), row.rect);
+                    if row.clicked() {
+                        picked = generator;
+                    }
                 }
+            });
+            shown.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Type"));
+            #[cfg(target_arch = "wasm32")]
+            crate::web::show_control("Standard part type", shown.response.rect);
+            ui.label(RichText::new(panel.generator.standard).color(crate::theme::muted()));
+            egui::Grid::new("standard_part_sizes").num_columns(2).show(ui, |ui| {
+                for size in &mut panel.sizes {
+                    field(ui, size);
+                    ui.end_row();
+                }
+            });
+            if let Some(why) = &panel.failed {
+                ui.label(RichText::new(why).color(ui.visuals().error_fg_color));
+            }
+            let words = if into == Into::Tab { "Make part" } else { "Place in assembly" };
+            let button = ui.add_enabled(!busy, Button::new(words));
+            #[cfg(target_arch = "wasm32")]
+            crate::web::show_control("Place standard part", button.rect);
+            asked = button.clicked() || (accept && !busy);
+            if into != Into::Tab && FASTENERS.contains(&panel.generator.id) {
+                screws = ui.link("Put screws in holes instead").clicked();
             }
         });
-        shown.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Type"));
-        #[cfg(target_arch = "wasm32")]
-        crate::web::show_control("Standard part type", shown.response.rect);
-        ui.label(RichText::new(panel.generator.standard).color(crate::theme::muted()));
-        egui::Grid::new("standard_part_sizes").num_columns(2).show(ui, |ui| {
-            for size in &mut panel.sizes {
-                field(ui, size);
-                ui.end_row();
-            }
-        });
-        if let Some(why) = &panel.failed {
-            ui.label(RichText::new(why).color(ui.visuals().error_fg_color));
-        }
-        let words = if into == Into::Tab { "Make part" } else { "Place in assembly" };
-        let button = ui.add_enabled(!busy, Button::new(words));
-        #[cfg(target_arch = "wasm32")]
-        crate::web::show_control("Place standard part", button.rect);
-        asked = button.clicked();
-        if into != Into::Tab && FASTENERS.contains(&panel.generator.id) {
-            screws = ui.link("Put screws in holes instead").clicked();
-        }
     });
     if picked.id != panel.generator.id {
         panel.pick(picked);

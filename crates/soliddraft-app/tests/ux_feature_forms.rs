@@ -188,8 +188,10 @@ fn hole_positions_and_blind_depth_are_in_the_sheet_without_moving_ok() {
         ribbon::run_command(app, "hole");
         settle(app);
         let ok = app.get_by_label("OK").rect();
-        ribbon::open_options(app);
-        click(app, "Add point");
+        click_panel(app, "Hole Wizard Positions tab");
+        app.get_by_label("Add hole point").scroll_to_me();
+        app.run_steps(24);
+        click(app, "Add hole point");
         assert!(
             matches!(&app.state().state.editor.as_ref().unwrap().params, EditorParams::Hole(p) if p.points.len() == 2)
         );
@@ -479,5 +481,129 @@ fn a_label_wraps_round_a_rod() {
     case.run(&mut app, |case, app| {
         assert!(app.state().state.doc.features.iter().any(|f| f.name == "Wrap1"));
         case.frame(app, "wrapped-rod");
+    });
+}
+
+/// A form longer than the window: Tab goes on to the value boxes below the fold, bringing
+/// each into view, and Enter there is OK. The drill point stays on offer for an end that
+/// takes none, so a set one can be taken off.
+#[test]
+fn keys_reach_the_boxes_below_the_fold_and_the_drill_point_stays_on_offer() {
+    use soliddraft_app::document::HoleParams;
+    let mut case = Case::new("feature-form-long");
+    let look = Look { size: vec2(1280.0, 720.0), pixels_per_point: 1.0, theme: None };
+    let mut app = launch(ribbon::plate(), look);
+    suite(&mut app);
+    case.run(&mut app, |case, app| {
+        let body = app.state().state.doc.display_body().unwrap();
+        let topology = app.state().state.doc.kernel().topology(body).unwrap();
+        let top = topology.faces.iter().find(|f| f.normal.is_some_and(|n| n.z > 0.9)).unwrap().id;
+        app.state_mut().state.push(AppAction::Select(Some(Selection::Face(top))));
+        settle(app);
+        ribbon::run_command(app, "hole");
+        settle(app);
+        let hole = |app: &mut App, change: &dyn Fn(&mut HoleParams)| {
+            let editor = app.state_mut().state.editor.as_mut().expect("the hole form is open");
+            let EditorParams::Hole(params) = &mut editor.params else { panic!("a hole") };
+            change(params);
+            settle(app);
+        };
+        hole(app, &|p| {
+            p.head = Some(soliddraft_kernel_api::HoleHead::Counterbore { diameter: 11.0, depth: 6.0 });
+            p.show_custom_sizing = true;
+        });
+        let in_view = |app: &App, label: &str| panel(app).contains_rect(app.get_by_label(label).rect());
+        assert!(!in_view(app, "Wizard counterbore depth"), "the box starts below the fold");
+        app.get_by_label("Diameter value").focus();
+        settle(app);
+        for label in ["Wizard counterbore diameter", "Wizard counterbore depth"] {
+            app.key_press(Key::Tab);
+            app.run_steps(40);
+            assert!(app.get_by_label(label).is_focused(), "Tab reaches {label}");
+            assert!(in_view(app, label), "{label} is scrolled into view");
+        }
+        case.frame(app, "tabbed-below-the-fold");
+        app.key_press(Key::Enter);
+        settle(app);
+        assert!(app.state().state.editor.is_none(), "Enter accepted the form");
+
+        app.state_mut().state.push(AppAction::Select(Some(Selection::Face(top))));
+        settle(app);
+        ribbon::run_command(app, "hole");
+        settle(app);
+        hole(app, &|p| {
+            p.ensure_wizard().end_condition = soliddraft_model::hole_wizard::HoleEndCondition::UpToNext;
+            p.depth = soliddraft_kernel_api::HoleDepth::Through;
+            p.tip = soliddraft_kernel_api::HoleTip::Cone { angle_deg: 118.0 };
+        });
+        assert!(app.query_by_label("Drill-point tip").is_some());
+    });
+}
+
+/// The owner's case: in the Extrude form Tab from Depth reaches the Draft box. Enter there
+/// accepts the form and leaves the box alone, Space ticks, and Tab goes from value to
+/// value.
+#[test]
+fn enter_accepts_a_form_from_any_field_and_space_ticks() {
+    let mut case = Case::new("feature-form-keys");
+    let mut app = launch(ribbon::sketch(), STANDARD);
+    suite(&mut app);
+    case.run(&mut app, |case, app| {
+        let drafted = |app: &App| match &app.state().state.editor.as_ref().expect("the form is open").params {
+            EditorParams::Extrude(p) => p.draft.is_some(),
+            other => panic!("{other:?}"),
+        };
+        let made = |app: &App| {
+            assert!(app.state().state.editor.is_none(), "Enter accepted the form");
+            // A draft adds its own feature after the extrude.
+            let extrude = app.state().state.doc.features.iter().rev().find_map(|f| match &f.kind {
+                FeatureKind::Extrude(p) => Some(p),
+                _ => None,
+            });
+            let p = extrude.expect("an extrude");
+            (p.depth, p.draft.as_ref().map(|d| (d.angle, d.outward)))
+        };
+        let press = |app: &mut App, key: Key| {
+            app.key_press(key);
+            settle(app);
+        };
+        let type_in = |app: &mut App, text: &str| {
+            app.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+            app.event(egui::Event::Text(text.into()));
+            settle(app);
+        };
+        let depth = |app: &mut App, text: &str| {
+            // Extrude asks for a sketch unless one is selected.
+            let sketch = app.state().state.doc.features[0].id;
+            app.state_mut().state.doc.selection = Some(Selection::Feature(sketch));
+            ribbon::run_command(app, "extrude");
+            settle(app);
+            click(app, "Depth value");
+            type_in(app, text);
+        };
+
+        // Depth is the only value: Tab goes on to the Draft box, where Enter is OK.
+        depth(app, "25");
+        press(app, Key::Tab);
+        press(app, Key::Enter);
+        assert_eq!(made(app), (25.0, None));
+        ribbon::run_command(app, "undo");
+        settle(app);
+
+        depth(app, "25");
+        press(app, Key::Tab);
+        press(app, Key::Space);
+        assert!(drafted(app), "Space ticks");
+        case.frame(app, "draft-ticked");
+        // With Draft on, Tab goes from Depth to its angle and Shift+Tab back.
+        click(app, "Depth value");
+        press(app, Key::Tab);
+        type_in(app, "5");
+        app.key_press_modifiers(egui::Modifiers::SHIFT, Key::Tab);
+        settle(app);
+        type_in(app, "30");
+        // Enter in a value box takes the value and accepts the form.
+        press(app, Key::Enter);
+        assert_eq!(made(app), (30.0, Some((5.0, false))));
     });
 }

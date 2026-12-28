@@ -42,6 +42,9 @@ fn more(app: &mut App) {
 
 fn click(app: &mut App, label: &str) {
     ribbon::open_form_sheet_for(app, label);
+    // The hole's form scrolls: bring the control into view first.
+    app.get_by_label(label).scroll_to_me();
+    app.run_steps(24);
     let rect = app.get_by_label(label).rect();
     ribbon::click_at(app, rect.center());
     settle(app);
@@ -151,9 +154,7 @@ fn a_tapped_hole_is_made_in_the_form_edited_milled_saved_and_reopened() {
         assert_eq!(editing(app).diameter, 7.0);
         // 12 mm deep, threaded for 9.
         more(app);
-        choose(app, "Through", "Blind");
-        // Blind brings its depth in a section of its own, folded like the rest.
-        more(app);
+        pick(app, "Wizard End Condition", "Blind");
         ribbon::type_field(app, "Depth value", "12");
         click(app, "Full depth");
         ribbon::type_field(app, "Thread depth value", "9");
@@ -169,7 +170,7 @@ fn a_tapped_hole_is_made_in_the_form_edited_milled_saved_and_reopened() {
         let (id, made) = hole(doc);
         assert_eq!(made.diameter, 7.0);
         assert_eq!(made.thread.as_ref().map(HoleThread::designation).as_deref(), Some("M8x1-6H"));
-        assert!(doc.feature(id).is_some_and(|f| f.summary() == "1 × M8x1-6H"));
+        assert!(doc.feature(id).is_some_and(|f| f.summary() == "1 × M8x1-6H (ISO)"));
         assert_eq!(thread_callouts(doc), ["M8x1-6H DEEP 9"]);
         let walls = doc.model().threaded_walls();
         assert_eq!(walls.len(), 1);

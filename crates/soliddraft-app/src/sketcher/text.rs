@@ -64,56 +64,59 @@ fn fields(ui: &mut egui::Ui, text: &mut SketchText) {
 }
 
 pub(crate) fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppAction>) {
-    if s.tool == Tool::Text {
+    crate::form_keys::form(ui, |ui, accept| {
+        if s.tool == Tool::Text {
+            theme::section_label(ui, "Sketch text");
+            fields(ui, &mut s.text);
+            if let Err(error) = s.text.outlines() {
+                ui.colored_label(theme::error(), error);
+            }
+            ui.label("Click in the sketch to place the baseline origin.");
+            return;
+        }
+        let selected = match s.selection.as_slice() {
+            [SketchSel::Entity(id)] => Some(*id),
+            [SketchSel::Point(point)] => Some(point.entity),
+            _ => None,
+        };
+        let selected = selected.and_then(|id| match &s.sketch.entity(id)?.kind {
+            EntityKind::Text { text } => Some((id, text.clone())),
+            _ => None,
+        });
+        let Some((id, saved)) = selected else {
+            s.text_edit = None;
+            return;
+        };
+        if s.text_edit.as_ref().is_none_or(|edit| edit.entity != id || edit.original != saved) {
+            s.text_edit = Some(crate::state::TextEdit { entity: id, original: saved.clone(), draft: saved.clone() });
+        }
         theme::section_label(ui, "Sketch text");
-        fields(ui, &mut s.text);
-        if let Err(error) = s.text.outlines() {
+        let draft = &mut s.text_edit.as_mut().unwrap().draft;
+        fields(ui, draft);
+        let error = draft.outlines().err();
+        if let Some(error) = &error {
             ui.colored_label(theme::error(), error);
         }
-        ui.label("Click in the sketch to place the baseline origin.");
-        return;
-    }
-    let selected = match s.selection.as_slice() {
-        [SketchSel::Entity(id)] => Some(*id),
-        [SketchSel::Point(point)] => Some(point.entity),
-        _ => None,
-    };
-    let selected = selected.and_then(|id| match &s.sketch.entity(id)?.kind {
-        EntityKind::Text { text } => Some((id, text.clone())),
-        _ => None,
-    });
-    let Some((id, saved)) = selected else {
-        s.text_edit = None;
-        return;
-    };
-    if s.text_edit.as_ref().is_none_or(|edit| edit.entity != id || edit.original != saved) {
-        s.text_edit = Some(crate::state::TextEdit { entity: id, original: saved.clone(), draft: saved.clone() });
-    }
-    theme::section_label(ui, "Sketch text");
-    let draft = &mut s.text_edit.as_mut().unwrap().draft;
-    fields(ui, draft);
-    let error = draft.outlines().err();
-    if let Some(error) = &error {
-        ui.colored_label(theme::error(), error);
-    }
-    let changed = *draft != saved;
-    let apply = ui.add_enabled(changed && error.is_none(), egui::Button::new("Apply text")).clicked();
-    let reset = ui.add_enabled(changed, egui::Button::new("Reset text")).clicked();
-    if apply {
-        let text = draft.clone();
-        let before = s.sketch.clone();
-        let position = text.position;
-        s.sketch.entity_mut(id).unwrap().kind = EntityKind::Text { text };
-        solve::solve(&mut s.sketch, None, true);
-        if matches!(s.sketch.status, SolveStatus::Failed(_) | SolveStatus::OverDefined { .. })
-            || s.sketch.point(PointRef::new(id, 0)).is_none_or(|actual| actual.dist(position) > 1e-6)
-        {
-            s.sketch = before;
-            s.say("Constraints prevent this text edit");
-        } else {
-            commit(s, actions);
+        let changed = *draft != saved;
+        let apply = ui.add_enabled(changed && error.is_none(), egui::Button::new("Apply text")).clicked()
+            || (accept && changed && error.is_none());
+        let reset = ui.add_enabled(changed, egui::Button::new("Reset text")).clicked();
+        if apply {
+            let text = draft.clone();
+            let before = s.sketch.clone();
+            let position = text.position;
+            s.sketch.entity_mut(id).unwrap().kind = EntityKind::Text { text };
+            solve::solve(&mut s.sketch, None, true);
+            if matches!(s.sketch.status, SolveStatus::Failed(_) | SolveStatus::OverDefined { .. })
+                || s.sketch.point(PointRef::new(id, 0)).is_none_or(|actual| actual.dist(position) > 1e-6)
+            {
+                s.sketch = before;
+                s.say("Constraints prevent this text edit");
+            } else {
+                commit(s, actions);
+            }
+        } else if reset {
+            s.text_edit = None;
         }
-    } else if reset {
-        s.text_edit = None;
-    }
+    });
 }

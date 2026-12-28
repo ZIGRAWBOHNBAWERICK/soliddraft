@@ -147,6 +147,33 @@ impl Constraint {
 }
 
 impl Sketch {
+    /// Whether the sketch's dimensions and relations already set what the driving dimension
+    /// `kind` would: a value of its own there could only repeat them or contradict them. Found
+    /// by asking the solver for a value a little to each side of the one measured now: a size
+    /// that is free takes one of them. A sketch that does not solve answers no, since nothing
+    /// can be told from it.
+    pub fn already_sets(&self, kind: &ConstraintKind) -> bool {
+        if !matches!(self.status, SolveStatus::UnderDefined | SolveStatus::FullyDefined) {
+            return false;
+        }
+        let asked = Constraint { id: 0, kind: kind.clone() };
+        let (Some(_), Some(measured)) = (asked.value(), asked.measured_value(self)) else { return false };
+        let step = match asked.dimension() {
+            Some(ReferenceDimension::Angle { .. }) => 0.5,
+            _ => (measured.abs() * 1e-3).max(1e-2),
+        };
+        [measured + step, measured - step].into_iter().filter(|v| *v > 0.0).all(|wanted| {
+            let mut trial = self.clone();
+            let mut kind = Constraint { id: 0, kind: kind.clone() };
+            kind.set_value(wanted);
+            let id = trial.constrain(kind.kind);
+            crate::solve::solve(&mut trial, None, true);
+            let reached = trial.constraint(id).and_then(|c| c.measured_value(&trial));
+            !matches!(trial.status, SolveStatus::UnderDefined | SolveStatus::FullyDefined)
+                || reached.is_none_or(|v| (v - wanted).abs() > step / 2.0)
+        })
+    }
+
     /// Switch dimension mode atomically, preserving its ID and label. Driving uses
     /// the current measurement and must leave a satisfiable sketch.
     pub fn set_dimension_reference(&mut self, id: ConstraintId, reference: bool) -> Result<(), String> {

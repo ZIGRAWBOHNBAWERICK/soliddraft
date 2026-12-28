@@ -79,7 +79,7 @@ pub use field::{
     DistanceGrade, ExactRange, ExchangedMoments, FieldMass, FieldMassAccuracy, Grade, GradeAxis, GradeFaces, GradeKind,
     GradedField, LinearGrade, PointGrade, ProxyMoments, RadialGrade, StandInExport, StandInReport,
 };
-pub use geometry::{Aabb, Plane, Point2, Vec3};
+pub use geometry::{Aabb, DimensionSide, Plane, Point2, Vec3, dimension_side};
 pub use gpu_preview::GpuPreview;
 pub use history::{EntityChanges, FaceOrigin, FaceRole, HistoryRecord, HolePart, OpKind, Origin, Split};
 pub use ids::{BodyId, EdgeId, FaceId, OpTag, VertexId};
@@ -2537,6 +2537,12 @@ pub trait Kernel: Send + Sync {
     /// and [`face_loops`](Self::face_loops); see [`drawing::section::by_half_space`].
     fn section_view(&self, body: BodyId, spec: &drawing::SectionSpec) -> KernelResult<drawing::SectionView> {
         drawing::section::by_half_space(self, body, spec)
+    }
+
+    /// The face of `edge` that a chamfer with two distances sets back by its first one.
+    fn chamfer_first_face(&self, body: BodyId, edge: EdgeId) -> KernelResult<FaceId> {
+        let _ = (body, edge);
+        Err(KernelError::not_offered("A chamfer's first face"))
     }
 
     /// The exact geometry of an edge, from its start to its end.

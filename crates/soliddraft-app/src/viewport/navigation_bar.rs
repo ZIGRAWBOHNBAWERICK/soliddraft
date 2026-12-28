@@ -216,25 +216,27 @@ impl NavigationBar {
         egui::Window::new("Manage favourites").collapsible(false).resizable(false).in_middle(ctx).open(&mut open).show(
             ctx,
             |ui| {
-                ui.label("Choose the scenes shown in the gallery.");
-                for scene in Scene::ALL {
-                    let mut chosen = self.favourites.contains(&scene);
-                    if ui.checkbox(&mut chosen, scene.label()).changed() {
-                        if chosen {
-                            self.favourites.push(scene);
-                        } else {
-                            self.favourites.retain(|s| *s != scene);
+                crate::form_keys::form(ui, |ui, accept| {
+                    ui.label("Choose the scenes shown in the gallery.");
+                    for scene in Scene::ALL {
+                        let mut chosen = self.favourites.contains(&scene);
+                        if ui.checkbox(&mut chosen, scene.label()).changed() {
+                            if chosen {
+                                self.favourites.push(scene);
+                            } else {
+                                self.favourites.retain(|s| *s != scene);
+                            }
+                            self.favourites = Scene::ALL.into_iter().filter(|s| self.favourites.contains(s)).collect();
+                            self.error = settings::save_scene_favourites(&self.favourites)
+                                .err()
+                                .map(|error| format!("Favourites changed, but could not be saved: {error}"));
                         }
-                        self.favourites = Scene::ALL.into_iter().filter(|s| self.favourites.contains(s)).collect();
-                        self.error = settings::save_scene_favourites(&self.favourites)
-                            .err()
-                            .map(|error| format!("Favourites changed, but could not be saved: {error}"));
                     }
-                }
-                if let Some(error) = &self.error {
-                    ui.colored_label(theme::error(), error);
-                }
-                done = ui.button("Done").clicked();
+                    if let Some(error) = &self.error {
+                        ui.colored_label(theme::error(), error);
+                    }
+                    done = ui.button("Done").clicked() || accept;
+                });
             },
         );
         self.manage = open && !done;

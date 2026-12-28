@@ -352,59 +352,61 @@ fn row(ui: &mut egui::Ui, draft: &mut Draft, at: usize) {
 }
 
 pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState) {
-    let mut actions = Vec::new();
-    theme::section_label(ui, "Screws in holes");
-    let Some(draft) = current(state) else { return };
-    if draft.holes.is_empty() {
-        ui.label("Click the wall or the rim of a hole in the view");
-    } else {
-        note(ui, "Click a hole again to take it out.");
-    }
-    ui.checkbox(&mut draft.whole_pattern, "Take the whole pattern")
-        .on_hover_text("Also the holes of the same width on the same face, and those the hole repeats at");
-    for at in 0..draft.rows.len() {
-        ui.push_id(at, |ui| {
+    crate::form_keys::form(ui, |ui, accept| {
+        let mut actions = Vec::new();
+        theme::section_label(ui, "Screws in holes");
+        let Some(draft) = current(state) else { return };
+        if draft.holes.is_empty() {
+            ui.label("Click the wall or the rim of a hole in the view");
+        } else {
+            note(ui, "Click a hole again to take it out.");
+        }
+        ui.checkbox(&mut draft.whole_pattern, "Take the whole pattern")
+            .on_hover_text("Also the holes of the same width on the same face, and those the hole repeats at");
+        for at in 0..draft.rows.len() {
+            ui.push_id(at, |ui| {
+                ui.separator();
+                row(ui, draft, at);
+            });
+        }
+        if !draft.holes.is_empty() {
             ui.separator();
-            row(ui, draft, at);
-        });
-    }
-    if !draft.holes.is_empty() {
-        ui.separator();
-        let mut changed = ui.checkbox(&mut draft.washer, "Washer under the head").changed();
-        if draft.nut_washer || draft.offers().any(|o| o.hold == Hold::Nut) {
-            changed |= ui.checkbox(&mut draft.nut_washer, "Washer under the nut").changed();
+            let mut changed = ui.checkbox(&mut draft.washer, "Washer under the head").changed();
+            if draft.nut_washer || draft.offers().any(|o| o.hold == Hold::Nut) {
+                changed |= ui.checkbox(&mut draft.nut_washer, "Washer under the nut").changed();
+            }
+            changed |= ui.checkbox(&mut draft.other_side, "Head on the other side").changed();
+            if changed {
+                // A length chosen before may not reach any more.
+                draft.holes.iter_mut().for_each(|hole| hole.wishes.length = None);
+                draft.ready = false;
+            }
         }
-        changed |= ui.checkbox(&mut draft.other_side, "Head on the other side").changed();
-        if changed {
-            // A length chosen before may not reach any more.
-            draft.holes.iter_mut().for_each(|hole| hole.wishes.length = None);
-            draft.ready = false;
+        if let Some(why) = &draft.failed {
+            ui.colored_label(ui.visuals().error_fg_color, why);
         }
-    }
-    if let Some(why) = &draft.failed {
-        ui.colored_label(ui.visuals().error_fg_color, why);
-    }
-    ui.add_space(6.0);
-    draft.follow();
-    let screws = draft.offers().count();
-    let making = draft.making.is_some();
-    let words = match screws {
-        _ if making => "Making the screws…".to_owned(),
-        0 | 1 => "Place the screw".to_owned(),
-        n => format!("Place {n} screws"),
-    };
-    let button = ui.add_enabled(screws > 0 && !making, egui::Button::new(words));
-    #[cfg(target_arch = "wasm32")]
-    crate::web::show_control("Place screws", button.rect);
-    if button.clicked() {
-        actions.push(ScrewAction::Place);
-    }
-    if ui.button("Cancel").clicked() {
-        actions.push(ScrewAction::Close);
-    }
-    for action in actions {
-        state.push(AppAction::Assembly(AssemblyAction::Screws(action)));
-    }
+        ui.add_space(6.0);
+        draft.follow();
+        let screws = draft.offers().count();
+        let making = draft.making.is_some();
+        let words = match screws {
+            _ if making => "Making the screws…".to_owned(),
+            0 | 1 => "Place the screw".to_owned(),
+            n => format!("Place {n} screws"),
+        };
+        let button = ui.add_enabled(screws > 0 && !making, egui::Button::new(words));
+        #[cfg(target_arch = "wasm32")]
+        crate::web::show_control("Place screws", button.rect);
+        if button.clicked() || (accept && screws > 0 && !making) {
+            actions.push(ScrewAction::Place);
+        }
+        if ui.button("Cancel").clicked() {
+            actions.push(ScrewAction::Close);
+        }
+        for action in actions {
+            state.push(AppAction::Assembly(AssemblyAction::Screws(action)));
+        }
+    });
 }
 
 /// Draws the outline of each screw the panel would put in.

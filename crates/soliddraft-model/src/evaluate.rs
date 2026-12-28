@@ -1435,7 +1435,8 @@ impl Document {
         let result = match result {
             Ok(r) => r,
             Err(err) => {
-                let message = self.fillet_reaches(&err, body).unwrap_or_else(|| feature_error(err));
+                let message = self.fillet_reaches(&err, body).unwrap_or_else(|| feature_error(err.clone()));
+                let message = self.with_what_blocks(message, body, &ids, b, chamfer);
                 return Built::failed(current, message);
             }
         };

@@ -54,6 +54,8 @@ pub enum Icon {
     BaseFlange,
     /// A sheet bent up at one end, for the Edge flange.
     EdgeFlange,
+    /// A flat sheet with its two bend lines, for Flatten.
+    Flatten,
     Draft,
     Import,
     LinearPattern,
@@ -467,6 +469,14 @@ fn paint_drawn(painter: &Painter, icon: Icon, rect: Rect, color: Color32) {
                     (2.5, 10.0),
                 ],
             );
+        }
+        Icon::Flatten => {
+            g.closed(p, &[(1.5, 3.5), (14.5, 3.5), (14.5, 12.5), (1.5, 12.5)]);
+            for x in [5.5, 10.5] {
+                for y in [4.5, 7.25, 10.0] {
+                    g.line(p, &[(x, y), (x, y + 1.5)]);
+                }
+            }
         }
         Icon::Draft => {
             g.closed(p, &[(5.0, 3.0), (11.0, 3.0), (13.5, 13.0), (2.5, 13.0)]);

@@ -76,48 +76,54 @@ pub(super) fn dialog(ctx: &egui::Context, state: &mut AppState) {
     let busy = super::exporting(state);
     let (mut open, mut export, mut closed) = (true, false, false);
     egui::Window::new(TITLE).collapsible(false).resizable(false).in_middle(ctx).open(&mut open).show(ctx, |ui| {
-        ui.set_max_width(380.0);
-        ui.horizontal(|ui| {
-            control(ui.radio_value(&mut dialog.shot.kind, Kind::Picture, "Picture"), "Export a picture");
-            control(ui.radio_value(&mut dialog.shot.kind, Kind::Turntable, "Turntable"), "Export a turntable");
-            let button = ui.add_enabled_ui(clip, |ui| ui.radio_value(&mut dialog.shot.kind, Kind::Clip, "Motion clip"));
-            control(button.inner, "Export a motion clip");
-            button.response.on_disabled_hover_text("Needs an assembly with something on its timeline");
-        });
-        size(ui, &mut dialog);
-        let timeline_camera = dialog.shot.kind == Kind::Clip && camera;
-        if timeline_camera {
-            ui.label("The camera moves as the timeline says.");
-        } else {
-            ui.checkbox(&mut dialog.shot.fit, "Fit the model to the picture")
-                .on_hover_text("Off: the view as it is in the window");
-        }
-        if dialog.shot.kind == Kind::Turntable {
+        crate::form_keys::form(ui, |ui, accept| {
+            ui.set_max_width(380.0);
             ui.horizontal(|ui| {
-                ui.label("Seconds for a turn");
-                ui.add(NumberField::new(&mut dialog.shot.seconds).range(1.0..=60.0).speed(0.1).max_decimals(1));
+                control(ui.radio_value(&mut dialog.shot.kind, Kind::Picture, "Picture"), "Export a picture");
+                control(ui.radio_value(&mut dialog.shot.kind, Kind::Turntable, "Turntable"), "Export a turntable");
+                let button =
+                    ui.add_enabled_ui(clip, |ui| ui.radio_value(&mut dialog.shot.kind, Kind::Clip, "Motion clip"));
+                control(button.inner, "Export a motion clip");
+                button.response.on_disabled_hover_text("Needs an assembly with something on its timeline");
             });
-        }
-        if dialog.shot.kind != Kind::Picture {
+            size(ui, &mut dialog);
+            let timeline_camera = dialog.shot.kind == Kind::Clip && camera;
+            if timeline_camera {
+                ui.label("The camera moves as the timeline says.");
+            } else {
+                ui.checkbox(&mut dialog.shot.fit, "Fit the model to the picture")
+                    .on_hover_text("Off: the view as it is in the window");
+            }
+            if dialog.shot.kind == Kind::Turntable {
+                ui.horizontal(|ui| {
+                    ui.label("Seconds for a turn");
+                    ui.add(NumberField::new(&mut dialog.shot.seconds).range(1.0..=60.0).speed(0.1).max_decimals(1));
+                });
+            }
+            if dialog.shot.kind != Kind::Picture {
+                ui.separator();
+                let possible = !matches!(dialog.status, Status::Unavailable(_));
+                let video = ui.add_enabled_ui(possible, |ui| ui.radio_value(&mut dialog.video, true, "Video (MP4)"));
+                control(video.inner, "Export as video");
+                control(
+                    ui.radio_value(&mut dialog.video, false, "Pictures (PNG files in a zip)"),
+                    "Export as pictures",
+                );
+                if let Status::Unavailable(why) = &dialog.status {
+                    ui.label(format!("No video: {why}."));
+                }
+                #[cfg(target_os = "linux")]
+                if dialog.video {
+                    cisco(ui, &mut dialog, state);
+                }
+            }
             ui.separator();
-            let possible = !matches!(dialog.status, Status::Unavailable(_));
-            let video = ui.add_enabled_ui(possible, |ui| ui.radio_value(&mut dialog.video, true, "Video (MP4)"));
-            control(video.inner, "Export as video");
-            control(ui.radio_value(&mut dialog.video, false, "Pictures (PNG files in a zip)"), "Export as pictures");
-            if let Status::Unavailable(why) = &dialog.status {
-                ui.label(format!("No video: {why}."));
-            }
-            #[cfg(target_os = "linux")]
-            if dialog.video {
-                cisco(ui, &mut dialog, state);
-            }
-        }
-        ui.separator();
-        ui.horizontal(|ui| {
-            let button = ui.add_enabled(dialog.ready() && !busy, egui::Button::new("Export…"));
-            export = button.clicked();
-            control(button, "Export");
-            closed = ui.button("Close").clicked();
+            ui.horizontal(|ui| {
+                let button = ui.add_enabled(dialog.ready() && !busy, egui::Button::new("Export…"));
+                export = button.clicked() || (accept && dialog.ready() && !busy);
+                control(button, "Export");
+                closed = ui.button("Close").clicked();
+            });
         });
     });
     if export {

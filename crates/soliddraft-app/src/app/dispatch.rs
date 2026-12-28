@@ -118,9 +118,7 @@ impl SolidDraftApp {
 
     /// Closes the open editor, restoring the display the editor rolled back.
     pub(super) fn close_editor(&mut self) -> Option<FeatureEditor> {
-        if let Some(session) =
-            self.state.sketch.take_if(|s| s.feature == crate::hole_wizard_panel::INLINE_POSITION_SKETCH_ID)
-        {
+        if let Some(session) = self.state.sketch.take_if(|s| s.feature == crate::hole_form::INLINE_POSITION_SKETCH_ID) {
             self.state.viewport.camera.orthographic = session.was_orthographic;
             self.state.ribbon_tab = crate::state::RibbonTab::Solid;
         }
@@ -380,7 +378,7 @@ impl SolidDraftApp {
                     sketch.drop_unused_attachments();
                 }
                 if let Command::EditSketch { id, sketch } = &cmd
-                    && *id == crate::hole_wizard_panel::INLINE_POSITION_SKETCH_ID
+                    && *id == crate::hole_form::INLINE_POSITION_SKETCH_ID
                 {
                     if let Some(editor) = self.state.editor.as_mut()
                         && let EditorParams::Hole(h) = &mut editor.params
@@ -649,11 +647,7 @@ impl SolidDraftApp {
                 self.open_sketch(id);
             }
             AppAction::ExitSketch => {
-                if self
-                    .state
-                    .sketch
-                    .as_ref()
-                    .is_some_and(|s| s.feature == crate::hole_wizard_panel::INLINE_POSITION_SKETCH_ID)
+                if self.state.sketch.as_ref().is_some_and(|s| s.feature == crate::hole_form::INLINE_POSITION_SKETCH_ID)
                 {
                     self.dispatch_hole(HoleAction::ClosePositionSketch);
                     return;
@@ -932,6 +926,13 @@ impl SolidDraftApp {
                     self.apply(ctx, AppAction::Command(cmd));
                 }
             }
+            AppAction::SketchSelectAll => {
+                if let Some(s) = self.state.sketch.as_mut() {
+                    s.select_all();
+                }
+            }
+            AppAction::Flatten => crate::sheet_metal::view::toggle(&mut self.state),
+            AppAction::JoinUndo(depth) => self.state.doc.group_undo(depth, "Edit sketch".into()),
             AppAction::DeleteSelection => {
                 if let Some(s) = self.state.sketch.as_mut() {
                     if s.tool.spline_mode().is_some() && !s.pending.is_empty() {
@@ -1520,7 +1521,7 @@ impl SolidDraftApp {
     /// the session takes the document's copy so both agree.
     pub(super) fn sync_sketch_session(&mut self) {
         let Some(s) = self.state.sketch.as_mut() else { return };
-        if s.feature == crate::hole_wizard_panel::INLINE_POSITION_SKETCH_ID {
+        if s.feature == crate::hole_form::INLINE_POSITION_SKETCH_ID {
             return;
         }
         s.cancel_trim();

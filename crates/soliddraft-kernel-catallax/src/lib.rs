@@ -3942,6 +3942,20 @@ impl Kernel for CatallaxKernel {
     fn section_curves(&self, body: BodyId, plane: &Plane) -> KernelResult<Vec<drawing::ViewCurve>> {
         self.observe("section_curves", || drawing_queries::section_curves(self, body, plane))
     }
+    fn chamfer_first_face(&self, body: BodyId, edge: EdgeId) -> KernelResult<FaceId> {
+        let edges = self.topology(body)?.edges;
+        let faces = edges.into_iter().find(|e| e.id == edge).ok_or(KernelError::UnknownEdge { body, edge })?.faces;
+        let state = self.state()?;
+        // The chamfer is given its edge by the origins of its two faces, the first distance's
+        // first.
+        let named = state.edge_edit_refs(body, &[edge])?.pop().ok_or(KernelError::UnknownEdge { body, edge })?;
+        let solid = state.feature_solid(body)?;
+        faces
+            .into_iter()
+            .find(|&face| solid.face_has_origin(face, body, &named.between[0]))
+            .ok_or_else(|| KernelError::InvalidInput(format!("{edge} has no face the chamfer names first")))
+    }
+
     fn edge_curve(&self, body: BodyId, edge: EdgeId) -> KernelResult<drawing::Curve3> {
         Ok(self.edge_drawing(body, edge)?.curve)
     }

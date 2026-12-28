@@ -247,11 +247,29 @@ fn translate(message: &str) -> String {
             None => format!("A fillet this size does not fit between {faces}. Try a smaller radius."),
         };
     }
+    if let Some((message, _)) = message.split_once(soliddraft_model::BLENDS_MEET) {
+        if message.contains("chamfer") {
+            return match radius_limit(message) {
+                Some(limit) => format!("These chamfers meet each other. Try setbacks under {limit} mm."),
+                None => "These chamfers meet each other. Try smaller setbacks.".into(),
+            };
+        }
+        return match radius_limit(message) {
+            Some(limit) => format!("These fillets meet each other. Try a radius under {limit} mm."),
+            None => "These fillets meet each other. Reduce the radius or round fewer edges.".into(),
+        };
+    }
     let (message, reaches) = match message.split_once(soliddraft_model::RUNS_INTO) {
         Some((message, faces)) => (message, Some(faces.trim())),
         None => (message, None),
     };
     if let Some(reaches) = reaches.filter(|faces| !faces.is_empty()) {
+        if message.contains("chamfer") {
+            return match radius_limit(message) {
+                Some(limit) => format!("This chamfer runs into {reaches}. Try setbacks under {limit} mm."),
+                None => format!("This chamfer runs into {reaches}. Try smaller setbacks."),
+            };
+        }
         return match radius_limit(message) {
             Some(limit) => format!("This fillet runs into {reaches}. Try a radius under {limit} mm."),
             None => format!("This fillet runs into {reaches}. Reduce the radius or round fewer edges."),
@@ -723,6 +741,14 @@ mod tests {
             }
         }
         assert!(found.is_empty(), "{found:#?}");
+    }
+
+    #[test]
+    fn blends_of_picked_edges_that_meet_say_so_with_the_size() {
+        let refusal = format!("chamfer.unsupported-overflow: a; radius limit 6 mm{}", soliddraft_model::BLENDS_MEET);
+        assert_eq!(for_user(&refusal), "These chamfers meet each other. Try setbacks under 6 mm.");
+        let refusal = format!("fillet.unsupported-overflow: a{}", soliddraft_model::BLENDS_MEET);
+        assert_eq!(for_user(&refusal), "These fillets meet each other. Reduce the radius or round fewer edges.");
     }
 
     #[test]

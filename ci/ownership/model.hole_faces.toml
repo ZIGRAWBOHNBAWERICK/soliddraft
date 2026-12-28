@@ -1,0 +1,6 @@
+[[areas]]
+name = "model.hole_faces"
+owner = "core"
+crate = "soliddraft-model"
+paths = ["crates/soliddraft-model/src/hole_faces.rs"]
+module = ["hole_faces"]

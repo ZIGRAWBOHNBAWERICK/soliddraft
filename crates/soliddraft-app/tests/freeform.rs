@@ -367,16 +367,19 @@ fn numbers_and_pulls_do_what_they_say() {
     assert_ne!(form(&mut app).cage(), &ring);
 }
 
-/// A number that is given up, a pull that a redo ends and a pick the shape has lost leave nothing
-/// behind that a later step trips over.
-#[test]
-fn what_is_given_up_leaves_nothing_behind() {
+/// The freeform shape a part starts with, open.
+fn opened() -> App {
     let mut app = launch(ribbon::plate(), STANDARD);
     ribbon::run_command(&mut app, "freeform");
     settle(&mut app);
-    let start = form(&mut app).cage().clone();
+    app
+}
 
-    // Escape in a field puts its number back, in the panel and beside the handle.
+/// Escape in a field puts its number back, in the panel and beside the handle.
+#[test]
+fn a_number_given_up_changes_nothing() {
+    let mut app = opened();
+    let start = form(&mut app).cage().clone();
     let give_up = |app: &mut App, label: &str| {
         ribbon::click_at(app, app.get_by_label(label).rect().center());
         app.key_press_modifiers(Modifiers::COMMAND, Key::A);
@@ -397,8 +400,18 @@ fn what_is_given_up_leaves_nothing_behind() {
     assert_ne!(pulled, start);
     give_up(&mut app, "Pull by");
     assert_eq!(form(&mut app).cage(), &pulled, "the pull stays as far as it was");
+}
 
-    // A redo during a pull lets go of the pull first.
+/// A redo during a pull lets go of the pull first, so no half of it is kept.
+#[test]
+fn a_redo_ends_a_pull_before_it_runs() {
+    let mut app = opened();
+    let start = form(&mut app).cage().clone();
+    let face = furthest(form(&mut app), Vec3::new(0.3, -1.0, 0.4));
+    let from = middle(form(&mut app), face);
+    let (press, out) = (ux_tools::screen(&app, from), ux_tools::screen(&app, from - Vec3::Y * 12.0));
+    drag(&mut app, press, out, Modifiers::NONE, |_| {});
+    let pulled = form(&mut app).cage().clone();
     ux_tools::undo(&mut app);
     assert_eq!(form(&mut app).cage(), &start);
     let top = furthest(form(&mut app), Vec3::new(0.3, -0.4, 1.0));
@@ -413,8 +426,15 @@ fn what_is_given_up_leaves_nothing_behind() {
     assert_eq!(form(&mut app).cage(), &pulled);
     ux_tools::undo(&mut app);
     assert_eq!(form(&mut app).cage(), &start, "one step back is the shape before the first pull");
+}
 
-    // A loop across a picked edge makes two edges of it. The next pull works at once.
+/// A loop across a picked edge makes two edges of it. The pick goes with the edge, and the next
+/// pull works at once.
+#[test]
+fn a_pick_goes_with_the_edge_it_was_on() {
+    let mut app = opened();
+    let start = form(&mut app).cage().clone();
+    let face = furthest(form(&mut app), Vec3::new(0.3, -1.0, 0.4));
     let up = corners(form(&mut app), face);
     let side = (0..4).map(|k| (up[k], up[(k + 1) % 4])).find(|(a, b)| (a.x - b.x).abs() < 1.0).unwrap();
     let on_edge = ux_tools::screen(&app, side.0.lerp(side.1, 0.35));
@@ -431,8 +451,10 @@ fn what_is_given_up_leaves_nothing_behind() {
     app.key_press(Key::Escape);
     settle(&mut app);
     assert!(form(&mut app).picks().is_empty(), "the edge is gone, and the pick with it");
+    // Shift adds a face to what is picked, which an edge that is gone would keep from moving.
     let cage = form(&mut app).cage().clone();
-    form(&mut app).pick([Item::Face(top)], false);
+    let top = furthest(form(&mut app), Vec3::new(0.3, -0.4, 1.0));
+    form(&mut app).pick([Item::Face(top)], true);
     settle(&mut app);
     let at = middle(form(&mut app), top);
     let (press, up) = (ux_tools::screen(&app, at), ux_tools::screen(&app, at + Vec3::Z * 12.0));

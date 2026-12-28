@@ -149,7 +149,11 @@ pub(super) fn surfaces<'a>(opened: &'a Opened, dec: &mut Decider) -> Result<cove
     Ok(surfaces)
 }
 
-fn surfaces_of<'a>(opened: &'a OpenedStep, index: usize, dec: &mut Decider) -> Result<cover::Surfaces<'a>, Refusal> {
+pub(super) fn surfaces_of<'a>(
+    opened: &'a OpenedStep,
+    index: usize,
+    dec: &mut Decider,
+) -> Result<cover::Surfaces<'a>, Refusal> {
     let mut surfaces = cover::Surfaces::new();
     match opened.body(index) {
         Some(BodyView::Tolerant { import, body }) => {

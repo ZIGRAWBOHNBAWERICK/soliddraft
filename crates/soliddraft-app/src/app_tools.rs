@@ -346,9 +346,12 @@ impl AppTools<'_> {
             return Some(result);
         }
         if matches!(name, "open" | "new_part")
-            && let Err(held) = self.part_gives_way()
+            && let Some(form) = self.state.editor.as_ref().filter(|form| form.holds_work())
         {
-            return Some(Err(held));
+            let name = form.title();
+            return Some(Err(format!(
+                "{name} is open with changes that are not in the part. Ask the user to finish or cancel it first."
+            )));
         }
         let drawing_active = self.state.drawing.is_active();
         let assembly_active = self.state.assembly.is_active();
@@ -476,13 +479,6 @@ impl AppTools<'_> {
         Ok(json!({ "opened": path, "done": said, "part": part, "drawing": drawing_json(self.state) }))
     }
 
-    /// Whether another part may take the place of the open one: not while a form on it holds work.
-    fn part_gives_way(&self) -> Result<(), String> {
-        let Some(form) = self.state.editor.as_ref().filter(|form| form.holds_work()) else { return Ok(()) };
-        let name = form.title();
-        Err(format!("{name} is open with changes that are not in the part. Ask the user to finish or cancel it first."))
-    }
-
     /// Opens the drawing's part in place of the open part, as the app does after opening
     /// a drawing or repairing its reference. Says which part is open.
     fn open_model(&mut self) -> Result<String, String> {
@@ -495,7 +491,6 @@ impl AppTools<'_> {
             return Ok(self.state.assembly.session.as_ref().map(|a| a.doc.name().to_owned()).unwrap_or_default());
         }
         if let Some(file) = drawing::model_to_open(self.state)? {
-            self.part_gives_way().map_err(|held| format!("The drawing's part was not opened. {held}"))?;
             let caller = Caller::Mcp { client: "drawing".into() };
             let out = self.part().call("open", json!({ "path": file }), &caller);
             if out.is_error {

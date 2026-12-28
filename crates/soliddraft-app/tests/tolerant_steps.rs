@@ -22,15 +22,57 @@ struct Part {
 
 impl Part {
     fn opened(name: &str, source: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("soliddraft-steps-{name}-{}.step", std::process::id()));
+        let part = Self::read(name, "import_step", source);
+        part.tolerant();
+        part
+    }
+
+    fn read(name: &str, tool: &str, source: &str) -> Self {
+        let format = if tool == "import_iges" { "iges" } else { "step" };
+        let own = (std::process::id(), std::thread::current().id());
+        let path = std::env::temp_dir().join(format!("soliddraft-steps-{name}-{own:?}.{format}"));
         std::fs::write(&path, source).unwrap();
         let mut part =
             Self { doc: Document::new(name, soliddraft_app::startup::kernel()), book: ProposalBook::default() };
-        let preview = part.call("preview_import", json!({ "path": path })).unwrap();
-        part.ok("import_step", json!({ "path": path, "preview_token": preview["token"], "decline": [] }));
+        let preview = part.call("preview_import", json!({ "path": path, "format": format })).unwrap();
+        part.ok(tool, json!({ "path": path, "preview_token": preview["token"], "decline": [] }));
         std::fs::remove_file(path).unwrap();
-        part.tolerant();
         part
+    }
+
+    /// The 20 x 16 x 6 mm block, made here.
+    fn made() -> Self {
+        let doc = Document::new("made", soliddraft_app::startup::kernel());
+        let mut part = Self { doc, book: ProposalBook::default() };
+        let block = json!({ "shape": "rectangle", "center": [0, 0, 0], "width": 20, "height": 16 });
+        part.ok("sketch", json!({ "plane": "top", "shapes": [block] }));
+        part.ok("extrude", json!({ "sketch": "Sketch1", "depth": 6, "flip": false }));
+        part
+    }
+
+    /// The block made here, read back from both kinds of file, and the bored one within a tolerance.
+    fn from_everywhere() -> Vec<(&'static str, Self)> {
+        let made = Self::made();
+        let (kernel, body) = (made.doc.kernel(), made.body());
+        let step = kernel.export_step(body, &StepOptions::default()).unwrap().text;
+        let iges = kernel.export_iges(&[body], &Default::default()).unwrap().text;
+        let read = [Self::read("exact", "import_step", &step), Self::read("exact", "import_iges", &iges)];
+        for part in &read {
+            assert_eq!(part.doc.kernel().body_accuracy(part.body()).unwrap(), BodyAccuracy::Exact);
+        }
+        let [step, iges] = read;
+        vec![("made", made), ("STEP", step), ("IGES", iges), ("bored", Self::opened("bored", BLOCK))]
+    }
+
+    fn drill(&mut self, at: [f64; 2], diameter: f64) -> Result<Value, String> {
+        let top = self.face(Vec3::Z);
+        self.call("hole", json!({ "face": top, "points": [[at[0], at[1], 6]], "diameter": diameter }))
+    }
+
+    fn undo_to(&mut self, depth: usize) {
+        while self.doc.undo_depth() > depth {
+            self.doc.undo().unwrap();
+        }
     }
 
     fn call(&mut self, name: &str, input: Value) -> Result<Value, String> {
@@ -62,7 +104,8 @@ impl Part {
 
     fn volume(&self) -> f64 {
         let mass = self.doc.kernel().mass_properties(self.body()).unwrap();
-        assert!(mass.estimate.is_some(), "a tolerant part's numbers are estimates");
+        let exact = self.doc.kernel().body_accuracy(self.body()).unwrap() == BodyAccuracy::Exact;
+        assert!(exact || mass.estimate.is_some(), "a tolerant part's numbers are estimates");
         mass.volume
     }
 
@@ -307,5 +350,122 @@ fn a_part_saved_with_holes_in_an_import_opens_as_it_was() {
             Vec3::from(at).distance(found.midpoint)
         };
         assert!(near < 0.03, "{edge} is {found:?}");
+    }
+}
+
+/// A step that would leave a wall or a gap with no thickness is refused, with the same words on a
+/// part made here, on one read from either kind of file and on one known within a tolerance. One
+/// that stays a hair clear of it is made.
+#[test]
+fn a_part_that_would_touch_itself_is_refused_wherever_it_came_from() {
+    for (from, mut part) in Part::from_everywhere() {
+        let bored = from == "bored";
+        if !bored {
+            part.drill([0.0, 0.0], 6.0).unwrap();
+        }
+        let before = part.volume();
+        assert!((before - WHOLE).abs() < 2e-3, "{from}: {before}");
+        let depth = part.doc.undo_depth();
+        let refused = |part: &mut Part, what: &str, answer: Result<Value, String>| {
+            let why = answer.err().unwrap_or_else(|| panic!("{from}: {what} was made"));
+            let why = soliddraft_app::geometry_message::for_user(&why);
+            assert!(why.contains("touch itself"), "{from}: {what}: {why}");
+            part.undo_to(depth);
+            assert_eq!(part.volume(), before, "{from}: {what} left the part changed");
+        };
+        // On the seam of the bore, which is an edge already, beside it, and at the side.
+        for (at, what) in [([4.0, 0.0], "a bore at a seam"), ([0.0, 4.0], "a bore at a bore"), ([9.0, -5.0], "a side")]
+        {
+            let answer = part.drill(at, 2.0);
+            refused(&mut part, what, answer);
+        }
+        let top = part.face(Vec3::Z);
+        let pin = |x: f64| json!([{ "shape": "circle", "center": [x, 5.5, 6], "diameter": 2 }]);
+        part.ok("sketch", json!({ "plane": top, "shapes": pin(-7.0) }));
+        let first = part.doc.features.last().unwrap().name.clone();
+        part.ok("extrude", json!({ "sketch": first, "depth": 3, "flip": false }));
+        part.ok("sketch", json!({ "plane": top, "shapes": pin(-5.0) }));
+        let second = part.doc.features.last().unwrap().name.clone();
+        let answer = part.call("extrude", json!({ "sketch": second, "depth": 3, "flip": false }));
+        refused(&mut part, "two bosses side by side", answer);
+
+        part.drill([4.02, 0.0], 2.0).unwrap();
+        let volume = part.volume();
+        assert!((volume - (before - 6.0 * PI)).abs() < 2e-3, "{from}: a thin wall leaves {volume}");
+        assert!(part.names().iter().all(|(name, _)| !name.is_empty()));
+    }
+}
+
+/// A round or a bevel larger than the face beside its edge is refused alike, and an exact import
+/// stays exact: the way within a tolerance is for what has no exact construction, not for what
+/// does not fit.
+#[test]
+fn a_size_that_does_not_fit_is_refused_wherever_the_part_came_from() {
+    for (from, mut part) in Part::from_everywhere() {
+        let before = (part.volume(), part.doc.kernel().body_accuracy(part.body()).unwrap());
+        let edge = part.edge(Vec3::new(0.0, 8.0, 6.0));
+        let depth = part.doc.undo_depth();
+        for (tool, key, size, says) in [
+            ("fillet", "radius", 7.0, "radius"),
+            ("fillet", "radius", 16.0, "radius"),
+            ("chamfer", "distance", 6.0, "chamfer"),
+            ("chamfer", "distance", 7.0, "chamfer"),
+            ("chamfer", "distance", 16.0, "chamfer"),
+        ] {
+            let answer = part.call(tool, json!({ "edges": [edge], key: size }));
+            let why = answer.err().unwrap_or_else(|| panic!("{from}: {tool} {size} was made"));
+            let why = soliddraft_app::geometry_message::for_user(&why).to_lowercase();
+            assert!(why.contains(says) && !why.contains("kernel"), "{from}: {tool} {size}: {why}");
+            assert_eq!(part.doc.undo_depth(), depth, "{from}: {tool} {size}");
+        }
+        assert_eq!(part.volume(), before.0, "{from}");
+        // The largest that fits takes up the side to its last bit.
+        for (tool, key, size, cut) in
+            [("fillet", "radius", 6.0, 36.0 * (1.0 - PI / 4.0)), ("chamfer", "distance", 5.5, 5.5 * 5.5 / 2.0)]
+        {
+            part.ok(tool, json!({ "edges": [edge], key: size }));
+            let volume = part.volume();
+            // The bore reaches 5 mm from the side, so a wide strip meets it on the bored block.
+            if from != "bored" {
+                assert!((volume - (before.0 - 20.0 * cut)).abs() < 2e-3, "{from}: {tool} {size} leaves {volume}");
+            }
+            assert_eq!(part.doc.kernel().body_accuracy(part.body()).unwrap(), before.1, "{from}: {tool} {size}");
+            part.undo_to(depth);
+        }
+    }
+}
+
+/// A bevel that ends on a curved wall has no exact construction. An exact import takes it within a
+/// tolerance, from either kind of file, and goes on from there.
+#[test]
+fn an_exact_import_goes_on_within_a_tolerance_from_either_kind_of_file() {
+    let doc = Document::new("bitten", soliddraft_app::startup::kernel());
+    let mut made = Part { doc, book: ProposalBook::default() };
+    let block = json!({ "shape": "rectangle", "center": [0, 0, 0], "width": 40, "height": 40 });
+    made.ok("sketch", json!({ "plane": "top", "shapes": [block] }));
+    made.ok("extrude", json!({ "sketch": "Sketch1", "depth": 20, "flip": false }));
+    let bite = json!({ "shape": "circle", "center": [20, 5, 0], "diameter": 16 });
+    made.ok("sketch", json!({ "plane": "top", "shapes": [bite] }));
+    made.ok("cut", json!({ "sketch": "Sketch2", "through_all": true, "depth": 1, "flip": true }));
+    let (kernel, body, whole) = (made.doc.kernel(), made.body(), made.volume());
+    let step = kernel.export_step(body, &StepOptions::default()).unwrap().text;
+    let iges = kernel.export_iges(&[body], &Default::default()).unwrap().text;
+    // The edge runs 25 mm from its corner to the middle of the bite, and the bevel takes a slice of
+    // it at each depth from the side, up to the wall.
+    let slices = 100_000;
+    let removed: f64 = (0..slices)
+        .map(|i| (f64::from(i) + 0.5) * 1.5 / f64::from(slices))
+        .map(|deep| (1.5 - deep) * (25.0 - (64.0 - deep * deep).sqrt()) * 1.5 / f64::from(slices))
+        .sum();
+    for (tool, text) in [("import_step", step), ("import_iges", iges)] {
+        let mut part = Part::read("bitten", tool, &text);
+        assert_eq!(part.doc.kernel().body_accuracy(part.body()).unwrap(), BodyAccuracy::Exact);
+        let edge = part.edge(Vec3::new(20.0, -11.5, 20.0));
+        part.ok("chamfer", json!({ "edges": [edge], "distance": 1.5 }));
+        part.is(tool, whole - removed);
+        let top = part.face(Vec3::Z);
+        part.ok("hole", json!({ "face": top, "points": [[-10, -10, 20]], "diameter": 4 }));
+        part.is(tool, whole - removed - 80.0 * PI);
+        assert_eq!(part.reopened().names(), part.names(), "{tool}");
     }
 }

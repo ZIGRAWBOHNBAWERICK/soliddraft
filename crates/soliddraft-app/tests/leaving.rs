@@ -372,16 +372,18 @@ fn no_tool_replaces_a_part_with_a_form_at_work() {
         assert!(!out.is_error, "{tool}: {}", out.content);
     }
     let kept = shape(&mut app);
+    // With the drawing in front its tools have a part to look for.
+    assert!(!call(&mut app, "show_drawing", json!({})).is_error);
     let open = app.state().state.doc.model().id();
-    for (tool, input) in [
-        ("new_part", json!({})),
-        ("open", json!({ "path": part })),
-        ("open", json!({ "path": drawing })),
-        ("drawing_repair_reference", json!({ "path": part })),
-        ("drawing_replace_model", json!({ "path": part })),
+    for (tool, input, refused) in [
+        ("new_part", json!({}), true),
+        ("open", json!({ "path": part }), true),
+        ("open", json!({ "path": drawing }), true),
+        ("drawing_repair_reference", json!({ "path": part }), false),
+        ("drawing_replace_model", json!({ "path": part }), false),
     ] {
         let out = call(&mut app, tool, input.clone());
-        assert!(out.is_error && out.content.contains("finish or cancel it first"), "{tool} {input}: {}", out.content);
+        assert_eq!(out.content.contains("finish or cancel it first"), refused, "{tool} {input}: {}", out.content);
         assert_eq!(app.state().state.doc.model().id(), open, "{tool} replaced the part");
         assert_eq!(cage(&mut app).as_ref(), Some(&kept), "{tool} closed the form");
     }

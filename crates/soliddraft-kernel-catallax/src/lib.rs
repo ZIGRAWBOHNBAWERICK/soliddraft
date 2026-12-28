@@ -43,6 +43,7 @@ mod step;
 mod step_assembly;
 mod sweep;
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
@@ -240,6 +241,8 @@ struct Solid {
     topology: OnceLock<KernelResult<Arc<Topology>>>,
     measured: OnceLock<KernelResult<Topology>>,
     mass: OnceLock<KernelResult<MassProperties>>,
+    /// The body as it would stand within a tolerance, for a step with no exact construction.
+    standing: OnceLock<Arc<approximate::Input>>,
     /// The work proving them may take before they are measured on the faces instead.
     mass_proof: u64,
 }
@@ -376,6 +379,15 @@ fn screen_deviation(display: &catallax_mesh::DisplayMesh) -> Option<Rational> {
 }
 
 impl Solid {
+    /// The body as it would stand within a tolerance, made the first time a step asks.
+    fn standing(&self) -> KernelResult<Arc<approximate::Input>> {
+        if let Some(input) = self.standing.get() {
+            return Ok(input.clone());
+        }
+        let input = Arc::new(approximate::Input::of_exact(self)?);
+        Ok(self.standing.get_or_init(|| input).clone())
+    }
+
     /// The early display meshes another kernel handed over for this build.
     fn handed_previews(&self) -> MutexGuard<'_, handover::Previews> {
         self.handed_previews.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -887,6 +899,10 @@ impl CatallaxKernel {
                 if op == OpKind::Hole && !(0..drilled(&steps, seq)).all(bored) {
                     return Err(KernelError::InvalidInput("The hole does not meet the part. Move it".into()));
                 }
+                // Judging the body takes a display of it, which nothing else needs to wait for.
+                drop(state);
+                approximate.judged(&made, &step, &record)?;
+                let mut state = self.state()?;
                 history.insert(seq, record.clone());
                 let body = BodyId::from_raw(state.id());
                 state.bodies.insert(
@@ -986,6 +1002,7 @@ impl CatallaxKernel {
             topology,
             measured: OnceLock::new(),
             mass: OnceLock::new(),
+            standing: OnceLock::new(),
             mass_proof: MASS_WORK,
         });
         // A build kept for a hand-over takes what adopting it unread needs, while the
@@ -1059,10 +1076,8 @@ impl CatallaxKernel {
         let copies = step["op"] == "feature_pattern";
         let mut history = BTreeMap::new();
         let mut parents = Vec::new();
-        // A round or a bevel names its edges by the exact body, and goes on from the file itself.
-        let rounds = matches!(op, OpKind::Fillet | OpKind::Chamfer);
         let from_file = |body: &&BodyId| state.bodies.get(body).is_some_and(Stored::came_from_file);
-        let restated = if way == Way::Within && !rounds { inputs.iter().find(from_file) } else { None };
+        let restated = if way == Way::Within { inputs.iter().find(from_file) } else { None };
         for body in context.iter().chain(inputs) {
             let stored = state.get(*body)?;
             steps.extend(stored.steps.clone());
@@ -1154,11 +1169,6 @@ impl CatallaxKernel {
         input["steps"] = reads.collect();
         let mut questions = Vec::new();
         let files = sources.iter().map(|(sha, bytes)| (sha.clone(), &bytes[..])).collect();
-        if way == Way::Within && rounds {
-            opened = self
-                .opened_sources(&read, &sources)
-                .ok_or_else(|| KernelError::Unavailable("the part's file did not open again".into()))?;
-        }
         let built = build(
             &input,
             op,
@@ -1239,11 +1249,22 @@ impl CatallaxKernel {
         self.operation_reading(state, tag, op, inputs, &[], selected_edges, step, way)
     }
 
+    /// The names of picked edges for a step that builds this way.
+    fn edge_edit_refs(&self, body: BodyId, edges: &[EdgeId], way: Way) -> KernelResult<Vec<catallax_recipe::EdgeRef>> {
+        if way != Way::Within {
+            return self.state()?.edge_edit_refs(body, edges, way);
+        }
+        let (solid, topology, step) = (self.solid(body)?, self.shared_topology(body)?, self.state()?.step(body)?);
+        let input = solid.standing()?;
+        edges.iter().map(|&edge| input.edge(&step, &topology, &solid.ids.face_origins, (body, edge))).collect()
+    }
+
     /// Builds a step from the recipes of the bodies it reads, or from those bodies as they stand.
     /// `own` says that Catallax may have a construction for the step on the recipe of a body it
     /// built within a tolerance. Where a recipe has no way on, an approximate body goes on as it
     /// stands, and so does an exact one that came from a file, since how well a file happens to
-    /// open does not decide which steps its part takes.
+    /// open does not decide which steps its part takes. A refusal that judges the shape asked for
+    /// stands: it is the answer a part made here gets, and no other construction changes it.
     fn either_way(
         &self,
         bodies: &[BodyId],
@@ -1267,30 +1288,16 @@ impl CatallaxKernel {
         } else {
             return run(Way::Recipe);
         };
+        NO_CONSTRUCTION.set(false);
         match run(Way::Recipe) {
             // The recipe's own reason stands, unless it is that it has no way on at all.
-            Err(refused) if !approximate::stopped() => {
+            Err(refused)
+                if !approximate::stopped() && (NO_CONSTRUCTION.get() || refused == approximate::feature_after()) =>
+            {
                 run(next).map_err(|own| if refused == approximate::feature_after() { own } else { refused })
             }
             answer => answer,
         }
-    }
-
-    /// The STEP files that `steps` read exactly, as they open. None where there are none, or
-    /// one of them does not open.
-    fn opened_sources(
-        &self,
-        steps: &BTreeMap<u64, Value>,
-        sources: &BTreeMap<String, Arc<[u8]>>,
-    ) -> Option<catallax_features::OpenedFiles> {
-        let files = steps.values().filter(|step| step["op"] == OpKind::ImportStep.name());
-        let opened: catallax_features::OpenedFiles = files
-            .map(|step| {
-                let sha = step["file"]["sha256"].as_str()?;
-                Some((sha.to_owned(), self.opened_step(sources.get(sha)?).ok()?))
-            })
-            .collect::<Option<_>>()?;
-        (!opened.is_empty()).then_some(opened)
     }
 
     fn state(&self) -> KernelResult<MutexGuard<'_, State>> {
@@ -1832,9 +1839,11 @@ fn build(
         }
     });
     if work.exhausted_here() && work.request.limit == request::EDIT_STOPGAP_WORK {
+        NO_CONSTRUCTION.set(true);
         return Err(KernelError::Failed { op, code: 0, message: request::EDIT_STOPGAP_REFUSAL.into() });
     }
     let (outcome, fitted) = if work.exhausted_here() { Err(Error::ResourceLimit) } else { outcome }.map_err(|e| {
+        NO_CONSTRUCTION.set(!judges(&e));
         let spline = input["steps"].as_array()
             .and_then(|steps| steps.iter().find(|step| step["id"] == input["result"]))
             .and_then(|step| step["path"]["segments"].as_array())
@@ -1955,6 +1964,43 @@ fn loft_fillet_refusal(error: &Error) -> Option<&'static str> {
     } else {
         "Fillet cannot round this loft edge. Pick an outside edge with untrimmed side faces and flat end faces"
     })
+}
+
+thread_local! {
+    /// Whether the last build on this thread was refused for want of a construction, so that
+    /// another one may still make the shape. See [`judges`].
+    static NO_CONSTRUCTION: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether a refusal is an answer about the shape that was asked for, such as a result that
+/// touches itself or a radius that does not fit. The others say that this way of building has no
+/// construction for it, or came to no answer.
+fn judges(error: &Error) -> bool {
+    let judged = |code: &str| {
+        let (piece, reason) = code.split_once('.').unwrap_or((code, ""));
+        match piece {
+            // What exact numbers do not decide, and curves and surfaces with no exact form.
+            "numbers" | "intersect" | "shapes" | "trace" => false,
+            "application" => reason != "work-limit",
+            "boolean" => matches!(reason, "self-touching-shell" | "not-solid" | "contact-empty" | "tolerant-empty"),
+            "fillet" | "chamfer" => {
+                let asked = ["ambiguous-", "conflicting-", "incompatible-", "invalid-", "lost-", "non-positive-"];
+                matches!(reason, "radius-too-large" | "unsupported-overflow" | "contact-off-face")
+                    || reason.starts_with("setback-")
+                    || asked.iter().any(|kind| reason.starts_with(kind))
+            }
+            _ => {
+                let unbuilt = ["unsupported-", "numerical-", "requires-"].iter().any(|kind| reason.starts_with(kind));
+                !(unbuilt || reason.ends_with("-required") || reason.ends_with("-unproven"))
+            }
+        }
+    };
+    let Error::Build(catallax_features::BuildError::Geometry { refusal, .. }) = error else {
+        return judged(error.code());
+    };
+    // A round that two ways of building refused names the reason of each.
+    let each = refusal.detail.split("refused ").skip(1).filter_map(|rest| rest.split_once(": "));
+    refusal.undecided().is_none() && each.map(|(code, _)| code).chain([refusal.code]).any(judged)
 }
 
 fn build_error(op: OpKind, error: Error) -> KernelError {
@@ -2987,8 +3033,8 @@ impl Kernel for CatallaxKernel {
                 )
             };
             let run = |way| {
+                let refs = self.edge_edit_refs(body, edges, way)?;
                 let state = self.state()?;
-                let refs = state.edge_edit_refs(body, edges, way)?;
                 let input = state.step(body)?;
                 let operation = match style {
                     FilletStyle::Circular
@@ -3092,8 +3138,8 @@ impl Kernel for CatallaxKernel {
                 return Err(KernelError::InvalidInput("a chamfer needs at least one edge".into()));
             }
             self.either_way(&[body], true, |way| {
+                let refs = self.edge_edit_refs(body, edges, way)?;
                 let state = self.state()?;
-                let refs = state.edge_edit_refs(body, edges, way)?;
                 let native = catallax_recipe::Operation::Chamfer {
                     body: state.step(body)?,
                     edges: catallax_recipe::EdgeSelection::Refs(refs),
@@ -4279,6 +4325,30 @@ impl Kernel for CatallaxKernel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_judges_the_shape_or_only_the_way_of_building() {
+        let refused = |code: &'static str, detail: &str| {
+            let refusal = catallax_numbers::Refusal::new(code, detail);
+            judges(&Error::Build(catallax_features::BuildError::Geometry { step: StepId::new("a").unwrap(), refusal }))
+        };
+        for code in
+            ["boolean.self-touching-shell", "fillet.radius-too-large", "chamfer.unsupported-overflow", "hole.depth"]
+        {
+            assert!(refused(code, "why"), "{code}");
+        }
+        for code in ["intersect.traced-pair-required", "boolean.classify-ambiguous", "fillet.unsupported-corner"] {
+            assert!(!refused(code, "why"), "{code}");
+        }
+        // Two ways were tried, and one of them says the radius does not fit.
+        let both = "exact path refused fillet.radius-too-large: a face; numerical continuation refused \
+                    fillet.numerical-chain: no chain";
+        assert!(refused("fillet.numerical-chain", both));
+        let both = "exact path refused fillet.unsupported-topology: a ring; numerical continuation refused \
+                    fillet.numerical-chain: no chain";
+        assert!(!refused("fillet.numerical-chain", both));
+        assert!(!judges(&Error::ResourceLimit));
+    }
 
     #[test]
     fn a_fillet_refusal_names_each_face_it_reaches_once() {

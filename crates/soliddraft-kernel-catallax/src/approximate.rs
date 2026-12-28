@@ -1141,7 +1141,8 @@ fn area_centroid(triangles: &[[Vec3; 3]]) -> (f64, Vec3) {
 }
 
 /// The triangles that close the mesh, by index. Points at the same position are one vertex.
-/// The mesh must be closed and consistently wound: every edge used once in each direction.
+/// The mesh must be closed and consistently wound: every edge used as often in one direction as in
+/// the other, which is once but where two pieces of the body touch along it.
 fn closing(positions: &[Vec3], triangles: &[[usize; 3]]) -> Result<(Vec<usize>, Vec<usize>), &'static str> {
     const OPEN: &str = "The approximate display of this body is not closed, so its mass is not estimated.";
     // Weld points at the same position, as faces sample their shared edges alike.
@@ -1162,7 +1163,7 @@ fn closing(positions: &[Vec3], triangles: &[[usize; 3]]) -> Result<(Vec<usize>, 
     for side in used.iter().flat_map(|t| sides(*t)) {
         *directed.entry(side).or_default() += 1;
     }
-    if used.is_empty() || directed.iter().any(|(&(a, b), &n)| n != 1 || directed.get(&(b, a)) != Some(&1)) {
+    if used.is_empty() || directed.iter().any(|(&(a, b), n)| directed.get(&(b, a)) != Some(n)) {
         return Err(OPEN);
     }
     Ok((used, ids))

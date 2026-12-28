@@ -20,6 +20,12 @@ use super::*;
 /// Corners this close are one corner, in a body and in what a step left of it.
 const SAME_CORNER: f64 = 1e-6;
 
+/// A corner this close to a surface is on it.
+const ON_SURFACE: f64 = 1e-5;
+
+/// Why a result that touches itself is refused, by the reason a part made here is refused for.
+const TOUCHES: &str = "boolean.self-touching-shell: the result touches itself, with no thickness between";
+
 /// Bodies of an opened file that are one body here.
 pub(super) struct Opened {
     pub file: Arc<OpenedStep>,
@@ -146,6 +152,62 @@ pub(crate) struct Input {
     faces: BTreeMap<String, FaceId>,
 }
 
+impl Input {
+    /// An exact body that came from a file, as it would stand within a tolerance: for a step
+    /// that has no exact construction on it.
+    pub fn of_exact(solid: &crate::Solid) -> KernelResult<Self> {
+        let built = solid.app.checkpoint.built();
+        let written = on_request_allowance(RequestPolicy::Edit, "write_body", |dec| {
+            EditSolid::of_model(&built.model, built.result, dec)?.publish(dec)
+        })
+        .map_err(|refusal| crate::query_error("write_body", refusal))?;
+        // Faces that were made alike are listed in one order in the model and in the file.
+        let mut alike: BTreeMap<&[Named], Vec<FaceId>> = BTreeMap::new();
+        for face in built.model.faces_of_body(built.result) {
+            alike.entry(built.model.face_origins(face)).or_default().push(solid.ids.faces[&face]);
+        }
+        let mut there: Vec<_> = written.origins.iter().collect();
+        there.sort_by_key(|(name, _)| listed(name));
+        let mut met: BTreeMap<&[Named], usize> = BTreeMap::new();
+        let mut faces = BTreeMap::new();
+        for (name, origins) in there {
+            let Some(own) = alike.get(origins.as_slice()) else { continue };
+            let place = met.entry(origins.as_slice()).or_default();
+            faces.insert(name.clone(), *own.get(*place).unwrap_or(&own[0]));
+            *place += 1;
+        }
+        Ok(Input { file: written.opened, only: None, faces })
+    }
+
+    /// The name of a picked edge for a step that goes on from the body as it stands, which the
+    /// recipe has as `step`: the two faces it joins, and a place on it.
+    pub fn edge(
+        &self,
+        step: &StepId,
+        topology: &Topology,
+        origins: &BTreeMap<FaceId, Vec<Origin>>,
+        (body, edge): (BodyId, EdgeId),
+    ) -> KernelResult<catallax_recipe::EdgeRef> {
+        let info = topology.edge(edge).ok_or(KernelError::UnknownEdge { body, edge })?;
+        let mut faces = info.faces.clone();
+        faces.sort_unstable();
+        faces.dedup();
+        // Two setbacks go by this order, so it is by what the faces are, not by their places
+        // in a file that every step writes anew.
+        faces.sort_by_key(|face| origins.get(face));
+        let name = |face: &FaceId| {
+            let key = self.faces.iter().find_map(|(key, own)| (own == face).then_some(key))?;
+            let named = Named { step: step.clone(), role: Role::Imported { key: key.clone() } };
+            Some(crate::native::pattern(&named))
+        };
+        let [Some(a), Some(b)] = [faces.first().and_then(name), faces.get(1).and_then(name)] else {
+            return Err(KernelError::InvalidInput("Pick an edge between two faces".into()));
+        };
+        let Vec3 { x, y, z } = info.midpoint;
+        Ok(catallax_recipe::EdgeRef { between: [a, b], touching: vec![], near: crate::native::exact_point([x, y, z]) })
+    }
+}
+
 /// A body a step went on from as it stood, with the step that stands for it in the recipe.
 pub(crate) struct Before {
     pub step: String,
@@ -173,38 +235,45 @@ impl Before {
         })
     }
 
-    /// An exact body that came from a file, as it would stand within a tolerance: for a step
-    /// that has no exact construction on it.
+    /// An exact body that came from a file, as it would stand within a tolerance.
     pub fn of_exact(step: String, solid: &crate::Solid, topology: Arc<Topology>) -> KernelResult<Self> {
-        let built = solid.app.checkpoint.built();
-        let written = on_request_allowance(RequestPolicy::Edit, "write_body", |dec| {
-            EditSolid::of_model(&built.model, built.result, dec)?.publish(dec)
-        })
-        .map_err(|refusal| crate::query_error("write_body", refusal))?;
-        // Faces that were made alike are listed in one order in the model and in the file.
-        let mut alike: BTreeMap<&[Named], Vec<FaceId>> = BTreeMap::new();
-        for face in built.model.faces_of_body(built.result) {
-            alike.entry(built.model.face_origins(face)).or_default().push(solid.ids.faces[&face]);
-        }
-        let mut there: Vec<_> = written.origins.iter().collect();
-        there.sort_by_key(|(name, _)| listed(name));
-        let mut met: BTreeMap<&[Named], usize> = BTreeMap::new();
-        let mut faces = BTreeMap::new();
-        for (name, origins) in there {
-            let Some(own) = alike.get(origins.as_slice()) else { continue };
-            let place = met.entry(origins.as_slice()).or_default();
-            faces.insert(name.clone(), *own.get(*place).unwrap_or(&own[0]));
-            *place += 1;
-        }
+        let input = solid.standing()?;
         Ok(Before {
             step,
-            file: written.opened,
+            file: input.file.clone(),
             only: None,
-            faces,
+            faces: input.faces.clone(),
             face_origins: solid.ids.face_origins.clone(),
             topology,
             accuracy: BodyAccuracy::Tolerant,
         })
+    }
+
+    /// Whether any of these points lies on the surface of a face. Yes where that cannot be read.
+    fn holds(&self, face: FaceId, points: &[Vec3]) -> KernelResult<bool> {
+        if let Some(info) = self.topology.face(face)
+            && let Some(normal) = info.normal
+        {
+            return Ok(points.iter().any(|point| (*point - info.centroid).dot(normal).abs() <= ON_SURFACE));
+        }
+        let keys: BTreeSet<&String> = self.faces.iter().filter(|(_, own)| **own == face).map(|(key, _)| key).collect();
+        let bodies = (0..self.file.bodies().len())
+            .filter(|index| self.only.as_ref().is_none_or(|only| self.file.source().bodies()[*index].name() == only));
+        on_request_allowance(RequestPolicy::Edit, "read_surfaces", |dec| {
+            for index in bodies {
+                let surfaces = imported::surfaces_of(&self.file, index, dec)?;
+                let Some(surface) = keys.iter().find_map(|key| surfaces.get(*key)) else { continue };
+                for point in points {
+                    match surface.foot(*point, None, f64::INFINITY, dec)? {
+                        Some(foot) if foot.point.distance(*point) > ON_SURFACE => {}
+                        _ => return Ok(true),
+                    }
+                }
+                return Ok(false);
+            }
+            Ok(true)
+        })
+        .map_err(|refusal| crate::query_error("read_surfaces", refusal))
     }
 }
 
@@ -278,32 +347,14 @@ impl Approximate {
         Ok(Input { file: written.opened, only: None, faces })
     }
 
-    /// The name of a picked edge for a step that goes on from the body as it stands, which the
-    /// recipe has as `step`: the two faces it joins, and a place on it.
+    /// The name of a picked edge for a step that goes on from the body as it stands.
     pub(crate) fn standing_edge(
         &self,
         step: &StepId,
         body: BodyId,
         edge: EdgeId,
     ) -> KernelResult<catallax_recipe::EdgeRef> {
-        let (input, topology) = (self.input()?, self.topology()?);
-        let info = topology.edge(edge).ok_or(KernelError::UnknownEdge { body, edge })?;
-        let mut faces = info.faces.clone();
-        faces.sort_unstable();
-        faces.dedup();
-        // Two setbacks go by this order, so it is by what the faces are, not by their places
-        // in a file that every step writes anew.
-        faces.sort_by_key(|face| self.face_origins.get(face));
-        let name = |face: &FaceId| {
-            let key = input.faces.iter().find_map(|(key, own)| (own == face).then_some(key))?;
-            let named = Named { step: step.clone(), role: Role::Imported { key: key.clone() } };
-            Some(crate::native::pattern(&named))
-        };
-        let [Some(a), Some(b)] = [faces.first().and_then(name), faces.get(1).and_then(name)] else {
-            return Err(KernelError::InvalidInput("Pick an edge between two faces".into()));
-        };
-        let Vec3 { x, y, z } = info.midpoint;
-        Ok(catallax_recipe::EdgeRef { between: [a, b], touching: vec![], near: crate::native::exact_point([x, y, z]) })
+        self.input()?.edge(step, &*self.topology()?, &self.face_origins, (body, edge))
     }
 
     /// The plane a file states for a face, where the body has no definition of its own.
@@ -619,15 +670,136 @@ impl Approximate {
     }
 }
 
+impl Approximate {
+    /// Which piece of the body each of its faces is of.
+    fn pieces(&self) -> BTreeMap<FaceId, usize> {
+        let mut pieces = BTreeMap::new();
+        if let Geometry::Opened(opened) = &self.geometry {
+            for piece in &opened.bodies {
+                for face in Outline::of(&opened.file, &[*piece]).faces {
+                    pieces.extend(self.faces.get(&face.key).map(|own| (*own, *piece)));
+                }
+            }
+        }
+        pieces
+    }
+
+    /// How many pieces of the body have a point on them, as near as its display shows.
+    fn pieces_at(&self, sample: &Sample, pieces: &BTreeMap<FaceId, usize>, at: Vec3) -> usize {
+        let near = 2.0 * catallax_mesh::MeshOptions::default().chord_tolerance.to_f64_nearest();
+        let mut found = BTreeSet::new();
+        for triangle in &sample.triangles {
+            let Some(piece) = self.faces.get(&triangle.face).and_then(|face| pieces.get(face)) else { continue };
+            if !found.contains(piece)
+                && from_triangle(at, triangle.vertices.map(|v| Vec3::from(sample.positions[v]))) <= near
+            {
+                found.insert(*piece);
+            }
+        }
+        found.len()
+    }
+
+    /// Refuses what a step made where the same step on a part made here is refused: a result that
+    /// touches itself, so that a wall or a gap has no thickness there, and a round or a bevel that
+    /// goes past the far side of a face beside its edge.
+    pub(crate) fn judged(
+        &self,
+        evaluation: &TolerantEvaluation,
+        step: &Step<'_>,
+        record: &HistoryRecord,
+    ) -> KernelResult<()> {
+        let refused = |why: &str| Err(KernelError::Failed { op: step.op, code: 0, message: why.into() });
+        let topology = match self.topology() {
+            Ok(topology) => topology,
+            Err(why) if stopped() => return Err(why),
+            Err(_) if !evaluation.touches().is_empty() => return refused(TOUCHES),
+            // It has no display to read, which is said where it is shown.
+            Err(_) => return Ok(()),
+        };
+        // Two pieces may touch, as those of a part made here may. One piece may not touch itself.
+        // Catallax lists a contact between two sheets of a boundary. Along an edge that was there
+        // before, such as the seam of a bore, the two are one sheet with two edges in one place.
+        let pieces = self.pieces();
+        let of = |edge: &EdgeInfo| edge.faces.first().and_then(|face| pieces.get(face));
+        let was = step.before.iter().any(|before| !doubled(&before.topology).is_empty());
+        let doubled = doubled(&topology);
+        if !was && doubled.iter().any(|[a, b]| of(a) == of(b)) {
+            return refused(TOUCHES);
+        }
+        if !evaluation.touches().is_empty() {
+            let sample = self.sample(&catallax_mesh::MeshOptions::default())?;
+            let two = |at: &[f64; 3]| self.pieces_at(&sample, &pieces, Vec3::from(*at)) > 1;
+            if !evaluation.touches().iter().all(two) {
+                return refused(TOUCHES);
+            }
+        }
+        if matches!(step.op, OpKind::Fillet | OpKind::Chamfer) && runs_off(step, record, &topology)? {
+            return refused(match step.op {
+                OpKind::Fillet => "fillet.radius-too-large: the round runs past the far side of a face beside its edge",
+                _ => "chamfer.unsupported-overflow: the bevel runs past the far side of a face beside its edge",
+            });
+        }
+        Ok(())
+    }
+}
+
+/// The edges of a body that lie on each other: it touches itself along them.
+fn doubled(topology: &Topology) -> Vec<[&EdgeInfo; 2]> {
+    let mut edges: Vec<&EdgeInfo> = topology.edges.iter().filter(|edge| edge.length > SAME_CORNER).collect();
+    edges.sort_by(|a, b| a.midpoint.x.total_cmp(&b.midpoint.x));
+    let same = |a: &EdgeInfo, b: &EdgeInfo| {
+        a.midpoint.distance(b.midpoint) <= SAME_CORNER && (a.length - b.length).abs() <= SAME_CORNER
+    };
+    let mut pairs = Vec::new();
+    for (place, edge) in edges.iter().enumerate() {
+        let near = edges[place + 1..].iter().take_while(|other| other.midpoint.x - edge.midpoint.x <= SAME_CORNER);
+        pairs.extend(near.filter(|other| same(edge, other)).map(|other| [*edge, *other]));
+    }
+    pairs
+}
+
+/// How far a point is from a triangle.
+fn from_triangle(at: Vec3, [a, b, c]: [Vec3; 3]) -> f64 {
+    let on_side = |a: Vec3, b: Vec3| {
+        let along = b - a;
+        let t = ((at - a).dot(along) / along.dot(along).max(f64::MIN_POSITIVE)).clamp(0.0, 1.0);
+        (a + along * t).distance(at)
+    };
+    let sides = on_side(a, b).min(on_side(b, c)).min(on_side(c, a));
+    let normal = (b - a).cross(c - a);
+    let over = |from: Vec3, to: Vec3| (to - from).cross(at - from).dot(normal) >= 0.0;
+    match normal.normalized() {
+        Some(normal) if over(a, b) && over(b, c) && over(c, a) => (at - a).dot(normal).abs().min(sides),
+        _ => sides,
+    }
+}
+
+/// Whether a round or a bevel goes past the far side of a face beside its edge: the face is gone,
+/// and nothing of the strip ends on it. A round that takes up the face to its last bit still ends
+/// on its far side, and is made. A bevel that does so is not, on a part made here either.
+fn runs_off(step: &Step<'_>, record: &HistoryRecord, topology: &Topology) -> KernelResult<bool> {
+    for before in step.before {
+        for edge in step.selected.iter().filter_map(|edge| before.topology.edge(*edge)) {
+            let strips = record.face_roles.iter().filter(|made| made.role == FaceRole::Blend { edge: edge.id });
+            let sides = strips.filter_map(|made| topology.face(made.face)).flat_map(|face| &face.edges);
+            let ends = sides.filter_map(|side| topology.edge(*side)).flat_map(|side| &side.vertices);
+            let ends: BTreeSet<VertexId> = ends.copied().collect();
+            let ends: Vec<Vec3> = ends.iter().filter_map(|end| Some(topology.vertex(*end)?.position)).collect();
+            for face in edge.faces.iter().filter(|face| record.faces.deleted.contains(face)) {
+                if !ends.is_empty() && (step.op == OpKind::Chamfer || !before.holds(*face, &ends)?) {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// What a step's result states of its accuracy, with the tolerance its edges were measured to
 /// hold. A part read from a file within its own tolerances goes on saying so, and one that
 /// states a tolerance never states a smaller one after a step.
 fn stated_after(measured: f64, before: &[Before]) -> BodyAccuracy {
     let mut widest = BodyAccuracy::Approximate { tolerance_mm: rounded_up(measured) };
-    // With nothing but exact bodies before it, the step went on from an exact import's file.
-    if before.is_empty() {
-        return BodyAccuracy::Tolerant;
-    }
     let number = |stated: &BodyAccuracy| match stated {
         BodyAccuracy::Approximate { tolerance_mm } => tolerance_mm.parse().unwrap_or(0.0),
         _ => f64::INFINITY,

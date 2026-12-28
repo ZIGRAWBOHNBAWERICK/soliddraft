@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 use soliddraft_assistant::{Caller, ToolHost};
-use soliddraft_kernel_api::{CurveKind, FaceId, SurfaceKind};
+use soliddraft_kernel_api::{CurveKind, FaceId, SurfaceKind, as_meant};
 use soliddraft_model::query::{EdgeQuery, FaceQuery, Side};
 use soliddraft_model::{ScriptCall, StatedName};
 use soliddraft_script::{Failure, Host, Place};
@@ -235,9 +235,11 @@ impl PartHost {
         if self.sizes.iter().any(|size| size["name"] == name) {
             return Err(format!("The size {name} is declared twice."));
         }
-        let value = input["value"].as_f64().ok_or("A size needs a number.")?;
+        // A size a script works out is compared as it was meant: see `as_meant`.
+        let written = input["value"].as_f64().ok_or("A size needs a number.")?;
+        let value = as_meant(written);
         let label = input["label"].as_str().map(str::trim).filter(|label| !label.is_empty()).unwrap_or(&name);
-        match (input["min"].as_f64(), input["max"].as_f64()) {
+        match (input["min"].as_f64().map(as_meant), input["max"].as_f64().map(as_meant)) {
             (Some(min), Some(max)) if min > max => {
                 return Err(format!("The limits of {label} are the wrong way round: {min} is more than {max}."));
             }
@@ -248,13 +250,19 @@ impl PartHost {
             (None, Some(max)) if value > max => return Err(format!("{label} must be at most {max}, not {value}.")),
             _ => {}
         }
-        let choices: Vec<f64> = input["choices"].as_array().into_iter().flatten().filter_map(Value::as_f64).collect();
+        let choices: Vec<f64> = input["choices"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|choice| choice.as_f64().map(as_meant))
+            .collect();
         if !choices.is_empty() && !choices.contains(&value) {
             let choices: Vec<String> = choices.iter().map(f64::to_string).collect();
             return Err(format!("{label} must be one of {}, not {value}.", choices.join(", ")));
         }
+        let kept = if value == written { input["value"].clone() } else { json!(value) };
         let mut size = json!({
-            "name": name, "value": input["value"], "min": input["min"], "max": input["max"], "label": input["label"], "line": line,
+            "name": name, "value": kept, "min": input["min"], "max": input["max"], "label": input["label"], "line": line,
         });
         if !input["choices"].is_null() {
             size["choices"] = input["choices"].clone();

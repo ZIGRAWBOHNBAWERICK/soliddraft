@@ -15,6 +15,7 @@ pub mod assembly_files;
 pub mod assembly_report;
 pub mod behind;
 pub mod bottom_popovers;
+mod brief;
 pub mod chat;
 pub mod command_line;
 pub mod part_ops;

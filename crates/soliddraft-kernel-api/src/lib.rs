@@ -461,6 +461,16 @@ impl ProfilePlace {
     }
 }
 
+/// A number as the program that made it meant it. Binary arithmetic leaves 118 degrees as
+/// 117.99999999999999 and a whole turn as 360.00000000000006, and an exact reading after that
+/// takes another number: a listed choice is missed, a limit is passed, and an angle whose
+/// sine is cheap to write stands beside the one that was meant. A value within round-off of a
+/// decimal of twelve digits is that decimal; any other value is left as it is.
+pub fn as_meant(value: f64) -> f64 {
+    let short: f64 = format!("{value:.11e}").parse().unwrap_or(value);
+    if (short - value).abs() <= value.abs() * 1e-13 { short } else { value }
+}
+
 /// Parameters of a revolution of a profile body about an axis.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Revolve {
@@ -1335,6 +1345,7 @@ pub struct EdgePolyline {
 
 /// Mass properties at unit density.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "MassFields", into = "MassFields")]
 pub struct MassProperties {
     /// Enclosed volume, in cubic millimetres. Zero for a sheet. When it is an estimate, as on
     /// a body whose geometry is approximate, every number here is one.
@@ -1345,11 +1356,39 @@ pub struct MassProperties {
     pub centroid: Vec3,
     /// Inertia tensor about the centroid, along world axes, at unit density.
     /// Absent when the backend cannot yet compute inertia.
-    #[serde(default)]
     pub inertia: Option<[[f64; 3]; 3]>,
     /// Outward-rounded lower and upper endpoints for each fitted inertia component, in mm⁵.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inertia_enclosure: Option<[[[f64; 2]; 3]; 3]>,
+}
+
+/// How [`MassProperties`] is written out: `volume` is a plain number, and `estimate` stands
+/// beside it when it is one. Scripts, checks and saved files read these names.
+#[derive(Serialize, Deserialize)]
+struct MassFields {
+    volume: f64,
+    area: f64,
+    centroid: Vec3,
+    #[serde(default)]
+    inertia: Option<[[f64; 3]; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inertia_enclosure: Option<[[[f64; 2]; 3]; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    estimate: Option<MassEstimate>,
+}
+
+impl From<MassFields> for MassProperties {
+    fn from(fields: MassFields) -> Self {
+        let MassFields { volume, area, centroid, inertia, inertia_enclosure, estimate } = fields;
+        Self { volume: Amount::new(volume, estimate), area, centroid, inertia, inertia_enclosure }
+    }
+}
+
+impl From<MassProperties> for MassFields {
+    fn from(mass: MassProperties) -> Self {
+        let MassProperties { volume, area, centroid, inertia, inertia_enclosure } = mass;
+        let (volume, estimate) = (volume.without_mark(), volume.estimate());
+        Self { volume, area, centroid, inertia, inertia_enclosure, estimate }
+    }
 }
 
 impl MassProperties {
@@ -2801,4 +2840,18 @@ pub enum LoftShape {
     Ruled,
     /// A smooth curve through every profile.
     Smooth,
+}
+
+#[cfg(test)]
+mod as_meant_tests {
+    use super::as_meant;
+
+    #[test]
+    fn a_number_keeps_every_digit_somebody_meant() {
+        let worked: f64 = 118.0 * std::f64::consts::PI / 180.0 / (std::f64::consts::PI / 180.0);
+        assert_eq!([as_meant(worked), as_meant(0.1 + 0.2), as_meant(-90.00000000000001)], [118.0, 0.3, -90.0]);
+        for meant in [0.0, 117.5, 1.0 / 3.0, 360.0 / 7.0, 90.0000001, 1e-17] {
+            assert_eq!(as_meant(meant), meant);
+        }
+    }
 }

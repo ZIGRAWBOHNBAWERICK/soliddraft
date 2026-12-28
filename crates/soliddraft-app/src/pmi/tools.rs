@@ -451,7 +451,7 @@ pub(crate) fn rows_named(doc: &Document, names: &Document) -> Value {
         .collect();
     let mut out = json!({ "items": rows, "notes": doc.model().part_notes() });
     if let Some(report) = &doc.pmi_import {
-        out["read_from_file"] = json!(report);
+        out["read_from_file"] = crate::brief::pmi_report(report);
     }
     out
 }
@@ -513,6 +513,9 @@ pub(crate) fn run(doc: &mut Document, name: &str, input: &Value) -> Option<Resul
         })(),
         "pmi_list" => (|| {
             let mut out = rows(doc);
+            if input["full_report"] == true && let Some(report) = &doc.pmi_import {
+                out["read_from_file"] = json!(report);
+            }
             if let Some(name) = text(input, "face") {
                 let face = face_by_name(doc, name).ok_or_else(|| format!("No face named `{name}`."))?;
                 out["face_status"] = json!({ "face": name, "status": doc.model().face_tolerance(face) });

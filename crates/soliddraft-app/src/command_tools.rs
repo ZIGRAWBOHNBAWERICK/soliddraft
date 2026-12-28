@@ -2186,8 +2186,8 @@ pub(crate) fn edge_ref(doc: &Document, name: &str) -> Result<EdgeRef, String> {
     let edge = edge_by_name(doc, name)
         .ok_or_else(|| format!("no edge named `{name}`; `feature` lists each feature's edges by name"))?;
     doc.edge_ref(edge).ok_or_else(|| match doc.model().edge_ref(edge) {
-        Err(soliddraft_model::NamingError::NotUnique(_, why)) => {
-            format!("recipe.ambiguous-reference: `{name}` cannot be referenced uniquely: {why}")
+        Err(soliddraft_model::NamingError::NotUnique(..)) => {
+            format!("`{name}` matches more than one edge or face, so pick the intended one again")
         }
         _ => format!("`{name}` cannot be referenced"),
     })
@@ -4493,21 +4493,14 @@ macro_rules! names_help {
 
 pub(crate) const NAMES_HELP: &str = names_help!();
 
-/// An import's record as a reply gives it. What a tolerant read recorded runs to
-/// megabytes for an assembly, so only a caller who asks gets it.
-fn record_json(record: &soliddraft_kernel_api::RepairRecord, evidence: bool) -> Value {
-    let mut shown = record.clone();
-    if !evidence && let Some(recorded) = &record.tolerant {
-        shown.tolerant = Some(json!({ "controls": recorded["controls"] }).into());
-    }
-    json!(shown)
-}
-
 /// What the user should know of an import another version of the app saved.
 fn import_note(doc: &Document, id: FeatureId) -> Option<Value> {
     let (_, note) = doc.model().import_notes().into_iter().find(|(import, _)| import.0 == id as u32)?;
     Some(json!(note))
 }
+
+/// The tools whose replies shorten what was read from a file unless `full_report` asks.
+const WHOLE_REPORTS: [&str; 4] = ["preview_import", "import_scene", "import_step_assembly", "pmi_list"];
 
 /// The tools for a surface, in the registry's order.
 pub fn tool_specs(surface: Surface) -> Vec<ToolSpec> {
@@ -4518,7 +4511,13 @@ pub fn tool_specs(surface: Surface) -> Vec<ToolSpec> {
             // Only for a program reading the file: the assistant has no use for it.
             if surface == Surface::Mcp && spec.name == "feature" {
                 spec.input_schema["properties"]["import_evidence"] = soliddraft_assistant::tools::schema::boolean(
-                    "For an imported feature, also give everything recorded about how its file was read.",
+                    "For an imported feature, give everything recorded about how its file was read. Replies \
+                     otherwise give counts and the worst cases.",
+                );
+            }
+            if surface == Surface::Mcp && WHOLE_REPORTS.contains(&spec.name.as_str()) {
+                spec.input_schema["properties"]["full_report"] = soliddraft_assistant::tools::schema::boolean(
+                    "Give every entry of what was read from the file, not only counts and the worst cases.",
                 );
             }
             spec
@@ -4995,7 +4994,7 @@ impl CommandTools<'_> {
                     v["display_answer"] = json!(display);
                 }
                 if let Some(record) = doc.model().import_record(soliddraft_model::FeatureId(f.id as u32)) {
-                    v["record"] = record_json(record, false);
+                    v["record"] = crate::brief::record(record);
                 }
                 if let Some(note) = import_note(doc, f.id) {
                     v["import_note"] = note;
@@ -5050,7 +5049,7 @@ impl CommandTools<'_> {
             v["cage"] = json!(form.cage);
         }
         if let Some(record) = doc.model().import_record(soliddraft_model::FeatureId(id as u32)) {
-            v["record"] = record_json(record, evidence);
+            v["record"] = if evidence { json!(record) } else { crate::brief::record(record) };
         }
         if let Some(note) = import_note(doc, id) {
             v["import_note"] = note;
@@ -5258,7 +5257,8 @@ impl ToolHost for CommandTools<'_> {
             "preview_import" if mcp => (|| {
                 let preview = crate::import::Preview::read_source(self.doc, &crate::import::source_path(&input)?, crate::import::source_format(&input)?)?;
                 let preview = if let Some(feature) = input["feature"].as_str() { preview.replacing(self.doc, feature_by_name(self.doc, feature)?)? } else { preview };
-                Ok(preview.summary())
+                let review = preview.summary();
+                Ok(if input["full_report"] == true { review } else { crate::brief::review(review) })
             })(),
             "import_step" | "import_iges" | "import_mesh" | "replace_import" if mcp => (|| {
                 let expected = input["preview_token"]
@@ -5292,7 +5292,7 @@ impl ToolHost for CommandTools<'_> {
                 let mut summary = self.summary();
                 if let Some(report) = &self.doc.pmi_import {
                     summary["manufacturing_information"] =
-                        json!({ "summary": crate::pmi::import_summary(report), "report": report });
+                        json!({ "summary": crate::pmi::import_summary(report), "report": crate::brief::pmi_report(report) });
                 }
                 Ok(summary)
             })(),

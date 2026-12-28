@@ -123,15 +123,12 @@ fn oblique_fillet_mass_properties_appear_in_the_window() {
         &Caller::Mcp { client: "fillet-test".into() },
     );
     assert!(!exported.is_error, "{}", exported.content);
-    std::fs::write(
-        folder.join("properties.json"),
-        serde_json::to_vec_pretty(&serde_json::json!({
-            "volume":mass.volume,"area":mass.area,"mass_kg":kg,"centroid":mass.centroid,
-            "inertia":mass.inertia,"camera_while_pending":"Top"
-        }))
-        .unwrap(),
-    )
-    .unwrap();
+    let mut properties = serde_json::json!({
+        "area":mass.area,"mass_kg":kg.without_mark(),"centroid":mass.centroid,
+        "inertia":mass.inertia,"camera_while_pending":"Top"
+    });
+    mass.volume.write(&mut properties, "volume");
+    std::fs::write(folder.join("properties.json"), serde_json::to_vec_pretty(&properties).unwrap()).unwrap();
     collect_kernel_diagnostics(&kernel, &mut diagnostics);
     assert!(
         diagnostics["calls"]

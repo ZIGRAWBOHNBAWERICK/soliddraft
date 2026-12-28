@@ -297,7 +297,7 @@ pub(super) fn apply(
         ShapeEdit::Twist { point, axis: vector, angle, length } => Operation::Twist {
             body,
             axis: axis(point, vector)?,
-            angle: native::number(angle, "Angle")?,
+            angle: native::degrees(angle, "Angle")?,
             length: positive(length, "Twist length")?,
         },
         ShapeEdit::FillFace { face } => {

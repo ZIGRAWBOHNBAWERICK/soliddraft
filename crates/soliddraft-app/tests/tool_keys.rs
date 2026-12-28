@@ -12,7 +12,7 @@ use glam::{DVec3, Vec3};
 use ribbon::App;
 use soliddraft_app::assembly::AssemblyAction;
 use soliddraft_app::commands;
-use soliddraft_app::document::{Document, Selection};
+use soliddraft_app::document::{Document, PlaneKind, Selection, SketchPlane};
 use soliddraft_app::mates::{Family, MateAction};
 use soliddraft_app::state::{AppAction, Tool};
 use soliddraft_assembly::Placement;
@@ -165,7 +165,7 @@ fn part() -> Document {
     let mut doc = ribbon::plate();
     let sketch = ribbon::sketch();
     let drawing = sketch.features[0].sketch().unwrap().sketch.clone();
-    let plane = sketch.features[0].plane.unwrap();
+    let plane = SketchPlane::Reference { plane: PlaneKind::Top, offset: 0.0 };
     let id = doc.apply(soliddraft_app::document::Command::AddSketch { plane }).unwrap().unwrap();
     doc.apply(soliddraft_app::document::Command::EditSketch { id, sketch: drawing }).unwrap();
     doc

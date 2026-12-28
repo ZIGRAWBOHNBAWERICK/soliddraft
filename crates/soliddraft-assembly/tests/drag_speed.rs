@@ -2,7 +2,7 @@
 //! gear train, closed loops, loose parts and a rigid sub-assembly. Run it in a release build:
 //!
 //! ```sh
-//! DRAG_SPEED_OUT=<folder> cargo test --release -p soliddraft-assembly --test drag_speed -- --ignored --nocapture
+//! DRAG_SPEED_OUT=<folder> cargo test --release -p soliddraft-assembly --test suite drag_speed:: -- --ignored --nocapture
 //! ```
 //!
 //! The folder gets where every part ends, to compare two builds, and the assemblies, to open in the

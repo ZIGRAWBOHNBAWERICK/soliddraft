@@ -134,7 +134,8 @@
         "soliddraft-app recovery_test::copies_follow_saves_and_only_newer_ones_are_offered",
         "soliddraft-app documents_start::an_app_killed_mid_edit_offers_its_work_at_the_next_start",
         "soliddraft-app journeys::a_file_opened_again_is_first_in_the_recent_files_and_there_once",
-        "soliddraft-app journeys::cancel_in_preferences_takes_every_change_back"
+        "soliddraft-app journeys::cancel_in_preferences_takes_every_change_back",
+        "soliddraft-app leaving::no_command_closes_a_form_that_holds_work_without_asking"
       ]
     },
     {
@@ -150,11 +151,13 @@
     },
     {
       "item": "Sheet metal unfolds and special parts keep their sizes",
-      "proof": "A sensor mount and its flat pattern, a print check",
+      "proof": "A sensor mount and its flat pattern, a print check, freeform shapes from their cages, steps on a part known within a tolerance",
       "truth": "Bend allowance by formula",
       "tests": [
         "soliddraft-app sheet_metal::s4_sensor_mount",
-        "soliddraft-app print_check::mesh_exports_show_the_native_certificate_before_writing"
+        "soliddraft-app print_check::mesh_exports_show_the_native_certificate_before_writing",
+        "soliddraft-app form_feature::the_planned_cages_build_to_their_volumes_and_reopen",
+        "soliddraft-app tolerant_steps::every_step_goes_on_from_a_tolerant_part_and_from_each_other"
       ]
     }
   ],

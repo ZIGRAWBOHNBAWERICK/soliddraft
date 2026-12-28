@@ -106,8 +106,8 @@
       "changes": [
         {
           "file": "crates/soliddraft-kernel-catallax/src/lib.rs",
-          "find": "let refs = state.edge_edit_refs(body, edges)?;\n            let native = catallax_recipe::Operation::Chamfer {",
-          "put": "let edges = if FAULT { &edges[..1] } else { edges };\n            let refs = state.edge_edit_refs(body, edges)?;\n            let native = catallax_recipe::Operation::Chamfer {"
+          "find": "\"a chamfer needs at least one edge\".into()));\n            }\n            self.either_way(",
+          "put": "\"a chamfer needs at least one edge\".into()));\n            }\n            let edges = if FAULT { &edges[..1] } else { edges };\n            self.either_way("
         }
       ]
     },
@@ -260,8 +260,8 @@
       "changes": [
         {
           "file": "crates/soliddraft-app/src/top_bar.rs",
-          "find": "            doc.dirty.then(|| part_tab_title(doc))",
-          "put": "            (doc.dirty && !FAULT).then(|| part_tab_title(doc))"
+          "find": "            (doc.dirty || form).then(|| part_tab_title(doc))",
+          "put": "            ((doc.dirty || form) && !FAULT).then(|| part_tab_title(doc))"
         }
       ]
     },
@@ -386,8 +386,8 @@
       "changes": [
         {
           "file": "crates/soliddraft-model/src/reference.rs",
-          "find": "    Ok(face.id)\n}\n\n/// The plane a sketch-plane reference names",
-          "put": "    if FAULT {\n        let alike = |f: &&FaceInfo| f.surface == face.surface && f.id != face.id;\n        return Ok(view.topology.faces.iter().rev().find(alike).map_or(face.id, |f| f.id));\n    }\n    Ok(face.id)\n}\n\n/// The plane a sketch-plane reference names"
+          "find": "    Ok(face.id)\n}\n\n/// Whether `r` names a face of a freeform shape that loops",
+          "put": "    if FAULT {\n        let alike = |f: &&FaceInfo| f.surface == face.surface && f.id != face.id;\n        return Ok(view.topology.faces.iter().rev().find(alike).map_or(face.id, |f| f.id));\n    }\n    Ok(face.id)\n}\n\n/// Whether `r` names a face of a freeform shape that loops"
         }
       ]
     },
@@ -562,8 +562,8 @@
       "changes": [
         {
           "file": "crates/soliddraft-app/src/recovery.rs",
-          "find": "        for job in jobs {\n            self.send(job);\n        }\n        [&self.part",
-          "put": "        for job in jobs {\n            if !FAULT {\n                self.send(job);\n            }\n        }\n        [&self.part"
+          "find": "        for job in jobs {\n            self.send(job);\n        }\n        self.parts\n            .iter()",
+          "put": "        for job in jobs {\n            if !FAULT {\n                self.send(job);\n            }\n        }\n        self.parts\n            .iter()"
         }
       ]
     },

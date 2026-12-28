@@ -10,7 +10,7 @@
 //! - what is mated to nothing that was moved sits where it was in the assembly that holds it;
 //! - what is mated to nothing outside itself goes exactly where it was dragged.
 //!
-//! `cargo test --release -p soliddraft-assembly --test drag_trees -- --ignored --nocapture` runs
+//! `cargo test --release -p soliddraft-assembly --test suite drag_trees:: -- --ignored --nocapture` runs
 //! thousands of them. A failure names its tree, and `DRAG_TREE=<number>` runs that one alone and tells how it goes;
 //! `DRAG_TREE=<from>..<to>` runs some.
 

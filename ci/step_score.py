@@ -351,13 +351,15 @@ def occ(request, say):
 
     def stray(before, after, spot):
         """The share of points in and round the drill where the written file is not the part less
-        the drill. It does not depend on the size of the part, as a volume does."""
-        was, now = material(before), material(after)
+        the drill, which goes into one body only. It does not depend on the size of the part, as a
+        volume does."""
+        drilled = spot['solid']
+        was, others, now = material([before[drilled]]), material(before[:drilled] + before[drilled + 1:]), material(after)
         wrong, asked = 0, 0
         for out, down, point in points(spot, 400, 1.4, 1.3):
             if abs(out - 1) > 0.03 and abs(down - 1) > 0.03 and down > 0.03:
                 asked += 1
-                wrong += now(point) != (was(point) and not (out < 1 and down < 1))
+                wrong += now(point) != (others(point) or was(point) and not (out < 1 and down < 1))
         return wrong / asked
 
     def drilled(solids, spot):
@@ -506,10 +508,14 @@ def look(source, soliddraft, python, seconds, megabytes, truth=None):
         stages = [json.loads(line) for line in log.read_text().splitlines() if line.endswith('}')]
         if stopped:
             stopped = f"{DOING.get(stages[-1]['stage'] if stages else 'read', 'the next step')} {stopped}"
-        spots = {str(s['part']): None for s in stages if s['stage'] == 'measured'}
+        spots, solids = {}, {}
         for s in stages:
+            part = str(s.get('part'))
+            if s['stage'] == 'measured':
+                spots[part], solids[part] = None, [b['body'] for b in s['bodies'] if b['solid']]
             if s['stage'] == 'hole' and s['place'] and (s['answer'] or {}).get('ok'):
-                spots[str(s['part'])] = s['place'] | {'into': s['into']}
+                # A written file keeps the bodies' order, and bodies can be alike.
+                spots[part] = s['place'] | {'into': s['into'], 'solid': solids[part].index(s['body'])}
 
         def second(fine):
             request, answer = scratch / 'request', scratch / 'answer'
@@ -778,8 +784,9 @@ def judge(facts):
 
     # A part says what it holds as soon as it opens; an assembly's parts say it one by one.
     points['opens'] = True
-    held = opened.get('solids', len(solids)), opened.get('surfaces', len(bodies) - len(solids))
-    whole_count = 'solids' in opened or not unread
+    counted = 'solids' in opened
+    held = (opened['solids'], opened['surfaces']) if counted else (len(solids), len(bodies) - len(solids))
+    whole_count = counted or not unread
     if opened['problems']:
         lose('opens', worded(opened['problems'][0]))
     if by['part-refused']:

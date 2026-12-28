@@ -97,7 +97,7 @@ fn inertial(x: &mut String, i: &Inertial) {
     let t = i.inertia_kg_mm2.map(|r| r.map(|v| v * 1e-6));
     let _ = writeln!(x, "    <inertial>");
     let _ = writeln!(x, "      <origin xyz=\"{}\" rpy=\"0 0 0\"/>", list(&i.centre_mm.map(|v| v * 0.001)));
-    let _ = writeln!(x, "      <mass value=\"{}\"/>", num(i.mass_kg));
+    let _ = writeln!(x, "      <mass value=\"{}\"/>", num(i.mass_kg.without_mark()));
     let _ = writeln!(
         x,
         "      <inertia ixx=\"{}\" ixy=\"{}\" ixz=\"{}\" iyy=\"{}\" iyz=\"{}\" izz=\"{}\"/>",

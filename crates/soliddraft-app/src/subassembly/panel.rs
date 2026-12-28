@@ -94,41 +94,41 @@ pub fn apply(state: &mut AppState, action: FormAction) {
 
 /// The panel. Nothing shows while it is closed.
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
-    if !state.assembly.form.open {
-        return;
-    }
-    let labels: Vec<String> = {
-        let Some(s) = state.assembly.session.as_ref() else { return };
-        let table = s.doc.table();
-        let d = &state.assembly.form;
-        d.paths.iter().map(|p| table.find(p).map_or_else(|| p.to_string(), |r| s.doc.label(r))).collect()
-    };
-    let mut actions = Vec::new();
-    let d = &mut state.assembly.form;
-    ui.add_space(8.0);
-    theme::section_label(ui, "Form subassembly");
-    ui.label(
-        egui::RichText::new("The parts move into a new file placed where they were. Nothing moves.")
-            .size(11.0)
-            .color(theme::muted()),
-    );
-    for (i, label) in labels.iter().enumerate() {
-        ui.label(if i == 0 { format!("{label}  (frame)") } else { label.clone() });
-    }
-    ui.add(egui::TextEdit::singleline(&mut d.file).hint_text("modules/name.dwasm"))
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Subassembly file"));
-    ui.horizontal(|ui| {
-        if ui.button("Apply").clicked() {
-            actions.push(FormAction::Apply);
+    crate::form_keys::form(ui, |ui, accept| {
+        if !state.assembly.form.open {
+            return;
         }
-        if ui.button("Cancel").clicked() {
-            actions.push(FormAction::Cancel);
+        let labels = {
+            let Some(s) = state.assembly.session.as_ref() else { return };
+            s.doc.listed_names(&state.assembly.form.paths)
+        };
+        let mut actions = Vec::new();
+        let d = &mut state.assembly.form;
+        ui.add_space(8.0);
+        theme::section_label(ui, "Form subassembly");
+        ui.label(
+            egui::RichText::new("The parts move into a new file placed where they were. Nothing moves.")
+                .size(11.0)
+                .color(theme::muted()),
+        );
+        for (i, label) in labels.iter().enumerate() {
+            ui.label(if i == 0 { format!("{label}  (frame)") } else { label.clone() });
+        }
+        ui.add(egui::TextEdit::singleline(&mut d.file).hint_text("modules/name.dwasm"))
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Subassembly file"));
+        ui.horizontal(|ui| {
+            if ui.button("Apply").clicked() || accept {
+                actions.push(FormAction::Apply);
+            }
+            if ui.button("Cancel").clicked() {
+                actions.push(FormAction::Cancel);
+            }
+        });
+        if let Some(e) = &d.error {
+            ui.label(egui::RichText::new(e).color(theme::error()));
+        }
+        for a in actions {
+            state.push(AppAction::Assembly(AssemblyAction::Form(a)));
         }
     });
-    if let Some(e) = &d.error {
-        ui.label(egui::RichText::new(e).color(theme::error()));
-    }
-    for a in actions {
-        state.push(AppAction::Assembly(AssemblyAction::Form(a)));
-    }
 }

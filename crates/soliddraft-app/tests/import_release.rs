@@ -148,7 +148,7 @@ fn closed_mesh_review_accepts_displays_saves_reopens_and_exports_an_exact_solid(
     assert_eq!(doc.features[0].status, FeatureStatus::Ok);
     let body = doc.display_body().unwrap();
     assert_eq!(doc.kernel().topology(body).unwrap().faces.len(), 4);
-    assert!((doc.kernel().mass_properties(body).unwrap().volume - 1000.0 / 6.0).abs() < 1e-8);
+    assert!((doc.kernel().mass_properties(body).unwrap().volume.without_mark() - 1000.0 / 6.0).abs() < 1e-8);
     assert!(doc.meshes[&body].triangle_count() > 0);
     case.frame(&mut app, "accepted");
     ribbon::open_tree(&mut app);
@@ -238,7 +238,9 @@ fn ascii_and_binary_stl_take_the_same_review_and_saved_solid_path() {
         let preview = Preview::from_source(&doc, "tetrahedron.stl", bytes.clone(), ImportFormat::Mesh).unwrap();
         commit(&mut doc, &preview, &Review::default()).unwrap();
         assert!(
-            (doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume - 1000.0 / 6.0).abs() < 1e-8
+            (doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark() - 1000.0 / 6.0)
+                .abs()
+                < 1e-8
         );
         let saved = doc.model().to_bytes().unwrap();
         let reopened =
@@ -305,7 +307,8 @@ fn closed_mesh_downstream_boss_edits_reopens_and_exports_as_a_solid() {
     .unwrap();
     call(&mut doc, "extrude", json!({"sketch":"Sketch1","depth":2,"flip":false})).unwrap();
     assert!(doc.features.iter().all(|f| f.status == FeatureStatus::Ok));
-    let volume = |doc: &Document| doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume;
+    let volume =
+        |doc: &Document| doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark();
     assert!((volume(&doc) - 518.0 / 3.0).abs() < 1e-6);
     let recipe = kernel.body_recipe(doc.display_body().unwrap()).unwrap();
     assert_ne!(recipe["format"], json!("soliddraft-recipe/1"));

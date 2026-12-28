@@ -2,6 +2,7 @@
 
 use crate::document::{Document, FeatureId};
 use crate::state::AppState;
+use crate::windows::Place;
 use soliddraft_kernel_api::BooleanOp;
 
 pub fn operation_name(operation: BooleanOp) -> &'static str {
@@ -41,27 +42,32 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
     };
     let mut open = true;
     let mut apply = false;
-    egui::Window::new("Combine bodies").collapsible(false).resizable(false).open(&mut open).show(ctx, |ui| {
-        ui.label("The result replaces the target and consumes the tool body.");
-        for (label, selected) in [("Target body", &mut form.target), ("Tool body", &mut form.tool)] {
-            egui::ComboBox::from_label(label).selected_text(state.doc.body_name(*selected)).show_ui(ui, |ui| {
-                for &(key, _) in &bodies {
-                    ui.add_enabled_ui(form.editing.is_none() || label != "Target body", |ui| {
-                        ui.selectable_value(selected, key, state.doc.body_name(key));
-                    });
+    egui::Window::new("Combine bodies")
+        .collapsible(false)
+        .resizable(false)
+        .beside(ctx, state.viewport.rect)
+        .open(&mut open)
+        .show(ctx, |ui| {
+            ui.label("The result replaces the target and consumes the tool body.");
+            for (label, selected) in [("Target body", &mut form.target), ("Tool body", &mut form.tool)] {
+                egui::ComboBox::from_label(label).selected_text(state.doc.body_name(*selected)).show_ui(ui, |ui| {
+                    for &(key, _) in &bodies {
+                        ui.add_enabled_ui(form.editing.is_none() || label != "Target body", |ui| {
+                            ui.selectable_value(selected, key, state.doc.body_name(key));
+                        });
+                    }
+                });
+            }
+            egui::ComboBox::from_label("Operation").selected_text(operation_name(form.operation)).show_ui(ui, |ui| {
+                for operation in [BooleanOp::Union, BooleanOp::Subtract, BooleanOp::Intersect] {
+                    ui.selectable_value(&mut form.operation, operation, operation_name(operation));
                 }
             });
-        }
-        egui::ComboBox::from_label("Operation").selected_text(operation_name(form.operation)).show_ui(ui, |ui| {
-            for operation in [BooleanOp::Union, BooleanOp::Subtract, BooleanOp::Intersect] {
-                ui.selectable_value(&mut form.operation, operation, operation_name(operation));
+            if let Some(error) = &form.error {
+                ui.label(error);
             }
+            apply = ui.button("Combine").clicked();
         });
-        if let Some(error) = &form.error {
-            ui.label(error);
-        }
-        apply = ui.button("Combine").clicked();
-    });
     if apply {
         let result = if let Some(id) = form.editing {
             state.doc.edit_combine(id, form.tool, form.operation)

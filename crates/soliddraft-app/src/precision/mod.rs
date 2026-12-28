@@ -511,7 +511,7 @@ mod tests {
         };
         show(&mut state, doc);
 
-        let volume = |report: &PartReport| report.size().unwrap().volume;
+        let volume = |report: &PartReport| report.size().unwrap().volume.without_mark();
         let pieces = pieces(&mut state).unwrap();
         assert_eq!(pieces.len(), 2);
         let mut found = 0.0;

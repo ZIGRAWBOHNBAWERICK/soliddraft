@@ -46,7 +46,7 @@ fn bands(state: &AppState) -> usize {
 #[test]
 fn a_ring_rounds_exports_edits_undoes_and_reopens_and_its_refusals_are_the_ordinary_ones() {
     let mut state = tee();
-    let plain = state.doc.kernel().mass_properties(state.doc.display_body().unwrap()).unwrap().volume;
+    let plain = state.doc.kernel().mass_properties(state.doc.display_body().unwrap()).unwrap().volume.without_mark();
     let edges = json!([ring(&state)]);
     accepted(&mut state, "fillet", json!({"edges":edges,"radius":1}));
     let doc = &state.doc;
@@ -80,7 +80,7 @@ fn a_ring_rounds_exports_edits_undoes_and_reopens_and_its_refusals_are_the_ordin
     state.doc.undo().unwrap();
     state.doc.undo().unwrap();
     assert_eq!(bands(&state), 0);
-    let back = state.doc.kernel().mass_properties(state.doc.display_body().unwrap()).unwrap().volume;
+    let back = state.doc.kernel().mass_properties(state.doc.display_body().unwrap()).unwrap().volume.without_mark();
     assert_eq!(back, plain);
     state.doc.redo().unwrap();
     state.doc.redo().unwrap();

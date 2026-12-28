@@ -12,7 +12,7 @@
 //! A moved occurrence inside a sub-assembly is kept as an override in the root, so each
 //! instance has its own pose and the sub-assembly's own file is never touched.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use crate::document::AssemblyDocument;
@@ -505,6 +505,37 @@ impl<'a> Scope<'a> {
         }
     }
 
+    /// [`AssemblyDocument::listed_labels`], which says what it is.
+    pub(crate) fn listed_labels(&self) -> Vec<String> {
+        let rows = (0..self.table.len() as u32).map(OccurrenceIndex);
+        let own: Vec<String> = rows.clone().map(|i| self.label(i)).collect();
+        let mut times: HashMap<&str, usize> = HashMap::new();
+        for i in rows.clone().filter(|i| !self.table.flags(*i).has(Flags::REMOVED)) {
+            *times.entry(&own[i.0 as usize]).or_default() += 1;
+        }
+        rows.map(|i| {
+            let mut chain = vec![own[i.0 as usize].as_str()];
+            if times.get(chain[0]).is_some_and(|n| *n > 1) {
+                let mut at = i;
+                while let Some(parent) = self.table.parent(at).filter(|p| *p != OccurrenceIndex::ROOT) {
+                    chain.insert(0, &own[parent.0 as usize]);
+                    at = parent;
+                }
+            }
+            chain.join(" / ")
+        })
+        .collect()
+    }
+
+    /// The listed label of row `i`. Nothing holds one of the assembly's own components, so its
+    /// name stands as it is, and only a part further down asks for the others.
+    pub(crate) fn listed_label(&self, i: OccurrenceIndex) -> String {
+        if self.table.parent(i).is_none_or(|parent| parent == OccurrenceIndex::ROOT) {
+            return self.label(i);
+        }
+        self.listed_labels().swap_remove(i.0 as usize)
+    }
+
     /// The occurrence's number among the components of its name in the assembly holding it.
     pub(crate) fn number(&self, i: OccurrenceIndex) -> u32 {
         let holder = |parent: OccurrenceIndex| match parent {
@@ -515,9 +546,9 @@ impl<'a> Scope<'a> {
         self.table.number(i, |d| &self.store.get(d).label, kept)
     }
 
-    /// What the tree calls the occurrence at `path`.
+    /// What messages call the occurrence at `path`.
     pub(crate) fn name_of(&self, path: &OccurrencePath) -> String {
-        self.table.find(path).map_or_else(|| path.to_string(), |row| self.label(row))
+        self.table.find(path).map_or_else(|| path.to_string(), |row| self.listed_label(row))
     }
 
     /// Whether the sub-assembly occurrence at `path` is flexible: what the root says of it,

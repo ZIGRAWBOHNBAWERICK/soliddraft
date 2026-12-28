@@ -91,7 +91,7 @@ fn volume(doc: &Document) -> f64 {
     let check = doc.kernel().validate(body).unwrap();
     assert!(check.valid && check.kind == BodyKind::Solid, "{:?}", check.issues);
     assert_eq!(doc.kernel().body_accuracy(body).unwrap(), BodyAccuracy::Exact);
-    doc.kernel().mass_properties(body).unwrap().volume
+    doc.kernel().mass_properties(body).unwrap().volume.without_mark()
 }
 
 #[track_caller]
@@ -380,7 +380,7 @@ fn an_opposite_hand_unfolds_as_the_mirror_image() {
         assert!(back.opposite_of().is_some() && !back.edited_since_made());
         let flat = back.flat_pattern().expect("a base flange").unwrap();
         let mass = kernel.mass_properties(back.body().unwrap()).unwrap();
-        close(mass.volume, formed, 0.01);
+        close(mass.volume.without_mark(), formed, 0.01);
         (bytes, flat, mass.centroid.x)
     };
     let source = doc.model().flat_pattern().unwrap().unwrap();
@@ -538,6 +538,32 @@ fn ell() -> Document {
 fn has_corner(pattern: &Value, at: [f64; 2]) {
     let found = pattern["outline"].as_array().unwrap().iter().any(|c| c["from"] == json!(at) || c["to"] == json!(at));
     assert!(found, "no corner at {at:?}: {pattern:#}");
+}
+
+/// A rectangle drawn by hand lands on sizes with many decimals. It unfolds like any
+/// other: one outline of four sides, no holes.
+#[test]
+fn a_sheet_drawn_by_hand_unfolds() {
+    for (center, width, height) in [
+        ([0.284_713_9, -0.135_268_4], 80.006_067_3, 49.999_794_1),
+        ([0.497_512_4, 0.124_378_1], 79.601_990_2, 59.701_492_5),
+        ([-0.398_009_9, 0.248_756_2], 80.597_014_9, 49.751_243_8),
+        ([0.133_334_1, -0.266_668_7], 99.466_665_4, 59.733_331_3),
+    ] {
+        let mut doc = blank();
+        let at = [center[0], center[1], 0.0];
+        let shape = json!({"shape":"rectangle","center":at,"width":width,"height":height});
+        call(&mut doc, "sketch", json!({"plane":"top","shapes":[shape]}));
+        call(&mut doc, "base_flange", json!({"sketch":"Sketch1","thickness":1,"radius":1}));
+        let right = [(center[0] + width / 2.0) as f32, center[1] as f32, 1.0];
+        let fold = edge(&doc, right);
+        call(&mut doc, "edge_flange", json!({"edge":fold,"length":20}));
+        let answer = invoke(&mut doc, "flat_pattern", json!({}));
+        assert!(!answer.is_error, "{width} × {height} at {center:?}: {}", answer.content);
+        let pattern: Value = serde_json::from_str(&answer.content).unwrap();
+        assert_eq!(pattern["outline"].as_array().unwrap().len(), 4, "{pattern:#}");
+        assert_eq!(pattern["holes"], json!([]), "{width} × {height}");
+    }
 }
 
 #[test]

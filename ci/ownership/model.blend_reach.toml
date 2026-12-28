@@ -1,0 +1,6 @@
+[[areas]]
+name = "model.blend_reach"
+owner = "core"
+crate = "soliddraft-model"
+paths = ["crates/soliddraft-model/src/blend_reach.rs"]
+module = ["blend_reach"]

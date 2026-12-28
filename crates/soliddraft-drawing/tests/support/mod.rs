@@ -13,9 +13,9 @@ use soliddraft_kernel_api::drawing::{
     mesh_hlr::{self, SourcedPolyline},
 };
 use soliddraft_kernel_api::{
-    Aabb, BodyId, BodyKind, CurveKind, EdgeId, EdgeInfo, EdgePolyline, EntityChanges, FaceId, FaceInfo, HistoryRecord,
-    KernelError, KernelResult, Mesh, OpKind, OpTag, SurfaceKind, TessellationParams, Topology, Vec3, VertexId,
-    VertexInfo,
+    Aabb, BodyId, BodyKind, CurveKind, EdgeId, EdgeInfo, EdgePolyline, EntityChanges, FaceId, FaceInfo, FaceRole,
+    HistoryRecord, KernelError, KernelResult, Mesh, OpKind, OpTag, Origin, SurfaceKind, TessellationParams, Topology,
+    Vec3, VertexId, VertexInfo,
 };
 
 #[derive(Clone)]
@@ -121,7 +121,14 @@ impl BoxKernel {
                         bbox: Aabb { min: b.min, max: b.max },
                         edges: edges.iter().filter(|e| e.faces.contains(&id)).map(|e| e.id).collect(),
                         normal: Some(FACES[f].0),
-                        origins: Vec::new(),
+                        origins: vec![Origin {
+                            tag: OpTag::new(&b.tag),
+                            role: match f {
+                                4 => FaceRole::StartCap,
+                                5 => FaceRole::EndCap,
+                                side => FaceRole::Side { loop_index: 0, segment: side as u32, path: None },
+                            },
+                        }],
                     }
                 })
                 .collect();
@@ -367,6 +374,14 @@ impl DrawingGeometry for BoxGeometry<'_> {
 
     fn occlusion_mesh(&self, _params: &TessellationParams, _preview: bool) -> KernelResult<Mesh> {
         self.kernel.mesh_of(self.body)
+    }
+
+    /// Each side of a box is always the one that faces the same way.
+    fn origin_name(&self, origin: &Origin) -> Option<String> {
+        match &origin.role {
+            FaceRole::Side { segment, .. } => Some(format!("{}/side {segment}", origin.tag.as_str())),
+            _ => origin.lasting_name(),
+        }
     }
 }
 

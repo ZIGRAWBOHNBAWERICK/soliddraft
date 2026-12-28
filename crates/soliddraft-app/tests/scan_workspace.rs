@@ -77,7 +77,7 @@ fn scan_fit_uses_the_reference_owner_after_body_selection_changes() {
         let bodies = doc.model().live_bodies();
         assert_eq!(bodies.iter().map(|(key, _)| *key).collect::<Vec<_>>(), [0, 1]);
         assert_eq!(bodies[0].1, stock, "fitting does not rebuild the other solid");
-        let volume = doc.kernel().mass_properties(bodies[1].1).unwrap().volume;
+        let volume = doc.kernel().mass_properties(bodies[1].1).unwrap().volume.without_mark();
         assert!((volume - 120.0).abs() < 0.2, "{volume}");
         let saved = doc.model().to_bytes().unwrap();
         let reopened =
@@ -213,7 +213,7 @@ fn fit_scan_reviews_both_numbers_and_maps_then_reopens_an_editable_solid() {
     let doc = &app.state().state.doc;
     assert_eq!(doc.features[0].status, FeatureStatus::Ok);
     let body = doc.display_body().expect("solid");
-    let volume = doc.kernel().mass_properties(body).unwrap().volume;
+    let volume = doc.kernel().mass_properties(body).unwrap().volume.without_mark();
     assert!((volume - 120.0).abs() < 0.2, "{volume}");
     let FeatureKind::Scan(scan) = &doc.features[0].kind else { panic!("scan") };
     assert!(scan.fit.is_some());
@@ -412,7 +412,7 @@ fn review_counting_preserves_scan_admission_fit_and_saved_replay() {
         counting.take().into_iter().filter(|work| matches!(work, Work::Operation(_))).collect::<Vec<_>>(),
         vec![Work::Operation("F1.scan".into())]
     );
-    assert!((counting.mass_properties(doc.display_body().unwrap()).unwrap().volume - 120.0).abs() < 0.2);
+    assert!((counting.mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark() - 120.0).abs() < 0.2);
     let saved = doc.model().to_bytes().unwrap();
     let fresh = Arc::new(Counting::new(soliddraft_app::startup::kernel()));
     let reopened = soliddraft_app::file::open_bytes("counted-fit.dwprt", &saved, fresh.clone(), None).unwrap();

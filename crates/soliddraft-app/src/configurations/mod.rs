@@ -6,6 +6,8 @@
 pub(crate) mod registry;
 pub(crate) mod tools;
 
+pub(crate) mod handles;
+
 use crate::state::{AppState, NoteKind};
 use crate::theme;
 use glam::DVec3;
@@ -42,6 +44,8 @@ pub enum ConfigureAction {
     AutoExplode,
     /// Moves the chosen occurrences along a direction by the panel's distance.
     Step(DVec3),
+    /// Moves the chosen occurrences along an axis by this far, as pulling their arrow did.
+    Pull(DVec3, f64),
     EditStep(u32, f64),
     DeleteStep(u32),
 }
@@ -104,6 +108,16 @@ pub fn apply(state: &mut AppState, action: ConfigureAction) {
                 })
             }
         }
+        ConfigureAction::Pull(axis, mm) => {
+            let step = handles::lengthened(&s.doc.assembly().explode, &chosen, axis, mm);
+            match step {
+                Some((id, _, 0.0)) => s.doc.delete_explode_step(id),
+                Some((id, direction, total)) => s.doc.edit_explode_step(id, Some(direction), Some(total)),
+                None => s.doc.add_explode_step(chosen, axis * mm.signum(), mm.abs()).map(drop),
+            }
+            .and_then(|()| if s.doc.assembly().explode.is_empty() { Ok(()) } else { s.doc.set_exploded(true) })
+            .map(|()| "Moved in the exploded view".into())
+        }
         ConfigureAction::EditStep(id, mm) => s.doc.edit_explode_step(id, None, Some(mm)).map(|()| String::new()),
         ConfigureAction::DeleteStep(id) => s.doc.delete_explode_step(id).map(|()| "Deleted the step".into()),
     }
@@ -164,18 +178,21 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             }
         });
     }
-    ui.horizontal(|ui| {
-        let field = ui.add(egui::TextEdit::singleline(&mut d.name).hint_text("New configuration").desired_width(130.0));
-        field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Configuration name"));
-        let add = ui.add_enabled(!d.name.trim().is_empty(), egui::Button::new("Add"));
-        #[cfg(target_arch = "wasm32")]
-        {
-            crate::web::show_control("Configuration name", field.rect);
-            crate::web::show_control("Add configuration", add.rect);
-        }
-        if add.clicked() {
-            actions.push(ConfigureAction::Add);
-        }
+    crate::form_keys::form(ui, |ui, accept| {
+        ui.horizontal(|ui| {
+            let field =
+                ui.add(egui::TextEdit::singleline(&mut d.name).hint_text("New configuration").desired_width(130.0));
+            field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Configuration name"));
+            let add = ui.add_enabled(!d.name.trim().is_empty(), egui::Button::new("Add"));
+            #[cfg(target_arch = "wasm32")]
+            {
+                crate::web::show_control("Configuration name", field.rect);
+                crate::web::show_control("Add configuration", add.rect);
+            }
+            if add.clicked() || (accept && !d.name.trim().is_empty()) {
+                actions.push(ConfigureAction::Add);
+            }
+        });
     });
     ui.label(
         egui::RichText::new(
@@ -215,7 +232,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         )
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Explode distance"));
     });
-    ui.label(format!("Move the {chosen} chosen along:"));
+    ui.label(format!("Pull an arrow on the {chosen} chosen, or move them along:"));
     ui.horizontal_wrapped(|ui| {
         for (label, direction) in DIRECTIONS {
             if ui.add_enabled(chosen > 0, egui::Button::new(label)).clicked() {
@@ -224,11 +241,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         }
     });
     for (i, step) in truth.explode.iter().enumerate() {
-        let what: Vec<String> = step
-            .occurrences
-            .iter()
-            .map(|p| s.doc.table().find(p).map(|r| s.doc.label(r)).unwrap_or_else(|| p.to_string()))
-            .collect();
+        let what = s.doc.listed_names(&step.occurrences);
         ui.horizontal(|ui| {
             ui.label(format!("{}. {}", i + 1, what.join(", ")));
             let mut mm = step.distance;

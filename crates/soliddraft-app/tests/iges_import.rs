@@ -61,7 +61,7 @@ fn corpus_iges_review_cancel_accept_reopen_and_refusal_in_edit_suite() {
             assert!(doc.meshes.values().any(|mesh| mesh.triangle_count() > 0));
             let body = doc.display_body().unwrap();
             assert_eq!(doc.kernel().topology(body).unwrap().faces.len(), 6);
-            assert!((doc.kernel().mass_properties(body).unwrap().volume - 30.0).abs() < 1e-9);
+            assert!((doc.kernel().mass_properties(body).unwrap().volume.without_mark() - 30.0).abs() < 1e-9);
             case.frame(app, &format!("{layout:?}-accepted"));
 
             let saved = case.path("imported.dwprt");

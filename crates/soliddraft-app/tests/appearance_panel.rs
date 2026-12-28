@@ -337,7 +337,7 @@ fn named_state_renders_two_body_appearances_and_reopens_with_visibility() {
     let catalog = Catalog::built_in();
     let steel = catalog.material(&MaterialId("steel-generic".into())).unwrap().1;
     doc.set_material(Some(steel.clone()), catalog.default_appearance_of(steel).cloned()).unwrap();
-    assert!((doc.model().mass(None).unwrap().mass_kg - 0.0474).abs() < 1e-9);
+    assert!((doc.model().mass(None).unwrap().kg - 0.0474).abs() < 1e-9);
 
     let blue = Appearance::new("face-blue", "Blue", Srgb::new(21, 101, 192));
     let red = Appearance::new("body-red", "Red", Srgb::new(198, 40, 40));

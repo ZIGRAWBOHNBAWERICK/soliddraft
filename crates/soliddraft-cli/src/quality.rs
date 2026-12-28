@@ -1,6 +1,7 @@
 //! `soliddraft quality`: a part's viewport quality and export accuracy, and what they
 //! give its body, without a window.
 
+use soliddraft_app::geometry_message::refusal;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -109,7 +110,7 @@ fn quality(a: &Args) -> Result<(), String> {
         doc.set_settings(settings)?;
         saved = Some(save(&doc, part)?);
     }
-    let report = doc.quality_report().transpose().map_err(|e| format!("{}: {e}", part.display()))?;
+    let report = doc.quality_report().transpose().map_err(|e| format!("{}: {}", part.display(), refusal(e)))?;
     debug_assert_eq!(doc.semantic_hash(), revision);
     if a.json {
         let out = json!({

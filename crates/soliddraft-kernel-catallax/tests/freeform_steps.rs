@@ -77,7 +77,7 @@ fn an_exact_import_takes_a_cut_that_has_no_exact_construction() {
     let step = 0.005;
     let at = |i: i32| (f64::from(i) + 0.5) * step;
     let left: f64 = (-1200..400).flat_map(|i| (-1200..1200).map(move |j| height(at(i), at(j)))).sum();
-    let volume = k.mass_properties(cut.body).unwrap().volume;
+    let volume = k.mass_properties(cut.body).unwrap().volume.without_mark();
     assert!((volume - left * step * step).abs() < 0.01, "{volume} is not {}", left * step * step);
 
     let topology = k.topology(cut.body).unwrap();
@@ -98,7 +98,7 @@ fn a_freeform_part_is_cut_drilled_and_rounded() {
     let whole = imported(&k, &joint());
     let is = |body: BodyId, wanted: f64| {
         assert_eq!(k.body_accuracy(body).unwrap(), BodyAccuracy::Tolerant);
-        let volume = k.mass_properties(body).unwrap().volume;
+        let volume = k.mass_properties(body).unwrap().volume.without_mark();
         assert!((volume / wanted - 1.0).abs() < 1e-5, "{volume} is not {wanted}");
     };
     is(whole, 160_259.74);

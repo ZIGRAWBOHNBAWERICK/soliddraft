@@ -1327,7 +1327,9 @@ fn aligned_section_dimensions_keep_the_second_leg_on_rebuild() {
         assert!(matches!(set.body, AnnotationKind::DimensionSet(set) if set.values == [0.5]));
         for (anchor, at) in set.anchors.iter().zip(points) {
             assert_eq!(anchor.entity.section_leg, 1);
-            assert_eq!(anchor.attach, Attach::Point { at });
+            // Off the edge by as much as the point was given above it.
+            let Attach::Beside { off, .. } = anchor.attach else { panic!("beside the edge: {anchor:?}") };
+            assert!(off.distance(at - point) < 1e-9, "{off:?}");
         }
     }
     let id = section.id;
@@ -1539,7 +1541,8 @@ fn a_face_note_leader_avoids_the_hidden_middle_of_its_edge() {
     assert!(matches!(&note.body, AnnotationKind::Note { text: actual, .. } if *actual == text));
     let [anchor] = note.anchors.as_slice() else { panic!("one leader") };
     assert_eq!(index.resolve(&anchor.entity), Resolution::Found(Entity::Edge(edge)));
-    let Attach::Point { at } = anchor.attach else { panic!("a point on the flange edge") };
+    let Attach::EdgeParameter { t } = anchor.attach else { panic!("a place on the flange edge") };
+    let at = index.edge_curve(edge).unwrap().point_at(t);
     assert!(at.x <= 45.0 + 1e-6 || at.x >= 55.0 - 1e-6, "{at:?}");
     assert_eq!((at.y, at.z), (a.y, a.z));
 }
@@ -2657,7 +2660,7 @@ fn reattaching_a_straight_point_moves_the_leader_onto_the_new_edge() {
         Point2::new(8.0, 8.0),
     )
     .unwrap();
-    assert!(matches!(note.anchors[0].attach, Attach::Point { .. }));
+    assert!(matches!(note.anchors[0].attach, Attach::EdgeParameter { t } if (t - 0.25).abs() < 1e-9));
     let id = note.id;
     apply(&mut drawing, &Command::AddAnnotation { annotation: note }).unwrap();
     let rim = Vec3::new(60.0, 0.0, 50.0);
@@ -2670,7 +2673,7 @@ fn reattaching_a_straight_point_moves_the_leader_onto_the_new_edge() {
     .unwrap();
     let saved = drawing_roundtrip(&drawing);
     let anchor = &saved.annotation(id).unwrap().anchors[0];
-    assert_eq!(anchor.attach, Attach::Point { at: rim });
+    assert!(matches!(anchor.attach, Attach::EdgeParameter { t } if (t - 0.5).abs() < 1e-9), "{anchor:?}");
     assert_eq!(anchor.cached, ctx.xf.point(rim));
     let mut history = UndoStack::new();
     let target = edge_near(&part, Vec3::new(60.0, 0.0, 0.0)).unwrap();
@@ -3003,7 +3006,8 @@ fn saved_broken_view_interior_dimensions_follow_the_edge_parameter() {
         update_from_model(&mut drawing, &grown).unwrap();
         let drawing = drawing_roundtrip(&drawing);
         let xf = drawing.view(FRONT).unwrap().geometry.transform.unwrap();
-        for id in std::iter::once(smart).chain(sets) {
+        // One saved by its coordinates takes its place on the edge, and follows it as well.
+        for id in [smart, legacy_id].into_iter().chain(sets) {
             let annotation = drawing.annotation(id).unwrap();
             assert!(matches!(annotation.anchors[1].attach, Attach::EdgeParameter { .. }));
             assert_eq!(annotation.anchors[1].cached, xf.point(direction * 110.0));
@@ -3013,9 +3017,6 @@ fn saved_broken_view_interior_dimensions_follow_the_edge_parameter() {
                 _ => panic!("a rebuilt dimension"),
             }
         }
-        let legacy = drawing.annotation(legacy_id).unwrap();
-        assert_eq!(legacy.anchors[1].cached, xf.point(direction * 100.0));
-        assert!(matches!(&legacy.body, AnnotationKind::Dimension(d) if d.value == DimValue::Measured { value: 100.0 }));
     }
 }
 
@@ -3089,12 +3090,11 @@ fn broken_edge_leaders_follow_their_model_station() {
     let mut drawing = drawing_roundtrip(&drawing);
     update_from_model(&mut drawing, &taller).unwrap();
     let xf = drawing.view(FRONT).unwrap().geometry.transform.unwrap();
-    for id in [id, cli_id] {
+    for id in [id, cli_id, explicit_id] {
         let a = drawing.annotation(id).unwrap();
         assert_eq!(a.state, AnnotationState::Ok);
         assert_eq!(a.anchors[0].cached, xf.point(Vec3::new(16.0, 0.0, 56.0)));
     }
-    assert_eq!(drawing.annotation(explicit_id).unwrap().anchors[0].cached, xf.point(at));
 }
 
 #[test]
@@ -3170,22 +3170,33 @@ fn diagonal_centrelines_follow_the_flat_span_and_stop_at_both_gap_edges() {
 }
 
 #[test]
-fn unbroken_cli_sets_measure_the_supplied_off_edge_points() {
+fn unbroken_cli_sets_measure_off_edge_points_that_ride_with_their_edges() {
     let kernel = BoxKernel::new();
     let part = box_part(&kernel, "plate", Vec3::new(100.0, 40.0, 10.0));
-    let drawing = drawing(&part);
+    let wider = box_part(&kernel, "plate", Vec3::new(150.0, 40.0, 10.0));
+    let mut drawing = drawing(&part);
     let index = PartIndex::build(&part).unwrap();
     let ctx = derived::context(&drawing, &part, &index, FRONT).unwrap();
     let points = [Vec3::new(3.0, 20.0, 10.0), Vec3::new(97.0, 20.0, 10.0)];
+    let mut sets = Vec::new();
     for kind in [SetKind::Ordinate, SetKind::Baseline, SetKind::Chain] {
         let annotation =
             annotate::dimension_set(&drawing, &index, &ctx, kind, LinearOrientation::Horizontal, &points, 15.0)
                 .unwrap();
         assert!(matches!(&annotation.body, AnnotationKind::DimensionSet(set) if set.values == [94.0]));
         for (anchor, point) in annotation.anchors.iter().zip(points) {
-            assert_eq!(anchor.attach, soliddraft_drawing::Attach::Point { at: point });
+            let soliddraft_drawing::Attach::Beside { off, .. } = anchor.attach else { panic!("{anchor:?}") };
+            assert!((off.x.abs() - 3.0).abs() < 1e-9 && off.y.abs() + off.z.abs() < 1e-9, "{off:?}");
             assert_eq!(anchor.cached, ctx.xf.point(point));
         }
+        sets.push(annotation.id);
+        apply(&mut drawing, &Command::AddAnnotation { annotation }).unwrap();
+    }
+    // Each point stays 3 mm inside its own side of the plate.
+    update_from_model(&mut drawing, &wider).unwrap();
+    for id in sets {
+        let body = &drawing.annotation(id).unwrap().body;
+        assert!(matches!(body, AnnotationKind::DimensionSet(set) if set.values == [144.0]), "{body:?}");
     }
 }
 

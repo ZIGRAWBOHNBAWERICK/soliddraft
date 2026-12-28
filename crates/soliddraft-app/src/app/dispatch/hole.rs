@@ -42,12 +42,8 @@ impl SolidDraftApp {
                 };
                 let sketch = h.ensure_position_sketch().clone();
                 let was_orthographic = self.state.viewport.camera.orthographic;
-                let mut session = SketchSession::new(
-                    crate::hole_wizard_panel::INLINE_POSITION_SKETCH_ID,
-                    plane,
-                    sketch,
-                    was_orthographic,
-                );
+                let mut session =
+                    SketchSession::new(crate::hole_form::INLINE_POSITION_SKETCH_ID, plane, sketch, was_orthographic);
                 session.set_tool(crate::state::Tool::Point);
                 self.state.sketch = Some(session);
                 self.state.ribbon_tab = crate::state::RibbonTab::Sketch;
@@ -66,7 +62,7 @@ impl SolidDraftApp {
             }
             HoleAction::SyncPositionSketch => {
                 if let Some(session) = self.state.sketch.as_mut()
-                    && session.feature == crate::hole_wizard_panel::INLINE_POSITION_SKETCH_ID
+                    && session.feature == crate::hole_form::INLINE_POSITION_SKETCH_ID
                     && let Some(editor) = self.state.editor.as_ref()
                     && let EditorParams::Hole(h) = &editor.params
                     && let Some(sk) = &h.position_sketch

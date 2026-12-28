@@ -55,7 +55,8 @@ fn field(app: &mut App, value: &str) {
     app.key_press_modifiers(Modifiers::COMMAND, Key::A);
     app.get_by_label("Wall thickness value").type_text(value);
     app.run_steps(3);
-    app.key_press(Key::Enter);
+    // Enter would accept the form: leave the field, as a click elsewhere does.
+    app.ctx.memory_mut(|m| m.focused().into_iter().for_each(|id| m.surrender_focus(id)));
     app.run_steps(4);
 }
 
@@ -76,7 +77,7 @@ fn click(app: &mut App, point: Pos2) {
 
 fn check_volume(app: &App, thickness: f64) {
     let doc = &app.state().state.doc;
-    let volume = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume;
+    let volume = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark();
     let expected = 14400.0 - (40.0 - 2.0 * thickness) * (30.0 - 2.0 * thickness) * (12.0 - thickness);
     assert!((volume - expected).abs() < 1e-6, "{volume} != {expected}");
 }
@@ -231,7 +232,7 @@ fn bored_block() -> Document {
 
 fn check_bored_volume(app: &App, expected: f64) {
     let doc = &app.state().state.doc;
-    let volume = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume;
+    let volume = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark();
     assert!((volume - expected).abs() < 0.005, "{volume} != {expected}");
 }
 

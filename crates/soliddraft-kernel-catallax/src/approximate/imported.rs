@@ -306,12 +306,11 @@ pub(super) fn healed_mass(opened: &Opened) -> Option<MassProperties> {
     })
     .ok()?;
     Some(MassProperties {
-        volume: convert::midpoint(&measured.volume),
+        volume: Amount::new(convert::midpoint(&measured.volume), Some(MassEstimate::default())),
         area: convert::midpoint(&measured.area),
         centroid: Vec3::from(measured.centroid.as_ref()?.each_ref().map(convert::midpoint)),
         inertia: measured.inertia.map(|tensor| tensor.map(|row| row.each_ref().map(convert::midpoint))),
         inertia_enclosure: None,
-        estimate: Some(MassEstimate::default()),
     })
 }
 

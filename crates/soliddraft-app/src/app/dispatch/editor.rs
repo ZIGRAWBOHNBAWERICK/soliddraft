@@ -137,7 +137,7 @@ impl SolidDraftApp {
                     }
                 }
                 if let Some(session) =
-                    self.state.sketch.take_if(|s| s.feature == crate::hole_wizard_panel::INLINE_POSITION_SKETCH_ID)
+                    self.state.sketch.take_if(|s| s.feature == crate::hole_form::INLINE_POSITION_SKETCH_ID)
                 {
                     self.state.viewport.camera.orthographic = session.was_orthographic;
                     self.state.ribbon_tab = crate::state::RibbonTab::Solid;
@@ -151,6 +151,7 @@ impl SolidDraftApp {
                 // The extrusion or cut the preview built, while the part is as it was then.
                 let prepared = self.state.editor.as_mut().and_then(|e| e.take_prepared(&self.state.doc));
                 let Some(e) = self.close_editor() else { return };
+                let off_face = e.off_face.clone();
                 let reopen = Reopen {
                     target: e.target,
                     params: e.params.clone(),
@@ -180,7 +181,7 @@ impl SolidDraftApp {
                     (None, EditorParams::Chamfer(p)) => Command::AddChamfer { params: p },
                     (target, EditorParams::Hole(mut h)) => {
                         if let Some(session) = self.state.sketch.take()
-                            && session.feature == crate::hole_wizard_panel::INLINE_POSITION_SKETCH_ID
+                            && session.feature == crate::hole_form::INLINE_POSITION_SKETCH_ID
                         {
                             self.state.viewport.camera.orthographic = session.was_orthographic;
                             self.state.ribbon_tab = crate::state::RibbonTab::Solid;
@@ -345,7 +346,14 @@ impl SolidDraftApp {
                     }
                     Ok(None) => self.state.note("Rebuilt", NoteKind::Ok),
                     // The kernel refused: nothing was added, and the form stays open.
-                    Err(why) => self.refuse(reopen, why),
+                    Err(why) => {
+                        self.refuse(reopen, why);
+                        self.sync_sketch_session();
+                        return;
+                    }
+                }
+                if !off_face.is_empty() {
+                    self.state.note(crate::hole_form::off_face_message(&off_face), NoteKind::Warn);
                 }
                 self.sync_sketch_session();
             }

@@ -30,7 +30,7 @@ fn check(doc: &Document, volume: f64) {
     assert!(doc.features.iter().all(|f| matches!(f.status, soliddraft_app::document::FeatureStatus::Ok)));
     assert_eq!((doc.faces.len(), doc.edges.len()), (6, 12));
     let body = doc.display_body().unwrap();
-    assert!((doc.kernel().mass_properties(body).unwrap().volume - volume).abs() < 1e-8);
+    assert!((doc.kernel().mass_properties(body).unwrap().volume.without_mark() - volume).abs() < 1e-8);
     let mesh = &doc.meshes[&body];
     assert!(!mesh.indices.is_empty());
     for face in &doc.faces {
@@ -133,7 +133,8 @@ fn sweep_ribbon_opens_property_page_commits_and_edits() {
     // The path starts on the profile, at Z 11.
     harness.get_by_label("sweep end Z value").type_text("17");
     harness.run_steps(3);
-    harness.key_press(egui::Key::Enter);
+    // Enter would accept the form: leave the field, as a click elsewhere does.
+    harness.ctx.memory_mut(|m| m.focused().into_iter().for_each(|id| m.surrender_focus(id)));
     harness.run_steps(4);
     harness.get_by_label("OK").click();
     harness.run_steps(4);
@@ -235,7 +236,7 @@ fn chain(run: f64) -> Value {
 fn selectable(doc: &Document, volume: f64) {
     assert!(doc.features.iter().all(|f| matches!(f.status, soliddraft_app::document::FeatureStatus::Ok)));
     let body = doc.display_body().unwrap();
-    assert!((doc.kernel().mass_properties(body).unwrap().volume - volume).abs() < 1e-6);
+    assert!((doc.kernel().mass_properties(body).unwrap().volume.without_mark() - volume).abs() < 1e-6);
     let mesh = &doc.meshes[&body];
     for face in &doc.faces {
         assert!(doc.any_face_ref(face.id).is_some(), "face {} has no saved name", face.id);
@@ -690,7 +691,8 @@ fn sweep_page_twists_the_profile_and_follows_a_guide() {
         app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         app.get_by_label(label).type_text(value);
         app.run_steps(3);
-        app.key_press(egui::Key::Enter);
+        // Enter would accept the form: leave the field, as a click elsewhere does.
+        app.ctx.memory_mut(|m| m.focused().into_iter().for_each(|id| m.surrender_focus(id)));
         app.run_steps(4);
     }
     let Some(soliddraft_app::state::EditorParams::Sweep(page)) =

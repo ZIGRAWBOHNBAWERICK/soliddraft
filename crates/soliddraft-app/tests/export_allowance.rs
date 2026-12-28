@@ -27,7 +27,7 @@ fn assert_refused_then_written(state: &mut AppState, tool: &str, path: &std::pat
     let arguments = json!({ "path": path });
     let (refused, work) = with_request_allowance(0, || call(state, tool, arguments.clone()));
     assert!(refused.is_error && work.exhausted, "{tool}: {}", refused.content);
-    assert!(refused.content.contains("numbers.operation-budget"), "{tool}: {}", refused.content);
+    assert!(refused.content.contains("calculation limit"), "{tool}: {}", refused.content);
     assert_eq!(std::fs::read(path).unwrap(), sentinel, "{tool} touched its destination");
     run(state, tool, arguments);
     assert_ne!(std::fs::read(path).unwrap(), sentinel, "{tool} wrote nothing");
@@ -92,7 +92,7 @@ fn check_smooth_export(limit: u64) {
     assert_eq!(state.doc.undo_depth(), undo);
     if limit == 0 {
         assert!(exported.is_error && work.exhausted, "{}; {work:?}", exported.content);
-        assert!(exported.content.contains("numbers.operation-budget"), "{}", exported.content);
+        assert!(exported.content.contains("calculation limit"), "{}", exported.content);
         assert_eq!(std::fs::read(&path).unwrap(), sentinel);
         std::fs::remove_dir_all(dir).unwrap();
         return;

@@ -604,7 +604,7 @@ mod tests {
         let kernel = CatallaxKernel::new();
         let body = imported(&kernel, &text.file(solid));
         let mass = kernel.mass_properties(body).unwrap();
-        let stated = mass.estimate.unwrap().volume_error.unwrap();
+        let stated = mass.estimate().unwrap().volume_error.unwrap();
         assert!((mass.volume / 3840.0 - 1.0).abs() <= stated && stated < 0.0005, "{mass:?}");
     }
 

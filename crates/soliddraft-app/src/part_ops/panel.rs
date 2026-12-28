@@ -323,7 +323,7 @@ pub(super) fn pick_face(state: &mut AppState, path: OccurrencePath, name: &str) 
         .assembly
         .session
         .as_ref()
-        .and_then(|s| s.doc.table().find(&path).map(|row| s.doc.label(row)))
+        .and_then(|s| s.doc.table().find(&path).map(|row| s.doc.listed_label(row)))
         .unwrap_or_else(|| path.to_string());
     match picked(name).and_then(|face| {
         let words = match &face {
@@ -342,95 +342,97 @@ pub(super) fn pick_face(state: &mut AppState, path: OccurrencePath, name: &str) 
 
 /// The panel. Nothing shows while it is closed.
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
-    let Some(operation) = state.assembly.part_ops.open else { return };
-    if operation == Operation::ToSolid {
+    crate::form_keys::form(ui, |ui, accept| {
+        let Some(operation) = state.assembly.part_ops.open else { return };
+        if operation == Operation::ToSolid {
+            ui.add_space(8.0);
+            return crate::to_solid::panel(ui, state);
+        }
+        let mut actions = Vec::new();
         ui.add_space(8.0);
-        return crate::to_solid::panel(ui, state);
-    }
-    let mut actions = Vec::new();
-    ui.add_space(8.0);
-    let held: Vec<String> = state
-        .assembly
-        .held
-        .iter()
-        .filter(|d| matches!(d.kind, DocKind::Part | DocKind::Assembly))
-        .filter_map(|d| d.path.as_ref()?.file_name().map(|n| n.to_string_lossy().into_owned()))
-        .collect();
-    let draft = &mut state.assembly.part_ops;
-    let Some(session) = state.assembly.session.as_mut() else { return };
-    let chosen = match operation {
-        Operation::EditPattern(_) => Ok(draft.seeds.clone()),
-        _ => chosen_components(session),
-    };
-    theme::section_label(
-        ui,
-        match operation {
-            Operation::Replace => "Replace part",
-            Operation::Mirror => "Mirror components",
-            Operation::Pattern => "Pattern components",
-            Operation::EditPattern(_) => "Edit pattern",
-            Operation::ToSolid => unreachable!("it has a panel of its own"),
-        },
-    );
-    let chosen = match chosen {
-        Ok(chosen) if !chosen.is_empty() => chosen,
-        other => {
-            let why = other.err().unwrap_or_else(|| "Choose components in the tree".to_owned());
-            ui.label(why);
-            if ui.button("Cancel").clicked() {
-                actions.push(PartOpsAction::Close);
-            }
-            for action in actions {
-                super::apply(state, action);
-            }
-            return;
-        }
-    };
-    let name_of = |session: &AssemblySession, c: ComponentId| {
-        session.doc.table().find(&c.into()).map_or_else(|| c.to_string(), |row| session.doc.label(row))
-    };
-    for c in &chosen {
-        ui.label(name_of(session, *c));
-    }
-    ui.add_space(4.0);
-    match operation {
-        Operation::Replace => {
-            let source = session.doc.assembly().component(chosen[0]).map(|c| c.source);
-            let copies = session.doc.assembly().components.iter().filter(|c| Some(c.source) == source).count();
-            ui.radio_value(&mut draft.every_copy, false, "This component");
-            ui.radio_value(&mut draft.every_copy, true, format!("Every copy of its file ({copies})"));
-            if cfg!(target_arch = "wasm32") {
-                ui.label("Replace with an uploaded file:");
-                for name in &held {
-                    if ui.button(name).clicked() {
-                        actions.push(PartOpsAction::ReplaceHeld(name.clone()));
-                    }
+        let held: Vec<String> = state
+            .assembly
+            .held
+            .iter()
+            .filter(|d| matches!(d.kind, DocKind::Part | DocKind::Assembly))
+            .filter_map(|d| d.path.as_ref()?.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        let draft = &mut state.assembly.part_ops;
+        let Some(session) = state.assembly.session.as_mut() else { return };
+        let chosen = match operation {
+            Operation::EditPattern(_) => Ok(draft.seeds.clone()),
+            _ => chosen_components(session),
+        };
+        theme::section_label(
+            ui,
+            match operation {
+                Operation::Replace => "Replace part",
+                Operation::Mirror => "Mirror components",
+                Operation::Pattern => "Pattern components",
+                Operation::EditPattern(_) => "Edit pattern",
+                Operation::ToSolid => unreachable!("it has a panel of its own"),
+            },
+        );
+        let chosen = match chosen {
+            Ok(chosen) if !chosen.is_empty() => chosen,
+            other => {
+                let why = other.err().unwrap_or_else(|| "Choose components in the tree".to_owned());
+                ui.label(why);
+                if ui.button("Cancel").clicked() {
+                    actions.push(PartOpsAction::Close);
                 }
-            } else if ui.button("Choose file…").clicked() {
-                actions.push(PartOpsAction::Replace(None));
+                for action in actions {
+                    super::apply(state, action);
+                }
+                return;
+            }
+        };
+        let name_of = |session: &AssemblySession, c: ComponentId| {
+            session.doc.table().find(&c.into()).map_or_else(|| c.to_string(), |row| session.doc.listed_label(row))
+        };
+        for c in &chosen {
+            ui.label(name_of(session, *c));
+        }
+        ui.add_space(4.0);
+        match operation {
+            Operation::Replace => {
+                let source = session.doc.assembly().component(chosen[0]).map(|c| c.source);
+                let copies = session.doc.assembly().components.iter().filter(|c| Some(c.source) == source).count();
+                ui.radio_value(&mut draft.every_copy, false, "This component");
+                ui.radio_value(&mut draft.every_copy, true, format!("Every copy of its file ({copies})"));
+                if cfg!(target_arch = "wasm32") {
+                    ui.label("Replace with an uploaded file:");
+                    for name in &held {
+                        if ui.button(name).clicked() {
+                            actions.push(PartOpsAction::ReplaceHeld(name.clone()));
+                        }
+                    }
+                } else if ui.button("Choose file…").clicked() {
+                    actions.push(PartOpsAction::Replace(None));
+                }
+            }
+            Operation::ToSolid => {}
+            Operation::Mirror => mirror_fields(ui, draft, session, &chosen, accept, &mut actions),
+            Operation::Pattern | Operation::EditPattern(_) => {
+                pattern_fields(ui, draft, session, &chosen);
+                let words = if operation == Operation::Pattern { "Create pattern" } else { "Apply pattern" };
+                if ui.button(words).clicked() || accept {
+                    actions.push(PartOpsAction::Pattern);
+                }
+                if let Operation::EditPattern(id) = operation
+                    && ui.button("Delete pattern").clicked()
+                {
+                    actions.push(PartOpsAction::DeletePattern(id));
+                }
             }
         }
-        Operation::ToSolid => {}
-        Operation::Mirror => mirror_fields(ui, draft, session, &chosen, &mut actions),
-        Operation::Pattern | Operation::EditPattern(_) => {
-            pattern_fields(ui, draft, session, &chosen);
-            let words = if operation == Operation::Pattern { "Create pattern" } else { "Apply pattern" };
-            if ui.button(words).clicked() {
-                actions.push(PartOpsAction::Pattern);
-            }
-            if let Operation::EditPattern(id) = operation
-                && ui.button("Delete pattern").clicked()
-            {
-                actions.push(PartOpsAction::DeletePattern(id));
-            }
+        if ui.button("Cancel").clicked() {
+            actions.push(PartOpsAction::Close);
         }
-    }
-    if ui.button("Cancel").clicked() {
-        actions.push(PartOpsAction::Close);
-    }
-    for action in actions {
-        super::apply(state, action);
-    }
+        for action in actions {
+            super::apply(state, action);
+        }
+    });
 }
 
 fn mirror_fields(
@@ -438,6 +440,7 @@ fn mirror_fields(
     draft: &mut Draft,
     session: &AssemblySession,
     chosen: &[ComponentId],
+    accept: bool,
     actions: &mut Vec<PartOpsAction>,
 ) {
     ui.label("Mirror across");
@@ -482,7 +485,7 @@ fn mirror_fields(
             .size(11.0)
             .color(theme::muted()),
     );
-    if ui.button("Create mirror").clicked() {
+    if ui.button("Create mirror").clicked() || accept {
         actions.push(PartOpsAction::Mirror);
     }
 }
@@ -495,7 +498,7 @@ fn choice_row(
     inside: bool,
 ) {
     let path = session.doc.table().path(row);
-    let name = session.doc.label(row);
+    let name = session.doc.listed_label(row);
     let mut choice = draft.choice(&path, inside);
     let was = choice;
     ui.push_id(&path, |ui| {
@@ -601,7 +604,7 @@ fn follow_fields(ui: &mut egui::Ui, draft: &mut Draft, session: &mut AssemblySes
         .components()
         .into_iter()
         .filter(|r| !session.doc.table().flags(*r).has(Flags::ASSEMBLY))
-        .map(|r| (session.doc.table().step(r).component, session.doc.label(r)))
+        .map(|r| (session.doc.table().step(r).component, session.doc.listed_label(r)))
         .filter(|(c, _)| !chosen.contains(c))
         .collect();
     let name = |c: Option<ComponentId>| {

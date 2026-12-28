@@ -2,6 +2,7 @@
 
 use crate::document::{DisplayMesh, Document, Selection, preview_mesh};
 use crate::theme;
+use crate::windows::Place;
 use soliddraft_kernel_api::{
     BodyId, BodyKind, BooleanOp, Extrude, FaceId, Kernel, OpTag, Plane, Point2, Profile, SurfaceKind, Vec3,
 };
@@ -250,7 +251,7 @@ impl State {
             && self.cached.as_ref().is_some_and(|(_, answer)| answer.as_ref().is_ok_and(|cut| cut.display_only))
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, doc: &Document) {
+    pub fn show(&mut self, ctx: &egui::Context, doc: &Document, view: egui::Rect) {
         self.dragging = false;
         if !self.enabled {
             return;
@@ -260,78 +261,84 @@ impl State {
         self.receive(wanted.as_ref(), ctx);
         let mut open = true;
         let mut close = false;
-        egui::Window::new("Section view").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
-            ui.label("Display only. The part and exports stay whole.");
-            ui.horizontal(|ui| {
-                for (plane, label) in [(SectionPlane::XY, "XY"), (SectionPlane::YZ, "YZ"), (SectionPlane::ZX, "ZX")] {
-                    if ui.selectable_value(&mut self.plane, plane, label).clicked() {
-                        self.centre(doc);
-                    }
-                }
-            });
-            let label = match self.plane {
-                SectionPlane::Face(face) => {
-                    doc.faces.iter().find(|f| f.id == face).map(|f| format!("Face: {}", f.label))
-                }
-                _ => None,
-            };
-            egui::ComboBox::from_label("Face plane")
-                .selected_text(label.unwrap_or_else(|| "Choose a planar face".into()))
-                .show_ui(ui, |ui| {
-                    for face in doc.faces.iter().filter(|f| f.surface == SurfaceKind::Plane) {
-                        if ui.selectable_value(&mut self.plane, SectionPlane::Face(face.id), &face.label).clicked() {
-                            self.offset = 0.0;
+        egui::Window::new("Section view").open(&mut open).collapsible(false).resizable(false).beside(ctx, view).show(
+            ctx,
+            |ui| {
+                ui.label("Display only. The part and exports stay whole.");
+                ui.horizontal(|ui| {
+                    for (plane, label) in [(SectionPlane::XY, "XY"), (SectionPlane::YZ, "YZ"), (SectionPlane::ZX, "ZX")]
+                    {
+                        if ui.selectable_value(&mut self.plane, plane, label).clicked() {
+                            self.centre(doc);
                         }
                     }
                 });
-            ui.horizontal(|ui| {
-                ui.label("Offset");
-                let response =
-                    ui.add(crate::number_field::NumberField::new(&mut self.offset).speed(0.25).suffix(" mm"));
-                response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Section offset"));
-                self.dragging = response.dragged();
-            });
-            if ui.button("Flip side").clicked() {
-                self.flip = !self.flip;
-            }
-            ui.label(if self.flip { "Keep positive side" } else { "Keep negative side" });
-            if !self.offset.is_finite() {
-                ui.colored_label(theme::error(), "Enter a finite offset.");
-            } else if self.plane_for(doc).is_none() {
-                ui.label(if matches!(self.plane, SectionPlane::Face(_)) {
-                    "Choose a planar face on the current part."
-                } else {
-                    "A solid part is needed for a section."
+                let label = match self.plane {
+                    SectionPlane::Face(face) => {
+                        doc.faces.iter().find(|f| f.id == face).map(|f| format!("Face: {}", f.label))
+                    }
+                    _ => None,
+                };
+                egui::ComboBox::from_label("Face plane")
+                    .selected_text(label.unwrap_or_else(|| "Choose a planar face".into()))
+                    .show_ui(ui, |ui| {
+                        for face in doc.faces.iter().filter(|f| f.surface == SurfaceKind::Plane) {
+                            if ui.selectable_value(&mut self.plane, SectionPlane::Face(face.id), &face.label).clicked()
+                            {
+                                self.offset = 0.0;
+                            }
+                        }
+                    });
+                ui.horizontal(|ui| {
+                    ui.label("Offset");
+                    let response =
+                        ui.add(crate::number_field::NumberField::new(&mut self.offset).speed(0.25).suffix(" mm"));
+                    response
+                        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Section offset"));
+                    self.dragging = response.dragged();
                 });
-            } else if self.gpu_preview && self.dragging {
-                ui.label("Previewing section");
-            } else {
-                let request = self.request(doc);
-                let live_cap = self.gpu_plane(doc).is_some();
-                match self.cached.as_ref().filter(|(cached, _)| Some(cached) == request.as_ref()) {
-                    Some((_, Err(_))) if live_cap => {
-                        ui.colored_label(theme::error(), DISPLAY_ONLY_CAP);
-                    }
-                    Some((_, Err(error))) => {
-                        ui.colored_label(theme::error(), error);
-                    }
-                    Some((_, Ok(cut))) if cut.mesh.indices.is_empty() => {
-                        ui.label("Nothing of the part is on this side of the plane");
-                    }
-                    Some((_, Ok(cut))) if cut.display_only => {
-                        ui.colored_label(theme::error(), DISPLAY_ONLY_CAP);
-                    }
-                    Some(_) => {}
-                    None => {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label("Updating section...");
-                        });
+                if ui.button("Flip side").clicked() {
+                    self.flip = !self.flip;
+                }
+                ui.label(if self.flip { "Keep positive side" } else { "Keep negative side" });
+                if !self.offset.is_finite() {
+                    ui.colored_label(theme::error(), "Enter a finite offset.");
+                } else if self.plane_for(doc).is_none() {
+                    ui.label(if matches!(self.plane, SectionPlane::Face(_)) {
+                        "Choose a planar face on the current part."
+                    } else {
+                        "A solid part is needed for a section."
+                    });
+                } else if self.gpu_preview && self.dragging {
+                    ui.label("Previewing section");
+                } else {
+                    let request = self.request(doc);
+                    let live_cap = self.gpu_plane(doc).is_some();
+                    match self.cached.as_ref().filter(|(cached, _)| Some(cached) == request.as_ref()) {
+                        Some((_, Err(_))) if live_cap => {
+                            ui.colored_label(theme::error(), DISPLAY_ONLY_CAP);
+                        }
+                        Some((_, Err(error))) => {
+                            ui.colored_label(theme::error(), error);
+                        }
+                        Some((_, Ok(cut))) if cut.mesh.indices.is_empty() => {
+                            ui.label("Nothing of the part is on this side of the plane");
+                        }
+                        Some((_, Ok(cut))) if cut.display_only => {
+                            ui.colored_label(theme::error(), DISPLAY_ONLY_CAP);
+                        }
+                        Some(_) => {}
+                        None => {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label("Updating section...");
+                            });
+                        }
                     }
                 }
-            }
-            close = ui.button("Close section").clicked();
-        });
+                close = ui.button("Close section").clicked();
+            },
+        );
         if !open || close {
             self.enabled = false;
             self.cached = None;
@@ -578,7 +585,7 @@ mod tests {
             }
         }
         assert_eq!(doc.model().to_bytes().unwrap(), before);
-        assert!((doc.kernel().mass_properties(body).unwrap().volume - 48_000.0).abs() < 1e-4);
+        assert!((doc.kernel().mass_properties(body).unwrap().volume.without_mark() - 48_000.0).abs() < 1e-4);
     }
 
     #[test]

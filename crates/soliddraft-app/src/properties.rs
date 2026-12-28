@@ -10,6 +10,7 @@ use crate::sketch::{ConstraintKind, EntityKind, fmt_value, solve};
 use crate::sketcher;
 use crate::state::{AppAction, AppState, DragStep, RelationFilter, SketchSel, Tool};
 use crate::theme;
+use crate::windows::Place;
 use egui::{Align2, CornerRadius, Rect, Sense, Stroke, pos2, vec2};
 use soliddraft_kernel_api::FaceId;
 use soliddraft_materials::{Appearance, AppearanceId, Srgb};
@@ -1329,13 +1330,12 @@ fn material_panel(ui: &mut egui::Ui, state: &mut AppState) {
                 if let Some(words) = state.doc.kernel_body_accuracy_words(body) {
                     hint(ui, &words);
                 }
-                let within = crate::measure::mass::estimate_within(properties.estimate);
-                ui.label(format!("Volume: {:.3} mm³{within}", properties.volume));
+                ui.label(format!("Volume: {}", properties.volume.text(3, "mm³")));
                 let material =
                     state.doc.model().body_material(state.doc.active_body, state.doc.model().active_configuration());
                 match soliddraft_materials::mass::of_body(&properties, material) {
                     Ok(mass) => {
-                        ui.label(format!("Mass: {:.6} kg{within}", mass.mass_kg));
+                        ui.label(format!("Mass: {}", mass.kg.text(6, "kg")));
                     }
                     Err(why) => {
                         ui.label(format!("Mass: {why}"));
@@ -1527,9 +1527,12 @@ pub(crate) fn show_appearance_editor(ctx: &egui::Context, state: &mut AppState) 
     };
     let title = format!("{} appearance", appearance_place(&state.doc, &target).0);
     let mut open = true;
-    egui::Window::new(title).id(egui::Id::new("appearance_editor")).open(&mut open).default_width(300.0).show(
-        ctx,
-        |ui| {
+    egui::Window::new(title)
+        .id(egui::Id::new("appearance_editor"))
+        .open(&mut open)
+        .default_width(300.0)
+        .beside(ctx, state.viewport.rect)
+        .show(ctx, |ui| {
             if let Some(display) = state.doc.display_state() {
                 ui.label(format!("Display state: {}", display.name));
             }
@@ -1538,8 +1541,7 @@ pub(crate) fn show_appearance_editor(ctx: &egui::Context, state: &mut AppState) 
             if !ctx.input(|i| i.pointer.any_down()) {
                 state.doc.release_appearance_gesture();
             }
-        },
-    );
+        });
     if open {
         state.appearance_editor = Some((document, target));
     }
@@ -1564,7 +1566,7 @@ pub(crate) fn appearances(ui: &mut egui::Ui, state: &mut AppState) {
         Display(DisplayStateId, String),
     }
 
-    ui.collapsing("Appearances", |ui| {
+    ui.collapsing("Appearance overrides", |ui| {
         let data = state.doc.model().materials();
         let mut rows = Vec::new();
         for assignment in &data.appearances {

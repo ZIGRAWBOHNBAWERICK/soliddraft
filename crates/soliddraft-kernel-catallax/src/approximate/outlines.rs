@@ -473,7 +473,7 @@ fn sum(
     // The faces are within the body's tolerance of the shape asked for, and a curved outline
     // leaves out a sliver two thirds as wide as the chord at most.
     let error = left * reach + area * tolerance + length * CHORD * (2.0 / 3.0) * reach;
-    mass.estimate = Some(MassEstimate { volume_error: Some(error / volume) });
+    mass.volume = mass.volume.marked(MassEstimate { volume_error: Some(error / volume) });
     Ok(Some(Measured { mass, faces: Faces::Measured(faces), settled: true }))
 }
 
@@ -523,11 +523,16 @@ mod tests {
         let body = catallax_topology::numerical::build_with_native_trims(definition, trims, options, &mut dec).unwrap();
         let measured = measure(&body, &mut dec).unwrap().expect("every face is of a known kind");
         let mass = measured.mass;
-        close(mass.volume, exact.volume, 5e-6 * exact.volume, "volume");
+        close(mass.volume.without_mark(), exact.volume.without_mark(), 5e-6 * exact.volume.without_mark(), "volume");
         close(mass.area, exact.area, 5e-6 * exact.area, "area");
         assert!(mass.centroid.distance(exact.centroid) < 1e-4, "{:?} {:?}", mass.centroid, exact.centroid);
-        let share = mass.estimate.and_then(|estimate| estimate.volume_error).unwrap();
-        close(mass.volume, exact.volume, share * mass.volume, "the stated error covers it");
+        let share = mass.estimate().and_then(|estimate| estimate.volume_error).unwrap();
+        close(
+            mass.volume.without_mark(),
+            exact.volume.without_mark(),
+            share * mass.volume.without_mark(),
+            "the stated error covers it",
+        );
         let (got, wanted) = (mass.inertia.unwrap(), exact.inertia.unwrap());
         for (i, j) in [(0, 0), (1, 1), (2, 2), (0, 1), (1, 2), (0, 2)] {
             close(got[i][j], wanted[i][j], 1e-5 * wanted[0][0], "inertia");
@@ -581,9 +586,9 @@ mod tests {
         let kernel = crate::CatallaxKernel::new();
         let stone = kernel.form_solid(&OpTag::new("stone"), &cage).unwrap().body;
         let mass = kernel.mass_properties(stone).unwrap();
-        close(mass.volume, 225_057.16, 0.02, "volume");
+        close(mass.volume.without_mark(), 225_057.16, 0.02, "volume");
         assert!(mass.centroid.length() < 1e-6, "{:?}", mass.centroid);
-        let share = mass.estimate.and_then(|estimate| estimate.volume_error).unwrap();
+        let share = mass.estimate().and_then(|estimate| estimate.volume_error).unwrap();
         assert!(share < 1e-4, "{share}");
     }
 }

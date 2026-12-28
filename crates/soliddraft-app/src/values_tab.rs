@@ -266,7 +266,7 @@ pub fn plain(message: &str) -> String {
             Some(help) => format!("{name} takes {}", help.syntax),
             None => format!("{name} has the wrong number of arguments"),
         }
-    } else if message.contains("unsupported character") {
+    } else if message.contains("cannot be used in a formula") {
         "There's a problem with this formula: check its characters".into()
     } else if message.contains("expected a value")
         || message.contains("missing )")

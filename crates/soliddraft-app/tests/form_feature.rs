@@ -28,7 +28,7 @@ fn call(doc: &mut Document, name: &str, input: Value) -> Value {
 }
 
 fn volume(doc: &Document) -> f64 {
-    doc.kernel().mass_properties(doc.display_body().expect("a solid")).unwrap().volume
+    doc.kernel().mass_properties(doc.display_body().expect("a solid")).unwrap().volume.without_mark()
 }
 
 fn sound(doc: &mut Document) {
@@ -307,7 +307,7 @@ fn a_shape_takes_a_cut_a_hole_and_a_round_and_they_follow_its_cage() {
     call(&mut doc, "undo", json!({}));
     assert!((volume(&doc) - rounded).abs() < 1e-6 && names(&doc) == before);
     let opened = Part::from_bytes(&doc.model().to_bytes().unwrap(), kernel()).unwrap();
-    let reopened = opened.kernel().mass_properties(opened.live_bodies()[0].1).unwrap().volume;
+    let reopened = opened.kernel().mass_properties(opened.live_bodies()[0].1).unwrap().volume.without_mark();
     assert!((reopened - rounded).abs() < 1e-6);
 }
 
@@ -323,7 +323,7 @@ fn the_planned_cages_build_to_their_volumes_and_reopen() {
         assert!((volume(&doc) / whole - 1.0).abs() < 1e-6, "{name}: {}", volume(&doc));
         let opened = Part::from_bytes(&doc.model().to_bytes().unwrap(), kernel()).unwrap();
         let body = opened.live_bodies()[0].1;
-        let reopened = opened.kernel().mass_properties(body).unwrap().volume;
+        let reopened = opened.kernel().mass_properties(body).unwrap().volume.without_mark();
         assert!((reopened - volume(&doc)).abs() < 1e-6, "{name}");
     }
 }

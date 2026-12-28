@@ -116,7 +116,7 @@ pub(super) fn thing(state: &AppState, path: &OccurrencePath, spot: Spot, near: V
         Spot::Corner { .. } => "corner",
     };
     let entity = spot.stand_in();
-    let mut thing = Thing::drawn(drawn_shape(samples, entity), entity, format!("{} {what}", s.doc.label(row)));
+    let mut thing = Thing::drawn(drawn_shape(samples, entity), entity, format!("{} {what}", s.doc.listed_label(row)));
     if !thing.sizes.point {
         thing.shape.near = Some(near);
     }

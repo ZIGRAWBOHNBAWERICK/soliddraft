@@ -35,6 +35,7 @@ use crate::drawing::document::DrawingDoc;
 use crate::drawing::part::PartContext;
 use crate::drawing::reference::LinkState;
 use crate::drawing::{self, DrawingSession, NewDrawing};
+use crate::geometry_message::{drawing_refusal, refusal};
 use crate::state::AppState;
 
 const NO_DRAWING: &str = "no drawing is open: make_drawing makes one of the part, and open opens a .dwdrw file";
@@ -491,6 +492,10 @@ impl AppTools<'_> {
             return Ok(self.state.assembly.session.as_ref().map(|a| a.doc.name().to_owned()).unwrap_or_default());
         }
         if let Some(file) = drawing::model_to_open(self.state)? {
+            // A tool's part takes the place of the open one, so unsaved work holds it back.
+            if self.state.doc.dirty {
+                return Err(format!("{} has unsaved changes; the drawing's part was not opened", self.state.doc.name));
+            }
             let caller = Caller::Mcp { client: "drawing".into() };
             let out = self.part().call("open", json!({ "path": file }), &caller);
             if out.is_error {
@@ -503,8 +508,7 @@ impl AppTools<'_> {
     fn new_part(&mut self) -> Result<Value, String> {
         let st = &mut *self.state;
         let kernel = st.doc.kernel().clone();
-        st.editor = None;
-        st.sketch = None;
+        st.end_document_views();
         st.chat.preview = None;
         st.drag_preview = None;
         st.assembly.active = false;
@@ -521,7 +525,9 @@ impl AppTools<'_> {
         }
         let accuracy = input.get("accuracy_mm").and_then(Value::as_f64);
         let out = self.state.export_part_at(format, accuracy).map_err(|error| {
-            if crate::print_check::is_mesh(format) && crate::print_check::can_coarsen(&error) {
+            let coarsen = crate::print_check::is_mesh(format) && crate::print_check::can_coarsen(&error);
+            let error = refusal(&error);
+            if coarsen {
                 format!("{error}. Try an explicit coarser accuracy_mm. A larger value allows more deviation; no file was written.")
             } else { error }
         })?;
@@ -572,7 +578,7 @@ impl AppTools<'_> {
             }
         }
         // Everything is made before anything is written, so a refusal leaves no file.
-        let exported = self.state.export_part_at(ExportFormat::Step, None)?;
+        let exported = self.state.export_part_at(ExportFormat::Step, None).map_err(refusal)?;
         let mut files: Vec<(PathBuf, Vec<u8>)> = Vec::new();
         exported.write_with(&step, |file, bytes| {
             files.push((file.to_owned(), bytes.to_vec()));
@@ -770,12 +776,12 @@ impl AppTools<'_> {
             }
             let sheet = project::sheet_of(&session.doc.drawing, parent).ok_or(NO_DRAWING)?;
             let part = ctx.part();
-            let index = PartIndex::build(&part).map_err(|e| e.to_string())?;
+            let index = PartIndex::build(&part).map_err(drawing_refusal)?;
             let drawing = &session.doc.drawing;
             let line = derived::cutting_line(drawing, &part, &index, parent, Vec3::new(x, y, z), horizontal)
-                .map_err(|e| format!("Section: {e}"))?;
+                .map_err(|e| format!("Section: {}", drawing_refusal(e)))?;
             let (view, vctx) = derived::new_section(drawing, &part, &index, sheet, parent, line, flip, None)
-                .map_err(|e| format!("Section: {e}"))?;
+                .map_err(|e| format!("Section: {}", drawing_refusal(e)))?;
             let id = view.id;
             session.doc.remember(id, &vctx.projected);
             (sheet, view, id)
@@ -870,9 +876,9 @@ impl AppTools<'_> {
             let ctx = PartContext::new(&self.state.doc).ok_or("The part has no body; extrude something first")?;
             let session = self.state.drawing.session.as_ref().ok_or_else(|| NO_DRAWING.to_owned())?;
             let part = ctx.part();
-            let index = PartIndex::build(&part).map_err(|e| e.to_string())?;
+            let index = PartIndex::build(&part).map_err(drawing_refusal)?;
             let drawing = &session.doc.drawing;
-            let bends = derived::context(drawing, &part, &index, view).map_err(|e| e.to_string())?.bend_rows()?;
+            let bends = derived::context(drawing, &part, &index, view).map_err(drawing_refusal)?.bend_rows()?;
             let (page, shown) = drawing.sheets.get(sheet).zip(drawing.view(view)).ok_or("no such view")?;
             let position = table_home(page, shown, bend_table_size(bends.len()));
             soliddraft_drawing::Table::bend(position, view, bends)
@@ -919,8 +925,9 @@ impl AppTools<'_> {
             let ctx = PartContext::new(&st.doc).ok_or("The part has no body; extrude something first")?;
             let session = st.drawing.session.as_mut().ok_or_else(|| NO_DRAWING.to_owned())?;
             let part = ctx.part();
-            let index = PartIndex::build(&part).map_err(|e| e.to_string())?;
-            let (view, vctx) = make(&session.doc.drawing, &part, &index).map_err(|e| format!("{what}: {e}"))?;
+            let index = PartIndex::build(&part).map_err(drawing_refusal)?;
+            let (view, vctx) =
+                make(&session.doc.drawing, &part, &index).map_err(|e| format!("{what}: {}", drawing_refusal(e)))?;
             let id = view.id;
             session.doc.remember(id, &vctx.projected);
             (view, id)
@@ -1382,7 +1389,7 @@ fn drawing_json(state: &AppState) -> Option<Value> {
         "changed": changed,
         "dangling": dangling,
         "refused_views": refusals.iter().map(|(id, (name, cause))| {
-            json!({ "id": id.0, "name": name, "cause": cause })
+            json!({ "id": id.0, "name": name, "cause": crate::geometry_message::for_user(cause) })
         }).collect::<Vec<_>>(),
         "part": part,
         "automatic_update": d.settings.automatic_update,

@@ -43,8 +43,10 @@ pub use pair_reading::{
     ExactPair, Form, MeasuredEntity, MeasuredShape, MeasuredThing, PairReading, PlacedEntity, Trust, read_pair,
     read_things,
 };
+mod amount;
 mod assembly_measure;
 mod assembly_view;
+pub use amount::Amount;
 mod body_relation;
 pub use assembly_view::{AssemblyViewCurves, InstanceCurves, PlacedSolid, ViewSolid};
 pub use body_relation::{
@@ -63,6 +65,8 @@ mod iges;
 mod import;
 mod interrupt;
 mod lookup;
+mod made;
+mod made_sides;
 mod profile;
 pub mod scan;
 mod scene_solid;
@@ -77,7 +81,7 @@ pub use field::{
     GradedField, LinearGrade, PointGrade, ProxyMoments, RadialGrade, StandInExport, StandInReport,
 };
 pub use form::{FormPatch, form_bounds};
-pub use geometry::{Aabb, Plane, Point2, Vec3};
+pub use geometry::{Aabb, DimensionSide, Plane, Point2, Vec3, dimension_side};
 pub use gpu_preview::GpuPreview;
 pub use history::{EntityChanges, FaceOrigin, FaceRole, HistoryRecord, HolePart, OpKind, Origin, Split};
 pub use ids::{BodyId, EdgeId, FaceId, OpTag, VertexId};
@@ -91,6 +95,8 @@ pub use import::{
 };
 pub use interrupt::{Interrupt, Registration, Stopper};
 pub use lookup::Lookup;
+pub use made::{MadeEdge, MadeFace, MadeNames};
+pub use made_sides::MadeSides;
 pub use profile::{BezierControls, Loop, PROFILE_JOIN_TOLERANCE, Profile, ProfileError, Segment};
 pub use scene_solid::{
     BrepSolid, BrepValues, FittedFaces, MeshSolid, ReplacedTriangles, SceneBrep, SceneMesh, SolidSource, StayedFlat,
@@ -1330,8 +1336,9 @@ pub struct EdgePolyline {
 /// Mass properties at unit density.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MassProperties {
-    /// Enclosed volume, in cubic millimetres. Zero for a sheet.
-    pub volume: f64,
+    /// Enclosed volume, in cubic millimetres. Zero for a sheet. When it is an estimate, as on
+    /// a body whose geometry is approximate, every number here is one.
+    pub volume: Amount,
     /// Total surface area, in square millimetres.
     pub area: f64,
     /// Centre of mass. For a sheet, the area centroid.
@@ -1343,10 +1350,13 @@ pub struct MassProperties {
     /// Outward-rounded lower and upper endpoints for each fitted inertia component, in mm⁵.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inertia_enclosure: Option<[[[f64; 2]; 3]; 3]>,
-    /// Set when every number here is an estimate, as on a body whose geometry is
-    /// approximate. Whatever shows one of them says so.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub estimate: Option<MassEstimate>,
+}
+
+impl MassProperties {
+    /// Set when every number here is an estimate. Whatever shows one of them says so.
+    pub fn estimate(&self) -> Option<MassEstimate> {
+        self.volume.estimate()
+    }
 }
 
 /// How far estimated mass properties may be off.
@@ -2522,6 +2532,12 @@ pub trait Kernel: Send + Sync {
     /// and [`face_loops`](Self::face_loops); see [`drawing::section::by_half_space`].
     fn section_view(&self, body: BodyId, spec: &drawing::SectionSpec) -> KernelResult<drawing::SectionView> {
         drawing::section::by_half_space(self, body, spec)
+    }
+
+    /// The face of `edge` that a chamfer with two distances sets back by its first one.
+    fn chamfer_first_face(&self, body: BodyId, edge: EdgeId) -> KernelResult<FaceId> {
+        let _ = (body, edge);
+        Err(KernelError::not_offered("A chamfer's first face"))
     }
 
     /// The exact geometry of an edge, from its start to its end.

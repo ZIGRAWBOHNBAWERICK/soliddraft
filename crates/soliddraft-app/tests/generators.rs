@@ -61,7 +61,7 @@ fn made(id: &str, values: Sizes) -> (AppState, Value) {
 fn volume(state: &AppState) -> f64 {
     let kernel = state.doc.kernel();
     let bodies = state.doc.model().live_bodies();
-    bodies.iter().map(|(_, body)| kernel.mass_properties(*body).unwrap().volume).sum()
+    bodies.iter().map(|(_, body)| kernel.mass_properties(*body).unwrap().volume.without_mark()).sum()
 }
 
 /// How far the part reaches from the Z axis.
@@ -1110,7 +1110,7 @@ fn a_placed_standard_part_keeps_the_size_it_is_pinned_at() {
     assert_eq!(parts_list(&mut state)[0], row("Plain washer M8", "Plain washer.dwprt", 1));
     let doc = &state.assembly.session.as_ref().unwrap().doc;
     let washer = doc.table().children(soliddraft_assembly::OccurrenceIndex::ROOT).next().unwrap();
-    assert_eq!(doc.label(washer), "Plain washer M8<1>");
+    assert_eq!(doc.tree_label(washer), "Plain washer M8<1>");
     std::fs::remove_dir_all(&folder).unwrap();
 }
 

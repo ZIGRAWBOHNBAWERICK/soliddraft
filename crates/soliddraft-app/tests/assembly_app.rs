@@ -61,7 +61,7 @@ fn session(state: &mut AppState) -> &mut AssemblySession {
 
 /// The root's components as (label, local placement), in tree order.
 fn components(s: &AssemblySession) -> Vec<(String, Placement)> {
-    s.components().into_iter().map(|r| (s.doc.label(r), s.doc.table().local(r))).collect()
+    s.components().into_iter().map(|r| (s.doc.tree_label(r), s.doc.table().local(r))).collect()
 }
 
 fn path_of(s: &AssemblySession, i: usize) -> OccurrencePath {

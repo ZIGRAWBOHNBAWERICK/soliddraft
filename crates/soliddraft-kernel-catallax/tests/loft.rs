@@ -223,7 +223,7 @@ fn three_section_smooth_display_fits_the_application_allowance() {
         "display: {} positions, {} triangles; volume {} mm3",
         mesh.positions.len(),
         mesh.triangle_count(),
-        mass.volume
+        mass.volume.without_mark()
     );
     for body in profiles.into_iter().chain([body.body]) {
         k.release(body).unwrap();

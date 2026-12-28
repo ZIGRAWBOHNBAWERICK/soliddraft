@@ -1,11 +1,11 @@
 //! Replays a recipe on any [`Kernel`] and reports what each step produced.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use soliddraft_kernel_api::{
-    BackendInfo, BodyId, BodyKind, EdgeId, EntityChanges, Extrude, FaceId, HistoryRecord, Kernel, KernelError, OpKind,
-    OpResult, OpTag, Profile, Revolve, Vec3,
+    Amount, BackendInfo, BodyId, BodyKind, EdgeId, EntityChanges, Extrude, FaceId, FaceRole, HistoryRecord, Kernel,
+    KernelError, MadeNames, MadeSides, OpKind, OpResult, OpTag, Origin, Profile, Revolve, Vec3,
 };
 
 use crate::digest::digest;
@@ -57,6 +57,32 @@ pub enum RecipeError {
     },
 }
 
+/// A body's volume as `volume`, with its `estimate` beside it when it is one.
+mod volume_fields {
+    use serde::ser::SerializeMap;
+    use serde::{Deserialize, Deserializer, Serializer};
+    use soliddraft_kernel_api::{Amount, MassEstimate};
+
+    pub(super) fn serialize<S: Serializer>(volume: &Amount, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut out = serializer.serialize_map(None)?;
+        out.serialize_entry("volume", &volume.without_mark())?;
+        if let Some(estimate) = volume.estimate() {
+            out.serialize_entry("estimate", &estimate)?;
+        }
+        out.end()
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Amount, D::Error> {
+        #[derive(Deserialize)]
+        struct Wire {
+            volume: f64,
+            #[serde(default)]
+            estimate: Option<MassEstimate>,
+        }
+        Wire::deserialize(deserializer).map(|wire| Amount::new(wire.volume, wire.estimate))
+    }
+}
+
 /// Counts, measures and digest of one body.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BodySummary {
@@ -68,13 +94,11 @@ pub struct BodySummary {
     pub edges: usize,
     /// Number of vertices.
     pub vertices: usize,
-    /// Volume (zero for a sheet).
-    pub volume: f64,
+    /// Volume (zero for a sheet). When it is an estimate, so is the area.
+    #[serde(flatten, with = "volume_fields")]
+    pub volume: Amount,
     /// Surface area.
     pub area: f64,
-    /// Set when volume and area are estimates.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub estimate: Option<soliddraft_kernel_api::MassEstimate>,
     /// Result of the kernel's validation.
     pub valid: bool,
     /// Geometric digest, see [`crate::digest`].
@@ -197,7 +221,6 @@ pub fn summarize(kernel: &dyn Kernel, body: BodyId) -> Result<BodySummary, Kerne
         vertices: topology.vertex_count,
         volume: mass.volume,
         area: mass.area,
-        estimate: mass.estimate,
         valid: validation.valid,
         digest: digest(&topology, &mass),
     })
@@ -214,14 +237,47 @@ pub fn replay(kernel: &dyn Kernel, recipe: &Recipe) -> Result<ReplayReport, Reci
 /// Replays a recipe like [`replay`] but keeps the result body, which the caller then
 /// owns and releases. Every other body the replay creates is released.
 pub fn build(kernel: &dyn Kernel, recipe: &Recipe) -> Result<(ReplayReport, BodyId), RecipeError> {
-    let (report, body, _) = build_with_report(kernel, recipe, true)?;
+    let (report, _, body) = build_with_report(kernel, recipe, true, None)?;
     Ok((report.expect("replay report requested"), body))
+}
+
+/// The names of the faces a recipe's steps made from a segment of a profile, or from a face, an
+/// edge or a corner of the body before, by the origin the kernel gives them: a fillet's face is
+/// named by the edge it rounds. [`Origin::lasting_name`] names the others.
+pub type FaceNames = HashMap<Origin, String>;
+
+/// A body with the names of its faces.
+#[derive(Debug)]
+pub struct NamedBuild {
+    /// What each step did.
+    pub report: ReplayReport,
+    /// The body, which the caller owns and releases.
+    pub body: BodyId,
+    /// The names.
+    pub names: FaceNames,
+    /// The numbers behind the names of swept sides, for the next build.
+    pub sides: MadeSides,
+}
+
+/// [`build`] with the names of the faces it makes, for a drawing that must find them again
+/// when the recipe has changed. `known` is what the build that the drawing shows gave as its
+/// [`NamedBuild::sides`], and empty for a new drawing.
+pub fn build_named(kernel: &dyn Kernel, recipe: &Recipe, known: &MadeSides) -> Result<NamedBuild, RecipeError> {
+    let names = Names { faces: FaceNames::new(), sides: known.clone() };
+    let (report, run, body) = build_with_report(kernel, recipe, true, Some(names))?;
+    let Names { faces: names, sides } = run.names.expect("names requested");
+    Ok(NamedBuild { report: report.expect("replay report requested"), body, names, sides })
+}
+
+struct Names {
+    faces: FaceNames,
+    sides: MadeSides,
 }
 
 /// Builds and retains only the result body, without unrequested display or mass summaries.
 /// Expected refusals still check that their inputs remain unchanged.
 pub fn build_body(kernel: &dyn Kernel, recipe: &Recipe) -> Result<BodyId, RecipeError> {
-    build_with_report(kernel, recipe, false).map(|(_, body, _)| body)
+    build_with_report(kernel, recipe, false, None).map(|(_, _, body)| body)
 }
 
 /// Measured build work per recipe step. `None` means the kernel did not provide a counter.
@@ -229,16 +285,17 @@ pub type StepWork = BTreeMap<String, Option<u64>>;
 
 /// Builds the result and retains step work for export evidence, without summary queries.
 pub fn build_body_with_work(kernel: &dyn Kernel, recipe: &Recipe) -> Result<(BodyId, StepWork), RecipeError> {
-    build_with_report(kernel, recipe, false).map(|(_, body, work)| (body, work))
+    build_with_report(kernel, recipe, false, None).map(|(_, run, body)| (body, run.step_work))
 }
 
-fn build_with_report(
-    kernel: &dyn Kernel,
+fn build_with_report<'k>(
+    kernel: &'k dyn Kernel,
     recipe: &Recipe,
     summaries: bool,
-) -> Result<(Option<ReplayReport>, BodyId, StepWork), RecipeError> {
+    names: Option<Names>,
+) -> Result<(Option<ReplayReport>, Run<'k>, BodyId), RecipeError> {
     check(recipe)?;
-    let mut run = Run { kernel, bodies: BTreeMap::new(), profiles: BTreeMap::new(), step_work: BTreeMap::new() };
+    let mut run = Run { kernel, bodies: BTreeMap::new(), profiles: BTreeMap::new(), step_work: BTreeMap::new(), names };
     let result = run.all(recipe, summaries).map(|report| (report, run.body(&recipe.result)));
     let keep = result.as_ref().ok().map(|(_, body)| *body);
     for body in run.bodies.values() {
@@ -246,7 +303,7 @@ fn build_with_report(
             let _ = kernel.release(*body);
         }
     }
-    result.map(|(report, body)| (report, body, run.step_work))
+    result.map(|(report, body)| (report, run, body))
 }
 
 struct Run<'k> {
@@ -254,9 +311,49 @@ struct Run<'k> {
     bodies: BTreeMap<String, BodyId>,
     profiles: BTreeMap<String, (OpTag, Profile)>,
     step_work: StepWork,
+    /// The names of the faces so far, when they are asked for.
+    names: Option<Names>,
 }
 
 impl Run<'_> {
+    /// Names the faces step `id` made from its profile, or from the body before it while that
+    /// body is there.
+    fn name_faces(&mut self, id: &str, command: &Command, record: &HistoryRecord) -> Result<(), RecipeError> {
+        if let Command::Extrude { profile, .. } | Command::Revolve { profile, .. } = command
+            && let Some(names) = &mut self.names
+            && let Some((_, profile)) = self.profiles.get(profile)
+        {
+            names.sides.take(id, profile);
+            for (loop_index, one) in profile.loops().enumerate() {
+                for segment in 0..one.0.len() {
+                    let role = FaceRole::Side { loop_index: loop_index as u32, segment: segment as u32, path: None };
+                    if let Some(name) = names.sides.name(id, loop_index, segment) {
+                        names.faces.insert(Origin { tag: record.tag.clone(), role }, name);
+                    }
+                }
+            }
+            return Ok(());
+        }
+        let Some(Names { faces: names, .. }) = &self.names else { return Ok(()) };
+        let origins = record.face_roles.iter().map(|made| Origin { tag: record.tag.clone(), role: made.role.clone() });
+        let origins: Vec<Origin> = origins.filter(|origin| origin.lasting_name().is_none()).collect();
+        let Some(input) = command.inputs().first().copied().filter(|_| !origins.is_empty()) else { return Ok(()) };
+        let before =
+            self.kernel.topology(self.body(input)).map_err(|error| RecipeError::Query { step: id.into(), error })?;
+        let before = MadeNames::new(&before, |o| names.get(o).cloned().or_else(|| o.lasting_name()));
+        let made: Vec<_> = origins
+            .into_iter()
+            .filter_map(|origin| {
+                let name = format!("{}/{}", origin.tag.as_str(), before.role_from(&origin.role)?);
+                Some((origin, name))
+            })
+            .collect();
+        if let Some(names) = &mut self.names {
+            names.faces.extend(made);
+        }
+        Ok(())
+    }
+
     fn all(&mut self, recipe: &Recipe, summaries: bool) -> Result<Option<ReplayReport>, RecipeError> {
         if matches!(
             recipe.steps.iter().find(|s| s.id == recipe.result).map(|s| &s.command),
@@ -316,6 +413,7 @@ impl Run<'_> {
             let report = match (step.expect, outcome) {
                 (Outcome::Ok, Ok((op, result))) => {
                     self.bodies.insert(step.id.clone(), result.body);
+                    self.name_faces(&step.id, &step.command, &result.record)?;
                     if !summaries {
                         continue;
                     }

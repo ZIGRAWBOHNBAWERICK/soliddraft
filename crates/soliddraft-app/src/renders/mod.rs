@@ -16,6 +16,7 @@ pub mod registry;
 pub mod tools;
 mod window;
 
+use crate::windows::Place;
 use std::path::{Path, PathBuf};
 
 use egui_wgpu::wgpu;
@@ -323,7 +324,7 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut AppState) {
     let Some(running) = &state.renders.running else { return };
     let mut open = true;
     let mut cancelled = false;
-    egui::Window::new("Exporting").collapsible(false).resizable(false).open(&mut open).show(ctx, |ui| {
+    egui::Window::new("Exporting").collapsible(false).resizable(false).in_middle(ctx).open(&mut open).show(ctx, |ui| {
         ui.label(file_name(&running.path));
         ui.add(egui::ProgressBar::new(running.done).desired_width(240.0).show_percentage());
         let button = ui.button("Cancel");

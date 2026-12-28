@@ -801,7 +801,7 @@ impl AssemblyDocument {
                 && let why = why.to_string()
                 && !out.iter().any(|(_, known)| *known == why)
             {
-                out.push((self.label(row), why));
+                out.push((self.listed_label(row), why));
             }
         }
         out
@@ -1119,12 +1119,43 @@ impl AssemblyDocument {
 
     /// The label the tree shows for an occurrence: the component's name, or what its
     /// document is called with its number among those of that name ("bolt<2>"); a pattern
-    /// member adds its index.
-    pub fn label(&self, i: OccurrenceIndex) -> String {
+    /// member adds its index. Outside the tree, where nothing shows what holds it, use
+    /// [`Self::listed_label`].
+    pub fn tree_label(&self, i: OccurrenceIndex) -> String {
         if i == OccurrenceIndex::ROOT {
             return self.name().to_owned();
         }
         Scope::new(&self.assembly, &self.table, &self.store).label(i)
+    }
+
+    /// [`Self::listed_labels`] of one row. A list of many asks for them all at once.
+    pub fn listed_label(&self, i: OccurrenceIndex) -> String {
+        if i == OccurrenceIndex::ROOT {
+            return self.name().to_owned();
+        }
+        Scope::new(&self.assembly, &self.table, &self.store).listed_label(i)
+    }
+
+    /// What each row is called in a list that does not show the tree, by row: the tree's label,
+    /// after the sub-assemblies it is in, outermost first, while another row reads the same.
+    pub fn listed_labels(&self) -> Vec<String> {
+        let mut labels = Scope::new(&self.assembly, &self.table, &self.store).listed_labels();
+        // The assembly is called what the tabs call it, which a new one's file does not yet say.
+        if let Some(root) = labels.first_mut() {
+            *root = self.name().to_owned();
+        }
+        labels
+    }
+
+    /// What lists and messages call the occurrences at `paths`: their listed labels, and a path
+    /// that names no occurrence as it is written.
+    pub fn listed_names<'a>(&self, paths: impl IntoIterator<Item = &'a OccurrencePath>) -> Vec<String> {
+        let labels = std::cell::OnceCell::new();
+        let name = |path: &OccurrencePath| match self.table.find(path) {
+            Some(row) => labels.get_or_init(|| self.listed_labels())[row.0 as usize].clone(),
+            None => path.to_string(),
+        };
+        paths.into_iter().map(name).collect()
     }
 
     /// What a pick names, as a selection that outlives this session: the occurrence's
@@ -2297,6 +2328,29 @@ impl AssemblyDocument {
         self.redo.push(r);
         self.steps_back += 1;
         true
+    }
+
+    /// Makes an edit that is judged by what it comes to: when `judge` refuses, the step is taken
+    /// back as if it had not been made. Redo keeps what it held before a refused edit.
+    pub fn try_step<T, E>(
+        &mut self,
+        edit: impl FnOnce(&mut Self) -> Result<T, E>,
+        judge: impl FnOnce(&mut Self, &T) -> Result<(), E>,
+    ) -> Result<T, E> {
+        let steps = self.undo.len();
+        let redo = std::mem::take(&mut self.redo);
+        let made = edit(self).and_then(|value| judge(self, &value).map(|()| value));
+        // Taken back without counting as Undo: nothing chosen before the edit is let go.
+        while made.is_err() && self.undo.len() > steps {
+            let Some(refused) = self.undo.pop() else { break };
+            self.cancel_drag();
+            self.forget_reach();
+            self.apply_record(&refused, true);
+        }
+        if made.is_err() {
+            self.redo = redo;
+        }
+        made
     }
 
     /// Repeats the last undone edit.

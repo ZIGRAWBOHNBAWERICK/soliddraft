@@ -40,6 +40,7 @@ mod file_notice;
 pub mod fillet_collect;
 pub mod form;
 pub mod form_bar;
+mod form_keys;
 pub mod form_lines;
 pub mod formula_help;
 pub mod generators;
@@ -48,7 +49,7 @@ pub mod graphics;
 mod grid;
 mod handle;
 pub mod history_panel;
-pub mod hole_wizard_panel;
+pub mod hole_form;
 pub mod icons;
 pub mod import;
 pub mod in_context;
@@ -117,6 +118,7 @@ pub mod values_tab;
 pub mod viewport;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
+mod windows;
 mod zip;
 
 /// The sketch model, solver and profiles: the plumbing crate the sketcher draws on.

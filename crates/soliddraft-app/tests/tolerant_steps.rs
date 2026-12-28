@@ -105,8 +105,8 @@ impl Part {
     fn volume(&self) -> f64 {
         let mass = self.doc.kernel().mass_properties(self.body()).unwrap();
         let exact = self.doc.kernel().body_accuracy(self.body()).unwrap() == BodyAccuracy::Exact;
-        assert!(exact || mass.estimate.is_some(), "a tolerant part's numbers are estimates");
-        mass.volume
+        assert!(exact || mass.estimate().is_some(), "a tolerant part's numbers are estimates");
+        mass.volume.without_mark()
     }
 
     /// The step made the volume it should, on a part that is still one known within a tolerance.

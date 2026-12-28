@@ -203,7 +203,7 @@ fn exercise(index: usize) {
             continue;
         };
         assert_volume(
-            mass(&state).volume,
+            mass(&state).volume.without_mark(),
             if matches!(label, "original" | "undo") { original_volume } else { edited_volume },
             label,
         );

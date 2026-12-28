@@ -321,6 +321,12 @@ impl Context {
     }
 }
 
+/// Whether a chord fires even while a text field has focus. Chords with Ctrl do, except
+/// Ctrl+A: a field selects its own text with it.
+fn chord_fires_while_typing(modifiers: Modifiers, key: Key) -> bool {
+    (modifiers.command || modifiers.ctrl) && !(key == Key::A && !modifiers.shift && !modifiers.alt)
+}
+
 /// A key with modifiers, in a scope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shortcut {
@@ -540,7 +546,7 @@ impl CommandSpec {
     }
 
     pub(crate) fn key(mut self, scope: Scope, modifiers: Modifiers, key: Key) -> Self {
-        let while_typing = modifiers.command || modifiers.ctrl;
+        let while_typing = chord_fires_while_typing(modifiers, key);
         self.keys.push(Shortcut { scope, modifiers, key, while_typing });
         self
     }
@@ -733,7 +739,7 @@ impl CommandSpec {
         let text = self.hint_now(state).unwrap_or_else(|| self.doc.to_owned());
         let context = Context::of(state);
         let works = |k: &Shortcut| k.scope.applies(context) && !state.shortcuts.is_taken(*k, context);
-        match state.shortcuts.keys_of(self.id).into_iter().find(works) {
+        match state.shortcuts.printed_keys_of(self.id).into_iter().find(works) {
             Some(k) if self.is_enabled(state) => format!("{text} ({})", k.text()),
             _ => text,
         }
@@ -920,7 +926,9 @@ impl KeyChord {
     }
 
     pub fn while_typing_for(self, command_id: &str) -> bool {
-        self.ctrl || command_id == "toggle_tree" || command_id == crate::command_line::AI_COMMAND
+        chord_fires_while_typing(self.modifiers(), self.key)
+            || command_id == "toggle_tree"
+            || command_id == crate::command_line::AI_COMMAND
     }
 
     pub fn to_shortcut(self, scope: Scope, command_id: &str) -> Shortcut {
@@ -1041,7 +1049,7 @@ impl ShortcutPreset {
             scope,
             modifiers,
             key,
-            while_typing: modifiers.command || modifiers.ctrl,
+            while_typing: chord_fires_while_typing(modifiers, key),
         };
         match (self, id) {
             (ShortcutPreset::Solidworks, "zoom_fit") => vec![
@@ -1181,9 +1189,17 @@ impl Shortcuts {
         }
     }
 
+    /// The keys menus, tooltips and the shortcuts window print for `id`. In the browser those
+    /// it keeps for itself are left out, since pressing one there usually does nothing here.
+    /// They stay bound: a window that does pass one on, as an installed app's may, is answered.
+    pub fn printed_keys_of(&self, id: &str) -> Vec<Shortcut> {
+        let printed = |k: &Shortcut| !(cfg!(target_arch = "wasm32") && browser_keeps(k));
+        self.keys_of(id).into_iter().filter(printed).collect()
+    }
+
     /// The first shortcut for `id`, as menus and buttons show it.
     pub fn shortcut_text(&self, id: &str) -> Option<String> {
-        self.keys_of(id).first().map(Shortcut::text)
+        self.printed_keys_of(id).first().map(Shortcut::text)
     }
 
     /// The primary chord for `id`, if one is bound.
@@ -1330,6 +1346,11 @@ impl Shortcuts {
             self.overrides.insert(c.id.to_owned(), value);
         }
     }
+}
+
+/// Whether a browser keeps a shortcut for itself: a new window or tab, or closing one.
+fn browser_keeps(key: &Shortcut) -> bool {
+    (key.modifiers.command || key.modifiers.ctrl) && matches!(key.key, Key::N | Key::T | Key::W)
 }
 
 /// A search result.
@@ -1498,7 +1519,7 @@ pub(crate) fn field_open(s: &AppState) -> bool {
 pub(crate) fn no_profile(s: &AppState) -> Option<String> {
     after_field(s).or_else(|| {
         let open = s.sketch.as_ref()?;
-        if open.feature == crate::hole_wizard_panel::INLINE_POSITION_SKETCH_ID {
+        if open.feature == crate::hole_form::INLINE_POSITION_SKETCH_ID {
             return Some("Finish placing the holes first".into());
         }
         if open.sketch.is_empty() {
@@ -1919,6 +1940,11 @@ fn registry() -> Vec<CommandSpec> {
             .when(can_sketch_tool)
             .lit(|s| tool_is(s, Tool::Scale))
             .app_only(SKETCHER),
+        cmd("sketch_select_all", "Select all", Icon::Sketch, "Select everything drawn in the open sketch")
+            .key(Scope::Sketch, ctrl, Key::A)
+            .run(|_| AppAction::SketchSelectAll)
+            .when(AppState::in_sketch)
+            .app_only("It selects in the open sketch, which agents and scripts edit as a whole with sketch_geometry"),
         cmd("sketch_select", "Select", Icon::Sketch, "Select and drag sketch geometry")
             .key(Scope::Sketch, none, Key::V)
             .run(|_| AppAction::SketchTool(Tool::Select))
@@ -2685,11 +2711,13 @@ fn registry() -> Vec<CommandSpec> {
             .app_only("It opens the Preferences window"),
         // Files.
         cmd("new_part", "New part", Icon::Glyph("new"), "Start a new, empty part")
-            .key(Scope::Part, ctrl, Key::N)
+            .both()
+            .key(Scope::App, ctrl, Key::N)
             .run(|_| AppAction::NewPart)
 .agents(Agents::Mcp, "In place of the open part, which is not saved first.", Vec::new).undo(Undo::Replaces),
         cmd("open", "Open", Icon::Glyph("open"), "Open a part, drawing or assembly; a drawing opens its part too")
-            .key(Scope::Part, ctrl, Key::O)
+            .both()
+            .key(Scope::App, ctrl, Key::O)
             .run(|_| AppAction::Open(None))
             .agents(
                 Agents::Mcp,
@@ -2884,9 +2912,12 @@ fn registry() -> Vec<CommandSpec> {
         cmd("origin_planes", "Origin planes", Icon::Plane, "Show or hide the origin planes")
             .run(|s| {
                 let mut display = s.viewport.references;
-                display.show_origin_planes = !display.show_origin_planes;
+                // It turns off what shows, or on what does not, so asking for them on a
+                // part with a body keeps them.
+                display.show_origin_planes = !crate::tree_visibility::origin_planes_shown(s);
+                display.keep_origin_planes |= display.show_origin_planes && !s.doc.display_bodies().is_empty();
                 AppAction::SetReferenceDisplay(display)
-            }).lit(|s| s.viewport.references.show_origin_planes).app_only(LOOK),
+            }).lit(crate::tree_visibility::origin_planes_shown).app_only(LOOK),
         cmd("sketch_vertical", "Make vertical", Icon::Relation, "Select one line or two points")
             .run(|s| AppAction::SketchRelationSet(menu_relation(s, "Vertical").expect("enabled with an applicable relation")))
             .when(|s| menu_relation(s, "Vertical").is_some())
@@ -3791,8 +3822,10 @@ mod tests {
         for c in all() {
             for k in &c.keys {
                 let ctrl = k.modifiers.command || k.modifiers.ctrl;
+                // A text field selects its own text with Ctrl+A.
+                let fields = k.key == Key::A && !k.modifiers.shift && !k.modifiers.alt;
                 let panel_key = c.id == "toggle_tree" || c.id == crate::command_line::AI_COMMAND;
-                assert_eq!(k.fires_while_typing(), ctrl || panel_key, "{} {}", c.id, k.text());
+                assert_eq!(k.fires_while_typing(), (ctrl && !fields) || panel_key, "{} {}", c.id, k.text());
             }
         }
     }

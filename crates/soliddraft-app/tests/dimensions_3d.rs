@@ -1,11 +1,12 @@
 //! Model-space annotation placement through native pointer input and the real renderer.
 use egui::{Key, Modifiers, PointerButton, Pos2, vec2};
 use egui_kittest::kittest::Queryable;
+use soliddraft_app::dimension_edit::DimensionAction;
 use soliddraft_app::document::{Command, Document, FeatureId, FeatureKind, Selection, ViewItem};
 use soliddraft_app::state::AppAction;
 use soliddraft_app::viewport::camera::StandardView;
 use soliddraft_app::viewport::dimensions::{DimensionTarget, ShownDimension};
-use soliddraft_model::view::AnnotationKey;
+use soliddraft_model::view::{AnnotationKey, AnnotationValue};
 
 #[path = "support/ui.rs"]
 mod ribbon;
@@ -166,7 +167,8 @@ fn every_visible_sketch_dimension_drags_without_selecting_the_body() {
     assert!(dimension(&app, &dims[1].key).position.distance(moved.position) < 0.001);
     let at = dimension(&app, &dims[0].key).rect.center();
     ribbon::double_click_at(&mut app, at);
-    assert_eq!(app.state().state.sketch.as_ref().expect("sketch value editor").feature, id);
+    let state = &app.state().state;
+    assert!(state.dimension_edit.is_some() && state.sketch.is_none(), "typed where it is, outside the sketch");
 }
 
 #[test]
@@ -241,6 +243,36 @@ fn multi_value_document(hole: bool) -> (Document, FeatureId, usize) {
     let feature = doc.apply(Command::AddFeature(kind)).unwrap().unwrap();
     doc.selection = Some(Selection::Body);
     (doc, feature, if hole { 4 } else { 2 })
+}
+
+#[test]
+fn a_counterbore_takes_both_typed_values_in_one_step() {
+    let _case = ribbon::case("dimensions-3d-two-values");
+    let (doc, feature, _) = multi_value_document(true);
+    let mut app = ribbon::app(doc);
+    app.run_steps(30);
+    let counterbore = app
+        .state()
+        .state
+        .viewport
+        .dimensions
+        .iter()
+        .find(|d| d.key.value == AnnotationValue::Counterbore)
+        .expect("the counterbore's values")
+        .edit_action();
+    app.state_mut().state.push(counterbore);
+    app.run_steps(5);
+    let undo = app.state().state.doc.undo_depth();
+    let edit = app.state_mut().state.dimension_edit.as_mut().expect("two fields");
+    (edit.values[0].text, edit.values[1].text) = ("12".into(), "4".into());
+    app.state_mut().state.push(AppAction::Dimension(DimensionAction::Commit(1)));
+    app.run_steps(30);
+    let head = |app: &ribbon::App| match &app.state().state.doc.feature(feature).unwrap().kind {
+        FeatureKind::Hole(h) => h.head,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(head(&app), Some(soliddraft_kernel_api::HoleHead::Counterbore { diameter: 12.0, depth: 4.0 }));
+    assert_eq!(app.state().state.doc.undo_depth(), undo + 1, "one step");
 }
 
 #[test]

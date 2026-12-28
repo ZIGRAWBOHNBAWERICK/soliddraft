@@ -388,14 +388,17 @@ fn countersink_through_the_boss_wall_builds_exactly() {
     assert!(!doc.faces.is_empty(), "{hole}");
     assert!(doc.kernel().validate(body).unwrap().manifold_solid);
     assert_eq!(doc.kernel().body_accuracy(body).unwrap(), soliddraft_kernel_api::BodyAccuracy::Exact, "{hole}");
-    let volume = doc.kernel().mass_properties(body).unwrap().volume;
+    let volume = doc.kernel().mass_properties(body).unwrap().volume.without_mark();
     assert!((volume - 13472.321416).abs() < 0.001, "{volume}");
     // A bore of no width is refused and leaves the part as it was.
     let refused = call(&mut state, "edit_hole", json!({"feature":"Hole3","diameter":0}));
     eprintln!("countersink with no bore: {}", refused.content);
     assert!(refused.is_error, "{}", refused.content);
     let doc = &state.doc;
-    assert!((doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume - volume).abs() < 1e-9);
+    assert!(
+        (doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark() - volume).abs()
+            < 1e-9
+    );
     let faces = tool(&mut state, "feature", json!({"name":"Hole3"}));
     let surfaces: Vec<_> = faces["faces"].as_array().unwrap().iter().map(|f| f["surface"].clone()).collect();
     assert!(surfaces.contains(&json!("cone")) && surfaces.contains(&json!("cylinder")), "{faces}");
@@ -420,8 +423,9 @@ fn a_hole_into_the_collar_bevel_builds_and_shows() {
     for step in scenario["steps"].as_array().unwrap().iter().take(9) {
         tool(&mut state, step["tool"].as_str().unwrap(), step["arguments"].clone());
     }
-    let volume =
-        |state: &AppState| state.doc.kernel().mass_properties(state.doc.display_body().unwrap()).unwrap().volume;
+    let volume = |state: &AppState| {
+        state.doc.kernel().mass_properties(state.doc.display_body().unwrap()).unwrap().volume.without_mark()
+    };
     let before = volume(&state);
     let features = state.doc.features.len();
     let answer =

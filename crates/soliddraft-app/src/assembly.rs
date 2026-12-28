@@ -15,8 +15,8 @@ pub(crate) mod members;
 pub(crate) mod tools;
 
 pub(crate) use aimed::{
-    aimed_alone, aimed_at, aimed_part, all_hidden, any_drawn, clicked_face, colour_panel, configuration_panel,
-    configurations, fits, flat_face, held, part_inside,
+    aimed_alone, aimed_at, aimed_part, all_hidden, any_drawn, changed_elsewhere, clicked_face, colour_panel,
+    configuration_panel, configurations, fits, flat_face, held, part_inside, sub_to_open,
 };
 
 use crate::app::Tab;
@@ -29,6 +29,7 @@ use crate::theme;
 use crate::tree::{RowSpec, row};
 use crate::viewport::ViewportState;
 use crate::viewport::assembly::{AssemblyFrame, Detail};
+use crate::windows::Place;
 use egui::{Align2, Rect, Sense, Stroke, pos2, vec2};
 use egui_dock::DockState;
 use glam::{DMat4, DQuat, DVec3, EulerRot};
@@ -761,18 +762,21 @@ pub fn show_choice(ctx: &egui::Context, state: &mut AppState) {
     let names: Vec<String> = files.iter().map(|(n, _)| n.clone()).filter(|n| is_assembly(n)).collect();
     let mut open = true;
     let mut chosen = None;
-    egui::Window::new("Open assembly").collapsible(false).resizable(false).open(&mut open).show(ctx, |ui| {
-        ui.label("These files hold more than one assembly. Choose the one to open.");
-        ui.label("The other files stay available as the parts and subassemblies it places.");
-        for name in &names {
-            let button = ui.button(name);
-            #[cfg(target_arch = "wasm32")]
-            crate::web::show_control(format!("Open assembly: {name}"), button.rect);
-            if button.clicked() {
-                chosen = Some(name.clone());
+    egui::Window::new("Open assembly").collapsible(false).resizable(false).in_middle(ctx).open(&mut open).show(
+        ctx,
+        |ui| {
+            ui.label("These files hold more than one assembly. Choose the one to open.");
+            ui.label("The other files stay available as the parts and subassemblies it places.");
+            for name in &names {
+                let button = ui.button(name);
+                #[cfg(target_arch = "wasm32")]
+                crate::web::show_control(format!("Open assembly: {name}"), button.rect);
+                if button.clicked() {
+                    chosen = Some(name.clone());
+                }
             }
-        }
-    });
+        },
+    );
     if let Some(name) = chosen {
         open_choice(state, &name);
     } else if !open {
@@ -918,7 +922,9 @@ pub fn frame(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
     // One that would lose something is not replaced without a question. The other waits for it.
     let waits = state.assembly.opening.is_some() && {
         use crate::top_bar::{After, CloseTarget, ask_before_closing};
-        ask_before_closing(state, CloseTarget::Assembly, After::Open)
+        // While a question is up the other waits, also once a save has made this one clean:
+        // the answer closes what is open, which must still be this one.
+        state.closing.is_some() || ask_before_closing(state, CloseTarget::Assembly, After::Open)
     };
     let opening = state.assembly.opening.as_ref().filter(|_| !waits);
     let opened = opening.map(|(path, opening)| (path.clone(), opening.try_take()));
@@ -1029,7 +1035,7 @@ fn shown_component(s: &AssemblySession, r: OccurrenceIndex) -> serde_json::Value
         table.children(r).filter(|c| !table.flags(*c).has(Flags::REMOVED)).map(|c| shown_component(s, c)).collect();
     serde_json::json!({
         "path": table.path(r).to_string(),
-        "label": s.doc.label(r),
+        "label": s.doc.tree_label(r),
         "state": format!("{:?}", def.state),
         "freshness": freshness,
         "warning": warning(def),
@@ -1508,7 +1514,7 @@ fn act(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAction) 
 /// What the status line says of the component just placed at `path`.
 fn inserted(s: &AssemblySession, path: &OccurrencePath) -> String {
     let row = s.doc.table().find(path);
-    format!("Inserted {}", row.map_or_else(|| path.to_string(), |row| s.doc.label(row)))
+    format!("Inserted {}", row.map_or_else(|| path.to_string(), |row| s.doc.listed_label(row)))
 }
 
 /// A file to place: where it is, or, handed to the page, its name and bytes.
@@ -2021,6 +2027,7 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
     if measuring {
         crate::measure::components::frame(ui, state, &events);
     }
+    crate::configurations::handles::show(ui, state);
     crate::behind::show(ui, state, Shown::Assembly, rect);
     let dropping = ctx.input(|i| !i.raw.hovered_files.is_empty());
     if empty || dropping {
@@ -2079,6 +2086,14 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
     let mut actions = Vec::new();
     let mut error = None;
     let mut right_clicked = None;
+    let footed = crate::tree::has_foot(ui);
+    let mut settings = |ui: &mut egui::Ui, s: &mut AssemblySession, actions: &mut Vec<AppAction>| {
+        error = crate::display_states::show_assembly(ui, s).err();
+        assembly_appearances(ui, s, actions);
+    };
+    if footed {
+        crate::tree::view_settings(ui, |ui| settings(ui, s, &mut actions));
+    }
     egui::ScrollArea::vertical().id_salt("assembly_tree").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(4.0);
         let selected = s.selected_row();
@@ -2102,7 +2117,7 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                 let def = s.doc.store().get(table.definition(r));
                 let sub = flags.has(Flags::ASSEMBLY);
                 let open = sub && s.expanded.contains(&path);
-                let name = s.doc.label(r);
+                let name = s.doc.tree_label(r);
                 let problem = match (&def.state, &def.freshness) {
                     (LoadState::Failed, _) => Some(def.problem.clone().unwrap_or_else(|| "Not loaded".into())),
                     _ => None,
@@ -2138,10 +2153,6 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                 );
                 #[cfg(target_arch = "wasm32")]
                 crate::web::show_control(&name, resp.rect);
-                let resp = match problem.as_deref().or(warn.as_deref()) {
-                    Some(why) => resp.on_hover_text(why),
-                    None => resp,
-                };
                 if !sub && resp.double_clicked() {
                     actions.push(AppAction::OpenComponentPart(path.clone()));
                 } else if resp.clicked() {
@@ -2187,7 +2198,7 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                         mate_menu(&resp, mate, &mut actions);
                     }
                     None => {
-                        ui.label("Unsupported mate");
+                        ui.label("A mate this version cannot read");
                     }
                 }
             }
@@ -2216,8 +2227,10 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                     });
                 }
             });
-        error = crate::display_states::show_assembly(ui, s).err();
-        assembly_appearances(ui, s, &mut actions);
+        if !footed {
+            ui.add_space(6.0);
+            settings(ui, s, &mut actions);
+        }
     });
     let at = right_clicked.and_then(|(path, at)| {
         s.aim_at_row(path);
@@ -2267,6 +2280,13 @@ pub(crate) enum ComponentPart {
     Held(String, Vec<u8>),
 }
 
+/// The document of the part the occurrence at `path` shows.
+pub(crate) fn component_document(state: &AppState, path: &OccurrencePath) -> Option<soliddraft_document::DocumentId> {
+    let session = state.assembly.session.as_ref()?;
+    let row = session.doc.table().find(path)?;
+    session.doc.reference(session.doc.table().definition(row)).filter(|r| r.kind == DocKind::Part)?.id
+}
+
 pub(crate) fn component_part(state: &AppState, path: &OccurrencePath) -> Result<ComponentPart, String> {
     let session = state.assembly.session.as_ref().ok_or("Open an assembly first.")?;
     let table = session.doc.table();
@@ -2276,9 +2296,6 @@ pub(crate) fn component_part(state: &AppState, path: &OccurrencePath) -> Result<
         session.doc.reference(def).filter(|r| r.kind == DocKind::Part).ok_or("The component has no source part.")?;
     if reference.id == Some(state.doc.model().id()) {
         return Ok(ComponentPart::Current);
-    }
-    if state.doc.dirty {
-        return Err("Save the open part before opening a different component.".into());
     }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some((name, bytes)) = reference.id.and_then(|id| members::unsaved_part(state, id)) {
@@ -2371,7 +2388,7 @@ fn root_component(path: &OccurrencePath) -> Option<soliddraft_assembly::Componen
 }
 
 fn assembly_appearances(ui: &mut egui::Ui, session: &AssemblySession, actions: &mut Vec<AppAction>) {
-    ui.collapsing("Appearances", |ui| {
+    ui.collapsing("Appearance overrides", |ui| {
         let assembly = session.doc.assembly();
         let display = assembly.viewport_state().map(|state| &state.id);
         let choices: Vec<_> =
@@ -2389,7 +2406,8 @@ fn assembly_appearances(ui: &mut egui::Ui, session: &AssemblySession, actions: &
             ui.label("No component appearance overrides");
         }
         for (i, (path, appearance, in_state)) in choices.into_iter().enumerate() {
-            let name = session.doc.table().find(path).map_or_else(|| path.to_string(), |row| session.doc.label(row));
+            let name =
+                session.doc.table().find(path).map_or_else(|| path.to_string(), |row| session.doc.listed_label(row));
             let scope = in_state.map_or("Default", |state| state.name.as_str());
             ui.push_id(i, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -2487,7 +2505,7 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
     // A report is of the whole assembly, whatever is selected.
     let selected = s.selected_row().filter(|_| !reporting && !operating && !cutting && !screwing);
     let title = match selected {
-        Some(r) => s.doc.label(r),
+        Some(r) => s.doc.listed_label(r),
         None => s.doc.name().to_owned(),
     };
     icons::paint(

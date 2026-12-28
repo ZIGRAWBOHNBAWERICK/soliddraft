@@ -173,7 +173,7 @@ fn a_hole_in_a_tolerant_part_keeps_its_label_and_reopens() {
         assert_eq!(kernel.body_accuracy(body).unwrap(), BodyAccuracy::Tolerant);
         assert!(kernel.validate(body).unwrap().valid);
         let topology = kernel.topology(body).unwrap();
-        (kernel.mass_properties(body).unwrap().volume, topology.faces.len(), topology.edges.len())
+        (kernel.mass_properties(body).unwrap().volume.without_mark(), topology.faces.len(), topology.edges.len())
     };
     let before = facts(&doc);
     let summary = tool(&mut doc, "feature", json!({ "name": "Import1" })).unwrap();
@@ -256,7 +256,7 @@ fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() 
             .model()
             .live_bodies()
             .into_iter()
-            .map(|(key, body)| (key, doc.kernel().mass_properties(body).unwrap().volume))
+            .map(|(key, body)| (key, doc.kernel().mass_properties(body).unwrap().volume.without_mark()))
             .collect();
         if tier == Tier::Tolerant {
             assert_eq!(doc.kernel().body_accuracy(body).unwrap(), BodyAccuracy::Tolerant);
@@ -299,7 +299,7 @@ fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() 
             let feature = doc.describe(Selection::Feature(doc.features[0].id)).unwrap();
             assert!(feature.details.iter().all(|(_, value)| !value.contains("estimate")), "{:?}", feature.details);
             let expected_volume = if name == "certified" { 480.0 } else { 10004.0 };
-            assert!((doc.kernel().mass_properties(body).unwrap().volume - expected_volume).abs() < 1e-6);
+            assert!((doc.kernel().mass_properties(body).unwrap().volume.without_mark() - expected_volume).abs() < 1e-6);
         }
         // The frame shows the numbers and, on an approximate part, their label.
         let measured = Selection::Feature(app.state().state.doc.features[0].id);
@@ -329,7 +329,7 @@ fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() 
             let accuracy = if tier == Tier::Tolerant { BodyAccuracy::Tolerant } else { BodyAccuracy::Exact };
             assert_eq!(reopened.kernel().body_accuracy(body).unwrap(), accuracy);
             let before = imported_volumes[&key];
-            let after = reopened.kernel().mass_properties(body).unwrap().volume;
+            let after = reopened.kernel().mass_properties(body).unwrap().volume.without_mark();
             assert!((after - before).abs() < 1e-6, "{name} body {key}: {before} -> {after}");
         }
         app.state_mut().state.doc = reopened;
@@ -350,7 +350,11 @@ fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() 
                 .unwrap();
             app.run_steps(3);
             let doc = &app.state().state.doc;
-            assert!((doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume - 696.0).abs() < 1e-6);
+            assert!(
+                (doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark() - 696.0)
+                    .abs()
+                    < 1e-6
+            );
             app.render().unwrap().save(root.join("certified-follow-on.png")).unwrap();
         }
     }
@@ -607,7 +611,8 @@ fn drill(doc: &mut Document) {
 #[test]
 fn a_face_is_edited_after_a_hole() {
     let mut doc = bored_block(include_str!("data/bored-block.step"));
-    let volume = |doc: &Document| doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume;
+    let volume =
+        |doc: &Document| doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark();
     drill(&mut doc);
     let drilled = volume(&doc);
     offset_side(&mut doc).unwrap();

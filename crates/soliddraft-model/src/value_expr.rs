@@ -70,11 +70,14 @@ pub(crate) struct Quantity {
     pub(crate) angle: i32,
     pub(crate) mass: i32,
     pub(crate) logical: bool,
+    /// Set when it was worked out from the mass or volume of an approximate shape. The one
+    /// who resolves a value sets it, from what the value read, so no operation can drop it.
+    pub(crate) estimate: bool,
 }
 
 impl Quantity {
     pub(crate) fn number(value: f64) -> Self {
-        Self { value, length: 0, angle: 0, mass: 0, logical: false }
+        Self { value, length: 0, angle: 0, mass: 0, logical: false, estimate: false }
     }
 
     fn logical(value: bool) -> Self {
@@ -243,6 +246,7 @@ fn eval(
                     angle: a.angle.checked_add(b.angle).ok_or("unit exponent too large")?,
                     mass: a.mass.checked_add(b.mass).ok_or("unit exponent too large")?,
                     logical: false,
+                    estimate: false,
                 },
                 '/' if b.value == 0.0 => return Err("division by zero".into()),
                 '/' => Quantity {
@@ -251,6 +255,7 @@ fn eval(
                     angle: a.angle.checked_sub(b.angle).ok_or("unit exponent too large")?,
                     mass: a.mass.checked_sub(b.mass).ok_or("unit exponent too large")?,
                     logical: false,
+                    estimate: false,
                 },
                 _ => return Err("unknown operator".into()),
             }
@@ -321,7 +326,7 @@ fn tokenize(text: &str) -> Result<Vec<&str>, String> {
                 at += 1;
             }
         } else if formula && bytes[at] == b'#' {
-            at += excel::error_literal(&text[at..]).ok_or("unsupported character in expression")?.len();
+            at += excel::error_literal(&text[at..]).ok_or("a character that cannot be used in a formula")?.len();
         } else if formula && b"\"&:;{}[]'$!".contains(&bytes[at]) {
             return Err(excel::unsupported(bytes[at]).into());
         } else if formula && matches!(bytes[at], b'<' | b'>') {
@@ -333,7 +338,7 @@ fn tokenize(text: &str) -> Result<Vec<&str>, String> {
         } else if b"+-*/()".contains(&bytes[at]) || formula && b"=^%,".contains(&bytes[at]) {
             at += 1;
         } else {
-            return Err("unsupported character in expression".into());
+            return Err("a character that cannot be used in a formula".into());
         }
         out.push(&text[start..at]);
     }
@@ -669,7 +674,7 @@ impl ValueTable {
     /// Parses `text` against this table.
     pub fn parse(&self, text: &str) -> Result<Expression, String> {
         if text.starts_with('=') {
-            return Err("unsupported character in expression".into());
+            return Err("a character that cannot be used in a formula".into());
         }
         parse(text, &|token| self.id_of(token).map(Expr::Ref).ok_or_else(|| format!("unknown value {token}")))
     }

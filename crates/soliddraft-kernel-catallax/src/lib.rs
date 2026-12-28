@@ -2176,7 +2176,7 @@ fn proven_mass(solid: &Solid) -> KernelResult<Option<MassProperties>> {
         None
     };
     Ok(Some(MassProperties {
-        volume: convert::midpoint(&mass.volume),
+        volume: convert::midpoint(&mass.volume).into(),
         area: convert::midpoint(&mass.area),
         centroid: mass
             .centroid
@@ -2184,7 +2184,6 @@ fn proven_mass(solid: &Solid) -> KernelResult<Option<MassProperties>> {
             .ok_or_else(|| KernelError::cannot("An empty body has no mass properties", "pick a body with material"))?,
         inertia: mass.inertia.map(|i| i.map(|row| row.each_ref().map(convert::midpoint))),
         inertia_enclosure,
-        estimate: None,
     }))
 }
 
@@ -2236,8 +2235,8 @@ fn estimated_mass(solid: &Solid) -> KernelResult<(MassProperties, bool)> {
         })
         .sum();
     let missed = area * display.measurement.maximum_deviation.to_f64_nearest();
-    let estimate = Some(MassEstimate { volume_error: Some(missed / mass.volume) });
-    Ok((MassProperties { estimate, ..mass }, false))
+    let volume = mass.volume.marked(MassEstimate { volume_error: Some(missed / mass.volume.without_mark()) });
+    Ok((MassProperties { volume, ..mass }, false))
 }
 
 /// The mass properties of what an exact body's display encloses, marked as an estimate.
@@ -4213,6 +4212,20 @@ impl Kernel for CatallaxKernel {
     fn section_curves(&self, body: BodyId, plane: &Plane) -> KernelResult<Vec<drawing::ViewCurve>> {
         self.observe("section_curves", || drawing_queries::section_curves(self, body, plane))
     }
+    fn chamfer_first_face(&self, body: BodyId, edge: EdgeId) -> KernelResult<FaceId> {
+        let edges = self.topology(body)?.edges;
+        let faces = edges.into_iter().find(|e| e.id == edge).ok_or(KernelError::UnknownEdge { body, edge })?.faces;
+        let state = self.state()?;
+        // The chamfer is given its edge by the origins of its two faces, the first distance's
+        // first.
+        let named = state.edge_edit_refs(body, &[edge])?.pop().ok_or(KernelError::UnknownEdge { body, edge })?;
+        let solid = state.feature_solid(body)?;
+        faces
+            .into_iter()
+            .find(|&face| solid.face_has_origin(face, body, &named.between[0]))
+            .ok_or_else(|| KernelError::InvalidInput(format!("{edge} has no face the chamfer names first")))
+    }
+
     fn edge_curve(&self, body: BodyId, edge: EdgeId) -> KernelResult<drawing::Curve3> {
         Ok(self.edge_drawing(body, edge)?.curve)
     }

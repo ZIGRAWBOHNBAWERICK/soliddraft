@@ -10,13 +10,16 @@
 //!   part's frame, prefixing entity origins with the component path, naming refusals by
 //!   component, and measuring inter-part occlusion against meshes.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use soliddraft_kernel_api::drawing::{SectionSpec, SectionView, ViewCurve, ViewCurves, ViewSpec, mesh_hlr};
 use soliddraft_kernel_api::{
-    BodyId, EdgeId, EdgePolyline, FaceCarrier, HistoryRecord, Kernel, KernelError, KernelResult, Mesh,
-    TessellationParams, Topology, ViewSolid,
+    Aabb, BodyId, EdgeId, EdgePolyline, FaceCarrier, FaceInfo, HistoryRecord, Kernel, KernelError, KernelResult,
+    MadeSides, Mesh, Origin, TessellationParams, Topology, ViewSolid,
 };
+
+use crate::placed::Rigid;
 
 /// Read-only geometry queries bound to the body or placed assembly a drawing shows.
 pub trait DrawingGeometry: Send + Sync {
@@ -59,6 +62,24 @@ pub trait DrawingGeometry: Send + Sync {
     /// assembly: the preview mesh when `preview` is `true`, or a certified tessellation
     /// when `preview` is `false`.
     fn occlusion_mesh(&self, params: &TessellationParams, preview: bool) -> KernelResult<Mesh>;
+
+    /// The box of a face of this geometry in the axes of the part it is on, and where that
+    /// part stands: what a place on the face is a fraction of, however the part is turned.
+    fn face_box(&self, face: &FaceInfo) -> (Rigid, Aabb) {
+        (Rigid::IDENTITY, face.bbox)
+    }
+
+    /// The name of one origin of a face that holds from one build to the next, for a body
+    /// that no part document names. `None` when it has none.
+    fn origin_name(&self, origin: &Origin) -> Option<String> {
+        origin.lasting_name()
+    }
+
+    /// The numbers behind the names of its swept sides, which the drawing keeps for the next
+    /// build. `None` for geometry that has none.
+    fn made_sides(&self) -> Option<&MadeSides> {
+        None
+    }
 }
 
 impl<T: DrawingGeometry + ?Sized> DrawingGeometry for &T {
@@ -96,6 +117,18 @@ impl<T: DrawingGeometry + ?Sized> DrawingGeometry for &T {
 
     fn occlusion_mesh(&self, params: &TessellationParams, preview: bool) -> KernelResult<Mesh> {
         (**self).occlusion_mesh(params, preview)
+    }
+
+    fn face_box(&self, face: &FaceInfo) -> (Rigid, Aabb) {
+        (**self).face_box(face)
+    }
+
+    fn origin_name(&self, origin: &Origin) -> Option<String> {
+        (**self).origin_name(origin)
+    }
+
+    fn made_sides(&self) -> Option<&MadeSides> {
+        (**self).made_sides()
     }
 }
 
@@ -135,6 +168,18 @@ impl<T: DrawingGeometry + ?Sized> DrawingGeometry for Arc<T> {
     fn occlusion_mesh(&self, params: &TessellationParams, preview: bool) -> KernelResult<Mesh> {
         (**self).occlusion_mesh(params, preview)
     }
+
+    fn face_box(&self, face: &FaceInfo) -> (Rigid, Aabb) {
+        (**self).face_box(face)
+    }
+
+    fn origin_name(&self, origin: &Origin) -> Option<String> {
+        (**self).origin_name(origin)
+    }
+
+    fn made_sides(&self) -> Option<&MadeSides> {
+        (**self).made_sides()
+    }
 }
 
 impl<T: DrawingGeometry + ?Sized> DrawingGeometry for Box<T> {
@@ -172,6 +217,18 @@ impl<T: DrawingGeometry + ?Sized> DrawingGeometry for Box<T> {
 
     fn occlusion_mesh(&self, params: &TessellationParams, preview: bool) -> KernelResult<Mesh> {
         (**self).occlusion_mesh(params, preview)
+    }
+
+    fn face_box(&self, face: &FaceInfo) -> (Rigid, Aabb) {
+        (**self).face_box(face)
+    }
+
+    fn origin_name(&self, origin: &Origin) -> Option<String> {
+        (**self).origin_name(origin)
+    }
+
+    fn made_sides(&self) -> Option<&MadeSides> {
+        (**self).made_sides()
     }
 }
 
@@ -233,5 +290,62 @@ impl DrawingGeometry for KernelBody<'_> {
 
     fn occlusion_mesh(&self, params: &TessellationParams, preview: bool) -> KernelResult<Mesh> {
         if preview { self.kernel.preview(self.body, params) } else { self.kernel.tessellate(self.body, params) }
+    }
+}
+
+/// A body whose faces the caller names where the kernel's own words for them do not last, as
+/// a recipe's fillets.
+pub struct NamedBody<'k> {
+    /// The body.
+    pub body: KernelBody<'k>,
+    /// The names, by the origin the kernel gives a face.
+    pub names: HashMap<Origin, String>,
+    /// The numbers behind the names of its swept sides.
+    pub sides: MadeSides,
+}
+
+impl DrawingGeometry for NamedBody<'_> {
+    fn topology(&self) -> KernelResult<Topology> {
+        self.body.topology()
+    }
+
+    fn history(&self) -> KernelResult<Vec<HistoryRecord>> {
+        self.body.history()
+    }
+
+    fn face_carriers(&self) -> KernelResult<Vec<FaceCarrier>> {
+        self.body.face_carriers()
+    }
+
+    fn edge_drawing(&self, edge: EdgeId) -> KernelResult<ViewCurve> {
+        self.body.edge_drawing(edge)
+    }
+
+    fn rendering_edges(&self, params: &TessellationParams) -> KernelResult<Vec<EdgePolyline>> {
+        self.body.rendering_edges(params)
+    }
+
+    fn view_curves(&self, spec: &ViewSpec) -> KernelResult<ViewCurves> {
+        self.body.view_curves(spec)
+    }
+
+    fn view_solid(&self) -> KernelResult<Option<(&dyn Kernel, ViewSolid)>> {
+        self.body.view_solid()
+    }
+
+    fn section_view(&self, spec: &SectionSpec) -> KernelResult<SectionView> {
+        self.body.section_view(spec)
+    }
+
+    fn occlusion_mesh(&self, params: &TessellationParams, preview: bool) -> KernelResult<Mesh> {
+        self.body.occlusion_mesh(params, preview)
+    }
+
+    fn origin_name(&self, origin: &Origin) -> Option<String> {
+        self.names.get(origin).cloned().or_else(|| origin.lasting_name())
+    }
+
+    fn made_sides(&self) -> Option<&MadeSides> {
+        Some(&self.sides)
     }
 }

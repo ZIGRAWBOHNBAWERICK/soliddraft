@@ -55,7 +55,7 @@ fn a_recovery_snapshot_releases_bodies_and_restores_its_captured_revision_and_se
     assert_eq!(restored.id(), id);
     assert_eq!(restored.semantic_hash(), revision);
     assert_eq!(restored.settings(), &settings);
-    let volume = restored.kernel().mass_properties(restored.body().unwrap()).unwrap().volume;
+    let volume = restored.kernel().mass_properties(restored.body().unwrap()).unwrap().volume.without_mark();
     assert!((volume - 2000.0 * std::f64::consts::PI).abs() < 1e-6, "{volume}");
 }
 

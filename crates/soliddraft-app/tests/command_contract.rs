@@ -956,6 +956,21 @@ fn before_agent_derived_views(id: &str, current: &mut Value) {
     current["tool"] = Value::Null;
 }
 
+/// New part and Open answer in a drawing and an assembly too, where their keys were dead.
+fn before_new_and_open_everywhere(id: &str, current: &mut Value) {
+    if !matches!(id, "new_part" | "open") {
+        return;
+    }
+    assert_eq!(current["workspace"], "Both", "{id}");
+    current["workspace"] = json!("Part");
+    for key in current["keys"].as_array_mut().expect("its keys") {
+        assert_eq!(key["scope"], "App", "{id}");
+        key["scope"] = json!("Part");
+    }
+    assert_eq!(current["availability"]["assembly"]["offered"], true, "{id}");
+    current["availability"]["assembly"]["offered"] = json!(false);
+}
+
 fn baseline() -> Value {
     serde_json::from_str(include_str!("fixtures/ribbon_registry/baseline.json")).expect("the frozen contract")
 }
@@ -1019,7 +1034,7 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
             ),
             ("Pattern", &["linear_pattern", "circular_pattern", "mirror"]),
             ("Reference", &["reference_plane"]),
-            ("Sheet metal", &["base_flange", "edge_flange", "export_flat_dxf"]),
+            ("Sheet metal", &["base_flange", "edge_flange", "flatten", "export_flat_dxf"]),
             ("Plastic", &["parting_plane", "rib", "boss", "lip", "snap_hook"]),
         ],
     );
@@ -1148,6 +1163,7 @@ fn command_ids_shortcuts_agent_schemas_and_availability_stay_compatible() {
         before_agent_derived_views(id, &mut current);
         before_slots_and_grids(id, &mut current);
         before_draft_quantity(id, &mut current);
+        before_new_and_open_everywhere(id, &mut current);
         if id == "check" {
             assert_eq!(current["agents"], "app", "Precision opens its own window");
             current["agents"] = row["agents"].clone();

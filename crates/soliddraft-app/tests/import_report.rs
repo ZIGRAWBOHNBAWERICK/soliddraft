@@ -156,7 +156,10 @@ fn a_refused_step_body_does_not_discard_its_certified_sibling() {
         assert_eq!(reopened.model().live_bodies().len(), 1);
         assert_eq!(rows(&reopened, &[])[0].tier, Tier::Exact);
         assert!(
-            (reopened.kernel().mass_properties(reopened.display_body().unwrap()).unwrap().volume - 5000.0).abs() < 1e-6
+            (reopened.kernel().mass_properties(reopened.display_body().unwrap()).unwrap().volume.without_mark()
+                - 5000.0)
+                .abs()
+                < 1e-6
         );
         state.doc.undo().unwrap();
         assert!(state.doc.features.is_empty());

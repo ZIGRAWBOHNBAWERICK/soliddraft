@@ -63,8 +63,13 @@ fn graphics_presets_change_the_drawn_part() {
     case.note(format!("Performance drew {coarse_count} triangles. Quality drew {fine_count} triangles."));
 }
 
-const DEFAULTS: ReferenceDisplay =
-    ReferenceDisplay { show_grid: true, show_floor: true, show_origin_planes: true, always_show_origin_axes: true };
+const DEFAULTS: ReferenceDisplay = ReferenceDisplay {
+    show_grid: true,
+    show_floor: true,
+    show_origin_planes: true,
+    keep_origin_planes: false,
+    always_show_origin_axes: true,
+};
 
 /// Reads the settings and checks that reading wrote nothing.
 fn view_unchanged(case: &Case) -> settings::ViewSettings {
@@ -103,6 +108,7 @@ fn a_missing_show_grid_falls_back_alone() {
         show_grid: true,
         show_floor: true,
         show_origin_planes: false,
+        keep_origin_planes: false,
         always_show_origin_axes: true,
     };
     assert_eq!((view.preset, view.references), (Preset::Fast, expected));
@@ -129,6 +135,7 @@ fn a_missing_show_origin_planes_falls_back_alone() {
         show_grid: false,
         show_floor: true,
         show_origin_planes: true,
+        keep_origin_planes: false,
         always_show_origin_axes: true,
     };
     assert_eq!((view.preset, view.references), (Preset::Fast, expected));
@@ -143,6 +150,7 @@ fn a_missing_always_show_origin_axes_falls_back_alone() {
         show_grid: false,
         show_floor: true,
         show_origin_planes: false,
+        keep_origin_planes: false,
         always_show_origin_axes: true,
     };
     assert_eq!((view.preset, view.references), (Preset::Fast, expected));
@@ -159,6 +167,7 @@ fn a_wrong_typed_show_grid_falls_back_alone() {
         show_grid: true,
         show_floor: true,
         show_origin_planes: false,
+        keep_origin_planes: false,
         always_show_origin_axes: true,
     };
     assert_eq!((view.preset, view.references), (Preset::Fast, expected));
@@ -175,6 +184,7 @@ fn a_wrong_typed_show_origin_planes_falls_back_alone() {
         show_grid: false,
         show_floor: true,
         show_origin_planes: true,
+        keep_origin_planes: false,
         always_show_origin_axes: true,
     };
     assert_eq!((view.preset, view.references), (Preset::Fast, expected));
@@ -191,6 +201,7 @@ fn a_wrong_typed_always_show_origin_axes_falls_back_alone() {
         show_grid: false,
         show_floor: true,
         show_origin_planes: false,
+        keep_origin_planes: false,
         always_show_origin_axes: true,
     };
     assert_eq!((view.preset, view.references), (Preset::Fast, expected));
@@ -237,6 +248,7 @@ fn look_and_display_writes_preserve_each_other() {
         show_grid: false,
         show_floor: true,
         show_origin_planes: false,
+        keep_origin_planes: false,
         always_show_origin_axes: true,
     };
     assert_eq!(view.references, seeded);
@@ -245,6 +257,7 @@ fn look_and_display_writes_preserve_each_other() {
     settings::save_reference_display(&ReferenceDisplay { always_show_origin_axes: false, ..seeded }).unwrap();
     expected["view"]["always_show_origin_axes"] = json!(false);
     expected["view"]["show_floor"] = json!(true);
+    expected["view"]["keep_origin_planes"] = json!(false);
     assert_eq!(case.settings_json(), expected, "only the display choice changed");
 
     // And back the other way.

@@ -34,8 +34,16 @@ pub fn feedback_event(value: serde_json::Value) {
     }
 }
 
+thread_local!(static WAITING_UNSAVED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// Says whether a part waiting in its tab has unsaved changes, which no recovery copy holds.
+pub(crate) fn keep_for_waiting_parts(unsaved: bool) {
+    WAITING_UNSAVED.set(unsaved);
+}
+
 /// Has the browser ask before the page closes or loads again while something would be `lost`.
 pub(crate) fn ask_before_leaving(lost: bool) {
+    let lost = lost || WAITING_UNSAVED.get();
     thread_local! {
         static ASKS: RefCell<Option<Closure<dyn FnMut(web_sys::Event)>>> = const { RefCell::new(None) };
     }
@@ -535,9 +543,8 @@ pub(crate) fn show_visible_control(ui: &egui::Ui, name: impl Into<String>, rect:
 /// `Placement X` to `Placement Rotate Z`. Feature forms note `Form OK`, size fields
 /// like `Radius value`, and any refusal correction by its button label. The Hole form
 /// notes `Hole thread`, `Thread size` and `Thread pitch`, with open entries as
-/// `<choice>: <entry>`. The Hole Wizard panel notes its tabs as `Hole Wizard Type tab`
-/// and `Hole Wizard Positions tab`, its type tiles as `Hole type: <type>` and its commit
-/// button as `Apply Hole Wizard`, and a target still to pick as `Wizard Target`. The
+/// `<choice>: <entry>`, its tabs as `Hole Wizard Type tab` and `Hole Wizard Positions tab`,
+/// its type tiles as `Hole type: <type>`, and a target still to pick as `Wizard Target`. The
 /// top bar notes its document tabs as `Tab <title>` and `Close <title>`, the `New tab`
 /// button with its `New part (.dwprt)` and `New drawing (.dwdrw)` entries, and its Save,
 /// Undo and Redo as `Quick <label>`; the question a closed unsaved tab asks notes

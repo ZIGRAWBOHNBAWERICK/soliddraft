@@ -189,8 +189,10 @@ pub fn write<'a>(
                     features: row.features.iter().map(|f| feature(f, &mut id)).collect(),
                 });
             }
-            _ => omissions
-                .push(Omission { characteristic_id: row.id.to_owned(), reason: "unresolved or unsupported datum" }),
+            _ => omissions.push(Omission {
+                characteristic_id: row.id.to_owned(),
+                reason: "a datum QIF cannot hold, or one that is missing",
+            }),
         }
     }
     let mut characteristics = Vec::new();
@@ -210,7 +212,7 @@ pub fn write<'a>(
         {
             omissions.push(Omission {
                 characteristic_id: row.id.to_owned(),
-                reason: "unresolved or unsupported datum reference",
+                reason: "it refers to a datum QIF cannot hold, or one that is missing",
             });
             continue;
         }
@@ -349,7 +351,7 @@ fn characteristic_tag(row: &Row<'_>) -> Result<&'static str, &'static str> {
                 GdtCharacteristic::Position => Ok("Position"),
                 GdtCharacteristic::Flatness if !diametrical && row.frame.is_empty() => Ok("Flatness"),
                 GdtCharacteristic::Perpendicularity if !row.frame.is_empty() => Ok("Perpendicularity"),
-                _ => Err("unsupported geometric tolerance"),
+                _ => Err("a geometric tolerance that QIF cannot hold"),
             }
         }
         Requirement::RoughnessAverage { limit_um } if limit_um.is_finite() && limit_um > 0.0 => Ok("SurfaceTexture"),

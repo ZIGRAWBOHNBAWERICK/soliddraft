@@ -573,7 +573,7 @@ fn the_public_step_assembly_takes_standard_screws() {
     let (doc, table) = (&session.doc, session.doc.table());
     let rows: Vec<_> = (1..table.len() as u32).map(soliddraft_assembly::OccurrenceIndex).collect();
     let named = |what: &str| -> Vec<OccurrencePath> {
-        rows.iter().filter(|r| doc.label(**r).starts_with(what)).map(|r| table.path(*r)).collect()
+        rows.iter().filter(|r| doc.tree_label(**r).starts_with(what)).map(|r| table.path(*r)).collect()
     };
     let (bolts, brackets, plate) = (named("nut-bolt-assembly"), named("l-bracket"), named("plate"));
     let brackets: Vec<_> = brackets

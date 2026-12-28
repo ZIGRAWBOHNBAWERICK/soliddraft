@@ -214,6 +214,8 @@ interface Part {
     clashes: Array<{
       /** The two bodies */
       bodies: string[];
+      /** Set when the volume and mass are estimates of an approximate shape */
+      estimate?: string;
       /** How much space they share */
       volume_mm3: number;
     }>;

@@ -46,15 +46,15 @@ fn step_carries_the_proven_deviation_and_the_body_faces() {
         std::fs::create_dir_all(&directory).unwrap();
         let mass = k.mass_properties(body).unwrap();
         let topology = k.topology(body).unwrap();
-        let report = serde_json::json!({
+        let mut report = serde_json::json!({
             "report": out.report,
             "body": {
                 "faces": topology.faces.len(),
                 "edges": topology.edges.len(),
-                "volume": mass.volume,
                 "area": mass.area,
             },
         });
+        mass.volume.write(&mut report["body"], "volume");
         std::fs::write(directory.join("bracket.step"), &out.bytes).unwrap();
         std::fs::write(directory.join("step-report.json"), serde_json::to_vec(&report).unwrap()).unwrap();
     }
@@ -77,16 +77,16 @@ fn iges_carries_the_proven_deviation_and_the_body_faces() {
         std::fs::create_dir_all(&directory).unwrap();
         let mass = k.mass_properties(body).unwrap();
         let topology = k.topology(body).unwrap();
-        let report = serde_json::json!({
+        let mut report = serde_json::json!({
             "report": out.report,
             "surface_kinds": { "Plane": 13, "Cylinder": 6 },
             "body": {
                 "faces": topology.faces.len(),
                 "edges": topology.edges.len(),
-                "volume": mass.volume,
                 "area": mass.area,
             },
         });
+        mass.volume.write(&mut report["body"], "volume");
         std::fs::write(directory.join("bracket.iges"), &out.bytes).unwrap();
         std::fs::write(directory.join("iges-report.json"), serde_json::to_vec(&report).unwrap()).unwrap();
     }

@@ -4,7 +4,6 @@ use std::fmt;
 use std::iter::Sum;
 use std::ops::{Add, AddAssign, Div, Mul, Sub};
 
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::MassEstimate;
@@ -15,10 +14,13 @@ use crate::MassEstimate;
 /// comparisons read the number, and its words carry the mark. Whoever needs the bare number,
 /// to build geometry or to write a file that holds only numbers, asks for it by name with
 /// [`Amount::without_mark`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+///
+/// It is not serialisable, so it cannot turn a number in a report or a file into an object.
+/// Whatever is written out holds the plain number under its own name, with `estimate` beside
+/// it when it is one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Amount {
     number: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     estimate: Option<MassEstimate>,
 }
 
@@ -233,5 +235,22 @@ mod tests {
         let mut report = serde_json::json!({});
         rough.write(&mut report, "volume_mm3");
         assert_eq!(report, serde_json::json!({ "volume_mm3": 300.0, "estimate": "estimate, within about 2%" }));
+    }
+
+    #[test]
+    fn mass_properties_are_written_with_a_plain_volume() {
+        let exact = crate::MassProperties {
+            volume: 8.0.into(),
+            area: 24.0,
+            centroid: Default::default(),
+            inertia: None,
+            inertia_enclosure: None,
+        };
+        let rough = crate::MassProperties { volume: exact.volume.doubted(true), ..exact };
+        for (mass, estimate) in [(exact, None), (rough, Some(serde_json::json!({ "volume_error": null })))] {
+            let written = serde_json::to_value(mass).unwrap();
+            assert_eq!((&written["volume"], written.get("estimate")), (&serde_json::json!(8.0), estimate.as_ref()));
+            assert_eq!(serde_json::from_value::<crate::MassProperties>(written).unwrap(), mass);
+        }
     }
 }

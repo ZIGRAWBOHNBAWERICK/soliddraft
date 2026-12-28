@@ -1051,8 +1051,9 @@ impl SolidDraftApp {
         }
     }
 
-    /// Closing while a saved file is still being read back would lose what that finds, so
-    /// the first close waits for it. Closing again quits at once. A document that would lose
+    /// Closing while a file is still being written would leave it out, and while a saved one is
+    /// being read back would lose what that finds, so the first close waits for both. Closing
+    /// again quits at once. A document that would lose
     /// something is asked about first, an open form's work included: quitting keeps no
     /// recovery copy.
     fn hold_close(&mut self, ctx: &egui::Context) {
@@ -1071,11 +1072,16 @@ impl SolidDraftApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             return;
         }
-        let running = self.state.saved_checks.running();
+        #[cfg(not(target_arch = "wasm32"))]
+        let writing = self.state.step_saving.is_some();
+        #[cfg(target_arch = "wasm32")]
+        let writing = false;
+        let running = writing || self.state.saved_checks.running();
         if running && !self.state.saved_checks.closing && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.state.saved_checks.closing = true;
-            self.state.note("Reading the saved file again before closing. Close again to quit now", NoteKind::Info);
+            let waits = if writing { "Finishing the file being written" } else { "Reading the saved file again" };
+            self.state.note(format!("{waits} before closing. Close again to quit now"), NoteKind::Info);
         } else if !running && self.state.saved_checks.closing {
             self.state.saved_checks.closing = false;
             // Changes made since the close was asked for keep the window.

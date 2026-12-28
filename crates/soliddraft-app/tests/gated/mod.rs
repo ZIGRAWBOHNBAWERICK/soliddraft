@@ -28,6 +28,8 @@ pub struct Rules {
     pub spun: Vec<bool>,
     /// Extrusions this deep run out of work unless they build where they can be stopped.
     pub long: Option<f64>,
+    /// STEP files wait to be written until this is lifted.
+    pub hold_export: bool,
     /// The build under way ran out of work.
     pub ran_out: bool,
     /// Fillets with these radii fail.
@@ -353,6 +355,7 @@ impl Kernel for Gated {
         body: BodyId,
         options: &soliddraft_kernel_api::StepOptions,
     ) -> KernelResult<soliddraft_kernel_api::StepExport> {
+        drop(self.changed.wait_while(self.rules.lock().unwrap(), |rules| rules.hold_export).unwrap());
         self.inner.export_step(body, options)
     }
     fn release(&self, body: BodyId) -> KernelResult<()> {

@@ -735,8 +735,19 @@ fn residual<N: Number>(c: &Constraint, poses: &impl Places<N>, rank: bool) -> Ve
 }
 
 fn planes_ready_for_exact(bodies: &BTreeMap<Body, Placement>, cs: &[Constraint]) -> bool {
-    // As the exact tier asks it, which refuses a turn that is only next to one.
-    let on_axis = |body: &Body, n: [i8; 3]| solver::turned(bodies[body].rotation, n).is_some();
+    let on_axis = |body: &Body, n: [i8; 3]| {
+        let v = bodies[body].rotation * DVec3::from_array(n.map(|x| x as f64));
+        let candidate = if v.x.abs() > 0.5 && v.y.abs() < 1e-12 && v.z.abs() < 1e-12 {
+            DVec3::X * v.x.signum()
+        } else if v.y.abs() > 0.5 && v.x.abs() < 1e-12 && v.z.abs() < 1e-12 {
+            DVec3::Y * v.y.signum()
+        } else if v.z.abs() > 0.5 && v.x.abs() < 1e-12 && v.y.abs() < 1e-12 {
+            DVec3::Z * v.z.signum()
+        } else {
+            return false;
+        };
+        v.distance(candidate) < 1e-12
+    };
     cs.iter().all(|c| match c {
         Constraint::Origin { axes, at, .. } => !*axes || solver::cube_of(at.rotation).is_some(),
         Constraint::Parallel { a, b, plane_a, plane_b, along, .. } => {
@@ -1518,6 +1529,12 @@ fn exact(bodies: &BTreeMap<Body, Placement>, mated: &Mated) -> Result<BTreeMap<B
     Ok(out)
 }
 
+/// Whether the exact tier was asked for a turn that is only next to one it takes, and that it could not
+/// straighten. The bounded tier then takes the group as it does any other turn.
+fn next_to_exact(refusal: &MateRefusal) -> bool {
+    refusal.code == RefusalCode::UnsupportedPlacement
+}
+
 /// Solves each group as `one` does, in the bounded tier, or exactly where it can.
 fn grouped(
     bodies: &BTreeMap<Body, Placement>,
@@ -1526,15 +1543,23 @@ fn grouped(
 ) -> Result<BTreeMap<Body, Placement>, MateRefusal> {
     // Calling the exact path unchanged matters for canonical bytes and exact refusals.
     if !needs_motion(bodies, mated) {
-        return exact(bodies, mated);
+        match exact(bodies, mated) {
+            Err(refusal) if next_to_exact(&refusal) => {}
+            done => return done,
+        }
     }
     let mut out = BTreeMap::new();
     for (b, group) in parts(bodies, mated, false) {
         let cs = chosen(mated.constraints, &group);
         let own = mated.with(&cs);
         if !needs_motion(&b, &own) {
-            out.extend(exact(&b, &own)?);
-            continue;
+            match exact(&b, &own) {
+                Err(refusal) if next_to_exact(&refusal) => {}
+                done => {
+                    out.extend(done?);
+                    continue;
+                }
+            }
         }
         let mut placed = b.clone();
         for (c, which) in parts(&b, &own, true) {
@@ -1542,7 +1567,12 @@ fn grouped(
             let which: Vec<usize> = which.iter().map(|i| group[*i]).collect();
             placed.extend(one(&c, &own.with(&cs), &which)?);
         }
-        out.extend(if needs_motion(&placed, &own) { placed } else { exact(&placed, &own)? });
+        let straight = (!needs_motion(&placed, &own)).then(|| exact(&placed, &own));
+        out.extend(match straight {
+            Some(Err(refusal)) if !next_to_exact(&refusal) => return Err(refusal),
+            Some(Ok(straight)) => straight,
+            _ => placed,
+        });
     }
     Ok(out)
 }
@@ -1615,8 +1645,12 @@ fn counted(
                 continue;
             }
             let own = Mated { constraints: &constraints, ties: &ties, frames: &frames, ..*mated };
-            let freedoms =
-                if bounded { freedoms_bounded(&b, &own)? } else { solver::freedoms_exact(&b, &constraints, &frames)? };
+            let exact = (!bounded).then(|| solver::freedoms_exact(&b, &constraints, &frames));
+            let freedoms = match exact {
+                Some(Err(refusal)) if !next_to_exact(&refusal) => return Err(refusal),
+                Some(Ok(freedoms)) => freedoms,
+                _ => freedoms_bounded(&b, &own)?,
+            };
             groups.0.insert(name, Found { bodies: b, constraints, ties, frames, bounded, freedoms, proofs: None });
         }
         order.push(sides);

@@ -270,8 +270,11 @@ fn bracket_depth_edit_keeps_its_thickness_dimension() {
     replay(&mut app, "bracket", 32, &dir);
     tool(&mut app, "make_drawing", json!({"template":"iso-a3"}));
     tool(&mut app, "drawing_model_items", json!({}));
+    // The base's depth stands upright in the views; the upright's sketched width is 10 too.
+    let upright =
+        soliddraft_drawing::DimensionKind::Linear { orientation: soliddraft_drawing::LinearOrientation::Vertical };
     let thickness = app.state().state.drawing.session.as_ref().unwrap().sheet().annotations.iter().find(|a| {
-        matches!(&a.body, soliddraft_drawing::AnnotationKind::Dimension(d) if matches!(d.value, soliddraft_drawing::DimValue::Measured {value} if (value - 10.0).abs() < 1e-6))
+        matches!(&a.body, soliddraft_drawing::AnnotationKind::Dimension(d) if d.kind == upright && matches!(d.value, soliddraft_drawing::DimValue::Measured {value} if (value - 10.0).abs() < 1e-6))
     }).expect("the bracket thickness is dimensioned").id;
     tool(&mut app, "drawing_show_part", json!({}));
     tool(&mut app, "edit_extrude", json!({"feature":"Boss-Extrude1","depth":12,"flip":false}));

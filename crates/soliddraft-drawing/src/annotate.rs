@@ -2,8 +2,8 @@
 //! assistant use to place dimension sets and symbols without a window.
 //!
 //! An anchor goes on the edge nearest the point, at the edge's end, middle or centre
-//! when the point is one of those, otherwise at the point itself, so it follows the
-//! part through updates like a picked anchor.
+//! when the point is one of those, otherwise at the point's place along the edge and as far
+//! off it as the point is, so it follows the part through updates like a picked anchor.
 
 use soliddraft_kernel_api::{Point2, Vec3};
 
@@ -51,7 +51,7 @@ fn anchor_on(
         .into_iter()
         .min_by(|a, b| a.1.distance(at).total_cmp(&b.1.distance(at)))
         .filter(|(_, p)| p.distance(at) <= 1e-3)
-        .unwrap_or((Attach::Point { at }, at));
+        .unwrap_or_else(|| (crate::project::place_by_edge(curve, at), at));
     let point = xf.leg_turn(leg).map_or(point, |turn| turn.point(point));
     Some(Anchor { entity, attach, cached: xf.point(point) })
 }
@@ -109,7 +109,7 @@ pub fn view_anchor_near(index: &PartIndex, ctx: &ViewContext, at: Vec3) -> Optio
     )?;
     let point = curve.point_at(t);
     let mut anchor = anchor_on(index, &ctx.xf, id, curve, leg, point)?;
-    if matches!(anchor.attach, Attach::Point { .. } | Attach::Mid) {
+    if !matches!(anchor.attach, Attach::Start | Attach::End | Attach::Centre) {
         anchor.attach = Attach::EdgeParameter { t };
     }
     Some(anchor)

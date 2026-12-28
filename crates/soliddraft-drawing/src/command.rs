@@ -1039,7 +1039,7 @@ fn measure_dimension(drawing: &Drawing, part: &Part, annotation: &mut Annotation
     let index = PartIndex::build(part)?;
     let context = crate::derived::context(drawing, part, &index, annotation.view)?;
     let symbols = &library::template(sheet.template.as_str()).style_file().symbols;
-    update::re_resolve(annotation, &index, &context, symbols, part);
+    update::re_resolve(annotation, &index, &context, symbols, part, None);
     if let AnnotationState::Dangling { cause, .. } = &annotation.state {
         return Err(DrawingError::BadRequest(cause.clone()));
     }

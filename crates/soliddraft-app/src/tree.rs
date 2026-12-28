@@ -87,9 +87,37 @@ pub fn part_menu(response: &egui::Response, state: &mut AppState) {
     });
 }
 
+/// The least height of a tree that spares its foot for the view settings. A shorter one, as
+/// under a feature's form, keeps them at the end of its list, or they would push it out of sight.
+const FOOTED_FROM: f32 = 360.0;
+
+/// Whether this tree has a foot for [`view_settings`].
+pub(crate) fn has_foot(ui: &egui::Ui) -> bool {
+    ui.available_height() >= FOOTED_FROM
+}
+
+/// What changes how the model is shown, at the foot of a tree: out of the list of what the
+/// model is made of.
+pub(crate) fn view_settings(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let most = ui.available_height() * 0.6;
+    egui::Panel::bottom(ui.id().with("view settings"))
+        .resizable(false)
+        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 6)))
+        // A scroll area would otherwise take the height the panel had last and never grow.
+        .show(ui, |ui| egui::ScrollArea::vertical().min_scrolled_height(most).max_height(most).show(ui, add));
+}
+
 /// The feature tree body without the standalone header (used inside the D1 Browser pane).
 pub fn show_contents(ui: &mut egui::Ui, state: &mut AppState) {
     let mut actions = Vec::new();
+    let footed = has_foot(ui);
+    let settings = |ui: &mut egui::Ui, state: &mut AppState| {
+        crate::display_states::show_part(ui, state);
+        crate::properties::appearances(ui, state);
+    };
+    if footed {
+        view_settings(ui, |ui| settings(ui, state));
+    }
     egui::ScrollArea::vertical().id_salt("tree").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(4.0);
         crate::in_context::tree_banner(ui, state);
@@ -431,6 +459,7 @@ pub fn show_contents(ui: &mut egui::Ui, state: &mut AppState) {
                 resp
             } else {
                 let shown = tree_visibility::shown(state, ViewItem::Feature(item.id));
+                let mark = state.doc.feature(item.id).and_then(|feature| status_of(state, feature));
                 let resp = row(
                     ui,
                     RowSpec {
@@ -450,6 +479,7 @@ pub fn show_contents(ui: &mut egui::Ui, state: &mut AppState) {
                         under_defined: item.under_defined,
                         fixed: false,
                         badge: true,
+                        mark: mark.as_ref(),
                         drop_above: dragging.is_some_and(|d| d != item.id)
                             && pointer_pos.is_some_and(|p| {
                                 let r = Rect::from_min_size(pos2(0.0, last_bottom), vec2(10_000.0, theme::ROW_HEIGHT));
@@ -458,14 +488,13 @@ pub fn show_contents(ui: &mut egui::Ui, state: &mut AppState) {
                     },
                 );
                 tree_visibility::eye(ui, state, resp.rect, ViewItem::Feature(item.id), &item.name);
-                if let Some(feature) = state.doc.feature(item.id) {
-                    #[cfg(target_arch = "wasm32")]
-                    if matches!(feature.kind, FeatureKind::Shell(_) | FeatureKind::Thicken(_)) {
-                        crate::web::show_control(format!("Wall feature: {}", item.name), resp.rect);
-                    }
-                    status_mark(ui, state, feature, resp.rect);
+                #[cfg(target_arch = "wasm32")]
+                if let Some(feature) = state.doc.feature(item.id)
+                    && matches!(feature.kind, FeatureKind::Shell(_) | FeatureKind::Thicken(_))
+                {
+                    crate::web::show_control(format!("Wall feature: {}", item.name), resp.rect);
                 }
-                resp.on_hover_text(&item.sub)
+                resp
             };
             last_bottom = resp.rect.bottom();
             if item.indent == 0 {
@@ -582,9 +611,10 @@ pub fn show_contents(ui: &mut egui::Ui, state: &mut AppState) {
         if let Some(t) = bar_target {
             actions.push(AppAction::Command(Command::Rollback(if t >= feature_count { None } else { Some(t) })));
         }
-        ui.add_space(6.0);
-        crate::display_states::show_part(ui, state);
-        crate::properties::appearances(ui, state);
+        if !footed {
+            ui.add_space(6.0);
+            settings(ui, state);
+        }
     });
     for a in actions {
         state.push(a);
@@ -802,8 +832,10 @@ pub(crate) struct RowSpec<'a> {
     pub(crate) under_defined: bool,
     /// A component fixed in place: its name reads `(f) Name`.
     pub(crate) fixed: bool,
-    /// Keeps room before the eye for the feature's status mark (see [`status_mark`]).
+    /// Keeps room before the eye for the feature's status mark.
     pub(crate) badge: bool,
+    /// The mark there, when the feature has one to show.
+    pub(crate) mark: Option<&'a StatusMark>,
     pub(crate) drop_above: bool,
 }
 
@@ -826,6 +858,7 @@ impl RowSpec<'static> {
             under_defined: false,
             fixed: false,
             badge: false,
+            mark: None,
             drop_above: false,
         }
     }
@@ -847,6 +880,9 @@ pub(crate) fn row(ui: &mut egui::Ui, spec: RowSpec<'_>) -> egui::Response {
     let hidden = spec.shown == Some(false);
     let dim = spec.dim || hidden;
     if !ui.is_rect_visible(rect) {
+        if let Some(mark) = spec.mark {
+            status_mark(ui, mark, rect);
+        }
         return resp;
     }
     let painter = ui.painter();
@@ -920,30 +956,43 @@ pub(crate) fn row(ui: &mut egui::Ui, spec: RowSpec<'_>) -> egui::Response {
             theme::accent(),
         );
     }
+    let mut cut_short = false;
     if !spec.sub.is_empty() {
         let eye = if spec.shown.is_some() { crate::tree_visibility::EYE_WIDTH } else { 0.0 };
         let badge = if spec.badge { BADGE_WIDTH } else { 0.0 };
         let right = inner.right() - 8.0 - eye - badge;
         // A summary longer than the room beside the name is cut short rather than drawn
         // over it; the row's tooltip holds it whole.
-        if let Some(sub) = fitted(painter, spec.sub, right - after - 8.0) {
+        let fits = fitted(painter, spec.sub, right - after - 8.0);
+        cut_short = fits.as_deref() != Some(spec.sub);
+        if let Some(sub) = fits {
             painter.text(pos2(right, rect.center().y), Align2::RIGHT_CENTER, sub, theme::font(11.0), theme::muted());
         }
     }
-    if let Some(err) = spec.error {
+    if spec.error.is_some() {
         painter.circle_filled(pos2(x0 + 29.0, rect.top() + 6.0), 3.0, theme::error());
-        return resp.on_hover_text(egui::RichText::new(err).color(theme::ink()));
-    }
-    if let Some(w) = spec.warn {
+    } else if spec.warn.is_some() {
         icons::paint(
             painter,
             Icon::Warning,
             Rect::from_center_size(pos2(x0 + 30.0, rect.top() + 6.5), vec2(9.0, 9.0)),
             theme::warn(),
         );
-        return resp.on_hover_text(egui::RichText::new(w).color(theme::ink()));
     }
-    resp
+    // The row's one tooltip, so its callers add none: over the status mark why the feature has
+    // it, else what is wrong and the summary that could not be shown whole.
+    if let Some(mark) = spec.mark {
+        let over = status_mark(ui, mark, rect);
+        if over.hovered() {
+            over.on_hover_text(format!("{}: {}", mark.label, mark.reason));
+            return resp;
+        }
+    }
+    let tip = spec.error.or(spec.warn).into_iter().chain(cut_short.then_some(spec.sub)).collect::<Vec<_>>();
+    if tip.is_empty() {
+        return resp;
+    }
+    resp.on_hover_text(egui::RichText::new(tip.join("\n")).color(theme::ink()))
 }
 
 /// `text` in the row summary's font, cut to `room` points wide with an ellipsis; none
@@ -978,10 +1027,17 @@ fn under_defined(state: &AppState, feature: &Feature) -> bool {
     matches!(status, Some(crate::sketch::SolveStatus::UnderDefined))
 }
 
-/// The mark before a feature row's eye. An open amber ring says the feature is still
-/// working, a red cross that it was refused, and a grey ring that it is inactive. A built
-/// feature has no mark. Hover gives the reason.
-fn status_mark(ui: &mut egui::Ui, state: &AppState, feature: &Feature, row: Rect) {
+/// What the mark before a feature row's eye says.
+pub(crate) struct StatusMark {
+    feature: u64,
+    name: String,
+    label: &'static str,
+    reason: String,
+}
+
+/// The mark `feature` has: it is still working, it was refused, or it is inactive. A built
+/// feature has none.
+fn status_of(state: &AppState, feature: &Feature) -> Option<StatusMark> {
     let id = feature.id;
     let (label, reason) = if let Some(drag) = state.drag_preview.as_ref().filter(|drag| drag.feature() == id) {
         let (reason, failed) = drag.label();
@@ -990,7 +1046,7 @@ fn status_mark(ui: &mut egui::Ui, state: &AppState, feature: &Feature, row: Rect
         } else if drag.pending() {
             (WORKING, crate::geometry_message::for_user(&reason))
         } else {
-            return;
+            return None;
         }
     } else if let Some(editor) = state.editor.as_ref().filter(|editor| editor.target == Some(id)) {
         match &editor.error {
@@ -1012,7 +1068,7 @@ fn status_mark(ui: &mut egui::Ui, state: &AppState, feature: &Feature, row: Rect
         (WORKING, format!("Waiting for {name} to build. Repair that feature before exporting."))
     } else {
         match &feature.status {
-            FeatureStatus::Ok | FeatureStatus::AnsweredWithinBound(_) => return,
+            FeatureStatus::Ok | FeatureStatus::AnsweredWithinBound(_) => return None,
             FeatureStatus::Pending => (WORKING, "The current edit is still building. Export waits for it.".to_owned()),
             FeatureStatus::Error(reason) => (REFUSED, crate::geometry_message::for_user(reason)),
             FeatureStatus::NeedsRepair(_) => {
@@ -1021,10 +1077,16 @@ fn status_mark(ui: &mut egui::Ui, state: &AppState, feature: &Feature, row: Rect
             FeatureStatus::Inactive => (INACTIVE, "This feature is suppressed or past the rollback bar.".to_owned()),
         }
     };
+    Some(StatusMark { feature: id, name: feature.name.clone(), label, reason })
+}
+
+/// Paints the mark before the row's eye and returns its hover: an open amber ring for working,
+/// a red cross for refused, a grey ring for inactive.
+fn status_mark(ui: &mut egui::Ui, mark: &StatusMark, row: Rect) -> egui::Response {
     let centre = pos2(row.right() - 4.0 - tree_visibility::EYE_WIDTH - BADGE_WIDTH / 2.0, row.center().y);
     if ui.is_rect_visible(Rect::from_center_size(centre, vec2(8.0, 8.0))) {
         let painter = ui.painter();
-        match label {
+        match mark.label {
             REFUSED => {
                 for sign in [-1.0, 1.0] {
                     painter.line_segment(
@@ -1043,15 +1105,15 @@ fn status_mark(ui: &mut egui::Ui, state: &AppState, feature: &Feature, row: Rect
     }
     let response = ui.interact(
         Rect::from_center_size(centre, vec2(BADGE_WIDTH, theme::ROW_HEIGHT - 6.0)),
-        ui.id().with(("status", id)),
+        ui.id().with(("status", mark.feature)),
         Sense::hover(),
     );
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{} status: {label}", feature.name))
+        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{} status: {}", mark.name, mark.label))
     });
     #[cfg(target_arch = "wasm32")]
-    crate::web::show_mark(&feature.name, label, &reason);
-    response.on_hover_text(format!("{label}: {reason}"));
+    crate::web::show_mark(&mark.name, mark.label, &mark.reason);
+    response
 }
 
 /// The status mark's words.

@@ -123,15 +123,12 @@ fn oblique_fillet_mass_properties_appear_in_the_window() {
         &Caller::Mcp { client: "fillet-test".into() },
     );
     assert!(!exported.is_error, "{}", exported.content);
-    std::fs::write(
-        folder.join("properties.json"),
-        serde_json::to_vec_pretty(&serde_json::json!({
-            "volume":mass.volume,"area":mass.area,"mass_kg":kg,"centroid":mass.centroid,
-            "inertia":mass.inertia,"camera_while_pending":"Top"
-        }))
-        .unwrap(),
-    )
-    .unwrap();
+    let mut properties = serde_json::json!({
+        "area":mass.area,"mass_kg":kg.without_mark(),"centroid":mass.centroid,
+        "inertia":mass.inertia,"camera_while_pending":"Top"
+    });
+    mass.volume.write(&mut properties, "volume");
+    std::fs::write(folder.join("properties.json"), serde_json::to_vec_pretty(&properties).unwrap()).unwrap();
     collect_kernel_diagnostics(&kernel, &mut diagnostics);
     assert!(
         diagnostics["calls"]
@@ -286,15 +283,16 @@ fn click_world(app: &mut App, world: glam::Vec3) {
     click(app, point);
 }
 
-/// Types a value into a panel's millimetre field; Enter ends the text edit, as a user
-/// does before pressing OK.
+/// Types a value into a panel's millimetre field and leaves it, as a user does before
+/// pressing OK.
 fn type_field(app: &mut App, label: &str, value: &str) {
     app.get_by_label(label).click();
     app.run_steps(2);
     app.key_press_modifiers(Modifiers::COMMAND, Key::A);
     app.get_by_label(label).type_text(value);
     app.run_steps(3);
-    app.key_press(Key::Enter);
+    // Enter would accept the form: leave the field, as a click elsewhere does.
+    app.ctx.memory_mut(|m| m.focused().into_iter().for_each(|id| m.surrender_focus(id)));
     app.run_steps(4);
 }
 
@@ -312,7 +310,7 @@ fn ok(app: &mut App) {
 
 fn volume(doc: &Document) -> f64 {
     let body = doc.display_body().expect("a body to measure");
-    doc.kernel().mass_properties(body).expect("mass properties of the body").volume
+    doc.kernel().mass_properties(body).expect("mass properties of the body").volume.without_mark()
 }
 
 /// Volume, face count and edge count of the shown body: the shape a refusal must not
@@ -320,7 +318,7 @@ fn volume(doc: &Document) -> f64 {
 fn shape(doc: &Document) -> (f64, usize, usize) {
     let body = doc.display_body().expect("a body to measure");
     let topology = doc.kernel().topology(body).expect("topology of the body");
-    let volume = doc.kernel().mass_properties(body).expect("mass properties of the body").volume;
+    let volume = doc.kernel().mass_properties(body).expect("mass properties of the body").volume.without_mark();
     (volume, topology.faces.len(), topology.edges.len())
 }
 

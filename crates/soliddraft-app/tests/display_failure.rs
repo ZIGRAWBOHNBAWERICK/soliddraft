@@ -44,7 +44,7 @@ fn refuse_display(kernel: &Gated, refuse: bool) {
 }
 
 fn volume(doc: &Document) -> f64 {
-    doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume
+    doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark()
 }
 
 fn settle(doc: &mut Document) {

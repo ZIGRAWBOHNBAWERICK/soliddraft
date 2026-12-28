@@ -461,6 +461,10 @@ fn overlap_refusal(document: &Document, a: FeatureId, b: FeatureId) -> String {
 
 /// Joins curves end to end into closed chains.
 fn rings(mut loose: Vec<Traced>) -> Result<Vec<Ring>, String> {
+    // A straight edge shorter than the joining distance is a point: rounding leaves one
+    // where a bend ends a hair from a corner. Its neighbours meet without it, and on its
+    // own it would read as a hole.
+    loose.retain(|piece| !matches!(&piece.curve, FlatCurve::Line { from, to } if from.dist(*to) <= JOIN));
     let mut out = Vec::new();
     while let Some(first) = loose.pop() {
         let Some((start, mut at)) = first.curve.ends() else {
@@ -696,7 +700,7 @@ fn unfold(
         })
         .sum();
     let most = area * sheet.thickness + folded;
-    let formed = document.kernel().mass_properties(body).map_err(|_| NOT_ONE_SHEET)?.volume;
+    let formed = document.kernel().mass_properties(body).map_err(|_| NOT_ONE_SHEET)?.volume.without_mark();
     // Splines are measured along chords.
     if formed > most * (1.0 + 1e-6) + 0.01 {
         return Err(MORE_THAN_SHEET.into());

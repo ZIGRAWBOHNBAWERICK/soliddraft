@@ -22,6 +22,8 @@
 //!
 //! Units are millimetres and degrees.
 
+#[cfg(feature = "comparisons")]
+pub mod comparisons;
 #[cfg(feature = "contract")]
 pub mod contract;
 #[cfg(feature = "counting")]
@@ -41,8 +43,10 @@ pub use pair_reading::{
     ExactPair, Form, MeasuredEntity, MeasuredShape, MeasuredThing, PairReading, PlacedEntity, Trust, read_pair,
     read_things,
 };
+mod amount;
 mod assembly_measure;
 mod assembly_view;
+pub use amount::Amount;
 mod body_relation;
 pub use assembly_view::{AssemblyViewCurves, InstanceCurves, PlacedSolid, ViewSolid};
 pub use body_relation::{
@@ -59,6 +63,9 @@ mod ids;
 mod iges;
 mod import;
 mod interrupt;
+mod lookup;
+mod made;
+mod made_sides;
 mod profile;
 pub mod scan;
 mod scene_solid;
@@ -72,7 +79,7 @@ pub use field::{
     DistanceGrade, ExactRange, ExchangedMoments, FieldMass, FieldMassAccuracy, Grade, GradeAxis, GradeFaces, GradeKind,
     GradedField, LinearGrade, PointGrade, ProxyMoments, RadialGrade, StandInExport, StandInReport,
 };
-pub use geometry::{Aabb, Plane, Point2, Vec3};
+pub use geometry::{Aabb, DimensionSide, Plane, Point2, Vec3, dimension_side};
 pub use gpu_preview::GpuPreview;
 pub use history::{EntityChanges, FaceOrigin, FaceRole, HistoryRecord, HolePart, OpKind, Origin, Split};
 pub use ids::{BodyId, EdgeId, FaceId, OpTag, VertexId};
@@ -85,6 +92,9 @@ pub use import::{
     question_index,
 };
 pub use interrupt::{Interrupt, Registration, Stopper};
+pub use lookup::Lookup;
+pub use made::{MadeEdge, MadeFace, MadeNames};
+pub use made_sides::MadeSides;
 pub use profile::{BezierControls, Loop, PROFILE_JOIN_TOLERANCE, Profile, ProfileError, Segment};
 pub use scene_solid::{
     BrepSolid, BrepValues, FittedFaces, MeshSolid, ReplacedTriangles, SceneBrep, SceneMesh, SolidSource, StayedFlat,
@@ -263,6 +273,8 @@ impl<T, F> ShapeEdit<T, F> {
         }
     }
 }
+
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -444,6 +456,16 @@ impl ProfilePlace {
             x_dir: plane.x_dir * c + plane.y_dir() * s,
         }
     }
+}
+
+/// A number as the program that made it meant it. Binary arithmetic leaves 118 degrees as
+/// 117.99999999999999 and a whole turn as 360.00000000000006, and an exact reading after that
+/// takes another number: a listed choice is missed, a limit is passed, and an angle whose
+/// sine is cheap to write stands beside the one that was meant. A value within round-off of a
+/// decimal of twelve digits is that decimal; any other value is left as it is.
+pub fn as_meant(value: f64) -> f64 {
+    let short: f64 = format!("{value:.11e}").parse().unwrap_or(value);
+    if (short - value).abs() <= value.abs() * 1e-13 { short } else { value }
 }
 
 /// Parameters of a revolution of a profile body about an axis.
@@ -1184,6 +1206,61 @@ pub struct Topology {
     /// Absent when these are kernel geometric queries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_chord_height: Option<f64>,
+    /// Where everything is in the lists. Whoever changes the lists of a topology that has been
+    /// asked for something puts a new one here.
+    #[serde(skip)]
+    pub index: TopologyIndex,
+}
+
+/// Where the faces, edges and vertices of a [`Topology`] are by id, its faces by where they came
+/// from and its edges by the faces they bound. Each is worked out the first time it is asked for.
+/// A clone works out its own, since its lists may change. What is not in a table is not in the
+/// body: nothing is searched for, so a table must be as new as its list.
+#[derive(Default)]
+pub struct TopologyIndex(Places);
+
+impl Clone for TopologyIndex {
+    fn clone(&self) -> Self {
+        TopologyIndex::default()
+    }
+}
+
+#[derive(Default)]
+struct Places {
+    faces: Table,
+    edges: Table,
+    vertices: Table,
+    origins: Table,
+    bounds: Table,
+}
+
+/// Where the items of one list are by a key, and how many items it had then.
+#[derive(Default)]
+struct Table(OnceLock<(Lookup, usize)>);
+
+impl Table {
+    fn of<T, K: std::hash::Hash, L: Iterator<Item = (K, usize)>>(
+        &self,
+        items: &[T],
+        keys: impl FnOnce() -> L,
+    ) -> &Lookup {
+        let (places, count) = self.0.get_or_init(|| (Lookup::new(keys()), items.len()));
+        debug_assert_eq!(*count, items.len(), "a topology that changed needs a new index");
+        places
+    }
+}
+
+/// It says nothing the lists do not.
+impl PartialEq for TopologyIndex {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for TopologyIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TopologyIndex")
+    }
 }
 
 impl Topology {
@@ -1208,18 +1285,49 @@ impl Topology {
 
     /// The face with this id.
     pub fn face(&self, id: FaceId) -> Option<&FaceInfo> {
-        self.faces.iter().find(|f| f.id == id)
+        by_id(&self.faces, &self.index.0.faces, id, |face| face.id)
     }
 
     /// The edge with this id.
     pub fn edge(&self, id: EdgeId) -> Option<&EdgeInfo> {
-        self.edges.iter().find(|e| e.id == id)
+        by_id(&self.edges, &self.index.0.edges, id, |edge| edge.id)
     }
 
     /// The vertex with this id.
     pub fn vertex(&self, id: VertexId) -> Option<&VertexInfo> {
-        self.vertices.iter().find(|v| v.id == id)
+        by_id(&self.vertices, &self.index.0.vertices, id, |vertex| vertex.id)
     }
+
+    /// The faces that carry an origin, with their places in [`faces`](Self::faces), in that order.
+    pub fn faces_from<'a>(&'a self, origin: &Origin) -> impl Iterator<Item = (usize, &'a FaceInfo)> {
+        let places = self.index.0.origins.of(&self.faces, || {
+            let origins = |(place, face): (usize, &'a FaceInfo)| face.origins.iter().map(move |origin| (origin, place));
+            self.faces.iter().enumerate().flat_map(origins)
+        });
+        let faces = places.places(origin).filter_map(|place| Some((place, self.faces.get(place)?)));
+        faces.filter(move |(_, face)| face.origins.contains(origin))
+    }
+
+    /// The edges that bound a face, with their places in [`edges`](Self::edges), in that order.
+    pub fn edges_on(&self, face: FaceId) -> impl Iterator<Item = (usize, &EdgeInfo)> {
+        let places = self.index.0.bounds.of(&self.edges, || {
+            let edges = self.edges.iter().enumerate();
+            edges.flat_map(|(place, edge)| edge.faces.iter().map(move |face| (*face, place)))
+        });
+        let edges = places.places(&face).filter_map(|place| Some((place, self.edges.get(place)?)));
+        edges.filter(move |(_, edge)| edge.faces.contains(&face))
+    }
+}
+
+/// The item of `items` with this id.
+fn by_id<'a, T, I: Copy + Eq + std::hash::Hash>(
+    items: &'a [T],
+    places: &Table,
+    id: I,
+    of: impl Fn(&T) -> I,
+) -> Option<&'a T> {
+    let places = places.of(items, || items.iter().enumerate().map(|(place, item)| (of(item), place)));
+    places.places(&id).filter_map(|place| items.get(place)).find(|item| of(item) == id)
 }
 
 /// An edge sampled along its exact curve, for drawing and picking.
@@ -1234,24 +1342,57 @@ pub struct EdgePolyline {
 
 /// Mass properties at unit density.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "MassFields", into = "MassFields")]
 pub struct MassProperties {
-    /// Enclosed volume, in cubic millimetres. Zero for a sheet.
-    pub volume: f64,
+    /// Enclosed volume, in cubic millimetres. Zero for a sheet. When it is an estimate, as on
+    /// a body whose geometry is approximate, every number here is one.
+    pub volume: Amount,
     /// Total surface area, in square millimetres.
     pub area: f64,
     /// Centre of mass. For a sheet, the area centroid.
     pub centroid: Vec3,
     /// Inertia tensor about the centroid, along world axes, at unit density.
     /// Absent when the backend cannot yet compute inertia.
-    #[serde(default)]
     pub inertia: Option<[[f64; 3]; 3]>,
     /// Outward-rounded lower and upper endpoints for each fitted inertia component, in mm⁵.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inertia_enclosure: Option<[[[f64; 2]; 3]; 3]>,
-    /// Set when every number here is an estimate, as on a body whose geometry is
-    /// approximate. Whatever shows one of them says so.
+}
+
+/// How [`MassProperties`] is written out: `volume` is a plain number, and `estimate` stands
+/// beside it when it is one. Scripts, checks and saved files read these names.
+#[derive(Serialize, Deserialize)]
+struct MassFields {
+    volume: f64,
+    area: f64,
+    centroid: Vec3,
+    #[serde(default)]
+    inertia: Option<[[f64; 3]; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub estimate: Option<MassEstimate>,
+    inertia_enclosure: Option<[[[f64; 2]; 3]; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    estimate: Option<MassEstimate>,
+}
+
+impl From<MassFields> for MassProperties {
+    fn from(fields: MassFields) -> Self {
+        let MassFields { volume, area, centroid, inertia, inertia_enclosure, estimate } = fields;
+        Self { volume: Amount::new(volume, estimate), area, centroid, inertia, inertia_enclosure }
+    }
+}
+
+impl From<MassProperties> for MassFields {
+    fn from(mass: MassProperties) -> Self {
+        let MassProperties { volume, area, centroid, inertia, inertia_enclosure } = mass;
+        let (volume, estimate) = (volume.without_mark(), volume.estimate());
+        Self { volume, area, centroid, inertia, inertia_enclosure, estimate }
+    }
+}
+
+impl MassProperties {
+    /// Set when every number here is an estimate. Whatever shows one of them says so.
+    pub fn estimate(&self) -> Option<MassEstimate> {
+        self.volume.estimate()
+    }
 }
 
 /// How far estimated mass properties may be off.
@@ -2222,6 +2363,12 @@ pub trait Kernel: Send + Sync {
     /// so a backend may estimate centroids, boxes, lengths and midpoints from its display.
     fn topology(&self, body: BodyId) -> KernelResult<Topology>;
 
+    /// [`topology`](Self::topology) to read and not to keep. A backend that holds it gives the one
+    /// it holds, so a question about one face of a large body copies nothing.
+    fn shared_topology(&self, body: BodyId) -> KernelResult<Arc<Topology>> {
+        self.topology(body).map(Arc::new)
+    }
+
     /// The faces of a body in no promised order, without building its display mesh. A
     /// rebuild follows a reference through an intermediate body with this, and reads
     /// [`topology`](Self::topology) for whatever these facts cannot answer. A backend
@@ -2400,6 +2547,12 @@ pub trait Kernel: Send + Sync {
     /// and [`face_loops`](Self::face_loops); see [`drawing::section::by_half_space`].
     fn section_view(&self, body: BodyId, spec: &drawing::SectionSpec) -> KernelResult<drawing::SectionView> {
         drawing::section::by_half_space(self, body, spec)
+    }
+
+    /// The face of `edge` that a chamfer with two distances sets back by its first one.
+    fn chamfer_first_face(&self, body: BodyId, edge: EdgeId) -> KernelResult<FaceId> {
+        let _ = (body, edge);
+        Err(KernelError::not_offered("A chamfer's first face"))
     }
 
     /// The exact geometry of an edge, from its start to its end.
@@ -2663,4 +2816,18 @@ pub enum LoftShape {
     Ruled,
     /// A smooth curve through every profile.
     Smooth,
+}
+
+#[cfg(test)]
+mod as_meant_tests {
+    use super::as_meant;
+
+    #[test]
+    fn a_number_keeps_every_digit_somebody_meant() {
+        let worked: f64 = 118.0 * std::f64::consts::PI / 180.0 / (std::f64::consts::PI / 180.0);
+        assert_eq!([as_meant(worked), as_meant(0.1 + 0.2), as_meant(-90.00000000000001)], [118.0, 0.3, -90.0]);
+        for meant in [0.0, 117.5, 1.0 / 3.0, 360.0 / 7.0, 90.0000001, 1e-17] {
+            assert_eq!(as_meant(meant), meant);
+        }
+    }
 }

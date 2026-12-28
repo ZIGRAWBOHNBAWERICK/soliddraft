@@ -7,6 +7,7 @@
 //! its parts held in memory; its first save puts them in files (`assembly/members.rs`). An
 //! export is written on a thread of its own ([`Saving`]).
 
+use crate::windows::Place;
 use std::path::{Path, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
@@ -214,7 +215,7 @@ pub(crate) fn saving_window(ctx: &egui::Context, state: &mut AppState) {
     }
     let mut open = true;
     let mut cancel = false;
-    egui::Window::new(saving.title).collapsible(false).open(&mut open).show(ctx, |ui| {
+    egui::Window::new(saving.title).collapsible(false).in_middle(ctx).open(&mut open).show(ctx, |ui| {
         ui.label(&saving.name);
         ui.label(&saving.said);
         cancel = ui.button("Cancel").clicked();
@@ -315,17 +316,26 @@ pub(crate) fn run(state: &mut AppState, input: &serde_json::Value) -> Result<ser
     let source = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
     let import = StepImport::read(state.doc.kernel().clone(), &source)?
         .ok_or("This file holds one part; import it with preview_import and import_step")?;
-    let (out, documents) = import.write(Path::new(path), Path::new(out), replace)?;
+    let (out, mut documents) = import.write(Path::new(path), Path::new(out), replace)?;
     let opened = crate::assembly::tools::open(state, out)?;
     state.assembly.active = true;
     state.drawing.active = false;
-    Ok(serde_json::json!({
+    // The sentence names the problems too, so it is cut with their list.
+    let total = documents.problems.len();
+    if input["full_report"] != true {
+        documents.problems.truncate(crate::brief::LISTED);
+    }
+    let mut reply = serde_json::json!({
         "done": documents.summary(),
         "parts": documents.parts,
         "occurrences": documents.occurrences,
         "problems": documents.problems,
         "assembly": opened["assembly"],
-    }))
+    });
+    if documents.problems.len() < total {
+        reply["problems_total"] = total.into();
+    }
+    Ok(reply)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -409,7 +419,7 @@ pub(crate) fn frame(ctx: &egui::Context, state: &mut AppState) {
     let next = building.import.next_part().unwrap_or_default().to_owned();
     let mut open = true;
     let mut cancel = false;
-    egui::Window::new("Opening STEP").collapsible(false).open(&mut open).show(ctx, |ui| {
+    egui::Window::new("Opening STEP").collapsible(false).in_middle(ctx).open(&mut open).show(ctx, |ui| {
         ui.label(&building.name);
         ui.label(progress(done, total, &next));
         let button = ui.button("Cancel");

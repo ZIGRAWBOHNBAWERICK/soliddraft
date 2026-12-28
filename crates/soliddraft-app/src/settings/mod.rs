@@ -285,7 +285,10 @@ pub struct ReferenceDisplay {
     pub show_grid: bool,
     /// The floor under the part: the shadow the part casts on the ground.
     pub show_floor: bool,
+    /// The origin planes, while the part has no body yet or the user keeps them.
     pub show_origin_planes: bool,
+    /// Keeps the origin planes on once the part has a body.
+    pub keep_origin_planes: bool,
     /// Keeps the origin axes on with nothing selected. A selected reference shows them
     /// either way.
     pub always_show_origin_axes: bool,
@@ -293,7 +296,13 @@ pub struct ReferenceDisplay {
 
 impl Default for ReferenceDisplay {
     fn default() -> Self {
-        Self { show_grid: true, show_floor: true, show_origin_planes: true, always_show_origin_axes: true }
+        Self {
+            show_grid: true,
+            show_floor: true,
+            show_origin_planes: true,
+            keep_origin_planes: false,
+            always_show_origin_axes: true,
+        }
     }
 }
 
@@ -361,6 +370,7 @@ fn view_from(all: &Value) -> ViewSettings {
             show_grid: flag("show_grid", shown.show_grid),
             show_floor: flag("show_floor", shown.show_floor),
             show_origin_planes: flag("show_origin_planes", shown.show_origin_planes),
+            keep_origin_planes: flag("keep_origin_planes", shown.keep_origin_planes),
             always_show_origin_axes: flag("always_show_origin_axes", shown.always_show_origin_axes),
         },
         grid: GridStyle::from_json(&view["grid"]),

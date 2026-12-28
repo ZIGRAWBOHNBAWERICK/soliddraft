@@ -321,7 +321,7 @@ pub(crate) fn size_dimensions(drawing: &Drawing, part: &Part, index: &PartIndex,
             state: AnnotationState::Ok,
             source: None,
         };
-        crate::update::re_resolve(&mut annotation, &index, ctx, symbols, part);
+        crate::update::re_resolve(&mut annotation, &index, ctx, symbols, part, None);
         if matches!(annotation.state, AnnotationState::Dangling { .. }) {
             continue;
         }

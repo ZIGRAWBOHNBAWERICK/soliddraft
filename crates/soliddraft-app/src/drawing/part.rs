@@ -78,7 +78,9 @@ impl<'a> PartContext<'a> {
             || match &entity.model {
                 Some(ModelEntity::Edge(e)) => Some(u64::from(e.faces[0].feature.0)),
                 Some(ModelEntity::Face(f)) => Some(u64::from(f.feature.0)),
-                None => soliddraft_model::feature_of_tag(&entity.feature).map(|f| u64::from(f.0)),
+                Some(ModelEntity::MadeEdge(_) | ModelEntity::MadeFace(_)) | None => {
+                    soliddraft_model::feature_of_tag(&entity.feature).map(|f| u64::from(f.0))
+                }
             },
         )?;
         match self.doc.feature(id) {
@@ -156,6 +158,7 @@ impl Namer for PartContext<'_> {
         let found = match r.model.as_ref()? {
             ModelEntity::Edge(e) => self.doc.model().resolve_edge(e, self.body).map(Entity::Edge),
             ModelEntity::Face(f) => self.doc.model().resolve_face(f, self.body).map(Entity::Face),
+            ModelEntity::MadeEdge(_) | ModelEntity::MadeFace(_) => return None,
         };
         Some(match found {
             Ok(e) => Resolution::Found(e),
@@ -444,10 +447,22 @@ pub fn digest(doc: &Document) -> ContentHash {
 }
 
 /// The dimensions the part's features define, for Model items: each extrusion's depth
-/// along its sketch normal, and the diameter of every circle its extrusions and cuts
-/// were sketched with.
+/// along its sketch normal, the distances every feature's sketch is dimensioned by, the
+/// diameter of every circle an extrusion or cut was sketched with, and of the circles the
+/// other features' sketches are dimensioned by.
 pub fn feature_dimensions(doc: &Document) -> Vec<ModelDimension> {
     let mut out = Vec::new();
+    let mut sketches = Vec::new();
+    for f in doc.features.iter().filter(|f| !f.suppressed) {
+        // A sketch two features share is dimensioned once. The 3D view reads the same ones.
+        if let Some(used) = f.kind.sketch().filter(|used| !sketches.contains(used)) {
+            sketches.push(used);
+            out.extend(sketch_distances(doc, used));
+            if !matches!(f.kind, FeatureKind::Extrude(_) | FeatureKind::Cut(_) | FeatureKind::Hole(_)) {
+                out.extend(sketch_diameters(doc, used));
+            }
+        }
+    }
     for f in doc.features.iter().filter(|f| !f.suppressed) {
         let (plane, circles) = match &f.kind {
             FeatureKind::Extrude(p) => {
@@ -491,6 +506,68 @@ pub fn feature_dimensions(doc: &Document) -> Vec<ModelDimension> {
         }
     }
     out
+}
+
+/// The driving distances of a sketch feature, between their two points on the model: between
+/// two points, or from a point square onto a line.
+fn sketch_distances(doc: &Document, sketch: u64) -> Vec<ModelDimension> {
+    use crate::sketch::{ConstraintKind, DistanceKind, PointRef};
+    let Some(f) = doc.feature(sketch) else { return Vec::new() };
+    let (Some(plane), Some(s)) = (f.plane, f.sketch()) else { return Vec::new() };
+    let world = |p: crate::sketch::P2| plane.to_world(Point2::new(p.u, p.v));
+    s.sketch
+        .constraints
+        .iter()
+        .filter_map(|c| {
+            let (from, to, axis) = match c.kind {
+                ConstraintKind::Distance { a, b, kind, .. } => {
+                    let (from, to) = (world(s.sketch.point(a)?), world(s.sketch.point(b)?));
+                    let axis = match kind {
+                        DistanceKind::Horizontal => plane.x_dir,
+                        DistanceKind::Vertical => plane.y_dir(),
+                        DistanceKind::Aligned => (to - from).normalized()?,
+                    };
+                    (from, to, axis)
+                }
+                ConstraintKind::PointLineDistance { point, line, .. } => {
+                    let end = |index| Some(world(s.sketch.point(PointRef::new(line, index))?));
+                    let (start, to) = (end(0)?, world(s.sketch.point(point)?));
+                    let along = (end(1)? - start).normalized()?;
+                    let from = start + along * (to - start).dot(along);
+                    (from, to, (to - from).normalized()?)
+                }
+                _ => return None,
+            };
+            Some(ModelDimension {
+                feature: f.name.clone(),
+                name: c.name().to_lowercase(),
+                measure: ModelMeasure::Distance { axis, from, to, sketch_normal: Some(plane.normal) },
+                count: 1,
+            })
+        })
+        .collect()
+}
+
+/// The circles of a sketch feature that carry a driving radius or diameter.
+fn sketch_diameters(doc: &Document, sketch: u64) -> Vec<ModelDimension> {
+    use crate::sketch::{ConstraintKind, EntityKind};
+    let Some(f) = doc.feature(sketch) else { return Vec::new() };
+    let (Some(plane), Some(s)) = (f.plane, f.sketch()) else { return Vec::new() };
+    s.sketch
+        .constraints
+        .iter()
+        .filter_map(|c| {
+            let ConstraintKind::Radius { entity, .. } = c.kind else { return None };
+            let EntityKind::Circle { center, radius } = s.sketch.entity(entity)?.kind else { return None };
+            let center = plane.to_world(Point2::new(center.u, center.v));
+            Some(ModelDimension {
+                feature: f.name.clone(),
+                name: "diameter".into(),
+                measure: ModelMeasure::Diameter { center, normal: plane.normal, radius },
+                count: 1,
+            })
+        })
+        .collect()
 }
 
 /// The circles of a sketch feature, as model centre and radius.
@@ -574,5 +651,90 @@ mod hole_callout_tests {
         };
         let tap_text = format_hole_callout(&tapped, "2× ", symbols);
         assert_eq!(tap_text, "2× 1/4-20 UNC-2B THRU");
+    }
+}
+
+#[cfg(test)]
+mod model_item_tests {
+    use super::*;
+
+    #[test]
+    fn model_items_have_the_sketchs_own_sizes() {
+        use crate::app_tools::AppTools;
+        use soliddraft_assistant::Caller;
+        use soliddraft_assistant::tools::call_checked;
+
+        let mut state = crate::state::AppState::new(crate::startup::new_document());
+        let square = serde_json::json!({ "shape": "rectangle", "center": [0, 0, 0], "width": 100, "height": 60 });
+        for (name, input) in [
+            ("sketch", serde_json::json!({ "plane": "top", "shapes": [square] })),
+            ("extrude", serde_json::json!({ "sketch": "Sketch1", "depth": 20, "flip": false })),
+        ] {
+            let caller = Caller::Mcp { client: "test".into() };
+            let out = call_checked(&mut AppTools { state: &mut state }, name, input, &caller);
+            assert!(!out.is_error, "{name}: {}", out.content);
+        }
+        let mut lengths: Vec<f64> = feature_dimensions(&state.doc)
+            .into_iter()
+            .filter_map(|d| match d.measure {
+                ModelMeasure::Distance { axis, from, to, .. } => Some((to - from).dot(axis).abs()),
+                ModelMeasure::Diameter { .. } => None,
+            })
+            .collect();
+        lengths.sort_by(f64::total_cmp);
+        assert_eq!(lengths, [20.0, 60.0, 100.0]);
+    }
+
+    fn distances(doc: &Document) -> Vec<f64> {
+        let mut lengths: Vec<f64> = feature_dimensions(doc)
+            .into_iter()
+            .filter_map(|d| match d.measure {
+                ModelMeasure::Distance { axis, from, to, .. } => {
+                    Some(((to - from).dot(axis).abs() * 1e6).round() / 1e6)
+                }
+                ModelMeasure::Diameter { .. } => None,
+            })
+            .collect();
+        lengths.sort_by(f64::total_cmp);
+        lengths
+    }
+
+    #[test]
+    fn model_items_take_distances_to_a_line_and_the_sketches_of_every_feature() {
+        use crate::app_tools::AppTools;
+        use crate::document::Command;
+        use crate::sketch::{ConstraintKind, EntityKind, P2, PointRef, Sketch};
+        use soliddraft_assistant::Caller;
+        use soliddraft_assistant::tools::call_checked;
+
+        let mut state = crate::state::AppState::new(crate::startup::new_document());
+        let tool = |state: &mut crate::state::AppState, name: &str, input: serde_json::Value| {
+            let caller = Caller::Mcp { client: "test".into() };
+            let out = call_checked(&mut AppTools { state }, name, input, &caller);
+            assert!(!out.is_error, "{name}: {}", out.content);
+        };
+        // A turned ring: its sketch is read though no extrusion uses it.
+        let meridian = serde_json::json!({ "shape": "rectangle", "center": [20, 0, 0], "width": 10, "height": 30 });
+        tool(&mut state, "sketch", serde_json::json!({ "plane": "front", "shapes": [meridian] }));
+        let turn = serde_json::json!({
+            "sketch": "Sketch1", "axis_origin": [0, 0, 0], "axis_direction": [0, 0, 1], "angle_deg": 360
+        });
+        tool(&mut state, "revolve", turn);
+        assert_eq!(distances(&state.doc), [10.0, 30.0]);
+
+        // A leg's thickness, as Smart Dimension sets it from a point to a line.
+        let mut sketch = Sketch::new();
+        let base = sketch.add(EntityKind::Line { a: P2::new(0.0, 0.0), b: P2::new(40.0, 0.0) }, false);
+        let end = sketch.add(EntityKind::Line { a: P2::new(40.0, 7.0), b: P2::new(0.0, 7.0) }, false);
+        let (point, label) = (PointRef::new(end, 0), P2::new(45.0, 4.0));
+        sketch.constrain(ConstraintKind::PointLineDistance { point, line: base, value: 7.0, label });
+        let plane = crate::document::SketchPlane::Reference { plane: crate::document::PlaneKind::Top, offset: 0.0 };
+        state.doc.apply(Command::AddSketch { plane }).unwrap();
+        let id = state.doc.features.last().unwrap().id;
+        state.doc.apply(Command::EditSketch { id, sketch }).unwrap();
+        let drawn = sketch_distances(&state.doc, id);
+        assert_eq!(drawn.len(), 1, "{drawn:?}");
+        let ModelMeasure::Distance { axis, from, to, .. } = &drawn[0].measure else { panic!("{drawn:?}") };
+        assert!(((*to - *from).dot(*axis).abs() - 7.0).abs() < 1e-6, "{drawn:?}");
     }
 }

@@ -83,7 +83,8 @@ then raises the repair prompt for the bore's missing plane. Split and merge chec
 inspect the actual origin sets, not just feature statuses.
 
 `refusal.json` sets the deterministic per-call work allowance to zero. The
-extrusion refuses with `numbers.operation-budget`, leaves the part unchanged,
+extrusion is refused in words, leaves the part unchanged, records
+`numbers.operation-budget` in its kernel calls,
 and exports its actual Catallax recipe and allowance. The runner calls
 `catallax-verify replay` and requires the same refusal code and a complete
 response. A crash, timeout, invalid input or missing response fails the scenario.
@@ -210,7 +211,8 @@ Each check has exactly one of `equals`, `approx`, `minimum`, `tally`, `covers` o
 accepts an absolute `tolerance`, default 0.001. `tally` maps a field to the counts its values must
 have across a list, so a check does not depend on the list's order. Missing values fail. A step can request `drawing: true`
 for drawing output, `export` with a list of extensions (`step`, `stl`, `3mf`) for
-`soliddraft export` after the click is timed, or `refusal` with an expected stable kernel code.
+`soliddraft export` after the click is timed, or `refusal` with an expected stable kernel code,
+which the recorded kernel calls must carry and the tool's answer must not show.
 `refused` expects an application refusal instead: the tool must fail with that text, and no
 kernel replay applies. `files` lists the files the step must have written, each present and
 not empty, and `absent` the files a refused output must not have left behind. The tool's

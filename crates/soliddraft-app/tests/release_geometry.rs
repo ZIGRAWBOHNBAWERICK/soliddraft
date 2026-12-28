@@ -121,7 +121,7 @@ impl Fingerprint {
             })
             .collect();
         Fingerprint {
-            volume: doc.kernel().mass_properties(body).unwrap().volume,
+            volume: doc.kernel().mass_properties(body).unwrap().volume.without_mark(),
             faces: topology.faces.len(),
             edges: topology.edges.len(),
             names,
@@ -289,7 +289,8 @@ fn bore_mouth_and_blind_floor_round_on_the_material_side() {
         let pi = std::f64::consts::PI;
         let expected =
             if blind { 14400.0 - 203.0 * pi / 3.0 - pi * pi } else { 14400.0 - 347.0 * pi / 3.0 + 2.0 * pi * pi };
-        let volume = state.doc.kernel().mass_properties(state.doc.display_body().unwrap()).unwrap().volume;
+        let volume =
+            state.doc.kernel().mass_properties(state.doc.display_body().unwrap()).unwrap().volume.without_mark();
         assert!((volume - expected).abs() < 1e-6, "{volume} != {expected}");
         exercise(
             state,
@@ -330,7 +331,8 @@ fn nonconvex_shell_builds_displays_edits_and_exports() {
 
 #[test]
 fn tangent_shadow_and_ambiguous_equal_crossing_preserve_the_part() {
-    for (equal, expected) in [(false, "fillet.radius-too-large"), (true, "recipe.ambiguous-reference")] {
+    // What the tool answers: the plain words, never the kernel's code.
+    for (equal, expected) in [(false, "does not fit between"), (true, "matches more than one edge or face")] {
         let mut state = fresh();
         accepted(
             &mut state,
@@ -360,8 +362,9 @@ fn narrower_uprights_roll_over_an_equal_round_top_mitre() {
     let mut state = block();
     let top = edges(&state, |e| (e.midpoint.z - 12.0).abs() < 1e-6);
     round(&mut state, top, 2.0);
-    let volume =
-        |state: &AppState| state.doc.kernel().mass_properties(state.doc.display_body().unwrap()).unwrap().volume;
+    let volume = |state: &AppState| {
+        state.doc.kernel().mass_properties(state.doc.display_body().unwrap()).unwrap().volume.without_mark()
+    };
     let before = volume(&state);
     let uprights = edges(&state, |e| e.curve == CurveKind::Line && e.bbox.max.z - e.bbox.min.z > 5.0);
     assert_eq!(uprights.len(), 4);
@@ -501,8 +504,15 @@ fn rendered_real_use_rounds_an_earlier_round_then_shells_an_l_tray() {
     app.run_steps(30);
     assert!(app.state().state.editor.is_none());
     displayed(&app.state().state);
-    let volume =
-        app.state().state.doc.kernel().mass_properties(app.state().state.doc.display_body().unwrap()).unwrap().volume;
+    let volume = app
+        .state()
+        .state
+        .doc
+        .kernel()
+        .mass_properties(app.state().state.doc.display_body().unwrap())
+        .unwrap()
+        .volume
+        .without_mark();
     assert!((volume - (120.0 + 0.75 * std::f64::consts::PI)).abs() < 1e-6);
     app.render().unwrap().save(dir.join("l-shell-committed.png")).unwrap();
     assert!(app.get_all_by_label("Shell1").next().is_some());
@@ -514,8 +524,9 @@ fn ridealong_chamfer_distances_edit_undo_and_reopen() {
     let selected = edges(&state, |e| (e.midpoint.z - 12.0).abs() < 1e-8 && (e.length - 40.0).abs() < 1e-8);
     let edge = selected[0].clone();
     accepted(&mut state, "chamfer", json!({"edges":[edge], "distance":1.0, "other_distance":3.0}));
-    let volume =
-        |state: &AppState| state.doc.kernel().mass_properties(state.doc.display_body().unwrap()).unwrap().volume;
+    let volume = |state: &AppState| {
+        state.doc.kernel().mass_properties(state.doc.display_body().unwrap()).unwrap().volume.without_mark()
+    };
     assert!((volume(&state) - (14400.0 - 60.0)).abs() < 1e-6);
     accepted(&mut state, "edit_chamfer", json!({"feature":"Chamfer1", "distance":2.0, "other_distance":3.0}));
     assert!((volume(&state) - (14400.0 - 120.0)).abs() < 1e-6);
@@ -529,7 +540,10 @@ fn ridealong_chamfer_distances_edit_undo_and_reopen() {
     };
     assert_eq!(chamfer.other_distance, Some(3.0));
     assert!(
-        (reopened.kernel().mass_properties(reopened.body().unwrap()).unwrap().volume - (14400.0 - 120.0)).abs() < 1e-6
+        (reopened.kernel().mass_properties(reopened.body().unwrap()).unwrap().volume.without_mark()
+            - (14400.0 - 120.0))
+            .abs()
+            < 1e-6
     );
     let before = state.doc.model().part_json();
     let out = call_checked(
@@ -589,14 +603,14 @@ fn ridealong_material_mass_and_face_accuracy_survive_reopen() {
     let (_, steel) = catalog.material(&soliddraft_materials::MaterialId("steel-generic".into())).unwrap();
     state.doc.set_material(Some(steel.clone()), catalog.default_appearance_of(steel).cloned()).unwrap();
     let mass = state.doc.model().mass(None).unwrap();
-    assert!((mass.mass_kg - 14400.0 * 7900e-9).abs() < 1e-10);
+    assert!((mass.kg - 14400.0 * 7900e-9).abs() < 1e-10);
     let reopened = soliddraft_model::Document::from_bytes(
         &state.doc.model().to_bytes().unwrap(),
         soliddraft_app::startup::kernel(),
     )
     .unwrap();
     assert_eq!(reopened.material(None).unwrap().id, steel.id);
-    assert!((reopened.mass(None).unwrap().mass_kg - mass.mass_kg).abs() < 1e-10);
+    assert!((reopened.mass(None).unwrap().kg - mass.kg).abs() < 1e-10);
     state.doc.undo().unwrap();
     assert!(state.doc.model().mass(None).is_err());
     state.doc.redo().unwrap();

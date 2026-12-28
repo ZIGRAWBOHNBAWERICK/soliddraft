@@ -5,7 +5,7 @@
 //! measurements and mass properties use unproved samples and remain estimates.
 //! Every one of them is drawn from its own charts.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock};
 
 use catallax_app::{NumericalApplicationBody, NumericalBody};
@@ -28,6 +28,7 @@ mod written;
 pub(crate) use cover::{WALK_WORK, measure as measure_on_faces};
 pub(crate) use imported::{earlier_faces, faces_from_checkpoint, imported_tolerance, listed_faces, model_surfaces};
 pub(crate) use reading::recognise_import;
+pub(crate) use shapes::drawn_support;
 
 enum Geometry {
     Sheet(Box<SplineSurfaceBody>),
@@ -56,7 +57,7 @@ pub(crate) struct Approximate {
     samples: crate::MeshCache<Sample>,
     // Only answers are kept. A refusal may be the caller's allowance running out, and the
     // next caller, with a fresh one, must get the answer and not that refusal again.
-    topology: OnceLock<Topology>,
+    topology: OnceLock<Arc<Topology>>,
     reading: OnceLock<Arc<reading::Reading>>,
     // A measurement's refusal is kept too, when the caller had the whole allowance: the
     // next would be refused the same, after the same work.
@@ -602,11 +603,11 @@ impl Approximate {
     }
 
     /// Faces, edges and vertices, measured on the default display sample.
-    pub(crate) fn topology(&self) -> KernelResult<Topology> {
+    pub(crate) fn topology(&self) -> KernelResult<Arc<Topology>> {
         if let Some(topology) = self.topology.get() {
             return Ok(topology.clone());
         }
-        let topology = self.compute_topology()?;
+        let topology = Arc::new(self.compute_topology()?);
         Ok(self.topology.get_or_init(|| topology).clone())
     }
 
@@ -626,13 +627,14 @@ impl Approximate {
         let point = |i: usize| Vec3::from(sample.positions[i]);
         let mut adjacency: BTreeMap<usize, Vec<FaceId>> = BTreeMap::new();
         let mut faces = Vec::new();
+        let drawn = drawn(&sample);
         for face in &definition.faces {
             let id = self.faces[&face.key];
-            let triangles: Vec<_> = sample
-                .faces
-                .iter()
-                .filter(|f| f.face == face.key)
-                .flat_map(|f| sample.triangles[f.triangles.clone()].iter())
+            let triangles: Vec<_> = drawn
+                .get(face.key.as_str())
+                .into_iter()
+                .flatten()
+                .flat_map(|range| sample.triangles[range.clone()].iter())
                 .map(|t| t.vertices.map(point))
                 .collect();
             let (area, centroid) = area_centroid(&triangles);
@@ -696,16 +698,13 @@ impl Approximate {
                     .collect(),
             });
         }
+        let mut ending = convert::ending_at(&edges);
         let vertices: Vec<_> = definition
             .vertices
             .iter()
             .map(|vertex| {
                 let id = self.vertices[&vertex.key];
-                VertexInfo {
-                    id,
-                    position: position(&vertex.position),
-                    edges: edges.iter().filter(|e| e.vertices.contains(&id)).map(|e| e.id).collect(),
-                }
+                VertexInfo { id, position: position(&vertex.position), edges: ending.remove(&id).unwrap_or_default() }
             })
             .collect();
         Ok(Topology {
@@ -716,6 +715,7 @@ impl Approximate {
             vertices,
             bbox: bounds(sample.positions.iter().copied().map(Vec3::from), chord),
             display_chord_height: Some(chord),
+            index: Default::default(),
         })
     }
 
@@ -824,13 +824,12 @@ impl Approximate {
         let middle = |e: &catallax_measure::Enclosure| (e.lo.to_f64_nearest() + e.hi.to_f64_nearest()) / 2.0;
         let [x, y, z] = measured.centroid.as_ref()?.each_ref().map(middle);
         Some(MassProperties {
-            volume: middle(&measured.volume),
+            // The enclosures bound the fit, not how far the fit is from the shape asked for.
+            volume: Amount::new(middle(&measured.volume), Some(MassEstimate::default())),
             area: middle(&measured.area),
             centroid: Vec3::new(x, y, z),
             inertia: self.display_mass().ok().and_then(|sampled| sampled.inertia),
             inertia_enclosure: None,
-            // The enclosures bound the fit, not how far the fit is from the shape asked for.
-            estimate: Some(MassEstimate::default()),
         })
     }
 
@@ -1152,6 +1151,15 @@ fn bounds(points: impl Iterator<Item = Vec3>, padding: f64) -> Aabb {
     if any { Aabb { min: min - pad, max: max + pad } } else { Aabb { min: Vec3::ZERO, max: Vec3::ZERO } }
 }
 
+/// The triangles of each face a display drew, by the face's key.
+fn drawn(sample: &Sample) -> HashMap<&str, Vec<std::ops::Range<usize>>> {
+    let mut drawn: HashMap<&str, Vec<_>> = HashMap::new();
+    for face in &sample.faces {
+        drawn.entry(face.face.as_str()).or_default().push(face.triangles.clone());
+    }
+    drawn
+}
+
 /// Area and area centroid of triangles.
 fn area_centroid(triangles: &[[Vec3; 3]]) -> (f64, Vec3) {
     let mut area = 0.0;
@@ -1283,12 +1291,11 @@ impl Moments {
             return Err("The mass of this approximate body could not be estimated in floating point.");
         }
         Ok(MassProperties {
-            volume,
+            volume: Amount::new(volume, Some(MassEstimate::default())),
             area,
             centroid,
             inertia: Some(inertia),
             inertia_enclosure: None,
-            estimate: Some(MassEstimate::default()),
         })
     }
 }

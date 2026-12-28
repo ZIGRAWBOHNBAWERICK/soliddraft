@@ -290,8 +290,10 @@ fn begin(state: &mut AppState, task: Task, whose: Whose, copy: Document) -> Resu
 fn heard(answer: Result<Value, String>) -> Result<Ran, Failure> {
     // A worker that stops at a script ran out of memory or stack on it.
     let own = |error: &String| error != crate::kernel_worker::STOPPED;
-    let answer = answer
-        .map_err(|error| Failure { message: Some(error).filter(own).unwrap_or_else(|| LOST.into()), line: None })?;
+    let answer = answer.map_err(|error| match Some(error).filter(own) {
+        Some(message) => Failure { message, line: None },
+        None => Failure { message: LOST.into(), line: crate::kernel_worker::script_line() },
+    })?;
     if let Some(message) = answer["failed"].as_str() {
         return Err(Failure { message: message.into(), line: answer["line"].as_u64().map(|line| line as u32) });
     }
@@ -460,9 +462,9 @@ pub(crate) fn in_worker(part: &soliddraft_model::Document, task: &Task, assistan
 }
 
 /// Tells the page when the program itself runs and when a command does, so the page can
-/// time the program.
+/// time the program, and which line it is on, so the page can name it when it stops it.
 #[cfg(target_arch = "wasm32")]
-pub(super) struct Told<H>(pub H);
+pub(super) struct Told<H>(pub H, pub soliddraft_script::Reports);
 
 #[cfg(target_arch = "wasm32")]
 impl<H: soliddraft_script::Host> soliddraft_script::Host for Told<H> {
@@ -471,6 +473,12 @@ impl<H: soliddraft_script::Host> soliddraft_script::Host for Told<H> {
         let answer = self.0.call(name, input, place);
         crate::kernel_worker::tell_script_clock(true);
         answer
+    }
+
+    fn moved(&mut self, line: u32, top: u32) {
+        if let Some(line) = self.1.line(line, top) {
+            crate::kernel_worker::tell_script_line(line);
+        }
     }
 }
 

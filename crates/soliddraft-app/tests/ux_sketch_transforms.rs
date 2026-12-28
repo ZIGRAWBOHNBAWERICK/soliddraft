@@ -68,7 +68,8 @@ fn number(app: &mut App, index: usize, text: &str) {
     assert!(app.ctx.egui_wants_keyboard_input(), "double click must focus the numeric editor");
     app.key_press_modifiers(Modifiers::COMMAND, Key::A);
     app.event(egui::Event::Text(text.into()));
-    app.key_press(Key::Enter);
+    app.run_steps(2);
+    ribbon::leave_field(app);
     settle(app);
     ribbon::close_options(app);
 }

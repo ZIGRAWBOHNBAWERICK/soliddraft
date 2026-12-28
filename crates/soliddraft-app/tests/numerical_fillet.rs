@@ -58,7 +58,7 @@ fn row<'a>(rows: &'a [(String, String)], name: &str) -> Option<&'a str> {
 }
 
 fn volume(doc: &Document, feature: FeatureId) -> f64 {
-    doc.mass_properties(feature).unwrap().volume
+    doc.mass_properties(feature).unwrap().volume.without_mark()
 }
 
 /// The display sample is faceted, so its volume is an estimate; it stays within 1%.

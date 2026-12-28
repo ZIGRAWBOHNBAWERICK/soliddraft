@@ -85,8 +85,10 @@ An extrusion or cut has these choices besides its end and depth:
   to face and Direction 2 work from it. A curved face starts each line of the profile
   where it first crosses the face along the first direction, and the end is the face
   moved the depth along that direction. This works on the round face of a rod made from
-  one circle, on a revolved dome or cone, and on spline faces with Merge result off:
-  joining the new solid along the spline face is refused with the reason. Flip turns
+  one circle, on a revolved dome or cone, and on spline faces. On the wall of a spline
+  extrusion a profile of straight lines can also join the part or cut it along that
+  face; on other spline faces use Merge result off. A profile with a circle or an arc cannot
+  start on a spline face and is refused with the reason. Flip turns
   the direction, so the crossing may change. Blind, Through all and Direction 2 work from
   a curved face. A face or vertex of another body works as a start when Merge result is
   off.
@@ -99,8 +101,10 @@ An extrusion or cut has these choices besides its end and depth:
   as the wall of a spline extrusion or the side of a loft. The face may lie on another
   body, so a new body with Merge result off can grow up to a face of the part. A profile
   that reaches past the face is refused with the reason, as are a ring (torus) face and the
-  tip of a cone. Joining the new solid to the part along a spline face, or cutting along
-  one, is refused with the reason; with Merge result off the new solid is a body of its own.
+  tip of a cone. With a profile of straight lines the new solid can join the part, or cut
+  it, along the wall of a spline extrusion. With a round profile, or along another spline
+  face, joining and cutting are refused with the reason; with Merge result off the new
+  solid is a body of its own.
 - Flip direction turns the first direction round. An offset start turns with it.
 - Merge result joins an extrusion or revolve to the body it grows from. Off makes it the
   first feature of a new body. Turning it on again moves it back into the body of the
@@ -241,9 +245,41 @@ neighbours. Entity 0 is the origin, a fixed point. Ids are never reused.
 leaves a `SolveStatus` on the sketch: empty, under defined (with the entities that can
 still move), fully defined, over defined (with the relations that could not hold), or
 failed. It never fails on an inconsistent sketch: it keeps the solver's best compromise
-and names the conflicting relations. A dragged point is a low-priority wish, so real
-relations win. Shape builders (`rectangle`, `rounded_rectangle`, `circle_at`, `slot`,
-`polyline_loop`) add fully defined geometry and return the dimensions a user edits.
+and names the relations that do not hold. A dragged point is a low-priority wish, so real
+relations win.
+
+The status is measured, in one place: `Sketch::broken_relations` (`holds.rs`) takes each
+relation's error from the solved geometry and lists those out by more than 1e-6 mm, the
+distance within which the ends of a profile join. Far from the origin it allows for the
+rounding of the coordinates themselves, up to 1e-4 mm. A relation on something that came to
+nothing, a line of no length or a circle of no radius, does not hold either. What the solver
+says of its own equations is not asked.
+
+Shape builders (`rectangle`, `rounded_rectangle`, `circle_at`, `slot`, `polyline_loop`) add
+fully defined geometry and return the dimensions a user edits.
+
+A line given only by its two ends loses its direction when they meet, and every equation on
+that direction is then met by a line of no length. So directions are dealt with before
+positions (`solve/direction.rs`):
+
+- Lines, radii and axes with known angles between them turn as one, as in Bouma and others,
+  "Geometric constraint solver", Computer-Aided Design 27(6), 1995. A set with something
+  level, upright or held in it has no turn left. A relation that contradicts those before it
+  is left out of the solve and named.
+- What does not lie the way it is asked to is turned there at its own length, then the joints
+  are closed with as little change of lengths and slopes as possible, as in Sorkine and Alexa,
+  "As-rigid-as-possible surface modeling", Symposium on Geometry Processing, 2007. Of lines
+  that turn as one the longest stays.
+- The solver starts from there. It finds one direction for each set that can still turn, held
+  by a point at a fixed distance, so nothing can shrink out of its relations.
+
+Points joined by coincident relations are one point to the solver. What is held, the origin
+and curves projected from the part, is never moved, and what is joined to it is exactly there.
+A drag is undone when it leaves a relation further out than it would be without it.
+
+The solver keeps each point on the side of a line where it was drawn, or where turning the
+line leaves it, so a sketch whose every solution has it on the other side reports the relation
+as not holding.
 
 The solver is [ezpz](https://github.com/KittyCAD/ezpz) (MIT), pinned to commit
 `915882cc731da31042ce494c89b10334ee57837a` (release 0.2.29) since it has no tagged
@@ -375,7 +411,9 @@ A sheet metal part starts with one base flange, which holds the sheet settings f
 whole part: the thickness, the inside radius, and a K factor or a bend table. Edge flanges
 fold from its edges.
 
-The Sheet metal group on the Solid tab has Base flange, Edge flange and Flat DXF. Base
+The Sheet metal group on the Solid tab has Base flange, Edge flange, Flatten and Flat DXF.
+Flatten shows the flat pattern on screen, with its size and every bend line, and exports it
+from there. Base
 flange starts from a sketch, and its form holds the sheet settings and the bend table. Edge
 flange folds from the edge you click, also offered in that edge's right-click menu. Edit
 feature opens either form again. A setting the flange works out for itself, such as its
@@ -836,6 +874,7 @@ sizes:
 | Part | Standard | Sizes |
 | --- | --- | --- |
 | Hexagon head screw | ISO 4017 | M3 to M24, any length from 4 to 200 |
+| Socket head screw | ISO 4762 | M3 to M24, any length from 4 to 200 |
 | Hexagon nut | ISO 4032 | M3 to M24 |
 | Plain washer | ISO 7089 | M3 to M24 |
 | Ball bearing | ISO 15, 62 series | bore 10 to 50 |
@@ -846,7 +885,8 @@ sizes:
 
 A size that its standard lists is a list, any other is a number. In a part the new part opens
 in a tab. In an assembly it is saved beside the assembly and placed in it; the browser
-downloads it.
+downloads it. **Screws** puts screws, washers and nuts where they go, in picked holes:
+[Screws in holes](assemblies.md#screws-in-holes).
 
 A screw's thread and a nut's are marks, as a tapped hole has: the shank and the hole stay
 plain. A bearing's inside is the generator's own, since ISO 15 sets only the outer sizes:

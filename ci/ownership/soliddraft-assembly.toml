@@ -10,6 +10,7 @@ paths = [
   "crates/soliddraft-assembly/src/load.rs",
   "crates/soliddraft-assembly/src/load/",
   "crates/soliddraft-assembly/src/store.rs",
+  "crates/soliddraft-assembly/src/worked_out.rs",
   "crates/soliddraft-assembly/src/occurrence.rs",
   "crates/soliddraft-assembly/src/placement.rs",
   "crates/soliddraft-assembly/src/reference_mesh.rs",
@@ -58,6 +59,13 @@ owner = "core"
 crate = "soliddraft-assembly"
 paths = ["crates/soliddraft-assembly/src/part_ops/"]
 module = ["part_ops"]
+
+[[areas]]
+name = "assembly.fasteners"
+owner = "core"
+crate = "soliddraft-assembly"
+paths = ["crates/soliddraft-assembly/src/fasteners/"]
+module = ["fasteners"]
 
 [[areas]]
 name = "assembly.cuts"

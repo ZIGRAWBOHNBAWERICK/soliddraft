@@ -996,6 +996,12 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     let cut = s.call("assembly_cut", json!({ "path": upper, "point": [-10, 0, 10], "diameter": 6 }))["cut_id"].clone();
     s.call("assembly_suppress_cut", json!({ "cut_id": cut, "suppressed": true }));
     s.call("assembly_delete_cut", json!({ "cut_id": cut }));
+    // A screw goes through the series' own hole into its thread.
+    let holes = json!([{ "path": upper, "face": "Hole series 1 · Hole 1 wall" }]);
+    let screws = s.call("assembly_screws", json!({ "holes": holes }));
+    assert_eq!(screws["placed"][0]["screw"], "Hexagon head screw M6 x 16", "{screws}");
+    assert_eq!(screws["placed"][0]["held_by"], "thread", "{screws}");
+    s.call("undo", json!({}));
     // The holes go into the part files only with the part closed in its tab.
     s.call("assembly_show_part", json!({}));
     s.call("new_part", json!({}));
@@ -1477,7 +1483,8 @@ fn face_offsets_follow_the_normal_and_upstream_edits() {
         assert_eq!(saved["features"][2]["kind"]["plane"]["on"], "face_offset");
         assert_eq!(saved["features"][2]["kind"]["plane"]["offset"], offset);
         s.call("cut", json!({"sketch":"Sketch2", "depth":depth, "through_all":false, "flip":false}));
-        let volume = || s.state.doc.kernel().mass_properties(s.state.doc.display_body().unwrap()).unwrap().volume;
+        let volume =
+            || s.state.doc.kernel().mass_properties(s.state.doc.display_body().unwrap()).unwrap().volume.without_mark();
         assert!((volume() - (500.0 - removed)).abs() < 0.005);
         s.call("edit_extrude", json!({"feature":"Boss-Extrude1", "depth":7, "flip":false}));
         let sketch = s.state.doc.features.iter().find(|f| f.name == "Sketch2").unwrap();
@@ -1889,7 +1896,7 @@ fn a_plate_with_many_holes_opens_with_its_body() {
     assert_eq!(doc.display_failure(), None);
     assert_eq!(doc.faces.len(), 150);
     assert!(doc.triangle_count() > 0, "nothing is drawn");
-    let volume = doc.kernel().mass_properties(body).unwrap().volume;
+    let volume = doc.kernel().mass_properties(body).unwrap().volume.without_mark();
     let expected = 8.0 * (125.0 * 125.0 - 144.0 * std::f64::consts::PI * 2.5 * 2.5);
     assert!((volume - expected).abs() < 1e-6 * expected, "{volume}");
     std::fs::remove_dir_all(dir).unwrap();

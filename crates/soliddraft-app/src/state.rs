@@ -35,6 +35,9 @@ pub enum AppAction {
     SketchValues(crate::sketch_values::Action),
     Undo,
     Redo,
+    /// Joins the undo steps taken since the stack was this deep into one, as a dimension's
+    /// placing and its first value are.
+    JoinUndo(usize),
     /// Returns a part still building to its last accepted revision.
     CancelBuild,
     /// Starts a sketch on the selected plane or face, or asks for one.
@@ -91,6 +94,10 @@ pub enum AppAction {
     ToggleConstruction,
     /// Deletes the sketch selection, or the selected feature.
     DeleteSelection,
+    /// Selects everything drawn in the open sketch.
+    SketchSelectAll,
+    /// Opens or closes the flat pattern view of the sheet metal part.
+    Flatten,
     RenameSelected,
     Select(Option<Selection>),
     /// Computes mass properties only after the user requests them.
@@ -157,6 +164,8 @@ pub enum AppAction {
     NewDrawing,
     /// `None` asks with a file dialog.
     Open(Option<PathBuf>),
+    /// Opens the part a drawing shows, leaving the drawing in front.
+    LoadModel(PathBuf),
     /// Opens a document file from its bytes, such as one the browser keeps.
     OpenBytes {
         name: String,
@@ -335,6 +344,8 @@ pub struct FeatureEditor {
     pub show_preview: bool,
     /// The extrusion or cut the preview built, kept for OK.
     prepared: Option<PreparedForm>,
+    /// A hole's positions that do not start on its face, by index, as the last preview found.
+    pub off_face: Vec<usize>,
 }
 
 /// An extrusion or cut form's OK as one edit: the command that adds its feature or edits
@@ -468,6 +479,7 @@ impl FeatureEditor {
             merge: true,
             show_preview: true,
             prepared: None,
+            off_face: Vec::new(),
         }
     }
 
@@ -535,6 +547,76 @@ impl FeatureEditor {
         }
     }
 
+    /// Whether the form takes a plane: the origin planes and reference planes it could take
+    /// then show and can be picked, and otherwise none can.
+    pub fn takes_planes(&self) -> bool {
+        use crate::document::{RefKind, StartKind};
+        match &self.params {
+            EditorParams::ReferencePlane(_)
+            | EditorParams::Parting(_)
+            | EditorParams::Mirror(_)
+            | EditorParams::Slot(_)
+            | EditorParams::PickPlane
+            | EditorParams::PickSketch(_) => true,
+            EditorParams::DirectFace(d) => {
+                matches!(d.edit, soliddraft_model::DirectFaceOperation::Replace { .. })
+            }
+            EditorParams::Extrude(p) => matches!(p.choices.from, StartKind::Surface(None)),
+            EditorParams::Cut(p) => matches!(p.choices.from, StartKind::Surface(None)),
+            EditorParams::Repair { items, active, .. } => {
+                items.get(*active).is_some_and(|item| item.kind == RefKind::Plane)
+            }
+            EditorParams::Revolve(_)
+            | EditorParams::Sweep(_)
+            | EditorParams::Loft(_)
+            | EditorParams::Fillet(_)
+            | EditorParams::Chamfer(_)
+            | EditorParams::Hole(_)
+            | EditorParams::Thread(_)
+            | EditorParams::Pattern(_)
+            | EditorParams::Plastic(_)
+            | EditorParams::Draft(_)
+            | EditorParams::Shell(_)
+            | EditorParams::Shape(_)
+            | EditorParams::Offset(_)
+            | EditorParams::Thicken(_)
+            | EditorParams::Wrap(_)
+            | EditorParams::BaseFlange(_)
+            | EditorParams::EdgeFlange(_)
+            | EditorParams::Lattice(_)
+            | EditorParams::Gyroid(_) => false,
+        }
+    }
+
+    /// Whether the form takes one of the origin axes.
+    pub fn takes_axes(&self) -> bool {
+        matches!(self.params, EditorParams::Revolve(_) | EditorParams::Pattern(_) | EditorParams::Draft(_))
+    }
+
+    /// What of the part a click can take while the form is open: only the kind it asks for,
+    /// where it asks for one kind, so a click beside an edge does not take a face instead.
+    pub fn model_picks(&self) -> crate::viewport::PickFilter {
+        use crate::viewport::PickFilter;
+        let faces = PickFilter { faces: true, edges: false, bodies: false };
+        let edges = PickFilter { faces: false, edges: true, bodies: false };
+        match self.params {
+            EditorParams::EdgeFlange(_) | EditorParams::Thread(_) => edges,
+            EditorParams::Shell(_)
+            | EditorParams::Thicken(_)
+            | EditorParams::Wrap(_)
+            | EditorParams::Plastic(_)
+            | EditorParams::DirectFace(_)
+            | EditorParams::Lattice(_)
+            | EditorParams::Gyroid(_)
+            | EditorParams::Mirror(_)
+            | EditorParams::Slot(_)
+            | EditorParams::ReferencePlane(_)
+            | EditorParams::Parting(_)
+            | EditorParams::PickPlane => faces,
+            _ => PickFilter::default(),
+        }
+    }
+
     /// The feature to start once the sketch this picker leads to closes.
     pub fn feature_after_sketch(&self) -> Option<ProfileFeature> {
         match self.params {
@@ -587,6 +669,10 @@ impl FeatureEditor {
             return;
         }
         self.last = Some(self.params.clone());
+        self.off_face = match &self.params {
+            EditorParams::Hole(h) => h.positions_off_face(doc),
+            _ => Vec::new(),
+        };
         // A fillet or chamfer starts with no edges. The form's field asks for them; a
         // red refusal before the first click would blame the user for nothing.
         if self.edges().is_empty() && matches!(self.params, EditorParams::Fillet(_) | EditorParams::Chamfer(_)) {
@@ -1066,13 +1152,16 @@ pub struct DimEdit {
     /// Original display text: unchanged acceptance must not round the target.
     pub opened_with: String,
     pub focus: bool,
+    /// The undo depth before the dimension this opened for was placed, so its first value
+    /// joins that step. `None` for a dimension opened again later.
+    pub placed: Option<usize>,
 }
 
 impl DimEdit {
     /// Open a value using the viewport's compact display text.
     pub fn new(constraint: ConstraintId, value: f64) -> Self {
         let text = crate::sketch::fmt_value(value);
-        Self { constraint, opened_with: text.clone(), text, focus: true }
+        Self { constraint, opened_with: text.clone(), text, focus: true, placed: None }
     }
 }
 
@@ -1384,6 +1473,15 @@ impl SketchSession {
         self.message = Some((text.into(), Instant::now()));
     }
 
+    /// Selects everything drawn in the sketch, with the Select tool: what Delete then takes,
+    /// relations and dimensions with their geometry.
+    pub fn select_all(&mut self) {
+        self.set_tool(Tool::Select);
+        self.pending.clear();
+        self.chain_from = None;
+        self.selection = self.sketch.drawn().map(|e| SketchSel::Entity(e.id)).collect();
+    }
+
     pub fn selected_entities(&self) -> Vec<EntityId> {
         self.selection
             .iter()
@@ -1555,6 +1653,8 @@ pub struct AppState {
     pub feature_panel: crate::feature_panel::State,
     pub options_details: bool,
     pub(crate) material_dialog: Option<crate::material_dialog::Dialog>,
+    /// The flat pattern view Flatten opens.
+    pub flat_view: Option<crate::sheet_metal::view::FlatView>,
     /// The open robot export window.
     pub robot_export: Option<crate::assembly_files::robot::Dialog>,
     /// The running live link, while the user has it on.
@@ -1670,8 +1770,9 @@ pub struct AppState {
     pub start: Option<crate::start_page::StartPage>,
     /// New drawing asked for a part file: once it opens, the drawing setup starts.
     pub drawing_after_open: bool,
-    /// The + button asked for an existing file: a part that opens next takes a new tab
-    /// and leaves the active part open beside it.
+    /// Nothing reads it, since every part that opens keeps what was open. fm/sd-form-editor
+    /// clears it where the user stays in an open form, so it stays until both are merged and
+    /// goes with that line.
     pub open_in_new_tab: bool,
     /// A document tab the user is closing with unsaved changes, while Save, Discard or
     /// Cancel is asked.
@@ -1848,6 +1949,7 @@ impl AppState {
             feature_panel: Default::default(),
             options_details: false,
             material_dialog: None,
+            flat_view: None,
             robot_export: None,
             #[cfg(not(target_arch = "wasm32"))]
             live_link: None,
@@ -1922,11 +2024,10 @@ impl AppState {
     }
 
     pub fn selection_filter(&self) -> crate::viewport::PickFilter {
-        if self.editor.is_none() && self.sketch.is_none() && !self.measure.open {
-            self.pick_filter
-        } else {
-            Default::default()
+        if self.sketch.is_some() || self.measure.open {
+            return Default::default();
         }
+        self.editor.as_ref().map_or(self.pick_filter, FeatureEditor::model_picks)
     }
 
     /// Uses new choices of what the viewport shows of the reference geometry and saves

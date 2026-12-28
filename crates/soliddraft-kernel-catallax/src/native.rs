@@ -25,6 +25,11 @@ pub(super) fn number(value: f64, what: &str) -> KernelResult<Number> {
     Number::parse(&value.to_string()).map_err(|e| KernelError::InvalidInput(format!("{what}: {e}")))
 }
 
+/// An angle in degrees, read as the caller meant it: see [`as_meant`].
+pub(super) fn degrees(value: f64, what: &str) -> KernelResult<Number> {
+    number(as_meant(value), what)
+}
+
 pub(super) fn vector(v: Vec3, what: &str) -> KernelResult<Vector3> {
     Ok(Vector3([number(v.x, what)?, number(v.y, what)?, number(v.z, what)?]))
 }
@@ -89,6 +94,12 @@ impl Solid {
             None
         };
         Ok(FaceRef { face: Some(face_pattern), touching: vec![], near })
+    }
+
+    /// Whether `face` of this body has an origin `pattern` names.
+    pub(super) fn face_has_origin(&self, face: FaceId, body: BodyId, pattern: &OriginPattern) -> bool {
+        self.cat_face(face, body)
+            .is_ok_and(|cat| self.app.names.faces[&cat].iter().any(|origin| pattern.matches(origin)))
     }
 
     /// Names one edge of this body by the origins of the faces it separates, with a
@@ -567,7 +578,7 @@ pub(super) fn hole(
         },
         tip: match params.tip {
             soliddraft_kernel_api::HoleTip::Flat => HoleTip::Flat,
-            soliddraft_kernel_api::HoleTip::Cone { angle_deg } => HoleTip::Cone(number(angle_deg, "tip angle")?),
+            soliddraft_kernel_api::HoleTip::Cone { angle_deg } => HoleTip::Cone(degrees(angle_deg, "tip angle")?),
         },
         head: params
             .head
@@ -580,7 +591,7 @@ pub(super) fn hole(
                 }
                 soliddraft_kernel_api::HoleHead::Countersink { diameter, angle_deg } => Ok(HoleHead::Countersink {
                     diameter: number(diameter, "countersink diameter")?,
-                    angle: number(angle_deg, "countersink angle")?,
+                    angle: degrees(angle_deg, "countersink angle")?,
                 }),
             })
             .transpose()?,
@@ -606,7 +617,7 @@ pub(super) fn pattern_layout(layout: &PatternLayout) -> KernelResult<catallax_re
                     direction: vector(axis_direction, "pattern axis")?,
                 },
                 count,
-                angle: number(angle_deg, "pattern angle")?,
+                angle: degrees(angle_deg, "pattern angle")?,
             }
         }
     })

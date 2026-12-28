@@ -15,6 +15,7 @@ use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -61,8 +62,6 @@ struct Watch {
     /// Since when the program itself runs; none while a command does.
     since: Option<Instant>,
     spent: Duration,
-    /// The line of its last command.
-    line: Option<u32>,
 }
 
 /// Writes one message. The other side reads them by line.
@@ -75,6 +74,8 @@ fn send(to: &mut impl Write, message: &Json) -> std::io::Result<()> {
 struct Asking {
     answers: Receiver<Json>,
     watch: Arc<Mutex<Watch>>,
+    /// The line the program is on, 0 before its first statement.
+    line: Arc<AtomicU32>,
 }
 
 impl Asking {
@@ -85,10 +86,7 @@ impl Asking {
 
 impl Host for Asking {
     fn call(&mut self, name: &str, input: &str, place: Place) -> Result<String, String> {
-        self.watched(|watch| {
-            watch.spent += watch.since.take().map_or(Duration::ZERO, |since| since.elapsed());
-            watch.line = place.line.or(watch.line);
-        });
+        self.watched(|watch| watch.spent += watch.since.take().map_or(Duration::ZERO, |since| since.elapsed()));
         let asked = send(
             &mut std::io::stdout(),
             &json!({ "call": name, "input": input, "line": place.line, "place": place.call }),
@@ -101,6 +99,10 @@ impl Host for Asking {
             (_, Json::String(why)) => Err(why),
             _ => std::process::exit(1),
         }
+    }
+
+    fn moved(&mut self, line: u32, _: u32) {
+        self.line.store(line, Ordering::Relaxed);
     }
 }
 
@@ -134,8 +136,9 @@ fn serve() -> ! {
         stack: number("stack") as usize,
         commands: number("commands") as usize,
     };
-    let watch = Arc::new(Mutex::new(Watch { since: Some(Instant::now()), spent: Duration::ZERO, line: None }));
-    let asking = Asking { answers, watch: watch.clone() };
+    let watch = Arc::new(Mutex::new(Watch { since: Some(Instant::now()), spent: Duration::ZERO }));
+    let line = Arc::new(AtomicU32::new(0));
+    let asking = Asking { answers, watch: watch.clone(), line: line.clone() };
     let running = std::thread::Builder::new().stack_size(STACK).spawn(move || {
         let functions: Vec<&str> = job["functions"].as_array().into_iter().flatten().filter_map(Json::as_str).collect();
         let (result, _) = engine::run(job["source"].as_str().unwrap_or_default(), &functions, asking, limits);
@@ -149,7 +152,8 @@ fn serve() -> ! {
         std::thread::sleep(TICK);
         let watch = watch.lock().unwrap_or_else(PoisonError::into_inner);
         if watch.since.is_some_and(|since| watch.spent + since.elapsed() > engine::backstop(&limits)) {
-            let _ = send(&mut std::io::stdout(), &ending(&Err(Failure::new(overtime(&limits), watch.line))));
+            let line = Some(line.load(Ordering::Relaxed)).filter(|line| *line > 0);
+            let _ = send(&mut std::io::stdout(), &ending(&Err(Failure::new(overtime(&limits), line))));
             // The lock is still held, so the program can't ask for another command.
             std::process::exit(0);
         }

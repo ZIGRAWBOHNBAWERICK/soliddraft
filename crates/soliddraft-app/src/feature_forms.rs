@@ -7,7 +7,7 @@ use crate::icons::Icon;
 use crate::picks_table::Table;
 use crate::properties;
 use crate::state::EditorParams;
-use soliddraft_kernel_api::{FilletStyle, Grade, HoleDepth as DrillDepth, HoleHead, HoleTip, OpKind, ShapeEdit};
+use soliddraft_kernel_api::{FilletStyle, Grade, OpKind, ShapeEdit};
 use soliddraft_model::PatternSpec;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -45,18 +45,6 @@ pub enum Key {
     Distance,
     TwoDistances,
     Distance2,
-    HoleFace,
-    Positions,
-    PositionList,
-    HoleDepth,
-    TipKind,
-    TipAngle,
-    HeadKind,
-    HeadDiameter,
-    HeadDepth,
-    HeadAngle,
-    /// A hole's cosmetic thread: none or an ISO metric one.
-    Thread,
     /// The round edge a shaft's thread starts at.
     ThreadEdge,
     ThreadSize,
@@ -343,47 +331,8 @@ pub fn spec(
             }
             ("chamfer", Icon::Chamfer, fields)
         }
-        EditorParams::Hole(h) => {
-            let mut fields = vec![
-                field(HoleFace, "Face", "Placement", 190.0),
-                field(Positions, "Positions", "Placement", 160.0),
-                field(Thread, "Thread", "Hole", 150.0),
-            ];
-            if h.thread.is_some() {
-                fields.push(field(ThreadSize, "Size", "Hole", 120.0));
-                fields.push(field(ThreadPitch, "Pitch", "Hole", 130.0));
-            }
-            fields.extend([
-                field(Diameter, if h.thread.is_some() { "Drill" } else { "Diameter" }, "Hole", 150.0),
-                field(HoleDepth, "Depth", "Hole", 170.0),
-                field(PositionList, "", "Positions", 280.0).sheet().count(h.points.len()),
-            ]);
-            if h.thread.is_some() {
-                fields.push(field(ThreadClass, "Class", "Thread", 130.0).sheet());
-                fields.push(field(ThreadLength, "Thread depth", "Thread", 200.0).sheet());
-            }
-            if matches!(h.depth, DrillDepth::Blind { .. }) {
-                fields.push(field(Depth, "Depth", "Blind depth", 150.0).sheet());
-                fields.push(field(TipKind, "Tip", "Tip", 150.0).sheet());
-                if matches!(h.tip, HoleTip::Cone { .. }) {
-                    fields.push(field(TipAngle, "Tip angle", "Tip", 150.0).sheet());
-                }
-            }
-            fields.push(field(HeadKind, "Head", "Head", 180.0).sheet());
-            if h.head.is_some() {
-                fields.push(field(HeadDiameter, "Head diameter", "Head", 180.0).sheet());
-            }
-            match h.head {
-                Some(HoleHead::Counterbore { .. }) => {
-                    fields.push(field(HeadDepth, "Head depth", "Head", 170.0).sheet())
-                }
-                Some(HoleHead::Countersink { .. }) => {
-                    fields.push(field(HeadAngle, "Head angle", "Head", 170.0).sheet())
-                }
-                None => {}
-            }
-            ("hole", Icon::Hole, fields)
-        }
+        // A hole's sections are its own (hole_form), under its Type and Positions tabs.
+        EditorParams::Hole(_) => ("hole", Icon::Hole, Vec::new()),
         EditorParams::Pattern(p) => {
             let mut fields = vec![
                 field(PatternSource, "Source", "Seed", 220.0),
@@ -1095,7 +1044,12 @@ pub(crate) fn mm(ui: &mut egui::Ui, label: &str, value: &mut f64) {
 
 /// A choice whose box and open entries a browser check can find: the box is noted as
 /// `label` and each entry of its open list as `label: entry` (see `web::shown_controls`).
-fn noted_choice<T: Clone + PartialEq>(ui: &mut egui::Ui, label: &str, value: &mut T, choices: &[(T, String)]) {
+pub(crate) fn noted_choice<T: Clone + PartialEq>(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut T,
+    choices: &[(T, String)],
+) {
     let text = choices.iter().find(|(v, _)| v == value).map_or_else(|| "Custom".to_owned(), |(_, s)| s.clone());
     let shown = egui::ComboBox::from_id_salt(label).width(ui.available_width().max(40.0)).selected_text(text).show_ui(
         ui,
@@ -1519,7 +1473,7 @@ pub(crate) fn render(
         properties,
         state::AppAction,
     };
-    use soliddraft_kernel_api::{HoleDepth, LatticeCell};
+    use soliddraft_kernel_api::LatticeCell;
     if key == Key::Edges {
         picked_edges(ui, editor);
         return false;
@@ -1896,172 +1850,7 @@ pub(crate) fn render(
                 );
             }
         }
-        (EditorParams::Hole(p), Key::HoleFace) => {
-            readout(ui, p.face.as_ref().map(|f| f.label.as_str()).unwrap_or("Click a planar face"))
-        }
-        (EditorParams::Hole(p), Key::Positions) => {
-            if ui.button(format!("{} position{}", p.points.len(), if p.points.len() == 1 { "" } else { "s" })).clicked()
-            {
-                return true;
-            }
-        }
-        (EditorParams::Hole(p), Key::PositionList) => {
-            let mut remove = None;
-            let mut edits = Vec::new();
-            for (i, point) in p.points.iter().enumerate() {
-                let mut u = point.u;
-                let mut v = point.v;
-                ui.horizontal(|ui| {
-                    ui.label(format!("{}", i + 1));
-                    properties::coord(ui, &format!("hole_u{i}"), "u", &mut u);
-                    properties::coord(ui, &format!("hole_v{i}"), "v", &mut v);
-                    if ui.small_button("Remove").clicked() {
-                        remove = Some(i);
-                    }
-                });
-                if u != point.u || v != point.v {
-                    edits.push((i, crate::sketch::P2::new(u, v)));
-                }
-            }
-            for (i, pt) in edits {
-                p.set_position_point(i, pt);
-            }
-            if let Some(i) = remove.filter(|_| p.points.len() > 1) {
-                p.remove_position_point(i);
-            }
-            if ui.button("Add point").clicked() {
-                let next = p.points.last().copied().unwrap_or_default();
-                p.add_position_point(crate::sketch::P2::new(next.u + 10.0, next.v));
-            }
-        }
-        (EditorParams::Hole(p), Key::Diameter) => {
-            mm(ui, if p.thread.is_some() { "Drill" } else { "Diameter" }, &mut p.diameter)
-        }
-        (EditorParams::Hole(p), Key::Thread) => {
-            let mut tapped = p.thread.is_some();
-            let was = tapped;
-            noted_choice(ui, "Hole thread", &mut tapped, &[(false, "Plain".into()), (true, "Tapped".into())]);
-            if tapped != was {
-                // The coarse thread whose tap drill is nearest the hole as drawn; the
-                // drill then becomes that tap drill.
-                let size = soliddraft_model::thread::METRIC
-                    .iter()
-                    .min_by(|a, b| (a.coarse_drill - p.diameter).abs().total_cmp(&(b.coarse_drill - p.diameter).abs()))
-                    .expect("the thread table has sizes");
-                p.set_thread(tapped.then(|| soliddraft_model::thread::HoleThread::coarse(size)));
-            }
-        }
-        (EditorParams::Hole(p), key @ (Key::ThreadSize | Key::ThreadPitch | Key::ThreadClass)) => {
-            if let Some(mut thread) = p.thread.clone() {
-                match key {
-                    Key::ThreadSize => thread_size(ui, &mut thread),
-                    Key::ThreadPitch => thread_pitch(ui, &mut thread),
-                    _ => thread_class(ui, &mut thread, soliddraft_model::thread::INTERNAL_CLASSES),
-                }
-                let class_only = key == Key::ThreadClass;
-                if p.thread.as_ref() != Some(&thread) {
-                    // Another class drills the same hole.
-                    if class_only { p.thread = Some(thread) } else { p.set_thread(Some(thread)) }
-                }
-            }
-        }
         (EditorParams::Thread(form), key) => crate::shaft_thread::control(ui, form, key),
-        (EditorParams::Hole(p), Key::ThreadLength) => {
-            let full_depth = match p.depth {
-                HoleDepth::Blind { depth } => depth,
-                HoleDepth::Through => 2.0 * p.diameter.max(1.0),
-            };
-            if let Some(thread) = &mut p.thread {
-                ui.horizontal(|ui| {
-                    let mut full = thread.length.is_none();
-                    if ui.checkbox(&mut full, "Full depth").changed() {
-                        // A part-depth thread starts at twice the nominal diameter, or the
-                        // hole's depth when that is less.
-                        thread.length = (!full).then(|| (2.0 * thread.size).min(full_depth));
-                    }
-                    if let Some(length) = &mut thread.length {
-                        mm(ui, "Thread depth", length);
-                    }
-                });
-            }
-        }
-        (EditorParams::Hole(p), Key::HoleDepth) => {
-            let mut through = matches!(p.depth, HoleDepth::Through);
-            let was = through;
-            choice(ui, "hole_depth", &mut through, &[(true, "Through"), (false, "Blind")]);
-            if through != was {
-                p.depth = if through { HoleDepth::Through } else { HoleDepth::Blind { depth: 10.0 } };
-                if let Some(w) = p.wizard.as_mut() {
-                    w.end_condition = if through {
-                        soliddraft_model::hole_wizard::HoleEndCondition::ThroughAll
-                    } else {
-                        soliddraft_model::hole_wizard::HoleEndCondition::Blind { depth: 10.0 }
-                    };
-                }
-            }
-        }
-        (EditorParams::Hole(p), Key::Depth) => {
-            if let HoleDepth::Blind { depth } = &mut p.depth {
-                mm(ui, "Depth", depth);
-                if let Some(w) = p.wizard.as_mut() {
-                    w.end_condition = soliddraft_model::hole_wizard::HoleEndCondition::Blind { depth: *depth };
-                }
-            }
-        }
-        (EditorParams::Hole(p), Key::TipKind) => {
-            let mut cone = matches!(p.tip, HoleTip::Cone { .. });
-            let was = cone;
-            choice(ui, "tip", &mut cone, &[(false, "Flat"), (true, "Cone")]);
-            if cone != was {
-                p.tip = if cone { HoleTip::Cone { angle_deg: 118.0 } } else { HoleTip::Flat };
-            }
-        }
-        (EditorParams::Hole(p), Key::TipAngle) => {
-            if let HoleTip::Cone { angle_deg } = &mut p.tip {
-                number(
-                    ui,
-                    "Tip angle",
-                    "°",
-                    crate::number_field::NumberField::new(angle_deg).speed(0.5).range(1.0..=179.0),
-                );
-            }
-        }
-        (EditorParams::Hole(p), Key::HeadKind) => {
-            let mut kind = match p.head {
-                None => 0,
-                Some(HoleHead::Counterbore { .. }) => 1,
-                Some(HoleHead::Countersink { .. }) => 2,
-            };
-            let was = kind;
-            choice(ui, "head", &mut kind, &[(0, "None"), (1, "Counterbore"), (2, "Countersink")]);
-            if kind != was {
-                p.head = match kind {
-                    1 => Some(HoleHead::Counterbore { diameter: p.diameter * 1.8, depth: p.diameter }),
-                    2 => Some(HoleHead::Countersink { diameter: p.diameter * 2.0, angle_deg: 90.0 }),
-                    _ => None,
-                };
-            }
-        }
-        (EditorParams::Hole(p), Key::HeadDiameter) => {
-            if let Some(HoleHead::Counterbore { diameter, .. } | HoleHead::Countersink { diameter, .. }) = &mut p.head {
-                mm(ui, "Head diameter", diameter);
-            }
-        }
-        (EditorParams::Hole(p), Key::HeadDepth) => {
-            if let Some(HoleHead::Counterbore { depth, .. }) = &mut p.head {
-                mm(ui, "Head depth", depth);
-            }
-        }
-        (EditorParams::Hole(p), Key::HeadAngle) => {
-            if let Some(HoleHead::Countersink { angle_deg, .. }) = &mut p.head {
-                number(
-                    ui,
-                    "Head angle",
-                    "°",
-                    crate::number_field::NumberField::new(angle_deg).speed(0.5).range(1.0..=179.0),
-                );
-            }
-        }
         (EditorParams::Lattice(_), Key::Body) | (EditorParams::Gyroid(_), Key::Body) => readout(ui, "Part body"),
         (EditorParams::Pattern(p), Key::Layout) => readout(
             ui,

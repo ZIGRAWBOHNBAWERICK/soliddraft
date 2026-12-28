@@ -55,7 +55,7 @@ fn depth(app: &App, feature: &str) -> f64 {
 
 fn volume(app: &App) -> f64 {
     let doc = &app.state().state.doc;
-    doc.kernel().mass_properties(doc.model().body().unwrap()).unwrap().volume
+    doc.kernel().mass_properties(doc.model().body().unwrap()).unwrap().volume.without_mark()
 }
 
 /// Waits for the rebuilt part to show.

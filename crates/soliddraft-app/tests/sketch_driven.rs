@@ -911,3 +911,17 @@ fn reference_mode_releases_only_the_dimension_and_keeps_its_identity() {
     drop(app);
     soliddraft_app::file::set_config_dir(None);
 }
+
+#[test]
+fn ctrl_a_then_delete_empties_the_sketch() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (sketch, _) = circle();
+    let (mut app, _) = launch(sketch);
+    app.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    app.run_steps(4);
+    app.key_press(Key::Delete);
+    app.run_steps(8);
+    assert_eq!(session(&app).sketch.drawn().count(), 0);
+    drop(app);
+    soliddraft_app::file::set_config_dir(None);
+}

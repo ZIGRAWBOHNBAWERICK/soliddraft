@@ -156,11 +156,15 @@ pub(crate) fn run(state: &mut AppState, input: &Value) -> Result<Value, String> 
     let out = input["out"].as_str().filter(|p| !p.is_empty()).ok_or("out names the assembly to write")?;
     let choices = Choices::from_input(input)?;
     let kernel = state.doc.kernel().clone();
-    let record = import(Path::new(source), Path::new(out), choices, &kernel, &|_| true, &|| true)?;
+    let mut record = import(Path::new(source), Path::new(out), choices, &kernel, &|_| true, &|| true)?;
     let opened = crate::assembly::tools::open(state, out.into())?;
     state.assembly.active = true;
     state.drawing.active = false;
-    Ok(json!({ "done": said(&record), "import": record, "assembly": opened["assembly"] }))
+    let done = said(&record);
+    if input["full_report"] != true {
+        crate::brief::shorten(&mut record);
+    }
+    Ok(json!({ "done": done, "import": record, "assembly": opened["assembly"] }))
 }
 
 #[cfg(target_arch = "wasm32")]

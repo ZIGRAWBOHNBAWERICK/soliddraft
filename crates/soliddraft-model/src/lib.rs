@@ -27,6 +27,7 @@
 //!
 //! Units are millimetres and degrees.
 
+mod blend_reach;
 mod carry;
 mod command;
 pub mod configs;
@@ -38,6 +39,7 @@ mod evaluate;
 mod exact;
 mod feature;
 pub mod file;
+mod hole_faces;
 pub mod hole_stack;
 pub mod hole_wizard;
 pub mod import_record;
@@ -74,8 +76,8 @@ pub fn one_body(done: &str, instead: &str) -> String {
 pub use command::{Command, CommandError, Executed};
 pub use context::{AssemblyDatum, ContextFace};
 pub use document::{
-    AT_LIMIT_FACE, AT_START_FACE, BuiltSketch, Document, FITS_BETWEEN, FaceLabel, FeatureStatus, RUNS_INTO,
-    feature_of_tag,
+    AT_LIMIT_FACE, AT_START_FACE, BLENDS_MEET, BuiltSketch, Document, FITS_BETWEEN, FaceLabel, FeatureStatus,
+    RUNS_INTO, feature_of_tag,
 };
 pub use evaluate::{plane_on_face, shell_refusal};
 pub use feature::with_feature_names;

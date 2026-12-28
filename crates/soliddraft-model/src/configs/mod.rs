@@ -11,7 +11,6 @@ use crate::command::Applied;
 use crate::{Command, CommandError, Document, Feature, FeatureId, values::Values};
 use serde::{Deserialize, Serialize};
 use soliddraft_document::{ConfigurationId, DocumentId};
-use soliddraft_kernel_api::BodyAccuracy;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Configuration rows and their common sketch starting state.
@@ -286,6 +285,26 @@ impl Configurations {
         let layer = defaults.overlay(&self.rows[i].overrides, &self.base)?;
         self.rows[i].overrides.insert(name.to_owned(), layer.expression(name).ok_or("unknown value")?.into());
         Ok(())
+    }
+}
+
+/// Leaves the sketches of `features` that say the same as `before` where those rest. What a
+/// sketch says does not settle where it is to the last digit, nor at all where it is free to
+/// move, so solving it again from the common base would make another part of it.
+pub(crate) fn rest_as(features: &mut [Feature], before: &[Feature]) {
+    for (feature, before) in features.iter_mut().zip(before) {
+        if let (crate::FeatureKind::Sketch(now), crate::FeatureKind::Sketch(before)) = (&mut feature.kind, &before.kind)
+        {
+            let mut rests = now.sketch.clone();
+            rests.rest_as(&before.sketch);
+            // The outcome of the solve is no part of what it says, and is not saved.
+            let outcome = (before.sketch.status.clone(), before.sketch.free.clone());
+            let mut says = rests.clone();
+            (says.status, says.free) = outcome;
+            if says == before.sketch {
+                now.sketch = rests;
+            }
+        }
     }
 }
 
@@ -627,7 +646,9 @@ impl Document {
                 }
                 _ => unreachable!(),
             };
-            features = state.validate(&mut defaults, &features)?;
+            let before = std::mem::take(&mut features);
+            features = state.validate(&mut defaults, &before)?;
+            rest_as(&mut features, &before);
             Ok(label)
         })();
         let label = result.map_err(CommandError::Invalid)?;
@@ -684,7 +705,7 @@ pub struct ValueRow {
     pub cells: Vec<Option<String>>,
     /// What the row comes to in each column, when that column resolves.
     pub values: Vec<Option<f64>>,
-    /// Whether each result comes from the mass or volume of an approximate body.
+    /// Whether each result was worked out from the mass or volume of an approximate body.
     pub estimates: Vec<bool>,
 }
 
@@ -733,23 +754,8 @@ impl Document {
         let value = |column: usize, name: &str| {
             resolved[column].as_ref().and_then(|c| c.iter().find(|(n, ..)| n == name)).map(|(_, q, _)| q)
         };
-        // Without the mass and volume, exactly the rows that read them do not resolve.
-        let estimated = physical.is_some()
-            && self
-                .live_bodies()
-                .into_iter()
-                .any(|(_, body)| self.kernel.body_accuracy(body).is_ok_and(|a| a != BodyAccuracy::Exact));
-        let unmeasured = estimated
-            .then(|| match active {
-                0 => Some(defaults.column(base, None)),
-                i => defaults.overlay(&state.rows[i - 1].overrides, base).ok().map(|v| v.column(base, None)),
-            })
-            .flatten();
-        let estimate = |column: usize, name: &str| {
-            column == active
-                && value(column, name).is_some_and(|q| q.is_ok())
-                && unmeasured.iter().flatten().any(|(n, q, _)| n == name && q.is_err())
-        };
+        let estimate =
+            |column: usize, name: &str| value(column, name).is_some_and(|q| q.as_ref().is_ok_and(|q| q.estimate));
         let unit = |name: &str| {
             resolved
                 .iter()

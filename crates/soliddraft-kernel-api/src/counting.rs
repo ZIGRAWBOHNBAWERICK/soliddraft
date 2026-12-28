@@ -687,6 +687,10 @@ impl Kernel for Counting {
         self.inner.topology(body)
     }
 
+    fn shared_topology(&self, body: BodyId) -> KernelResult<Arc<Topology>> {
+        self.inner.shared_topology(body)
+    }
+
     fn face_carriers(&self, body: BodyId) -> KernelResult<Vec<FaceCarrier>> {
         self.inner.face_carriers(body)
     }
@@ -866,6 +870,10 @@ impl Kernel for Counting {
 
     fn face_drawing_loops(&self, body: BodyId, face: FaceId) -> KernelResult<Vec<Vec<drawing::ViewCurve>>> {
         self.inner.face_drawing_loops(body, face)
+    }
+
+    fn chamfer_first_face(&self, body: BodyId, edge: EdgeId) -> KernelResult<FaceId> {
+        self.inner.chamfer_first_face(body, edge)
     }
 
     fn edge_curve(&self, body: BodyId, edge: EdgeId) -> KernelResult<drawing::Curve3> {

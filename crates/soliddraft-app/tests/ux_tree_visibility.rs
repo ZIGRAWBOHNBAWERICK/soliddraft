@@ -395,6 +395,10 @@ fn show_planes(case: &mut Case, app: &mut App, on: bool) {
     if app.state().state.viewport.references.show_origin_planes != on {
         press(app, "Show origin planes");
     }
+    // The cases look at the planes on a part with a body, where they are kept only on asking.
+    if on && !app.state().state.viewport.references.keep_origin_planes {
+        press(app, "Keep origin planes once the part has a body");
+    }
     assert_eq!(app.state().state.viewport.references.show_origin_planes, on, "the checkbox took the click");
     press(app, "Close window");
     assert!(app.state().preferences.is_none(), "the window closed");
@@ -427,7 +431,7 @@ fn geometry(app: &App) -> Geometry {
         geometry: format!("{:?}", doc.model().geometry_hash()),
         undo: doc.undo_depth(),
         redo: doc.redo_depth(),
-        volume: body.map(|b| format!("{:?}", doc.kernel().mass_properties(b).unwrap().volume)),
+        volume: body.map(|b| format!("{:?}", doc.kernel().mass_properties(b).unwrap().volume.without_mark())),
         bounds: body.map(|b| format!("{:?}", doc.kernel().topology(b).unwrap().bbox)),
         topology: body.map(|b| {
             let t = doc.kernel().topology(b).unwrap();
@@ -442,7 +446,7 @@ fn assert_b20(case: &mut Case, app: &App, when: &str) {
     let t = &manifest()["tolerances"];
     let doc = &app.state().state.doc;
     let body = doc.model().body().unwrap_or_else(|| panic!("{when}: the part has a body"));
-    let volume = doc.kernel().mass_properties(body).unwrap().volume;
+    let volume = doc.kernel().mass_properties(body).unwrap().volume.without_mark();
     let topology = doc.kernel().topology(body).unwrap();
     // The kernel pads its bounding box; a box's bounds are its corners.
     let corner = |pick: fn(f64, f64) -> f64| {
@@ -1501,7 +1505,7 @@ fn view_choices_serialize_outside_the_part_truth() {
     let opened = soliddraft_model::Document::from_bytes(&rewritten, kernel).expect("the geometry still opens");
     assert!(opened.visibility().is_empty(), "an unreadable section gives the defaults");
     assert_eq!(opened.semantic_hash(), revision);
-    let volume = opened.kernel().mass_properties(opened.body().unwrap()).unwrap().volume;
+    let volume = opened.kernel().mass_properties(opened.body().unwrap()).unwrap().volume.without_mark();
     case.note(format!("opened with an unreadable view section: volume {volume}"));
     assert!((volume - f(&manifest()["expected"]["B20"]["volume_mm3"])).abs() <= 1e-6);
 }

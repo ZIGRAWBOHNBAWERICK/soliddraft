@@ -67,7 +67,7 @@ fn pointer_off_model(app: &mut App) {
 
 fn volume(app: &App) -> f64 {
     let doc = &app.state().state.doc;
-    doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume
+    doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark()
 }
 
 /// The selected face's name, as Properties shows it.

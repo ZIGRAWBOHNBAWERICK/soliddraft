@@ -49,7 +49,8 @@ fn distance(app: &mut App, value: f64) {
     ribbon::double_click_at(app, rect.center());
     app.key_press_modifiers(Modifiers::COMMAND, Key::A);
     app.event(egui::Event::Text(value.to_string()));
-    app.key_press(Key::Enter);
+    app.run_steps(2);
+    ribbon::leave_field(app);
     app.run_steps(6);
     assert_eq!(session(app).modify.distance, value);
 }

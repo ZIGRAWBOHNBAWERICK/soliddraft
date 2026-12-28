@@ -47,6 +47,7 @@ use crate::occurrence::{Flags, OccurrenceIndex};
 use crate::path::OccurrencePath;
 use crate::placement::Placement;
 use crate::store::LoadState;
+use crate::worked_out::Unsettled;
 use exact::{ExactRelation, refine};
 use geometry::{Bounds, Inside, Solid};
 
@@ -779,13 +780,18 @@ impl AssemblyDocument {
                 (Some(_), LoadState::Stale) => Some(format!(
                     "the version this assembly was saved with could not be read, so where its parts sit is not known{cause}"
                 )),
-                _ => None,
+                // Where only what depends on an unread part is in doubt, that part is listed itself.
+                (Some(_), _) => match &def.unsettled {
+                    None | Some(Unsettled::Partly(_)) => None,
+                    Some(why) => Some(format!("where its parts sit is not certain: {why}")),
+                },
             }
         };
         // Down from the root, an occurrence's own hidden or suppressed flag is trusted only
         // while every assembly above it is known at its pin, since an unknown one supplied
         // the flag. The first unknown assembly on the way is listed instead.
         let mut unread: BTreeMap<OccurrenceIndex, String> = BTreeMap::new();
+        let names = self.listed_labels();
         let mut parts = Vec::new();
         for row in rows {
             let mut chain = vec![row];
@@ -810,14 +816,14 @@ impl AssemblyDocument {
                 }
             }
             if in_scope && !self.table.flags(row).has(Flags::ASSEMBLY) {
-                parts.push(Entry { row, path: self.table.path(row), label: self.label(row) });
+                parts.push(Entry { row, path: self.table.path(row), label: names[row.0 as usize].clone() });
             }
         }
         let unread = unread
             .into_iter()
             .map(|(row, message)| SkippedPart {
                 path: self.table.path(row),
-                label: self.label(row),
+                label: names[row.0 as usize].clone(),
                 code: CheckCode::ProofUnavailable,
                 message,
                 assembly: true,

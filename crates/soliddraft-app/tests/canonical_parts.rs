@@ -115,7 +115,8 @@ fn exports(state: &mut AppState, dir: &Path, label: &str, mesh_accuracy_mm: Opti
             let body = doc.body().unwrap();
             let topology = doc.kernel().topology(body).unwrap();
             let mass = mass(state);
-            let evidence = json!({"report":report,"body":{"volume":mass.volume,"area":mass.area,"faces":topology.faces.len(),"edges":topology.edges.len()}});
+            let mut evidence = json!({"report":report,"body":{"area":mass.area,"faces":topology.faces.len(),"edges":topology.edges.len()}});
+            mass.volume.write(&mut evidence["body"], "volume");
             std::fs::write(
                 dir.join(format!("{label}.step-report.json")),
                 serde_json::to_vec_pretty(&evidence).unwrap(),
@@ -203,7 +204,7 @@ fn exercise(index: usize) {
             continue;
         };
         assert_volume(
-            mass(&state).volume,
+            mass(&state).volume.without_mark(),
             if matches!(label, "original" | "undo") { original_volume } else { edited_volume },
             label,
         );

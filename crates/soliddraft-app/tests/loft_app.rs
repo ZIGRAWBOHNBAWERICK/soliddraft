@@ -34,7 +34,7 @@ fn rectangle(doc: &mut Document, z: i32, x: f64, width: f64, height: f64) {
 }
 
 fn volume(doc: &Document) -> f64 {
-    doc.kernel().mass_properties(doc.display_body().expect("a solid")).unwrap().volume
+    doc.kernel().mass_properties(doc.display_body().expect("a solid")).unwrap().volume.without_mark()
 }
 
 fn assert_loft(doc: &Document, shape: LoftShape, profile_count: usize, expected_volume: f64) {

@@ -36,7 +36,7 @@ fn tool(state: &mut AppState, name: &str, input: Value) -> Value {
 
 fn volume(doc: &Document) -> f64 {
     let kernel = doc.kernel();
-    doc.model().live_bodies().iter().map(|(_, body)| kernel.mass_properties(*body).unwrap().volume).sum()
+    doc.model().live_bodies().iter().map(|(_, body)| kernel.mass_properties(*body).unwrap().volume.without_mark()).sum()
 }
 
 #[track_caller]

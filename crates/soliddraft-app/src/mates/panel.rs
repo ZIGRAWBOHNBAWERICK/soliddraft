@@ -1024,7 +1024,7 @@ fn pick_list(ui: &mut egui::Ui, state: &AppState, actions: &mut Vec<MateAction>)
     ui.spacing_mut().item_spacing.x = 4.0;
     let room = ui.available_width();
     for (i, pick) in draft.picks().enumerate() {
-        let part = s.doc.table().find(&pick.path).map_or_else(String::new, |row| s.doc.label(row));
+        let part = s.doc.table().find(&pick.path).map_or_else(String::new, |row| s.doc.listed_label(row));
         let full = format!("{part}: {}", pick.label);
         let words = if room > 260.0 { format!("{part} {}", pick.words()) } else { pick.words().to_owned() };
         ui.allocate_ui_with_layout(
@@ -1155,7 +1155,7 @@ fn details(ui: &mut egui::Ui, state: &mut AppState) {
     let last = state.assembly.mate.picks().last().map(|p| p.path.clone());
     let part = state.assembly.session.as_ref().and_then(|s| {
         let path = s.selected.clone().or(last)?;
-        Some((s.doc.label(s.doc.table().find(&path)?), path))
+        Some((s.doc.listed_label(s.doc.table().find(&path)?), path))
     });
     let selected = part.as_ref().and_then(|(_, path)| match path.steps() {
         [step] if step.member.is_none() => Some(step.component),
@@ -1174,7 +1174,7 @@ fn details(ui: &mut egui::Ui, state: &mut AppState) {
     let doc = &s.doc;
     let face = |p: &Option<MatePick>| {
         let Some(p) = p else { return "Pick a face".to_owned() };
-        let part = doc.table().find(&p.path).map_or_else(String::new, |row| doc.label(row));
+        let part = doc.table().find(&p.path).map_or_else(String::new, |row| doc.listed_label(row));
         format!("{part}: {}", p.label)
     };
     let slots: &[&str] = match d.family {
@@ -1301,26 +1301,41 @@ fn details(ui: &mut egui::Ui, state: &mut AppState) {
         let names: Vec<_> = drivers.iter().map(|(_, name, _)| *name).collect();
         ui.label(format!("Drives {}", names.join(", ")));
     }
-    named_field(ui, &mut d.controller_mates, "Mates, such as D1, A1", "Controller mates");
-    named_button(ui, "Set driven mates", "Set driven mates", || actions.push(MateAction::ControllerSet));
-    if !drivers.is_empty() {
-        for (i, (id, mate, _)) in drivers.into_iter().enumerate() {
-            ui.push_id(id, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(mate);
-                    named_field(
-                        ui,
-                        &mut d.controller_values.get_mut(&id).expect("synced draft").text,
-                        "mm, degrees or percent",
-                        &format!("Controller value {}", i + 1),
-                    );
-                });
-            });
+    crate::form_keys::form(ui, |ui, accept| {
+        named_field(ui, &mut d.controller_mates, "Mates, such as D1, A1", "Controller mates");
+        named_button(ui, "Set driven mates", "Set driven mates", || actions.push(MateAction::ControllerSet));
+        if accept {
+            actions.push(MateAction::ControllerSet);
         }
-        named_button(ui, "Apply values", "Apply values", || actions.push(MateAction::ControllerValues));
-        ui.horizontal(|ui| {
-            named_field(ui, &mut d.position, "Position name", "Position name");
-            named_button(ui, "Save position", "Save position", || actions.push(MateAction::ControllerSave));
+    });
+    if !drivers.is_empty() {
+        crate::form_keys::form(ui, |ui, accept| {
+            for (i, (id, mate, _)) in drivers.into_iter().enumerate() {
+                ui.push_id(id, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(mate);
+                        named_field(
+                            ui,
+                            &mut d.controller_values.get_mut(&id).expect("synced draft").text,
+                            "mm, degrees or percent",
+                            &format!("Controller value {}", i + 1),
+                        );
+                    });
+                });
+            }
+            named_button(ui, "Apply values", "Apply values", || actions.push(MateAction::ControllerValues));
+            if accept {
+                actions.push(MateAction::ControllerValues);
+            }
+        });
+        crate::form_keys::form(ui, |ui, accept| {
+            ui.horizontal(|ui| {
+                named_field(ui, &mut d.position, "Position name", "Position name");
+                named_button(ui, "Save position", "Save position", || actions.push(MateAction::ControllerSave));
+            });
+            if accept {
+                actions.push(MateAction::ControllerSave);
+            }
         });
         let positions: Vec<(String, Vec<f64>)> = s
             .doc

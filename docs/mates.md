@@ -63,7 +63,11 @@ radians. These are residual bounds at the stored pose, not an exact-coincidence 
 bound on distance to a unique solution. Free motions may leave many valid solutions.
 
 The bounded solver reads Catallax's analytic definitions, never display centroids or mesh
-vertices. Off-axis or algebraic plane normals, axis directions, explicit points and radii
+vertices. On an imported part that is not exact it reads the flat and round faces as the file
+states them, and a face the file writes as a spline by the plane or cylinder its points lie on
+(`crates/soliddraft-kernel-catallax/src/approximate/shapes.rs`), as Measure and the hole finder
+do; how far such a part's faces lie from one another is the part's tolerance and no part of the
+proof. Its edges and corners are not taken. Off-axis or algebraic plane normals, axis directions, explicit points and radii
 come as rational enclosures. Its quaternion transform includes the stored binary64
 components and their normalization. Outward-rounded arithmetic checks the final pose before
 commit, including frame composition for nested occurrences. A successful numerical iteration
@@ -248,6 +252,45 @@ within [-180,180]. The angle runs about the first selected axis by the right-han
 Each component's zero direction is its local axis crossed with the local coordinate axis
 least parallel to it, with X first on ties. This definition comes from the selected analytic
 axis, independently of the pick position. Hinges without stops keep their existing bytes.
+
+### Pull a part
+
+A placement asks for six numbers and a pointer has two or three. A crank asked to move and keep its
+turn can do neither, so a drag in the view does not ask for a placement. It takes hold of a point
+of the part and asks for that point to come under the pointer, on the line the viewer sees it on, or
+for how the part should turn about it
+(`Pull`, `AssemblyDocument::pull_drag`). A turn says how far round as well as where it ends, and is
+followed in steps of an eighth of a turn. So 240 degrees go the way they were asked, a full turn
+takes what is geared to the part along, and a part held at a stop is not brought round from behind. The mates are equations that hold all the way:
+
+1. The rates of the mates at the pose give the ways they leave open
+   (`crates/soliddraft-assembly/src/mates/motion/pull.rs`). The step is the one along those ways
+   that brings the point nearest to first order. It is then put back on the mates by the bounded
+   solver, and kept only when the point came nearer. This is the Gauss-Newton method on the poses
+   the mates allow (Absil, Mahony and Sepulchre, *Optimization Algorithms on Matrix Manifolds*,
+   chapters 4 and 8).
+2. Several answers can bring the point to one place. A part that can come there without turning does
+   not turn, and one that can turn about the point does not slide. The other parts move as little
+   as they can.
+3. A stop is not a row of the rates: the step is put back on it, so a part goes along a stop
+   and comes off it again.
+4. Steps are short, so a loop keeps the way round it is. At the end of a stroke nothing moves the
+   point to first order. There the loop goes on the way it was going, and either way when it was
+   drawn in line and has not moved.
+
+The final pose is proved as every other one is. `pulls` says what came of it: whether the mates leave
+the part what was asked, only something else or nothing at all, and why a pull was refused. The view
+says that of a part that stays. When a step takes longer
+than a frame the rest of the drag is solved beside the window (`drag_beside`): on a thread, or on the
+browser's motion worker. While that worker still reads the assembly the window solves on.
+
+The first solve after opening rebuilds the parts to read the faces their mates are on, which takes
+far longer than a frame. Such a drag is left to the thread or the worker from its first step
+(`solve_reads_parts`), and the answer brings what was read, so letting go does not wait for it
+either.
+
+A drag that was let go is final. While its last step is still being solved the parts follow, and
+whatever comes next, an edit, an undo or a save, first keeps it (`settle_drag`).
 
 ## Mechanical motion
 
@@ -876,8 +919,17 @@ and pose together. A face whose feature is gone refuses Update even when a new f
 identical box with the same label, because the reference is to the feature, not the shape.
 
 A proof needs the pinned revision's bytes. They come from the file while it is at that
-revision, otherwise from the session's revision store. A file opened after its part moved on
-still shows, solves nothing and reports `proof_unavailable` per mate until Update.
+revision, otherwise from the session's revision store. A part whose file is missing or has moved
+on still shows, and its measurements report `proof_unavailable` until the file is back or Update.
+
+A solve does not wait for such a part. A mate that reads it still holds as long as its parts stay
+as they are to each other, so the solve keeps them so and solves every other mate as usual: what is
+mated to the part goes where it goes. The status says which part cannot be read and which mates are
+kept. A mate is kept only while it asks the same of the same faces at the same revisions as when it
+was accepted. A new mate on the part, another value for one, a new revision of the part at its other
+end, or a configuration that has the two elsewhere refuses as `proof_unavailable`, naming the
+mate, and changes nothing. When a part mated to it was suppressed in this session and comes back,
+it goes where the mate last held it.
 
 ## Limits for later batches
 

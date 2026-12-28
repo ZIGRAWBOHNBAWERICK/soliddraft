@@ -43,7 +43,7 @@ fn extrude(doc: &mut Document, sketch: FeatureId, operation: ExtrudeOp) -> Featu
 
 fn assert_volume(doc: &Document, feature: FeatureId, expected: f64) {
     assert_eq!(doc.status(feature), Some(&FeatureStatus::Ok));
-    let volume = doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume;
+    let volume = doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume.without_mark();
     assert!((volume - expected).abs() < 1e-5, "{volume} != {expected}");
 }
 

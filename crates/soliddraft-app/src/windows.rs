@@ -1,0 +1,67 @@
+//! Where a floating window first opens. egui's own choice is the top left corner, over the File
+//! menu, so every window says its place; the user drags it anywhere under the menu bar after. A
+//! question, a report or work under way opens in the middle. A tool used while the model is
+//! looked at opens in the view's top left corner, clear of the middle. None lies over the menu
+//! bar, however tall it is for the program's window.
+
+use egui::{Align2, Rect, Window, vec2};
+
+/// The program's window under its menu bar, where floating windows stay.
+pub(crate) fn below_menu(ctx: &egui::Context) -> Rect {
+    let mut room = ctx.content_rect();
+    room.min.y += crate::theme::MENU_HEIGHT;
+    room
+}
+
+pub(crate) trait Place {
+    /// The middle of the program's window.
+    fn in_middle(self, ctx: &egui::Context) -> Self;
+    /// The top left corner of the view in `view`; the middle while no view has been drawn.
+    fn beside(self, ctx: &egui::Context, view: Rect) -> Self;
+}
+
+impl Place for Window<'_> {
+    fn in_middle(self, ctx: &egui::Context) -> Self {
+        self.constrain_to(below_menu(ctx)).pivot(Align2::CENTER_CENTER).default_pos(ctx.content_rect().center())
+    }
+
+    fn beside(self, ctx: &egui::Context, view: Rect) -> Self {
+        if !view.is_positive() || !view.is_finite() {
+            return self.in_middle(ctx);
+        }
+        self.constrain_to(below_menu(ctx)).default_pos(view.left_top() + vec2(12.0, 12.0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    /// The class of the fault: a window that names no place opens over the File menu.
+    #[test]
+    fn every_window_says_where_it_opens() {
+        let places = [".in_middle(", ".beside(", ".default_pos(", ".anchor(", ".fixed_pos(", ".current_pos("];
+        let mut folders = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        let mut unplaced = Vec::new();
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).expect("the sources") {
+                let path = entry.expect("a source").path();
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                let marker = concat!("egui::Window", "::new");
+                for (at, _) in text.match_indices(marker) {
+                    // The builder's statement, and the one after where the window was kept.
+                    let chain: String = text[at..].split_inclusive(';').take(2).collect();
+                    let chain = chain.split(".show(").next().unwrap_or_default();
+                    if !places.iter().any(|place| chain.contains(place)) {
+                        unplaced.push(format!("{}:{}", path.display(), text[..at].lines().count() + 1));
+                    }
+                }
+            }
+        }
+        assert!(unplaced.is_empty(), "windows with no place to open: {unplaced:?}");
+    }
+}

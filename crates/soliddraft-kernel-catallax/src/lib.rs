@@ -64,7 +64,7 @@ pub use request::{
 };
 
 /// The pinned Catallax application entry revision.
-pub const CATALLAX_REVISION: &str = "f03ebacdcf5f06be1e5690bae2bb9d8a7eefa31b";
+pub const CATALLAX_REVISION: &str = "a5eb5600c71b3356bb9661faff545b9572a65f5f";
 
 /// An in-process Catallax backend. There is no global kernel state or kernel thread.
 #[derive(Default)]
@@ -156,6 +156,15 @@ impl Stored {
             "steps":self.steps.values().collect::<Vec<_>>(), "result":self.result})
     }
 
+    /// Whether a profile has an arc, a circle or an ellipse in its outline. Goes with
+    /// [`body_relation::movable`].
+    fn round_outline(&self) -> bool {
+        let round = |segment: &Value| !matches!(segment["type"].as_str(), Some("line" | "bezier"));
+        let loops = self.steps.values().filter(|step| step["id"] == self.result).map(|step| &step["loops"]);
+        let outlines = loops.flat_map(|loops| loops["holes"].as_array().into_iter().flatten().chain([&loops["outer"]]));
+        outlines.filter_map(Value::as_array).flatten().any(round)
+    }
+
     /// Whether Catallax's sweep evaluator builds this body's whole recipe at once: a
     /// helix, a guide, a twist or a loft with rails is in it. Joins and cuts with such a
     /// body then go into that one recipe, as Catallax's thread and spring part does.
@@ -202,14 +211,28 @@ struct Solid {
     print: MeshCache<PrintMesh>,
     /// `None` where Catallax refused to sample a preview, so it is not asked again.
     previews: MeshCache<Option<PreviewMesh>>,
+    flat: OnceLock<bool>,
     rendering: MeshCache<catallax_numbers::OperationResult<catallax_mesh::DisplayMesh>>,
     area_prefix: Weak<Solid>,
     areas: face_areas::Areas,
-    topology: OnceLock<KernelResult<Topology>>,
+    topology: OnceLock<KernelResult<Arc<Topology>>>,
     measured: OnceLock<KernelResult<Topology>>,
     mass: OnceLock<KernelResult<MassProperties>>,
     /// The work proving them may take before they are measured on the faces instead.
     mass_proof: u64,
+}
+
+/// A certified mesh as an early display.
+fn early_display(mesh: &catallax_mesh::Mesh) -> PreviewMesh {
+    let faces = mesh.faces.iter();
+    let edges = mesh.edges.iter();
+    PreviewMesh {
+        positions: mesh.positions.clone(),
+        triangles: mesh.triangles.clone(),
+        faces: faces.map(|f| catallax_mesh::PreviewFace { face: f.face, triangles: f.triangles.clone() }).collect(),
+        edges: edges.map(|e| catallax_mesh::PreviewEdge { edge: e.edge, vertices: e.vertices.clone() }).collect(),
+        omitted: Vec::new(),
+    }
 }
 
 /// A display key as text, which a hand-over carries between kernels.
@@ -293,6 +316,11 @@ impl<T> MeshCache<T> {
         Ok(mesh)
     }
 
+    /// A finished mesh of any controls.
+    fn any(&self) -> Option<Arc<T>> {
+        self.0.lock().ok()?.iter().find_map(|entry| entry.value.try_lock().ok()?.clone())
+    }
+
     /// Visits every finished mesh, skipping any still being made.
     fn each(&self, mut visit: impl FnMut(&T)) {
         if let Ok(cached) = self.0.lock() {
@@ -329,6 +357,22 @@ impl Solid {
     /// The early display meshes another kernel handed over for this build.
     fn handed_previews(&self) -> MutexGuard<'_, handover::Previews> {
         self.handed_previews.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether every face is a plane and every edge a straight line. A body handed over and not
+    /// read yet says no.
+    fn is_flat(&self) -> bool {
+        if self.app.unread().is_some() {
+            return false;
+        }
+        *self.flat.get_or_init(|| {
+            let built = self.app.checkpoint.built();
+            let (model, body) = (&built.model, built.result);
+            let plane =
+                |face| matches!(model.geom().surface(model.face(face).surface), catallax_shapes::Surface::Plane(_));
+            let line = |edge| matches!(model.geom().curve(model.edge(edge).curve), catallax_shapes::Curve::Line(_));
+            model.faces_of_body(body).into_iter().all(plane) && model.edges_of_body(body).into_iter().all(line)
+        })
     }
 
     fn has_splines(&self) -> bool {
@@ -479,6 +523,12 @@ impl Solid {
     /// `None` when Catallax refuses to sample one; the operation log keeps the refusal.
     fn preview(&self, options: &MeshOptions, query: &str) -> KernelResult<Arc<Option<PreviewMesh>>> {
         self.previews.get(display_key(options), || {
+            // No display control changes the mesh of a flat body, so the first one serves them all.
+            if self.is_flat()
+                && let Some(mesh) = self.previews.any()
+            {
+                return Ok(Option::clone(&mesh));
+            }
             let built = self.app.checkpoint.built();
             let mut decider = Decider::default();
             let span = catallax_numbers::OperationSpan::begin("brep", &query, query, &decider);
@@ -536,6 +586,19 @@ impl State {
             return Err(approximate::feature_after());
         }
         self.solid(body)
+    }
+
+    /// Checks that a pattern or a mirror can copy a body. Goes with [`body_relation::movable`].
+    fn copyable(&self, body: BodyId) -> KernelResult<()> {
+        let solid = self.feature_solid(body)?;
+        let built = solid.app.checkpoint.built();
+        if body_relation::movable(&built.model, built.result) {
+            return Ok(());
+        }
+        Err(KernelError::cannot(
+            "A body whose round wall ends on a spline face cannot be copied",
+            "draw every copy in the sketch",
+        ))
     }
 
     fn edge_edit_refs(&self, body: BodyId, edges: &[EdgeId]) -> KernelResult<Vec<catallax_recipe::EdgeRef>> {
@@ -832,7 +895,7 @@ impl CatallaxKernel {
         if let Some(handed) = handed {
             let (faces, edges, vertices) = ids.by_index();
             if let Some(renamed) = handed.renamed(&faces, &edges, &vertices) {
-                let _ = topology.set(Ok(renamed));
+                let _ = topology.set(Ok(Arc::new(renamed)));
             }
             handed_previews = handed.renamed_previews(&faces, &edges).unwrap_or_default();
             handed_refused = handed.refused.iter().cloned().collect();
@@ -848,6 +911,7 @@ impl CatallaxKernel {
             display,
             print: MeshCache::new(),
             previews: MeshCache::new(),
+            flat: OnceLock::new(),
             rendering: MeshCache::new(),
             area_prefix,
             areas: face_areas::Areas::default(),
@@ -1899,7 +1963,7 @@ fn proven_mass(solid: &Solid) -> KernelResult<Option<MassProperties>> {
         None
     };
     Ok(Some(MassProperties {
-        volume: convert::midpoint(&mass.volume),
+        volume: convert::midpoint(&mass.volume).into(),
         area: convert::midpoint(&mass.area),
         centroid: mass
             .centroid
@@ -1907,7 +1971,6 @@ fn proven_mass(solid: &Solid) -> KernelResult<Option<MassProperties>> {
             .ok_or_else(|| KernelError::cannot("An empty body has no mass properties", "pick a body with material"))?,
         inertia: mass.inertia.map(|i| i.map(|row| row.each_ref().map(convert::midpoint))),
         inertia_enclosure,
-        estimate: None,
     }))
 }
 
@@ -1959,8 +2022,8 @@ fn estimated_mass(solid: &Solid) -> KernelResult<(MassProperties, bool)> {
         })
         .sum();
     let missed = area * display.measurement.maximum_deviation.to_f64_nearest();
-    let estimate = Some(MassEstimate { volume_error: Some(missed / mass.volume) });
-    Ok((MassProperties { estimate, ..mass }, false))
+    let volume = mass.volume.marked(MassEstimate { volume_error: Some(missed / mass.volume.without_mark()) });
+    Ok((MassProperties { volume, ..mass }, false))
 }
 
 /// The mass properties of what an exact body's display encloses, marked as an estimate.
@@ -2251,7 +2314,7 @@ impl Kernel for CatallaxKernel {
                 handover::HandedTopology {
                     previews,
                     refused,
-                    topology: topology.clone(),
+                    topology: Topology::clone(topology),
                     faces: pairs(faces.into_iter().map(|(index, id)| (index, id.raw())).collect()),
                     edges: pairs(edges.into_iter().map(|(index, id)| (index, id.raw())).collect()),
                     vertices: pairs(vertices.into_iter().map(|(index, id)| (index, id.raw())).collect()),
@@ -2477,7 +2540,7 @@ impl Kernel for CatallaxKernel {
             let native = catallax_recipe::Operation::ExtrudeTapered {
                 profile: state.step(profile)?,
                 distance: native::number(distance, "Depth")?,
-                angle: native::number(angle, "Taper angle")?,
+                angle: native::degrees(angle, "Taper angle")?,
             };
             self.operation(state, tag, OpKind::Extrude, &[profile], json!({"op":"extrude_tapered","native":native}))
         })
@@ -2634,7 +2697,7 @@ impl Kernel for CatallaxKernel {
                 step["guide"] = json!(guide);
             }
             if twist_deg != 0.0 {
-                step["twist"] = json!(twist_deg);
+                step["twist"] = json!(as_meant(twist_deg));
             }
             self.operation(state, tag, OpKind::Sweep, &[profile], step)
         })
@@ -2653,7 +2716,7 @@ impl Kernel for CatallaxKernel {
             }
             let step = json!({
                 "op":"revolve","profile":p.result,"axis_origin":params.axis_origin,
-                "axis_direction":params.axis_direction,"angle_deg":params.angle_deg
+                "axis_direction":params.axis_direction,"angle_deg":as_meant(params.angle_deg)
             });
             self.operation(state, tag, OpKind::Revolve, &[profile], step)
         })
@@ -2910,6 +2973,15 @@ impl Kernel for CatallaxKernel {
                 return Err(KernelError::InvalidInput("extrude_from needs a profile".into()));
             }
             let solid = state.feature_solid(target)?;
+            // The far cap is a moved copy of the start, edges and all. Goes with `body_relation::movable`.
+            let model = &solid.app.checkpoint.built().model;
+            let surface = model.geom().surface(model.face(solid.cat_face(start, target)?).surface);
+            if convert::surface_kind(surface) == SurfaceKind::Spline && state.get(profile)?.round_outline() {
+                return Err(KernelError::cannot(
+                    "A round outline cannot start on a spline face",
+                    "draw it with straight lines or start it from a plane",
+                ));
+            }
             let (target_step, profile_step) = (state.step(target)?, state.step(profile)?);
             let exact = direction.map(|d| native::vector(d, "sweep direction")).transpose()?;
             let native = catallax_recipe::Operation::ExtrudeFrom {
@@ -3083,7 +3155,7 @@ impl Kernel for CatallaxKernel {
     fn pattern(&self, tag: &OpTag, body: BodyId, layout: &PatternLayout) -> KernelResult<OpResult> {
         self.observe("pattern", || {
             let state = self.state()?;
-            state.feature_solid(body)?;
+            state.copyable(body)?;
             let native = catallax_recipe::Operation::Pattern {
                 body: state.step(body)?,
                 layout: native::pattern_layout(layout)?,
@@ -3095,7 +3167,7 @@ impl Kernel for CatallaxKernel {
     fn mirror(&self, tag: &OpTag, body: BodyId, params: &Mirror) -> KernelResult<OpResult> {
         self.observe("mirror", || {
             let state = self.state()?;
-            state.feature_solid(body)?;
+            state.copyable(body)?;
             let native = catallax_recipe::Operation::Mirror {
                 body: state.step(body)?,
                 plane: native::plane(params.plane_origin, params.plane_normal, "mirror plane")?,
@@ -3117,7 +3189,7 @@ impl Kernel for CatallaxKernel {
                 faces: faces.iter().map(|f| solid.face_ref(*f, body)).collect::<KernelResult<Vec<_>>>()?,
                 pull: native::vector(params.pull, "pull direction")?,
                 neutral: native::plane(params.neutral_origin, params.neutral_normal, "neutral plane")?,
-                angle: native::number(params.angle_deg, "draft angle")?,
+                angle: native::degrees(params.angle_deg, "draft angle")?,
                 keep_regions: None,
             };
             self.native(state, tag, OpKind::Draft, body, &[body], native, None, &[])
@@ -3563,10 +3635,14 @@ impl Kernel for CatallaxKernel {
     }
 
     fn topology(&self, body: BodyId) -> KernelResult<Topology> {
+        self.shared_topology(body).map(Arc::unwrap_or_clone)
+    }
+
+    fn shared_topology(&self, body: BodyId) -> KernelResult<Arc<Topology>> {
         let reuse = !request::active() && self.diagnostics.as_ref().is_none_or(diagnostics::Diagnostics::uncapped);
         self.observe("topology", || {
             if let Some(field) = self.field(body)? {
-                return Ok(field.topology());
+                return Ok(Arc::new(field.topology()));
             }
             if let Some(approximate) = self.approximate(body)? {
                 return approximate.topology();
@@ -3591,6 +3667,7 @@ impl Kernel for CatallaxKernel {
                     .get_or_init(|| {
                         let areas = reuse.then(|| self.recent_areas.query(&solid));
                         convert::rendering_topology(&solid.app, &solid.ids, &mesh.geometry, areas.as_ref())
+                            .map(Arc::new)
                     })
                     .clone();
             }
@@ -3606,7 +3683,7 @@ impl Kernel for CatallaxKernel {
                         .topology
                         .get_or_init(|| {
                             let areas = reuse.then(|| self.recent_areas.query(&solid));
-                            convert::rendering_topology(&solid.app, &solid.ids, mesh, areas.as_ref())
+                            convert::rendering_topology(&solid.app, &solid.ids, mesh, areas.as_ref()).map(Arc::new)
                         })
                         .clone();
                 }
@@ -3616,7 +3693,7 @@ impl Kernel for CatallaxKernel {
                 .topology
                 .get_or_init(|| {
                     let areas = reuse.then(|| self.recent_areas.query(&solid));
-                    convert::topology(&solid.app, &solid.ids, &mesh, false, areas.as_ref())
+                    convert::topology(&solid.app, &solid.ids, &mesh, false, areas.as_ref()).map(Arc::new)
                 })
                 .clone()
         })
@@ -3639,7 +3716,7 @@ impl Kernel for CatallaxKernel {
         self.observe("measured_topology", || {
             // An approximate body's measures are estimates on its display either way.
             if let Some(approximate) = self.approximate(body)? {
-                return approximate.topology();
+                return approximate.topology().map(Arc::unwrap_or_clone);
             }
             let solid = self.solid(body)?;
             if let Some(value) = solid.measured.get() {
@@ -3713,11 +3790,28 @@ impl Kernel for CatallaxKernel {
     }
 
     fn entity_support(&self, body: BodyId, entity: SupportEntity) -> KernelResult<ExactSupport> {
-        self.observe("entity_support", || assembly_measure::entity_support(self, body, entity))
+        self.observe("entity_support", || {
+            // What a file states to its last digit is read as such, not as exact.
+            if let (Some(_), SupportEntity::Face(_)) = (self.imported_approximate(body)?, entity) {
+                return Err(KernelError::Unsupported("exact support of an imported body that is not exact".into()));
+            }
+            assembly_measure::entity_support(self, body, entity)
+        })
     }
 
     fn entity_support_enclosed(&self, body: BodyId, entity: SupportEntity) -> KernelResult<EnclosedSupport> {
-        self.observe("entity_support_enclosed", || assembly_measure::enclosed_support(self, body, entity))
+        self.observe("entity_support_enclosed", || {
+            let stated = match (self.imported_approximate(body)?, entity) {
+                (Some(imported), SupportEntity::Face(face)) => imported.face_support(body, face),
+                _ => assembly_measure::enclosed_support(self, body, entity),
+            };
+            match (stated, entity) {
+                (Err(refused), SupportEntity::Face(face)) if self.read_from_file(body)? => {
+                    approximate::drawn_support(self, body, face).ok_or(refused)
+                }
+                (stated, _) => stated,
+            }
+        })
     }
 
     fn history(&self, body: BodyId) -> KernelResult<Vec<HistoryRecord>> {
@@ -3848,6 +3942,20 @@ impl Kernel for CatallaxKernel {
     fn section_curves(&self, body: BodyId, plane: &Plane) -> KernelResult<Vec<drawing::ViewCurve>> {
         self.observe("section_curves", || drawing_queries::section_curves(self, body, plane))
     }
+    fn chamfer_first_face(&self, body: BodyId, edge: EdgeId) -> KernelResult<FaceId> {
+        let edges = self.topology(body)?.edges;
+        let faces = edges.into_iter().find(|e| e.id == edge).ok_or(KernelError::UnknownEdge { body, edge })?.faces;
+        let state = self.state()?;
+        // The chamfer is given its edge by the origins of its two faces, the first distance's
+        // first.
+        let named = state.edge_edit_refs(body, &[edge])?.pop().ok_or(KernelError::UnknownEdge { body, edge })?;
+        let solid = state.feature_solid(body)?;
+        faces
+            .into_iter()
+            .find(|&face| solid.face_has_origin(face, body, &named.between[0]))
+            .ok_or_else(|| KernelError::InvalidInput(format!("{edge} has no face the chamfer names first")))
+    }
+
     fn edge_curve(&self, body: BodyId, edge: EdgeId) -> KernelResult<drawing::Curve3> {
         Ok(self.edge_drawing(body, edge)?.curve)
     }
@@ -3894,12 +4002,12 @@ impl Kernel for CatallaxKernel {
     fn recognise(&self, body: BodyId) -> KernelResult<soliddraft_kernel_api::recognition::Recognised> {
         self.observe("recognise", || {
             if let Some(approximate) = self.imported_approximate(body)? {
-                return approximate.recognise();
+                return approximate.recognise(self, body);
             }
             let solid = self.solid(body)?;
             let built = solid.app.checkpoint.built();
             if self.read_from_file(body)? {
-                return approximate::recognise_import(&built.model, built.result, &solid.ids.faces);
+                return approximate::recognise_import(self, body, &built.model, built.result, &solid.ids);
             }
             recognition::recognise(&built.model, built.result, &solid.ids.faces)
         })

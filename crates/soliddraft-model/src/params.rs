@@ -4,7 +4,7 @@
 //! `Depth` or `D2`. The table names it after its feature, as in `BossExtrude1.Depth`.
 
 use serde::{Deserialize, Serialize};
-use soliddraft_kernel_api::{Grade, HoleDepth, HoleHead, PointGrade, RadialGrade};
+use soliddraft_kernel_api::{Grade, HoleDepth, HoleHead, PointGrade, RadialGrade, as_meant};
 use soliddraft_sketch::ConstraintKind;
 
 use crate::plastic::RibThickness;
@@ -579,10 +579,11 @@ fn write_parameter(
         (FeatureKind::Snap(s), Parameter::Clearance) => s.clearance = value,
         (FeatureKind::Snap(s), Parameter::Draft) if s.draft_deg.is_some() => s.draft_deg = Some(value),
         (FeatureKind::Revolve(r), Parameter::Angle) => {
-            if !(value > 0.0 && value <= 360.0) {
+            let turn = as_meant(value);
+            if !(turn > 0.0 && turn <= 360.0) {
                 return Err("a revolve's angle must be more than 0 and at most 360 degrees".into());
             }
-            r.angle_deg = value;
+            r.angle_deg = turn;
         }
         (FeatureKind::Fillet(b), Parameter::Radius) => b.size = positive("radius")?,
         (FeatureKind::Chamfer(b), Parameter::Distance) => b.size = positive("distance")?,

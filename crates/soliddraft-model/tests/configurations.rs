@@ -159,8 +159,8 @@ fn physical_formulas_measure_the_active_build_and_refuse_geometry_cycles() {
         let physical = d.mass(d.active_configuration()).unwrap();
         let table = d.values_table();
         let read = |name| table.globals.iter().find(|row| row.name == name).unwrap().values[table.active];
-        assert_eq!(read("PartVolume"), Some(physical.volume_mm3));
-        assert_eq!(read("PartMass"), Some(physical.mass_kg));
+        assert_eq!(read("PartVolume"), Some(physical.volume_mm3.without_mark()));
+        assert_eq!(read("PartMass"), Some(physical.kg.without_mark()));
     }
     let error = d
         .execute(Command::SetValue { name: "flange_d".into(), expression: "=IF(FALSE,PartVolume,12 mm)".into() })

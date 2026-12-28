@@ -30,12 +30,12 @@ class CompilerCache(unittest.TestCase):
                               'exit "$CACHE_START_EXIT"\n')
             binary.chmod(0o755)
             output = root / 'environment'
-            for code in (0, 2):
-                with self.subTest(startup_exit=code):
+            for code, ref in ((0, 'refs/heads/main'), (0, 'refs/pull/1/merge'), (2, 'refs/heads/main')):
+                with self.subTest(startup_exit=code, ref=ref):
                     output.write_text('')
                     env = dict(os.environ, PATH=f'{root}:{os.environ["PATH"]}',
                                GITHUB_ENV=str(output), RUNNER_TEMP=str(root), GITHUB_JOB='probe',
-                               CACHE_VERSION='fixture', CACHE_START_EXIT=str(code))
+                               CACHE_VERSION='fixture', CACHE_START_EXIT=str(code), GITHUB_REF=ref)
                     result = subprocess.run(['bash', '-euo', 'pipefail', '-c', script], env=env,
                                             capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
@@ -45,6 +45,8 @@ class CompilerCache(unittest.TestCase):
                         self.assertIn('compiling without it', result.stdout)
                     else:
                         self.assertEqual(values['RUSTC_WRAPPER'], 'sccache')
+                        self.assertEqual(values['SCCACHE_GHA_RW_MODE'],
+                                         'READ_WRITE' if ref == 'refs/heads/main' else 'READ_ONLY')
                         self.assertEqual(values['SCCACHE_SERVER_UDS'], str(root / 'sccache-probe.sock'))
                         self.assertEqual(values['SCCACHE_IGNORE_SERVER_IO_ERROR'], '1')
 

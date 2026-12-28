@@ -7,6 +7,7 @@ use crate::commands;
 use crate::panels::Side;
 use crate::state::{AppState, EditorParams, NoteKind};
 use crate::theme;
+use crate::windows::Place;
 use egui::Key;
 
 use super::workspace::SolidDraftApp;
@@ -19,6 +20,11 @@ impl SolidDraftApp {
     pub(super) fn shortcuts(&mut self, ctx: &egui::Context) {
         if self.preferences.as_ref().is_some_and(crate::preferences::Preferences::is_capturing_key) {
             return;
+        }
+        // An open form takes Tab and Enter from its value and tick boxes. egui counts any
+        // focused widget as typing, which would leave Enter to tick a box.
+        if !egui::Popup::is_any_open(ctx) && self.state.palette.is_none() {
+            crate::form_keys::begin_frame(ctx);
         }
         // The open palette takes the plain keys, as a focused text field does.
         // A Parameters cell that had the keyboard keeps the Escape that ended its edit.
@@ -45,6 +51,7 @@ impl SolidDraftApp {
             .into_iter()
             .filter(|(_, k)| !(k.key == Key::Escape && (popup || state.palette.is_some())))
             .filter(|(_, k)| !(state.viewport.moving_dimension() && k.key == Key::Escape))
+            .filter(|(_, k)| !(state.assembly.holding() && k.key == Key::Escape))
             .filter(|(c, k)| (!typing || k.fires_while_typing()) && (c.is_enabled(state) || (c.hint)(state).is_some()))
             .filter(|(c, k)| !superseded.contains(&(c.id, k.key)))
             .collect();
@@ -130,10 +137,7 @@ impl SolidDraftApp {
     pub(super) fn side_panel(&mut self, root: &mut egui::Ui, side: Side, window_width: f32) {
         // The feature property panel shows even when the user cleared the side column; the
         // column clears again when the feature closes.
-        if !self.state.tree_shown()
-            && !crate::feature_panel::active(&self.state)
-            && !crate::hole_wizard_panel::active(&self.state)
-        {
+        if !self.state.tree_shown() && !crate::feature_panel::shown(&self.state) {
             return;
         }
         let frame = egui::Frame::new().fill(theme::panel()).inner_margin(egui::Margin::ZERO);
@@ -164,21 +168,28 @@ impl SolidDraftApp {
         if st.show_shortcuts {
             let shortcuts = st.shortcuts.clone();
             let mut open = true;
-            egui::Window::new("Keyboard shortcuts").collapsible(false).resizable(false).open(&mut open).show(
-                ctx,
-                |ui| {
+            egui::Window::new("Keyboard shortcuts")
+                .collapsible(false)
+                .resizable(false)
+                .in_middle(ctx)
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    // As tall as the list wants, and no taller than the room under the title.
+                    let room = crate::windows::below_menu(ui.ctx()).height() - 60.0;
                     egui::ScrollArea::vertical()
-                        .min_scrolled_height(600.0)
-                        .max_height(640.0)
+                        .min_scrolled_height(room.min(600.0))
+                        .max_height(room.min(640.0))
                         .show(ui, |ui| shortcuts_grid(ui, &shortcuts, st));
-                },
-            );
+                });
             st.show_shortcuts = open;
         }
         if st.show_about {
-            egui::Window::new("About SolidDraft").collapsible(false).resizable(false).open(&mut st.show_about).show(
-                ctx,
-                |ui| {
+            egui::Window::new("About SolidDraft")
+                .collapsible(false)
+                .resizable(false)
+                .in_middle(ctx)
+                .open(&mut st.show_about)
+                .show(ctx, |ui| {
                     ui.label(egui::RichText::new("SolidDraft").family(theme::semibold()).size(16.0));
                     ui.label("A parametric CAD application written in Rust.");
                     ui.label(
@@ -189,8 +200,7 @@ impl SolidDraftApp {
                         ))
                         .color(theme::muted()),
                     );
-                },
-            );
+                });
         }
         crate::drawing::reference::window(ctx, &mut self.state);
         crate::locations::window(ctx, &mut self.state);
@@ -296,8 +306,12 @@ fn shortcuts_grid(ui: &mut egui::Ui, shortcuts: &commands::Shortcuts, st: &AppSt
                 .iter()
                 .filter(|c| c.in_app() && (c.shown)(st))
                 .filter_map(|c| {
-                    let keys: Vec<String> =
-                        shortcuts.keys_of(c.id).into_iter().filter(|k| k.scope == scope).map(|k| k.text()).collect();
+                    let keys: Vec<String> = shortcuts
+                        .printed_keys_of(c.id)
+                        .into_iter()
+                        .filter(|k| k.scope == scope)
+                        .map(|k| k.text())
+                        .collect();
                     (!keys.is_empty()).then(|| (keys.join(" / "), c.doc))
                 })
                 .collect();

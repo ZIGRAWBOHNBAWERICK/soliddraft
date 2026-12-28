@@ -153,7 +153,7 @@ fn drawn_step(id: &str, path: &Sweep) -> KernelResult<Value> {
                     return Err(invalid("Choose a nonzero axis, rotation and rise for the helix"));
                 }
                 json!({"kind":"helix","id":id,"centre":numbers(*centre)?,"axis":numbers(*axis)?,
-                    "angle":native::number(*angle,"rotation")?,"rise":native::number(*rise,"rise")?})
+                    "angle":native::degrees(*angle,"rotation")?,"rise":native::number(*rise,"rise")?})
             }
             PathSegment::Line { id, to, .. } => {
                 let to = point(*to)?;
@@ -293,7 +293,7 @@ pub(super) fn operation(
         step["guide"] = json!(format!("{}_path", guide_tag(tag)));
     }
     if let Some(degrees) = twist.as_f64().filter(|degrees| *degrees != 0.0) {
-        step["twist"] = json!(native::number(degrees, "twist")?);
+        step["twist"] = json!(native::degrees(degrees, "twist")?);
     }
     serde_json::from_value(step).map_err(|e| KernelError::InvalidInput(format!("stored sweep: {e}")))
 }

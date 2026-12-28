@@ -1,5 +1,6 @@
 //! Material library browser and custom material editor.
 
+use crate::windows::Place;
 use soliddraft_document::DocumentId;
 use soliddraft_materials::{Appearance, Catalog, Material, MaterialId, Origin, Property, Srgb};
 
@@ -103,9 +104,12 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut AppState) {
     let title = dialog.body.map_or("Part material".into(), |body| format!("{} material", state.doc.body_name(body)));
     let mut open = true;
     let mut close = false;
-    egui::Window::new(title).id(egui::Id::new("material_library")).open(&mut open).default_width(470.0).show(
-        ctx,
-        |ui| {
+    egui::Window::new(title)
+        .id(egui::Id::new("material_library"))
+        .open(&mut open)
+        .default_width(470.0)
+        .beside(ctx, state.viewport.rect)
+        .show(ctx, |ui| {
             if let Some(draft) = &mut dialog.draft {
                 ui.label("Custom material");
                 ui.text_edit_singleline(&mut draft.material.name).labelled_by(ui.label("Name").id);
@@ -230,8 +234,7 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut AppState) {
             if let Some(error) = &dialog.error {
                 ui.colored_label(crate::theme::error(), error);
             }
-        },
-    );
+        });
     if open && !close {
         state.material_dialog = Some(dialog);
     } else if close {

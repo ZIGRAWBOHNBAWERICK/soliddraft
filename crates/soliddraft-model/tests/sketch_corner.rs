@@ -73,7 +73,7 @@ fn trimmed_line_and_arc_corners_extrude_through_catallax() {
             .created
             .unwrap();
         assert_eq!(doc.status(extrude_id), Some(&FeatureStatus::Ok), "{name}");
-        let actual = doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume;
+        let actual = doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume.without_mark();
         assert!((actual - expected).abs() < 1e-5, "{name}: {actual} != {expected}");
     }
 }

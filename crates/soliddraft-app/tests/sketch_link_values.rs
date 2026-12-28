@@ -55,7 +55,9 @@ fn linked_values_are_one_undo_step_and_feed_real_catallax_profiles() {
         via_assistant: false,
     })
     .unwrap();
-    let volume = |doc: &Document| doc.model().kernel().mass_properties(doc.model().body().unwrap()).unwrap().volume;
+    let volume = |doc: &Document| {
+        doc.model().kernel().mass_properties(doc.model().body().unwrap()).unwrap().volume.without_mark()
+    };
     assert!((volume(&doc) - 100.0 * PI).abs() < 1e-5);
     doc.apply(link(id, vec![ids[1]], "Span", Some(20.0))).unwrap();
     assert_eq!(values(&doc, id, ids), [20.0, 20.0]);

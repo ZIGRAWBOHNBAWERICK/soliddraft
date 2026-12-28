@@ -43,7 +43,7 @@ pub(in crate::app) fn pane(ui: &mut egui::Ui, state: &mut AppState) {
     // While a feature is created or edited the side column is its property panel, with the
     // tree kept below it: planes, axes and features are still picked from the tree. The
     // toggled panes come back when the feature closes.
-    if crate::feature_panel::active(state) || crate::hole_wizard_panel::active(state) {
+    if crate::feature_panel::shown(state) {
         feature_pane(ui, state);
         return;
     }
@@ -208,41 +208,6 @@ fn feature_pane(ui: &mut egui::Ui, state: &mut AppState) {
     ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
     let full = ui.available_rect_before_wrap();
     let layout = egui::Layout::top_down(egui::Align::Min);
-    // A hole is set up in the Hole Wizard, which takes the tree's place as the SOLIDWORKS
-    // PropertyManager does. The hole's own form (OK, depths, thread) sits under it and
-    // takes what its open sections need, up to half the column.
-    // While its position sketch is open the hole's form steps aside and the wizard,
-    // which closes the sketch, takes the whole column.
-    if crate::hole_wizard_panel::active(state) && !crate::feature_panel::active(state) {
-        let mut wizard = ui.new_child(
-            egui::UiBuilder::new().id_salt("hole_wizard_panel").max_rect(full.shrink2(vec2(10.0, 8.0))).layout(layout),
-        );
-        wizard.set_clip_rect(full.intersect(ui.clip_rect()));
-        crate::hole_wizard_panel::show_contents(&mut wizard, state);
-        ui.allocate_rect(full, Sense::hover());
-        ui.painter().vline(full.right() - 0.5, full.y_range(), egui::Stroke::new(1.0, theme::line()));
-        return;
-    }
-    if crate::hole_wizard_panel::active(state) {
-        let most = (full.height() * 0.5).max(160.0).min(full.height());
-        let wanted = crate::feature_panel::needed_height(ui.ctx()).unwrap_or(most);
-        let split = full.bottom() - wanted.clamp(160.0_f32.min(most), most);
-        let top = Rect::from_min_max(full.min, pos2(full.right(), split));
-        let bottom = Rect::from_min_max(pos2(full.left(), split), full.max);
-        let mut wizard = ui.new_child(
-            egui::UiBuilder::new().id_salt("hole_wizard_panel").max_rect(top.shrink2(vec2(10.0, 8.0))).layout(layout),
-        );
-        wizard.set_clip_rect(top.intersect(ui.clip_rect()));
-        crate::hole_wizard_panel::show_contents(&mut wizard, state);
-        ui.painter().hline(full.x_range(), split, egui::Stroke::new(1.0, theme::line_strong()));
-        let mut panel =
-            ui.new_child(egui::UiBuilder::new().id_salt("feature_panel_area").max_rect(bottom).layout(layout));
-        panel.set_clip_rect(bottom.intersect(ui.clip_rect()));
-        crate::feature_panel::show(&mut panel, state);
-        ui.allocate_rect(full, Sense::hover());
-        ui.painter().vline(full.right() - 0.5, full.y_range(), egui::Stroke::new(1.0, theme::line()));
-        return;
-    }
     let most = (full.height() * 0.68).max(160.0).min(full.height());
     let wanted = crate::feature_panel::needed_height(ui.ctx()).unwrap_or(most);
     let split = full.top() + wanted.clamp(160.0_f32.min(most), most);
@@ -447,7 +412,7 @@ impl TabViewer for Panels<'_> {
                     st.section.gpu_preview = st.viewport.graphics_tier == crate::viewport::look::Tier::Full;
                     // Refresh first: a cut it takes is drawn with the window's word on it.
                     st.section.refresh(&st.doc, ui.ctx());
-                    st.section.show(ui.ctx(), &st.doc);
+                    st.section.show(ui.ctx(), &st.doc, st.viewport.rect);
                 }
                 st.viewport.section_active = section_allowed && st.section.enabled;
                 let section_mesh = section_allowed.then(|| st.section.mesh(&st.doc)).flatten();
@@ -485,8 +450,17 @@ impl TabViewer for Panels<'_> {
                     st.selection_filter()
                 };
                 st.viewport.context_menus = true;
+                let reference_picks =
+                    st.editor.as_ref().filter(|_| st.sketch.is_none()).map_or_else(Default::default, |editor| {
+                        crate::viewport::ReferencePicks {
+                            planes: editor.takes_planes(),
+                            axes: editor.takes_axes(),
+                            origin: false,
+                        }
+                    });
                 let overlay = Overlay {
                     pick_filter,
+                    reference_picks,
                     // Measure's own answer stands beside what was clicked.
                     dimensions_on_geometry: !st.measure.open,
                     ghost,

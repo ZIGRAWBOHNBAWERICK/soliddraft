@@ -8,7 +8,7 @@ use super::beside::{AssemblyCheck, AssemblyChecked};
 use super::depth::Level;
 use super::sweep::{Course, Found, Gap, Map, Part, Sample, Stretch, Through, Watch, into, search};
 use super::*;
-use crate::mates::{Foot, MateRefusal, ReachAsk, Reached};
+use crate::mates::{Foot, Freedom, Known, MateRefusal, Pull, ReachAsk, Reached};
 use crate::path::ComponentId;
 use crate::schema::Assembly;
 use crate::timeline::Frame;
@@ -16,6 +16,14 @@ use soliddraft_kernel_api::Interrupt;
 use std::borrow::Cow;
 use std::rc::Rc;
 use std::sync::mpsc;
+
+/// Where a drag may go, and what was found on the way.
+struct Checked {
+    candidate: Assembly,
+    report: Option<MotionReport>,
+    freedom: Option<Freedom>,
+    asked: Option<Pull>,
+}
 
 /// How the reports say a motion was checked.
 const TIER: &str = "certified_mesh";
@@ -76,8 +84,17 @@ pub struct MotionTask(pub(crate) Task);
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Task {
-    /// Take what is dragged as far towards `target` as nothing meets.
-    Drag { held: OccurrencePath, at: Box<Frame>, target: Placement, clearance: f64, push: bool },
+    /// Take what is dragged as far towards `target` as the mates let it, and as nothing meets when
+    /// there is a guard. `last` is how far a pull was followed to `at`. `unread` asks for what was
+    /// read of the parts too.
+    Drag {
+        held: OccurrencePath,
+        at: Box<Frame>,
+        target: Box<Wish>,
+        last: Option<Box<Pull>>,
+        guard: Option<Guard>,
+        unread: bool,
+    },
     /// Every clash of the timeline's motion.
     Clashes,
     /// The timeline's motion from frame `first` on. `from` is the one before it.
@@ -86,6 +103,24 @@ pub(crate) enum Task {
     Static(AssemblyCheck),
     /// What the mates buried where they put the parts, and where it is clear.
     Reach(Box<ReachAsk>),
+}
+
+/// What a drag is asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Wish {
+    /// A placement of what moves.
+    Place(Placement),
+    /// A pull at what is held.
+    Pull(Pull),
+}
+
+/// What a drag keeps clear of.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Guard {
+    clearance: f64,
+    /// Physical Dynamics: what is met is pushed.
+    push: bool,
 }
 
 impl MotionTask {
@@ -110,7 +145,14 @@ pub struct MotionAnswer(pub(crate) Answer);
 pub(crate) enum Answer {
     Drag {
         at: Box<Frame>,
-        report: MotionReport,
+        report: Option<MotionReport>,
+        /// What the mates leave of a pull, and as far as it was followed.
+        freedom: Option<Freedom>,
+        asked: Option<Box<Pull>>,
+        /// Why it goes nowhere, when it was refused.
+        refused: Option<Box<MateRefusal>>,
+        /// What was read of the parts, when the document has not.
+        known: Option<Box<Known>>,
     },
     Clashes(MotionClashes),
     /// How far the search for clashes has followed the motion, in seconds. More is to come.
@@ -189,13 +231,38 @@ pub(crate) struct ClashCheck {
 }
 
 pub(crate) struct Motion {
-    clearance: f64,
-    push: bool,
-    pending: Option<Placement>,
+    /// None for a drag that is only solved away from the interface thread.
+    guard: Option<Guard>,
+    /// Whether what is shown is left to the answers of such a drag. A host first reads the
+    /// assembly it was sent, so until its first answer the drag is solved on the interface thread
+    /// as well, unless that has to read the parts too.
+    warm: bool,
+    /// Whether the document has parts to read for its mates. The first answer brings what they say.
+    unread: bool,
+    pending: Option<Wish>,
+    /// What `job` solves.
+    asking: Option<Wish>,
     job: Option<Job>,
     /// The document as a host takes it, made once for the drag.
     rig: Option<Arc<Vec<u8>>>,
     pub(crate) release: bool,
+}
+
+impl Motion {
+    fn new(guard: Option<Guard>, warm: bool, unread: bool) -> Motion {
+        Motion { guard, warm, unread, pending: None, asking: None, job: None, rig: None, release: false }
+    }
+
+    /// Whether what is shown comes from its answers.
+    pub(crate) fn answers(&self) -> bool {
+        self.guard.is_some() || self.warm
+    }
+
+    /// What is said when it could not be worked out: nothing without a guard, since the parts
+    /// stay where they were shown and the next wish follows at once.
+    fn refused(&self, error: String) -> Option<MotionReport> {
+        self.guard.map(|guard| MotionReport::refused(guard.clearance, error))
+    }
 }
 
 impl AssemblyDocument {
@@ -239,8 +306,64 @@ impl AssemblyDocument {
         }
         self.begin_drag(path)?;
         self.motion_report = None;
-        self.motion = Some(Motion { clearance, push, pending: None, job: None, rig: None, release: false });
+        self.motion = Some(Motion::new(Some(Guard { clearance, push }), true, self.solve_reads_parts()));
         Ok(())
+    }
+
+    /// Has the rest of the active drag solved away from the interface thread, for an assembly
+    /// that takes longer than a frame. The parts then follow the newest wish as answers come.
+    pub fn drag_beside(&mut self) {
+        let nowhere = cfg!(target_arch = "wasm32") && self.motion_host.is_none();
+        if self.drag.is_some() && self.motion.is_none() && !nowhere {
+            let unread = self.solve_reads_parts();
+            self.motion = Some(Motion::new(None, unread || self.motion_host.is_none(), unread));
+        }
+    }
+
+    /// Lets go of a drag whose answers are still to come, which is committed with the last of
+    /// them. False when there are none to wait for.
+    pub(crate) fn release_motion(&mut self) -> bool {
+        // What is shown was solved here.
+        if self.motion.as_ref().is_some_and(|m| !m.answers()) {
+            self.motion = None;
+        }
+        let Some(motion) = self.motion.as_mut() else { return false };
+        motion.release = true;
+        self.poll_drag();
+        true
+    }
+
+    /// Whether the drag was let go and its last step is still being solved.
+    pub fn drag_released(&self) -> bool {
+        self.motion.as_ref().is_some_and(|m| m.release)
+    }
+
+    /// Keeps a drag that was let go, solving here what is left of it. Whatever comes next, an edit,
+    /// an undo or a save, finds the parts where they were let go. A host's answer cannot be waited
+    /// for, so its last step is solved again.
+    pub fn settle_drag(&mut self) {
+        let Some(mut motion) = self.motion.take_if(|m| m.release) else { return };
+        if let Some(answer) = motion.job.take().and_then(|job| job.take(&mut self.certified)) {
+            motion.asking = None;
+            self.heed(&mut motion, answer);
+        }
+        if let Some(target) = motion.pending.take().or(motion.asking.take()) {
+            motion.warm = true;
+            let answer = self.drag_task(&motion, target).and_then(|task| {
+                let mut copy = self.drag_snapshot();
+                let answer = Interrupt::within_limits().run(|| copy.check_motion(&MotionTask(task), &|_| {}));
+                self.certified = std::mem::take(&mut copy.certified);
+                answer
+            });
+            self.heed(&mut motion, answer);
+        }
+        self.keep_released(&motion);
+    }
+
+    fn keep_released(&mut self, motion: &Motion) {
+        if let Err(e) = self.commit_drag() {
+            self.motion_report = motion.refused(e.to_string());
+        }
     }
 
     /// True until all requested collision checks and a requested release have completed.
@@ -253,14 +376,15 @@ impl AssemblyDocument {
         self.motion_report.as_ref()
     }
 
-    pub(crate) fn queue_motion(&mut self, target: Placement) -> Result<(), MateRefusal> {
-        if !target.translation.is_finite()
-            || !target.rotation.is_finite()
-            || (target.rotation.length_squared() - 1.0).abs() > 1e-8
+    pub(crate) fn queue_motion(&mut self, target: Wish) -> Result<(), MateRefusal> {
+        if let Wish::Place(target) = target
+            && (!target.translation.is_finite()
+                || !target.rotation.is_finite()
+                || (target.rotation.length_squared() - 1.0).abs() > 1e-8)
         {
             return Err(MateRefusal::invalid("a drag target needs finite coordinates and a unit quaternion"));
         }
-        let m = self.motion.as_mut().expect("guarded drag");
+        let m = self.motion.as_mut().expect("a drag with answers to come");
         if m.release {
             return Err(MateRefusal::invalid("the drag is being released"));
         }
@@ -274,44 +398,70 @@ impl AssemblyDocument {
         let Some(mut motion) = self.motion.take() else { return };
         if let Some(answer) = motion.job.as_ref().and_then(|job| job.take(&mut self.certified)) {
             motion.job = None;
-            match answer {
-                Ok(MotionAnswer(Answer::Drag { at, report })) => {
-                    let live = self.drag.as_ref().filter(|live| live.base == self.assembly);
-                    if let Some(Ok(candidate)) = live.map(|live| at.onto(&live.base)) {
-                        self.show_drag_candidate(candidate);
-                        self.motion_report = Some(report);
-                    }
-                }
-                Ok(_) => {}
-                Err(error) => self.motion_report = Some(MotionReport::refused(motion.clearance, error)),
+            if answer.is_err() && motion.release {
+                // The last step of a drag is not lost with the host that had it.
+                self.motion = Some(motion);
+                return self.settle_drag();
             }
+            motion.asking = None;
+            self.heed(&mut motion, answer);
         }
         if motion.job.is_none() {
             if let Some(target) = motion.pending.take() {
-                match self.check_drag(&mut motion, target) {
-                    Ok(job) => motion.job = Some(job),
-                    Err(error) => self.motion_report = Some(MotionReport::refused(motion.clearance, error)),
+                let task = self.drag_task(&motion, target);
+                match task.and_then(|task| self.start_check(task, &mut motion.rig)) {
+                    Ok(job) => (motion.job, motion.asking) = (Some(job), Some(target)),
+                    Err(error) => self.motion_report = motion.refused(error),
                 }
             } else if motion.release {
-                if let Err(e) = self.commit_drag() {
-                    self.motion_report = Some(MotionReport::refused(motion.clearance, e.to_string()));
-                }
+                self.keep_released(&motion);
                 return;
             }
         }
         self.motion = Some(motion);
     }
 
-    fn check_drag(&self, motion: &mut Motion, target: Placement) -> Result<Job, String> {
+    /// Takes in what a step of the drag came to.
+    fn heed(&mut self, motion: &mut Motion, answer: Result<MotionAnswer, String>) {
+        match answer {
+            Ok(MotionAnswer(Answer::Drag { at, report, freedom, asked, refused, known })) => {
+                if let Some(known) = known {
+                    self.proofs.learn(*known);
+                    motion.unread = false;
+                }
+                // The first one of a drag solved here meanwhile is behind what is shown.
+                let live = self.drag.as_ref().filter(|live| motion.answers() && live.base == self.assembly);
+                if refused.is_some() {
+                    self.motion_report = refused.as_ref().and_then(|refusal| motion.refused(refusal.message.clone()));
+                } else if let Some(Ok(candidate)) = live.map(|live| at.onto(&live.base)) {
+                    self.show_drag_candidate(candidate);
+                    self.motion_report = report;
+                    self.pull_went(freedom, asked.map(|pull| *pull));
+                }
+                if motion.answers() {
+                    self.pulls.refused = refused.map(|refusal| *refusal);
+                }
+                motion.warm = true;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                // A host that cannot answer leaves the next step to the interface thread.
+                motion.warm = self.motion_host.is_none();
+                self.motion_report = motion.refused(error);
+            }
+        }
+    }
+
+    fn drag_task(&self, motion: &Motion, target: Wish) -> Result<Task, String> {
         let drag = self.drag.as_ref().ok_or("no drag is active")?;
-        let task = Task::Drag {
+        Ok(Task::Drag {
             held: drag.held.clone(),
             at: Box::new(Frame::of(&drag.base, &drag.candidate, Vec::new())),
-            target,
-            clearance: motion.clearance,
-            push: motion.push,
-        };
-        self.start_check(task, &mut motion.rig)
+            target: Box::new(target),
+            last: self.pulls.asked.map(Box::new),
+            guard: motion.guard,
+            unread: motion.unread,
+        })
     }
 
     /// Starts `task` on a copy of this document. `rig` keeps the copy a host takes.
@@ -332,8 +482,6 @@ impl AssemblyDocument {
         }
         let mut copy = self.drag_snapshot();
         copy.cancel_drag();
-        // What is rebuilt already is not rebuilt for the check.
-        copy.proofs = self.proofs.clone();
         let stop = wanted.clone();
         let work = move || {
             let tell = |answer| {
@@ -414,17 +562,64 @@ impl AssemblyDocument {
                 let reached = self.reached(ask).map_err(|e| e.to_string())?;
                 Ok(MotionAnswer(Answer::Reach(Box::new(reached))))
             }
-            Task::Drag { held, at, target, clearance, push } => {
+            Task::Drag { held, at, target, last, guard, unread } => {
                 let base = self.assembly.clone();
                 let start = at.onto(&base).map_err(|e| e.to_string())?;
                 self.cancel_drag();
                 self.begin_drag(held.clone()).map_err(|e| e.to_string())?;
-                let done = follow(self, start, *target, *clearance, *push);
+                let done = self.drag_checked(start, target, last.as_deref(), *guard);
                 self.cancel_drag();
-                let (candidate, report) = done?;
-                Ok(MotionAnswer(Answer::Drag { at: Box::new(Frame::of(&base, &candidate, Vec::new())), report }))
+                let known = unread.then(|| Box::new(self.proofs.known()));
+                let answer = match done {
+                    Ok(Checked { candidate, report, freedom, asked }) => {
+                        let at = Box::new(Frame::of(&base, &candidate, Vec::new()));
+                        let asked = asked.map(Box::new);
+                        Answer::Drag { at, report, freedom, asked, refused: None, known }
+                    }
+                    Err(why) if crate::timeline::interrupted() => return Err(why.message),
+                    // The mates' answer all the same, and not a check that failed.
+                    Err(why) => {
+                        let (at, refused) = (at.clone(), Some(Box::new(why)));
+                        Answer::Drag { at, report: None, freedom: None, asked: None, refused, known }
+                    }
+                };
+                Ok(MotionAnswer(answer))
             }
         }
+    }
+
+    /// Where the active drag goes from `start` for `target`, with what `guard` found on the way.
+    /// A pull was followed to `last`.
+    fn drag_checked(
+        &mut self,
+        start: Assembly,
+        target: &Wish,
+        last: Option<&Pull>,
+        guard: Option<Guard>,
+    ) -> Result<Checked, MateRefusal> {
+        let mut report = None;
+        let mut check = |doc: &mut AssemblyDocument, start: Assembly, wish: Placement| {
+            let Guard { clearance, push } = guard.expect("a guarded drag");
+            let (there, found) = follow(doc, start, wish, clearance, push).map_err(MateRefusal::invalid)?;
+            let stopped = found.stopped;
+            report = Some(found);
+            Ok::<_, MateRefusal>((there, stopped))
+        };
+        let (candidate, freedom, asked) = match target {
+            Wish::Place(place) if guard.is_none() => (self.drag_solved(&start, *place, &[])?, None, None),
+            Wish::Place(place) => (check(self, start, *place)?.0, None, None),
+            Wish::Pull(pull) => {
+                let went = self.pull_along(start, pull, last, |doc, start, there| {
+                    if guard.is_none() {
+                        return Ok((there, false));
+                    }
+                    let wish = doc.drag_position(&there)?;
+                    check(doc, start, wish)
+                })?;
+                (went.candidate, Some(went.freedom), went.asked)
+            }
+        };
+        Ok(Checked { candidate, report, freedom, asked })
     }
 
     /// The bodies of the assembly's parts that have a certified mesh, hidden ones too, part by

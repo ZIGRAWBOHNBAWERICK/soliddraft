@@ -111,30 +111,31 @@ pub(super) fn primary_button(ui: &mut egui::Ui, label: &str) -> bool {
 /// The New drawing PropertyManager, shown in the part's property panel.
 pub fn new_drawing(ui: &mut egui::Ui, state: &mut AppState) {
     let Some(new) = state.drawing.new.as_mut() else { return };
-    let head = header(ui, Icon::Rectangle, "New drawing");
-    let ok = small_button(
-        ui,
-        Rect::from_center_size(pos2(head.right() - 42.0, head.center().y), vec2(22.0, 22.0)),
-        Icon::Check,
-        "Create drawing (Enter)",
-        true,
-    );
-    let cancel = small_button(
-        ui,
-        Rect::from_center_size(pos2(head.right() - 16.0, head.center().y), vec2(22.0, 22.0)),
-        Icon::Close,
-        "Cancel (Esc)",
-        false,
-    );
     let mut actions: Vec<DrawingAction> = Vec::new();
-    if ok.clicked() {
-        actions.push(DrawingAction::CreateDrawing);
-    }
-    if cancel.clicked() {
-        actions.push(DrawingAction::CancelNewDrawing);
-    }
-    let lib = templates::library();
-    egui::ScrollArea::vertical().id_salt("new_drawing").auto_shrink([false, false]).show(ui, |ui| {
+    crate::form_keys::form(ui, |ui, accept| {
+        let head = header(ui, Icon::Rectangle, "New drawing");
+        let ok = small_button(
+            ui,
+            Rect::from_center_size(pos2(head.right() - 42.0, head.center().y), vec2(22.0, 22.0)),
+            Icon::Check,
+            "Create drawing (Enter)",
+            true,
+        );
+        let cancel = small_button(
+            ui,
+            Rect::from_center_size(pos2(head.right() - 16.0, head.center().y), vec2(22.0, 22.0)),
+            Icon::Close,
+            "Cancel (Esc)",
+            false,
+        );
+        if ok.clicked() || accept {
+            actions.push(DrawingAction::CreateDrawing);
+        }
+        if cancel.clicked() {
+            actions.push(DrawingAction::CancelNewDrawing);
+        }
+        let lib = templates::library();
+        egui::ScrollArea::vertical().id_salt("new_drawing").auto_shrink([false, false]).show(ui, |ui| {
         egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
             theme::section_label(ui, "Template");
             ui.add_space(2.0);
@@ -204,6 +205,7 @@ pub fn new_drawing(ui: &mut egui::Ui, state: &mut AppState) {
             ui.add_space(4.0);
             hint(ui, "Makes a drawing that follows this part, places the ticked views at the sheet scale and opens it as a tab beside the part.");
         });
+    });
     });
     for a in actions {
         state.push(AppAction::Drawing(a));

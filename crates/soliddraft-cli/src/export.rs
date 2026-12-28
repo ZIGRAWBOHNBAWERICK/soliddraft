@@ -1,5 +1,6 @@
 //! `soliddraft export`: a part or a recipe's result as STEP, IGES, STL, 3MF or OBJ, without a window.
 
+use soliddraft_app::geometry_message::refusal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -139,10 +140,16 @@ fn export(a: &Args) -> Result<(), String> {
     publish(a, &exports.map_err(|error| coarser_hint(a, error))?, work)
 }
 
+/// `error`, the input's name and then why, in the user's words, with what to try.
 fn coarser_hint(a: &Args, error: String) -> String {
-    if a.outputs.iter().any(|(_, format)| matches!(format, Format::Stl | Format::ThreeMf | Format::Obj))
-        && soliddraft_app::print_check::can_coarsen(&error)
-    {
+    let coarsen = a.outputs.iter().any(|(_, format)| matches!(format, Format::Stl | Format::ThreeMf | Format::Obj))
+        && soliddraft_app::print_check::can_coarsen(&error);
+    let name = format!("{}: ", a.input.display());
+    let error = match error.strip_prefix(&name) {
+        Some(why) => format!("{name}{}", refusal(why)),
+        None => refusal(&error),
+    };
+    if coarsen {
         format!(
             "{error}. No files were written. Try --accuracy-mm <mm> with an explicitly coarser value; larger values allow more deviation and leave saved settings unchanged."
         )
@@ -168,8 +175,8 @@ fn build(a: &Args) -> Result<Vec<Export>, String> {
         None => {
             let text = std::fs::read_to_string(&a.input).map_err(|e| at(e.to_string()))?;
             let recipe = soliddraft_recipe::parse(&text).map_err(|e| at(e.to_string()))?;
-            let (body, work_by_step) =
-                soliddraft_recipe::build_body_with_work(kernel.as_ref(), &recipe).map_err(|e| at(e.to_string()))?;
+            let (body, work_by_step) = soliddraft_recipe::build_body_with_work(kernel.as_ref(), &recipe)
+                .map_err(|e| at(crate::recipe_refusal(e)))?;
             let tolerance = ExportTolerance {
                 chord_height: a.accuracy_mm.unwrap_or(ExportTolerance::default().chord_height),
                 ..ExportTolerance::default()

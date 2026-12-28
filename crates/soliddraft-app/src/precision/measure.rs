@@ -3,8 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 use soliddraft_kernel_api::{
-    BodyAccuracy, BodyId, BodyKind, CurveKind, FaceAccuracy, FaceId, Interrupt, Kernel, MassEstimate, MassProperties,
-    Mesh, SurfaceKind, TessellationParams, Topology, Vec3,
+    Amount, BodyAccuracy, BodyId, BodyKind, CurveKind, FaceAccuracy, FaceId, Interrupt, Kernel, MassProperties, Mesh,
+    SurfaceKind, TessellationParams, Topology, Vec3,
 };
 use soliddraft_model as model;
 use std::collections::{BTreeMap, HashMap};
@@ -92,33 +92,28 @@ impl PartReport {
         for body in &self.bodies {
             bodies.push(*body.mass.as_ref().map_err(Clone::clone)?);
         }
-        Ok(Size::total(bodies.into_iter().map(|m| Size { volume: m.volume, area: m.area, estimate: m.estimate })))
+        Ok(Size::total(bodies.into_iter().map(|m| Size { volume: m.volume, area: m.area })))
     }
 }
 
 /// A volume and an area, in millimetres.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Size {
-    pub volume: f64,
+    /// When it is an estimate, so is the area.
+    pub volume: Amount,
     pub area: f64,
-    /// Set when they are estimates.
-    pub estimate: Option<MassEstimate>,
 }
 
 impl Size {
     pub fn total(sizes: impl Iterator<Item = Size>) -> Size {
         let sizes: Vec<Size> = sizes.collect();
-        Size {
-            volume: sizes.iter().map(|s| s.volume).sum(),
-            area: sizes.iter().map(|s| s.area).sum(),
-            estimate: MassEstimate::total(sizes.iter().map(|s| (s.volume, s.estimate))),
-        }
+        Size { volume: sizes.iter().map(|s| s.volume).sum(), area: sizes.iter().map(|s| s.area).sum() }
     }
 
     /// This many of them.
     pub fn times(self, count: usize) -> Size {
         let n = count as f64;
-        Size { volume: self.volume * n, area: self.area * n, ..self }
+        Size { volume: self.volume * n, area: self.area * n }
     }
 }
 

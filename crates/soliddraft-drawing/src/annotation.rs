@@ -275,11 +275,32 @@ pub enum Attach {
         /// Parameter in the edge's normalized range.
         t: f64,
     },
-    /// A point on the entity.
+    /// A point off the edge: a position along it, and how far from there.
+    Beside {
+        /// Parameter in the edge's normalized range.
+        t: f64,
+        /// From that position to the point, along the model's axes.
+        off: Vec3,
+    },
+    /// A position on the face.
+    OnFace {
+        /// Fractions of the face's box along the axes of the part it is on.
+        at: [f64; 3],
+    },
+    /// A point that stays where it is in the model, whatever becomes of the entity: a datum
+    /// target, which the part states by its coordinates, and a balloon's end. Other notes
+    /// saved with one get their place on the entity when they are next read.
     Point {
         /// The point in model space.
         at: Vec3,
     },
+}
+
+impl Attach {
+    /// Whether this is a point of the edge that a broken view can leave out.
+    pub(crate) fn breaks_with_edge(self) -> bool {
+        matches!(self, Attach::Centre | Attach::EdgeParameter { .. } | Attach::Beside { .. })
+    }
 }
 
 /// Style that differs from the template's. Every field left `None` uses the template.

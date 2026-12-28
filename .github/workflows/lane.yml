@@ -45,6 +45,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: ./.github/actions/runner-disk
       - uses: ./.github/actions/rust-toolchain
         with:
           channel: stable
@@ -59,6 +60,7 @@ jobs:
       - if: inputs.tests != ''
         run: |
           echo 'CARGO_PROFILE_TEST_OPT_LEVEL=2' >> "$GITHUB_ENV"
+          echo 'CARGO_PROFILE_DEV_STRIP=symbols' >> "$GITHUB_ENV"
           echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/target" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
         if: inputs.tests != ''
@@ -106,9 +108,10 @@ jobs:
 
           commands = []
           if packages:
-              # As hosted.yml lints: no test optimization level and no compiler cache.
+              # As hosted.yml lints: without the test build's settings and no compiler cache.
               plain = {k: v for k, v in os.environ.items()
-                       if k not in ("CARGO_PROFILE_TEST_OPT_LEVEL", "RUSTC_WRAPPER")}
+                       if k not in ("CARGO_PROFILE_TEST_OPT_LEVEL", "CARGO_PROFILE_DEV_STRIP",
+                                    "RUSTC_WRAPPER")}
               selected = [part for name in packages for part in ("-p", name)]
               commands.append((["cargo", "clippy", "--locked", *selected, "--all-targets",
                                 "--all-features", "--", "-D", "warnings"], plain))
@@ -159,6 +162,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: ./.github/actions/runner-disk
       - uses: ./.github/actions/rust-toolchain
         with:
           channel: stable

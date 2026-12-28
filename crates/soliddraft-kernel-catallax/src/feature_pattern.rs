@@ -48,7 +48,7 @@ fn placement(layout: &PatternLayout, [index, row]: [u32; 2], dec: &mut Decider) 
         PatternLayout::Circular { axis_origin, axis_direction, angle_deg, .. } => {
             let [x, y, z] = crate::native::point(axis_origin, "pattern axis")?.0.map(|v| v.value().clone());
             let [a, b, c] = crate::native::vector(axis_direction, "pattern axis")?.0.map(|v| v.value().clone());
-            let angle = crate::native::number(angle_deg, "pattern angle")?.value().clone() * n;
+            let angle = crate::native::degrees(angle_deg, "pattern angle")?.value().clone() * n;
             Isometry::around_axis(&RPoint3::new(x, y, z), &RVector3::new(a, b, c), &angle, dec)
                 .map_err(|e| refusal(e.code))?
         }

@@ -157,7 +157,7 @@ impl Part {
 
     fn volume(&self) -> f64 {
         let doc = self.doc();
-        doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume
+        doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark()
     }
 
     /// Checks the finished part as a user meets it: one closed solid, every earlier face
@@ -182,7 +182,7 @@ impl Part {
         let body = reopened.body().expect("the reopened part has a body");
         let (before, after) = (self.topology(), reopened.kernel().topology(body).unwrap());
         assert_eq!(after.faces.len(), before.faces.len(), "{case}: reopening changed the faces");
-        let volume = reopened.kernel().mass_properties(body).unwrap().volume;
+        let volume = reopened.kernel().mass_properties(body).unwrap().volume.without_mark();
         assert!((volume - self.volume()).abs() <= 1e-6 * volume.abs().max(1.0), "{case}: reopened volume {volume}");
     }
 

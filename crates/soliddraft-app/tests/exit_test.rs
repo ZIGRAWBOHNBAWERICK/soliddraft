@@ -184,7 +184,8 @@ fn set_field(harness: &mut App<'_>, label: &str, value: &str) {
     harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
     harness.get_by_label(&name).type_text(value);
     harness.run_steps(2);
-    harness.key_press(Key::Enter);
+    // Enter would accept the form: leave the field, as a click elsewhere does.
+    harness.ctx.memory_mut(|m| m.focused().into_iter().for_each(|id| m.surrender_focus(id)));
     harness.run_steps(3);
 }
 
@@ -326,7 +327,7 @@ fn feature_status(harness: &App<'_>, name: &str) -> FeatureStatus {
 fn volume(harness: &App<'_>) -> f64 {
     let doc = &harness.state().state.doc;
     let body = doc.display_body().expect("a body");
-    doc.kernel().mass_properties(body).unwrap().volume
+    doc.kernel().mass_properties(body).unwrap().volume.without_mark()
 }
 
 #[test]
@@ -723,7 +724,9 @@ fn bracket_by_hand_saved_reopened_rebuilt_and_repaired() {
     // Menu labels carry their shortcut text ("Open recent ⏵").
     harness.get_by_label_contains("Open recent").click();
     harness.run_steps(2);
-    harness.get_by_label("bracket.dwprt").click();
+    // The saved part keeps its tab, which carries the name too: the menu's row is the lower.
+    let lower = harness.get_all_by_label("bracket.dwprt").max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+    lower.expect("the recent file").click();
     settle(&mut harness);
     assert_eq!(harness.state().state.doc.features.len(), 10, "{:?}", feature_names(&harness));
     assert_eq!(harness.state().state.doc.name, "bracket");

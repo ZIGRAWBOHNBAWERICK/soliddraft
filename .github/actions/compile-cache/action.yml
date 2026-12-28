@@ -22,6 +22,11 @@ runs:
       run: |
         export SCCACHE_GHA_ENABLED=on
         export SCCACHE_GHA_VERSION="soliddraft-v1-$CACHE_VERSION"
+        # All caches share 10 GB and GitHub drops the least recently used. Only main adds
+        # compiler outputs, as with the rust-cache steps: one entry per crate from every
+        # branch pushed main's files and the pinned downloads out within hours.
+        export SCCACHE_GHA_RW_MODE=READ_ONLY
+        if [[ "${GITHUB_REF:-}" == refs/heads/main ]]; then export SCCACHE_GHA_RW_MODE=READ_WRITE; fi
         # Keep absolute checkout paths in keys because Rust embeds fixture paths.
         export SCCACHE_IDLE_TIMEOUT=0
         export SCCACHE_SERVER_UDS="$RUNNER_TEMP/sccache-$GITHUB_JOB.sock"
@@ -37,7 +42,7 @@ runs:
         PYTHON
         then
           echo 'RUSTC_WRAPPER=sccache' >> "$GITHUB_ENV"
-          for variable in SCCACHE_GHA_ENABLED SCCACHE_GHA_VERSION SCCACHE_IDLE_TIMEOUT SCCACHE_SERVER_UDS SCCACHE_IGNORE_SERVER_IO_ERROR; do
+          for variable in SCCACHE_GHA_ENABLED SCCACHE_GHA_VERSION SCCACHE_GHA_RW_MODE SCCACHE_IDLE_TIMEOUT SCCACHE_SERVER_UDS SCCACHE_IGNORE_SERVER_IO_ERROR; do
             printf '%s=%s\n' "$variable" "${!variable}" >> "$GITHUB_ENV"
           done
         else

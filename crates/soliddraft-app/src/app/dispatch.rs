@@ -118,9 +118,7 @@ impl SolidDraftApp {
 
     /// Closes the open editor, restoring the display the editor rolled back.
     pub(super) fn close_editor(&mut self) -> Option<FeatureEditor> {
-        if let Some(session) =
-            self.state.sketch.take_if(|s| s.feature == crate::hole_wizard_panel::INLINE_POSITION_SKETCH_ID)
-        {
+        if let Some(session) = self.state.sketch.take_if(|s| s.feature == crate::hole_form::INLINE_POSITION_SKETCH_ID) {
             self.state.viewport.camera.orthographic = session.was_orthographic;
             self.state.ribbon_tab = crate::state::RibbonTab::Solid;
         }
@@ -380,7 +378,7 @@ impl SolidDraftApp {
                     sketch.drop_unused_attachments();
                 }
                 if let Command::EditSketch { id, sketch } = &cmd
-                    && *id == crate::hole_wizard_panel::INLINE_POSITION_SKETCH_ID
+                    && *id == crate::hole_form::INLINE_POSITION_SKETCH_ID
                 {
                     if let Some(editor) = self.state.editor.as_mut()
                         && let EditorParams::Hole(h) = &mut editor.params
@@ -493,6 +491,13 @@ impl SolidDraftApp {
             AppAction::Assembly(a) => crate::assembly::apply(&mut self.state, &mut self.dock, a),
             AppAction::OpenComponentPart(path) => {
                 use crate::assembly::{AssemblyAction, ComponentPart};
+                // A part that already waits in a tab comes forward as it is. One the tab in front
+                // holds stays there, though another tab holds it too.
+                if let Some(id) = crate::assembly::component_document(&self.state, &path)
+                    && id != self.state.doc.model().id()
+                {
+                    self.open_parts.bring_forward(id, &mut self.state);
+                }
                 match crate::assembly::component_part(&self.state, &path) {
                     Ok(ComponentPart::Current) => self.apply(ctx, AppAction::Assembly(AssemblyAction::ShowPart)),
                     #[cfg(not(target_arch = "wasm32"))]
@@ -642,11 +647,7 @@ impl SolidDraftApp {
                 self.open_sketch(id);
             }
             AppAction::ExitSketch => {
-                if self
-                    .state
-                    .sketch
-                    .as_ref()
-                    .is_some_and(|s| s.feature == crate::hole_wizard_panel::INLINE_POSITION_SKETCH_ID)
+                if self.state.sketch.as_ref().is_some_and(|s| s.feature == crate::hole_form::INLINE_POSITION_SKETCH_ID)
                 {
                     self.dispatch_hole(HoleAction::ClosePositionSketch);
                     return;
@@ -681,6 +682,15 @@ impl SolidDraftApp {
             AppAction::EditDimension(target) => match target {
                 DimensionTarget::Feature(id) => self.dispatch_editor(ctx, EditorAction::EditFeature(id)),
                 DimensionTarget::Sketch { sketch, constraint } => {
+                    let measured = self
+                        .state
+                        .doc
+                        .feature(sketch)
+                        .and_then(|f| f.sketch())
+                        .is_some_and(|s| s.sketch.constraint(constraint).is_some_and(|c| c.is_reference()));
+                    if measured {
+                        return self.state.note("A measured dimension: change a driving one", NoteKind::Info);
+                    }
                     self.apply(ctx, AppAction::EditSketch(sketch));
                     if crate::sketch_values::links(self.state.doc.model(), sketch).contains_key(&constraint) {
                         if let Some(s) = self.state.sketch.as_mut() {
@@ -916,6 +926,13 @@ impl SolidDraftApp {
                     self.apply(ctx, AppAction::Command(cmd));
                 }
             }
+            AppAction::SketchSelectAll => {
+                if let Some(s) = self.state.sketch.as_mut() {
+                    s.select_all();
+                }
+            }
+            AppAction::Flatten => crate::sheet_metal::view::toggle(&mut self.state),
+            AppAction::JoinUndo(depth) => self.state.doc.group_undo(depth, "Edit sketch".into()),
             AppAction::DeleteSelection => {
                 if let Some(s) = self.state.sketch.as_mut() {
                     if s.tool.spline_mode().is_some() && !s.pending.is_empty() {
@@ -1091,14 +1108,10 @@ impl SolidDraftApp {
             AppAction::NewPart => {
                 self.state.start = None;
                 self.state.drawing_after_open = false;
-                self.close_editor();
-                self.state.sketch = None;
                 self.state.chat.preview = None;
                 self.state.import_dialog = None;
                 self.state.scan = Default::default();
-                self.state.doc = crate::startup::new_document();
-                self.state.viewport.camera.fit_framed(None);
-                self.state.note("New part", NoteKind::Info);
+                self.open_parts.new_part(&mut self.state, &mut self.dock);
             }
             AppAction::ImportStep(path) => {
                 // In the browser the file arrives as an upload, frames after the request.
@@ -1241,24 +1254,18 @@ impl SolidDraftApp {
             AppAction::Open(path) => {
                 let path = path
                     .or_else(|| crate::platform::open_document("Open", "SolidDraft documents", &file::OPEN_EXTENSIONS));
-                let Some(path) = path else {
-                    // The browser's upload arrives later; on the desktop nothing was chosen.
-                    self.state.open_in_new_tab &= cfg!(target_arch = "wasm32");
-                    return;
-                };
+                // The browser's upload arrives later; on the desktop nothing was chosen.
+                let Some(path) = path else { return };
                 match soliddraft_document::DocKind::of_path(&path) {
                     Some(soliddraft_document::DocKind::Drawing) => {
-                        self.state.open_in_new_tab = false;
                         self.apply(ctx, AppAction::Drawing(crate::drawing::DrawingAction::OpenFile(path)));
                     }
                     Some(soliddraft_document::DocKind::Assembly) => {
-                        self.state.open_in_new_tab = false;
                         self.apply(ctx, AppAction::Assembly(crate::assembly::AssemblyAction::Open(path)));
                     }
                     // A STEP file shows at once: a part in the empty part, an assembly as
                     // one. A part with work in it is not added to without a review.
                     None if crate::step_assembly::is_step(&path) => {
-                        self.state.open_in_new_tab = false;
                         crate::drawing::show_part_tab(&mut self.dock);
                         self.state.drawing.active = false;
                         self.state.assembly.active = false;
@@ -1268,15 +1275,13 @@ impl SolidDraftApp {
                         self.apply(ctx, AppAction::ImportStep(Some(path)));
                     }
                     _ => {
-                        let opened =
-                            file::open_in_window(&path, self.state.doc.kernel().clone(), Some(self.state.doc.model()));
-                        if opened.is_ok() {
-                            self.state.import_dialog = None;
-                        }
-                        self.opened(opened);
+                        self.show_part_workspace();
+                        self.open_parts.bring_file_forward(&path, &mut self.state);
+                        self.open_part_file(&path);
                     }
                 }
             }
+            AppAction::LoadModel(path) => self.open_part_file(&path),
             AppAction::NewDrawing => {
                 if self.state.doc.display_body().is_some() {
                     self.apply(ctx, AppAction::Drawing(crate::drawing::DrawingAction::MakeDrawing));
@@ -1516,7 +1521,7 @@ impl SolidDraftApp {
     /// the session takes the document's copy so both agree.
     pub(super) fn sync_sketch_session(&mut self) {
         let Some(s) = self.state.sketch.as_mut() else { return };
-        if s.feature == crate::hole_wizard_panel::INLINE_POSITION_SKETCH_ID {
+        if s.feature == crate::hole_form::INLINE_POSITION_SKETCH_ID {
             return;
         }
         s.cancel_trim();

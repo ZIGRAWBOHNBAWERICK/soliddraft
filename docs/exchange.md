@@ -117,7 +117,7 @@ SOLIDDRAFT_CENSUS_STEP=/path/to/00000030.step cargo test -p soliddraft-app --lib
 
 Changed source bytes for a selected STEP import replace the whole file only when every solid has a verified partner; see [Replace an imported file](#replace-an-imported-file). An unmatched solid, or changed IGES source bytes for a selected solid, refuses the replacement. Import the changed file as new bodies instead.
 
-The part file keeps the original source bytes, their SHA-256 and the repair decisions. For each imported body it also keeps a short record in `readings.json`, beside the features (`soliddraft-part/17`): the body's name in the file, the version of the reader and which reader made the body, its volume, its bounds, its largest tolerance, and the name of each face by its number in the file. See [Opening a saved import](#opening-a-saved-import). Nothing else the reader measured is saved. Command replies leave it out; the MCP `feature` tool returns it with `import_evidence: true`. An approved source repair is saved under its question as `accept:<tolerance-mm>:<approver>`. Repairs never overwrite the source file. STEP export reports whether the result is certified or tolerant; tolerant output carries no whole-body certificate.
+The part file keeps the original source bytes, their SHA-256 and the repair decisions. For each imported body it also keeps a short record in `readings.json`, beside the features (`soliddraft-part/17`): the body's name in the file, the version of the reader and which reader made the body, its volume, its bounds, its largest tolerance, and the name of each face by its number in the file. See [Opening a saved import](#opening-a-saved-import). Nothing else the reader measured is saved. Command replies leave it out and shorten what remains: a reply lists the five repairs and faces that moved furthest and at most 20 entries of anything else read from a file, with the number there were beside each shortened list as `<name>_total`. The MCP `feature` tool returns the whole record with `import_evidence: true`. `preview_import`, `pmi_list`, `import_scene` and `import_step_assembly` give every entry with `full_report: true`; a preview always keeps every repair that asks for an answer. An approved source repair is saved under its question as `accept:<tolerance-mm>:<approver>`. Repairs never overwrite the source file. STEP export reports whether the result is certified or tolerant; tolerant output carries no whole-body certificate.
 
 ### Opening a saved import
 
@@ -235,6 +235,10 @@ polyhedral solid with coplanar triangles merged into planar faces. The solid has
 volume and mass properties and can be saved, reopened and exported. Each planar face has a
 name that lasts, after its first triangle in the file, so sketches, holes, fillets, colours
 and mates can use it. Import scene continues to load reference meshes into assemblies.
+
+Every triangle that is a face of its own takes about 24 kB of memory while the part is open, so
+200,000 of them take about 5 GB. Saving opens the written file once more to check it, which
+takes as much again while it runs.
 
 MCP clients use `preview_import` with `format: "mesh"`, then `import_mesh` with
 the same path and preview token. Mesh solids take no repair answers.

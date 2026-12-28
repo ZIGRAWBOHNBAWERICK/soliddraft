@@ -1460,29 +1460,19 @@ impl SolidDraftApp {
                     crate::print_check::start(&mut self.state, format, path, ctx);
                     return;
                 }
-                let exported = self.state.export_part(format);
-                let written = exported.and_then(|out| {
-                    let mut files = Vec::new();
-                    out.write_with(&path, |file, bytes| {
-                        files.push((file.to_owned(), bytes.to_vec()));
-                        Ok(())
-                    })?;
-                    crate::platform::write_export(&path, files).map(|()| out.report)
-                });
-                match written {
-                    Ok(report) => {
-                        let kind = match &report {
-                            // An approximate part's file says so in its summary; it is not
-                            // over a tolerance it never claimed.
-                            soliddraft_exchange::Report::Step(r) if !r.within_tolerance && r.approximate.is_none() => {
-                                NoteKind::Error
-                            }
-                            soliddraft_exchange::Report::Mesh(r) if !r.closed => NoteKind::Error,
-                            _ => NoteKind::Ok,
-                        };
-                        self.state.note(format!("Exported {} · {}", path.display(), report.summary()), kind);
-                    }
-                    Err(e) => self.state.note(format!("Export: {e}"), NoteKind::Error),
+                #[cfg(not(target_arch = "wasm32"))]
+                crate::step_assembly::export_part_in_window(ctx, &mut self.state, format, path);
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let written = self.state.export_part(format).and_then(|out| {
+                        let mut files = Vec::new();
+                        out.write_with(&path, |file, bytes| {
+                            files.push((file.to_owned(), bytes.to_vec()));
+                            Ok(())
+                        })?;
+                        crate::platform::write_export(&path, files).map(|()| out.report)
+                    });
+                    crate::step_assembly::part_export_note(&mut self.state, &path, written);
                 }
             }
             AppAction::ClearRecent => {

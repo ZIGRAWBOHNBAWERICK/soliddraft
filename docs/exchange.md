@@ -12,6 +12,8 @@ SolidDraft exports B-rep parts as STEP AP242, IGES 5.3, STL, 3MF or OBJ. The cod
 | 3MF (`.3mf`, core specification) | the same qualified closed mesh | the same certified bound |
 | OBJ (`.obj`, Wavefront) | the same qualified mesh, retaining face groups and normals | the same certified bound |
 
+On the desktop, File > Export writes STEP and IGES on a thread of its own behind a window with Cancel, for a part and for an assembly. An export that can be cancelled has no limit on its work, as an edit that can be cancelled has none. The assistant's tools, the command line and the browser cannot cancel one, so there it keeps the 100,000,000-unit limit.
+
 STEP writes exact planes, cylinders, cones, spheres, tori, lines and circles. Intersection curves that have no exact STEP form are fitted splines, and the report counts them. A ring fillet between nonparallel cylinders writes one fitted band under a certificate, and the report's `fit_mm` holds its fit to the exact definition. The status line adds that fit to the file's own bound. The certified route refuses a file over the requested tolerance, and a ring with no certificate, such as a patterned copy, writes nothing. The requested tolerance is 0.0000001 mm. If decimal rounding or spline fitting cannot meet it, the CLI refuses the whole export batch before writing any file. The app still writes the file, reports the bound over tolerance with Catallax's warning, and shows the message as an error.
 
 A part with several bodies is written to STEP as an assembly under the part's name with one component for each body, each at its place. A several-body part with manufacturing information, and a mesh format, are refused, and the message says to combine the bodies first.

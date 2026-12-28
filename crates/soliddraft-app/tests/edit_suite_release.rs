@@ -756,7 +756,10 @@ fn file_export_action_writes_the_step_and_both_proof_reports() {
         app.state_mut()
             .state
             .push(AppAction::Export { format: soliddraft_exchange::Format::Step, path: Some(path.clone()) });
-        app.run_steps(8);
+        app.run_steps(1);
+        ribbon::until(app, "the exported file", |app| {
+            app.state().state.note.as_ref().is_some_and(|note| note.text.starts_with("Exported"))
+        });
         assert!(std::fs::read(&path).unwrap().starts_with(b"ISO-10303-21"));
         let machine: serde_json::Value =
             serde_json::from_slice(&std::fs::read(soliddraft_exchange::proof::sidecar_path(&path, "json")).unwrap())

@@ -91,10 +91,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/soliddraft-runtime"
           chmod 700 "$RUNNER_TEMP/soliddraft-runtime"
           echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/soliddraft-runtime" >> "$GITHUB_ENV"
-      # The listed tests first. All the quick ones only when those see nothing.
+      # The journeys and the listed tests first. All the quick ones only when those see nothing.
       - run: >-
           python3 ci/run-faults.py "$RUNNER_TEMP/tests.tar.zst" "$RUNNER_TEMP/found.json" --shard ${{ matrix.shard }}/8
-          --filter "($(python3 ci/merge-tests.py listed)) - $SLOWEST" --then "($(python3 ci/merge-tests.py quick)) - $SLOWEST"
+          --filter "(test(/^journeys/) | $(python3 ci/merge-tests.py listed)) - $SLOWEST" --then "($(python3 ci/merge-tests.py quick)) - $SLOWEST"
         env:
           # Uses every tool once, takes minutes, and sees no fault that others miss.
           SLOWEST: test(=app_tools::every_tool_runs_without_a_window_and_undoes_as_its_row_says)

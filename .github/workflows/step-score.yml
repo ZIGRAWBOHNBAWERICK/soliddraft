@@ -1,0 +1,118 @@
+name: Step score
+
+# Scores public STEP files with ci/step_score.py. Started by hand; docs/step-score.md has the
+# command. The files are fetched from their own addresses and never kept as artifacts.
+on:
+  workflow_dispatch:
+    inputs:
+      sets:
+        description: 'A list in ci/step-sets, or all'
+        type: string
+        default: all
+      sample:
+        description: Score an even spread of this many files instead of all (0 for all)
+        type: string
+        default: '0'
+      shards:
+        description: 'The shards to run, as JSON'
+        type: string
+        default: '[0,1,2,3,4,5,6,7]'
+      build_run:
+        description: Take the program from this earlier run of the workflow instead of building it
+        type: string
+        default: ''
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: step-score-${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/tags/')) && github.run_id || github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/release/') && !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    name: Build the command line
+    if: inputs.build_run == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/runner-disk
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          channel: stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: native-release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Run the check's own tests
+        run: cargo test --release --locked -p soliddraft-cli --bin soliddraft step_check
+      - run: cargo build --release --locked -p soliddraft-cli
+      - run: |
+          strip target/release/soliddraft
+          git rev-parse HEAD > target/release/built-from
+      - uses: actions/upload-artifact@v4
+        with:
+          name: soliddraft-cli
+          path: |
+            target/release/soliddraft
+            target/release/built-from
+          if-no-files-found: error
+
+  score:
+    name: Score (${{ matrix.shard }})
+    needs: build
+    if: ${{ !cancelled() && needs.build.result != 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.shards) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: soliddraft-cli
+          path: program
+          run-id: ${{ inputs.build_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: ./.github/actions/download
+        with:
+          set: ocp-8.0
+      - name: Install OpenCASCADE, the second reader
+        run: |
+          python3 -m venv .ci-ocp8
+          python3 ci/fetch.py pip ocp-8.0 .ci-ocp8/bin/python
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends libarchive-tools
+          chmod +x program/soliddraft
+          cat program/built-from
+      - name: See the planted faults
+        run: python3 ci/step_score.py planted --soliddraft program/soliddraft --python "$PWD/.ci-ocp8/bin/python"
+      - name: Score the files
+        env:
+          SETS: ${{ inputs.sets }}
+          SAMPLE: ${{ inputs.sample }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ inputs.shards }}
+        run: |
+          count=$(python3 -c 'import json, os; print(len(json.loads(os.environ["SHARDS"])))')
+          python3 ci/step_score.py run "$SETS" "$RUNNER_TEMP/files" "results-$SHARD.jsonl" --shard "$SHARD/$count" \
+            --sample "$SAMPLE" --jobs 3 --soliddraft program/soliddraft --python "$PWD/.ci-ocp8/bin/python"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-${{ matrix.shard }}
+          path: results-*.jsonl

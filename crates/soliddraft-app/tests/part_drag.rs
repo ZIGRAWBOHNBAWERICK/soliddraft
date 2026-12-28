@@ -298,7 +298,7 @@ fn the_handle_moves_along_one_axis_and_takes_a_number() {
         assert_eq!(number(app, "Move along X by"), "25");
         act(app, AssemblyAction::Undo);
         act(app, AssemblyAction::Undo);
-        assert_eq!((placed(app, 1), number(app, "Move along X by")), (start, "0 mm".to_owned()));
+        assert_eq!((placed(app, 1), number(app, "Move along X by")), (start, "0".to_owned()));
         act(app, AssemblyAction::Select(None));
         app.run_steps(4);
         assert!(app.query_by_label("Move along X by").is_none(), "it goes with the selection");

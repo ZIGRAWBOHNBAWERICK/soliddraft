@@ -70,6 +70,9 @@ pub(crate) struct Handle {
     /// What the field says, and whether it is being typed in.
     typed: f64,
     editing: bool,
+    /// Where the part stood when the field was last given its number. Once it stands elsewhere,
+    /// after an undo say, that number is old, typed in or not.
+    stood: Placement,
     /// The field takes the keyboard when it next shows.
     focus: bool,
 }
@@ -137,7 +140,18 @@ impl AssemblySession {
         let world = table.world(moved);
         let centre = if bounds.is_empty() { table.world(row).translation } else { bounds.center() };
         let (middle, base) = (world.inverse().apply(centre), self.doc.placed_local(moved));
-        Some(Handle { path, moves, middle, base, arm: None, left: None, typed: 0.0, editing: false, focus: false })
+        Some(Handle {
+            path,
+            moves,
+            middle,
+            base,
+            arm: None,
+            left: None,
+            typed: 0.0,
+            editing: false,
+            stood: base,
+            focus: false,
+        })
     }
 
     /// Keeps the handle on its part and goes with the selection.
@@ -152,8 +166,9 @@ impl AssemblySession {
             self.handle = self.new_handle(handle.path, push);
             return;
         }
-        if !handle.editing && !self.doc.drag_released() {
-            handle.typed = self.number(&handle);
+        let stands = self.doc.table().find(&handle.moves).map_or(handle.stood, |row| self.doc.placed_local(row));
+        if (!handle.editing || stands != handle.stood) && !self.doc.drag_released() {
+            (handle.typed, handle.stood) = (self.number(&handle), stands);
         }
         self.handle = Some(handle);
     }

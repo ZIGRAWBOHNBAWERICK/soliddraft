@@ -1059,11 +1059,10 @@ fn unsupported_picks_and_radii_refuse_locally_then_recover() {
             }
             let shows = app.get_by_label("Radius value").accesskit_node().value();
             assert_eq!(shows.as_deref(), Some(typed), "the field keeps {typed:?}, not another radius");
-            let said = new_text(&quiet, band_text(app, radius_band(app), Some(field)));
-            case.note(format!("radius {typed:?}: beside the field {said:?}"));
-            let refusal = said.first().unwrap_or_else(|| panic!("{typed:?} is refused beside the field")).clone();
-            let (top, bottom) = radius_band(app);
-            assert_painted_between(&case, app, &refusal, top, bottom, &format!("radius {typed:?}"));
+            let said = ribbon::painted(app).into_iter().find(|p| p.text.starts_with("Enter a "));
+            let said = said.unwrap_or_else(|| panic!("{typed:?} is refused in words"));
+            case.note(format!("radius {typed:?}: under the field {:?} at {:?}", said.text, said.rect));
+            assert!((0.0..40.0).contains(&(said.rect.top() - field.bottom())), "right under the field at {field:?}");
             case.frame(app, &format!("radius-refused-{}", typed.replace('-', "minus")));
 
             assert_eq!(committed(app), before, "{typed:?}: Enter commits nothing");

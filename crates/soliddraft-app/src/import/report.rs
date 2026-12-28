@@ -122,7 +122,8 @@ pub fn undrawn(doc: &Document, id: FeatureId) -> Option<String> {
     let missing = doc.kernel().undrawn_faces(body).ok()?;
     let named = |empty: bool| -> Vec<String> {
         let faces = missing.iter().filter(|face| face.empty == empty);
-        faces.filter_map(|face| Some(doc.named_face(face.face)?.label.to_string())).collect()
+        // A face the body could not take has no name here.
+        faces.map(|face| doc.named_face(face.face).map_or("A face".into(), |face| face.label.to_string())).collect()
     };
     missing_words(&named(false), &named(true))
 }
@@ -131,7 +132,9 @@ pub fn undrawn(doc: &Document, id: FeatureId) -> Option<String> {
 fn missing_words(gaps: &[String], empty: &[String]) -> Option<String> {
     let listed = |names: &[String]| match names {
         [one] => one.clone(),
-        [some @ .., last] if names.len() <= 6 => format!("{} and {last}", some.join(", ")),
+        [some @ .., last] if names.len() <= 6 && !names.iter().any(|name| name == "A face") => {
+            format!("{} and {last}", some.join(", "))
+        }
         _ => format!("{} faces", names.len()),
     };
     let mut said = Vec::new();

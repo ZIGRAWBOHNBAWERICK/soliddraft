@@ -419,6 +419,7 @@ impl Approximate {
     pub(crate) fn kind(&self) -> BodyKind {
         match &self.geometry {
             Geometry::Sheet(_) => BodyKind::Sheet,
+            Geometry::Opened(opened) if opened.is_sheet() => BodyKind::Sheet,
             Geometry::Opened(_) | Geometry::Direct(_) => BodyKind::Solid,
             Geometry::Numerical(outcome) => match outcome.body().kind() {
                 catallax_topology::BodyKind::Surface => BodyKind::Sheet,
@@ -568,9 +569,11 @@ impl Approximate {
             .collect())
     }
 
-    /// The faces the display leaves out.
+    /// The faces the display leaves out, and those of the file the body could not take.
     pub(crate) fn undrawn_faces(&self) -> KernelResult<Vec<UndrawnFace>> {
         let sample = self.sample(&catallax_mesh::MeshOptions::default())?;
+        let unread = if let Geometry::Opened(opened) = &self.geometry { &opened.left_out[..] } else { &[] };
+        let unread = unread.iter().map(|(face, why)| UndrawnFace { face: *face, empty: false, why: why.clone() });
         Ok(sample
             .omitted
             .iter()
@@ -582,6 +585,7 @@ impl Approximate {
                 }),
                 PreviewOmission::Edge { .. } => None,
             })
+            .chain(unread)
             .collect())
     }
 

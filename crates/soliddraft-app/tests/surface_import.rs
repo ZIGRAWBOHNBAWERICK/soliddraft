@@ -2,7 +2,9 @@
 //! named and described as one, and refuses what needs volume in plain words.
 
 use soliddraft_app::document::{Document, FeatureStatus, Selection};
-use soliddraft_app::import::{Preview, Review, commit};
+use soliddraft_app::import::report::{Tier, rows};
+use soliddraft_app::import::{Preview, Review, commit, commit_in};
+use soliddraft_app::state::AppState;
 use soliddraft_kernel_api::BodyKind;
 
 /// A 2 x 3 mm planar face in a SHELL_BASED_SURFACE_MODEL, from Catallax's import tests.
@@ -28,6 +30,43 @@ fn a_step_surface_model_opens_as_a_marked_surface_body() {
 
     let refusal = kernel.mass_properties(body).unwrap_err().to_string();
     assert!(refusal.contains("surface body encloses no volume"), "{refusal}");
+}
+
+/// A file whose solid is known only within a tolerance is read by the reader that opens every
+/// file. A surface beside that solid opens too, is drawn, saved and written back, and is told of
+/// as a surface.
+#[test]
+fn a_surface_beside_a_solid_within_a_tolerance_opens_draws_and_is_kept() {
+    let solid = std::str::from_utf8(include_bytes!("data/native-tolerant-vertex.step")).unwrap();
+    let end = "ENDSEC;\nEND-ISO-10303-21;";
+    let source = solid.replace(end, &format!("{}{end}", second_copy()));
+    assert_ne!(source, solid);
+    let mut state = AppState::new(Document::new("Both", soliddraft_app::startup::kernel()));
+    let preview = Preview::from_bytes(&state.doc, "both.step", source.into_bytes()).unwrap();
+    commit_in(&mut state, &preview, &Review::default()).map_err(String::from).unwrap();
+    assert!(state.import_refusals.is_empty(), "{}", state.import_refusals[0].reason);
+    let tiers: Vec<_> = rows(&state.doc, &[]).into_iter().map(|row| row.tier).collect();
+    assert_eq!(tiers, [Tier::Tolerant, Tier::Surface]);
+
+    let bytes = state.doc.model().to_bytes().unwrap();
+    let again =
+        soliddraft_app::file::open_bytes("both.dwprt", &bytes, soliddraft_app::startup::kernel(), None).unwrap();
+    for doc in [&state.doc, &again] {
+        let kernel = doc.model().kernel();
+        let bodies = doc.model().live_bodies();
+        let kinds: Vec<_> = bodies.iter().map(|(_, body)| kernel.body_kind(*body).unwrap()).collect();
+        assert_eq!(kinds, [BodyKind::Solid, BodyKind::Sheet]);
+        let surface = bodies[1].1;
+        let topology = kernel.topology(surface).unwrap();
+        assert_eq!((topology.kind, topology.faces.len(), topology.edges.len()), (BodyKind::Sheet, 1, 4));
+        assert!((topology.faces[0].area - 6.0).abs() < 1e-6 && kernel.undrawn_faces(surface).unwrap().is_empty());
+        assert!(doc.meshes[&surface].triangle_count() > 0);
+        let refusal = kernel.mass_properties(surface).unwrap_err().to_string();
+        assert!(refusal.contains("surface body encloses no volume"), "{refusal}");
+    }
+    let step = state.doc.model().export(soliddraft_exchange::Format::Step).unwrap().bytes;
+    let step = String::from_utf8(step).unwrap();
+    assert!(step.contains("MANIFOLD_SOLID_BREP(") && step.contains("SHELL_BASED_SURFACE_MODEL("), "{step}");
 }
 
 /// `SURFACE`'s entities renumbered past its own, so both copies fit in one file.

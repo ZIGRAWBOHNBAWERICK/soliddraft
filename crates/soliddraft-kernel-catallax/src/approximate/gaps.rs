@@ -232,7 +232,7 @@ impl Approximate {
             self.measured_here(Some(&hidden))?.into_iter().map(|reading| (reading.edge, reading)).collect();
         for own in readings.iter_mut().filter(|own| own.between) {
             if let Some(found) = found.remove(&own.edge).filter(|found| found.gap.is_some()) {
-                let gap = own.gap.max(found.gap);
+                let gap = own.gap.into_iter().chain(found.gap).max_by(f64::total_cmp);
                 *own = Reading { gap, ..found };
             }
         }

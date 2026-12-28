@@ -8,8 +8,8 @@
 
 use std::collections::HashMap;
 
-use catallax_import::tolerant::native::{DisplaySurface, NativeLocation, NativeSurface};
-use catallax_numbers::{Decider, Rational, Refusal};
+use catallax_import::tolerant::native::{NativeLocation, NativeSurface};
+use catallax_numbers::{Decider, Refusal};
 
 use super::*;
 
@@ -28,101 +28,46 @@ pub(super) fn ran_out(refusal: &Refusal) -> bool {
     refusal.code.contains("budget") || refusal.code.contains("deadline")
 }
 
-/// A face's surface: sampled quickly near a known point, and searched whole at its source.
+/// A face's surface.
 pub(crate) struct Surface<'a> {
     source: Source<'a>,
-    shown: DisplaySurface,
     /// Whether the face looks along the surface's normal.
     along: bool,
 }
 
 impl<'a> Surface<'a> {
-    pub(crate) fn new(source: Source<'a>, along: bool, dec: &mut Decider) -> Result<Self, Refusal> {
-        let shown = match &source {
-            Source::Held(surface) => surface.for_display(dec),
-            Source::Read(surface) => surface.for_display(dec),
-        }
-        .map_err(imported::error)?;
-        Ok(Self { source, shown, along })
+    pub(crate) fn new(source: Source<'a>, along: bool) -> Self {
+        Self { source, along }
     }
 
-    /// The point nearest `point`, sought from `seed` first. One no further than `reach` is
-    /// taken without searching the whole surface.
+    fn native(&self) -> &NativeSurface {
+        match &self.source {
+            Source::Held(surface) => surface,
+            Source::Read(surface) => surface,
+        }
+    }
+
+    /// The point of the whole surface nearest `point`. A place near it saves work and keeps the
+    /// parameters on the same turn.
     pub(super) fn foot(
         &self,
         point: Vec3,
-        seed: Option<NativeLocation>,
-        reach: f64,
+        near: Option<NativeLocation>,
         dec: &mut Decider,
     ) -> Result<Option<Foot>, Refusal> {
-        let target = [point.x, point.y, point.z];
-        let mut best: Option<(f64, Foot)> = None;
-        for whole in [false, true] {
-            let answer = match &self.source {
-                _ if !whole && seed.is_none() => continue,
-                _ if !whole => self.shown.project(target, seed, dec),
-                Source::Held(surface) => surface.project(target, None, dec),
-                Source::Read(surface) => surface.project(target, None, dec),
-            };
-            match answer {
-                Ok(found) => {
-                    let on = Vec3::from(found.sample.point_mm);
-                    let gap = on.distance(point);
-                    if gap.is_finite() && best.is_none_or(|(old, _)| gap < old) {
-                        best = Some((gap, Foot { point: on, at: found.location }));
-                    }
-                    if gap <= reach {
-                        break;
-                    }
-                }
-                Err(error) => {
-                    let error = imported::error(error);
-                    if ran_out(&error) {
-                        return Err(error);
-                    }
-                }
+        match self.native().project([point.x, point.y, point.z], near, dec).map_err(imported::error) {
+            Ok(found) => {
+                let on = Vec3::from(found.sample.point_mm);
+                Ok(on.distance(point).is_finite().then_some(Foot { point: on, at: found.location }))
             }
+            Err(refusal) if ran_out(&refusal) => Err(refusal),
+            Err(_) => Ok(None),
         }
-        Ok(best.map(|(_, foot)| foot))
-    }
-
-    /// Samples of a surface of one chart, spread over its turn or its whole width, nearest to
-    /// `point` first.
-    fn starts(&self, point: Vec3, dec: &mut Decider) -> Result<Vec<NativeLocation>, Refusal> {
-        const STEPS: usize = 8;
-        let surface = match &self.source {
-            Source::Held(surface) => *surface,
-            Source::Read(surface) => surface,
-        };
-        if surface.chart_count() != 1 {
-            return Ok(Vec::new());
-        }
-        let axis = |[low, high]: &[Option<Rational>; 2]| {
-            let (from, width) = match (low, high) {
-                (Some(low), Some(high)) => (low.to_f64_nearest(), high.to_f64_nearest() - low.to_f64_nearest()),
-                _ => (0.0, surface.angular_period()),
-            };
-            (0..STEPS).map(move |i| from + width * (i as f64 + 0.5) / STEPS as f64)
-        };
-        let [first, second] = surface.domain(0);
-        let mut starts = Vec::new();
-        for u in axis(first) {
-            for v in axis(second) {
-                let Ok(at) = self.shown.location([u, v]) else { continue };
-                match self.shown.sample(at, dec).map_err(imported::error) {
-                    Ok(sample) => starts.push((Vec3::from(sample.point_mm).distance(point), at)),
-                    Err(error) if ran_out(&error) => return Err(error),
-                    Err(_) => {}
-                }
-            }
-        }
-        starts.sort_by(|a, b| a.0.total_cmp(&b.0));
-        Ok(starts.into_iter().map(|(_, at)| at).collect())
     }
 
     /// The face's outward direction at a foot, where the surface has one.
     pub(super) fn outward(&self, at: NativeLocation, dec: &mut Decider) -> Option<Vec3> {
-        let normal = Vec3::from(self.shown.sampled_normal(at, dec).ok()??).normalized()?;
+        let normal = Vec3::from(self.native().sampled_normal(at, dec).ok()??).normalized()?;
         Some(if self.along { normal } else { -normal })
     }
 }
@@ -188,85 +133,11 @@ pub(super) struct Foot {
     pub(super) at: NativeLocation,
 }
 
-/// A point no further from a face than this, in millimetres, is on it.
-pub(super) const ON_FACE: f64 = 1e-4;
-
-/// The places of some corners that are on a face, spread over it.
-///
-/// A surface can pass near a point twice: a cone goes on past its tip, and a circle turned
-/// about an axis beside its centre makes two sheets. A search keeps to the sheet it starts
-/// on when it starts near by, and the corners of the display are on the face's, so every
-/// other search starts from one of them.
-#[derive(Default)]
-pub(super) struct Known {
-    places: Vec<(Vec3, NativeLocation)>,
-    /// The least distance between two of them.
-    apart: f64,
-}
-
-impl Known {
-    /// The nearest place to `point`, and how far it is.
-    pub(super) fn near(&self, point: Vec3) -> (f64, Option<NativeLocation>) {
-        let far = self.places.iter().map(|(at, place)| (at.distance(point), Some(*place)));
-        far.min_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or((f64::INFINITY, None))
-    }
-
-    /// Finds a corner of the display on the face: how far its foot is, and the foot.
-    pub(super) fn find(
-        &mut self,
-        surface: &Surface<'_>,
-        corner: Vec3,
-        dec: &mut Decider,
-    ) -> Result<(f64, Option<Foot>), Refusal> {
-        let near = self.near(corner).1;
-        let mut best = (f64::INFINITY, None);
-        // While no corner is known, a search from nowhere may end on the wrong sheet.
-        let starts = if near.is_none() { surface.starts(corner, dec)? } else { Vec::new() };
-        for seed in std::iter::once(near).chain(starts.into_iter().take(4).map(Some)) {
-            if let Some(foot) = surface.foot(corner, seed, ON_FACE, dec)? {
-                let off = foot.point.distance(corner);
-                if off < best.0 {
-                    best = (off, Some(foot));
-                }
-            }
-            if best.0 <= ON_FACE {
-                break;
-            }
-        }
-        if let (off, Some(foot)) = best
-            && off <= ON_FACE
-        {
-            self.learn(corner, foot.at);
-        }
-        Ok(best)
-    }
-
-    pub(super) fn learn(&mut self, point: Vec3, place: NativeLocation) {
-        const MOST: usize = 64;
-        if self.near(point).0 <= self.apart {
-            return;
-        }
-        self.places.push((point, place));
-        while self.places.len() > MOST {
-            let first = self.places[0].0;
-            let reach = self.places.iter().map(|(at, _)| at.distance(first)).fold(0.0, f64::max);
-            self.apart = (self.apart * 2.0).max(reach / 8.0);
-            for (at, place) in std::mem::take(&mut self.places) {
-                if self.near(at).0 > self.apart {
-                    self.places.push((at, place));
-                }
-            }
-        }
-    }
-}
-
 /// Where a corner of the display lies on a face's surface.
 struct Corner {
     /// How far it is from the surface, and the nearest point there.
     off: f64,
     foot: Option<Foot>,
-    /// How far the known place was that the search started from.
-    from: f64,
 }
 
 /// Where one face's corners and sides lie on its surface.
@@ -274,39 +145,28 @@ struct Corner {
 struct Places {
     corners: HashMap<usize, Corner>,
     middles: HashMap<[usize; 2], NativeLocation>,
-    known: Known,
 }
 
 impl Places {
     fn corner(&mut self, surface: &Surface<'_>, id: usize, point: Vec3, dec: &mut Decider) -> Result<(), Refusal> {
-        let from = self.known.near(point).0;
-        // One found off the surface is sought again from a place much nearer.
-        if self.corners.get(&id).is_some_and(|old| old.off <= ON_FACE || from >= old.from * 0.5) {
-            return Ok(());
+        if !self.corners.contains_key(&id) {
+            let foot = surface.foot(point, None, dec)?;
+            let off = foot.map_or(f64::INFINITY, |foot| foot.point.distance(point));
+            self.corners.insert(id, Corner { off, foot });
         }
-        let (off, foot) = self.known.find(surface, point, dec)?;
-        self.corners.insert(id, Corner { off, foot, from });
         Ok(())
     }
 
-    /// The nearest foot of `point` sought from each of these corners.
+    /// The foot of `point`, near those of these corners.
     fn near(
         &self,
         surface: &Surface<'_>,
         point: Vec3,
         corners: &[usize],
-        reach: f64,
         dec: &mut Decider,
     ) -> Result<Option<Foot>, Refusal> {
-        let mut best: Option<Foot> = None;
-        for corner in corners {
-            let Some(at) = self.corners.get(corner).and_then(|corner| corner.foot) else { continue };
-            let Some(foot) = surface.foot(point, Some(at.at), reach, dec)? else { continue };
-            if best.is_none_or(|old| foot.point.distance(point) < old.point.distance(point)) {
-                best = Some(foot);
-            }
-        }
-        Ok(best)
+        let near = corners.iter().find_map(|corner| self.corners.get(corner)?.foot);
+        surface.foot(point, near.map(|foot| foot.at), dec)
     }
 }
 
@@ -333,13 +193,11 @@ impl<'a> Walk<'a, '_> {
         if let Some(on) = self.middles.get(&side) {
             return Ok(*on);
         }
-        let reach = self.chord.max(0.2 * ends[0].distance(ends[1]));
         let faces = if face == other { &[face][..] } else { &[face, other] };
         for face in faces {
             let surface = self.surfaces.get(*face).ok_or(Gap::Uncovered)?;
             let places = self.places.entry(face).or_default();
-            // The second end may tell which sheet the first is on.
-            for i in [0, 1, 0] {
+            for i in [0, 1] {
                 places.corner(surface, side[i], ends[i], dec)?;
             }
         }
@@ -350,8 +208,8 @@ impl<'a> Walk<'a, '_> {
             let surface = self.surfaces.get(face).ok_or(Gap::Uncovered)?;
             let places = self.places.entry(face).or_default();
             let next = match places.middles.get(&side) {
-                Some(at) => surface.foot(on, Some(*at), reach, dec)?,
-                None => places.near(surface, on, &side, reach, dec)?,
+                Some(at) => surface.foot(on, Some(*at), dec)?,
+                None => places.near(surface, on, &side, dec)?,
             }
             .ok_or(Gap::Uncovered)?;
             places.middles.insert(side, next.at);
@@ -468,7 +326,7 @@ impl<'a> Walk<'a, '_> {
         let centre = (ab + bc + ca) * (4.0 / 9.0) - (feet[0] + feet[1] + feet[2]) * (1.0 / 9.0);
         let near = shared.iter().find_map(|side| places.middles.get(side)).copied();
         let area = solid.area(t);
-        let on = surface.foot(centre, near, self.chord.max(0.2 * area.sqrt()), dec)?.ok_or(Gap::Uncovered)?;
+        let on = surface.foot(centre, near, dec)?.ok_or(Gap::Uncovered)?;
         // The curved triangle's area, by its direction at the three middles. Measured along
         // the face's own, so what is folded or stands off the face does not add to it.
         let mut covers = 0.0;
@@ -882,7 +740,7 @@ pub(super) mod tests {
         let radians = catallax_import::geometry_source::AngleUnit::Radians;
         let one = Rational::from_ratio(1, 1).unwrap();
         let surface = NativeSurface::from_source(&source, 9, &one, radians, &mut dec).unwrap();
-        let surface = Surface::new(Source::Read(Box::new(surface)), true, &mut dec).unwrap();
+        let surface = Surface::new(Source::Read(Box::new(surface)), true);
         // The sheet nearer the axis, a turn of points on it.
         let on = |turn: f64, tilt: f64, inward: f64| {
             let radius = (2.0 - inward) * tilt.sin() - 0.02;
@@ -892,9 +750,9 @@ pub(super) mod tests {
         for i in 0..24 {
             let (turn, tilt) = (f64::from(i) * 2.4, 0.6 + f64::from(i % 7) * 0.3);
             places.corner(&surface, i as usize, on(turn, tilt, 0.0), &mut dec).unwrap();
-            assert!(places.corners[&(i as usize)].off <= ON_FACE, "corner {i}");
+            assert!(places.corners[&(i as usize)].off <= 1e-4, "corner {i}");
             let inside = on(turn + 0.1, tilt + 0.05, 0.01);
-            let foot = places.near(&surface, inside, &[i as usize], 0.05, &mut dec).unwrap().unwrap();
+            let foot = places.near(&surface, inside, &[i as usize], &mut dec).unwrap().unwrap();
             assert!((foot.point.distance(inside) - 0.01).abs() < 1e-4, "corner {i}: {}", foot.point.distance(inside));
         }
     }

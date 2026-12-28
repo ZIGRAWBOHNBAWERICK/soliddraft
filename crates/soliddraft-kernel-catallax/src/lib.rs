@@ -66,7 +66,7 @@ pub use request::{
 };
 
 /// The pinned Catallax application entry revision.
-pub const CATALLAX_REVISION: &str = "016de28c7032d1b705b528e6c10eae1890f9d2bc";
+pub const CATALLAX_REVISION: &str = "0f4711b3b4ef3794d1773b0bce8956eacac9be73";
 
 /// An in-process Catallax backend. There is no global kernel state or kernel thread.
 #[derive(Default)]
@@ -1970,8 +1970,10 @@ fn judges(error: &Error) -> bool {
             "boolean" => matches!(reason, "self-touching-shell" | "not-solid" | "contact-empty" | "tolerant-empty"),
             "fillet" | "chamfer" => {
                 let asked = ["ambiguous-", "conflicting-", "incompatible-", "invalid-", "lost-", "non-positive-"];
-                matches!(reason, "radius-too-large" | "unsupported-overflow" | "contact-off-face")
-                    || reason.starts_with("setback-")
+                matches!(
+                    reason,
+                    "radius-too-large" | "unsupported-overflow" | "tolerant-clearance" | "contact-off-face"
+                ) || reason.starts_with("setback-")
                     || asked.iter().any(|kind| reason.starts_with(kind))
             }
             _ => {
@@ -1986,6 +1988,32 @@ fn judges(error: &Error) -> bool {
     // A round that two ways of building refused names the reason of each.
     let each = refusal.detail.split("refused ").skip(1).filter_map(|rest| rest.split_once(": "));
     refusal.undecided().is_none() && each.map(|(code, _)| code).chain([refusal.code]).any(judged)
+}
+
+/// Why a wall or a hole has no room where it was asked for.
+fn place_refusal(error: &Error) -> Option<KernelError> {
+    let (what, next) = match error.code() {
+        "tolerant.too-thick" => {
+            let Error::Build(catallax_features::BuildError::Geometry { refusal, .. }) = error else { return None };
+            let most = refusal.detail.rsplit_once("works is ").and_then(|(_, rest)| rest.split_whitespace().next());
+            let next = most.map_or("try a thinner wall".into(), |most| format!("try a wall of {most} mm or less"));
+            return Some(KernelError::cannot("The wall is too thick for this body", &next));
+        }
+        "tolerant.level-edge" => (
+            "This body has an edge that fades into a smooth face, so its wall cannot be built",
+            "round that edge first or hollow the body before the step that made it",
+        ),
+        "tolerant.lost-face" => ("A face to leave open is no longer on the body", "pick the open faces again"),
+        "hole.start-beside-wall" => (
+            "The hole starts on a curved face with a wall within its width",
+            "start it farther from the wall or make it narrower",
+        ),
+        "hole.start-unclear" | "field.hole-start" => {
+            ("There is no face where this hole starts", "place it on a face of the body")
+        }
+        _ => return None,
+    };
+    Some(KernelError::cannot(what, next))
 }
 
 fn build_error(op: OpKind, error: Error) -> KernelError {
@@ -2003,6 +2031,9 @@ fn build_error(op: OpKind, error: Error) -> KernelError {
     }
     if error.code() == "tolerant.empty" {
         return KernelError::Unsupported(NOTHING_LEFT.into());
+    }
+    if let Some(refused) = place_refusal(&error) {
+        return refused;
     }
     if let Some(refused) = sweep::offset_refusal(error.code()) {
         return refused;

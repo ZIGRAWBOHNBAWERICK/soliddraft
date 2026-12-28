@@ -1615,7 +1615,6 @@ fn each_head_step_and_slot_option_shows_in_the_hole_it_is_set_on() {
 }
 
 #[test]
-#[ignore = "known fault: a hole from the inside of a clamp also cuts the wall behind its face"]
 fn a_hole_takes_material_only_on_the_side_it_is_drilled_to() {
     let mut failed = Vec::new();
     // In a clamp with a floor of 2 and a lid of 3 over a gap, a hole from the floor's face goes

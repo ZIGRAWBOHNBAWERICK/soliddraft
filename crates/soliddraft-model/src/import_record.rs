@@ -955,7 +955,6 @@ mod tests {
             derivative: None,
             changes: Vec::new(),
             face_tolerances: Vec::new(),
-            source_incidence: Vec::new(),
             tolerant: None,
         };
         let stated = |readings: &mut Readings, reader: &str| {

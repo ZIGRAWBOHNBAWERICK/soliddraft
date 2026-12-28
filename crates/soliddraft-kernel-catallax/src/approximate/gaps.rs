@@ -17,7 +17,7 @@ use catallax_topology::numerical::tolerance::{RECORDED_USE, RECORDED_VERTEX};
 use soliddraft_kernel_api::EdgeGap;
 
 use super::along::{Follow, Path, on_curve};
-use super::cover::{Known, Surfaces};
+use super::cover::Surfaces;
 use super::facts::FileFacts;
 use super::*;
 
@@ -435,7 +435,6 @@ impl Approximate {
         let corner = |vertex: usize| position(&definition.vertices()[vertex].source.point);
         let named: HashMap<&str, _> = definition.edges().iter().map(|edge| (edge.name.as_str(), edge)).collect();
         let mut found: HashMap<EdgeId, Found> = HashMap::new();
-        let mut known: HashMap<FaceId, Known> = HashMap::new();
         let evidence = import.evidence();
         for trim in self.facts_of(evidence).trims(evidence, solid.name()) {
             let (Some(face), Some(id), Some(edge)) =
@@ -461,7 +460,7 @@ impl Approximate {
             } else if let Some(curve) =
                 imported::written_curve(import, &edge.name, dec).and_then(|curve| import.native_curve(curve))
             {
-                Path::native(curve, range, dec)?
+                Path::native(curve, range)?
             } else if let catallax_import::Curve::Line(origin, direction) = &edge.curve {
                 Path::line(position(origin), position(direction), range)
             } else {
@@ -469,7 +468,7 @@ impl Approximate {
                 continue;
             };
             let seeds: Vec<NativeLocation> = trim.samples.iter().map(|sample| sample.surface).collect();
-            let follow = Follow { path: &path, surface, known: known.entry(*face).or_default() };
+            let follow = Follow { path: &path, surface };
             found.follow(*face, follow, &seeds, ends, dec)?;
         }
         let edges = definition.edges().iter().filter_map(|edge| self.edges.get(&edge.name));
@@ -488,7 +487,6 @@ impl Approximate {
         let mut found: HashMap<EdgeId, Found> = HashMap::new();
         for face in &definition.faces {
             let Some(id) = self.faces.get(&face.key) else { continue };
-            let mut known = Known::default();
             for trim in face.loops.iter().flatten() {
                 let edge = &definition.edges[trim.edge];
                 let Some(own) = self.edges.get(&edge.key).filter(|own| only.is_none_or(|only| only.contains(own)))
@@ -502,7 +500,7 @@ impl Approximate {
                 };
                 let path = Path::numerical(&edge.curve, &edge.parameters);
                 let ends = edge.vertices.map(|vertex| position(&definition.vertices[vertex].position));
-                let follow = Follow { path: &path, surface, known: &mut known };
+                let follow = Follow { path: &path, surface };
                 found.follow(*id, follow, &[], ends, dec)?;
             }
         }

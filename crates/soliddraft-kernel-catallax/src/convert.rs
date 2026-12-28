@@ -644,6 +644,7 @@ fn parent_vertex(vertex: &catallax_recipe::VertexName, parents: &[&Ids]) -> Opti
 fn hole_part(part: catallax_recipe::HolePart) -> HolePart {
     use catallax_recipe::HolePart as P;
     match part {
+        P::Start => HolePart::Start,
         P::Entry => HolePart::Entry,
         P::CounterboreWall => HolePart::CounterboreWall,
         P::CounterboreFloor => HolePart::CounterboreFloor,

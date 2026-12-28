@@ -27,7 +27,7 @@ fn certified_record(name: &str, source: &[u8]) -> RepairRecord {
 }
 
 #[test]
-fn source_incidence_certificates_round_trip() {
+fn a_solid_whose_flats_were_rounded_opens_exact_and_reopens_the_same() {
     let source = include_bytes!("fixtures/planar-source-incidence.step");
     let feature = ImportStepFeature::new("incidence.step", source.to_vec());
     let certificate = certified_record(&feature.source_name, source);
@@ -50,8 +50,7 @@ fn source_incidence_certificates_round_trip() {
         kernel.body_accuracy(imported.bodies[0].result.body).unwrap(),
         soliddraft_kernel_api::BodyAccuracy::Exact
     );
-    assert_eq!(imported.record.format, catallax_import::INCIDENCE_REPAIR_FORMAT);
-    assert_eq!(imported.record.source_incidence.len(), 1);
+    assert_eq!(imported.record.format, soliddraft_kernel_api::REPAIR_FORMAT);
     assert_eq!(imported.record, certificate);
     let saved = ImportStepRequest { route: Some(imported.record.route()), ..request };
     let reopened = kernel.import_step(&OpTag::new("reopened"), &saved).unwrap();

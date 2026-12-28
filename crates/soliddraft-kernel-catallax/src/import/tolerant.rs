@@ -235,7 +235,6 @@ impl CatallaxKernel {
             derivative: Some(RepairDerivative { sha256: sha256.clone() }),
             changes: Vec::new(),
             face_tolerances: Vec::new(),
-            source_incidence: Vec::new(),
             tolerant: Some(self.evidence(request.sha256.to_owned(), opened)?),
         };
         let mut state = self.state()?;
@@ -334,7 +333,6 @@ impl CatallaxKernel {
             derivative: None,
             changes: Vec::new(),
             face_tolerances: Vec::new(),
-            source_incidence: Vec::new(),
             tolerant: Some(self.evidence(reading_key(request.sha256, pose), &opened)?),
         };
         let facts = self.facts(&reading_key(request.sha256, pose), &opened, request.source)?;

@@ -183,7 +183,7 @@ pub(super) fn surfaces_of<'a>(
                     && let Some(surface) = import.native_surface(surface)
                 {
                     let along = face.same_sense != surface.faces_back();
-                    let surface = cover::Surface::new(cover::Source::Held(surface), along, dec)?;
+                    let surface = cover::Surface::new(cover::Source::Held(surface), along);
                     surfaces.insert(face.name.clone(), surface);
                 }
             }
@@ -210,7 +210,7 @@ pub(super) fn written_surfaces(body: &NumericalBody, dec: &mut Decider) -> Resul
             let surface =
                 NativeSurface::from_source(&source, surface, &millimetre, AngleUnit::Radians, dec).map_err(error)?;
             let along = sense != surface.faces_back();
-            let surface = cover::Surface::new(cover::Source::Read(Box::new(surface)), along, dec)?;
+            let surface = cover::Surface::new(cover::Source::Read(Box::new(surface)), along);
             surfaces.insert((*key).to_owned(), surface);
         }
     }
@@ -246,7 +246,7 @@ pub(crate) fn model_surfaces(
         let surface =
             NativeSurface::from_source(&source, surface, &millimetre, AngleUnit::Radians, dec).map_err(error)?;
         let along = sense != surface.faces_back();
-        surfaces.insert(key(face), cover::Surface::new(cover::Source::Read(Box::new(surface)), along, dec)?);
+        surfaces.insert(key(face), cover::Surface::new(cover::Source::Read(Box::new(surface)), along));
     }
     Ok(surfaces)
 }

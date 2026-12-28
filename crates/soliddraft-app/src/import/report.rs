@@ -244,8 +244,7 @@ fn opened_as(doc: &Document, id: FeatureId) -> (Tier, String) {
         _ => None,
     };
     let own = |of: &str| solid.is_none_or(|solid| solid == of);
-    let faces = record.face_tolerances.iter().filter(|f| own(&f.solid)).count()
-        + record.source_incidence.iter().filter(|f| own(&f.solid)).count();
+    let faces = record.face_tolerances.iter().filter(|f| own(&f.solid)).count();
     let changes: Vec<String> = record.changes.iter().map(change_text).collect();
     let file_repaired = record.changes.iter().any(|c| c.approval != Approval::Declined);
     let mut why: Vec<String> = Vec::new();

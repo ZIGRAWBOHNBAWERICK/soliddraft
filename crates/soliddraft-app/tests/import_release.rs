@@ -204,7 +204,6 @@ fn source_cleanup_keeps_its_certificate_and_saved_record() {
         soliddraft_kernel_api::BodyAccuracy::Exact
     );
     assert!(record.tolerant.is_none());
-    assert_eq!(record.source_incidence.len(), 1);
     let saved = doc.model().to_bytes().unwrap();
     let reopened =
         soliddraft_app::file::open_bytes("cleanup.dwprt", &saved, soliddraft_app::startup::kernel(), None).unwrap();

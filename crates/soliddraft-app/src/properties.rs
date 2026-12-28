@@ -1329,13 +1329,12 @@ fn material_panel(ui: &mut egui::Ui, state: &mut AppState) {
                 if let Some(words) = state.doc.kernel_body_accuracy_words(body) {
                     hint(ui, &words);
                 }
-                let within = crate::measure::mass::estimate_within(properties.estimate);
-                ui.label(format!("Volume: {:.3} mm³{within}", properties.volume));
+                ui.label(format!("Volume: {}", properties.volume.text(3, "mm³")));
                 let material =
                     state.doc.model().body_material(state.doc.active_body, state.doc.model().active_configuration());
                 match soliddraft_materials::mass::of_body(&properties, material) {
                     Ok(mass) => {
-                        ui.label(format!("Mass: {:.6} kg{within}", mass.mass_kg));
+                        ui.label(format!("Mass: {}", mass.kg.text(6, "kg")));
                     }
                     Err(why) => {
                         ui.label(format!("Mass: {why}"));

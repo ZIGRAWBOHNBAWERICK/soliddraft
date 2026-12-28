@@ -286,8 +286,8 @@ fn an_arm_and_gripper_export_with_their_joints_masses_and_collision_shapes() {
 
     // Mass: the links add up to the assembly's own report, and a finger is a block.
     let whole = weigh(|w| doc.mass_report(w.source, w.measure)).mass.unwrap();
-    let total: f64 = a.links.iter().filter_map(|l| l.inertial.map(|i| i.mass_kg)).sum();
-    assert!((total - whole.mass_kg).abs() < 1e-12, "{total} {}", whole.mass_kg);
+    let total: f64 = a.links.iter().filter_map(|l| l.inertial.map(|i| i.mass_kg.without_mark())).sum();
+    assert!((total - whole.kg.without_mark()).abs() < 1e-12, "{total} {}", whole.kg);
     let (_, left) = link(&a, "left");
     let i = left.inertial.unwrap();
     let m = 10.0 * 8.0 * 20.0 * DENSITY;
@@ -342,7 +342,7 @@ fn an_arm_and_gripper_export_with_their_joints_masses_and_collision_shapes() {
             .filter_map(|l| {
                 let i = l.inertial?;
                 let at = l.frame.transform_point3(DVec3::from_array(i.centre_mm)) * 0.001;
-                Some((l.name.clone(), serde_json::json!({ "mass": i.mass_kg, "com": at.to_array() })))
+                Some((l.name.clone(), serde_json::json!({ "mass": i.mass_kg.without_mark(), "com": at.to_array() })))
             })
             .collect();
         let joints: serde_json::Map<String, serde_json::Value> = a
@@ -354,7 +354,7 @@ fn an_arm_and_gripper_export_with_their_joints_masses_and_collision_shapes() {
                 (j.name.clone(), serde_json::json!({ "at": at.to_array(), "axis": j.axis }))
             })
             .collect();
-        let expected = serde_json::json!({ "links": links, "joints": joints, "total": whole.mass_kg });
+        let expected = serde_json::json!({ "links": links, "joints": joints, "total": whole.kg.without_mark() });
         std::fs::write(out.join("expected.json"), serde_json::to_string_pretty(&expected).unwrap()).unwrap();
     }
 
@@ -722,7 +722,7 @@ fn a_link_weighed_from_an_estimate_says_so() {
     let source = KernelSource::new(kernel());
     let measure = |k: &dyn Kernel, body| {
         let mut p = k.mass_properties(body).map_err(|e| e.to_string())?;
-        p.estimate = Some(MassEstimate { volume_error: Some(0.02) });
+        p.volume = p.volume.marked(MassEstimate { volume_error: Some(0.02) });
         Ok(p)
     };
     let a = export::articulate(&mut b.doc, &Weigh { source: &source, measure: &measure }).unwrap();

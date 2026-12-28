@@ -86,7 +86,7 @@ fn bracket() -> document::Document {
 }
 
 fn volume(doc: &document::Document) -> f64 {
-    doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume
+    doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark()
 }
 
 #[test]

@@ -1,5 +1,6 @@
 //! `soliddraft asm pack`, `asm export` and `asm drawing`: the files an assembly writes.
 
+use soliddraft_app::geometry_message::refusal;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -14,7 +15,7 @@ use super::asm::Args;
 
 /// The drawing crate's repoint, as Pack and Go takes it.
 pub(crate) fn repoint(bytes: &[u8], model: &DocRef) -> Result<Vec<u8>, String> {
-    soliddraft_drawing::file::repoint(bytes, model).map_err(|e| e.to_string())
+    soliddraft_drawing::file::repoint(bytes, model).map_err(refusal)
 }
 
 /// `asm pack <file.dwasm> <folder | out.zip> [--prefix P] [--suffix S] [--flatten] [--drawings]`.
@@ -32,7 +33,7 @@ pub(crate) fn pack(file: &Path, rest: &[String], a: &Args, search: Vec<PathBuf>)
     let drawings: Option<soliddraft_assembly::pack::Repoint> =
         if a.value("--drawings").is_some() { Some(&repoint) } else { None };
     let report = if zip { pack_zip(&request, drawings) } else { pack_and_go(&request, drawings) };
-    let report = report.map_err(|e| e.to_string())?;
+    let report = report.map_err(refusal)?;
     if a.json {
         println!("{}", json!(report));
     } else {
@@ -94,7 +95,7 @@ fn export_step(doc: &mut AssemblyDocument, out: &str, a: &Args) -> Result<bool, 
 /// What measures the parts for robot export.
 fn weigh<R>(f: impl FnOnce(&Weigh) -> R) -> R {
     let source = KernelSource::new(super::asm::kernel());
-    let measure = |k: &dyn Kernel, body| k.mass_properties(body).map_err(|e| e.to_string());
+    let measure = |k: &dyn Kernel, body| k.mass_properties(body).map_err(refusal);
     f(&Weigh { source: &source, measure: &measure })
 }
 
@@ -141,7 +142,7 @@ pub(crate) fn collision(doc: &mut AssemblyDocument, rest: &[String]) -> Result<(
     let Some((shape, paths)) = rest.split_last() else { return Err("collision takes part paths and a shape".into()) };
     let shape = soliddraft_scene::export::collision::choice(shape)?;
     for path in super::asm::paths(paths)? {
-        doc.set_collision_shape(&path, shape).map_err(|e| e.to_string())?;
+        doc.set_collision_shape(&path, shape).map_err(refusal)?;
     }
     Ok(())
 }
@@ -193,7 +194,7 @@ pub(crate) fn drawing(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> 
     use soliddraft_kernel_api::drawing::StandardView;
     let [out] = rest else { return Err("drawing takes the assembly and a .dwdrw file".into()) };
     let out = Path::new(out);
-    let old = out.exists().then(|| file::read(out).map_err(|e| e.to_string())).transpose()?;
+    let old = out.exists().then(|| file::read(out).map_err(refusal)).transpose()?;
     // An update keeps the bill the drawing was made with.
     let bom = old.as_ref().map(|(old, _)| soliddraft_app::assembly_files::drawing::drawn_view(old)).unwrap_or_default();
     let exact = soliddraft_app::assembly_files::drawing::exact_parts(doc, bom)?;
@@ -202,7 +203,7 @@ pub(crate) fn drawing(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> 
         if old.model.id != Some(doc.id()) {
             return Err(format!("{} is a drawing of another document", out.display()));
         }
-        let next = update_assembly_drawing(&old, &model).map_err(|e| e.to_string())?;
+        let next = update_assembly_drawing(&old, &model).map_err(refusal)?;
         (next, meta.rewritten("Catallax", Default::default()), "updated")
     } else {
         let exploded = a.value("--exploded").is_some();
@@ -225,7 +226,7 @@ pub(crate) fn drawing(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> 
             balloons: true,
             exploded,
         };
-        let made = make_assembly_drawing(&model, &new).map_err(|e| e.to_string())?;
+        let made = make_assembly_drawing(&model, &new).map_err(refusal)?;
         (made, FileMeta::new("Catallax", Default::default()), "wrote")
     };
     let mut drawing = drawing;
@@ -233,7 +234,7 @@ pub(crate) fn drawing(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> 
     if let Some(at) = doc.path() {
         drawing.model.set_path(out, at);
     }
-    file::write(out, &drawing, &meta).map_err(|e| e.to_string())?;
+    file::write(out, &drawing, &meta).map_err(refusal)?;
     let balloons = drawing
         .sheets
         .iter()

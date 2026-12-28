@@ -18,6 +18,7 @@ use crate::document::{
     FilletParams, PlaneKind, Preview, Selection, SketchPlane, VertexKey, fmt_mm, grade_text, hole_depth_text,
     hole_head_text, plane_ref_label, wall_thickness_text,
 };
+use crate::geometry_message::refusal;
 use crate::plastic::tools as plastic;
 use crate::sheet_metal::tools as sheet;
 use crate::sketch::{self, ConstraintKind, EntityKind, P2, PointRef, Sketch};
@@ -2422,7 +2423,7 @@ impl Run {
     }
 
     pub(crate) fn apply(&mut self, doc: &mut Document, cmd: Command) -> Result<Option<FeatureId>, String> {
-        let made = doc.apply(cmd)?;
+        let made = doc.apply(cmd).map_err(refusal)?;
         if let Some(id) = made {
             self.made.push(id);
         }
@@ -3867,7 +3868,7 @@ pub(crate) fn status_text(doc: &Document, id: FeatureId) -> String {
         Some((FeatureStatus::AnsweredWithinBound(bound), _)) => {
             format!("{}: {}", crate::document::WITHIN_BOUND_LABEL, bound.description())
         }
-        Some((FeatureStatus::Error(e), _)) => format!("error: {e}"),
+        Some((FeatureStatus::Error(e), _)) => format!("error: {}", crate::geometry_message::for_user(e)),
         Some((FeatureStatus::NeedsRepair(items), _)) => format!(
             "needs repair: {} no longer resolve{}",
             items.iter().map(|i| i.label.as_str()).collect::<Vec<_>>().join(", "),
@@ -3895,7 +3896,7 @@ fn dry_run(doc: &Document, lines: &[Line], preview: bool) -> Result<DryRun, Stri
     let mut scratch = scratch_copy(doc);
     let before: Vec<(FeatureId, String, FeatureKind, bool, bool)> =
         scratch.features.iter().map(|f| (f.id, f.name.clone(), f.kind.clone(), f.suppressed, broken(f))).collect();
-    let volume_before = cached_body_mass(&scratch).map(|m| (m.volume, m.estimate));
+    let volume_before = cached_body_mass(&scratch).map(|m| m.volume);
     run_marked(&mut scratch, lines)?;
     // A proposal may not break what built before it, nor add something broken.
     let failing: Vec<String> = scratch
@@ -3916,7 +3917,7 @@ fn dry_run(doc: &Document, lines: &[Line], preview: bool) -> Result<DryRun, Stri
         .map(|f| f.name.clone())
         .collect();
     let removed: Vec<String> = before.iter().filter(|b| scratch.feature(b.0).is_none()).map(|b| b.1.clone()).collect();
-    let volume_after = cached_body_mass(&scratch).map(|m| (m.volume, m.estimate));
+    let volume_after = cached_body_mass(&scratch).map(|m| m.volume);
     let mut rows: Vec<(String, String)> = lines.iter().map(Line::describe).collect();
     let mut effect = Vec::new();
     if !added.is_empty() {
@@ -3929,9 +3930,10 @@ fn dry_run(doc: &Document, lines: &[Line], preview: bool) -> Result<DryRun, Stri
         effect.push(format!("{} removed", removed.join(", ")));
     }
     rows.push(("Effect".into(), effect.join(", ")));
-    if let (Some((before, was)), Some((after, is))) = (volume_before, volume_after) {
-        let estimate = crate::measure::mass::estimate(was.or(is));
-        let change = format!("{} → {} mm³{estimate}", fmt_mm(before.round()), fmt_mm(after.round()));
+    if let (Some(before), Some(after)) = (volume_before, volume_after) {
+        let estimate = crate::measure::mass::estimate(before.estimate().or(after.estimate()));
+        let [before, after] = [before, after].map(|volume| fmt_mm(volume.without_mark().round()));
+        let change = format!("{before} → {after} mm³{estimate}");
         rows.push(("Volume".into(), change));
     }
     let result = if preview {
@@ -3944,10 +3946,11 @@ fn dry_run(doc: &Document, lines: &[Line], preview: bool) -> Result<DryRun, Stri
         "features_added": added,
         "features_changed": changed,
         "features_removed": removed,
-        "volume_before_mm3": volume_before.map(|(volume, _)| round(volume)),
-        "volume_after_mm3": volume_after.map(|(volume, _)| round(volume)),
+        "volume_before_mm3": volume_before.map(|volume| round(volume.without_mark())),
+        "volume_after_mm3": volume_after.map(|volume| round(volume.without_mark())),
     });
-    if [volume_before, volume_after].iter().flatten().any(|(_, estimate)| estimate.is_some()) {
+    // Said once, for both.
+    if [volume_before, volume_after].iter().flatten().any(|volume| volume.estimate().is_some()) {
         volumes["estimate"] = "volume_before_mm3 and volume_after_mm3 are estimates".into();
     }
     Ok(DryRun {
@@ -4371,6 +4374,7 @@ impl ProposalBook {
         let ran = match (&p.script, &p.builds) {
             (Some(script), Some(builds)) => doc
                 .adopt(&builds.0, Some(script.clone()), &label)
+                .map_err(refusal)
                 .map(|()| script.ids().into_iter().map(crate::document::app_id).collect()),
             _ => run_marked(doc, &lines),
         };
@@ -4988,7 +4992,7 @@ impl CommandTools<'_> {
             }).collect::<Vec<_>>(),
             "body": {
                 "bounding_box": bounds,
-                "volume_mm3": mass.map(|m| round(m.volume)),
+                "volume_mm3": null,
                 "area_mm2": mass.map(|m| round(m.area)),
                 "faces": current.then_some(doc.faces.len()),
                 "edges": current.then_some(doc.edges.len()),
@@ -5003,8 +5007,8 @@ impl CommandTools<'_> {
             // The features come from it: an edit changes its text too.
             summary["script"] = json!({ "name": script.name, "lines": script.source.lines().count() });
         }
-        if let Some(estimate) = mass.and_then(|m| m.estimate) {
-            summary["body"]["estimate"] = estimate.words().into();
+        if let Some(mass) = mass {
+            mass.volume.rounded(round).write(&mut summary["body"], "volume_mm3");
         }
         if body_context {
             summary["bodies"] =
@@ -5067,13 +5071,11 @@ impl CommandTools<'_> {
         let mass = doc.measure_mass(id).map_err(|why| format!("`{name}` has no volume or mass to give: {why}"))?;
         let mut result = json!({
             "feature": name,
-            "volume_mm3": round(mass.volume),
+            "volume_mm3": null,
             "area_mm2": round(mass.area),
             "centre_of_mass": kvec(mass.centroid),
         });
-        if let Some(estimate) = mass.estimate {
-            result["estimate"] = estimate.words().into();
-        }
+        mass.volume.rounded(round).write(&mut result, "volume_mm3");
         if let Some(enclosure) = mass.inertia_enclosure {
             result["inertia_enclosure_mm5"] = json!(enclosure);
         }
@@ -5180,13 +5182,13 @@ impl CommandTools<'_> {
         let number = input["dimension"].as_u64().unwrap_or(0) as usize;
         let value = input["value"].as_f64().ok_or("the value must be a finite number")?;
         let command = dimension_command(self.doc, name, number, value)?;
-        self.doc.apply(command)?;
+        self.doc.apply(command).map_err(refusal)?;
         Ok(json!({ "sketch": name, "dimension": number, "value": value }))
     }
 
     fn value_command(&mut self, name: &str, input: &Value) -> Result<Value, String> {
         let command = value_command(self.doc, name, input)?;
-        self.doc.apply(command)?;
+        self.doc.apply(command).map_err(refusal)?;
         Ok(self.summary())
     }
 
@@ -5288,17 +5290,19 @@ impl ToolHost for CommandTools<'_> {
                 .doc
                 .model()
                 .field_mass(&soliddraft_kernel_api::FieldMassAccuracy::default())
+                .map_err(refusal)
                 .map(|mass| json!({ "field_mass": mass, "density": "unit", "units": { "volume": "mm3", "centroid": "mm", "inertia": "mm5" } })),
             "selection" => Ok(json!({
                 "selection": self.doc.selection.map(|s| selection_json(self.doc, s, self.surface)).unwrap_or(Value::Null)
             })),
-            "flat_pattern" => sheet::flat_pattern(self.doc),
-            "draft_check" => plastic::draft_check(self.doc, input["angle"].as_f64()),
+            "flat_pattern" => sheet::flat_pattern(self.doc).map_err(refusal),
+            "draft_check" => plastic::draft_check(self.doc, input["angle"].as_f64()).map_err(refusal),
             "measure_entity" | "track" | "measure" => crate::measure::tools::call(self.doc, name, &input),
             change if !mcp && crate::pmi::assistant::CHANGES.contains(&change) => self.propose_call(change, &input, caller),
             "pmi_recognise" | "pmi_interview" | "pmi_list" | "pmi_add" | "pmi_answer" | "pmi_remove" | "pmi_notes"
             | "pmi_stack" | "pmi_update_step" | "export_3d_pdf" | "export_qif" => {
-                crate::pmi::tools::run(self.doc, name, &input).expect("a manufacturing information tool")
+                let ran = crate::pmi::tools::run(self.doc, name, &input).expect("a manufacturing information tool");
+                ran.map_err(refusal)
             }
             "propose" => self.propose(&input, caller),
             "apply" => self.apply(input["proposal_id"].as_str().unwrap_or_default(), caller),
@@ -5317,7 +5321,7 @@ impl ToolHost for CommandTools<'_> {
             "rename" if mcp => (|| {
                 let name = input["name"].as_str().unwrap_or_default().trim();
                 let command = rename_command(self.doc, input["feature"].as_str().unwrap_or_default(), name)?;
-                self.doc.apply(command)?;
+                self.doc.apply(command).map_err(refusal)?;
                 Ok(json!({ "renamed": name }))
             })(),
             "rename_plane" if mcp => (|| {
@@ -5325,7 +5329,7 @@ impl ToolHost for CommandTools<'_> {
                 let plane =
                     datum_by_name(self.doc, requested).ok_or_else(|| format!("no plane named `{requested}`"))?;
                 let name = input["name"].as_str().unwrap_or_default().trim().to_owned();
-                self.doc.apply(Command::RenamePlane { plane, name: name.clone() })?;
+                self.doc.apply(Command::RenamePlane { plane, name: name.clone() }).map_err(refusal)?;
                 Ok(json!({ "renamed_plane": name }))
             })(),
             "set_value" | "rename_value" | "drive" if mcp => self.value_command(name, &input),
@@ -5575,7 +5579,7 @@ mod tests {
             "{:?}",
             doc.features.iter().map(|f| (&f.name, &f.status)).collect::<Vec<_>>()
         );
-        let v = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume;
+        let v = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark();
         let pi = std::f64::consts::PI;
         let expected = 120.0 * 90.0 * 10.0 + 120.0 * 10.0 * 50.0 + pi * 144.0 * 24.0 - pi * 36.0 * 34.0;
         assert!((v - expected).abs() < 50.0, "volume {v}, expected {expected}");
@@ -5610,7 +5614,7 @@ mod tests {
         let mut book = ProposalBook::default();
         let before = doc.features.len();
         let depth = doc.undo_depth();
-        let volume_before = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume;
+        let volume_before = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark();
         let mut tools = CommandTools { doc: &mut doc, book: &mut book, surface: Surface::Assistant, drawing: None };
         let input = json!({
             "summary": "Four Ø9 holes on 90 × 44",
@@ -5633,7 +5637,8 @@ mod tests {
 
         assert!(call_checked(&mut tools, "apply", json!({ "proposal_id": "P1" }), &assistant()).is_error);
         tools.book.apply(tools.doc, "P1").unwrap();
-        let volume_after = tools.doc.kernel().mass_properties(tools.doc.display_body().unwrap()).unwrap().volume;
+        let volume_after =
+            tools.doc.kernel().mass_properties(tools.doc.display_body().unwrap()).unwrap().volume.without_mark();
         let removed = volume_before - volume_after;
         assert!((removed - 4.0 * std::f64::consts::PI * 4.5 * 4.5 * 10.0).abs() < 5.0, "removed {removed}");
         assert_eq!(tools.doc.features.len(), before + 2);
@@ -5839,11 +5844,7 @@ mod tests {
         ] {
             let m = call_checked(&mut tools, "measure", json!({ "a": a, "b": b }), &mcp);
             assert!(m.is_error, "{a} to {b} answered without a proof: {}", m.content);
-            assert!(
-                m.content.contains("could not be measured") && m.content.contains("work limit reached"),
-                "{}",
-                m.content
-            );
+            assert!(m.content.contains("could not be measured") && !m.content.contains("status"), "{}", m.content);
         }
         // A feature has no proven pair quantity; it is refused before any proof.
         let m =

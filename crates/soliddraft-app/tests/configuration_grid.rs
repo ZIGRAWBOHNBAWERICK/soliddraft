@@ -287,7 +287,7 @@ fn accepted(state: &mut AppState, saved: Option<&Path>) -> Accepted {
 fn volume(state: &mut AppState) -> f64 {
     let doc = &state.doc;
     let body = doc.model().body().unwrap();
-    doc.kernel().mass_properties(body).unwrap().volume
+    doc.kernel().mass_properties(body).unwrap().volume.without_mark()
 }
 
 #[test]

@@ -926,7 +926,7 @@ mod tests {
         };
         let (kernel, body) = disc();
         let whole = kernel.mass_properties(body).unwrap();
-        let stated = |mass: &MassProperties| mass.estimate.and_then(|estimate| estimate.volume_error).unwrap();
+        let stated = |mass: &MassProperties| mass.estimate().and_then(|estimate| estimate.volume_error).unwrap();
         assert_eq!(kernel.cached_mass_properties(body), Some(whole));
         let mut coarser = 0;
         for allowance in [100, 10_000, 100_000, 1_000_000, 10_000_000] {

@@ -30,7 +30,7 @@ fn add(doc: &mut Document, body: u32, kind: FeatureKind) -> FeatureId {
 
 fn volume(doc: &Document, key: u32) -> f64 {
     let body = doc.live_bodies().into_iter().find(|(body, _)| *body == key).unwrap().1;
-    doc.kernel().mass_properties(body).unwrap().volume
+    doc.kernel().mass_properties(body).unwrap().volume.without_mark()
 }
 
 fn pair() -> (Document, FeatureId, FeatureId) {
@@ -206,7 +206,7 @@ fn body_materials_and_appearances_survive_rebuild_and_reopen() {
     assert_eq!(table.of(ids[1]), &body);
     assert_eq!(table.of_body(0), &part);
     assert_eq!(doc.geometry_hash(), unstyled);
-    assert!((doc.mass(None).unwrap().mass_kg - 0.01635).abs() < 1e-9);
+    assert!((doc.mass(None).unwrap().kg - 0.01635).abs() < 1e-9);
 
     let mut back = Document::from_bytes(&doc.to_bytes().unwrap(), Arc::new(CatallaxKernel::new())).unwrap();
     assert_eq!(back.manifest().format, "soliddraft-part/5");
@@ -228,7 +228,7 @@ fn body_materials_and_appearances_survive_rebuild_and_reopen() {
     back.execute(Command::EditFeature { id: second, kind: block(20.0, 6.0) }).unwrap();
     assert_eq!(back.appearance_table(None).of_body(0), &steel_colour);
     assert_eq!(back.appearance_table(None).of_body(1), &brass_colour);
-    assert!((back.mass(None).unwrap().mass_kg - 0.01805).abs() < 1e-9);
+    assert!((back.mass(None).unwrap().kg - 0.01805).abs() < 1e-9);
 }
 
 #[test]
@@ -393,7 +393,7 @@ fn configured_formulas_materials_and_display_states_share_one_part_file() {
     let table = reopened.values_table();
     let mass = table.globals.iter().find(|row| row.name == "TotalMass").unwrap().values[table.active].unwrap();
     assert!((mass - 0.01975).abs() < 1e-9);
-    assert_eq!(mass, reopened.mass(Some(&service)).unwrap().mass_kg);
+    assert_eq!(mass, reopened.mass(Some(&service)).unwrap().kg);
 
     reopened.execute(Command::ActivateConfiguration { name: "Default".into() }).unwrap();
     assert!((volume(&reopened, 1) - 1000.0).abs() < 1e-6);

@@ -27,7 +27,7 @@ fn pair() -> Document {
 
 fn volume(doc: &Document, key: u32) -> f64 {
     let body = doc.model().live_bodies().into_iter().find(|(body, _)| *body == key).unwrap().1;
-    doc.kernel().mass_properties(body).unwrap().volume
+    doc.kernel().mass_properties(body).unwrap().volume.without_mark()
 }
 
 #[test]

@@ -75,7 +75,7 @@ fn face_facing(doc: &Document, normal: Vec3, z_approx: f64) -> FaceId {
 }
 
 fn volume(doc: &Document) -> f64 {
-    doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume
+    doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume.without_mark()
 }
 
 fn all_ok(doc: &Document) {

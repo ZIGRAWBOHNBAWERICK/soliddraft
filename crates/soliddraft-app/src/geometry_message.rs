@@ -12,8 +12,38 @@ use soliddraft_kernel_api::cannot;
 /// something was done is not a refusal and does not come here.
 pub fn for_user(message: &str) -> String {
     let plain = translate(message);
-    let raw = says_proof(&plain) || shows_code(&plain) || names_kernel(&plain) || plain.contains(" failed (status ");
+    let own = unquoted(&plain);
+    let raw = says_internals(&own) || shows_code(&own) || names_kernel(&own) || own.contains(" failed (status ");
     if raw { undone(message) } else { plain }
+}
+
+/// The words for a refusal of the part, the kernel or a library, where it becomes a tool's
+/// answer or the command line's: call it on that error as it is, never on a finished message,
+/// which may hold what a script or a person wrote. A refusal that opens by naming what could
+/// not be measured keeps that opening, so whoever asked knows which of the things it named is
+/// meant.
+pub fn refusal(why: impl std::fmt::Display) -> String {
+    let message = why.to_string();
+    let message = message.as_str();
+    // The document writes this code in front of a sentence of its own.
+    if let Some(said) = message.strip_prefix("measure.unresolved-reference: ") {
+        return for_user(said);
+    }
+    match message.split_once(": ") {
+        Some((head, why)) if head.ends_with(" could not be measured") && for_user(why) != why => match for_user(why) {
+            words if words == UNAVAILABLE => format!("{head}, so pick other faces, edges or points."),
+            words => format!("{head}. {words}"),
+        },
+        _ => for_user(message),
+    }
+}
+
+/// [`refusal`] for a drawing's: a view's name stays in front of the reason.
+pub fn drawing_refusal(error: soliddraft_drawing::DrawingError) -> String {
+    match error {
+        soliddraft_drawing::DrawingError::ViewRefused { view, source } => format!("{view}: {}", refusal(source)),
+        other => refusal(other),
+    }
 }
 
 /// The line for a refusal that names neither a known reason nor what was being done.
@@ -135,18 +165,51 @@ const KERNEL_FAMILIES: [&str; 32] = [
     "topology",
 ];
 
-/// Whether `text` uses proof, check or certification wording.
-fn says_proof(text: &str) -> bool {
-    // A file is named as its owner chose, so its name is not wording.
+/// `text` without its file names, in lower case. A file is named as its owner chose, so its
+/// name is not wording.
+fn wording(text: &str) -> String {
     let named = |word: &&str| !word.trim_end_matches(['.', ':', ',', ';']).contains(['.', '/', '\\']);
-    let text = text.split_whitespace().filter(named).collect::<Vec<_>>().join(" ").to_lowercase();
-    text.contains("certif")
-        || text.contains("proved")
-        || text.contains("proven")
-        || text.contains("unprov")
-        || text.contains("verified")
-        || text.contains("not checked")
-        || text.contains("proof")
+    text.split_whitespace().filter(named).collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// Whether `text` uses proof, check or certification wording, or calls something unsupported.
+/// Whole words only: a waterproof seal is not a proof.
+fn says_internals(text: &str) -> bool {
+    let text = wording(text);
+    let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).collect();
+    // With a space round every word, so each pattern below is of whole words or their start.
+    let words = format!(" {} ", words.join(" "));
+    words.contains(" certif")
+        || words.contains(" uncertif")
+        || words.contains(" proof ")
+        || words.contains(" proofs ")
+        || words.contains(" proved ")
+        || words.contains(" proven ")
+        || words.contains(" unproved ")
+        || words.contains(" unproven ")
+        || words.contains(" verified ")
+        || words.contains(" unverified ")
+        || words.contains(" unsupported ")
+        || words.contains(" not checked ")
+}
+
+/// `text` without what it quotes: a name a person chose is not the app's wording.
+fn unquoted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(['`', '"']) {
+        let (before, from) = rest.split_at(at);
+        out.push_str(before);
+        let quote = &from[..1];
+        match from[1..].split_once(quote) {
+            Some((_, after)) => rest = after,
+            None => {
+                rest = &from[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// A graded field's endpoint outside the range the field supports, with that range.
@@ -332,7 +395,25 @@ fn known(message: &str) -> Option<String> {
     let says = |codes: &[&str]| codes.iter().any(|code| message.contains(code));
     // Some codes come from a fillet and from other operations alike.
     let fillet = message.contains("fillet");
-    let own = if says(&[soliddraft_kernel_api::AFTER_APPROXIMATE_BODY]) {
+    let own = if says(&[
+        "field.print-unresolved",
+        "field.print-budget",
+        "field.print-grid",
+        "field.print-vertices",
+        "print.brep-accuracy",
+        "print.brep-encoding-topology",
+    ]) {
+        "The requested accuracy could not be reached within the calculation limits, so ask for a coarser accuracy."
+    } else if says(&["print.brep-topology", "field.print-topology"]) {
+        "SolidDraft could not build a closed, sound print surface from this part, so try another size."
+    } else if says(&["field.print-disconnected"]) {
+        "The print output has disconnected pieces, so edit the part before exporting."
+    } else if says(&["distance.planar-domain"]) {
+        return Some(cannot(
+            "A shape with curved faces, or an import with features added, cannot be filled this way",
+            "use a shape with flat faces only",
+        ));
+    } else if says(&[soliddraft_kernel_api::AFTER_APPROXIMATE_BODY]) {
         soliddraft_kernel_api::AFTER_APPROXIMATE_BODY
     } else if says(&[soliddraft_model::AT_LIMIT_FACE, soliddraft_model::AT_START_FACE]) {
         // The sweep reached the face; only joining it to the body there, or cutting it away,
@@ -341,7 +422,9 @@ fn known(message: &str) -> Option<String> {
          a body of its own. For a cut, pick another face."
     } else if says(&["direct_face failed"]) {
         direct_face(message)
-    } else if says(&["kernel unavailable"]) {
+    } else if says(&["kernel unavailable"]) && !shows_code(message) {
+        // A refusal can come as "unavailable" too, such as a used-up work allowance. Its
+        // own code then says what happened.
         "SolidDraft can no longer build shapes, so save your work and start it again."
     } else if says(&["(SD-DISPLAY-"]) {
         "The curved faces of this shape could not be displayed within 0.01 mm, so try a simpler shape."
@@ -464,6 +547,22 @@ mod tests {
     use super::{for_user, suggested_fillet_radius};
 
     /// A graded field's range refusal keeps its numbers and loses the kernel's proof words.
+    #[test]
+    fn what_a_person_wrote_is_not_taken_for_the_kernels_words() {
+        for kept in [
+            "The waterproof seal groove is too shallow.",
+            "no feature named `Proof cap` (the tree has: Sketch1, Waterproof cap)",
+            "Waterproof cap must come after Sketch1, which it reads",
+            "There is no \"unsupported\" face here.",
+        ] {
+            assert_eq!(for_user(kept), kept);
+            assert_eq!(super::refusal(kept), kept);
+        }
+        for internal in ["the offset is not certified", "unsupported: a curved wall", "extrude failed in the kernel"] {
+            assert_ne!(for_user(internal), internal);
+        }
+    }
+
     #[test]
     fn a_grade_out_of_range_gives_the_range_in_plain_words() {
         let raw = "gyroid failed (status 0): gyroid.grade-range-unsupported: grade endpoint 9/10 is outside the \

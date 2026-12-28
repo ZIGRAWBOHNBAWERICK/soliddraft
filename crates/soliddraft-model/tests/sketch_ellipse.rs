@@ -80,11 +80,11 @@ fn ellipse_and_partial_ellipse_sketches_build_with_their_analytic_volumes() {
                 .unwrap();
             assert_eq!(doc.status(extrude_id), Some(&FeatureStatus::Ok), "{name}");
             let expected = if cut { 12.0 * 8.0 * 2.0 - expected } else { expected };
-            let actual = doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume;
+            let actual = doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume.without_mark();
             assert!((actual - expected).abs() < 1e-5, "{name} cut={cut}: {actual} != {expected}");
             let reopened = Document::from_part_json(&doc.part_json(), Arc::new(CatallaxKernel::new())).unwrap();
             assert_eq!(reopened.status(extrude_id), Some(&FeatureStatus::Ok));
-            let actual = reopened.kernel().mass_properties(reopened.body().unwrap()).unwrap().volume;
+            let actual = reopened.kernel().mass_properties(reopened.body().unwrap()).unwrap().volume.without_mark();
             assert!((actual - expected).abs() < 1e-5, "reopened {name} cut={cut}: {actual} != {expected}");
         }
     }

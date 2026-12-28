@@ -43,7 +43,7 @@
         ],
         "radius": 50
       },
-      "refused": "radius limit 10 mm",
+      "refused": "radius under 10 mm",
       "checks": [
         {
           "pointer": "/measurement/volume_mm3",
@@ -76,7 +76,7 @@
         "feature": "Fillet1",
         "radius": 50
       },
-      "refused": "radius limit 10 mm",
+      "refused": "radius under 10 mm",
       "checks": [
         {
           "pointer": "/measurement/volume_mm3",

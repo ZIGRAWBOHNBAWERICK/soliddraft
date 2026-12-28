@@ -29,7 +29,7 @@ const HOLES_REMOVE: f64 = 4.0 * PI * 4.5 * 4.5 * 10.0;
 const SLOT_REMOVES: f64 = (28.0 * 12.0 + PI * 36.0) * 10.0;
 
 fn volume(doc: &Document) -> f64 {
-    doc.kernel().mass_properties(doc.display_body().expect("a body")).expect("mass properties").volume
+    doc.kernel().mass_properties(doc.display_body().expect("a body")).expect("mass properties").volume.without_mark()
 }
 
 /// The edge where the flange meets the base plate.

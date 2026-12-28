@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use soliddraft_kernel_api::{
-    BackendInfo, BodyId, BodyKind, EdgeId, EntityChanges, Extrude, FaceId, FaceRole, HistoryRecord, Kernel,
+    Amount, BackendInfo, BodyId, BodyKind, EdgeId, EntityChanges, Extrude, FaceId, FaceRole, HistoryRecord, Kernel,
     KernelError, MadeNames, MadeSides, OpKind, OpResult, OpTag, Origin, Profile, Revolve, Vec3,
 };
 
@@ -57,6 +57,32 @@ pub enum RecipeError {
     },
 }
 
+/// A body's volume as `volume`, with its `estimate` beside it when it is one.
+mod volume_fields {
+    use serde::ser::SerializeMap;
+    use serde::{Deserialize, Deserializer, Serializer};
+    use soliddraft_kernel_api::{Amount, MassEstimate};
+
+    pub(super) fn serialize<S: Serializer>(volume: &Amount, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut out = serializer.serialize_map(None)?;
+        out.serialize_entry("volume", &volume.without_mark())?;
+        if let Some(estimate) = volume.estimate() {
+            out.serialize_entry("estimate", &estimate)?;
+        }
+        out.end()
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Amount, D::Error> {
+        #[derive(Deserialize)]
+        struct Wire {
+            volume: f64,
+            #[serde(default)]
+            estimate: Option<MassEstimate>,
+        }
+        Wire::deserialize(deserializer).map(|wire| Amount::new(wire.volume, wire.estimate))
+    }
+}
+
 /// Counts, measures and digest of one body.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BodySummary {
@@ -68,13 +94,11 @@ pub struct BodySummary {
     pub edges: usize,
     /// Number of vertices.
     pub vertices: usize,
-    /// Volume (zero for a sheet).
-    pub volume: f64,
+    /// Volume (zero for a sheet). When it is an estimate, so is the area.
+    #[serde(flatten, with = "volume_fields")]
+    pub volume: Amount,
     /// Surface area.
     pub area: f64,
-    /// Set when volume and area are estimates.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub estimate: Option<soliddraft_kernel_api::MassEstimate>,
     /// Result of the kernel's validation.
     pub valid: bool,
     /// Geometric digest, see [`crate::digest`].
@@ -197,7 +221,6 @@ pub fn summarize(kernel: &dyn Kernel, body: BodyId) -> Result<BodySummary, Kerne
         vertices: topology.vertex_count,
         volume: mass.volume,
         area: mass.area,
-        estimate: mass.estimate,
         valid: validation.valid,
         digest: digest(&topology, &mass),
     })

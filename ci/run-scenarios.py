@@ -1071,7 +1071,8 @@ def run(args):
                     if step["tool"] == "undo" and not result.get("isError") else ()))
             if step.get("refusal"):
                 code = step["refusal"]
-                checks.append({"check": "application refusal", "actual": command["output"], "pass": code in command["output"]})
+                checks.append({"check": "the answer shows no code", "actual": command["output"],
+                               "pass": code not in command["output"]})
                 refusals = [operation["refusal"]["code"] for call in kernel["calls"]
                     for operation in call["operation_log"]["operations"] if operation.get("refusal")]
                 checks.append({"check": "recorded kernel refusal", "actual": refusals, "pass": code in refusals})

@@ -36,7 +36,7 @@ fn session<'h>(h: &'h App<'_>) -> &'h soliddraft_app::state::SketchSession {
 }
 fn volume(h: &App<'_>) -> f64 {
     let doc = &h.state().state.doc;
-    doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume
+    doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark()
 }
 fn open_line_tool(h: &mut App<'_>, id: FeatureId) {
     h.state_mut().state.push(AppAction::EditSketch(id));

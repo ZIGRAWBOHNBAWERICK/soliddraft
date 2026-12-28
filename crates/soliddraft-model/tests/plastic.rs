@@ -71,7 +71,7 @@ fn assert_built(doc: &Document) {
 
 fn volume(doc: &Document) -> f64 {
     assert_built(doc);
-    doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume
+    doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume.without_mark()
 }
 
 #[track_caller]

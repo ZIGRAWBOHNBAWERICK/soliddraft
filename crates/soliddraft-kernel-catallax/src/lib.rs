@@ -1963,7 +1963,7 @@ fn proven_mass(solid: &Solid) -> KernelResult<Option<MassProperties>> {
         None
     };
     Ok(Some(MassProperties {
-        volume: convert::midpoint(&mass.volume),
+        volume: convert::midpoint(&mass.volume).into(),
         area: convert::midpoint(&mass.area),
         centroid: mass
             .centroid
@@ -1971,7 +1971,6 @@ fn proven_mass(solid: &Solid) -> KernelResult<Option<MassProperties>> {
             .ok_or_else(|| KernelError::cannot("An empty body has no mass properties", "pick a body with material"))?,
         inertia: mass.inertia.map(|i| i.map(|row| row.each_ref().map(convert::midpoint))),
         inertia_enclosure,
-        estimate: None,
     }))
 }
 
@@ -2023,8 +2022,8 @@ fn estimated_mass(solid: &Solid) -> KernelResult<(MassProperties, bool)> {
         })
         .sum();
     let missed = area * display.measurement.maximum_deviation.to_f64_nearest();
-    let estimate = Some(MassEstimate { volume_error: Some(missed / mass.volume) });
-    Ok((MassProperties { estimate, ..mass }, false))
+    let volume = mass.volume.marked(MassEstimate { volume_error: Some(missed / mass.volume.without_mark()) });
+    Ok((MassProperties { volume, ..mass }, false))
 }
 
 /// The mass properties of what an exact body's display encloses, marked as an estimate.

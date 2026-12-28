@@ -303,6 +303,7 @@ fn measurements() -> Value {
                 object(&[
                     ("bodies", array(string("A body's name"), "The two bodies")),
                     ("volume_mm3", number("How much space they share")),
+                    estimate(),
                 ]),
                 "Bodies that share space",
             ),

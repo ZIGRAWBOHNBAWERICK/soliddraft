@@ -412,7 +412,7 @@ fn a_wrap_takes_its_sketch_then_a_face_and_raises_the_outline() {
     assert!(!answer.is_error, "{}", answer.content);
     let sketch = doc.features.last().unwrap().id;
     let body = doc.display_body().unwrap();
-    let before = doc.kernel().mass_properties(body).unwrap().volume;
+    let before = doc.kernel().mass_properties(body).unwrap().volume.without_mark();
     let top = doc
         .kernel()
         .topology(body)
@@ -443,7 +443,7 @@ fn a_wrap_takes_its_sketch_then_a_face_and_raises_the_outline() {
         click_panel(app, "OK");
         assert!(app.state().state.editor.is_none());
         let doc = &app.state().state.doc;
-        let after = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume;
+        let after = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark();
         assert!((after - before - 24.0 * 12.0).abs() < 1e-6, "{before} -> {after}");
         assert!(doc.features.iter().any(|f| f.name == "Wrap1"));
         case.frame(app, "wrapped-plate");

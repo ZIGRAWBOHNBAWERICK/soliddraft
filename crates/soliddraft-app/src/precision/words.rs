@@ -164,15 +164,11 @@ pub(crate) fn without(parts: usize) -> Option<String> {
 
 /// A volume and an area, each with how sure it is.
 pub(crate) fn size(size: &Size) -> [String; 2] {
-    let sure = match size.estimate {
-        None => " from the exact shape".to_owned(),
-        Some(estimate) => match estimate.volume_error {
-            Some(_) => format!(" ({})", estimate.words()),
-            None => " (estimate)".into(),
-        },
-    };
-    let area = if size.estimate.is_some() { " (estimate)" } else { " from the exact shape" };
-    [format!("Volume {} mm³{sure}", number(size.volume)), format!("Area {} mm²{area}", number(size.area))]
+    let estimate = size.volume.estimate().is_some();
+    let sure = if estimate { size.volume.mark() } else { " from the exact shape".to_owned() };
+    let area = if estimate { " (estimate)" } else { " from the exact shape" };
+    let volume = number(size.volume.without_mark());
+    [format!("Volume {volume} mm³{sure}"), format!("Area {} mm²{area}", number(size.area))]
 }
 
 fn number(v: f64) -> String {

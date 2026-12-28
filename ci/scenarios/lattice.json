@@ -154,13 +154,13 @@
         {
           "format": "stl",
           "max_work": 0,
-          "refused": "numbers.operation-budget"
+          "refused": "reached its calculation limit"
         },
         {
           "format": "stl",
           "max_work": 0,
           "sentinel": "existing export sentinel\n",
-          "refused": "numbers.operation-budget"
+          "refused": "reached its calculation limit"
         },
         {
           "format": "stl",

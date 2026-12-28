@@ -56,7 +56,7 @@ fn click_on_sketch(app: &mut App, world: glam::Vec3) {
 /// The volume of the part after its last feature.
 fn volume(app: &App) -> f64 {
     let doc = &app.state().state.doc;
-    doc.mass_properties(doc.features.last().expect("a feature").id).expect("a body").volume
+    doc.mass_properties(doc.features.last().expect("a feature").id).expect("a body").volume.without_mark()
 }
 
 /// Whether the options bar shows a button of that name.
@@ -395,7 +395,7 @@ fn an_early_sketch_opens_on_the_part_as_it_was_with_its_sheet_on_the_face() {
     })
     .unwrap();
     let body = doc.display_body().unwrap();
-    let block = doc.kernel().mass_properties(body).unwrap().volume;
+    let block = doc.kernel().mass_properties(body).unwrap().volume.without_mark();
     let top = doc
         .kernel()
         .topology(body)
@@ -413,7 +413,7 @@ fn an_early_sketch_opens_on_the_part_as_it_was_with_its_sheet_on_the_face() {
     circle.circle_at(P2::new(100.0, 50.0), 10.0).unwrap();
     doc.apply(Command::EditSketch { id: hole, sketch: circle }).unwrap();
     doc.apply(Command::AddCut { params: CutParams::new(hole) }).unwrap();
-    let cut = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume;
+    let cut = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark();
     assert!(cut < block - 1.0, "the cut removes material");
 
     let mut case = Case::new("feature-sketch-order/early-sketch");
@@ -422,7 +422,8 @@ fn an_early_sketch_opens_on_the_part_as_it_was_with_its_sheet_on_the_face() {
         app.state_mut().state.push(AppAction::EditSketch(hole));
         settle(app);
         let state = &app.state().state;
-        let shown = state.doc.kernel().mass_properties(state.doc.display_body().unwrap()).unwrap().volume;
+        let shown =
+            state.doc.kernel().mass_properties(state.doc.display_body().unwrap()).unwrap().volume.without_mark();
         assert!((shown - block).abs() < 1e-3, "the part shows without the later cut: {shown} against {block}");
         // The sheet's middle lies over the block, not over the world origin.
         let session = state.sketch.as_ref().unwrap();
@@ -442,7 +443,8 @@ fn an_early_sketch_opens_on_the_part_as_it_was_with_its_sheet_on_the_face() {
             let kernel = std::sync::Arc::new(soliddraft_kernel_catallax::CatallaxKernel::new());
             let reopened = soliddraft_app::file::open_bytes("early.dwprt", &bytes, kernel, None).unwrap();
             assert_eq!(reopened.rollback, None, "the {copy} part keeps no roll-back");
-            let volume = reopened.kernel().mass_properties(reopened.display_body().unwrap()).unwrap().volume;
+            let volume =
+                reopened.kernel().mass_properties(reopened.display_body().unwrap()).unwrap().volume.without_mark();
             assert!((volume - cut).abs() < 1e-3, "the {copy} part has its cut: {volume} against {cut}");
         }
 
@@ -450,7 +452,8 @@ fn an_early_sketch_opens_on_the_part_as_it_was_with_its_sheet_on_the_face() {
         settle(app);
         let state = &app.state().state;
         assert_eq!(state.doc.rollback, None, "closing the sketch rolls the part forward again");
-        let shown = state.doc.kernel().mass_properties(state.doc.display_body().unwrap()).unwrap().volume;
+        let shown =
+            state.doc.kernel().mass_properties(state.doc.display_body().unwrap()).unwrap().volume.without_mark();
         assert!((shown - cut).abs() < 1e-3, "the cut is back: {shown} against {cut}");
         case.frame(app, "2-closed-the-part-is-whole");
     });

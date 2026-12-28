@@ -72,7 +72,7 @@ fn depth(state: &AppState, id: FeatureId) -> f64 {
 
 fn volume(state: &AppState) -> f64 {
     let body = state.doc.display_body().expect("a body");
-    state.doc.kernel().mass_properties(body).unwrap().volume
+    state.doc.kernel().mass_properties(body).unwrap().volume.without_mark()
 }
 
 /// Polls once per frame until the drag has answered its newest value.

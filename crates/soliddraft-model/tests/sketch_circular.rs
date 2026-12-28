@@ -101,11 +101,11 @@ fn circular_tools_build_analytic_boss_and_cut_profiles() {
                 .unwrap();
             assert_eq!(doc.status(extrude_id), Some(&FeatureStatus::Ok), "{name}");
             let expected = if cut { 20.0 * 20.0 * 2.0 - expected } else { expected };
-            let actual = doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume;
+            let actual = doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume.without_mark();
             assert!((actual - expected).abs() < 1e-5, "{name} cut={cut}: {actual} != {expected}");
             let reopened = Document::from_part_json(&doc.part_json(), Arc::new(CatallaxKernel::new())).unwrap();
             assert_eq!(reopened.status(extrude_id), Some(&FeatureStatus::Ok));
-            let actual = reopened.kernel().mass_properties(reopened.body().unwrap()).unwrap().volume;
+            let actual = reopened.kernel().mass_properties(reopened.body().unwrap()).unwrap().volume.without_mark();
             assert!((actual - expected).abs() < 1e-5, "reopened {name} cut={cut}: {actual} != {expected}");
         }
     }

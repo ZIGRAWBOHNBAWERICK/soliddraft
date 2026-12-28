@@ -41,7 +41,7 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut AppState) {
             }
             update = banner::inline(ui, behind.as_ref());
             if let Some(sentence) = p.headline() {
-                ui.label(egui::RichText::new(sentence).font(theme::font_semibold(13.5)));
+                ui.label(egui::RichText::new(sentence).font(theme::font_semibold(theme::text::HEADING)));
                 show = answer(ui, p, behind.is_some());
             }
             if p.message.is_some() {
@@ -122,7 +122,7 @@ fn answer(ui: &mut egui::Ui, p: &State, stale: bool) -> bool {
         None => {}
     }
     ui.add_space(4.0);
-    ui.collapsing("Details", |ui| {
+    crate::look::fold("Details").show(ui, |ui| {
         egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
             p.measured.iter().for_each(|one| details(ui, one, p.measured.len() > 1));
             second_method(ui, p);
@@ -140,7 +140,7 @@ fn lower(name: &str) -> String {
 fn details(ui: &mut egui::Ui, one: &Measured, several: bool) {
     if several {
         let times = if one.count > 1 { format!(" × {}", one.count) } else { String::new() };
-        ui.label(egui::RichText::new(format!("{}{times}", one.name)).font(theme::font_semibold(12.0)));
+        ui.label(egui::RichText::new(format!("{}{times}", one.name)).font(theme::font_semibold(theme::text::LABEL)));
     }
     let report = match &one.report {
         Ok(report) => report,
@@ -154,7 +154,7 @@ fn details(ui: &mut egui::Ui, one: &Measured, several: bool) {
     }
     for (i, body) in report.bodies.iter().enumerate() {
         if report.bodies.len() > 1 {
-            ui.label(egui::RichText::new(format!("Body {}", i + 1)).font(theme::font_semibold(12.0)));
+            ui.label(egui::RichText::new(format!("Body {}", i + 1)).font(theme::font_semibold(theme::text::LABEL)));
         }
         ui.label(words::kinds(body));
         // Every part of an assembly shows its worst place; one part shows its ten worst.
@@ -234,7 +234,7 @@ pub(crate) fn mark(ui: &egui::Ui, state: &AppState) {
     painter.circle_stroke(point, 8.0, Stroke::new(4.0, Color32::from_white_alpha(200)));
     painter.circle_stroke(point, 8.0, Stroke::new(2.0, colour));
     painter.circle_filled(point, 2.5, colour);
-    let galley = painter.layout_no_wrap(words::length(mm), theme::font_semibold(12.0), theme::ink());
+    let galley = painter.layout_no_wrap(words::length(mm), theme::font_semibold(theme::text::LABEL), theme::ink());
     let label = Rect::from_min_size(point + vec2(16.0, -26.0), galley.size() + vec2(14.0, 8.0));
     painter.line_segment([point + vec2(6.0, -6.0), label.left_bottom()], Stroke::new(1.5, colour));
     painter.rect(label, 6.0, theme::panel(), Stroke::new(1.0, colour), egui::StrokeKind::Inside);

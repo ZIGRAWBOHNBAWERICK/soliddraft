@@ -127,7 +127,30 @@ pub(crate) const WITH_PLASTIC: [Parameter; 12] = [
 ];
 
 impl Parameter {
-    /// The label people read, also the last part of the parameter's default name.
+    /// What the user reads, the words the feature's own panel uses.
+    pub fn words(self) -> String {
+        match self {
+            Parameter::OtherDistance => "Distance 2".into(),
+            Parameter::MinDetail => "Minimum detail".into(),
+            Parameter::TiltX => "Tilt about X".into(),
+            Parameter::TiltY => "Tilt about Y".into(),
+            Parameter::WallShare => "Share of the wall".into(),
+            Parameter::LeadIn => "Lead-in".into(),
+            // "HeadDiameter" is "Head diameter".
+            _ => {
+                let mut words = self.key().replace('_', " ");
+                words[..1].make_ascii_uppercase();
+                // Where a gradient starts and ends, as its panel says it.
+                for (at, said) in [(" start at", " from"), (" end at", " to")] {
+                    words = words.replace(at, said);
+                }
+                words
+            }
+        }
+    }
+
+    /// The last part of the parameter's default name in formulas, such as `HeadDiameter`. The
+    /// user reads [`Self::words`].
     pub fn label(self) -> &'static str {
         match self {
             Parameter::Width => "Width",
@@ -230,8 +253,10 @@ impl Unit {
 pub struct Param {
     /// Stable identity.
     pub input: Input,
-    /// The label people read, such as `Depth` or `D2`.
+    /// The last part of its default name in formulas, such as `Depth` or `D2`.
     pub label: String,
+    /// What the user reads, such as `Head diameter` or `Distance`.
+    pub words: String,
     /// What it measures.
     pub unit: Unit,
     /// The stored number.
@@ -244,6 +269,7 @@ pub fn parameters(feature: &Feature) -> Vec<Param> {
     let param = |parameter: Parameter, unit: Unit, value: f64| Param {
         input: Input::Parameter { feature: id, parameter },
         label: parameter.label().to_owned(),
+        words: parameter.words(),
         unit,
         value,
     };
@@ -262,7 +288,7 @@ pub fn parameters(feature: &Feature) -> Vec<Param> {
                 let Some(value) = c.value() else { continue };
                 let unit = if matches!(c.kind, ConstraintKind::Angle { .. }) { Unit::Angle } else { Unit::Length };
                 let input = Input::Dimension { feature: id, constraint: c.id };
-                out.push(Param { input, label: format!("D{}", n + 1), unit, value });
+                out.push(Param { input, label: format!("D{}", n + 1), words: c.name().to_owned(), unit, value });
             }
         }
         FeatureKind::Extrude(e) => {
@@ -280,6 +306,7 @@ pub fn parameters(feature: &Feature) -> Vec<Param> {
                 out.push(Param {
                     input: Input::Depth { feature: id },
                     label: "Depth".into(),
+                    words: "Depth".into(),
                     unit: Unit::Length,
                     value: depth,
                 });
@@ -505,7 +532,7 @@ fn write_parameter(
     value: f64,
     positive: &dyn Fn(&str) -> Result<f64, String>,
 ) -> Result<(), String> {
-    let missing = || Err::<(), String>(format!("this feature has no {}", parameter.label().to_lowercase()));
+    let missing = || Err::<(), String>(format!("this feature has no {}", parameter.words().to_lowercase()));
     match (kind, parameter) {
         (FeatureKind::ReferencePlane(plane), Parameter::Offset) => match plane {
             SketchPlane::Feature { offset, .. }

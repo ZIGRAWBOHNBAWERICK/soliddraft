@@ -1,7 +1,7 @@
 //! Editing a dimension where the viewport shows it. A double-click on a solid or on its
 //! feature's tree row shows the dimensions that build it; a double-click on any of them, a
-//! sketch's or a feature's own, types over that value there, and Enter rebuilds as one undo
-//! step. Escape, or a click elsewhere, leaves the part as it was.
+//! sketch's or a feature's own, opens that value in the bar's number box, and Enter rebuilds
+//! as one undo step. Escape, or a click elsewhere, leaves the part as it was.
 //!
 //! The value is the one the part's parameter table holds for that dimension, so a formula or
 //! a shared value works here as it does there. The typed text stays here until it reads as
@@ -10,7 +10,7 @@
 use crate::document::{EndKind, FeatureId, FeatureKind, FeatureStatus, ProfileKind, Selection, fmt_mm};
 use crate::state::{AppAction, AppState, NoteKind};
 use crate::viewport::dimensions::DimensionTarget;
-use soliddraft_model::params::Parameter;
+use soliddraft_model::params::{Parameter, Unit};
 use soliddraft_model::values::Input;
 use soliddraft_model::view::{AnnotationKey, AnnotationValue};
 
@@ -126,7 +126,11 @@ impl Typed {
     /// The text as a value to apply, why it cannot be one, or `None` when Enter has nothing
     /// to do.
     pub fn typed(&self) -> Result<Option<String>, String> {
-        let text = self.text.trim();
+        self.read(&self.text)
+    }
+
+    fn read(&self, text: &str) -> Result<Option<String>, String> {
+        let text = text.trim();
         if text == self.opened_with {
             return Ok(None);
         }
@@ -134,24 +138,21 @@ impl Typed {
         if text.starts_with('=') {
             return Ok(Some(text.to_owned()));
         }
+        let unit = match self.unit.as_str() {
+            "mm" => Unit::Length,
+            "deg" => Unit::Angle,
+            _ => Unit::Number,
+        };
+        let value = soliddraft_model::typed_number(text, unit)?;
         let signed = matches!(self.input, Input::Parameter { parameter: Parameter::Offset, .. });
-        match self.unit.as_str() {
-            "mm" if !signed => parse_length(text).map(|mm| Some(mm.to_string())),
-            unit => {
-                let number = ["mm", "deg", "°"].iter().fold(text, |text, unit| text.trim_end_matches(unit)).trim();
-                let value = number.parse::<f64>().ok().filter(|v| v.is_finite());
-                let what = match unit {
-                    "deg" => "Enter an angle in degrees",
-                    "mm" => "Enter a number in mm",
-                    _ => "Enter a number",
-                };
-                value.map(|v| Some(v.to_string())).ok_or_else(|| what.to_owned())
-            }
+        if unit == Unit::Length && !signed && !(SMALLEST..=LARGEST).contains(&value) {
+            return Err(format!("Enter a length from {SMALLEST} to {LARGEST} mm"));
         }
+        Ok(Some(value.to_string()))
     }
 }
 
-/// A dimension being typed over in the viewport.
+/// A dimension of the part being typed in the number box.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DimensionEdit {
     pub key: AnnotationKey,
@@ -170,7 +171,7 @@ pub enum DimensionAction {
     Show,
     /// Selects a feature and shows its own dimensions and its sketch's.
     ShowFeature(FeatureId),
-    /// Opens a painted dimension's values for typing where it is.
+    /// Opens a painted dimension's values in the number box.
     Open { key: AnnotationKey, inputs: Vec<Input>, otherwise: DimensionTarget },
     /// Applies the typed value at this place in the list, as one undo step.
     Commit(usize),
@@ -209,17 +210,55 @@ fn shows_in_place(state: &AppState, id: FeatureId) -> bool {
         })
 }
 
-/// A typed length: a positive finite number of millimetres, with or without its unit.
-fn parse_length(text: &str) -> Result<f64, String> {
-    let number = text.trim().trim_end_matches("mm").trim();
-    let value = number.parse::<f64>().ok().filter(|v| v.is_finite()).ok_or("Enter a number in mm")?;
-    if value <= 0.0 {
-        return Err("Enter a length above 0 mm".into());
+/// The number box while a dimension of the part is typed; a second value, as a head's depth,
+/// stands beside it. Enter in either applies both; Escape or a click elsewhere gives up. A
+/// value that was refused stays, with the reason beside it.
+pub(crate) fn number_box(ui: &mut egui::Ui, state: &mut AppState) {
+    let Some(edit) = state.dimension_edit.as_mut() else {
+        state.form_bar.at_rest();
+        return;
+    };
+    let focus = edit.focus.take();
+    let mut action = None;
+    crate::form_keys::form(ui, |ui, accept| {
+        let (mut left, mut held) = (None, false);
+        for (i, value) in edit.values.iter_mut().enumerate() {
+            let mut text = value.text.clone();
+            let label = &value.label;
+            let unit = if value.unit == "deg" { "°" } else { value.unit.as_str() };
+            let (id, same) = (Some(egui::Id::new(("dimension_value_text", i))), crate::number_field::same(value));
+            let focus = focus == Some(i);
+            let mut field = |ui: &mut egui::Ui| {
+                crate::number_field::typed(ui, id, same, unit, &mut text, focus, |text| value.read(text).err())
+            };
+            let response = if i == 0 {
+                crate::form_bar::number_box(ui, label, focus, field)
+            } else {
+                ui.label(label.as_str());
+                field(ui)
+            };
+            let name = format!("{label} dimension value");
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, name.clone()));
+            value.text = text;
+            held |= response.has_focus() || response.gained_focus();
+            if response.lost_focus() {
+                left = Some(i);
+            }
+            if i == 0
+                && let Some(error) = &edit.error
+            {
+                crate::number_field::refusal(ui, &response, error);
+            }
+        }
+        if accept {
+            action = Some(DimensionAction::Commit(left.unwrap_or(0)));
+        } else if left.is_some() && !held && focus.is_none() {
+            action = Some(DimensionAction::Cancel);
+        }
+    });
+    if let Some(action) = action {
+        state.push(AppAction::Dimension(action));
     }
-    if !(SMALLEST..=LARGEST).contains(&value) {
-        return Err(format!("Enter a length from {SMALLEST} to {LARGEST} mm"));
-    }
-    Ok(value)
 }
 
 impl AppState {
@@ -268,7 +307,7 @@ impl AppState {
                     input: input.clone(),
                     name: row.name.clone(),
                     configuration: configuration.clone(),
-                    label: row.label.clone(),
+                    label: row.words.clone(),
                     unit: row.unit.clone(),
                     opened_with: text.clone(),
                     text,

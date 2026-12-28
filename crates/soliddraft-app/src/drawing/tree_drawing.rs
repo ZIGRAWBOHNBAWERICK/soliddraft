@@ -44,9 +44,9 @@ fn row(ui: &mut egui::Ui, spec: RowSpec<'_>) -> egui::Response {
     let painter = ui.painter();
     let inner = Rect::from_min_max(pos2(rect.left() + 4.0, rect.top()), pos2(rect.right() - 4.0, rect.bottom()));
     if spec.selected {
-        painter.rect_filled(inner, CornerRadius::same(5), theme::selection_bg());
+        painter.rect_filled(inner, CornerRadius::same(theme::RADIUS), theme::selection_bg());
     } else if resp.hovered() {
-        painter.rect_filled(inner, CornerRadius::same(5), theme::hover());
+        painter.rect_filled(inner, CornerRadius::same(theme::RADIUS), theme::hover());
     }
     let x0 = rect.left() + 10.0 + spec.indent as f32 * 18.0;
     let ink = if spec.selected {
@@ -67,14 +67,14 @@ fn row(ui: &mut egui::Ui, spec: RowSpec<'_>) -> egui::Response {
     }
     icons::paint(painter, spec.icon, Rect::from_center_size(pos2(x0 + 20.0, rect.center().y), vec2(15.0, 15.0)), ink);
     let name_x = x0 + 32.0;
-    let galley = painter.layout_no_wrap(spec.name.to_owned(), theme::font(12.5), ink);
+    let galley = painter.layout_no_wrap(spec.name.to_owned(), theme::font(theme::text::BODY), ink);
     painter.galley(pos2(name_x, rect.center().y - galley.size().y / 2.0), galley.clone(), ink);
     if !spec.sub.is_empty() {
         painter.text(
             pos2(name_x + galley.size().x + 8.0, rect.center().y),
             Align2::LEFT_CENTER,
             spec.sub,
-            theme::font(11.0),
+            theme::font(theme::text::SMALL),
             theme::muted(),
         );
     }
@@ -140,7 +140,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     } else {
         ("Up to date".to_owned(), theme::ok())
     };
-    let status = ui.painter().layout_no_wrap(status, theme::font_medium(11.0), colour);
+    let status = ui.painter().layout_no_wrap(status, theme::font_medium(theme::text::SMALL), colour);
     let status_left = head.right() - 12.0 - status.size().x;
     ui.painter().galley(pos2(status_left, head.center().y - status.size().y / 2.0), status, colour);
     // The title keeps to the room left of the status: in a narrow side column a long
@@ -150,7 +150,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         pos2(head.left() + 12.0, head.center().y),
         Align2::LEFT_CENTER,
         title,
-        theme::font_semibold(12.5),
+        theme::font_semibold(theme::text::BODY),
         theme::ink(),
     );
     ui.painter().hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, theme::line()));

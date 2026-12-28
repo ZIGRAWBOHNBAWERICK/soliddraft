@@ -68,8 +68,17 @@ fn launch() -> App {
     state.viewport.grid_style = view.grid;
     let prefs = Preferences::new(&state.navigation, state.viewport.references, state.viewport.grid_style)
         .with_shortcuts(&state.shortcuts);
+    let mut dressed = false;
     let mut app = Harness::builder().with_size(vec2(1200.0, 820.0)).build_ui_state(
-        |ui, (prefs, state): &mut (Option<Preferences>, AppState)| preferences::window(ui.ctx(), prefs, state),
+        move |ui, (prefs, state): &mut (Option<Preferences>, AppState)| {
+            // The app's fonts are there from the frame after they are given.
+            if !std::mem::replace(&mut dressed, true) {
+                soliddraft_app::theme::install(ui.ctx(), soliddraft_app::theme::Mode::Light);
+                ui.ctx().request_repaint();
+                return;
+            }
+            preferences::window(ui.ctx(), prefs, state);
+        },
         (Some(prefs), state),
     );
     app.run_steps(2);

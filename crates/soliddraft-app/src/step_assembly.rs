@@ -215,6 +215,7 @@ pub(crate) fn saving_window(ctx: &egui::Context, state: &mut AppState) {
     }
     let mut open = true;
     let mut cancel = false;
+    crate::look::dim_page(ctx);
     egui::Window::new(saving.title).collapsible(false).in_middle(ctx).open(&mut open).show(ctx, |ui| {
         ui.label(&saving.name);
         ui.label(&saving.said);

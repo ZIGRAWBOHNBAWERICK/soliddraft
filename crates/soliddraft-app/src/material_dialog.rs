@@ -45,7 +45,8 @@ impl Draft {
             let value = if text.is_empty() {
                 None
             } else {
-                Some(text.parse::<f64>().map_err(|_| format!("Enter a number for {}", property.label()))?)
+                let number = soliddraft_model::typed_number(text, soliddraft_model::params::Unit::Number);
+                Some(number.map_err(|_| format!("Enter a number for {}", property.label()))?)
             };
             if value != material.value(property) {
                 material.set_override(property, value, None);
@@ -124,8 +125,10 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut AppState) {
                     egui::Grid::new("edit_material_properties").num_columns(2).show(ui, |ui| {
                         for (property, text) in Property::ALL.into_iter().zip(&mut draft.fields) {
                             let label = ui.label(property_label(property));
-                            ui.add(egui::TextEdit::singleline(text).hint_text("Unknown").desired_width(120.0))
-                                .labelled_by(label.id);
+                            ui.add(crate::look::outlined(
+                                egui::TextEdit::singleline(text).hint_text("Unknown").desired_width(120.0),
+                            ))
+                            .labelled_by(label.id);
                             ui.end_row();
                         }
                     });
@@ -152,7 +155,9 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut AppState) {
                     dialog.draft = None;
                 }
             } else {
-                ui.add(egui::TextEdit::singleline(&mut dialog.search).hint_text("Find a material"));
+                ui.add(crate::look::outlined(
+                    egui::TextEdit::singleline(&mut dialog.search).hint_text("Find a material"),
+                ));
                 let search = dialog.search.to_lowercase();
                 egui::ScrollArea::vertical().id_salt("material_catalog").max_height(130.0).show(ui, |ui| {
                     for (library, material) in dialog.catalog.materials() {
@@ -175,7 +180,7 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut AppState) {
                         ui.label(&material.description);
                     }
                     if let Some(source) = &material.source {
-                        ui.collapsing("Source", |ui| {
+                        crate::look::fold("Source").show(ui, |ui| {
                             ui.label(source);
                         });
                     }
@@ -189,7 +194,8 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut AppState) {
                     }
                     if let Some(appearance) = &appearance {
                         let c = appearance.base_color;
-                        ui.colored_label(egui::Color32::from_rgb(c.r, c.g, c.b), format!("●  Default colour  {c}"));
+                        let tint = egui::Color32::from_rgb(c.r, c.g, c.b);
+                        crate::look::result(ui, tint, format!("Default colour {c}"), egui::Sense::hover());
                     }
                     egui::ScrollArea::vertical().id_salt("material_properties").max_height(200.0).show(ui, |ui| {
                         egui::Grid::new("material_properties").num_columns(2).show(ui, |ui| {
@@ -232,7 +238,7 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut AppState) {
                 }
             }
             if let Some(error) = &dialog.error {
-                ui.colored_label(crate::theme::error(), error);
+                crate::look::error(ui, error);
             }
         });
     if open && !close {

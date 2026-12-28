@@ -71,7 +71,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     ui.label("Nothing to list");
                 }
                 for note in &bom.notes {
-                    ui.colored_label(theme::warn(), note);
+                    crate::look::warning(ui, note);
                 }
             }
             if ui.button("Export CSV…").clicked() {
@@ -127,7 +127,7 @@ fn show_mass(ui: &mut egui::Ui, report: &MassReport) {
     ];
     for (what, colour, parts) in lists {
         for part in parts {
-            ui.colored_label(colour, format!("{what}: {}: {}", part.name, part.why));
+            crate::look::result(ui, colour, format!("{what}: {}: {}", part.name, part.why), egui::Sense::hover());
         }
     }
 }

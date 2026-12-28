@@ -282,7 +282,7 @@ fn pane_header(ui: &mut egui::Ui, state: &AppState, pane: Pane) -> bool {
         pos2(head.left() + 28.0, head.center().y),
         Align2::LEFT_CENTER,
         title,
-        theme::font_semibold(12.0),
+        theme::font_semibold(theme::text::LABEL),
         theme::ink(),
     );
 
@@ -301,7 +301,7 @@ fn pane_header(ui: &mut egui::Ui, state: &AppState, pane: Pane) -> bool {
     );
 
     if let Some(text) = badge_text {
-        let galley = ui.painter().layout_no_wrap(text, theme::font_semibold(10.0), badge_fg);
+        let galley = ui.painter().layout_no_wrap(text, theme::font_semibold(theme::text::CAPTION), badge_fg);
         let pill_w = galley.size().x + 12.0;
         let pill_rect =
             Rect::from_center_size(pos2(close_rect.left() - 6.0 - pill_w / 2.0, head.center().y), vec2(pill_w, 17.0));
@@ -333,7 +333,7 @@ fn props_pane(ui: &mut egui::Ui, state: &mut AppState) {
             } else {
                 ui.label(
                     egui::RichText::new("Select a face, edge, body or feature to inspect its properties.")
-                        .size(11.5)
+                        .size(theme::text::LABEL)
                         .color(theme::muted()),
                 );
                 ui.add_space(10.0);
@@ -397,7 +397,7 @@ impl TabViewer for Panels<'_> {
                 None => "Drawing".to_owned(),
             },
         };
-        egui::RichText::new(text).family(theme::medium()).size(12.0).into()
+        egui::RichText::new(text).family(theme::medium()).size(theme::text::LABEL).into()
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Tab) {
@@ -568,6 +568,9 @@ impl TabViewer for Panels<'_> {
                 }
                 for a in events.actions {
                     st.push(a);
+                }
+                if events.worked {
+                    st.form_bar.wake();
                 }
                 if let Some(id) = events.clicked_sketch.filter(|_| !st.viewport.section_active) {
                     st.push(AppAction::Select(Some(Selection::Feature(id))));

@@ -266,7 +266,7 @@ pub fn pick(state: &mut AppState, offered: &[EndpointSelector], look: DVec3) {
 }
 
 fn note(ui: &mut egui::Ui, words: impl Into<String>) {
-    ui.label(RichText::new(words).size(11.0).color(theme::muted()));
+    ui.label(RichText::new(words).size(theme::text::SMALL).color(theme::muted()));
 }
 
 fn holes(n: usize) -> String {
@@ -309,7 +309,7 @@ fn row(ui: &mut egui::Ui, draft: &mut Draft, at: usize) {
         Ok(offers) => Some(offers[0].clone()),
         Err(why) => {
             ui.label(&count);
-            ui.colored_label(theme::warn(), why);
+            crate::look::warning(ui, why.as_str());
             None
         }
     };
@@ -347,7 +347,7 @@ fn row(ui: &mut egui::Ui, draft: &mut Draft, at: usize) {
         note(ui, format!("{} mm in the thread", fmt_mm(engaged)));
     }
     for remark in remarks(&offer) {
-        ui.colored_label(theme::warn(), remark);
+        crate::look::warning(ui, remark);
     }
 }
 
@@ -361,7 +361,7 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState) {
         } else {
             note(ui, "Click a hole again to take it out.");
         }
-        ui.checkbox(&mut draft.whole_pattern, "Take the whole pattern")
+        crate::look::tick(ui, &mut draft.whole_pattern, "Take the whole pattern")
             .on_hover_text("Also the holes of the same width on the same face, and those the hole repeats at");
         for at in 0..draft.rows.len() {
             ui.push_id(at, |ui| {
@@ -371,11 +371,11 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState) {
         }
         if !draft.holes.is_empty() {
             ui.separator();
-            let mut changed = ui.checkbox(&mut draft.washer, "Washer under the head").changed();
+            let mut changed = crate::look::tick(ui, &mut draft.washer, "Washer under the head").changed();
             if draft.nut_washer || draft.offers().any(|o| o.hold == Hold::Nut) {
-                changed |= ui.checkbox(&mut draft.nut_washer, "Washer under the nut").changed();
+                changed |= crate::look::tick(ui, &mut draft.nut_washer, "Washer under the nut").changed();
             }
-            changed |= ui.checkbox(&mut draft.other_side, "Head on the other side").changed();
+            changed |= crate::look::tick(ui, &mut draft.other_side, "Head on the other side").changed();
             if changed {
                 // A length chosen before may not reach any more.
                 draft.holes.iter_mut().for_each(|hole| hole.wishes.length = None);
@@ -383,7 +383,7 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState) {
             }
         }
         if let Some(why) = &draft.failed {
-            ui.colored_label(ui.visuals().error_fg_color, why);
+            crate::look::error(ui, why.as_str());
         }
         ui.add_space(6.0);
         draft.follow();

@@ -288,7 +288,7 @@ impl State {
 }
 
 pub(crate) fn show_inertia_enclosure(ui: &mut egui::Ui, enclosure: [[[f64; 2]; 3]; 3]) {
-    ui.collapsing("Inertia about centroid (mm⁵ at unit density)", |ui| {
+    crate::look::fold("Inertia about centroid (mm⁵ at unit density)").show(ui, |ui| {
         for (axis, row) in ["X", "Y", "Z"].into_iter().zip(enclosure) {
             ui.monospace(format!("{axis}: {}", row.map(|[lo, hi]| format!("[{lo}, {hi}]")).join("  ")));
         }

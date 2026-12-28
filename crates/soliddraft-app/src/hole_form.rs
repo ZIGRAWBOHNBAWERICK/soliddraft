@@ -27,14 +27,7 @@ pub(crate) fn tabs(ui: &mut egui::Ui, state: &mut AppState) {
     let Some(editor) = state.editor.as_mut() else { return };
     let EditorParams::Hole(params) = &mut editor.params else { return };
     if !editor.off_face.is_empty() {
-        egui::Frame::new()
-            .stroke(Stroke::new(1.0, theme::warn()))
-            .corner_radius(theme::RADIUS)
-            .inner_margin(egui::Margin::same(8))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.add(egui::Label::new(RichText::new(off_face_message(&editor.off_face)).color(theme::warn())).wrap());
-            });
+        crate::look::warning(ui, off_face_message(&editor.off_face));
     }
     let point_count = params.points.len();
     ui.horizontal(|ui| {
@@ -103,6 +96,37 @@ pub(crate) fn sections(ui: &mut egui::Ui, state: &mut AppState) {
     for action in actions {
         state.push(action);
     }
+}
+
+pub(crate) fn diameter_name(params: &HoleParams) -> &'static str {
+    if params.thread.is_some() { "Drill" } else { "Diameter" }
+}
+
+/// The hole's own diameter, for the section and for the number box. True when it changed.
+pub(crate) fn diameter(ui: &mut egui::Ui, params: &mut HoleParams) -> bool {
+    let before = params.diameter;
+    crate::feature_forms::mm(ui, diameter_name(params), &mut params.diameter);
+    let changed = params.diameter != before;
+    if changed && let Some(wizard) = params.wizard.as_mut() {
+        wizard.custom_sizing = true;
+    }
+    changed
+}
+
+/// The depth of a blind hole, for the section and for the number box. True when it changed.
+pub(crate) fn depth(ui: &mut egui::Ui, params: &mut HoleParams) -> bool {
+    let Some(before) = params.blind_depth() else { return false };
+    let mut depth = before;
+    let field = crate::number_field::NumberField::new(&mut depth).speed(0.5).range(0.1..=5000.0);
+    crate::feature_forms::number(ui, "Depth", "mm", field.holds("hole depth"));
+    if depth == before {
+        return false;
+    }
+    params.depth = HoleDepth::Blind { depth };
+    if let Some(wizard) = params.wizard.as_mut() {
+        wizard.end_condition = HoleEndCondition::Blind { depth };
+    }
+    true
 }
 
 /// One foldable section of the form, with the header the other feature forms have.
@@ -184,11 +208,13 @@ fn show_type_tab_fields(
                     let btn = ui
                         .add_sized(
                             vec2(tile_w, 34.0),
-                            egui::Button::new(RichText::new(ty.short_label()).size(10.5).color(if selected {
-                                theme::accent()
-                            } else {
-                                theme::ink()
-                            }))
+                            egui::Button::new(
+                                RichText::new(ty.short_label()).size(theme::text::SMALL).color(if selected {
+                                    theme::accent()
+                                } else {
+                                    theme::ink()
+                                }),
+                            )
                             .fill(fill)
                             .stroke(stroke)
                             .corner_radius(CornerRadius::same(4)),
@@ -219,9 +245,10 @@ fn show_type_tab_fields(
         // Standard combo box.
         let current_std = params.wizard.as_ref().map(|w| w.standard).unwrap_or(HoleStandard::Iso);
         let mut chosen_std = current_std;
-        ui.label(RichText::new("Standard").size(11.0).color(theme::muted()));
+        ui.label(RichText::new("Standard").size(theme::text::SMALL).color(theme::muted()));
         egui::ComboBox::from_id_salt("hw_standard")
             .width(ui.available_width())
+            .truncate()
             .selected_text(chosen_std.label())
             .show_ui(ui, |ui| {
                 for &std in &HoleStandard::ALL {
@@ -244,9 +271,10 @@ fn show_type_tab_fields(
             params.wizard.as_ref().map(|w| w.fastener.clone()).unwrap_or_else(|| tables[0].id.to_owned());
         let current_table = tables.iter().find(|t| t.id == current_fastener).unwrap_or(&tables[0]);
         let mut chosen_fastener = current_table.id.to_owned();
-        ui.label(RichText::new("Type").size(11.0).color(theme::muted()));
+        ui.label(RichText::new("Type").size(theme::text::SMALL).color(theme::muted()));
         egui::ComboBox::from_id_salt("hw_fastener")
             .width(ui.available_width())
+            .truncate()
             .selected_text(current_table.label)
             .show_ui(ui, |ui| {
                 for t in tables {
@@ -261,7 +289,9 @@ fn show_type_tab_fields(
             params.apply_wizard_defaults();
             changed = true;
         }
-        ui.label(RichText::new(format!("Ref: {}", current_table.citation)).size(10.0).color(theme::muted()));
+        ui.label(
+            RichText::new(format!("Ref: {}", current_table.citation)).size(theme::text::CAPTION).color(theme::muted()),
+        );
     });
     section(ui, folds, "Thread", true, |ui| {
         let mut tapped = params.thread.is_some();
@@ -317,7 +347,7 @@ fn show_type_tab_fields(
         };
         if let Some(thread) = &mut params.thread {
             let mut full = thread.length.is_none();
-            let cb = ui.checkbox(&mut full, "Full depth");
+            let cb = crate::look::tick(ui, &mut full, "Full depth");
             cb.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, full, "Full depth"));
             if cb.changed() {
                 // A part-depth thread starts at twice the nominal diameter, or the hole's
@@ -338,7 +368,7 @@ fn show_type_tab_fields(
         // A tap type's cosmetic thread is its thread, shown on the model and called out.
         if params.wizard.as_ref().is_some_and(|w| w.hole_type.is_tapped()) {
             let mut cos = params.wizard.as_ref().is_none_or(|w| w.options.cosmetic_thread);
-            if ui.checkbox(&mut cos, "Cosmetic thread").changed() {
+            if crate::look::tick(ui, &mut cos, "Cosmetic thread").changed() {
                 params.ensure_wizard().options.cosmetic_thread = cos;
                 if cos {
                     let row = params.ensure_wizard().size_row();
@@ -359,9 +389,10 @@ fn show_type_tab_fields(
             params.wizard.as_ref().map(|w| w.size.clone()).unwrap_or_else(|| table.sizes[0].name.to_owned());
         let mut chosen_size = current_size.clone();
 
-        ui.label(RichText::new("Size").size(11.0).color(theme::muted()));
+        ui.label(RichText::new("Size").size(theme::text::SMALL).color(theme::muted()));
         egui::ComboBox::from_id_salt("hw_size")
             .width(ui.available_width())
+            .truncate()
             .selected_text(&chosen_size)
             .show_ui(ui, |ui| {
                 for row in table.sizes {
@@ -380,9 +411,10 @@ fn show_type_tab_fields(
         if htype.uses_fit() {
             let current_fit = params.wizard.as_ref().map(|w| w.fit).unwrap_or(HoleFit::Normal);
             let mut chosen_fit = current_fit;
-            ui.label(RichText::new("Fit").size(11.0).color(theme::muted()));
+            ui.label(RichText::new("Fit").size(theme::text::SMALL).color(theme::muted()));
             egui::ComboBox::from_id_salt("hw_fit")
                 .width(ui.available_width())
+                .truncate()
                 .selected_text(chosen_fit.label())
                 .show_ui(ui, |ui| {
                     for &fit in &HoleFit::ALL {
@@ -430,20 +462,12 @@ fn show_type_tab_fields(
         }
 
         ui.horizontal(|ui| {
-            let label = if params.thread.is_some() { "Drill" } else { "Diameter" };
-            ui.label(label);
-            let before = params.diameter;
-            crate::feature_forms::mm(ui, label, &mut params.diameter);
-            if params.diameter != before {
-                if let Some(w) = params.wizard.as_mut() {
-                    w.custom_sizing = true;
-                }
-                changed = true;
-            }
+            ui.label(diameter_name(params));
+            changed |= diameter(ui, params);
         });
 
         ui.add_space(2.0);
-        ui.checkbox(&mut params.show_custom_sizing, "Show custom sizing");
+        crate::look::tick(ui, &mut params.show_custom_sizing, "Show custom sizing");
 
         if params.show_custom_sizing {
             let mut mark_custom = false;
@@ -554,6 +578,7 @@ fn show_type_tab_fields(
         let labels = ["Blind", "Through All", "Up To Next", "Up To Vertex", "Up To Surface", "Offset From Surface"];
         egui::ComboBox::from_id_salt("hw_end_combo")
             .width(ui.available_width())
+            .truncate()
             .selected_text(labels[chosen_kind])
             .show_ui(ui, |ui| {
                 for (i, label) in labels.iter().enumerate() {
@@ -626,22 +651,18 @@ fn show_type_tab_fields(
                     ui.label("Offset");
                     ui.add(crate::number_field::NumberField::new(offset).speed(0.5).range(0.0..=5000.0).suffix(" mm"));
                 });
-                ui.checkbox(reverse_offset, "Reverse offset");
+                crate::look::tick(ui, reverse_offset, "Reverse offset");
             }
-            ui.label(RichText::new(end.refusal()).size(11.0).color(theme::muted()));
+            ui.label(RichText::new(end.refusal()).size(theme::text::SMALL).color(theme::muted()));
         } else if let Some(w) = params.wizard.as_mut() {
             match &mut w.end_condition {
-                HoleEndCondition::Blind { depth } => {
-                    let before = *depth;
-                    ui.horizontal(|ui| {
-                        ui.label("Depth");
-                        let field = crate::number_field::NumberField::new(depth).speed(0.5).range(0.1..=5000.0);
-                        crate::feature_forms::number(ui, "Depth", "mm", field);
-                    });
-                    if *depth != before {
-                        params.depth = HoleDepth::Blind { depth: *depth };
-                        changed = true;
-                    }
+                HoleEndCondition::Blind { .. } => {
+                    changed |= ui
+                        .horizontal(|ui| {
+                            ui.label("Depth");
+                            depth(ui, params)
+                        })
+                        .inner;
                 }
                 HoleEndCondition::UpToVertex { vertex } => {
                     let picking = params.picking_target == Some(HolePickTarget::Vertex);
@@ -686,7 +707,7 @@ fn show_type_tab_fields(
                             changed = true;
                         }
                     });
-                    if ui.checkbox(reverse_offset, "Reverse offset").changed() {
+                    if crate::look::tick(ui, reverse_offset, "Reverse offset").changed() {
                         changed = true;
                     }
                 }
@@ -694,7 +715,7 @@ fn show_type_tab_fields(
             }
         }
         if let Some(w) = params.wizard.as_mut()
-            && ui.checkbox(&mut w.flip_direction, "Flip direction").changed()
+            && crate::look::tick(ui, &mut w.flip_direction, "Flip direction").changed()
         {
             changed = true;
         }
@@ -707,7 +728,7 @@ fn show_type_tab_fields(
                 && params.unresolved_end.is_none();
         if !htype.is_slot() && (!through || matches!(params.tip, HoleTip::Cone { .. })) {
             let mut cone = matches!(params.tip, HoleTip::Cone { .. });
-            if ui.checkbox(&mut cone, "Drill-point tip").changed() {
+            if crate::look::tick(ui, &mut cone, "Drill-point tip").changed() {
                 params.tip = if cone { HoleTip::Cone { angle_deg: 118.0 } } else { HoleTip::Flat };
                 params.ensure_wizard().custom_sizing = true;
                 changed = true;
@@ -733,7 +754,7 @@ fn show_type_tab_fields(
         // Head clearance
         if htype.has_counterbore() || htype.has_countersink() {
             let mut hc_on = params.wizard.as_ref().and_then(|w| w.options.head_clearance).is_some();
-            if ui.checkbox(&mut hc_on, "Head clearance").changed() {
+            if crate::look::tick(ui, &mut hc_on, "Head clearance").changed() {
                 params.ensure_wizard().options.head_clearance = hc_on.then_some(0.5);
                 changed = true;
             }
@@ -754,7 +775,7 @@ fn show_type_tab_fields(
 
         // Near side countersink
         let mut near_on = params.wizard.as_ref().and_then(|w| w.options.near_side_csk).is_some();
-        if ui.checkbox(&mut near_on, "Near side countersink").changed() {
+        if crate::look::tick(ui, &mut near_on, "Near side countersink").changed() {
             let default_dia = ((params.diameter + 1.5) * 10.0).round() / 10.0;
             params.ensure_wizard().options.near_side_csk =
                 near_on.then_some(CountersinkOption { diameter: default_dia, angle_deg: 90.0 });
@@ -769,7 +790,7 @@ fn show_type_tab_fields(
         // Under head countersink
         if htype.has_counterbore() {
             let mut under_on = params.wizard.as_ref().and_then(|w| w.options.under_head_csk).is_some();
-            if ui.checkbox(&mut under_on, "Under head countersink").changed() {
+            if crate::look::tick(ui, &mut under_on, "Under head countersink").changed() {
                 let default_dia = ((params.diameter + 1.0) * 10.0).round() / 10.0;
                 params.ensure_wizard().options.under_head_csk =
                     under_on.then_some(CountersinkOption { diameter: default_dia, angle_deg: 90.0 });
@@ -784,7 +805,7 @@ fn show_type_tab_fields(
 
         // Far side countersink
         let mut far_on = params.wizard.as_ref().and_then(|w| w.options.far_side_csk).is_some();
-        if ui.checkbox(&mut far_on, "Far side countersink").changed() {
+        if crate::look::tick(ui, &mut far_on, "Far side countersink").changed() {
             let default_dia = ((params.diameter + 1.5) * 10.0).round() / 10.0;
             params.ensure_wizard().options.far_side_csk =
                 far_on.then_some(CountersinkOption { diameter: default_dia, angle_deg: 90.0 });
@@ -812,6 +833,7 @@ fn show_type_tab_fields(
         ];
         egui::ComboBox::from_id_salt("hw_tol_param")
             .width(ui.available_width())
+            .truncate()
             .selected_text(params.selected_callout_param.label())
             .show_ui(ui, |ui| {
                 for p in all_params {
@@ -838,6 +860,7 @@ fn show_type_tab_fields(
         let mode_labels = ["None", "Bilateral", "Symmetric", "Limit", "Fit"];
         egui::ComboBox::from_id_salt("hw_tol_mode")
             .width(ui.available_width())
+            .truncate()
             .selected_text(mode_labels[chosen_mode])
             .show_ui(ui, |ui| {
                 for (i, l) in mode_labels.iter().enumerate() {
@@ -883,7 +906,8 @@ fn show_type_tab_fields(
             ToleranceMode::Fit { class } => {
                 ui.horizontal(|ui| {
                     ui.label("Fit class");
-                    entry_changed |= ui.add(egui::TextEdit::singleline(class).desired_width(80.0)).changed();
+                    entry_changed |=
+                        ui.add(crate::look::outlined(egui::TextEdit::singleline(class).desired_width(80.0))).changed();
                 });
             }
         }
@@ -912,13 +936,13 @@ fn show_type_tab_fields(
             };
             let preview = crate::drawing::part::format_hole_callout(&model_hole, &count, symbols);
             ui.add_space(4.0);
-            ui.label(RichText::new("Callout preview").size(10.5).color(theme::muted()));
+            ui.label(RichText::new("Callout preview").size(theme::text::SMALL).color(theme::muted()));
             egui::Frame::new()
                 .fill(theme::field_bg())
                 .corner_radius(CornerRadius::same(4))
                 .inner_margin(egui::Margin::symmetric(6, 4))
                 .show(ui, |ui| {
-                    ui.label(RichText::new(preview).font(theme::mono(11.0)));
+                    ui.label(RichText::new(preview).font(theme::mono(theme::text::SMALL)));
                 });
         }
     });
@@ -931,6 +955,7 @@ fn show_type_tab_fields(
             if favorites.is_empty() { "No favorites saved".to_owned() } else { "Apply a favorite…".to_owned() };
         egui::ComboBox::from_id_salt("hw_fav_combo")
             .width(ui.available_width())
+            .truncate()
             .selected_text(selected_text)
             .show_ui(ui, |ui| {
                 for (i, fav) in favorites.iter().enumerate() {
@@ -993,7 +1018,9 @@ fn show_type_tab_fields(
 
                 let edit = ui.add_sized(
                     vec2(ui.available_width(), ui.spacing().interact_size.y),
-                    egui::TextEdit::singleline(&mut params.favorite_name).hint_text("Preset name…"),
+                    crate::look::outlined(
+                        egui::TextEdit::singleline(&mut params.favorite_name).hint_text("Preset name…"),
+                    ),
                 );
                 edit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Favorite name"));
             });
@@ -1025,7 +1052,7 @@ fn stage_rows(ui: &mut egui::Ui, params: &mut HoleParams) -> bool {
             HoleSide::Near => "Near end",
             HoleSide::Far => "Far end",
         };
-        ui.label(RichText::new(end).size(11.5).color(theme::muted()));
+        ui.label(RichText::new(end).size(theme::text::LABEL).color(theme::muted()));
         for (index, stage) in params.stages.iter_mut().enumerate().filter(|(_, s)| s.side == side) {
             ui.push_id(("hw_stage", index), |ui| {
                 ui.horizontal(|ui| {
@@ -1170,7 +1197,7 @@ fn show_positions_tab(
     let mut changed = false;
 
     // 1. Placement face section.
-    ui.label(RichText::new("Placement face").family(theme::semibold()).size(11.5));
+    ui.label(RichText::new("Placement face").family(theme::semibold()).size(theme::text::LABEL));
     match &params.face {
         Some(f) => {
             ui.label(RichText::new(&f.label).color(theme::accent()));
@@ -1178,16 +1205,13 @@ fn show_positions_tab(
                 RichText::new(
                     "Click anywhere on the face in the viewport to place holes, or edit the position sketch.",
                 )
-                .size(10.5)
+                .size(theme::text::SMALL)
                 .color(theme::muted()),
             );
         }
         None => {
-            ui.label(
-                RichText::new("Click a planar face in the viewport to place holes (non-planar faces are refused).")
-                    .size(11.0)
-                    .color(theme::warn()),
-            );
+            let words = "Click a planar face in the viewport to place holes (non-planar faces are refused).";
+            ui.label(RichText::new(words).color(theme::muted()));
         }
     }
 
@@ -1206,7 +1230,7 @@ fn show_positions_tab(
                 crate::sketch::SolveStatus::Failed(_) => "Solver failed",
             })
             .unwrap_or("Ready");
-        ui.label(RichText::new(format!("Sketch status: {status_text}")).size(11.0).color(theme::muted()));
+        ui.label(RichText::new(format!("Sketch status: {status_text}")).size(theme::text::SMALL).color(theme::muted()));
 
         let toggle_label = if is_inline_sketch {
             "Exit inline sketch tools"
@@ -1226,7 +1250,9 @@ fn show_positions_tab(
 
         if is_inline_sketch {
             ui.add_space(4.0);
-            ui.label(RichText::new("Sketch tools (live preview active)").size(10.5).color(theme::muted()));
+            ui.label(
+                RichText::new("Sketch tools (live preview active)").size(theme::text::SMALL).color(theme::muted()),
+            );
             ui.horizontal_wrapped(|ui| {
                 for (label, tool) in [
                     ("Point", Tool::Point),
@@ -1250,7 +1276,7 @@ fn show_positions_tab(
     // 3. Quick editable linear & circular point patterns (real sketch PatternDefinitions).
     section(ui, folds, "Point Patterns", false, |ui| {
         crate::form_keys::form(ui, |ui, accept| {
-            ui.label(RichText::new("Linear pattern (from last point)").size(11.0).color(theme::muted()));
+            ui.label(RichText::new("Linear pattern (from last point)").size(theme::text::SMALL).color(theme::muted()));
             ui.horizontal(|ui| {
                 ui.label("X");
                 ui.add(crate::number_field::NumberField::new(&mut params.lin_pat.count_x).range(1..=50));
@@ -1279,7 +1305,7 @@ fn show_positions_tab(
 
         ui.separator();
         crate::form_keys::form(ui, |ui, accept| {
-            ui.label(RichText::new("Circular bolt circle").size(11.0).color(theme::muted()));
+            ui.label(RichText::new("Circular bolt circle").size(theme::text::SMALL).color(theme::muted()));
             ui.horizontal(|ui| {
                 ui.label("Center U");
                 ui.add(crate::number_field::NumberField::new(&mut params.circ_pat.center_u).speed(1.0).suffix(" mm"));
@@ -1333,7 +1359,7 @@ fn show_positions_tab(
             let mut v = pt.v;
             ui.horizontal(|ui| {
                 if off_face.contains(&i) {
-                    ui.colored_label(theme::warn(), format!("#{}", i + 1)).on_hover_text("Off the face");
+                    crate::look::warning(ui, format!("#{}", i + 1)).on_hover_text("Off the face");
                 } else {
                     ui.label(format!("#{}", i + 1));
                 }
@@ -1366,7 +1392,11 @@ fn show_positions_tab(
             actions.push(AppAction::Hole(crate::app::HoleAction::SyncPositionSketch));
         }
         if !params.points.is_empty() {
-            ui.label(RichText::new(format!("Hole Ø{} mm", fmt_mm(params.diameter))).size(10.5).color(theme::muted()));
+            ui.label(
+                RichText::new(format!("Hole Ø{} mm", fmt_mm(params.diameter)))
+                    .size(theme::text::SMALL)
+                    .color(theme::muted()),
+            );
         }
     });
 

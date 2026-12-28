@@ -109,6 +109,9 @@ A body known only within a tolerance is held as an opened file, whatever made it
 The feature finder reads a copy of the faces, set in the frame most of them run along, in which what agrees within 1e-5 mm is equal, and nothing else uses that copy. Mesh exports refine the display sample in the adapter and measure the result at points, so their figure is no bound. What is missing in Catallax or not used yet:
 
 - Split, shell, offset, thicken, draft, bend, twist and an extrusion up to or from a face have no construction on a body held this way. Only a circular round builds on one, with one radius. So a freeform shape cannot be hollowed yet.
+- `TolerantEvaluation::touches` leaves out a contact along an edge that was there before, such as a bore drilled up to the seam of another. The two walls then share two edges in one place, so `touches_itself` counts one sheet. The adapter looks for such pairs of edges itself (`judged` in [steps.rs](../crates/soliddraft-kernel-catallax/src/approximate/steps.rs)).
+- A bore as wide as the part leaves one piece that touches itself, where the exact Boolean gives two pieces. SolidDraft refuses the one and makes the other.
+- A round goes on past the far side of the face beside its edge, where the exact one is refused for its radius. The adapter refuses it after it is built.
 - IGES export of such a body. Catallax has `catallax_import::tolerant::edit::write_iges`, which the adapter does not call yet.
 - The copies of a feature pattern are cut or joined one after another, and each is judged by itself. A pattern of the tool, taken away once, would be judged once.
 - A mesher for `TolerantSolid` and `NumericalBody` that proves its chord height, as `mesh_body` does for a `Model`. `preview_tolerant_body` and `preview_numerical_body` check their triangles against the chord at points, which is no bound.

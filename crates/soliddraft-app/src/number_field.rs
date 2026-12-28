@@ -13,7 +13,7 @@
 //! with its caption inside. A value typed as text, such as a mate's "1.2 cm", takes the same
 //! box through [`typed`].
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 
@@ -32,6 +32,10 @@ const DIGITS: f32 = 40.0;
 /// The size of the number box in a tool's bar.
 pub(crate) const BAR_BOX: egui::Vec2 = vec2(208.0, 30.0);
 
+/// What is typed in a field just now: the number, or nothing where the text is none or Escape gave
+/// it up. Empty in a frame that typed nothing.
+pub(crate) type Heard = Rc<Cell<Option<Option<f64>>>>;
+
 /// A number the user drags or types. See the module's text for when it changes.
 #[must_use = "add it with `ui.add`"]
 pub struct NumberField<'a> {
@@ -40,6 +44,7 @@ pub struct NumberField<'a> {
     unit: String,
     /// A unit that is shown and not part of the value a screen reader hears.
     shown_unit: String,
+    heard: Option<Heard>,
 }
 
 impl<'a> NumberField<'a> {
@@ -50,6 +55,7 @@ impl<'a> NumberField<'a> {
             caption: String::new(),
             unit: String::new(),
             shown_unit: String::new(),
+            heard: None,
         }
     }
 
@@ -96,11 +102,17 @@ impl<'a> NumberField<'a> {
     pub fn update_while_editing(self, update: bool) -> Self {
         self.with(|value| value.update_while_editing(update))
     }
+
+    /// Tells `heard` at each key what is typed, for a form that has to take the number before the
+    /// field lets go of it.
+    pub(crate) fn hears(self, heard: &Heard) -> Self {
+        NumberField { heard: Some(Rc::clone(heard)), ..self.update_while_editing(true) }
+    }
 }
 
 impl Widget for NumberField<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
-        let Self { value, caption, unit, shown_unit } = self;
+        let Self { value, caption, unit, shown_unit, heard } = self;
         // A field with no width of its own is as wide as the number it showed last, and keeps
         // that width while it is typed in.
         let key = ui.next_auto_id().with("digits");
@@ -109,12 +121,24 @@ impl Widget for NumberField<'_> {
         let response =
             boxed(ui, caption.trim(), if unit.is_empty() { &shown_unit } else { unit.trim() }, digits, false, |ui| {
                 keeping(ui, |ui, typed| {
+                    let read = typed.reader();
+                    let told = heard.clone();
+                    let parser = move |text: &str| {
+                        let number = read(text);
+                        if let (Some(told), Some(number)) = (&told, number) {
+                            told.set(Some(number));
+                        }
+                        number.flatten()
+                    };
                     let response = ui.add(
-                        value
-                            .clamp_existing_to_range(false)
-                            .custom_formatter(typed.formatter())
-                            .custom_parser(typed.parser()),
+                        value.clamp_existing_to_range(false).custom_formatter(typed.formatter()).custom_parser(parser),
                     );
+                    if let Some(heard) = &heard
+                        && (response.has_focus() || response.lost_focus())
+                        && escaped(ui.ctx())
+                    {
+                        heard.set(Some(None));
+                    }
                     // A screen reader hears the name and the unit that the box shows.
                     if !response.has_focus() {
                         ui.ctx().accesskit_node_builder(response.id, |node| {
@@ -390,15 +414,21 @@ impl Typed {
     /// Reads `text` as a number only when the user typed it: keys reached the field, or it
     /// differs from what the field showed.
     fn parser(&self) -> impl Fn(&str) -> Option<f64> + 'static {
+        let read = self.reader();
+        move |text| read(text).flatten()
+    }
+
+    /// What the user typed as a number, or that it is none. Nothing where the user typed nothing.
+    fn reader(&self) -> impl Fn(&str) -> Option<Option<f64>> + 'static {
         let typed = self.clone();
         move |text| {
             if escaped(&typed.ctx) {
-                return None;
+                return Some(None);
             }
             let user = typed.before
                 || (typed.ctx.memory(|m| m.has_focus(typed.id)) && typing(&typed.ctx))
                 || text != typed.shown.borrow().as_str();
-            user.then(|| number(text)).flatten()
+            user.then(|| number(text))
         }
     }
 }

@@ -264,6 +264,8 @@ pub struct ViewportState {
     context_pick: Option<ContextPick>,
     /// A press in an assembly's view that asks what is under it until the pointer moves away.
     pub(crate) press_pick: Option<Pos2>,
+    /// The last frame of an assembly had a component under the pointer.
+    pub(crate) on_something: bool,
     /// What the viewport shows of the part's reference geometry without being asked.
     pub references: ReferenceDisplay,
     /// How the grid looks, as the user chose.
@@ -333,6 +335,7 @@ impl Default for ViewportState {
             context_menus: false,
             context_pick: None,
             press_pick: None,
+            on_something: false,
             references: ReferenceDisplay::default(),
             grid_style: GridStyle::default(),
             hover: None,
@@ -949,6 +952,7 @@ impl ViewportState {
             events.hover_texel = self.pick.lock().unwrap().texel(px[0], px[1]).filter(|t| t[0] != 0);
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
         }
+        self.on_something = events.hover_texel.is_some();
         if response.clicked_by(egui::PointerButton::Primary) && !taken {
             events.clicked_texel = Some(events.hover_texel);
         }

@@ -186,13 +186,19 @@ export class CanvasBrowser {
         await call('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 });
         await v.settle(600);
       },
-      // A click on a face in the viewport. The pointer rests on it first, so the id
-      // buffer read back around it is current, and the press and release go together:
+      // A click on a component in the assembly's view. The pointer rests on it until the view
+      // says what is there, as a person waits to see it light up: a click before that finds
+      // nothing. A software renderer can take seconds. The press and release go together:
       // a software renderer can take a second a frame, and a press held across frames
       // reads as the start of a drag.
       async pick([x, y]) {
         await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
         await v.settle(1500);
+        for (let t = 0; t < 50; t++) {
+          const shown = JSON.parse(await v.eval(`window.wasmBindings.shown_assembly()`) || '{}');
+          if (shown.pointed_at) break;
+          await v.settle(200);
+        }
         await call('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 });
         await call('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 });
         await v.settle(1000);

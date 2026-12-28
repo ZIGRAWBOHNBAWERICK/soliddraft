@@ -1080,6 +1080,7 @@ pub fn shown(state: &AppState) -> serde_json::Value {
         "loading": s.doc.is_loading(),
         "components": components,
         "selected": s.selected.as_ref().map(|p| p.to_string()),
+        "pointed_at": s.viewport.on_something,
         "mates": s.doc.assembly().mates.len(),
         "controller": {
             "mates": s.doc.controller_mates(),

@@ -218,36 +218,39 @@ pub(crate) fn number_box(ui: &mut egui::Ui, state: &mut AppState) {
         return;
     };
     let focus = edit.focus.take();
-    let (mut submitted, mut left, mut held) = (None, false, false);
-    for (i, value) in edit.values.iter_mut().enumerate() {
-        let Typed { label, unit, text, .. } = value;
-        let unit = if unit == "deg" { "°" } else { unit.as_str() };
-        let id = Some(egui::Id::new(("dimension_value_text", i)));
-        let focus = focus == Some(i);
-        let response = if i == 0 {
-            crate::form_bar::number_box(ui, label, focus, |ui| crate::number_field::typed(ui, id, unit, text, focus))
-        } else {
-            ui.label(label.as_str());
-            crate::number_field::typed(ui, id, unit, text, focus)
-        };
-        let name = format!("{label} dimension value");
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, name.clone()));
-        held |= response.has_focus() || response.gained_focus();
-        if response.lost_focus() {
-            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                submitted = Some(i);
+    let mut action = None;
+    crate::form_keys::form(ui, |ui, accept| {
+        let (mut left, mut held) = (None, false);
+        for (i, value) in edit.values.iter_mut().enumerate() {
+            let Typed { label, unit, text, .. } = value;
+            let unit = if unit == "deg" { "°" } else { unit.as_str() };
+            let id = Some(egui::Id::new(("dimension_value_text", i)));
+            let focus = focus == Some(i);
+            let response = if i == 0 {
+                let typed = |ui: &mut egui::Ui| crate::number_field::typed(ui, id, unit, text, focus);
+                crate::form_bar::number_box(ui, label, focus, typed)
             } else {
-                left = true;
+                ui.label(label.as_str());
+                crate::number_field::typed(ui, id, unit, text, focus)
+            };
+            let name = format!("{label} dimension value");
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, name.clone()));
+            held |= response.has_focus() || response.gained_focus();
+            if response.lost_focus() {
+                left = Some(i);
             }
         }
-    }
-    if let Some(error) = &edit.error {
-        crate::look::error(ui, error.as_str());
-    }
-    if let Some(at) = submitted {
-        state.push(AppAction::Dimension(DimensionAction::Commit(at)));
-    } else if left && !held && focus.is_none() {
-        state.push(AppAction::Dimension(DimensionAction::Cancel));
+        if let Some(error) = &edit.error {
+            crate::look::error(ui, error.as_str());
+        }
+        if accept {
+            action = Some(DimensionAction::Commit(left.unwrap_or(0)));
+        } else if left.is_some() && !held && focus.is_none() {
+            action = Some(DimensionAction::Cancel);
+        }
+    });
+    if let Some(action) = action {
+        state.push(AppAction::Dimension(action));
     }
 }
 

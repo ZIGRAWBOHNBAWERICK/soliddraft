@@ -62,8 +62,10 @@ folds under More. The name of the value is inside the box at the left, its unit 
 the right, and its digits are the largest text of the bar.
 
 - Every feature form, sketch dimension, sized sketch tool, mate with a value and arm of the
-  move handle uses it, and so does a size double-clicked on the part. A form says which of
-  its values it is in `feature_forms::main_value`; a form with no number that comes before
+  move handle uses it, and so does any size double-clicked on the part, a sketch's or a
+  feature's. A size that stands for two values, such as a counterbore's diameter and depth,
+  has the second field beside the box, and Enter applies both. A form says which of its
+  values it is in `feature_forms::main_value`; a form with no number that comes before
   its others, such as a loft, shows no box.
 - It takes the keyboard when the tool opens and again after a pick, with the whole number
   selected, so typing replaces it. A click in any value field selects the number too.

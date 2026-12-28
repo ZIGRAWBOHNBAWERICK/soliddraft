@@ -443,9 +443,16 @@ impl AssemblySession {
 
 /// The bar's number box while an arm of the move handle is chosen: how far it moved the part,
 /// or how far to.
-pub(crate) fn number_box(ui: &mut Ui, state: &mut crate::state::AppState) {
+/// `woken` says that a click or a drag in the view has just ended.
+pub(crate) fn number_box(ui: &mut Ui, state: &mut crate::state::AppState, woken: bool) {
     let session = state.assembly.session.as_mut().filter(|session| session.handle.is_some());
-    if let Some(value) = session.and_then(|session| session.arm_box(ui)) {
+    let value = session.and_then(|session| {
+        if let Some(handle) = session.handle.as_mut() {
+            handle.focus |= woken;
+        }
+        session.arm_box(ui)
+    });
+    if let Some(value) = value {
         state.push(AppAction::Assembly(AssemblyAction::MoveBy(value)));
     }
 }

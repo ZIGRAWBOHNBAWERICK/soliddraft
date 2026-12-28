@@ -289,12 +289,13 @@ fn show(ui: &mut egui::Ui, state: &mut AppState) {
         return;
     }
     if state.assembly.is_active() || state.drawing.is_active() || state.drawing.new.is_some() {
+        let woken = state.form_bar.woken();
         state.form_bar.at_rest();
         let name = if state.assembly.is_active() { "Assembly options" } else { "Drawing options" };
         let response = ui
             .horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                crate::assembly::handle::number_box(ui, state);
+                crate::assembly::handle::number_box(ui, state, woken);
                 let response = ui.button(name);
                 if state.measure.open {
                     ui.separator();

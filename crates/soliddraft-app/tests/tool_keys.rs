@@ -70,6 +70,8 @@ struct Driven<'a> {
     is_open: &'a dyn Fn(&App) -> bool,
     /// Where a pick is made, and where a drag starts.
     pick: &'a dyn Fn(&App) -> (Pos2, Pos2),
+    /// A click finishes the tool: it places what was typed.
+    placed: bool,
     /// Whether Enter did something the user can see.
     entered: &'a dyn Fn(&App) -> bool,
 }
@@ -134,6 +136,9 @@ fn drive(app: &mut App, tool: &Driven) -> Result<(), String> {
     let (pick, from) = (tool.pick)(app);
     ribbon::click_at(app, pick);
     app.run_steps(8);
+    if tool.placed && !(tool.is_open)(app) {
+        return Ok(());
+    }
     still(app, "a pick")?;
     ready(app).map_err(|why| format!("after a pick: {why}"))?;
     type_in(app, "5");
@@ -241,6 +246,7 @@ fn every_feature_is_typed_with_the_same_keys() {
                 open: &|app| open(app, pick),
                 is_open: &is_open,
                 pick: &|app| (on_screen(app, Vec3::new(10.0, 5.0, 20.0)), beside(app)),
+                placed: false,
                 entered: &|app| {
                     let state = &app.state().state;
                     let refused = |e: &soliddraft_app::state::FeatureEditor| {
@@ -299,6 +305,7 @@ fn every_sketch_tool_is_typed_with_the_same_keys() {
                 open: &open,
                 is_open: &is_open,
                 pick: &|app| (on_screen(app, Vec3::new(30.0, 20.0, 0.0)), beside(app)),
+                placed: id == "sketch_text",
                 entered: &|app| app.state().state.in_sketch(),
             };
             if let Err(why) = drive(app, &steps) {
@@ -390,6 +397,7 @@ fn every_mate_is_typed_with_the_same_keys() {
                         let view = app.state().state.assembly.session.as_ref().unwrap().viewport.rect;
                         (in_assembly(app, Vec3::new(5.0, 5.0, 20.0)), view.left_bottom() + vec2(60.0, -110.0))
                     },
+                    placed: false,
                     entered: &|app| {
                         let state = &app.state().state;
                         state.assembly.mate.error.is_some() || state.note.is_some()

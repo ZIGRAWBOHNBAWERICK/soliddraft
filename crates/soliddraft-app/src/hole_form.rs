@@ -248,6 +248,7 @@ fn show_type_tab_fields(
         ui.label(RichText::new("Standard").size(theme::text::SMALL).color(theme::muted()));
         egui::ComboBox::from_id_salt("hw_standard")
             .width(ui.available_width())
+            .truncate()
             .selected_text(chosen_std.label())
             .show_ui(ui, |ui| {
                 for &std in &HoleStandard::ALL {
@@ -273,6 +274,7 @@ fn show_type_tab_fields(
         ui.label(RichText::new("Type").size(theme::text::SMALL).color(theme::muted()));
         egui::ComboBox::from_id_salt("hw_fastener")
             .width(ui.available_width())
+            .truncate()
             .selected_text(current_table.label)
             .show_ui(ui, |ui| {
                 for t in tables {
@@ -390,6 +392,7 @@ fn show_type_tab_fields(
         ui.label(RichText::new("Size").size(theme::text::SMALL).color(theme::muted()));
         egui::ComboBox::from_id_salt("hw_size")
             .width(ui.available_width())
+            .truncate()
             .selected_text(&chosen_size)
             .show_ui(ui, |ui| {
                 for row in table.sizes {
@@ -411,6 +414,7 @@ fn show_type_tab_fields(
             ui.label(RichText::new("Fit").size(theme::text::SMALL).color(theme::muted()));
             egui::ComboBox::from_id_salt("hw_fit")
                 .width(ui.available_width())
+                .truncate()
                 .selected_text(chosen_fit.label())
                 .show_ui(ui, |ui| {
                     for &fit in &HoleFit::ALL {
@@ -574,6 +578,7 @@ fn show_type_tab_fields(
         let labels = ["Blind", "Through All", "Up To Next", "Up To Vertex", "Up To Surface", "Offset From Surface"];
         egui::ComboBox::from_id_salt("hw_end_combo")
             .width(ui.available_width())
+            .truncate()
             .selected_text(labels[chosen_kind])
             .show_ui(ui, |ui| {
                 for (i, label) in labels.iter().enumerate() {
@@ -828,6 +833,7 @@ fn show_type_tab_fields(
         ];
         egui::ComboBox::from_id_salt("hw_tol_param")
             .width(ui.available_width())
+            .truncate()
             .selected_text(params.selected_callout_param.label())
             .show_ui(ui, |ui| {
                 for p in all_params {
@@ -854,6 +860,7 @@ fn show_type_tab_fields(
         let mode_labels = ["None", "Bilateral", "Symmetric", "Limit", "Fit"];
         egui::ComboBox::from_id_salt("hw_tol_mode")
             .width(ui.available_width())
+            .truncate()
             .selected_text(mode_labels[chosen_mode])
             .show_ui(ui, |ui| {
                 for (i, l) in mode_labels.iter().enumerate() {
@@ -948,6 +955,7 @@ fn show_type_tab_fields(
             if favorites.is_empty() { "No favorites saved".to_owned() } else { "Apply a favorite…".to_owned() };
         egui::ComboBox::from_id_salt("hw_fav_combo")
             .width(ui.available_width())
+            .truncate()
             .selected_text(selected_text)
             .show_ui(ui, |ui| {
                 for (i, fav) in favorites.iter().enumerate() {

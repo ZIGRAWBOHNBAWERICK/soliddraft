@@ -930,7 +930,8 @@ impl ViewportState {
         nav: &NavigationSettings,
         taken: bool,
     ) -> ViewportEvents {
-        let mut events = ViewportEvents::default();
+        let worked = response.clicked() || response.drag_stopped_by(egui::PointerButton::Primary);
+        let mut events = ViewportEvents { worked, ..Default::default() };
         let rect = self.rect;
         let ppp = ui.ctx().pixels_per_point();
         events.fit = self.navigate(ui, response, rect, false, nav, taken);

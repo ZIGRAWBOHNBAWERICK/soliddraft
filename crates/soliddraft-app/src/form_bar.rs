@@ -98,7 +98,12 @@ impl State {
     /// that opens, and after each [`Self::wake`].
     pub(crate) fn asks(&mut self, what: impl Hash + std::fmt::Debug) -> bool {
         let what = Some(Id::new(what));
-        std::mem::take(&mut self.woken) | (std::mem::replace(&mut self.asked, what) != what)
+        self.woken() | (std::mem::replace(&mut self.asked, what) != what)
+    }
+
+    /// Whether pointer work for the tool ended since the last call.
+    pub(crate) fn woken(&mut self) -> bool {
+        std::mem::take(&mut self.woken)
     }
 
     /// No tool with a number box is open.

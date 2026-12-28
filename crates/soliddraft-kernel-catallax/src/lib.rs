@@ -880,7 +880,7 @@ impl CatallaxKernel {
                 }
                 // Judging the body takes a display of it, which nothing else needs to wait for.
                 drop(state);
-                approximate.judged(&made, &step, &record)?;
+                approximate.judged(&made, &step)?;
                 // How well its faces meet is told of the body and never keeps a step from building.
                 let _ = approximate.measure_gaps();
                 let mut state = self.state()?;

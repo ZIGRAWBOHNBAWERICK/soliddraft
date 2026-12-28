@@ -403,6 +403,84 @@ fn a_number_given_up_changes_nothing() {
     assert_eq!(form(&mut app).cage(), &pulled, "the pull stays as far as it was");
 }
 
+/// A number typed for a pull counts whatever the hand does next, though the field still has the
+/// keyboard when that ends the pull.
+#[test]
+fn a_typed_number_counts_before_anything_takes_the_place_of_its_pull() {
+    let mut app = opened();
+    let start = form(&mut app).cage().clone();
+    let face = furthest(form(&mut app), Vec3::new(0.3, -1.0, 0.4));
+    let from = middle(form(&mut app), face);
+    let write = |app: &mut App, label: &str, text: &str| {
+        ribbon::click_at(app, app.get_by_label(label).rect().center());
+        app.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        app.get_by_label(label).type_text(text);
+        app.run_steps(3);
+    };
+    // One press and its letting go in one frame, as a slow page has them.
+    let tap = |app: &mut App, at: Pos2, modifiers: Modifiers| {
+        app.event(egui::Event::PointerMoved(at));
+        for pressed in [true, false] {
+            app.event(egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers });
+        }
+        app.step();
+        settle(app);
+    };
+    let label = |app: &App, name: &str| app.get_by_label(name).rect().center();
+    for next in ["another face", "the picked face", "empty space", "Add loop", "Pull out", "Mirror Z", "On the face"] {
+        form(&mut app).pick([], false);
+        settle(&mut app);
+        let (press, out) = (ux_tools::screen(&app, from), ux_tools::screen(&app, from - Vec3::Y * 12.0));
+        drag(&mut app, press, out, Modifiers::NONE, |_| {});
+        assert_ne!(form(&mut app).cage(), &start);
+        write(&mut app, "Pull by", "25");
+        let at = match next {
+            "another face" => {
+                let top = furthest(form(&mut app), Vec3::new(0.3, -0.4, 1.0));
+                let on_top = middle(form(&mut app), top);
+                ux_tools::screen(&app, on_top)
+            }
+            "the picked face" => {
+                let on_it = middle(form(&mut app), face);
+                ux_tools::screen(&app, on_it) + vec2(9.0, 7.0)
+            }
+            "empty space" => ux_tools::viewport(&app).left_bottom() + vec2(60.0, -90.0),
+            name => label(&app, name),
+        };
+        tap(&mut app, at, Modifiers::NONE);
+        close(f64::from(from.y - middle(form(&mut app), face).y), 25.0, next);
+        app.key_press(Key::Escape);
+        settle(&mut app);
+        while form(&mut app).cage() != &start {
+            ux_tools::undo(&mut app);
+        }
+    }
+
+    // The place of a point and the size of the start go the same way.
+    let id = {
+        let form = form(&mut app);
+        let far = |id: u32| place(form, id).dot(Vec3::new(1.0, -1.1, 1.2));
+        form.cage().point_ids().iter().copied().max_by(|a, b| far(*a).total_cmp(&far(*b))).unwrap()
+    };
+    form(&mut app).pick([Item::Point(id)], false);
+    settle(&mut app);
+    write(&mut app, "Point X", "44");
+    let top = furthest(form(&mut app), Vec3::new(0.3, -0.4, 1.0));
+    let on_top = middle(form(&mut app), top);
+    let at = ux_tools::screen(&app, on_top);
+    tap(&mut app, at, Modifiers::NONE);
+    close(f64::from(place(form(&mut app), id).x), 44.0, "the point went where it was told");
+
+    let mut app = opened();
+    for (field, text) in [("Start: Length X", "80"), ("Start: Faces along Y", "3")] {
+        write(&mut app, field, text);
+    }
+    let at = label(&app, "Mirror X");
+    tap(&mut app, at, Modifiers::NONE);
+    close(size(&mut app, 0), 80.0, "the start is as long as was typed");
+    assert_eq!((form(&mut app).cage().faces().len(), form(&mut app).cage().mirrors().len()), (32, 1));
+}
+
 /// A redo during a pull lets go of the pull first, so no half of it is kept.
 #[test]
 fn a_redo_ends_a_pull_before_it_runs() {

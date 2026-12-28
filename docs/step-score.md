@@ -20,10 +20,10 @@ A file has one point for each item. An item that does not apply is not counted: 
 | --- | --- |
 | opens | Every body the file declares opens, and each solid as a solid. The count comes from the file's text, not from either reader. |
 | shape | OpenCASCADE finds the same solids in the file and in the STEP file SolidDraft writes back: as many, all valid, with volume within 0.1%. The volume and area SolidDraft shows agree with the source too. An assembly's placed volume must agree as a whole. |
-| draws | The mesh the window draws is closed, no face is missing, no face is folded, and it encloses the body's volume within 5%, which is what a coarse mesh of a curved part may lose. |
+| draws | The mesh the window draws is closed, so no face is missing, no face is folded, and it encloses the body's volume within 5%, which is what a coarse mesh of a curved part may lose. |
 | tolerance | Every body is exact, or gives the widest gap between its faces with every edge measured. |
 | reopens | A fresh session opens the saved part and finds the same bodies, faces, edges, size and stated gap, and draws them. |
-| hole | One blind hole in the roomiest flat face of each part. OpenCASCADE drills the same hole in the same part and must get the same volume. The result must be valid there, draw closed and survive a save. |
+| hole | One blind hole in the roomiest flat face of each part. It may take no more than the drill itself, and what OpenCASCADE takes when it drills the same hole. The result must be valid there, draw closed and survive a save. |
 
 For an assembly every part must earn the item, and the shape and reopens items also look at the assembly as a whole.
 
@@ -33,7 +33,7 @@ The time and memory to open and draw are recorded beside the points and cost non
 
 ## Running it
 
-`soliddraft step-check FILE --out FOLDER` takes one file through the app's own open, draw, export, save and hole, and prints what it measured. The script runs it for each file in a process of its own with a time and a memory limit, runs OpenCASCADE on the same files and compares.
+`soliddraft step-check FILE --out FOLDER` takes one file through the app's own open, draw, export, save and hole, and prints what it measured. The script runs it for each file in a process of its own, stops it after 300 seconds or 4 GB, runs OpenCASCADE on the same files and compares.
 
 On GitHub, for all three sets or a sample of 100:
 

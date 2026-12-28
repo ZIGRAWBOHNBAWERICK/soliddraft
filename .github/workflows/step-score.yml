@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       sets:
-        description: 'A list in ci/step-sets, or all'
+        description: 'Lists in ci/step-sets with commas between them, or all'
         type: string
         default: all
       sample:

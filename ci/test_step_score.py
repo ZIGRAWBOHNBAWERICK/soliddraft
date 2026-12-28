@@ -28,7 +28,8 @@ def good():
         at | {'stage': 'measured', 'bodies': [BODY], 'failed': []},
         at | {'stage': 'exported', 'answer': ok},
         at | {'stage': 'reopened', 'bodies': [BODY], 'drawn': [MESH], 'failed': []},
-        at | {'stage': 'hole', 'flat': 6, 'place': {'diameter': 2, 'depth': 3}, 'answer': ok, 'bodies': [HOLED],
+        at | {'stage': 'hole', 'flat': 6, 'place': {'diameter': 2, 'depth': 4},
+              'body': 0, 'answer': ok, 'bodies': [HOLED],
               'drawn': [MESH | {'volume': 985.0}], 'failed': []},
         at | {'stage': 'hole-exported', 'answer': ok},
         at | {'stage': 'hole-reopened', 'bodies': [HOLED], 'drawn': [MESH], 'failed': []},
@@ -37,7 +38,8 @@ def good():
     return json.loads(json.dumps({
         'declared': {'solids': 1, 'surfaces': 0, 'uncertainty': 1e-5}, 'stopped': None, 'stages': stages,
         'occ': {'source': {'solids': [SOLID]}, 'whole': None, 'parts': {'0': {
-            'part': {'solids': [SOLID]}, 'hole': {'solids': [SOLID | {'volume': 990.0}]}, 'drilled': 990.0}}}}))
+            'part': {'solids': [SOLID]}, 'hole': {'solids': [SOLID | {'volume': 990.0, 'faces': 9}]},
+            'drilled': [{'volume': 1000.0, 'cut': 10.0, 'shared': 10.0}]}}}}))
 
 
 def stage(facts, name):
@@ -66,7 +68,7 @@ class Judgement(unittest.TestCase):
             'a missing body': (solids(2), {'opens', 'shape'}),
             'a wrong volume': (lambda f: f['occ']['source']['solids'][0].update(volume=1002.0), {'shape'}),
             'an invalid file': (lambda f: f['occ']['parts']['0']['part']['solids'][0].update(valid=False), {'shape'}),
-            'a missing face': (mesh(left_out=1), {'draws'}),
+            'a missing face': (mesh(left_out=1, open_edges=4), {'draws'}),
             'an open mesh': (mesh(open_edges=4), {'draws'}),
             'a folded face': (mesh(folded=3), {'draws'}),
             'another part of a surface': (mesh(volume=800.0), {'draws'}),
@@ -74,7 +76,8 @@ class Judgement(unittest.TestCase):
                                     {'tolerance'}),
             'a face lost by a save': (lambda f: stage(f, 'reopened')['bodies'][0].update(faces=6), {'reopens'}),
             'a refused hole': (lambda f: stage(f, 'hole').update(answer={'refused': 'no'}), {'hole'}),
-            'a hole of another size': (lambda f: f['occ']['parts']['0'].update(drilled=980.0), {'hole'}),
+            'a hole larger than the drill': (lambda f: stage(f, 'hole')['bodies'][0].update(volume=980.0), {'hole'}),
+            'a hole of another size': (lambda f: f['occ']['parts']['0']['drilled'][0].update(cut=5.0, shared=5.0), {'hole'}),
         }
         for name, (change, items) in cases.items():
             with self.subTest(name):

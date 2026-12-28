@@ -7,7 +7,7 @@ usage: step_score.py fetch SET FOLDER [--shard I/N] [--sample COUNT]
        step_score.py report DOCUMENT RESULTS... [--engine TEXT]
        step_score.py planted --soliddraft BINARY --python OCP_PYTHON
 
-SET is a list in ci/step-sets, or "all". A list names each file's address and SHA-256; the
+SET is a list in ci/step-sets, several with commas between them, or "all". A list names each file's address and SHA-256; the
 files are other people's work, so they are fetched when asked for and never kept here.
 
 A file gets one point for each item of roadmap step 7.20:
@@ -50,6 +50,10 @@ sys.path.insert(0, str(ROOT))
 SETS = ('3d-builds', 'census', 'assemblies')
 ITEMS = ('opens', 'shape', 'draws', 'tolerance', 'reopens', 'hole')
 CLOSE = 1e-3
+# How far off either reader's volume of a curved part can be, as a share of it.
+NOISE = 2e-4
+# Some programs state an uncertainty of 1e-14 mm, which no system's numbers can hold.
+LEAST = 1e-7
 # What the coarse drawn mesh may lose of a curved body. A face drawn as the wrong part of its
 # surface is off by more.
 DRAWN = 0.05
@@ -69,12 +73,13 @@ def rows(name):
 def chosen(name, shard, sample):
     """The files of a set, or of all; an even spread of `sample` of them; one shard of those."""
     found = []
-    for each in SETS if name == 'all' else [name]:
+    several = SETS if name == 'all' else name.split(',')
+    for each in several:
         files = rows(each)
         if sample:
             # Of all, a tenth is assemblies and the rest is half and half. Files with an address of
             # their own, so that a sample never needs the whole census archive.
-            share = sample if name != 'all' else sample * {'assemblies': 2}.get(each, 9) // 20
+            share = sample if len(several) == 1 else sample * {'assemblies': 2}.get(each, 9) // 20
             files = [row for row in files if row['mirror'] or row['address'] != 'archive']
             files = [files[i * len(files) // share] for i in range(share)] if share < len(files) else files
         found += files
@@ -151,7 +156,7 @@ def occ(request):
     """What OpenCASCADE reads. `request` names the source and the folder step-check wrote."""
     from OCP.BRep import BRep_Tool
     from OCP.BRepAdaptor import BRepAdaptor_Surface
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut
     from OCP.BRepCheck import BRepCheck_Analyzer
     from OCP.BRepGProp import BRepGProp
     from OCP.BRepMesh import BRepMesh_IncrementalMesh
@@ -247,16 +252,19 @@ def occ(request):
             return {'refused': f'{type(error).__name__}: {error}'}
 
     def drilled(path, spot):
-        """The volume OpenCASCADE is left with when it drills the same hole itself."""
+        """What OpenCASCADE takes from each solid when it drills the same hole itself, found two
+        ways: by what is left, and by what the drill and the solid share."""
         ax = gp_Ax2(gp_Pnt(*spot['points'][0]), gp_Dir(*spot['into']))
         drill = BRepPrimAPI_MakeCylinder(ax, spot['diameter'] / 2, spot['depth']).Shape()
-        left = 0.0
+        found = []
         for one in each(shape(path), TopAbs_SOLID):
-            cut = BRepAlgoAPI_Cut(one, drill)
-            if not cut.IsDone():
+            size = abs(volume(one).Mass())
+            left, shared = BRepAlgoAPI_Cut(one, drill), BRepAlgoAPI_Common(one, drill)
+            if not left.IsDone() or not shared.IsDone():
                 return None
-            left += abs(volume(cut.Shape()).Mass())
-        return left
+            found.append({'volume': size, 'cut': size - abs(volume(left.Shape()).Mass()),
+                          'shared': abs(volume(shared.Shape()).Mass())})
+        return found
 
     out = pathlib.Path(request['out'])
     answer = {'source': read(request['source']), 'whole': read(out / 'whole.step'), 'parts': {}}
@@ -286,13 +294,17 @@ def declared(path):
     """The bodies the file itself says it holds."""
     text = re.sub(rb'\s+', b'', pathlib.Path(path).read_bytes())
     count = lambda *names: sum(len(re.findall(rb'=' + name + rb'\(', text)) for name in names)
-    length = [float(x) for x in re.findall(
-        rb'=UNCERTAINTY_MEASURE_WITH_UNIT\(LENGTH_MEASURE\(([0-9.Ee+-]+)\)', text)]
+    # Each uncertainty names its unit, which is in the entity with that number.
+    millimetres, stated = {b'MILLI': 1, b'CENTI': 10, b'MICRO': 1e-3, b'INCH': 25.4, b'FOOT': 304.8}, []
+    for value, unit in re.findall(rb'=UNCERTAINTY_MEASURE_WITH_UNIT\(LENGTH_MEASURE\(([0-9.Ee+-]+)\),#(\d+)', text):
+        entity = re.search(rb'(?:^|;)#' + unit + rb'=([^;]*);', text)
+        scale = next((mm for name, mm in millimetres.items() if entity and name in entity[1].upper()), 1000)
+        stated.append(float(value) * scale)
     # A solid with voids and one in a complex record are written in other ways too.
     return {'solids': count(b'MANIFOLD_SOLID_BREP', b'BREP_WITH_VOIDS', b'FACETED_BREP'),
             'surfaces': count(b'SHELL_BASED_SURFACE_MODEL', b'FACE_BASED_SURFACE_MODEL', b'GEOMETRIC_SET',
                               b'GEOMETRIC_CURVE_SET'),
-            'uncertainty': max(length) if length else None}
+            'uncertainty': max(stated) if stated else None}
 
 
 def limited(command, seconds, megabytes, log):
@@ -392,17 +404,28 @@ def same_places(ours, theirs):
     return True
 
 
-def sized(seen, spot, after, before):
-    """Whether the hole took what OpenCASCADE's own drill takes, in the written file and by the
-    volume shown."""
-    if seen.get('drilled') is None:
-        # OpenCASCADE could not drill: then no more than the drill itself, and something.
-        most = math.pi * (spot['diameter'] / 2) ** 2 * spot['depth']
-        return -CLOSE * before < before - after <= most + CLOSE * before
-    whole = sum(s['volume'] for s in seen['part']['solids'])
-    left = sum(s['volume'] for s in seen['hole']['solids'])
-    want = whole - seen['drilled']
-    return abs(whole - left - want) <= 0.02 * abs(want) + 1e-6 * whole and near(after, before - want, 2 * CLOSE)
+def sized(seen, hole, before):
+    """Whether the hole took what OpenCASCADE's own drill takes from that body, by the volumes
+    shown and in the written file."""
+    spot = hole['place']
+    solid = lambda bodies: sum(b.get('volume') or 0 for b in bodies if b['solid'])
+    whole = solid(before)
+    ours = whole - solid(hole['bodies'])
+    wrote = sum(s['volume'] for s in seen['part']['solids']) - sum(s['volume'] for s in seen['hole']['solids'])
+    if sum(s['faces'] for s in seen['hole']['solids']) <= sum(s['faces'] for s in seen['part']['solids']):
+        return False
+    # Either reader's volume of a curved part is off by this much, more than a small hole.
+    noise = NOISE * whole
+    most = math.pi * (spot['diameter'] / 2) ** 2 * spot['depth']
+    if not -noise < ours <= most * 1.001 + noise:
+        return False
+    body = next(b for b in before if b['body'] == hole['body'])
+    drill = min(seen.get('drilled') or [], key=lambda s: abs(s['volume'] - (body.get('volume') or 0)), default=None)
+    if not drill or abs(drill['cut'] - drill['shared']) > 0.02 * most + noise:
+        # It could not drill, or its two answers differ, so it is no witness.
+        return True
+    want = drill['shared']
+    return all(abs(took - want) <= 0.02 * most + noise for took in (ours, wrote))
 
 
 def drawn_wrong(drawn, bodies):
@@ -412,7 +435,8 @@ def drawn_wrong(drawn, bodies):
         body = sizes.get(mesh['body'], {})
         if mesh.get('missing') or not mesh.get('triangles'):
             return 'a body is not drawn'
-        if mesh.get('left_out'):
+        # In a closed mesh nothing is missing: a face narrower than its triangles has none.
+        if mesh.get('left_out') and (mesh['open_edges'] or not body.get('solid')):
             return 'a face is left out of the drawing'
         if body.get('solid') and mesh['open_edges']:
             return 'the drawn mesh is not closed'
@@ -599,7 +623,6 @@ def judge(facts):
         else:
             back, wrote = seen.get('hole'), by['hole-exported'].get(index)
             again = by['hole-reopened'].get(index)
-            ours = sum(b.get('volume') or 0 for b in hole['bodies'] if b['solid'])
             wrong = drawn_wrong(hole['drawn'], hole['bodies'])
             if any('unmeasured' in b for b in hole['bodies'] if b['solid']):
                 lose('hole', 'after the hole the part has no volume')
@@ -611,7 +634,7 @@ def judge(facts):
                 lose('hole', 'after the hole the written STEP file holds no solid')
             elif not all(s['valid'] for s in back['solids']):
                 lose('hole', 'after the hole the solid is not valid in OpenCASCADE')
-            elif not sized(seen, hole['place'], ours, sum(b.get('volume') or 0 for b in part['bodies'] if b['solid'])):
+            elif not sized(seen, hole, part['bodies']):
                 lose('hole', 'the hole does not have the size OpenCASCADE drills')
             elif wrong and not drawn_wrong(by['drawn'][index]['bodies'], part['bodies']):
                 lose('hole', 'after the hole ' + wrong)
@@ -641,8 +664,9 @@ def scored(row, facts):
 # --- the record ----------------------------------------------------------------------------
 
 def cause(result):
-    """The first item lost names the cause; what is lost after it mostly follows from it."""
-    for item in ITEMS:
+    """The first item lost names the cause; what is lost after it mostly follows from it. A body
+    with a gap in its drawing has no volume to show, so drawing comes before shape here."""
+    for item in ('opens', 'draws', 'shape', 'tolerance', 'reopens', 'hole'):
         if result['points'][item] is False:
             return item, result['why'][item]
     return None
@@ -674,14 +698,15 @@ def report(document, results, engine):
     line(f'Opens and draws in {SECONDS} s and {MEGABYTES} MB', lambda n: f'{sum(map(fast, judged[n]))} of {len(judged[n])}')
     line('Bodies, and exact ones', lambda n: f"{sum(r['bodies'] for r in judged[n])}, {sum(r['exact'] for r in judged[n])}")
     line('States a wider gap than the file allows itself', lambda n: sum(
-        bool(r['widest_mm'] and r['uncertainty_mm'] and r['widest_mm'] > r['uncertainty_mm']) for r in judged[n]))
+        bool(r['widest_mm'] and (r['uncertainty_mm'] or 0) >= LEAST and r['widest_mm'] > r['uncertainty_mm'])
+        for r in judged[n]))
     groups = collections.defaultdict(list)
     for r in results:
         if 'absent' not in r['why'] and cause(r):
             groups[cause(r)].append(r)
     lines += ['', '## Files without full marks, by cause', '',
-              'A file is under the first item it loses, in the order of the table. The tables beside this page list '
-              'every item of every file.', '']
+              'A file is under the first item it loses. Drawing goes before shape here, because a body with a gap in '
+              'its drawing has no volume to show. The tables beside this page list every item of every file.', '']
     for (item, reason), found in sorted(groups.items(), key=lambda g: (-len(g[1]), g[0])):
         lines += [f'### {len(found)}: {item}, {reason}', '']
         for name in order:
@@ -765,7 +790,7 @@ def main():
     parser.add_argument('--shard', default='0/1')
     parser.add_argument('--sample', type=int, default=0)
     parser.add_argument('--jobs', type=int, default=4)
-    parser.add_argument('--seconds', type=int, default=600)
+    parser.add_argument('--seconds', type=int, default=300)
     parser.add_argument('--memory', type=int, default=4096)
     parser.add_argument('--soliddraft', type=pathlib.Path)
     parser.add_argument('--python')

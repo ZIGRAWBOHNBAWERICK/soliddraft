@@ -2540,7 +2540,7 @@ impl Kernel for CatallaxKernel {
             let native = catallax_recipe::Operation::ExtrudeTapered {
                 profile: state.step(profile)?,
                 distance: native::number(distance, "Depth")?,
-                angle: native::number(angle, "Taper angle")?,
+                angle: native::degrees(angle, "Taper angle")?,
             };
             self.operation(state, tag, OpKind::Extrude, &[profile], json!({"op":"extrude_tapered","native":native}))
         })
@@ -2697,7 +2697,7 @@ impl Kernel for CatallaxKernel {
                 step["guide"] = json!(guide);
             }
             if twist_deg != 0.0 {
-                step["twist"] = json!(twist_deg);
+                step["twist"] = json!(as_meant(twist_deg));
             }
             self.operation(state, tag, OpKind::Sweep, &[profile], step)
         })
@@ -2716,7 +2716,7 @@ impl Kernel for CatallaxKernel {
             }
             let step = json!({
                 "op":"revolve","profile":p.result,"axis_origin":params.axis_origin,
-                "axis_direction":params.axis_direction,"angle_deg":params.angle_deg
+                "axis_direction":params.axis_direction,"angle_deg":as_meant(params.angle_deg)
             });
             self.operation(state, tag, OpKind::Revolve, &[profile], step)
         })
@@ -3189,7 +3189,7 @@ impl Kernel for CatallaxKernel {
                 faces: faces.iter().map(|f| solid.face_ref(*f, body)).collect::<KernelResult<Vec<_>>>()?,
                 pull: native::vector(params.pull, "pull direction")?,
                 neutral: native::plane(params.neutral_origin, params.neutral_normal, "neutral plane")?,
-                angle: native::number(params.angle_deg, "draft angle")?,
+                angle: native::degrees(params.angle_deg, "draft angle")?,
                 keep_regions: None,
             };
             self.native(state, tag, OpKind::Draft, body, &[body], native, None, &[])

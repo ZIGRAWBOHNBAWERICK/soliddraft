@@ -643,7 +643,11 @@ pub(crate) fn selected_sketch(state: &AppState) -> Option<crate::document::Featu
 pub(crate) fn section(ui: &mut egui::Ui, state: &mut AppState, sketch: Option<crate::document::FeatureId>) {
     for g in groups(state, sketch) {
         ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new(format!("{} · {}", g.name, g.holds())).size(12.0).color(theme::ink()));
+            ui.label(
+                egui::RichText::new(format!("{} · {}", g.name, g.holds()))
+                    .size(crate::theme::text::LABEL)
+                    .color(theme::ink()),
+            );
             let button = ui.button("Delink").on_hover_text(format!(
                 "Keep the shape as it is and stop following {}. One undo brings the link back",
                 g.name
@@ -654,7 +658,7 @@ pub(crate) fn section(ui: &mut egui::Ui, state: &mut AppState, sketch: Option<cr
             }
         });
         let color = if g.broken.is_some() { theme::warn() } else { theme::muted() };
-        ui.add(egui::Label::new(egui::RichText::new(g.outlook()).size(11.0).color(color)).wrap());
+        ui.add(egui::Label::new(egui::RichText::new(g.outlook()).size(crate::theme::text::SMALL).color(color)).wrap());
         ui.add_space(4.0);
     }
 }

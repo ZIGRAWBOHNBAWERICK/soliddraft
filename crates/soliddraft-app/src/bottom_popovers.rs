@@ -195,7 +195,7 @@ fn bar_pill(
     active: bool,
     caret: bool,
 ) -> egui::Response {
-    let font = theme::font_medium(11.5);
+    let font = theme::font_medium(theme::text::LABEL);
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER);
     let icon_pad = if icon.is_some() { 18.0 } else { 0.0 };
     let text_pad = if text.is_empty() { 0.0 } else { galley.size().x + 4.0 };
@@ -262,7 +262,7 @@ fn physical_analysis_control(ui: &mut egui::Ui, state: &mut AppState) {
             ui.horizontal(|ui| {
                 let (ir, _) = ui.allocate_exact_size(vec2(15.0, 15.0), Sense::hover());
                 icons::paint(ui.painter(), Icon::Mass, ir, theme::accent());
-                ui.label(egui::RichText::new("Physical analysis").family(theme::semibold()).size(13.0));
+                ui.label(egui::RichText::new("Physical analysis").family(theme::semibold()).size(theme::text::BODY));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("× Close").clicked() {
                         ui.close();
@@ -273,7 +273,7 @@ fn physical_analysis_control(ui: &mut egui::Ui, state: &mut AppState) {
 
             egui::Grid::new("physical_analysis_units").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Length").size(11.0).color(theme::muted()));
+                    ui.label(egui::RichText::new("Length").size(theme::text::SMALL).color(theme::muted()));
                     egui::ComboBox::from_id_salt("pa_length").width(134.0).selected_text(phys.length.short()).show_ui(
                         ui,
                         |ui| {
@@ -284,7 +284,7 @@ fn physical_analysis_control(ui: &mut egui::Ui, state: &mut AppState) {
                     );
                 });
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Area").size(11.0).color(theme::muted()));
+                    ui.label(egui::RichText::new("Area").size(theme::text::SMALL).color(theme::muted()));
                     egui::ComboBox::from_id_salt("pa_area").width(134.0).selected_text(phys.area.label()).show_ui(
                         ui,
                         |ui| {
@@ -297,7 +297,7 @@ fn physical_analysis_control(ui: &mut egui::Ui, state: &mut AppState) {
                 ui.end_row();
 
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Volume").size(11.0).color(theme::muted()));
+                    ui.label(egui::RichText::new("Volume").size(theme::text::SMALL).color(theme::muted()));
                     egui::ComboBox::from_id_salt("pa_volume").width(134.0).selected_text(phys.volume.label()).show_ui(
                         ui,
                         |ui| {
@@ -308,7 +308,7 @@ fn physical_analysis_control(ui: &mut egui::Ui, state: &mut AppState) {
                     );
                 });
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Mass").size(11.0).color(theme::muted()));
+                    ui.label(egui::RichText::new("Mass").size(theme::text::SMALL).color(theme::muted()));
                     egui::ComboBox::from_id_salt("pa_mass").width(134.0).selected_text(phys.mass.label()).show_ui(
                         ui,
                         |ui| {
@@ -321,7 +321,7 @@ fn physical_analysis_control(ui: &mut egui::Ui, state: &mut AppState) {
                 ui.end_row();
 
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Material density").size(11.0).color(theme::muted()));
+                    ui.label(egui::RichText::new("Material density").size(theme::text::SMALL).color(theme::muted()));
                     let dv = ui.add(
                         crate::number_field::NumberField::new(&mut phys.density)
                             .range(0.0001..=100_000.0)
@@ -333,7 +333,7 @@ fn physical_analysis_control(ui: &mut egui::Ui, state: &mut AppState) {
                     }
                 });
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Density unit").size(11.0).color(theme::muted()));
+                    ui.label(egui::RichText::new("Density unit").size(theme::text::SMALL).color(theme::muted()));
                     let prev_unit = phys.density_unit;
                     egui::ComboBox::from_id_salt("pa_density_unit")
                         .width(134.0)
@@ -358,7 +358,7 @@ fn physical_analysis_control(ui: &mut egui::Ui, state: &mut AppState) {
                 Some(material) => format!("Material {}: mass uses the density entered here.", material.name),
                 None => "No material assigned: mass uses the density entered here.".to_owned(),
             };
-            ui.label(egui::RichText::new(source).size(11.0).color(theme::muted()));
+            ui.label(egui::RichText::new(source).size(theme::text::SMALL).color(theme::muted()));
             ui.add_space(4.0);
             ui.separator();
             ui.add_space(4.0);
@@ -372,14 +372,13 @@ fn physical_analysis_control(ui: &mut egui::Ui, state: &mut AppState) {
                     let cy = phys.length.from_mm(mp.centroid.y);
                     let cz = phys.length.from_mm(mp.centroid.z);
                     if mp.estimate().is_some() {
-                        let text = "Every number below is an estimate.";
-                        ui.label(egui::RichText::new(text).size(11.0).color(theme::warn()));
+                        crate::look::warning(ui, "Every number below is an estimate.");
                     }
                     egui::Grid::new("pa_results").num_columns(2).spacing([14.0, 5.0]).show(ui, |ui| {
                         ui.label(egui::RichText::new("Mass").color(theme::muted()));
                         ui.label(
                             egui::RichText::new(mass.text(3, phys.mass.label()))
-                                .font(theme::mono(12.0))
+                                .font(theme::mono(theme::text::LABEL))
                                 .color(theme::ink()),
                         );
                         ui.end_row();
@@ -387,7 +386,7 @@ fn physical_analysis_control(ui: &mut egui::Ui, state: &mut AppState) {
                         ui.label(egui::RichText::new("Volume").color(theme::muted()));
                         ui.label(
                             egui::RichText::new(volume.text(3, &phys.volume.label()))
-                                .font(theme::mono(12.0))
+                                .font(theme::mono(theme::text::LABEL))
                                 .color(theme::ink()),
                         );
                         ui.end_row();
@@ -395,7 +394,7 @@ fn physical_analysis_control(ui: &mut egui::Ui, state: &mut AppState) {
                         ui.label(egui::RichText::new("Surface area").color(theme::muted()));
                         ui.label(
                             egui::RichText::new(format!("{area:.3} {}", phys.area.label()))
-                                .font(theme::mono(12.0))
+                                .font(theme::mono(theme::text::LABEL))
                                 .color(theme::ink()),
                         );
                         ui.end_row();
@@ -403,7 +402,7 @@ fn physical_analysis_control(ui: &mut egui::Ui, state: &mut AppState) {
                         ui.label(egui::RichText::new("Centre of mass").color(theme::muted()));
                         ui.label(
                             egui::RichText::new(format!("({cx:.2}, {cy:.2}, {cz:.2}) {}", phys.length.short()))
-                                .font(theme::mono(11.5))
+                                .font(theme::mono(theme::text::LABEL))
                                 .color(theme::ink()),
                         );
                         ui.end_row();
@@ -449,7 +448,7 @@ fn physical_analysis_control(ui: &mut egui::Ui, state: &mut AppState) {
                         });
                     }
                     if let Some(refusal) = refusal {
-                        ui.label(egui::RichText::new("Not measured").family(theme::semibold()).color(theme::error()));
+                        crate::look::error(ui, "Not measured");
                         ui.label(egui::RichText::new(refusal).color(theme::muted()));
                         if let Some(id) = feature.filter(|_| proof.current_proved_display())
                             && ui.small_button("Try again").clicked()
@@ -491,18 +490,18 @@ fn selection_filter_control(ui: &mut egui::Ui, state: &mut AppState) {
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             ui.set_min_width(175.0);
-            ui.label(egui::RichText::new("Selection filter").family(theme::semibold()).size(12.0));
+            ui.label(egui::RichText::new("Selection filter").family(theme::semibold()).size(theme::text::LABEL));
             ui.separator();
             let mut all = state.pick_filter.faces && state.pick_filter.edges && state.pick_filter.bodies;
-            if ui.checkbox(&mut all, "All").changed() {
+            if crate::look::tick(ui, &mut all, "All").changed() {
                 state.pick_filter.faces = all;
                 state.pick_filter.edges = all;
                 state.pick_filter.bodies = all;
             }
             ui.separator();
-            ui.checkbox(&mut state.pick_filter.faces, "Faces");
-            ui.checkbox(&mut state.pick_filter.edges, "Edges & vertices");
-            ui.checkbox(&mut state.pick_filter.bodies, "Bodies");
+            crate::look::tick(ui, &mut state.pick_filter.faces, "Faces");
+            crate::look::tick(ui, &mut state.pick_filter.edges, "Edges & vertices");
+            crate::look::tick(ui, &mut state.pick_filter.bodies, "Bodies");
         });
 }
 
@@ -517,7 +516,7 @@ fn units_control(ui: &mut egui::Ui, state: &mut AppState) {
         .show(|ui| {
             let row_w = 196.0;
             ui.set_width(row_w);
-            ui.label(egui::RichText::new("Units for this part").size(11.0).color(theme::muted()));
+            ui.label(egui::RichText::new("Units for this part").size(theme::text::SMALL).color(theme::muted()));
             ui.separator();
             for unit in DisplayUnit::ALL {
                 let is_current = state.display_unit == unit;
@@ -534,7 +533,7 @@ fn units_control(ui: &mut egui::Ui, state: &mut AppState) {
                     pos2(rect.left() + 8.0, rect.center().y),
                     Align2::LEFT_CENTER,
                     unit.name(),
-                    if is_current { theme::font_semibold(12.0) } else { theme::font(12.0) },
+                    if is_current { theme::font_semibold(theme::text::LABEL) } else { theme::font(theme::text::LABEL) },
                     if is_current { theme::accent() } else { theme::ink() },
                 );
                 if is_current {
@@ -542,7 +541,7 @@ fn units_control(ui: &mut egui::Ui, state: &mut AppState) {
                         pos2(rect.right() - 8.0, rect.center().y),
                         Align2::RIGHT_CENTER,
                         "current",
-                        theme::font(11.0),
+                        theme::font(theme::text::SMALL),
                         theme::muted(),
                     );
                 }

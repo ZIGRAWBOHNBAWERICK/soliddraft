@@ -688,8 +688,8 @@ impl Document {
 pub struct ValueRow {
     /// The name formulas use.
     pub name: String,
-    /// The label people read: a global's name, or a parameter's such as `Depth`.
-    pub label: String,
+    /// What the user reads: a global's name, or a parameter's words such as `Head diameter`.
+    pub words: String,
     /// The unit symbol, empty for a count or a plain number.
     pub unit: String,
     /// The note shown beside the parameter in every configuration.
@@ -764,12 +764,12 @@ impl Document {
                 .find(|(n, q, _)| n == name && q.is_ok())
                 .map(|(.., u)| u.clone())
         };
-        let row = |name: &str, label: String, input: Option<crate::values::Input>, default: Option<String>| {
+        let row = |name: &str, words: String, input: Option<crate::values::Input>, default: Option<String>| {
             let mut cells = vec![default];
             cells.extend(state.rows.iter().map(|r| r.overrides.get(name).cloned()));
             ValueRow {
                 name: name.to_owned(),
-                label,
+                words,
                 unit: unit(name).unwrap_or_default(),
                 comment: defaults.comment(name).to_owned(),
                 input,
@@ -803,7 +803,7 @@ impl Document {
                     .map(|p| {
                         let mut r = row(
                             &p.name,
-                            p.label.clone(),
+                            p.words.clone(),
                             Some(p.input.clone()),
                             defaults.driver(&p.input).map(str::to_owned),
                         );

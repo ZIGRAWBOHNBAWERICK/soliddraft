@@ -26,12 +26,12 @@ pub(super) fn place(s: &mut SketchSession, position: P2, snaps: Vec<Snap>, actio
 
 fn fields(ui: &mut egui::Ui, text: &mut SketchText) {
     let label = ui.label("Content");
-    ui.add(
+    ui.add(crate::look::outlined(
         egui::TextEdit::singleline(&mut text.content)
             .char_limit(256)
             .hint_text("Sketch text")
             .id_salt("sketch_text_content"),
-    )
+    ))
     .labelled_by(label.id);
     egui::ComboBox::from_label("Font").selected_text(text.font.label()).show_ui(ui, |ui| {
         for font in [TextFont::InterRegular, TextFont::InterMedium] {
@@ -64,16 +64,18 @@ fn fields(ui: &mut egui::Ui, text: &mut SketchText) {
 }
 
 pub(crate) fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppAction>) {
-    crate::form_keys::form(ui, |ui, accept| {
-        if s.tool == Tool::Text {
+    if s.tool == Tool::Text {
+        crate::form_keys::tool(ui, |ui, _| {
             theme::section_label(ui, "Sketch text");
             fields(ui, &mut s.text);
             if let Err(error) = s.text.outlines() {
-                ui.colored_label(theme::error(), error);
+                crate::look::error(ui, error);
             }
             ui.label("Click in the sketch to place the baseline origin.");
-            return;
-        }
+        });
+        return;
+    }
+    crate::form_keys::form(ui, |ui, accept| {
         let selected = match s.selection.as_slice() {
             [SketchSel::Entity(id)] => Some(*id),
             [SketchSel::Point(point)] => Some(point.entity),
@@ -95,7 +97,7 @@ pub(crate) fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<
         fields(ui, draft);
         let error = draft.outlines().err();
         if let Some(error) = &error {
-            ui.colored_label(theme::error(), error);
+            crate::look::error(ui, error);
         }
         let changed = *draft != saved;
         let apply = ui.add_enabled(changed && error.is_none(), egui::Button::new("Apply text")).clicked()

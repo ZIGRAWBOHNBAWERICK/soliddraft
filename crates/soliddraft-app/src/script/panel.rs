@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use egui::text::LayoutJob;
-use egui::{Button, FontId, RichText, ScrollArea, TextEdit, Ui};
+use egui::{Button, RichText, ScrollArea, TextEdit, Ui};
 use serde_json::Value;
 use soliddraft_document::DocumentId;
 use soliddraft_script::Failure;
@@ -199,7 +199,7 @@ fn said(ui: &mut Ui, panel: &Panel) {
 
 /// The text with its line numbers, which the messages name.
 fn text(ui: &mut Ui, panel: &mut Panel) {
-    let font = FontId::monospace(12.5);
+    let font = crate::theme::mono(crate::theme::text::BODY);
     let height = ui.fonts_mut(|fonts| fonts.row_height(&font));
     let color = ui.visuals().text_color();
     ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {

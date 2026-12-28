@@ -1678,7 +1678,7 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
   - Parts are not taken while Measure or the Mate, Form subassembly, Mirror, Hole series or
     Assembly cut panel is open, nor while the exploded view or a motion is shown.
   - The **handle** Move shows has an arrow along each axis of the assembly that holds the part and
-    an arc about each. Drag one, or click it and type how far in the field beside it. On a part of a
+    an arc about each. Drag one, or click it and type how far in the number box of the bar over the view. On a part of a
     rigid sub-assembly it moves the sub-assembly, as a drag does. It goes when another part is
     selected or with Escape.
   - Two fingers on a touch screen are the view's, on a part too.

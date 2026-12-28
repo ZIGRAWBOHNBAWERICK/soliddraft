@@ -16,11 +16,12 @@ use soliddraft_assembly::{
     Alignment, AssemblyDocument, ComponentId, EndpointSelector, MateEdit, MateId, MateRefusal, OccurrencePath,
     PairMate, Reference, RefusalCode, SlotInput, WidthInput, flips, mates_for, nearest_alignment,
 };
-use soliddraft_model::DatumPlane;
+use soliddraft_model::params::Unit;
+use soliddraft_model::{DatumPlane, typed_number};
 use std::collections::BTreeMap;
 
 /// Which mate the panel adds between its picked faces.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Family {
     Gear,
     RackAndPinion,
@@ -537,6 +538,8 @@ fn read_again(d: &mut Draft, doc: &mut AssemblyDocument) {
 /// Holds the first of `offered` that a mate can use. Nothing is offered for a click on what no
 /// mate could find again.
 fn take(state: &mut AppState, offered: Vec<MatePick>) {
+    // Whatever comes of the pick, the number box has the keyboard after it.
+    state.form_bar.wake();
     let Some(s) = state.assembly.session.as_mut() else { return };
     if offered.is_empty() {
         state.assembly.mate.error =
@@ -630,14 +633,25 @@ fn work_out(state: &mut AppState, named: bool) {
 }
 
 fn percent(d: &Draft) -> Result<f64, String> {
-    d.percent.trim().trim_end_matches('%').trim().parse::<f64>().map_err(|_| "the percentage is a number".into())
+    typed_number(d.percent.trim().trim_end_matches('%'), Unit::Number).map_err(|_| "the percentage is a number".into())
+}
+
+/// A length as the assembly's values read it. A sum of bare numbers is in millimetres, as in
+/// every other box; a named value and a length with its own unit stay as they were typed.
+fn length(text: &str) -> String {
+    let none = soliddraft_model::ValueTable::default();
+    let known = none.parse(text).and_then(|expression| none.length(&expression)).is_ok();
+    match typed_number(text, Unit::Length) {
+        Ok(value) if !known => format!("{value} mm"),
+        _ => text.trim().to_owned(),
+    }
 }
 
 fn width_input(d: &Draft) -> Result<WidthInput, String> {
     Ok(match d.width_mode {
         WidthMode::Free => WidthInput::Free,
         WidthMode::Centered => WidthInput::Centered,
-        WidthMode::Dimension => WidthInput::Dimension { distance: d.distance.clone(), flipped: d.flipped },
+        WidthMode::Dimension => WidthInput::Dimension { distance: length(&d.distance), flipped: d.flipped },
         WidthMode::Percent => WidthInput::Percent { percent: percent(d)?, flipped: d.flipped },
     })
 }
@@ -646,13 +660,13 @@ fn slot_input(d: &Draft) -> Result<SlotInput, String> {
     Ok(match d.slot_mode {
         SlotMode::Free => SlotInput::Free,
         SlotMode::Center => SlotInput::Center,
-        SlotMode::Distance => SlotInput::Distance { distance: d.distance.clone(), flipped: d.flipped },
+        SlotMode::Distance => SlotInput::Distance { distance: length(&d.distance), flipped: d.flipped },
         SlotMode::Percent => SlotInput::Percent { percent: percent(d)?, flipped: d.flipped },
     })
 }
 
 fn ratio(d: &Draft) -> Result<[f64; 2], String> {
-    let number = |t: &str| t.trim().parse::<f64>().map_err(|_| "each side of the ratio is a number".to_owned());
+    let number = |t: &str| typed_number(t, Unit::Number).map_err(|_| "each side of the ratio is a number".to_owned());
     Ok([number(&d.ratio_a)?, number(&d.ratio_b)?])
 }
 
@@ -660,18 +674,14 @@ fn ratio(d: &Draft) -> Result<[f64; 2], String> {
 fn make(doc: &mut AssemblyDocument, d: &Draft, name: &str) -> Result<(), MateRefusal> {
     let invalid = |message: String| MateRefusal::new(RefusalCode::InvalidValue, message);
     let degrees = |text: &str, what: &str| {
-        text.trim()
-            .trim_end_matches('°')
-            .trim()
-            .parse::<f64>()
-            .map_err(|_| invalid(format!("{what} is a number of degrees")))
+        typed_number(text, Unit::Angle).map_err(|_| invalid(format!("{what} is a number of degrees")))
     };
     let between = |what: &str| Ok::<_, MateRefusal>([degrees(&d.min, what)?, degrees(&d.max, what)?]);
     let picks: Vec<&MatePick> = d.picks().collect();
     let ends: Vec<EndpointSelector> = picks.iter().map(|p| p.selector()).collect();
     let (joint_a, joint_b) = (d.joint_a.trim(), d.joint_b.trim());
     let travel = || {
-        let number = d.travel.trim().parse::<f64>();
+        let number = typed_number(&d.travel, Unit::Length);
         number.map_err(|_| invalid("the travel is a number of millimetres for one turn".into()))
     };
     let done = match (d.family, &ends[..]) {
@@ -701,7 +711,7 @@ fn make(doc: &mut AssemblyDocument, d: &Draft, name: &str) -> Result<(), MateRef
             doc.mate_path_with(name, path, point, &options, false)
         }
         (Family::Coincident, [a, b, ..]) => doc.mate_coincident(name, a, b, d.alignment, false),
-        (Family::Distance, [a, b, ..]) => doc.mate_distance(name, a, b, &d.distance, d.alignment, false),
+        (Family::Distance, [a, b, ..]) => doc.mate_distance(name, a, b, &length(&d.distance), d.alignment, false),
         (Family::Parallel, [a, b, ..]) => doc.mate_parallel(name, a, b, d.alignment, false),
         (Family::Perpendicular, [a, b, ..]) => doc.mate_perpendicular(name, a, b, false),
         (Family::Lock, [a, b, ..]) => doc.mate_lock(name, a.path.clone(), b.path.clone(), false),
@@ -713,10 +723,10 @@ fn make(doc: &mut AssemblyDocument, d: &Draft, name: &str) -> Result<(), MateRef
             doc.mate_linear_coupler(name, a, b, [None, None], ratio(d).map_err(invalid)?, d.reverse, false)
         }
         (Family::LimitDistance, [a, b, ..]) => {
-            doc.mate_limit_distance(name, a, b, [&d.min, &d.max], d.alignment, false)
+            doc.mate_limit_distance(name, a, b, [&length(&d.min), &length(&d.max)], d.alignment, false)
         }
         (Family::ProfileCenter, [a, b, ..]) => {
-            doc.mate_profile_center(name, a, b, d.alignment, &d.distance, d.lock_rotation, false)
+            doc.mate_profile_center(name, a, b, d.alignment, &length(&d.distance), d.lock_rotation, false)
         }
         (Family::Slot, [slot, pin, ..]) => {
             doc.mate_slot(name, slot, pin, d.alignment, &slot_input(d).map_err(invalid)?, d.lock_rotation, false)
@@ -842,8 +852,10 @@ pub fn apply(state: &mut AppState, action: MateAction) {
             let Some(s) = state.assembly.session.as_mut() else { return };
             let draft = &mut state.assembly.mate;
             let drivers = draft.sync_controller_values(&s.doc);
-            let values: Result<Vec<f64>, _> =
-                drivers.iter().map(|(id, _, _)| draft.controller_values[id].text.trim().parse::<f64>()).collect();
+            let values: Result<Vec<f64>, _> = drivers
+                .iter()
+                .map(|(id, _, _)| typed_number(&draft.controller_values[id].text, Unit::Number))
+                .collect();
             let Ok(values) = values else {
                 draft.error = Some("Each value is a number: millimetres, degrees or percent".into());
                 return;
@@ -912,7 +924,7 @@ fn headline(r: &MateRefusal) -> &'static str {
 
 /// A text field the browser checks can find by `name`.
 fn named_field(ui: &mut egui::Ui, value: &mut String, hint: &str, name: &str) {
-    let field = ui.add(egui::TextEdit::singleline(value).hint_text(hint));
+    let field = ui.add(crate::look::outlined(egui::TextEdit::singleline(value).hint_text(hint)));
     field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, name));
     #[cfg(target_arch = "wasm32")]
     crate::web::show_control(name, field.rect);
@@ -933,8 +945,97 @@ fn named_button(ui: &mut egui::Ui, text: &str, name: &str, clicked: impl FnOnce(
 }
 
 fn labelled(ui: &mut egui::Ui, value: &mut String, hint: &str, name: &'static str) {
-    ui.add(egui::TextEdit::singleline(value).hint_text(hint))
+    ui.add(crate::look::outlined(egui::TextEdit::singleline(value).hint_text(hint)))
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, name));
+}
+
+/// A number a type of mate takes, in the draft.
+struct Main<'a> {
+    caption: &'static str,
+    /// What automation calls it.
+    name: &'static str,
+    unit: &'static str,
+    text: &'a mut String,
+}
+
+impl Draft {
+    /// The numbers the type takes, the one the number box types first.
+    fn numbers(&mut self) -> Vec<Main<'_>> {
+        let distance = "Mate value";
+        let main = |caption, name, unit, text| Main { caption, name, unit, text };
+        match self.family {
+            Family::Distance | Family::ProfileCenter => vec![main("Distance", distance, "mm", &mut self.distance)],
+            Family::Angle => vec![main("Angle", distance, "°", &mut self.distance)],
+            Family::LimitDistance => vec![
+                main("Greatest", "Mate greatest distance", "mm", &mut self.max),
+                main("Least", "Mate least distance", "mm", &mut self.min),
+            ],
+            Family::LimitAngle => vec![
+                main("Greatest", "Mate greatest degrees", "°", &mut self.max),
+                main("Least", "Mate least degrees", "°", &mut self.min),
+            ],
+            Family::Hinge if self.hinge_limits => vec![
+                main("Greatest", "Mate greatest degrees", "°", &mut self.max),
+                main("Least", "Mate least degrees", "°", &mut self.min),
+            ],
+            Family::Width => match self.width_mode {
+                WidthMode::Dimension => vec![main("Gap", "Mate distance", "mm", &mut self.distance)],
+                WidthMode::Percent => vec![main("Percent", "Mate percent", "%", &mut self.percent)],
+                WidthMode::Free | WidthMode::Centered => Vec::new(),
+            },
+            Family::Slot | Family::Path => match self.slot_mode {
+                SlotMode::Distance => vec![main("Distance", "Mate distance", "mm", &mut self.distance)],
+                SlotMode::Percent => vec![main("Percent", "Mate percent", "%", &mut self.percent)],
+                SlotMode::Free | SlotMode::Center => Vec::new(),
+            },
+            Family::Gear | Family::LinearCoupler => vec![
+                main("Ratio", "Mate ratio first", "", &mut self.ratio_a),
+                main("to", "Mate ratio second", "", &mut self.ratio_b),
+            ],
+            Family::RackAndPinion | Family::Screw => {
+                vec![main("Per turn", "Travel per turn", "mm", &mut self.travel)]
+            }
+            // No arm takes what is left: a new type says here which numbers it takes.
+            Family::Hinge
+            | Family::UniversalJoint
+            | Family::Coincident
+            | Family::Parallel
+            | Family::Perpendicular
+            | Family::Lock
+            | Family::Concentric
+            | Family::Tangent
+            | Family::Symmetric
+            | Family::Cam => Vec::new(),
+        }
+    }
+}
+
+/// The box of one of them. A length may bring its own unit, "1.2 cm"; a bare number, and a sum
+/// of them, takes the one the box shows. Answers whether Enter was pressed in it.
+fn number(ui: &mut egui::Ui, main: Main<'_>, values: &soliddraft_model::ValueTable) -> bool {
+    let (name, unit, text) = (main.name, main.unit, main.text);
+    let same = crate::number_field::same(text);
+    let bare = |text: &str| !text.trim().is_empty() && typed_number(text, Unit::Number).is_ok();
+    let held = text.strip_suffix(" mm").filter(|held| unit == "mm" && bare(held));
+    let mut shown = held.unwrap_or(text).to_owned();
+    let kind = match unit {
+        "mm" => Unit::Length,
+        "°" => Unit::Angle,
+        _ => Unit::Number,
+    };
+    // A length may be one of the assembly's values too.
+    let named = |text: &str| values.parse(text).and_then(|expression| values.length(&expression)).is_ok();
+    let read = |text: &str| typed_number(text, kind).err().filter(|_| kind != Unit::Length || !named(text));
+    // What brings its own unit is not labelled with another.
+    let label = if unit == "mm" && !bare(&shown) && read(&shown).is_none() { "" } else { unit };
+    let response = crate::number_field::typed(ui, None, same, label, &mut shown, false, read);
+    if response.changed() {
+        *text = if unit == "mm" && bare(&shown) { format!("{shown} mm") } else { shown };
+    }
+    #[cfg(target_arch = "wasm32")]
+    crate::web::show_control(name, response.rect);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, name));
+    response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
 }
 
 fn choose_family(draft: &mut Draft, family: Family) {
@@ -1022,16 +1123,22 @@ fn pick_list(ui: &mut egui::Ui, state: &AppState, actions: &mut Vec<MateAction>)
         return count.on_hover_text(draft.missing().unwrap_or("Every pick is made")).clicked();
     }
     ui.spacing_mut().item_spacing.x = 4.0;
-    let room = ui.available_width();
+    let each = ui.available_width() * 0.5 - 30.0;
+    let part = |pick: &MatePick| s.doc.table().find(&pick.path).map_or_else(String::new, |row| s.doc.listed_label(row));
+    let wide = |words: &str| {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        ui.painter().layout_no_wrap(words.to_owned(), font, theme::ink()).size().x
+    };
+    // Which part each pick is on matters most: what was picked on it goes first where the room
+    // is short, and stays on hover.
+    let whole = |pick: &MatePick| format!("{} {}", part(pick), pick.words());
+    let whole_fits = draft.picks().all(|pick| wide(&whole(pick)) <= each);
     for (i, pick) in draft.picks().enumerate() {
-        let part = s.doc.table().find(&pick.path).map_or_else(String::new, |row| s.doc.listed_label(row));
-        let full = format!("{part}: {}", pick.label);
-        let words = if room > 260.0 { format!("{part} {}", pick.words()) } else { pick.words().to_owned() };
-        ui.allocate_ui_with_layout(
-            egui::vec2(room * 0.5 - 30.0, 24.0),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| ui.add(egui::Label::new(words).truncate()).on_hover_text(full),
-        );
+        let full = format!("{}: {}", part(pick), pick.label);
+        let words = if whole_fits { whole(pick) } else { part(pick) };
+        ui.allocate_ui_with_layout(egui::vec2(each, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.add(egui::Label::new(words).truncate()).on_hover_text(full)
+        });
         let drop = ui.small_button("×").on_hover_text("Let go of this pick");
         drop.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Let go of pick {}", i + 1))
@@ -1055,25 +1162,35 @@ pub fn show_suite(ui: &mut egui::Ui, state: &mut AppState) {
         Picks,
         Alignment,
         Value,
+        Second,
         Details,
     }
+    let captions: Vec<&'static str> = state.assembly.mate.numbers().iter().map(|number| number.caption).collect();
     let draft = &state.assembly.mate;
     // What is picked stays in sight: it takes what room the others leave, down to its bare words.
     let flips = draft.flips();
-    let valued = matches!(draft.family, Family::Distance | Family::ProfileCenter | Family::Angle);
-    let others = 190.0 + if flips { 70.0 } else { 0.0 } + if valued { 158.0 } else { 0.0 };
-    let picks = (ui.available_width() - 408.0 - others).clamp(170.0, 380.0);
-    let mut fields = vec![Field::new(Key::Type, "Type", "Mate", 182.0), Field::new(Key::Picks, "", "Mate", picks)];
+    let valued = !captions.is_empty();
+    // The number box says what the type is about, so the list goes without its caption.
+    let (caption, kind) = if valued { ("", 148.0) } else { ("Type", 182.0) };
+    let others = kind + 8.0 + if flips { 70.0 } else { 0.0 } + if valued { 216.0 } else { 0.0 };
+    let picks = (ui.available_width() - 456.0 - others).clamp(170.0, 380.0);
+    let mut fields = Vec::new();
+    if let Some(caption) = captions.first() {
+        fields.push(Field::number_box(Key::Value, *caption, "Mate"));
+    }
+    fields.push(Field::new(Key::Type, caption, "Mate", kind));
+    fields.push(Field::new(Key::Picks, "", "Mate", picks));
     if flips {
         fields.push(Field::new(Key::Alignment, "", "Mate", 62.0));
     }
-    if valued {
-        let label = if draft.family == Family::Angle { "Degrees" } else { "Value" };
-        fields.push(Field::new(Key::Value, label, "Mate", 150.0));
+    if let Some(caption) = captions.get(1) {
+        fields.push(Field::new(Key::Second, *caption, "Mate", 170.0));
     }
     fields.push(Field::new(Key::Details, "", "Mate", 0.0).sheet());
     let error = draft.error.clone();
+    let asked = (draft.family, captions.first().copied());
     let mut bar = std::mem::take(&mut state.form_bar);
+    let focus = valued && bar.asks(("mate", asked));
     let mut actions = Vec::new();
     let mut entered = false;
     let response = crate::form_bar::show(
@@ -1086,6 +1203,7 @@ pub fn show_suite(ui: &mut egui::Ui, state: &mut AppState) {
             fields: &fields,
             can_confirm: true,
             error: error.as_deref(),
+            focus,
         },
         |ui, key| {
             match key {
@@ -1104,19 +1222,16 @@ pub fn show_suite(ui: &mut egui::Ui, state: &mut AppState) {
                         };
                     }
                 }
-                Key::Value => {
+                Key::Value | Key::Second => {
+                    let Some(session) = &state.assembly.session else { return false };
+                    let values = &session.doc.assembly().values;
                     let draft = &mut state.assembly.mate;
-                    let (cell, _) =
-                        ui.allocate_exact_size(egui::vec2(ui.available_width().min(130.0), 24.0), egui::Sense::hover());
-                    let response = crate::form_bar::value_cell(ui, cell, "", |ui, inner| {
-                        ui.put(inner, egui::TextEdit::singleline(&mut draft.distance).frame(egui::Frame::NONE))
-                    });
-                    #[cfg(target_arch = "wasm32")]
-                    crate::web::show_control("Mate value", response.rect);
-                    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Mate value"));
-                    draft.typed |= response.changed();
-                    // Enter in the field is Enter in the form.
-                    entered |= response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let before = draft.distance.clone();
+                    if let Some(main) = draft.numbers().into_iter().nth(usize::from(key == Key::Second)) {
+                        // Enter in the field is Enter in the form.
+                        entered |= number(ui, main, values);
+                    }
+                    draft.typed |= draft.distance != before;
                 }
             }
             false
@@ -1197,7 +1312,7 @@ fn details(ui: &mut egui::Ui, state: &mut AppState) {
     }
 
     if d.family == Family::Hinge {
-        ui.checkbox(&mut d.hinge_limits, "Angular stops");
+        crate::look::tick(ui, &mut d.hinge_limits, "Angular stops");
         ui.horizontal(|ui| {
             ui.label("Planes");
             ui.selectable_value(&mut d.plane_alignment, Alignment::Opposed, "Planes opposed");
@@ -1205,7 +1320,7 @@ fn details(ui: &mut egui::Ui, state: &mut AppState) {
         });
     }
     if matches!(d.family, Family::Concentric | Family::ProfileCenter | Family::Slot) {
-        ui.checkbox(&mut d.lock_rotation, "Lock rotation");
+        crate::look::tick(ui, &mut d.lock_rotation, "Lock rotation");
     }
     labelled(ui, &mut d.name, "Name", "Mate name");
     if d.family == Family::Width {
@@ -1217,11 +1332,9 @@ fn details(ui: &mut egui::Ui, state: &mut AppState) {
         });
         match d.width_mode {
             WidthMode::Free | WidthMode::Centered => {}
-            WidthMode::Dimension => labelled(ui, &mut d.distance, "Gap, such as 1 mm", "Mate distance"),
-            WidthMode::Percent => labelled(ui, &mut d.percent, "Percent of the play", "Mate percent"),
-        }
-        if matches!(d.width_mode, WidthMode::Dimension | WidthMode::Percent) {
-            ui.checkbox(&mut d.flipped, "From the second groove face");
+            WidthMode::Dimension | WidthMode::Percent => {
+                crate::look::tick(ui, &mut d.flipped, "From the second groove face");
+            }
         }
     }
     if matches!(d.family, Family::Slot | Family::Path) {
@@ -1234,43 +1347,24 @@ fn details(ui: &mut egui::Ui, state: &mut AppState) {
         });
         match d.slot_mode {
             SlotMode::Free | SlotMode::Center => {}
-            SlotMode::Distance => labelled(ui, &mut d.distance, "Distance, such as 4 mm", "Mate distance"),
-            SlotMode::Percent => labelled(ui, &mut d.percent, "Percent of the run", "Mate percent"),
-        }
-        if matches!(d.slot_mode, SlotMode::Distance | SlotMode::Percent) {
-            let from = if d.family == Family::Path { "The other way round" } else { "From the second end" };
-            ui.checkbox(&mut d.flipped, from);
+            SlotMode::Distance | SlotMode::Percent => {
+                let from = if d.family == Family::Path { "The other way round" } else { "From the second end" };
+                crate::look::tick(ui, &mut d.flipped, from);
+            }
         }
     }
 
-    if d.family == Family::LimitAngle || (d.family == Family::Hinge && d.hinge_limits) {
-        labelled(ui, &mut d.min, "Least signed degrees", "Mate least degrees");
-        labelled(ui, &mut d.max, "Greatest signed degrees", "Mate greatest degrees");
-    }
-
-    if d.family == Family::LimitDistance {
-        labelled(ui, &mut d.min, "Least distance, such as 0 mm", "Mate least distance");
-        labelled(ui, &mut d.max, "Greatest distance, such as 10 mm", "Mate greatest distance");
-    }
     if matches!(d.family, Family::Gear | Family::RackAndPinion | Family::Screw) {
         labelled(ui, &mut d.joint_a, "Existing joint name", "First joint name");
         if d.family == Family::Gear {
             labelled(ui, &mut d.joint_b, "Second existing joint name", "Second joint name");
-        } else {
-            labelled(ui, &mut d.travel, "Millimetres per revolution", "Travel per turn");
         }
         if d.family != Family::Gear {
-            ui.checkbox(&mut d.reverse, "Reverse motion");
+            crate::look::tick(ui, &mut d.reverse, "Reverse motion");
         }
     }
     if matches!(d.family, Family::LinearCoupler | Family::Gear) {
-        ui.horizontal(|ui| {
-            let gear = d.family == Family::Gear;
-            labelled(ui, &mut d.ratio_a, if gear { "First turns" } else { "First slides" }, "Mate ratio first");
-            ui.label(":");
-            labelled(ui, &mut d.ratio_b, if gear { "Second turns" } else { "Second slides" }, "Mate ratio second");
-        });
-        ui.checkbox(&mut d.reverse, "Reverse");
+        crate::look::tick(ui, &mut d.reverse, "Reverse");
     }
     ui.horizontal(|ui| {
         if ui.button("Clear faces").clicked() {
@@ -1484,7 +1578,7 @@ fn details(ui: &mut egui::Ui, state: &mut AppState) {
             }
             Some("origin") => format!("{name}: on the origin"),
             _ => {
-                ui.colored_label(theme::error(), format!("{name}: this version cannot solve it"));
+                crate::look::error(ui, format!("{name}: this version cannot solve it"));
                 continue;
             }
         };
@@ -1507,7 +1601,7 @@ fn details(ui: &mut egui::Ui, state: &mut AppState) {
         },
     });
     for w in warnings {
-        ui.colored_label(theme::error(), w);
+        crate::look::error(ui, w);
     }
     for a in actions {
         apply(state, a);
@@ -1517,7 +1611,7 @@ fn details(ui: &mut egui::Ui, state: &mut AppState) {
 /// A mate's row, in the error colour when the Conflicts list names it.
 fn show_row(ui: &mut egui::Ui, named: &[String], name: &str, line: String) {
     if named.iter().any(|n| n == name) {
-        ui.colored_label(theme::error(), line);
+        crate::look::error(ui, line);
     } else {
         ui.label(line);
     }
@@ -1528,7 +1622,7 @@ fn show_row(ui: &mut egui::Ui, named: &[String], name: &str, line: String) {
 fn conflicts(ui: &mut egui::Ui, c: &MateRefusal, mates: &serde_json::Value, actions: &mut Vec<MateAction>) {
     ui.add_space(6.0);
     theme::section_label(ui, "Conflicts");
-    ui.colored_label(theme::error(), headline(c));
+    crate::look::error(ui, headline(c));
     for name in &c.mates {
         let row = mates.as_array().into_iter().flatten().find(|m| m["name"].as_str() == Some(name.as_str()));
         // The mate the refused command would have added is not in the list.

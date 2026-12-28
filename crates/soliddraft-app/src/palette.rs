@@ -114,11 +114,11 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
     let popup = area.show(ctx, |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
             ui.set_width(if shortcut.is_some() { 284.0 } else { 460.0 });
-            let field = ui.add(
+            let field = ui.add(crate::look::outlined(
                 egui::TextEdit::singleline(&mut palette.query)
                     .hint_text(if shortcut.is_some() { "Search commands" } else { "Type a command" })
                     .desired_width(f32::INFINITY),
-            );
+            ));
             field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Search commands"));
             #[cfg(target_arch = "wasm32")]
             if shortcut.is_some() {

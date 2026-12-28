@@ -70,7 +70,7 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 let ahead = end + along.normalized() * points;
                 painter.line_segment([end, ahead], Stroke::new(1.0, colour));
                 let text = format!("{millimetres} mm");
-                let font = theme::font_medium(12.0);
+                let font = theme::font_medium(theme::text::LABEL);
                 painter.text(ahead + vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, text, font, theme::ink());
             }
         }

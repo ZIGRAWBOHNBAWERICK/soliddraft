@@ -50,7 +50,7 @@ fn an_old_file_lists_every_typed_number_under_a_default_name() {
     assert_eq!(table.columns, ["Default"]);
     assert!(table.globals.is_empty());
     let extrude = row(&table, "BossExtrude1.Depth");
-    assert_eq!((extrude.label.as_str(), extrude.unit.as_str()), ("Depth", "mm"));
+    assert_eq!((extrude.words.as_str(), extrude.unit.as_str()), ("Depth", "mm"));
     assert_eq!(extrude.cells, [None], "a typed number has no formula");
     assert_eq!(extrude.values, [Some(10.0)]);
     let first = &table.groups[0];

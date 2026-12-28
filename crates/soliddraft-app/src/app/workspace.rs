@@ -1191,6 +1191,7 @@ impl eframe::App for SolidDraftApp {
         self.update_curves(ctx);
 
         if let Some(e) = self.state.editor.as_mut() {
+            e.unread = crate::form_keys::tool_unread(ctx);
             e.refresh(&self.state.doc);
         }
         // Native workers wake the context when they answer. In the browser the work

@@ -1,11 +1,11 @@
 //! The dimensions that build the selected body, drawn where they act, the way CAD
 //! applications show a feature's dimensions on selection: every dimension of the
 //! sketches the body's features consume, on their planes, and each feature's own values
-//! (depth, angle, radius, count and so on) at the feature. Double-clicking one types over it
-//! in a field right there ([`crate::dimension_edit`]).
+//! (depth, angle, radius, count and so on) at the feature. Double-clicking one opens it in the
+//! bar's number box ([`crate::dimension_edit`]).
 
 use super::camera::Camera;
-use crate::dimension_edit::{DimensionAction, DimensionEdit, FeatureField, Typed};
+use crate::dimension_edit::{DimensionAction, FeatureField};
 use crate::document::{
     DisplayMesh, Document, EndKind, Feature, FeatureId, FeatureKind, FeatureStatus, ProfileKind, Selection, fmt_mm,
 };
@@ -417,7 +417,7 @@ fn paint_leader(
     dark: bool,
 ) -> Option<Rect> {
     let (a, p) = (camera.project(at, rect)?, camera.project(label, rect)?);
-    let size = painter.layout_no_wrap(text.to_owned(), theme::font_medium(11.5), theme::ink()).size();
+    let size = painter.layout_no_wrap(text.to_owned(), theme::font_medium(theme::text::LABEL), theme::ink()).size();
     let r = Rect::from_center_size(p, size + vec2(12.0, 6.0));
     let hover = pointer.is_some_and(|p| r.contains(p));
     painter.line_segment([a, r.clamp(a)], Stroke::new(1.0, line_color(hover, dark)));
@@ -456,7 +456,7 @@ fn paint_depth(
     let (b, t, bo, to) = (b?, t?, bo?, to?);
     let at = camera.project(world, rect)?;
     let text = fmt_mm(depth.abs());
-    let size = painter.layout_no_wrap(text.clone(), theme::font_medium(11.5), theme::ink()).size();
+    let size = painter.layout_no_wrap(text.clone(), theme::font_medium(theme::text::LABEL), theme::ink()).size();
     let color =
         line_color(pointer.is_some_and(|p| Rect::from_center_size(at, size + vec2(12.0, 6.0)).contains(p)), dark);
     let ext = |from: Pos2, to: Pos2| {
@@ -478,85 +478,8 @@ fn paint_depth(
     Some((Rect::from_center_size(at, size + vec2(12.0, 6.0)), witness, world))
 }
 
-/// The fields where a dimension's values are typed, over it in the viewport. They stay inside
-/// `view`, on a short leader when that moves them off the dimension, and a refused value
-/// says why right under them. Enter submits; Escape or a click elsewhere gives up.
-pub fn value_editor(
-    ui: &egui::Ui,
-    painter: &egui::Painter,
-    view: Rect,
-    at: Rect,
-    edit: &mut DimensionEdit,
-    actions: &mut Vec<AppAction>,
-) {
-    /// About one field's size, to centre it on the dimension.
-    const SIZE: egui::Vec2 = vec2(110.0, 30.0);
-    let mut submitted = None;
-    let (mut left, mut held) = (false, false);
-    let (count, focus) = (edit.values.len(), edit.focus.take());
-    let area = egui::Area::new(egui::Id::new("dimension_value"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(at.center() - SIZE / 2.0)
-        .constrain_to(view.shrink(4.0))
-        .show(ui.ctx(), |ui| {
-            egui::Frame::new()
-                .fill(theme::panel())
-                .stroke(Stroke::new(1.0, theme::highlight()))
-                .corner_radius(CornerRadius::same(7))
-                .shadow(ui.style().visuals.popup_shadow)
-                .inner_margin(egui::Margin::symmetric(8, 5))
-                .show(ui, |ui| {
-                    for (i, value) in edit.values.iter_mut().enumerate() {
-                        ui.horizontal(|ui| {
-                            let Typed { label, unit, text, .. } = value;
-                            // Two values at one dimension are told apart by their names.
-                            if count > 1 {
-                                ui.label(egui::RichText::new(label.as_str()).size(11.0).color(theme::muted()));
-                            }
-                            let field = egui::TextEdit::singleline(text)
-                                .id(egui::Id::new(("dimension_value_text", i)))
-                                .desired_width(60.0)
-                                .font(theme::font_medium(12.5))
-                                .show(ui);
-                            let resp = field.response.response;
-                            let name = format!("{label} dimension value");
-                            resp.widget_info(|| {
-                                egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, name.clone())
-                            });
-                            if focus == Some(i) {
-                                resp.request_focus();
-                                let mut state = field.state;
-                                let all = egui::text::CCursorRange::select_all(&field.galley);
-                                state.cursor.set_char_range(Some(all));
-                                state.store(ui.ctx(), resp.id);
-                            }
-                            let unit = if unit == "deg" { "°" } else { unit.as_str() };
-                            ui.label(egui::RichText::new(unit).size(11.0).italics().color(theme::muted()));
-                            held |= resp.has_focus() || resp.gained_focus();
-                            if resp.lost_focus() {
-                                if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                                    submitted = Some(i);
-                                } else {
-                                    left = true;
-                                }
-                            }
-                        });
-                    }
-                    if let Some(error) = &edit.error {
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(error).size(11.0).color(theme::error()))
-                                .wrap_mode(egui::TextWrapMode::Extend),
-                        );
-                    }
-                });
-        });
-    if let Some(i) = submitted {
-        actions.push(AppAction::Dimension(DimensionAction::Commit(i)));
-    } else if left && !held && focus.is_none() {
-        actions.push(AppAction::Dimension(DimensionAction::Cancel));
-    }
-    if !area.response.rect.contains(at.center()) {
-        let end = area.response.rect.clamp(at.center());
-        painter.line_segment([at.center(), end], Stroke::new(1.0, theme::highlight()));
-    }
+/// The ring round the dimension whose value the number box holds.
+pub fn mark_typed(painter: &egui::Painter, at: Rect) {
+    let stroke = Stroke::new(theme::FOCUS_RING, theme::highlight());
+    painter.rect_stroke(at.expand(2.0), CornerRadius::same(theme::RADIUS), stroke, egui::StrokeKind::Outside);
 }

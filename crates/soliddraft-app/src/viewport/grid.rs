@@ -14,10 +14,10 @@ use std::ops::RangeInclusive;
 const FULL_OPACITY: f32 = 0.6;
 /// Minor lines are drawn at this share of the major lines' opacity.
 const MINOR_SHARE: f32 = 0.55;
-/// A line over the dark theme's background stands out about twice as much as the same
+/// A line over the dark theme's background stands out over three times as much as the same
 /// opacity over the light one, so the dark theme draws at this share, and one strength
 /// looks alike in both.
-const DARK_SHARE: f32 = 0.45;
+const DARK_SHARE: f32 = 0.29;
 /// Line widths in points: minor, then major.
 pub const LINE_WIDTH: (f32, f32) = (1.0, 1.5);
 
@@ -45,7 +45,7 @@ pub struct GridStyle {
 
 impl Default for GridStyle {
     fn default() -> Self {
-        Self { strength: 0.4, follow_zoom: true, gap: 16.0, fixed_mm: 10.0, major_every: 5, color: None }
+        Self { strength: 0.22, follow_zoom: true, gap: 16.0, fixed_mm: 10.0, major_every: 5, color: None }
     }
 }
 

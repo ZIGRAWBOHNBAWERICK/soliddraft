@@ -161,7 +161,7 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
                         table().into_iter().zip(["Square to the pull", "Enough", "Too little", "Catch"])
                     {
                         ui.label(egui::RichText::new("■").color(colour));
-                        ui.label(egui::RichText::new(what).size(11.0));
+                        ui.label(egui::RichText::new(what).size(theme::text::SMALL));
                     }
                 });
                 egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
@@ -174,7 +174,11 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
                         }
                     }
                 });
-                ui.label(egui::RichText::new(soliddraft_model::plastic::NOT_CHECKED).size(11.0).color(theme::muted()));
+                ui.label(
+                    egui::RichText::new(soliddraft_model::plastic::NOT_CHECKED)
+                        .size(theme::text::SMALL)
+                        .color(theme::muted()),
+                );
             }
         }
     });

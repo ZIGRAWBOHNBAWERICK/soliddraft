@@ -298,7 +298,7 @@ fn millimetres(ui: &mut egui::Ui, label: &str, value: &mut f64, lowest: f64) {
 /// A depth that may be left open.
 fn depth(ui: &mut egui::Ui, open: &str, value: &mut Option<f64>) {
     let mut through = value.is_none();
-    if ui.checkbox(&mut through, open).changed() {
+    if crate::look::tick(ui, &mut through, open).changed() {
         *value = (!through).then_some(10.0);
     }
     if let Some(value) = value {
@@ -327,8 +327,8 @@ fn hole_fields(ui: &mut egui::Ui, draft: &mut Draft) {
     });
     ui.label("Last part");
     ui.horizontal(|ui| {
-        ui.radio_value(&mut draft.last, LastHole::Tapped, "Tapped");
-        ui.radio_value(&mut draft.last, LastHole::Clearance, "Clearance");
+        crate::look::choice(ui, &mut draft.last, LastHole::Tapped, "Tapped");
+        crate::look::choice(ui, &mut draft.last, LastHole::Clearance, "Clearance");
     });
     if draft.last == LastHole::Tapped {
         egui::ComboBox::from_label("Thread class").selected_text(draft.class.clone()).show_ui(ui, |ui| {
@@ -342,8 +342,8 @@ fn hole_fields(ui: &mut egui::Ui, draft: &mut Draft) {
 
 fn cut_fields(ui: &mut egui::Ui, draft: &mut Draft) {
     ui.horizontal(|ui| {
-        ui.radio_value(&mut draft.round, true, "Round");
-        ui.radio_value(&mut draft.round, false, "Rectangle");
+        crate::look::choice(ui, &mut draft.round, true, "Round");
+        crate::look::choice(ui, &mut draft.round, false, "Rectangle");
     });
     if draft.round {
         millimetres(ui, "Diameter", &mut draft.diameter, 0.001);
@@ -355,7 +355,7 @@ fn cut_fields(ui: &mut egui::Ui, draft: &mut Draft) {
 }
 
 fn note(ui: &mut egui::Ui, words: &str) {
-    ui.label(egui::RichText::new(words).size(11.0).color(theme::muted()));
+    ui.label(egui::RichText::new(words).size(theme::text::SMALL).color(theme::muted()));
 }
 
 /// Where a hole series goes, and what that changes on disk.
@@ -366,8 +366,8 @@ fn destination(ui: &mut egui::Ui, draft: &mut Draft, doc: &mut AssemblyDocument)
         note(ui, "The browser has no part files to change, so use the desktop app to cut the holes in each part file.");
         return;
     }
-    ui.radio_value(&mut draft.into_parts, false, "This assembly only");
-    ui.radio_value(&mut draft.into_parts, true, "Each part file");
+    crate::look::choice(ui, &mut draft.into_parts, false, "This assembly only");
+    crate::look::choice(ui, &mut draft.into_parts, true, "Each part file");
     if !draft.into_parts {
         return;
     }
@@ -382,18 +382,23 @@ fn destination(ui: &mut egui::Ui, draft: &mut Draft, doc: &mut AssemblyDocument)
             let mut used = false;
             for part in plan.parts.iter().filter(|p| !p.used_by.is_empty()) {
                 let others: Vec<_> = part.used_by.iter().map(|p| name(p)).collect();
-                ui.colored_label(theme::warn(), format!("{} is also used by {}", name(&part.file), others.join(", ")));
+                crate::look::warning(ui, format!("{} is also used by {}", name(&part.file), others.join(", ")));
                 used = true;
             }
             if used {
-                ui.radio_value(&mut draft.shared, SharedParts::NewConfiguration, "New configuration of the part");
-                ui.radio_value(&mut draft.shared, SharedParts::WriteAnyway, "Write anyway");
-                ui.radio_value(&mut draft.shared, SharedParts::SaveCopy, "Save a copy of the part");
+                crate::look::choice(
+                    ui,
+                    &mut draft.shared,
+                    SharedParts::NewConfiguration,
+                    "New configuration of the part",
+                );
+                crate::look::choice(ui, &mut draft.shared, SharedParts::WriteAnyway, "Write anyway");
+                crate::look::choice(ui, &mut draft.shared, SharedParts::SaveCopy, "Save a copy of the part");
             }
             note(ui, "Part files are saved at once. Undo puts them back.");
         }
         Some(Err(why)) => {
-            ui.colored_label(theme::warn(), why);
+            crate::look::warning(ui, why);
         }
         None => {}
     }
@@ -443,14 +448,14 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState) {
             ui.label(if draft.offered.is_empty() { "It reaches no part" } else { "Parts" });
             for (path, note) in &draft.offered {
                 if let Some((_, on)) = draft.ticks.iter_mut().find(|(p, _)| p == path) {
-                    ui.checkbox(on, format!("{}{note}", label(doc, path)));
+                    crate::look::tick(ui, on, format!("{}{note}", label(doc, path)));
                 }
             }
         }
         if let Some(id) = draft.editing {
             for result in doc.cut_results().iter().filter(|r| r.cut == id).map(super::spoken) {
                 if let Some(why) = &result.problem {
-                    ui.colored_label(theme::warn(), format!("{}: {why}", result.label));
+                    crate::look::warning(ui, format!("{}: {why}", result.label));
                 }
             }
         }
@@ -462,14 +467,14 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState) {
         }
         if draft.editing.is_none() && !doc.assembly().configurations.is_empty() {
             ui.add_space(4.0);
-            ui.radio_value(&mut draft.everywhere, false, "This configuration only");
-            ui.radio_value(&mut draft.everywhere, true, "Every configuration");
+            crate::look::choice(ui, &mut draft.everywhere, false, "This configuration only");
+            crate::look::choice(ui, &mut draft.everywhere, true, "Every configuration");
         }
         ui.add_space(6.0);
         let ready = draft.cut().is_some_and(|c| !c.parts.is_empty());
         let now = draft.cut();
         if let Some((_, why)) = draft.refused.as_ref().filter(|(asked, _)| Some(asked) == now.as_ref()) {
-            ui.colored_label(theme::warn(), why);
+            crate::look::warning(ui, why.as_str());
         }
         let words = match (tool, draft.editing) {
             (_, Some(_)) => "Apply",

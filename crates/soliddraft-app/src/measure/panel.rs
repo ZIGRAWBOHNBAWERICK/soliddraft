@@ -86,33 +86,35 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         ui.selectable_value(&mut state.measure.track_angle, true, "Track the angle");
                     });
                 }
-                ui.add(egui::TextEdit::singleline(&mut state.measure.name).hint_text("Value name"))
-                    .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Tracked value name"));
-                ui.add(egui::TextEdit::singleline(&mut state.measure.check).hint_text("Optional check, e.g. < 12 mm"))
-                    .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Measurement check"));
+                ui.add(crate::look::outlined(
+                    egui::TextEdit::singleline(&mut state.measure.name).hint_text("Value name"),
+                ))
+                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Tracked value name"));
+                ui.add(crate::look::outlined(
+                    egui::TextEdit::singleline(&mut state.measure.check).hint_text("Optional check, e.g. < 12 mm"),
+                ))
+                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Measurement check"));
                 if ui.button("Track this").clicked() {
                     track(state);
                 }
             }
             Some(Err(why)) => {
-                ui.colored_label(theme::error(), why);
+                crate::look::error(ui, why);
             }
             None => {
                 ui.label(state.measure.bar());
             }
         }
         if let Some(error) = &state.measure.error {
-            ui.colored_label(theme::error(), crate::geometry_message::for_user(error));
+            crate::look::error(ui, crate::geometry_message::for_user(error));
         }
         ui.separator();
     }
     for row in super::values(&state.doc).as_array().into_iter().flatten().filter(|r| r.get("tracked").is_some()) {
         let tracked = &row["tracked"];
         let check = tracked["check"]["state"].as_str().unwrap_or("");
-        ui.colored_label(
-            row_color(check),
-            format!("{}: {}", row["name"].as_str().unwrap_or(""), number(&row["value"], &row["unit"])),
-        );
+        let words = format!("{}: {}", row["name"].as_str().unwrap_or(""), number(&row["value"], &row["unit"]));
+        crate::look::result(ui, row_color(check), words, egui::Sense::hover());
         ui.label(tracked["source"].as_str().unwrap_or(""));
         if tracked["state"] == "stale" {
             ui.label(format!("Stale: {}", tracked["reason"].as_str().unwrap_or("the part is still building")));
@@ -123,7 +125,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             }
         }
         if !check.is_empty() {
-            ui.colored_label(row_color(check), format!("Check: {check}"));
+            crate::look::result(ui, row_color(check), format!("Check: {check}"), egui::Sense::hover());
         }
         ui.separator();
     }

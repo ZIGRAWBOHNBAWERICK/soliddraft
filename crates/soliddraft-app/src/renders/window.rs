@@ -75,14 +75,19 @@ pub(super) fn dialog(ctx: &egui::Context, state: &mut AppState) {
     }
     let busy = super::exporting(state);
     let (mut open, mut export, mut closed) = (true, false, false);
+    crate::look::dim_page(ctx);
     egui::Window::new(TITLE).collapsible(false).resizable(false).in_middle(ctx).open(&mut open).show(ctx, |ui| {
         crate::form_keys::form(ui, |ui, accept| {
             ui.set_max_width(380.0);
             ui.horizontal(|ui| {
-                control(ui.radio_value(&mut dialog.shot.kind, Kind::Picture, "Picture"), "Export a picture");
-                control(ui.radio_value(&mut dialog.shot.kind, Kind::Turntable, "Turntable"), "Export a turntable");
-                let button =
-                    ui.add_enabled_ui(clip, |ui| ui.radio_value(&mut dialog.shot.kind, Kind::Clip, "Motion clip"));
+                control(crate::look::choice(ui, &mut dialog.shot.kind, Kind::Picture, "Picture"), "Export a picture");
+                control(
+                    crate::look::choice(ui, &mut dialog.shot.kind, Kind::Turntable, "Turntable"),
+                    "Export a turntable",
+                );
+                let button = ui.add_enabled_ui(clip, |ui| {
+                    crate::look::choice(ui, &mut dialog.shot.kind, Kind::Clip, "Motion clip")
+                });
                 control(button.inner, "Export a motion clip");
                 button.response.on_disabled_hover_text("Needs an assembly with something on its timeline");
             });
@@ -91,7 +96,7 @@ pub(super) fn dialog(ctx: &egui::Context, state: &mut AppState) {
             if timeline_camera {
                 ui.label("The camera moves as the timeline says.");
             } else {
-                ui.checkbox(&mut dialog.shot.fit, "Fit the model to the picture")
+                crate::look::tick(ui, &mut dialog.shot.fit, "Fit the model to the picture")
                     .on_hover_text("Off: the view as it is in the window");
             }
             if dialog.shot.kind == Kind::Turntable {
@@ -103,10 +108,11 @@ pub(super) fn dialog(ctx: &egui::Context, state: &mut AppState) {
             if dialog.shot.kind != Kind::Picture {
                 ui.separator();
                 let possible = !matches!(dialog.status, Status::Unavailable(_));
-                let video = ui.add_enabled_ui(possible, |ui| ui.radio_value(&mut dialog.video, true, "Video (MP4)"));
+                let video =
+                    ui.add_enabled_ui(possible, |ui| crate::look::choice(ui, &mut dialog.video, true, "Video (MP4)"));
                 control(video.inner, "Export as video");
                 control(
-                    ui.radio_value(&mut dialog.video, false, "Pictures (PNG files in a zip)"),
+                    crate::look::choice(ui, &mut dialog.video, false, "Pictures (PNG files in a zip)"),
                     "Export as pictures",
                 );
                 if let Status::Unavailable(why) = &dialog.status {
@@ -235,7 +241,7 @@ fn cisco(ui: &mut egui::Ui, dialog: &mut Dialog, state: &mut AppState) {
             }
             Status::Ready | Status::Off => {
                 let mut on = dialog.status == Status::Ready;
-                if ui.checkbox(&mut on, "Use Cisco's encoder").changed() {
+                if crate::look::tick(ui, &mut on, "Use Cisco's encoder").changed() {
                     changed = store.set_on(on);
                     dialog.status = soliddraft_video::status();
                 }
@@ -247,7 +253,7 @@ fn cisco(ui: &mut egui::Ui, dialog: &mut Dialog, state: &mut AppState) {
             Status::Unavailable(_) => {}
         }
         ui.label(NOTICE);
-        ui.collapsing("Cisco's terms", |ui| {
+        crate::look::fold("Cisco's terms").show(ui, |ui| {
             egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| ui.label(TERMS));
         });
     });

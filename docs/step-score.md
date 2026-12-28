@@ -29,7 +29,7 @@ Some of it only OpenCASCADE can tell. Where it does not read a file whole, or st
 
 For an assembly every part must earn the item, and the shape and reopens items also look at the assembly as a whole.
 
-OpenCASCADE is not always right either. Where the two disagree on a volume, the script asks it for a fine mesh of the same solid, because its integral over some threads and splines is off by more than 0.1%. Where they disagree on a hole, it counts how many of 600 points in the drill lie in the material. SolidDraft must agree with one of its two answers.
+OpenCASCADE is not always right either. Where the two disagree on a volume or a place, the script asks it for finer and finer meshes of the same solid, because its integral over some threads and splines is off by more than 0.1%. Each mesh is four times as near as the one before, which tells where they lead. Where they disagree on a hole, it counts how many of 600 points in the drill lie in the material. SolidDraft must agree with one of its two answers.
 
 The time and memory to open and draw are recorded beside the points and cost none. They come from whatever machine ran the score, so they are not a timing measurement.
 
@@ -66,6 +66,7 @@ Found with the engine pinned at Catallax 016de28c7, largest first. The [recorded
 | A hole also cuts what stands in front of its face | The drill is made to start above the whole body, so a hole in a pocket floor also goes through the wall behind the drill. An exact part does it too. | engine |
 | A face is left out of the drawing | The outline is drawn as straight chords, and a face is given up when two of them cross, often beside a corner of almost no angle. Some spline faces never come within the chord asked for. A body with such a gap has no volume either. | engine |
 | Opening takes minutes or gigabytes | While opening, the engine also tries to prove the part exact, in very long exact numbers. In 87 of 101 slow files that is at least half of the time, and it is where the memory goes. | engine |
+| A loose surface is left out | Beside its solids the file holds a surface that closes nothing. SolidDraft opens the solids, says in the import report that the surface was not opened, and leaves it out. | app and engine |
 | This hole could not be made | The hole is refused on a body that is not exact. | engine |
 | A flat face is not known as flat | It is written as a spline, so no hole can start on it. | engine |
 

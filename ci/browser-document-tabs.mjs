@@ -24,7 +24,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { startTile } from './canvas-browser.mjs';
-import { killGroup, startChrome, stopChrome } from './chrome.mjs';
+import { devtoolsPort, killGroup, startChrome, stopChrome } from './chrome.mjs';
 
 const [chrome, url, out] = process.argv.slice(2);
 if (!chrome || !url || !out) throw new Error('usage: browser-document-tabs.mjs CHROME URL OUTDIR');
@@ -58,7 +58,7 @@ const started = [];
 const finished = new Set();
 
 async function main() {
-  const port = await devtoolsPort();
+  const port = await devtoolsPort(profile);
   const version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
   ws = new WebSocket(version.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
@@ -241,18 +241,6 @@ async function main() {
   const names = started.slice(before).map(d => d.name);
   check(names.length > 0, 'the top bar Save downloaded nothing');
   check(names.every(name => name.endsWith('.dwdrw')), `the top bar Save of a drawing downloaded ${names}`);
-}
-
-async function devtoolsPort() {
-  const file = path.join(profile, 'DevToolsActivePort');
-  for (let t = 0; t < 100; t++) {
-    if (fs.existsSync(file)) {
-      const [port] = fs.readFileSync(file, 'utf8').split('\n');
-      if (port) return port;
-    }
-    await sleep(100);
-  }
-  throw new Error('Chrome did not open its DevTools port');
 }
 
 // A step that hangs says where it was instead of waiting for the job to time out.

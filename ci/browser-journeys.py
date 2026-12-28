@@ -55,6 +55,9 @@ def journey(name, script, dist, out):
 
 def main():
     dist, out = (pathlib.Path(path).resolve() for path in sys.argv[1:3])
+    # Reads Chrome from the disk once, before two journeys start it at the same moment.
+    subprocess.run(['/usr/bin/google-chrome', '--headless=new', *CHROME.split(), '--dump-dom', 'about:blank'],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300)
     failed = []
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
         runs = [pool.submit(journey, name, script, dist, out) for name, script in JOURNEYS.items()]

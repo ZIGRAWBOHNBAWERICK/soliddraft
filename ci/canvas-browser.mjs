@@ -1,7 +1,7 @@
 // Chromium input and read-only canvas observations shared by the browser scenarios.
 import fs from 'node:fs';
 import path from 'node:path';
-import { startChrome, stopChrome } from './chrome.mjs';
+import { devtoolsPort, startChrome, stopChrome } from './chrome.mjs';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 function check(value, message) { if (!value) throw new Error(message); }
@@ -99,13 +99,7 @@ export class CanvasBrowser {
   }
 
   async connect() {
-    const file = path.join(this.profile, 'DevToolsActivePort');
-    let port;
-    for (let t = 0; t < 100 && !port; t++) {
-      if (fs.existsSync(file)) [port] = fs.readFileSync(file, 'utf8').split('\n');
-      if (!port) await sleep(100);
-    }
-    check(port, 'Chrome did not open its DevTools port');
+    const port = await devtoolsPort(this.profile);
     const version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
     this.ws = new WebSocket(version.webSocketDebuggerUrl);
     await new Promise((resolve, reject) => { this.ws.onopen = resolve; this.ws.onerror = reject; });

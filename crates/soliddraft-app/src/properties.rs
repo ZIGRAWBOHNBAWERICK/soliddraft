@@ -4,8 +4,8 @@ use crate::document::{
     Command, FeatureId, FeatureKind, FeatureStatus, Reference, Selection, SketchPlane, fmt_mm, plane_ref_label,
 };
 use crate::drag::Dimension;
-use crate::form_bar::value_cell;
 use crate::icons::{self, Icon};
+use crate::number_field::NumberField;
 use crate::sketch::{ConstraintKind, EntityKind, fmt_value, solve};
 use crate::sketcher;
 use crate::state::{AppAction, AppState, DragStep, RelationFilter, SketchSel, Tool};
@@ -43,7 +43,7 @@ fn header(ui: &mut egui::Ui, icon: Icon, title: &str) -> Rect {
         pos2(head.left() + 34.0, head.center().y),
         Align2::LEFT_CENTER,
         title,
-        theme::font_semibold(12.5),
+        theme::font_semibold(theme::text::BODY),
         theme::ink(),
     );
     ui.painter().hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, theme::line()));
@@ -58,7 +58,7 @@ fn small_button(ui: &mut egui::Ui, rect: Rect, icon: Icon, tip: &str, primary: b
     } else {
         (if resp.hovered() { theme::line() } else { theme::hover() }, theme::ink())
     };
-    ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
+    ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS), bg);
     icons::paint(ui.painter(), icon, rect.shrink(4.0), fg);
     resp.on_hover_text(tip)
 }
@@ -77,7 +77,9 @@ fn row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui, Rect) 
     let caption = Rect::from_min_max(rect.min, pos2(rect.left() + LABEL_WIDTH - 6.0, rect.bottom()));
     ui.scope_builder(
         egui::UiBuilder::new().max_rect(caption).layout(egui::Layout::left_to_right(egui::Align::Center)),
-        |ui| ui.add(egui::Label::new(egui::RichText::new(label).size(12.0).color(theme::ink())).truncate()),
+        |ui| {
+            ui.add(egui::Label::new(egui::RichText::new(label).size(theme::text::LABEL).color(theme::ink())).truncate())
+        },
     );
     let cell =
         Rect::from_min_max(pos2(rect.left() + LABEL_WIDTH, rect.top() + 1.0), pos2(rect.right(), rect.bottom() - 1.0));
@@ -85,8 +87,8 @@ fn row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui, Rect) 
 }
 
 /// A row whose cell holds a number widget, named "<label> value" for automation.
-fn number_row(ui: &mut egui::Ui, label: &str, unit: &str, widget: impl egui::Widget) -> egui::Response {
-    number_row_named(ui, label, label, unit, widget)
+fn number_row(ui: &mut egui::Ui, label: &str, unit: &str, field: NumberField<'_>) -> egui::Response {
+    number_row_named(ui, label, label, unit, field)
 }
 
 /// A number row whose widget is named "<name> value" apart from its caption.
@@ -95,9 +97,9 @@ fn number_row_named(
     caption: &str,
     name: &str,
     unit: &str,
-    widget: impl egui::Widget,
+    field: NumberField<'_>,
 ) -> egui::Response {
-    let response = row(ui, caption, |ui, cell| value_cell(ui, cell, unit, |ui, inner| ui.put(inner, widget)));
+    let response = row(ui, caption, |ui, cell| ui.put(cell, field.unit(unit)));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, format!("{name} value")));
     response
 }
@@ -156,19 +158,11 @@ pub(crate) fn size_input(
     let mut text = kept
         .filter(|t| refused.is_some() || crate::fillet_collect::parse_size(t, &what) == Ok(*value))
         .unwrap_or_else(|| crate::document::fmt_mm(*value));
-    let r = value_cell(ui, cell, "mm", |ui, inner| {
-        ui.put(
-            inner,
-            egui::TextEdit::singleline(&mut text)
-                .font(theme::font(12.5))
-                .frame(egui::Frame::NONE)
-                .horizontal_align(egui::Align::Center)
-                .vertical_align(egui::Align::Center),
-        )
-    });
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, format!("{label} value")));
+    let name = crate::number_field::name(ui, label);
+    let r = ui.put(cell, |ui: &mut egui::Ui| crate::number_field::typed(ui, None, "mm", &mut text, false));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, &name));
     #[cfg(target_arch = "wasm32")]
-    crate::web::show_control(format!("{label} value"), r.rect);
+    crate::web::show_control(name, r.rect);
     if r.changed() {
         match crate::fillet_collect::parse_size(&text, &what) {
             Ok(v) => {
@@ -227,7 +221,7 @@ fn note(ui: &mut egui::Ui, message: &str, color: egui::Color32) {
     let message = crate::geometry_message::for_user(message);
     #[cfg(target_arch = "wasm32")]
     crate::web::show_note(&message);
-    ui.label(egui::RichText::new(message).size(11.0).color(color));
+    ui.label(egui::RichText::new(message).size(theme::text::SMALL).color(color));
 }
 
 /// A row of mutually exclusive choices as one segmented control. Returns the index
@@ -258,8 +252,8 @@ fn segmented(ui: &mut egui::Ui, id: &str, options: &[&str], selected: usize) -> 
         } else {
             (egui::Color32::TRANSPARENT, theme::ink())
         };
-        ui.painter().rect_filled(segment, CornerRadius::same(5), fill);
-        let font = if on { theme::font_semibold(12.0) } else { theme::font(12.0) };
+        ui.painter().rect_filled(segment, CornerRadius::same(theme::RADIUS), fill);
+        let font = if on { theme::font_semibold(theme::text::LABEL) } else { theme::font(theme::text::LABEL) };
         ui.painter().text(segment.center(), Align2::CENTER_CENTER, *text, font, ink);
         if r.clicked() {
             clicked = Some(i);
@@ -270,7 +264,7 @@ fn segmented(ui: &mut egui::Ui, id: &str, options: &[&str], selected: usize) -> 
 }
 
 pub(crate) fn coord(ui: &mut egui::Ui, id: &str, label: &str, value: &mut f64) {
-    ui.label(egui::RichText::new(label).size(11.0).color(theme::muted()));
+    ui.label(egui::RichText::new(label).size(theme::text::SMALL).color(theme::muted()));
     let r = ui.add_sized(
         vec2(64.0, 22.0),
         crate::number_field::NumberField::new(value).speed(0.5).range(-100_000.0..=100_000.0).fixed_decimals(2),
@@ -315,7 +309,7 @@ fn section_gap(ui: &mut egui::Ui) {
 }
 
 fn hint(ui: &mut egui::Ui, text: &str) {
-    ui.label(egui::RichText::new(text).size(11.0).color(theme::muted()));
+    ui.label(egui::RichText::new(text).size(theme::text::SMALL).color(theme::muted()));
 }
 
 /// The grades the editor offers for one field, from the kernel's answer: constant and
@@ -390,7 +384,7 @@ pub(crate) fn grade_options(
     choices: &GradeChoices,
 ) {
     use soliddraft_kernel_api::{Grade, GradeAxis, GradeFaces, GradeKind};
-    ui.label(egui::RichText::new(label).size(12.0).color(theme::ink()));
+    ui.label(egui::RichText::new(label).size(theme::text::LABEL).color(theme::ink()));
     let mut kinds = choices.offered.clone();
     if !kinds.contains(&grade.kind()) {
         kinds.push(grade.kind());
@@ -424,9 +418,7 @@ pub(crate) fn grade_options(
         *grade = regrade(grade, kinds[i]);
     }
     let value = |ui: &mut egui::Ui, name: &str, v: &mut f64, unit: &str| {
-        let response = row(ui, name, |ui, cell| {
-            value_cell(ui, cell, unit, |ui, inner| ui.put(inner, crate::number_field::NumberField::new(v).speed(speed)))
-        });
+        let response = row(ui, name, |ui, cell| ui.put(cell, NumberField::new(v).speed(speed).unit(unit)));
         let info = if name.is_empty() { format!("{label} value") } else { format!("{label} {name} value") };
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, info.clone()));
     };
@@ -598,7 +590,7 @@ fn sketch_panel(ui: &mut egui::Ui, state: &mut AppState) {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
                 ui.painter().circle_filled(r.center(), 4.0, color);
-                ui.label(egui::RichText::new(&label).family(theme::medium()).size(12.0).color(color));
+                ui.label(egui::RichText::new(&label).family(theme::medium()).size(theme::text::LABEL).color(color));
             });
             let (dims, rels) = s.sketch.counts();
             hint(
@@ -623,7 +615,7 @@ fn sketch_panel(ui: &mut egui::Ui, state: &mut AppState) {
             crate::sketch_diagnostics::panel(ui, s, &mut actions, &profiles, has_body);
 
             if s.tool == Tool::Arc {
-                ui.checkbox(&mut s.arc_clockwise, "Clockwise arc")
+                crate::look::tick(ui, &mut s.arc_clockwise, "Clockwise arc")
                     .on_hover_text("Off draws counterclockwise; either direction supports major arcs");
                 section_gap(ui);
             }
@@ -658,7 +650,7 @@ fn sketch_panel(ui: &mut egui::Ui, state: &mut AppState) {
                 }
             });
             if s.tool == Tool::Dimension {
-                ui.checkbox(&mut s.reference_dimensions, "Reference dimensions")
+                crate::look::tick(ui, &mut s.reference_dimensions, "Reference dimensions")
                     .on_hover_text("Measure geometry without adding a solver equation");
             }
             section_gap(ui);
@@ -666,16 +658,16 @@ fn sketch_panel(ui: &mut egui::Ui, state: &mut AppState) {
             crate::sketch_tools::patterns::editors(ui,s);
             crate::sketcher::text::panel(ui, s, &mut actions);
 
-            ui.collapsing("Sketch display", |ui| {
+            crate::look::fold("Sketch display").show(ui, |ui| {
                 let mut shading = s.show_regions;
-                if ui.checkbox(&mut shading, "Contour shading").changed() {
+                if crate::look::tick(ui, &mut shading, "Contour shading").changed() {
                     actions.push(AppAction::SketchShading(shading));
                 }
                 let mut dimensions = s.show_dimensions;
-                if ui.checkbox(&mut dimensions, "Sketch dimensions").changed() {
+                if crate::look::tick(ui, &mut dimensions, "Sketch dimensions").changed() {
                     actions.push(AppAction::SketchDimensions(dimensions));
                 }
-                ui.checkbox(&mut s.grid_snap, "Snap to grid")
+                crate::look::tick(ui, &mut s.grid_snap, "Snap to grid")
                     .on_hover_text("Use the current minor grid spacing, even when the grid is hidden. Geometry snaps take priority. Quick snap overrides this for one placement.");
                 hint(ui, "Grid spacing and display: Preferences > Viewport > Grid and planes.");
             });
@@ -706,10 +698,10 @@ fn sketch_panel(ui: &mut egui::Ui, state: &mut AppState) {
                                     EntityKind::Point { p } => format!("{}, {}", fmt_value(p.u), fmt_value(p.v)),
                                 };
                                 ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new(format!("{} {}", e.kind_name(), e.id)).size(12.0));
-                                    ui.label(egui::RichText::new(detail).size(11.5).color(theme::muted()));
+                                    ui.label(egui::RichText::new(format!("{} {}", e.kind_name(), e.id)).size(theme::text::LABEL));
+                                    ui.label(egui::RichText::new(detail).size(theme::text::LABEL).color(theme::muted()));
                                     if e.construction {
-                                        ui.label(egui::RichText::new("construction").size(10.5).color(theme::muted()));
+                                        ui.label(egui::RichText::new("construction").size(theme::text::SMALL).color(theme::muted()));
                                     }
                                 });
                             }
@@ -724,14 +716,14 @@ fn sketch_panel(ui: &mut egui::Ui, state: &mut AppState) {
                                         fmt_value(q.u),
                                         fmt_value(q.v)
                                     ))
-                                    .size(12.0),
+                                    .size(theme::text::LABEL),
                                 );
                             }
                         }
                         SketchSel::Constraint(c) => {
                             if let Some(con) = s.sketch.constraint(*c).cloned() {
                                 ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new(con.name()).size(12.0));
+                                    ui.label(egui::RichText::new(con.name()).size(theme::text::LABEL));
                                     if con.is_reference() {
                                         let value = con
                                             .display_value(&s.sketch)
@@ -781,7 +773,7 @@ fn sketch_panel(ui: &mut egui::Ui, state: &mut AppState) {
                                 });
                                 if con.is_dimension() {
                                     let mut reference = con.is_reference();
-                                    if ui.checkbox(&mut reference, "Reference dimension").changed() {
+                                    if crate::look::tick(ui, &mut reference, "Reference dimension").changed() {
                                         reference_change = Some((con.id, reference));
                                     }
                                 }
@@ -983,7 +975,11 @@ fn selection(ui: &mut egui::Ui, state: &mut AppState) {
             icons::paint(ui.painter(), Icon::Views, r, theme::line().gamma_multiply(1.4));
             ui.add_space(4.0);
             ui.label(egui::RichText::new("Nothing selected").family(theme::medium()).color(theme::muted()));
-            ui.label(egui::RichText::new("Click a face, edge, vertex or a tree row.").size(11.0).color(theme::muted()));
+            ui.label(
+                egui::RichText::new("Click a face, edge, vertex or a tree row.")
+                    .size(theme::text::SMALL)
+                    .color(theme::muted()),
+            );
         });
         ui.add_space(12.0);
         part_panel(ui, state);
@@ -1069,13 +1065,13 @@ fn selection(ui: &mut egui::Ui, state: &mut AppState) {
         theme::section_label(ui, kind);
         egui::Grid::new("props").num_columns(2).spacing([12.0, 5.0]).show(ui, |ui| {
             for (k, v) in &info.details {
-                ui.label(egui::RichText::new(k).size(12.0).color(theme::muted()));
+                ui.label(egui::RichText::new(k).size(theme::text::LABEL).color(theme::muted()));
                 let color = match k.as_str() {
                     "Error" => theme::error(),
                     "Needs repair" => theme::warn(),
                     _ => theme::ink(),
                 };
-                ui.add(egui::Label::new(egui::RichText::new(v).size(12.0).color(color)).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(v).size(theme::text::LABEL).color(color)).wrap());
                 ui.end_row();
             }
         });
@@ -1114,31 +1110,26 @@ fn selection(ui: &mut egui::Ui, state: &mut AppState) {
             && let Some(id) = info.feature
         {
             ui.add_space(8.0);
-            egui::Frame::new()
-                .fill(theme::warn_soft())
-                .stroke(Stroke::new(1.0, theme::warn().gamma_multiply(0.6)))
-                .corner_radius(CornerRadius::same(6))
-                .inner_margin(egui::Margin::symmetric(8, 6))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                        icons::paint(ui.painter(), Icon::Warning, r, theme::warn());
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "{} reference{} could not be found after the rebuild. The feature was skipped.",
-                                items.len(),
-                                if items.len() == 1 { "" } else { "s" }
-                            ))
-                            .size(11.5)
-                            .color(theme::ink()),
-                        );
-                    });
-                    ui.add_space(4.0);
-                    if ui.add(egui::Button::new("Repair…").fill(theme::warn()).stroke(Stroke::NONE)).clicked() {
-                        state.push(AppAction::Body(crate::app::BodyAction::StartRepair(id)));
-                    }
+            crate::look::message_ground(crate::look::Tone::Warning).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                    icons::paint(ui.painter(), Icon::Warning, r, theme::warn());
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} reference{} could not be found after the rebuild. The feature was skipped.",
+                            items.len(),
+                            if items.len() == 1 { "" } else { "s" }
+                        ))
+                        .size(theme::text::LABEL)
+                        .color(theme::ink()),
+                    );
                 });
+                ui.add_space(4.0);
+                if ui.add(egui::Button::new("Repair…").fill(theme::warn()).stroke(Stroke::NONE)).clicked() {
+                    state.push(AppAction::Body(crate::app::BodyAction::StartRepair(id)));
+                }
+            });
         }
         ui.add_space(10.0);
         theme::hline(ui);
@@ -1194,7 +1185,7 @@ fn selection(ui: &mut egui::Ui, state: &mut AppState) {
                     egui::RichText::new(
                         "The viewport shows every dimension that builds the body. Double-click one to edit it.",
                     )
-                    .size(11.0)
+                    .size(theme::text::SMALL)
                     .color(theme::muted()),
                 );
             }
@@ -1214,7 +1205,9 @@ fn section<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) ->
             ui.horizontal(|ui| {
                 let (bar, _) = ui.allocate_exact_size(vec2(3.0, 13.0), Sense::hover());
                 ui.painter().rect_filled(bar, CornerRadius::same(2), theme::accent());
-                ui.label(egui::RichText::new(title).family(theme::semibold()).size(11.5).color(theme::ink()));
+                ui.label(
+                    egui::RichText::new(title).family(theme::semibold()).size(theme::text::LABEL).color(theme::ink()),
+                );
             });
             ui.add_space(2.0);
             add(ui)
@@ -1251,7 +1244,9 @@ pub(crate) fn part_panel(ui: &mut egui::Ui, state: &mut AppState) {
     let mut text = draft.as_ref().map_or_else(|| current.clone(), |d| d.text.clone());
     let field = section(ui, "Part", |ui| {
         ui.label("Part number");
-        let field = ui.add(egui::TextEdit::singleline(&mut text).hint_text("File name").desired_width(f32::INFINITY));
+        let field = ui.add(crate::look::outlined(
+            egui::TextEdit::singleline(&mut text).hint_text("File name").desired_width(f32::INFINITY),
+        ));
         field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Part number"));
         field
     });
@@ -1465,7 +1460,7 @@ fn appearance_panel(ui: &mut egui::Ui, state: &mut AppState, target: AppearanceT
         });
         ui.add_space(2.0);
         let mut transparent = shown.opacity < 1.0;
-        if ui.checkbox(&mut transparent, "Transparent").changed() {
+        if crate::look::tick(ui, &mut transparent, "Transparent").changed() {
             let opacity = if transparent { 1.0 - FIRST_TRANSPARENCY } else { 1.0 };
             changed(painted(&shown, shown.base_color, opacity), false);
         }
@@ -1566,7 +1561,7 @@ pub(crate) fn appearances(ui: &mut egui::Ui, state: &mut AppState) {
         Display(DisplayStateId, String),
     }
 
-    ui.collapsing("Appearance overrides", |ui| {
+    crate::look::fold("Appearance overrides").show(ui, |ui| {
         let data = state.doc.model().materials();
         let mut rows = Vec::new();
         for assignment in &data.appearances {

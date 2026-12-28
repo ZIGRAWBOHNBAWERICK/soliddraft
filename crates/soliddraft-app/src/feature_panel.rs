@@ -123,11 +123,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             // The message box is drawn every frame, empty without a message, so the fields
             // below keep their ids: a field being typed in keeps the keyboard when its value
             // brings or clears a message. egui drops the focus of a widget whose id changes.
-            let (stroke, margin) = match message {
-                Some(_) => (egui::Stroke::new(1.0, theme::error()), 8),
-                None => (egui::Stroke::NONE, 0),
+            let ground = match message {
+                Some(_) => crate::look::message_ground(crate::look::Tone::Error),
+                None => egui::Frame::new(),
             };
-            egui::Frame::new().stroke(stroke).corner_radius(theme::RADIUS).inner_margin(margin).show(ui, |ui| {
+            ground.show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 if let Some(message) = &message
                     && crate::form_bar::show_error(ui, message, correction.as_deref())
@@ -161,6 +161,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         }
                         let Some(editor) = state.editor.as_mut() else { return };
                         let sections = sections(&spec.fields, &editor.params);
+                        let main = feature_forms::main_value(&editor.params).map(|(key, _)| key);
                         #[cfg(target_arch = "wasm32")]
                         let mut drawn = Vec::new();
                         for section in sections {
@@ -182,9 +183,17 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                 .show(ui, |ui| {
                                     for field in &section.fields {
                                         ui.push_id((spec.kind, field.id), |ui| {
-                                            open_all |= row(ui, field, |ui| {
-                                                feature_forms::render(ui, field.id, editor, &context, &mut actions)
-                                            });
+                                            let ctx = ui.ctx().clone();
+                                            let mut draw = || {
+                                                row(ui, field, |ui| {
+                                                    feature_forms::render(ui, field.id, editor, &context, &mut actions)
+                                                })
+                                            };
+                                            open_all |= if main == Some(field.id) {
+                                                crate::form_keys::twin(&ctx, draw)
+                                            } else {
+                                                draw()
+                                            };
                                         });
                                     }
                                 });
@@ -226,7 +235,7 @@ fn header(
         pos2(rect.left() + 26.0, rect.center().y),
         Align2::LEFT_CENTER,
         title,
-        theme::font_semibold(13.0),
+        theme::font_semibold(theme::text::BODY),
         theme::ink(),
     );
     response
@@ -279,7 +288,13 @@ fn action_button(ui: &mut egui::Ui, icon: Icon, text: &str, primary: bool) -> eg
     let painter = ui.painter();
     painter.rect(rect, theme::RADIUS, fill, egui::Stroke::new(1.0, theme::line()), egui::StrokeKind::Inside);
     icons::paint(painter, icon, Rect::from_min_size(rect.min + vec2(10.0, 7.0), vec2(14.0, 14.0)), ink);
-    painter.text(pos2(rect.left() + 30.0, rect.center().y), Align2::LEFT_CENTER, text, theme::font_medium(12.0), ink);
+    painter.text(
+        pos2(rect.left() + 30.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        text,
+        theme::font_medium(theme::text::LABEL),
+        ink,
+    );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text));
     response
 }
@@ -320,7 +335,12 @@ pub(crate) fn section_header(
             let checkbox = ui
                 .scope_builder(
                     egui::UiBuilder::new().max_rect(check).layout(egui::Layout::left_to_right(egui::Align::Center)),
-                    |ui| ui.add(egui::Checkbox::new(on, egui::RichText::new(title).font(theme::font_semibold(12.0)))),
+                    |ui| {
+                        ui.add(crate::look::tick_box(
+                            on,
+                            egui::RichText::new(title).font(theme::font_semibold(theme::text::LABEL)),
+                        ))
+                    },
                 )
                 .inner;
             #[cfg(target_arch = "wasm32")]
@@ -332,7 +352,7 @@ pub(crate) fn section_header(
                 pos2(rect.left() + 4.0, rect.center().y),
                 Align2::LEFT_CENTER,
                 title,
-                theme::font_semibold(12.0),
+                theme::font_semibold(theme::text::LABEL),
                 theme::ink(),
             );
         }

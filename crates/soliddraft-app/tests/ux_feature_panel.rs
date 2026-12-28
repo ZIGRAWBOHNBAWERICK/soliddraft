@@ -654,7 +654,7 @@ fn extrude_previews_its_depth_arrow_and_takes_a_draft_option() {
         let value = app.get_by_label("Depth on the preview").rect().center();
         ribbon::double_click_at(app, value);
         app.run_steps(4);
-        assert!(app.get_by_label("Depth value").is_focused(), "the form's Depth takes the keyboard");
+        assert!(app.get_by_label("Depth number box").is_focused(), "the form's Depth takes the keyboard");
         app.key_press(Key::Escape);
         settle(app);
         if app.state().state.editor.is_none() {

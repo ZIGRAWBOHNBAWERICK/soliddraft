@@ -184,7 +184,8 @@ fn a_box_is_pulled_grown_mirrored_and_finished() {
         }
 
         // A mirror, and a point moved by the handle on both sides.
-        ribbon::click_button(app, "Mirror X", ribbon::feature_panel(app));
+        app.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Mirror X").click();
+        app.run_steps(8);
         settle(app);
         assert_eq!(form(app).cage().mirrors().len(), 1);
         let corner = |form: &FormEditor| {
@@ -348,8 +349,8 @@ fn numbers_and_pulls_do_what_they_say() {
     settle(&mut app);
     ribbon::run_command(&mut app, "freeform");
     settle(&mut app);
-    let panel = ribbon::feature_panel(&app);
-    ribbon::click_button(&mut app, "Ring", panel);
+    app.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Ring").click();
+    app.run_steps(8);
     settle(&mut app);
     let ring = form(&mut app).cage().clone();
     ribbon::type_field(&mut app, "Start: Width", "90");

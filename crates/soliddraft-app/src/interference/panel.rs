@@ -191,14 +191,18 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             ui.selectable_value(&mut d.chosen_only, true, format!("Chosen parts ({chosen})"));
         });
         if d.mode == Mode::Clearance {
-            ui.add(egui::TextEdit::singleline(&mut d.clearance).hint_text("Clearance, such as 0.5 mm"))
-                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Clearance"));
+            ui.add(crate::look::outlined(
+                egui::TextEdit::singleline(&mut d.clearance).hint_text("Clearance, such as 0.5 mm"),
+            ))
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Clearance"));
         }
         if d.mode == Mode::HoleAlignment {
-            ui.add(egui::TextEdit::singleline(&mut d.max_deviation).hint_text("Maximum deviation, such as 0.5 mm"))
-                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Maximum deviation"));
+            ui.add(crate::look::outlined(
+                egui::TextEdit::singleline(&mut d.max_deviation).hint_text("Maximum deviation, such as 0.5 mm"),
+            ))
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Maximum deviation"));
         }
-        ui.checkbox(&mut d.include_hidden, "Include hidden parts");
+        crate::look::tick(ui, &mut d.include_hidden, "Include hidden parts");
         if !waits && (ui.button("Check").clicked() || accept) {
             actions.push(InterferenceAction::Check);
         }
@@ -216,7 +220,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             ui.label(egui::RichText::new("Compares the parts as this assembly shows them.").color(theme::muted()));
         }
         if let Some(e) = &d.error {
-            ui.colored_label(theme::error(), e);
+            crate::look::error(ui, e);
         }
         if d.mode == Mode::HoleAlignment {
             if let Some((report, _)) = &d.hole_report {
@@ -229,7 +233,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             theme::section_label(ui, "Results");
             update = banner::inline(ui, behind.as_ref());
             let said = verdict::of_check(report);
-            ui.colored_label(said.colour(), said.text);
+            crate::look::result(ui, said.colour(), said.text, egui::Sense::hover());
             let about = report.parts.iter().filter(|part| part.about).count();
             if about > 0 {
                 let (are, them) = if about == 1 { ("is", "it") } else { ("are", "them") };
@@ -237,14 +241,14 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 ui.label(format!("{about} of {of} {are} not exact. Lines with {them} say “about”."));
             }
             for part in &report.skipped {
-                ui.colored_label(theme::error(), format!("Left out {}: {}", part.label, part.message));
+                crate::look::error(ui, format!("Left out {}: {}", part.label, part.message));
             }
             if report.results.is_empty() && report.complete {
                 ui.label(all_clear(report));
             }
             for r in &report.results {
-                let line = egui::Label::new(egui::RichText::new(&r.why).color(colour(r.outcome, r.clearance)));
-                if ui.add(line.sense(egui::Sense::click())).clicked() {
+                let tint = colour(r.outcome, r.clearance);
+                if crate::look::result(ui, tint, r.why.as_str(), egui::Sense::click()).clicked() {
                     actions.push(InterferenceAction::Show(r.a.clone(), r.b.clone()));
                 }
                 if r.outcome == Outcome::Touching
@@ -289,7 +293,7 @@ fn all_clear(report: &CheckReport) -> String {
 
 fn show_holes(ui: &mut egui::Ui, report: &HoleAlignmentReport, actions: &mut Vec<InterferenceAction>) {
     let said = verdict::of_holes(report);
-    ui.colored_label(said.colour(), said.text);
+    crate::look::result(ui, said.colour(), said.text, egui::Sense::hover());
     ui.label(format!(
         "{} parts inspected, {} bore axes, {} nonparallel pairs, {} beyond the maximum",
         report.parts,
@@ -298,10 +302,10 @@ fn show_holes(ui: &mut egui::Ui, report: &HoleAlignmentReport, actions: &mut Vec
         report.beyond
     ));
     for part in &report.skipped {
-        ui.colored_label(theme::error(), format!("Left out {}: {}", part.label, part.message));
+        crate::look::error(ui, format!("Left out {}: {}", part.label, part.message));
     }
     if !report.complete {
-        ui.colored_label(theme::warn(), "The parts left out may have other holes");
+        crate::look::warning(ui, "The parts left out may have other holes");
     }
     if report.results.is_empty() {
         ui.label("No parallel bore-axis pairs found within the maximum deviation in the parts inspected");

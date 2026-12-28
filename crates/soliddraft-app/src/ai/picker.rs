@@ -17,7 +17,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         Link::Offline(_) => ("Connect an AI".to_owned(), theme::terminal_accent()),
     };
     let more = if in_use.is_some() { "    " } else { "" };
-    let button = Button::new(RichText::new(format!("{text}{more}")).font(theme::mono(11.0)).color(ink))
+    let button = Button::new(RichText::new(format!("{text}{more}")).font(theme::mono(theme::text::SMALL)).color(ink))
         .fill(theme::terminal_bg())
         .stroke(egui::Stroke::new(1.0, theme::terminal_line()))
         .truncate();
@@ -45,7 +45,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             return;
         }
         if let Some(said) = state.ai.fixed.says() {
-            ui.add(egui::Label::new(RichText::new(said).size(12.0).color(theme::muted())).wrap());
+            ui.add(egui::Label::new(RichText::new(said).size(theme::text::LABEL).color(theme::muted())).wrap());
             ui.separator();
         }
         let mut kinds = state.ai.connected();
@@ -62,7 +62,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         }
         if let Some(card) = state.ai.cards.get(&in_use).filter(|_| state.ai.fixed.model.is_none()) {
             ui.separator();
-            ui.label(RichText::new(format!("{in_use} model")).size(11.0).color(theme::muted()));
+            ui.label(RichText::new(format!("{in_use} model")).size(theme::text::SMALL).color(theme::muted()));
             // Asked once: a service that lists nothing has answered too.
             if card.models.is_none() && card.standing == Standing::Quiet {
                 acts.push(Act::Look(in_use));

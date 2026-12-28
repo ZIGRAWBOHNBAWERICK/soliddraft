@@ -1,7 +1,6 @@
 //! Model-space annotation placement through native pointer input and the real renderer.
 use egui::{Key, Modifiers, PointerButton, Pos2, vec2};
 use egui_kittest::kittest::Queryable;
-use soliddraft_app::dimension_edit::DimensionAction;
 use soliddraft_app::document::{Command, Document, FeatureId, FeatureKind, Selection, ViewItem};
 use soliddraft_app::state::AppAction;
 use soliddraft_app::viewport::camera::StandardView;
@@ -263,9 +262,17 @@ fn a_counterbore_takes_both_typed_values_in_one_step() {
     app.state_mut().state.push(counterbore);
     app.run_steps(5);
     let undo = app.state().state.doc.undo_depth();
-    let edit = app.state_mut().state.dimension_edit.as_mut().expect("two fields");
-    (edit.values[0].text, edit.values[1].text) = ("12".into(), "4".into());
-    app.state_mut().state.push(AppAction::Dimension(DimensionAction::Commit(1)));
+    assert_eq!(app.state().state.dimension_edit.as_ref().expect("two fields").values.len(), 2);
+    // Both are typed in the bar: the number box has the keyboard, and Tab goes on to the other.
+    assert!(app.query_by_label("Head diameter dimension value").is_some(), "named in words");
+    app.event(egui::Event::Text("12".into()));
+    app.run_steps(2);
+    app.key_press(Key::Tab);
+    app.run_steps(3);
+    app.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    app.event(egui::Event::Text("4".into()));
+    app.run_steps(2);
+    app.key_press(Key::Enter);
     app.run_steps(30);
     let head = |app: &ribbon::App| match &app.state().state.doc.feature(feature).unwrap().kind {
         FeatureKind::Hole(h) => h.head,

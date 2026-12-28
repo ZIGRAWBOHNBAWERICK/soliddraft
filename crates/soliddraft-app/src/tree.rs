@@ -48,7 +48,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         pos2(head.left() + 12.0, head.center().y),
         Align2::LEFT_CENTER,
         title,
-        theme::font_semibold(12.5),
+        theme::font_semibold(theme::text::BODY),
         theme::ink(),
     );
     let errors = state.doc.error_count();
@@ -66,7 +66,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         pos2(head.right() - 12.0, head.center().y),
         Align2::RIGHT_CENTER,
         status,
-        theme::font_medium(11.0),
+        theme::font_medium(theme::text::SMALL),
         color,
     );
     ui.painter().hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, theme::line()));
@@ -364,7 +364,7 @@ pub fn show_contents(ui: &mut egui::Ui, state: &mut AppState) {
                 ui.label(egui::RichText::new("No features yet").family(theme::medium()).color(theme::muted()));
                 ui.label(
                     egui::RichText::new("Sketch on a plane, or press E to extrude a built-in profile.")
-                        .size(11.0)
+                        .size(theme::text::SMALL)
                         .color(theme::muted()),
                 );
             });
@@ -430,7 +430,7 @@ pub fn show_contents(ui: &mut egui::Ui, state: &mut AppState) {
                         pos2(rect.left() + 44.0 + item.indent as f32 * 20.0, rect.top() + 1.0),
                         pos2(rect.right() - 6.0, rect.bottom() - 1.0),
                     ),
-                    egui::TextEdit::singleline(&mut text).font(theme::font(12.5)),
+                    crate::look::outlined(egui::TextEdit::singleline(&mut text).font(theme::font(theme::text::BODY))),
                 );
                 edit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Feature name"));
                 if r.focus {
@@ -565,11 +565,11 @@ pub fn show_contents(ui: &mut egui::Ui, state: &mut AppState) {
                 let painter =
                     ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("tree_drag")));
                 let name = state.doc.feature(d).map(|f| f.name.clone()).unwrap_or_default();
-                let galley = painter.layout_no_wrap(name, theme::font_medium(12.0), theme::ink());
+                let galley = painter.layout_no_wrap(name, theme::font_medium(theme::text::LABEL), theme::ink());
                 let r = Rect::from_min_size(p + vec2(12.0, -10.0), galley.size() + vec2(16.0, 8.0));
                 painter.rect(
                     r,
-                    CornerRadius::same(6),
+                    CornerRadius::same(theme::RADIUS),
                     theme::panel(),
                     Stroke::new(1.0, theme::accent()),
                     StrokeKind::Inside,
@@ -669,7 +669,7 @@ fn body_folder(
             if let Some(edit) = state.body_rename.as_mut().filter(|edit| edit.key == key) {
                 let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), theme::ROW_HEIGHT), Sense::hover());
                 let rect = Rect::from_min_max(rect.min + vec2(27.0, 1.0), rect.max - vec2(6.0, 1.0));
-                let field = ui.put(rect, egui::TextEdit::singleline(&mut edit.label));
+                let field = ui.put(rect, crate::look::outlined(egui::TextEdit::singleline(&mut edit.label)));
                 field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Body name"));
                 #[cfg(target_arch = "wasm32")]
                 crate::web::show_control("Body name", field.rect);
@@ -888,16 +888,21 @@ pub(crate) fn row(ui: &mut egui::Ui, spec: RowSpec<'_>) -> egui::Response {
     let painter = ui.painter();
     let inner = Rect::from_min_max(pos2(rect.left() + 4.0, rect.top()), pos2(rect.right() - 4.0, rect.bottom()));
     if spec.selected {
-        painter.rect_filled(inner, CornerRadius::same(5), theme::selection_bg());
+        painter.rect_filled(inner, CornerRadius::same(theme::RADIUS), theme::selection_bg());
     } else if resp.hovered() {
-        painter.rect_filled(inner, CornerRadius::same(5), theme::hover());
+        painter.rect_filled(inner, CornerRadius::same(theme::RADIUS), theme::hover());
     }
     if spec.drop_above {
         painter.hline(inner.x_range(), inner.top() + 0.5, Stroke::new(2.0, theme::accent()));
     }
     // Keyboard focus is a ring in the ink colour, apart from the selection fill.
     if resp.has_focus() {
-        painter.rect_stroke(inner, CornerRadius::same(5), Stroke::new(2.0, theme::ink()), StrokeKind::Inside);
+        painter.rect_stroke(
+            inner,
+            CornerRadius::same(theme::RADIUS),
+            Stroke::new(2.0, theme::ink()),
+            StrokeKind::Inside,
+        );
     }
     let x0 = rect.left() + 10.0 + spec.indent as f32 * 20.0;
     let ink = if spec.selected {
@@ -931,7 +936,7 @@ pub(crate) fn row(ui: &mut egui::Ui, spec: RowSpec<'_>) -> egui::Response {
         Rect::from_center_size(pos2(x0 + 22.0, rect.center().y), vec2(15.0, 15.0)),
         icon_color,
     );
-    let font = if dim { theme::font(12.0) } else { theme::font(12.5) };
+    let font = if dim { theme::font(theme::text::LABEL) } else { theme::font(theme::text::BODY) };
     let caption = match (spec.fixed, spec.under_defined) {
         (true, _) => format!("(f) {}", spec.name),
         (false, true) => format!("(-) {}", spec.name),
@@ -955,6 +960,7 @@ pub(crate) fn row(ui: &mut egui::Ui, spec: RowSpec<'_>) -> egui::Response {
             Rect::from_center_size(pos2(after + 6.0, rect.center().y), vec2(11.0, 11.0)),
             theme::accent(),
         );
+        after += 16.0;
     }
     let mut cut_short = false;
     if !spec.sub.is_empty() {
@@ -966,7 +972,13 @@ pub(crate) fn row(ui: &mut egui::Ui, spec: RowSpec<'_>) -> egui::Response {
         let fits = fitted(painter, spec.sub, right - after - 8.0);
         cut_short = fits.as_deref() != Some(spec.sub);
         if let Some(sub) = fits {
-            painter.text(pos2(right, rect.center().y), Align2::RIGHT_CENTER, sub, theme::font(11.0), theme::muted());
+            painter.text(
+                pos2(right, rect.center().y),
+                Align2::RIGHT_CENTER,
+                sub,
+                theme::font(theme::text::SMALL),
+                theme::muted(),
+            );
         }
     }
     if spec.error.is_some() {
@@ -998,7 +1010,8 @@ pub(crate) fn row(ui: &mut egui::Ui, spec: RowSpec<'_>) -> egui::Response {
 /// `text` in the row summary's font, cut to `room` points wide with an ellipsis; none
 /// when not even the ellipsis fits.
 fn fitted(painter: &egui::Painter, text: &str, room: f32) -> Option<String> {
-    let width = |t: &str| painter.layout_no_wrap(t.to_owned(), theme::font(11.0), Color32::PLACEHOLDER).size().x;
+    let width =
+        |t: &str| painter.layout_no_wrap(t.to_owned(), theme::font(theme::text::SMALL), Color32::PLACEHOLDER).size().x;
     if width(text) <= room {
         return Some(text.to_owned());
     }

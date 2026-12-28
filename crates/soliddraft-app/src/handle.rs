@@ -4,12 +4,12 @@
 //!
 //! It knows nothing of what it moves. A caller says where it stands and which parts of it to
 //! offer, asks what is under the pointer and how far a pull went, and applies the number
-//! itself. Every number can be typed in the field beside it instead.
+//! itself. Every number can be typed in the bar's number box instead.
 
 use crate::document::AxisKind;
 use crate::theme;
 use crate::viewport::camera::Camera;
-use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, Vec2, vec2};
+use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, vec2};
 use glam::DVec3;
 
 /// How long an arrow is, how far out an arc is and where on its arrow a square sits, in points.
@@ -257,7 +257,7 @@ impl Handle {
                     let along = (*tip - *first).normalized();
                     crate::sketcher::arrow(painter, *tip + along * 4.0, along, color);
                     let (at, letter) = (*tip + along * LETTER, &axis.label()[..1]);
-                    painter.text(at, Align2::CENTER_CENTER, letter, theme::font_semibold(11.0), color);
+                    painter.text(at, Align2::CENTER_CENTER, letter, theme::font_semibold(theme::text::SMALL), color);
                 }
                 (Arm::Turn(_), line) => {
                     painter.circle(line[line.len() / 2], width + 1.0, color, Stroke::new(1.5, halo));
@@ -280,66 +280,6 @@ impl Handle {
                 crate::web::show_control(arm.name(), Rect::from_center_size(*at, vec2(2.0, 2.0)));
             }
         }
-    }
-
-    /// Where the field goes: beside the whole handle, clear of its letters.
-    pub(crate) fn beside(&self) -> Pos2 {
-        let right = self.arms.iter().flat_map(|(_, line)| line).map(|p| p.x).fold(self.middle.x, f32::max);
-        Pos2::new(right + LETTER + 16.0, self.middle.y - 17.0)
-    }
-}
-
-/// The field beside the handle: what `name` is doing and by how much. True when the user has given
-/// it a number, which counts once the field lets go of it. Escape lets go of it without one.
-pub(crate) fn value_field(
-    ui: &Ui,
-    rect: Rect,
-    at: Pos2,
-    (name, unit, color): (&str, &str, Color32),
-    (typed, held): (&mut f64, f64),
-    idle: bool,
-    focus: bool,
-) -> (bool, bool) {
-    let (mut submit, mut typing) = (false, false);
-    egui::Area::new(egui::Id::new("handle value"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(at)
-        .constrain_to(rect.shrink(8.0))
-        .show(ui.ctx(), |ui| {
-            egui::Frame::new()
-                .fill(theme::panel())
-                .stroke(Stroke::new(1.0, theme::line()))
-                .corner_radius(CornerRadius::same(7))
-                .shadow(ui.style().visuals.popup_shadow)
-                .inner_margin(egui::Margin::symmetric(8, 5))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(name).size(11.5).color(color));
-                        let field = crate::number_field::NumberField::new(typed)
-                            .speed(1.0)
-                            .max_decimals(4)
-                            .suffix(unit)
-                            .update_while_editing(false);
-                        let field = ui.add_enabled(idle, field);
-                        let label = format!("{name} by");
-                        field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, idle, &label));
-                        #[cfg(target_arch = "wasm32")]
-                        crate::web::show_control(label.clone(), field.rect);
-                        if idle && focus {
-                            field.request_focus();
-                        }
-                        typing = field.has_focus();
-                        submit = idle && !field.dragged() && !typing && *typed != held;
-                    });
-                });
-        });
-    (submit, typing)
-}
-
-impl Arm {
-    /// What `value_field` shows for this arm.
-    pub(crate) fn field(self) -> (String, &'static str, Color32) {
-        (self.name(), self.unit(), self.color())
     }
 }
 

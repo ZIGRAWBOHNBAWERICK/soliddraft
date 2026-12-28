@@ -26,7 +26,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CanvasBrowser } from './canvas-browser.mjs';
+import { CanvasBrowser, startTile } from './canvas-browser.mjs';
 
 const [chrome, url, out] = process.argv.slice(2);
 if (!chrome || !url || !out) {
@@ -35,8 +35,6 @@ if (!chrome || !url || !out) {
 const downloads = path.join(path.resolve(out), 'downloads');
 fs.rmSync(downloads, { recursive: true, force: true });
 fs.mkdirSync(downloads, { recursive: true });
-const NEW_PART = [124, 143];
-const OPEN = [663, 147];
 const SCRIPTS = fileURLToPath(new URL('../crates/soliddraft-app/tests/scripts/', import.meta.url));
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -133,7 +131,7 @@ async function inStep(v) {
   await v.shot('c3-edited-script');
 
   await v.load();
-  await v.choose(path.join(SCRIPTS, 'c4-plate-by-hand.dwprt'), () => v.click(OPEN));
+  await v.choose(path.join(SCRIPTS, 'c4-plate-by-hand.dwprt'), async () => v.click(await startTile(v, 'Open…')));
   await v.settle(3000);
   same(await v.eval('window.wasmBindings.shown_part_script()'), '', 'the plate drawn by hand has no script');
   await v.command('Save part as script');
@@ -148,7 +146,7 @@ async function inStep(v) {
   same((await run(v, 'measure.ts')).volume_mm3, 99286.59, 'C4 12 thick');
   await v.shot('c4-12');
   await v.load();
-  await v.click(NEW_PART);
+  await v.click(await startTile(v, 'New part'));
   await v.settle(1500);
 }
 
@@ -167,7 +165,7 @@ async function standardPart(v, type) {
 // placed in an assembly. The numbers are the desktop's (crates/soliddraft-app/tests/generators.rs).
 async function standardParts(v) {
   await v.load();
-  await v.click(NEW_PART);
+  await v.click(await startTile(v, 'New part'));
   await v.settle(1500);
   await standardPart(v);
   await script(v, 'the screw from the form', text => text.includes('size("length", 30'));
@@ -195,7 +193,7 @@ async function standardParts(v) {
   await v.settle(2000);
   await v.shot('splined-pair');
   await v.load();
-  await v.click(NEW_PART);
+  await v.click(await startTile(v, 'New part'));
   await v.settle(1500);
 }
 
@@ -219,7 +217,7 @@ async function mouldedHousing(v) {
   await v.shot('draft-check');
   await v.command('Draft check');
   await v.load();
-  await v.click(NEW_PART);
+  await v.click(await startTile(v, 'New part'));
   await v.settle(1500);
 }
 
@@ -245,7 +243,7 @@ async function main() {
       });
     } });
   })()`);
-  await v.click(NEW_PART);
+  await v.click(await startTile(v, 'New part'));
   await v.settle(1500);
 
   const six = await run(v, 'c1-flange.ts');

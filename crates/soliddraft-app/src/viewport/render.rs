@@ -2037,7 +2037,7 @@ impl ViewportRenderer {
             ],
             plane_size: [
                 input.planes.map_or(0.0, |p| p.half),
-                planes::FILL,
+                planes::fill(crate::theme::is_dark()),
                 planes::OUTLINE,
                 planes::OUTLINE_POINTS * input.pixels_per_point,
             ],

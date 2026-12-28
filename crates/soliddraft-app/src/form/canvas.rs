@@ -8,7 +8,7 @@ use soliddraft_form::{Axis, Cage, Edit, Num};
 use super::pick::Seen;
 use super::{Drag, FormEditor, FormTool, Item, Picks, View, Way};
 use crate::document::AxisKind;
-use crate::handle::{Arm, Handle, value_field};
+use crate::handle::{Arm, Handle};
 use crate::theme;
 use crate::viewport::camera::Camera;
 
@@ -124,7 +124,7 @@ pub(crate) fn run(
         let fill = theme::highlight().gamma_multiply(0.12);
         painter.rect(Rect::from_two_pos(from, to), CornerRadius::ZERO, fill, line, StrokeKind::Inside);
     }
-    paint_handle(ui, form, camera, rect, &painter, hot);
+    paint_handle(form, camera, rect, &painter, hot);
     views(ui, form, rect);
     hint(form, &painter, rect, split.is_some());
     #[cfg(target_arch = "wasm32")]
@@ -317,40 +317,51 @@ fn paint_loop(form: &FormEditor, after: &Cage, camera: &Camera, rect: Rect, pain
     }
 }
 
-fn paint_handle(
-    ui: &Ui,
-    form: &mut FormEditor,
-    camera: &Camera,
-    rect: Rect,
-    painter: &egui::Painter,
-    hot: Option<Arm>,
-) {
-    if form.tool == FormTool::AddLoop || matches!(form.drag, Some(Drag::Box { .. })) {
+fn paint_handle(form: &FormEditor, camera: &Camera, rect: Rect, painter: &egui::Painter, hot: Option<Arm>) {
+    if at_other_work(form) {
         return;
     }
     let Some(stand) = form.stand() else { return };
     let Some(handle) = Handle::new(&stand, &form.arms(), camera, rect) else { return };
-    let way = form.step.as_ref().map(|step| step.way);
-    let chosen = if let Some(Way::Arm(arm)) = way { Some(arm) } else { None };
+    let chosen = if let Some(Way::Arm(arm)) = form.step.as_ref().map(|step| step.way) { Some(arm) } else { None };
     handle.paint(painter, hot, chosen);
+}
+
+/// Whether the hand adds a loop or draws a box, and pulls nothing.
+fn at_other_work(form: &FormEditor) -> bool {
+    form.tool == FormTool::AddLoop || matches!(form.drag, Some(Drag::Box { .. }))
+}
+
+/// The bar's number box while there is a pull: what it does and by how far. Its number counts
+/// once the field lets go of it, and Escape lets go of it without one.
+pub(crate) fn number_box(ui: &mut Ui, form: &mut FormEditor) {
+    if at_other_work(form) {
+        return;
+    }
     let idle = form.drag.is_none();
     let Some(step) = form.step.as_mut() else { return };
-    let (name, unit, color) = match step.way {
-        Way::Arm(arm) => arm.field(),
-        Way::Out { .. } => ("Pull".to_owned(), " mm", theme::ink()),
+    let (caption, unit) = match step.way {
+        Way::Arm(arm) => (arm.name(), arm.unit()),
+        Way::Out { .. } => ("Pull".to_owned(), " mm"),
     };
-    let name = if step.grows { format!("{name}, adding faces") } else { name };
-    let at = handle.beside();
+    let name = if step.grows { format!("{caption}, adding faces by") } else { format!("{caption} by") };
     let focus = idle && std::mem::take(&mut step.focus);
-    let numbers = (&mut step.typed, step.value);
-    let (submit, typing) = value_field(ui, rect, at, (&name, unit, color), numbers, idle, focus);
-    form.typing |= typing || focus;
-    if submit {
-        let value = form.step.as_ref().map_or(0.0, |step| step.typed);
-        form.pull_to(value, true);
+    let field = crate::number_field::NumberField::new(&mut step.typed)
+        .speed(1.0)
+        .max_decimals(4)
+        .suffix(unit)
+        .update_while_editing(false);
+    let field = crate::form_bar::number_box(ui, &caption, focus, |ui| ui.add_enabled(idle, field));
+    field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, idle, &name));
+    #[cfg(target_arch = "wasm32")]
+    crate::web::show_control(name, field.rect);
+    let (typing, typed) = (field.has_focus() || focus, step.typed);
+    if idle && !field.dragged() && !typing && typed != step.value {
+        form.pull_to(typed, true);
         form.keep();
         ui.ctx().request_repaint();
     }
+    form.typing |= typing;
 }
 
 /// Box, Both and Smooth, over the top of the view.
@@ -361,7 +372,7 @@ fn views(ui: &mut Ui, form: &mut FormEditor, rect: Rect) {
         vec2(size.x * 3.0 + 6.0, size.y + 6.0),
     );
     let round = CornerRadius::same(theme::clear_bench::RADII.pill);
-    ui.painter().rect(whole, round, theme::hud_bg(), Stroke::new(1.0, theme::line()), StrokeKind::Inside);
+    ui.painter().rect_filled(whole, round, theme::hud_bg());
     for (k, view) in View::ALL.into_iter().enumerate() {
         let min = whole.min + vec2(3.0 + size.x * k as f32, 3.0);
         let area = Rect::from_min_size(min, size);
@@ -374,7 +385,7 @@ fn views(ui: &mut Ui, form: &mut FormEditor, rect: Rect) {
         if on || response.hovered() {
             ui.painter().rect_filled(area, round, if on { theme::accent() } else { theme::hover() });
         }
-        ui.painter().text(area.center(), Align2::CENTER_CENTER, name, theme::font_medium(12.0), ink);
+        ui.painter().text(area.center(), Align2::CENTER_CENTER, name, theme::font_medium(theme::text::LABEL), ink);
         if response.clicked() {
             form.view = view;
         }
@@ -403,17 +414,21 @@ fn hint(form: &FormEditor, painter: &egui::Painter, rect: Rect, splitting: bool)
         _ if form.picks.is_empty() => "Drag a point, an edge or a face to pull it. Drag over empty space to pick many",
         _ => "Drag it straight out, or use the handle. Shift-click for more, double-click an edge for its loop",
     };
-    let (fill, line, ink) = if wrong.is_some() {
-        (theme::error_soft(), theme::error(), theme::error())
-    } else {
-        (theme::hud_bg(), theme::line(), theme::muted())
+    // What went wrong has a message's ground and mark, with its words in ink.
+    let (fill, ink, mark) = match wrong {
+        Some(_) => (theme::error_soft(), theme::ink(), 20.0),
+        None => (theme::hud_bg(), theme::muted(), 0.0),
     };
-    let galley = painter.layout_no_wrap(text.to_owned(), theme::font(11.5), ink);
-    let size = galley.size() + vec2(24.0, 10.0);
+    let galley = painter.layout_no_wrap(text.to_owned(), theme::font(theme::text::LABEL), ink);
+    let size = galley.size() + vec2(24.0 + mark, 10.0);
     let bottom = rect.bottom() - crate::viewport::HUD_BAND - 14.0;
     let area = Rect::from_center_size(pos2(rect.center().x, bottom - size.y / 2.0), size);
-    painter.rect(area, CornerRadius::same(99), fill, Stroke::new(1.0, line), StrokeKind::Inside);
-    painter.galley(area.center() - galley.size() / 2.0, galley, ink);
+    painter.rect_filled(area, CornerRadius::same(theme::clear_bench::RADII.pill), fill);
+    if wrong.is_some() {
+        let at = Rect::from_center_size(pos2(area.left() + 20.0, area.center().y), vec2(14.0, 14.0));
+        crate::icons::paint(painter, crate::icons::Icon::Warning, at, theme::error());
+    }
+    painter.galley(pos2(area.left() + 12.0 + mark, area.center().y - galley.size().y / 2.0), galley, ink);
 }
 
 /// How many of each thing is picked, for the panel.

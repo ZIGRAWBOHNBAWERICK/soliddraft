@@ -566,6 +566,28 @@ fn a_sheet_drawn_by_hand_unfolds() {
     }
 }
 
+/// So does a sheet whose edge a cut drawn by hand made shorter. The cut takes the far right
+/// corner, and the flange goes on all that is left of the right edge: six sides.
+#[test]
+fn an_edge_left_by_a_cut_drawn_by_hand_takes_a_flange() {
+    for (center, width, height) in [
+        ([75.575_407_4, 50.930_503_2], 32.464_138_7, 35.197_048),
+        ([81.918_190_9, 52.311_584_7], 36.715_752_3, 27.259_061_4),
+        ([76.708_139_3, 49.965_631_2], 29.656_023_4, 38.024_262_1),
+    ] {
+        let mut doc = plate(80.0, 50.0, json!({"thickness":1,"radius":1}));
+        let at = [center[0], center[1], 1.0];
+        let shape = json!({"shape":"rectangle","center":at,"width":width,"height":height});
+        call(&mut doc, "sketch", json!({"plane":"top","offset":1,"shapes":[shape]}));
+        call(&mut doc, "cut", json!({"sketch":"Sketch2","depth":5,"flip":false,"through_all":true}));
+        let end = center[1] - height / 2.0;
+        let fold = edge(&doc, [80.0, (end / 2.0) as f32, 1.0]);
+        call(&mut doc, "edge_flange", json!({"edge":fold,"length":20}));
+        let pattern = call(&mut doc, "flat_pattern", json!({}));
+        assert_eq!(pattern["outline"].as_array().unwrap().len(), 6, "{pattern:#}");
+    }
+}
+
 #[test]
 fn a_bend_is_not_cut_from_sheet_that_has_a_gap() {
     const HOLE: &str = "This hole crosses a bend. Keep holes on the flat parts of the sheet.";

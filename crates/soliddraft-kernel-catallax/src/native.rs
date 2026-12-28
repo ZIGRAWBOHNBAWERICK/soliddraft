@@ -616,6 +616,12 @@ pub(super) fn pattern_layout(layout: &PatternLayout) -> KernelResult<catallax_re
             catallax_recipe::PatternLayout::Linear { vector: vector(step, "pattern step")?, count }
         }
         // A whole body or a numerical body's tool has no grid copy of its own yet.
+        PatternLayout::Grid { second_count: 0..=1, .. } => {
+            return Err(KernelError::cannot(
+                "Copies of a whole body cannot be left out",
+                "pattern the feature that made it, or keep every copy",
+            ));
+        }
         PatternLayout::Grid { .. } => {
             return Err(KernelError::cannot(
                 "This body cannot be patterned in two directions at once",

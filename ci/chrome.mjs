@@ -16,6 +16,8 @@
 // kills whatever is left of its process group before the profile goes.
 
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const KEEPER = fileURLToPath(import.meta.url);
@@ -34,6 +36,17 @@ export function startChrome(chrome, args, lifetime = LIFETIME) {
     process.exit(1);
   });
   return child;
+}
+
+// The port Chrome answers DevTools on, once it has written it in its profile. On a machine
+// that has not run it yet, the first start can take a good part of a minute.
+export async function devtoolsPort(profile, patience = 90 * 1000) {
+  const file = path.join(profile, 'DevToolsActivePort');
+  for (const end = Date.now() + patience; Date.now() < end; await within(100)) {
+    const [port] = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n') : [];
+    if (port) return port;
+  }
+  throw new Error('Chrome did not open its DevTools port');
 }
 
 const within = ms => new Promise(resolve => setTimeout(resolve, ms));

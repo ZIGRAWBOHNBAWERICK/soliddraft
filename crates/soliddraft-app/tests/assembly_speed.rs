@@ -5,7 +5,7 @@
 //!
 //! It measures, so it is ignored in the ordinary suite and wants a release build:
 //!
-//!     cargo test --release -p soliddraft-app --test assembly_speed -- --ignored --nocapture
+//!     cargo test --release -p soliddraft-app --test suite assembly_speed:: -- --ignored --nocapture
 //!
 //! SPEED_OUT names a folder for the times (times.json), what each operation answered
 //! (answers.json, the same bytes from two builds that agree) and the assemblies themselves.

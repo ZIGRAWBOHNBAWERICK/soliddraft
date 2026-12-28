@@ -18,7 +18,7 @@ import sys
 TITLE = 'The full test fails on main'
 NIGHTS = 14
 # These jobs only repeat what another one found.
-ECHOES = re.compile(r'^Merge gate$|^Workspace \(Linux, shard|gate$')
+ECHOES = re.compile(r'^Workspace \(Linux, shard|gate$')
 STAMP = re.compile(r'^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ')
 COLOUR = re.compile(r'\x1b\[[0-9;]*m')
 NEXTEST = re.compile(r'\s*(?:TRY \d+ )?(FAIL|TIMEOUT|SIG[A-Z]+|ABORT)\s+\[[^\]]*\]\s+(?:\([^)]*\)\s+)?(\S+)\s+(\S.*?)\s*$')

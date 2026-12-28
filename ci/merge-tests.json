@@ -1,0 +1,168 @@
+{
+  "format": "soliddraft-merge-tests/1",
+  "items": [
+    {
+      "item": "Every ordinary feature has the shape and place its choices say",
+      "proof": "Blocks with each kind of hole, rounds, bevels, a hollow, slopes, turned and swept bodies, rows, grids and mirror images with copies left out, bodies joined, cut and split, each way they can go",
+      "truth": "A formula per part, in the test",
+      "tests": [
+        "soliddraft-app must_hold::holes_take_what_their_sizes_say",
+        "soliddraft-app must_hold::edges_walls_and_slopes_take_what_their_sizes_say",
+        "soliddraft-app must_hold::turned_copied_and_cut_shapes_have_their_volume",
+        "soliddraft-model hole_wizard::iso_m6_four_hole_counterbore_edit_positions_switch_to_ansi_inch_save_reopen_and_later_feature",
+        "soliddraft-app journeys::bodies_go_the_way_that_was_chosen",
+        "soliddraft-app journeys::copies_stand_where_they_were_asked_for",
+        "soliddraft-app journeys::turned_and_drawn_out_bodies_have_their_size",
+        "soliddraft-app journeys::a_twist_turns_the_way_its_sign_says"
+      ]
+    },
+    {
+      "item": "A part or an assembly is the same in every file it is written to",
+      "proof": "A block with a round, a bore and a blind hole goes out as its own file, STEP, STL and 3MF and is read back; a real STEP part with loose edges is meshed closed; an assembly in an assembly is packed and exported with a part left out",
+      "truth": "The formula; the triangles summed by the test itself",
+      "tests": [
+        "soliddraft-app must_hold::a_part_is_the_same_when_opened_again_and_as_a_mesh",
+        "soliddraft-app must_hold::a_part_is_the_same_when_read_from_its_step_file",
+        "soliddraft-app tolerant_step_import::a_tolerant_part_is_measured_read_and_written_as_a_mesh",
+        "soliddraft-app import_features::shell_hollows_an_imported_block_through_its_top",
+        "soliddraft-app step_assembly::a_step_assembly_keeps_its_structure_through_open_save_and_export",
+        "soliddraft-app journeys::a_nested_assembly_is_packed_and_exported_as_it_stands"
+      ]
+    },
+    {
+      "item": "What was put on a part is still there when it is opened again",
+      "proof": "Materials, colours, tolerances and callouts, saved and reopened",
+      "truth": "What the test put in",
+      "tests": [
+        "soliddraft-model multibody::body_materials_and_appearances_survive_rebuild_and_reopen",
+        "soliddraft-model pmi::a_saved_part_reopens_with_its_items",
+        "soliddraft-app pmi_drawing::hole_requirements_round_trip_through_panel_tools_and_drawing"
+      ]
+    },
+    {
+      "item": "Sizes, weights and distances are right",
+      "proof": "Areas and volumes of plain bodies, the gap and centres of two shafts, the weight of a steel part, inches",
+      "truth": "Formulas and published densities",
+      "tests": [
+        "soliddraft-kernel-catallax acceptance::supported_queries_keep_the_existing_contract",
+        "soliddraft-kernel-catallax pair_readings::shafts_a_rounding_step_off_parallel_keep_their_centre_distance",
+        "soliddraft-cli material::a_part_gets_a_material_a_colour_and_a_mass",
+        "soliddraft-app must_hold::inches_and_feet_are_what_the_standard_says"
+      ]
+    },
+    {
+      "item": "A change goes where it should and undo takes it back",
+      "proof": "Sizes changed, undone and redone; a face named before an edit is the same face after it; formulas drive a depth",
+      "truth": "The volumes before and after",
+      "tests": [
+        "soliddraft-model document::sketch_dimensions_drive_the_part",
+        "soliddraft-model document::undo_and_redo_walk_the_command_stack",
+        "soliddraft-model features::patterns_and_mirrors_build_edit_and_keep_later_references",
+        "soliddraft-app saved_names::a_reference_to_a_copied_face_stays_there_when_faces_come_and_go",
+        "soliddraft-app journeys::formulas_follow_ordinary_arithmetic"
+      ]
+    },
+    {
+      "item": "What cannot be built is refused in plain words and changes nothing",
+      "proof": "A round too large for its wall; a sketch extruded from a face it does not fit",
+      "truth": "The part before",
+      "tests": [
+        "soliddraft-app fillet_acceptance::owner_pocket_rim_at_r5_names_the_face_it_reaches_and_the_radius_that_fits",
+        "soliddraft-app import_fields::the_named_face_extrusion_keeps_catallax_field_refusal"
+      ]
+    },
+    {
+      "item": "Parts of an assembly stay where the mates put them",
+      "proof": "A lid held 5 mm over a base and another sunk 2 mm into it; a crank press; sub-assemblies and configurations; the first save beside its parts",
+      "truth": "Positions and overlap worked out by hand",
+      "tests": [
+        "soliddraft-app must_hold::parts_keep_their_distance_and_a_clash_is_told_with_its_volume",
+        "soliddraft-app must_hold::a_mate_does_not_turn_a_part_over",
+        "soliddraft-assembly timeline::a_crank_press_turns_with_its_wheel_and_changes_nothing",
+        "soliddraft-assembly component_configurations::a_configuration_left_long_ago_is_worked_out_from_the_parts",
+        "soliddraft-assembly cuts::what_another_assembly_shows_changes_only_when_the_user_says_so",
+        "soliddraft-assembly interference::a_rotated_part_is_checked_where_it_is_placed",
+        "soliddraft-app assembly_app::an_assembly_is_made_from_two_parts_saved_and_reopened",
+        "soliddraft-app subassembly_form::a_part_edit_reaches_the_root_through_its_sub_assembly",
+        "soliddraft-scene robot::a_step_file_written_while_a_pose_shows_has_the_assembled_places"
+      ]
+    },
+    {
+      "item": "The bill of materials counts and weighs every part",
+      "proof": "A rig with a sub-assembly used twice, a hidden and a suppressed part",
+      "truth": "Counts, masses and inertia worked out by hand",
+      "tests": [
+        "soliddraft-app assembly_reports::a_rig_with_a_subassembly_used_twice_reports_hand_checked_mass_and_bill"
+      ]
+    },
+    {
+      "item": "A drawing shows the part as it is now",
+      "proof": "A bored block from the front; views with dimensions at two scales; hole callouts; a hole through three plates; a part changed after its drawing",
+      "truth": "Lines and lengths of the block",
+      "tests": [
+        "soliddraft-app must_hold::a_drawing_shows_what_is_in_front_and_hides_what_is_behind",
+        "soliddraft-app must_hold::a_drawing_of_a_changed_part_says_it_is_old",
+        "soliddraft-drawing drawing::a_drawing_places_aligned_views_and_dimensions_each_once",
+        "soliddraft-drawing drawing::views_move_along_their_alignment_and_rescale_with_their_parent",
+        "soliddraft-app hole_thread::a_hole_callout_names_the_head_of_the_hole_it_is_put_on",
+        "soliddraft-app assembly_cuts::a_hole_series_through_three_plates_shows_in_each_configuration_and_its_drawing"
+      ]
+    },
+    {
+      "item": "Every command is found, the view turns, and what is seen is what is picked and typed",
+      "proof": "Every command found and run by its name, a key that redoes; drags of three presets that turn, move and zoom; clicks on faces of drawn parts, a pick on a round bar, two numbers typed in one box",
+      "truth": "The face under the pointer and the number typed",
+      "tests": [
+        "soliddraft-app must_hold::a_pick_on_a_round_face_lands_on_the_near_side",
+        "soliddraft-app hole_thread::the_first_hole_goes_where_the_click_that_picked_the_face_ended",
+        "soliddraft-app fillet_face::fillet_a_picked_face_rounds_all_its_edges",
+        "soliddraft-app dimensions_3d::a_counterbore_takes_both_typed_values_in_one_step",
+        "soliddraft-app sweep_app::line_arc_chain_edits_undoes_reopens_selects_and_exports",
+        "soliddraft-app command_reachability::every_app_command_is_reachable_without_legacy_menu_bar",
+        "soliddraft-app commands_test::ctrl_shift_z_redoes",
+        "soliddraft-app navigation_app::fusion_solidworks_onshape_end_to_end"
+      ]
+    },
+    {
+      "item": "No work is lost",
+      "proof": "Quitting and closing with unsaved work, an app killed in the middle of an edit, copies kept beside a save; the recent files; Cancel in Preferences",
+      "truth": "The question asked, the copy offered",
+      "tests": [
+        "soliddraft-app unsaved_work::quitting_asks_about_a_part_waiting_in_its_tab",
+        "soliddraft-app unsaved_work::quitting_asks_about_a_drawing_that_was_not_saved",
+        "soliddraft-app unsaved_work::a_drawing_with_unsaved_changes_is_replaced_only_after_an_answer",
+        "soliddraft-app recovery_test::copies_follow_saves_and_only_newer_ones_are_offered",
+        "soliddraft-app documents_start::an_app_killed_mid_edit_offers_its_work_at_the_next_start",
+        "soliddraft-app journeys::a_file_opened_again_is_first_in_the_recent_files_and_there_once",
+        "soliddraft-app journeys::cancel_in_preferences_takes_every_change_back",
+        "soliddraft-app leaving::no_command_closes_a_form_that_holds_work_without_asking"
+      ]
+    },
+    {
+      "item": "The assistant changes a part only when asked, and every tool works",
+      "proof": "The three agreed exchanges with a stand-in model, a script, every tool once, and what each tool refuses",
+      "truth": "The agreed exchanges",
+      "tests": [
+        "soliddraft-app assistant_exit_test::the_three_board_exchanges_with_the_mock_provider",
+        "soliddraft-app code_mode::c1_a_bolted_flange_builds_from_a_loop_as_one_undo_step",
+        "soliddraft-app app_tools::every_tool_runs_without_a_window_and_undoes_as_its_row_says",
+        "soliddraft-app journeys::tools_refuse_what_they_do_not_have"
+      ]
+    },
+    {
+      "item": "Sheet metal unfolds and special parts keep their sizes",
+      "proof": "A sensor mount and its flat pattern, a print check, freeform shapes from their cages, steps on a part known within a tolerance",
+      "truth": "Bend allowance by formula",
+      "tests": [
+        "soliddraft-app sheet_metal::s4_sensor_mount",
+        "soliddraft-app print_check::mesh_exports_show_the_native_certificate_before_writing",
+        "soliddraft-app form_feature::the_planned_cages_build_to_their_volumes_and_reopen",
+        "soliddraft-app tolerant_steps::every_step_goes_on_from_a_tolerant_part_and_from_each_other"
+      ]
+    }
+  ],
+  "left_out": {
+    "behind_views::a_part_open_in_two_tabs_is_one_part": "Fails in an unoptimised build only: which of two open copies counts as changed last depends on speed. It runs in the full test.",
+    "drag_trees::whatever_is_dragged_takes_along_what_is_in_it": "Solves hundreds of drags, each within 30 seconds, which takes an optimised build. It runs in the full test."
+  }
+}

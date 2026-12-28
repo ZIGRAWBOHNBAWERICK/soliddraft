@@ -467,7 +467,7 @@ pub struct ExtrudeParams {
     /// Where it stops; [`EndKind::ThroughAll`] is for cuts.
     #[serde(default)]
     pub end: EndKind,
-    /// The Draft option: side faces tapered from the sketch plane.
+    /// The Draft option: side faces tapered from where the extrusion starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft: Option<ExtrudeDraft>,
     /// Merge result: join the body the extrusion grows from. Off starts a new body.
@@ -504,7 +504,7 @@ pub struct CutParams {
     /// Up to next or up to face; overrides `through_all` and `depth` when set.
     #[serde(default)]
     pub up_to: Option<EndKind>,
-    /// The Draft option: the cut's walls tapered from the sketch plane.
+    /// The Draft option: the cut's walls tapered from where it starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft: Option<ExtrudeDraft>,
     /// From, Direction 2, Thin feature and Selected contours.
@@ -1140,7 +1140,7 @@ impl DraftParams {
 const DRAFT_INWARD_NEGATIVE: bool = false;
 
 /// The Draft option of an extrusion or cut, as SOLIDWORKS offers it in the extrude form:
-/// the side faces taper by `angle` degrees from the sketch plane, inward unless
+/// the side faces taper by `angle` degrees from where it starts, inward unless
 /// `outward`. It is built as a draft feature linked to the extrusion.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ExtrudeDraft {
@@ -4983,7 +4983,7 @@ impl Document {
     /// The model commands that give an extrusion or cut its Draft option once `base`, the
     /// commands that add or edit it, has run: its linked draft added, edited or removed.
     /// The draft's faces are the feature's sides as `base` leaves them, its neutral plane
-    /// is the sketch plane, and it pulls the way the feature grows.
+    /// is the plane the feature starts on, and it pulls the way the feature grows.
     fn linked_draft_commands(
         &self,
         base: &[model::Command],
@@ -5042,13 +5042,24 @@ impl Document {
         if faces.is_empty() {
             return Err("This extrusion has no side faces to draft".into());
         }
+        // One that starts off its sketch has the profile's size where it starts. The sketch plane
+        // is outside it then, and sides cannot turn about a line they do not reach.
+        let start = extrude.options.from.as_ref().and_then(|_| {
+            let mut own = topology.faces.iter().filter_map(|face| fork.face_ref(face.id).ok());
+            own.find(|r| r.feature == owner && r.generator == model::Generator::StartCap)
+        });
+        let (neutral, reverse) = match start {
+            // A body's first face looks back from where it grows, and a cut's looks into the cut.
+            Some(face) => (model::PlaneRef::Face { face }, extrude.operation == model::ExtrudeOp::Boss),
+            None => (neutral, extrude.reverse),
+        };
         let angle = if option.outward != DRAFT_INWARD_NEGATIVE { -option.angle } else { option.angle };
         let kind = model::FeatureKind::Draft(model::DraftFeature {
             faces,
             neutral,
             pull: None,
             angle,
-            reverse: extrude.reverse,
+            reverse,
             of: Some(owner),
         });
         // A new extrusion's draft follows it; an edited one's goes right below it, in its body.
@@ -8057,6 +8068,44 @@ mod tests {
         assert!(d.features.is_empty());
     }
 
+    /// The profile keeps its size where the extrusion starts, also off the sketch plane.
+    #[test]
+    fn a_draft_starts_where_its_extrusion_does() {
+        let from = StartKind::Offset { distance: 3.0, reverse: false };
+        // 60 by 40 at the start, each side moved by the height at 45 degrees:
+        // the integral of (60 + 2st)(40 + 2st) over t from 0 to 12.
+        for (outward, expected) in [(false, 28_800.0 - 14_400.0 + 2_304.0), (true, 28_800.0 + 14_400.0 + 2_304.0)] {
+            let mut d = doc();
+            let mut params = ExtrudeParams {
+                depth: 12.0,
+                draft: Some(ExtrudeDraft { angle: 45.0, outward }),
+                ..ExtrudeParams::default()
+            };
+            params.choices.from = from.clone();
+            d.apply_form(Command::AddExtrude { params, via_assistant: false }).unwrap();
+            assert!((volume(&d) - expected).abs() < 1e-3, "outward {outward}: {}, not {expected}", volume(&d));
+        }
+        // A cut from 17 up through the top at 20 takes the same, sketched there or 3 below.
+        let removed = |offset: f64, from: StartKind| {
+            let mut d = doc();
+            d.apply(Command::AddExtrude { params: ExtrudeParams::default(), via_assistant: false }).unwrap();
+            let plane = SketchPlane::Reference { plane: PlaneKind::Top, offset };
+            let sketch = d.apply(Command::AddSketch { plane }).unwrap().unwrap();
+            let mut drawn = Sketch::new();
+            drawn.rectangle(P2::new(0.0, 0.0), 20.0, 10.0).unwrap();
+            d.apply(Command::EditSketch { id: sketch, sketch: drawn }).unwrap();
+            let before = volume(&d);
+            let mut params = CutParams { depth: 4.0, through_all: false, flip: true, ..CutParams::new(sketch) };
+            params.draft = Some(ExtrudeDraft { angle: 45.0, outward: false });
+            params.choices.from = from;
+            d.apply_form(Command::AddCut { params }).unwrap();
+            before - volume(&d)
+        };
+        let (there, below) = (removed(17.0, StartKind::SketchPlane), removed(14.0, from));
+        assert!((there - 600.0).abs() > 100.0, "the walls lean: {there}");
+        assert!((there - below).abs() < 1e-3, "{there} sketched there, {below} sketched below");
+    }
+
     /// A drafted extrusion in a second body keeps its draft when edited: the same feature,
     /// in the same body, right below it. An extrusion there that gains the option gets its
     /// draft right below it too.
@@ -8343,7 +8392,7 @@ mod tests {
         d.gpu_pending = Some((body, crate::viewport::gpu_preview::Pending::unanswered()));
         let framed = |bounds| {
             let mut camera = Camera::default();
-            camera.set_framing(Framing { top: 8.0, bottom: 84.0, height: 600.0 });
+            camera.set_framing(Framing { top: 8.0, bottom: 84.0, height: 600.0, width: 900.0 });
             camera.fit_framed(bounds);
             while camera.tick(1.0 / 60.0) {}
             (camera.target, camera.distance)

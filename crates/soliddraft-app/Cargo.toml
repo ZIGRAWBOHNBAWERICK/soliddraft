@@ -8,6 +8,7 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 default-run = "soliddraft-app"
+autotests = false
 
 [lib]
 name = "soliddraft_app"
@@ -127,6 +128,9 @@ lopdf = "0.45.0"
 # The version wgpu uses, to check the viewport shader translates to WebGL2's GLSL.
 naga = { version = "30.0.1", features = ["wgsl-in", "glsl-out"] }
 pollster.workspace = true
+
+[[test]]
+name = "suite"
 
 [lints]
 workspace = true

@@ -1,6 +1,8 @@
 //! Outward-rounded evaluation of residuals at stored placements.
 
+use super::super::given::{Fraction, Span};
 use super::super::solver::{exact, nearest};
+use super::{Pose, add, cross, mul};
 use num_rational::BigRational;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
@@ -8,8 +10,10 @@ pub(super) trait Number:
     Copy + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self> + Div<Output = Self> + Neg<Output = Self>
 {
     fn f(v: f64) -> Self;
-    fn q(v: &BigRational) -> Self;
-    fn bounds(v: &soliddraft_kernel_api::SupportBounds) -> Self;
+    fn read(v: &Span) -> Self;
+    fn q(v: &Fraction) -> Self {
+        Self::read(&v.span)
+    }
     fn sqrt(self) -> Self;
     fn atan2(self, x: Self, near: f64) -> Self;
     fn middle(self) -> f64;
@@ -22,6 +26,14 @@ pub(super) trait Number:
     fn min(self, other: Self) -> Self;
     /// The value held to [0, 1].
     fn clamp01(self) -> Self;
+    /// `v` turned as `p` is. It is q v q^-1, so even a stored quaternion's normalization rounding is
+    /// enclosed.
+    fn rotate(p: &Pose<Self>, v: [Self; 3]) -> [Self; 3] {
+        let [x, y, z, w] = p.turn.to_array().map(Self::f);
+        let u = [x, y, z];
+        let across = cross(u, v);
+        add(v, mul(add(mul(across, w), cross(u, across)), p.scale))
+    }
 }
 impl Number for f64 {
     fn f(v: f64) -> Self {
@@ -42,18 +54,8 @@ impl Number for f64 {
     fn clamp01(self) -> Self {
         if self.is_nan() { self } else { self.clamp(0.0, 1.0) }
     }
-    fn q(v: &BigRational) -> Self {
-        nearest(v)
-    }
-    fn bounds(v: &soliddraft_kernel_api::SupportBounds) -> Self {
-        let (Some(lo), Some(hi)) = (super::super::solver::rational(&v.lo), super::super::solver::rational(&v.hi))
-        else {
-            return f64::NAN;
-        };
-        if lo > hi {
-            return f64::NAN;
-        }
-        nearest(&lo) * 0.5 + nearest(&hi) * 0.5
+    fn read(v: &Span) -> Self {
+        v.near
     }
     fn sqrt(self) -> Self {
         self.sqrt()
@@ -71,8 +73,8 @@ impl Number for f64 {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Interval {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Interval {
     pub lo: f64,
     pub hi: f64,
 }
@@ -86,8 +88,33 @@ impl Interval {
     pub fn abs_max(self) -> f64 {
         self.lo.abs().max(self.hi.abs())
     }
-    fn whole() -> Self {
+    /// How near to nothing it may be.
+    pub fn abs_min(self) -> f64 {
+        self.lo.max(-self.hi).max(0.0)
+    }
+    pub fn whole() -> Self {
         Self::new(f64::NEG_INFINITY, f64::INFINITY)
+    }
+    /// An enclosure of an exact number.
+    pub fn of(v: &BigRational) -> Self {
+        let f = nearest(v);
+        if !f.is_finite() {
+            return Self::whole();
+        }
+        let (mut lo, mut hi) = (f, f);
+        for _ in 0..4 {
+            if exact(lo).is_some_and(|q| q > *v) {
+                lo = lo.next_down();
+            }
+            if exact(hi).is_some_and(|q| q < *v) {
+                hi = hi.next_up();
+            }
+        }
+        if exact(lo).is_some_and(|q| q <= *v) && exact(hi).is_some_and(|q| q >= *v) {
+            Self::new(lo, hi)
+        } else {
+            Self::whole()
+        }
     }
     fn atan(self) -> Self {
         if !self.finite() {
@@ -217,35 +244,8 @@ impl Number for Interval {
     fn nonzero(self) -> bool {
         self.finite() && (self.lo > 0.0 || self.hi < 0.0)
     }
-    fn q(v: &BigRational) -> Self {
-        let f = nearest(v);
-        if !f.is_finite() {
-            return Self::whole();
-        }
-        let (mut lo, mut hi) = (f, f);
-        for _ in 0..4 {
-            if exact(lo).is_some_and(|q| q > *v) {
-                lo = lo.next_down();
-            }
-            if exact(hi).is_some_and(|q| q < *v) {
-                hi = hi.next_up();
-            }
-        }
-        if exact(lo).is_some_and(|q| q <= *v) && exact(hi).is_some_and(|q| q >= *v) {
-            Self::new(lo, hi)
-        } else {
-            Self::whole()
-        }
-    }
-    fn bounds(v: &soliddraft_kernel_api::SupportBounds) -> Self {
-        let (Some(lo), Some(hi)) = (super::super::solver::rational(&v.lo), super::super::solver::rational(&v.hi))
-        else {
-            return Self::whole();
-        };
-        if lo > hi {
-            return Self::whole();
-        }
-        Self::new(Self::q(&lo).lo, Self::q(&hi).hi)
+    fn read(v: &Span) -> Self {
+        v.within
     }
     fn sqrt(self) -> Self {
         if self.hi < 0.0 {

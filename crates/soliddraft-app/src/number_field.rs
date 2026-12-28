@@ -72,12 +72,19 @@ pub struct NumberField<'a> {
 struct Held<'a> {
     get_set: Rc<RefCell<dyn FnMut(Option<f64>) -> f64 + 'a>>,
     back: Rc<Cell<Option<f64>>>,
+    /// The values the user can give the field.
+    bounds: Rc<Cell<(f64, f64)>>,
 }
 
 impl Held<'_> {
     fn call(&self, new: Option<f64>) -> f64 {
         let back = self.back.take();
-        (self.get_set.borrow_mut())(new.or(back))
+        let mut get_set = self.get_set.borrow_mut();
+        let Some(new) = new else { return get_set(back) };
+        // The widget's own arrow keys step past the ends of the range.
+        let (lowest, highest) = self.bounds.get();
+        let old = get_set(None);
+        get_set(Some(if (lowest..=highest).contains(&old) { new.clamp(lowest, highest) } else { new }))
     }
 }
 
@@ -106,7 +113,11 @@ impl<'a> NumberField<'a> {
     /// A field for a value that `get_set` works out: it sets the value it is given and answers
     /// the value there is.
     pub(crate) fn over(same: egui::Id, get_set: impl FnMut(Option<f64>) -> f64 + 'a) -> Self {
-        let held = Held { get_set: Rc::new(RefCell::new(get_set)), back: Rc::default() };
+        let held = Held {
+            get_set: Rc::new(RefCell::new(get_set)),
+            back: Rc::default(),
+            bounds: Rc::new(Cell::new((f64::NEG_INFINITY, f64::INFINITY))),
+        };
         let inner = held.clone();
         NumberField {
             value: DragValue::from_get_set(move |new| inner.call(new)),
@@ -138,6 +149,7 @@ impl<'a> NumberField<'a> {
     /// The values the user can give the field. A held value outside it stays as it is.
     pub fn range<Num: Numeric>(self, range: RangeInclusive<Num>) -> Self {
         let bounds = (range.start().to_f64(), range.end().to_f64());
+        self.held.bounds.set(bounds);
         NumberField { range: bounds, ..self.with(|value| value.range(range)) }
     }
 
@@ -181,6 +193,8 @@ impl<'a> NumberField<'a> {
 impl Widget for NumberField<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let Self { value, caption, unit, shown_unit, same, whole, range, held, heard } = self;
+        // An arrow key steps a whole number by one. A drag goes slower, or it would race.
+        let value = if whole && !ui.input(|i| i.pointer.any_down()) { value.speed(1.0) } else { value };
         let shown_as = if unit.is_empty() { shown_unit.trim() } else { unit.trim() };
         let kind = match shown_as {
             "mm" => Unit::Length,
@@ -455,7 +469,8 @@ impl Widget for NumberSlider<'_> {
         }
         style.text_styles.insert(TextStyle::Button, theme::font_medium(text::BODY));
         let read = Reader { kind: Unit::Number, range: (f64::NEG_INFINITY, f64::INFINITY) };
-        let held = Held { get_set: Rc::new(RefCell::new(|_: Option<f64>| 0.0)), back: Rc::default() };
+        let bounds = Rc::new(Cell::new((f64::NEG_INFINITY, f64::INFINITY)));
+        let held = Held { get_set: Rc::new(RefCell::new(|_: Option<f64>| 0.0)), back: Rc::default(), bounds };
         let id = ui.next_auto_id();
         let response = keeping(ui, id, read, &held, |ui, typed| {
             ui.add(

@@ -117,7 +117,7 @@ fn a_crashed_session_replays_the_document_refusal_and_failure() {
         std::env::temp_dir().join(format!("soliddraft-journal-crash-{}", soliddraft_document::DocumentId::new()));
     std::fs::create_dir_all(&root).unwrap();
     let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "crash_child", "--nocapture"])
+        .args(["--exact", concat!(module_path!(), "::crash_child").split_once("::").unwrap().1, "--nocapture"])
         .env("SOLIDDRAFT_JOURNAL_CRASH_CHILD", &root)
         .status()
         .unwrap();

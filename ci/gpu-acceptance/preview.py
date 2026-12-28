@@ -233,7 +233,7 @@ def native_readback(args, out, parts):
     env.update(SOLIDDRAFT_GPU_ACCEPTANCE_OUT=str(folder), SOLIDDRAFT_GPU_ACCEPTANCE_PARTS=str(manifest),
                RUST_LOG='soliddraft_app::gpu_preview=info')
     with (out / 'readback.log').open('wb') as log:
-        command = [str(args.metal_harness.resolve()), '--ignored', '--exact', 'read_back_metal_previews', '--nocapture']
+        command = [str(args.metal_harness.resolve()), '--ignored', '--exact', 'gpu_viewport_acceptance::read_back_metal_previews', '--nocapture']
         finished = subprocess.run(command, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=READBACK_TIMEOUT_S)
     result = folder / 'readback.json'
     if not result.is_file():
@@ -438,7 +438,7 @@ def main():
     parser.add_argument('--soliddraft', type=Path, help='release soliddraft executable (native)')
     parser.add_argument('--catallax-verify', type=Path, help='verifier from the pinned Catallax revision (native)')
     parser.add_argument('--metal-harness', type=Path,
-                        help='test executable of cargo test -p soliddraft-app --test gpu_viewport_acceptance (native)')
+                        help='test executable of cargo test -p soliddraft-app --test suite gpu_viewport_acceptance:: (native)')
     parser.add_argument('--gpu-off', action='store_true',
                         help='native control with the GPU preview switched off; never a gate')
     parser.add_argument('--dist', type=Path, help='shipping Wasm site (safari)')

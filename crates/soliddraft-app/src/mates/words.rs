@@ -2,7 +2,7 @@
 //! solver's code decides the words. Only a proven conflict is called one: a solve that found no
 //! placement, or stopped, says that and gives no cause.
 
-use soliddraft_assembly::{AssemblyDocument, MateRefusal, OccurrencePath, RefusalCode};
+use soliddraft_assembly::{AssemblyDocument, MateRefusal, OccurrencePath, RefusalCode, SolverStatus};
 
 /// What became of the parts the last edit of the mates would have buried in others.
 pub(crate) fn reached(doc: &AssemblyDocument) -> Option<String> {
@@ -29,6 +29,16 @@ pub(crate) fn reached(doc: &AssemblyDocument) -> Option<String> {
         said.push(format!("{} {is} now inside another part or hidden by others.", list(&buried)));
     }
     (!said.is_empty()).then(|| said.join(" "))
+}
+
+/// Which mates do not hold where the parts are, when there are any. More than three are counted.
+pub(crate) fn broken(solver: &SolverStatus) -> Option<String> {
+    match &solver.broken[..] {
+        [] => None,
+        [one] => Some(format!("{one} does not hold")),
+        few if few.len() <= 3 => Some(format!("{} do not hold", list(few))),
+        many => Some(format!("{} mates do not hold", many.len())),
+    }
 }
 
 /// `refusal` of a change to mates that are there already, such as another value or a flip.
@@ -129,10 +139,30 @@ fn sentence(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use soliddraft_assembly::SolverState;
 
     fn refusal(code: RefusalCode, mates: &[&str]) -> MateRefusal {
         let mates = mates.iter().map(|m| (*m).to_owned()).collect();
         MateRefusal { mates, ..MateRefusal::new(code, "the solver's own words") }
+    }
+
+    /// The mates that do not hold are named, or counted when they are many.
+    #[test]
+    fn mates_that_do_not_hold_are_named() {
+        let said = |names: &[&str]| {
+            broken(&SolverStatus {
+                state: SolverState::Error,
+                remaining_dof: 0,
+                free: Vec::new(),
+                bounded: Vec::new(),
+                broken: names.iter().map(|name| (*name).to_owned()).collect(),
+                diagnostics: vec!["the solver's own words".into()],
+            })
+        };
+        assert_eq!(said(&[]), None);
+        assert_eq!(said(&["Lock1"]).as_deref(), Some("Lock1 does not hold"));
+        assert_eq!(said(&["Lock1", "Gear1"]).as_deref(), Some("Lock1 and Gear1 do not hold"));
+        assert_eq!(said(&["A", "B", "C", "D"]).as_deref(), Some("4 mates do not hold"));
     }
 
     /// Only a proven conflict blames the other mates.

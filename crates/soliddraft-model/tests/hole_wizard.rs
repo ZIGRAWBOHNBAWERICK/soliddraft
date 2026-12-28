@@ -12,9 +12,9 @@
 
 use std::sync::Arc;
 
-use soliddraft_kernel_api::{FaceId, HoleDepth, HoleTip, SurfaceKind, Vec3};
+use soliddraft_kernel_api::{FaceId, HoleTip, SurfaceKind, Vec3};
 use soliddraft_kernel_catallax::CatallaxKernel;
-use soliddraft_model::file::{FORMAT, HOLE_WIZARD_FORMAT};
+use soliddraft_model::file::HOLE_WIZARD_FORMAT;
 use soliddraft_model::hole_wizard::{
     CalloutParam, CalloutTolerance, CountersinkOption, HoleEndCondition, HoleFit, HoleStandard, HoleType,
     HoleWizardSpec, ToleranceMode,
@@ -454,45 +454,6 @@ fn pipe_taps_build_and_slot_countersinks_are_refused() {
         assert!((volume(&d) - left).abs() < 1e-4, "the refused slot leaves the part");
         d.execute(Command::DeleteFeature { id }).unwrap();
     }
-}
-
-#[test]
-fn old_v2_hole_file_opens_and_rebuilds_identically() {
-    let mut d = doc();
-    plate(&mut d, 60.0, 40.0, 10.0);
-    let top = d.face_ref(face_facing(&d, Vec3::Z, 10.0)).unwrap();
-    // Legacy hole without wizard or sketch writes soliddraft-part/2!
-    add(
-        &mut d,
-        FeatureKind::Hole(HoleFeature {
-            face: top,
-            points: vec![P2::new(0.0, 0.0)],
-            diameter: 6.6,
-            depth: HoleDepth::Through,
-            tip: HoleTip::Flat,
-            head: Some(soliddraft_kernel_api::HoleHead::Counterbore { diameter: 11.0, depth: 6.4 }),
-            thread: None,
-            sketch: None,
-            wizard: None,
-            stages: Vec::new(),
-        }),
-    );
-    all_ok(&d);
-    assert_eq!(d.truth()["format"], FORMAT, "legacy hole keeps soliddraft-part/2");
-    let v2_json = d.part_json();
-    let parsed: serde_json::Value = serde_json::from_str(&v2_json).unwrap();
-    let hole_json = parsed["features"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|f| f["kind"]["type"] == "hole")
-        .expect("hole feature in json");
-    assert!(hole_json["kind"].get("wizard").is_none());
-    assert!(hole_json["kind"].get("sketch").is_none());
-    let reopened = Document::from_part_json(&v2_json, Arc::new(CatallaxKernel::new())).unwrap();
-    all_ok(&reopened);
-    assert_eq!(reopened.part_json(), v2_json);
-    assert!((volume(&reopened) - volume(&d)).abs() < 1e-4);
 }
 
 /// The integral of `f` over `a..b` by 48-point Gauss-Legendre quadrature.

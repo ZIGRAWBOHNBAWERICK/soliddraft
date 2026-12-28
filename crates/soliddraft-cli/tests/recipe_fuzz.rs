@@ -5,7 +5,7 @@
 //! A recipe that parses is replayed on the Catallax backend. Nothing may panic or run over
 //! ten minutes, a refusal is a typed error, and a replay that succeeds returns bodies the
 //! kernel has proven valid. A fixed number of cases from a fixed seed run by default; to
-//! search further: `PROPTEST_CASES=2000 PROPTEST_RNG_SEED=7 cargo test -p soliddraft-cli --test recipe_fuzz`.
+//! search further: `PROPTEST_CASES=2000 PROPTEST_RNG_SEED=7 cargo test -p soliddraft-cli --test suite recipe_fuzz::`.
 
 use std::path::Path;
 use std::sync::mpsc::{RecvTimeoutError, channel};

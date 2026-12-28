@@ -40,6 +40,7 @@ use serde::{Deserialize, Serialize};
 use soliddraft_kernel_api::ExactRational;
 
 use crate::mates::bodies::Ties;
+use crate::mates::given::Fraction;
 use crate::mates::{MateRefusal, RefusalCode, sparse};
 use crate::path::{ComponentId, OccurrencePath};
 use crate::placement::{Placement, canonical};
@@ -62,7 +63,7 @@ pub(crate) struct LocalPlane {
     /// The outward normal.
     pub normal: Normal,
     /// Where it lies along the normal.
-    pub offset: BigRational,
+    pub offset: Fraction,
 }
 
 /// A line in its part's frame: an axis-aligned direction through a rational point.
@@ -71,11 +72,11 @@ pub(crate) struct LocalAxis {
     /// The direction, a signed axis.
     pub direction: Normal,
     /// A point on the line.
-    pub through: [BigRational; 3],
+    pub through: LocalPoint,
 }
 
 /// A point in its part's frame.
-pub(crate) type LocalPoint = [BigRational; 3];
+pub(crate) type LocalPoint = [Fraction; 3];
 
 /// What fixes the translation between two parallel planes.
 #[allow(clippy::large_enum_variant, reason = "a solve holds a few of these, read one by one")]
@@ -106,11 +107,11 @@ pub(crate) struct Slide {
     /// The plane's outward normal or the axis's direction, in the part's frame.
     pub direction: Normal,
     /// How far the entity lies along that direction from the part's origin.
-    pub offset: BigRational,
+    pub offset: Fraction,
     /// The reference part, when there is one.
     pub from: Option<Body>,
     /// The origin of the frame the mate is held in, when there is no reference part.
-    pub frame: [BigRational; 3],
+    pub frame: [Fraction; 3],
 }
 
 /// A straight slot in its part's frame: the direction its round ends' axes run, and a point
@@ -130,9 +131,9 @@ pub(crate) enum SlotMode {
     Centre,
     /// This far from the first end's centre towards the second, or from the second when
     /// `flipped`.
-    Distance { distance: BigRational, flipped: bool },
+    Distance { distance: Fraction, flipped: bool },
     /// This share of the way from the first end's centre, or from the second when `flipped`.
-    Share { fraction: BigRational, flipped: bool },
+    Share { fraction: Fraction, flipped: bool },
 }
 
 /// Where a width puts the tab.
@@ -149,7 +150,7 @@ pub(crate) enum WidthMode {
     },
     /// That gap as a fraction of the play.
     Share {
-        fraction: BigRational,
+        fraction: Fraction,
         flipped: bool,
     },
 }
@@ -196,8 +197,8 @@ pub(crate) enum Constraint {
         b: Body,
         point: LocalPoint,
         direction: Option<Normal>,
-        gap: BigRational,
-        upto: Option<BigRational>,
+        gap: Fraction,
+        upto: Option<Fraction>,
         /// What the mate asks for, for a message.
         says: String,
     },
@@ -208,7 +209,7 @@ pub(crate) enum Constraint {
     Symmetric { mate: String, a: Body, b: Body, s: Body, plane: LocalPlane, ends: Mirrored, sign: i8 },
     /// `ratio[0]` times how far `b` slides, less `ratio[1]` times how far `a` does (plus, when
     /// `reverse`), is `offset`.
-    Coupler { mate: String, a: Slide, b: Slide, ratio: [BigRational; 2], reverse: bool, offset: BigRational },
+    Coupler { mate: String, a: Slide, b: Slide, ratio: [Fraction; 2], reverse: bool, offset: Fraction },
     /// `b`'s line, a pin, in `a`'s straight slot: parallel to the ends' axes by `sign`, on the
     /// slot's mid-plane, and along it as `mode` says.
     Slot { mate: String, a: Body, slot: LocalSlot, b: Body, axis: LocalAxis, sign: i8, mode: SlotMode },
@@ -268,7 +269,7 @@ impl Constraint {
         let mover = |b: &Body| ties.mover(b).clone();
         let at = |b: &Body| ties.0.get(b).map_or(Placement::IDENTITY, |(_, p)| *p);
         let direction = |b: &Body, n: Normal| turned(at(b).rotation, n);
-        let shift = |b: &Body| -> Option<LocalPoint> {
+        let shift = |b: &Body| -> Option<[BigRational; 3]> {
             let [x, y, z] = at(b).translation.to_array().map(exact);
             Some([x?, y?, z?])
         };
@@ -277,11 +278,11 @@ impl Constraint {
         };
         let plane = |b: &Body, p: &LocalPlane| -> Option<LocalPlane> {
             let normal = direction(b, p.normal)?;
-            Some(LocalPlane { normal, offset: &p.offset + along(b, normal)? })
+            Some(LocalPlane { normal, offset: (&p.offset + along(b, normal)?).into() })
         };
         let point = |b: &Body, p: &LocalPoint| -> Option<LocalPoint> {
             let (turned, by) = (placed(at(b).rotation, p, "").ok()?, shift(b)?);
-            Some(std::array::from_fn(|k| &turned[k] + &by[k]))
+            Some(std::array::from_fn(|k| (&turned[k] + &by[k]).into()))
         };
         let axis = |b: &Body, x: &LocalAxis| -> Option<LocalAxis> {
             Some(LocalAxis { direction: direction(b, x.direction)?, through: point(b, &x.through)? })
@@ -380,7 +381,7 @@ impl Constraint {
                         return None;
                     }
                     let n = direction(&s.body, s.direction)?;
-                    let offset = &s.offset + along(&s.body, n)?;
+                    let offset = (&s.offset + along(&s.body, n)?).into();
                     Some(Slide { body: mover(&s.body), direction: n, offset, ..s.clone() })
                 };
                 Constraint::Coupler {
@@ -481,6 +482,9 @@ pub struct SolverStatus {
     /// Certified bounds for groups that need general rigid motions.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub bounded: Vec<super::motion::BoundedProof>,
+    /// The mates that do not hold where the parts are, by name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub broken: Vec<String>,
     /// Problems, for people.
     pub diagnostics: Vec<String>,
 }
@@ -491,6 +495,7 @@ impl SolverStatus {
             state: SolverState::Error,
             remaining_dof: 0,
             free: Vec::new(),
+            broken: Vec::new(),
             diagnostics: vec![diagnostic],
             bounded: Vec::new(),
         }
@@ -1679,14 +1684,14 @@ fn asks<'a>(
             Constraint::Coupler { mate, a, b, ratio, reverse, offset } => {
                 // Each side reads `c * (sigma t[body] - sigma t[from] + offset)` along its axis.
                 let mut terms = Vec::new();
-                let mut value = offset.clone();
-                let ca = if *reverse { ratio[1].clone() } else { -&ratio[1] };
-                for (side, c) in [(b, ratio[0].clone()), (a, ca)] {
+                let mut value = BigRational::clone(offset);
+                let ca = if *reverse { BigRational::clone(&ratio[1]) } else { -&*ratio[1] };
+                for (side, c) in [(b, BigRational::clone(&ratio[0])), (a, ca)] {
                     let n = world(turned(&side.body), side.direction, mate)?;
                     let k = axis_of(n);
                     let sigma = int(i64::from(n[k]));
                     terms.push((&side.body, k, &c * &sigma));
-                    let mut constant = side.offset.clone();
+                    let mut constant = BigRational::clone(&side.offset);
                     match &side.from {
                         Some(from) => terms.push((from, k, -(&c * &sigma))),
                         None => constant -= &sigma * &side.frame[k],
@@ -1742,7 +1747,7 @@ fn asks<'a>(
 /// A point of a body turned by `rotation`, relative to the body's origin, exactly. Only a
 /// quarter-turn rotation keeps it rational, and the rotation search gives such bodies no
 /// other.
-fn placed(rotation: DQuat, p: &LocalPoint, mate: &str) -> Result<LocalPoint, MateRefusal> {
+fn placed(rotation: DQuat, p: &LocalPoint, mate: &str) -> Result<[BigRational; 3], MateRefusal> {
     let m = cube_of(rotation).ok_or_else(|| {
         let message = format!(
             "{mate}: a part whose axis or point it reads is turned off the quarter turns; this version places axes and points on quarter-turn placements only"
@@ -2372,7 +2377,7 @@ fn jacobian(
                     let n = vector(world(at.rotation, side.direction, mate)?);
                     let origin = match &side.from {
                         Some(from) => bodies[from].translation,
-                        None => DVec3::from_array(side.frame.each_ref().map(nearest)),
+                        None => DVec3::from_array(side.frame.each_ref().map(|v| nearest(v))),
                     };
                     let (e, lever) = (index[&side.body] * 6, n.cross(at.translation - origin));
                     for k in 0..3 {
@@ -2674,8 +2679,8 @@ mod tests {
         body(4)
     }
 
-    fn q(n: i64) -> BigRational {
-        BigRational::from_integer(BigInt::from(n))
+    fn q(n: i64) -> Fraction {
+        BigRational::from_integer(BigInt::from(n)).into()
     }
 
     fn plane(normal: Normal, offset: i64) -> LocalPlane {
@@ -2791,7 +2796,8 @@ mod tests {
 
     #[test]
     fn an_exact_offset_survives_the_solve() {
-        let plate = LocalPlane { normal: [0, 0, 1], offset: BigRational::new(BigInt::from(381), BigInt::from(5)) };
+        let plate =
+            LocalPlane { normal: [0, 0, 1], offset: BigRational::new(BigInt::from(381), BigInt::from(5)).into() };
         let constraints = [origin(true), distance("Z", plate, plane([0, 0, -1], 0), -1, 5.0)];
         let solved = solve(&bodies(), &constraints).unwrap();
         assert_eq!(solved[&b()].translation.z, 81.2);
@@ -2963,8 +2969,17 @@ mod tests {
             (WidthMode::Centered, -4.0),
             (WidthMode::Gap { distance: 1.0, flipped: false }, 3.0),
             (WidthMode::Gap { distance: 1.0, flipped: true }, -11.0),
-            (WidthMode::Share { fraction: BigRational::new(BigInt::from(1), BigInt::from(4)), flipped: false }, 0.0),
-            (WidthMode::Share { fraction: BigRational::new(BigInt::from(1), BigInt::from(4)), flipped: true }, -8.0),
+            (
+                WidthMode::Share {
+                    fraction: BigRational::new(BigInt::from(1), BigInt::from(4)).into(),
+                    flipped: false,
+                },
+                0.0,
+            ),
+            (
+                WidthMode::Share { fraction: BigRational::new(BigInt::from(1), BigInt::from(4)).into(), flipped: true },
+                -8.0,
+            ),
         ] {
             let constraints = [origin(true), width(mode.clone())];
             let solved = solve(&bodies(), &constraints).unwrap();
@@ -3845,7 +3860,7 @@ mod tests {
         assert_eq!(x(SlotMode::Centre), 0.0);
         assert_eq!(x(SlotMode::Distance { distance: q(4), flipped: false }), -6.0);
         assert_eq!(x(SlotMode::Distance { distance: q(4), flipped: true }), 6.0);
-        assert_eq!(x(SlotMode::Share { fraction: BigRational::new(1.into(), 4.into()), flipped: false }), -5.0);
+        assert_eq!(x(SlotMode::Share { fraction: BigRational::new(1.into(), 4.into()).into(), flipped: false }), -5.0);
         // Free leaves the slide along it, the slide along the pin and the spin; a position
         // mode holds the slide along it too.
         let solved = solve(&at, &[origin(true), slot(SlotMode::Free)]).unwrap();

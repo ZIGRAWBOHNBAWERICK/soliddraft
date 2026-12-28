@@ -11,7 +11,7 @@
 //!
 //! A fixed number of cases from a fixed seed run by default; `FUZZ_TRACE=1 --nocapture` prints each
 //! run's exit status and arguments. To search further:
-//! `PROPTEST_CASES=2000 PROPTEST_RNG_SEED=7 cargo test -p soliddraft-cli --test fuzz_arguments`.
+//! `PROPTEST_CASES=2000 PROPTEST_RNG_SEED=7 cargo test -p soliddraft-cli --test suite fuzz_arguments::`.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};

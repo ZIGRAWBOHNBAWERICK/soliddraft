@@ -159,8 +159,8 @@ pub(super) fn moved(pose: &BTreeMap<Body, Placement>, way: &[f64], times: f64) -
 pub(super) struct Rates {
     /// By how much each row misses.
     pub miss: Vec<f64>,
-    rows: Vec<sparse::Row>,
-    bodies: usize,
+    rows: Arc<Vec<sparse::Row>>,
+    pattern: Pattern,
 }
 
 impl Rates {
@@ -168,16 +168,17 @@ impl Rates {
     pub(super) fn at(pose: &BTreeMap<Body, Placement>, mated: &Mated) -> Option<Rates> {
         let mut poses = pose.clone();
         mated.ties.spread(&mut poses);
-        let movers: BTreeMap<&Body, usize> = pose.keys().zip(0..).collect();
         let miss = values(&poses, mated.constraints, false);
-        let rows = jacobian(&movers, &poses, mated, false);
+        let rows = jacobian(pose, mated, false);
         let read = miss.iter().chain(rows.iter().flatten().map(|(_, v)| v)).all(|v| v.is_finite());
-        read.then_some(Rates { miss, rows, bodies: pose.len() })
+        read.then(|| Rates { miss, rows: Arc::new(rows), pattern: Pattern::of(pose, mated) })
     }
 
     /// The least way that takes `miss` off the rows.
     fn least(&self, miss: &[f64], damping: f64) -> Way {
-        least_squares(self.bodies, &self.rows, miss, damping).unwrap_or_else(|| vec![0.0; self.bodies * 6])
+        LeastSquares::new(&self.pattern, self.rows.clone(), damping)
+            .and_then(|held| held.solve(miss))
+            .unwrap_or_else(|| vec![0.0; self.pattern.movers * sparse::MOTIONS])
     }
 
     /// The least way to where the constraints hold.

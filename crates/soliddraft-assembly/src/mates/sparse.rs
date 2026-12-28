@@ -2,7 +2,9 @@
 //! rows are short. Bodies with the fewest neighbours are eliminated first, which keeps them
 //! short.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Ordering;
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
 /// A row's nonzero entries by column, in column order.
 pub(super) type Row = Vec<(usize, f64)>;
@@ -13,49 +15,88 @@ pub(super) const MOTIONS: usize = 6;
 /// Up to this many bodies are eliminated in the order given.
 const SMALL: usize = 24;
 
-/// An order of `count` bodies, fewest neighbours first, for rows that tie the bodies in
-/// each of `tied` together.
-pub(super) fn order(count: usize, tied: impl IntoIterator<Item = Vec<usize>>) -> Vec<usize> {
-    if count <= SMALL {
-        return (0..count).collect();
-    }
-    let mut near = vec![BTreeSet::new(); count];
-    for bodies in tied {
-        for &a in &bodies {
-            near[a].extend(bodies.iter().copied().filter(|b| *b != a));
+/// The order bodies are eliminated in, and what each is tied to when its turn comes: the pattern of
+/// a breakdown. It rests on which bodies are tied, so one does for every pose and any damping.
+#[derive(Debug)]
+pub(super) struct Plan {
+    bodies: Vec<usize>,
+    /// The turn of each body.
+    turn: Vec<usize>,
+    /// For each turn the later ones it is tied to, in order, and where the block between them is.
+    later: Vec<Vec<(usize, usize)>>,
+    blocks: usize,
+}
+
+impl Plan {
+    /// For `count` bodies, of which those in each of `tied` are tied together. Those with the fewest
+    /// neighbours left go first.
+    pub(super) fn new(count: usize, tied: impl IntoIterator<Item = Vec<usize>>) -> Plan {
+        let mut near = vec![BTreeSet::new(); count];
+        for bodies in tied {
+            for &a in &bodies {
+                near[a].extend(bodies.iter().copied().filter(|b| *b != a));
+            }
         }
-    }
-    let mut left: BTreeSet<(usize, usize)> = near.iter().enumerate().map(|(b, n)| (n.len(), b)).collect();
-    let mut out = Vec::with_capacity(count);
-    while let Some((_, body)) = left.pop_first() {
-        out.push(body);
-        let around = std::mem::take(&mut near[body]);
-        for &a in &around {
-            left.remove(&(near[a].len(), a));
-            near[a].remove(&body);
-            near[a].extend(around.iter().copied().filter(|b| *b != a));
-            left.insert((near[a].len(), a));
+        // Few bodies go in the order given.
+        let rank = |near: &BTreeSet<usize>| if count <= SMALL { 0 } else { near.len() };
+        let mut left: BTreeSet<(usize, usize)> = near.iter().enumerate().map(|(b, n)| (rank(n), b)).collect();
+        let (mut bodies, mut around) = (Vec::with_capacity(count), Vec::with_capacity(count));
+        while let Some((_, body)) = left.pop_first() {
+            let beside = std::mem::take(&mut near[body]);
+            for &a in &beside {
+                left.remove(&(rank(&near[a]), a));
+                near[a].remove(&body);
+                near[a].extend(beside.iter().copied().filter(|b| *b != a));
+                left.insert((rank(&near[a]), a));
+            }
+            bodies.push(body);
+            around.push(beside);
         }
+        let mut turn = vec![0; count];
+        bodies.iter().enumerate().for_each(|(at, body)| turn[*body] = at);
+        let mut blocks = 0;
+        let later = around.into_iter().map(|beside| {
+            let mut later: Vec<usize> = beside.into_iter().map(|b| turn[b]).collect();
+            later.sort_unstable();
+            let first = blocks;
+            blocks += later.len();
+            later.into_iter().zip(first..).collect()
+        });
+        let later = later.collect();
+        Plan { bodies, turn, later, blocks }
     }
-    out
+
+    fn block(&self, from: usize, to: usize) -> usize {
+        self.later[from].iter().find(|(turn, _)| *turn == to).expect("a tie in the plan").1
+    }
 }
 
 /// How many of `rows` over `bodies` bodies are independent, a pivot at or under
 /// `threshold` being zero.
 pub(super) fn rank(rows: &[Row], bodies: usize, threshold: f64) -> usize {
+    counted(rows, bodies, threshold).0
+}
+
+/// The same when it is one whether a pivot has to be above `least` or above `most`.
+pub(super) fn sure_rank(rows: &[Row], bodies: usize, [least, most]: [f64; 2]) -> Option<usize> {
+    let (rank, dropped) = counted(rows, bodies, most);
+    // With nothing dropped that is above the lower one, that would drop the same.
+    (dropped <= least || counted(rows, bodies, least).0 == rank).then_some(rank)
+}
+
+/// How many of `rows` are independent, and the largest pivot that was taken for zero.
+fn counted(rows: &[Row], bodies: usize, threshold: f64) -> (usize, f64) {
     let tied = rows.iter().map(|r| {
         let mut t: Vec<usize> = r.iter().map(|(c, _)| c / MOTIONS).collect();
         t.dedup();
         t
     });
-    let mut place = vec![0; bodies];
-    for (at, body) in order(bodies, tied).into_iter().enumerate() {
-        place[body] = at;
-    }
-    let mut waiting: BTreeMap<usize, Vec<Row>> = BTreeMap::new();
-    let wait = |waiting: &mut BTreeMap<usize, Vec<Row>>, row: Row| {
+    let place = Plan::new(bodies, tied).turn;
+    // By the column each starts at.
+    let mut waiting: Vec<Vec<Row>> = vec![Vec::new(); bodies * MOTIONS];
+    let wait = |waiting: &mut Vec<Vec<Row>>, row: Row| {
         if let Some((column, _)) = row.first() {
-            waiting.entry(*column).or_default().push(row);
+            waiting[*column].push(row);
         }
     };
     for row in rows {
@@ -63,11 +104,14 @@ pub(super) fn rank(rows: &[Row], bodies: usize, threshold: f64) -> usize {
         row.sort_by_key(|(c, _)| *c);
         wait(&mut waiting, row);
     }
-    let mut rank = 0;
-    while let Some((_, mut group)) = waiting.pop_first() {
+    let (mut rank, mut dropped) = (0, 0.0_f64);
+    for column in 0..waiting.len() {
+        let mut group = std::mem::take(&mut waiting[column]);
         let size = |r: &Row| r[0].1.abs();
-        let best = (0..group.len()).max_by(|a, b| size(&group[*a]).total_cmp(&size(&group[*b]))).expect("a row");
+        let largest = (0..group.len()).max_by(|a, b| size(&group[*a]).total_cmp(&size(&group[*b])));
+        let Some(best) = largest else { continue };
         if size(&group[best]) <= threshold {
+            dropped = dropped.max(size(&group[best]));
             for mut row in group {
                 row.remove(0);
                 wait(&mut waiting, row);
@@ -81,7 +125,7 @@ pub(super) fn rank(rows: &[Row], bodies: usize, threshold: f64) -> usize {
             wait(&mut waiting, combined(&row[1..], &top[1..], factor));
         }
     }
-    rank
+    (rank, dropped)
 }
 
 /// `row - factor * top`.
@@ -111,127 +155,136 @@ type Block = [[f64; MOTIONS]; MOTIONS];
 type Six = [f64; MOTIONS];
 const ZERO: Block = [[0.0; MOTIONS]; MOTIONS];
 
-/// An eliminated body.
-struct Eliminated {
-    body: usize,
-    /// The inverse of its block.
-    inverse: Block,
-    /// The bodies left that it is tied to, its block to each, and what takes it off them.
-    around: Vec<(usize, Block, Block)>,
+/// `JᵀJ + damping I` for the rows of J, broken down to solve for any right side: the Cholesky factor,
+/// a block for each body and each tie. What the rows leave free has pivots as small as the damping.
+/// The factor is as good as its numbers there, where the inverse of a body's block is not and turns
+/// its rounding into a way to go (Higham, *Accuracy and Stability of Numerical Algorithms*,
+/// chapters 10 and 14).
+pub(super) struct Normal {
+    plan: Arc<Plan>,
+    /// The lower triangle of each body's own block, by turn.
+    own: Vec<Block>,
+    /// The block of each tie, from the earlier body to the later.
+    ties: Vec<Block>,
 }
-
-/// `JᵀJ + damping I` for the rows of J, broken down to solve for any right side.
-pub(super) struct Normal(Vec<Eliminated>);
 
 impl Normal {
     /// `None` when it cannot be solved.
-    pub(super) fn new(bodies: usize, rows: &[Row], damping: f64) -> Option<Normal> {
-        let mut diagonal = vec![ZERO; bodies];
-        // The blocks between two bodies, kept both ways round.
-        let mut across: Vec<BTreeMap<usize, Block>> = vec![BTreeMap::new(); bodies];
+    pub(super) fn new(plan: &Arc<Plan>, rows: &[Row], damping: f64) -> Option<Normal> {
+        let mut own = vec![ZERO; plan.bodies.len()];
+        let mut ties = vec![ZERO; plan.blocks];
         for row in rows {
-            for &(i, v) in row {
-                let (a, k) = (i / MOTIONS, i % MOTIONS);
-                for &(j, w) in row {
-                    let (b, l) = (j / MOTIONS, j % MOTIONS);
-                    let block = if a == b { &mut diagonal[a] } else { across[a].entry(b).or_insert(ZERO) };
-                    block[k][l] += v * w;
+            for one in row.chunk_by(|(i, _), (j, _)| i / MOTIONS == j / MOTIONS) {
+                let a = plan.turn[one[0].0 / MOTIONS];
+                for other in row.chunk_by(|(i, _), (j, _)| i / MOTIONS == j / MOTIONS) {
+                    let b = plan.turn[other[0].0 / MOTIONS];
+                    let block = match a.cmp(&b) {
+                        Ordering::Equal => &mut own[a],
+                        Ordering::Less => &mut ties[plan.block(a, b)],
+                        Ordering::Greater => continue,
+                    };
+                    for (i, v) in one {
+                        for (j, w) in other {
+                            block[i % MOTIONS][j % MOTIONS] += v * w;
+                        }
+                    }
                 }
             }
         }
-        for block in &mut diagonal {
+        for block in &mut own {
             for (k, line) in block.iter_mut().enumerate() {
                 line[k] += damping;
             }
         }
-        let ties = (0..bodies).flat_map(|a| across[a].keys().map(move |b| vec![a, *b]).collect::<Vec<_>>());
-        let sequence = order(bodies, ties.collect::<Vec<_>>());
-        let mut eliminated: Vec<Eliminated> = Vec::with_capacity(bodies);
-        for body in sequence {
-            let inverse = inverted(&diagonal[body])?;
-            let tied: Vec<(usize, Block)> = std::mem::take(&mut across[body]).into_iter().collect();
-            for (a, _) in &tied {
-                across[*a].remove(&body);
+        for (turn, later) in plan.later.iter().enumerate() {
+            let root = rooted(&own[turn])?;
+            for &(_, tie) in later {
+                ties[tie] = root_taken(&root, &ties[tie]);
             }
-            let mut around = Vec::with_capacity(tied.len());
-            for (a, to) in &tied {
-                // The block from `a` to `body` is the transpose of the one kept here.
-                let through = product(&transposed(to), &inverse);
-                for (b, onward) in &tied {
-                    let change = product(&through, onward);
-                    let block = if a == b { &mut diagonal[*a] } else { across[*a].entry(*b).or_insert(ZERO) };
-                    for (line, by) in block.iter_mut().zip(&change) {
-                        for (v, d) in line.iter_mut().zip(by) {
-                            *v -= d;
+            for (at, &(a, tie)) in later.iter().enumerate() {
+                let first = ties[tie];
+                for &(b, onward) in &later[at..] {
+                    let second = ties[onward];
+                    let block = if a == b { &mut own[a] } else { &mut ties[plan.block(a, b)] };
+                    for (p, q) in first.iter().zip(&second) {
+                        for (line, p) in block.iter_mut().zip(p) {
+                            line.iter_mut().zip(q).for_each(|(v, q)| *v -= p * q);
                         }
                     }
                 }
-                around.push((*a, *to, through));
             }
-            eliminated.push(Eliminated { body, inverse, around });
+            own[turn] = root;
         }
-        Some(Normal(eliminated))
+        Some(Normal { plan: plan.clone(), own, ties })
     }
 
     /// What it takes to `right`. `None` when that is no number.
     pub(super) fn solve(&self, right: &[f64]) -> Option<Vec<f64>> {
-        let mut right: Vec<Six> = right.as_chunks::<MOTIONS>().0.to_vec();
-        for Eliminated { body, around, .. } in &self.0 {
-            for (a, _, through) in around {
-                for k in 0..MOTIONS {
-                    right[*a][k] -= (0..MOTIONS).map(|l| through[k][l] * right[*body][l]).sum::<f64>();
+        let given = right.as_chunks::<MOTIONS>().0;
+        let mut rest: Vec<Six> = self.plan.bodies.iter().map(|body| given[*body]).collect();
+        for (turn, later) in self.plan.later.iter().enumerate() {
+            let root = &self.own[turn];
+            let mut own = rest[turn];
+            for i in 0..MOTIONS {
+                own[i] = (own[i] - (0..i).map(|k| root[i][k] * own[k]).sum::<f64>()) / root[i][i];
+            }
+            for &(a, tie) in later {
+                for (line, v) in self.ties[tie].iter().zip(own) {
+                    rest[a].iter_mut().zip(line).for_each(|(to, w)| *to -= w * v);
                 }
             }
+            rest[turn] = own;
         }
-        let mut x: Vec<Six> = vec![[0.0; MOTIONS]; right.len()];
-        for Eliminated { body, inverse, around } in self.0.iter().rev() {
-            let mut rest = right[*body];
-            for (other, block, _) in around {
-                for (k, v) in rest.iter_mut().enumerate() {
-                    *v -= (0..MOTIONS).map(|l| block[k][l] * x[*other][l]).sum::<f64>();
+        for (turn, later) in self.plan.later.iter().enumerate().rev() {
+            let root = &self.own[turn];
+            let mut own = rest[turn];
+            for &(a, tie) in later {
+                for (v, line) in own.iter_mut().zip(&self.ties[tie]) {
+                    *v -= line.iter().zip(&rest[a]).map(|(p, q)| p * q).sum::<f64>();
                 }
             }
-            x[*body] = std::array::from_fn(|k| (0..MOTIONS).map(|l| inverse[k][l] * rest[l]).sum());
+            for i in (0..MOTIONS).rev() {
+                own[i] = (own[i] - (i + 1..MOTIONS).map(|k| root[k][i] * own[k]).sum::<f64>()) / root[i][i];
+            }
+            rest[turn] = own;
         }
-        let x: Vec<f64> = x.into_iter().flatten().collect();
+        let mut x = vec![0.0; right.len()];
+        for (body, own) in self.plan.bodies.iter().zip(rest) {
+            x[body * MOTIONS..][..MOTIONS].copy_from_slice(&own);
+        }
         x.iter().all(|v| v.is_finite()).then_some(x)
     }
 }
 
-fn transposed(a: &Block) -> Block {
-    std::array::from_fn(|i| std::array::from_fn(|j| a[j][i]))
-}
-
-fn product(a: &Block, b: &Block) -> Block {
-    std::array::from_fn(|i| std::array::from_fn(|j| (0..MOTIONS).map(|k| a[i][k] * b[k][j]).sum()))
-}
-
-/// The inverse of a positive definite block, by elimination with pivots.
-fn inverted(a: &Block) -> Option<Block> {
-    let mut a = *a;
-    let mut out: Block = std::array::from_fn(|i| std::array::from_fn(|j| f64::from(u8::from(i == j))));
-    for k in 0..MOTIONS {
-        let pivot = (k..MOTIONS).max_by(|i, j| a[*i][k].abs().total_cmp(&a[*j][k].abs()))?;
-        if !a[pivot][k].is_finite() || a[pivot][k].abs() < 1e-20 {
-            return None;
-        }
-        a.swap(k, pivot);
-        out.swap(k, pivot);
-        let scale = a[k][k];
-        for j in 0..MOTIONS {
-            a[k][j] /= scale;
-            out[k][j] /= scale;
-        }
-        let (top, kept) = (a[k], out[k]);
-        for i in (0..MOTIONS).filter(|i| *i != k) {
-            let factor = a[i][k];
-            for j in 0..MOTIONS {
-                a[i][j] -= factor * top[j];
-                out[i][j] -= factor * kept[j];
+/// The lower triangle L of a positive definite block L·Lᵀ. `None` for one that is not.
+fn rooted(a: &Block) -> Option<Block> {
+    let mut root = ZERO;
+    for i in 0..MOTIONS {
+        for j in 0..=i {
+            let left = a[i][j] - (0..j).map(|k| root[i][k] * root[j][k]).sum::<f64>();
+            if i > j {
+                root[i][j] = left / root[j][j];
+            } else if left.is_finite() && left > 1e-20 {
+                root[i][i] = left.sqrt();
+            } else {
+                return None;
             }
         }
     }
-    Some(out)
+    Some(root)
+}
+
+/// What `root` times it is `b`.
+fn root_taken(root: &Block, b: &Block) -> Block {
+    let mut out = *b;
+    for i in 0..MOTIONS {
+        for k in 0..i {
+            let above = out[k];
+            out[i].iter_mut().zip(above).for_each(|(v, w)| *v -= root[i][k] * w);
+        }
+        out[i].iter_mut().for_each(|v| *v /= root[i][i]);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -266,7 +319,9 @@ mod tests {
                 right[*c] -= v * r;
             }
         }
-        let x = Normal::new(bodies, &rows, 1e-3).unwrap().solve(&right).unwrap();
+        let tied = rows.iter().map(|row| row.iter().map(|(c, _)| c / MOTIONS).collect());
+        let plan = Arc::new(Plan::new(bodies, tied));
+        let x = Normal::new(&plan, &rows, 1e-3).unwrap().solve(&right).unwrap();
         // The gradient of |Jx + r|² + damping |x|² is zero.
         let mut gradient: Vec<f64> = x.iter().map(|v| v * 1e-3).collect();
         for (row, r) in rows.iter().zip(&residuals) {
@@ -276,5 +331,47 @@ mod tests {
             }
         }
         assert!(gradient.iter().all(|g| g.abs() < 1e-8), "{gradient:?}");
+    }
+
+    /// Links pinned end to end can still turn, so what holds them is nearly singular at every link.
+    /// What the pins leave of a pull has to be what they leave, whichever link is pulled.
+    #[test]
+    fn a_long_loose_chain_is_told_what_its_pins_leave() {
+        let (links, damping) = (200, 1e-9);
+        let mut rows: Vec<Row> = Vec::new();
+        for b in 0..links {
+            let (sine, cosine) = (0.6 * b as f64).sin_cos();
+            // Each link shifts with its far end as the next does with its near end, and lies flat.
+            for (k, arm) in [(0, sine), (1, cosine)] {
+                let mut row = vec![(b * MOTIONS + k, 1.0), (b * MOTIONS + 5, arm)];
+                if b > 0 {
+                    row.splice(0..0, [((b - 1) * MOTIONS + k, -1.0), ((b - 1) * MOTIONS + 5, arm)]);
+                }
+                rows.push(row);
+            }
+            rows.extend((2..5).map(|k| vec![(b * MOTIONS + k, 1.0)]));
+        }
+        let tied = rows.iter().map(|row| row.iter().map(|(c, _)| c / MOTIONS).collect());
+        let plan = Arc::new(Plan::new(links, tied));
+        let normal = Normal::new(&plan, &rows, damping).unwrap();
+        let times = |v: &[f64]| -> Vec<f64> { rows.iter().map(|r| r.iter().map(|(c, w)| w * v[*c]).sum()).collect() };
+        for pulled in [0, links / 2, links - 1] {
+            let mut left = vec![0.0; links * MOTIONS];
+            left[pulled * MOTIONS + 1] = 1.0;
+            let asked = left.clone();
+            for _ in 0..2 {
+                let mut right = vec![0.0; left.len()];
+                for (row, r) in rows.iter().zip(times(&left)) {
+                    row.iter().for_each(|(c, v)| right[*c] -= v * r);
+                }
+                left.iter_mut().zip(normal.solve(&right).unwrap()).for_each(|(v, by)| *v += by);
+            }
+            let broken = times(&left).into_iter().fold(0.0, |most: f64, v| most.max(v.abs()));
+            assert!(broken < 1e-7, "link {pulled} breaks its pins by {broken}");
+            // Taking out what is held leaves the shadow of the pull, no longer than its part along it.
+            let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+            let (along, size) = (dot(&left, &asked), dot(&left, &left));
+            assert!((along - size).abs() < 1e-5 * size, "link {pulled}: {along} against {size}");
+        }
     }
 }

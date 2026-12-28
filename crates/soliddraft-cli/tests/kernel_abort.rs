@@ -17,7 +17,7 @@
 //! These tests state what must hold once the pinned Catallax revision has the fix the Catallax
 //! lane is making (a depth bound in `Sampling::sample` that ends in a typed refusal, and bounded
 //! face meshing); they are ignored until the pin is bumped to it, and the `#[ignore]` lines come
-//! out then. Run them with `cargo test -p soliddraft-cli --test kernel_abort -- --ignored`; today
+//! out then. Run them with `cargo test -p soliddraft-cli --test suite kernel_abort:: -- --ignored`; today
 //! they fail. `recipe_fuzz` and `command_fuzz` keep nonzero numbers smaller than 0.01 out of their
 //! inputs for the same reason, so a green fuzz run does not cover them; those exclusions come out
 //! with the `#[ignore]` lines.

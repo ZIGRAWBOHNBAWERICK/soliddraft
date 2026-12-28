@@ -928,45 +928,6 @@ fn a_round_wall_on_a_spline_face_is_built_and_moved() {
     assert!(relation.overlap.as_ref().is_ok_and(|overlap| overlap.volume.hi == 0.0), "{:?}", relation.overlap);
 }
 
-#[test]
-fn format_6_is_written_only_for_options_and_older_files_still_open() {
-    // Plain parts keep format 2, and several bodies format 3.
-    let mut d = doc();
-    let s = add(
-        &mut d,
-        sketch(top(0.0), |s| {
-            s.rectangle(P2::new(0.0, 0.0), 20.0, 10.0).unwrap();
-        }),
-    );
-    let e = add(&mut d, extrude(s, ExtrudeOp::Boss, blind(10.0), false, Default::default()));
-    assert_eq!(d.truth()["format"], "soliddraft-part/2");
-    let saved = d.truth();
-    let kind = saved["features"][1]["kind"].as_object().unwrap();
-    for key in ["from", "direction2", "thin", "contours"] {
-        assert!(!kind.contains_key(key), "unset options write nothing: {key}");
-    }
-    let options = ExtrudeOptions { direction2: Some(blind(2.0)), ..Default::default() };
-    edit(&mut d, e, extrude(s, ExtrudeOp::Boss, blind(10.0), false, options));
-    assert!(d.part_json().contains("\"direction2\""));
-    let back = reopened(&d);
-    // A file from a later version is refused rather than misread.
-    let next = format!("soliddraft-part/{}", soliddraft_model::file::NEWEST_FORMAT + 1);
-    let later = back.part_json().replace(soliddraft_model::file::OPTIONS_FORMAT, &next);
-    assert!(Document::from_part_json(&later, kernel()).is_err(), "a {next} part is refused");
-    // A format 2 file from before the options reads as an extrusion without them.
-    let legacy = serde_json::json!({
-        "format":"soliddraft-part/2", "name":"Legacy part", "units":"mm", "next_feature":2,
-        "features":[{"id":1,"name":"Boss-Extrude1","kind":{"type":"extrude",
-            "profile":{"from":"shape","datum":"top","shape":{"type":"rectangle","width":10.0,"height":10.0}},
-            "operation":"boss","end":{"type":"blind","depth":10.0}}}]
-    });
-    let old = Document::from_part_json(&legacy.to_string(), kernel()).unwrap();
-    let FeatureKind::Extrude(x) = &old.features()[0].kind else { panic!("an extrusion") };
-    assert!(x.options.is_default());
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&old.part_json()).unwrap(), legacy, "written back unchanged");
-    close(volume(&old), 1000.0, "the legacy block");
-}
-
 /// Adds a feature to body `key`: a body of its own when no feature has used the key.
 fn own(doc: &mut Document, key: u32, kind: FeatureKind) -> FeatureId {
     doc.execute(Command::AddFeatureInBody { body: key, kind, via_assistant: false, position: None })

@@ -36,7 +36,8 @@ def cargo_args(plan, docs=False):
     args = ['--workspace'] if plan['packages'] is None else [
         arg for package in plan['packages'] for arg in ('-p', package)]
     if not docs and plan['test_targets'] is not None:
-        args += [arg for target in plan['test_targets'] for arg in ('--test', target)]
+        # A crate's integration tests are one program, with a module for each file.
+        args += ['--test', 'suite', '-E', f"test(/^({'|'.join(plan['test_targets'])})::/)"]
     return args + ['--all-features', '--locked']
 
 
@@ -68,45 +69,9 @@ def show_free(path, stage):
     print(f'Disk space {stage}: {disk.free / 1e9:.1f} GB free of {disk.total / 1e9:.1f} GB', flush=True)
 
 
-def build_shards(plan, listing, directory, output):
-    from balance import binary_partition, inventory, matcher, read_timings
-    items = inventory(listing)
-    if not items:
-        raise ValueError('selected archive must contain runnable tests')
-    timings = read_timings(ROOT)
-    # Five-minute execution target, with four threads per worker.
-    total = sum(timings.get(item, 1.0) for item in items)
-    count = 8 if total > 4 * 4 * 300 else 4
-    shards, loads = binary_partition(items, timings, count)
-    print(f'Binary partitions: {count}; estimated seconds {loads}', flush=True)
-    records = []
-    for index, chosen in enumerate(shards, 1):
-        folder = directory / str(index)
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / 'listing.json').write_text(json.dumps(listing) + '\n')
-        # Empty workers still need a valid native archive for nextest's no-tests mode.
-        binaries = sorted({item.split('\t', 1)[0] for item in chosen}) or [items[0].split('\t', 1)[0]]
-        filters = ' | '.join(f'binary_id({matcher(binary)})' for binary in binaries)
-        archive = folder / 'workspace-tests.tar.zst'
-        command = ['cargo', 'nextest', 'archive', *cargo_args(plan), '-E', filters,
-                   '--archive-file', str(archive)]
-        print(json.dumps(command), flush=True)
-        result = subprocess.run(command, cwd=ROOT)
-        if result.returncode:
-            return result.returncode
-        records.append({'partition': index, 'binaries': len(binaries),
-                        'tests': len(chosen), 'bytes': archive.stat().st_size})
-        show_free(folder, f'after archive {index} of {count}')
-    print(json.dumps({'archive_partitions': records, 'total_bytes': sum(r['bytes'] for r in records)}), flush=True)
-    with output.open('a') as stream:
-        stream.write(f'count={count}\npartitions={json.dumps(list(range(1, count + 1)))}\n')
-    return 0
-
-
 def run(args):
     plan = read_plan(args.selection)
-    if args.command in ('test-build', 'test-build-shards'):
-        # Shards may be empty, but the archive as a whole must contain real tests.
+    if args.command == 'test-build':
         # Listing compiles the same selection; archive reuses those build outputs.
         listing = ['cargo', 'nextest', 'list', *cargo_args(plan), '--message-format', 'json']
         print(json.dumps(listing), flush=True)
@@ -120,8 +85,6 @@ def run(args):
         if type(count) is not int or count <= 0:
             raise ValueError('selected archive must contain at least one test')
         print(f'Selected archive contains {count} tests', flush=True)
-        if args.command == 'test-build-shards':
-            return build_shards(plan, live, args.directory, args.partition_output)
         command = ['cargo', 'nextest', 'archive', *cargo_args(plan), '--archive-file', args.archive]
         print(json.dumps(command), flush=True)
         return subprocess.run(command, cwd=ROOT).returncode
@@ -173,14 +136,11 @@ def run(args):
 def main():
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest='command', required=True)
-    for name in ('test-build', 'test-build-shards', 'test-doc', 'scenarios'):
+    for name in ('test-build', 'test-doc', 'scenarios'):
         command = sub.add_parser(name)
         command.add_argument('--selection', type=pathlib.Path)
         if name == 'test-build':
             command.add_argument('archive')
-        if name == 'test-build-shards':
-            command.add_argument('directory', type=pathlib.Path)
-            command.add_argument('--partition-output', required=True, type=pathlib.Path)
         if name == 'scenarios':
             command.add_argument('--out', type=pathlib.Path, required=True)
             command.add_argument('--shard', help='duration-balanced K/N partition of selected scenarios')

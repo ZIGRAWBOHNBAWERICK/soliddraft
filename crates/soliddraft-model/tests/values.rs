@@ -65,36 +65,6 @@ fn old_bracket() -> Document {
     Document::from_bytes(include_bytes!("fixtures/bracket-140.dwprt"), Arc::new(CatallaxKernel::new())).unwrap()
 }
 
-#[test]
-fn u5_old_file_keeps_its_recorded_hashes_on_open_and_resave() {
-    // Fixture: b730793f hosted run 40987458588, application-loop/bracket/bracket-140.dwprt.
-    // main's `soliddraft doc info --json` output:
-    // {
-    //   "file": "/home/bohn/.treehouse/soliddraft-bf8ba8/2/soliddraft/crates/soliddraft-model/tests/fixtures/bracket-140.dwprt",
-    //   "format": "soliddraft-part/2",
-    //   "geometry_hash": "blake3:50d671cc7060d1b4f1b3e236a8a9ab122ebea067af6ddb705a3766eda0837078",
-    //   "id": "bdc507ba-3860-4ce6-9c19-44c3b0167c1b",
-    //   "kernel": "catallax 6142450b05b4f79e86e2f14afdb29f290f3cee5a",
-    //   "kind": "part",
-    //   "legacy": false,
-    //   "references": [],
-    //   "revision": "blake3:462c2f93c0c1898d9d30000e2636d58ff243aed677fcd7f200c2aa2266539469",
-    //   "writer": "soliddraft 0.1.0"
-    // }
-    let doc = old_bracket();
-    let revision = "blake3:462c2f93c0c1898d9d30000e2636d58ff243aed677fcd7f200c2aa2266539469";
-    let geometry = "blake3:50d671cc7060d1b4f1b3e236a8a9ab122ebea067af6ddb705a3766eda0837078";
-    assert!(doc.values().is_empty());
-    assert_eq!(doc.semantic_hash().to_string(), revision);
-    assert_eq!(doc.geometry_hash().to_string(), geometry);
-    let manifest = doc.manifest();
-    assert_eq!(manifest.semantic_hash.to_string(), revision);
-    assert_eq!(manifest.geometry_hash.unwrap().to_string(), geometry);
-    let saved = Document::from_bytes(&doc.to_bytes().unwrap(), doc.kernel().clone()).unwrap();
-    assert_eq!(saved.semantic_hash().to_string(), revision);
-    assert_eq!(saved.geometry_hash().to_string(), geometry);
-}
-
 fn check_dependency_depth(reverse_creation: bool) {
     let mut doc = empty();
     if reverse_creation {

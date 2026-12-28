@@ -168,7 +168,8 @@ fn bom_fits(t: &Template, position: Point2, rows: &[BomRow]) -> Result<(), Drawi
     let (w, h) = bom_table_size(rows);
     let e = 1e-9;
     let too_wide = position.u < x0 - e || position.u + w > x1 + e;
-    if too_wide || position.v > y1 + e || position.v - h < y0 - e {
+    let on_title = !crate::display::fits_sheet(t.id.as_str(), position, (w, h));
+    if too_wide || position.v > y1 + e || position.v - h < y0 - e || on_title {
         let size = if too_wide { format!("{w:.0} mm wide") } else { format!("{h:.0} mm tall") };
         return Err(DrawingError::BadRequest(format!(
             "a BOM of {} rows is {size} and does not fit on the {} sheet; use a larger sheet",

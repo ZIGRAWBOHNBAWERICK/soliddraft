@@ -2,8 +2,8 @@
 use super::super::bodies::Rule;
 use super::super::command::{Local, Read};
 use super::super::fit::Form;
+use super::super::given::{Enclosed, Span};
 use super::*;
-use soliddraft_kernel_api::EnclosedSupport;
 
 #[derive(Clone, Copy)]
 pub(super) enum World<N: Number> {
@@ -59,7 +59,7 @@ fn cone_lean<N: Number>(b: World<N>, sign: i8) -> Option<N> {
 /// nearer, so a solve could not start.
 pub(super) fn seed_cone(reads: &[Read], rule: &Rule, poses: &mut BTreeMap<Body, Placement>, fixed: &BTreeSet<Body>) {
     let Rule::Tangent { sign } = rule else { return };
-    let (a, b) = (world::<f64>(&reads[0], poses), world::<f64>(&reads[1], poses));
+    let (a, b) = (world::<f64>(&reads[0], &*poses), world::<f64>(&reads[1], &*poses));
     let (World::Plane { normal, .. }, Some(lean)) = (a, cone_lean(b, *sign)) else { return };
     let (n, d) = (DVec3::from_array(normal), DVec3::from_array(b.direction()));
     let side = d.reject_from(n).try_normalize().unwrap_or_else(|| n.any_orthonormal_vector());
@@ -72,8 +72,8 @@ pub(super) fn seed_cone(reads: &[Read], rule: &Rule, poses: &mut BTreeMap<Body, 
     let Some(p) = poses.get_mut(body) else { return };
     p.rotation = crate::placement::canonical((turn * p.rotation).normalize());
 }
-pub(super) fn world<N: Number>(read: &Read, poses: &BTreeMap<Body, Placement>) -> World<N> {
-    let p = &poses[&read.body];
+pub(super) fn world<N: Number>(read: &Read, poses: &impl Places<N>) -> World<N> {
+    let p = &poses.pose(&read.body);
     let radius = read.radius.as_ref().and_then(|r| {
         r.outward.map(|o| {
             let value = match &r.value {
@@ -95,23 +95,23 @@ pub(super) fn world<N: Number>(read: &Read, poses: &BTreeMap<Body, Placement>) -
         }
         Local::Point(v) => World::Point { at: point(p, v), radius },
         Local::Native(s) => {
-            let radius = |square: &Option<soliddraft_kernel_api::SupportBounds>, outward: &Option<bool>| {
-                square.as_ref().zip(*outward).map(|(s, o)| (N::bounds(s).sqrt(), o))
+            let radius = |square: &Option<Span>, outward: &Option<bool>| {
+                square.as_ref().zip(*outward).map(|(s, o)| (N::read(s).sqrt(), o))
             };
             match s.as_ref() {
-                EnclosedSupport::Plane { normal, through } => {
-                    let normal = rotate(p, unit(normal.each_ref().map(N::bounds)));
-                    let through = add(rotate(p, through.each_ref().map(N::bounds)), p.translation.to_array().map(N::f));
+                Enclosed::Plane { normal, through } => {
+                    let normal = rotate(p, unit(normal.each_ref().map(N::read)));
+                    let through = add(rotate(p, through.each_ref().map(N::read)), p.at);
                     World::Plane { normal, offset: dot(normal, through) }
                 }
-                EnclosedSupport::Axis { direction, through, radius_squared, outward, slope } => {
-                    let direction = rotate(p, unit(direction.each_ref().map(N::bounds)));
-                    let through = add(rotate(p, through.each_ref().map(N::bounds)), p.translation.to_array().map(N::f));
-                    let lean = slope.as_ref().zip(*outward).map(|(s, o)| (sine(N::bounds(s)), o));
+                Enclosed::Axis { direction, through, radius_squared, outward, slope } => {
+                    let direction = rotate(p, unit(direction.each_ref().map(N::read)));
+                    let through = add(rotate(p, through.each_ref().map(N::read)), p.at);
+                    let lean = slope.as_ref().zip(*outward).map(|(s, o)| (sine(N::read(s)), o));
                     World::Axis { direction, through, radius: radius(radius_squared, outward), lean }
                 }
-                EnclosedSupport::Point { at, radius_squared, outward } => {
-                    let at = add(rotate(p, at.each_ref().map(N::bounds)), p.translation.to_array().map(N::f));
+                Enclosed::Point { at, radius_squared, outward } => {
+                    let at = add(rotate(p, at.each_ref().map(N::read)), p.at);
                     World::Point { at, radius: radius(radius_squared, outward) }
                 }
             }
@@ -150,21 +150,18 @@ pub(in crate::mates) fn native_constraint(
     }
     if let Rule::Tangent { sign } = rule
         && forms[0] != Form::Plane
+        && let (Some((ra, oa)), Some((rb, ob))) =
+            (world::<Interval>(&reads[0], &Own).radius(), world::<Interval>(&reads[1], &Own).radius())
     {
-        let poses = reads.iter().map(|r| (r.body.clone(), Placement::IDENTITY)).collect();
-        if let (Some((ra, oa)), Some((rb, ob))) =
-            (world::<Interval>(&reads[0], &poses).radius(), world::<Interval>(&reads[1], &poses).radius())
-        {
-            let difference = ra - rb;
-            if (oa == ob) != (*sign < 0) && difference.lo <= 0.0 && difference.hi >= 0.0 {
-                return Err(MateRefusal {
-                    mates: vec![mate.clone()],
-                    ..MateRefusal::new(
-                        RefusalCode::UnsupportedReference,
-                        "both faces are the same size, so one fits the other all round; use Concentric",
-                    )
-                });
-            }
+        let difference = ra - rb;
+        if (oa == ob) != (*sign < 0) && difference.lo <= 0.0 && difference.hi >= 0.0 {
+            return Err(MateRefusal {
+                mates: vec![mate.clone()],
+                ..MateRefusal::new(
+                    RefusalCode::UnsupportedReference,
+                    "both faces are the same size, so one fits the other all round; use Concentric",
+                )
+            });
         }
     }
     let fits = match rule {
@@ -230,20 +227,23 @@ pub(in crate::mates) fn native_constraint(
             ..MateRefusal::new(RefusalCode::UnsupportedReference, format!("{mate}: {on}"))
         });
     }
-    Ok(vec![Constraint::Motion { mate, relation: Box::new(Relation::Native { reads, rule: Box::new(rule.clone()) }) }])
+    Ok(vec![Constraint::Motion {
+        mate,
+        relation: Box::new(Relation::Native { reads: reads.into(), rule: Box::new(rule.clone()) }),
+    }])
 }
-fn clock<N: Number>(read: &Read, poses: &BTreeMap<Body, Placement>) -> V<N> {
-    let local = world::<N>(read, &BTreeMap::from([(read.body.clone(), Placement::IDENTITY)])).direction();
+fn clock<N: Number>(read: &Read, poses: &impl Places<N>) -> V<N> {
+    let local = world::<N>(read, &Own).direction();
     let index = (0..3).min_by(|i, j| local[*i].middle().abs().total_cmp(&local[*j].middle().abs())).unwrap();
     let basis = std::array::from_fn(|k| N::f(if k == index { 1.0 } else { 0.0 }));
-    rotate(&poses[&read.body], unit(cross(local, basis)))
+    rotate(&poses.pose(&read.body), unit(cross(local, basis)))
 }
-pub(super) fn joint_angle<N: Number>(reads: &[Read], poses: &BTreeMap<Body, Placement>, center: f64) -> N {
+pub(super) fn joint_angle<N: Number>(reads: &[Read], poses: &impl Places<N>, center: f64) -> N {
     let (u, v) = (clock(&reads[0], poses), clock(&reads[1], poses));
     let n = world::<N>(&reads[0], poses).direction();
     dot(n, cross(u, v)).atan2(dot(u, v), center)
 }
-fn mechanical<N: Number>(reads: &[Read], rule: &Rule, poses: &BTreeMap<Body, Placement>) -> (N, [N; 2]) {
+fn mechanical<N: Number>(reads: &[Read], rule: &Rule, poses: &impl Places<N>) -> (N, [N; 2]) {
     let Rule::Mechanical { mechanism, factor, reverse, angles, reference, frame, .. } = rule else { unreachable!() };
     if *mechanism == super::super::Mechanism::UniversalJoint {
         return universal_joint(reads, poses, angles[0]);
@@ -263,9 +263,7 @@ fn mechanical<N: Number>(reads: &[Read], rule: &Rule, poses: &BTreeMap<Body, Pla
         }
         super::super::Mechanism::RackAndPinion => {
             let rack = world::<N>(&reads[2], poses);
-            let from = reference
-                .as_ref()
-                .map_or_else(|| frame.each_ref().map(N::q), |body| poses[body].translation.to_array().map(N::f));
+            let from = reference.as_ref().map_or_else(|| frame.each_ref().map(N::q), |body| poses.pose(body).at);
             let travel = dot(rack.direction(), sub(rack.point(), from));
             (travel - sign * N::f(factor[0]) * a / radians::<N>(360.0), [a, N::f(0.0)])
         }
@@ -290,7 +288,7 @@ fn mechanical<N: Number>(reads: &[Read], rule: &Rule, poses: &BTreeMap<Body, Pla
 /// freely while the output stood still. So the value is NaN unless the shafts
 /// are proved off a right angle (the cosine's enclosure excludes zero), and
 /// [`square_shafts`] names the refusal.
-fn universal_joint<N: Number>(reads: &[Read], poses: &BTreeMap<Body, Placement>, center: f64) -> (N, [N; 2]) {
+fn universal_joint<N: Number>(reads: &[Read], poses: &impl Places<N>, center: f64) -> (N, [N; 2]) {
     let (input, output) = (world::<N>(&reads[0], poses).direction(), world::<N>(&reads[1], poses).direction());
     if !dot(input, output).nonzero() {
         return (N::f(f64::NAN), [N::f(f64::NAN); 2]);
@@ -425,7 +423,7 @@ fn bisector_orientation(a: &Read, b: &Read) -> i8 {
     let normal = |r: &Read| match &r.local {
         Local::Plane(p) => DVec3::from_array(p.normal.map(|x| x as f64)),
         Local::Native(s) => match s.as_ref() {
-            EnclosedSupport::Plane { normal, .. } => DVec3::from_array(normal.each_ref().map(f64::bounds)).normalize(),
+            Enclosed::Plane { normal, .. } => DVec3::from_array(normal.each_ref().map(f64::read)).normalize(),
             _ => DVec3::NAN,
         },
         _ => DVec3::NAN,
@@ -447,7 +445,7 @@ pub(super) fn residual<N: Number>(
     out: &mut Vec<Row<N>>,
     reads: &[Read],
     rule: &Rule,
-    poses: &BTreeMap<Body, Placement>,
+    poses: &impl Places<N>,
     rank: bool,
 ) {
     if matches!(rule, Rule::Path { .. } | Rule::Cam { .. }) {
@@ -516,7 +514,8 @@ pub(super) fn residual<N: Number>(
         Rule::Concentric { sign, lock } => {
             coincident(out, a, b, sign.unwrap_or(1));
             if let Some(lock) = lock {
-                turn(out, &poses[&reads[0].body], &poses[&reads[1].body], lock.rotation().unwrap_or(DQuat::IDENTITY));
+                let [a, b] = [0, 1].map(|end| poses.pose(&reads[end].body));
+                turn(out, &a, &b, lock.rotation().unwrap_or(DQuat::IDENTITY));
             }
         }
         Rule::Limit { sign, min, max } => from_plane(out, a, b, *sign, N::f(*min), Some(N::f(*max)), rank),
@@ -603,13 +602,10 @@ pub(super) fn residual<N: Number>(
         }
         Rule::Coupler { ratio, reverse, offset, references, frame } => {
             let slide = |i: usize, s: World<N>| {
-                let p = &poses[&reads[i].body];
+                let p = poses.pose(&reads[i].body).at;
                 let n = s.direction();
-                let from = references[i]
-                    .as_ref()
-                    .map_or_else(|| frame.each_ref().map(N::q), |b| poses[b].translation.to_array().map(N::f));
-                let local_offset = dot(n, sub(s.point(), p.translation.to_array().map(N::f)));
-                local_offset + dot(n, sub(p.translation.to_array().map(N::f), from))
+                let from = references[i].as_ref().map_or_else(|| frame.each_ref().map(N::q), |b| poses.pose(b).at);
+                dot(n, sub(s.point(), p)) + dot(n, sub(p, from))
             };
             let sign = N::f(if *reverse { 1.0 } else { -1.0 });
             scalar(out, N::q(&ratio[0]) * slide(1, b) + sign * N::q(&ratio[1]) * slide(0, a) - N::q(offset), false);
@@ -630,17 +626,17 @@ pub(super) fn seed_hinge(reads: &[Read], rule: &Rule, poses: &mut BTreeMap<Body,
     } else {
         return;
     };
-    let u = DVec3::from_array(world::<f64>(&reads[0], poses).direction());
-    let v = DVec3::from_array(world::<f64>(&reads[1], poses).direction());
+    let u = DVec3::from_array(world::<f64>(&reads[0], &*poses).direction());
+    let v = DVec3::from_array(world::<f64>(&reads[1], &*poses).direction());
     let (current, target) = if moving == b { (v, u * (*sign as f64)) } else { (u, v * (*sign as f64)) };
     if current.try_normalize().is_none() || target.try_normalize().is_none() {
         return;
     }
     let p = poses.get_mut(moving).expect("known hinge body");
     p.rotation = crate::placement::canonical((shortest_arc(current, target) * p.rotation).normalize());
-    let n = DVec3::from_array(world::<f64>(&reads[0], poses).direction()).normalize();
-    let target = DVec3::from_array(world::<f64>(&reads[2], poses).direction()) * (*plane_sign as f64);
-    let current = DVec3::from_array(world::<f64>(&reads[3], poses).direction());
+    let n = DVec3::from_array(world::<f64>(&reads[0], &*poses).direction()).normalize();
+    let target = DVec3::from_array(world::<f64>(&reads[2], &*poses).direction()) * (*plane_sign as f64);
+    let current = DVec3::from_array(world::<f64>(&reads[3], &*poses).direction());
     let (target, current) = (target - n * target.dot(n), current - n * current.dot(n));
     if target.length_squared() > 1e-12 && current.length_squared() > 1e-12 {
         let (target, current) = (target.normalize(), current.normalize());
@@ -652,9 +648,9 @@ pub(super) fn seed_hinge(reads: &[Read], rule: &Rule, poses: &mut BTreeMap<Body,
         p.rotation = crate::placement::canonical((q * p.rotation).normalize());
     }
     if let Some([lo, hi]) = limits {
-        let n = world::<f64>(&reads[0], poses).direction();
+        let n = world::<f64>(&reads[0], &*poses).direction();
         let near = ((*lo + *hi) * 0.5).to_radians();
-        let angle = joint_angle::<f64>(reads, poses, near);
+        let angle = joint_angle::<f64>(reads, &*poses, near);
         let target = angle.clamp(lo.to_radians(), hi.to_radians());
         let half = (target - angle) * if moving == b { 0.5 } else { -0.5 };
         let sine = libm::sin(half);

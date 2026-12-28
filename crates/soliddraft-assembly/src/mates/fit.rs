@@ -11,6 +11,7 @@ use soliddraft_kernel_api::{EnclosedSupport, SupportBounds};
 
 use super::bodies::{Rule, Scope};
 use super::command::{Local, Read};
+use super::given::Enclosed;
 use super::solver::{nearest, rational};
 use super::{Alignment, EndpointSelector, Entity, FaceEndpoint, Mate, MateRefusal, RefusalCode, StoredSupport};
 use crate::document::AssemblyDocument;
@@ -48,13 +49,13 @@ impl Form {
         }
     }
 
-    fn enclosed(support: &EnclosedSupport) -> Form {
+    fn enclosed(support: &Enclosed) -> Form {
         match support {
-            EnclosedSupport::Plane { .. } => Form::Plane,
-            EnclosedSupport::Axis { radius_squared, outward, slope, .. } => {
+            Enclosed::Plane { .. } => Form::Plane,
+            Enclosed::Axis { radius_squared, outward, slope, .. } => {
                 Form::Axis { curved: radius_squared.is_some() && outward.is_some(), cone: slope.is_some() }
             }
-            EnclosedSupport::Point { radius_squared, outward, .. } => {
+            Enclosed::Point { radius_squared, outward, .. } => {
                 Form::Point { curved: radius_squared.is_some() && outward.is_some() }
             }
         }
@@ -131,10 +132,8 @@ fn round(read: &Read) -> Option<(f64, bool)> {
     let root = |squared: f64| squared.sqrt();
     match (&read.local, &read.radius) {
         (Local::Native(support), _) => match support.as_ref() {
-            EnclosedSupport::Axis { radius_squared: Some(r), outward, .. }
-            | EnclosedSupport::Point { radius_squared: Some(r), outward, .. } => {
-                Some((root(middle(r)), outward.is_none()))
-            }
+            Enclosed::Axis { radius_squared: Some(r), outward, .. }
+            | Enclosed::Point { radius_squared: Some(r), outward, .. } => Some((root(r.near), outward.is_none())),
             _ => None,
         },
         (_, Some(r)) => Some((
@@ -216,8 +215,8 @@ pub(crate) fn as_picked(mate: &str, rule: &Rule, mut reads: Vec<Read>) -> Result
             read.local = match std::mem::replace(&mut read.local, Local::Point(Default::default())) {
                 Local::Axis(axis) => Local::Plane(super::command::plane_across(&axis)),
                 Local::Native(support) => match *support {
-                    EnclosedSupport::Axis { direction, through, .. } => {
-                        Local::Native(Box::new(EnclosedSupport::Plane { normal: direction, through }))
+                    Enclosed::Axis { direction, through, .. } => {
+                        Local::Native(Box::new(Enclosed::Plane { normal: direction, through }))
                     }
                     other => Local::Native(Box::new(other)),
                 },

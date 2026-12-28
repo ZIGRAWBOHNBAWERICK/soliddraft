@@ -289,7 +289,7 @@ def native(args, out, record):
     if system == 'Darwin':
         env['SOLIDDRAFT_GPU_ACCEPTANCE_OUT'] = str(out)
         with (out / 'metal.log').open('wb') as log:
-            subprocess.run([args.metal_harness.resolve(), '--ignored', '--exact', 'capture_metal_p1'],
+            subprocess.run([args.metal_harness.resolve(), '--ignored', '--exact', 'gpu_viewport_acceptance::capture_metal_p1'],
                            env=env, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=180)
         record['capture'] = 'offscreen'
         record['renderer'] = json.loads((out / 'adapter.json').read_text(encoding='utf-8'))

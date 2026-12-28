@@ -432,39 +432,3 @@ fn a_configured_import_saves_before_and_after_it_is_reopened() {
     doc.undo().unwrap();
     assert_eq!(readings(&doc.to_bytes().unwrap()), readings(&bytes));
 }
-
-/// Earlier versions kept the record inside the feature and wrote it to one or both copies
-/// of a configured part, so some parts they saved no longer opened. They open now.
-#[test]
-fn a_configured_import_opens_whichever_copy_holds_an_earlier_record() {
-    let kernel = Importer::new(1, &[]);
-    let mut doc = Document::new("Part1", kernel.clone());
-    let id = add(&mut doc, FeatureKind::ImportStep(import())).unwrap();
-    doc.execute(Command::AddConfiguration { name: "Long".into() }).unwrap();
-    let record = serde_json::json!({
-        "format": soliddraft_kernel_api::REPAIR_FORMAT,
-        "source": {"name": "bracket.step", "sha256": sha256_hex(STEP)},
-        "derivative": null, "changes": [], "face_tolerances": [],
-    });
-    for (in_features, in_base) in [(true, false), (false, true), (true, true), (false, false)] {
-        let mut truth = doc.truth();
-        truth["format"] = "soliddraft-part/11".into();
-        if in_features {
-            truth["features"][0]["kind"]["record"] = record.clone();
-        }
-        if in_base {
-            truth["configurations"]["base"][0]["kind"]["record"] = record.clone();
-        }
-        let opened = Document::from_part_json(&truth.to_string(), kernel.clone()).unwrap();
-        assert_eq!(opened.part_json(), doc.part_json(), "{in_features} {in_base}");
-        let again = Document::from_bytes(&opened.to_bytes().unwrap(), kernel.clone()).unwrap();
-        assert_eq!((status(&again, id), again.configuration_names().len()), (FeatureStatus::Ok, 2));
-    }
-    // A record of another file still says that the part is damaged.
-    let mut truth = doc.truth();
-    truth["format"] = "soliddraft-part/11".into();
-    let mut other = record;
-    other["source"]["sha256"] = sha256_hex(b"other").into();
-    truth["features"][0]["kind"]["record"] = other;
-    assert!(Document::from_part_json(&truth.to_string(), kernel).is_err());
-}

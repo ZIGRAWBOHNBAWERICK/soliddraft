@@ -1285,7 +1285,7 @@ impl Document {
                         continue;
                     }
                     let plane = sk.plane.with_origin(sk.plane.origin + normal * *offset);
-                    let profile = region.to_profile(plane);
+                    let profile = self.on_sheet(f, region.to_profile(plane));
                     let tool = match (reach, sk.support) {
                         (Extent::Length(distance), _) if e.options.taper.is_some() => {
                             let sheet = k.create_body_from_profile(&tag("profile"), &profile)?;

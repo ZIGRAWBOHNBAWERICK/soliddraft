@@ -207,7 +207,12 @@ fn copies(folder: &Path) -> Vec<PathBuf> {
 fn kill_while_editing(dir: &Path) {
     let _ = std::fs::remove_file(dir.join("ready"));
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["killed_app_edits_until_it_is_killed", "--exact", "--nocapture", "--test-threads=1"])
+        .args([
+            concat!(module_path!(), "::killed_app_edits_until_it_is_killed").split_once("::").unwrap().1,
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env(CHILD, dir)
         .stdout(std::process::Stdio::null())
         .spawn()

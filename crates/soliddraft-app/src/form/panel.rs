@@ -206,7 +206,13 @@ fn asked<N: Numeric + Send + Sync>(
     #[cfg(target_arch = "wasm32")]
     crate::web::show_visible_control(ui, label, field.rect);
     let open = field.dragged() || field.has_focus();
-    ui.data_mut(|d| if open { d.insert_temp(key, typed) } else { d.remove::<N>(key) });
+    ui.data_mut(|d| {
+        if open {
+            d.insert_temp(key, typed);
+        } else {
+            d.remove::<N>(key);
+        }
+    });
     let heard = heard.take();
     let read = heard.is_some();
     let number = match heard {

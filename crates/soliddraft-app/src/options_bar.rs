@@ -325,7 +325,8 @@ fn show(ui: &mut egui::Ui, state: &mut AppState) {
         let (icon, label, prompt) = active_tool(state);
         form_bar::title(ui, icon, &label);
         if let Some(crate::state::EditorParams::Form(form)) = state.editor.as_mut().map(|e| &mut e.params) {
-            crate::form::number_box(ui, form);
+            // Enter takes the number and stays: a shape is finished by its own button.
+            crate::form_keys::tool(ui, |ui, _| crate::form::number_box(ui, form));
             state.form_bar.at_rest();
         } else if state.editor.is_some() {
             feature_number_box(ui, state);

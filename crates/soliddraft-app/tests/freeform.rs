@@ -456,6 +456,26 @@ fn a_typed_number_counts_before_anything_takes_the_place_of_its_pull() {
         }
     }
 
+    // A sum counts as its number. Text that is none leaves the pull as it was and says so.
+    for (text, wanted) in [("10 + 15", Some(25.0)), ("10 +", None)] {
+        form(&mut app).pick([], false);
+        settle(&mut app);
+        let (press, out) = (ux_tools::screen(&app, from), ux_tools::screen(&app, from - Vec3::Y * 12.0));
+        drag(&mut app, press, out, Modifiers::NONE, |_| {});
+        let pulled = f64::from(from.y - middle(form(&mut app), face).y);
+        write(&mut app, "Pull by", text);
+        let top = furthest(form(&mut app), Vec3::new(0.3, -0.4, 1.0));
+        let on_top = middle(form(&mut app), top);
+        let at = ux_tools::screen(&app, on_top);
+        tap(&mut app, at, Modifiers::NONE);
+        close(f64::from(from.y - middle(form(&mut app), face).y), wanted.unwrap_or(pulled), text);
+        let refusal = form(&mut app).refusal().map(str::to_owned);
+        assert_eq!(refusal.is_some(), wanted.is_none(), "{text}: {refusal:?}");
+        while form(&mut app).cage() != &start {
+            ux_tools::undo(&mut app);
+        }
+    }
+
     // The place of a point and the size of the start go the same way.
     let id = {
         let form = form(&mut app);

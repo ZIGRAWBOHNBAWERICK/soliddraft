@@ -549,12 +549,9 @@ impl FeatureEditor {
 
     /// Why a number in the form is not one it can be finished with. OK waits until it is put
     /// right: it cannot apply the last good one in its place.
-    pub(crate) fn unmet(&self) -> Option<Option<&str>> {
-        if self.feedback.size.is_some() || self.feedback.second_size.is_some() {
-            return Some(None);
-        }
+    pub(crate) fn unmet(&self) -> Option<&str> {
         let EditorParams::Form(form) = &self.params else { return None };
-        form.unmet().map(Some)
+        form.unmet()
     }
 
     /// The build the preview prepared, while the part and its rollback are as they were

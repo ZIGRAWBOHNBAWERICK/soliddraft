@@ -6,7 +6,7 @@
 
 use catallax_import::geometry_source::{Curve, EntityId, Geometry, ParsedStep, Surface};
 use catallax_numbers::Decider;
-use soliddraft_kernel_api::{SurfaceKind, Vec3};
+use soliddraft_kernel_api::{CurveKind, SurfaceKind, Vec3};
 
 /// What a surface is, and which way a flat one faces.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -121,6 +121,20 @@ pub(super) fn in_line(points: &[Vec3]) -> bool {
 
 /// Control points this close to a line, for their size, are on it: files round them.
 const IN_LINE: f64 = 1e-9;
+
+/// What the curve `entity` is. A trimmed curve, or one kept with its copies on the faces beside
+/// it, is the curve it holds.
+pub(super) fn curve(source: &ParsedStep, entity: EntityId, dec: &mut Decider) -> CurveKind {
+    let Ok(Geometry::Curve(curve)) = source.geometry(entity, dec) else { return CurveKind::Other };
+    match curve {
+        Curve::Line(..) => CurveKind::Line,
+        Curve::Circle(..) => CurveKind::Circle,
+        Curve::Ellipse(..) => CurveKind::Ellipse,
+        Curve::BSpline(..) => CurveKind::Spline,
+        Curve::Trimmed(basis, ..) | Curve::SurfaceCurve(basis, ..) => self::curve(source, basis, dec),
+        _ => CurveKind::Other,
+    }
+}
 
 /// Whether the curve `entity` is straight.
 pub(super) fn straight(source: &ParsedStep, entity: EntityId, dec: &mut Decider) -> bool {

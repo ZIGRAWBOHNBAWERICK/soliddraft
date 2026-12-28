@@ -494,6 +494,19 @@ impl Kernel for Counting {
         self.inner.lattice(tag, body, params)
     }
 
+    fn form_surface(&self, cage: &crate::Cage) -> KernelResult<Vec<crate::FormPatch>> {
+        self.inner.form_surface(cage)
+    }
+
+    fn form_crossing(&self, cage: &crate::Cage) -> KernelResult<Vec<u32>> {
+        self.inner.form_crossing(cage)
+    }
+
+    fn form_solid(&self, tag: &OpTag, cage: &crate::Cage) -> KernelResult<OpResult> {
+        self.op(tag);
+        self.inner.form_solid(tag, cage)
+    }
+
     fn gyroid(&self, tag: &OpTag, body: BodyId, params: &crate::Gyroid) -> KernelResult<OpResult> {
         self.op(tag);
         self.inner.gyroid(tag, body, params)
@@ -665,6 +678,10 @@ impl Kernel for Counting {
 
     fn face_ray_point(&self, body: BodyId, face: FaceId, origin: Vec3, direction: Vec3) -> KernelResult<Option<Vec3>> {
         self.inner.face_ray_point(body, face, origin, direction)
+    }
+
+    fn body_fit(&self, body: BodyId) -> KernelResult<Option<crate::BodyFit>> {
+        self.inner.body_fit(body)
     }
 
     fn edge_gaps(&self, body: BodyId) -> KernelResult<Vec<crate::EdgeGap>> {

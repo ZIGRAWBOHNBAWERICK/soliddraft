@@ -1,0 +1,6 @@
+[[areas]]
+name = "app.handle"
+owner = "core"
+crate = "soliddraft-app"
+paths = ["crates/soliddraft-app/src/handle.rs"]
+module = ["handle"]

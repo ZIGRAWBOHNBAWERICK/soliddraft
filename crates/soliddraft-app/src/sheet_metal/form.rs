@@ -18,7 +18,7 @@ const NEW_LENGTH: f64 = 20.0;
 
 /// What the Edge flange form holds: a flange's settings, before and after its edge is
 /// picked.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EdgeFlangeForm {
     pub edge: Option<EdgeRef>,
     pub length: f64,

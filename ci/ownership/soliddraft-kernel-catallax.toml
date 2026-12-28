@@ -46,3 +46,10 @@ owner = "core"
 crate = "soliddraft-kernel-catallax"
 paths = ["crates/soliddraft-kernel-catallax/src/shape.rs"]
 module = ["shape"]
+
+[[areas]]
+name = "kernel_catallax.form"
+owner = "core"
+crate = "soliddraft-kernel-catallax"
+paths = ["crates/soliddraft-kernel-catallax/src/form.rs"]
+module = ["form"]

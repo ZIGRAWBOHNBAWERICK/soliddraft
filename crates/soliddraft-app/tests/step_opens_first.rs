@@ -311,6 +311,12 @@ fn a_part_of_someone_else_shows_at_once_and_says_so_once() {
         assert_eq!(says(&app, "This part is close, not exact"), told);
     }
 
+    // What the part is read by says how closely its faces meet, with nothing asked.
+    app.get_all_by_label("Props").next().expect("the Props tab").click();
+    app.run_steps(4);
+    case.frame(&mut app, "properties");
+    assert!(says(&app, "Largest gap: About 0.1 mm between its faces."));
+
     // Precision: one press, and one sentence with the worst place, where the rim is off.
     ribbon::switch_workspace(&mut app, "inspect");
     let window = ribbon::window(&app);

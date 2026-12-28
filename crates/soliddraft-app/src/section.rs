@@ -450,11 +450,15 @@ fn cut_one(
             let _ = kernel.release(cut.body);
             mesh.map_err(soliddraft_kernel_api::KernelError::InvalidInput)
         };
-        // A body the kernel has no exact cut for, such as one built within a stated
-        // tolerance, is cut on the mesh it is displayed with.
+        let on_display = || Ok((mesh_cut(kernel, body, tool_plane.origin, normal, size, params)?, true));
+        // A body known only within a tolerance has no exact cut. The kernel would cut it as a
+        // step does, which takes seconds where the plane is moved by hand.
+        if kernel.body_accuracy(body)? != soliddraft_kernel_api::BodyAccuracy::Exact {
+            return on_display();
+        }
         exact().map(|mesh| (mesh, false)).or_else(|error| {
             log::info!("Section view: cutting the display mesh instead: {error}");
-            Ok((mesh_cut(kernel, body, tool_plane.origin, normal, size, params)?, true))
+            on_display()
         })
     };
     build()

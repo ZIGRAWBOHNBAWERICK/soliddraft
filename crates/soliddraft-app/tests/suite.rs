@@ -120,8 +120,12 @@ mod fillet_acceptance;
 mod fillet_corner_names;
 #[path = "fillet_face.rs"]
 mod fillet_face;
+#[path = "form_feature.rs"]
+mod form_feature;
 #[path = "frame_layout.rs"]
 mod frame_layout;
+#[path = "freeform.rs"]
+mod freeform;
 #[path = "generators.rs"]
 mod generators;
 #[path = "gpu_preview.rs"]
@@ -168,6 +172,8 @@ mod kernel_handover;
 mod large_mesh;
 #[path = "lattice_app.rs"]
 mod lattice_app;
+#[path = "leaving.rs"]
+mod leaving;
 #[path = "loft_app.rs"]
 mod loft_app;
 #[path = "look_test.rs"]
@@ -394,6 +400,8 @@ mod spline_display;
 mod spline_display_ui;
 #[path = "split_edge_names.rs"]
 mod split_edge_names;
+#[path = "stated_tolerance.rs"]
+mod stated_tolerance;
 #[path = "step_assembly.rs"]
 mod step_assembly;
 #[path = "step_import_rollout.rs"]
@@ -414,6 +422,8 @@ mod sweeps_shapes;
 mod theme_test;
 #[path = "tolerant_step_import.rs"]
 mod tolerant_step_import;
+#[path = "tolerant_steps.rs"]
+mod tolerant_steps;
 #[path = "tool_keys.rs"]
 mod tool_keys;
 #[path = "tool_palette.rs"]

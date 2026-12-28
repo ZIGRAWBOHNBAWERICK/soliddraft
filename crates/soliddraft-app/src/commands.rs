@@ -1466,6 +1466,12 @@ pub(crate) fn undo_labels(s: &AppState) -> (Option<String>, Option<String>) {
         return (undo.then(|| "trim".to_owned()), None);
     }
     if !s.drawing.is_active()
+        && let Some(EditorParams::Form(form)) = s.editor.as_ref().map(|e| &e.params)
+    {
+        let shape = |has: bool| has.then(|| "change to the shape".to_owned());
+        return (shape(form.can_undo()), shape(form.can_redo()));
+    }
+    if !s.drawing.is_active()
         && let Some(form) = s.editor.as_ref()
     {
         return (Some(form.title()), s.doc.redo_label().map(str::to_owned));
@@ -2042,6 +2048,12 @@ fn registry() -> Vec<CommandSpec> {
             .undo(Undo::Step),
         cmd("edit_loft", "Edit loft", Icon::Loft, "Change loft profiles or side shape")
             .agents(Agents::Verb, "Change the ordered profiles and side shape of an existing loft.", tools::edit_loft_params)
+            .undo(Undo::Step),
+        cmd("form", "Form", Icon::Cad("loft"), "Add a freeform shape from a box, a ring or a cage")
+            .agents(Agents::Verb, "A smooth body follows a cage of four-sided faces. Start from a box or a ring around the origin, or give a whole cage, then pull it with edit_form. part.feature answers the cage with the numbers of its points and faces. Each face of the body is named after its cage face.", crate::form_lines::form_params)
+            .undo(Undo::Step),
+        cmd("edit_form", "Edit form", Icon::Cad("loft"), "Pull a freeform shape's cage")
+            .agents(Agents::Verb, "Move, turn or scale points, edges and faces, pull faces out, add a loop, keep a mirror or set the overall size, in order. Later cuts and rounds follow.", crate::form_lines::edit_form_params)
             .undo(Undo::Step),
         // Cut.
         cmd("cut", "Cut", Icon::Cad("cut"), "Remove material: cut a sketch into the part")
@@ -3124,6 +3136,9 @@ fn registry() -> Vec<CommandSpec> {
                 AppAction::Dimension(crate::dimension_edit::DimensionAction::Cancel)
             } else if s.drawing.new.is_some() {
                 AppAction::Drawing(DrawingAction::CancelNewDrawing)
+            } else if editing(s, |p| matches!(p, EditorParams::Form(_))) {
+                // Escape never closes a freeform shape: its Cancel button does.
+                AppAction::Editor(crate::app::EditorAction::FormEscape)
             } else if s.editor.is_some() {
                 AppAction::Editor(crate::app::EditorAction::Cancel)
             } else if s.sketch.as_ref().is_some_and(|k| k.tool_in_progress()) {
@@ -3209,6 +3224,7 @@ fn registry() -> Vec<CommandSpec> {
     // Last, so its tile does not fold away one that was there before.
     .chain(crate::generators::registry::commands())
     .chain(crate::screws::registry::commands())
+    .chain(crate::form::registry::commands())
     .collect()
 }
 

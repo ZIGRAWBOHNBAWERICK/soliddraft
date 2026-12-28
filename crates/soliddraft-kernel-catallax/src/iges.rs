@@ -54,6 +54,7 @@ pub(super) fn export(kernel: &CatallaxKernel, bodies: &[BodyId], options: &IgesO
             prefix.as_ref().map(|body| &body.app),
             None,
             &files,
+            &Default::default(),
             None,
             &Default::default(),
             &[],

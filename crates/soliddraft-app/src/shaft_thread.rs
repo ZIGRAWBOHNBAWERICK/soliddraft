@@ -24,7 +24,7 @@ use crate::state::{AppAction, EditorParams, RibbonTab};
 pub const PICK_AN_EDGE: &str = "Click the round edge at the end of the shaft.";
 
 /// What the Thread form holds, before and after its edge is picked.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ThreadForm {
     pub edge: Option<EdgeRef>,
     pub thread: HoleThread,

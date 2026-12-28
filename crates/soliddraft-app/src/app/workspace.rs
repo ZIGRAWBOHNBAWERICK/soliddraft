@@ -47,6 +47,9 @@ pub struct SolidDraftApp {
     pub(super) dock: DockState<Tab>,
     /// Additional open part tabs parked beside the active part.
     pub open_parts: crate::top_bar::OpenParts,
+    /// A part that was read while an open form held work, with its file's bytes when known. It
+    /// waits for the answer about the form.
+    waiting: Option<(Document, Option<Vec<u8>>)>,
     /// The panel layout as last written to disk.
     saved_layout: Layout,
     /// The command line's chips and session height as last written to disk.
@@ -238,6 +241,7 @@ impl SolidDraftApp {
             state,
             dock: center_dock(),
             open_parts,
+            waiting: None,
             automation,
             frame: 0,
             bench,
@@ -566,7 +570,8 @@ impl SolidDraftApp {
         }
     }
 
-    /// Opens the document in a recovery copy in place of the open one of its kind.
+    /// Opens the document in a recovery copy: a part in a tab of its own, a drawing in place of
+    /// the open one.
     pub(super) fn restore(&mut self, file: &std::path::Path) {
         use soliddraft_document::DocKind;
         enum Opened {
@@ -608,7 +613,14 @@ impl SolidDraftApp {
                 doc.restored(&record.name, record.path.clone());
                 doc.touch();
                 let edits = doc.edits;
+                self.show_part_workspace();
                 self.opened(Ok(*doc));
+                // The form that was open then opens again, with what was done in it.
+                match record.open_form.clone().map(serde_json::from_value::<crate::leaving::KeptForm>) {
+                    Some(Ok(form)) => self.reopen_kept(form),
+                    Some(Err(e)) => log::warn!("the open form in {} cannot be read: {e}", record.name),
+                    None => {}
+                }
                 self.state.note(format!("Restored {} · not saved yet", record.name), NoteKind::Ok);
                 (DocKind::Part, edits)
             }
@@ -659,6 +671,9 @@ impl SolidDraftApp {
     /// bytes, so its revision is remembered without saving the part again.
     pub(super) fn opened_from(&mut self, opened: Result<Document, String>, saved: Option<&[u8]>) {
         match opened {
+            Ok(doc) if crate::leaving::asks(&mut self.state, &AppAction::ShowOpened) => {
+                self.waiting = Some((doc, saved.map(<[u8]>::to_vec)));
+            }
             Ok(doc) => {
                 self.state.chat.preview = None;
                 let n = doc.features.len();
@@ -694,6 +709,20 @@ impl SolidDraftApp {
                 self.state.note(e, NoteKind::Error);
             }
         }
+    }
+
+    /// Shows the part that waited for the answer about the open form.
+    pub(super) fn show_waiting(&mut self) {
+        if let Some((doc, saved)) = self.waiting.take() {
+            self.opened_from(Ok(doc), saved.as_deref());
+        }
+    }
+
+    /// The user stays in the open form: nothing that would have taken its place comes later.
+    pub(super) fn forget_opened(&mut self) {
+        self.waiting = None;
+        self.state.drawing_after_open = false;
+        crate::top_bar::keep_unsaved(&mut self.state);
     }
 
     pub(super) fn automation_step(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
@@ -1023,13 +1052,16 @@ impl SolidDraftApp {
     }
 
     /// Closing while a saved file is still being read back would lose what that finds, so
-    /// the first close waits for it. Closing again quits at once. An assembly that would lose
-    /// something is asked about first: no recovery copy is kept of one.
+    /// the first close waits for it. Closing again quits at once. A document that would lose
+    /// something is asked about first, an open form's work included: quitting keeps no
+    /// recovery copy.
     fn hold_close(&mut self, ctx: &egui::Context) {
         // The browser asks in its own words. It keeps copies of unsaved parts and drawings for
         // the next visit, but none of an assembly, and a form's last changes may not be in one.
         #[cfg(target_arch = "wasm32")]
-        crate::web::ask_before_leaving(self.state.assembly.session.as_ref().is_some_and(|s| s.doc.is_unsaved()));
+        crate::web::ask_before_leaving(
+            self.state.form_holds_work() || self.state.assembly.session.as_ref().is_some_and(|s| s.doc.is_unsaved()),
+        );
         // A run that closes the window itself has nobody to ask.
         let attended = self.automation.screenshot.is_none() && !self.automation.bench;
         if attended
@@ -1047,7 +1079,7 @@ impl SolidDraftApp {
         } else if !running && self.state.saved_checks.closing {
             self.state.saved_checks.closing = false;
             // Changes made since the close was asked for keep the window.
-            if !self.state.doc.dirty {
+            if !self.state.part_unsaved() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
@@ -1056,11 +1088,20 @@ impl SolidDraftApp {
     /// Hands autosave the documents as this frame left them, notes any copy that failed,
     /// and wakes the app when the next copy is due.
     fn autosave(&mut self, ctx: &egui::Context) {
+        // A drag is one change, once the pointer lets go.
+        if let Some(form) = self.state.editor.as_mut()
+            && !ctx.input(|i| i.pointer.any_down())
+        {
+            form.count_change();
+        }
         let Some(recovery) = self.state.recovery.as_mut() else { return };
         let backend = self.state.doc.kernel().backend();
         let kernel = format!("{} {}", backend.name, backend.version);
         let drawing = self.state.drawing.session.as_ref().map(|s| &s.doc);
-        let wait = recovery.tick(&self.state.doc, drawing, &kernel, Instant::now());
+        let form = self.state.editor.as_ref().filter(|form| form.holds_work());
+        let waiting = self.open_parts.before.iter().chain(&self.open_parts.after).map(|part| (&part.doc, None));
+        let parts: Vec<_> = std::iter::once((&self.state.doc, form)).chain(waiting).collect();
+        let wait = recovery.tick(&parts, drawing, &kernel, Instant::now());
         let failures = std::mem::take(&mut recovery.failures);
         if let Some(wait) = wait {
             ctx.request_repaint_after(wait);

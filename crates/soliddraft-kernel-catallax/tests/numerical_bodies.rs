@@ -111,12 +111,27 @@ fn a_numerical_body_writes_its_own_approximate_step_file() {
     assert_eq!((report.solids, report.faces, report.edges, report.vertices), (1, 6, 12, 8));
 }
 
+/// The recipe of a stand-in body builds again as an exact one, so a round goes on from the body
+/// as it stands, and what it makes is approximate too.
 #[test]
-fn replay_cannot_turn_a_numerical_body_exact_with_an_edge_edit() {
+fn an_edge_edit_goes_on_from_a_numerical_body_and_stays_approximate() {
     let k = CatallaxKernel::with_numerical_stand_in(&[OpKind::Extrude]);
     let body = numerical_block(&k).body;
-    let edge = k.topology(body).unwrap().edges[0].id;
-    let error = k.fillet(&OpTag::new("round"), body, &[edge], 1.0).unwrap_err().to_string();
+    let topology = k.topology(body).unwrap();
+    let edge = topology.edges.iter().find(|e| (e.length - 6.0).abs() < 1e-6).unwrap().id;
+    let rounded = k.fillet(&OpTag::new("round"), body, &[edge], 1.0).unwrap();
+    assert!(matches!(k.body_accuracy(rounded.body).unwrap(), BodyAccuracy::Approximate { .. }));
+    let volume = k.mass_properties(rounded.body).unwrap().volume;
+    assert!((volume - 480.0 + (1.0 - std::f64::consts::PI / 4.0) * 6.0).abs() < 1e-3, "{volume}");
+    let round = FaceRole::Blend { edge };
+    assert!(rounded.record.face_roles.iter().any(|made| made.role == round), "{:?}", rounded.record);
+    // Every face the round left keeps its id and its names.
+    let after = k.topology(rounded.body).unwrap();
+    for face in &topology.faces {
+        assert_eq!(after.face(face.id).map(|now| &now.origins), Some(&face.origins));
+    }
+    // A step that has no way on from such a body still says so.
+    let error = k.shell(&OpTag::new("shell"), body, &[topology.faces[0].id], 1.0).unwrap_err().to_string();
     assert!(error.contains(AFTER_APPROXIMATE_BODY), "{error}");
     // Nothing here was imported, and a command that only reads the body adds no feature.
     let error = k.face_carriers(body).unwrap_err().to_string();
@@ -167,9 +182,8 @@ fn a_numerical_body_has_no_mesh_export_or_feature_reading() {
     assert!((height.value - 6.0).abs() < 1e-9 && height.lo < 6.0 && height.hi > 6.0, "{height:?}");
 }
 
-/// A hole is drilled in a numerical build by rebuilding its recipe, where Catallax has a
-/// construction for bodies with tolerant entities. A stand-in body's recipe rebuilds
-/// exactly, so the hole is refused rather than passed off as exact.
+/// A hole goes into an approximate body as it stands, never into an exact one its recipe
+/// would build again.
 #[test]
 fn a_hole_never_turns_an_approximate_body_into_an_exact_one() {
     let k = CatallaxKernel::with_numerical_stand_in(&[OpKind::Extrude]);
@@ -185,9 +199,11 @@ fn a_hole_never_turns_an_approximate_body_into_an_exact_one() {
         tip: HoleTip::Flat,
         head: None,
     };
-    let error = k.hole(&OpTag::new("drilled"), body, &hole).unwrap_err().to_string();
-    assert!(error.contains(AFTER_APPROXIMATE_BODY), "{error}");
-    assert!(matches!(k.body_accuracy(body).unwrap(), BodyAccuracy::Approximate { .. }));
+    let drilled = k.hole(&OpTag::new("drilled"), body, &hole).unwrap().body;
+    assert!(matches!(k.body_accuracy(drilled).unwrap(), BodyAccuracy::Approximate { .. }));
+    // The hole's middle is on a corner of the block, so a quarter of it is in the material.
+    let volume = k.mass_properties(drilled).unwrap().volume;
+    assert!((volume - 480.0 + 6.0 * std::f64::consts::PI / 4.0).abs() < 1e-3, "{volume}");
 }
 
 /// A feature pattern reads its source and earlier bodies only as context, never through

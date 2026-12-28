@@ -181,6 +181,8 @@ pub enum FeatureKind {
     Lattice(LatticeFeature),
     /// Turns the finished body into a network gyroid. It is always the last feature.
     Gyroid(GyroidFeature),
+    /// A freeform solid made from a control cage.
+    Form(crate::form::FormFeature),
 }
 
 impl FeatureKind {
@@ -226,6 +228,7 @@ impl FeatureKind {
             FeatureKind::Scan(_) => "Scan",
             FeatureKind::Lattice(_) => "Lattice",
             FeatureKind::Gyroid(_) => "Gyroid",
+            FeatureKind::Form(_) => "Form",
         }
     }
 

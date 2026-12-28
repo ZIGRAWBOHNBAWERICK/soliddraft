@@ -17,7 +17,7 @@ use crate::number_field::NumberField;
 
 /// What the form of a feature on the parting plane holds, before and after its start is
 /// picked.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PlasticForm {
     pub part: Plastic,
     /// Its face is picked, or the parting plane chosen.

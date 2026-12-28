@@ -16,6 +16,8 @@ mod feature_pattern;
 mod features;
 #[path = "fillet_contacts.rs"]
 mod fillet_contacts;
+#[path = "freeform_steps.rs"]
+mod freeform_steps;
 #[path = "graded_fields.rs"]
 mod graded_fields;
 #[path = "import.rs"]

@@ -139,7 +139,7 @@ fn shows_code(text: &str) -> bool {
 }
 
 /// The first words of the kernel's codes.
-const KERNEL_FAMILIES: [&str; 32] = [
+const KERNEL_FAMILIES: [&str; 33] = [
     "app",
     "application",
     "blend",
@@ -171,6 +171,7 @@ const KERNEL_FAMILIES: [&str; 32] = [
     "shapes",
     "step",
     "sweep",
+    "tolerant",
     "topology",
 ];
 
@@ -429,6 +430,8 @@ fn known(message: &str) -> Option<String> {
         // failed.
         "The shape could not be joined or cut along this face. For a boss, turn Merge result off so the new solid is \
          a body of its own. For a cut, pick another face."
+    } else if says(&["boolean.self-touching-shell"]) {
+        "The part would touch itself there, with no thickness in between. Move it or change its size."
     } else if says(&["direct_face failed"]) {
         direct_face(message)
     } else if says(&["kernel unavailable"]) && !shows_code(message) {

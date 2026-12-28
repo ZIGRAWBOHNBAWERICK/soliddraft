@@ -142,8 +142,8 @@ fn a_tolerant_part_is_measured_read_and_written_as_a_mesh() {
         let square = tool(doc, "measure", square).unwrap();
         assert!((square["value"].as_f64().unwrap() - 90.0).abs() < 1e-6, "{square}");
         // A command that needs an exact body says so and what works instead, and changes nothing.
-        let mirror = json!({ "plane": "right", "keep_original": false });
-        let refused = tool(doc, "mirror", mirror).unwrap_err();
+        let shell = json!({ "open_faces": [top], "thickness": 1 });
+        let refused = tool(doc, "shell", shell).unwrap_err();
         assert!(
             refused.contains("this imported body is approximate, so use an exact body") && doc.features.len() == 1,
             "{refused}"
@@ -271,7 +271,9 @@ fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() 
                 assert!(value.contains("(estimate"), "{row}: {value}");
             }
             let details = doc.describe(Selection::Body).unwrap();
-            assert!(details.details.iter().any(|(key, value)| key == "Accuracy" && value.contains("Tolerant")));
+            assert!(
+                details.details.iter().any(|(key, value)| key == "Accuracy" && value.starts_with("Close, not exact"))
+            );
             assert!(
                 doc.model()
                     .proof_report()
@@ -589,26 +591,6 @@ fn a_straight_spline_edge_of_an_import_has_a_direction() {
     assert!(Vec3::from(middle).distance(Vec3::new(-10.0, 0.0, 0.0)) < 1e-9, "{middle:?}");
 }
 
-/// A hole an imported part cannot take says its own reason. Moving a blind hole never helps, so
-/// only a hole that is too near something is told to move.
-#[test]
-fn a_hole_refused_in_a_tolerant_part_says_the_cause_it_has() {
-    let mut doc = bored_block(include_str!("data/bored-block.step"));
-    let summary = tool(&mut doc, "feature", json!({ "name": "Import1" })).unwrap();
-    let top = summary["faces"].as_array().unwrap().iter().find(|f| f["normal"] == json!([0.0, 0.0, 1.0])).unwrap();
-    let mut refused = |more: Value| {
-        let mut input = json!({ "face": top["name"], "points": [[7.0, 5.0, 6.0]], "diameter": 2.0 });
-        input.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
-        let why = tool(&mut doc, "hole", input.clone()).expect_err(&input.to_string());
-        soliddraft_app::geometry_message::for_user(&why)
-    };
-    let plain = "Only a plain through hole can be drilled in this imported body";
-    let blind = refused(json!({ "depth": 3.0 }));
-    assert!(blind.contains(plain) && !blind.contains("move it"), "{blind}");
-    let near = refused(json!({ "diameter": 9.0 }));
-    assert!(near.contains("too close to an edge or a corner") && near.contains("move it"), "{near}");
-}
-
 /// Moves the side facing +x out by 1 mm.
 fn offset_side(doc: &mut Document) -> Result<(), String> {
     let body = doc.display_body().unwrap();
@@ -627,15 +609,17 @@ fn drill(doc: &mut Document) {
     tool(doc, "hole", json!({ "face": top["name"], "points": [[7.0, 5.0, 6.0]], "diameter": 2.0 })).unwrap();
 }
 
-/// A face edit after a hole says where it goes instead.
+/// A face is edited after a hole as it is before one, and the hole stays.
 #[test]
-fn a_face_edit_after_a_hole_says_to_move_it() {
+fn a_face_is_edited_after_a_hole() {
     let mut doc = bored_block(include_str!("data/bored-block.step"));
+    let volume =
+        |doc: &Document| doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark();
     drill(&mut doc);
-    let features = doc.features.len();
-    let refused = offset_side(&mut doc).unwrap_err();
-    assert!(refused.contains("move the face edit above the hole"), "{refused}");
-    assert_eq!(doc.features.len(), features);
+    let drilled = volume(&doc);
+    offset_side(&mut doc).unwrap();
+    // The side of 16 x 6 mm went out by 1 mm.
+    assert!((volume(&doc) - drilled - 96.0).abs() < 1e-2, "{drilled} to {}", volume(&doc));
 }
 
 /// The tolerance a face edit states stays with the part through a hole.

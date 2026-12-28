@@ -446,6 +446,12 @@ fn saved_body(
     if made(&second) { second } else { first }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Makes every exact build of an import fail, as one does that is too much for its proof.
+    static NO_EXACT_BUILD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl CatallaxKernel {
     pub(super) fn direct_face(
         &self,
@@ -729,7 +735,12 @@ impl CatallaxKernel {
             ImportFormat::Iges => OpKind::ImportIges,
             ImportFormat::Mesh => unreachable!(),
         };
-        self.build_imported_body(kind, tag, request, record, name, None)
+        match self.build_imported_body(kind, tag, request, record, name, None) {
+            // The build is the exact reader's last step, and the approximate read can answer for
+            // it as for the others. Exact is more than opening asks for.
+            Err(_) if shared && !Interrupt::current().is_some_and(|i| i.stopped()) => self.import_as_read(tag, request),
+            built => built,
+        }
     }
 
     fn import_mesh_body(&self, tag: &OpTag, request: &ImportStepRequest<'_>) -> KernelResult<ImportStepResult> {
@@ -794,6 +805,10 @@ impl CatallaxKernel {
         let recipe = catallax_recipe::Recipe::parse(&problem.to_string())
             .map_err(|e| KernelError::InvalidInput(e.to_string()))?;
         let files = BTreeMap::from([(request.sha256.to_owned(), request.source)]);
+        #[cfg(test)]
+        if NO_EXACT_BUILD.get() {
+            return Err(KernelError::InvalidInput("the exact build is off for this test".into()));
+        }
         let app = catallax_app::build_incremental_with_files(
             &recipe,
             None,

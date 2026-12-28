@@ -63,6 +63,8 @@ fn peak_mb() -> Option<f64> {
 }
 
 pub fn run(args: &[String]) -> ExitCode {
+    // RUST_LOG=warn says why a body is not exact, among other things.
+    let _ = env_logger::try_init();
     let mut hole = true;
     let mut out = None;
     let mut file = None;
@@ -99,7 +101,7 @@ fn check(log: &Log, file: &Path, out: &Path, hole: bool) -> Result<(), String> {
     let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let mut state = AppState::new(Document::new("Part1", kernel()));
     // The window's own steps: File > Open reads the file, and builds a part or an assembly. It can
-    // be cancelled, so there it has no limit on its work; what follows keeps the app's limits.
+    // be cancelled, so there it has no limit on its work, as an export has none; the rest keeps the app's limits.
     let window = Interrupt::new();
     let read = window.run(|| StepImport::read(state.doc.kernel().clone(), &source))?;
     log.say("read", json!({}));
@@ -163,6 +165,11 @@ fn tool(state: &mut AppState, name: &str, input: &Value) -> Result<Value, String
     if said.is_error { Err(said.content) } else { Ok(serde_json::from_str(&said.content).unwrap_or(Value::Null)) }
 }
 
+/// An export as the window does it: it can be cancelled there, so it has no limit on its work.
+fn export(state: &mut AppState, name: &str, input: &Value) -> Result<Value, String> {
+    Interrupt::new().run(|| tool(state, name, input))
+}
+
 fn answer(result: Result<Value, String>) -> Value {
     result.map_or_else(|why| json!({ "refused": why }), |_| json!({ "ok": true }))
 }
@@ -173,7 +180,7 @@ fn whole(log: &Log, state: &mut AppState, root: &Path, out: &Path) {
         tool(state, "assembly_mass_properties", &json!({})).unwrap_or_else(|why| json!({ "refused": why }))
     };
     let before = mass(state);
-    let exported = answer(tool(state, "assembly_export_step", &json!({ "path": out.join("whole.step") })));
+    let exported = answer(export(state, "assembly_export_step", &json!({ "path": out.join("whole.step") })));
     let mut again = AppState::new(Document::new("Part1", kernel()));
     let reopened = match tool(&mut again, "open", &json!({ "path": root })) {
         Ok(_) => mass(&mut again),
@@ -192,7 +199,7 @@ fn part(log: &Log, state: &mut AppState, index: usize, folder: &Path, hole: bool
         "measured",
         json!({ "part": index, "name": name, "bodies": measured(&state.doc), "failed": failed(&state.doc) }),
     );
-    let exported = answer(tool(state, "export_step", &json!({ "path": folder.join("part.step") })));
+    let exported = answer(export(state, "export_step", &json!({ "path": folder.join("part.step") })));
     log.say("exported", json!({ "part": index, "answer": exported }));
     log.say("reopened", again(state, index, &folder.join("part.dwprt")));
     if !hole {
@@ -213,7 +220,7 @@ fn part(log: &Log, state: &mut AppState, index: usize, folder: &Path, hole: bool
                 "drawn": if made { drawn(&state.doc) } else { Value::Null }, "failed": failed(&state.doc) }),
     );
     if made {
-        let exported = answer(tool(state, "export_step", &json!({ "path": folder.join("hole.step") })));
+        let exported = answer(export(state, "export_step", &json!({ "path": folder.join("hole.step") })));
         log.say("hole-exported", json!({ "part": index, "answer": exported }));
         log.say("hole-reopened", again(state, index, &folder.join("hole.dwprt")));
     }

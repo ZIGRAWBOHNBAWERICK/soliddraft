@@ -252,10 +252,30 @@ impl CatallaxKernel {
         Ok(built)
     }
 
+    /// The body from the reader that opens every file: exact where it is known exactly and that
+    /// can be built, and otherwise as it was read.
     pub(in crate::import) fn import_tolerant_body(
         &self,
         tag: &OpTag,
         request: &ImportStepRequest<'_>,
+    ) -> KernelResult<ImportStepResult> {
+        self.import_read_body(tag, request, true)
+    }
+
+    /// The same where the exact build has already failed.
+    pub(in crate::import) fn import_as_read(
+        &self,
+        tag: &OpTag,
+        request: &ImportStepRequest<'_>,
+    ) -> KernelResult<ImportStepResult> {
+        self.import_read_body(tag, request, false)
+    }
+
+    fn import_read_body(
+        &self,
+        tag: &OpTag,
+        request: &ImportStepRequest<'_>,
+        try_exact: bool,
     ) -> KernelResult<ImportStepResult> {
         if !request.decisions.is_empty() {
             return Err(KernelError::InvalidInput(
@@ -272,17 +292,20 @@ impl CatallaxKernel {
             && exact(&opened, index)
             && let Some(BodyView::Certified { model, body }) = opened.body(index)
         {
-            match self.import_exact_checkpoint(tag, request, &opened, index, written(model, body)?) {
-                // Exact is more than opening asks for. A body whose exact build or proven mesh
-                // cannot be made is still the solid that was read, and is kept as that.
-                Err(refused) if !Interrupt::current().is_some_and(|i| i.stopped()) => {
-                    log::warn!("{}: kept as it was read, without its exact build: {refused}", request.name);
-                    if request.pose.is_some() {
-                        pose = request.pose;
-                        opened = self.placed_step(request.source, pose)?;
+            if try_exact {
+                match self.import_exact_checkpoint(tag, request, &opened, index, written(model, body)?) {
+                    // Exact is more than opening asks for. A body whose exact build or proven
+                    // mesh cannot be made is still the solid that was read, and is kept as that.
+                    Err(refused) if !Interrupt::current().is_some_and(|i| i.stopped()) => {
+                        log::warn!("{}: kept as it was read, without its exact build: {refused}", request.name);
                     }
+                    built => return built,
                 }
-                built => return built,
+            }
+            // An exact body is read where the file has it, and any other where the part has it.
+            if request.pose.is_some() {
+                pose = request.pose;
+                opened = self.placed_step(request.source, pose)?;
             }
         }
         let name = opened.source().bodies()[index].name();
@@ -779,6 +802,33 @@ mod tests {
         );
         let read = again.mass_properties(read.unwrap().bodies[0].result.body).unwrap();
         assert!(read.centroid.distance(after.centroid) < 0.01, "{read:?} {after:?}");
+    }
+
+    /// Opening asks for a solid and not for an exact one. When the exact build of a body that is
+    /// known exactly fails, the body is kept as it was read: whole, where the part puts it, and
+    /// good for a STEP file.
+    #[test]
+    fn a_body_whose_exact_build_fails_opens_as_it_was_read() {
+        let source = Text::boxes(1, 0.0);
+        let pose = ImportPose {
+            rotation: ["1", "0", "0", "0"].map(str::to_owned),
+            translation: ["100", "0", "0"].map(str::to_owned),
+        };
+        NO_EXACT_BUILD.set(true);
+        for (pose, x) in [(None, 10.0), (Some(&pose), 110.0)] {
+            let kernel = CatallaxKernel::new();
+            let body = imported_at(&kernel, &source, pose);
+            let mass = kernel.mass_properties(body).unwrap();
+            assert!((mass.volume.without_mark() / 3840.0 - 1.0).abs() < 1e-6, "{mass:?}");
+            assert!(mass.centroid.distance(Vec3::new(x, 8.0, 6.0)) < 1e-6, "{mass:?}");
+            assert_eq!(kernel.topology(body).unwrap().faces.len(), 6);
+            assert!(kernel.undrawn_faces(body).unwrap().is_empty());
+            assert!(kernel.export_step(body, &StepOptions::default()).unwrap().text.contains("MANIFOLD_SOLID_BREP"));
+        }
+        // A saved import asks the same reader first, and is answered the same way.
+        let saved = import_each(&CatallaxKernel::new(), &source);
+        NO_EXACT_BUILD.set(false);
+        assert_eq!(saved.into_iter().next().unwrap().unwrap().bodies.len(), 1);
     }
 
     /// A body is open once it draws. What its faces are is read from the file, so a hollow

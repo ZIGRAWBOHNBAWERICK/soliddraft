@@ -1,62 +1,17 @@
 //! What must never break, on small parts whose sizes a formula gives: each ordinary feature,
 //! and the files a part is saved, reopened and exported in. The merge test runs all of it.
 
+#[path = "support/drawn_part.rs"]
+mod drawn_part;
+
 use std::f64::consts::{PI, TAU};
 use std::io::{Cursor, Read};
 
-use serde_json::{Value, json};
-use soliddraft_app::app_tools::AppTools;
-use soliddraft_app::document::Document;
-use soliddraft_app::state::AppState;
+use drawn_part::{Part, TOP, folder};
+use serde_json::json;
 use soliddraft_app::viewport::pick::hit_point;
 use soliddraft_app::viewport::render::Picked;
-use soliddraft_assistant::Caller;
-use soliddraft_assistant::tools::call_checked;
 use soliddraft_kernel_api::drawing::{StandardView, ViewSpec};
-
-const TOP: &str = "Boss-Extrude1 · End cap";
-
-struct Part(AppState);
-
-impl Part {
-    fn new() -> Part {
-        Part(AppState::new(Document::new("Part1", soliddraft_app::startup::kernel())))
-    }
-
-    /// A block of `x` by `y` by `z` on the top plane, about the origin.
-    fn block(x: f64, y: f64, z: f64) -> Part {
-        let mut part = Part::new();
-        let shape = json!({ "shape": "rectangle", "center": [0, 0, 0], "width": x, "height": y });
-        part.call("sketch", json!({ "plane": "top", "shapes": [shape] }));
-        part.call("extrude", json!({ "sketch": "Sketch1", "depth": z, "flip": false }));
-        part
-    }
-
-    fn call(&mut self, name: &str, input: Value) -> Value {
-        let caller = Caller::Mcp { client: "test".into() };
-        let out = call_checked(&mut AppTools { state: &mut self.0 }, name, input, &caller);
-        assert!(!out.is_error, "{name}: {}", out.content);
-        serde_json::from_str(&out.content).unwrap()
-    }
-
-    /// The upright edges of the first extrusion, by name.
-    fn upright(&mut self, height: f64) -> Vec<Value> {
-        let feature = self.call("feature", json!({ "name": "Boss-Extrude1" }));
-        let edges = feature["edges"].as_array().unwrap().iter();
-        edges.filter(|e| e["midpoint"][2] == json!(height / 2.0)).map(|e| e["name"].clone()).collect()
-    }
-
-    fn volume(&self) -> f64 {
-        let model = self.0.doc.model();
-        let bodies = model.solid_bodies();
-        bodies.iter().map(|b| model.kernel().mass_properties(*b).unwrap().volume.without_mark()).sum()
-    }
-
-    fn holds(&self, what: &str, expected: f64) {
-        let found = self.volume();
-        assert!((found - expected).abs() < 1e-6 * expected, "{what}: {found} mm³, the formula says {expected}");
-    }
-}
 
 /// A hole of radius `r`, `depth` deep to its full width, with a drill point of 118°.
 fn drilled(r: f64, depth: f64) -> f64 {
@@ -209,12 +164,6 @@ fn drilled_block() -> (Part, f64) {
     let expected = 24_000.0 - (1.0 - PI / 4.0) * 25.0 * 20.0 - PI * 25.0 * 20.0 - drilled(3.0, 8.0);
     part.holds("the part", expected);
     (part, expected)
-}
-
-fn folder(name: &str) -> std::path::PathBuf {
-    let folder = std::env::temp_dir().join(format!("soliddraft-must-hold-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
-    folder
 }
 
 #[test]

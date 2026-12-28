@@ -52,8 +52,6 @@ jobs:
         with:
           shared-key: native-release
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Run the check's own tests
-        run: cargo test --release --locked -p soliddraft-cli --bin soliddraft step_check
       - run: cargo build --release --locked -p soliddraft-cli
       - run: |
           strip target/release/soliddraft

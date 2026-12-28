@@ -292,7 +292,6 @@ impl Approximate {
         solid: catallax_import::direct::DirectSolid,
         previous: &BTreeMap<String, FaceId>,
         previous_origins: &BTreeMap<FaceId, Vec<Origin>>,
-        file_mm: Option<f64>,
         tag: &OpTag,
         seq: u64,
         history: &mut Vec<HistoryRecord>,
@@ -337,16 +336,16 @@ impl Approximate {
             reading: OnceLock::new(),
             mass: OnceLock::new(),
             input: OnceLock::new(),
-            file_mm,
+            file_mm: None,
             facts: None,
             readings: OnceLock::new(),
             fit: OnceLock::new(),
         }
     }
 
-    /// How far off the file the body came from says its points may be, in millimetres.
-    pub(crate) fn file_mm(&self) -> Option<f64> {
-        self.file_mm
+    /// The body with what the file of `before` says of its accuracy.
+    pub(crate) fn from_file_of(self, before: Option<&Self>) -> Self {
+        Self { file_mm: before.and_then(|before| before.file_mm), ..self }
     }
 
     /// Whether a feature built this body, so that its recipe builds it again.

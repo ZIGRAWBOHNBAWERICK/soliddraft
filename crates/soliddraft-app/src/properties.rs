@@ -152,6 +152,7 @@ pub(crate) fn size_input(
     id: egui::Id,
 ) {
     let what = label.to_lowercase();
+    let same = crate::number_field::same(value);
     // The typed text outlives the frame; it restarts from the size when it no longer
     // stands for it.
     let kept = ui.data(|d| d.get_temp::<String>(id));
@@ -159,7 +160,7 @@ pub(crate) fn size_input(
         .filter(|t| refused.is_some() || crate::fillet_collect::parse_size(t, &what) == Ok(*value))
         .unwrap_or_else(|| crate::document::fmt_mm(*value));
     let name = crate::number_field::name(ui, label);
-    let r = ui.put(cell, |ui: &mut egui::Ui| crate::number_field::typed(ui, None, "mm", &mut text, false));
+    let r = ui.put(cell, |ui: &mut egui::Ui| crate::number_field::typed(ui, None, same, "mm", &mut text, false));
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, &name));
     #[cfg(target_arch = "wasm32")]
     crate::web::show_control(name, r.rect);

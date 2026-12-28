@@ -28,6 +28,19 @@ fn hint(ui: &mut egui::Ui, text: &str) {
     ui.label(egui::RichText::new(text).size(theme::text::SMALL).color(theme::muted()));
 }
 
+/// How far a step goes, as one number. Typing it keeps the step's direction.
+fn stride(step: &mut P2) -> NumberField<'_> {
+    let same = crate::number_field::same(step);
+    let field = NumberField::over(same, move |new| {
+        let long = step.u.hypot(step.v);
+        let Some(new) = new else { return long };
+        let along = if long > 0.0 { P2::new(step.u / long, step.v / long) } else { P2::new(1.0, 0.0) };
+        *step = P2::new(along.u * new, along.v * new);
+        step.u.hypot(step.v)
+    });
+    field.speed(0.25).max_decimals(4).unit("mm")
+}
+
 /// The size the active tool draws with, for the number box: its caption, its name for
 /// automation and its field.
 pub(crate) fn main_value(s: &mut SketchSession) -> Option<(&'static str, &'static str, NumberField<'_>)> {
@@ -48,7 +61,45 @@ pub(crate) fn main_value(s: &mut SketchSession) -> Option<(&'static str, &'stati
             "Fit tolerance",
             NumberField::new(&mut m.fit_tolerance).speed(0.001).range(0.000_001..=10.0).max_decimals(6).unit("mm"),
         ),
-        _ => return None,
+        Tool::LinearPattern => ("Spacing", "Pattern spacing", stride(&mut m.step)),
+        Tool::CircularPattern => ("Copies", "Pattern copies", NumberField::new(&mut m.count).range(1..=1000)),
+        Tool::Text => ("Height", "Text height", NumberField::new(&mut s.text.height).speed(0.1).unit("mm")),
+        // No arm takes what is left: a new tool says here whether it has a number that comes
+        // first. These are drawn by the pointer alone, or take only positions.
+        Tool::Select
+        | Tool::Line
+        | Tool::Centreline
+        | Tool::Rectangle
+        | Tool::CentreRectangle
+        | Tool::ThreePointCornerRectangle
+        | Tool::ThreePointCentreRectangle
+        | Tool::Parallelogram
+        | Tool::Circle
+        | Tool::PerimeterCircle
+        | Tool::Ellipse
+        | Tool::PartialEllipse
+        | Tool::FitSpline
+        | Tool::ControlSpline
+        | Tool::Arc
+        | Tool::ThreePointArc
+        | Tool::TangentArc
+        | Tool::Slot
+        | Tool::CentrepointSlot
+        | Tool::ThreePointArcSlot
+        | Tool::CentrepointArcSlot
+        | Tool::Point
+        | Tool::Dimension
+        | Tool::Trim
+        | Tool::TrimCorner
+        | Tool::Split
+        | Tool::TrimInside
+        | Tool::TrimOutside
+        | Tool::Extend
+        | Tool::Mirror
+        | Tool::Move
+        | Tool::Copy
+        | Tool::Convert
+        | Tool::Silhouette => return None,
     };
     Some(value)
 }
@@ -354,7 +405,7 @@ pub(crate) fn apply_with_analysis(
 /// The active Modify tool's section of the sketch properties: what to do with the pointer,
 /// the values it needs, and Apply and Cancel for the tools that work on the selection.
 pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppAction>) {
-    crate::form_keys::form(ui, |ui, accept| {
+    crate::form_keys::tool(ui, |ui, accept| {
         let tool = s.tool;
         if !tool.modifies() {
             return;

@@ -193,7 +193,7 @@ fn number(v: f64) -> String {
 
 /// A number in Excel's General format with up to `digits` significant digits: plain
 /// decimals between 1E-9 and 1E11, scientific notation with six digits outside them.
-fn general(v: f64, digits: i32) -> String {
+pub(crate) fn general(v: f64, digits: i32) -> String {
     general_with(v, digits, 6)
 }
 

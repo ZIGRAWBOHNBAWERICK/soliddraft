@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::params::Unit;
+
 mod excel;
 
 pub use excel::{FORMULA_FUNCTIONS, formula_error_code};
@@ -618,6 +620,56 @@ impl Expression {
     }
 }
 
+/// Reads `text`, typed where a number in `unit` goes: a number, with a unit of its own or
+/// not, or a sum, such as `25`, `1 in`, `10 + 5` or `3 * (4 + 1)`. A bare number is in `unit`.
+/// The answer is the whole text's or none: a refusal says what to type.
+pub fn typed_number(text: &str, unit: Unit) -> Result<f64, String> {
+    fn plain(tree: &Expr) -> Option<f64> {
+        Some(match tree {
+            Expr::Number(value, ..) => *value,
+            Expr::Neg(inner) => -plain(inner)?,
+            Expr::Op(op, a, b) => {
+                let (a, b) = (plain(a)?, plain(b)?);
+                match op {
+                    '+' => a + b,
+                    '-' => a - b,
+                    '*' => a * b,
+                    _ => a / b,
+                }
+            }
+            _ => return None,
+        })
+    }
+    let refusal = || match unit {
+        Unit::Length => "Enter a length, such as 25, 1 in or 10 + 5",
+        Unit::Angle => "Enter an angle in degrees, such as 45",
+        Unit::Count => "Enter a whole number",
+        Unit::Number => "Enter a number",
+    };
+    let read = || {
+        let text = text.trim().replace('\u{2212}', "-").replace('°', " deg");
+        let text = text.strip_prefix('=').unwrap_or(&text);
+        let expression = parse(text, &|name| Err(format!("unknown value {name}"))).ok()?;
+        // Bare numbers are in the field's own unit, whatever it is. With a unit among them the
+        // grammar's rules hold, and the whole must come to the field's kind.
+        let dimensions = match unit {
+            _ if !tokenize(text).ok()?.into_iter().any(|token| self::unit(token).is_some()) => None,
+            Unit::Length => Some((1, 0, 0)),
+            Unit::Angle => Some((0, 1, 0)),
+            Unit::Count | Unit::Number => Some((0, 0, 0)),
+        };
+        let value = match dimensions {
+            None => plain(&expression.tree)?,
+            Some(wanted) => {
+                let quantity = evaluate(&expression, &BTreeMap::new()).ok()?;
+                (quantity.dimensions() == wanted).then_some(quantity.value)?
+            }
+        };
+        (value.is_finite() && (unit != Unit::Count || value.fract() == 0.0)).then_some(value)
+    };
+    read().ok_or_else(|| refusal().to_owned())
+}
+
 /// The names an expression's text uses, once each, in the order written.
 pub fn names(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -825,5 +877,52 @@ pub(crate) fn unit_name(q: Quantity) -> &'static str {
         (0, 0, 1) => "kg",
         (0, 0, 0) => "",
         _ => "compound",
+    }
+}
+
+#[cfg(test)]
+mod typed_tests {
+    use super::*;
+
+    #[test]
+    fn a_typed_number_is_read_whole_or_refused_in_words() {
+        for (text, unit, value) in [
+            ("25", Unit::Length, 25.0),
+            (" 25.5mm ", Unit::Length, 25.5),
+            ("1in", Unit::Length, 25.4),
+            ("1.2 cm", Unit::Length, 12.0),
+            ("10*3", Unit::Length, 30.0),
+            ("=7*2", Unit::Length, 14.0),
+            ("10 + 1in", Unit::Length, 35.4),
+            ("(5+5)*(2+2)+3", Unit::Length, 43.0),
+            ("\u{2212}4", Unit::Length, -4.0),
+            ("45", Unit::Angle, 45.0),
+            ("45°", Unit::Angle, 45.0),
+            ("90 deg / 4", Unit::Angle, 22.5),
+            ("30+15", Unit::Angle, 45.0),
+            ("2*3", Unit::Count, 6.0),
+            ("1e-3", Unit::Number, 0.001),
+        ] {
+            assert_eq!(typed_number(text, unit), Ok(value), "{text}");
+        }
+        for (text, unit) in [
+            ("", Unit::Length),
+            ("abc", Unit::Length),
+            ("25x", Unit::Length),
+            ("10*", Unit::Length),
+            ("12,5", Unit::Length),
+            ("1 2", Unit::Length),
+            ("2 in * 3 in", Unit::Length),
+            ("45 deg", Unit::Length),
+            ("Width*2", Unit::Length),
+            ("1/0", Unit::Length),
+            ("10 mm", Unit::Angle),
+            ("2.5", Unit::Count),
+            ("3 mm", Unit::Count),
+            ("inf", Unit::Number),
+        ] {
+            let why = typed_number(text, unit).expect_err(text);
+            assert!(why.starts_with("Enter "), "{text}: {why}");
+        }
     }
 }

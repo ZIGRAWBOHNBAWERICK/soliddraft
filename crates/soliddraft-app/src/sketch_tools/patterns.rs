@@ -112,7 +112,9 @@ pub(crate) fn editors(ui: &mut egui::Ui, s: &mut SketchSession) {
 }
 
 fn number(ui: &mut egui::Ui, name: &str, value: &mut f64) {
-    let response = ui.add(crate::number_field::NumberField::new(value).speed(0.25).prefix(format!("{name} ")));
+    let unit = if name == "Pattern angle" { "°" } else { "mm" };
+    let field = crate::number_field::NumberField::new(value).speed(0.25).prefix(format!("{name} ")).unit(unit);
+    let response = ui.add(field);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, name));
 }
 fn count(ui: &mut egui::Ui, name: &str, value: &mut u32) {

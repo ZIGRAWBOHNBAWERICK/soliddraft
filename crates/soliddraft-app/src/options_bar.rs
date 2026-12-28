@@ -171,11 +171,9 @@ fn feature_number_box(ui: &mut egui::Ui, state: &mut AppState) {
     };
     let spec = feature_forms::form_spec(&editor.params, &context);
     let kind = spec.kind;
-    // A pick that was refused gives the keyboard back too.
-    let picked = (feature_forms::picked(&editor.params), editor.feedback.pick.is_some());
-    let focus = state.form_bar.asks((kind, editor.target, key, picked)) | std::mem::take(&mut editor.focus_depth);
+    let focus = state.form_bar.asks((kind, editor.target, key));
     let mut actions = Vec::new();
-    crate::form_keys::form(ui, |ui, accept| {
+    crate::form_keys::tool(ui, |ui, accept| {
         ui.push_id(("main value", kind), |ui| {
             form_bar::number_box(ui, caption, focus, |ui| {
                 feature_forms::render(ui, key, editor, &context, &mut actions);
@@ -202,7 +200,7 @@ fn sketch_number_box(ui: &mut egui::Ui, state: &mut AppState) {
         let accepted = match crate::sketch_tools::main_value(session) {
             Some((caption, name, field)) => {
                 let focus = state.form_bar.asks(("sketch tool", caption, name));
-                crate::form_keys::form(ui, |ui, accept| {
+                crate::form_keys::tool(ui, |ui, accept| {
                     let response = form_bar::number_box(ui, caption, focus, |ui| ui.add(field));
                     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, name));
                     accept

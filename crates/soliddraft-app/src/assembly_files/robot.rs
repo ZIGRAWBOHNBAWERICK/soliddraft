@@ -125,8 +125,8 @@ pub(crate) fn set_value(state: &mut AppState, a: &Articulation, id: &str, which:
     let Some(s) = state.assembly.session.as_mut() else { return };
     let value = match text.trim() {
         "" => Ok(None),
-        t => match t.parse::<f64>() {
-            Ok(v) if v.is_finite() && v >= 0.0 => Ok(Some(v)),
+        t => match soliddraft_model::typed_number(t, soliddraft_model::params::Unit::Number) {
+            Ok(v) if v >= 0.0 => Ok(Some(v)),
             _ => Err(format!("{t} is not a number of zero or more")),
         },
     };

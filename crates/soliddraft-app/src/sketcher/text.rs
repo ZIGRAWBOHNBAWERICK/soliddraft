@@ -64,16 +64,18 @@ fn fields(ui: &mut egui::Ui, text: &mut SketchText) {
 }
 
 pub(crate) fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppAction>) {
-    crate::form_keys::form(ui, |ui, accept| {
-        if s.tool == Tool::Text {
+    if s.tool == Tool::Text {
+        crate::form_keys::tool(ui, |ui, _| {
             theme::section_label(ui, "Sketch text");
             fields(ui, &mut s.text);
             if let Err(error) = s.text.outlines() {
                 crate::look::error(ui, error);
             }
             ui.label("Click in the sketch to place the baseline origin.");
-            return;
-        }
+        });
+        return;
+    }
+    crate::form_keys::form(ui, |ui, accept| {
         let selected = match s.selection.as_slice() {
             [SketchSel::Entity(id)] => Some(*id),
             [SketchSel::Point(point)] => Some(point.entity),

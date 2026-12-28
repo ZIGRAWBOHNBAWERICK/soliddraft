@@ -10,7 +10,7 @@
 use crate::document::{EndKind, FeatureId, FeatureKind, FeatureStatus, ProfileKind, Selection, fmt_mm};
 use crate::state::{AppAction, AppState, NoteKind};
 use crate::viewport::dimensions::DimensionTarget;
-use soliddraft_model::params::Parameter;
+use soliddraft_model::params::{Parameter, Unit};
 use soliddraft_model::values::Input;
 use soliddraft_model::view::{AnnotationKey, AnnotationValue};
 
@@ -134,20 +134,17 @@ impl Typed {
         if text.starts_with('=') {
             return Ok(Some(text.to_owned()));
         }
+        let unit = match self.unit.as_str() {
+            "mm" => Unit::Length,
+            "deg" => Unit::Angle,
+            _ => Unit::Number,
+        };
+        let value = soliddraft_model::typed_number(text, unit)?;
         let signed = matches!(self.input, Input::Parameter { parameter: Parameter::Offset, .. });
-        match self.unit.as_str() {
-            "mm" if !signed => parse_length(text).map(|mm| Some(mm.to_string())),
-            unit => {
-                let number = ["mm", "deg", "°"].iter().fold(text, |text, unit| text.trim_end_matches(unit)).trim();
-                let value = number.parse::<f64>().ok().filter(|v| v.is_finite());
-                let what = match unit {
-                    "deg" => "Enter an angle in degrees",
-                    "mm" => "Enter a number in mm",
-                    _ => "Enter a number",
-                };
-                value.map(|v| Some(v.to_string())).ok_or_else(|| what.to_owned())
-            }
+        if unit == Unit::Length && !signed && !(SMALLEST..=LARGEST).contains(&value) {
+            return Err(format!("Enter a length from {SMALLEST} to {LARGEST} mm"));
         }
+        Ok(Some(value.to_string()))
     }
 }
 
@@ -224,14 +221,14 @@ pub(crate) fn number_box(ui: &mut egui::Ui, state: &mut AppState) {
         for (i, value) in edit.values.iter_mut().enumerate() {
             let Typed { label, unit, text, .. } = value;
             let unit = if unit == "deg" { "°" } else { unit.as_str() };
-            let id = Some(egui::Id::new(("dimension_value_text", i)));
+            let (id, same) = (Some(egui::Id::new(("dimension_value_text", i))), crate::number_field::same(text));
             let focus = focus == Some(i);
             let response = if i == 0 {
-                let typed = |ui: &mut egui::Ui| crate::number_field::typed(ui, id, unit, text, focus);
+                let typed = |ui: &mut egui::Ui| crate::number_field::typed(ui, id, same, unit, text, focus);
                 crate::form_bar::number_box(ui, label, focus, typed)
             } else {
                 ui.label(label.as_str());
-                crate::number_field::typed(ui, id, unit, text, focus)
+                crate::number_field::typed(ui, id, same, unit, text, focus)
             };
             let name = format!("{label} dimension value");
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, name.clone()));
@@ -239,9 +236,11 @@ pub(crate) fn number_box(ui: &mut egui::Ui, state: &mut AppState) {
             if response.lost_focus() {
                 left = Some(i);
             }
-        }
-        if let Some(error) = &edit.error {
-            crate::look::error(ui, error.as_str());
+            if i == 0
+                && let Some(error) = &edit.error
+            {
+                crate::number_field::refusal(ui, &response, error);
+            }
         }
         if accept {
             action = Some(DimensionAction::Commit(left.unwrap_or(0)));
@@ -252,19 +251,6 @@ pub(crate) fn number_box(ui: &mut egui::Ui, state: &mut AppState) {
     if let Some(action) = action {
         state.push(AppAction::Dimension(action));
     }
-}
-
-/// A typed length: a positive finite number of millimetres, with or without its unit.
-fn parse_length(text: &str) -> Result<f64, String> {
-    let number = text.trim().trim_end_matches("mm").trim();
-    let value = number.parse::<f64>().ok().filter(|v| v.is_finite()).ok_or("Enter a number in mm")?;
-    if value <= 0.0 {
-        return Err("Enter a length above 0 mm".into());
-    }
-    if !(SMALLEST..=LARGEST).contains(&value) {
-        return Err(format!("Enter a length from {SMALLEST} to {LARGEST} mm"));
-    }
-    Ok(value)
 }
 
 impl AppState {

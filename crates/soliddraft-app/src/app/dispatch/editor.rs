@@ -384,11 +384,7 @@ impl SolidDraftApp {
                     }
                 }
             }
-            EditorAction::FocusDepth => {
-                if let Some(e) = self.state.editor.as_mut() {
-                    e.focus_depth = true;
-                }
-            }
+            EditorAction::FocusDepth => self.state.form_bar.wake(),
         }
     }
 }

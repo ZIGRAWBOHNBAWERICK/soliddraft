@@ -98,12 +98,27 @@ pub(crate) fn sections(ui: &mut egui::Ui, state: &mut AppState) {
     }
 }
 
+pub(crate) fn diameter_name(params: &HoleParams) -> &'static str {
+    if params.thread.is_some() { "Drill" } else { "Diameter" }
+}
+
+/// The hole's own diameter, for the section and for the number box. True when it changed.
+pub(crate) fn diameter(ui: &mut egui::Ui, params: &mut HoleParams) -> bool {
+    let before = params.diameter;
+    crate::feature_forms::mm(ui, diameter_name(params), &mut params.diameter);
+    let changed = params.diameter != before;
+    if changed && let Some(wizard) = params.wizard.as_mut() {
+        wizard.custom_sizing = true;
+    }
+    changed
+}
+
 /// The depth of a blind hole, for the section and for the number box. True when it changed.
 pub(crate) fn depth(ui: &mut egui::Ui, params: &mut HoleParams) -> bool {
     let Some(before) = params.blind_depth() else { return false };
     let mut depth = before;
     let field = crate::number_field::NumberField::new(&mut depth).speed(0.5).range(0.1..=5000.0);
-    crate::feature_forms::number(ui, "Depth", "mm", field);
+    crate::feature_forms::number(ui, "Depth", "mm", field.holds("hole depth"));
     if depth == before {
         return false;
     }
@@ -443,16 +458,8 @@ fn show_type_tab_fields(
         }
 
         ui.horizontal(|ui| {
-            let label = if params.thread.is_some() { "Drill" } else { "Diameter" };
-            ui.label(label);
-            let before = params.diameter;
-            crate::feature_forms::mm(ui, label, &mut params.diameter);
-            if params.diameter != before {
-                if let Some(w) = params.wizard.as_mut() {
-                    w.custom_sizing = true;
-                }
-                changed = true;
-            }
+            ui.label(diameter_name(params));
+            changed |= diameter(ui, params);
         });
 
         ui.add_space(2.0);

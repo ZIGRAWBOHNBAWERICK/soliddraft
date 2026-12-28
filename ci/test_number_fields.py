@@ -18,6 +18,19 @@ DIRECT = re.compile(
     r"(?<!WidgetType::)\b(?:DragValue\b|Slider\b(?=\s*(?:::|<|,|\}|;|$)))|\bdrag_angle(?:_tau)?\s*\(",
     re.MULTILINE,
 )
+# Text a user typed is read by `soliddraft_model::typed_number` alone. These files read numbers
+# out of text the app itself or a file wrote.
+READ = re.compile(r"\bparse::<f(?:32|64)>\s*\(")
+WRITTEN = {
+    "dimension_edit.rs": "the reader's own answer",
+    "geometry_message.rs": "a refusal's words",
+    "import/mod.rs": "an exact decimal, kept as text",
+    "measure/answer.rs": "a number just shown",
+    "pmi/tools.rs": "a tool call",
+    "script/back.rs": "a script",
+    "script/write.rs": "a script",
+    "values_tab.rs": "a name's first word",
+}
 # Comments and string literals hold no code.
 NOT_CODE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', re.DOTALL)
 
@@ -37,6 +50,16 @@ class NumberFields(unittest.TestCase):
             for line in direct_uses(path.read_text(encoding="utf-8"))
         ]
         self.assertEqual(used, [], "take a number through soliddraft_app::number_field")
+
+    def test_typed_numbers_have_one_reader(self):
+        app = SHARED.parent
+        read = {
+            path.relative_to(app).as_posix()
+            for path in app.glob("**/*.rs")
+            if READ.search(NOT_CODE.sub("", path.read_text(encoding="utf-8")))
+        }
+        self.assertEqual(sorted(read - WRITTEN.keys()), [], "read typed text with soliddraft_model::typed_number")
+        self.assertEqual(sorted(WRITTEN.keys() - read), [], "no longer reads a number: take it off the list")
 
     def test_the_scan_sees_every_way_in(self):
         for source in (

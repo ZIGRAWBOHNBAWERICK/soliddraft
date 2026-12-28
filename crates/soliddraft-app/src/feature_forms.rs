@@ -138,6 +138,7 @@ pub enum Key {
     RevolveCut,
     /// A blind hole's depth.
     HoleDepth,
+    HoleDiameter,
     /// The main value of a form whose other fields are drawn as one group.
     MainSize,
     /// Holds the place of a section a tick box has turned off, so its header shows.
@@ -173,6 +174,7 @@ pub(crate) fn main_value(params: &EditorParams) -> Option<(Key, &'static str)> {
         EditorParams::Fillet(_) => (Key::Radius, "Radius"),
         EditorParams::Chamfer(_) => (Key::Distance, "Distance"),
         EditorParams::Hole(p) if p.blind_depth().is_some() => (Key::HoleDepth, "Depth"),
+        EditorParams::Hole(p) => (Key::HoleDiameter, crate::hole_form::diameter_name(p)),
         EditorParams::Thread(form) if form.thread.length.is_some() => (Key::MainSize, "Length"),
         EditorParams::Slot(_) => (Key::Width, "Width"),
         EditorParams::Pattern(p) => match p.layout {
@@ -200,30 +202,23 @@ pub(crate) fn main_value(params: &EditorParams) -> Option<(Key, &'static str)> {
         EditorParams::EdgeFlange(_) => (Key::Sheet(SheetKey::Length), "Length"),
         EditorParams::Lattice(_) => (Key::CellSize, "Cell size"),
         EditorParams::Gyroid(_) => (Key::Period, "Period"),
-        _ => return None,
+        // No arm takes what is left: a new form says here whether it has a number that comes
+        // first. These have none, or only while another end or a gradient is chosen.
+        EditorParams::Extrude(_)
+        | EditorParams::Cut(_)
+        | EditorParams::Thread(_)
+        | EditorParams::Shell(_)
+        | EditorParams::Thicken(_)
+        | EditorParams::Shape(_)
+        | EditorParams::Wrap(_)
+        | EditorParams::Sweep(_)
+        | EditorParams::Loft(_)
+        | EditorParams::Mirror(_)
+        | EditorParams::PickPlane
+        | EditorParams::PickSketch(_)
+        | EditorParams::Repair { .. } => return None,
     };
     Some(value)
-}
-
-/// How much a form has picked: the number box takes the keyboard back after each pick.
-pub(crate) fn picked(params: &EditorParams) -> usize {
-    match params {
-        EditorParams::Fillet(p) => p.edges.len(),
-        EditorParams::Chamfer(p) => p.edges.len(),
-        EditorParams::Hole(p) => p.points.len(),
-        EditorParams::Thread(form) => usize::from(form.edge.is_some()),
-        EditorParams::Plastic(form) => usize::from(form.picked),
-        EditorParams::Draft(p) => p.faces.len(),
-        EditorParams::DirectFace(p) => usize::from(p.face.is_some()),
-        EditorParams::Shell(soliddraft_model::ShellFeature {
-            open_faces: soliddraft_model::ShellOpenings::Faces(faces),
-            ..
-        }) => faces.len(),
-        EditorParams::Thicken(p) => p.faces.len(),
-        EditorParams::Wrap(w) => usize::from(w.face.is_some()),
-        EditorParams::EdgeFlange(form) => usize::from(form.edge.is_some()),
-        _ => 0,
-    }
 }
 
 pub struct Spec {
@@ -1911,6 +1906,9 @@ pub(crate) fn render(
         }
         (EditorParams::Hole(p), Key::HoleDepth) => {
             crate::hole_form::depth(ui, p);
+        }
+        (EditorParams::Hole(p), Key::HoleDiameter) => {
+            crate::hole_form::diameter(ui, p);
         }
         (EditorParams::Thread(form), Key::MainSize) => {
             if let Some(length) = &mut form.thread.length {

@@ -310,16 +310,16 @@ impl AssemblySession {
         near.filter(|(off, _)| *off <= REACH).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, arm)| arm)
     }
 
-    /// Makes `arm` the one the field is for. Its number starts at where the part is. A click asks
-    /// for the keyboard; after a drag the shortcuts keep it.
-    pub(super) fn choose_arm(&mut self, arm: Arm, focus: bool) {
+    /// Makes `arm` the one the number box is for. Its number starts at where the part is. A click
+    /// on the arm hands the box the keyboard at once, and a drag of it when it ends.
+    pub(super) fn choose_arm(&mut self, arm: Arm) {
         let Some(row) = self.handle_moves().and_then(|moves| self.doc.table().find(&moves)) else { return };
         let now = self.doc.placed_local(row);
         if let Some(handle) = self.handle.as_mut() {
             if handle.arm != Some(arm) {
                 (handle.arm, handle.base, handle.left, handle.typed) = (Some(arm), now, None, 0.0);
             }
-            handle.focus = focus;
+            handle.focus = true;
         }
     }
 

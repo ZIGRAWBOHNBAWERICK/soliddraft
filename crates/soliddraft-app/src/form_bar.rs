@@ -78,6 +78,8 @@ pub struct State {
     pub expanded: bool,
     /// What the number box was last given the keyboard for.
     asked: Option<Id>,
+    /// A pick or a drag ended since: the keyboard goes back to the number box.
+    woken: bool,
 }
 
 impl State {
@@ -86,16 +88,23 @@ impl State {
         self.expanded = false;
     }
 
+    /// Gives the keyboard back to the open tool's number box. What ends pointer work for a tool
+    /// calls it: a pick, made or refused, and a drag.
+    pub(crate) fn wake(&mut self) {
+        self.woken = true;
+    }
+
     /// Whether the number box takes the keyboard now: once for each `what`, such as a form
-    /// that opens or a pick made in it.
+    /// that opens, and after each [`Self::wake`].
     pub(crate) fn asks(&mut self, what: impl Hash + std::fmt::Debug) -> bool {
         let what = Some(Id::new(what));
-        std::mem::replace(&mut self.asked, what) != what
+        std::mem::take(&mut self.woken) | (std::mem::replace(&mut self.asked, what) != what)
     }
 
     /// No tool with a number box is open.
     pub(crate) fn at_rest(&mut self) {
         self.asked = None;
+        self.woken = false;
     }
 }
 
@@ -291,7 +300,7 @@ pub(crate) fn show_with_error_action<K: Copy + Eq + Hash + std::fmt::Debug>(
     let mut anchor = Rect::NOTHING;
     let mut open_details = false;
     let mut response = Response::default();
-    crate::form_keys::form(ui, |ui, accept| {
+    crate::form_keys::tool(ui, |ui, accept| {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = GAP;
             title(ui, form.icon, form.title);
@@ -395,7 +404,7 @@ pub(crate) fn show_with_error_action<K: Copy + Eq + Hash + std::fmt::Debug>(
         let width = (columns as f32 * 280.0 + 24.0).min(screen.width() - 16.0);
         let left = anchor.left().clamp(screen.left() + 8.0, (screen.right() - width - 8.0).max(screen.left() + 8.0));
         sheet(ui.ctx(), form.key.with("sheet"), egui::pos2(left, available.bottom() + 6.0), width, |ui| {
-            crate::form_keys::form(ui, |ui, accept| {
+            crate::form_keys::tool(ui, |ui, accept| {
                 // The area keeps last frame's size, which would hold the sheet at
                 // that height when a field (Draft's angle) appears: let it grow to
                 // its content up to the room below the bar.

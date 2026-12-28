@@ -121,6 +121,8 @@ pub struct ViewportEvents {
     pub fit: bool,
     pub set_display: Option<DisplayMode>,
     pub toggle_projection: bool,
+    /// A click or a drag of the main button ended in the view, whatever it did.
+    pub worked: bool,
     /// Actions the sketcher raised.
     pub actions: Vec<AppAction>,
     /// For an assembly: the id-buffer texel under the cursor, from the last readback.
@@ -495,6 +497,7 @@ impl ViewportState {
         });
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "3D viewport"));
+        events.worked = response.clicked() || response.drag_stopped_by(egui::PointerButton::Primary);
         let ppp = ui.ctx().pixels_per_point();
         let annotation_gesture = if !self.section_active && !sketching && dimension_edit.is_none() {
             annotation_drag::input(
@@ -1338,6 +1341,7 @@ impl ViewportState {
         }
         if response.drag_stopped() {
             self.arrow_drag = None;
+            events.worked = true;
         }
         let label_at = to + along.normalized() * 18.0;
         let label = crate::sketcher::value_pill(

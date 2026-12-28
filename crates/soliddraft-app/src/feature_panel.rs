@@ -117,7 +117,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let mut actions = Vec::new();
     let mut open_all = false;
     ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-    crate::form_keys::form(ui, |ui, accept| {
+    crate::form_keys::tool(ui, |ui, accept| {
         egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 8, bottom: 6 }).show(ui, |ui| {
             header(ui, state, &title, spec.icon, spec.confirm, accept, &mut actions);
             // The message box is drawn every frame, empty without a message, so the fields
@@ -153,7 +153,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         }
                         let Some(editor) = state.editor.as_mut() else { return };
                         let sections = sections(&spec.fields, &editor.params);
-                        let main = feature_forms::main_value(&editor.params).map(|(key, _)| key);
                         #[cfg(target_arch = "wasm32")]
                         let mut drawn = Vec::new();
                         for section in sections {
@@ -175,17 +174,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                 .show(ui, |ui| {
                                     for field in &section.fields {
                                         ui.push_id((spec.kind, field.id), |ui| {
-                                            let ctx = ui.ctx().clone();
-                                            let mut draw = || {
-                                                row(ui, field, |ui| {
-                                                    feature_forms::render(ui, field.id, editor, &context, &mut actions)
-                                                })
-                                            };
-                                            open_all |= if main == Some(field.id) {
-                                                crate::form_keys::twin(&ctx, draw)
-                                            } else {
-                                                draw()
-                                            };
+                                            open_all |= row(ui, field, |ui| {
+                                                feature_forms::render(ui, field.id, editor, &context, &mut actions)
+                                            });
                                         });
                                     }
                                 });

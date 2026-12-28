@@ -121,13 +121,9 @@ fn outward_normal(kernel: &dyn Kernel, body: BodyId, topology: &Topology, face: 
 
 /// Reads a typed radius or distance in millimetres: a positive, finite number.
 pub fn parse_size(text: &str, what: &str) -> Result<f64, String> {
-    let text = text.trim();
-    let number = text.strip_suffix("mm").unwrap_or(text).trim();
-    match number.parse::<f64>() {
-        Ok(v) if !v.is_finite() => Err(format!("The {what} must be a finite number of mm")),
-        Ok(v) if v <= 0.0 => Err(format!("The {what} must be more than 0 mm")),
-        Ok(v) => Ok(v),
-        Err(_) => Err(format!("\"{text}\" is not a {what}: type a number of mm")),
+    match soliddraft_model::typed_number(text, soliddraft_model::params::Unit::Length)? {
+        v if v <= 0.0 => Err(format!("The {what} must be more than 0 mm")),
+        v => Ok(v),
     }
 }
 
@@ -139,6 +135,7 @@ mod tests {
     fn sizes_are_positive_finite_millimetres() {
         assert_eq!(parse_size("2", "radius"), Ok(2.0));
         assert_eq!(parse_size(" 2.5 mm ", "radius"), Ok(2.5));
+        assert_eq!(parse_size("1 in", "radius"), Ok(25.4));
         for refused in ["0", "-1", "abc", "NaN", "inf", "-inf", ""] {
             assert!(parse_size(refused, "radius").is_err(), "{refused:?} is refused");
         }

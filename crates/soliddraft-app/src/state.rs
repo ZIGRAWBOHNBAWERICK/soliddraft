@@ -334,8 +334,6 @@ pub struct FeatureEditor {
     /// Why OK was refused, with the values it was refused for. It shows until a value
     /// changes.
     refused: Option<(EditorParams, String)>,
-    /// The form's Depth takes the keyboard on the next frame.
-    pub focus_depth: bool,
     /// A revolve's Merge result: join the body it grows from. Off starts a new body. An
     /// extrusion keeps its own in its parameters.
     pub merge: bool,
@@ -475,7 +473,6 @@ impl FeatureEditor {
             marked: (Vec::new(), None),
             last: None,
             refused: None,
-            focus_depth: false,
             merge: true,
             show_preview: true,
             prepared: None,
@@ -1152,6 +1149,8 @@ pub struct DimEdit {
     /// Original display text: unchanged acceptance must not round the target.
     pub opened_with: String,
     pub focus: bool,
+    /// Why what was typed was not taken.
+    pub error: Option<String>,
     /// The undo depth before the dimension this opened for was placed, so its first value
     /// joins that step. `None` for a dimension opened again later.
     pub placed: Option<usize>,
@@ -1161,7 +1160,7 @@ impl DimEdit {
     /// Open a value using the viewport's compact display text.
     pub fn new(constraint: ConstraintId, value: f64) -> Self {
         let text = crate::sketch::fmt_value(value);
-        Self { constraint, opened_with: text.clone(), text, focus: true, placed: None }
+        Self { constraint, opened_with: text.clone(), text, focus: true, error: None, placed: None }
     }
 }
 

@@ -31,6 +31,7 @@ unless the score sees each fault.
 import argparse
 import collections
 import concurrent.futures
+import ctypes
 import gzip
 import hashlib
 import json
@@ -350,11 +351,18 @@ def declared(path):
             'uncertainty': max(stated) if stated else None}
 
 
+def dies_with_us():
+    """Has the system end this process when the script ends (Linux)."""
+    if sys.platform == 'linux':
+        ctypes.CDLL(None).prctl(1, signal.SIGKILL)
+
+
 def limited(command, seconds, megabytes, log):
     """Runs `command` and stops it when it says nothing for `seconds`, or holds too much memory.
     Returns why it stopped, or None. A file of many parts says something for each of them."""
     with open(log, 'w') as out, open(f'{log}.err', 'w') as err:
-        child = subprocess.Popen(command, stdout=out, stderr=err, start_new_session=True)
+        # A run that is stopped takes its programs with it: nothing would hold them to a limit.
+        child = subprocess.Popen(command, stdout=out, stderr=err, start_new_session=True, preexec_fn=dies_with_us)
         end, said, why = time.monotonic() + seconds, 0, None
         while child.poll() is None and why is None:
             time.sleep(0.05)

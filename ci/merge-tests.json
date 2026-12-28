@@ -162,6 +162,7 @@
     }
   ],
   "left_out": {
-    "behind_views::a_part_open_in_two_tabs_is_one_part": "Fails in an unoptimised build only: which of two open copies counts as changed last depends on speed. It runs in the full test."
+    "behind_views::a_part_open_in_two_tabs_is_one_part": "Fails in an unoptimised build only: which of two open copies counts as changed last depends on speed. It runs in the full test.",
+    "drag_trees::whatever_is_dragged_takes_along_what_is_in_it": "Solves hundreds of drags, each within 30 seconds, which takes an optimised build. It runs in the full test."
   }
 }

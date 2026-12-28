@@ -566,7 +566,8 @@ fn a_sheet_drawn_by_hand_unfolds() {
     }
 }
 
-/// So does a sheet whose edge a cut drawn by hand made shorter.
+/// So does a sheet whose edge a cut drawn by hand made shorter. The cut takes the far right
+/// corner, and the flange goes on all that is left of the right edge: six sides.
 #[test]
 fn an_edge_left_by_a_cut_drawn_by_hand_takes_a_flange() {
     for (center, width, height) in [
@@ -583,7 +584,7 @@ fn an_edge_left_by_a_cut_drawn_by_hand_takes_a_flange() {
         let fold = edge(&doc, [80.0, (end / 2.0) as f32, 1.0]);
         call(&mut doc, "edge_flange", json!({"edge":fold,"length":20}));
         let pattern = call(&mut doc, "flat_pattern", json!({}));
-        assert_eq!(pattern["outline"].as_array().unwrap().len(), 8, "{pattern:#}");
+        assert_eq!(pattern["outline"].as_array().unwrap().len(), 6, "{pattern:#}");
     }
 }
 

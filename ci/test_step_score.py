@@ -153,9 +153,24 @@ class Judgement(unittest.TestCase):
         # What it did say still counts.
         self.assertIn('shape', judged(lambda occ: occ['source']['solids'][0].update(volume=1002.0) or occ['parts'].clear())[1])
 
+    def test_alike_bodies_turned_two_ways_are_told_apart(self):
+        turned = {'box': [[0.0, 0.0, 4.0], [10.0, 10.0, 6.0]], 'inertia': [[16e3, 0.0, 0.0], [0.0, 16e3, 0.0], [0.0, 0.0, 30e3]]}
+        flat = SOLID | turned | {'placed': PLACE | turned}
+        found = list(score.pairs([BODY, BODY | turned], [flat, SOLID]))
+        self.assertEqual([score.astray(a, b) for a, b in found], [False, False])
+        self.assertTrue(score.astray(BODY, flat))
+
+    def test_a_set_of_curves_that_is_not_read_is_no_lost_body(self):
+        facts = good()
+        facts['stages'][0]['problems'] = ["Body 2: This STEP body's surfaces could not be read. Body 3: It is open surfaces."]
+        self.assertEqual(score.judge(facts)[1], {})
+        facts['declared']['surfaces'] = 1
+        self.assertEqual(score.judge(facts)[1], {'opens': 'a loose surface is left out: It is open surfaces'})
+
     def test_an_answer_that_stops_keeps_what_was_said(self):
-        said = score.heard([['reading', 'a.step'], ['source', {'solids': []}], ['whole', None], ['part', '0', {'solids': [1]}]])
-        self.assertEqual(said, {'source': {'solids': []}, 'whole': None, 'parts': {'0': {'part': {'solids': [1]}}}, 'meshed': []})
+        said = score.heard([['reading', 'a.step'], ['source', {'solids': []}], ['whole', None], ['part', '0', {'solids': [1]}],
+                            ['meshed', 0, 1], ['meshed', 0, 2]])
+        self.assertEqual(said, {'source': {'solids': []}, 'whole': None, 'parts': {'0': {'part': {'solids': [1]}}}, 'meshed': {0: 2}})
 
     def test_an_assembly_has_its_parts_where_the_file_has_them(self):
         facts = good()

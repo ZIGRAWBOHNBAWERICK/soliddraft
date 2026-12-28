@@ -125,11 +125,17 @@ def fetch(files, folder):
                 absent.pop(row['id'], None)
                 archived.append(row)
                 break
-            try:
-                data = sources.ask(address, None)
-                data = gzip.decompress(data) if address.endswith('.gz') else data
-            except (sources.Failed, OSError) as error:
-                absent[row['id']] = str(error)
+            data = None
+            # A busy host answers a moment later.
+            for pause in (0, 5, 30):
+                time.sleep(pause)
+                try:
+                    data = sources.ask(address, None)
+                    data = gzip.decompress(data) if address.endswith('.gz') else data
+                    break
+                except (sources.Failed, OSError) as error:
+                    absent[row['id']] = str(error)
+            if data is None:
                 continue
             if hashlib.sha256(data).hexdigest() == row['sha256']:
                 path.write_bytes(data)
@@ -173,6 +179,7 @@ def unpack(files, folder):
 def occ(request, say):
     """What OpenCASCADE reads. `request` names the source and the folder step-check wrote. Each
     answer is said at once, so one that takes too long costs only itself."""
+    import numpy
     from OCP.Bnd import Bnd_Box
     from OCP.BRep import BRep_Tool
     from OCP.BRepAdaptor import BRepAdaptor_Surface
@@ -185,7 +192,7 @@ def occ(request, say):
     from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
     from OCP.GeomAbs import GeomAbs_Plane
     from OCP.GeomLib import GeomLib_IsPlanarSurface
-    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
     from OCP.GProp import GProp_GProps
     from OCP.IFSelect import IFSelect_RetDone
     from OCP.ShapeFix import ShapeFix_Shape
@@ -214,35 +221,48 @@ def occ(request, say):
         return found
 
     def meshed(shape):
-        """The volume inside a fine mesh, its centre and its area, where the integral over a face can
-        be off."""
-        box, skin = volume(shape), GProp_GProps()
+        """The volume inside finer and finer meshes, its centre and its area, where the integral over
+        a face can be off. Each is four times as fine as the one before and so four times as near,
+        which tells where they lead. It ends when two such answers agree."""
+        whole, skin = volume(shape), GProp_GProps()
         BRepGProp.SurfaceProperties_s(shape, skin)
-        # Fine beside the part's thickness, not only its size.
-        size = min(abs(box.Mass()) ** (1 / 3) * 2e-4, abs(box.Mass() / (skin.Mass() or 1.0)) * 5e-4) or 1e-3
-        BRepMesh_IncrementalMesh(shape, size, False, 0.05, False)
-        total, area, lean, at = 0.0, 0.0, [0.0, 0.0, 0.0], box.CentreOfMass()
+        # At last fine beside the part's thickness, not only its size.
+        size = min(abs(whole.Mass()) ** (1 / 3) * 2e-4, abs(whole.Mass() / (skin.Mass() or 1.0)) * 5e-4) or 1e-3
+        last = told = None
+        for coarse in (256, 64, 16, 4, 1):
+            BRepMesh_IncrementalMesh(shape, size * coarse, False, 0.05 * coarse ** 0.5, False)
+            now = summed(shape, whole.CentreOfMass())
+            if now is None:
+                return
+            if last is not None:
+                before, told = told, dict(zip(('volume', 'area', 'x', 'y', 'z'), now + (now - last) / 3))
+                yield {'volume': told['volume'], 'area': told['area'], 'centre': [told[axis] for axis in 'xyz']}
+                if before and near(before['volume'], told['volume'], CLOSE / 4) and near(before['area'], told['area'], CLOSE):
+                    return
+            last = now
+
+    def summed(shape, at):
+        total, area, lean = 0.0, 0.0, numpy.zeros(3)
+        middle = numpy.array([at.X(), at.Y(), at.Z()])
         for face in each(shape, TopAbs_FACE):
             place = TopLoc_Location()
             mesh = BRep_Tool.Triangulation_s(TopoDS.Face(face), place)
             if mesh is None:
                 return None
+            if not mesh.NbTriangles():
+                continue
             move = place.Transformation()
-            points = [mesh.Node(i).Transformed(move) for i in range(1, mesh.NbNodes() + 1)]
-            points = [(p.X() - at.X(), p.Y() - at.Y(), p.Z() - at.Z()) for p in points]
-            sign = -1 if face.Orientation() == TopAbs_REVERSED else 1
-            for i in range(1, mesh.NbTriangles() + 1):
-                a, b, c = (points[n - 1] for n in mesh.Triangle(i).Get())
-                area += math.dist((0, 0, 0), [
-                    (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]),
-                    (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]),
-                    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])]) / 2
-                part = sign * (a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2])
-                               + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6
-                total += part
-                lean = [sum(x) for x in zip(lean, (part * (p + q + r) / 4 for p, q, r in zip(a, b, c)))]
-        centre = [p + x / (total or 1.0) for p, x in zip((at.X(), at.Y(), at.Z()), lean)]
-        return {'volume': abs(total), 'area': area, 'centre': centre}
+            points = numpy.empty((mesh.NbNodes(), 3))
+            for i in range(len(points)):
+                spot = mesh.Node(i + 1).Transformed(move)
+                points[i] = spot.X(), spot.Y(), spot.Z()
+            corners = numpy.array([mesh.Triangle(i + 1).Get() for i in range(mesh.NbTriangles())]) - 1
+            a, b, c = (points[corners[:, i]] - middle for i in range(3))
+            parts = numpy.einsum('ij,ij->i', a, numpy.cross(b, c)) / 6 * (-1 if face.Orientation() == TopAbs_REVERSED else 1)
+            area += numpy.linalg.norm(numpy.cross(b - a, c - a), axis=1).sum() / 2
+            total += parts.sum()
+            lean += (parts[:, None] * (a + b + c)).sum(axis=0) / 4
+        return numpy.array([abs(total), area, *(middle + lean / (total or 1.0))])
 
     def flat(face):
         # Some programs write a plane as a spline.
@@ -394,7 +414,8 @@ def occ(request, say):
             own = one.Located(TopLoc_Location())
             if not any(own.IsPartner(other) for other in alike):
                 alike.append(own)
-                say('meshed', meshed(own))
+                for mesh in meshed(own):
+                    say('meshed', len(alike) - 1, mesh)
         for index, spot in spots.items():
             path = out / f'part-{index}' / 'part.step'
             if path.exists():
@@ -422,10 +443,11 @@ def occ(request, say):
 
 def heard(lines):
     """What `occ` said, up to where it stopped."""
-    answer = {'parts': collections.defaultdict(dict), 'meshed': []}
+    answer = {'parts': collections.defaultdict(dict), 'meshed': {}}
     for name, *rest in lines:
         if name == 'meshed':
-            answer['meshed'].append(rest[0])
+            # The last is the finest.
+            answer['meshed'][rest[0]] = rest[1]
         elif len(rest) == 2:
             answer['parts'][rest[0]][name] = rest[1]
         elif name != 'reading':
@@ -536,8 +558,8 @@ def look(source, soliddraft, python, seconds, megabytes, truth=None):
             fine = False
         if fine:
             more = second(True)
-            for solid, mesh in zip(facts['occ']['source'].get('solids', []), more['meshed']):
-                solid['meshed'] = mesh
+            for index, mesh in more['meshed'].items():
+                facts['occ']['source']['solids'][index]['meshed'] = mesh
             for index, part in more['parts'].items():
                 facts['occ']['parts'][index]['inside'] = part['inside']
         return facts
@@ -589,8 +611,10 @@ def pairs(bodies, solids):
 
     def off(body, solid):
         size = sum(abs((body.get(what) or 0) - solid[what]) / max(solid[what], 1e-12) for what in ('volume', 'area'))
-        away = min(math.dist(body['centre'], at['centre']) for at in (solid, solid['placed'])) if 'centre' in body else 0.0
-        return round(size / CLOSE), away
+        # Alike bodies can share a centre too, turned another way.
+        away = lambda at: sum(math.dist(p, q) for p, q in zip(
+            [body['centre'], *(body.get('box') or [])], [at['centre'], *(at.get('box') or [])]))
+        return round(size / CLOSE), min(map(away, (solid, solid['placed']))) if 'centre' in body else 0.0
     for body in sorted(bodies, key=lambda b: -(b.get('volume') or 0)):
         best = min(left, key=lambda solid: off(body, solid), default=None)
         if best is not None:
@@ -787,7 +811,9 @@ def judge(facts):
     counted = 'solids' in opened
     held = (opened['solids'], opened['surfaces']) if counted else (len(solids), len(bodies) - len(solids))
     whole_count = counted or not unread
-    if opened['problems']:
+    # A part counts its bodies, and names a set of curves it could not read as a body too.
+    told = f": {worded(re.split(r'(?:^|(?<=[.]) )Body \d+: ', opened['problems'][0].strip())[-1])}" if opened['problems'] else ''
+    if opened['problems'] and not counted:
         lose('opens', worded(opened['problems'][0]))
     if by['part-refused']:
         lose('opens', worded(next(iter(by['part-refused'].values()))['why']))
@@ -797,9 +823,9 @@ def judge(facts):
         lose('opens', halted or 'a part was not reached')
     elif held[0] != said['solids']:
         lose('opens', 'a solid opened as surfaces' if held[0] < said['solids'] <= sum(held)
-             else 'a body is missing' if held[0] < said['solids'] else 'more bodies than the file declares')
+             else 'a body is missing' + told if held[0] < said['solids'] else 'more bodies than the file declares')
     elif held[1] < loose:
-        lose('opens', 'a loose surface is left out')
+        lose('opens', 'a loose surface is left out' + told)
     if unread and not by['part-refused']:
         for item in ('shape', 'draws', 'tolerance'):
             lose(item, halted or 'a part was not reached')

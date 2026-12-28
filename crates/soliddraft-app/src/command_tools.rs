@@ -2182,8 +2182,8 @@ pub(crate) fn edge_ref(doc: &Document, name: &str) -> Result<EdgeRef, String> {
     let edge = edge_by_name(doc, name)
         .ok_or_else(|| format!("no edge named `{name}`; `feature` lists each feature's edges by name"))?;
     doc.edge_ref(edge).ok_or_else(|| match doc.model().edge_ref(edge) {
-        Err(soliddraft_model::NamingError::NotUnique(_, why)) => {
-            format!("recipe.ambiguous-reference: `{name}` cannot be referenced uniquely: {why}")
+        Err(soliddraft_model::NamingError::NotUnique(..)) => {
+            format!("`{name}` matches more than one edge or face, so pick the intended one again")
         }
         _ => format!("`{name}` cannot be referenced"),
     })

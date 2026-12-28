@@ -65,7 +65,7 @@ fn endpoint(doc: &Document, selection: Selection, midpoint: bool) -> Result<Endp
         (Source::Edge { reference }, true) => Ok(Endpoint::EdgeMidpoint { reference }),
         (Source::Edge { reference }, false) => Ok(Endpoint::Edge { reference }),
         (Source::Face { reference }, false) => Ok(Endpoint::Face { reference }),
-        (other, _) => Err(format!("measure.unsupported-pair: {} has no midpoint", other.label())),
+        (other, _) => Err(format!("{} has no midpoint, so pick an edge", other.label())),
     }
 }
 

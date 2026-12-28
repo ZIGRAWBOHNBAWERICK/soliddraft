@@ -1,0 +1,135 @@
+name: Merge test
+
+# The short test of every merge: docs/testing.md says what it guards. An answer in 20 minutes is
+# its goal, so a job here does nothing the full test in hosted.yml can do at night.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+
+permissions:
+  contents: read
+
+concurrency:
+  group: merge-${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/tags/')) && github.run_id || github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/release/') && !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          channel: stable
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: native-dev
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: ci/run lint
+
+  tests:
+    name: Quick tests, and what must never break (${{ matrix.share }}/2)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        share: [1, 2]
+    env:
+      # Unoptimised crates of our own run these tests about as fast, and build in half the time.
+      CARGO_PROFILE_TEST_OPT_LEVEL: 0
+      CARGO_PROFILE_DEV_STRIP: symbols
+      # Mesa's software driver only: the runner's other Vulkan drivers crash the loader.
+      WGPU_BACKEND: vulkan
+      VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.json
+      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
+      SOLIDDRAFT_REQUIRE_GPU: 1
+      LP_NUM_THREADS: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          channel: stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: merge-tests
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: ./.github/actions/pinned-tool
+        with:
+          tool: cargo-nextest
+      - name: Install the software Vulkan adapter
+        run: |
+          printf 'http://archive.ubuntu.com/ubuntu\n' | sudo tee /etc/apt/apt-mirrors.txt
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 install -y --no-install-recommends mesa-vulkan-drivers
+          mkdir -p "$RUNNER_TEMP/soliddraft-runtime"
+          chmod 700 "$RUNNER_TEMP/soliddraft-runtime"
+          echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/soliddraft-runtime" >> "$GITHUB_ENV"
+      - run: python3 ci/merge-tests.py run ${{ matrix.share }}/2
+
+  browser:
+    name: The app in a browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          channel: stable
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: wasm-dev
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: ./.github/actions/pinned-tool
+        with:
+          tool: trunk
+      - uses: ./.github/actions/pinned-tool
+        with:
+          tool: wasm-bindgen
+      - uses: ./.github/actions/pinned-tool
+        with:
+          tool: wasm-opt
+      - name: Build the browser application
+        working-directory: crates/soliddraft-web
+        env:
+          CARGO_PROFILE_DEV_STRIP: symbols
+        run: trunk build --locked --dist ../../target/web-dist
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Work in it as a user does
+        run: python3 ci/browser-journeys.py target/web-dist "$RUNNER_TEMP/journeys"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: browser-journeys
+          path: ${{ runner.temp }}/journeys
+
+  gate:
+    name: Merge gate
+    if: always()
+    needs: [lint, tests, browser]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: test "$RESULTS" = 'success success success'

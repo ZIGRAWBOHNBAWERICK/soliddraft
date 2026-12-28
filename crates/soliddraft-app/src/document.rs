@@ -467,7 +467,7 @@ pub struct ExtrudeParams {
     /// Where it stops; [`EndKind::ThroughAll`] is for cuts.
     #[serde(default)]
     pub end: EndKind,
-    /// The Draft option: side faces tapered from the sketch plane.
+    /// The Draft option: side faces tapered from where the extrusion starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft: Option<ExtrudeDraft>,
     /// Merge result: join the body the extrusion grows from. Off starts a new body.
@@ -504,7 +504,7 @@ pub struct CutParams {
     /// Up to next or up to face; overrides `through_all` and `depth` when set.
     #[serde(default)]
     pub up_to: Option<EndKind>,
-    /// The Draft option: the cut's walls tapered from the sketch plane.
+    /// The Draft option: the cut's walls tapered from where it starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft: Option<ExtrudeDraft>,
     /// From, Direction 2, Thin feature and Selected contours.
@@ -582,7 +582,7 @@ impl ChamferParams {
 }
 
 /// Which tab is active in the Hole Wizard property panel.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HoleWizardTab {
     /// Hole type, standard, size, fit, end condition, options, tolerances.
     #[default]
@@ -592,7 +592,7 @@ pub enum HoleWizardTab {
 }
 
 /// Which geometric pick the Hole Wizard is currently awaiting from the viewport.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HolePickTarget {
     /// Pick a planar target face for Up To Surface / Offset From Surface.
     Surface,
@@ -602,7 +602,7 @@ pub enum HolePickTarget {
 
 /// A target end condition chosen before its target was picked. The panel keeps showing
 /// the chosen mode, and OK is refused, until a pick in the viewport resolves it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum UnresolvedEnd {
     UpToVertex,
     UpToSurface,
@@ -640,7 +640,7 @@ impl UnresolvedEnd {
 }
 
 /// Inline draft parameters for creating a linear point pattern in the position sketch.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HoleLinearPatternDraft {
     pub count_x: u32,
     pub spacing_x: f64,
@@ -655,7 +655,7 @@ impl Default for HoleLinearPatternDraft {
 }
 
 /// Inline draft parameters for creating a circular bolt-circle pattern in the position sketch.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HoleCircularPatternDraft {
     pub center_u: f64,
     pub center_v: f64,
@@ -671,7 +671,7 @@ impl Default for HoleCircularPatternDraft {
 }
 
 /// A hole's parameters as its editor holds them: the face may not be picked yet.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HoleParams {
     pub face: Option<FaceRef>,
     /// Centres in the face's sketch frame.
@@ -1081,7 +1081,7 @@ impl HoleParams {
 }
 
 /// A draft's parameters as its editor holds them.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DraftParams {
     pub faces: Vec<FaceRef>,
     pub neutral: model::PlaneRef,
@@ -1140,7 +1140,7 @@ impl DraftParams {
 const DRAFT_INWARD_NEGATIVE: bool = false;
 
 /// The Draft option of an extrusion or cut, as SOLIDWORKS offers it in the extrude form:
-/// the side faces taper by `angle` degrees from the sketch plane, inward unless
+/// the side faces taper by `angle` degrees from where it starts, inward unless
 /// `outward`. It is built as a draft feature linked to the extrusion.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ExtrudeDraft {
@@ -1208,6 +1208,7 @@ pub enum FeatureKind {
     Scan(model::ScanFeature),
     Lattice(model::LatticeFeature),
     Gyroid(model::GyroidFeature),
+    Form(model::FormFeature),
 }
 
 impl FeatureKind {
@@ -1247,6 +1248,7 @@ impl FeatureKind {
             FeatureKind::Scan(_) => "Scan",
             FeatureKind::Lattice(_) => "Lattice",
             FeatureKind::Gyroid(_) => "Gyroid",
+            FeatureKind::Form(_) => "Form",
         }
     }
 
@@ -1292,6 +1294,7 @@ impl FeatureKind {
             FeatureKind::Scan(_) => "scan",
             FeatureKind::Lattice(_) => "lattice",
             FeatureKind::Gyroid(_) => "gyroid",
+            FeatureKind::Form(_) => "form",
         }
     }
 
@@ -1363,6 +1366,7 @@ impl FeatureKind {
             FeatureKind::Scan(s) => model::FeatureKind::Scan(s.clone()),
             FeatureKind::Lattice(l) => model::FeatureKind::Lattice(l.clone()),
             FeatureKind::Gyroid(g) => model::FeatureKind::Gyroid(g.clone()),
+            FeatureKind::Form(f) => model::FeatureKind::Form(f.clone()),
         }
     }
 
@@ -1475,12 +1479,13 @@ impl FeatureKind {
             model::FeatureKind::Scan(s) => FeatureKind::Scan(s.clone()),
             model::FeatureKind::Lattice(l) => FeatureKind::Lattice(l.clone()),
             model::FeatureKind::Gyroid(g) => FeatureKind::Gyroid(g.clone()),
+            model::FeatureKind::Form(f) => FeatureKind::Form(f.clone()),
         }
     }
 }
 
 /// Whether a reference names a plane, face or edge.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RefKind {
     Plane,
     /// A planar face.
@@ -1517,7 +1522,7 @@ impl EntityRef {
 }
 
 /// A reference the rebuild could not resolve.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RepairItem {
     /// Index into the feature's references: 0 for a sketch plane, the edge's
     /// position for a fillet or chamfer.
@@ -1841,6 +1846,7 @@ impl Feature {
             ),
             FeatureKind::Lattice(l) => self.field_summary(l.accuracy_mm),
             FeatureKind::Gyroid(g) => self.field_summary(g.accuracy_mm),
+            FeatureKind::Form(f) => format!("{} faces", f.cage.faces().len()),
         }
     }
 
@@ -1892,8 +1898,8 @@ pub const APPROXIMATE_BODY_NAME: &str = "Approximate solid body";
 pub const APPROXIMATE_SURFACE_BODY_NAME: &str = "Approximate surface body";
 /// A STEP body admitted with local, sampled tolerances rather than a certificate.
 pub const TOLERANT_BODY_NAME: &str = "Tolerant solid body";
-/// The accuracy statement for sampled STEP admission, without a global error claim.
-pub const TOLERANT_WORDS: &str = "Tolerant import. Faces and edges were fitted within local tolerances. Display, measurements and mass are estimates";
+/// What is said of a body that came from a file and is not exact.
+pub const TOLERANT_WORDS: &str = "Close, not exact. Display, measurements and mass are estimates";
 
 /// How a body built within `tolerance_mm` is described, in Details.
 pub fn approximate_words(tolerance_mm: &str) -> String {
@@ -4977,7 +4983,7 @@ impl Document {
     /// The model commands that give an extrusion or cut its Draft option once `base`, the
     /// commands that add or edit it, has run: its linked draft added, edited or removed.
     /// The draft's faces are the feature's sides as `base` leaves them, its neutral plane
-    /// is the sketch plane, and it pulls the way the feature grows.
+    /// is the plane the feature starts on, and it pulls the way the feature grows.
     fn linked_draft_commands(
         &self,
         base: &[model::Command],
@@ -5036,13 +5042,24 @@ impl Document {
         if faces.is_empty() {
             return Err("This extrusion has no side faces to draft".into());
         }
+        // One that starts off its sketch has the profile's size where it starts. The sketch plane
+        // is outside it then, and sides cannot turn about a line they do not reach.
+        let start = extrude.options.from.as_ref().and_then(|_| {
+            let mut own = topology.faces.iter().filter_map(|face| fork.face_ref(face.id).ok());
+            own.find(|r| r.feature == owner && r.generator == model::Generator::StartCap)
+        });
+        let (neutral, reverse) = match start {
+            // A body's first face looks back from where it grows, and a cut's looks into the cut.
+            Some(face) => (model::PlaneRef::Face { face }, extrude.operation == model::ExtrudeOp::Boss),
+            None => (neutral, extrude.reverse),
+        };
         let angle = if option.outward != DRAFT_INWARD_NEGATIVE { -option.angle } else { option.angle };
         let kind = model::FeatureKind::Draft(model::DraftFeature {
             faces,
             neutral,
             pull: None,
             angle,
-            reverse: extrude.reverse,
+            reverse,
             of: Some(owner),
         });
         // A new extrusion's draft follows it; an edited one's goes right below it, in its body.
@@ -6288,7 +6305,7 @@ impl Document {
             let Some(model::FeatureKind::Draft(d)) = fork.feature(*id).map(|f| &f.kind) else { continue };
             // A draft tilts faces it names, so they carry the mark too.
             for r in &d.faces {
-                if let Ok(face) = fork.resolve_face(r, body) {
+                for face in fork.resolve_picked_faces(r, body).unwrap_or_default() {
                     made.insert(face, PREVIEW_MADE as FeatureId);
                 }
             }
@@ -6469,8 +6486,8 @@ impl Document {
         }
         let mut edges = Vec::new();
         for r in &b.edges {
-            let e = self.model.resolve_edge(r, base).map_err(|repair| format!("{}: {}", r.label, repair.message))?;
-            edges.push(e);
+            let found = self.model.resolve_picked_edges(r, base);
+            edges.extend(found.map_err(|repair| format!("{}: {}", r.label, repair.message))?);
         }
         let k = self.kernel();
         let r = self.model.round(&OpTag::new("preview"), b, chamfer, &edges, base)?;
@@ -6501,7 +6518,8 @@ impl Document {
     /// the viewport to mark. An edge that no longer resolves is left out.
     pub fn edge_paths(&self, refs: &[EdgeRef], body: Option<BodyId>) -> Vec<Vec<Vec3>> {
         let Some(body) = body else { return Vec::new() };
-        let picked: Vec<EdgeId> = refs.iter().filter_map(|r| self.model.resolve_edge(r, body).ok()).collect();
+        let picked: Vec<EdgeId> =
+            refs.iter().flat_map(|r| self.model.resolve_picked_edges(r, body).unwrap_or_default()).collect();
         if picked.is_empty() {
             return Vec::new();
         }
@@ -6526,16 +6544,11 @@ impl Document {
                 guides: Default::default(),
             });
         }
-        let faces = shell
-            .open_faces
-            .picked()
-            .iter()
-            .map(|reference| {
-                self.model
-                    .resolve_face(reference, body)
-                    .map_err(|repair| format!("{}: {}", reference.label, repair.message))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut faces = Vec::new();
+        for reference in shell.open_faces.picked() {
+            let found = self.model.resolve_picked_faces(reference, body);
+            faces.extend(found.map_err(|repair| format!("{}: {}", reference.label, repair.message))?);
+        }
         let result = self
             .kernel()
             .shell_with_grade(&OpTag::new("preview"), body, &faces, wall_grade(&shell.thickness)?)
@@ -6559,11 +6572,10 @@ impl Document {
 
     pub fn preview_thicken(&self, thicken: &model::ThickenFeature, before: Option<BodyId>) -> Result<Preview, String> {
         let body = before.ok_or("Thicken needs a body")?;
-        let faces = thicken
-            .faces
-            .iter()
-            .map(|f| self.model.resolve_face(f, body).map_err(|r| r.message))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut faces = Vec::new();
+        for face in &thicken.faces {
+            faces.extend(self.model.resolve_picked_faces(face, body).map_err(|r| r.message)?);
+        }
         thicken.thickness.check_thickness()?;
         let result = self
             .kernel()
@@ -6867,6 +6879,7 @@ impl Document {
                 if let Some(words) = self.display_body().and_then(|body| self.kernel_body_accuracy_words(body)) {
                     details.push(("Accuracy".to_owned(), words));
                 }
+                details.extend(self.display_body().into_iter().flat_map(|body| crate::fit::rows(self, body)));
                 Some(EntityInfo { title: self.body_name(self.active_body), feature: None, details })
             }
             Selection::Feature(id) => {
@@ -7056,6 +7069,10 @@ impl Document {
                             ));
                         }
                     }
+                    FeatureKind::Form(f) => {
+                        details.push(("Cage faces".to_owned(), f.cage.faces().len().to_string()));
+                        details.push(("Cage points".to_owned(), f.cage.points().len().to_string()));
+                    }
                     FeatureKind::ImportStep(i) => {
                         details.push(("File".to_owned(), i.source_name.clone()));
                         details.push(("SHA-256".to_owned(), i.sha256.clone()));
@@ -7072,6 +7089,7 @@ impl Document {
                     && let Some(words) = self.kernel_body_accuracy_words(body)
                 {
                     details.push(("Accuracy".to_owned(), words));
+                    details.extend(crate::fit::rows(self, body));
                 }
                 if !f.is_sketch()
                     && !matches!(&f.kind, FeatureKind::Scan(scan) if scan.fit.is_none())
@@ -8050,6 +8068,44 @@ mod tests {
         assert!(d.features.is_empty());
     }
 
+    /// The profile keeps its size where the extrusion starts, also off the sketch plane.
+    #[test]
+    fn a_draft_starts_where_its_extrusion_does() {
+        let from = StartKind::Offset { distance: 3.0, reverse: false };
+        // 60 by 40 at the start, each side moved by the height at 45 degrees:
+        // the integral of (60 + 2st)(40 + 2st) over t from 0 to 12.
+        for (outward, expected) in [(false, 28_800.0 - 14_400.0 + 2_304.0), (true, 28_800.0 + 14_400.0 + 2_304.0)] {
+            let mut d = doc();
+            let mut params = ExtrudeParams {
+                depth: 12.0,
+                draft: Some(ExtrudeDraft { angle: 45.0, outward }),
+                ..ExtrudeParams::default()
+            };
+            params.choices.from = from.clone();
+            d.apply_form(Command::AddExtrude { params, via_assistant: false }).unwrap();
+            assert!((volume(&d) - expected).abs() < 1e-3, "outward {outward}: {}, not {expected}", volume(&d));
+        }
+        // A cut from 17 up through the top at 20 takes the same, sketched there or 3 below.
+        let removed = |offset: f64, from: StartKind| {
+            let mut d = doc();
+            d.apply(Command::AddExtrude { params: ExtrudeParams::default(), via_assistant: false }).unwrap();
+            let plane = SketchPlane::Reference { plane: PlaneKind::Top, offset };
+            let sketch = d.apply(Command::AddSketch { plane }).unwrap().unwrap();
+            let mut drawn = Sketch::new();
+            drawn.rectangle(P2::new(0.0, 0.0), 20.0, 10.0).unwrap();
+            d.apply(Command::EditSketch { id: sketch, sketch: drawn }).unwrap();
+            let before = volume(&d);
+            let mut params = CutParams { depth: 4.0, through_all: false, flip: true, ..CutParams::new(sketch) };
+            params.draft = Some(ExtrudeDraft { angle: 45.0, outward: false });
+            params.choices.from = from;
+            d.apply_form(Command::AddCut { params }).unwrap();
+            before - volume(&d)
+        };
+        let (there, below) = (removed(17.0, StartKind::SketchPlane), removed(14.0, from));
+        assert!((there - 600.0).abs() > 100.0, "the walls lean: {there}");
+        assert!((there - below).abs() < 1e-3, "{there} sketched there, {below} sketched below");
+    }
+
     /// A drafted extrusion in a second body keeps its draft when edited: the same feature,
     /// in the same body, right below it. An extrusion there that gains the option gets its
     /// draft right below it too.
@@ -8336,7 +8392,7 @@ mod tests {
         d.gpu_pending = Some((body, crate::viewport::gpu_preview::Pending::unanswered()));
         let framed = |bounds| {
             let mut camera = Camera::default();
-            camera.set_framing(Framing { top: 8.0, bottom: 84.0, height: 600.0 });
+            camera.set_framing(Framing { top: 8.0, bottom: 84.0, height: 600.0, width: 900.0 });
             camera.fit_framed(bounds);
             while camera.tick(1.0 / 60.0) {}
             (camera.target, camera.distance)

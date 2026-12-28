@@ -30,7 +30,9 @@ pub(crate) fn read(entries: impl IntoIterator<Item = (String, Vec<u8>)>) -> Foun
     found.offers.sort_by_key(|c| std::cmp::Reverse(c.record.written_ms));
     let mut seen = HashSet::new();
     found.offers.retain(|copy| {
-        if seen.insert((copy.record.id, copy.record.kind, copy.record.revision.clone())) {
+        // A copy with an open form holds more than its revision says.
+        let form = copy.record.open_form.as_ref().map(ToString::to_string);
+        if seen.insert((copy.record.id, copy.record.kind, copy.record.revision.clone(), form)) {
             true
         } else {
             found.bytes.remove(copy.file.to_string_lossy().as_ref());

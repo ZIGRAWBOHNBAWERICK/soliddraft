@@ -5,8 +5,10 @@ mod interval;
 mod native;
 mod outline;
 mod pull;
+mod rate;
 mod track;
 use super::bodies::Ties;
+use super::given::Fraction;
 use super::solver::{
     self, Along, Body, Constraint, FreeMotion, LocalAxis, LocalPlane, LocalPoint, Mirrored, Slide, SlotMode, WidthMode,
 };
@@ -14,16 +16,18 @@ use super::{MateRefusal, RefusalCode, sparse};
 use crate::placement::Placement;
 use glam::{DQuat, DVec3};
 pub(crate) use heading::{Heading, Went};
-use interval::{Interval, Number, radians};
+pub(crate) use interval::Interval;
+use interval::{Number, radians};
 pub(super) use native::{mechanical_value, native_constraint, projection, square_shafts, turns_at};
-use num_rational::BigRational;
 use num_traits::Zero;
 pub(crate) use outline::Foot;
 pub(super) use outline::outline_side;
 pub(super) use pull::pulled;
+use rate::Rate;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
-pub(super) use track::{dragged, followed};
+use std::sync::Arc;
+pub(super) use track::{dragged, followed, taken_along};
 
 pub(super) fn hinge_angle(reads: &[super::command::Read; 2], poses: &BTreeMap<Body, Placement>, near: f64) -> f64 {
     native::joint_angle(reads, poses, near)
@@ -32,6 +36,8 @@ pub(super) fn hinge_angle(reads: &[super::command::Read; 2], poses: &BTreeMap<Bo
 const MM: f64 = 1e-9;
 const RAD: f64 = 1e-9;
 const ITERATIONS: usize = 120;
+/// The same for a pose that is only passed. A step that takes longer to put back is tried shorter.
+const PASSING_ITERATIONS: usize = 40;
 
 /// What a solve holds: the mates between movers, or between parts tied to them.
 #[derive(Clone, Copy)]
@@ -42,15 +48,20 @@ pub(crate) struct Mated<'a> {
     pub ties: &'a Ties,
     /// The movers that are flexible sub-assemblies' frames.
     pub frames: &'a BTreeSet<Body>,
+    /// The mates read without where their planes lie, by name: whether they hold cannot be told.
+    pub untold: &'a BTreeSet<String>,
     /// Whether a refusal is worth a search for the mates that cannot hold together.
     pub explain: bool,
 }
+
+/// No mate, for those that are all read whole.
+pub(super) static NONE_UNTOLD: BTreeSet<String> = BTreeSet::new();
 
 impl<'a> Mated<'a> {
     #[cfg(test)]
     pub fn free(constraints: &'a [Constraint]) -> Mated<'a> {
         static NONE: (Ties, BTreeSet<Body>) = (Ties(BTreeMap::new()), BTreeSet::new());
-        Mated { constraints, ties: &NONE.0, frames: &NONE.1, explain: true }
+        Mated { constraints, ties: &NONE.0, frames: &NONE.1, untold: &NONE_UNTOLD, explain: true }
     }
 
     /// The same with other constraints.
@@ -58,7 +69,7 @@ impl<'a> Mated<'a> {
     where
         'a: 'b,
     {
-        Mated { constraints, ties: self.ties, frames: self.frames, explain: self.explain }
+        Mated { constraints, ..*self }
     }
 
     /// The movers a constraint reads.
@@ -68,7 +79,7 @@ impl<'a> Mated<'a> {
 }
 
 /// The bodies a constraint reads.
-fn reads(c: &Constraint) -> Vec<&Body> {
+pub(super) fn reads(c: &Constraint) -> Vec<&Body> {
     match c {
         Constraint::Origin { body, .. } => vec![body],
         _ => c.tied(),
@@ -94,7 +105,7 @@ pub(crate) enum Relation {
         relative: Placement,
     },
     Native {
-        reads: Vec<super::command::Read>,
+        reads: Arc<[super::command::Read]>,
         rule: Box<super::bodies::Rule>,
     },
     Angle {
@@ -110,7 +121,7 @@ pub(crate) enum Relation {
         a: Body,
         b: Body,
         ends: Box<[DistanceEntity; 2]>,
-        distance: BigRational,
+        distance: Fraction,
         parallel: Option<i8>,
     },
 }
@@ -199,21 +210,211 @@ fn direction<N: Number>(a: [i8; 3]) -> V<N> {
 fn local<N: Number>(a: &LocalPoint) -> V<N> {
     a.each_ref().map(N::q)
 }
-fn rotate<N: Number>(p: &Placement, v: V<N>) -> V<N> {
-    let [x, y, z, w] = p.rotation.to_array().map(N::f);
-    let u = [x, y, z];
-    let square = x * x + y * y + z * z + w * w;
-    // q v q^-1, so even a stored quaternion's normalization rounding is enclosed.
-    add(v, mul(add(mul(cross(u, v), w), cross(u, cross(u, v))), N::f(2.0) / square))
+/// A placement in the arithmetic a residual is evaluated in.
+#[derive(Clone, Copy)]
+struct Pose<N> {
+    turn: DQuat,
+    /// Two over the square of the turn's length.
+    scale: N,
+    /// Whether the turns of the motions a rate is by are its own.
+    turns: bool,
+    at: V<N>,
 }
-fn point<N: Number>(p: &Placement, v: &LocalPoint) -> V<N> {
-    add(rotate(p, local(v)), p.translation.to_array().map(N::f))
+impl<N: Number> Pose<N> {
+    fn of(p: &Placement) -> Pose<N> {
+        let [x, y, z, w] = p.rotation.to_array().map(N::f);
+        let scale = N::f(2.0) / (x * x + y * y + z * z + w * w);
+        Pose { turn: p.rotation, scale, turns: false, at: p.translation.to_array().map(N::f) }
+    }
 }
-fn plane<N: Number>(p: &Placement, v: &LocalPlane) -> (V<N>, N) {
+/// Where the bodies a residual reads are.
+trait Places<N: Number> {
+    fn pose(&self, body: &Body) -> Pose<N>;
+}
+impl<N: Number> Places<N> for BTreeMap<Body, Placement> {
+    fn pose(&self, body: &Body) -> Pose<N> {
+        Pose::of(&self[body])
+    }
+}
+/// Every body in its own frame.
+struct Own;
+impl<N: Number> Places<N> for Own {
+    fn pose(&self, _: &Body) -> Pose<N> {
+        Pose::of(&Placement::IDENTITY)
+    }
+}
+/// Some constraints with the bodies they read numbered: the movers in their order, then the parts
+/// tied to them. A solve evaluates the same constraints at many poses, which then are plain lists.
+struct Laid<'a> {
+    constraints: &'a [Constraint],
+    movers: Vec<&'a Body>,
+    /// The tied parts, each with its mover and where it sits in that.
+    ties: Vec<(&'a Body, usize, Placement)>,
+    /// What each constraint reads.
+    reads: Vec<Vec<(&'a Body, usize)>>,
+}
+impl<'a> Laid<'a> {
+    fn new(movers: impl IntoIterator<Item = &'a Body>, mated: &Mated<'a>) -> Laid<'a> {
+        let movers: Vec<&Body> = movers.into_iter().collect();
+        let mut number: BTreeMap<&Body, usize> = movers.iter().copied().zip(0..).collect();
+        let tied = mated.ties.0.iter().filter_map(|(part, (mover, at))| Some((part, *number.get(mover)?, *at)));
+        let ties: Vec<_> = tied.collect();
+        number.extend(ties.iter().map(|(part, ..)| *part).zip(movers.len()..));
+        let reads = mated.constraints.iter().map(|c| reads(c).into_iter().map(|b| (b, number[b])).collect());
+        Laid { constraints: mated.constraints, movers, ties, reads: reads.collect() }
+    }
+
+    /// The poses of all of them where `poses` has the movers.
+    fn placed(&self, poses: &BTreeMap<Body, Placement>) -> Vec<Placement> {
+        self.with_ties(self.movers.iter().map(|b| poses[*b]).collect())
+    }
+
+    fn with_ties(&self, mut at: Vec<Placement>) -> Vec<Placement> {
+        for (_, mover, relative) in &self.ties {
+            at.push(at[*mover].compose(relative));
+        }
+        at
+    }
+
+    /// `at` by name.
+    fn named(&self, at: &[Placement]) -> BTreeMap<Body, Placement> {
+        let names = self.movers.iter().copied().chain(self.ties.iter().map(|(part, ..)| *part));
+        names.cloned().zip(at.iter().copied()).collect()
+    }
+
+    fn mover(&self, number: usize) -> usize {
+        number.checked_sub(self.movers.len()).map_or(number, |tied| self.ties[tied].1)
+    }
+
+    fn values(&self, at: &[Placement]) -> Vec<f64> {
+        let each = self.constraints.iter().zip(&self.reads);
+        each.flat_map(|(c, reads)| residual::<f64>(c, &Here { reads, at }, false)).map(|r| r.value).collect()
+    }
+
+    /// The rates of every residual row, by the motions of the movers.
+    fn rates(&self, at: &[Placement], rank: bool) -> Vec<sparse::Row> {
+        let mut rows: Vec<sparse::Row> = Vec::new();
+        for (c, reads) in self.constraints.iter().zip(&self.reads) {
+            let first = rows.len();
+            let mut moves: Vec<usize> = reads.iter().map(|(_, number)| self.mover(*number)).collect();
+            moves.sort_unstable();
+            moves.dedup();
+            for mover in moves {
+                let moving = Moving { laid: self, reads, at, mover };
+                let rates = if searched(c) { moving.stepped(c, rank) } else { moving.carried(c, rank) };
+                rows.resize(first + rates.len(), sparse::Row::new());
+                for (row, by) in rows[first..].iter_mut().zip(rates) {
+                    let by = by.into_iter().zip(mover * sparse::MOTIONS..).filter(|(rate, _)| *rate != 0.0);
+                    row.extend(by.map(|(rate, column)| (column, rate)));
+                }
+            }
+        }
+        rows
+    }
+
+    /// `at` with every mover gone on by its part of `step`.
+    fn advanced(&self, at: &[Placement], step: &[f64]) -> Vec<Placement> {
+        let moved = at.iter().zip(step.as_chunks::<{ sparse::MOTIONS }>().0).map(|(p, s)| {
+            let turn = DQuat::from_xyzw(s[3] * 0.5, s[4] * 0.5, s[5] * 0.5, 1.0).normalize();
+            Placement::new((turn * p.rotation).normalize(), p.translation + DVec3::new(s[0], s[1], s[2]))
+        });
+        self.with_ties(moved.collect())
+    }
+}
+/// Where the bodies one constraint reads are, by number.
+struct Here<'a> {
+    reads: &'a [(&'a Body, usize)],
+    at: &'a [Placement],
+}
+fn number_of(reads: &[(&Body, usize)], body: &Body) -> usize {
+    // The very names the constraint holds, as a rule.
+    let found = reads.iter().find(|(b, _)| std::ptr::eq(*b, body)).or_else(|| reads.iter().find(|(b, _)| *b == body));
+    found.expect("a body the constraint reads").1
+}
+impl<N: Number> Places<N> for Here<'_> {
+    fn pose(&self, body: &Body) -> Pose<N> {
+        Pose::of(&self.at[number_of(self.reads, body)])
+    }
+}
+/// The same with the rates at which one mover's motions carry it and the parts tied to it. It turns
+/// about its own origin.
+struct Moving<'a> {
+    laid: &'a Laid<'a>,
+    reads: &'a [(&'a Body, usize)],
+    at: &'a [Placement],
+    mover: usize,
+}
+impl Places<Rate> for Moving<'_> {
+    fn pose(&self, body: &Body) -> Pose<Rate> {
+        let number = number_of(self.reads, body);
+        let p = &self.at[number];
+        let mut pose = Pose::<Rate>::of(p);
+        if self.laid.mover(number) != self.mover {
+            return pose;
+        }
+        pose.turns = true;
+        let arm = p.translation - self.at[self.mover].translation;
+        for (i, (at, swung)) in pose.at.iter_mut().zip(rate::swung(arm.to_array())).enumerate() {
+            at.by = swung;
+            at.by[i] = 1.0;
+        }
+        pose
+    }
+}
+impl Moving<'_> {
+    /// The rates of `c`, as its residual carries them.
+    fn carried(&self, c: &Constraint, rank: bool) -> Vec<[f64; sparse::MOTIONS]> {
+        residual::<Rate>(c, self, rank).into_iter().map(|row| row.value.by).collect()
+    }
+
+    /// The rates of `c`, from its values a little to either side.
+    fn stepped(&self, c: &Constraint, rank: bool) -> Vec<[f64; sparse::MOTIONS]> {
+        let here: Vec<(&Body, usize)> = self.reads.iter().map(|(body, _)| *body).zip(0..).collect();
+        let mut near: Vec<Placement> = self.reads.iter().map(|(_, number)| self.at[*number]).collect();
+        let mut out: Vec<[f64; sparse::MOTIONS]> = Vec::new();
+        for k in 0..sparse::MOTIONS {
+            let h = match rank {
+                true => 1e-3,
+                false if k < 3 => 1e-4,
+                false => 1e-5,
+            };
+            let mut side = |h: f64| -> Vec<Row<f64>> {
+                let moved = perturbed(&self.at[self.mover], k, h);
+                for (p, (_, number)) in near.iter_mut().zip(self.reads) {
+                    if *number == self.mover {
+                        *p = moved;
+                    } else if self.laid.mover(*number) == self.mover {
+                        *p = moved.compose(&self.laid.ties[number - self.laid.movers.len()].2);
+                    }
+                }
+                residual::<f64>(c, &Here { reads: &here, at: &near }, rank)
+            };
+            let mut slope = |h: f64| -> Vec<f64> {
+                side(h).into_iter().zip(side(-h)).map(|(p, m)| (p.value - m.value) / (2.0 * h)).collect()
+            };
+            let mut rates = slope(h);
+            if rank {
+                // Counting freedoms tells a rate from rounding, which short steps enlarge
+                // hundreds of millimetres from the origin. Longer ones need the next order.
+                rates.iter_mut().zip(slope(2.0 * h)).for_each(|(near, far)| *near = (4.0 * *near - far) / 3.0);
+            }
+            out.resize(rates.len(), [0.0; sparse::MOTIONS]);
+            out.iter_mut().zip(rates).for_each(|(row, rate)| row[k] = rate);
+        }
+        out
+    }
+}
+fn rotate<N: Number>(p: &Pose<N>, v: V<N>) -> V<N> {
+    N::rotate(p, v)
+}
+fn point<N: Number>(p: &Pose<N>, v: &LocalPoint) -> V<N> {
+    add(rotate(p, local(v)), p.at)
+}
+fn plane<N: Number>(p: &Pose<N>, v: &LocalPlane) -> (V<N>, N) {
     let n = rotate(p, direction(v.normal));
-    (n, N::q(&v.offset) + dot(n, p.translation.to_array().map(N::f)))
+    (n, N::q(&v.offset) + dot(n, p.at))
 }
-fn axis<N: Number>(p: &Placement, v: &LocalAxis) -> (V<N>, V<N>) {
+fn axis<N: Number>(p: &Pose<N>, v: &LocalAxis) -> (V<N>, V<N>) {
     (rotate(p, direction(v.direction)), point(p, &v.through))
 }
 fn mirror<N: Number>(v: V<N>, n: V<N>) -> V<N> {
@@ -255,24 +456,23 @@ fn aligned<N: Number>(out: &mut Vec<Row<N>>, a: V<N>, b: V<N>, sign: i8) {
 fn on_axis<N: Number>(out: &mut Vec<Row<N>>, n: V<N>, a: V<N>, b: V<N>) {
     vector(out, cross(sub(b, a), n), false);
 }
-fn turn<N: Number>(out: &mut Vec<Row<N>>, a: &Placement, b: &Placement, relative: DQuat) {
-    let rel = Placement { rotation: relative, translation: DVec3::ZERO };
+fn turn<N: Number>(out: &mut Vec<Row<N>>, a: &Pose<N>, b: &Pose<N>, relative: DQuat) {
+    let rel = Pose::of(&Placement { rotation: relative, translation: DVec3::ZERO });
     for v in [[1, 0, 0], [0, 1, 0]] {
         vector(out, sub(rotate(b, direction(v)), rotate(a, rotate(&rel, direction(v)))), true);
     }
 }
 /// `b` at `relative` in `a`'s frame.
-fn together<N: Number>(out: &mut Vec<Row<N>>, a: &Placement, b: &Placement, relative: &Placement) {
-    let target = add(a.translation.to_array().map(N::f), rotate(a, relative.translation.to_array().map(N::f)));
-    vector(out, sub(b.translation.to_array().map(N::f), target), false);
+fn together<N: Number>(out: &mut Vec<Row<N>>, a: &Pose<N>, b: &Pose<N>, relative: &Placement) {
+    let target = add(a.at, rotate(a, relative.translation.to_array().map(N::f)));
+    vector(out, sub(b.at, target), false);
     turn(out, a, b, relative.rotation);
 }
-fn slide<N: Number>(s: &Slide, poses: &BTreeMap<Body, Placement>) -> N {
-    let p = &poses[&s.body];
-    let n = rotate(p, direction(s.direction));
-    let from =
-        s.from.as_ref().map_or_else(|| s.frame.each_ref().map(N::q), |b| poses[b].translation.to_array().map(N::f));
-    N::q(&s.offset) + dot(n, sub(p.translation.to_array().map(N::f), from))
+fn slide<N: Number>(s: &Slide, poses: &impl Places<N>) -> N {
+    let p = poses.pose(&s.body);
+    let n = rotate(&p, direction(s.direction));
+    let from = s.from.as_ref().map_or_else(|| s.frame.each_ref().map(N::q), |b| poses.pose(b).at);
+    N::q(&s.offset) + dot(n, sub(p.at, from))
 }
 fn width<N: Number>(out: &mut Vec<Row<N>>, a: (V<N>, N, N), b: (V<N>, N, N), mode: &WidthMode, rank: bool) {
     let (na, oa, ga) = a;
@@ -280,25 +480,22 @@ fn width<N: Number>(out: &mut Vec<Row<N>>, a: (V<N>, N, N), b: (V<N>, N, N), mod
     let sign = if dot(na, nb).middle() < 0.0 { -1.0 } else { 1.0 };
     let b = ob * N::f(sign);
     let t = tb * N::f(sign);
-    let (glo, ghi) = if oa.middle() < ga.middle() { (oa, ga) } else { (ga, oa) };
+    let first_low = oa.middle() < ga.middle();
+    let (glo, ghi) = if first_low { (oa, ga) } else { (ga, oa) };
     let (tlo, thi) = if b.middle() < t.middle() { (b, t) } else { (t, b) };
     let play = (ghi - glo) - (thi - tlo);
     let gap = tlo - glo;
+    // From the first face of the groove, wherever its normal looks, or from the second.
+    let from = |flipped: bool| if first_low == flipped { play - gap } else { gap };
     match mode {
         WidthMode::Free => range(out, gap, N::f(0.0), play, false, rank),
         WidthMode::Centered => scalar(out, gap - play / N::f(2.0), false),
-        WidthMode::Gap { distance, flipped } => {
-            let v = if *flipped { play - gap } else { gap };
-            scalar(out, v - N::f(*distance), false);
-        }
-        WidthMode::Share { fraction, flipped } => {
-            let v = if *flipped { play - gap } else { gap };
-            scalar(out, v - play * N::q(fraction), false);
-        }
+        WidthMode::Gap { distance, flipped } => scalar(out, from(*flipped) - N::f(*distance), false),
+        WidthMode::Share { fraction, flipped } => scalar(out, from(*flipped) - play * N::q(fraction), false),
     }
 }
-fn distance<N: Number>(ends: &[DistanceEntity; 2], a: &Placement, b: &Placement) -> N {
-    let read = |e: &DistanceEntity, p: &Placement| match e {
+fn distance<N: Number>(ends: &[DistanceEntity; 2], a: &Pose<N>, b: &Pose<N>) -> N {
+    let read = |e: &DistanceEntity, p: &Pose<N>| match e {
         DistanceEntity::Point(v) => (point(p, v), None),
         DistanceEntity::Axis(v) => {
             let (n, x) = axis(p, v);
@@ -322,29 +519,30 @@ fn distance<N: Number>(ends: &[DistanceEntity; 2], a: &Placement, b: &Placement)
     }
 }
 
-fn residual<N: Number>(c: &Constraint, poses: &BTreeMap<Body, Placement>, rank: bool) -> Vec<Row<N>> {
+fn residual<N: Number>(c: &Constraint, poses: &impl Places<N>, rank: bool) -> Vec<Row<N>> {
     let mut out = Vec::new();
+    let at = |body: &Body| poses.pose(body);
     match c {
-        Constraint::Origin { body, axes, at, .. } => {
-            let p = &poses[body];
-            vector(&mut out, sub(p.translation.to_array().map(N::f), at.translation.to_array().map(N::f)), false);
+        Constraint::Origin { body, axes, at: place, .. } => {
+            let (p, place) = (at(body), Pose::of(place));
+            vector(&mut out, sub(p.at, place.at), false);
             if *axes {
-                turn(&mut out, at, p, DQuat::IDENTITY);
+                turn(&mut out, &place, &p, DQuat::IDENTITY);
             }
         }
-        Constraint::Lock { a, b, relative, .. } => together(&mut out, &poses[a], &poses[b], relative),
-        Constraint::Turn { a, b, relative, .. } => turn(&mut out, &poses[a], &poses[b], *relative),
+        Constraint::Lock { a, b, relative, .. } => together(&mut out, &at(a), &at(b), relative),
+        Constraint::Turn { a, b, relative, .. } => turn(&mut out, &at(a), &at(b), *relative),
         Constraint::Parallel { a, b, plane_a, plane_b, sign, along, .. } => {
-            let (na, oa) = plane::<N>(&poses[a], plane_a);
-            let (nb, ob) = plane::<N>(&poses[b], plane_b);
+            let (na, oa) = plane::<N>(&at(a), plane_a);
+            let (nb, ob) = plane::<N>(&at(b), plane_b);
             aligned(&mut out, na, nb, *sign);
             let gap = ob * N::f(*sign as f64) - oa;
             match along {
                 Some(Along::Distance(d)) => scalar(&mut out, gap - N::f(*d), false),
                 Some(Along::Range(lo, hi)) => range(&mut out, gap, N::f(*lo), N::f(*hi), false, rank),
                 Some(Along::Width { groove, tab, mode }) => {
-                    let (gn, go) = plane::<N>(&poses[a], groove);
-                    let (tn, to) = plane::<N>(&poses[b], tab);
+                    let (gn, go) = plane::<N>(&at(a), groove);
+                    let (tn, to) = plane::<N>(&at(b), tab);
                     let ga = go * N::f(if dot(gn, na).middle() < 0.0 { -1.0 } else { 1.0 });
                     let tb = to * N::f(if dot(tn, nb).middle() < 0.0 { -1.0 } else { 1.0 });
                     width(&mut out, (na, oa, ga), (nb, ob, tb), mode, rank);
@@ -353,30 +551,30 @@ fn residual<N: Number>(c: &Constraint, poses: &BTreeMap<Body, Placement>, rank: 
             }
         }
         Constraint::Perpendicular { a, b, plane_a, plane_b, .. } => {
-            let (na, _) = plane::<N>(&poses[a], plane_a);
-            let (nb, _) = plane::<N>(&poses[b], plane_b);
+            let (na, _) = plane::<N>(&at(a), plane_a);
+            let (nb, _) = plane::<N>(&at(b), plane_b);
             scalar(&mut out, dot(na, nb), true);
         }
         Constraint::Axes { a, b, axis_a, axis_b, sign, coaxial, .. } => {
-            let (na, pa) = axis::<N>(&poses[a], axis_a);
-            let (nb, pb) = axis::<N>(&poses[b], axis_b);
+            let (na, pa) = axis::<N>(&at(a), axis_a);
+            let (nb, pb) = axis::<N>(&at(b), axis_b);
             aligned(&mut out, na, nb, *sign);
             if *coaxial {
                 on_axis(&mut out, na, pa, pb);
             }
         }
         Constraint::OnAxis { a, b, axis: ax, point: p, .. } => {
-            let (n, x) = axis::<N>(&poses[a], ax);
-            on_axis(&mut out, n, x, point(&poses[b], p));
+            let (n, x) = axis::<N>(&at(a), ax);
+            on_axis(&mut out, n, x, point(&at(b), p));
         }
         Constraint::Points { a, b, point_a, point_b, .. } => {
-            vector(&mut out, sub(point(&poses[b], point_b), point(&poses[a], point_a)), false)
+            vector(&mut out, sub(point(&at(b), point_b), point(&at(a), point_a)), false)
         }
         Constraint::FromPlane { a, b, plane: p, point: v, direction: dir, gap, upto, .. } => {
-            let (n, o) = plane::<N>(&poses[a], p);
-            let d = dot(n, point(&poses[b], v)) - o;
+            let (n, o) = plane::<N>(&at(a), p);
+            let d = dot(n, point(&at(b), v)) - o;
             if let Some(dir) = dir {
-                scalar(&mut out, dot(n, rotate(&poses[b], direction(*dir))), true);
+                scalar(&mut out, dot(n, rotate(&at(b), direction(*dir))), true);
             }
             if let Some(hi) = upto {
                 range(&mut out, d, N::q(gap), N::q(hi), false, rank);
@@ -393,20 +591,20 @@ fn residual<N: Number>(c: &Constraint, poses: &BTreeMap<Body, Placement>, rank: 
             );
         }
         Constraint::Symmetric { a, b, s, plane: p, ends, sign, .. } => {
-            let (n, o) = plane::<N>(&poses[s], p);
+            let (n, o) = plane::<N>(&at(s), p);
             match ends {
                 Mirrored::Points(p, q) => {
-                    vector(&mut out, sub(point(&poses[b], q), reflected(point(&poses[a], p), n, o)), false)
+                    vector(&mut out, sub(point(&at(b), q), reflected(point(&at(a), p), n, o)), false)
                 }
                 Mirrored::Axes(p, q) => {
-                    let (na, pa) = axis::<N>(&poses[a], p);
-                    let (nb, pb) = axis::<N>(&poses[b], q);
+                    let (na, pa) = axis::<N>(&at(a), p);
+                    let (nb, pb) = axis::<N>(&at(b), q);
                     aligned(&mut out, mirror(na, n), nb, *sign);
                     on_axis(&mut out, nb, reflected(pa, n, o), pb);
                 }
                 Mirrored::Planes(p, q) => {
-                    let (na, oa) = plane::<N>(&poses[a], p);
-                    let (nb, ob) = plane::<N>(&poses[b], q);
+                    let (na, oa) = plane::<N>(&at(a), p);
+                    let (nb, ob) = plane::<N>(&at(b), q);
                     let image = mirror(na, n);
                     aligned(&mut out, image, nb, *sign);
                     let on = reflected(mul(na, oa), n, o);
@@ -415,15 +613,15 @@ fn residual<N: Number>(c: &Constraint, poses: &BTreeMap<Body, Placement>, rank: 
             }
         }
         Constraint::Slot { a, b, slot, axis: pin, sign, mode, .. } => {
-            let pa = &poses[a];
-            let pb = &poses[b];
-            let n = rotate(pa, direction(slot.depth));
-            let start = point(pa, &slot.ends[0]);
-            let end = point(pa, &slot.ends[1]);
+            let pa = at(a);
+            let pb = at(b);
+            let n = rotate(&pa, direction(slot.depth));
+            let start = point(&pa, &slot.ends[0]);
+            let end = point(&pa, &slot.ends[1]);
             let run = sub(end, start);
             let length = norm(run);
             let run = unit(run);
-            let (pn, p) = axis::<N>(pb, pin);
+            let (pn, p) = axis::<N>(&pb, pin);
             aligned(&mut out, n, pn, *sign);
             let delta = sub(p, start);
             scalar(&mut out, dot(delta, cross(n, run)), false);
@@ -444,13 +642,13 @@ fn residual<N: Number>(c: &Constraint, poses: &BTreeMap<Body, Placement>, rank: 
             }
         }
         Constraint::Spin { a, b, normal, edges, .. } => {
-            let n = rotate(&poses[a], direction(*normal));
+            let n = rotate(&at(a), direction(*normal));
             if let Some((ea, eb)) = edges {
                 let mut best = None;
                 for u in ea {
                     for v in eb {
-                        let u = unit(rotate(&poses[a], u.to_array().map(N::f)));
-                        let v = unit(rotate(&poses[b], v.to_array().map(N::f)));
+                        let u = unit(rotate(&at(a), u.to_array().map(N::f)));
+                        let v = unit(rotate(&at(b), v.to_array().map(N::f)));
                         let r = dot(cross(u, v), n);
                         if best.is_none_or(|x: N| r.middle().abs() < x.middle().abs()) {
                             best = Some(r);
@@ -463,13 +661,15 @@ fn residual<N: Number>(c: &Constraint, poses: &BTreeMap<Body, Placement>, rank: 
             }
         }
         Constraint::Motion { relation, .. } => match relation.as_ref() {
-            Relation::Rotation { body, rotation } => turn(&mut out, &Placement::IDENTITY, &poses[body], *rotation),
-            Relation::Together { a, b, relative } => together(&mut out, &poses[a], &poses[b], relative),
+            Relation::Rotation { body, rotation } => {
+                turn(&mut out, &Pose::of(&Placement::IDENTITY), &at(body), *rotation)
+            }
+            Relation::Together { a, b, relative } => together(&mut out, &at(a), &at(b), relative),
             Relation::Native { reads, rule } => native::residual(&mut out, reads, rule, poses, rank),
             Relation::Separation { a, b, ends, distance: d, parallel } => {
                 if let [DistanceEntity::Axis(u), DistanceEntity::Axis(v)] = ends.as_ref() {
-                    let (un, up) = axis::<N>(&poses[a], u);
-                    let (vn, vp) = axis::<N>(&poses[b], v);
+                    let (un, up) = axis::<N>(&at(a), u);
+                    let (vn, vp) = axis::<N>(&at(b), v);
                     if parallel.is_some() || norm(cross(un, vn)).middle() < 1e-7 {
                         let sign = parallel.unwrap_or_else(|| if dot(un, vn).middle() < 0.0 { -1 } else { 1 });
                         aligned(&mut out, un, vn, sign);
@@ -481,37 +681,37 @@ fn residual<N: Number>(c: &Constraint, poses: &BTreeMap<Body, Placement>, rank: 
                     } else if d.is_zero() {
                         scalar(&mut out, dot(sub(vp, up), unit(cross(un, vn))), false);
                     } else {
-                        scalar(&mut out, distance::<N>(ends, &poses[a], &poses[b]) - N::q(d), false);
+                        scalar(&mut out, distance::<N>(ends, &at(a), &at(b)) - N::q(d), false);
                     }
                 } else if d.is_zero() {
                     // A norm has no centered derivative at zero. These equivalent
                     // equations retain the coincidence constraints in the rank too.
                     match ends.as_ref() {
                         [DistanceEntity::Point(p), DistanceEntity::Point(q)] => {
-                            vector(&mut out, sub(point(&poses[b], q), point(&poses[a], p)), false);
+                            vector(&mut out, sub(point(&at(b), q), point(&at(a), p)), false);
                         }
                         [DistanceEntity::Axis(u), DistanceEntity::Point(q)] => {
-                            let (n, p) = axis::<N>(&poses[a], u);
-                            on_axis(&mut out, n, p, point(&poses[b], q));
+                            let (n, p) = axis::<N>(&at(a), u);
+                            on_axis(&mut out, n, p, point(&at(b), q));
                         }
                         [DistanceEntity::Point(p), DistanceEntity::Axis(v)] => {
-                            let (n, q) = axis::<N>(&poses[b], v);
-                            on_axis(&mut out, n, q, point(&poses[a], p));
+                            let (n, q) = axis::<N>(&at(b), v);
+                            on_axis(&mut out, n, q, point(&at(a), p));
                         }
                         [DistanceEntity::Axis(_), DistanceEntity::Axis(_)] => unreachable!("handled above"),
                     }
                 } else {
-                    scalar(&mut out, distance::<N>(ends, &poses[a], &poses[b]) - N::q(d), false);
+                    scalar(&mut out, distance::<N>(ends, &at(a), &at(b)) - N::q(d), false);
                 }
             }
             Relation::Angle { a, b, reference, directions, min, max, limit } => {
-                let n: V<N> = rotate(&poses[reference], direction(directions[2]));
-                let projected = |p: &Placement, d| {
+                let n: V<N> = rotate(&at(reference), direction(directions[2]));
+                let projected = |p: &Pose<N>, d| {
                     let v = rotate(p, direction(d));
                     unit(sub(v, mul(n, dot(v, n))))
                 };
-                let u = projected(&poses[a], directions[0]);
-                let v = projected(&poses[b], directions[1]);
+                let u = projected(&at(a), directions[0]);
+                let v = projected(&at(b), directions[1]);
                 let sine = dot(n, cross(u, v));
                 let cosine = dot(u, v);
                 if *limit {
@@ -578,7 +778,7 @@ pub(super) fn needs_motion(bodies: &BTreeMap<Body, Placement>, mated: &Mated) ->
     }) || (bodies.values().any(|p| solver::cube_of(p.rotation).is_none()) && !planes_ready_for_exact(bodies, cs))
 }
 /// Some of the movers, with the constraints between them by index.
-type Part = (BTreeMap<Body, Placement>, Vec<usize>);
+pub(super) type Part = (BTreeMap<Body, Placement>, Vec<usize>);
 
 /// Joins sets of bodies.
 struct Joined<'a>(BTreeMap<&'a Body, &'a Body>);
@@ -599,7 +799,7 @@ impl<'a> Joined<'a> {
 /// The movers that share no constraint with each other, apart. With `split` a body its own
 /// Origin mate holds whole joins nothing either: what hangs on it from two sides is two
 /// problems, each with that body and its Origin mates in it.
-fn parts(bodies: &BTreeMap<Body, Placement>, mated: &Mated, split: bool) -> Vec<Part> {
+pub(super) fn parts(bodies: &BTreeMap<Body, Placement>, mated: &Mated, split: bool) -> Vec<Part> {
     let cs = mated.constraints;
     let held: BTreeSet<&Body> = cs
         .iter()
@@ -669,64 +869,17 @@ fn perturbed(p: &Placement, k: usize, h: f64) -> Placement {
     }
     p
 }
-/// The rates of every residual row, by the motions of `movers`. `poses` holds the tied
-/// parts too. Each constraint is read at the poses it needs only.
-pub(super) fn jacobian(
-    movers: &BTreeMap<&Body, usize>,
-    poses: &BTreeMap<Body, Placement>,
-    mated: &Mated,
-    rank: bool,
-) -> Vec<sparse::Row> {
-    let mut rows = Vec::new();
-    for c in mated.constraints {
-        let bodies = reads(c);
-        let moves: BTreeSet<&Body> = bodies.iter().map(|b| mated.ties.mover(b)).collect();
-        let mut near: BTreeMap<Body, Placement> =
-            bodies.iter().copied().chain(moves.iter().copied()).map(|b| (b.clone(), poses[b])).collect();
-        let values = |at: &BTreeMap<Body, Placement>| -> Vec<f64> {
-            residual::<f64>(c, at, rank).iter().map(|r| r.value).collect()
-        };
-        let mut own: Vec<sparse::Row> = vec![Vec::new(); values(&near).len()];
-        for body in moves {
-            for k in 0..6 {
-                let h = match rank {
-                    true => 1e-3,
-                    false if k < 3 => 1e-4,
-                    false => 1e-5,
-                };
-                let mut side = |h: f64| {
-                    let moved = perturbed(&poses[body], k, h);
-                    for (b, p) in &mut near {
-                        match mated.ties.0.get(b) {
-                            Some((mover, relative)) if mover == body => *p = moved.compose(relative),
-                            None if b == body => *p = moved,
-                            _ => {}
-                        }
-                    }
-                    values(&near)
-                };
-                let mut slope = |h: f64| -> Vec<f64> {
-                    side(h).into_iter().zip(side(-h)).map(|(p, m)| (p - m) / (2.0 * h)).collect()
-                };
-                let mut rates = slope(h);
-                if rank {
-                    // Counting freedoms tells a rate from rounding, which short steps enlarge
-                    // hundreds of millimetres from the origin. Longer ones need the next order.
-                    rates.iter_mut().zip(slope(2.0 * h)).for_each(|(near, far)| *near = (4.0 * *near - far) / 3.0);
-                }
-                for (r, rate) in own.iter_mut().zip(rates) {
-                    if rate != 0.0 {
-                        r.push((movers[body] * 6 + k, rate));
-                    }
-                }
-            }
-            for (b, p) in &mut near {
-                *p = poses[b];
-            }
-        }
-        rows.extend(own);
-    }
-    rows
+/// The rates of every residual row at `poses`, by the motions of the movers in their order.
+pub(super) fn jacobian(poses: &BTreeMap<Body, Placement>, mated: &Mated, rank: bool) -> Vec<sparse::Row> {
+    let laid = Laid::new(poses.keys(), mated);
+    laid.rates(&laid.placed(poses), rank)
+}
+/// Whether a residual rests on a search, for the point of an outline nearest another. Its rate is
+/// not among those of the arithmetic, which starts from where the search ended.
+fn searched(c: &Constraint) -> bool {
+    let Constraint::Motion { relation, .. } = c else { return false };
+    let Relation::Native { rule, .. } = relation.as_ref() else { return false };
+    matches!(rule.as_ref(), super::bodies::Rule::Path { .. } | super::bodies::Rule::Cam { .. })
 }
 /// A square matrix broken down by elimination, to solve for any right side.
 struct Dense {
@@ -779,26 +932,6 @@ impl Dense {
     }
 }
 
-fn advance(
-    movers: &BTreeMap<&Body, usize>,
-    poses: &BTreeMap<Body, Placement>,
-    step: &[f64],
-    ties: &Ties,
-) -> BTreeMap<Body, Placement> {
-    let mut out: BTreeMap<Body, Placement> = movers
-        .iter()
-        .map(|(b, i)| {
-            let s = &step[i * 6..i * 6 + 6];
-            let mut q = poses[*b];
-            q.translation += DVec3::new(s[0], s[1], s[2]);
-            let rotation = DQuat::from_xyzw(s[3] * 0.5, s[4] * 0.5, s[5] * 0.5, 1.0).normalize();
-            q.rotation = (rotation * q.rotation).normalize();
-            ((*b).clone(), Placement::new(q.rotation, q.translation))
-        })
-        .collect();
-    ties.spread(&mut out);
-    out
-}
 fn norm_squared(v: &[f64]) -> f64 {
     v.iter().map(|x| x * x).sum()
 }
@@ -966,9 +1099,9 @@ fn seed(poses: &BTreeMap<Body, Placement>, mated: &Mated) -> BTreeMap<Body, Plac
                             crate::placement::canonical((shortest_arc(vn, un * sign) * p.rotation).normalize());
                     }
                     let read = |e: &DistanceEntity, p: &Placement| match e {
-                        DistanceEntity::Point(v) => (DVec3::from_array(point::<f64>(p, v)), None),
+                        DistanceEntity::Point(v) => (DVec3::from_array(point::<f64>(&Pose::of(p), v)), None),
                         DistanceEntity::Axis(v) => {
-                            let (n, p) = axis::<f64>(p, v);
+                            let (n, p) = axis::<f64>(&Pose::of(p), v);
                             (DVec3::from_array(p), Some(DVec3::from_array(n)))
                         }
                     };
@@ -1014,14 +1147,6 @@ fn seed(poses: &BTreeMap<Body, Placement>, mated: &Mated) -> BTreeMap<Body, Plac
     out
 }
 
-/// The movers' poses alone.
-fn movers_of(poses: BTreeMap<Body, Placement>, ties: &Ties) -> BTreeMap<Body, Placement> {
-    if ties.0.is_empty() {
-        return poses;
-    }
-    poses.into_iter().filter(|(b, _)| !ties.0.contains_key(b)).collect()
-}
-
 /// A certified pose near `bodies`: `bodies` itself when it already holds.
 fn numeric(bodies: &BTreeMap<Body, Placement>, mated: &Mated) -> Result<BTreeMap<Body, Placement>, MateRefusal> {
     if certify(bodies, mated).is_ok() {
@@ -1037,76 +1162,174 @@ fn numeric(bodies: &BTreeMap<Body, Placement>, mated: &Mated) -> Result<BTreeMap
 /// A failure gives the nearest pose it reached.
 fn relax(
     bodies: &BTreeMap<Body, Placement>,
-    mut poses: BTreeMap<Body, Placement>,
+    poses: BTreeMap<Body, Placement>,
     mated: &Mated,
 ) -> Result<BTreeMap<Body, Placement>, (MateRefusal, BTreeMap<Body, Placement>)> {
-    let (cs, ties) = (mated.constraints, mated.ties);
-    let movers: BTreeMap<&Body, usize> = bodies.keys().zip(0..).collect();
-    let mut origins = BTreeMap::new();
-    for c in cs {
-        if let Constraint::Origin { body, axes, .. } = c {
-            *origins.entry(body).or_insert(false) |= axes;
+    Relaxing { pattern: Pattern::of(bodies, mated), held: None, damped: 0.0, passing: false }
+        .relax(bodies, poses, mated)
+}
+
+/// The least a step is damped by: well over the rounding of what it is added to, so that what the
+/// mates leave free can still be told from it.
+const LEAST_DAMPING: f64 = 1e-12;
+/// What damps the first step from a pose the mates may be far from holding at.
+const DAMPING: f64 = 1e-6;
+/// The same from a pose near one where they hold. A long chain hardly resists being bent as a whole,
+/// and more than this would hide that.
+const NEAR_DAMPING: f64 = 1e-10;
+/// How much of what is missed, squared, a step has to leave no more than for the breakdown it was
+/// taken with to serve another.
+const SERVES: f64 = 1e-2;
+/// Millimetres or radians of a step too short to change how the mates are broken down.
+const SLIGHT: f64 = 1e-3;
+
+/// Relaxes poses under the same mates. Those a drag passes on its way lie near each other, so the
+/// rates of the mates change little from one to the next, and breaking them down is most of the
+/// work: there a breakdown is kept for as long as a step with it takes off nine tenths of what is
+/// missed, the simplified Newton method (Deuflhard, *Newton Methods for Nonlinear Problems*,
+/// chapter 2).
+struct Relaxing {
+    pattern: Pattern,
+    held: Option<LeastSquares>,
+    /// What damps that.
+    damped: f64,
+    /// Whether the pose is only passed on the way. One that is kept is certified.
+    passing: bool,
+}
+
+impl Relaxing {
+    /// Whether the poses `at`, which miss by `r`, will do.
+    fn holds(&self, laid: &Laid, at: &[Placement], r: &[f64]) -> bool {
+        if self.passing {
+            return r.iter().all(|x| x.abs() < 0.1 * MM.min(RAD));
         }
+        certify_spread(&laid.named(at), laid.constraints).is_ok()
     }
-    let movable: Vec<bool> =
-        bodies.keys().flat_map(|body| (0..6).map(|k| origins.get(body).is_none_or(|axes| k >= 3 && !axes))).collect();
-    let mut damping = 1e-6;
-    for _ in 0..ITERATIONS {
-        let r = values(&poses, cs, false);
-        if r.iter().any(|x| !x.is_finite()) {
-            let refusal = cs.iter().find_map(|c| locked(c, &poses)).unwrap_or_else(|| {
-                refused(
-                    cs,
-                    RefusalCode::Uncertified,
-                    "a reference direction is singular or a residual cannot be enclosed",
-                )
-            });
-            return Err((refusal, poses));
-        }
-        if r.iter().all(|x| x.abs() < 1e-12) && certify_spread(&poses, cs).is_ok() {
-            return Ok(movers_of(poses, ties));
-        }
-        let mut j = jacobian(&movers, &poses, mated, false);
-        // Origin coordinates are fixed data, rather than soft equations in the step.
-        for row in &mut j {
-            row.retain(|(column, _)| movable[*column]);
-        }
-        let Some(mut step) = least_squares(bodies.len(), &j, &r, damping) else { break };
-        let largest = step.as_chunks::<6>().0.iter().map(|s| DVec3::new(s[3], s[4], s[5]).length()).fold(0.0, f64::max);
-        if largest > 0.5 {
-            for s in &mut step {
-                *s *= 0.5 / largest;
+
+    fn relax(
+        &mut self,
+        bodies: &BTreeMap<Body, Placement>,
+        poses: BTreeMap<Body, Placement>,
+        mated: &Mated,
+    ) -> Result<BTreeMap<Body, Placement>, (MateRefusal, BTreeMap<Body, Placement>)> {
+        let cs = mated.constraints;
+        let laid = Laid::new(bodies.keys(), mated);
+        let mut at = laid.placed(&poses);
+        let movers = |at: &[Placement]| laid.movers.iter().copied().cloned().zip(at.iter().copied()).collect();
+        let mut origins = BTreeMap::new();
+        for c in cs {
+            if let Constraint::Origin { body, axes, .. } = c {
+                *origins.entry(body).or_insert(false) |= axes;
             }
         }
-        let next = advance(&movers, &poses, &step, ties);
-        let next_r = values(&next, cs, false);
-        if norm_squared(&next_r) < norm_squared(&r) {
-            poses = next;
-            damping = (damping * 0.2).max(1e-14);
-        } else {
-            damping *= 10.0;
+        let movable: Vec<bool> = bodies
+            .keys()
+            .flat_map(|body| (0..6).map(|k| origins.get(body).is_none_or(|axes| k >= 3 && !axes)))
+            .collect();
+        let mut damping = if self.passing { NEAR_DAMPING } else { DAMPING };
+        let mut r = laid.values(&at);
+        for _ in 0..if self.passing { PASSING_ITERATIONS } else { ITERATIONS } {
+            if r.iter().any(|x| !x.is_finite()) {
+                let poses = laid.named(&at);
+                let refusal = cs.iter().find_map(|c| locked(c, &poses)).unwrap_or_else(|| {
+                    refused(
+                        cs,
+                        RefusalCode::Uncertified,
+                        "a reference direction is singular or a residual cannot be enclosed",
+                    )
+                });
+                return Err((refusal, poses));
+            }
+            // A pose that is only passed is there once it holds. Far from the origin its numbers say no more.
+            if (self.passing || r.iter().all(|x| x.abs() < 1e-12)) && self.holds(&laid, &at, &r) {
+                return Ok(movers(&at));
+            }
+            let fresh = self.held.is_none();
+            if fresh {
+                let mut j = laid.rates(&at, false);
+                // Origin coordinates are fixed data, rather than soft equations in the step.
+                for row in &mut j {
+                    row.retain(|(column, _)| movable[*column]);
+                }
+                self.held = LeastSquares::new(&self.pattern, Arc::new(j), damping);
+                self.damped = damping;
+            }
+            let Some(mut step) = self.held.as_ref().and_then(|held| held.solve(&r)) else {
+                // Too near singular for what damps it.
+                self.held = None;
+                damping *= 10.0;
+                if damping > 1e12 {
+                    break;
+                }
+                continue;
+            };
+            let largest =
+                step.as_chunks::<6>().0.iter().map(|s| DVec3::new(s[3], s[4], s[5]).length()).fold(0.0, f64::max);
+            if largest > 0.5 {
+                for s in &mut step {
+                    *s *= 0.5 / largest;
+                }
+            }
+            let next = laid.advanced(&at, &step);
+            let next_r = laid.values(&next);
+            let (missed, misses) = (norm_squared(&r), norm_squared(&next_r));
+            let nearer = misses < missed;
+            // Broken down again at the same place it would be the same.
+            let same = nearer && self.damped <= LEAST_DAMPING && step.iter().all(|s| s.abs() < SLIGHT);
+            if !(self.passing && (same || misses <= SERVES * missed)) {
+                self.held = None;
+            }
+            if nearer {
+                (at, r) = (next, next_r);
+            }
+            if fresh {
+                if !nearer && self.holds(&laid, &at, &r) {
+                    // As near as the numbers of a pose say.
+                    return Ok(movers(&at));
+                }
+                let less = if self.passing { 0.01 } else { 0.2 };
+                damping = if nearer { (damping * less).max(LEAST_DAMPING) } else { (damping * 10.0).max(DAMPING) };
+            }
+            // As good as it gets: a shorter step is put back sooner than this one.
+            let stuck = self.passing && fresh && self.damped <= LEAST_DAMPING && misses > 0.8 * missed;
+            if damping > 1e12 || stuck {
+                break;
+            }
         }
-        if damping > 1e12 {
-            break;
+        self.held = None;
+        let poses = laid.named(&at);
+        match certify_spread(&poses, cs) {
+            Ok(_) => Ok(movers(&at)),
+            Err(r) => Err((refused(cs, r.code, &r.message), poses)),
         }
-    }
-    match certify_spread(&poses, cs) {
-        Ok(_) => Ok(movers_of(poses, ties)),
-        Err(r) => Err((refused(cs, r.code, &r.message), poses)),
     }
 }
 
 /// Up to this many movers a step is solved by plain elimination.
 const DENSE: usize = 16;
 
-/// The least motion of `bodies` movers that takes `r` off the rows `j`.
-fn least_squares(bodies: usize, j: &[sparse::Row], r: &[f64], damping: f64) -> Option<Vec<f64>> {
-    LeastSquares::new(bodies, j, damping)?.solve(r)
+/// Which movers mates tie, as a breakdown of their rows goes by it.
+#[derive(Clone)]
+struct Pattern {
+    movers: usize,
+    /// None for few movers.
+    plan: Option<Arc<sparse::Plan>>,
+}
+
+impl Pattern {
+    fn of(bodies: &BTreeMap<Body, Placement>, mated: &Mated) -> Pattern {
+        let plan = || {
+            let at: BTreeMap<&Body, usize> = bodies.keys().zip(0..).collect();
+            let tied = mated.constraints.iter().map(|c| mated.moves(c).into_iter().map(|b| at[b]).collect());
+            Arc::new(sparse::Plan::new(bodies.len(), tied))
+        };
+        Pattern { movers: bodies.len(), plan: (bodies.len() > DENSE).then(plan) }
+    }
 }
 
 /// Rows broken down once, for the least motions that take any residuals off them.
-struct LeastSquares<'a> {
-    rows: &'a [sparse::Row],
+struct LeastSquares {
+    rows: Arc<Vec<sparse::Row>>,
     width: usize,
     normal: Normal,
 }
@@ -1116,17 +1339,17 @@ enum Normal {
     Sparse(sparse::Normal),
 }
 
-impl<'a> LeastSquares<'a> {
-    fn new(bodies: usize, rows: &'a [sparse::Row], damping: f64) -> Option<LeastSquares<'a>> {
-        let width = bodies * sparse::MOTIONS;
-        let normal = if bodies <= DENSE {
-            Normal::Dense(Dense::new(dense(width, rows, damping))?)
-        } else {
-            Normal::Sparse(sparse::Normal::new(bodies, rows, damping)?)
+impl LeastSquares {
+    fn new(pattern: &Pattern, rows: Arc<Vec<sparse::Row>>, damping: f64) -> Option<LeastSquares> {
+        let width = pattern.movers * sparse::MOTIONS;
+        let normal = match &pattern.plan {
+            None => Normal::Dense(Dense::new(dense(width, &rows, damping))?),
+            Some(plan) => Normal::Sparse(sparse::Normal::new(plan, &rows, damping)?),
         };
         Some(LeastSquares { rows, width, normal })
     }
 
+    /// The least motion of the movers that takes `r` off the rows.
     fn solve(&self, r: &[f64]) -> Option<Vec<f64>> {
         let mut right = vec![0.0; self.width];
         for (row, r) in self.rows.iter().zip(r) {
@@ -1222,6 +1445,40 @@ fn certify(bodies: &BTreeMap<Body, Placement>, mated: &Mated) -> Result<Vec<Boun
 pub(super) fn holds(bodies: &BTreeMap<Body, Placement>, mated: &Mated) -> bool {
     certify(bodies, mated).is_ok()
 }
+/// Said of a mate that does not hold.
+const MISSED: &str = "the stored placement could not be placed within 1e-9 mm and 1e-9 angular residual; the accepted assembly is unchanged";
+/// The proofs that `mated`, a group in the bounded tier or not, holds at `bodies`. The exact tier puts
+/// parts on fractions, and says so itself: there is nothing to report. Their placements are stored
+/// rounded, though, so far from the origin a mate can miss by more than the bound and hold. One that
+/// is certainly off does not.
+fn checked(bodies: &BTreeMap<Body, Placement>, mated: &Mated, bounded: bool) -> Result<Vec<BoundedProof>, MateRefusal> {
+    if bounded {
+        return certify(bodies, mated);
+    }
+    for c in mated.constraints.iter().filter(|c| !mated.untold.contains(c.mate())) {
+        let off = |r: &Row<Interval>| !r.value.finite() || r.value.abs_min() > if r.angular { RAD } else { MM };
+        if residual::<Interval>(c, bodies, false).iter().any(off) {
+            return Err(refused(std::slice::from_ref(c), RefusalCode::Uncertified, MISSED));
+        }
+    }
+    Ok(Vec::new())
+}
+/// The mates that do not hold at `bodies`, by name.
+pub(super) fn broken(bodies: &BTreeMap<Body, Placement>, mated: &Mated) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for (b, which) in parts(bodies, mated, false) {
+        let cs = chosen(mated.constraints, &which);
+        let bounded = needs_motion(&b, &mated.with(&cs));
+        let mut by_mate: BTreeMap<String, Vec<Constraint>> = BTreeMap::new();
+        for c in cs {
+            by_mate.entry(c.mate().to_owned()).or_default().push(c);
+        }
+        out.extend(
+            by_mate.into_iter().filter(|(_, cs)| checked(&b, &mated.with(cs), bounded).is_err()).map(|(m, _)| m),
+        );
+    }
+    out
+}
 /// `poses` holds the tied parts too.
 fn certify_spread(poses: &BTreeMap<Body, Placement>, cs: &[Constraint]) -> Result<Vec<BoundedProof>, MateRefusal> {
     let mut proofs: BTreeMap<String, BoundedProof> = BTreeMap::new();
@@ -1240,11 +1497,7 @@ fn certify_spread(poses: &BTreeMap<Body, Placement>, cs: &[Constraint]) -> Resul
         for r in residual::<Interval>(c, poses, false) {
             let bound = if r.angular { RAD } else { MM };
             if !r.value.finite() || r.value.abs_max() > bound {
-                return Err(refused(
-                    std::slice::from_ref(c),
-                    RefusalCode::Uncertified,
-                    "the stored placement could not be placed within 1e-9 mm and 1e-9 angular residual; the accepted assembly is unchanged",
-                ));
+                return Err(refused(std::slice::from_ref(c), RefusalCode::Uncertified, MISSED));
             }
             let squared = (r.value.abs_max() * r.value.abs_max()).next_up();
             if r.angular {
@@ -1276,6 +1529,12 @@ fn exact(bodies: &BTreeMap<Body, Placement>, mated: &Mated) -> Result<BTreeMap<B
     Ok(out)
 }
 
+/// Whether the exact tier was asked for a turn that is only next to one it takes, and that it could not
+/// straighten. The bounded tier then takes the group as it does any other turn.
+fn next_to_exact(refusal: &MateRefusal) -> bool {
+    refusal.code == RefusalCode::UnsupportedPlacement
+}
+
 /// Solves each group as `one` does, in the bounded tier, or exactly where it can.
 fn grouped(
     bodies: &BTreeMap<Body, Placement>,
@@ -1284,15 +1543,23 @@ fn grouped(
 ) -> Result<BTreeMap<Body, Placement>, MateRefusal> {
     // Calling the exact path unchanged matters for canonical bytes and exact refusals.
     if !needs_motion(bodies, mated) {
-        return exact(bodies, mated);
+        match exact(bodies, mated) {
+            Err(refusal) if next_to_exact(&refusal) => {}
+            done => return done,
+        }
     }
     let mut out = BTreeMap::new();
     for (b, group) in parts(bodies, mated, false) {
         let cs = chosen(mated.constraints, &group);
         let own = mated.with(&cs);
         if !needs_motion(&b, &own) {
-            out.extend(exact(&b, &own)?);
-            continue;
+            match exact(&b, &own) {
+                Err(refusal) if next_to_exact(&refusal) => {}
+                done => {
+                    out.extend(done?);
+                    continue;
+                }
+            }
         }
         let mut placed = b.clone();
         for (c, which) in parts(&b, &own, true) {
@@ -1300,7 +1567,12 @@ fn grouped(
             let which: Vec<usize> = which.iter().map(|i| group[*i]).collect();
             placed.extend(one(&c, &own.with(&cs), &which)?);
         }
-        out.extend(if needs_motion(&placed, &own) { placed } else { exact(&placed, &own)? });
+        let straight = (!needs_motion(&placed, &own)).then(|| exact(&placed, &own));
+        out.extend(match straight {
+            Some(Err(refusal)) if !next_to_exact(&refusal) => return Err(refusal),
+            Some(Ok(straight)) => straight,
+            _ => placed,
+        });
     }
     Ok(out)
 }
@@ -1312,6 +1584,15 @@ pub(super) fn solve(
     grouped(bodies, mated, |b, own, _| {
         numeric(b, own).map_err(|r| if mated.explain { explained(b, own, r) } else { r })
     })
+}
+/// `bodies`, where the mates hold, with what the bounded tier solves as near as its numbers come.
+pub(super) fn refined(bodies: &BTreeMap<Body, Placement>, mated: &Mated) -> Option<BTreeMap<Body, Placement>> {
+    let finer = grouped(bodies, mated, |b, own, _| {
+        let mut poses = b.clone();
+        own.ties.spread(&mut poses);
+        Ok(relax(b, poses, own).unwrap_or_else(|_| b.clone()))
+    });
+    finer.ok().filter(|finer| holds(finer, mated))
 }
 /// Movers whose mates bear on nothing else, and what was found of them.
 struct Found {
@@ -1363,14 +1644,29 @@ fn counted(
             if groups.0.get(&name).is_some_and(same) {
                 continue;
             }
-            let own = Mated { constraints: &constraints, ties: &ties, frames: &frames, explain: mated.explain };
-            let freedoms =
-                if bounded { freedoms_bounded(&b, &own)? } else { solver::freedoms_exact(&b, &constraints, &frames)? };
+            let own = Mated { constraints: &constraints, ties: &ties, frames: &frames, ..*mated };
+            let exact = (!bounded).then(|| solver::freedoms_exact(&b, &constraints, &frames));
+            let freedoms = match exact {
+                Some(Err(refusal)) if !next_to_exact(&refusal) => return Err(refusal),
+                Some(Ok(freedoms)) => freedoms,
+                _ => freedoms_bounded(&b, &own)?,
+            };
             groups.0.insert(name, Found { bodies: b, constraints, ties, frames, bounded, freedoms, proofs: None });
         }
         order.push(sides);
     }
+    let named: BTreeSet<&Vec<Body>> = order.iter().flatten().collect();
+    groups.0.retain(|name, _| named.contains(name));
     Ok(order)
+}
+
+/// Refuses `bodies` where the freedoms the mates leave cannot be told.
+pub(super) fn countable(
+    bodies: &BTreeMap<Body, Placement>,
+    mated: &Mated,
+    groups: &mut Groups,
+) -> Result<(), MateRefusal> {
+    counted(bodies, mated, groups).map(drop)
 }
 
 /// The freedoms of `bodies` alone, how many and which.
@@ -1390,7 +1686,8 @@ pub(super) fn freedoms(
     Ok((count, free))
 }
 
-/// The freedoms of `bodies`, how many and which, and the bounded mates' proofs.
+/// The freedoms of `bodies`, how many and which, and the bounded mates' proofs. Refuses where a mate
+/// does not hold.
 pub(super) fn status(
     bodies: &BTreeMap<Body, Placement>,
     mated: &Mated,
@@ -1403,10 +1700,9 @@ pub(super) fn status(
         let mut proven: BTreeMap<String, BoundedProof> = BTreeMap::new();
         for name in sides {
             let f = groups.0.get_mut(name).expect("found above");
-            if f.bounded && f.proofs.is_none() {
-                let own =
-                    Mated { constraints: &f.constraints, ties: &f.ties, frames: &f.frames, explain: mated.explain };
-                f.proofs = Some(certify(&f.bodies, &own)?);
+            if f.proofs.is_none() {
+                let own = Mated { constraints: &f.constraints, ties: &f.ties, frames: &f.frames, ..*mated };
+                f.proofs = Some(checked(&f.bodies, &own, f.bounded)?);
             }
             count += f.freedoms.0;
             free.extend(f.freedoms.1.iter().cloned());
@@ -1414,21 +1710,17 @@ pub(super) fn status(
         }
         proofs.extend(proven.into_values());
     }
-    let named: BTreeSet<&Vec<Body>> = order.iter().flatten().collect();
-    groups.0.retain(|name, _| named.contains(name));
     free.sort_by_cached_key(|f| f.path.clone().unwrap_or_else(|| f.component.into()));
     Ok((count, free, proofs))
 }
 
-/// Proves that the bounded mates hold at `bodies`, without asking for freedoms: a mechanism
+/// Proves that the mates hold at `bodies`, without asking for freedoms: a mechanism
 /// passes places, such as a dead centre, where those cannot be counted.
 pub(super) fn proved(bodies: &BTreeMap<Body, Placement>, mated: &Mated) -> Result<(), MateRefusal> {
     for (b, which) in parts(bodies, mated, false) {
         let cs = chosen(mated.constraints, &which);
         let own = mated.with(&cs);
-        if needs_motion(&b, &own) {
-            certify(&b, &own)?;
-        }
+        checked(&b, &own, needs_motion(&b, &own))?;
     }
     Ok(())
 }
@@ -1444,7 +1736,7 @@ pub(super) fn around(
     let part = parts(bodies, mated, apart).into_iter().find(|(b, _)| b.contains_key(body));
     part.map(|(b, which)| (b, chosen(mated.constraints, &which))).unwrap_or_default()
 }
-fn rank(rows: &[sparse::Row], bodies: usize, threshold: f64) -> usize {
+fn sure_rank(rows: &[sparse::Row], bodies: usize) -> Option<usize> {
     let scaled: Vec<sparse::Row> = rows
         .iter()
         .filter_map(|r| {
@@ -1452,27 +1744,23 @@ fn rank(rows: &[sparse::Row], bodies: usize, threshold: f64) -> usize {
             (scale > 1e-7).then(|| r.iter().map(|(c, v)| (*c, v / scale)).collect())
         })
         .collect();
-    sparse::rank(&scaled, bodies, threshold)
+    sparse::sure_rank(&scaled, bodies, [1e-9, 1e-6])
 }
 fn freedoms_bounded(
     bodies: &BTreeMap<Body, Placement>,
     mated: &Mated,
 ) -> Result<(usize, Vec<FreeMotion>), MateRefusal> {
-    let mut poses = bodies.clone();
-    mated.ties.spread(&mut poses);
-    let movers: BTreeMap<&Body, usize> = bodies.keys().zip(0..).collect();
-    let j = jacobian(&movers, &poses, mated, true);
+    let j = jacobian(bodies, mated, true);
     let cs = mated.constraints;
     if j.iter().flatten().any(|(_, v)| !v.is_finite()) {
         return Err(refused(cs, RefusalCode::UncertainRank, "the constraint Jacobian is singular or nonfinite"));
     }
-    let low = rank(&j, bodies.len(), 1e-6);
-    if low != rank(&j, bodies.len(), 1e-9) {
+    let Some(rank) = sure_rank(&j, bodies.len()) else {
         return Err(refused(cs, RefusalCode::UncertainRank, "the constraint rank is uncertain near a singular pose"));
-    }
+    };
     let moving: BTreeSet<usize> = j.iter().flatten().filter(|(_, v)| v.abs() >= 1e-7).map(|(c, _)| *c).collect();
     let free = solver::free_motions(bodies, mated.frames, |column| !moving.contains(&column));
-    Ok((bodies.len() * 6 - low - solver::unseen(&j, bodies, mated.frames, 1e-6), free))
+    Ok((bodies.len() * 6 - rank - solver::unseen(&j, bodies, mated.frames, 1e-6), free))
 }
 
 pub(super) fn rational_direction(rotation: DQuat, normal: [i8; 3]) -> [num_rational::BigRational; 3] {
@@ -1506,16 +1794,17 @@ pub(super) fn measure_gap(
     b: &LocalPlane,
     poses: &[Placement; 2],
 ) -> Result<(f64, f64, f64), MateRefusal> {
-    let (n, o) = plane::<Interval>(&poses[0], a);
-    let (m, _) = plane::<Interval>(&poses[1], b);
+    let [p, q] = poses.each_ref().map(Pose::of);
+    let (n, o) = plane::<Interval>(&p, a);
+    let (m, _) = plane::<Interval>(&q, b);
     if cross(n, m).into_iter().any(|x| !x.finite() || x.abs_max() > RAD / 4.0) {
         return Err(MateRefusal::new(
             RefusalCode::NotParallel,
             "supporting planes are not parallel within 1e-9 radians",
         ));
     }
-    let local_point = b.normal.map(|k| b.offset.clone() * num_rational::BigRational::from_integer(k.into()));
-    let gap = dot(n, point::<Interval>(&poses[1], &local_point)) - o;
+    let local_point = b.normal.map(|k| (num_rational::BigRational::from_integer(k.into()) * &b.offset).into());
+    let gap = dot(n, point::<Interval>(&q, &local_point)) - o;
     if !gap.finite() {
         return Err(MateRefusal::new(RefusalCode::Uncertified, "the plane distance has no finite enclosure"));
     }
@@ -1533,8 +1822,8 @@ mod tests {
     fn body(i: u32) -> Body {
         crate::path::OccurrencePath(vec![Step::component(ComponentId(i))])
     }
-    fn q(v: i64) -> num_rational::BigRational {
-        num_rational::BigRational::from_integer(v.into())
+    fn q(v: i64) -> Fraction {
+        num_rational::BigRational::from_integer(v.into()).into()
     }
     fn p() -> LocalPoint {
         [q(0), q(0), q(0)]
@@ -1658,6 +1947,7 @@ mod tests {
         use super::super::{
             bodies::Rule,
             command::{Local, Read},
+            given::Enclosed,
         };
         use soliddraft_kernel_api::{EnclosedSupport, ExactRational, SupportBounds};
         let enclosed = |n: i8| {
@@ -1675,7 +1965,7 @@ mod tests {
                             body: body(i),
                             radius: None,
                             slope: None,
-                            local: Local::Native(Box::new(if axes {
+                            local: Local::Native(Box::new(Enclosed::from(&if axes {
                                 EnclosedSupport::Axis {
                                     direction: [0, 0, 1].map(enclosed),
                                     through: [0, 0, 0].map(enclosed),
@@ -1689,10 +1979,10 @@ mod tests {
                                     radius_squared: None,
                                     outward: None,
                                 }
-                            })),
+                            }))),
                         });
                         Relation::Native {
-                            reads: reads.to_vec(),
+                            reads: reads.to_vec().into(),
                             rule: Box::new(Rule::Parallel { sign: 1, distance: Some(distance), coincident: false }),
                         }
                     } else {
@@ -1705,7 +1995,7 @@ mod tests {
                             a: body(1),
                             b: body(2),
                             ends: Box::new([end.clone(), end]),
-                            distance: solver::exact(distance).unwrap(),
+                            distance: solver::exact(distance).unwrap().into(),
                             parallel: axes.then_some(1),
                         }
                     };
@@ -1763,10 +2053,11 @@ mod tests {
     }
     #[test]
     fn internal_tangent_radius_subtraction_keeps_its_exact_target() {
-        let large = q(1_000_000_000_000);
-        let radius = &large + q(1) / q(3);
+        let whole = |v: i64| num_rational::BigRational::from_integer(v.into());
+        let large = whole(1_000_000_000_000);
+        let radius = &large + whole(1) / whole(3);
         let rounded_gap = solver::nearest(&radius) - solver::nearest(&large);
-        let distance = radius - large;
+        let distance = Fraction::from(radius - large);
         let c = Constraint::Motion {
             mate: "T".into(),
             relation: Box::new(Relation::Separation {
@@ -1805,8 +2096,11 @@ mod family_tests {
     fn body(i: u32) -> Body {
         OccurrencePath(vec![Step::component(ComponentId(i))])
     }
-    fn q(i: i64) -> BigRational {
-        BigRational::from_integer(i.into())
+    fn q(i: i64) -> Fraction {
+        BigRational::from_integer(i.into()).into()
+    }
+    fn quarter() -> Fraction {
+        BigRational::new(1.into(), 4.into()).into()
     }
     fn p(x: i64, y: i64, z: i64) -> LocalPoint {
         [q(x), q(y), q(z)]
@@ -1841,6 +2135,62 @@ mod family_tests {
         assert!(proof.iter().any(|p| p.mate == name), "{name}: {proof:?}");
         freedoms(&out, &cs).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(out, solve(&out, &cs).unwrap(), "{name}: warm start changed a certified pose");
+        // The rates a residual carries are the slopes of its values.
+        let none = Mated::free(&cs);
+        let laid = Laid::new(at.keys(), &none);
+        for (poses, rank) in [(&at, false), (&out, true)] {
+            let at = laid.placed(poses);
+            for (c, reads) in cs.iter().zip(&laid.reads) {
+                for (_, mover) in reads {
+                    let moving = Moving { laid: &laid, reads, at: &at, mover: *mover };
+                    let (carried, slopes) = (moving.carried(c, rank), moving.stepped(c, rank));
+                    assert_eq!(carried.len(), slopes.len(), "{name}");
+                    for (rates, slopes) in carried.iter().zip(slopes) {
+                        let off = rates.iter().zip(slopes).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+                        // Where a residual takes the nearest of several edges its slopes are rough.
+                        assert!(off < 1e-3, "{name}: {rates:?} against {slopes:?}");
+                    }
+                }
+            }
+        }
+    }
+    /// A Width measures from the groove face it names first, whichever way that face looks: the exact
+    /// solver and the bounded one put the tab in one place.
+    #[test]
+    fn a_width_is_the_same_square_to_the_axes_and_turned() {
+        let turned = Placement::new(DQuat::from_xyzw(1.0, 2.0, 3.0, 4.0).normalize(), DVec3::new(13.0, -8.0, 5.0));
+        // The groove from z = 0 to 20 with its normals in or out, and its faces in either order.
+        let faces = |out: i64| [plane([0, 0, out as i8], 0), plane([0, 0, -out as i8], -20 * out)];
+        for (out, first) in [(1, 0), (1, 1), (-1, 0), (-1, 1)] {
+            for flipped in [false, true] {
+                for mode in
+                    [WidthMode::Gap { distance: 2.0, flipped }, WidthMode::Share { fraction: quarter(), flipped }]
+                {
+                    let groove = faces(out);
+                    let [plane_a, other] = [groove[first].clone(), groove[1 - first].clone()];
+                    let along = Along::Width { groove: other, tab: plane([0, 0, -1], -4), mode: mode.clone() };
+                    let width = Constraint::Parallel {
+                        mate: "width".into(),
+                        a: body(1),
+                        b: body(2),
+                        sign: plane_a.normal[2],
+                        plane_a,
+                        plane_b: plane([0, 0, 1], 0),
+                        along: Some(along),
+                    };
+                    let z = [Placement::IDENTITY, turned].map(|frame| {
+                        let hold = Constraint::Origin { mate: "O".into(), body: body(1), axes: true, at: frame };
+                        let near = frame.compose(&Placement::translation(DVec3::new(3.0, 4.0, 9.0)));
+                        let out = solve(&BTreeMap::from([(body(1), frame), (body(2), near)]), &[hold, width.clone()]);
+                        frame.inverse().compose(&out.unwrap()[&body(2)]).translation.z
+                    });
+                    // The tab is 4 high, so the play is 16 and a quarter of it 4.
+                    let gap = if matches!(mode, WidthMode::Gap { .. }) { 2.0 } else { 4.0 };
+                    let wanted = if (first == 0) != flipped { gap } else { 16.0 - gap };
+                    assert!(z.iter().all(|z| (z - wanted).abs() < 1e-8), "{out} {first} {mode:?}: {z:?}, not {wanted}");
+                }
+            }
+        }
     }
     #[test]
     fn all_existing_families_solve_in_a_rotated_frame() {
@@ -1861,7 +2211,7 @@ mod family_tests {
             WidthMode::Free,
             WidthMode::Centered,
             WidthMode::Gap { distance: 2.0, flipped: false },
-            WidthMode::Share { fraction: q(1) / q(4), flipped: true },
+            WidthMode::Share { fraction: quarter(), flipped: true },
         ] {
             check(
                 "width",
@@ -1994,7 +2344,7 @@ mod family_tests {
             SlotMode::Free,
             SlotMode::Centre,
             SlotMode::Distance { distance: q(4), flipped: false },
-            SlotMode::Share { fraction: q(1) / q(4), flipped: true },
+            SlotMode::Share { fraction: quarter(), flipped: true },
         ] {
             check(
                 "slot",

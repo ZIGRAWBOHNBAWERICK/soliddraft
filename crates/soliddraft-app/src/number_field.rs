@@ -38,6 +38,19 @@ const DIGITS: f32 = 40.0;
 /// The size of the number box in a tool's bar.
 pub(crate) const BAR_BOX: egui::Vec2 = vec2(208.0, 30.0);
 
+/// What is typed in a field just now.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Typing {
+    Number(f64),
+    /// Text that is no number the field takes, and why.
+    Unread(String),
+    /// Escape gave it up.
+    GivenUp,
+}
+
+/// Where a field says what is typed in it. Empty after a frame that typed nothing.
+pub(crate) type Heard = Rc<RefCell<Option<Typing>>>;
+
 /// A number the user drags or types. See the module's text for when it changes.
 #[must_use = "add it with `ui.add`"]
 pub struct NumberField<'a> {
@@ -51,6 +64,7 @@ pub struct NumberField<'a> {
     whole: bool,
     range: (f64, f64),
     held: Held<'a>,
+    heard: Option<Heard>,
 }
 
 /// Reads and sets a field's value. Text that is no number puts back the value from before it.
@@ -58,12 +72,19 @@ pub struct NumberField<'a> {
 struct Held<'a> {
     get_set: Rc<RefCell<dyn FnMut(Option<f64>) -> f64 + 'a>>,
     back: Rc<Cell<Option<f64>>>,
+    /// The values the user can give the field.
+    bounds: Rc<Cell<(f64, f64)>>,
 }
 
 impl Held<'_> {
     fn call(&self, new: Option<f64>) -> f64 {
         let back = self.back.take();
-        (self.get_set.borrow_mut())(new.or(back))
+        let mut get_set = self.get_set.borrow_mut();
+        let Some(new) = new else { return get_set(back) };
+        // The widget's own arrow keys step past the ends of the range.
+        let (lowest, highest) = self.bounds.get();
+        let old = get_set(None);
+        get_set(Some(if (lowest..=highest).contains(&old) { new.clamp(lowest, highest) } else { new }))
     }
 }
 
@@ -92,7 +113,11 @@ impl<'a> NumberField<'a> {
     /// A field for a value that `get_set` works out: it sets the value it is given and answers
     /// the value there is.
     pub(crate) fn over(same: egui::Id, get_set: impl FnMut(Option<f64>) -> f64 + 'a) -> Self {
-        let held = Held { get_set: Rc::new(RefCell::new(get_set)), back: Rc::default() };
+        let held = Held {
+            get_set: Rc::new(RefCell::new(get_set)),
+            back: Rc::default(),
+            bounds: Rc::new(Cell::new((f64::NEG_INFINITY, f64::INFINITY))),
+        };
         let inner = held.clone();
         NumberField {
             value: DragValue::from_get_set(move |new| inner.call(new)),
@@ -103,6 +128,7 @@ impl<'a> NumberField<'a> {
             whole: false,
             range: (f64::NEG_INFINITY, f64::INFINITY),
             held,
+            heard: None,
         }
     }
 
@@ -123,6 +149,7 @@ impl<'a> NumberField<'a> {
     /// The values the user can give the field. A held value outside it stays as it is.
     pub fn range<Num: Numeric>(self, range: RangeInclusive<Num>) -> Self {
         let bounds = (range.start().to_f64(), range.end().to_f64());
+        self.held.bounds.set(bounds);
         NumberField { range: bounds, ..self.with(|value| value.range(range)) }
     }
 
@@ -155,11 +182,19 @@ impl<'a> NumberField<'a> {
     pub fn update_while_editing(self, update: bool) -> Self {
         self.with(|value| value.update_while_editing(update))
     }
+
+    /// Tells `heard` at each key what is typed, for a form that has to take the number before the
+    /// field lets go of it.
+    pub(crate) fn hears(self, heard: &Heard) -> Self {
+        NumberField { heard: Some(Rc::clone(heard)), ..self.update_while_editing(true) }
+    }
 }
 
 impl Widget for NumberField<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
-        let Self { value, caption, unit, shown_unit, same, whole, range, held } = self;
+        let Self { value, caption, unit, shown_unit, same, whole, range, held, heard } = self;
+        // An arrow key steps a whole number by one. A drag goes slower, or it would race.
+        let value = if whole && !ui.input(|i| i.pointer.any_down()) { value.speed(1.0) } else { value };
         let shown_as = if unit.is_empty() { shown_unit.trim() } else { unit.trim() };
         let kind = match shown_as {
             "mm" => Unit::Length,
@@ -178,8 +213,14 @@ impl Widget for NumberField<'_> {
                     value
                         .clamp_existing_to_range(false)
                         .custom_formatter(typed.formatter())
-                        .custom_parser(typed.parser()),
+                        .custom_parser(typed.parser(heard.clone())),
                 );
+                if let Some(heard) = &heard
+                    && (response.has_focus() || response.lost_focus())
+                    && escaped(ui.ctx())
+                {
+                    heard.replace(Some(Typing::GivenUp));
+                }
                 // A screen reader hears the name and the unit that the box shows.
                 if !response.has_focus() {
                     ui.ctx().accesskit_node_builder(response.id, |node| {
@@ -428,14 +469,15 @@ impl Widget for NumberSlider<'_> {
         }
         style.text_styles.insert(TextStyle::Button, theme::font_medium(text::BODY));
         let read = Reader { kind: Unit::Number, range: (f64::NEG_INFINITY, f64::INFINITY) };
-        let held = Held { get_set: Rc::new(RefCell::new(|_: Option<f64>| 0.0)), back: Rc::default() };
+        let bounds = Rc::new(Cell::new((f64::NEG_INFINITY, f64::INFINITY)));
+        let held = Held { get_set: Rc::new(RefCell::new(|_: Option<f64>| 0.0)), back: Rc::default(), bounds };
         let id = ui.next_auto_id();
         let response = keeping(ui, id, read, &held, |ui, typed| {
             ui.add(
                 self.0
                     .clamping(SliderClamping::Edits)
                     .custom_formatter(typed.formatter())
-                    .custom_parser(typed.parser()),
+                    .custom_parser(typed.parser(None)),
             )
         });
         ui.set_style(kept);
@@ -507,10 +549,13 @@ impl Typed {
     }
 
     /// Reads `text` as a number only when the user typed it: keys reached the field, or it
-    /// differs from what the field showed.
-    fn parser(&self) -> impl Fn(&str) -> Option<f64> + 'static {
+    /// differs from what the field showed. `heard` is told what it came to.
+    fn parser(&self, heard: Option<Heard>) -> impl Fn(&str) -> Option<f64> + 'static {
         let typed = self.clone();
         move |text| {
+            if escaped(&typed.ctx) {
+                return None;
+            }
             let user = typed.before
                 || (typed.ctx.memory(|m| m.has_focus(typed.id)) && typing(&typed.ctx))
                 || text != typed.shown.borrow().as_str();
@@ -522,6 +567,9 @@ impl Typed {
             if read.is_err() {
                 typed.back.set(Some(typed.began));
             }
+            if let Some(heard) = &heard {
+                heard.replace(Some(read.clone().map_or_else(Typing::Unread, Typing::Number)));
+            }
             read.ok()
         }
     }
@@ -529,7 +577,7 @@ impl Typed {
 
 /// What a field remembers of the typing in it.
 #[derive(Clone, Copy, Default)]
-struct Typing {
+struct Kept {
     /// Keys have changed its text since it took the keyboard.
     begun: bool,
     began: f64,
@@ -546,7 +594,7 @@ fn keeping(
     // The widget takes the same id from `ui`.
     let id = ui.next_auto_id();
     let key = id.with("typed");
-    let mut kept: Typing = ui.data(|d| d.get_temp(key)).unwrap_or_default();
+    let mut kept: Kept = ui.data(|d| d.get_temp(key)).unwrap_or_default();
     if !ui.memory(|m| m.has_focus(id)) && !kept.begun {
         kept.began = held.call(None);
     }
@@ -574,6 +622,12 @@ fn keeping(
     ui.data_mut(|d| d.insert_temp(key, kept));
     select_when_reached(ui, &response, typed.shown.borrow().chars().count(), now);
     response
+}
+
+/// Whether Escape went down this frame. It ends the typing without a number. The Escape command
+/// takes the key from the frame's events before a field shows, so the raw ones are read.
+fn escaped(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.raw.events.iter().any(|e| matches!(e, Event::Key { key: Key::Escape, pressed: true, .. })))
 }
 
 /// Why a field's text is not taken, and whether it is said: the user tried to go on from it.

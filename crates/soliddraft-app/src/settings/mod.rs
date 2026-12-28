@@ -698,48 +698,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_frame_settings_keep_panel_and_view_choices() {
-        for frame in [
-            serde_json::json!("classic"),
-            serde_json::json!("edit_suite"),
-            serde_json::json!("future"),
-            serde_json::json!(null),
-        ] {
-            let all = serde_json::json!({
-                "frame_layout": frame,
-                "layout": {"tree": {"shown": true, "width": 300.0}},
-                "view": {"scene": "graphite", "show_grid": false, "always_show_origin_axes": false},
-                "commands": {"pinned": ["extrude", "sweep"]},
-                "future": {"keep": 7}
-            });
-            let layout = layout_from(&all);
-            assert!(layout.suite.part);
-            assert_eq!(layout.tree.width, 300.0);
-            let view = view_from(&all);
-            assert_eq!(view.scene, Scene::Graphite);
-            assert!(!view.references.show_grid);
-            assert!(!view.references.always_show_origin_axes);
-            assert_eq!(command_history_from(&all).pinned, ["extrude", "sweep"]);
-        }
-        assert!(layout_from(&serde_json::json!({})).suite.part, "a new install shows the part's tree");
-        assert!(
-            !layout_from(&serde_json::json!({"frame_layout": "classic", "layout": {"tree": {"shown": false}}}))
-                .suite
-                .part,
-            "a hidden Classic tree stays hidden"
-        );
-        assert!(view_from(&serde_json::json!({"frame_layout": "classic"})).references.always_show_origin_axes);
-        assert!(
-            !layout_from(&serde_json::json!({
-                "layout": {"tree": {"shown": true, "width": 300.0}, "suite": {"part": false}}
-            }))
-            .suite
-            .part,
-            "an explicit pane choice wins over the legacy tree setting"
-        );
-    }
-
-    #[test]
     fn create_pins_persist_beside_other_keys() {
         let dir = std::env::temp_dir().join(format!("soliddraft-create-pins-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

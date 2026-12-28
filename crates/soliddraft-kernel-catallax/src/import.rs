@@ -21,16 +21,15 @@ pub(super) const TOO_COMPLEX: &str = "This file is too complex to open yet.";
 /// exact.
 const EXACT_WORK: u64 = catallax_topology::numerical::DEFAULT_WORK;
 
+/// The work the exact build of a body and its proven mesh may spend before the body is kept as
+/// it was read: what Catallax gives any exact build.
+const BUILD_WORK: u64 = catallax_app::DEFAULT_BUILD_WORK;
+
 /// The work that read may spend. A solid of every body takes a small part of it, whatever its
 /// shape. The rest goes to proofs, which a hole in a body that is not exact needs: on public
 /// parts up to 200,000,000 units. Saved parts are read with the same, so theirs stay too.
 const READ_WORK: u64 =
     if cfg!(target_arch = "wasm32") { crate::APP_REQUEST_WORK } else { crate::request::EDIT_STOPGAP_WORK };
-
-/// The work proving a new exact body's weight may take before it is measured on its faces
-/// instead. Of 137 public parts that open exact 70 prove theirs within this, and 20 times as
-/// much proves 5 more. The others are measured in a second or two, to 0.0015%.
-const WEIGHT_WORK: u64 = 1_000_000;
 
 /// The work the exact route may spend on a body the part was saved with. It was exact, so its
 /// features may need it to be, and an earlier version may have spent this much to find out.
@@ -451,6 +450,12 @@ fn saved_body(
     if made(&second) { second } else { first }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Makes every exact build of an import fail, as one does that is too much for its proof.
+    static NO_EXACT_BUILD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl CatallaxKernel {
     pub(super) fn direct_face(
         &self,
@@ -631,7 +636,8 @@ impl CatallaxKernel {
             seq,
             &mut history,
             &mut state.next,
-        );
+        )
+        .with_file_of(approximate.as_deref());
         drop(state);
         output.topology()?;
         let mut state = self.state()?;
@@ -734,7 +740,16 @@ impl CatallaxKernel {
             ImportFormat::Iges => OpKind::ImportIges,
             ImportFormat::Mesh => unreachable!(),
         };
-        self.build_imported_body(kind, tag, request, record, name, None)
+        let build = || self.build_imported_body(kind, tag, request, record, name, None);
+        if !shared {
+            return build();
+        }
+        // The build is the exact route's last step, so it has a share as the others have, and the
+        // approximate read answers for it as for them. Exact is more than opening asks for.
+        match crate::request::within_share(BUILD_WORK, build).0 {
+            Some(Ok(built)) => Ok(built),
+            _ => self.import_as_read(tag, request),
+        }
     }
 
     fn import_mesh_body(&self, tag: &OpTag, request: &ImportStepRequest<'_>) -> KernelResult<ImportStepResult> {
@@ -799,6 +814,10 @@ impl CatallaxKernel {
         let recipe = catallax_recipe::Recipe::parse(&problem.to_string())
             .map_err(|e| KernelError::InvalidInput(e.to_string()))?;
         let files = BTreeMap::from([(request.sha256.to_owned(), request.source)]);
+        #[cfg(test)]
+        if NO_EXACT_BUILD.get() {
+            return Err(KernelError::InvalidInput("the exact build is off for this test".into()));
+        }
         let app = catallax_app::build_incremental_with_files(
             &recipe,
             None,
@@ -809,7 +828,8 @@ impl CatallaxKernel {
         if capture {
             self.state()?.questions.push(json!({"format":"catallax-question/1","source":"recipe","problem":problem}));
         }
-        let app = app.map_err(|_| {
+        let app = app.map_err(|refused| {
+            log::warn!("{}: no exact build: {refused:?}", request.name);
             KernelError::InvalidInput(format!(
                 "This {} body could not be imported and displayed. Try a file with a single closed solid.",
                 if kind == OpKind::ImportMesh { "mesh" } else { "imported" }
@@ -865,7 +885,8 @@ impl CatallaxKernel {
                     topology: OnceLock::new(),
                     measured: OnceLock::new(),
                     mass: OnceLock::new(),
-                    mass_proof: WEIGHT_WORK,
+                    standing: OnceLock::new(),
+                    mass_proof: Some(crate::WEIGHT_WORK),
                 }))),
                 approximate: None,
             },
@@ -920,7 +941,7 @@ mod tests {
             // No work for a proof, so the weight is measured.
             let mut state = kernel.state().unwrap();
             let solid = state.bodies.get_mut(&body).unwrap().solid.as_mut().unwrap();
-            Arc::get_mut(solid).unwrap().mass_proof = 1;
+            Arc::get_mut(solid).unwrap().mass_proof = Some(1);
             drop(state);
             (kernel, body)
         };

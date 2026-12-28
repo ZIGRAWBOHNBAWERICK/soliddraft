@@ -6,7 +6,8 @@
 //!
 //! Pulled by a distance, each point goes where the pulled faces that meet there take it
 //! (the `offset` module), so each face moves that far along its own normal, whichever way
-//! the others face. Pulled by a vector, everything moves by it.
+//! the others face. Pulled by a vector, everything moves by it. Faces can also be pushed
+//! along their normals where they are, which adds none.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,7 +21,7 @@ use crate::topology::{Topology, next};
 struct Run {
     point: u32,
     faces: Vec<usize>,
-    /// Every face at the point is pulled, so the point itself moves.
+    /// The point itself moves: every face at it is pulled, or none leaves the body.
     whole: bool,
 }
 
@@ -38,7 +39,9 @@ fn kept_on(flips: u8, offset: Point) -> Point {
 }
 
 impl Cage {
-    pub(crate) fn pull_out(&self, ids: &[u32], by: Pull) -> Result<Cage, Refusal> {
+    /// `grows` says the faces leave the body and new ones join them to it. Without it they
+    /// stay in it, and each point goes with all the pulled faces that meet there.
+    pub(crate) fn pull_out(&self, ids: &[u32], by: Pull, grows: bool) -> Result<Cage, Refusal> {
         let chosen: Vec<usize> = ids.iter().map(|&id| self.face_position(id)).collect::<Result<_, _>>()?;
         if chosen.is_empty() {
             return Err(Refusal::edit("Choose a face to pull out."));
@@ -49,7 +52,7 @@ impl Cage {
             |face: usize, image: &[u32]| by_corners[&sorted(self.faces[face].map(|corner| image[corner as usize]))];
         let pulled: BTreeSet<usize> =
             chosen.iter().flat_map(|&face| group.iter().map(move |(_, image)| image_of(face, image))).collect();
-        if pulled.len() == self.faces.len() {
+        if grows && pulled.len() == self.faces.len() {
             return Err(Refusal::edit("Leave at least one face out to pull against."));
         }
         let topology = Topology::new(self.points.len(), &self.faces);
@@ -58,6 +61,9 @@ impl Cage {
         let touched: BTreeSet<u32> = pulled.iter().flat_map(|&f| self.faces[f]).collect();
         for &point in &touched {
             let mut ring = topology.ring(&self.faces, point);
+            if !grows {
+                ring.retain(|face| pulled.contains(face));
+            }
             match ring.iter().position(|face| !pulled.contains(face)) {
                 None => runs.push(Run { point, faces: ring, whole: true }),
                 Some(stays) => {
@@ -154,7 +160,7 @@ impl Cage {
                 copy.insert((run.point, face), new);
             }
         }
-        for &face in &pulled {
+        for &face in pulled.iter().filter(|_| grows) {
             let corners = self.faces[face];
             for (corner, &point) in corners.iter().enumerate() {
                 if let Some(&new) = copy.get(&(point, face)) {

@@ -238,6 +238,17 @@ fn discarding_the_last_part_tab_drops_the_part_beside_an_assembly() {
     });
 }
 
+/// Closes the window, and says whether it stays open to ask about unsaved work.
+fn asked_at_quit(app: &mut App) -> bool {
+    let root = egui::ViewportId::ROOT;
+    app.input_mut().viewports.entry(root).or_default().events.push(egui::ViewportEvent::Close);
+    app.step();
+    let stays = app.output().viewport_output[&root].commands.contains(&egui::ViewportCommand::CancelClose);
+    app.input_mut().viewports.entry(root).or_default().events.clear();
+    app.run_steps(10);
+    stays && asked(app)
+}
+
 #[test]
 fn quitting_asks_about_a_part_waiting_in_its_tab() {
     let case = ribbon::case("unsaved-quit");
@@ -245,14 +256,21 @@ fn quitting_asks_about_a_part_waiting_in_its_tab() {
     case.run(&mut app, |app| {
         plate(app);
         run(app, AppAction::NewPart);
-        let root = egui::ViewportId::ROOT;
-        app.input_mut().viewports.entry(root).or_default().events.push(egui::ViewportEvent::Close);
-        app.step();
-        let commands = &app.output().viewport_output[&root].commands;
-        assert!(commands.contains(&egui::ViewportCommand::CancelClose), "{commands:?}");
-        app.input_mut().viewports.entry(root).or_default().events.clear();
-        app.run_steps(10);
-        assert!(asked(app), "the kept part is asked about");
+        assert!(asked_at_quit(app), "the kept part is asked about");
+    });
+}
+
+#[test]
+fn quitting_asks_about_a_drawing_that_was_not_saved() {
+    let case = ribbon::case("unsaved-quit-drawing");
+    let mut app = blank();
+    case.run(&mut app, |app| {
+        plate(app);
+        tool(app, "save", json!({ "path": case.path("plate.dwprt") }));
+        assert!(!asked_at_quit(app), "a saved part needs no question");
+        run(app, AppAction::Drawing(DrawingAction::MakeDrawing));
+        run(app, AppAction::Drawing(DrawingAction::CreateDrawing));
+        assert!(asked_at_quit(app), "the drawing is asked about");
     });
 }
 

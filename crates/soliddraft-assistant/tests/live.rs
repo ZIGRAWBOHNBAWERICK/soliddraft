@@ -12,7 +12,14 @@ const CHILD: &str = "SOLIDDRAFT_LIVE_TEST_CHILD";
 /// Runs this test again in a process whose environment holds a key for every service.
 fn again(half: &str, told: Option<&str>) {
     let mut child = Command::new(std::env::current_exe().unwrap());
-    child.args(["--exact", "a_test_sees_no_key_and_reaches_no_service_unless_told_to", "--nocapture"]);
+    child.args([
+        "--exact",
+        concat!(module_path!(), "::a_test_sees_no_key_and_reaches_no_service_unless_told_to")
+            .split_once("::")
+            .unwrap()
+            .1,
+        "--nocapture",
+    ]);
     child.env(CHILD, half).env_remove(live::TESTS_VAR).env("SOLIDDRAFT_NO_KEYCHAIN", "1");
     child.env_remove("SOLIDDRAFT_PROVIDER").env_remove("DRAFTWELL_PROVIDER");
     for kind in ProviderKind::ALL {

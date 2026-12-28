@@ -65,6 +65,8 @@ struct Reopen {
     params: EditorParams,
     then_feature: Option<ProfileFeature>,
     left_sketch: Option<LeftSketch>,
+    /// What the form said before the user did anything in it.
+    opened: Option<(EditorParams, bool)>,
 }
 
 impl SolidDraftApp {
@@ -86,8 +88,19 @@ impl SolidDraftApp {
                     continue;
                 }
             }
-            self.apply(ctx, action);
+            self.apply_one(ctx, action);
             self.state.doc.check_digests_again();
+        }
+    }
+
+    /// Applies one action the user asked for, and takes the form it opened as the user finds it.
+    pub(super) fn apply_one(&mut self, ctx: &egui::Context, action: AppAction) {
+        let answers = matches!(action, AppAction::Leave(_));
+        self.apply(ctx, action);
+        if let Some(form) = self.state.editor.as_mut() {
+            form.settle();
+            // Given up for this command only: one that left the form open left its work too.
+            form.given_up &= answers;
         }
     }
 
@@ -182,13 +195,49 @@ impl SolidDraftApp {
     /// Opens the form OK closed again, with the values it had and why they were refused.
     /// The reason shows in the form's message area, not the status bar, and is no
     /// diagnostic: the shape is unsupported, nothing went wrong.
-    fn refuse(&mut self, Reopen { target, params, then_feature, left_sketch }: Reopen, why: String) {
+    fn refuse(&mut self, Reopen { target, params, then_feature, left_sketch, opened }: Reopen, why: String) {
         self.open_editor(target, params);
         if let Some(editor) = self.state.editor.as_mut() {
+            (editor.opened, editor.opening) = (opened, false);
             editor.then_feature = then_feature;
             editor.left_sketch = left_sketch;
             editor.refuse(why);
         }
+    }
+
+    /// Opens a form that was kept with a part's recovery copy, with its work in it.
+    pub(super) fn reopen_kept(&mut self, kept: crate::leaving::KeptForm) {
+        self.open_editor(kept.target, kept.params);
+        if let Some(editor) = self.state.editor.as_mut() {
+            editor.merge = kept.merge;
+            (editor.opened, editor.opening) = (None, false);
+        }
+    }
+
+    /// Goes on with what waited for the answer about the open form, or not.
+    fn answer_leaving(&mut self, ctx: &egui::Context, answer: crate::leaving::Answer) {
+        use crate::leaving::Answer;
+        let Some(leaving) = self.state.leaving.take() else { return };
+        match answer {
+            Answer::Finish => {
+                self.dispatch_editor(ctx, EditorAction::Commit);
+                if self.state.form_holds_work() {
+                    // It could not be finished, and says why. Nothing else happens.
+                    return self.forget_opened();
+                }
+                if let Some(then) = leaving.after_finish() {
+                    self.state.push(then);
+                }
+                return;
+            }
+            Answer::Without => {
+                if let Some(form) = self.state.editor.as_mut() {
+                    form.given_up = true;
+                }
+            }
+            Answer::Keep => return self.forget_opened(),
+        }
+        self.state.push(leaving.then);
     }
 
     /// Opens the plane picker for a new sketch. `then` starts on the sketch when it closes.
@@ -370,8 +419,20 @@ impl SolidDraftApp {
         }
     }
 
+    /// Applies one action, unless it would leave behind what the open form holds: then the user
+    /// is asked first.
     pub(super) fn apply(&mut self, ctx: &egui::Context, action: AppAction) {
+        if !crate::leaving::asks(&mut self.state, &action) {
+            self.run(ctx, action);
+        }
+    }
+
+    fn run(&mut self, ctx: &egui::Context, action: AppAction) {
         match action {
+            AppAction::Leave(answer) => self.answer_leaving(ctx, answer),
+            AppAction::ShowPart(instance) => self.open_parts.show(instance, &mut self.state, &mut self.dock),
+            AppAction::NewPartTab => self.open_parts.open_new_part(&mut self.state, &mut self.dock),
+            AppAction::ShowOpened => self.show_waiting(),
             AppAction::Command(mut cmd) => {
                 // An edge a tool picked and then did not use stays out of the part.
                 if let Command::EditSketch { sketch, .. } = &mut cmd {
@@ -530,6 +591,16 @@ impl SolidDraftApp {
                     }
                 }
                 self.sync_sketch_session();
+            }
+            AppAction::Undo if self.state.form().is_some() => {
+                if !self.state.form().is_some_and(crate::form::FormEditor::undo) {
+                    self.state.note("Nothing to undo in the shape. Cancel leaves the part as it was", NoteKind::Info);
+                }
+            }
+            AppAction::Redo if self.state.form().is_some() => {
+                if let Some(form) = self.state.form() {
+                    form.redo();
+                }
             }
             AppAction::Undo => {
                 if let Some(s) = self.state.sketch.as_mut()
@@ -1389,29 +1460,19 @@ impl SolidDraftApp {
                     crate::print_check::start(&mut self.state, format, path, ctx);
                     return;
                 }
-                let exported = self.state.export_part(format);
-                let written = exported.and_then(|out| {
-                    let mut files = Vec::new();
-                    out.write_with(&path, |file, bytes| {
-                        files.push((file.to_owned(), bytes.to_vec()));
-                        Ok(())
-                    })?;
-                    crate::platform::write_export(&path, files).map(|()| out.report)
-                });
-                match written {
-                    Ok(report) => {
-                        let kind = match &report {
-                            // An approximate part's file says so in its summary; it is not
-                            // over a tolerance it never claimed.
-                            soliddraft_exchange::Report::Step(r) if !r.within_tolerance && r.approximate.is_none() => {
-                                NoteKind::Error
-                            }
-                            soliddraft_exchange::Report::Mesh(r) if !r.closed => NoteKind::Error,
-                            _ => NoteKind::Ok,
-                        };
-                        self.state.note(format!("Exported {} · {}", path.display(), report.summary()), kind);
-                    }
-                    Err(e) => self.state.note(format!("Export: {e}"), NoteKind::Error),
+                #[cfg(not(target_arch = "wasm32"))]
+                crate::step_assembly::export_part_in_window(ctx, &mut self.state, format, path);
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let written = self.state.export_part(format).and_then(|out| {
+                        let mut files = Vec::new();
+                        out.write_with(&path, |file, bytes| {
+                            files.push((file.to_owned(), bytes.to_vec()));
+                            Ok(())
+                        })?;
+                        crate::platform::write_export(&path, files).map(|()| out.report)
+                    });
+                    crate::step_assembly::part_export_note(&mut self.state, &path, written);
                 }
             }
             AppAction::ClearRecent => {
@@ -1473,6 +1534,14 @@ impl SolidDraftApp {
                 #[cfg(target_arch = "wasm32")]
                 crate::journal_browser::show();
             }
+            // One drawing is open at a time: one with unsaved changes is asked about before it goes.
+            AppAction::RestoreRecovery(file)
+                if self.state.recovery.as_ref().is_some_and(|r| r.offers_drawing(&file))
+                    && crate::top_bar::ask_before_closing(
+                        &mut self.state,
+                        crate::top_bar::CloseTarget::Drawing,
+                        crate::top_bar::After::Run(Box::new(AppAction::RestoreRecovery(file.clone()))),
+                    ) => {}
             AppAction::RestoreRecovery(file) => {
                 self.restore(&file);
                 self.close_recovery_when_done();

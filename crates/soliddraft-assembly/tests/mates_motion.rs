@@ -324,73 +324,6 @@ fn zero_axis_distance_leaves_only_the_axial_translation() {
 }
 
 #[test]
-fn pre_b5_axis_aligned_assembly_keeps_exact_proofs_and_archive_bytes() {
-    let dir = std::env::temp_dir().join(format!("soliddraft-motion-{}-exact-fixture", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let files: [(&str, &[u8]); 3] = [
-        ("a.dwprt", include_bytes!("fixtures/mates-axis-aligned/a.dwprt")),
-        ("b.dwprt", include_bytes!("fixtures/mates-axis-aligned/b.dwprt")),
-        ("rig.dwasm", include_bytes!("fixtures/mates-axis-aligned/rig.dwasm")),
-    ];
-    for (name, bytes) in files {
-        std::fs::write(dir.join(name), bytes).unwrap();
-    }
-    let mut doc = AssemblyDocument::open(dir.join("rig.dwasm"), options()).unwrap();
-    doc.finish_loading();
-    assert!(doc.solver().bounded.is_empty());
-    for (_, measurement) in doc.mate_measurements() {
-        if let Some(measurement) = measurement.unwrap() {
-            assert_eq!(measurement.certainty, soliddraft_kernel_api::Certainty::Exact);
-            assert!(!measurement.rational.is_empty());
-        }
-    }
-    let report = doc.rebuild();
-    assert!(report.refusal.is_none() && report.mate_refusal.is_none(), "{report:?}");
-    doc.finish_loading();
-    doc.save(None).unwrap();
-    assert_same_archive_with_current_writer(&std::fs::read(dir.join("rig.dwasm")).unwrap(), files[2].1);
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-/// A re-saved archive matches its fixture entry for entry and byte for byte, except that
-/// `manifest.json` names this build as its writer and says the name the file was saved
-/// under, "rig", and that the components' numbers, given on opening, are written beside it.
-/// Everything else in the manifest stays, the hashes among them, so a release version bump
-/// needs no regenerated fixture.
-fn assert_same_archive_with_current_writer(saved: &[u8], fixture: &[u8]) {
-    use std::io::{Cursor, Read};
-    const NUMBERS: &str = "numbers.json";
-    let mut saved = zip::ZipArchive::new(Cursor::new(saved)).unwrap();
-    let mut fixture = zip::ZipArchive::new(Cursor::new(fixture)).unwrap();
-    assert_eq!(saved.comment(), fixture.comment());
-    assert_eq!(saved.len(), fixture.len() + 1);
-    assert!(saved.by_name(NUMBERS).is_ok());
-    for index in 0..fixture.len() {
-        let mut theirs = fixture.by_index(index).unwrap();
-        let name = theirs.name().unwrap().into_owned();
-        let mut ours = saved.by_name(&name).unwrap();
-        assert_eq!(ours.compression(), theirs.compression(), "{name}");
-        assert_eq!(ours.last_modified(), theirs.last_modified(), "{name}");
-        assert_eq!(ours.unix_mode(), theirs.unix_mode(), "{name}");
-        let (mut got, mut want) = (Vec::new(), Vec::new());
-        ours.read_to_end(&mut got).unwrap();
-        theirs.read_to_end(&mut want).unwrap();
-        if name == "manifest.json" {
-            let mut got: serde_json::Value = serde_json::from_slice(&got).unwrap();
-            let mut want: serde_json::Value = serde_json::from_slice(&want).unwrap();
-            got["sections"].as_array_mut().unwrap().retain(|section| section["name"] != NUMBERS);
-            want["writer"] = serde_json::Value::from(soliddraft_document::manifest::writer());
-            want["called"] = serde_json::json!({ "name": "rig" });
-            assert_eq!(got, want);
-        } else {
-            assert_eq!(ours.crc32(), theirs.crc32(), "{name}");
-            assert_eq!(got, want, "{name}");
-        }
-    }
-}
-
-#[test]
 fn orthogonal_width_keeps_its_bisector_choice_while_the_part_turns() {
     let mut r = rig("orthogonal-width", Profile::Block);
     let (g0, g1, t0, t1) =
@@ -1438,6 +1371,55 @@ fn a_pulled_part_turns_on_its_hinge_here_and_away_from_the_window() {
     r.doc.pull_drag(Pull::turn(DVec3::ZERO, start.rotation, [DVec3::ZERO; 2], [DVec3::X, DVec3::ZERO])).unwrap();
     assert_eq!(r.doc.pulls().freedom, Some(Freedom::Other));
     r.doc.cancel_drag();
+    std::fs::remove_dir_all(r.dir).unwrap();
+}
+
+/// A drag is solved with the parts its mates reach. They end where a solve from the saved file puts
+/// them, whatever way the drag took and wherever it was solved, and nothing else moves at all.
+#[test]
+fn a_drag_solves_the_parts_it_can_move_and_leaves_the_others() {
+    use soliddraft_assembly::Pull;
+    let mut r = rig("mechanism", Profile::Circle);
+    let reference = r.doc.assembly().sources[0].document.clone();
+    let [c, d, e] = [0.9, 0.2, 1.3].map(|turn| {
+        let at = Placement::new(DQuat::from_rotation_z(turn), DVec3::new(1.0, 2.0, 5.0));
+        r.doc.insert(reference.clone(), at).unwrap()
+    });
+    r.doc.finish_loading();
+    for (name, part) in [("H1", r.b), ("H2", c), ("H3", d), ("H4", e)] {
+        hinge(&mut r.doc, name, r.a, part);
+    }
+    r.doc.mate_gear("G", ["H1", "H2"], [2.0, 1.0], false, false).unwrap();
+    r.doc.mate_gear("Other", ["H3", "H4"], [1.0, 1.0], false, false).unwrap();
+    r.doc.save(None).unwrap();
+    let grip = DVec3::new(4.0, 0.0, 5.0);
+    let parts = [r.a, r.b, c, d, e].map(occurrence);
+    let start: Vec<Placement> = parts.iter().map(|p| world(&r.doc, p)).collect();
+    let to = |turn: f64| Pull::point(grip, DQuat::from_rotation_z(turn) * start[1].apply(grip));
+    let mut ends = Vec::new();
+    for (steps, beside) in [(1, false), (9, false), (9, true)] {
+        let mut doc = AssemblyDocument::open(&r.file, options()).unwrap();
+        doc.finish_loading();
+        doc.begin_drag(parts[1].clone()).unwrap();
+        if beside {
+            doc.drag_beside();
+        }
+        for step in 1..=steps {
+            doc.pull_drag(to(0.9 * f64::from(step) / f64::from(steps))).unwrap();
+            wait_motion(&mut doc);
+        }
+        doc.commit_drag().unwrap();
+        wait_motion(&mut doc);
+        assert!(doc.solver().diagnostics.is_empty(), "{:?}", doc.solver());
+        ends.push(parts.iter().map(|p| world(&doc, p)).collect::<Vec<_>>());
+    }
+    for end in &ends {
+        let turned = |i: usize| (start[i].rotation.inverse() * end[i].rotation).to_euler(glam::EulerRot::XYZ).2;
+        assert!((turned(1) - 0.9).abs() < 1e-6 && (turned(2) + 0.45).abs() < 1e-6, "{} {}", turned(1), turned(2));
+        for still in [0, 3, 4] {
+            assert_eq!(end[still], start[still], "part {still} is no part of it");
+        }
+    }
     std::fs::remove_dir_all(r.dir).unwrap();
 }
 

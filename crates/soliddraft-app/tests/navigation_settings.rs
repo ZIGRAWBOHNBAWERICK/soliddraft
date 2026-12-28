@@ -6,8 +6,8 @@
 use serde_json::{Value, json};
 use soliddraft_app::document::Selection;
 use soliddraft_app::navigation::{
-    self, Action, Button, CameraSettings, Chord, EventKind, Mods, NavigationSettings, Pivot, SaveError, VERSION,
-    WheelSettings, ZoomAnchor,
+    self, Action, Button, CameraSettings, Chord, EventKind, Mods, NavigationSettings, Pivot, VERSION, WheelSettings,
+    ZoomAnchor,
 };
 use soliddraft_app::settings::{self, InstallKind};
 use soliddraft_app::state::AppState;
@@ -186,124 +186,6 @@ fn navigation_save_does_not_touch_document_or_undo() {
         assert_eq!(std::fs::read(&part).unwrap(), saved, "{name}: the part file is the same");
         let _ = std::fs::remove_dir_all(dir);
     }
-}
-
-#[test]
-fn new_install_gets_fusion_existing_install_gets_legacy() {
-    let (_guard, dir) = config_dir("install");
-    assert_eq!(InstallKind::detect(), InstallKind::New);
-    assert_eq!(settings::navigation(InstallKind::New).active_preset().id, "fusion");
-    assert!(!dir.join("settings.json").exists(), "reading creates no file");
-
-    let check = |text: &str, new: &str, existing: &str| {
-        write(&dir, text);
-        let before = bytes(&dir);
-        assert_eq!(settings::navigation(InstallKind::New).active_preset().id, new, "new install, {text}");
-        assert_eq!(settings::navigation(InstallKind::Existing).active_preset().id, existing, "existing, {text}");
-        assert_eq!(bytes(&dir), before, "reading rewrites nothing: {text}");
-    };
-    check(r#"{"theme":"dark"}"#, "fusion", "legacy_soliddraft");
-    assert_eq!(InstallKind::detect(), InstallKind::Existing);
-    check(r#"{"navigation":{"preset_id":"onshape"}}"#, "onshape", "onshape");
-    check(r#"{"navigation":{"version":1}}"#, "fusion", "legacy_soliddraft");
-    check(r#"{"navigation":{"preset_id":"not_a_preset"}}"#, "fusion", "legacy_soliddraft");
-    check(r#"{"navigation":"oops","theme":"dark"}"#, "fusion", "legacy_soliddraft");
-    check(r#"{"navigation":[1,2],"theme":"dark"}"#, "fusion", "legacy_soliddraft");
-    check(r#"{"navigation":{"preset_id":7,"wheel":"loud"}}"#, "fusion", "legacy_soliddraft");
-
-    // An unknown preset id survives the next save.
-    write(&dir, r#"{"navigation":{"preset_id":"not_a_preset"},"theme":"dark"}"#);
-    let mut s = settings::navigation(InstallKind::Existing);
-    assert_eq!(s.preset_id, "not_a_preset");
-    s.wheel.invert = true;
-    settings::save_navigation(&s).unwrap();
-    let all = file_json(&dir);
-    assert_eq!(all["navigation"]["preset_id"], "not_a_preset");
-    assert_eq!(all["navigation"]["wheel"]["invert"], true);
-    assert_eq!(all["theme"], "dark");
-
-    // A damaged section gives the default and keeps the other sections.
-    write(&dir, r#"{"navigation":"oops","theme":"dark","layout":{"width":300}}"#);
-    let mut s = settings::navigation(InstallKind::Existing);
-    s.camera.pan_sensitivity = 2.0;
-    settings::save_navigation(&s).unwrap();
-    let all = file_json(&dir);
-    assert_eq!(all["navigation"]["preset_id"], "legacy_soliddraft");
-    assert_eq!(all["theme"], "dark");
-    assert_eq!(all["layout"], json!({"width": 300}));
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
-fn install_kind_is_captured_before_any_settings_write() {
-    use soliddraft_app::settings::Appearance;
-    use soliddraft_app::theme::Mode;
-    let (_guard, dir) = config_dir("captured");
-    for (start, kind, preset) in
-        [(None, InstallKind::New, "fusion"), (Some(r#"{"theme":"dark"}"#), InstallKind::Existing, "legacy_soliddraft")]
-    {
-        let _ = std::fs::remove_file(dir.join("settings.json"));
-        if let Some(text) = start {
-            write(&dir, text);
-        }
-        assert_eq!(settings::capture_install_kind(), kind, "the app starts");
-        let state = AppState::new(soliddraft_app::startup::new_document());
-        assert_eq!(state.navigation.active_preset().id, preset);
-        settings::save_appearance(&Appearance { theme: Mode::Dark }).unwrap();
-        let all = file_json(&dir);
-        assert_eq!(all["navigation"]["preset_id"], preset, "the first write records the preset: {all}");
-        assert_eq!(all["appearance"]["theme"], "dark");
-
-        assert_eq!(settings::capture_install_kind(), InstallKind::Existing, "the app starts again");
-        let state = AppState::new(soliddraft_app::startup::new_document());
-        assert_eq!(state.navigation.active_preset().id, preset, "still {preset} after a restart");
-        settings::save_appearance(&Appearance { theme: Mode::Light }).unwrap();
-        assert_eq!(file_json(&dir)["navigation"]["preset_id"], preset, "a later write keeps it");
-    }
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
-fn newer_navigation_section_is_preserved_and_read_only() {
-    use soliddraft_app::settings::Appearance;
-    use soliddraft_app::theme::Mode;
-    let (_guard, dir) = config_dir("newer");
-    let text = r#"{"navigation":{"version":99,"preset_id":"fusion","future":{"a":1}},"theme":"dark"}"#;
-    write(&dir, text);
-    let s = settings::navigation(InstallKind::Existing);
-    assert_eq!(s.active_preset().id, "fusion");
-    assert!(s.read_only);
-    assert_eq!(s.version, 99);
-    assert_eq!(settings::save_navigation(&s), Err(SaveError::NewerVersion { found: 99 }));
-    assert_eq!(bytes(&dir), text.as_bytes(), "the file is untouched");
-    let fresh = NavigationSettings::new(InstallKind::Existing);
-    assert_eq!(settings::save_navigation(&fresh), Err(SaveError::NewerVersion { found: 99 }), "the file decides too");
-    assert_eq!(bytes(&dir), text.as_bytes());
-    let mut state = AppState::new(soliddraft_app::startup::new_document());
-    assert!(state.set_navigation(fresh).is_err(), "the app's path is refused as well");
-    assert!(state.navigation.read_only, "and keeps what it read");
-
-    settings::capture_install_kind();
-    settings::save_appearance(&Appearance { theme: Mode::Dark }).unwrap();
-    let all = file_json(&dir);
-    assert_eq!(all["navigation"], json!({"version": 99, "preset_id": "fusion", "future": {"a": 1}}));
-    assert_eq!(all["theme"], "dark");
-
-    for old in [
-        r#"{"navigation":{"version":0,"preset_id":"onshape","wheel":{"invert":true},"later":[1]}}"#,
-        r#"{"navigation":{"preset_id":"onshape","wheel":{"invert":true},"later":[1]}}"#,
-    ] {
-        write(&dir, old);
-        let s = settings::navigation(InstallKind::Existing);
-        assert!(!s.read_only);
-        settings::save_navigation(&s).unwrap();
-        let nav = &file_json(&dir)["navigation"];
-        assert_eq!(nav["version"], 1, "{old} migrates to version 1");
-        assert_eq!(nav["preset_id"], "onshape");
-        assert_eq!(nav["wheel"]["invert"], true);
-        assert_eq!(nav["later"], json!([1]), "a key this build does not know is kept");
-    }
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

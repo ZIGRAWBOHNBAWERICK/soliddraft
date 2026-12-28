@@ -795,7 +795,7 @@ dependencies = [
 [[package]]
 name = "catallax-app"
 version = "0.8.0"
-source = "git+https://github.com/BohnBawerick/catallax?rev=a5eb5600c71b3356bb9661faff545b9572a65f5f#a5eb5600c71b3356bb9661faff545b9572a65f5f"
+source = "git+https://github.com/BohnBawerick/catallax?rev=016de28c7032d1b705b528e6c10eae1890f9d2bc#016de28c7032d1b705b528e6c10eae1890f9d2bc"
 dependencies = [
  "catallax-boolean",
  "catallax-features",
@@ -817,7 +817,7 @@ dependencies = [
 [[package]]
 name = "catallax-boolean"
 version = "0.8.0"
-source = "git+https://github.com/BohnBawerick/catallax?rev=a5eb5600c71b3356bb9661faff545b9572a65f5f#a5eb5600c71b3356bb9661faff545b9572a65f5f"
+source = "git+https://github.com/BohnBawerick/catallax?rev=016de28c7032d1b705b528e6c10eae1890f9d2bc#016de28c7032d1b705b528e6c10eae1890f9d2bc"
 dependencies = [
  "catallax-intersect",
  "catallax-numbers",
@@ -829,7 +829,7 @@ dependencies = [
 [[package]]
 name = "catallax-compare"
 version = "0.8.0"
-source = "git+https://github.com/BohnBawerick/catallax?rev=a5eb5600c71b3356bb9661faff545b9572a65f5f#a5eb5600c71b3356bb9661faff545b9572a65f5f"
+source = "git+https://github.com/BohnBawerick/catallax?rev=016de28c7032d1b705b528e6c10eae1890f9d2bc#016de28c7032d1b705b528e6c10eae1890f9d2bc"
 dependencies = [
  "catallax-boolean",
  "catallax-features",
@@ -845,7 +845,7 @@ dependencies = [
 [[package]]
 name = "catallax-features"
 version = "0.8.0"
-source = "git+https://github.com/BohnBawerick/catallax?rev=a5eb5600c71b3356bb9661faff545b9572a65f5f#a5eb5600c71b3356bb9661faff545b9572a65f5f"
+source = "git+https://github.com/BohnBawerick/catallax?rev=016de28c7032d1b705b528e6c10eae1890f9d2bc#016de28c7032d1b705b528e6c10eae1890f9d2bc"
 dependencies = [
  "catallax-boolean",
  "catallax-import",
@@ -865,7 +865,7 @@ dependencies = [
 [[package]]
 name = "catallax-field"
 version = "0.8.0"
-source = "git+https://github.com/BohnBawerick/catallax?rev=a5eb5600c71b3356bb9661faff545b9572a65f5f#a5eb5600c71b3356bb9661faff545b9572a65f5f"
+source = "git+https://github.com/BohnBawerick/catallax?rev=016de28c7032d1b705b528e6c10eae1890f9d2bc#016de28c7032d1b705b528e6c10eae1890f9d2bc"
 dependencies = [
  "catallax-boolean",
  "catallax-features",
@@ -883,7 +883,7 @@ dependencies = [
 [[package]]
 name = "catallax-iges"
 version = "0.8.0"
-source = "git+https://github.com/BohnBawerick/catallax?rev=a5eb5600c71b3356bb9661faff545b9572a65f5f#a5eb5600c71b3356bb9661faff545b9572a65f5f"
+source = "git+https://github.com/BohnBawerick/catallax?rev=016de28c7032d1b705b528e6c10eae1890f9d2bc#016de28c7032d1b705b528e6c10eae1890f9d2bc"
 dependencies = [
  "catallax-numbers",
  "catallax-shapes",
@@ -893,9 +893,10 @@ dependencies = [
 [[package]]
 name = "catallax-import"
 version = "0.8.0"
-source = "git+https://github.com/BohnBawerick/catallax?rev=a5eb5600c71b3356bb9661faff545b9572a65f5f#a5eb5600c71b3356bb9661faff545b9572a65f5f"
+source = "git+https://github.com/BohnBawerick/catallax?rev=016de28c7032d1b705b528e6c10eae1890f9d2bc#016de28c7032d1b705b528e6c10eae1890f9d2bc"
 dependencies = [
  "catallax-boolean",
+ "catallax-iges",
  "catallax-intersect",
  "catallax-measure",
  "catallax-numbers",
@@ -913,7 +914,7 @@ dependencies = [
 [[package]]
 name = "catallax-intersect"
 version = "0.8.0"
-source = "git+https://github.com/BohnBawerick/catallax?rev=a5eb5600c71b3356bb9661faff545b9572a65f5f#a5eb5600c71b3356bb9661faff545b9572a65f5f"
+source = "git+https://github.com/BohnBawerick/catallax?rev=016de28c7032d1b705b528e6c10eae1890f9d2bc#016de28c7032d1b705b528e6c10eae1890f9d2bc"
 dependencies = [
  "catallax-numbers",
  "catallax-shapes",
@@ -923,7 +924,7 @@ dependencies = [
 [[package]]
 name = "catallax-measure"
 version = "0.8.0"
-source = "git+https://github.com/BohnBawerick/catallax?rev=a5eb5600c71b3356bb9661faff545b9572a65f5f#a5eb5600c71b3356bb9661faff545b9572a65f5f"
+source = "git+https://github.com/BohnBawerick/catallax?rev=016de28c7032d1b705b528e6c10eae1890f9d2bc#016de28c7032d1b705b528e6c10eae1890f9d2bc"
 dependencies = [
  "catallax-boolean",
  "catallax-intersect",
@@ -936,7 +937,7 @@ dependencies = [
 [[package]]
 name = "catallax-mesh"
 version = "0.8.0"
-source = "git+https://github.com/BohnBawerick/catallax?rev=a5eb5600c71b3356bb9661faff545b9572a65f5f#a5eb5600c71b3356bb9661faff545b9572a65f5f"
+source = "git+https://github.com/BohnBawerick/catallax?rev=016de28c7032d1b705b528e6c10eae1890f9d2bc#016de28c7032d1b705b528e6c10eae1890f9d2bc"
 dependencies = [
  "catallax-import",
  "catallax-intersect",
@@ -950,7 +951,7 @@ dependencies = [
 [[package]]
 name = "catallax-numbers"
 version = "0.8.0"
-source = "git+https://github.com/BohnBawerick/catallax?rev=a5eb5600c71b3356bb9661faff545b9572a65f5f#a5eb5600c71b3356bb9661faff545b9572a65f5f"
+source = "git+https://github.com/BohnBawerick/catallax?rev=016de28c7032d1b705b528e6c10eae1890f9d2bc#016de28c7032d1b705b528e6c10eae1890f9d2bc"
 dependencies = [
  "catallax-transfer-derive",
  "im",
@@ -965,7 +966,7 @@ dependencies = [
 [[package]]
 name = "catallax-preview"
 version = "0.8.0"
-source = "git+https://github.com/BohnBawerick/catallax?rev=a5eb5600c71b3356bb9661faff545b9572a65f5f#a5eb5600c71b3356bb9661faff545b9572a65f5f"
+source = "git+https://github.com/BohnBawerick/catallax?rev=016de28c7032d1b705b528e6c10eae1890f9d2bc#016de28c7032d1b705b528e6c10eae1890f9d2bc"
 dependencies = [
  "bytemuck",
  "catallax-mesh",
@@ -977,7 +978,7 @@ dependencies = [
 [[package]]
 name = "catallax-recipe"
 version = "0.8.0"
-source = "git+https://github.com/BohnBawerick/catallax?rev=a5eb5600c71b3356bb9661faff545b9572a65f5f#a5eb5600c71b3356bb9661faff545b9572a65f5f"
+source = "git+https://github.com/BohnBawerick/catallax?rev=016de28c7032d1b705b528e6c10eae1890f9d2bc#016de28c7032d1b705b528e6c10eae1890f9d2bc"
 dependencies = [
  "catallax-numbers",
  "serde",
@@ -987,7 +988,7 @@ dependencies = [
 [[package]]
 name = "catallax-shapes"
 version = "0.8.0"
-source = "git+https://github.com/BohnBawerick/catallax?rev=a5eb5600c71b3356bb9661faff545b9572a65f5f#a5eb5600c71b3356bb9661faff545b9572a65f5f"
+source = "git+https://github.com/BohnBawerick/catallax?rev=016de28c7032d1b705b528e6c10eae1890f9d2bc#016de28c7032d1b705b528e6c10eae1890f9d2bc"
 dependencies = [
  "catallax-numbers",
  "im",
@@ -997,7 +998,7 @@ dependencies = [
 [[package]]
 name = "catallax-step"
 version = "0.8.0"
-source = "git+https://github.com/BohnBawerick/catallax?rev=a5eb5600c71b3356bb9661faff545b9572a65f5f#a5eb5600c71b3356bb9661faff545b9572a65f5f"
+source = "git+https://github.com/BohnBawerick/catallax?rev=016de28c7032d1b705b528e6c10eae1890f9d2bc#016de28c7032d1b705b528e6c10eae1890f9d2bc"
 dependencies = [
  "catallax-intersect",
  "catallax-numbers",
@@ -1009,7 +1010,7 @@ dependencies = [
 [[package]]
 name = "catallax-topology"
 version = "0.8.0"
-source = "git+https://github.com/BohnBawerick/catallax?rev=a5eb5600c71b3356bb9661faff545b9572a65f5f#a5eb5600c71b3356bb9661faff545b9572a65f5f"
+source = "git+https://github.com/BohnBawerick/catallax?rev=016de28c7032d1b705b528e6c10eae1890f9d2bc#016de28c7032d1b705b528e6c10eae1890f9d2bc"
 dependencies = [
  "catallax-numbers",
  "catallax-recipe",
@@ -1021,7 +1022,7 @@ dependencies = [
 [[package]]
 name = "catallax-trace"
 version = "0.8.0"
-source = "git+https://github.com/BohnBawerick/catallax?rev=a5eb5600c71b3356bb9661faff545b9572a65f5f#a5eb5600c71b3356bb9661faff545b9572a65f5f"
+source = "git+https://github.com/BohnBawerick/catallax?rev=016de28c7032d1b705b528e6c10eae1890f9d2bc#016de28c7032d1b705b528e6c10eae1890f9d2bc"
 dependencies = [
  "libm",
 ]
@@ -1029,7 +1030,7 @@ dependencies = [
 [[package]]
 name = "catallax-transfer-derive"
 version = "0.8.0"
-source = "git+https://github.com/BohnBawerick/catallax?rev=a5eb5600c71b3356bb9661faff545b9572a65f5f#a5eb5600c71b3356bb9661faff545b9572a65f5f"
+source = "git+https://github.com/BohnBawerick/catallax?rev=016de28c7032d1b705b528e6c10eae1890f9d2bc#016de28c7032d1b705b528e6c10eae1890f9d2bc"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6267,6 +6268,7 @@ dependencies = [
  "soliddraft-document",
  "soliddraft-drawing",
  "soliddraft-exchange",
+ "soliddraft-form",
  "soliddraft-kernel-api",
  "soliddraft-kernel-catallax",
  "soliddraft-materials",
@@ -6432,6 +6434,7 @@ version = "0.11.2"
 dependencies = [
  "serde",
  "serde_json",
+ "soliddraft-form",
  "thiserror 2.0.21",
 ]
 
@@ -6454,6 +6457,7 @@ dependencies = [
  "catallax-shapes",
  "catallax-step",
  "catallax-topology",
+ "log",
  "rustix 1.1.5",
  "serde",
  "serde_json",

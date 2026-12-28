@@ -367,7 +367,6 @@ impl AssemblyDocument {
             }
         };
 
-        let index: BTreeMap<&Body, usize> = movers.keys().zip(0..).collect();
         let origins: Vec<DVec3> = movers.values().map(|p| p.translation).collect();
         let motionless = BTreeSet::new();
         let mut joined = Joined((0..nodes).collect());
@@ -397,9 +396,15 @@ impl AssemblyDocument {
                 let held: Vec<&Body> = movers.keys().zip(&side).filter_map(|(b, s)| s.then_some(b)).collect();
                 let at = held.iter().map(|b| movers[*b].translation).sum::<DVec3>() / held.len().max(1) as f64;
                 let own: Vec<Constraint> = constraints.iter().map(|c| (*c).clone()).collect();
-                let mated = Mated { constraints: &own, ties: &ties, frames: &motionless, explain: false };
+                let mated = Mated {
+                    constraints: &own,
+                    ties: &ties,
+                    frames: &motionless,
+                    untold: &super::motion::NONE_UNTOLD,
+                    explain: false,
+                };
                 // Each row in the motion of the second link: the velocity of `at` and its turn.
-                let rows = super::motion::jacobian(&index, &poses, &mated, true).into_iter().map(|row| {
+                let rows = super::motion::jacobian(&movers, &mated, true).into_iter().map(|row| {
                     let mut out = [0.0; 6];
                     for (column, v) in row {
                         let (body, k) = (column / 6, column % 6);
@@ -539,7 +544,7 @@ impl AssemblyDocument {
                 }
                 Constraint::Coupler { mate, a, b, ratio, reverse, .. } => {
                     let (Some(na), Some(nb)) = (node(&a.body), node(&b.body)) else { continue };
-                    let factor = super::solver::nearest(&(&ratio[1] / &ratio[0])) * if *reverse { -1.0 } else { 1.0 };
+                    let factor = super::solver::nearest(&(&*ratio[1] / &*ratio[0])) * if *reverse { -1.0 } else { 1.0 };
                     let direction = |s: &super::solver::Slide| rotate(&poses[&s.body], s.direction);
                     // With no reference part a slide is measured from the assembly's frame.
                     let from = [a, b].map(|s| s.from.as_ref().and_then(node).unwrap_or(0));
@@ -558,7 +563,7 @@ impl AssemblyDocument {
                 let motion = match constraints.iter().find_map(|c| match c {
                     Constraint::Axes { a, axis_a, coaxial: true, .. } => {
                         let at = poses.get(a)?;
-                        let local = DVec3::from_array(axis_a.through.each_ref().map(super::solver::nearest));
+                        let local = DVec3::from_array(axis_a.through.each_ref().map(|v| super::solver::nearest(v)));
                         Some((at.apply(local), rotate(at, axis_a.direction).normalize()))
                     }
                     _ => None,

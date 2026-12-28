@@ -60,6 +60,18 @@ fn field(app: &mut App, value: &str) {
     app.run_steps(4);
 }
 
+/// Until the status line says the file is written, which happens on a thread of its own.
+fn until_exported(app: &mut App) {
+    for _ in 0..6000 {
+        app.run_steps(1);
+        if app.state().state.note.as_ref().is_some_and(|note| note.text.starts_with("Exported")) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("not exported: {:?}", app.state().state.note.as_ref().map(|note| note.text.clone()));
+}
+
 fn click(app: &mut App, point: Pos2) {
     app.hover_at(point);
     app.run_steps(4);
@@ -183,7 +195,7 @@ fn shell_opens_picks_previews_edits_persists_selects_and_exports() {
     app.state_mut()
         .state
         .push(AppAction::Export { format: soliddraft_exchange::Format::Step, path: Some(step.clone()) });
-    app.run_steps(8);
+    until_exported(&mut app);
     assert!(std::fs::read_to_string(step).unwrap().starts_with("ISO-10303-21;"));
     app.render().unwrap().save(out.join("tray-1.5mm-reopened.png")).unwrap();
     std::fs::write(
@@ -308,7 +320,7 @@ fn bored_tray_creates_edits_persists_selects_and_exports() {
     app.state_mut()
         .state
         .push(AppAction::Export { format: soliddraft_exchange::Format::Step, path: Some(step.clone()) });
-    app.run_steps(8);
+    until_exported(&mut app);
     assert!(std::fs::read_to_string(step).unwrap().starts_with("ISO-10303-21;"));
     app.render().unwrap().save(out.join("bored-tray-1.5mm-reopened.png")).unwrap();
 }

@@ -8,7 +8,7 @@
 //!
 //! Runs a fixed number of cases from a fixed seed, so a failure reproduces. To search
 //! further: `PROPTEST_CASES=20000 PROPTEST_RNG_SEED=7 cargo test -p soliddraft-assistant
-//! --test protocol_fuzz`.
+//! --test suite protocol_fuzz::`.
 
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};

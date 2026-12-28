@@ -63,6 +63,10 @@ pub struct Record {
     pub written_ms: u64,
     /// The copy's revision: the semantic hash of the document it holds.
     pub revision: ContentHash,
+    /// The form that was open on the document with work in it, as the app keeps it. That work
+    /// is in no revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_form: Option<serde_json::Value>,
 }
 
 impl Record {
@@ -76,6 +80,7 @@ impl Record {
             path: path.map(Path::to_path_buf),
             written_ms: millis(SystemTime::now()),
             revision,
+            open_form: None,
         }
     }
 
@@ -193,7 +198,7 @@ pub enum Standing {
     /// The copy has another revision, or its file cannot be read. Its timestamp need
     /// not be newer than the file's.
     Newer,
-    /// The file has the copy's revision: nothing to recover.
+    /// The file has the copy's revision and no form was open: nothing to recover.
     Saved,
     /// Retained for API compatibility. `RecoveryCopy::standing` no longer returns this.
     Older,
@@ -215,7 +220,8 @@ impl RecoveryCopy {
         }
         match identify_file(path) {
             Ok(saved)
-                if saved.id == self.record.id
+                if self.record.open_form.is_none()
+                    && saved.id == self.record.id
                     && saved.kind == self.record.kind
                     && saved.revision == self.record.revision =>
             {

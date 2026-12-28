@@ -1,9 +1,10 @@
 name: Hosted CI
 
+# The full test: every night on main, on every push to a release branch, and by hand on any branch.
+# A pull request runs merge.yml instead. docs/testing.md says what each is for.
 on:
   push:
-    branches: [main, 'release/**']
-  pull_request:
+    branches: ['release/**']
   schedule:
     - cron: '17 23 * * *'
   workflow_dispatch:
@@ -285,9 +286,9 @@ jobs:
         env:
           SOLIDDRAFT_BLESS: "1"
         run: |
-          cargo test -p soliddraft-cli --test view_exit_test bracket_catallax_views_match_golden_across_runs --locked -- --exact
-          cargo test -p soliddraft-cli --test draw_exit_test bracket_drawing_exports_and_follows_the_part --locked -- --exact
-          cargo test -p soliddraft-cli --test d3_exit_test bracket_sections_details_and_sheets --locked -- --exact
+          cargo test -p soliddraft-cli --test suite view_exit_test::bracket_catallax_views_match_golden_across_runs --locked -- --exact
+          cargo test -p soliddraft-cli --test suite draw_exit_test::bracket_drawing_exports_and_follows_the_part --locked -- --exact
+          cargo test -p soliddraft-cli --test suite d3_exit_test::bracket_sections_details_and_sheets --locked -- --exact
       - uses: actions/upload-artifact@v4
         if: inputs.refresh_catallax_views
         with:
@@ -408,14 +409,14 @@ jobs:
         run: |
           out="$RUNNER_TEMP/bracket-export/pmi"
           mkdir -p "$out"
-          SOLIDDRAFT_PMI_PROOF_DIR="$out" cargo test --locked -p soliddraft-app --test pmi_bracket
+          SOLIDDRAFT_PMI_PROOF_DIR="$out" cargo test --locked -p soliddraft-app --test suite pmi_bracket::
           python3 ci/check-step-pmi.py "$out/p1-bracket-pmi.step" ci/fixtures/pmi/p1-bracket-pmi.json
           python3 ci/check-step-pmi.py "$out/p1-bracket-pmi-reexported.step" ci/fixtures/pmi/p1-bracket-pmi.json
       - name: Export the newer kinds of manufacturing information and read them in OpenCASCADE
         run: |
           out="$RUNNER_TEMP/bracket-export/pmi"
           mkdir -p "$out"
-          SOLIDDRAFT_PMI_PROOF_DIR="$out" cargo test --locked -p soliddraft-app --test pmi_step_kinds
+          SOLIDDRAFT_PMI_PROOF_DIR="$out" cargo test --locked -p soliddraft-app --test suite pmi_step_kinds::
           python3 ci/check-step-pmi.py "$out/new-kinds-pmi.step" ci/fixtures/pmi/new-kinds-pmi.json
           python3 ci/check-step-pmi.py "$out/new-kinds-pmi-reexported.step" ci/fixtures/pmi/new-kinds-pmi.json
           python3 ci/check-step-pmi.py "$out/countersunk-pmi.step" ci/fixtures/pmi/countersunk-pmi.json
@@ -427,7 +428,7 @@ jobs:
         run: |
           out="$RUNNER_TEMP/bracket-export/pmi"
           mkdir -p "$out"
-          SOLIDDRAFT_PMI_PROOF_DIR="$out" cargo test --locked -p soliddraft-app --test pmi_step_update
+          SOLIDDRAFT_PMI_PROOF_DIR="$out" cargo test --locked -p soliddraft-app --test suite pmi_step_update::
           python3 ci/check-step-pmi.py "$out/p1-bracket-views.step" ci/fixtures/pmi/p1-bracket-views.json
           python3 ci/check-step-pmi.py "$out/p1-bracket-received.step" ci/fixtures/pmi/p1-bracket-received.json
           python3 ci/check-step-pmi.py "$out/p1-bracket-received-flatness-0.02.step" ci/fixtures/pmi/p1-bracket-received-flatness-0.02.json
@@ -439,7 +440,7 @@ jobs:
         run: |
           out="$RUNNER_TEMP/bracket-export/pmi"
           mkdir -p "$out"
-          SOLIDDRAFT_PMI_PROOF_DIR="$out" cargo test --locked -p soliddraft-app --test pmi_3d_pdf
+          SOLIDDRAFT_PMI_PROOF_DIR="$out" cargo test --locked -p soliddraft-app --test suite pmi_3d_pdf::
           python3 ci/check-pdf3d.py "$out/p1-bracket-3d.pdf" ci/fixtures/pmi/p1-bracket-3d-pdf.json
       # The files an assembly exports for Blender are opened in the Khronos glTF validator and
       # in Blender without a window, both pinned by ci/check-blender.py. Blender has to show
@@ -457,7 +458,7 @@ jobs:
           trap 'rm -rf -- "$tools"' EXIT
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libegl1 libgl1 libsm6 libxfixes3 libxi6 libxkbcommon0 libxrender1 libxxf86vm1
-          SOLIDDRAFT_BLENDER_PROOF_DIR="$out" cargo test --locked -p soliddraft-scene --test animation
+          SOLIDDRAFT_BLENDER_PROOF_DIR="$out" cargo test --locked -p soliddraft-scene --test suite animation::
           python3 ci/check-blender.py "$tools" "$out"
       # xmllint validates the QIF file against the pinned QIF 3.0 schema, and a script with
       # no QIF library reads each requirement back against the inspection CSV.
@@ -467,7 +468,7 @@ jobs:
           mkdir -p "$out"
           command -v xmllint || { sudo apt-get update && sudo apt-get install -y --no-install-recommends libxml2-utils; }
           SOLIDDRAFT_PMI_PROOF_DIR="$out" SOLIDDRAFT_QIF_SCHEMA="$PWD/crates/soliddraft-exchange/tests/qif-3.0/QIFApplications/QIFDocument.xsd" \
-            cargo test --locked -p soliddraft-app --test pmi_qif
+            cargo test --locked -p soliddraft-app --test suite pmi_qif::
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -582,9 +583,6 @@ jobs:
     defaults:
       run:
         shell: bash
-    outputs:
-      partitions: ${{ steps.archives.outputs.partitions }}
-      partition_count: ${{ steps.archives.outputs.count }}
     steps:
       - name: Prepare Blade Ubuntu container
         if: startsWith(runner.name, 'blade-sd-')
@@ -648,10 +646,9 @@ jobs:
         with:
           name: check-selection
           path: ${{ runner.temp }}/check-selection
-      - name: Build the selected test archives once
-        id: archives
+      - name: Build the selected test archive once
         working-directory: ${{ env.LINUX_ARCHIVE_WORKSPACE }}
-        run: ci/run test-build-shards "$SOLIDDRAFT_SCRATCH/test-archives" "$RUNNER_TEMP/check-selection/selection.json"
+        run: ci/run test-build "$SOLIDDRAFT_SCRATCH/workspace-tests.tar.zst" "$RUNNER_TEMP/check-selection/selection.json"
       - name: Run workspace documentation tests
         working-directory: ${{ env.LINUX_ARCHIVE_WORKSPACE }}
         run: ci/run test-doc "$RUNNER_TEMP/check-selection/selection.json"
@@ -662,10 +659,13 @@ jobs:
           python3 ci/blade-disk.py stop || disk_failed=1
           rm -rf -- "$CARGO_TARGET_DIR"
           exit "$disk_failed"
-      - uses: ./.github/actions/test-archives
+      - uses: actions/upload-artifact@v4
         with:
-          directory: ${{ env.SOLIDDRAFT_SCRATCH }}/test-archives
-          count: ${{ steps.archives.outputs.count }}
+          name: workspace-tests-linux
+          path: ${{ env.SOLIDDRAFT_SCRATCH }}/workspace-tests.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
       - name: Compiler cache statistics
         if: always()
         run: |
@@ -700,11 +700,11 @@ jobs:
   partition-linux:
     needs: [select, build-linux]
     if: contains(fromJSON(needs.select.outputs.selected), 'test-linux')
-    name: Execute Linux partition ${{ matrix.shard }}/${{ needs.build-linux.outputs.partition_count }}
+    name: Execute Linux partition ${{ matrix.shard }}/8
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.build-linux.outputs.partitions) }}
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       SOLIDDRAFT_REQUIRE_GPU: "1"
       LP_NUM_THREADS: "1"
@@ -739,7 +739,7 @@ jobs:
           tool: cargo-nextest
       - uses: actions/download-artifact@v4
         with:
-          name: workspace-tests-linux-${{ matrix.shard }}
+          name: workspace-tests-linux
           path: ${{ runner.temp }}
       - name: Install the software Vulkan adapter for rendered workspace tests
         run: |
@@ -750,7 +750,7 @@ jobs:
           echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/soliddraft-runtime" >> "$GITHUB_ENV"
       - name: Run the workspace archive partition
         working-directory: ${{ env.LINUX_ARCHIVE_WORKSPACE }}
-        run: ci/run test-shard "$RUNNER_TEMP/workspace-tests.tar.zst" "${{ matrix.shard }}/${{ needs.build-linux.outputs.partition_count }}" "target/nextest/ci/inventory.json" "$RUNNER_TEMP/listing.json"
+        run: ci/run test-shard "$RUNNER_TEMP/workspace-tests.tar.zst" "${{ matrix.shard }}/8" target/nextest/ci/inventory.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -779,7 +779,7 @@ jobs:
           pattern: workspace-partition-linux-*
           path: ${{ runner.temp }}/partitions
       - name: Require complete execution coverage and publish this shard
-        run: python3 ci/merge-shards.py "$RUNNER_TEMP/partitions" "${{ matrix.shard }}/4" "${{ needs.build-linux.outputs.partition_count }}" target/nextest/ci/junit.xml
+        run: python3 ci/merge-shards.py "$RUNNER_TEMP/partitions" "${{ matrix.shard }}/4" 8 target/nextest/ci/junit.xml
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -1073,10 +1073,10 @@ jobs:
           if-no-files-found: warn
       - name: Generate the display-state and Mate Controller fixtures
         run: |
-          cargo test --locked -p soliddraft-app --test appearance_panel named_state_renders_two_body_appearances_and_reopens_with_visibility -- --exact
+          cargo test --locked -p soliddraft-app --test suite appearance_panel::named_state_renders_two_body_appearances_and_reopens_with_visibility -- --exact
           mkdir -p target/web-dist/fixtures
           cp target/exit-test/display-states{,-service}.dwprt target/web-dist/fixtures/
-          SOLIDDRAFT_CONTROLLER_BROWSER_FIXTURES="$PWD/target/web-dist/fixtures" cargo test --locked -p soliddraft-app --test app_tools mate_controller_animation_keeps_driver_identity_when_reordered -- --exact
+          SOLIDDRAFT_CONTROLLER_BROWSER_FIXTURES="$PWD/target/web-dist/fixtures" cargo test --locked -p soliddraft-app --test suite app_tools::mate_controller_animation_keeps_driver_identity_when_reordered -- --exact
       - name: Check display states and Mate Controller drafts in Chromium
         timeout-minutes: 10
         env:
@@ -1105,15 +1105,15 @@ jobs:
           mkdir -p "$SOLIDDRAFT_BROWSER_FIXTURES"
           # Run only fixture producers here. Native renderer tests run in the workspace jobs.
           fixture() {
-            cargo test --locked -p soliddraft-app --test "$1" "$2" -- --exact
+            cargo test --locked -p soliddraft-app --test suite "$1" -- --exact
           }
-          fixture configuration_grid renaming_a_global_keeps_case_distinct_configuration_bindings
-          fixture hole_thread a_drawing_calls_out_each_counterbore_after_one_opening_is_skimmed
-          fixture hole_thread updating_the_drawing_keeps_one_thread_note_when_two_groups_join
-          fixture hole_wizard parameter_grid_edits_rebuild_a_blind_wizard_hole
-          fixture hole_wizard tapped_surface_offset_is_called_out_as_blind
-          fixture hole_wizard a_headless_legacy_hole_position_edit_produces_the_browser_fixture
-          fixture extrude_from_faces a_headless_curved_start_part_produces_the_browser_fixture
+          fixture configuration_grid::renaming_a_global_keeps_case_distinct_configuration_bindings
+          fixture hole_thread::a_drawing_calls_out_each_counterbore_after_one_opening_is_skimmed
+          fixture hole_thread::updating_the_drawing_keeps_one_thread_note_when_two_groups_join
+          fixture hole_wizard::parameter_grid_edits_rebuild_a_blind_wizard_hole
+          fixture hole_wizard::tapped_surface_offset_is_called_out_as_blind
+          fixture hole_wizard::a_headless_legacy_hole_position_edit_produces_the_browser_fixture
+          fixture extrude_from_faces::a_headless_curved_start_part_produces_the_browser_fixture
       - name: Check hole, drawing, and parameter regressions in Chromium
         env:
           CHROME_DEVTOOLS_AXI_EXECUTABLE_PATH: /usr/bin/google-chrome
@@ -1441,23 +1441,23 @@ jobs:
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 install -y --no-install-recommends mesa-vulkan-drivers
           mkdir -p "$XDG_RUNTIME_DIR"
           chmod 700 "$XDG_RUNTIME_DIR"
-      - run: cargo test -p soliddraft-app --test catallax_exit -- --nocapture
-      - run: cargo test -p soliddraft-app --test shell_tool -- --nocapture
-      - run: cargo test -p soliddraft-app --test drawing_exit -- --nocapture
-      - run: cargo test -p soliddraft-app --test exit_test bracket_by_hand_saved_reopened_rebuilt_and_repaired -- --nocapture
-      - run: cargo test -p soliddraft-app --test drag_preview -- --nocapture
-      - run: cargo test -p soliddraft-app --test drag_preview_interface -- --nocapture
-      - run: cargo test -p soliddraft-app --test measure_panel -- --nocapture
-      - run: cargo test -p soliddraft-app --test measure_guides -- --nocapture
-      - run: cargo test -p soliddraft-app --test mate_panel -- --nocapture
-      - run: cargo test -p soliddraft-app --test subassembly_panel -- --nocapture
-      - run: cargo test -p soliddraft-app --test interference_panel -- --nocapture
-      - run: cargo test -p soliddraft-app --test configuration_grid -- --nocapture
+      - run: 'cargo test -p soliddraft-app --test suite catallax_exit:: -- --nocapture'
+      - run: 'cargo test -p soliddraft-app --test suite shell_tool:: -- --nocapture'
+      - run: 'cargo test -p soliddraft-app --test suite drawing_exit:: -- --nocapture'
+      - run: cargo test -p soliddraft-app --test suite exit_test::bracket_by_hand_saved_reopened_rebuilt_and_repaired -- --nocapture
+      - run: 'cargo test -p soliddraft-app --test suite drag_preview:: -- --nocapture'
+      - run: 'cargo test -p soliddraft-app --test suite drag_preview_interface:: -- --nocapture'
+      - run: 'cargo test -p soliddraft-app --test suite measure_panel:: -- --nocapture'
+      - run: 'cargo test -p soliddraft-app --test suite measure_guides:: -- --nocapture'
+      - run: 'cargo test -p soliddraft-app --test suite mate_panel:: -- --nocapture'
+      - run: 'cargo test -p soliddraft-app --test suite subassembly_panel:: -- --nocapture'
+      - run: 'cargo test -p soliddraft-app --test suite interference_panel:: -- --nocapture'
+      - run: 'cargo test -p soliddraft-app --test suite configuration_grid:: -- --nocapture'
       - name: Draw the quick renders, with their videos
         env:
           SOLIDDRAFT_RENDER_VIDEO: "1"
           XDG_DATA_HOME: ${{ runner.temp }}/renders-data
-        run: cargo test -p soliddraft-app --test renders -- --nocapture
+        run: 'cargo test -p soliddraft-app --test suite renders:: -- --nocapture'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -1495,23 +1495,23 @@ jobs:
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 install -y --no-install-recommends mesa-vulkan-drivers
           mkdir -p "$XDG_RUNTIME_DIR"
           chmod 700 "$XDG_RUNTIME_DIR"
-      - run: cargo test -p soliddraft-app --test catallax_exit -- --nocapture
-      - run: cargo test -p soliddraft-app --test shell_tool -- --nocapture
-      - run: cargo test -p soliddraft-app --test drawing_exit -- --nocapture
-      - run: cargo test -p soliddraft-app --test exit_test bracket_by_hand_saved_reopened_rebuilt_and_repaired -- --nocapture
-      - run: cargo test -p soliddraft-app --test drag_preview -- --nocapture
-      - run: cargo test -p soliddraft-app --test drag_preview_interface -- --nocapture
-      - run: cargo test -p soliddraft-app --test measure_panel -- --nocapture
-      - run: cargo test -p soliddraft-app --test measure_guides -- --nocapture
-      - run: cargo test -p soliddraft-app --test mate_panel -- --nocapture
-      - run: cargo test -p soliddraft-app --test subassembly_panel -- --nocapture
-      - run: cargo test -p soliddraft-app --test interference_panel -- --nocapture
-      - run: cargo test -p soliddraft-app --test configuration_grid -- --nocapture
+      - run: 'cargo test -p soliddraft-app --test suite catallax_exit:: -- --nocapture'
+      - run: 'cargo test -p soliddraft-app --test suite shell_tool:: -- --nocapture'
+      - run: 'cargo test -p soliddraft-app --test suite drawing_exit:: -- --nocapture'
+      - run: cargo test -p soliddraft-app --test suite exit_test::bracket_by_hand_saved_reopened_rebuilt_and_repaired -- --nocapture
+      - run: 'cargo test -p soliddraft-app --test suite drag_preview:: -- --nocapture'
+      - run: 'cargo test -p soliddraft-app --test suite drag_preview_interface:: -- --nocapture'
+      - run: 'cargo test -p soliddraft-app --test suite measure_panel:: -- --nocapture'
+      - run: 'cargo test -p soliddraft-app --test suite measure_guides:: -- --nocapture'
+      - run: 'cargo test -p soliddraft-app --test suite mate_panel:: -- --nocapture'
+      - run: 'cargo test -p soliddraft-app --test suite subassembly_panel:: -- --nocapture'
+      - run: 'cargo test -p soliddraft-app --test suite interference_panel:: -- --nocapture'
+      - run: 'cargo test -p soliddraft-app --test suite configuration_grid:: -- --nocapture'
       - name: Draw the quick renders, with their videos
         env:
           SOLIDDRAFT_RENDER_VIDEO: "1"
           XDG_DATA_HOME: ${{ runner.temp }}/renders-data
-        run: cargo test -p soliddraft-app --test renders -- --nocapture
+        run: 'cargo test -p soliddraft-app --test suite renders:: -- --nocapture'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -1606,7 +1606,7 @@ jobs:
       - name: Build, edit and reopen the release geometry and check raw STEP
         if: matrix.lane == 'proof'
         run: |
-          SOLIDDRAFT_RELEASE_PROOF_DIR="$RUNNER_TEMP/application-loop/release-geometry" cargo test --release --locked -p soliddraft-app --test release_geometry -- --nocapture --test-threads=1
+          SOLIDDRAFT_RELEASE_PROOF_DIR="$RUNNER_TEMP/application-loop/release-geometry" cargo test --release --locked -p soliddraft-app --test suite release_geometry:: -- --nocapture --test-threads=1
           .ci-ocp8/bin/python - "$RUNNER_TEMP/application-loop/release-geometry" <<'PYTHON'
           import importlib.metadata, pathlib, sys
           assert importlib.metadata.version("cadquery-ocp") == "8.0.1.1.0"
@@ -1732,7 +1732,7 @@ jobs:
       windows: ${{ contains(fromJSON(needs.select.outputs.selected), 'package-windows') }}
 
   gate:
-    name: ${{ github.event_name == 'workflow_dispatch' && inputs.refresh_catallax_views && 'Baseline refresh gate' || github.event_name == 'workflow_dispatch' && inputs.benchmark_linux_only && 'Linux benchmark gate' || github.event_name == 'workflow_dispatch' && inputs.macos_tests && 'Named macOS tests gate' || 'Merge gate' }}
+    name: ${{ github.event_name == 'workflow_dispatch' && inputs.refresh_catallax_views && 'Baseline refresh gate' || github.event_name == 'workflow_dispatch' && inputs.benchmark_linux_only && 'Linux benchmark gate' || github.event_name == 'workflow_dispatch' && inputs.macos_tests && 'Named macOS tests gate' || 'Full test gate' }}
     if: always()
     needs: [select, lint, kernel, step-opencascade, step-nist, build-linux, partition-linux, test-linux, build-macos, test-macos, test-windows, web, msrv, interactive-linux, interactive-macos, application-loop, packaging]
     runs-on: ubuntu-latest

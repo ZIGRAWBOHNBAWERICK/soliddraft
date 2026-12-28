@@ -1,0 +1,6 @@
+[[areas]]
+name = "app.fit"
+owner = "core"
+crate = "soliddraft-app"
+paths = ["crates/soliddraft-app/src/fit.rs", "crates/soliddraft-app/tests/stated_tolerance.rs"]
+module = ["fit"]

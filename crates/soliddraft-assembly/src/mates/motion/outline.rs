@@ -18,12 +18,12 @@ use super::super::solver::SlotMode;
 use super::interval::Number;
 use super::native::{World, world};
 use super::{
-    Body, Placement, Row, V, add, aligned, cross, direction, dot, local, mul, norm, range, rotate, scalar, sub, turn,
+    Own, Places, Pose, Row, V, add, aligned, cross, direction, dot, local, mul, norm, range, rotate, scalar, sub, turn,
     vector,
 };
 use crate::mates::{MateRefusal, RefusalCode, StoredSupport};
+use crate::placement::Placement;
 use num_traits::Signed;
-use std::collections::BTreeMap;
 
 /// One piece placed in the world: a line from `from` to `to`, or an arc about `centre`.
 struct Piece<N: Number> {
@@ -41,13 +41,13 @@ struct Placed<N: Number> {
     pieces: Vec<Piece<N>>,
 }
 
-fn placed_point<N: Number>(p: &Placement, v: V<N>) -> V<N> {
-    add(rotate(p, v), p.translation.to_array().map(N::f))
+fn placed_point<N: Number>(p: &Pose<N>, v: V<N>) -> V<N> {
+    add(rotate(p, v), p.at)
 }
 
-fn place<N: Number>(outline: &LocalOutline, at: &Placement) -> Placed<N> {
+fn place<N: Number>(outline: &LocalOutline, at: &Pose<N>) -> Placed<N> {
     let normal = rotate(at, direction(outline.plane.normal));
-    let offset = N::q(&outline.plane.offset) + dot(normal, at.translation.to_array().map(N::f));
+    let offset = N::q(&outline.plane.offset) + dot(normal, at.at);
     let n = outline.pieces.len();
     let pieces = (0..n)
         .map(|i| {
@@ -219,7 +219,7 @@ struct Spline<N: Number> {
 }
 
 impl<N: Number> Spline<N> {
-    fn placed(s: &crate::mates::StoredSpline, at: &Placement) -> Spline<N> {
+    fn placed(s: &crate::mates::StoredSpline, at: &Pose<N>) -> Spline<N> {
         Spline {
             degree: s.degree as usize,
             knots: s.knots.clone(),
@@ -412,7 +412,7 @@ fn outline_of(read: &Read) -> Option<&LocalOutline> {
 
 /// A follower's centre (a point, or a point on its axis), its axis direction when it has
 /// one, and its radius (zero for a vertex).
-fn follower<N: Number>(read: &Read, at: &Placement) -> (V<N>, Option<V<N>>, N) {
+fn follower<N: Number>(read: &Read, at: &Pose<N>) -> (V<N>, Option<V<N>>, N) {
     let radius = read.radius.as_ref().map_or(N::f(0.0), |r| match &r.value {
         Ok(r) => N::q(r),
         Err(s) => N::q(s).sqrt(),
@@ -540,7 +540,7 @@ fn along<N: Number>(mode: &SlotMode, total: N) -> N {
 /// The length of a path's outline or an arc slot's run, in doubles.
 fn run_length(read: &Read) -> Option<f64> {
     match &read.local {
-        Local::Outline(o) => Some(lengths(&place::<f64>(o, &Placement::IDENTITY)).iter().sum()),
+        Local::Outline(o) => Some(lengths(&place::<f64>(o, &Own.pose(&read.body))).iter().sum()),
         Local::ArcSlot(s) => {
             let (c, e0, e1) = (local::<f64>(&s.centre), local::<f64>(&s.ends[0]), local::<f64>(&s.ends[1]));
             Some(super::super::solver::nearest(&s.radius) * sweep(sub(e0, c), sub(e1, c), direction(s.depth)))
@@ -572,7 +572,7 @@ pub(super) fn arc_slot_rows<N: Number>(
     out: &mut Vec<Row<N>>,
     reads: &[Read],
     rule: &Rule,
-    poses: &BTreeMap<Body, Placement>,
+    poses: &impl Places<N>,
     rank: bool,
 ) {
     let (Rule::Slot { sign, mode, lock }, Local::ArcSlot(slot)) = (rule, &reads[0].local) else {
@@ -583,7 +583,7 @@ pub(super) fn arc_slot_rows<N: Number>(
         scalar(out, N::f(f64::NAN), false);
         return;
     };
-    let at = &poses[&reads[0].body];
+    let at = &poses.pose(&reads[0].body);
     let d = rotate(at, direction(slot.depth));
     let c = placed_point(at, local(&slot.centre));
     let (u0, u1) = (sub(placed_point(at, local(&slot.ends[0])), c), sub(placed_point(at, local(&slot.ends[1])), c));
@@ -609,20 +609,20 @@ pub(super) fn arc_slot_rows<N: Number>(
     }
     if let Some(lock) = lock {
         match lock.rotation() {
-            Ok(relative) => turn(out, at, &poses[&reads[1].body], relative),
+            Ok(relative) => turn(out, at, &poses.pose(&reads[1].body), relative),
             Err(_) => scalar(out, N::f(f64::NAN), true),
         }
     }
 }
 
 /// The residual rows of a Path or a Cam.
-pub(super) fn rows<N: Number>(out: &mut Vec<Row<N>>, reads: &[Read], rule: &Rule, poses: &BTreeMap<Body, Placement>) {
+pub(super) fn rows<N: Number>(out: &mut Vec<Row<N>>, reads: &[Read], rule: &Rule, poses: &impl Places<N>) {
     let Some(outline) = outline_of(&reads[0]) else {
         scalar(out, N::f(f64::NAN), false);
         return;
     };
-    let placed = place::<N>(outline, &poses[&reads[0].body]);
-    let (c, axis, r) = follower::<N>(&reads[1], &poses[&reads[1].body]);
+    let placed = place::<N>(outline, &poses.pose(&reads[0].body));
+    let (c, axis, r) = follower::<N>(&reads[1], &poses.pose(&reads[1].body));
     match rule {
         Rule::Path { mode, follow, up } => {
             let splines = placed.pieces.iter().any(|x| x.spline.is_some());
@@ -681,7 +681,8 @@ fn stored(cam: &StoredSupport, cam_at: &Placement) -> Option<Placed<f64>> {
     let StoredSupport::Outline { normal, offset, pieces } = cam else { return None };
     let to = |x: &[f64; 3]| glam::DVec3::from_array(*x);
     let at = |v: glam::DVec3, p: &Placement| p.apply(v).to_array();
-    let n = rotate(cam_at, direction(*normal));
+    let pose = Pose::of(cam_at);
+    let n = rotate(&pose, direction(*normal));
     Some(Placed::<f64> {
         normal: n,
         offset: *offset + dot(n, cam_at.translation.to_array()),
@@ -695,7 +696,7 @@ fn stored(cam: &StoredSupport, cam_at: &Placement) -> Option<Placed<f64>> {
                         .centre
                         .zip(p.radius)
                         .map(|(c, r)| (at(to(&c), cam_at), r, p.anticlockwise, pieces.len() == 1)),
-                    spline: p.spline.as_ref().map(|s| Spline::placed(s, cam_at)),
+                    spline: p.spline.as_ref().map(|s| Spline::placed(s, &pose)),
                 }
             })
             .collect(),

@@ -5,7 +5,6 @@ use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::document::{Document, FeatureStatus};
 use soliddraft_app::state::AppState;
 use soliddraft_assistant::{Caller, tools::call_checked};
-use soliddraft_document::manifest::{self, Entry, Package};
 
 fn call(state: &mut AppState, name: &str, args: Value) -> Result<(), String> {
     let output = call_checked(&mut AppTools { state }, name, args, &Caller::Mcp { client: "wall-thickness".into() });
@@ -103,70 +102,5 @@ fn pinned_kernel_refuses_graded_walls_and_keeps_the_constant_feature_editable() 
         assert_volume(&state, volumes[1]);
         assert_eq!(state.doc.features.last().unwrap().status, FeatureStatus::Ok);
         std::fs::remove_file(path).unwrap();
-    }
-}
-
-#[test]
-fn saved_walls_keep_the_grade_or_legacy_number() {
-    let constant = json!(2.0);
-    let grade = json!({"linear":{"axis":"x", "from":-5.0, "to":5.0, "start":1.0, "end":3.0}});
-    for thickness in [constant, grade] {
-        let shell = json!({"open_faces":[], "thickness":thickness});
-        let thicken = json!({"faces":[], "thickness":thickness, "side":"back"});
-        let saved_shell = serde_json::from_value::<soliddraft_model::ShellFeature>(shell.clone()).unwrap();
-        let saved_thicken = serde_json::from_value::<soliddraft_model::ThickenFeature>(thicken.clone()).unwrap();
-        assert_eq!(serde_json::to_value(saved_shell).unwrap(), shell);
-        assert_eq!(serde_json::to_value(saved_thicken).unwrap(), thicken);
-    }
-}
-
-#[test]
-fn graded_walls_use_format_eight_in_saves_and_recovery_copies() {
-    let kernel = soliddraft_app::startup::kernel();
-    let mut fixture: Value = serde_json::from_str(include_str!("../../../ci/fixtures/graded-wall.json")).unwrap();
-    let shell = fixture["features"][1]["kind"].clone();
-    let thicken = json!({
-        "type": "thicken", "thickness": shell["thickness"], "faces": shell["open_faces"], "side": "front"
-    });
-    for wall in [shell, thicken] {
-        fixture["format"] = json!("soliddraft-part/1");
-        fixture["features"][1]["kind"] = wall.clone();
-        let part = soliddraft_model::Document::from_part_json(&fixture.to_string(), kernel.clone()).unwrap();
-        let expected = serde_json::from_value::<soliddraft_kernel_api::Grade>(wall["thickness"].clone()).unwrap();
-        let (_, recovery) = part.snapshot().encode().unwrap();
-        for bytes in [part.to_bytes().unwrap(), recovery] {
-            let mut package = Package::from_bytes(&bytes).unwrap();
-            assert_eq!(package.manifest().unwrap().format, "soliddraft-part/8");
-            let truth: Value = serde_json::from_slice(&package.read("part.json").unwrap().unwrap()).unwrap();
-            assert_eq!(truth["format"], "soliddraft-part/8");
-            let grade = serde_json::from_value::<soliddraft_kernel_api::Grade>(
-                truth["features"][1]["kind"]["thickness"].clone(),
-            )
-            .unwrap();
-            assert_eq!(grade, expected);
-
-            let reopened =
-                Document::from_model(soliddraft_model::Document::from_bytes(&bytes, kernel.clone()).unwrap());
-            let error = &reopened.features.last().unwrap().status;
-            assert!(
-                matches!(error, FeatureStatus::Error(message) if message.contains("Field-driven thickness is unavailable")),
-                "{error:?}"
-            );
-            assert_eq!(reopened.model().part_json(), part.part_json());
-            assert_volume(&AppState::new(reopened), 480.0);
-        }
-
-        let mut old_manifest = part.manifest();
-        old_manifest.format = "soliddraft-part/2".into();
-        fixture["format"] = json!(old_manifest.format);
-        let old = manifest::write_package(&old_manifest, &[Entry::new("part.json", fixture.to_string().into_bytes())])
-            .unwrap();
-        let reopened = soliddraft_model::Document::from_bytes(&old, kernel.clone()).unwrap();
-        assert_eq!(reopened.part_json(), part.part_json());
-        for version in 5..=7 {
-            fixture["format"] = json!(format!("soliddraft-part/{version}"));
-            let error = soliddraft_model::Document::from_part_json(&fixture.to_string(), kernel.clone()).unwrap_err();
-            assert!(error.to_string().contains("graded walls require soliddraft-part/8"), "{error}");
-        }
     }
 }

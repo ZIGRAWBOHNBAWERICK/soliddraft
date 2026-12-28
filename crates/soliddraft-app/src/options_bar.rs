@@ -152,7 +152,12 @@ fn active_tool(state: &AppState) -> (Icon, String, String) {
     if let Some(editor) = &state.editor {
         let feature = |c: &&CommandSpec| c.ribbon.iter().any(|p| p.tab == Tab::Part(RibbonTab::Solid));
         let icon = commands::all().iter().find(|c| feature(c) && (c.active)(state)).map_or(Icon::Config, |c| c.icon);
-        return (icon, editor.title(), "Set it up in the side panel. Enter applies it, Esc cancels".into());
+        let hint = if matches!(editor.params, crate::state::EditorParams::Form(_)) {
+            "Pull its points, edges and faces. Enter finishes it"
+        } else {
+            "Set it up in the side panel. Enter applies it, Esc cancels"
+        };
+        return (icon, editor.title(), hint.into());
     }
     if state.measure.open {
         return (Icon::Measure, "Measure".into(), state.measure.bar());
@@ -319,7 +324,11 @@ fn show(ui: &mut egui::Ui, state: &mut AppState) {
         ui.spacing_mut().item_spacing.x = 8.0;
         let (icon, label, prompt) = active_tool(state);
         form_bar::title(ui, icon, &label);
-        if state.editor.is_some() {
+        if let Some(crate::state::EditorParams::Form(form)) = state.editor.as_mut().map(|e| &mut e.params) {
+            // Enter takes the number and stays: a shape is finished by its own button.
+            crate::form_keys::tool(ui, |ui, _| crate::form::number_box(ui, form));
+            state.form_bar.at_rest();
+        } else if state.editor.is_some() {
             feature_number_box(ui, state);
         } else {
             crate::dimension_edit::number_box(ui, state);

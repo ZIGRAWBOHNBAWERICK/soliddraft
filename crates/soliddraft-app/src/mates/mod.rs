@@ -12,4 +12,4 @@ pub use panel::{Draft, Family, MateAction, SlotMode, WidthMode, apply};
 pub(crate) use panel::{follow, report};
 pub use pick::MatePick;
 pub(crate) use registry::timeline_params;
-pub(crate) use words::{reached, unchanged};
+pub(crate) use words::{broken, reached, unchanged};

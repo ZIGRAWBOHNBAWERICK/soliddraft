@@ -21,6 +21,10 @@ impl SolidDraftApp {
         if self.preferences.as_ref().is_some_and(crate::preferences::Preferences::is_capturing_key) {
             return;
         }
+        // The keys answer a question that is up, not what is underneath it.
+        if self.state.leaving.is_some() || self.state.closing.is_some() {
+            return;
+        }
         // An open form takes Tab and Enter from its value and tick boxes. egui counts any
         // focused widget as typing, which would leave Enter to tick a box.
         let free = !egui::Popup::is_any_open(ctx) && self.state.palette.is_none();
@@ -242,6 +246,7 @@ impl SolidDraftApp {
         crate::file_notice::show(ctx, &mut self.state);
         crate::scan::window(ctx, &mut self.state);
         crate::recovery::window(ctx, &mut self.state);
+        crate::leaving::question(ctx, &mut self.state);
         #[cfg(target_arch = "wasm32")]
         crate::journal_browser::window(ctx, &mut self.state);
     }

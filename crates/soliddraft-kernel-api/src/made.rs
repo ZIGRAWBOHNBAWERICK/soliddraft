@@ -56,6 +56,7 @@ impl Origin {
             FaceRole::Cut => "cut".to_owned(),
             FaceRole::Side { .. }
             | FaceRole::Hole { .. }
+            | FaceRole::Form { .. }
             | FaceRole::FeatureCopy { .. }
             | FaceRole::Other
             | FaceRole::Blend { .. }

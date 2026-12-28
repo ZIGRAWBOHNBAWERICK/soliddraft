@@ -950,8 +950,15 @@ impl Text<'_> {
             }
             return Ok(());
         }
-        // The command that is there can't say it. One that can takes its place, where nothing
-        // in it is worked out.
+        // The command that is there can't say it. A cage is said whole, so where the line that
+        // makes the shape can't be written again, a line after the last that pulled it can.
+        if let model::FeatureKind::Form(form) = &new.kind {
+            let call = self.call(maker, &new.name)?;
+            if made.behind.len() > 1 || !call.arguments.first().is_some_and(written_out) {
+                return self.say_cage(&made, new, form);
+            }
+        }
+        // One that can takes its place, where nothing in it is worked out.
         let call = self.call(maker, &new.name)?.clone();
         if made.behind.len() > 1 || !call.arguments.first().is_some_and(written_out) {
             return Err(self.by_hand(new.id, &new.name));
@@ -970,6 +977,23 @@ impl Text<'_> {
         if !self.edits.rewrite(call.range.clone(), text.trim_end_matches(';').to_owned()) {
             return Err(UNSAID.into());
         }
+        Ok(())
+    }
+
+    /// Writes a freeform shape's cage after the last command behind it.
+    fn say_cage(&mut self, made: &Made<'_>, new: &model::Feature, form: &model::FormFeature) -> Result<(), String> {
+        let (last, _) = made.behind.last().ok_or(STALE)?;
+        let end = self.call(*last, &new.name)?.outer.end;
+        let feature = self.names(Some(last + 1)).remove(&new.id).unwrap_or_else(|| new.name.clone());
+        let input = json!({ "feature": feature, "cage": form.cage });
+        let mut behind: Vec<(&str, &Value)> =
+            made.behind.iter().map(|(i, input)| (self.script.calls[*i].op.as_str(), input)).collect();
+        behind.push(("edit_form", &input));
+        if !made_by(&made.before, &behind, made.nth).is_some_and(|kind| self.is_wanted(&kind, new)) {
+            return Err(self.by_hand(new.id, &new.name));
+        }
+        self.flows = true;
+        self.edits.insert_after(end, &statement(&made.before, "edit_form", &input));
         Ok(())
     }
 

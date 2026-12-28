@@ -13,7 +13,7 @@ import sys
 
 UNACQUIRED = 'was not acquired by Runner'
 # Fails because something before it did not succeed.
-GATE = 'Merge gate'
+GATE = 'Full test gate'
 
 
 def gh(*args):

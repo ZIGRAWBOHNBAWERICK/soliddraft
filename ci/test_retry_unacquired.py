@@ -10,7 +10,7 @@ NEVER_STARTED = 'The job was not acquired by Runner of type hosted even after mu
 
 
 def jobs(**conclusions):
-    return [dict(id=name, name='Merge gate' if name == 'gate' else name, conclusion=conclusion)
+    return [dict(id=name, name='Full test gate' if name == 'gate' else name, conclusion=conclusion)
             for name, conclusion in conclusions.items()]
 
 

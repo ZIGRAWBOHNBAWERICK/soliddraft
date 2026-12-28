@@ -1566,7 +1566,7 @@ fn c_slots_and_recesses_keep_face_roles_through_depth_and_stop_edits() {
     let received = Part::imported("Slotted plate STEP", part.step("Slotted plate"));
     let found = received.recognised();
     let [through] = found.slots.as_slice() else { panic!("one slot, not {:#?}", found.slots) };
-    assert!(through.through && near(through.width, 8.0) && near(through.length, 38.0), "{through:?}");
+    assert!(through.through == Some(true) && near(through.width, 8.0) && near(through.length, 38.0), "{through:?}");
     let open: Vec<_> = found.recesses.iter().filter(|r| r.open_sided).collect();
     let [open] = open.as_slice() else { panic!("one recess open at its end, not {:#?}", found.recesses) };
     assert!(near(open.depth, 7.0), "{open:?}");

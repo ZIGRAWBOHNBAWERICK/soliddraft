@@ -197,6 +197,23 @@ class Concurrency(unittest.TestCase):
             self.assertEqual(len(re.findall(r"^\s*concurrency:", text, re.MULTILINE)), 1, path.name)
 
 
+class Readable(unittest.TestCase):
+    def test_no_unquoted_value_holds_a_colon_and_a_space(self):
+        # YAML reads one as a key, and GitHub then does not start the workflow at all.
+        for path in WORKFLOWS:
+            block = None
+            for number, line in enumerate(path.read_text().splitlines(), 1):
+                indent = len(line) - len(line.lstrip())
+                if block is not None and (not line.strip() or indent > block):
+                    continue
+                block = None
+                value = re.match(r'\s*(?:- )?[\w-]+: +(.*)$', line)
+                if value and re.fullmatch(r'[|>][+-]?\d*', value[1]):
+                    block = indent
+                elif value and value[1][:1] not in ('"', "'", '{', '[', '#'):
+                    self.assertNotRegex(value[1].split(' #')[0], r': |:$', f'{path.name}:{number}')
+
+
 class BaselineRefresh(unittest.TestCase):
     def test_refresh_dispatch_has_its_own_gate(self):
         text = next(p for p in WORKFLOWS if p.name == 'hosted.yml').read_text()
@@ -214,7 +231,7 @@ class BaselineRefresh(unittest.TestCase):
                 self.assertEqual(render(refresh, **values), str(refreshing).lower())
                 self.assertEqual(evaluate(condition, **values), not refreshing)
                 self.assertEqual(render(name, **values),
-                                 'Baseline refresh gate' if refreshing else 'Merge gate')
+                                 'Baseline refresh gate' if refreshing else 'Full test gate')
 
     def test_linux_benchmark_has_its_own_gate(self):
         text = next(p for p in WORKFLOWS if p.name == 'hosted.yml').read_text()
@@ -225,7 +242,7 @@ class BaselineRefresh(unittest.TestCase):
                 with self.subTest(event=event, requested=requested):
                     values = dict(event_name=event, inputs={'benchmark_linux_only': requested})
                     expected = ('Linux benchmark gate' if event == 'workflow_dispatch' and requested
-                                else 'Merge gate')
+                                else 'Full test gate')
                     self.assertEqual(render(name, **values), expected)
 
     def test_selection_step_runs_only_generators_for_refresh(self):
@@ -359,7 +376,7 @@ class NamedMacOSTests(unittest.TestCase):
         gate = re.search(r'^  gate:\n    name: (.*)$', text, re.M)[1]
         self.assertEqual(render(gate, event_name='workflow_dispatch', inputs={'macos_tests': 'p t'}),
                          'Named macOS tests gate')
-        self.assertEqual(render(gate, event_name='workflow_dispatch'), 'Merge gate')
+        self.assertEqual(render(gate, event_name='workflow_dispatch'), 'Full test gate')
 
 
 class ReleaseBranchQualification(unittest.TestCase):
@@ -718,15 +735,39 @@ class RustCache(unittest.TestCase):
             for block in re.findall(r"      - uses: Swatinem/rust-cache@v2\n(.*?)(?=      - |\Z)",
                                     path.read_text(), re.DOTALL):
                 count += 1
-                saves = "false" if path.name == "lane.yml" else "${{ github.ref == 'refs/heads/main' }}"
+                saves = "false" if path.name in ("lane.yml", "faults.yml") else "${{ github.ref == 'refs/heads/main' }}"
                 self.assertIn(f"save-if: {saves}\n", block, path.name)
                 key = re.search(r"shared-key: ([\w-]+)", block)
                 self.assertIsNotNone(key, path.name)
                 keys.add(key[1])
                 self.assertNotRegex(block, r"(?m)^          key:")
-        self.assertEqual(count, 17)
-        self.assertEqual(keys, {'native-dev', 'native-test-opt2', 'wasm-dev',
+        self.assertEqual(count, 22)
+        self.assertEqual(keys, {'native-dev', 'native-test-opt2', 'merge-tests', 'wasm-dev',
                                 'native-release', 'wasm-release'})
+
+
+class NamedTests(unittest.TestCase):
+    def test_every_test_a_workflow_or_script_names_is_there(self):
+        # Cargo runs nothing, and passes, when a filter matches no test.
+        root = pathlib.Path(__file__).resolve().parent.parent
+        files = [*WORKFLOWS, *(root / 'ci/gpu-acceptance').glob('*.py')]
+        suites = {path.parent.parent.name: path.parent for path in root.glob('crates/*/tests/suite.rs')}
+        seen = 0
+        for path in files:
+            text = re.sub(r'\\\n\s*', '', path.read_text())
+            for crate, program in re.findall(r'cargo (?:test|nextest)[^\n]*?-p (soliddraft-[\w-]+)[^\n]*?--test (\S+)', text):
+                with self.subTest(file=path.name, crate=crate, program=program):
+                    self.assertTrue(program == 'suite' if crate in suites
+                                    else (root / f'crates/{crate}/tests/{program}.rs').is_file())
+            named = re.findall(r"(?:--test suite|^ +fixture|'--exact',) '?(\w+)::(\w*)", text, re.M)
+            bare = re.findall(r"'--exact', '(\w+)'", text) if path.suffix == '.py' else []
+            self.assertEqual(bare, [], f'{path.name}: name the module too')
+            for module, test in named:
+                seen += 1
+                with self.subTest(file=path.name, test=f'{module}::{test}'):
+                    found = [folder / f'{module}.rs' for folder in suites.values() if (folder / f'{module}.rs').is_file()]
+                    self.assertTrue(any(not test or re.search(rf'\bfn {test}\(', file.read_text()) for file in found))
+        self.assertGreater(seen, 30)
 
 
 class LaneCheck(unittest.TestCase):

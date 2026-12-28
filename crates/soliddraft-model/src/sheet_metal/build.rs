@@ -57,9 +57,14 @@ const SPECK: f64 = 1e-4;
 /// A flange joined to the sheet, with its bend's and its flat piece's faces.
 type Joined = (OpResult, [Origin; 2], [Origin; 2]);
 
+/// Why a flange that was built is not added: nothing can be picked on a shape that is not drawn.
+const NOT_DRAWN: &str = "The sheet with this flange cannot be displayed, so the flange was not added. Place the ends \
+                         of this edge at round numbers, such as 80 mm in place of 80.0061 mm.";
+
 /// A kernel's refusal of a flange, for people.
 fn plain(error: KernelError) -> String {
     match error {
+        KernelError::QueryFailed { message, .. } if message.starts_with("mesh.") => NOT_DRAWN.into(),
         KernelError::InvalidInput(_) | KernelError::Unsupported(_) => feature_error(error),
         _ => "This flange could not be built with these sizes.".into(),
     }
@@ -75,6 +80,33 @@ fn line(from: P2, to: P2) -> Segment {
 
 fn arc(center: P2, from: P2, to: P2, clockwise: bool) -> Segment {
     Segment::Arc { center: p2(center), from: p2(from), to: p2(to), clockwise }
+}
+
+/// A drawn profile placed with the short decimals every piece of a sheet has, so that a flange
+/// along one of its sides ends exactly where the side does. A curve and the sides that end on it
+/// fit each other as drawn, so an outline with curves loses only what binary arithmetic added to
+/// its numbers.
+fn tidied(mut profile: Profile) -> Profile {
+    /// Far more than a sum of coordinates is off by, and far less than a drawn size says.
+    const ROUND_OFF: f64 = 1e-12;
+    for Loop(pieces) in std::iter::once(&mut profile.outer).chain(&mut profile.holes) {
+        let straight = pieces.iter().all(|piece| matches!(piece, Segment::Line { .. }));
+        let short = |value: f64| {
+            let near = tidy(value);
+            if straight || (near - value).abs() <= ROUND_OFF { near } else { value }
+        };
+        for piece in pieces {
+            let points = match piece {
+                Segment::Line { from, to } => vec![from, to],
+                Segment::Arc { center, from, to, .. } => vec![center, from, to],
+                _ => continue,
+            };
+            for point in points {
+                *point = Point2::new(short(point.u), short(point.v));
+            }
+        }
+    }
+    profile
 }
 
 /// The same pieces walked the other way round.
@@ -386,6 +418,12 @@ impl Document {
         self.built[..end].iter().rev().filter(|b| b.body_key == body).find_map(|b| b.sheet.clone())
     }
 
+    /// The profile of `f`, placed as the sheet is where `f` works on one: an edge that a cut
+    /// leaves can take a flange later.
+    pub(crate) fn on_sheet(&self, f: &Feature, profile: Profile) -> Profile {
+        if self.sheet_before(f).is_some() { tidied(profile) } else { profile }
+    }
+
     /// The outline swept a set way, with its profile let go.
     fn swept(
         &self,
@@ -512,7 +550,7 @@ impl Document {
     ) -> Result<(OpResult, Vec<NamedFace>, Sheet), String> {
         let t = b.sheet.thickness;
         let direction = if b.flip { -plane.normal } else { plane.normal };
-        let result = self.swept(f.id, "base", &region.to_profile(plane), t, direction).map_err(plain)?;
+        let result = self.swept(f.id, "base", &tidied(region.to_profile(plane)), t, direction).map_err(plain)?;
         let tag = &result.record.tag;
         let names = result
             .record
@@ -974,5 +1012,38 @@ impl Document {
             }
         }
         Some(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_flange_that_cannot_be_displayed_does_not_blame_its_sizes() {
+        let failed = |message: &str| {
+            plain(KernelError::QueryFailed { query: "topology".into(), code: 0, message: message.into() })
+        };
+        assert_eq!(failed("mesh.precision-or-budget: edge refinement exhausted its limit"), NOT_DRAWN);
+        assert_ne!(failed("measure.budget-exhausted: the volume is not known"), NOT_DRAWN);
+    }
+
+    #[test]
+    fn a_drawn_outline_gets_the_decimals_of_a_sheet() {
+        let line =
+            |a: [f64; 2], b: [f64; 2]| Segment::Line { from: Point2::new(a[0], a[1]), to: Point2::new(b[0], b[1]) };
+        let first = |pieces: Vec<Segment>| {
+            let plane = Plane { origin: Vec3::ZERO, normal: Vec3::Z, x_dir: Vec3::X };
+            let Loop(placed) = tidied(Profile { plane, outer: Loop(pieces), holes: vec![] }).outer;
+            let Segment::Line { from, to } = placed[0] else { panic!("the first piece is straight") };
+            [from.u, to.u]
+        };
+        let (sum, long) = (25.124_378_099_999_998, 60.123_456_789_123);
+        let (a, b, c) = ([sum, 0.0], [long, 0.0], [sum, 9.0]);
+        assert_eq!(first(vec![line(a, b), line(b, c), line(c, a)]), [25.124_378_1, 60.123_456_789]);
+        // A side that ends on a curve stays square to it.
+        let [from, to, center] = [b, a, [long, 9.0]].map(|p| Point2::new(p[0], p[1]));
+        let arc = Segment::Arc { center, from, to, clockwise: false };
+        assert_eq!(first(vec![line(a, b), arc]), [25.124_378_1, long]);
     }
 }

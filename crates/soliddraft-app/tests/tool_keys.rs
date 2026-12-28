@@ -17,9 +17,10 @@ use soliddraft_app::mates::{Family, MateAction};
 use soliddraft_app::state::{AppAction, Tool};
 use soliddraft_assembly::Placement;
 
-/// Tools with numbers and none that comes first: they take a point, a direction or a path.
-const NO_MAIN_VALUE: [&str; 8] =
-    ["sweep", "loft", "move_face", "split", "fill", "sketch_move", "sketch_copy", "sketch_mirror"];
+/// Tools with numbers and none that comes first: they take a point, a direction or a path. A
+/// freeform shape has a number box once something of it is pulled.
+const NO_MAIN_VALUE: [&str; 9] =
+    ["freeform", "sweep", "loft", "move_face", "split", "fill", "sketch_move", "sketch_copy", "sketch_mirror"];
 
 fn focused(app: &App) -> Option<Id> {
     app.ctx.memory(|m| m.focused())

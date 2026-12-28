@@ -15,7 +15,7 @@
 //! No window or GPU is needed. `FUZZ_TRACE=1 --nocapture` prints whether each call ran or was
 //! refused. A fixed number of cases from a fixed seed run by default,
 //! so a failure reproduces; to search further:
-//! `PROPTEST_CASES=2000 PROPTEST_RNG_SEED=7 cargo test -p soliddraft-app --test command_fuzz`.
+//! `PROPTEST_CASES=2000 PROPTEST_RNG_SEED=7 cargo test -p soliddraft-app --test suite command_fuzz::`.
 
 use std::collections::HashMap;
 use std::path::Path;

@@ -346,6 +346,11 @@ impl AppTools<'_> {
         if let Some(result) = crate::pmi::tools::run(&mut self.state.doc, name, input) {
             return Some(result);
         }
+        if matches!(name, "open" | "new_part")
+            && let Err(held) = self.part_gives_way()
+        {
+            return Some(Err(held));
+        }
         let drawing_active = self.state.drawing.is_active();
         let assembly_active = self.state.assembly.is_active();
         Some(match name {
@@ -472,8 +477,16 @@ impl AppTools<'_> {
         Ok(json!({ "opened": path, "done": said, "part": part, "drawing": drawing_json(self.state) }))
     }
 
+    /// Whether another part may take the place of the open one: not while a form on it holds work.
+    fn part_gives_way(&self) -> Result<(), String> {
+        let Some(form) = self.state.editor.as_ref().filter(|form| form.holds_work()) else { return Ok(()) };
+        let name = form.title();
+        Err(format!("{name} is open with changes that are not in the part. Ask the user to finish or cancel it first."))
+    }
+
     /// Opens the drawing's part in place of the open part, as the app does after opening
-    /// a drawing or repairing its reference. Says which part is open.
+    /// a drawing or repairing its reference. Says which part is open. Every tool that brings a
+    /// drawing's part forward comes here, so here is where work in the open one holds it back.
     fn open_model(&mut self) -> Result<String, String> {
         if let Some(file) = drawing::model_to_open(self.state)?
             && DocKind::of_path(&file) == Some(DocKind::Assembly)
@@ -488,11 +501,13 @@ impl AppTools<'_> {
             if self.state.doc.dirty {
                 return Err(format!("{} has unsaved changes; the drawing's part was not opened", self.state.doc.name));
             }
+            self.part_gives_way().map_err(|held| format!("The drawing's part was not opened. {held}"))?;
             let caller = Caller::Mcp { client: "drawing".into() };
             let out = self.part().call("open", json!({ "path": file }), &caller);
             if out.is_error {
                 return Err(format!("the drawing's part did not open: {}", out.content));
             }
+            self.state.end_document_views();
         }
         Ok(self.state.doc.name.clone())
     }
@@ -1079,6 +1094,8 @@ impl AppTools<'_> {
             self.state.doc.record_display_refusal(out.content.clone());
         }
         if opening_part && !out.is_error {
+            // A form that held nothing was on the part that is gone.
+            self.state.end_document_views();
             self.state.assembly.active = false;
             self.state.drawing.active = false;
         }

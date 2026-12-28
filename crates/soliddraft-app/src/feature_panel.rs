@@ -87,7 +87,7 @@ fn sections<'a>(fields: &'a [Field<Key>], params: &crate::state::EditorParams) -
         };
         let section = &mut out[index];
         // The multi-row shape controls need the panel, not the compact form bar.
-        section.opens |= field.primary || field.id == Key::ShapeFields;
+        section.opens |= field.primary || matches!(field.id, Key::ShapeFields | Key::Freeform);
         if field.id != Key::SectionOff {
             section.fields.push(field);
         }
@@ -140,6 +140,14 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             let hole = spec.kind == "hole";
             if hole {
                 crate::hole_form::tabs(ui, state);
+            }
+            if let Some(crate::state::EditorParams::Form(form)) = state.editor.as_mut().map(|e| &mut e.params) {
+                let above = ui.cursor().top() - drawn.top();
+                let area = egui::ScrollArea::vertical().id_salt("freeform panel").auto_shrink([false, false]);
+                let shown = area.show(ui, |ui| crate::form::panel(ui, form, &**state.doc.kernel()));
+                let needed = above + shown.content_size.y + 16.0;
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(NEEDED), needed));
+                return;
             }
             let above = ui.cursor().top() - drawn.top();
             ui.push_id("feature_panel_body", |ui| {
@@ -226,17 +234,24 @@ fn header(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         if can_confirm {
-            let ok = action_button(ui, Icon::Check, "OK", true).on_hover_text("OK (Enter)");
+            let form = matches!(state.editor.as_ref().map(|e| &e.params), Some(crate::state::EditorParams::Form(_)));
+            let name = if form { "Finish" } else { "OK" };
+            let ok = action_button(ui, Icon::Check, name, true).on_hover_text("OK (Enter)");
             #[cfg(target_arch = "wasm32")]
             crate::web::show_control("Form OK", ok.rect);
-            if ok.clicked() || accept {
+            // A number in a freeform shape changes the shape. Enter takes the number and stays.
+            if ok.clicked() || accept && !form {
                 actions.push(AppAction::Editor(crate::app::EditorAction::Commit));
             }
         }
-        if action_button(ui, Icon::Close, "Cancel", false).on_hover_text("Cancel (Esc)").clicked() {
+        // Escape steps back inside a freeform shape and never closes it.
+        let form = matches!(state.editor.as_ref().map(|e| &e.params), Some(crate::state::EditorParams::Form(_)));
+        let tip = if form { "Cancel: leave the part as it was" } else { "Cancel (Esc)" };
+        if action_button(ui, Icon::Close, "Cancel", false).on_hover_text(tip).clicked() {
             actions.push(AppAction::Editor(crate::app::EditorAction::Cancel));
         }
-        if let Some(editor) = state.editor.as_mut() {
+        if let Some(editor) = state.editor.as_mut().filter(|e| !matches!(e.params, crate::state::EditorParams::Form(_)))
+        {
             let shown = editor.show_preview;
             let preview = ui.add(egui::Button::selectable(shown, "Preview")).on_hover_text(if shown {
                 "Hide the preview"

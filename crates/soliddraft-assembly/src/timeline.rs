@@ -36,6 +36,7 @@ use std::collections::BTreeSet;
 use crate::AssemblyDocument;
 use crate::mates::bodies::{self, Scope};
 use crate::mates::controller::{degrees_driven, drive, driven_mate};
+use crate::mates::mechanism::Moves;
 use crate::mates::{ControllerPosition, Heading, MateId, MateRefusal, RefusalCode};
 use crate::path::{ComponentId, OccurrencePath};
 use crate::placement::Placement;
@@ -583,7 +584,10 @@ impl AssemblyDocument {
     /// when it is still that motion, or else none of it yet.
     fn take_played(&mut self, keys: &[MotionKey], onward: bool) -> Played {
         let kept = self.played.take().filter(|p| p.is(self.assembly(), keys, onward));
-        kept.unwrap_or_else(|| self.unplayed(keys, onward))
+        kept.unwrap_or_else(|| {
+            self.mechanism = None;
+            self.unplayed(keys, onward)
+        })
     }
 
     /// The motion along `keys` with nothing of it solved.
@@ -705,13 +709,15 @@ impl AssemblyDocument {
         if next == *from {
             return Ok(next);
         }
-        let went = self.solve_step(from, &next)?;
-        let kept = bodies::locals(&Scope::new(&next, &self.table, &self.store), &went.poses);
-        bodies::keep(&mut next, kept);
-        next.heading = went.heading;
-        self.refresh_mechanical(&mut next, None)?;
-        self.certify_truth(&next)?;
-        Ok(next)
+        self.moving(Moves::Values(values.iter().map(|(id, _)| *id).collect()), |doc| {
+            let went = doc.solve_step(from, &next)?;
+            let kept = bodies::locals(&Scope::new(&next, &doc.table, &doc.store), &went.poses);
+            bodies::keep(&mut next, kept);
+            next.heading = went.heading;
+            doc.refresh_mechanical(&mut next, None)?;
+            doc.certify_truth(&next)?;
+            Ok(next)
+        })
     }
 }
 

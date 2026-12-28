@@ -312,6 +312,13 @@ impl Truth {
     pub(crate) fn revision(&self) -> &ContentHash {
         self.revision.get_or_init(|| self.assembly.semantic_hash())
     }
+
+    /// Takes the revision of `other`, of which this is a copy, when it is worked out.
+    fn same_as(&self, other: &Truth) {
+        if let Some(revision) = other.revision.get() {
+            let _ = self.revision.set(revision.clone());
+        }
+    }
 }
 
 impl From<Assembly> for Truth {
@@ -463,6 +470,10 @@ pub struct AssemblyDocument {
     pub(crate) solver_status: Option<SolverStatus>,
     /// What that status rests on, by group of mated parts. Derived.
     pub(crate) groups: crate::mates::Groups,
+    /// What the drag or the motion under way moves, as its last step read it. Derived.
+    pub(crate) mechanism: Option<crate::mates::mechanism::Mechanism>,
+    /// Whether a step of one is being solved.
+    pub(crate) stepping: bool,
 }
 
 /// An opened document with its scene, or why it could not be opened.
@@ -665,6 +676,8 @@ impl AssemblyDocument {
             certified: Default::default(),
             solver_status: None,
             groups: Default::default(),
+            mechanism: None,
+            stepping: false,
         }
     }
 
@@ -858,6 +871,7 @@ impl AssemblyDocument {
         self.parents = s.parents;
         self.packages = lookup.packages.clone();
         self.exact.clear();
+        self.mechanism = None;
         self.changes = Changes { structure: true, ..Changes::default() };
         self.bvh = None;
         self.bvh_job = None;
@@ -2995,6 +3009,7 @@ impl AssemblyDocument {
 
     pub(crate) fn drag_snapshot(&self) -> AssemblyDocument {
         let mut doc = self.beside(self.path.clone(), self.id, self.assembly.clone(), self.packages.clone());
+        doc.assembly.same_as(&self.assembly);
         doc.store = self.store.clone();
         doc.table = self.table.clone();
         doc.root = self.root;

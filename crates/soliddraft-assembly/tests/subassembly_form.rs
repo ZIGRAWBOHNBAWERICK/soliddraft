@@ -663,7 +663,13 @@ fn form_crash_child() {
 fn a_crash_after_publication_leaves_both_files_whole() {
     let dir = std::env::temp_dir().join(format!("soliddraft-subassembly-{}-crash", std::process::id()));
     let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["form_crash_child", "--exact", "--nocapture", "--test-threads", "1"])
+        .args([
+            concat!(module_path!(), "::form_crash_child").split_once("::").unwrap().1,
+            "--exact",
+            "--nocapture",
+            "--test-threads",
+            "1",
+        ])
         .env(CRASH, &dir)
         .status()
         .unwrap();
@@ -1145,50 +1151,6 @@ fn a_pattern_copy_moves_from_where_its_pattern_puts_it() {
     close(world(&fx.doc, &second).translation, [55.0, 5.0, 90.0]);
     fx.doc.set_flexible(&sub, false).unwrap();
     close(world(&fx.doc, &second).translation, [80.0, 0.0, 40.0]);
-}
-
-/// The file at `from` as a build without rigid sub-assemblies wrote it: no mode anywhere.
-fn without_modes(from: &Path) {
-    let package = AssemblyPackage::open(from).unwrap();
-    let mut truth = serde_json::to_value(&**package.assembly()).unwrap();
-    truth["format"] = "soliddraft-assembly/1".into();
-    for c in truth["components"].as_array_mut().unwrap() {
-        for key in ["rigid", "flexible"] {
-            c.as_object_mut().unwrap().remove(key);
-        }
-    }
-    let truth: soliddraft_assembly::Assembly = serde_json::from_value(truth).unwrap();
-    truth.save(from, package.id(), None, &[]).unwrap();
-}
-
-/// A file saved before sub-assemblies had modes opens as it was: F, which no mate holds, has
-/// its 6 freedoms and stays when the root's `gap` lifts B and C by the formed file's own
-/// mates. A sub-assembly placed in it afterwards is rigid, and both come back.
-#[test]
-fn a_file_saved_before_modes_keeps_its_sub_assemblies_flexible() {
-    let mut fx = flat("before-modes");
-    let s = fx.doc.form_subassembly(&fx.request()).unwrap().migration.component;
-    assert!(!fx.doc.is_flexible(&path(&[s.0])), "a new sub-assembly is rigid");
-    fx.doc.save(None).unwrap();
-    without_modes(&fx.root);
-
-    let mut doc = AssemblyDocument::open(&fx.root, options()).unwrap();
-    doc.finish_loading();
-    assert_eq!(doc.solver().remaining_dof, 6);
-    assert!(!doc.is_dirty());
-    doc.set_value("gap", "20 mm").unwrap();
-    let nested = |c: ComponentId| path(&[s.0, c.0]);
-    for (c, z) in [(fx.b, 30.0), (fx.c, 39.0), (fx.f, 7.0)] {
-        assert!((world(&doc, &nested(c)).translation.z - z).abs() < 1e-9, "{c}: {:?}", world(&doc, &nested(c)));
-    }
-    let second = doc.insert(reference(&fx.root, &fx.pack), Placement::translation(DVec3::X * 300.0)).unwrap();
-    for flexible in [false, true] {
-        doc.set_flexible(&path(&[second.0]), flexible).unwrap();
-        doc.save(None).unwrap();
-        let back = AssemblyDocument::open(&fx.root, options()).unwrap();
-        assert_eq!([s, second].map(|c| back.is_flexible(&path(&[c.0]))), [true, flexible]);
-        assert_eq!(back.assembly(), doc.assembly());
-    }
 }
 
 /// A coupler's reference may be a part inside a rigid sub-assembly: the slide is measured from

@@ -2,7 +2,7 @@
 //! The rendered application click path is tested separately in shell_tool.rs.
 
 #[path = "../src/shell.rs"]
-mod shell;
+mod walls;
 
 use catallax_recipe::{FaceRef, Operation, StepId};
 use serde_json::json;
@@ -17,7 +17,7 @@ fn tray_edit_preserves_open_face_origin_and_exact_wall_parameter() {
     let selected = FaceId::from_raw(17);
     for thickness in [2.0, 1.5] {
         let mut resolved = Vec::new();
-        let op = shell::operation(StepId::new("blank").unwrap(), &[selected], thickness, |face| {
+        let op = walls::operation(StepId::new("blank").unwrap(), &[selected], thickness, |face| {
             resolved.push(face);
             Ok(top())
         })
@@ -36,7 +36,7 @@ fn tray_edit_preserves_open_face_origin_and_exact_wall_parameter() {
 #[test]
 fn invalid_wall_is_rejected_before_face_resolution() {
     for wall in [0.0, -0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        let result = shell::operation(StepId::new("blank").unwrap(), &[FaceId::from_raw(1)], wall, |_| {
+        let result = walls::operation(StepId::new("blank").unwrap(), &[FaceId::from_raw(1)], wall, |_| {
             panic!("invalid thickness must not resolve faces")
         });
         assert!(matches!(result, Err(KernelError::InvalidInput(_))));
@@ -47,7 +47,7 @@ fn invalid_wall_is_rejected_before_face_resolution() {
 fn foreign_or_lost_face_refuses_the_whole_operation() {
     let body = BodyId::from_raw(1);
     let face = FaceId::from_raw(99);
-    let result = shell::operation(StepId::new("blank").unwrap(), &[face], 2.0, |face| {
+    let result = walls::operation(StepId::new("blank").unwrap(), &[face], 2.0, |face| {
         Err(KernelError::UnknownFace { body, face })
     });
     assert!(matches!(result, Err(KernelError::UnknownFace { body: b, face: f }) if b == body && f == face));
@@ -56,20 +56,20 @@ fn foreign_or_lost_face_refuses_the_whole_operation() {
 #[test]
 fn all_faces_request_is_one_unfiltered_reference_and_stays_apart_from_closed() {
     let body = StepId::new("blank").unwrap();
-    let Operation::Shell { open, .. } = shell::all_faces(body.clone(), 2.0).unwrap() else { panic!("expected shell") };
+    let Operation::Shell { open, .. } = walls::all_faces(body.clone(), 2.0).unwrap() else { panic!("expected shell") };
     assert_eq!(serde_json::to_value(open).unwrap(), json!([{}]));
-    let Operation::Shell { open, .. } = shell::operation(body.clone(), &[], 2.0, |_| panic!("no faces")).unwrap()
+    let Operation::Shell { open, .. } = walls::operation(body.clone(), &[], 2.0, |_| panic!("no faces")).unwrap()
     else {
         panic!("expected shell")
     };
     assert_eq!(serde_json::to_value(open).unwrap(), json!([]));
-    assert!(matches!(shell::all_faces(body, 0.0), Err(KernelError::InvalidInput(_))));
+    assert!(matches!(walls::all_faces(body, 0.0), Err(KernelError::InvalidInput(_))));
 }
 
 #[test]
 fn no_open_faces_preserves_closed_shell_request() {
     let op =
-        shell::operation(StepId::new("blank").unwrap(), &[], 0.1, |_| panic!("closed shell has no selected faces"))
+        walls::operation(StepId::new("blank").unwrap(), &[], 0.1, |_| panic!("closed shell has no selected faces"))
             .unwrap();
     let Operation::Shell { open, thickness, .. } = op else { panic!("expected shell") };
     assert!(open.is_empty());

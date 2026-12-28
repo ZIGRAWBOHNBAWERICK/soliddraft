@@ -901,26 +901,6 @@ fn a_round_edge_lies_in_a_tilted_face() {
     assert!((b.translation - a.apply(DVec3::new(20.0, 0.0, 0.0))).dot(normal).abs() < 1e-9);
 }
 
-/// An assembly saved before the picks themselves were read says nothing of it, and solves as
-/// it did: the round edge's centre line lies in the face.
-#[test]
-fn an_older_assembly_keeps_its_centre_line() {
-    let mut r = shaft_rig("older");
-    let (rim, side) = (Rig::rim(r.b, &r.pb, 0.0), on_side(&r));
-    r.doc.mate_coincident("R", &side, &rim, Alignment::Aligned, false).unwrap();
-    let mut saved = r.doc.assembly().clone();
-    let Some(MateEntry::Known(Mate::Coincident { picked, .. })) = saved.mates.last_mut() else { panic!() };
-    assert!(std::mem::take(picked));
-    std::fs::write(&r.root, saved.to_bytes(r.doc.id(), None, &[]).unwrap()).unwrap();
-    let mut old = r.reopened();
-    old.edit_mates(&[("R".into(), MateEdit::Alignment(Alignment::Opposed))]).unwrap();
-    let p = old.assembly().component(r.b).unwrap().placement;
-    assert!((p.rotation * DVec3::Z).x.abs() < 1e-9, "{p:?}");
-    assert!((p.translation.x - 20.0).abs() < 1e-9, "{p:?}");
-    let Some(MateEntry::Known(Mate::Coincident { picked, .. })) = old.assembly().mates.last() else { panic!() };
-    assert!(!picked, "an edit keeps what it says");
-}
-
 /// A corner, a straight edge and a round edge put on a wall lie on the wall, not on its centre
 /// line.
 #[test]

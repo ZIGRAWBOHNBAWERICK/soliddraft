@@ -994,6 +994,7 @@ fn selection(ui: &mut egui::Ui, state: &mut AppState) {
             Selection::Feature(_),
             Some(crate::document::FeatureKind::Lattice(_) | crate::document::FeatureKind::Gyroid(_)),
         ) => Icon::Cad("lattice"),
+        (Selection::Feature(_), Some(crate::document::FeatureKind::Form(_))) => Icon::Freeform,
         (Selection::Feature(_), _) => Icon::Extrude,
         (Selection::Body, _) => Icon::Extrude,
         (Selection::Face(_), _) => Icon::Plane,
@@ -1215,6 +1216,12 @@ pub(crate) fn part_panel(ui: &mut egui::Ui, state: &mut AppState) {
             egui::TextEdit::singleline(&mut text).hint_text("File name").desired_width(f32::INFINITY),
         ));
         field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Part number"));
+        // A selected body says this in its own rows.
+        if state.doc.selection.is_none()
+            && let Some(line) = crate::fit::line(&state.doc)
+        {
+            hint(ui, &line);
+        }
         field
     });
     // Escape keeps the number as it was.

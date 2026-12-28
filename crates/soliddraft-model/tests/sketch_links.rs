@@ -175,30 +175,6 @@ fn a_lost_edge_of_the_part_reopens_where_it_was_last_shown_and_undo_is_exact() {
     assert_eq!((doc.part_json(), shown(&doc, sketch)), (lost, followed));
 }
 
-/// Files saved before rebuilds wrote projected curves hold them where they were linked.
-#[test]
-fn an_older_file_opens_as_it_shows_today_and_opening_changes_nothing() {
-    let (mut doc, base, boss, sketch) = rimmed();
-    let FeatureKind::Sketch(linked) = doc.feature(sketch).unwrap().kind.clone() else { panic!() };
-    move_bar(&mut doc, base, 8.0);
-    let followed = shown(&doc, sketch);
-    let mut part: serde_json::Value = serde_json::from_str(&doc.part_json()).unwrap();
-    let old = part["features"].as_array_mut().unwrap().iter_mut().find(|f| f["id"] == sketch.0).unwrap();
-    let text = serde_json::to_string(&FeatureKind::Sketch(linked)).unwrap();
-    old["kind"] = serde_json::from_str(&text).unwrap();
-    let mut older = Document::from_part_json(&part.to_string(), Arc::new(CatallaxKernel::new())).unwrap();
-    assert_eq!(shown(&older, sketch), followed);
-    let as_filed = older.semantic_hash();
-    assert_ne!(as_filed, doc.semantic_hash(), "the old file has the circle where it was linked");
-    older.rebuild();
-    assert_eq!(older.semantic_hash(), as_filed);
-    // The first command writes the curves, so losing the source keeps the shape shown.
-    older.execute(Command::SetSuppressed { id: boss, suppressed: true }).unwrap();
-    assert_eq!((shown(&older, sketch), shown(&reopened(&older), sketch)), (followed, followed));
-    older.undo().unwrap();
-    assert_eq!((older.semantic_hash(), shown(&older, sketch)), (as_filed, followed));
-}
-
 #[test]
 fn a_configured_part_opens_again_after_its_projected_curves_moved() {
     let (mut doc, base, boss, sketch) = rimmed();

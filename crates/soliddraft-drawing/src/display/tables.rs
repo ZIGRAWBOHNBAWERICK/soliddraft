@@ -42,7 +42,7 @@ pub fn bend_table_size(rows: usize) -> (f64, f64) {
 
 /// Where a sheet's revision table goes when it is made: its top-left corner in the
 /// top-right corner of the drawing area, or, when views are there, just above the
-/// title block, or in the top-left corner; the first that covers no view.
+/// title block, or in the top-left corner; the first that covers no view and no table.
 pub fn revision_table_home(sheet: &Sheet) -> Point2 {
     let f = library::template(sheet.template.as_str());
     let [l, _, r, t] = f.frame();
@@ -54,14 +54,29 @@ pub fn revision_table_home(sheet: &Sheet) -> Point2 {
         Point2::new(r - band - w, o.v + f.title_block.height + GAP + h),
         Point2::new(l + band, t - band),
     ];
-    let clear = |p: &Point2| {
-        let rect = [p.u, p.v - h, p.u + w, p.v];
-        sheet.views.iter().all(|v| {
-            let [a, b, c, d] = crate::project::view_bounds(v);
-            rect[2] <= a - GAP || c + GAP <= rect[0] || rect[3] <= b - GAP || d + GAP <= rect[1]
-        })
-    };
+    let clear =
+        |p: &Point2| {
+            let rect = [p.u, p.v - h, p.u + w, p.v];
+            sheet.views.iter().map(crate::project::view_bounds).chain(table_bounds(sheet)).all(|[a, b, c, d]| {
+                rect[2] <= a - GAP || c + GAP <= rect[0] || rect[3] <= b - GAP || d + GAP <= rect[1]
+            })
+        };
     candidates.iter().copied().find(clear).unwrap_or(candidates[0])
+}
+
+/// Whether a table of `size` with its top-left corner at `at` is inside the drawing area of a
+/// sheet with `template` and off its title block.
+pub(crate) fn fits_sheet(template: &str, at: Point2, (w, h): (f64, f64)) -> bool {
+    let f = library::template(template);
+    let [l, b, r, t] = f.frame();
+    let band = f.zones.band;
+    let (o, e) = (f.title_block_origin(), 1e-9);
+    let inside = at.u >= l + band - e && at.u + w <= r - band + e && at.v <= t - band + e && at.v - h >= b + band - e;
+    let clear = at.u >= o.u + f.title_block.width - e
+        || at.u + w <= o.u + e
+        || at.v - h >= o.v + f.title_block.height - e
+        || at.v <= o.v + e;
+    inside && clear
 }
 
 /// Room kept between a table and the views or title block around it.

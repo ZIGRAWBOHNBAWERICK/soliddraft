@@ -36,7 +36,7 @@ use glam::{DMat4, DQuat, DVec3, EulerRot};
 use soliddraft_assembly::{
     AssemblyDocument, CameraKey, DefinitionIndex, Flags, Freshness, KernelSource, Light, LitFace, LoadState, MateId,
     MeshBounds, Moment, MotionKey, OccurrenceIndex, OccurrencePath, OpenOptions, Opening, Placement, RebuildReport,
-    Scene, SharedMesh, SolverState,
+    Scene, SharedMesh, SolverState, SolverStatus,
 };
 use soliddraft_document::kind::ASSEMBLY_EXTENSION;
 use soliddraft_document::{ContentHash, DocKind, DocRef, DocumentId};
@@ -409,6 +409,21 @@ struct Outbox {
 }
 
 impl AssemblySession {
+    /// How many mates do not hold, as far as that is known, and how many need fixing.
+    pub(crate) fn mates_wrong(&self) -> (usize, usize) {
+        let solver = self.doc.known_solver().filter(|solver| solver.state == SolverState::Error);
+        (solver.map_or(0, |solver| solver.broken.len().max(1)), self.doc.assembly().unresolved_mates.len())
+    }
+
+    /// `said` of a move that was kept, with the mates that do not hold. They did not before it either,
+    /// or it would have been refused.
+    fn moved(&self, said: String) -> (String, NoteKind) {
+        match self.doc.known_solver().and_then(crate::mates::broken) {
+            Some(broken) => (format!("{said}. {broken}, and did not before the move."), NoteKind::Warn),
+            None => (said, NoteKind::Ok),
+        }
+    }
+
     pub(crate) fn new(mut doc: AssemblyDocument, scene: Scene) -> AssemblySession {
         let fit_pending = true;
         let mut viewport = ViewportState::default();
@@ -1080,6 +1095,7 @@ pub fn shown(state: &AppState) -> serde_json::Value {
         "loading": s.doc.is_loading(),
         "components": components,
         "selected": s.selected.as_ref().map(|p| p.to_string()),
+        "pointed_at": s.viewport.on_something,
         "mates": s.doc.assembly().mates.len(),
         "controller": {
             "mates": s.doc.controller_mates(),
@@ -1473,8 +1489,9 @@ fn act(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAction) 
         AssemblyAction::Place(path, placement) => {
             let checks = state.assembly.checks();
             let Some(s) = state.assembly.session.as_mut() else { return };
+            let depth = s.doc.undo_depth();
             let result = checks
-                .begin(&mut s.doc, path)
+                .begin(&mut s.doc, path.clone())
                 .map_err(|e| e.to_string())
                 .and_then(|_| s.doc.preview_drag(placement).map_err(|e| e.to_string()))
                 .and_then(|_| s.doc.commit_drag().map_err(|e| e.to_string()));
@@ -1482,8 +1499,12 @@ fn act(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAction) 
                 s.doc.cancel_drag();
             }
             match result {
-                Ok(()) => state.note("Moved", NoteKind::Ok),
-                Err(e) => state.note(e.to_string(), NoteKind::Error),
+                Ok(()) if s.doc.drag_released() => s.leaving(&path, depth, true),
+                Ok(()) => {
+                    let (said, kind) = s.moved("Moved".into());
+                    state.note(said, kind);
+                }
+                Err(e) => state.note(e, NoteKind::Error),
             }
         }
         AssemblyAction::MoveBy(value) => {
@@ -2203,7 +2224,14 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                         mate_menu(&resp, mate, &mut actions);
                     }
                     Some(mate) => {
-                        let resp = row(ui, RowSpec { icon: Icon::Relation, name: mate.name(), ..RowSpec::plain() });
+                        let off =
+                            s.doc.known_solver().is_some_and(|solver| solver.broken.iter().any(|b| b == mate.name()));
+                        let spec = RowSpec { icon: Icon::Relation, name: mate.name(), ..RowSpec::plain() };
+                        let why = "Its parts are not where the mate asks.";
+                        let resp = match off {
+                            true => row(ui, RowSpec { sub: "does not hold", error: Some(why), ..spec }),
+                            false => row(ui, spec),
+                        };
                         mate_menu(&resp, mate, &mut actions);
                     }
                     None => {
@@ -2640,7 +2668,7 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
                 match solver.state {
                     SolverState::Solved => ui.label("Fully constrained"),
                     SolverState::Underconstrained => ui.label(freedoms(solver.remaining_dof)),
-                    SolverState::Error => crate::look::error(ui, "The mates cannot be solved"),
+                    SolverState::Error => crate::look::error(ui, unsolved(&solver)),
                 };
                 if solver.state != SolverState::Error {
                     for kept in &solver.diagnostics {
@@ -2771,9 +2799,10 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
             ui.label(egui::RichText::new(e.to_string()).color(theme::muted()));
         }
         if released && s.doc.dragging() {
-            if let Err(e) = s.doc.commit_drag() {
-                ui.label(egui::RichText::new(e.to_string()).color(theme::muted()));
-            }
+            let (path, depth) = (draft.path.clone(), s.doc.undo_depth());
+            // The view says what came of it, a refusal too.
+            let _ = s.doc.commit_drag();
+            s.leaving(&path, depth, false);
             s.draft = None;
             return;
         }
@@ -2788,6 +2817,11 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
     for a in actions {
         state.push(a);
     }
+}
+
+/// Says that the mates are not solved: which do not hold, or that they cannot be.
+fn unsolved(solver: &SolverStatus) -> String {
+    crate::mates::broken(solver).unwrap_or_else(|| "The mates cannot be solved".to_owned())
 }
 
 /// The bottom bar's status while the assembly is active.
@@ -2809,7 +2843,7 @@ pub fn status(state: &AppState) -> Option<Status> {
         details.push(match solver.state {
             SolverState::Solved => "Fully constrained".to_owned(),
             SolverState::Underconstrained => freedoms(solver.remaining_dof),
-            SolverState::Error => "The mates cannot be solved".to_owned(),
+            SolverState::Error => unsolved(solver),
         });
     }
     Some(Status { headline, note: state.note.as_ref().map(StatusNote::of), details, position: "mm".to_owned() })

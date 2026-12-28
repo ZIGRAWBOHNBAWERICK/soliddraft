@@ -41,7 +41,7 @@ On the full GPU tier, the part viewport clips the current proved display mesh an
 
 ## Request work
 
-The Catallax bridge selects the allowance at the numerical request boundary in `request.rs`. Cold STEP admission, exact builds and checked displays keep their existing defaults. Diagnostic runs can supply a measured allowance and mark calls over 20 million units. Explicit bounded requests supply their own. Drawing section views have no application work limit of their own. Nested calls use the active allowance and report only their own charge. An exhausted STEP admission is not cached. Exports keep their separate ceiling and publish no incomplete output.
+The Catallax bridge selects the allowance at the numerical request boundary in `request.rs`. Cold STEP admission, exact builds and checked displays keep their existing defaults. Diagnostic runs can supply a measured allowance and mark calls over 20 million units. Explicit bounded requests supply their own. Drawing section views have no application work limit of their own. Nested calls use the active allowance and report only their own charge. An exhausted STEP admission is not cached. Exports keep their separate ceiling, unless the user can cancel them, and publish no incomplete output.
 
 ## Construction before exact proof
 

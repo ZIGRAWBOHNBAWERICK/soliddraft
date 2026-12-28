@@ -35,8 +35,10 @@ pub(crate) struct Bore {
     pub diameter: f64,
     /// From its first mouth to its last, heads included.
     pub reach: [f64; 2],
-    /// Whether it opens at either end.
+    /// Whether it is known to open at either end.
     pub open: [bool; 2],
+    /// Whether one of its ends could not be read, so that it may go through or not.
+    pub end_unknown: bool,
     pub flats: Vec<Flat>,
     /// The wall that would hold a screw: the one the part says is threaded, else the narrowest.
     pub core: Core,
@@ -91,18 +93,20 @@ pub(super) fn dvec(v: Vec3) -> DVec3 {
 struct Walls {
     /// The narrowest first: its faces, its width at its mouth and whether it is a cone.
     walls: Vec<(Vec<FaceId>, f64, bool)>,
-    through: bool,
+    /// None when it is not known.
+    through: Option<bool>,
 }
 
 fn listed(found: Recognised) -> Vec<Walls> {
-    let plain =
-        found.holes.into_iter().map(|h| Walls { walls: vec![(h.faces, h.diameter, false)], through: h.through });
+    // A tapered hole takes a pin or a plug of its taper, and no screw.
+    let plain = found.holes.into_iter().filter(|h| !h.tapered);
+    let plain = plain.map(|h| Walls { walls: vec![(h.faces, h.diameter, false)], through: h.through });
     let compound = found.compound_holes.into_iter().map(|h| Walls {
         walls: vec![
             (h.pilot_faces, h.pilot_diameter, false),
             (h.head_faces, h.head_diameter, matches!(h.head, CompoundHead::Countersink { .. })),
         ],
-        through: h.through,
+        through: Some(h.through),
     });
     let stepped = found.stepped_holes.into_iter().map(|h| {
         let mut walls = vec![(h.core_faces, h.core_diameter, false)];
@@ -110,7 +114,7 @@ fn listed(found: Recognised) -> Vec<Walls> {
             let (StageFound::Bore { diameter, .. } | StageFound::Cone { diameter, .. }) = stage.shape;
             (stage.faces, diameter, matches!(stage.shape, StageFound::Cone { .. }))
         }));
-        Walls { walls, through: h.through }
+        Walls { walls, through: Some(h.through) }
     });
     plain.chain(compound).chain(stepped).collect()
 }
@@ -247,9 +251,11 @@ fn bore(hole: Walls, of: &mut Faces, threads: &[ThreadedWall]) -> Option<Bore> {
     let whole =
         walls.iter().fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], w| [low.min(w.at[0]), high.max(w.at[1])]);
     let flats = flats(of, &walls, point, direction);
-    // A blind hole opens at the end that has a mouth: a face there looks out of it.
+    // A hole that is not known to go through opens at the end that has a mouth: a face there
+    // looks out of it.
     let mouth = |end: usize| flats.iter().any(|f| f.along == (end == 1) && (f.at - whole[end]).abs() < 1e-6);
-    let open = if hole.through { [true, true] } else { [mouth(0), mouth(1)] };
+    let open = if hole.through == Some(true) { [true, true] } else { [mouth(0), mouth(1)] };
+    let end_unknown = hole.through.is_none() && open != [true; 2];
     let marked = walls.iter().enumerate().find_map(|(i, w)| {
         let on = |t: &&ThreadedWall| !t.on_shaft && t.body == of.body && t.faces.iter().any(|f| w.faces.contains(f));
         threads.iter().find(on).map(|t| (i, t))
@@ -280,5 +286,5 @@ fn bore(hole: Walls, of: &mut Faces, threads: &[ThreadedWall]) -> Option<Bore> {
         faces.iter().filter_map(|f| of.topology.face(*f)).flat_map(|f| f.edges.iter().copied()).collect();
     edges.sort();
     edges.dedup();
-    Some(Bore { point, direction, wall, diameter, reach: whole, open, flats, core, thread, faces, edges })
+    Some(Bore { point, direction, wall, diameter, reach: whole, open, end_unknown, flats, core, thread, faces, edges })
 }

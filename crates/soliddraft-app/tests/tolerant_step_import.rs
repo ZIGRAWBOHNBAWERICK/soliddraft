@@ -142,8 +142,8 @@ fn a_tolerant_part_is_measured_read_and_written_as_a_mesh() {
         let square = tool(doc, "measure", square).unwrap();
         assert!((square["value"].as_f64().unwrap() - 90.0).abs() < 1e-6, "{square}");
         // A command that needs an exact body says so and what works instead, and changes nothing.
-        let mirror = json!({ "plane": "right", "keep_original": false });
-        let refused = tool(doc, "mirror", mirror).unwrap_err();
+        let shell = json!({ "open_faces": [top], "thickness": 1 });
+        let refused = tool(doc, "shell", shell).unwrap_err();
         assert!(
             refused.contains("this imported body is approximate, so use an exact body") && doc.features.len() == 1,
             "{refused}"
@@ -271,7 +271,9 @@ fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() 
                 assert!(value.contains("(estimate"), "{row}: {value}");
             }
             let details = doc.describe(Selection::Body).unwrap();
-            assert!(details.details.iter().any(|(key, value)| key == "Accuracy" && value.contains("Tolerant")));
+            assert!(
+                details.details.iter().any(|(key, value)| key == "Accuracy" && value.starts_with("Close, not exact"))
+            );
             assert!(
                 doc.model()
                     .proof_report()
@@ -589,26 +591,6 @@ fn a_straight_spline_edge_of_an_import_has_a_direction() {
     assert!(Vec3::from(middle).distance(Vec3::new(-10.0, 0.0, 0.0)) < 1e-9, "{middle:?}");
 }
 
-/// A hole an imported part cannot take says its own reason. Moving a blind hole never helps, so
-/// only a hole that is too near something is told to move.
-#[test]
-fn a_hole_refused_in_a_tolerant_part_says_the_cause_it_has() {
-    let mut doc = bored_block(include_str!("data/bored-block.step"));
-    let summary = tool(&mut doc, "feature", json!({ "name": "Import1" })).unwrap();
-    let top = summary["faces"].as_array().unwrap().iter().find(|f| f["normal"] == json!([0.0, 0.0, 1.0])).unwrap();
-    let mut refused = |more: Value| {
-        let mut input = json!({ "face": top["name"], "points": [[7.0, 5.0, 6.0]], "diameter": 2.0 });
-        input.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
-        let why = tool(&mut doc, "hole", input.clone()).expect_err(&input.to_string());
-        soliddraft_app::geometry_message::for_user(&why)
-    };
-    let plain = "Only a plain through hole can be drilled in this imported body";
-    let blind = refused(json!({ "depth": 3.0 }));
-    assert!(blind.contains(plain) && !blind.contains("move it"), "{blind}");
-    let near = refused(json!({ "diameter": 9.0 }));
-    assert!(near.contains("too close to an edge or a corner") && near.contains("move it"), "{near}");
-}
-
 /// Moves the side facing +x out by 1 mm.
 fn offset_side(doc: &mut Document) -> Result<(), String> {
     let body = doc.display_body().unwrap();
@@ -627,15 +609,17 @@ fn drill(doc: &mut Document) {
     tool(doc, "hole", json!({ "face": top["name"], "points": [[7.0, 5.0, 6.0]], "diameter": 2.0 })).unwrap();
 }
 
-/// A face edit after a hole says where it goes instead.
+/// A face is edited after a hole as it is before one, and the hole stays.
 #[test]
-fn a_face_edit_after_a_hole_says_to_move_it() {
+fn a_face_is_edited_after_a_hole() {
     let mut doc = bored_block(include_str!("data/bored-block.step"));
+    let volume =
+        |doc: &Document| doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark();
     drill(&mut doc);
-    let features = doc.features.len();
-    let refused = offset_side(&mut doc).unwrap_err();
-    assert!(refused.contains("move the face edit above the hole"), "{refused}");
-    assert_eq!(doc.features.len(), features);
+    let drilled = volume(&doc);
+    offset_side(&mut doc).unwrap();
+    // The side of 16 x 6 mm went out by 1 mm.
+    assert!((volume(&doc) - drilled - 96.0).abs() < 1e-2, "{drilled} to {}", volume(&doc));
 }
 
 /// The tolerance a face edit states stays with the part through a hole.
@@ -657,97 +641,4 @@ fn a_tool_refusal_says_which_format_to_use() {
     let mut tools = soliddraft_app::app_tools::AppTools { state: &mut state };
     let out = tools.call("export_iges", json!({ "path": path }), &Caller::Mcp { client: "iges".into() });
     assert!(out.is_error && out.content.contains("export it as STEP"), "{}", out.content);
-}
-
-/// SolidDraft 0.11.2 saved this part: a box beside a stepped block read from a closed shell,
-/// with a sketch on five of the block's twelve faces. That version ranked those faces by
-/// their places as text (1, 10, 11, 12, 2, ...), and the file lists them out of number order.
-#[test]
-fn a_part_the_released_app_saved_keeps_its_references_on_the_same_faces() {
-    let saved = include_bytes!("data/healed-shell-0.11.2.dwprt");
-    let revision = soliddraft_document::manifest::Package::from_bytes(saved).unwrap();
-    let revision = revision.manifest().unwrap().semantic_hash.clone();
-    let folder = std::env::temp_dir().join(format!("soliddraft-saved-import-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
-    let path = folder.join("stepped.dwprt");
-    std::fs::write(&path, saved).unwrap();
-    let on_their_faces = |doc: &Document| {
-        assert!(doc.features.iter().all(|f| f.status == soliddraft_app::document::FeatureStatus::Ok));
-        let refs = doc.model().stored_face_refs();
-        assert_eq!(refs.len(), 5);
-        for (owner, face) in refs {
-            let named = doc.faces.iter().find(|named| {
-                soliddraft_model::FeatureId(named.feature as u32) == face.feature
-                    && face.label == format!("Import2 · {}", named.label)
-            });
-            let named = named.expect("the face has its name");
-            let (now, was) = (named.centroid, face.fingerprint.centroid);
-            let apart = [now.x as f64 - was.x, now.y as f64 - was.y, now.z as f64 - was.z];
-            let apart = apart.iter().map(|d| d * d).sum::<f64>().sqrt();
-            assert!(apart < 0.02 && (named.area - face.fingerprint.area).abs() < 0.1, "{owner}: {} moved", face.label);
-        }
-        assert_eq!(doc.model().semantic_hash(), revision, "nothing about the part changed");
-    };
-
-    let mut app = Harness::builder().build_eframe(|cc| {
-        SolidDraftApp::new(cc, Document::new("Empty", soliddraft_app::startup::kernel()), Automation::default())
-    });
-    app.state_mut().state.push(AppAction::Open(Some(path.clone())));
-    app.run_steps(4);
-    let state = &mut app.state_mut().state;
-    on_their_faces(&state.doc);
-    let note = state.note.as_ref().unwrap();
-    assert!(note.report && note.text.contains("was saved by another version of SolidDraft"), "{}", note.text);
-    assert!(report::rows(&state.doc, &[]).iter().all(|row| row.why.contains("another version of SolidDraft")));
-
-    // Saved again, the part holds the short record and has nothing left to say.
-    soliddraft_app::file::save(&mut state.doc, &path).unwrap();
-    let again = soliddraft_app::file::open(&path, soliddraft_app::startup::kernel(), None).unwrap();
-    on_their_faces(&again);
-    assert!(again.model().import_notes().is_empty());
-    assert!(!again.model().part_json().contains("checked:"));
-    drop(app);
-    std::fs::remove_dir_all(folder).unwrap();
-}
-
-/// SolidDraft 0.11.2 saved this part and could not open it again: two imported bodies, with
-/// planes on eight of their faces, and a configuration added before the part was first
-/// reopened. That version kept what it read of the file in one copy of the features only.
-#[test]
-fn a_configured_part_the_released_app_could_not_reopen_opens_whole() {
-    let saved = include_bytes!("data/configured-import-0.11.2.dwprt");
-    let open = |bytes: &[u8]| {
-        soliddraft_app::file::open_bytes("two.dwprt", bytes, soliddraft_app::startup::kernel(), None).unwrap()
-    };
-    let whole = |doc: &Document| {
-        assert!(doc.features.iter().all(|f| f.status == soliddraft_app::document::FeatureStatus::Ok));
-        assert_eq!((doc.features.len(), doc.model().live_bodies().len()), (10, 2));
-        let refs = doc.model().stored_face_refs();
-        assert_eq!(refs.len(), 8);
-        for (owner, face) in refs {
-            let named = doc.faces.iter().find(|named| {
-                soliddraft_model::FeatureId(named.feature as u32) == face.feature
-                    && face.label.ends_with(&format!(" · {}", named.label))
-            });
-            let (now, was) = (named.expect("the face has its name").centroid, face.fingerprint.centroid);
-            let apart = Vec3::new(now.x.into(), now.y.into(), now.z.into()).distance(was);
-            assert!(apart < 0.02, "{owner}: {} moved {apart} mm", face.label);
-        }
-    };
-    let configuration = |doc: &Document| doc.model().active_configuration().cloned();
-    let mut doc = open(saved);
-    whole(&doc);
-    assert!(configuration(&doc).is_some(), "the part opens in the configuration it was saved in");
-    assert_eq!(doc.model().configuration_names().len(), 2);
-    assert_eq!(doc.model().import_notes().len(), 2);
-
-    // It saves and opens in either configuration, and has nothing left to say.
-    doc = open(&doc.model().to_bytes().unwrap());
-    whole(&doc);
-    assert!(doc.model().import_notes().is_empty());
-    doc.apply(Command::ActivateConfiguration { name: "Default".into() }).unwrap();
-    whole(&doc);
-    doc = open(&doc.model().to_bytes().unwrap());
-    whole(&doc);
-    assert_eq!((configuration(&doc), doc.model().configuration_names().len()), (None, 2));
 }

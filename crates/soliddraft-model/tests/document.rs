@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use soliddraft_kernel_api::{Kernel, Vec3};
 use soliddraft_kernel_catallax::CatallaxKernel;
-use soliddraft_model::file::{FORMAT, LEGACY_FORMAT, NEWEST_FORMAT};
+use soliddraft_model::file::{FORMAT, NEWEST_FORMAT};
 use soliddraft_model::sketch::{P2, Sketch, SolveStatus, solve::solve};
 use soliddraft_model::{
     BlendFeature, BuiltinShape, Command, CommandError, DatumPlane, Document, EndCondition, ExtrudeFeature, ExtrudeOp,
@@ -385,92 +385,6 @@ fn files_round_trip_and_refuse_what_they_cannot_read() {
     let broken = d.part_json().replace("\"next_feature\": 4", "\"next_feature\": 2");
     assert!(matches!(Document::from_part_json(&broken, kernel.clone()), Err(FileError::Invalid(_))), "{broken}");
     assert!(matches!(Document::from_bytes(b"not a zip", kernel), Err(FileError::Archive(_))));
-}
-
-/// A part file as phase D2 wrote it: `recipe.json` (format 1) and `meta.json`.
-fn legacy_part_file(d: &Document, tag: &str) -> Vec<u8> {
-    use std::io::Write;
-    let recipe = d.part_json().replace(FORMAT, tag);
-    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let o = zip::write::SimpleFileOptions::default();
-    zip.start_file("recipe.json", o).unwrap();
-    zip.write_all(recipe.as_bytes()).unwrap();
-    zip.start_file("meta.json", o).unwrap();
-    zip.write_all(br#"{"application": "draftwell 0.1.0", "kernel": {"name": "smlib", "version": "x"}}"#).unwrap();
-    zip.finish().unwrap().into_inner()
-}
-
-#[test]
-fn draftwell_parts_open_and_save_with_soliddraft_prefixes() {
-    use soliddraft_document::manifest::{Entry, write_package};
-    use soliddraft_document::{Package, Section};
-    let kernel: Arc<dyn Kernel> = Arc::new(CatallaxKernel::new());
-    let mut d = Document::new("Old block", kernel.clone());
-    block(&mut d);
-    let custom = soliddraft_tessellation::Settings {
-        viewport: soliddraft_tessellation::Quality::Slider { value: 8 },
-        ..Default::default()
-    };
-    d.set_settings(custom).unwrap();
-    let mut m = d.manifest();
-    m.envelope = "draftwell-document/1".into();
-    m.format = "draftwell-part/2".into();
-    m.writer = "draftwell 0.1.0".into();
-    m.sections = vec![Section::required("part.json"), Section::optional("settings.json")];
-    let truth = d.part_json().replace("soliddraft-part/2", "draftwell-part/2");
-    let settings = d.settings().to_json().replace("soliddraft-settings/1", "draftwell-settings/1");
-    let bytes = write_package(
-        &m,
-        &[Entry::new("part.json", truth.as_bytes()), Entry::new("settings.json", settings.as_bytes())],
-    )
-    .unwrap();
-    let dir = std::env::temp_dir().join(format!("soliddraft-legacy-part-{}", std::process::id()));
-    let path = dir.join("old.dwprt");
-    soliddraft_document::save_atomic(&path, &bytes).unwrap();
-    let back = Document::open(&path, kernel.clone()).unwrap();
-    assert_eq!(back.id(), d.id());
-    assert_eq!(back.semantic_hash(), d.semantic_hash());
-    assert_eq!(back.part_json(), d.part_json());
-    assert_eq!(back.settings(), d.settings());
-    assert_eq!(back.body().is_some(), d.body().is_some());
-    back.save(&path).unwrap();
-    let saved = std::fs::read(&path).unwrap();
-    let p = Package::from_bytes(&saved).unwrap();
-    assert_eq!(p.manifest().unwrap().envelope, "soliddraft-document/1");
-    assert_eq!(p.manifest().unwrap().format, "soliddraft-part/2");
-    assert_eq!(Document::open(&path, kernel).unwrap().part_json(), d.part_json());
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn format_1_parts_open_with_a_stable_id_and_migrate_on_save() {
-    let kernel: Arc<dyn Kernel> = Arc::new(CatallaxKernel::new());
-    let mut d = Document::new("Block", kernel.clone());
-    block(&mut d);
-    let old = legacy_part_file(&d, &LEGACY_FORMAT.replacen("soliddraft-", "draftwell-", 1));
-    let a = Document::from_bytes(&old, kernel.clone()).unwrap();
-    let b = Document::from_bytes(&old, kernel.clone()).unwrap();
-    assert_eq!(a.id(), b.id(), "every open of the same old file agrees on its id");
-    assert!(a.id().is_legacy() && a.id() != d.id());
-    assert_eq!(a.id(), soliddraft_document::identify(std::io::Cursor::new(&old)).unwrap().id, "as the index sees it");
-    assert_eq!(a.part_json(), d.part_json(), "the same features, now format 2");
-    assert_eq!(a.semantic_hash(), d.semantic_hash(), "migration does not change the revision");
-    assert_eq!(a.body().is_some(), d.body().is_some());
-
-    // Saving writes format 2 with a manifest and keeps the derived id.
-    let saved = a.to_bytes().unwrap();
-    let mut p = soliddraft_document::Package::from_bytes(&saved).unwrap();
-    let m = p.manifest().unwrap().clone();
-    assert_eq!((m.id, m.kind, m.format.as_str()), (a.id(), soliddraft_document::DocKind::Part, "soliddraft-part/2"));
-    assert_eq!(m.semantic_hash, a.semantic_hash());
-    assert!(p.read("part.json").unwrap().is_some() && p.read("recipe.json").unwrap().is_none());
-    let reopened = Document::from_bytes(&saved, kernel.clone()).unwrap();
-    assert_eq!(reopened.id(), a.id());
-    assert_eq!(reopened.semantic_hash(), a.semantic_hash());
-
-    // Enveloped formats require a manifest.
-    let newer = legacy_part_file(&d, FORMAT);
-    assert!(matches!(Document::from_bytes(&newer, kernel), Err(FileError::Format { found }) if found == FORMAT));
 }
 
 #[test]

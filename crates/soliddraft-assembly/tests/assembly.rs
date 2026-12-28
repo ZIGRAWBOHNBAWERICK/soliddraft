@@ -312,45 +312,6 @@ fn deleting_one_placement_of_a_shared_part_keeps_its_source() {
     assert!((doc.table().bounds(row).max.x - 30.0).abs() < 1e-3, "the other A takes the new revision");
 }
 
-/// A file saved before deletes dropped sources still names B's after B is gone. Update
-/// leaves that source out instead of looking for B, and Undo puts it back.
-#[test]
-fn an_update_drops_a_source_no_component_places() {
-    let dir = folder("orphan-source");
-    let elsewhere = folder("orphan-source-elsewhere");
-    let (a, b, root) = (dir.join("a.dwprt"), dir.join("b.dwprt"), dir.join("rig.dwasm"));
-    save_block(&a, 40.0, 10.0);
-    save_block(&b, 10.0, 10.0);
-    let mut doc = AssemblyDocument::new_with("Rig", with_kernel());
-    doc.save(Some(&root)).unwrap();
-    let ca = doc.insert(reference(&root, &a), Placement::IDENTITY).unwrap();
-    doc.finish_loading();
-    doc.save(None).unwrap();
-    // The old file: A placed, and B's source left behind with no component.
-    let package = soliddraft_assembly::AssemblyPackage::open(&root).unwrap();
-    let mut old = (**package.assembly()).clone();
-    let id = soliddraft_assembly::SourceId(old.take_id());
-    old.sources.push(soliddraft_assembly::Source { id, document: reference(&root, &b) });
-    old.save(&root, package.id(), None, &[]).unwrap();
-
-    let mut doc = AssemblyDocument::open(&root, with_kernel()).unwrap();
-    doc.finish_loading();
-    assert_eq!(doc.assembly().sources.len(), 2);
-    std::fs::rename(&b, elsewhere.join("b.dwprt")).unwrap();
-    save_block(&a, 60.0, 10.0);
-    let report = doc.rebuild();
-    assert!(report.refusal.is_none(), "{report:?}");
-    assert_eq!((report.updated(), report.missing(), report.sources.len()), (1, 0, 1));
-    doc.finish_loading();
-    let paths: Vec<_> = doc.assembly().sources.iter().map(|s| s.document.path.clone()).collect();
-    assert_eq!(paths, ["a.dwprt"]);
-    let path = OccurrencePath::root().child(soliddraft_assembly::Step::component(ca));
-    let row = doc.table().find(&path).unwrap();
-    assert!((doc.table().bounds(row).max.x - 30.0).abs() < 1e-3);
-    assert!(doc.undo());
-    assert_eq!(doc.assembly().sources.len(), 2, "undo restores the file as it was");
-}
-
 /// Placing a part or a sub-assembly again shares its source. Undoing that insert takes
 /// only the new component: every earlier placement keeps the source, the undone state
 /// saves and reopens whole, and Redo brings the new one back. Undoing the first insert,

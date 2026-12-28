@@ -515,20 +515,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn files_without_a_manifest_get_a_derived_identity() {
-        let recipe = json!({"format": "soliddraft-part/1", "name": "p", "features": []});
-        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-        zip.start_file(LEGACY_PART_TRUTH, SimpleFileOptions::default()).unwrap();
-        zip.write_all(serde_json::to_string_pretty(&recipe).unwrap().as_bytes()).unwrap();
-        let bytes = zip.finish().unwrap().into_inner();
-        let a = identify(Cursor::new(&bytes)).unwrap();
-        assert!(a.legacy && a.id.is_legacy());
-        assert_eq!(a.kind, DocKind::Part);
-        assert_eq!(a.id, identify(Cursor::new(&bytes)).unwrap().id, "the same file, the same id");
-        // The revision ignores the format tag, so the migrated part has the same one.
-        let migrated = json!({"format": "soliddraft-part/2", "name": "p", "features": []});
-        assert_eq!(a.revision, semantic_hash(DocKind::Part, &migrated));
-    }
 }

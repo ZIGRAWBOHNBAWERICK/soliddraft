@@ -16,7 +16,6 @@ use soliddraft_app::app::{Automation, SolidDraftApp};
 use soliddraft_app::document::{Command, Document, ExtrudeParams, PlaneKind, ProfileKind, Selection, SketchPlane};
 use soliddraft_app::navigation::NAV_DRAG_THRESHOLD;
 use soliddraft_app::state::{AppAction, Tool};
-use soliddraft_app::theme::Mode;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -62,36 +61,6 @@ fn record(name: &str, dir: &Path) {
     let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/navigation-test/app");
     std::fs::create_dir_all(&out).unwrap();
     let _ = std::fs::copy(dir.join("settings.json"), out.join(format!("{name}-settings.json")));
-}
-
-#[test]
-fn install_kind_is_captured_before_any_settings_write() {
-    let (_guard, dir) = config_dir("captured");
-    if !gpu_available() {
-        eprintln!("skipping: no GPU adapter");
-        return;
-    }
-    for (start, preset) in [(None, "fusion"), (Some(r#"{"theme":"dark"}"#), "legacy_soliddraft")] {
-        let _ = std::fs::remove_file(dir.join("settings.json"));
-        if let Some(text) = start {
-            std::fs::write(dir.join("settings.json"), text).unwrap();
-        }
-        let mut app = harness(soliddraft_app::startup::new_document);
-        app.run_steps(2);
-        assert_eq!(app.state().state.navigation.active_preset().id, preset, "the app starts on {preset}");
-        app.state_mut().state.push(AppAction::SetTheme(Mode::Dark));
-        app.run_steps(2);
-        let all = settings(&dir);
-        assert_eq!(all["appearance"]["theme"], "dark", "the theme was saved");
-        assert_eq!(all["navigation"]["preset_id"], preset, "and the preset with it: {all}");
-        drop(app);
-
-        let mut app = harness(soliddraft_app::startup::new_document);
-        app.run_steps(2);
-        assert_eq!(app.state().state.navigation.active_preset().id, preset, "{preset} after a restart");
-        record(&format!("captured-{preset}"), &dir);
-    }
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

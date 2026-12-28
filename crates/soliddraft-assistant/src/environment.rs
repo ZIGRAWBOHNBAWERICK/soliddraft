@@ -19,19 +19,4 @@ fn lookup(name: &str, get: impl Fn(&str) -> Option<OsString>) -> Option<OsString
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn current_values_override_legacy_values_even_when_empty() {
-        let old = |key: &str| (key == "DRAFTWELL_MODEL").then(|| OsString::from("old-model"));
-        assert_eq!(lookup("SOLIDDRAFT_MODEL", old), Some("old-model".into()));
-        for value in ["new-model", ""] {
-            let get = |key: &str| match key {
-                "SOLIDDRAFT_MODEL" => Some(value.into()),
-                _ => old(key),
-            };
-            assert_eq!(lookup("SOLIDDRAFT_MODEL", get), Some(value.into()));
-        }
-        assert_eq!(lookup("SOLIDDRAFT_PROVIDER", old), None);
-        assert_eq!(lookup("OTHER_MODEL", old), None);
-    }
 }

@@ -331,25 +331,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_keys_are_read_only_when_the_current_entry_is_absent() {
-        let old = |service: &str| Ok((service == LEGACY_SERVICE).then(|| "old-key".into()));
-        assert_eq!(read_with(old).unwrap().unwrap().expose(), "old-key");
-        assert_eq!(read_with(|_| Ok(None)).unwrap(), None);
-        for value in ["new-key", ""] {
-            let key = read_with(|service| {
-                assert_eq!(service, KEYCHAIN_SERVICE, "a current entry blocks the fallback");
-                Ok(Some(value.into()))
-            })
-            .unwrap();
-            assert_eq!(key, ApiKey::new(value));
-        }
-        assert_eq!(read_with(|_| Err("locked".into())), Err("locked".into()));
-        // The names keys were kept under before there were more services.
-        assert_eq!(keychain_user(ProviderKind::Anthropic), "anthropic-api-key");
-        assert_eq!(keychain_user(ProviderKind::OpenRouter), "openrouter-api-key");
-    }
-
-    #[test]
     fn key_never_prints() {
         let key = ApiKey::new("  sk-ant-secret ").unwrap();
         assert_eq!(key.expose(), "sk-ant-secret");

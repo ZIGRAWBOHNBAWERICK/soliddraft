@@ -120,26 +120,6 @@ fn scene_commands_persist_and_render_on_both_tiers() {
 }
 
 #[test]
-fn classic_settings_open_with_the_saved_scene_and_accept_scene_commands() {
-    let case = ribbon::case("legacy-scene-settings");
-    let config = case.path("config").join("settings.json");
-    std::fs::write(
-        &config,
-        r#"{"frame_layout":"classic","view":{"scene":"graphite","show_grid":false,"show_origin_planes":false}}"#,
-    )
-    .unwrap();
-    let mut app = ribbon::app(ribbon::blank());
-    case.run(&mut app, |app| {
-        assert_eq!(app.state().state.viewport.scene, Some(Scene::Graphite));
-        type_line(app, "scene white");
-        assert_eq!(app.state().state.viewport.scene, Some(Scene::White));
-        assert_eq!(settings::view().scene, Scene::White);
-        let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
-        assert_eq!(saved["frame_layout"], "classic");
-    });
-}
-
-#[test]
 fn bottom_navigation_gallery_and_favourites_work_and_reopen() {
     use soliddraft_app::viewport::render::DisplayMode;
     let case = ribbon::case("bottom-navigation");

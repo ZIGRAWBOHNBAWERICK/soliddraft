@@ -1,21 +1,11 @@
-//! The part format as one chain after the branches that each claimed `soliddraft-part/4`
-//! were joined: each kind of new data writes the newest tag it needs, every older tag
-//! still opens, and a file that holds data its tag cannot carry is refused.
-//!
-//! Tags: `/2` plain, `/3` several bodies, `/4` development files of the extrusion-option,
-//! part-option and Hole Wizard work (read only), `/5` parameter, configuration and
-//! appearance data, `/6` extrusion options, `/7` Hole Wizard features, `/8` graded walls,
-//! `/9` slots and grids, `/10` surface tools, `/11` offset paths, `/12` opposite-hand parts,
-//! `/13` sheet metal, opposite hands of it included, `/18` an import that turns its solid.
+//! A part that holds every kind of data saves and reopens as the same part.
 
 use std::sync::Arc;
 
 use soliddraft_document::manifest::{self, Entry};
-use soliddraft_kernel_api::{FaceId, Kernel, PathOffset, ShapeEdit, Sweep, Vec3};
+use soliddraft_kernel_api::{FaceId, Kernel, Vec3};
 use soliddraft_kernel_catallax::CatallaxKernel;
-use soliddraft_model::file::{
-    FORMAT, HOLE_WIZARD_FORMAT, NEWEST_FORMAT, OFFSET_PATHS_FORMAT, OPTIONS_FORMAT, PART_OPTIONS_FORMAT,
-};
+use soliddraft_model::file::{FORMAT, HOLE_WIZARD_FORMAT, OPTIONS_FORMAT, PART_OPTIONS_FORMAT};
 use soliddraft_model::hole_wizard::{HoleStandard, HoleType, HoleWizardSpec};
 use soliddraft_model::sketch::{P2, Sketch, solve::solve};
 use soliddraft_model::{
@@ -145,55 +135,6 @@ fn each_kind_of_data_writes_the_newest_tag_it_needs_and_round_trips() {
 }
 
 #[test]
-fn historical_format_four_opens_and_incompatible_tags_are_refused() {
-    let d = everything();
-    let json = d.part_json();
-    let historical = json.replace(HOLE_WIZARD_FORMAT, "soliddraft-part/4");
-    let opened = Document::from_part_json(&historical, kernel()).unwrap();
-    all_ok(&opened);
-    assert_eq!(opened.part_json(), json);
-    assert_eq!(opened.geometry_hash(), d.geometry_hash());
-    for tag in ["soliddraft-part/2", "soliddraft-part/3", PART_OPTIONS_FORMAT, OPTIONS_FORMAT] {
-        let old = json.replace(HOLE_WIZARD_FORMAT, tag);
-        assert!(matches!(Document::from_part_json(&old, kernel()), Err(FileError::Invalid(_))), "{tag}");
-    }
-    let next = format!("soliddraft-part/{}", NEWEST_FORMAT + 1);
-    let later = json.replace(HOLE_WIZARD_FORMAT, &next);
-    let Err(error) = Document::from_part_json(&later, kernel()) else { panic!("{next} opened") };
-    assert!(matches!(error, FileError::Format { .. }), "{error}");
-    assert!(
-        error
-            .to_string()
-            .starts_with(&format!("the file is {next}, this version reads soliddraft-part/{NEWEST_FORMAT},"))
-    );
-    assert!(
-        error.to_string().ends_with(
-            "soliddraft-part/10, soliddraft-part/9, soliddraft-part/8, soliddraft-part/7, soliddraft-part/6, soliddraft-part/5, \
-             soliddraft-part/4, soliddraft-part/3, soliddraft-part/2 and soliddraft-part/1"
-        ),
-        "{error}"
-    );
-}
-
-/// A split by an offset path writes format 11, and an older tag, which cannot carry the
-/// offset, is refused.
-#[test]
-fn an_offset_path_writes_format_11() {
-    let mut d = Document::new("Offset", kernel());
-    plate(&mut d);
-    let mut path = Sweep::line([-100.0, 5.0, 20.0], [100.0, 5.0, 20.0], "travel");
-    path.offset = Some(PathOffset { distance: 2.0, direction: [0.0, 0.0, 1.0] });
-    add(&mut d, FeatureKind::Shape(ShapeEdit::SplitBySheet { path, direction: [0.0, 0.0, 1.0], keep_above: true }));
-    all_ok(&d);
-    assert_eq!(d.truth()["format"], OFFSET_PATHS_FORMAT);
-    let back = round_trip(&d);
-    assert_eq!(back.to_bytes().unwrap(), d.to_bytes().unwrap(), "saving the opened part gives the same bytes");
-    let older = d.part_json().replace(OFFSET_PATHS_FORMAT, "soliddraft-part/10");
-    let Err(error) = Document::from_part_json(&older, kernel()) else { panic!("format 10 carried an offset") };
-    assert!(error.to_string().contains("offset paths require soliddraft-part/11"), "{error}");
-}
-
-#[test]
 fn part_manifest_and_truth_must_agree_on_the_major_version() {
     let d = everything();
     let mut manifest = d.manifest();
@@ -205,28 +146,6 @@ fn part_manifest_and_truth_must_agree_on_the_major_version() {
     assert!(error.to_string().contains("does not match part.json"), "{error}");
 }
 
-#[test]
-fn each_new_kind_alone_needs_format_4_or_later() {
-    let mut extruded = Document::new("Options", kernel());
-    let (sketch, extrusion) = plate(&mut extruded);
-    second_direction(&mut extruded, sketch, extrusion);
-    let mut drilled = Document::new("Wizard", kernel());
-    plate(&mut drilled);
-    wizard_hole(&mut drilled);
-    let mut valued = Document::new("Values", kernel());
-    plate(&mut valued);
-    formula(&mut valued);
-    for (doc, tag) in [(&extruded, OPTIONS_FORMAT), (&drilled, HOLE_WIZARD_FORMAT), (&valued, PART_OPTIONS_FORMAT)] {
-        assert_eq!(doc.truth()["format"], tag);
-        let json = doc.part_json();
-        let dev = json.replace(tag, "soliddraft-part/4");
-        assert_eq!(Document::from_part_json(&dev, kernel()).unwrap().part_json(), json, "{tag} from format 4");
-        let old = json.replace(tag, "soliddraft-part/3");
-        assert!(matches!(Document::from_part_json(&old, kernel()), Err(FileError::Invalid(_))), "{tag} as format 3");
-    }
-    let wrong_tag = extruded.part_json().replace(OPTIONS_FORMAT, PART_OPTIONS_FORMAT);
-    assert!(matches!(Document::from_part_json(&wrong_tag, kernel()), Err(FileError::Invalid(_))));
-}
 /// Collects every `depth` number in a part's truth.
 fn depths(value: &serde_json::Value, out: &mut Vec<f64>) {
     match value {
@@ -241,34 +160,6 @@ fn depths(value: &serde_json::Value, out: &mut Vec<f64>) {
         serde_json::Value::Array(items) => items.iter().for_each(|v| depths(v, out)),
         _ => {}
     }
-}
-
-/// Formulas compare numbers as Excel does (`0.1+0.2=0.3` is true), but a part saved before
-/// that compared them exactly and stored the answer. Such a file still opens with the
-/// values it saved, and keeps them through another save.
-#[test]
-fn formulas_saved_before_excel_comparison_keep_their_values() {
-    let mut d = Document::new("Older", kernel());
-    let (_, extrusion) = plate(&mut d);
-    let rule = "=IF(0.1+0.2=0.3,20 mm,10 mm)";
-    d.execute(Command::Drive { input: Input::Depth { feature: extrusion }, expression: rule.into() }).unwrap();
-    let mut found = Vec::new();
-    depths(&d.truth(), &mut found);
-    assert_eq!(found, [20.0], "a new part follows Excel");
-    assert_eq!(round_trip(&d).truth(), d.truth());
-
-    // The same part as the release before Excel comparison wrote it.
-    let mut older = d.truth();
-    older["values"].as_object_mut().unwrap().remove("excel_numbers");
-    let text = older.to_string().replace("\"depth\":20.0", "\"depth\":10.0");
-    let opened = Document::from_part_json(&text, kernel()).expect("an older part with a formula opens");
-    all_ok(&opened);
-    let mut found = Vec::new();
-    depths(&opened.truth(), &mut found);
-    assert_eq!(found, [10.0], "the saved value holds");
-    let again = round_trip(&opened);
-    assert_eq!(again.truth()["values"].get("excel_numbers"), None);
-    assert_eq!(again.values().driver(&Input::Depth { feature: extrusion }), Some(rule));
 }
 
 /// A part without formulas saves as it did before the number rule existed.

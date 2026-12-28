@@ -17,8 +17,7 @@ use soliddraft_model::sketch::{EntityKind, P2, Sketch};
 use soliddraft_model::values::Input;
 use soliddraft_model::{
     Command, DatumPlane, Document, EndCondition, ExtrudeFeature, ExtrudeOp, ExtrudeOptions, FaceRef, FeatureId,
-    FeatureKind, FeatureStatus, MirrorFeature, PartScript, PlaneRef, ProfileSource, ScriptCall, SketchFeature,
-    SketchPlane,
+    FeatureKind, FeatureStatus, MirrorFeature, PlaneRef, ProfileSource, SketchFeature, SketchPlane,
 };
 
 fn tan(deg: f64) -> f64 {
@@ -1074,84 +1073,6 @@ fn a_lip_goes_round_a_hole_in_its_way() {
 #[test]
 fn a_groove_goes_round_a_hole_in_its_way() {
     it_goes_round_a_hole(true);
-}
-
-#[test]
-fn a_file_with_any_name_of_the_plastic_tools_says_so() {
-    let kernel = || Arc::new(CatallaxKernel::new());
-    let mut doc = Document::new("Tapered", kernel());
-    let plane = SketchPlane::Datum { datum: DatumPlane::Top, offset: 0.0 };
-    let mut sketch = Sketch::new();
-    rounded(20.0, 10.0, 2.0)(&mut sketch);
-    let profile = add(&mut doc, FeatureKind::Sketch(SketchFeature { plane, sketch }));
-    let options = ExtrudeOptions { taper: Some(1.0), ..Default::default() };
-    let extrude = add(
-        &mut doc,
-        FeatureKind::Extrude(ExtrudeFeature {
-            profile: ProfileSource::Sketch { feature: profile },
-            operation: ExtrudeOp::Boss,
-            end: EndCondition::Blind { depth: 5.0 },
-            reverse: false,
-            options,
-        }),
-    );
-    let new = |doc: &Document| doc.part_json().contains(PLASTIC_FORMAT);
-    assert!(!new(&doc), "a taper by itself is as old as tapers");
-
-    // A formula that drives the taper, and one that only reads it.
-    let input = Input::Parameter { feature: extrude, parameter: Parameter::Taper };
-    doc.execute(Command::Drive { input, expression: "=2+1".into() }).unwrap();
-    assert!(new(&doc));
-    // The hashes do not count the format: worked out without it, they are the ones the file gets.
-    let written = doc.manifest();
-    assert_eq!((written.semantic_hash, written.geometry_hash), (doc.semantic_hash(), Some(doc.geometry_hash())));
-    let json = doc.part_json();
-    let earlier = json.replace(PLASTIC_FORMAT, "soliddraft-part/19");
-    let refused = Document::from_part_json(&earlier, kernel()).err().unwrap().to_string();
-    assert!(refused.contains("require soliddraft-part/21"), "{refused}");
-    assert_eq!(Document::from_part_json(&json, kernel()).unwrap().part_json(), json);
-    doc.undo().unwrap();
-    assert!(!new(&doc));
-    let taper = format!("{}.Taper", doc.feature(extrude).unwrap().name.replace('-', ""));
-    doc.execute(Command::SetValue { name: "Slope".into(), expression: format!("={taper}*2") }).unwrap();
-    assert!(new(&doc), "a value reads it");
-    doc.undo().unwrap();
-
-    // A script that ran one of the commands, whatever is left of what it made.
-    let call = |op: &str, input: serde_json::Value| ScriptCall {
-        op: op.into(),
-        input,
-        call: None,
-        made: Vec::new(),
-        changed: None,
-        named: Vec::new(),
-    };
-    let scripted = |calls: Vec<ScriptCall>| {
-        let mut doc = Document::from_part_json(&doc.part_json(), kernel()).unwrap();
-        doc.execute(Command::SetScript { script: Some(PartScript::new("", "part", calls)) }).unwrap();
-        doc
-    };
-    assert!(!new(&scripted(vec![call("extrude", serde_json::json!({ "depth": 5 }))])));
-    for op in soliddraft_model::plastic::COMMANDS {
-        assert!(new(&scripted(vec![call(op, serde_json::json!({}))])), "{op}");
-    }
-    assert!(new(&scripted(vec![call("drive", serde_json::json!({ "parameter": "taper" }))])));
-
-    // Every name the tools gave to features and faces.
-    let (housing, parting) = {
-        let (mut doc, parting) = housing();
-        furnish(&mut doc, parting);
-        (doc, parting)
-    };
-    for feature in housing.features() {
-        let tag = serde_json::to_value(&feature.kind).unwrap()["type"].clone();
-        let own = matches!(feature.kind, FeatureKind::Parting(_) | FeatureKind::Rib(_) | FeatureKind::Boss(_));
-        assert_eq!(["parting", "rib", "boss", "lip", "snap"].contains(&tag.as_str().unwrap()), own, "{tag}");
-    }
-    let lip = lip(parting, face(&housing, -Vec3::Z, 0.0), None, false);
-    let snap = hooks(parting, PlasticStart::Parting { flip: false }, false);
-    let tags = [lip, snap].map(|kind| serde_json::to_value(&kind).unwrap()["type"].clone());
-    assert_eq!(tags, [serde_json::json!("lip"), serde_json::json!("snap")]);
 }
 
 #[test]

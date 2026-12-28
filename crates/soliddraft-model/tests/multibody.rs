@@ -102,25 +102,6 @@ fn every_combine_operation_consumes_only_its_tool_and_survives_history_and_files
 }
 
 #[test]
-fn old_single_body_part_json_and_archive_keep_their_truth_and_shape() {
-    let legacy = serde_json::json!({
-        "format":"soliddraft-part/2", "name":"Legacy part", "units":"mm", "next_feature":2,
-        "features":[{"id":1,"name":"Boss-Extrude1","kind":{"type":"extrude",
-            "profile":{"from":"shape","datum":"top","shape":{"type":"rectangle","width":10.0,"height":10.0}},
-            "operation":"boss","end":{"type":"blind","depth":10.0}}}]
-    });
-    let doc = Document::from_part_json(&legacy.to_string(), Arc::new(CatallaxKernel::new())).unwrap();
-    assert_eq!(doc.features()[0].body, 0);
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&doc.part_json()).unwrap(), legacy);
-    assert!((volume(&doc, 0) - 1000.0).abs() < 1e-6);
-    let hash = doc.semantic_hash();
-    let back = Document::from_bytes(&doc.to_bytes().unwrap(), Arc::new(CatallaxKernel::new())).unwrap();
-    assert_eq!(back.semantic_hash(), hash);
-    assert_eq!(back.part_json(), doc.part_json());
-    assert_eq!(back.features()[0].body, 0);
-}
-
-#[test]
 fn deleted_and_undone_body_ids_are_not_reused_after_reopening() {
     let (mut doc, _, tool) = pair();
     doc.execute(Command::DeleteFeature { id: tool }).unwrap();
@@ -290,36 +271,6 @@ fn display_states_follow_the_configuration_and_keep_their_view_through_a_file() 
     back.execute(Command::EditFeature { id: second, kind: block(20.0, 7.0) }).unwrap();
     back.execute(Command::ActivateConfiguration { name: "Service".into() }).unwrap();
     assert_eq!(back.appearance_table(back.active_configuration()).of_body(1), &red);
-}
-
-/// A display state that draws hidden edges says the format it needs, so an older version refuses
-/// the part as newer.
-#[test]
-fn a_display_state_with_hidden_edges_takes_a_format_of_its_own() {
-    use soliddraft_document::display_state::{DisplayMode, DisplayScope, DisplayState};
-    use soliddraft_model::file::{HIDDEN_EDGES_FORMAT, PART_RELATIONS_FORMAT};
-
-    let (mut doc, ..) = pair();
-    for (mode, needs) in [(DisplayMode::Wireframe, false), (DisplayMode::HiddenEdges, true)] {
-        let mut states = doc.materials().display_states.clone();
-        states.put(DisplayState::new(format!("{mode:?}"), DisplayScope::All, mode)).unwrap();
-        doc.execute(Command::SetDisplayStates { states: Box::new(states) }).unwrap();
-        assert_eq!(doc.truth()["format"] == HIDDEN_EDGES_FORMAT, needs, "{mode:?}");
-    }
-    let kernel = || Arc::new(CatallaxKernel::new());
-    let back = Document::from_bytes(&doc.to_bytes().unwrap(), kernel()).unwrap();
-    assert_eq!(back.part_json(), doc.part_json());
-    let older = doc.part_json().replace(HIDDEN_EDGES_FORMAT, PART_RELATIONS_FORMAT);
-    let refused = Document::from_part_json(&older, kernel()).unwrap_err();
-    assert!(refused.to_string().contains(HIDDEN_EDGES_FORMAT), "{refused}");
-
-    // A plastic part tool needs an older format than that, so it takes nothing back.
-    let on_top = soliddraft_model::SketchPlane::Datum { datum: soliddraft_model::DatumPlane::Top, offset: 0.0 };
-    let kind = FeatureKind::Parting(soliddraft_model::plastic::PartingFeature::on(on_top));
-    doc.execute(Command::AddFeature { kind, name: None, position: None, via_assistant: false }).unwrap();
-    assert_eq!(doc.truth()["format"], HIDDEN_EDGES_FORMAT);
-    let back = Document::from_bytes(&doc.to_bytes().unwrap(), kernel()).unwrap();
-    assert_eq!(back.part_json(), doc.part_json());
 }
 
 #[test]

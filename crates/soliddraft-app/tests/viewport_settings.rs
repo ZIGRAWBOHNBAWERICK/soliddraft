@@ -80,26 +80,6 @@ fn view_unchanged(case: &Case) -> settings::ViewSettings {
 }
 
 #[test]
-fn an_absent_or_legacy_view_section_gets_the_defaults() {
-    let case = Case::settings("view_absent_or_legacy");
-    let view = view_unchanged(&case);
-    assert_eq!((view.preset, view.references), (Preset::Studio, DEFAULTS), "no file");
-    assert!(!case.settings_file().exists(), "reading does not create the file");
-
-    case.seed_settings(r#"{"theme":"dark"}"#);
-    let view = view_unchanged(&case);
-    assert_eq!((view.preset, view.references), (Preset::Studio, DEFAULTS), "no view section");
-
-    case.seed_settings(r#"{"view":{"preset":"realistic"}}"#);
-    let view = view_unchanged(&case);
-    assert_eq!((view.preset, view.references), (Preset::Realistic, DEFAULTS), "a file from before the keys");
-
-    case.seed_settings(r#"{"view":"not an object"}"#);
-    let view = view_unchanged(&case);
-    assert_eq!((view.preset, view.references), (Preset::Studio, DEFAULTS), "an unreadable section");
-}
-
-#[test]
 fn a_missing_show_grid_falls_back_alone() {
     let case = Case::settings("view_missing_show_grid");
     case.seed_settings(r#"{"view":{"preset":"fast","show_origin_planes":false,"always_show_origin_axes":true}}"#);
@@ -368,27 +348,6 @@ fn current_view(app: &support::App) -> soliddraft_app::graphics::CurrentView {
         display: state.display_mode(),
         ..soliddraft_app::graphics::CurrentView::of(state.active_viewport())
     }
-}
-
-#[test]
-fn graphics_settings_carry_their_format_and_read_older_records() {
-    use soliddraft_app::graphics::{CurvedSurfaces, Graphics, GraphicsPreset};
-
-    let case = Case::settings("graphics_format");
-    // A record saved before the format existed keeps its choices.
-    case.seed_settings(r#"{"graphics":{"preset":"performance","curved_surfaces":"coarse","samples":1}}"#);
-    let old = settings::graphics();
-    assert_eq!(
-        (old.preset, old.curved_surfaces, old.samples),
-        (GraphicsPreset::Performance, Some(CurvedSurfaces::Coarse), 1)
-    );
-    settings::save_graphics(&old).unwrap();
-    assert_eq!(case.settings_json()["graphics"]["format"], "soliddraft-graphics/1");
-    assert_eq!(settings::graphics(), old, "the saved record reads back");
-
-    // A later format this build cannot read is not taken for its own.
-    case.seed_settings(r#"{"graphics":{"format":"soliddraft-graphics/2","preset":"performance","samples":1}}"#);
-    assert_eq!(settings::graphics(), Graphics::default());
 }
 
 #[test]

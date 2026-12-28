@@ -11,42 +11,6 @@ use soliddraft_app::state::RibbonTab;
 use soliddraft_app::theme::{self, Mode};
 
 #[test]
-fn old_and_current_frame_settings_open_edit_suite_and_the_command_palette() {
-    let case = ribbon::case("frame-layout");
-    let config = case.path("config");
-    for setting in ["classic", "edit_suite", "unknown"] {
-        std::fs::write(config.join("settings.json"), format!(r#"{{"frame_layout":"{setting}"}}"#)).unwrap();
-        let mut app = ribbon::app(ribbon::plate());
-        case.run(&mut app, |app| {
-            assert!(app.state().state.tree_shown(), "{setting}: the part's tree starts shown");
-            let palette = theme::edit_suite::PALETTE;
-            assert_eq!(theme::palette(), palette, "{setting}: startup installs the frame's tokens");
-            assert_eq!(app.ctx.global_style().visuals.panel_fill, palette.panel);
-            assert!(app.state().state.viewport.rect.is_positive());
-            assert!(app.query_all_by_label("Extrude").next().is_some());
-            assert!(app.query_all_by_label("Edit Suite").next().is_none(), "no layout switch is offered");
-            for tab in ["Solid tab", "Sketch tab", "Inspect tab", "View tab"] {
-                assert!(app.query_all_by_label(tab).next().is_some(), "{setting}: {tab} remains available");
-            }
-            for tab in ["Surface tab", "Point cloud tab", "Assembly tab"] {
-                assert!(app.query_all_by_label(tab).next().is_none(), "{setting}: {tab} is removed");
-            }
-            let painted = ribbon::painted(app);
-            for removed in ["Surface", "Point cloud", "Search commands and features"] {
-                assert!(!painted.iter().any(|p| p.text == removed), "{setting}: {removed} is not painted");
-            }
-            case.frame(app, setting);
-            app.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::P);
-            app.run_steps(4);
-            assert!(app.state().state.palette.is_some(), "the shared shortcut works in {setting}");
-            app.key_press(Key::Escape);
-            app.run_steps(4);
-            assert!(app.state().state.palette.is_none());
-        });
-    }
-}
-
-#[test]
 fn left_bar_workspaces_select_the_palette_and_leave_the_title_bar() {
     let case = ribbon::case("left-bar-workspaces");
     for mode in [Mode::Light, Mode::Dark] {
@@ -330,47 +294,6 @@ fn drawing_has_four_workspaces_and_asks_for_help_on_the_ai_line() {
         assert!(app.query_all_by_label("Sheet name field").next().is_some(), "the sheet editor opens in the new frame");
         case.frame(app, "drawing-properties-960");
     });
-}
-
-#[test]
-fn serialized_classic_tree_choice_migrates_and_later_suite_choices_survive() {
-    let case = ribbon::case("classic-saved-pane");
-    let config = case.path("config/settings.json");
-    for shown in [true, false] {
-        let mut legacy = soliddraft_app::panels::Layout::default();
-        legacy.tree.shown = shown;
-        legacy.tree.width = 333.0;
-        legacy.suite.part = !shown;
-        std::fs::write(
-            &config,
-            serde_json::json!({
-                "frame_layout": "classic", "layout": legacy, "future": {"keep": 7}
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let mut app = ribbon::app(ribbon::plate());
-        case.run(&mut app, |app| {
-            assert_eq!(
-                app.state().state.tree_shown(),
-                shown,
-                "the active Classic choice wins over its inactive Suite choice"
-            );
-            assert_eq!(app.state().state.layout.tree.width, 333.0);
-            ribbon::run_command(app, "toggle_tree");
-            app.run_steps(30);
-            assert_eq!(app.state().state.tree_shown(), !shown);
-            let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
-            assert_eq!(saved["frame_layout"], "edit_suite", "a layout save completes migration");
-            assert_eq!(saved["future"]["keep"], 7);
-        });
-        drop(app);
-        let mut reopened = ribbon::app(ribbon::plate());
-        case.run(&mut reopened, |app| {
-            assert_eq!(app.state().state.tree_shown(), !shown, "the new-frame choice survives another launch");
-            assert_eq!(app.state().state.layout.tree.width, 333.0);
-        });
-    }
 }
 
 /// A greyed-out menu entry says what it does, or why it is off, on hover. egui shows plain

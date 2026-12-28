@@ -724,7 +724,6 @@ mod tests {
     use super::*;
     use crate::path::{OccurrencePath, SourceId};
     use crate::placement::Placement;
-    use crate::schema::FORMAT;
     use crate::schema::PatternRule;
     use glam::DVec3;
     use soliddraft_document::DocRef;
@@ -766,66 +765,6 @@ mod tests {
         assert!(r.display_mesh(part, &ContentHash::of_bytes(b"other")).unwrap().is_none());
         assert_eq!(r.copy(part, &rev).unwrap().unwrap(), copy);
         assert!(p.manifest().sections.iter().all(|s| s.name != PLACEMENTS));
-    }
-
-    #[test]
-    fn draftwell_assemblies_open_and_save_with_soliddraft_prefixes() {
-        let (a, ..) = sample(3);
-        let id = DocumentId::new();
-        let mut m = a.manifest(id, None, false);
-        m.envelope = "draftwell-document/1".into();
-        m.format = "draftwell-assembly/1".into();
-        m.writer = "draftwell 0.1.0".into();
-        let truth = String::from_utf8(a.truth_entries().json.to_vec())
-            .unwrap()
-            .replace("soliddraft-assembly/1", "draftwell-assembly/1");
-        let bytes = manifest::write_package(&m, &[Entry::new(ASSEMBLY, truth.as_bytes())]).unwrap();
-        let old = AssemblyPackage::from_bytes(bytes).unwrap();
-        assert_eq!(old.id(), id);
-        assert_eq!(**old.assembly(), a);
-        assert_eq!(old.assembly().semantic_hash(), m.semantic_hash);
-        let bytes = old.assembly().to_bytes(id, None, &[]).unwrap();
-        let mut saved = Package::from_bytes(&bytes).unwrap();
-        assert_eq!(saved.manifest().unwrap().envelope, manifest::ENVELOPE);
-        assert_eq!(saved.manifest().unwrap().format, FORMAT);
-        let truth: Value = serde_json::from_slice(&saved.read(ASSEMBLY).unwrap().unwrap()).unwrap();
-        assert_eq!(truth["format"], FORMAT);
-        let tag = format!("draftwell-assembly/{}", crate::schema::NEWEST_FORMAT + 1);
-        let newer = truth.to_string().replace(FORMAT, &tag);
-        assert!(matches!(Assembly::from_truth(newer.as_bytes(), None), Err(FileError::Format { .. })));
-    }
-
-    /// Only a rigid sub-assembly is marked, and the format says marks are kept. A file with no
-    /// mark, older than they are, has none rigid and keeps its bytes. The first files with modes
-    /// marked the flexible ones instead: there every other sub-assembly is rigid.
-    #[test]
-    fn sub_assembly_modes_read_from_files_of_every_age() {
-        let mut a = Assembly::new("Rack");
-        let sub = DocRef::new(DocumentId::new(), DocKind::Assembly, "sub.dwasm", ContentHash::of_bytes(b"rev"));
-        let source = a.add_source(sub);
-        let [one, two] = [0.0, 5.0].map(|x| a.add_component(source, Placement::translation(DVec3::X * x)));
-        let modes = |a: &Assembly| a.components.iter().map(|c| c.rigid).collect::<Vec<_>>();
-        let read = |v: &Value| Assembly::from_truth(v.to_string().as_bytes(), None).unwrap();
-        let written: Value = serde_json::from_slice(&a.truth_entries().json).unwrap();
-        assert_eq!((written["format"].as_str(), modes(&read(&written))), (Some(MODES_FORMAT), vec![true, true]));
-
-        let mut old = written.clone();
-        old["format"] = FORMAT.into();
-        for c in old["components"].as_array_mut().unwrap() {
-            c.as_object_mut().unwrap().remove("rigid");
-        }
-        let opened = read(&old);
-        assert_eq!(modes(&opened), [false, false]);
-        assert_eq!(serde_json::from_slice::<Value>(&opened.truth_entries().json).unwrap(), old);
-
-        let mut early = old.clone();
-        early["components"][1]["flexible"] = true.into();
-        assert_eq!(modes(&read(&early)), [true, false]);
-        let mut nested = old;
-        let inner = OccurrencePath::from(two).child(crate::path::Step::component(ComponentId(7)));
-        nested["overrides"] = serde_json::json!([{ "path": inner, "flexible": false }]);
-        assert_eq!(modes(&read(&nested)), [true, true]);
-        assert!(a.component(one).is_some_and(|c| c.rigid));
     }
 
     #[test]

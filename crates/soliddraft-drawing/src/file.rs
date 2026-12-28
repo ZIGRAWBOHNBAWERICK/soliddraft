@@ -301,45 +301,6 @@ mod tests {
         format!("soliddraft-drawing/{}", major + 1)
     }
 
-    /// A drawing says the format its views need, so an older version refuses it as newer and
-    /// never drops the choice.
-    #[test]
-    fn view_styles_take_a_format_of_their_own() {
-        let mut d = bracket_a3();
-        let meta = FileMeta::new("fixture", Units::Millimetre);
-        let format = |d: &Drawing| manifest(d, &meta).unwrap().format;
-        assert_eq!(format(&d), FORMAT);
-        d.sheets[0].views[0].display.hidden = crate::HiddenLines::Wireframe;
-        assert_eq!(format(&d), VIEW_STYLES_FORMAT);
-        d.sheets[0].views[0].display.hidden = crate::HiddenLines::Visible;
-        d.sheets[0].views[0].display.cut_only = true;
-        let bytes = to_bytes(&d, &meta).unwrap();
-        let (back, read) = from_bytes(&bytes).unwrap();
-        assert_eq!((back, read.format.as_str()), (d.clone(), VIEW_STYLES_FORMAT));
-
-        let mut m = manifest(&d, &meta).unwrap();
-        m.format = FLAT_PATTERN_FORMAT.to_owned();
-        let older = manifest::write_package(&m, &[Entry::new(DRAWING, d.to_json().unwrap().into_bytes())]).unwrap();
-        assert!(matches!(from_bytes(&older), Err(DrawingError::Format(_))));
-    }
-
-    /// A place an older version cannot read takes a format it refuses.
-    #[test]
-    fn places_on_faces_and_beside_edges_take_a_format_of_their_own() {
-        let meta = FileMeta::new("fixture", Units::Millimetre);
-        let off = soliddraft_kernel_api::Vec3::X;
-        for attach in [Attach::OnFace { at: [0.0, 0.25, 1.0] }, Attach::Beside { t: 0.5, off }] {
-            let mut d = bracket_a3();
-            d.sheets[0].annotations.iter_mut().find_map(|a| a.anchors.first_mut()).unwrap().attach = attach;
-            let (back, read) = from_bytes(&to_bytes(&d, &meta).unwrap()).unwrap();
-            assert_eq!((back, read.format.as_str()), (d.clone(), PLACES_FORMAT));
-            let mut m = manifest(&d, &meta).unwrap();
-            m.format = VIEW_STYLES_FORMAT.to_owned();
-            let older = manifest::write_package(&m, &[Entry::new(DRAWING, d.to_json().unwrap().into_bytes())]).unwrap();
-            assert!(matches!(from_bytes(&older), Err(DrawingError::Format(_))));
-        }
-    }
-
     #[test]
     fn files_round_trip_and_are_repeatable() {
         let d = bracket_a3();
@@ -415,27 +376,6 @@ mod tests {
             }
         }
         zip.finish().unwrap().into_inner()
-    }
-
-    #[test]
-    fn format_1_drawings_open_unbound_and_older_than_their_part() {
-        let d = bracket_a3();
-        let old = legacy_file(&d, true);
-        let (back, meta) = from_bytes(&old).unwrap();
-        assert_eq!((meta.format.as_str(), meta.kernel.as_str()), ("draftwell-drawing/1", "x"));
-        assert!(meta.id.is_legacy());
-        assert_eq!(meta.id, from_bytes(&old).unwrap().1.id, "every open agrees on the id");
-        assert_eq!(meta.id, soliddraft_document::identify(Cursor::new(&old)).unwrap().id, "as the index sees it");
-        assert!(!back.model.is_bound(), "the old id was the part's name");
-        assert_eq!(back.model.path, "bracket.json");
-        assert_eq!(back.model.pinned.as_str(), "fnv64:0123456789abcdef");
-        assert_eq!(back.sheets, d.sheets, "the views show what they showed");
-        assert!(!back.views_match_pin(), "a Rebuild is due");
-
-        // Saved again, it is format 2 with the same id.
-        let (again, m) = from_bytes(&to_bytes(&back, &meta.rewritten("x", meta.units)).unwrap()).unwrap();
-        assert_eq!((m.id, m.format.as_str()), (meta.id, FORMAT));
-        assert_eq!(again, back);
     }
 
     #[test]

@@ -384,7 +384,8 @@ def near(a, b, share=CLOSE):
 
 def worded(text):
     """A refusal with its numbers and names taken out, so that one cause reads one way."""
-    text = re.sub(r'(`[^`]*`|"[^"]*"|#\d+|Imported\d+[^,.;:]*)', 'X', str(text))
+    text = re.sub(r'^(run: )?line \d+ \([^)]*\): ', '', str(text))
+    text = re.sub(r'(`[^`]*`|"[^"]*"|#\d+|Imported\d+[^,.;:]*)', 'X', text)
     return re.sub(r'-?\d+(\.\d+)?(e-?\d+)?', 'N', text).strip().rstrip('.')[:160]
 
 

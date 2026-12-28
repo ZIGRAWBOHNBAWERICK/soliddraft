@@ -432,8 +432,6 @@ def missized(seen, hole, before):
     wrote, plain = ours, (seen.get('part') or {}).get('solids')
     if plain:
         wrote = sum(s['volume'] for s in plain) - sum(s['volume'] for s in seen['hole']['solids'])
-        if sum(s['faces'] for s in seen['hole']['solids']) <= sum(s['faces'] for s in plain):
-            return other
     # Either reader's volume of a curved part is off by this much, more than a small hole.
     most = math.pi * (spot['diameter'] / 2) ** 2 * spot['depth']
     slack = 0.02 * most + NOISE * whole

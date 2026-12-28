@@ -33,6 +33,14 @@ fn number_box(app: &App, name: &str) -> Rect {
     field.rect()
 }
 
+/// The sketch's box still holds what was typed, and says why it is not taken.
+fn number_is_refused(app: &App, typed: &str) {
+    let field = app.get_by_label("Dimension value");
+    assert!(field.is_focused());
+    assert_eq!(field.accesskit_node().value().as_deref(), Some(typed));
+    assert!(ribbon::painted(app).iter().any(|p| p.text.starts_with("Enter a length")));
+}
+
 /// Opens Extrude on the sketch.
 fn extrude(app: &mut App) {
     let id = app.state().state.doc.features[0].id;
@@ -69,6 +77,28 @@ fn a_number_is_typed_at_one_spot_with_the_same_keys() {
             assert_eq!(made(app), 25.0);
             ribbon::run_command(app, "undo");
             app.run_steps(6);
+
+            // The number may bring its unit, or be a sum. OK takes nothing else for it: neither
+            // a part of what was typed nor the number from before.
+            for (typed, depth) in [("1in", 25.4), ("10*3", 30.0)] {
+                extrude(app);
+                type_in(app, typed);
+                press(app, Key::Enter);
+                assert_eq!(made(app), depth, "{typed}");
+                ribbon::run_command(app, "undo");
+                app.run_steps(6);
+            }
+            extrude(app);
+            type_in(app, "12z");
+            let panel = ribbon::feature_panel(app);
+            let ok = ribbon::control(app, "OK", panel).rect.center();
+            ribbon::click_at(app, ok);
+            app.run_steps(4);
+            assert!(app.state().state.editor.is_some(), "OK waits for a number");
+            assert!(ribbon::painted(app).iter().any(|p| p.text.starts_with("Enter a length")), "and says so");
+            case.frame(app, &format!("no-number-{}", size.x));
+            press(app, Key::Escape);
+            assert!(app.state().state.editor.is_none());
 
             // Tab goes on past the panel's own Depth, to a tick box, where Enter is OK too.
             extrude(app);
@@ -108,7 +138,13 @@ fn a_number_is_typed_at_one_spot_with_the_same_keys() {
             app.run_steps(4);
             spots.push(number_box(app, "Dimension value").center());
             case.frame(app, &format!("dimension-{}", size.x));
+            type_in(app, "7x");
+            press(app, Key::Enter);
+            number_is_refused(app, "7x");
+            app.key_press_modifiers(Modifiers::COMMAND, Key::A);
             type_in(app, "77");
+            press(app, Key::Tab);
+            assert!(app.get_by_label("Dimension value").is_focused(), "Tab stays with the one value");
             press(app, Key::Enter);
             let session = app.state().state.sketch.as_ref().expect("Enter leaves the sketch open");
             assert_eq!(session.sketch.constraint(constraint).and_then(|c| c.value()), Some(77.0));

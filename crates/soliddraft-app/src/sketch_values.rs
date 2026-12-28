@@ -444,11 +444,16 @@ pub fn apply(state: &mut AppState, unlink: bool) -> bool {
             return true;
         }
     }
+    let first = form.constraints.first().and_then(|id| s.sketch.constraint(*id));
+    let unit = match first.map(|c| &c.kind) {
+        Some(ConstraintKind::Angle { .. }) => soliddraft_model::params::Unit::Angle,
+        _ => soliddraft_model::params::Unit::Length,
+    };
     let value = if form.value_changed && !unlink {
-        match form.value.trim().parse::<f64>() {
+        match soliddraft_model::typed_number(&form.value, unit) {
             Ok(v) => Some(v),
-            Err(_) => {
-                state.sketch.as_mut().unwrap().link_values.as_mut().unwrap().error = Some("Enter a number".into());
+            Err(why) => {
+                state.sketch.as_mut().unwrap().link_values.as_mut().unwrap().error = Some(why);
                 return false;
             }
         }

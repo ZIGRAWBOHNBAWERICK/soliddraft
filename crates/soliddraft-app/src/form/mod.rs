@@ -216,6 +216,8 @@ enum Typed {
     Edit(Edit),
     /// The start shape with a size of it, and the cage that makes.
     Start(Start, Result<Cage, String>),
+    /// Text that is no number, and why.
+    Unread(String),
 }
 
 /// What the pointer is doing with its button down.
@@ -596,6 +598,7 @@ impl FormEditor {
                 self.make(&edit);
             }
             Typed::Start(start, cage) => self.start_over(start, cage),
+            Typed::Unread(why) => return Some(why),
         }
         self.refusal.clone()
     }

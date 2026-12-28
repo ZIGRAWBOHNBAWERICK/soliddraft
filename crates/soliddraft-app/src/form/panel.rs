@@ -1,13 +1,14 @@
 //! The side panel of an open form: the start shape, the picked point's place, the tools, the
 //! mirrors and the overall size.
 
+use egui::emath::Numeric;
 use egui::{RichText, Ui, vec2};
 use soliddraft_form::{Axis, Edit, Num};
 use soliddraft_kernel_api::Kernel;
 
 use super::canvas::{axis_of, count};
 use super::{FormEditor, FormTool, Item, Size, Start, Typed, Value, number};
-use crate::number_field::{HEIGHT, Heard, NumberField};
+use crate::number_field::{HEIGHT, Heard, NumberField, Typing};
 use crate::theme;
 
 const AXES: [Axis; 3] = [Axis::X, Axis::Y, Axis::Z];
@@ -90,9 +91,13 @@ pub(crate) fn show(ui: &mut Ui, form: &mut FormEditor, kernel: &dyn Kernel) {
 /// whatever may come first. True when it was made.
 fn take(form: &mut FormEditor, said: Said, edit: impl Fn(f64) -> Option<Edit>) -> bool {
     match said {
-        Said::Nothing => return false,
+        Said::Still => return false,
         Said::Typing(number) => {
-            form.typed = number.and_then(edit).map(Typed::Edit);
+            form.typed = edit(number).map(Typed::Edit);
+            return false;
+        }
+        Said::Nothing(why) => {
+            form.typed = why.map(Typed::Unread);
             return false;
         }
         Said::Done(number) => {
@@ -118,21 +123,20 @@ fn start_shape(ui: &mut Ui, form: &mut FormEditor, start: Start, kernel: &dyn Ke
     });
     for k in 0..wanted.sizes().len() {
         let Size { name, mut value } = wanted.sizes().swap_remove(k);
-        let (label, before) = (format!("Start: {name}"), value.get());
-        let said = match value {
-            Value::Faces(..) => {
-                row(ui, name, |ui| asked(ui, &label, before, |field| field.speed(0.05).max_decimals(0)))
+        let label = format!("Start: {name}");
+        let said = match &value {
+            Value::Faces(faces, [least, most]) => {
+                row(ui, name, |ui| asked(ui, &label, **faces, |field| field.speed(0.05).range(*least..=*most)))
             }
-            Value::Length(_) => length(ui, name, &label, before),
+            Value::Length(_) => length(ui, name, &label, value.get()),
         };
         match said {
-            Said::Nothing => {}
+            Said::Still => {}
+            Said::Nothing(why) => form.typed = why.map(Typed::Unread),
             Said::Typing(number) => {
-                form.typed = number.map(|number| {
-                    let mut typed = start;
-                    typed.sizes().swap_remove(k).value.set(number);
-                    Typed::Start(typed, typed.cage(kernel))
-                });
+                let mut typed = start;
+                typed.sizes().swap_remove(k).value.set(number);
+                form.typed = Some(Typed::Start(typed, typed.cage(kernel)));
             }
             Said::Done(number) => {
                 form.typed = None;
@@ -168,11 +172,14 @@ fn titled(ui: &mut Ui, title: &str) {
     ui.label(RichText::new(title).font(theme::font_semibold(theme::text::LABEL)));
 }
 
-/// What a length's field says in a frame.
+/// What a number's field says in a frame.
 enum Said {
-    Nothing,
-    /// The number typed or dragged to so far. Nothing where the text is none.
-    Typing(Option<f64>),
+    /// Nothing was typed in it.
+    Still,
+    /// The number typed or dragged to so far.
+    Typing(f64),
+    /// There is no number in it: the text is none, for this reason, or it was given up.
+    Nothing(Option<String>),
     /// The field let go of it.
     Done(f64),
 }
@@ -184,25 +191,42 @@ fn length(ui: &mut Ui, name: &str, label: &str, before: f64) -> Said {
 
 /// A field for a number of the shape. What was typed or dragged to counts once the field lets go
 /// of it, and Escape lets go of it without a number.
-fn asked(ui: &mut Ui, label: &str, before: f64, look: impl FnOnce(NumberField<'_>) -> NumberField<'_>) -> Said {
+fn asked<N: Numeric + Send + Sync>(
+    ui: &mut Ui,
+    label: &str,
+    before: N,
+    look: impl FnOnce(NumberField<'_>) -> NumberField<'_>,
+) -> Said {
     // The value being typed or dragged to outlives the frame, and the shape's own does not.
     let key = ui.id().with(("form number", label));
-    let held: f64 = ui.data(|d| d.get_temp(key)).unwrap_or(before);
+    let held: N = ui.data(|d| d.get_temp(key)).unwrap_or(before);
     let (mut typed, heard) = (held, Heard::default());
-    let field = ui.add_sized(vec2(110.0, HEIGHT), look(NumberField::new(&mut typed)).hears(&heard));
+    let field = ui.add_sized(vec2(110.0, HEIGHT), look(NumberField::new(&mut typed)).holds(label).hears(&heard));
     field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, label));
     #[cfg(target_arch = "wasm32")]
     crate::web::show_visible_control(ui, label, field.rect);
+    let open = field.dragged() || field.has_focus();
+    ui.data_mut(|d| if open { d.insert_temp(key, typed) } else { d.remove::<N>(key) });
     let heard = heard.take();
-    if field.dragged() || field.has_focus() {
-        ui.data_mut(|d| d.insert_temp(key, typed));
-        return heard.or((typed != held).then_some(Some(typed))).map_or(Said::Nothing, Said::Typing);
-    }
-    ui.data_mut(|d| d.remove::<f64>(key));
-    match heard.unwrap_or(Some(typed)).filter(|number| *number != before) {
-        Some(number) => Said::Done(number),
-        None if heard == Some(None) => Said::Typing(None),
-        None => Said::Nothing,
+    let read = heard.is_some();
+    let number = match heard {
+        Some(Typing::Number(number)) => number,
+        // The field itself says why once it is left.
+        Some(Typing::Unread(why)) => return Said::Nothing(open.then_some(why)),
+        Some(Typing::GivenUp) => return Said::Nothing(None),
+        None if open && typed == held => return Said::Still,
+        None => typed.to_f64(),
+    };
+    match open {
+        true => Said::Typing(number),
+        false if number == before.to_f64() => {
+            if read {
+                Said::Nothing(None)
+            } else {
+                Said::Still
+            }
+        }
+        false => Said::Done(number),
     }
 }
 

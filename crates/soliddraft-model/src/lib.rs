@@ -105,7 +105,9 @@ pub use script::{Contents, Due, Outcome, PartScript, START_OVER, ScriptCall, Set
 pub use sketch_links::{LinkSource, place_link, project_context, project_curve, project_point};
 pub use soliddraft_document::StatedName;
 pub use thread::ShaftThread;
-pub use value_expr::{Expression, FORMULA_FUNCTIONS, ValueTable, formula_error_code, names as expression_names};
+pub use value_expr::{
+    Expression, FORMULA_FUNCTIONS, ValueTable, formula_error_code, names as expression_names, typed_number,
+};
 
 /// The sketch types features are built from.
 pub use soliddraft_sketch as sketch;

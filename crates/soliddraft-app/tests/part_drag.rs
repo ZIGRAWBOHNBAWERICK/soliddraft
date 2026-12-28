@@ -276,10 +276,9 @@ fn the_handle_moves_along_one_axis_and_takes_a_number() {
         assert_eq!(end.rotation, start.rotation);
         assert_eq!(session(app).doc.undo_depth(), depth + 1);
 
-        // The number is from where the arrow was first taken.
-        app.get_by_label("Move along X by").focus();
-        app.run_steps(2);
-        app.get_by_label("Move along X by").type_text("25");
+        // The number is from where the arrow was first taken. The drag gave the box the keyboard.
+        assert!(app.get_by_label("Move along X by").is_focused());
+        app.event(egui::Event::Text("25".into()));
         app.run_steps(2);
         app.key_press(Key::Enter);
         app.run_steps(6);
@@ -295,10 +294,11 @@ fn the_handle_moves_along_one_axis_and_takes_a_number() {
         app.run_steps(4);
         release(app, grab);
         assert_eq!(placed(app, 1).translation, start.translation + DVec3::X * 25.0);
-        assert_eq!(number(app, "Move along X by"), "25 mm");
+        // The box keeps the keyboard, so it shows the digits alone.
+        assert_eq!(number(app, "Move along X by"), "25");
         act(app, AssemblyAction::Undo);
         act(app, AssemblyAction::Undo);
-        assert_eq!((placed(app, 1), number(app, "Move along X by")), (start, "0 mm".to_owned()));
+        assert_eq!((placed(app, 1), number(app, "Move along X by")), (start, "0".to_owned()));
         act(app, AssemblyAction::Select(None));
         app.run_steps(4);
         assert!(app.query_by_label("Move along X by").is_none(), "it goes with the selection");

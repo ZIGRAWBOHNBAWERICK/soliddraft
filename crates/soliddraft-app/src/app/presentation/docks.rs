@@ -583,6 +583,9 @@ impl TabViewer for Panels<'_> {
                 for a in events.actions {
                     st.push(a);
                 }
+                if events.worked {
+                    st.form_bar.wake();
+                }
                 if let Some(id) = events.clicked_sketch.filter(|_| !st.viewport.section_active) {
                     st.push(AppAction::Select(Some(Selection::Feature(id))));
                 }

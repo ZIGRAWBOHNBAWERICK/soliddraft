@@ -272,6 +272,11 @@ fn a_counterbore_takes_both_typed_values_in_one_step() {
     app.key_press_modifiers(Modifiers::COMMAND, Key::A);
     app.event(egui::Event::Text("4".into()));
     app.run_steps(2);
+    // Round to the first and back: neither is lost, and the box stays open.
+    for _ in 0..2 {
+        app.key_press(Key::Tab);
+        app.run_steps(3);
+    }
     app.key_press(Key::Enter);
     app.run_steps(30);
     let head = |app: &ribbon::App| match &app.state().state.doc.feature(feature).unwrap().kind {

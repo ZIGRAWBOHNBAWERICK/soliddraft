@@ -1034,7 +1034,12 @@ fn ridealong_edit_suite_chamfer_material_and_accuracy_controls() {
     app.get_by_label("Two distances").click();
     app.run_steps(4);
     type_field(&mut app, "Distance value", "1");
-    type_field(&mut app, "Distance 2 value", "-1");
+    // Typed and not left: leaving the field would put its last distance back.
+    let second = app.get_by_label("Distance 2 value").rect().center();
+    ribbon::click_at(&mut app, second);
+    app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    app.event(egui::Event::Text("-1".into()));
+    app.run_steps(4);
     ribbon::run_command(&mut app, "confirm");
     app.run_steps(30);
     assert!(app.state().state.editor.is_some(), "a refused second distance keeps the editor open");

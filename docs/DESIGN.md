@@ -61,25 +61,39 @@ part, a sketch and an assembly, whatever the tool and however narrow the window.
 folds under More. The name of the value is inside the box at the left, its unit inside at
 the right, and its digits are the largest text of the bar.
 
-- Every feature form, sketch dimension, sized sketch tool, mate with a value and arm of the
-  move handle uses it, and so does any size double-clicked on the part, a sketch's or a
+- Every feature form, sketch dimension, sketch tool and pattern with a size, mate with a
+  number and arm of the move handle uses it, and so does any size double-clicked on the part, a sketch's or a
   feature's. A size that stands for two values, such as a counterbore's diameter and depth,
   has the second field beside the box, and Enter applies both. A form says which of its
-  values it is in `feature_forms::main_value`; a form with no number that comes before
-  its others, such as a loft, shows no box.
-- It takes the keyboard when the tool opens and again after a pick, with the whole number
-  selected, so typing replaces it. A click in any value field selects the number too.
+  values it is in `feature_forms::main_value`, a sketch tool in `sketch_tools::main_value` and a
+  mate in `Draft::numbers`. None of the three has a catch-all, so a new tool does not build until
+  it says. A form with no number that comes before its others, such as a loft, shows no box.
+- It takes the keyboard when the tool opens, and again when a pick, made or refused, or a
+  drag ends (`form_bar::State::wake`), with the whole number selected, so typing replaces it. A
+  click in any value field selects the number too.
 - The side panel keeps every field. The bar draws the panel's own field, so both always
   hold the same value and the same limits.
 - While a dimension is typed, it is highlighted in the view.
 
-The keys are the same in every form: Enter accepts from anywhere in it, Escape cancels, Tab
-goes from value to value starting at the number box, and Space ticks a tick box. Until a
-number is begun in the box, a letter still chooses a tool or a view. A size
-being drawn is not typed at the pointer.
+The keys are the same in every form: Enter accepts from anywhere in it, Escape cancels and
+Space ticks and presses. Tab goes round the form and never leaves it: the number box, the other
+values, the form's other controls, and the number box again; Shift+Tab goes back. The bar, the
+panel and the More sheet of the open tool are one form (`form_keys::tool`), and the panel's field
+for the number box's value is not a stop of its own. Until a number is begun in the box, a letter
+still chooses a tool or a view. A size being drawn is not typed at the pointer.
 
-A mate keeps its other fields on the bar after the number box, with OK and Cancel at the
-right. A More button with a count opens a sheet below the bar for the fields that do not fit. The sheet never contains the only
+What is typed is read in one place, `soliddraft_model::typed_number`: a number, one with its unit
+(`1 in`, `2.5 cm`, `45 deg`) or a sum (`10 + 5`, `3 * (4 + 1)`). A bare number is in the unit the
+box shows. Text it cannot read, or a number out of range, is never taken in part. Enter and Tab
+then stay in the box and the words under it say what to type; leaving the box another way puts
+back the value from before, and OK waits until the next click.
+
+A mate keeps its other fields on the bar after the number box, and each pick says which part it
+is on before it says what was picked, with OK and Cancel at the
+right. What the bar has no room for, in any tool and for any selection, stands under a More button
+with a count, whole, and never runs off the bar's end (`form_bar::fold`; a form's own fields
+through `form_bar::plan`). A value is called by the words of its panel, such as Head diameter
+or Distance (`Parameter::words`); its name in formulas is in the tooltip. The sheet never contains the only
 way to finish the operation. Short forms such as Extrude and Fillet need no sheet.
 Extrude and Cut carry Draft as a tick box with its angle and Outward, as SOLIDWORKS
 does; it builds as a draft linked to the extrusion, shown as one tree row. A form

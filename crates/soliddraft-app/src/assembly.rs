@@ -1901,6 +1901,9 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
     // While a click picks for a panel, a right-click must not change what the panel is for.
     s.viewport.context_menus = !picking;
     let events = s.viewport.show_assembly(ui, &area, frame, hover_label.as_deref(), nav, taken);
+    if events.worked {
+        state.form_bar.wake();
+    }
     #[cfg(target_arch = "wasm32")]
     crate::web::show_assembly_view(&s.viewport.camera, s.viewport.rect);
     let picked = |s: &AssemblySession, texel: Option<[u32; 2]>| {

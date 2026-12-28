@@ -98,12 +98,27 @@ pub(crate) fn sections(ui: &mut egui::Ui, state: &mut AppState) {
     }
 }
 
+pub(crate) fn diameter_name(params: &HoleParams) -> &'static str {
+    if params.thread.is_some() { "Drill" } else { "Diameter" }
+}
+
+/// The hole's own diameter, for the section and for the number box. True when it changed.
+pub(crate) fn diameter(ui: &mut egui::Ui, params: &mut HoleParams) -> bool {
+    let before = params.diameter;
+    crate::feature_forms::mm(ui, diameter_name(params), &mut params.diameter);
+    let changed = params.diameter != before;
+    if changed && let Some(wizard) = params.wizard.as_mut() {
+        wizard.custom_sizing = true;
+    }
+    changed
+}
+
 /// The depth of a blind hole, for the section and for the number box. True when it changed.
 pub(crate) fn depth(ui: &mut egui::Ui, params: &mut HoleParams) -> bool {
     let Some(before) = params.blind_depth() else { return false };
     let mut depth = before;
     let field = crate::number_field::NumberField::new(&mut depth).speed(0.5).range(0.1..=5000.0);
-    crate::feature_forms::number(ui, "Depth", "mm", field);
+    crate::feature_forms::number(ui, "Depth", "mm", field.holds("hole depth"));
     if depth == before {
         return false;
     }
@@ -233,6 +248,7 @@ fn show_type_tab_fields(
         ui.label(RichText::new("Standard").size(theme::text::SMALL).color(theme::muted()));
         egui::ComboBox::from_id_salt("hw_standard")
             .width(ui.available_width())
+            .truncate()
             .selected_text(chosen_std.label())
             .show_ui(ui, |ui| {
                 for &std in &HoleStandard::ALL {
@@ -258,6 +274,7 @@ fn show_type_tab_fields(
         ui.label(RichText::new("Type").size(theme::text::SMALL).color(theme::muted()));
         egui::ComboBox::from_id_salt("hw_fastener")
             .width(ui.available_width())
+            .truncate()
             .selected_text(current_table.label)
             .show_ui(ui, |ui| {
                 for t in tables {
@@ -375,6 +392,7 @@ fn show_type_tab_fields(
         ui.label(RichText::new("Size").size(theme::text::SMALL).color(theme::muted()));
         egui::ComboBox::from_id_salt("hw_size")
             .width(ui.available_width())
+            .truncate()
             .selected_text(&chosen_size)
             .show_ui(ui, |ui| {
                 for row in table.sizes {
@@ -396,6 +414,7 @@ fn show_type_tab_fields(
             ui.label(RichText::new("Fit").size(theme::text::SMALL).color(theme::muted()));
             egui::ComboBox::from_id_salt("hw_fit")
                 .width(ui.available_width())
+                .truncate()
                 .selected_text(chosen_fit.label())
                 .show_ui(ui, |ui| {
                     for &fit in &HoleFit::ALL {
@@ -443,16 +462,8 @@ fn show_type_tab_fields(
         }
 
         ui.horizontal(|ui| {
-            let label = if params.thread.is_some() { "Drill" } else { "Diameter" };
-            ui.label(label);
-            let before = params.diameter;
-            crate::feature_forms::mm(ui, label, &mut params.diameter);
-            if params.diameter != before {
-                if let Some(w) = params.wizard.as_mut() {
-                    w.custom_sizing = true;
-                }
-                changed = true;
-            }
+            ui.label(diameter_name(params));
+            changed |= diameter(ui, params);
         });
 
         ui.add_space(2.0);
@@ -567,6 +578,7 @@ fn show_type_tab_fields(
         let labels = ["Blind", "Through All", "Up To Next", "Up To Vertex", "Up To Surface", "Offset From Surface"];
         egui::ComboBox::from_id_salt("hw_end_combo")
             .width(ui.available_width())
+            .truncate()
             .selected_text(labels[chosen_kind])
             .show_ui(ui, |ui| {
                 for (i, label) in labels.iter().enumerate() {
@@ -821,6 +833,7 @@ fn show_type_tab_fields(
         ];
         egui::ComboBox::from_id_salt("hw_tol_param")
             .width(ui.available_width())
+            .truncate()
             .selected_text(params.selected_callout_param.label())
             .show_ui(ui, |ui| {
                 for p in all_params {
@@ -847,6 +860,7 @@ fn show_type_tab_fields(
         let mode_labels = ["None", "Bilateral", "Symmetric", "Limit", "Fit"];
         egui::ComboBox::from_id_salt("hw_tol_mode")
             .width(ui.available_width())
+            .truncate()
             .selected_text(mode_labels[chosen_mode])
             .show_ui(ui, |ui| {
                 for (i, l) in mode_labels.iter().enumerate() {
@@ -941,6 +955,7 @@ fn show_type_tab_fields(
             if favorites.is_empty() { "No favorites saved".to_owned() } else { "Apply a favorite…".to_owned() };
         egui::ComboBox::from_id_salt("hw_fav_combo")
             .width(ui.available_width())
+            .truncate()
             .selected_text(selected_text)
             .show_ui(ui, |ui| {
                 for (i, fav) in favorites.iter().enumerate() {

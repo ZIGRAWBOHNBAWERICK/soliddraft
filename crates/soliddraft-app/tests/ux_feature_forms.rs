@@ -164,7 +164,10 @@ fn typed_feature_edits_commit_once_and_refused_sizes_survive_resizing() {
         app.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
         app.get_by_label("Radius value").type_text("-2");
         settle(app);
-        assert!(app.state().state.editor.as_ref().unwrap().feedback.size.is_some());
+        app.key_press(Key::Enter);
+        settle(app);
+        assert!(app.state().state.editor.is_some(), "Enter takes no size below nothing");
+        assert!(ribbon::painted(app).iter().any(|p| p.text == "Enter a value above 0 mm"));
         assert!(
             matches!(&app.state().state.editor.as_ref().unwrap().params, EditorParams::Fillet(p) if p.radius > 0.0)
         );

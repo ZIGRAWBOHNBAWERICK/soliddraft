@@ -209,7 +209,8 @@ fn panel(ui: &mut egui::Ui, state: &mut AppState, rect: Rect, along: bool) {
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new(label).font(theme::font(theme::text::LABEL)).color(tint));
                             let right = egui::Layout::right_to_left(egui::Align::Center);
-                            ui.with_layout(right, |ui| number(ui, value, 12.5, theme::ink(), &mut rows)).inner
+                            ui.with_layout(right, |ui| number(ui, value, theme::text::BODY, theme::ink(), &mut rows))
+                                .inner
                         })
                         .inner
                     };
@@ -220,7 +221,7 @@ fn panel(ui: &mut egui::Ui, state: &mut AppState, rect: Rect, along: bool) {
                                     .font(theme::font(theme::text::SMALL))
                                     .color(theme::muted()),
                             );
-                            number(ui, &line.value, 19.0, theme::ink(), &mut targets)
+                            number(ui, &line.value, theme::text::HEADING, theme::ink(), &mut targets)
                         } else {
                             row(ui, line.label, &line.value, theme::muted())
                         };

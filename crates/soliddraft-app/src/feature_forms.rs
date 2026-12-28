@@ -1059,7 +1059,7 @@ fn draft_option(ui: &mut egui::Ui, key: Key, draft: &mut Option<crate::document:
         (Key::TaperOn, _) => {
             let mut on = draft.is_some();
             if crate::look::tick(ui, &mut on, "Draft")
-                .on_hover_text("Taper the side faces from the sketch plane")
+                .on_hover_text("Taper the side faces from where the feature starts")
                 .changed()
             {
                 *draft = on.then(Default::default);

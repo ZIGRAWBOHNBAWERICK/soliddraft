@@ -303,9 +303,94 @@ fn a_sketch_shows_its_reference_dimensions_beside_the_driving_ones() {
     case.run(&mut app, |case, app| {
         app.state_mut().state.doc.selection = Some(Selection::Feature(id));
         settle(app);
-        for expected in ["D1", "60", "D2", "(40 mm)"] {
+        for expected in ["Distance", "60"] {
             text(app, expected);
         }
         case.frame(app, "reference");
+        under_more(app, "(40 mm)");
     });
+}
+
+/// No text of the bar is cut by the bar's end: what does not fit is under More.
+fn whole(app: &App, when: &str) {
+    let bar = bar(app).expand(1.0);
+    let cut: Vec<_> = ribbon::painted(app)
+        .into_iter()
+        .filter(|p| p.rect.is_positive() && bar.contains_rect(p.rect) && !p.rect.expand(1.0).contains_rect(p.full))
+        .collect();
+    assert!(cut.is_empty(), "{when}: the bar cuts {cut:?}");
+}
+
+/// Opens the bar's More sheet and finds `words` in it.
+fn under_more(app: &mut App, words: &str) {
+    let bar = bar(app);
+    let more = app
+        .query_all_by_role(egui::accesskit::Role::Button)
+        .find(|n| bar.contains_rect(n.rect()) && ribbon::label_of(n).starts_with("More ("))
+        .unwrap_or_else(|| panic!("no More button for {words}"))
+        .rect();
+    ribbon::click_at(app, more.center());
+    settle(app);
+    let found = ribbon::painted(app);
+    let found = found.iter().find(|p| p.text == words && !bar.contains_rect(p.rect));
+    let found = found.unwrap_or_else(|| panic!("{words} is not under More"));
+    assert!(found.rect.expand(1.0).contains_rect(found.full), "{words} is whole");
+}
+
+/// In every tool, at both sizes people use most, the bar ends with a whole word.
+#[test]
+fn what_the_bar_has_no_room_for_is_under_more() {
+    use soliddraft_app::document::{Command, FeatureKind};
+    use soliddraft_kernel_api::{HoleDepth, HoleHead, HoleTip};
+    let mut case = Case::new("options-bar-more");
+    for size in [vec2(1280.0, 720.0), vec2(1440.0, 900.0)] {
+        let look = Look { size, pixels_per_point: 1.0, theme: Some(Mode::Light) };
+        let mut doc = ribbon::plate();
+        let top = doc.faces.iter().find(|face| face.label == "End cap").unwrap().id;
+        let hole = FeatureKind::Hole(soliddraft_model::HoleFeature {
+            face: doc.face_ref(top).unwrap(),
+            points: vec![soliddraft_sketch::P2::ZERO],
+            diameter: 6.0,
+            depth: HoleDepth::Blind { depth: 8.0 },
+            tip: HoleTip::Cone { angle_deg: 90.0 },
+            head: Some(HoleHead::Counterbore { diameter: 10.0, depth: 3.0 }),
+            thread: None,
+            sketch: None,
+            wizard: None,
+            stages: Vec::new(),
+        });
+        let hole = doc.apply(Command::AddFeature(hole)).unwrap().unwrap();
+        let mut app = launch(doc, look);
+        case.run(&mut app, |case, app| {
+            let face = app.state().state.doc.faces.iter().find(|face| face.label == "End cap").unwrap().id;
+            for selection in [Selection::Face(face), Selection::Body, Selection::Feature(hole)] {
+                app.state_mut().state.doc.selection = Some(selection);
+                settle(app);
+                whole(app, &format!("{selection:?} at {}", size.x));
+            }
+            case.frame(app, &format!("hole-{}", size.x));
+            under_more(app, "Head");
+            case.frame(app, &format!("hole-more-{}", size.x));
+            for id in ["extrude", "fillet", "measure"] {
+                ribbon::run_command(app, id);
+                settle(app);
+                whole(app, &format!("{id} at {}", size.x));
+                app.key_press(Key::Escape);
+                settle(app);
+            }
+        });
+
+        let mut app = launch(ribbon::blank(), look);
+        case.run(&mut app, |case, app| {
+            app.state_mut().state.doc.selection = Some(Selection::Reference(Reference::Plane(PlaneKind::Top)));
+            ribbon::run_command(app, "sketch");
+            for id in ["sketch_line", "smart_dimension", "sketch_offset", "sketch_rotate", "sketch_polygon"] {
+                ribbon::run_command(app, id);
+                settle(app);
+                whole(app, &format!("{id} at {}", size.x));
+            }
+            case.frame(app, &format!("polygon-{}", size.x));
+            under_more(app, "Quick snap");
+        });
+    }
 }

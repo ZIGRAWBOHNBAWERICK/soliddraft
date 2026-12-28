@@ -93,6 +93,25 @@ impl Start {
     pub const BOX: Start = Start::Box { size: [60.0; 3], faces: [2; 3] };
     pub const RING: Start = Start::Ring { outside: 80.0, width: 20.0, height: 20.0, around: 8 };
 
+    /// Its numbers, in the order the panel lists them.
+    fn sizes(&mut self) -> Vec<Size<'_>> {
+        let length = |name, value| Size { name, value: Value::Length(value) };
+        match self {
+            Start::Box { size: [x, y, z], faces: [a, b, c] } => {
+                let faces = |name, value| Size { name, value: Value::Faces(value, [1, 12]) };
+                let lengths = [length("Length X", x), length("Length Y", y), length("Length Z", z)];
+                let faces = [faces("Faces along X", a), faces("Faces along Y", b), faces("Faces along Z", c)];
+                lengths.into_iter().chain(faces).collect()
+            }
+            Start::Ring { outside, width, height, around } => vec![
+                length("Outside", outside),
+                length("Width", width),
+                length("Height", height),
+                Size { name: "Faces around", value: Value::Faces(around, [4, 48]) },
+            ],
+        }
+    }
+
     fn cage(&self, kernel: &dyn Kernel) -> Result<Cage, String> {
         if let Start::Ring { outside, width, .. } = *self
             && outside > 0.0
@@ -114,6 +133,36 @@ impl Start {
         let cage = cage.map_err(said)?;
         let body = surface::smooth(&cage, kernel, false)?.body;
         cage.apply(&Edit::Resize { body, to: wanted.map(Some) }).map_err(said)
+    }
+}
+
+/// A number of a start shape.
+struct Size<'a> {
+    name: &'static str,
+    value: Value<'a>,
+}
+
+enum Value<'a> {
+    Length(&'a mut f64),
+    /// How many faces, from the least to the most there can be.
+    Faces(&'a mut u32, [u32; 2]),
+}
+
+impl Value<'_> {
+    fn get(&self) -> f64 {
+        match self {
+            Value::Length(length) => **length,
+            Value::Faces(faces, _) => f64::from(**faces),
+        }
+    }
+
+    fn set(&mut self, number: f64) {
+        match self {
+            Value::Length(length) => **length = number,
+            Value::Faces(faces, [least, most]) => {
+                **faces = number.round().clamp(f64::from(*least), f64::from(*most)) as u32;
+            }
+        }
     }
 }
 
@@ -158,6 +207,19 @@ struct Step {
     refused: bool,
 }
 
+/// A number being typed, or typed and not taken yet.
+#[derive(Clone, Debug, PartialEq)]
+enum Typed {
+    /// How far the pull goes.
+    Pull(f64),
+    /// A size or a place, and the edit it makes.
+    Edit(Edit),
+    /// The start shape with a size of it, and the cage that makes.
+    Start(Start, Result<Cage, String>),
+    /// Text that is no number, and why.
+    Unread(String),
+}
+
 /// What the pointer is doing with its button down.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Drag {
@@ -191,6 +253,8 @@ pub struct FormEditor {
     before_press: Picks,
     /// A number field of the form has the keyboard.
     typing: bool,
+    /// The number in it, until it is taken.
+    typed: Option<Typed>,
     /// Why the last change was not made.
     refusal: Option<String>,
     /// The overall size as it is being typed.
@@ -253,6 +317,7 @@ impl FormEditor {
             drag: None,
             before_press: Picks::new(),
             typing: false,
+            typed: None,
             refusal: None,
             size: [0.0; 3],
             shown: None,
@@ -428,9 +493,9 @@ impl FormEditor {
 
     /// Starts a pull, or chooses a part of the handle to type a number for.
     fn begin(&mut self, way: Way, grows: bool) {
+        self.end_step();
         self.drop_lost_picks();
         let Some(stand) = self.stand() else { return };
-        self.forget_refused();
         let grows = (grows || self.tool == FormTool::PullOut) && !self.picked_faces().is_empty();
         let value = way.rest();
         let before = self.cage.clone();
@@ -521,10 +586,39 @@ impl FormEditor {
         }
     }
 
-    /// Makes one whole edit.
-    fn edit(&mut self, edit: &Edit) -> bool {
+    /// Takes the number that is typed and not taken yet. What it could not do, it says.
+    fn take_typed(&mut self) -> Option<String> {
+        match self.typed.take()? {
+            Typed::Pull(value) => {
+                self.pull_to(value, true);
+                self.keep();
+            }
+            Typed::Edit(edit) => {
+                self.step = None;
+                self.make(&edit);
+            }
+            Typed::Start(start, cage) => self.start_over(start, cage),
+            Typed::Unread(why) => return Some(why),
+        }
+        self.refusal.clone()
+    }
+
+    /// Ends the pull, for whatever comes in its place. The number typed for it, or in any other
+    /// field, counts first: it belongs to what is picked and pulled now.
+    fn end_step(&mut self) {
+        let refused = self.take_typed();
         self.step = None;
         self.forget_refused();
+        self.refusal = refused;
+    }
+
+    /// Makes one whole edit.
+    fn edit(&mut self, edit: &Edit) -> bool {
+        self.end_step();
+        self.make(edit)
+    }
+
+    fn make(&mut self, edit: &Edit) -> bool {
         match self.cage.apply(edit) {
             Ok(cage) if cage == self.cage => true,
             Ok(cage) => {
@@ -543,7 +637,11 @@ impl FormEditor {
 
     /// Starts a new form over from another shape.
     fn restart(&mut self, start: Start, kernel: &dyn Kernel) {
-        match start.cage(kernel) {
+        self.start_over(start, start.cage(kernel));
+    }
+
+    fn start_over(&mut self, start: Start, cage: Result<Cage, String>) {
+        match cage {
             Ok(cage) => {
                 let view = self.view;
                 *self = Self::of(cage);
@@ -591,8 +689,7 @@ impl FormEditor {
 
     /// Picks `items`: instead of what was picked, or each in or out of it.
     pub fn pick(&mut self, items: impl IntoIterator<Item = Item>, adds: bool) {
-        self.step = None;
-        self.forget_refused();
+        self.end_step();
         if !adds {
             self.picks.clear();
         }
@@ -606,6 +703,7 @@ impl FormEditor {
     /// Ends what was under way on the cage before this one.
     fn settle(&mut self) {
         self.step = None;
+        self.typed = None;
         self.drag = None;
         self.forget_refused();
         self.drop_lost_picks();
@@ -668,6 +766,7 @@ impl FormEditor {
             self.cancel_drag();
         } else if std::mem::take(&mut self.typing) {
             self.step = None;
+            self.typed = None;
         } else if self.tool != FormTool::Pull {
             self.tool = FormTool::Pull;
         } else if !self.picks.is_empty() {

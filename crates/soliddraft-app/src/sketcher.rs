@@ -22,6 +22,7 @@ use crate::viewport::camera::Camera;
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 use glam::Vec3;
 use soliddraft_kernel_api::{BodyId, DimensionSide, Plane, dimension_side};
+use soliddraft_model::params::Unit;
 use soliddraft_sketch::inference::{self, InferenceOptions, SnapFilter, apply_snaps};
 use std::collections::HashSet;
 use std::ops::{Add, Sub};
@@ -2690,9 +2691,16 @@ pub(crate) fn dimension_box(ui: &mut egui::Ui, s: &mut SketchSession, steps: usi
     let mut close = false;
     let mut apply = false;
     let mut text = edit.text.clone();
-    let response = crate::form_bar::number_box(ui, c.name(), edit.focus, |ui| {
-        let id = Some(egui::Id::new(("dimension value", edit.constraint)));
-        crate::number_field::typed(ui, id, if is_angle { "°" } else { "mm" }, &mut text, edit.focus)
+    let (sign, unit) = if is_angle { ("°", Unit::Angle) } else { ("mm", Unit::Length) };
+    let above = |v: f64| (is_angle || v > 0.0).then_some(v).ok_or("Enter a length above 0 mm".to_owned());
+    let read = |text: &str| soliddraft_model::typed_number(text, unit).and_then(above);
+    let response = crate::form_keys::tool(ui, |ui, _| {
+        crate::form_bar::number_box(ui, c.name(), edit.focus, |ui| {
+            let id = egui::Id::new(("dimension value", edit.constraint));
+            crate::number_field::typed(ui, Some(id), id, sign, &mut text, edit.focus, |text| {
+                read(text).err().filter(|_| text.trim() != edit.opened_with)
+            })
+        })
     });
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Dimension value"));
     #[cfg(target_arch = "wasm32")]
@@ -2710,8 +2718,8 @@ pub(crate) fn dimension_box(ui: &mut egui::Ui, s: &mut SketchSession, steps: usi
         close = true;
     } else if apply {
         let text = s.dim_edit.as_ref().map(|e| e.text.clone()).unwrap_or_default();
-        match text.trim().trim_end_matches("mm").trim().parse::<f64>() {
-            Ok(v) if v.is_finite() && (v > 0.0 || is_angle) => {
+        match read(&text) {
+            Ok(v) => {
                 let before = s.sketch.clone();
                 if let Some(c) = s.sketch.constraint_mut(edit.constraint) {
                     c.set_value(v);
@@ -2729,7 +2737,11 @@ pub(crate) fn dimension_box(ui: &mut egui::Ui, s: &mut SketchSession, steps: usi
                 }
                 close = true;
             }
-            _ => s.say("Enter a number"),
+            // Enter stays in the box on such text; a click elsewhere drops it.
+            Err(why) => {
+                s.say(why);
+                close = true;
+            }
         }
     }
     if close {

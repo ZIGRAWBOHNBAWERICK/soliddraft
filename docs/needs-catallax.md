@@ -110,12 +110,24 @@ The feature finder reads a copy of the faces, set in the frame most of them run 
 - Split, shell, offset, thicken, draft, bend, twist and an extrusion up to or from a face have no construction on a body held this way. Only a circular round builds on one, with one radius. So a freeform shape cannot be hollowed yet.
 - `TolerantEvaluation::touches` leaves out a contact along an edge that was there before, such as a bore drilled up to the seam of another. The two walls then share two edges in one place, so `touches_itself` counts one sheet. The adapter looks for such pairs of edges itself (`judged` in [steps.rs](../crates/soliddraft-kernel-catallax/src/approximate/steps.rs)).
 - A bore as wide as the part leaves one piece that touches itself, where the exact Boolean gives two pieces. SolidDraft refuses the one and makes the other.
+- A hole up to the bore of a block, in a part whose two pieces already touch elsewhere, ends in `tolerant.gate` ("no line tells whether the written result is right") on one side of the bore, and in a listed touch on the others. SolidDraft refuses both, but only the second with its reason.
+- A round or a bevel on an edge that ends at a wall flush with its side ends in `fillet.tolerant-end` or `chamfer.tolerant-end` ("walls and open faces meet at the end of the strip") on a body within a tolerance. The exact way builds both.
 - A round goes on past the far side of the face beside its edge, where the exact one is refused for its radius. The adapter refuses it after it is built.
 - IGES export of such a body. Catallax has `catallax_import::tolerant::edit::write_iges`, which the adapter does not call yet.
 - The copies of a feature pattern are cut or joined one after another, and each is judged by itself. A pattern of the tool, taken away once, would be judged once.
 - A mesher for `TolerantSolid` and `NumericalBody` that proves its chord height, as `mesh_body` does for a `Model`. `preview_tolerant_body` and `preview_numerical_body` check their triangles against the chord at points, which is no bound.
 - `TolerantFile::body_definition` and `TolerantImport::body_definition` refuse a solid with a hollow (`retained inner shells require material nesting admission`), though `Solid` has had `voids` since the STEP curves landed. A tolerant part with a hollow opens, draws and measures, but the feature finder and direct face edits, which read that definition, refuse it.
 - A feature finder that compares within the body's tolerance. Its rules are exact, so a relation that holds only to a file's rounding is made exact in the adapter's copy first, which can only do so for the frame and relations it knows.
+
+## How far the faces of a part are apart
+
+SolidDraft shows the largest gap between the faces of a part that is not exact, with its place and cause ([facts.rs](../crates/soliddraft-kernel-catallax/src/approximate/facts.rs), [gaps.rs](../crates/soliddraft-kernel-catallax/src/approximate/gaps.rs)). It reads what Catallax measured on every edge as it opened the file: `EntityTolerance` holds the widest gap, sought between the stations too, and `NativeTrim` the distance at each of 17 stations. A numerical body has the same in `NumericalEvidence::checks`. What Catallax does not hand over at this pin:
+
+- A measurement of a body whose file records a tolerance in its header. The plain pass of the opening measures such a body, and the recorded pass then replaces what it found (`TolerantImport::take_over`), so every edge says the header's number. The result of a step is read back the same way (`admission::import_written`), though `EditSolid` has just measured each of its edges: only the largest is public. SolidDraft follows the edges of these bodies itself, along their own curves and over the faces' surfaces, from the stations Catallax keeps for them.
+- Where the widest gap is. The search between the stations returns its size (`Widest` in `fit/plain.rs`) and not its parameter. Where that is more than twice what any station has, SolidDraft follows the edge again to find the place and the cause.
+- What an uncertainty in the file says. `ParsedStep::representation_context` lists the numbers of the statements, and `recognize::stated_tolerance_mm` is private and gives the smallest in the file. SolidDraft reads the value from the file's text and takes the unit from `context_units`.
+- Which context a body of an assembly came from. Placing the parts gives every body the context of the first, so where the contexts of a file differ SolidDraft goes by the most any of them says.
+- The part of an edge's distance that is the slack of its face: `maximum_sample_residual_mm` of an edge includes the face's own tolerance when a file is opened, and for the gap between stations it does not when one is repaired. SolidDraft takes it off where `sampled_checks`, which never have it, say that it is there.
 
 ## Measuring approximate solids
 

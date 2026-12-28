@@ -6,9 +6,10 @@ use egui::{StrokeKind, Ui, pos2, vec2};
 use soliddraft_form::{Axis, Cage, Edit, Num};
 
 use super::pick::Seen;
-use super::{Drag, FormEditor, FormTool, Item, Picks, View, Way};
+use super::{Drag, FormEditor, FormTool, Item, Picks, Typed, View, Way};
 use crate::document::AxisKind;
 use crate::handle::{Arm, Handle};
+use crate::number_field::{Heard, NumberField, Typing};
 use crate::theme;
 use crate::viewport::camera::Camera;
 
@@ -333,7 +334,8 @@ fn at_other_work(form: &FormEditor) -> bool {
 }
 
 /// The bar's number box while there is a pull: what it does and by how far. Its number counts
-/// once the field lets go of it, and Escape lets go of it without one.
+/// once the field lets go of it or something else takes the place of the pull, and Escape lets go
+/// of it without one.
 pub(crate) fn number_box(ui: &mut Ui, form: &mut FormEditor) {
     if at_other_work(form) {
         return;
@@ -346,20 +348,31 @@ pub(crate) fn number_box(ui: &mut Ui, form: &mut FormEditor) {
     };
     let name = if step.grows { format!("{caption}, adding faces by") } else { format!("{caption} by") };
     let focus = idle && std::mem::take(&mut step.focus);
-    let field = crate::number_field::NumberField::new(&mut step.typed)
-        .speed(1.0)
-        .max_decimals(4)
-        .suffix(unit)
-        .update_while_editing(false);
+    let (before, heard) = (step.typed, Heard::default());
+    let field = NumberField::new(&mut step.typed).holds("pull").speed(1.0).max_decimals(4).suffix(unit).hears(&heard);
     let field = crate::form_bar::number_box(ui, &caption, focus, |ui| ui.add_enabled(idle, field));
     field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, idle, &name));
     #[cfg(target_arch = "wasm32")]
     crate::web::show_control(name, field.rect);
-    let (typing, typed) = (field.has_focus() || focus, step.typed);
-    if idle && !field.dragged() && !typing && typed != step.value {
-        form.pull_to(typed, true);
-        form.keep();
-        ui.ctx().request_repaint();
+    let typing = field.has_focus() || focus;
+    let (typed, value) = (step.typed, step.value);
+    match heard.take() {
+        Some(Typing::Number(number)) => form.typed = (number != value).then_some(Typed::Pull(number)),
+        Some(Typing::Unread(why)) => form.typed = Some(Typed::Unread(why)),
+        Some(Typing::GivenUp) => form.typed = None,
+        // The arrow keys and a drag of the field change its number with nothing typed.
+        None if typed != before => form.typed = (typed != value).then_some(Typed::Pull(typed)),
+        None => {}
+    }
+    if idle && !field.dragged() && !typing {
+        if matches!(form.typed, Some(Typed::Pull(_))) {
+            form.take_typed();
+            ui.ctx().request_repaint();
+        }
+        // Text that is no number leaves the pull's own, and the box says why.
+        if let Some(step) = form.step.as_mut() {
+            step.typed = step.value;
+        }
     }
     form.typing |= typing;
 }

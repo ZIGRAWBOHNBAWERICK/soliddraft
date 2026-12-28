@@ -70,6 +70,9 @@ pub(crate) struct Handle {
     /// What the field says, and whether it is being typed in.
     typed: f64,
     editing: bool,
+    /// Where the part stood when the field was last given its number. Once it stands elsewhere,
+    /// after an undo say, that number is old, typed in or not.
+    stood: Placement,
     /// The field takes the keyboard when it next shows.
     focus: bool,
 }
@@ -137,7 +140,18 @@ impl AssemblySession {
         let world = table.world(moved);
         let centre = if bounds.is_empty() { table.world(row).translation } else { bounds.center() };
         let (middle, base) = (world.inverse().apply(centre), self.doc.placed_local(moved));
-        Some(Handle { path, moves, middle, base, arm: None, left: None, typed: 0.0, editing: false, focus: false })
+        Some(Handle {
+            path,
+            moves,
+            middle,
+            base,
+            arm: None,
+            left: None,
+            typed: 0.0,
+            editing: false,
+            stood: base,
+            focus: false,
+        })
     }
 
     /// Keeps the handle on its part and goes with the selection.
@@ -152,8 +166,9 @@ impl AssemblySession {
             self.handle = self.new_handle(handle.path, push);
             return;
         }
-        if !handle.editing && !self.doc.drag_released() {
-            handle.typed = self.number(&handle);
+        let stands = self.doc.table().find(&handle.moves).map_or(handle.stood, |row| self.doc.placed_local(row));
+        if (!handle.editing || stands != handle.stood) && !self.doc.drag_released() {
+            (handle.typed, handle.stood) = (self.number(&handle), stands);
         }
         self.handle = Some(handle);
     }
@@ -310,16 +325,16 @@ impl AssemblySession {
         near.filter(|(off, _)| *off <= REACH).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, arm)| arm)
     }
 
-    /// Makes `arm` the one the field is for. Its number starts at where the part is. A click asks
-    /// for the keyboard; after a drag the shortcuts keep it.
-    pub(super) fn choose_arm(&mut self, arm: Arm, focus: bool) {
+    /// Makes `arm` the one the number box is for. Its number starts at where the part is. A click
+    /// on the arm hands the box the keyboard at once, and a drag of it when it ends.
+    pub(super) fn choose_arm(&mut self, arm: Arm) {
         let Some(row) = self.handle_moves().and_then(|moves| self.doc.table().find(&moves)) else { return };
         let now = self.doc.placed_local(row);
         if let Some(handle) = self.handle.as_mut() {
             if handle.arm != Some(arm) {
                 (handle.arm, handle.base, handle.left, handle.typed) = (Some(arm), now, None, 0.0);
             }
-            handle.focus = focus;
+            handle.focus = true;
         }
     }
 
@@ -428,9 +443,16 @@ impl AssemblySession {
 
 /// The bar's number box while an arm of the move handle is chosen: how far it moved the part,
 /// or how far to.
-pub(crate) fn number_box(ui: &mut Ui, state: &mut crate::state::AppState) {
+/// `woken` says that a click or a drag in the view has just ended.
+pub(crate) fn number_box(ui: &mut Ui, state: &mut crate::state::AppState, woken: bool) {
     let session = state.assembly.session.as_mut().filter(|session| session.handle.is_some());
-    if let Some(value) = session.and_then(|session| session.arm_box(ui)) {
+    let value = session.and_then(|session| {
+        if let Some(handle) = session.handle.as_mut() {
+            handle.focus |= woken;
+        }
+        session.arm_box(ui)
+    });
+    if let Some(value) = value {
         state.push(AppAction::Assembly(AssemblyAction::MoveBy(value)));
     }
 }

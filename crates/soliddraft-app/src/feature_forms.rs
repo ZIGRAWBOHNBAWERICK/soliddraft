@@ -140,6 +140,7 @@ pub enum Key {
     RevolveCut,
     /// A blind hole's depth.
     HoleDepth,
+    HoleDiameter,
     /// The main value of a form whose other fields are drawn as one group.
     MainSize,
     /// Holds the place of a section a tick box has turned off, so its header shows.
@@ -175,6 +176,7 @@ pub(crate) fn main_value(params: &EditorParams) -> Option<(Key, &'static str)> {
         EditorParams::Fillet(_) => (Key::Radius, "Radius"),
         EditorParams::Chamfer(_) => (Key::Distance, "Distance"),
         EditorParams::Hole(p) if p.blind_depth().is_some() => (Key::HoleDepth, "Depth"),
+        EditorParams::Hole(p) => (Key::HoleDiameter, crate::hole_form::diameter_name(p)),
         EditorParams::Thread(form) if form.thread.length.is_some() => (Key::MainSize, "Length"),
         EditorParams::Slot(_) => (Key::Width, "Width"),
         EditorParams::Pattern(p) => match p.layout {
@@ -197,35 +199,31 @@ pub(crate) fn main_value(params: &EditorParams) -> Option<(Key, &'static str)> {
         EditorParams::Thicken(p) if matches!(p.thickness, Grade::Constant(_)) => (Key::Thickness, "Thickness"),
         EditorParams::Shape(ShapeEdit::Twist { .. }) => (Key::MainSize, "Rotation"),
         EditorParams::Shape(ShapeEdit::Bend { .. }) => (Key::MainSize, "Radius"),
+        EditorParams::Shape(ShapeEdit::ExtendSurface { .. }) => (Key::MainSize, "Extend to"),
         EditorParams::Wrap(w) if w.mode != soliddraft_kernel_api::WrapMode::Scribe => (Key::WrapHeight, "Height"),
         EditorParams::BaseFlange(_) => (Key::Sheet(SheetKey::Thickness), "Thickness"),
         EditorParams::EdgeFlange(_) => (Key::Sheet(SheetKey::Length), "Length"),
         EditorParams::Lattice(_) => (Key::CellSize, "Cell size"),
         EditorParams::Gyroid(_) => (Key::Period, "Period"),
-        _ => return None,
+        // No arm takes what is left: a new form says here whether it has a number that comes
+        // first. These have none, or only while another end or a gradient is chosen. A freeform
+        // shape has one while there is a pull, which its editor draws.
+        EditorParams::Extrude(_)
+        | EditorParams::Cut(_)
+        | EditorParams::Thread(_)
+        | EditorParams::Shell(_)
+        | EditorParams::Thicken(_)
+        | EditorParams::Shape(_)
+        | EditorParams::Wrap(_)
+        | EditorParams::Sweep(_)
+        | EditorParams::Loft(_)
+        | EditorParams::Mirror(_)
+        | EditorParams::PickPlane
+        | EditorParams::PickSketch(_)
+        | EditorParams::Form(_)
+        | EditorParams::Repair { .. } => return None,
     };
     Some(value)
-}
-
-/// How much a form has picked: the number box takes the keyboard back after each pick.
-pub(crate) fn picked(params: &EditorParams) -> usize {
-    match params {
-        EditorParams::Fillet(p) => p.edges.len(),
-        EditorParams::Chamfer(p) => p.edges.len(),
-        EditorParams::Hole(p) => p.points.len(),
-        EditorParams::Thread(form) => usize::from(form.edge.is_some()),
-        EditorParams::Plastic(form) => usize::from(form.picked),
-        EditorParams::Draft(p) => p.faces.len(),
-        EditorParams::DirectFace(p) => usize::from(p.face.is_some()),
-        EditorParams::Shell(soliddraft_model::ShellFeature {
-            open_faces: soliddraft_model::ShellOpenings::Faces(faces),
-            ..
-        }) => faces.len(),
-        EditorParams::Thicken(p) => p.faces.len(),
-        EditorParams::Wrap(w) => usize::from(w.face.is_some()),
-        EditorParams::EdgeFlange(form) => usize::from(form.edge.is_some()),
-        _ => 0,
-    }
 }
 
 pub struct Spec {
@@ -944,13 +942,11 @@ pub(crate) fn context(state: &crate::state::AppState) -> Option<Context> {
     })
 }
 
-/// The message the open form shows: why OK was refused, a refused size or pick, or why
+/// The message the open form shows: why OK was refused, a refused pick, or why
 /// the preview failed.
 pub(crate) fn message(editor: &crate::state::FeatureEditor) -> Option<String> {
     editor
         .refusal()
-        .or(editor.feedback.size.as_deref())
-        .or(editor.feedback.second_size.as_deref())
         .or(editor.feedback.pick.as_deref())
         .or(editor.error.as_deref())
         .map(crate::geometry_message::for_user)
@@ -1096,6 +1092,12 @@ pub(crate) fn number(ui: &mut egui::Ui, label: &str, unit: &str, field: crate::n
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, &name));
     #[cfg(target_arch = "wasm32")]
     crate::web::show_visible_control(ui, name, response.rect);
+}
+
+/// A size that takes any length above nothing.
+fn size(ui: &mut egui::Ui, label: &str, value: &mut f64) {
+    let range = crate::number_field::ABOVE_ZERO..=f64::INFINITY;
+    number(ui, label, "mm", crate::number_field::NumberField::new(value).speed(0.1).range(range));
 }
 
 pub(crate) fn mm(ui: &mut egui::Ui, label: &str, value: &mut f64) {
@@ -1825,9 +1827,6 @@ pub(crate) fn render(
                     (setback, "G2 with setback corners"),
                 ],
             );
-            if p.style != before {
-                editor.feedback.second_size = None;
-            }
         }
         (EditorParams::Fillet(p), Key::EndRadius | Key::FilletSetback) => {
             let second_size = match (&mut p.style, key) {
@@ -1838,15 +1837,7 @@ pub(crate) fn render(
                 _ => None,
             };
             if let Some((label, size)) = second_size {
-                let rect = crate::number_field::cell(ui);
-                properties::size_input(
-                    ui,
-                    label,
-                    size,
-                    &mut editor.feedback.second_size,
-                    rect,
-                    egui::Id::new(("feature_size", editor.target, key)),
-                );
+                self::size(ui, label, size);
             }
         }
         (EditorParams::Fillet(p), Key::SetbackFit) => {
@@ -1871,49 +1862,27 @@ pub(crate) fn render(
             }
         }
         (EditorParams::Fillet(p), Key::Radius) => {
-            let rect = crate::number_field::cell(ui);
-            properties::size_input(
-                ui,
-                "Radius",
-                &mut p.radius,
-                &mut editor.feedback.size,
-                rect,
-                egui::Id::new(("feature_size", editor.target, key)),
-            );
+            size(ui, "Radius", &mut p.radius);
         }
         (EditorParams::Chamfer(p), Key::Distance) => {
-            let rect = crate::number_field::cell(ui);
-            properties::size_input(
-                ui,
-                "Distance",
-                &mut p.distance,
-                &mut editor.feedback.size,
-                rect,
-                egui::Id::new(("feature_size", editor.target, key)),
-            );
+            size(ui, "Distance", &mut p.distance);
         }
         (EditorParams::Chamfer(p), Key::TwoDistances) => {
             let mut unequal = p.other_distance.is_some();
             if crate::look::tick(ui, &mut unequal, "Two distances").changed() {
                 p.other_distance = unequal.then_some(p.distance);
-                editor.feedback.second_size = None;
             }
         }
         (EditorParams::Chamfer(p), Key::Distance2) => {
             if let Some(other) = &mut p.other_distance {
-                let rect = crate::number_field::cell(ui);
-                properties::size_input(
-                    ui,
-                    "Distance 2",
-                    other,
-                    &mut editor.feedback.second_size,
-                    rect,
-                    egui::Id::new(("feature_size", editor.target, key)),
-                );
+                size(ui, "Distance 2", other);
             }
         }
         (EditorParams::Hole(p), Key::HoleDepth) => {
             crate::hole_form::depth(ui, p);
+        }
+        (EditorParams::Hole(p), Key::HoleDiameter) => {
+            crate::hole_form::diameter(ui, p);
         }
         (EditorParams::Thread(form), Key::MainSize) => {
             if let Some(length) = &mut form.thread.length {
@@ -1931,6 +1900,9 @@ pub(crate) fn render(
             }
             ShapeEdit::Bend { radius, .. } => {
                 number(ui, "Radius", "mm", crate::number_field::NumberField::new(radius).speed(0.1));
+            }
+            ShapeEdit::ExtendSurface { target, .. } => {
+                number(ui, "New boundary parameter", "", crate::number_field::NumberField::new(target).speed(0.1));
             }
             _ => {}
         },

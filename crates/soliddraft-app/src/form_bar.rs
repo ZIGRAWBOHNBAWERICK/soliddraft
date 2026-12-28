@@ -78,6 +78,8 @@ pub struct State {
     pub expanded: bool,
     /// What the number box was last given the keyboard for.
     asked: Option<Id>,
+    /// A pick or a drag ended since: the keyboard goes back to the number box.
+    woken: bool,
 }
 
 impl State {
@@ -86,17 +88,140 @@ impl State {
         self.expanded = false;
     }
 
+    /// Gives the keyboard back to the open tool's number box. What ends pointer work for a tool
+    /// calls it: a pick, made or refused, and a drag.
+    pub(crate) fn wake(&mut self) {
+        self.woken = true;
+    }
+
     /// Whether the number box takes the keyboard now: once for each `what`, such as a form
-    /// that opens or a pick made in it.
+    /// that opens, and after each [`Self::wake`].
     pub(crate) fn asks(&mut self, what: impl Hash + std::fmt::Debug) -> bool {
         let what = Some(Id::new(what));
-        std::mem::replace(&mut self.asked, what) != what
+        self.woken() | (std::mem::replace(&mut self.asked, what) != what)
+    }
+
+    /// Whether pointer work for the tool ended since the last call.
+    pub(crate) fn woken(&mut self) -> bool {
+        std::mem::take(&mut self.woken)
     }
 
     /// No tool with a number box is open.
     pub(crate) fn at_rest(&mut self) {
         self.asked = None;
+        self.woken = false;
     }
+}
+
+/// How many of the items of these widths a row of `room` shows. What it does not show folds,
+/// from the end, into a More button, which has its own room.
+fn unfolded(widths: &[f32], room: f32) -> usize {
+    let mut used = 0.0;
+    let mut beside_more = 0;
+    for (at, width) in widths.iter().enumerate() {
+        used += width + GAP;
+        if used - GAP > room {
+            return beside_more;
+        }
+        if used + MORE_WIDTH <= room {
+            beside_more = at + 1;
+        }
+    }
+    widths.len()
+}
+
+/// What a row knows of its items between frames.
+#[derive(Clone, Default)]
+struct Folded {
+    of: Option<Id>,
+    widths: egui::IdMap<f32>,
+    open: bool,
+}
+
+/// The last part of a bar: `items`, each drawn by `draw`, as many as the room has place for.
+/// The rest go into a sheet under a More button, so the bar's end never cuts one. `of` is
+/// what the items are about; the sheet closes when it changes. `draw` is told whether the item
+/// stands in the bar or in the sheet. Answers where the More button is, when there is one.
+pub(crate) fn fold<T: Hash + std::fmt::Debug>(
+    ui: &mut egui::Ui,
+    of: impl Hash + std::fmt::Debug,
+    items: &[T],
+    mut draw: impl FnMut(&mut egui::Ui, &T, bool),
+) -> Option<Rect> {
+    /// About the width of an item that was never drawn.
+    const UNSEEN: f32 = 80.0;
+    let (kept, of) = (Id::new("bar row"), Id::new(of));
+    let mut row = ui.data(|data| data.get_temp::<Folded>(kept)).unwrap_or_default();
+    if row.of != Some(of) {
+        row = Folded { of: Some(of), ..Default::default() };
+    }
+    ui.spacing_mut().item_spacing.x = GAP;
+    let room = ui.available_width();
+    let plan = |widths: &egui::IdMap<f32>| {
+        let widths: Vec<f32> = items.iter().map(|item| *widths.get(&of.with(item)).unwrap_or(&UNSEEN)).collect();
+        unfolded(&widths, room)
+    };
+    let shown = plan(&row.widths);
+    for item in &items[..shown] {
+        // Each takes all the width it wants, so what is measured is the whole item.
+        let mut place = ui.available_rect_before_wrap();
+        place.max.x = place.min.x + 2000.0;
+        let builder = egui::UiBuilder::new().id_salt(of.with(item)).max_rect(place);
+        let drawn = ui.scope_builder(builder, |ui| draw(ui, item, true));
+        row.widths.insert(of.with(item), drawn.response.rect.width());
+    }
+    // An item that came out wider or narrower than thought: lay the row out again.
+    if plan(&row.widths) != shown {
+        ui.ctx().request_discard("the bar's row learned its widths");
+        ui.ctx().request_repaint();
+    }
+    let rest = &items[shown..];
+    let mut button = None;
+    if rest.is_empty() {
+        row.open = false;
+    } else {
+        let words = format!("More ({})", rest.len());
+        let more = ui.add_sized(vec2(MORE_WIDTH, FIELD_HEIGHT), egui::Button::new(words).selected(row.open));
+        #[cfg(target_arch = "wasm32")]
+        crate::web::show_control("Bar more", more.rect);
+        if more.clicked() {
+            row.open = !row.open;
+        }
+        let at = more.rect;
+        button = Some(at);
+        more.on_hover_text("What the bar has no room for");
+        if row.open {
+            let screen = ui.ctx().content_rect();
+            let width = 280.0_f32.min(screen.width() - 16.0);
+            let left = at.left().min(screen.right() - width - 8.0).max(screen.left() + 8.0);
+            sheet(ui.ctx(), of.with("sheet"), egui::pos2(left, at.bottom() + 10.0), width, |ui| {
+                let room = (screen.bottom() - at.bottom() - 80.0).max(80.0);
+                egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| {
+                    for item in rest {
+                        ui.push_id(of.with(item), |ui| ui.horizontal(|ui| draw(ui, item, false)));
+                        ui.add_space(2.0);
+                    }
+                });
+            });
+        }
+    }
+    ui.data_mut(|data| data.insert_temp(kept, row));
+    button
+}
+
+/// The sheet under a bar's More button.
+fn sheet(ctx: &egui::Context, id: Id, at: egui::Pos2, width: f32, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(at).show(ctx, |ui| {
+        egui::Frame::new()
+            .fill(theme::panel())
+            .stroke(egui::Stroke::new(1.0, theme::line()))
+            .corner_radius(theme::RADIUS)
+            .inner_margin(12)
+            .show(ui, |ui| {
+                ui.set_width(width - 24.0);
+                add(ui);
+            });
+    });
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -180,7 +305,7 @@ pub(crate) fn show_with_error_action<K: Copy + Eq + Hash + std::fmt::Debug>(
     let mut anchor = Rect::NOTHING;
     let mut open_details = false;
     let mut response = Response::default();
-    crate::form_keys::form(ui, |ui, accept| {
+    crate::form_keys::tool(ui, |ui, accept| {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = GAP;
             title(ui, form.icon, form.title);
@@ -283,68 +408,57 @@ pub(crate) fn show_with_error_action<K: Copy + Eq + Hash + std::fmt::Debug>(
         let columns = groups.len().min(((screen.width() - 32.0) / 280.0) as usize).clamp(1, 3);
         let width = (columns as f32 * 280.0 + 24.0).min(screen.width() - 16.0);
         let left = anchor.left().clamp(screen.left() + 8.0, (screen.right() - width - 8.0).max(screen.left() + 8.0));
-        egui::Area::new(form.key.with("sheet"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(egui::pos2(left, available.bottom() + 6.0))
-            .show(ui.ctx(), |ui| {
-                egui::Frame::new()
-                    .fill(theme::panel())
-                    .stroke(egui::Stroke::new(1.0, theme::line()))
-                    .corner_radius(theme::RADIUS)
-                    .inner_margin(12)
+        sheet(ui.ctx(), form.key.with("sheet"), egui::pos2(left, available.bottom() + 6.0), width, |ui| {
+            crate::form_keys::tool(ui, |ui, accept| {
+                // The area keeps last frame's size, which would hold the sheet at
+                // that height when a field (Draft's angle) appears: let it grow to
+                // its content up to the room below the bar.
+                let room = (screen.bottom() - available.bottom() - 32.0).max(80.0);
+                egui::ScrollArea::vertical()
+                    .id_salt(form.key.with("sheet_scroll"))
+                    .max_height(room)
+                    .min_scrolled_height(room)
                     .show(ui, |ui| {
-                        ui.set_width(width - 24.0);
-                        crate::form_keys::form(ui, |ui, accept| {
-                            // The area keeps last frame's size, which would hold the sheet at
-                            // that height when a field (Draft's angle) appears: let it grow to
-                            // its content up to the room below the bar.
-                            let room = (screen.bottom() - available.bottom() - 32.0).max(80.0);
-                            egui::ScrollArea::vertical()
-                                .id_salt(form.key.with("sheet_scroll"))
-                                .max_height(room)
-                                .min_scrolled_height(room)
-                                .show(ui, |ui| {
-                                    if let Some(error) = form.error {
-                                        response.chose_error_action = show_error(ui, error, error_action);
+                        if let Some(error) = form.error {
+                            response.chose_error_action = show_error(ui, error, error_action);
+                        }
+                        ui.columns(columns, |uis| {
+                            for (group_index, group) in groups.iter().enumerate() {
+                                let ui = &mut uis[group_index % columns];
+                                ui.add_space(4.0);
+                                ui.label(egui::RichText::new(*group).font(theme::font_medium(text::LABEL)));
+                                ui.add_space(6.0);
+                                for &index in &plan.sheet {
+                                    let field = &form.fields[index];
+                                    if field.group != *group {
+                                        continue;
                                     }
-                                    ui.columns(columns, |uis| {
-                                        for (group_index, group) in groups.iter().enumerate() {
-                                            let ui = &mut uis[group_index % columns];
-                                            ui.add_space(4.0);
-                                            ui.label(egui::RichText::new(*group).font(theme::font_medium(text::LABEL)));
-                                            ui.add_space(6.0);
-                                            for &index in &plan.sheet {
-                                                let field = &form.fields[index];
-                                                if field.group != *group {
-                                                    continue;
-                                                }
-                                                ui.push_id((form.key, field.id), |ui| {
-                                                    if field.label.is_empty() {
-                                                        render(ui, field.id);
-                                                    } else {
-                                                        ui.horizontal(|ui| {
-                                                            ui.allocate_ui_with_layout(
-                                                                vec2(96.0, 24.0),
-                                                                egui::Layout::left_to_right(Align::Center),
-                                                                |ui| {
-                                                                    ui.add(egui::Label::new(&field.label).truncate())
-                                                                        .on_hover_text(&field.label);
-                                                                },
-                                                            );
-                                                            render(ui, field.id);
-                                                        });
-                                                    }
-                                                });
-                                                ui.add_space(6.0);
-                                            }
-                                            ui.add_space(8.0);
+                                    ui.push_id((form.key, field.id), |ui| {
+                                        if field.label.is_empty() {
+                                            render(ui, field.id);
+                                        } else {
+                                            ui.horizontal(|ui| {
+                                                ui.allocate_ui_with_layout(
+                                                    vec2(96.0, 24.0),
+                                                    egui::Layout::left_to_right(Align::Center),
+                                                    |ui| {
+                                                        ui.add(egui::Label::new(&field.label).truncate())
+                                                            .on_hover_text(&field.label);
+                                                    },
+                                                );
+                                                render(ui, field.id);
+                                            });
                                         }
                                     });
-                                });
-                            response.confirm |= accept && form.can_confirm;
+                                    ui.add_space(6.0);
+                                }
+                                ui.add_space(8.0);
+                            }
                         });
                     });
+                response.confirm |= accept && form.can_confirm;
             });
+        });
     } else if let Some(error) = form.error {
         // The form's one message area, under the bar and right of its title.
         let left = available.left() + TITLE_WIDTH + GAP;
@@ -364,6 +478,16 @@ pub(crate) fn show_with_error_action<K: Copy + Eq + Hash + std::fmt::Debug>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_row_shows_whole_items_and_leaves_room_for_more() {
+        let widths = [100.0, 100.0, 100.0];
+        assert_eq!(unfolded(&widths, 316.0), 3, "all fit, so no More button");
+        assert_eq!(unfolded(&widths, 315.0), 2);
+        assert_eq!(unfolded(&widths, 200.0), 1);
+        assert_eq!(unfolded(&widths, 90.0), 0);
+        assert_eq!(unfolded(&[], 0.0), 0);
+    }
 
     #[test]
     fn fields_spill_without_losing_their_order_or_finish_actions() {

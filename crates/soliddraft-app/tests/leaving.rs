@@ -371,6 +371,8 @@ fn no_tool_replaces_a_part_with_a_form_at_work() {
         let out = call(&mut app, tool, input);
         assert!(!out.is_error, "{tool}: {}", out.content);
     }
+    // The window finds the drawing's part while no form is open.
+    app.run_steps(4);
     let kept = shape(&mut app);
     // With the drawing in front its tools have a part to look for.
     assert!(!call(&mut app, "show_drawing", json!({})).is_error);
@@ -379,6 +381,7 @@ fn no_tool_replaces_a_part_with_a_form_at_work() {
         ("new_part", json!({}), true),
         ("open", json!({ "path": part }), true),
         ("open", json!({ "path": drawing }), true),
+        ("drawing_rebuild", json!({}), true),
         ("drawing_repair_reference", json!({ "path": part }), false),
         ("drawing_replace_model", json!({ "path": part }), false),
     ] {
@@ -387,5 +390,14 @@ fn no_tool_replaces_a_part_with_a_form_at_work() {
         assert_eq!(app.state().state.doc.model().id(), open, "{tool} replaced the part");
         assert_eq!(cage(&mut app).as_ref(), Some(&kept), "{tool} closed the form");
     }
+    // A form with nothing in it goes with its part.
+    push(&mut app, AppAction::Editor(EditorAction::Cancel));
+    push(&mut app, AppAction::Body(BodyAction::StartFreeform));
+    assert!(!call(&mut app, "show_drawing", json!({})).is_error);
+    assert!(app.state().state.editor.is_some());
+    let out = call(&mut app, "drawing_rebuild", json!({}));
+    assert!(!out.is_error, "{}", out.content);
+    assert_ne!(app.state().state.doc.model().id(), open);
+    assert!(app.state().state.editor.is_none(), "no form is left over another part");
     std::fs::remove_dir_all(dir).unwrap();
 }

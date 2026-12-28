@@ -1489,6 +1489,48 @@ pub struct EdgeGap {
     pub at: Vec3,
 }
 
+/// Why the faces of a body do not quite meet where they are farthest apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GapCause {
+    /// The edge is off this face, and on the others or nearer to them.
+    Face(FaceId),
+    /// The edge is off every face it joins.
+    Edge,
+    /// A corner at an end of the edge is not where the faces meet.
+    Corner,
+    /// The file left the faces apart, and opening it closed the gap.
+    Closed,
+}
+
+/// How well the faces of a body that is not exact meet, over all its edges.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BodyFit {
+    /// The largest distance found between an edge and a face it joins, in millimetres. `None`
+    /// where no edge could be measured.
+    pub gap_mm: Option<f64>,
+    /// The edge it is at.
+    pub edge: Option<EdgeId>,
+    /// The faces that edge joins.
+    pub faces: Vec<FaceId>,
+    /// Why they do not meet there.
+    pub cause: Option<GapCause>,
+    /// Where on the edge it is, for a gap over what the file states.
+    pub at: Option<Vec3>,
+    /// Edges that could not be measured.
+    pub unmeasured: usize,
+    /// How far off the file the body came from says its points may be, in millimetres.
+    pub file_mm: Option<f64>,
+}
+
+impl BodyFit {
+    /// Whether the faces are farther apart than the file says they may be. A
+    /// thousandth of a nanometre is rounding.
+    pub fn above_file(&self) -> bool {
+        self.gap_mm.zip(self.file_mm).is_some_and(|(gap, file)| gap > file + 1e-9)
+    }
+}
+
 /// What a STEP export writes and how closely it must follow the exact body.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StepOptions {
@@ -2364,6 +2406,14 @@ pub trait Kernel: Send + Sync {
     fn prove_edges(&self, body: BodyId, work_limit: u64, interrupt: &Interrupt) -> KernelResult<EdgeProofRun> {
         let _ = (body, work_limit, interrupt);
         Err(KernelError::not_offered("Edge precision"))
+    }
+
+    /// How well the faces of a body that is not exact meet, as it was found when the body was
+    /// made or opened. It starts no measurement. `None` for an exact body, and where nothing
+    /// was measured.
+    fn body_fit(&self, body: BodyId) -> KernelResult<Option<BodyFit>> {
+        let _ = body;
+        Ok(None)
     }
 
     /// How well the faces of a body that is not exact meet, measured along each edge, in

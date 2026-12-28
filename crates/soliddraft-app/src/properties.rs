@@ -143,38 +143,6 @@ fn unit_value(
     )
 }
 
-pub(crate) fn size_input(
-    ui: &mut egui::Ui,
-    label: &str,
-    value: &mut f64,
-    refused: &mut Option<String>,
-    cell: Rect,
-    id: egui::Id,
-) {
-    let what = label.to_lowercase();
-    // The typed text outlives the frame; it restarts from the size when it no longer
-    // stands for it.
-    let kept = ui.data(|d| d.get_temp::<String>(id));
-    let mut text = kept
-        .filter(|t| refused.is_some() || crate::fillet_collect::parse_size(t, &what) == Ok(*value))
-        .unwrap_or_else(|| crate::document::fmt_mm(*value));
-    let name = crate::number_field::name(ui, label);
-    let r = ui.put(cell, |ui: &mut egui::Ui| crate::number_field::typed(ui, None, "mm", &mut text, false));
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, &name));
-    #[cfg(target_arch = "wasm32")]
-    crate::web::show_control(name, r.rect);
-    if r.changed() {
-        match crate::fillet_collect::parse_size(&text, &what) {
-            Ok(v) => {
-                *value = v;
-                *refused = None;
-            }
-            Err(why) => *refused = Some(why),
-        }
-    }
-    ui.data_mut(|d| d.insert_temp(id, text));
-}
-
 /// The selected feature's dimension. Dragging it previews the part off the interface
 /// thread and applies the value where the drag ends as one undo step; a typed value
 /// applies on Enter.
@@ -1248,6 +1216,12 @@ pub(crate) fn part_panel(ui: &mut egui::Ui, state: &mut AppState) {
             egui::TextEdit::singleline(&mut text).hint_text("File name").desired_width(f32::INFINITY),
         ));
         field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Part number"));
+        // A selected body says this in its own rows.
+        if state.doc.selection.is_none()
+            && let Some(line) = crate::fit::line(&state.doc)
+        {
+            hint(ui, &line);
+        }
         field
     });
     // Escape keeps the number as it was.

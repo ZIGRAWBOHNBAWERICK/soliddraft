@@ -342,14 +342,14 @@ pub struct FeatureEditor {
     /// Why OK was refused, with the values it was refused for. It shows until a value
     /// changes.
     refused: Option<(EditorParams, String)>,
-    /// The form's Depth takes the keyboard on the next frame.
-    pub focus_depth: bool,
     /// A revolve's Merge result: join the body it grows from. Off starts a new body. An
     /// extrusion keeps its own in its parameters.
     pub merge: bool,
     /// The viewport shows the feature's preview. The panel's eye turns it off to see
     /// the part as it is.
     pub show_preview: bool,
+    /// The number being typed cannot be read yet.
+    pub(crate) unread: bool,
     /// The extrusion or cut the preview built, kept for OK.
     prepared: Option<PreparedForm>,
     /// What the form said, and its Merge result, before the user did anything in it. None in a
@@ -507,9 +507,9 @@ impl FeatureEditor {
             marked: (Vec::new(), None),
             last: None,
             refused: None,
-            focus_depth: false,
             merge: true,
             show_preview: true,
+            unread: false,
             prepared: None,
             opened,
             opening: true,
@@ -549,12 +549,9 @@ impl FeatureEditor {
 
     /// Why a number in the form is not one it can be finished with. OK waits until it is put
     /// right: it cannot apply the last good one in its place.
-    pub(crate) fn unmet(&self) -> Option<Option<&str>> {
-        if self.feedback.size.is_some() || self.feedback.second_size.is_some() {
-            return Some(None);
-        }
+    pub(crate) fn unmet(&self) -> Option<&str> {
         let EditorParams::Form(form) = &self.params else { return None };
-        form.unmet().map(Some)
+        form.unmet()
     }
 
     /// The build the preview prepared, while the part and its rollback are as they were
@@ -575,7 +572,7 @@ impl FeatureEditor {
 
     pub(crate) fn suggested_fillet_radius(&self) -> Option<f64> {
         let EditorParams::Fillet(params) = &self.params else { return None };
-        if self.feedback.size.is_some() || self.feedback.pick.is_some() {
+        if self.feedback.pick.is_some() {
             return None;
         }
         let reason =
@@ -720,8 +717,8 @@ impl FeatureEditor {
         }
     }
 
-    /// Regenerates the preview when the parameters changed. A refused size shows no
-    /// preview, so no picture stands for a value that was not accepted.
+    /// Regenerates the preview when the parameters changed. A number that cannot be read shows
+    /// no preview, so no picture stands for a value that was not accepted.
     pub fn refresh(&mut self, doc: &Document) {
         let before = match self.target.and_then(|id| doc.index_of(id)) {
             Some(i) => doc.body_before(i),
@@ -735,7 +732,7 @@ impl FeatureEditor {
             self.marked = (self.edges().to_vec(), before);
             self.marks = doc.edge_paths(&self.marked.0, before);
         }
-        if self.feedback.size.is_some() || self.feedback.second_size.is_some() {
+        if self.unread {
             self.preview = Preview::default();
             self.error = None;
             self.last = None;

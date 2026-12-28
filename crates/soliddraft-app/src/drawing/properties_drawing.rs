@@ -1309,47 +1309,73 @@ pub fn sheet_bar(ui: &mut egui::Ui, state: &mut AppState) -> Option<Rect> {
     let scales = templates::template(session.sheet().template.as_str()).scales();
     let mut actions = Vec::new();
     let mut anchor = Rect::NOTHING;
-    ui.horizontal_centered(|ui| {
+    #[derive(Debug, Hash)]
+    enum Item {
+        Name,
+        Size,
+        Scale,
+        Projection,
+        Properties,
+    }
+    let items = [Item::Name, Item::Size, Item::Scale, Item::Projection, Item::Properties];
+    let draw = |ui: &mut egui::Ui, item: &Item, in_bar: bool| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        ui.label("Sheet");
-        ui.add_sized(vec2(160.0, 24.0), egui::Label::new(&sheet.name).truncate()).on_hover_text(&sheet.name);
-        ui.separator();
-        ui.label("Size");
-        ui.label(&sheet.size.name);
-        ui.separator();
-        ui.label("Scale");
-        egui::ComboBox::from_id_salt("sheet_bar_scale").width(80.0).selected_text(sheet.scale.to_string()).show_ui(
-            ui,
-            |ui| {
-                for scale in scales {
-                    if ui.selectable_label(sheet.scale == scale, scale.to_string()).clicked() && sheet.scale != scale {
-                        actions.push(DrawingAction::Command(Command::SetSheetScale { sheet: index, scale }));
+        if in_bar && matches!(item, Item::Size | Item::Scale) {
+            ui.separator();
+        }
+        match item {
+            Item::Name => {
+                ui.label("Sheet");
+                let name = egui::Label::new(&sheet.name).truncate();
+                ui.add_sized(vec2(160.0, 24.0), name).on_hover_text(&sheet.name);
+            }
+            Item::Size => {
+                ui.label("Size");
+                ui.label(&sheet.size.name);
+            }
+            Item::Scale => {
+                ui.label("Scale");
+                let scale_box = egui::ComboBox::from_id_salt("sheet_bar_scale").width(80.0);
+                scale_box.selected_text(sheet.scale.to_string()).show_ui(ui, |ui| {
+                    for &scale in &scales {
+                        if ui.selectable_label(sheet.scale == scale, scale.to_string()).clicked()
+                            && sheet.scale != scale
+                        {
+                            actions.push(DrawingAction::Command(Command::SetSheetScale { sheet: index, scale }));
+                        }
                     }
-                }
-            },
-        );
-        ui.label("Projection");
-        let current = match sheet.projection {
-            Projection::FirstAngle => "First angle",
-            Projection::ThirdAngle => "Third angle",
-        };
-        egui::ComboBox::from_id_salt("sheet_bar_projection").width(110.0).selected_text(current).show_ui(ui, |ui| {
-            for (projection, label) in
-                [(Projection::FirstAngle, "First angle"), (Projection::ThirdAngle, "Third angle")]
-            {
-                if ui.selectable_label(sheet.projection == projection, label).clicked()
-                    && sheet.projection != projection
-                {
-                    actions.push(DrawingAction::Command(Command::SetSheetProjection { sheet: index, projection }));
+                });
+            }
+            Item::Projection => {
+                ui.label("Projection");
+                let said = |projection| match projection {
+                    Projection::FirstAngle => "First angle",
+                    Projection::ThirdAngle => "Third angle",
+                };
+                let projection_box = egui::ComboBox::from_id_salt("sheet_bar_projection").width(110.0);
+                projection_box.selected_text(said(sheet.projection)).show_ui(ui, |ui| {
+                    for projection in [Projection::FirstAngle, Projection::ThirdAngle] {
+                        if ui.selectable_label(sheet.projection == projection, said(projection)).clicked()
+                            && sheet.projection != projection
+                        {
+                            let command = Command::SetSheetProjection { sheet: index, projection };
+                            actions.push(DrawingAction::Command(command));
+                        }
+                    }
+                });
+            }
+            Item::Properties => {
+                let properties = ui.button("Sheet properties");
+                anchor = properties.rect;
+                if properties.clicked() {
+                    actions.push(DrawingAction::SheetProperties);
                 }
             }
-        });
-        let properties = ui.button("Sheet properties");
-        anchor = properties.rect;
-        if properties.clicked() {
-            actions.push(DrawingAction::SheetProperties);
         }
-    });
+    };
+    let more = ui.horizontal_centered(|ui| crate::form_bar::fold(ui, "sheet", &items, draw)).inner;
+    // The properties open under the bar, also when their button is in the More sheet.
+    let anchor = more.unwrap_or(anchor);
     for action in actions {
         state.push(AppAction::Drawing(action));
     }

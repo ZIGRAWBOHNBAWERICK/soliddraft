@@ -1,24 +1,66 @@
-//! The keys of an open form or dialog: Enter accepts it from any value box, text box or tick
-//! box, Space ticks, and Tab goes from one value box to the next in the order they are drawn.
-//! A form is whatever its [`form`] call draws, in view or scrolled out of it.
+//! The keys of an open form or dialog: Enter accepts it from anywhere in it, Space ticks and
+//! presses, and Tab goes round the form and never out of it: from the number box to the other
+//! values, then to the form's other controls, and back to the number box.
+//! A form is whatever its [`form`] call draws, in view or scrolled out of it. The parts of the
+//! open tool, its bar, its panel and its More sheet, are one form ([`tool`]).
 
 use egui::output::OutputEvent;
 use egui::{Context, FocusDirection, Id, IdMap, IdSet, Key, Modifiers, Response, Ui, WidgetType};
+
+/// A value box.
+#[derive(Clone, Copy)]
+struct Value {
+    id: Id,
+    /// What it holds. The number box and the panel's field for the same value agree on it.
+    same: Id,
+    in_bar: bool,
+}
 
 /// What a frame drew that the keys of the next one act on.
 #[derive(Clone, Default)]
 struct Drawn {
     /// The form each widget of a form was drawn in, the innermost where forms nest.
     form_of: IdMap<Id>,
-    values: Vec<Id>,
+    /// The outermost form each form is in.
+    root_of: IdMap<Id>,
+    /// What the keyboard can reach in the forms, as drawn.
+    controls: Vec<Id>,
+    values: Vec<Value>,
     /// Text boxes whose Enter is their own.
     own_enter: IdSet,
-    /// The bar's number box and its place among the values, and the panel's field for the same
-    /// value.
-    number_box: Option<(Id, usize)>,
-    twin: Option<Id>,
     /// The number box, when it takes a plain number and no words.
     digits: Option<Id>,
+    /// The field with the keyboard, while its text is no number.
+    unread: Option<Id>,
+}
+
+impl Drawn {
+    fn root(&self, id: Id) -> Option<Id> {
+        let form = self.form_of.get(&id)?;
+        Some(*self.root_of.get(form).unwrap_or(form))
+    }
+
+    /// Where Tab goes from `focused`, or back from it. None outside a form.
+    fn next(&self, focused: Id, back: bool) -> Option<Id> {
+        let root = self.root(focused)?;
+        let ours = |id: Id| self.root(id) == Some(root);
+        let (bar, panel): (Vec<Value>, Vec<Value>) =
+            self.values.iter().copied().filter(|value| ours(value.id)).partition(|value| value.in_bar);
+        let twin = |value: &Value| bar.iter().find(|in_bar| in_bar.same == value.same);
+        let mut order: Vec<Id> = bar.iter().map(|value| value.id).collect();
+        order.extend(panel.iter().filter(|value| twin(value).is_none()).map(|value| value.id));
+        let value = |id: Id| self.values.iter().find(|value| value.id == id);
+        // The controls go on from where the first value stands in the panel, and round.
+        let start = panel.first().or(bar.first()).map(|value| value.id);
+        let at = start.and_then(|id| self.controls.iter().position(|control| *control == id)).unwrap_or(0);
+        let controls = self.controls[at..].iter().chain(&self.controls[..at]).copied();
+        order.extend(controls.filter(|id| ours(*id) && value(*id).is_none()));
+        // From the panel's field for the number box's value it goes on as from the box.
+        let from = value(focused).and_then(twin).map_or(focused, |twin| twin.id);
+        let at = order.iter().position(|id| *id == from)?;
+        let count = order.len();
+        Some(order[if back { at + count - 1 } else { at + 1 } % count])
+    }
 }
 
 #[derive(Clone, Default)]
@@ -26,12 +68,18 @@ struct Keys {
     /// What this frame has drawn so far, and what the last one drew.
     now: Drawn,
     last: Drawn,
-    /// The widget with keyboard focus, when it is a tick box.
-    tick: Option<Id>,
+    /// The forms being drawn, the outermost first.
+    open: Vec<Id>,
+    /// Whether the widget with the keyboard is a button that cancels.
+    cancels: Option<Id>,
     /// The form Enter accepts this frame.
     accepted: Option<Id>,
-    /// Tab went to the panel's twin of the number box, and goes on from there.
-    onward: bool,
+    /// Where Tab went this frame, which is the same box again in a form with one.
+    reached: Option<Id>,
+    /// The field whose text Enter or Tab found to be no number.
+    refused: Option<Id>,
+    /// The last frame in which the field with the keyboard held such text.
+    unread_at: Option<u64>,
 }
 
 fn keys<R>(ctx: &Context, f: impl FnOnce(&mut Keys) -> R) -> R {
@@ -40,25 +88,50 @@ fn keys<R>(ctx: &Context, f: impl FnOnce(&mut Keys) -> R) -> R {
 
 /// Takes this frame's Tab and Enter for the open forms. Call before any form is drawn.
 pub(crate) fn begin_frame(ctx: &Context) {
-    tab(ctx);
     let Some(focused) = ctx.memory(|m| m.focused()) else { return };
-    if !ctx.input(|i| i.key_pressed(Key::Enter) && i.modifiers.is_none()) {
+    let plain = |i: &egui::InputState| !i.modifiers.command && !i.modifiers.alt;
+    let tab = ctx.input(|i| (plain(i) && i.key_pressed(Key::Tab)).then_some(i.modifiers.shift));
+    let enter = ctx.input(|i| i.key_pressed(Key::Enter) && i.modifiers.is_none());
+    if (tab.is_none() && !enter) || egui::Popup::is_any_open(ctx) {
         return;
     }
-    let (form, value, tick) = keys(ctx, |k| {
-        let form = k.last.form_of.get(&focused).filter(|_| !k.last.own_enter.contains(&focused));
-        (form.copied(), k.last.values.contains(&focused), k.tick == Some(focused))
+    // Text that is no number stays where it is, and says so, rather than count for part of it.
+    if keys(ctx, |k| k.last.unread == Some(focused)) {
+        ctx.input_mut(|i| {
+            i.consume_key(Modifiers::NONE, Key::Enter);
+            i.consume_key(if tab == Some(true) { Modifiers::SHIFT } else { Modifiers::NONE }, Key::Tab)
+        });
+        ctx.memory_mut(|m| m.move_focus(FocusDirection::None));
+        keys(ctx, |k| k.refused = Some(focused));
+        return;
+    }
+    if let Some(back) = tab {
+        // Out of a form egui decides where Tab goes.
+        let Some(next) = keys(ctx, |k| {
+            k.reached = k.last.next(focused, back);
+            k.reached
+        }) else {
+            return;
+        };
+        ctx.input_mut(|i| i.consume_key(if back { Modifiers::SHIFT } else { Modifiers::NONE }, Key::Tab));
+        ctx.memory_mut(|m| {
+            // egui has already set off toward the next widget; this goes to the form's.
+            m.move_focus(FocusDirection::None);
+            m.request_focus(next);
+        });
+        return;
+    }
+    let (form, own, value) = keys(ctx, |k| {
+        let own = k.last.own_enter.contains(&focused) || k.cancels == Some(focused);
+        (k.last.form_of.get(&focused).copied(), own, k.last.values.iter().any(|value| value.id == focused))
     });
-    // Out of a form there is nothing to accept, and the key does what egui has it do.
-    let Some(form) = form else { return };
-    // Enter on a form's tick box accepts the form and leaves the box: Space ticks.
-    if tick {
+    let Some(form) = form.filter(|_| !own) else { return };
+    // A box still gets the key, to take its text. On anything else Space is the key that ticks
+    // and presses.
+    if !value && egui::text_edit::TextEditState::load(ctx, focused).is_none() {
         ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
     }
-    // A value box still gets the key, to take its value.
-    if tick || value || egui::text_edit::TextEditState::load(ctx, focused).is_some() {
-        keys(ctx, |k| k.accepted = Some(form));
-    }
+    keys(ctx, |k| k.accepted = Some(form));
 }
 
 /// Draws a form. `add` is told whether Enter accepts the form this frame, and then does what
@@ -66,41 +139,92 @@ pub(crate) fn begin_frame(ctx: &Context) {
 #[track_caller]
 pub(crate) fn form<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui, bool) -> R) -> R {
     let id = ui.id().with(std::panic::Location::caller());
+    draw(ui, id, add)
+}
+
+/// Draws a part of the open tool: its bar, its panel or a sheet of either. All of them are one
+/// form, so Tab goes from the number box to the panel's values and back. Enter is told to the
+/// first part that is drawn.
+pub(crate) fn tool<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui, bool) -> R) -> R {
+    draw(ui, tool_id(), add)
+}
+
+fn tool_id() -> Id {
+    Id::new("the open tool")
+}
+
+fn draw<R>(ui: &mut Ui, id: Id, add: impl FnOnce(&mut Ui, bool) -> R) -> R {
     let layer = ui.layer_id();
-    let drawn = |ctx: &Context| -> IdSet {
-        ctx.viewport(|viewport| viewport.this_pass.widgets.get_layer(layer).map(|widget| widget.id).collect())
-    };
-    let before = drawn(ui.ctx());
-    let accepted = keys(ui.ctx(), |k| k.accepted == Some(id));
+    let count = |ctx: &Context| ctx.viewport(|viewport| viewport.this_pass.widgets.get_layer(layer).count());
+    let before = count(ui.ctx());
+    let accepted = keys(ui.ctx(), |k| {
+        let root = *k.open.first().unwrap_or(&id);
+        k.now.root_of.insert(id, root);
+        k.open.push(id);
+        k.accepted.take_if(|form| *form == id).is_some()
+    });
     let out = add(ui, accepted);
-    let after = drawn(ui.ctx());
+    let drawn: Vec<(Id, bool)> = ui.ctx().viewport(|viewport| {
+        let drawn = viewport.this_pass.widgets.get_layer(layer).skip(before);
+        drawn.map(|widget| (widget.id, widget.enabled && widget.sense.is_focusable())).collect()
+    });
     keys(ui.ctx(), |k| {
-        for widget in after.iter().filter(|widget| !before.contains(widget)) {
-            k.now.form_of.entry(*widget).or_insert(id);
+        k.open.pop();
+        for (widget, reachable) in drawn {
+            if let std::collections::hash_map::Entry::Vacant(entry) = k.now.form_of.entry(widget) {
+                entry.insert(id);
+                if reachable {
+                    k.now.controls.push(widget);
+                }
+            }
         }
     });
     out
 }
 
-/// Notes a value box, and brings it into view when the keyboard reaches it. A form's number box
-/// takes the place of the panel's field for the same value, so Tab goes from it to the value
-/// after.
-pub(crate) fn value(response: &Response, in_bar: bool) {
+/// Notes a value box that holds `same`, and brings it into view when the keyboard reaches it.
+pub(crate) fn value(response: &Response, in_bar: bool, same: Id) {
     if response.gained_focus() && !in_bar {
         response.scroll_to_me(None);
     }
-    keys(&response.ctx, |k| {
-        if in_bar {
-            k.now.number_box = Some((response.id, k.now.values.len()));
-        } else {
-            k.now.values.push(response.id);
-        }
-    });
+    if response.enabled() {
+        keys(&response.ctx, |k| k.now.values.push(Value { id: response.id, same, in_bar }));
+    }
 }
 
 /// Notes the number box of a plain number.
 pub(crate) fn digits(ctx: &Context, id: Id) {
     keys(ctx, |k| k.now.digits = Some(id));
+}
+
+/// Whether Tab came to the field this frame.
+pub(crate) fn reached(ctx: &Context, id: Id) -> bool {
+    keys(ctx, |k| k.reached == Some(id))
+}
+
+/// Notes that the text of the field with the keyboard is no number.
+pub(crate) fn unread(ctx: &Context, id: Id) {
+    let frame = ctx.cumulative_frame_nr();
+    keys(ctx, |k| (k.now.unread, k.unread_at) = (Some(id), Some(frame)));
+}
+
+/// Whether the open tool has a field with the keyboard whose text is no number.
+pub(crate) fn tool_unread(ctx: &Context) -> bool {
+    keys(ctx, |k| {
+        [&k.last, &k.now].into_iter().any(|drawn| drawn.unread.and_then(|id| drawn.root(id)) == Some(tool_id()))
+    })
+}
+
+/// Whether the click being answered took the keyboard from text that is no number. A button
+/// that accepts the form waits then: the value it would accept is not the one that was typed.
+pub(crate) fn dropped(ctx: &Context) -> bool {
+    let frame = ctx.cumulative_frame_nr();
+    keys(ctx, |k| k.unread_at.is_some_and(|at| frame <= at + 2))
+}
+
+/// Whether Enter or Tab was pressed on the field while its text was no number.
+pub(crate) fn refused(ctx: &Context, id: Id) -> bool {
+    keys(ctx, |k| k.refused.take_if(|field| *field == id).is_some())
 }
 
 /// Whether the keyboard is in a number box that nothing was typed in yet: its whole number is
@@ -113,14 +237,6 @@ pub(crate) fn untyped(ctx: &Context) -> bool {
             .is_some_and(|range| !range.is_empty() && range.as_sorted_char_range().start.0 == 0)
 }
 
-/// Draws the panel's field for the value that the bar's number box also types.
-pub(crate) fn twin<R>(ctx: &Context, add: impl FnOnce() -> R) -> R {
-    let before = keys(ctx, |k| k.now.values.len());
-    let drawn = add();
-    keys(ctx, |k| k.now.twin = k.now.values.get(before).copied());
-    drawn
-}
-
 /// Notes a text box whose Enter is its own, such as a search box or one that takes new lines.
 pub(crate) fn own_enter(response: &Response) {
     keys(&response.ctx, |k| {
@@ -128,74 +244,26 @@ pub(crate) fn own_enter(response: &Response) {
     });
 }
 
-/// Tab and Shift+Tab on a value box of a form go to the next and the last value box. Past
-/// the last one, Tab goes on as egui has it, to the other controls.
-fn tab(ctx: &Context) {
-    if keys(ctx, |k| std::mem::take(&mut k.onward)) {
-        ctx.memory_mut(|m| m.move_focus(FocusDirection::Next));
-    }
-    let Some(focused) = ctx.memory(|m| m.focused()) else { return };
-    let Some(back) = ctx.input(|i| {
-        let plain = !i.modifiers.command && !i.modifiers.alt;
-        (plain && i.key_pressed(Key::Tab)).then_some(i.modifiers.shift)
-    }) else {
-        return;
-    };
-    let (next, twin) = keys(ctx, |k| {
-        let Drawn { form_of, values, number_box, twin, .. } = &k.last;
-        let twin = twin.filter(|_| number_box.is_some_and(|(id, _)| id == focused));
-        let at = values.iter().position(|id| *id == twin.unwrap_or(focused));
-        let Some(at) = at.filter(|_| form_of.contains_key(&focused)) else { return (None, None) };
-        let ours = |id: &&Id| form_of.contains_key(*id);
-        let next = match back {
-            true => values[..at].iter().rev().find(ours),
-            false => values[at + 1..].iter().find(ours),
-        };
-        (next.copied(), twin.filter(|_| !back))
-    });
-    if let Some(next) = next {
-        ctx.input_mut(|i| i.consume_key(if back { Modifiers::SHIFT } else { Modifiers::NONE }, Key::Tab));
-        ctx.memory_mut(|m| {
-            // egui has already set off toward the next widget; this goes to the value.
-            m.move_focus(FocusDirection::None);
-            m.request_focus(next);
-        });
-    } else if let Some(twin) = twin {
-        // On from the panel's field for the same value, to the control beside it. egui leaves a
-        // widget only when it had the keyboard in the frame before, so that takes one more.
-        ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab));
-        ctx.memory_mut(|m| {
-            m.move_focus(FocusDirection::None);
-            m.request_focus(twin);
-        });
-        keys(ctx, |k| k.onward = true);
-        ctx.request_repaint();
-    }
-}
-
 /// Ends a frame.
 pub(crate) fn end_frame(ctx: &Context) {
     let focused = ctx.memory(|m| m.focused());
-    // A tick box says what it is when the keyboard reaches it.
-    let reached_tick = ctx.output(|o| {
-        o.events.iter().any(|event| {
-            matches!(event, OutputEvent::FocusGained(info)
-                if matches!(info.typ, WidgetType::Checkbox | WidgetType::RadioButton))
+    // A widget says what it is when the keyboard reaches it.
+    let reached = ctx.output(|o| {
+        o.events.iter().rev().find_map(|event| match event {
+            OutputEvent::FocusGained(info) => {
+                Some(info.typ == WidgetType::Button && info.label.as_deref().is_some_and(|l| l.starts_with("Cancel")))
+            }
+            _ => None,
         })
     });
     keys(ctx, |k| {
-        if reached_tick {
-            k.tick = focused;
-        } else if k.tick != focused {
-            k.tick = None;
+        match reached {
+            Some(cancels) => k.cancels = focused.filter(|_| cancels),
+            None if k.cancels != focused => k.cancels = None,
+            None => {}
         }
-        k.accepted = None;
+        (k.accepted, k.reached) = (None, None);
+        k.open.clear();
         k.last = std::mem::take(&mut k.now);
-        // The number box of a form without a panel is a value like the others.
-        if k.last.twin.is_none()
-            && let Some((id, at)) = k.last.number_box.take()
-        {
-            k.last.values.insert(at.min(k.last.values.len()), id);
-        }
     });
 }

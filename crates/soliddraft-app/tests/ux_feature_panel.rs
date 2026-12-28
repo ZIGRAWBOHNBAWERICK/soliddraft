@@ -426,7 +426,10 @@ fn fillet_preview_tints_new_faces_and_names_the_radius() {
         );
 
         // A refused radius shows no body, so the picked edges themselves are marked.
-        ribbon::type_field(app, "Radius value", "abc");
+        let field = app.get_by_label("Radius value").rect();
+        ribbon::click_at(app, field.center());
+        app.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+        app.event(egui::Event::Text("abc".into()));
         app.run_steps(4);
         pointer_to_chrome(app);
         assert!(app.state().state.editor.as_ref().unwrap().preview.result.is_none(), "no preview for abc");

@@ -45,7 +45,8 @@ impl Draft {
             let value = if text.is_empty() {
                 None
             } else {
-                Some(text.parse::<f64>().map_err(|_| format!("Enter a number for {}", property.label()))?)
+                let number = soliddraft_model::typed_number(text, soliddraft_model::params::Unit::Number);
+                Some(number.map_err(|_| format!("Enter a number for {}", property.label()))?)
             };
             if value != material.value(property) {
                 material.set_override(property, value, None);

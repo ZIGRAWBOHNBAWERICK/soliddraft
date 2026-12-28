@@ -943,7 +943,10 @@ pub fn annotation_body(
                 let parsed = if input.is_empty() {
                     Some(None)
                 } else {
-                    input.parse::<f64>().ok().filter(|n| n.is_finite() && *n > 0.0).map(Some)
+                    soliddraft_model::typed_number(input, soliddraft_model::params::Unit::Length)
+                        .ok()
+                        .filter(|n| *n > 0.0)
+                        .map(Some)
                 };
                 if let Some(new) = parsed {
                     if new != *size {

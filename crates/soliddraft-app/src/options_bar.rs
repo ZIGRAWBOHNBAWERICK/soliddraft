@@ -176,11 +176,9 @@ fn feature_number_box(ui: &mut egui::Ui, state: &mut AppState) {
     };
     let spec = feature_forms::form_spec(&editor.params, &context);
     let kind = spec.kind;
-    // A pick that was refused gives the keyboard back too.
-    let picked = (feature_forms::picked(&editor.params), editor.feedback.pick.is_some());
-    let focus = state.form_bar.asks((kind, editor.target, key, picked)) | std::mem::take(&mut editor.focus_depth);
+    let focus = state.form_bar.asks((kind, editor.target, key));
     let mut actions = Vec::new();
-    crate::form_keys::form(ui, |ui, accept| {
+    crate::form_keys::tool(ui, |ui, accept| {
         ui.push_id(("main value", kind), |ui| {
             form_bar::number_box(ui, caption, focus, |ui| {
                 feature_forms::render(ui, key, editor, &context, &mut actions);
@@ -207,7 +205,7 @@ fn sketch_number_box(ui: &mut egui::Ui, state: &mut AppState) {
         let accepted = match crate::sketch_tools::main_value(session) {
             Some((caption, name, field)) => {
                 let focus = state.form_bar.asks(("sketch tool", caption, name));
-                crate::form_keys::form(ui, |ui, accept| {
+                crate::form_keys::tool(ui, |ui, accept| {
                     let response = form_bar::number_box(ui, caption, focus, |ui| ui.add(field));
                     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, name));
                     accept
@@ -267,26 +265,28 @@ fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 form_bar::title(ui, icon, &label);
                 sketch_number_box(ui, state);
-                if let Some(session) = &state.sketch
-                    && let Some(info) = state.doc.describe(Selection::Feature(session.feature))
-                {
+                let Some(session) = state.sketch.as_ref() else { return };
+                let mut items: Vec<_> =
+                    crate::measure::guides::switches(session).into_iter().map(SketchItem::Switch).collect();
+                if let Some(info) = state.doc.describe(Selection::Feature(session.feature)) {
                     let plane =
                         info.details.iter().find(|(label, _)| label == "Plane").map(|(_, value)| value.as_str());
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(format!("{} · {}", info.title, plane.unwrap_or("Sketch plane")))
-                                .color(theme::accent()),
-                        )
-                        .truncate(),
-                    );
+                    let plane = format!("{} · {}", info.title, plane.unwrap_or("Sketch plane"));
+                    items.insert(0, SketchItem::Plane(plane));
                 }
-                if let Some(session) = state.sketch.as_mut() {
-                    ui.separator();
-                    egui::ScrollArea::horizontal()
-                        .id_salt("sketch_switches")
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| ui.horizontal_centered(|ui| crate::measure::guides::bar(ui, session)));
-                }
+                let of = ("sketch", session.feature);
+                form_bar::fold(ui, of, &items, |ui, item, _| match item {
+                    SketchItem::Plane(plane) => {
+                        // A long name is shortened, and says itself whole under the pointer.
+                        ui.set_max_width(ui.available_width().min(240.0));
+                        ui.add(egui::Label::new(egui::RichText::new(plane).color(theme::accent())).truncate());
+                    }
+                    SketchItem::Switch(switch) => {
+                        if let Some(session) = state.sketch.as_mut() {
+                            crate::measure::guides::switch(ui, session, *switch);
+                        }
+                    }
+                });
             });
         });
         details_sheet(ui, state, sheet_anchor);
@@ -294,12 +294,13 @@ fn show(ui: &mut egui::Ui, state: &mut AppState) {
         return;
     }
     if state.assembly.is_active() || state.drawing.is_active() || state.drawing.new.is_some() {
+        let woken = state.form_bar.woken();
         state.form_bar.at_rest();
         let name = if state.assembly.is_active() { "Assembly options" } else { "Drawing options" };
         let response = ui
             .horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                crate::assembly::handle::number_box(ui, state);
+                crate::assembly::handle::number_box(ui, state, woken);
                 let response = ui.button(name);
                 if state.measure.open {
                     ui.separator();
@@ -324,7 +325,8 @@ fn show(ui: &mut egui::Ui, state: &mut AppState) {
         let (icon, label, prompt) = active_tool(state);
         form_bar::title(ui, icon, &label);
         if let Some(crate::state::EditorParams::Form(form)) = state.editor.as_mut().map(|e| &mut e.params) {
-            crate::form::number_box(ui, form);
+            // Enter takes the number and stays: a shape is finished by its own button.
+            crate::form_keys::tool(ui, |ui, _| crate::form::number_box(ui, form));
             state.form_bar.at_rest();
         } else if state.editor.is_some() {
             feature_number_box(ui, state);
@@ -351,35 +353,34 @@ fn show(ui: &mut egui::Ui, state: &mut AppState) {
         }
         #[cfg(not(target_arch = "wasm32"))]
         let _ = details_at;
-        egui::ScrollArea::horizontal()
-            .id_salt(("options_contents", label, format!("{:?}", state.doc.selection)))
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    if state.in_sketch() || state.editor.is_some() || state.measure.open {
-                        let answered = state.measure.open && state.measure.answer().is_some();
-                        let ink = if answered { theme::ink() } else { theme::muted() };
-                        ui.label(egui::RichText::new(prompt).color(ink));
-                    } else if let Some(selection) = state.doc.selection {
-                        selection_options(ui, state, selection);
-                    } else {
-                        ui.label(egui::RichText::new("Pick").color(theme::muted()));
-                        crate::look::tick(ui, &mut state.pick_filter.faces, "Faces").on_hover_text("Pick faces");
-                        crate::look::tick(ui, &mut state.pick_filter.edges, "Edges")
-                            .on_hover_text("Pick edges and vertices");
-                        crate::look::tick(ui, &mut state.pick_filter.bodies, "Bodies")
-                            .on_hover_text("Pick the whole body when face or edge picking is off");
-                        ui.separator();
-                        ui.label(egui::RichText::new("View").color(theme::muted()));
-                        for id in ["view_isometric", "zoom_fit", "view_front", "view_top", "view_right", "normal_to"] {
-                            command(ui, state, id);
-                        }
-                    }
-                });
-            });
+        if state.in_sketch() || state.editor.is_some() || state.measure.open {
+            let answered = state.measure.open && state.measure.answer().is_some();
+            let ink = if answered { theme::ink() } else { theme::muted() };
+            ui.add(egui::Label::new(egui::RichText::new(prompt).color(ink)).truncate());
+        } else if let Some(selection) = state.doc.selection {
+            selection_options(ui, state, selection);
+        }
     });
     details_sheet(ui, state, sheet_anchor);
+}
+
+/// One thing of an open sketch in the bar.
+#[derive(Debug, Hash)]
+enum SketchItem {
+    Plane(String),
+    Switch(crate::measure::guides::Switch),
+}
+
+/// One thing about the selection in the bar.
+#[derive(Debug, Hash)]
+enum Item {
+    Command(&'static str),
+    /// What is selected, after the line that ends the commands.
+    Title(String),
+    /// A number to type over: its title, and its place among the values.
+    Value(String, usize),
+    /// A fact that is read, not typed.
+    Fact(String, String),
 }
 
 fn selection_options(ui: &mut egui::Ui, state: &mut AppState, selection: Selection) {
@@ -387,22 +388,21 @@ fn selection_options(ui: &mut egui::Ui, state: &mut AppState, selection: Selecti
         ui.label("Selection unavailable");
         return;
     };
+    let mut items = Vec::new();
+    let mut values = Vec::new();
     if matches!(selection, Selection::Edge(_) | Selection::Face(_) | Selection::Feature(_) | Selection::Body) {
-        for id in ["fillet", "chamfer"] {
-            command(ui, state, id);
-        }
+        items.extend([Item::Command("fillet"), Item::Command("chamfer")]);
         if matches!(selection, Selection::Feature(_)) && crate::in_context::links::selected_sketch(state).is_some() {
-            command(ui, state, "delink");
+            items.push(Item::Command("delink"));
         }
-        ui.separator();
     }
-    ui.label(egui::RichText::new(info.title).color(theme::muted()));
+    items.push(Item::Title(info.title));
     if matches!(selection, Selection::Edge(_) | Selection::Face(_)) {
-        for (label, value) in info.details.iter().filter(|(label, _)| matches!(label.as_str(), "Length" | "Area")) {
-            value_label(ui, label, value);
-        }
+        let facts = info.details.into_iter().filter(|(label, _)| matches!(label.as_str(), "Length" | "Area"));
+        items.extend(facts.map(|(label, value)| Item::Fact(label, value)));
     }
-    let mut features: Vec<_> = if matches!(selection, Selection::Body | Selection::Face(_) | Selection::Edge(_)) {
+    let named = matches!(selection, Selection::Body | Selection::Face(_) | Selection::Edge(_));
+    let mut features: Vec<_> = if named {
         let contributing = state.doc.body_features();
         let end = state.doc.rollback.unwrap_or(state.doc.features.len()).min(state.doc.features.len());
         state.doc.features[..end]
@@ -416,8 +416,19 @@ fn selection_options(ui: &mut egui::Ui, state: &mut AppState, selection: Selecti
     // What made the face or edge comes first: it is what the click was on.
     features.sort_by_key(|id| Some(*id) != info.feature);
     for id in features {
-        feature_values(ui, state, id, matches!(selection, Selection::Body | Selection::Face(_) | Selection::Edge(_)));
+        feature_items(state, id, named, &mut items, &mut values);
     }
+    form_bar::fold(ui, ("selection", format!("{selection:?}")), &items, |ui, item, in_bar| match item {
+        Item::Command(id) => command(ui, state, id),
+        Item::Title(title) => {
+            if in_bar && matches!(items.first(), Some(Item::Command(_))) {
+                ui.separator();
+            }
+            ui.label(egui::RichText::new(title).color(theme::muted()));
+        }
+        Item::Value(_, at) => crate::values_tab::shown_value(ui, state, &values[*at]),
+        Item::Fact(label, value) => value_label(ui, label, value),
+    });
 }
 
 /// A fact that is read, not typed: it has no box, so it does not look like a field.
@@ -430,13 +441,26 @@ fn value_label(ui: &mut egui::Ui, label: &str, value: &str) {
     });
 }
 
-/// The numbers that make the feature, each a field to type over, and in words what those
-/// numbers do not say, such as an end through everything or a draft.
-fn feature_values(ui: &mut egui::Ui, state: &mut AppState, id: FeatureId, named: bool) {
+/// The numbers that make the feature, each to type over, and in words what those numbers do
+/// not say, such as an end through everything or a draft.
+fn feature_items(
+    state: &mut AppState,
+    id: FeatureId,
+    named: bool,
+    items: &mut Vec<Item>,
+    values: &mut Vec<crate::values_tab::Shown>,
+) {
     let Some(name) = state.doc.feature(id).map(|feature| feature.name.clone()) else { return };
     let Some(info) = state.doc.describe(Selection::Feature(id)) else { return };
-    let fields = crate::values_tab::shown_values(ui, state, id, named);
-    measured_dimensions(ui, state, id, named);
+    let titled = |label: &str| if named { format!("{name} · {label}") } else { label.to_owned() };
+    let shown = crate::values_tab::shown_values(state, id, named);
+    let fields: Vec<f64> = shown.iter().map(|shown| shown.value).collect();
+    for value in shown {
+        items.push(Item::Value(value.title.clone(), values.len()));
+        values.push(value);
+    }
+    let measured = measured_dimensions(state, id);
+    items.extend(measured.into_iter().map(|(label, value)| Item::Fact(titled(label), value)));
     for (label, value) in info.details {
         let words = match label.as_str() {
             "Depth" | "End" | "Angle" | "Radius" | "Distance" | "Diameter" | "Offset" => beside_fields(&value, &fields),
@@ -445,25 +469,22 @@ fn feature_values(ui: &mut egui::Ui, state: &mut AppState, id: FeatureId, named:
             _ => None,
         };
         if let Some(words) = words {
-            let label = if named { format!("{name} · {label}") } else { label.clone() };
-            value_label(ui, &label, words);
+            items.push(Item::Fact(titled(&label), words.to_owned()));
         }
     }
 }
 
 /// The sketch's reference dimensions, which are measured and not typed, in the parentheses
 /// they have in the sketch.
-fn measured_dimensions(ui: &mut egui::Ui, state: &AppState, id: FeatureId, named: bool) {
-    let Some(feature) = state.doc.feature(id) else { return };
-    let Some(sketch) = feature.sketch().map(|sketch| &sketch.sketch) else { return };
-    // Numbered with the driving ones, as in the values table.
-    for (n, dimension) in sketch.constraints.iter().filter(|c| c.is_dimension()).enumerate() {
-        let Some(value) = dimension.display_value(sketch).filter(|_| dimension.is_reference()) else { continue };
+fn measured_dimensions(state: &AppState, id: FeatureId) -> Vec<(&'static str, String)> {
+    let Some(sketch) = state.doc.feature(id).and_then(|feature| feature.sketch()) else { return Vec::new() };
+    let sketch = &sketch.sketch;
+    let measured = sketch.constraints.iter().filter(|c| c.is_dimension() && c.is_reference());
+    let said = measured.filter_map(|dimension| {
         let unit = if dimension.name() == "Angle" { "°" } else { " mm" };
-        let label = format!("D{}", n + 1);
-        let label = if named { format!("{} · {label}", feature.name) } else { label };
-        value_label(ui, &label, &format!("({}{unit})", fmt_mm(value)));
-    }
+        Some((dimension.name(), format!("({}{unit})", fmt_mm(dimension.display_value(sketch)?))))
+    });
+    said.collect()
 }
 
 /// What `text` says besides a number that has a field: "3° draft" of "20 mm · 3° draft" and

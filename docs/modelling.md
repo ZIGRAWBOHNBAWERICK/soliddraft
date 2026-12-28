@@ -73,6 +73,26 @@ answer is not saved. After an edit the window has [the same banner](assemblies.m
 as every view that is behind, and Update measures again. The code is `crates/soliddraft-app/src/precision/`; the kernel measures the
 edges in `Kernel::edge_gaps`.
 
+### How closely the faces meet
+
+The properties of a part that is not exact show the same measurement without asking for it:
+with nothing selected under the part number, and as rows of a selected body or feature.
+
+- **Largest gap** is the largest distance found between an edge and a face it joins. It is
+  measured along every edge when the part opens or a step is built, so it is there again after
+  saving and reopening. The edge's own curve is followed, at 17 places and then between them,
+  and not the line the display draws for it. A number the file carries about itself is never
+  taken for it.
+- **File states** appears only when that gap is larger than the file says its points may be
+  off. It names the edge and says what is off: the edge from one of its faces or from all of
+  them, or the corner at its end. A part keeps what its file states through later steps. Where
+  the widest gap of a part is one its file allows and another body's is not, the line for the
+  part gives both.
+
+Neither keeps a part from opening or being edited. `model_summary`, `feature` and
+`mass_properties` give the assistant the same as `accuracy`. The words are in
+`crates/soliddraft-app/src/fit.rs` and the measurement in `Kernel::body_fit`.
+
 ## Extrusion options
 
 An extrusion or cut has these choices besides its end and depth:

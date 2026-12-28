@@ -277,7 +277,8 @@ fn vector(text: &str, label: &str) -> Result<[f64; 3], String> {
         return Err(format!("Enter three coordinates for {label}."));
     };
     let parse = |s: &str| {
-        s.parse::<f64>().ok().filter(|n| n.is_finite()).ok_or_else(|| format!("Enter finite coordinates for {label}."))
+        soliddraft_model::typed_number(s, soliddraft_model::params::Unit::Length)
+            .map_err(|_| format!("Enter finite coordinates for {label}."))
     };
     Ok([parse(x)?, parse(y)?, parse(z)?])
 }
@@ -1034,13 +1035,8 @@ fn item(doc: &Document, form: &State) -> Result<PmiItem<FaceRef>, String> {
         }
         Kind::Tolerance => PmiKind::Gdt {
             characteristic: form.characteristic,
-            tolerance: form
-                .value
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .filter(|value| value.is_finite())
-                .ok_or("Write the tolerance as a number, such as 0.05.")?,
+            tolerance: soliddraft_model::typed_number(&form.value, soliddraft_model::params::Unit::Length)
+                .map_err(|_| "Write the tolerance as a number, such as 0.05.")?,
             diameter: form.diameter,
             material: form.material,
             datums: form

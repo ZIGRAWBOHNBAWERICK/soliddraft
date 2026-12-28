@@ -108,10 +108,13 @@ impl SolidDraftApp {
             EditorAction::Commit => {
                 // A refused number stays open for correction: OK cannot apply the last
                 // accepted one in its place.
-                if let Some(why) = self.state.editor.as_ref().and_then(FeatureEditor::unmet) {
-                    if let Some(why) = why.map(str::to_owned) {
-                        self.state.note(why, NoteKind::Error);
-                    }
+                if let Some(why) = self.state.editor.as_ref().and_then(FeatureEditor::unmet).map(str::to_owned) {
+                    self.state.note(why, NoteKind::Error);
+                    return;
+                }
+                // Text that is no number keeps the form open: OK does not apply the value from
+                // before it.
+                if crate::form_keys::dropped(ctx) {
                     return;
                 }
                 if let Some(why) = self
@@ -404,11 +407,7 @@ impl SolidDraftApp {
                     }
                 }
             }
-            EditorAction::FocusDepth => {
-                if let Some(e) = self.state.editor.as_mut() {
-                    e.focus_depth = true;
-                }
-            }
+            EditorAction::FocusDepth => self.state.form_bar.wake(),
         }
     }
 }

@@ -1,13 +1,14 @@
 //! The side panel of an open form: the start shape, the picked point's place, the tools, the
 //! mirrors and the overall size.
 
+use egui::emath::Numeric;
 use egui::{RichText, Ui, vec2};
 use soliddraft_form::{Axis, Edit, Num};
 use soliddraft_kernel_api::Kernel;
 
 use super::canvas::{axis_of, count};
-use super::{FormEditor, FormTool, Item, Start, number};
-use crate::number_field::{HEIGHT, NumberField};
+use super::{FormEditor, FormTool, Item, Size, Start, Typed, Value, number};
+use crate::number_field::{HEIGHT, Heard, NumberField, Typing};
 use crate::theme;
 
 const AXES: [Axis; 3] = [Axis::X, Axis::Y, Axis::Z];
@@ -30,8 +31,8 @@ pub(crate) fn show(ui: &mut Ui, form: &mut FormEditor, kernel: &dyn Kernel) {
         ui.horizontal(|ui| {
             for (on, name) in [(false, "Part axes"), (true, "On the face")] {
                 if choice(ui, name, form.on_face == on) {
+                    form.end_step();
                     form.on_face = on;
-                    form.step = None;
                 }
             }
         });
@@ -48,8 +49,8 @@ pub(crate) fn show(ui: &mut Ui, form: &mut FormEditor, kernel: &dyn Kernel) {
         ] {
             let on = form.tool == tool;
             if button(ui, name, on).on_hover_text(tip).clicked() {
+                form.end_step();
                 form.tool = if on { FormTool::Pull } else { tool };
-                form.step = None;
             }
         }
     });
@@ -72,16 +73,41 @@ pub(crate) fn show(ui: &mut Ui, form: &mut FormEditor, kernel: &dyn Kernel) {
     heading(ui, "Overall size");
     for (k, axis) in AXES.into_iter().enumerate() {
         let letter = &axis_of(axis).label()[..1];
-        if let Some(size) = length(ui, letter, &format!("Overall size {letter}"), form.size[k])
-            && let Some(body) = form.body()
-        {
+        let said = length(ui, letter, &format!("Overall size {letter}"), form.size[k]);
+        let Some(body) = form.body() else { continue };
+        let resize = |size: f64| {
             let mut to = [None; 3];
             to[k] = Num::round(size);
-            form.edit(&Edit::Resize { body, to });
+            Some(Edit::Resize { body, to })
+        };
+        if take(form, said, resize) {
             // The field shows what the shape has, not a size it was refused.
             form.shown = None;
         }
     }
+}
+
+/// Makes the edit of a number a field let go of, and keeps that of one still being typed, for
+/// whatever may come first. True when it was made.
+fn take(form: &mut FormEditor, said: Said, edit: impl Fn(f64) -> Option<Edit>) -> bool {
+    match said {
+        Said::Still => return false,
+        Said::Typing(number) => {
+            form.typed = edit(number).map(Typed::Edit);
+            return false;
+        }
+        Said::Nothing(why) => {
+            form.typed = why.map(Typed::Unread);
+            return false;
+        }
+        Said::Done(number) => {
+            form.typed = None;
+            if let Some(edit) = edit(number) {
+                form.edit(&edit);
+            }
+        }
+    }
+    true
 }
 
 fn start_shape(ui: &mut Ui, form: &mut FormEditor, start: Start, kernel: &dyn Kernel) {
@@ -95,25 +121,27 @@ fn start_shape(ui: &mut Ui, form: &mut FormEditor, start: Start, kernel: &dyn Ke
             wanted = Start::RING;
         }
     });
-    let typed = |ui: &mut Ui, name: &str, value: &mut f64| {
-        if let Some(size) = length(ui, name, &format!("Start: {name}"), *value) {
-            *value = size;
-        }
-    };
-    match &mut wanted {
-        Start::Box { size, faces } => {
-            for (name, size) in ["Length X", "Length Y", "Length Z"].into_iter().zip(size) {
-                typed(ui, name, size);
+    for k in 0..wanted.sizes().len() {
+        let Size { name, mut value } = wanted.sizes().swap_remove(k);
+        let label = format!("Start: {name}");
+        let said = match &value {
+            Value::Faces(faces, [least, most]) => {
+                row(ui, name, |ui| asked(ui, &label, **faces, |field| field.speed(0.05).range(*least..=*most)))
             }
-            for (name, faces) in ["Faces along X", "Faces along Y", "Faces along Z"].into_iter().zip(faces) {
-                whole(ui, name, faces, 1..=12);
+            Value::Length(_) => length(ui, name, &label, value.get()),
+        };
+        match said {
+            Said::Still => {}
+            Said::Nothing(why) => form.typed = why.map(Typed::Unread),
+            Said::Typing(number) => {
+                let mut typed = start;
+                typed.sizes().swap_remove(k).value.set(number);
+                form.typed = Some(Typed::Start(typed, typed.cage(kernel)));
             }
-        }
-        Start::Ring { outside, width, height, around } => {
-            typed(ui, "Outside", outside);
-            typed(ui, "Width", width);
-            typed(ui, "Height", height);
-            whole(ui, "Faces around", around, 4..=48);
+            Said::Done(number) => {
+                form.typed = None;
+                value.set(number);
+            }
         }
     }
     if wanted != start {
@@ -125,13 +153,12 @@ fn place(ui: &mut Ui, form: &mut FormEditor, id: u32) {
     let Some(at) = form.cage.point_index(id).map(|p| form.cage.points()[p]) else { return };
     for (k, axis) in AXES.into_iter().enumerate() {
         let letter = &axis_of(axis).label()[..1];
-        if let Some(value) = length(ui, letter, &format!("Point {letter}"), at[k].to_f64())
-            && let Ok(value) = number(value)
-        {
+        let said = length(ui, letter, &format!("Point {letter}"), at[k].to_f64());
+        take(form, said, |value| {
             let mut to = at;
-            to[k] = value;
-            form.edit(&Edit::Place { point: id, at: to });
-        }
+            to[k] = number(value).ok()?;
+            Some(Edit::Place { point: id, at: to })
+        });
     }
 }
 
@@ -145,34 +172,68 @@ fn titled(ui: &mut Ui, title: &str) {
     ui.label(RichText::new(title).font(theme::font_semibold(theme::text::LABEL)));
 }
 
-/// A row with a name and a length. What it returns was typed or dragged to; it counts once the
-/// field lets go of it, and Escape lets go of it without a number.
-fn length(ui: &mut Ui, name: &str, label: &str, before: f64) -> Option<f64> {
-    row(ui, name, |ui| {
-        // The value being dragged to outlives the frame, and the shape's own does not.
-        let key = ui.id().with(("form length", label));
-        let mut typed = ui.data(|d| d.get_temp(key)).unwrap_or(before);
-        let field = NumberField::new(&mut typed).speed(0.5).max_decimals(3).suffix(" mm").update_while_editing(false);
-        let field = ui.add_sized(vec2(110.0, HEIGHT), field);
-        field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, label));
-        #[cfg(target_arch = "wasm32")]
-        crate::web::show_visible_control(ui, label, field.rect);
-        if field.dragged() {
-            ui.data_mut(|d| d.insert_temp(key, typed));
-            return None;
-        }
-        ui.data_mut(|d| d.remove::<f64>(key));
-        (typed != before).then_some(typed)
-    })
+/// What a number's field says in a frame.
+enum Said {
+    /// Nothing was typed in it.
+    Still,
+    /// The number typed or dragged to so far.
+    Typing(f64),
+    /// There is no number in it: the text is none, for this reason, or it was given up.
+    Nothing(Option<String>),
+    /// The field let go of it.
+    Done(f64),
 }
 
-fn whole(ui: &mut Ui, name: &str, value: &mut u32, range: std::ops::RangeInclusive<u32>) {
-    row(ui, name, |ui| {
-        let field = NumberField::new(value).speed(0.05).range(range).update_while_editing(false);
-        let field = ui.add_sized(vec2(110.0, HEIGHT), field);
-        let label = format!("Start: {name}");
-        field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, &label));
+/// A row with a name and a length.
+fn length(ui: &mut Ui, name: &str, label: &str, before: f64) -> Said {
+    row(ui, name, |ui| asked(ui, label, before, |field| field.speed(0.5).max_decimals(3).suffix(" mm")))
+}
+
+/// A field for a number of the shape. What was typed or dragged to counts once the field lets go
+/// of it, and Escape lets go of it without a number.
+fn asked<N: Numeric + Send + Sync>(
+    ui: &mut Ui,
+    label: &str,
+    before: N,
+    look: impl FnOnce(NumberField<'_>) -> NumberField<'_>,
+) -> Said {
+    // The value being typed or dragged to outlives the frame, and the shape's own does not.
+    let key = ui.id().with(("form number", label));
+    let held: N = ui.data(|d| d.get_temp(key)).unwrap_or(before);
+    let (mut typed, heard) = (held, Heard::default());
+    let field = ui.add_sized(vec2(110.0, HEIGHT), look(NumberField::new(&mut typed)).holds(label).hears(&heard));
+    field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, label));
+    #[cfg(target_arch = "wasm32")]
+    crate::web::show_visible_control(ui, label, field.rect);
+    let open = field.dragged() || field.has_focus();
+    ui.data_mut(|d| {
+        if open {
+            d.insert_temp(key, typed);
+        } else {
+            d.remove::<N>(key);
+        }
     });
+    let heard = heard.take();
+    let read = heard.is_some();
+    let number = match heard {
+        Some(Typing::Number(number)) => number,
+        // The field itself says why once it is left.
+        Some(Typing::Unread(why)) => return Said::Nothing(open.then_some(why)),
+        Some(Typing::GivenUp) => return Said::Nothing(None),
+        None if open && typed == held => return Said::Still,
+        None => typed.to_f64(),
+    };
+    match open {
+        true => Said::Typing(number),
+        false if number == before.to_f64() => {
+            if read {
+                Said::Nothing(None)
+            } else {
+                Said::Still
+            }
+        }
+        false => Said::Done(number),
+    }
 }
 
 fn row<R>(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui) -> R) -> R {

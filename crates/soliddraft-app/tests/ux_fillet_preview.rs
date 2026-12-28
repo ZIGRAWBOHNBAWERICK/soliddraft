@@ -1045,8 +1045,13 @@ fn unsupported_picks_and_radii_refuse_locally_then_recover() {
         let quiet = band_text(app, radius_band(app), Some(field));
         for typed in at("/expected/refusals/refused_radius_text").as_array().unwrap() {
             let typed = typed.as_str().unwrap();
-            type_radius(&case, app, typed);
+            case.note(format!("type Radius {typed:?} over the old one, Enter"));
+            let at = app.get_by_label("Radius value").rect().center();
+            ribbon::click_at(app, at);
+            app.key_press_modifiers(Modifiers::COMMAND, Key::A);
+            app.event(egui::Event::Text(typed.into()));
             app.run_steps(4);
+            press(&case, app, Modifiers::NONE, Key::Enter);
             {
                 let editor = app.state().state.editor.as_ref().expect("the panel stays open");
                 assert!(editor.preview.result.is_none(), "{typed:?}: no preview stands for a refused radius");
@@ -1054,20 +1059,17 @@ fn unsupported_picks_and_radii_refuse_locally_then_recover() {
             }
             let shows = app.get_by_label("Radius value").accesskit_node().value();
             assert_eq!(shows.as_deref(), Some(typed), "the field keeps {typed:?}, not another radius");
-            let said = new_text(&quiet, band_text(app, radius_band(app), Some(field)));
-            case.note(format!("radius {typed:?}: beside the field {said:?}"));
-            let refusal = said.first().unwrap_or_else(|| panic!("{typed:?} is refused beside the field")).clone();
-            let (top, bottom) = radius_band(app);
-            assert_painted_between(&case, app, &refusal, top, bottom, &format!("radius {typed:?}"));
+            let said = ribbon::painted(app).into_iter().find(|p| p.text.starts_with("Enter a "));
+            let said = said.unwrap_or_else(|| panic!("{typed:?} is refused in words"));
+            case.note(format!("radius {typed:?}: under the field {:?} at {:?}", said.text, said.rect));
+            assert!((0.0..40.0).contains(&(said.rect.top() - field.bottom())), "right under the field at {field:?}");
             case.frame(app, &format!("radius-refused-{}", typed.replace('-', "minus")));
 
+            assert_eq!(committed(app), before, "{typed:?}: Enter commits nothing");
             click_ok(&case, app);
             assert!(app.state().state.editor.is_some(), "{typed:?}: OK leaves the panel open for a correction");
             assert_eq!(committed(app), before, "{typed:?}: OK commits nothing");
             pointer_off_model(app);
-            press(&case, app, Modifiers::NONE, Key::Enter);
-            assert!(app.state().state.editor.is_some(), "{typed:?}: Enter leaves the panel open");
-            assert_eq!(committed(app), before, "{typed:?}: Enter commits nothing");
         }
         type_radius(&case, app, "2");
         previewed(app, 2.0);

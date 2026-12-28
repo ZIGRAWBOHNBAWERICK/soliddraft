@@ -4,6 +4,7 @@ use catallax_import::tolerant::admission::NativeStage;
 use catallax_import::tolerant::opened::{self, BodyView, OpenedStep, Tier};
 
 use super::*;
+use crate::approximate::FileFacts;
 
 const FORMAT: &str = "soliddraft-tolerant-import/1";
 
@@ -202,6 +203,18 @@ impl CatallaxKernel {
         Ok(evidence)
     }
 
+    /// What the file read under `key` says of all its bodies, gathered once.
+    fn facts(&self, key: &str, opened: &Arc<OpenedStep>, source: &[u8]) -> KernelResult<Arc<FileFacts>> {
+        if let Some((read, facts)) = self.state()?.tolerant_facts.get(key)
+            && Arc::ptr_eq(read, opened)
+        {
+            return Ok(facts.clone());
+        }
+        let facts = Arc::new(FileFacts::of(opened, source));
+        self.state()?.tolerant_facts.insert(key.to_owned(), (opened.clone(), facts.clone()));
+        Ok(facts)
+    }
+
     /// The body as an exact checkpoint of its own, from the file `source` that its proven form
     /// writes. Its display is a proven mesh.
     fn import_exact_checkpoint(
@@ -324,10 +337,12 @@ impl CatallaxKernel {
             source_incidence: Vec::new(),
             tolerant: Some(self.evidence(reading_key(request.sha256, pose), &opened)?),
         };
+        let facts = self.facts(&reading_key(request.sha256, pose), &opened, request.source)?;
         let mut state = self.state()?;
         let seq = state.id();
         let result = format!("op_{seq}");
-        let approximate = crate::approximate::Approximate::imported(opened.clone(), index, tag, &mut state.next)?;
+        let approximate =
+            crate::approximate::Approximate::imported(opened.clone(), index, facts, tag, &mut state.next)?;
         drop(state);
         // A readable source is not a usable app body until every face displays.
         approximate.topology().map_err(|error| {
@@ -338,6 +353,8 @@ impl CatallaxKernel {
             };
             KernelError::InvalidInput(reason.into())
         })?;
+        // How well the faces meet is told of the body and never keeps it from opening.
+        let _ = approximate.measure_gaps();
         let mut state = self.state()?;
         let history = approximate.record(seq, tag, OpKind::ImportStep, &[], None);
         let body = BodyId::from_raw(state.id());

@@ -54,3 +54,17 @@ python3 ci/step_score.py report docs/evidence/step-score.md results.jsonl --engi
 ```
 
 The run adds one line a file, so a run that was stopped goes on where it was. A result keeps what both programs said, and `report` judges it again, so a change to the judging needs no new run. `report` takes any number of result files and writes the page and one table for each set. A file scored more than once counts by its last result. Run it again after an engine change and compare the tables.
+
+## Known causes
+
+Found with the engine pinned at Catallax 016de28c7, largest first. The [recorded results](evidence/step-score.md) name every file.
+
+| Cause | What it is | Where |
+| --- | --- | --- |
+| A hole also cuts what stands in front of its face | The drill is made to start above the whole body, so a hole in a pocket floor also goes through the wall behind the drill. An exact part does it too. | engine |
+| A face is left out of the drawing | The outline is drawn as straight chords, and a face is given up when two of them cross, often beside a corner of almost no angle. Some spline faces never come within the chord asked for. A body with such a gap has no volume either. | engine |
+| Opening takes minutes or gigabytes | While opening, the engine also tries to prove the part exact, in very long exact numbers. In 87 of 101 slow files that is at least half of the time, and it is where the memory goes. | engine |
+| This hole could not be made | The hole is refused on a body that is not exact. | engine |
+| A flat face is not known as flat | It is written as a spline, so no hole can start on it. | engine |
+
+OpenCASCADE is not always right. In `HEAD_BACK` it reads half of an inner dome as the rest of the ball: SolidDraft's volume of 23,631 mm³ is the part's, and OpenCASCADE's 880,933 mm³ is not.

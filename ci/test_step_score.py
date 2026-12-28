@@ -39,7 +39,7 @@ def good():
         'declared': {'solids': 1, 'surfaces': 0, 'uncertainty': 1e-5}, 'stopped': None, 'stages': stages,
         'occ': {'source': {'solids': [SOLID]}, 'whole': None, 'parts': {'0': {
             'part': {'solids': [SOLID]}, 'hole': {'solids': [SOLID | {'volume': 990.0, 'faces': 9}]},
-            'drilled': [{'volume': 1000.0, 'cut': 10.0, 'shared': 10.0}]}}}}))
+            'drilled': [{'volume': 1000.0, 'cut': 10.0, 'shared': 10.0, 'front': 25.0}]}}}}))
 
 
 def stage(facts, name):
@@ -87,6 +87,12 @@ class Judgement(unittest.TestCase):
         def refuse(facts):
             facts['stages'] = [{'stage': 'refused', 'why': 'Face #12 is 0.5 mm off'}]
         self.assertEqual(self.lost(refuse), set(score.ITEMS))
+
+    def test_a_hole_that_cuts_the_wall_behind_the_drill_says_so(self):
+        facts = good()
+        stage(facts, 'hole')['bodies'][0]['volume'] = 975.0
+        facts['occ']['parts']['0']['hole']['solids'][0]['volume'] = 975.0
+        self.assertEqual(score.judge(facts)[1]['hole'], 'the hole also cuts what stands in front of its face')
 
     def test_what_stops_half_way_loses_what_it_did_not_reach(self):
         def stop(facts):

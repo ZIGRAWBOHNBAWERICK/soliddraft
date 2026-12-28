@@ -154,9 +154,11 @@ def unpack(files, folder):
 
 def occ(request):
     """What OpenCASCADE reads. `request` names the source and the folder step-check wrote."""
+    from OCP.Bnd import Bnd_Box
     from OCP.BRep import BRep_Tool
     from OCP.BRepAdaptor import BRepAdaptor_Surface
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut
+    from OCP.BRepBndLib import BRepBndLib
     from OCP.BRepCheck import BRepCheck_Analyzer
     from OCP.BRepGProp import BRepGProp
     from OCP.BRepMesh import BRepMesh_IncrementalMesh
@@ -254,16 +256,25 @@ def occ(request):
     def drilled(path, spot):
         """What OpenCASCADE takes from each solid when it drills the same hole itself, found two
         ways: by what is left, and by what the drill and the solid share."""
-        ax = gp_Ax2(gp_Pnt(*spot['points'][0]), gp_Dir(*spot['into']))
-        drill = BRepPrimAPI_MakeCylinder(ax, spot['diameter'] / 2, spot['depth']).Shape()
+        at, into, reach = spot['points'][0], spot['into'], Bnd_Box()
+        whole = shape(path)
+        BRepBndLib.Add_s(whole, reach)
+        far = reach.CornerMin().Distance(reach.CornerMax())
+
+        def drill(back):
+            start = gp_Pnt(*(p - back * n for p, n in zip(at, into)))
+            return BRepPrimAPI_MakeCylinder(gp_Ax2(start, gp_Dir(*into)), spot['diameter'] / 2, spot['depth'] + back).Shape()
         found = []
-        for one in each(shape(path), TopAbs_SOLID):
+        for one in each(whole, TopAbs_SOLID):
             size = abs(volume(one).Mass())
-            left, shared = BRepAlgoAPI_Cut(one, drill), BRepAlgoAPI_Common(one, drill)
-            if not left.IsDone() or not shared.IsDone():
+            left, shared, front = (BRepAlgoAPI_Cut(one, drill(0)), BRepAlgoAPI_Common(one, drill(0)),
+                                   BRepAlgoAPI_Common(one, drill(far)))
+            if not all(made.IsDone() for made in (left, shared, front)):
                 return None
             found.append({'volume': size, 'cut': size - abs(volume(left.Shape()).Mass()),
-                          'shared': abs(volume(shared.Shape()).Mass())})
+                          'shared': abs(volume(shared.Shape()).Mass()),
+                          # With all that stands in front of the face, in the way of the drill.
+                          'front': abs(volume(front.Shape()).Mass())})
         return found
 
     out = pathlib.Path(request['out'])
@@ -404,28 +415,29 @@ def same_places(ours, theirs):
     return True
 
 
-def sized(seen, hole, before):
-    """Whether the hole took what OpenCASCADE's own drill takes from that body, by the volumes
-    shown and in the written file."""
+def missized(seen, hole, before):
+    """What is wrong with what a hole took, or None. OpenCASCADE's own drill says what it takes
+    from that body; the volumes shown and the written file must both agree."""
+    other = 'the hole does not have the size OpenCASCADE drills'
     spot = hole['place']
     solid = lambda bodies: sum(b.get('volume') or 0 for b in bodies if b['solid'])
     whole = solid(before)
     ours = whole - solid(hole['bodies'])
     wrote = sum(s['volume'] for s in seen['part']['solids']) - sum(s['volume'] for s in seen['hole']['solids'])
     if sum(s['faces'] for s in seen['hole']['solids']) <= sum(s['faces'] for s in seen['part']['solids']):
-        return False
+        return other
     # Either reader's volume of a curved part is off by this much, more than a small hole.
-    noise = NOISE * whole
     most = math.pi * (spot['diameter'] / 2) ** 2 * spot['depth']
-    if not -noise < ours <= most * 1.001 + noise:
-        return False
+    slack = 0.02 * most + NOISE * whole
     body = next(b for b in before if b['body'] == hole['body'])
     drill = min(seen.get('drilled') or [], key=lambda s: abs(s['volume'] - (body.get('volume') or 0)), default=None)
-    if not drill or abs(drill['cut'] - drill['shared']) > 0.02 * most + noise:
-        # It could not drill, or its two answers differ, so it is no witness.
-        return True
-    want = drill['shared']
-    return all(abs(took - want) <= 0.02 * most + noise for took in (ours, wrote))
+    took = lambda size: all(abs(t - size) <= slack for t in (ours, wrote))
+    if not drill or abs(drill['cut'] - drill['shared']) > slack:
+        # It could not drill, or its two answers differ, so it is no witness: no more than the drill.
+        return None if -slack < ours <= most + slack else other
+    if took(drill['shared']):
+        return None
+    return 'the hole also cuts what stands in front of its face' if took(drill['front']) else other
 
 
 def drawn_wrong(drawn, bodies):
@@ -634,8 +646,8 @@ def judge(facts):
                 lose('hole', 'after the hole the written STEP file holds no solid')
             elif not all(s['valid'] for s in back['solids']):
                 lose('hole', 'after the hole the solid is not valid in OpenCASCADE')
-            elif not sized(seen, hole, part['bodies']):
-                lose('hole', 'the hole does not have the size OpenCASCADE drills')
+            elif missized(seen, hole, part['bodies']):
+                lose('hole', missized(seen, hole, part['bodies']))
             elif wrong and not drawn_wrong(by['drawn'][index]['bodies'], part['bodies']):
                 lose('hole', 'after the hole ' + wrong)
             elif 'refused' in again:

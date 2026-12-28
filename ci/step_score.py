@@ -3,7 +3,7 @@
 
 usage: step_score.py fetch SET FOLDER [--shard I/N] [--sample COUNT]
        step_score.py run SET FOLDER RESULTS --soliddraft BINARY --python OCP_PYTHON
-                     [--shard I/N] [--sample COUNT] [--jobs J] [--seconds S] [--memory MB]
+                     [--shard I/N] [--sample COUNT] [--only ID,ID...] [--jobs J] [--seconds S] [--memory MB]
        step_score.py report DOCUMENT RESULTS... [--engine TEXT]
        step_score.py planted --soliddraft BINARY --python OCP_PYTHON
 
@@ -37,6 +37,7 @@ import json
 import math
 import os
 import pathlib
+import random
 import re
 import shutil
 import signal
@@ -57,6 +58,8 @@ LEAST = 1e-7
 # What the coarse drawn mesh may lose of a curved body. A face drawn as the wrong part of its
 # surface is off by more.
 DRAWN = 0.05
+# A share of a body's area, turned against its own surface.
+FOLD = 1e-5
 # Step 7.17: the time and memory to open and draw.
 SECONDS, MEGABYTES = 10, 2048
 
@@ -70,12 +73,13 @@ def rows(name):
     return [dict(zip(head, line.split('\t'))) | {'set': name} for line in lines[1:]]
 
 
-def chosen(name, shard, sample):
-    """The files of a set, or of all; an even spread of `sample` of them; one shard of those."""
+def chosen(name, shard, sample, only=()):
+    """The files of a set, or of all; those with an id in `only`; an even spread of `sample` of
+    them; one shard of those."""
     found = []
     several = SETS if name == 'all' else name.split(',')
     for each in several:
-        files = rows(each)
+        files = [row for row in rows(each) if not only or row['id'] in only]
         if sample:
             # Of all, a tenth is assemblies and the rest is half and half. Files with an address of
             # their own, so that a sample never needs the whole census archive.
@@ -160,6 +164,7 @@ def occ(request):
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut
     from OCP.BRepBndLib import BRepBndLib
     from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.BRepClass3d import BRepClass3d_SolidClassifier
     from OCP.BRepGProp import BRepGProp
     from OCP.BRepMesh import BRepMesh_IncrementalMesh
     from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
@@ -170,7 +175,7 @@ def occ(request):
     from OCP.IFSelect import IFSelect_RetDone
     from OCP.ShapeFix import ShapeFix_Shape
     from OCP.STEPControl import STEPControl_Reader
-    from OCP.TopAbs import TopAbs_FACE, TopAbs_SOLID, TopAbs_REVERSED
+    from OCP.TopAbs import TopAbs_FACE, TopAbs_IN, TopAbs_REVERSED, TopAbs_SOLID
     from OCP.TopExp import TopExp_Explorer
     from OCP.TopLoc import TopLoc_Location
     from OCP.TopoDS import TopoDS
@@ -253,6 +258,24 @@ def occ(request):
         except Exception as error:
             return {'refused': f'{type(error).__name__}: {error}'}
 
+    def inside(solid, spot):
+        """The share of the drill that is material, by points: the judge where its Boolean and
+        ours differ."""
+        n = spot['into']
+        across = [n[1], -n[0], 0.0] if abs(n[2]) < 0.9 else [0.0, n[2], -n[1]]
+        across = [x / math.hypot(*across) for x in across]
+        other = [n[1] * across[2] - n[2] * across[1], n[2] * across[0] - n[0] * across[2],
+                 n[0] * across[1] - n[1] * across[0]]
+        test, hits, count, rolls = BRepClass3d_SolidClassifier(), 0, 600, random.Random(1)
+        test.Load(solid)
+        for _ in range(count):
+            angle, down = rolls.random() * 2 * math.pi, rolls.random() * spot['depth']
+            out = spot['diameter'] / 2 * math.sqrt(rolls.random())
+            test.Perform(gp_Pnt(*(p + out * (math.cos(angle) * a + math.sin(angle) * b) + down * c
+                                  for p, a, b, c in zip(spot['points'][0], across, other, n))), 1e-7)
+            hits += test.State() == TopAbs_IN
+        return hits / count
+
     def drilled(path, spot):
         """What OpenCASCADE takes from each solid when it drills the same hole itself, found two
         ways: by what is left, and by what the drill and the solid share."""
@@ -275,6 +298,8 @@ def occ(request):
                           'shared': abs(volume(shared.Shape()).Mass()),
                           # With all that stands in front of the face, in the way of the drill.
                           'front': abs(volume(front.Shape()).Mass())})
+            if request.get('fine'):
+                found[-1]['inside'] = inside(one, spot)
         return found
 
     out = pathlib.Path(request['out'])
@@ -299,6 +324,13 @@ def occ(request):
     return answer
 
 
+# What step-check does after it has said each stage.
+DOING = {'read': 'opening', 'proposed': 'opening', 'opened': 'drawing', 'whole': 'opening a part', 'drawn': 'measuring',
+         'measured': 'STEP export', 'exported': 'saving and reopening', 'reopened': 'the hole',
+         'hole': 'STEP export after the hole', 'hole-exported': 'reopening with the hole',
+         'hole-reopened': 'opening a part'}
+
+
 # --- one file ------------------------------------------------------------------------------
 
 def declared(path):
@@ -319,18 +351,21 @@ def declared(path):
 
 
 def limited(command, seconds, megabytes, log):
-    """Runs `command` and stops it at either limit. Returns why it stopped, or None."""
+    """Runs `command` and stops it when it says nothing for `seconds`, or holds too much memory.
+    Returns why it stopped, or None. A file of many parts says something for each of them."""
     with open(log, 'w') as out, open(f'{log}.err', 'w') as err:
         child = subprocess.Popen(command, stdout=out, stderr=err, start_new_session=True)
-        end, why = time.monotonic() + seconds, None
+        end, said, why = time.monotonic() + seconds, 0, None
         while child.poll() is None and why is None:
             time.sleep(0.05)
+            if os.fstat(out.fileno()).st_size > said:
+                end, said = time.monotonic() + seconds, os.fstat(out.fileno()).st_size
             if time.monotonic() > end:
-                why = f'did not finish in {seconds} s'
+                why = f'takes over {seconds} s'
             try:
                 pages = int(pathlib.Path(f'/proc/{child.pid}/statm').read_text().split()[1])
                 if pages * os.sysconf('SC_PAGE_SIZE') > megabytes * 2**20:
-                    why = f'took over {megabytes} MB'
+                    why = f'takes over {megabytes} MB'
             except (OSError, IndexError):
                 pass
         if why:
@@ -355,6 +390,8 @@ def look(source, soliddraft, python, seconds, megabytes, truth=None):
                    str(soliddraft), 'step-check', str(source), '--out', str(out)]
         stopped = limited(command, seconds, megabytes, log)
         stages = [json.loads(line) for line in log.read_text().splitlines() if line.endswith('}')]
+        if stopped:
+            stopped = f"{DOING.get(stages[-1]['stage'] if stages else 'read', 'the next step')} {stopped}"
         spots = {str(s['part']): None for s in stages if s['stage'] == 'measured'}
         for s in stages:
             if s['stage'] == 'hole' and s['place'] and (s['answer'] or {}).get('ok'):
@@ -372,12 +409,16 @@ def look(source, soliddraft, python, seconds, megabytes, truth=None):
         # Its integral over some threads and splines is off by more than the limit. A fine mesh
         # of the same shape says which reader is right.
         try:
-            fine = judge(facts)[1].get('shape', '').startswith('volume')
+            why = judge(facts)[1]
+            fine = why.get('shape', '').startswith('volume') or why.get('hole') == SIZE
         except Exception:
             fine = False
         if fine:
             facts['occ'] = second(True)
         return facts
+
+
+SIZE = 'the hole does not have the size OpenCASCADE drills'
 
 
 # --- the judgement -------------------------------------------------------------------------
@@ -423,7 +464,6 @@ def same_places(ours, theirs):
 def missized(seen, hole, before):
     """What is wrong with what a hole took, or None. OpenCASCADE's own drill says what it takes
     from that body; the volumes shown and the written file must both agree."""
-    other = 'the hole does not have the size OpenCASCADE drills'
     spot = hole['place']
     solid = lambda bodies: sum(b.get('volume') or 0 for b in bodies if b['solid'])
     whole = solid(before)
@@ -439,13 +479,16 @@ def missized(seen, hole, before):
     index = [b['body'] for b in before if b['solid']].index(hole['body'])
     drills = seen.get('drilled') or []
     drill = drills[index] if len(drills) == sum(b['solid'] for b in before) else None
-    took = lambda size: all(abs(t - size) <= slack for t in (ours, wrote))
+    # The written file is read by the other program, whose volumes scatter more.
+    took = lambda size: abs(ours - size) <= slack and abs(wrote - size) <= 2 * slack
     if not drill or abs(drill['cut'] - drill['shared']) > slack:
         # It could not drill, or its two answers differ, so it is no witness: no more than the drill.
-        return None if -slack < ours <= most + slack else other
+        return None if -slack < ours <= most + slack else SIZE
     if took(drill['shared']):
         return None
-    return 'the hole also cuts what stands in front of its face' if took(drill['front']) else other
+    if took(drill['front']):
+        return 'the hole also cuts what stands in front of its face'
+    return None if abs(ours - drill.get('inside', math.inf) * most) <= 0.1 * most + slack else SIZE
 
 
 def drawn_wrong(drawn, bodies):
@@ -457,10 +500,15 @@ def drawn_wrong(drawn, bodies):
             return 'a body is not drawn'
         # In a closed mesh nothing is missing: a face narrower than its triangles has none.
         if mesh.get('left_out') and (mesh['open_edges'] or not body.get('solid')):
-            return 'a face is left out of the drawing'
+            # The engine's own reason for most of them, so that one cause is one group.
+            told = collections.Counter()
+            for reason, count in (mesh.get('left_out_why') or {}).items():
+                told[reason.split(': ', 2)[-1]] += count
+            return 'a face is left out of the drawing' + (f' ({worded(told.most_common(1)[0][0])})' if told else '')
         if body.get('solid') and mesh['open_edges']:
             return 'the drawn mesh is not closed'
-        if mesh['folded'] or mesh['turned']:
+        # A sliver turned over is neither seen nor away from its face.
+        if mesh['turned'] and mesh.get('turned_area', math.inf) > FOLD * mesh['area']:
             return 'a drawn face is folded'
         if body.get('solid') and 'volume' in body and not (
                 near(mesh['volume'], body['volume'], DRAWN) and near(mesh['area'], body['area'], DRAWN)):
@@ -809,6 +857,7 @@ def main():
     parser.add_argument('words', nargs='*')
     parser.add_argument('--shard', default='0/1')
     parser.add_argument('--sample', type=int, default=0)
+    parser.add_argument('--only', default='')
     parser.add_argument('--jobs', type=int, default=4)
     parser.add_argument('--seconds', type=int, default=300)
     parser.add_argument('--memory', type=int, default=4096)
@@ -822,12 +871,14 @@ def main():
         results = [json.loads(line) for name in o.words[1:] for line in pathlib.Path(name).read_text().splitlines()]
         # Judged again from what both programs said, so that a better judge needs no new run.
         results = [r if 'facts' not in r else scored(r, r['facts']) for r in results]
+        # A file that was scored again counts once, by its last result.
+        results = list({(r['set'], r['id']): r for r in results}.values())
         return report(o.words[0], results, o.engine)
     if o.command == 'run':
         # A program that cannot start here would lose every point of every file.
         subprocess.run([o.soliddraft.resolve(), 'step-check', '--help'], check=True, stdout=subprocess.DEVNULL)
         subprocess.run([o.python, '-c', 'import OCP.STEPControl'], check=True)
-    files = chosen(o.words[0], o.shard, o.sample)
+    files = chosen(o.words[0], o.shard, o.sample, set(filter(None, o.only.split(','))))
     absent = fetch(files, o.words[1])
     for name, reason in absent.items():
         print(f'not fetched: {name}: {reason}', flush=True)

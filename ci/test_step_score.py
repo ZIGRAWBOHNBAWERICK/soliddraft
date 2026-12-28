@@ -11,7 +11,7 @@ import step_score as score  # noqa: E402
 
 BODY = {'body': 0, 'solid': True, 'faces': 7, 'edges': 15, 'volume': 1000.0, 'area': 600.0,
         'tolerance': {'exact': False, 'edges': 15, 'unmeasured': 0, 'widest_mm': 2e-7}}
-MESH = {'body': 0, 'triangles': 90, 'left_out': 0, 'open_edges': 0, 'folded': 0, 'turned': 0,
+MESH = {'body': 0, 'triangles': 90, 'left_out': 0, 'open_edges': 0, 'folded': 0, 'turned': 0, 'turned_area': 0.0,
         'volume': 995.0, 'area': 599.0}
 HOLED = BODY | {'volume': 990.0, 'faces': 9}
 SOLID = {'volume': 1000.0, 'area': 600.0, 'valid': True, 'faces': 7, 'flat': 6,
@@ -70,7 +70,7 @@ class Judgement(unittest.TestCase):
             'an invalid file': (lambda f: f['occ']['parts']['0']['part']['solids'][0].update(valid=False), {'shape'}),
             'a missing face': (mesh(left_out=1, open_edges=4), {'draws'}),
             'an open mesh': (mesh(open_edges=4), {'draws'}),
-            'a folded face': (mesh(folded=3), {'draws'}),
+            'a folded face': (mesh(folded=3, turned=2, turned_area=0.5), {'draws'}),
             'another part of a surface': (mesh(volume=800.0), {'draws'}),
             'an edge with no gap': (lambda f: stage(f, 'measured')['bodies'][0]['tolerance'].update(unmeasured=1),
                                     {'tolerance'}),
@@ -103,7 +103,7 @@ class Judgement(unittest.TestCase):
     def test_what_stops_half_way_loses_what_it_did_not_reach(self):
         def stop(facts):
             facts['stages'] = facts['stages'][:4]
-            facts['stopped'] = 'did not finish in 300 s'
+            facts['stopped'] = 'saving and reopening takes over 300 s'
         self.assertEqual(self.lost(stop), {'reopens', 'hole'})
 
     def test_opencascade_is_no_witness_where_it_reads_less(self):

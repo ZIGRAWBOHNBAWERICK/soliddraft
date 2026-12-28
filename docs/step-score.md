@@ -20,20 +20,20 @@ A file has one point for each item. An item that does not apply is not counted: 
 | --- | --- |
 | opens | Every body the file declares opens, and each solid as a solid. The count comes from the file's text, not from either reader. |
 | shape | OpenCASCADE finds the same solids in the file and in the STEP file SolidDraft writes back: as many, all valid, with volume within 0.1%. The volume and area SolidDraft shows agree with the source too. An assembly's placed volume must agree as a whole. |
-| draws | The mesh the window draws is closed, so no face is missing, no face is folded, and it encloses the body's volume within 5%, which is what a coarse mesh of a curved part may lose. |
+| draws | The mesh the window draws is closed, so no face is missing, no face is folded where it could be seen (over a 100,000th of the area), and it encloses the body's volume within 5%, which is what a coarse mesh of a curved part may lose. |
 | tolerance | Every body is exact, or gives the widest gap between its faces with every edge measured. |
 | reopens | A fresh session opens the saved part and finds the same bodies, faces, edges, size and stated gap, and draws them. |
 | hole | One blind hole in the roomiest flat face of each part. It may take no more than the drill itself, and what OpenCASCADE takes when it drills the same hole. The result must be valid there, draw closed and survive a save. |
 
 For an assembly every part must earn the item, and the shape and reopens items also look at the assembly as a whole.
 
-Where the two readers disagree on a volume, the script asks OpenCASCADE for a fine mesh of the same solid, because its integral over some threads and splines is off by more than 0.1%. SolidDraft must agree with one of the two.
+OpenCASCADE is not always right either. Where the two disagree on a volume, the script asks it for a fine mesh of the same solid, because its integral over some threads and splines is off by more than 0.1%. Where they disagree on a hole, it counts how many of 600 points in the drill lie in the material. SolidDraft must agree with one of its two answers.
 
 The time and memory to open and draw are recorded beside the points and cost none. They come from whatever machine ran the score, so they are not a timing measurement.
 
 ## Running it
 
-`soliddraft step-check FILE --out FOLDER` takes one file through the app's own open, draw, export, save and hole, and prints what it measured. The script runs it for each file in a process of its own, stops it after 300 seconds or 4 GB, runs OpenCASCADE on the same files and compares.
+`soliddraft step-check FILE --out FOLDER` takes one file through the app's own open, draw, export, save and hole, and prints what it measured. The script runs it for each file in a process of its own, stops it when one step takes over 300 seconds or it holds 4 GB, runs OpenCASCADE on the same files and compares.
 
 On GitHub, for all three sets or a sample of 100:
 
@@ -42,7 +42,7 @@ gh workflow run step-score.yml --ref <branch>
 gh workflow run step-score.yml --ref <branch> -f sample=100 -f shards='[0,1]'
 ```
 
-`build_run` takes the program from an earlier run, which saves the build when only the script changed. Each shard first breaks a good file on purpose (a missing body, a missing face, a volume 0.4% off) and stops if the score does not see the fault.
+`only` scores the files with the given ids and nothing else. `build_run` takes the program from an earlier run, which saves the build when only the script changed. Each shard first breaks a good file on purpose (a missing body, a missing face, a volume 0.4% off) and stops if the score does not see the fault.
 
 On your own machine:
 
@@ -53,4 +53,4 @@ python3 ci/step_score.py run all files results.jsonl --soliddraft target/release
 python3 ci/step_score.py report docs/evidence/step-score.md results.jsonl --engine 'What was run'
 ```
 
-The run adds one line a file, so a run that was stopped goes on where it was. A result keeps what both programs said, and `report` judges it again, so a change to the judging needs no new run. `report` takes any number of result files and writes the page and one table for each set. Run it again after an engine change and compare the tables.
+The run adds one line a file, so a run that was stopped goes on where it was. A result keeps what both programs said, and `report` judges it again, so a change to the judging needs no new run. `report` takes any number of result files and writes the page and one table for each set. A file scored more than once counts by its last result. Run it again after an engine change and compare the tables.

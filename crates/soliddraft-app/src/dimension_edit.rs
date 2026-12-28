@@ -228,7 +228,7 @@ pub(crate) fn number_box(ui: &mut egui::Ui, state: &mut AppState) {
             let unit = if value.unit == "deg" { "°" } else { value.unit.as_str() };
             let (id, same) = (Some(egui::Id::new(("dimension_value_text", i))), crate::number_field::same(value));
             let focus = focus == Some(i);
-            let field = |ui: &mut egui::Ui| {
+            let mut field = |ui: &mut egui::Ui| {
                 crate::number_field::typed(ui, id, same, unit, &mut text, focus, |text| value.read(text).err())
             };
             let response = if i == 0 {

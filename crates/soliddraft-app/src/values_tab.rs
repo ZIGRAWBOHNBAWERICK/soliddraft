@@ -593,8 +593,7 @@ struct Section<'a> {
 /// Draws a section's header row and returns whether its rows show.
 fn section(ui: &mut egui::Ui, toggled: &mut BTreeSet<String>, s: Section<'_>) -> bool {
     let open = s.open_by_default != toggled.contains(s.key);
-    let size = if s.indent > 0.0 { 12.0 } else { 12.5 };
-    let title = ui.painter().layout_no_wrap(s.title.to_owned(), theme::font_semibold(size), theme::ink());
+    let title = ui.painter().layout_no_wrap(s.title.to_owned(), theme::font_semibold(theme::text::LABEL), theme::ink());
     let count =
         ui.painter().layout_no_wrap(s.count.to_string(), theme::font_medium(theme::text::SMALL), theme::muted());
     let width = s.indent + 22.0 + title.size().x + 8.0 + count.size().x + 6.0;

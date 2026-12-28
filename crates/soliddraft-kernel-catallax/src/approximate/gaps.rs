@@ -288,9 +288,17 @@ impl Approximate {
                 NumericalCheck::Samples { name, samples, .. } if name.contains("edge-surface-") => {
                     let (face, edge) = uses.next()?;
                     let over = if name.ends_with("derived-bound") { 1.0 } else { STORED_OVER_MEASURED };
+                    let ends = &definition.edges[edge].parameters;
                     for sample in samples {
                         let gap = sample.distance_upper_mm.to_f64_nearest() / over;
-                        found[edge].face(*face?, gap, || curve_place(edge, &sample.parameters));
+                        let place = || curve_place(edge, &sample.parameters);
+                        // The place kept is where the edge is farthest off. At its end that is the corner.
+                        if sample.parameters.first().is_some_and(|at| ends.contains(at)) {
+                            found[edge].corner(gap, place);
+                            found[edge].face(*face?, 0.0, || Place::Unknown);
+                        } else {
+                            found[edge].face(*face?, gap, place);
+                        }
                     }
                 }
                 NumericalCheck::ProvedRange { range, upper_mm, .. } => {
@@ -326,10 +334,14 @@ impl Approximate {
                 faces.sort_unstable();
                 faces.dedup();
                 let path = paths.get(&edge.id).copied().unwrap_or_default();
+                let mut points: Vec<Vec3> = path.iter().map(|v| Vec3::from(sample.positions[*v])).collect();
+                // A straight edge is drawn from end to end, and its middle tells it from its corners.
+                if let [from, to] = points[..] {
+                    points.insert(1, (from + to) * 0.5);
+                }
                 let mut found = Found::default();
-                for (place, v) in path.iter().enumerate() {
-                    let point = Vec3::from(sample.positions[*v]);
-                    let end = place == 0 || place + 1 == path.len();
+                for (place, point) in points.iter().copied().enumerate() {
+                    let end = place == 0 || place + 1 == points.len();
                     for face in &faces {
                         // An edge whose faces cannot all be read is not measured.
                         let gap = match keys.get(face).and_then(|key| surfaces.get(*key)) {
@@ -338,8 +350,7 @@ impl Approximate {
                         };
                         if end {
                             found.corner(gap, || Place::Point(point));
-                        }
-                        if !end || path.len() < 3 {
+                        } else {
                             found.face(*face, gap, || Place::Point(point));
                         }
                     }

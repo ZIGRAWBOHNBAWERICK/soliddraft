@@ -108,7 +108,7 @@ fn cause(doc: &Document, fit: &BodyFit) -> String {
             format!("The gap is at {edge}: that edge does not lie on {off}")
         }
         Some(GapCause::Corner) => {
-            format!("The gap is at the end of {edge}: the corner there does not lie on the faces")
+            format!("The gap is at the end of {edge}: the corner there is not where its faces meet")
         }
         Some(GapCause::Closed) => "The file leaves its faces that far apart".into(),
         Some(GapCause::Edge) | None => format!("The gap is at {edge}: that edge does not lie on its faces"),

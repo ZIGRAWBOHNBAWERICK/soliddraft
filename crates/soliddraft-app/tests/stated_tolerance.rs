@@ -69,7 +69,7 @@ fn a_part_says_how_far_its_faces_are_apart_and_goes_on_saying_it() {
     let [_, why] = part.rows();
     let why = why.expect("it is more than the file says");
     assert!(why.starts_with("0.000001 mm, which is less. The gap is at the end of the edge between "), "{why}");
-    assert!(why.ends_with("the corner there does not lie on the faces"), "{why}");
+    assert!(why.ends_with("the corner there is not where its faces meet"), "{why}");
     let said = part.ok("model_summary", json!({}))["body"]["accuracy"].clone();
     assert_eq!((&said["file_states_mm"], &said["larger_than_file_states"]), (&json!(1e-6), &json!(true)), "{said}");
     let at: Vec<f64> = serde_json::from_value(said["at"].clone()).unwrap();

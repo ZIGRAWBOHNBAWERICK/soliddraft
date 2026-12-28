@@ -1495,7 +1495,7 @@ pub enum GapCause {
     Face(FaceId),
     /// The edge is off every face it joins.
     Edge,
-    /// A corner at an end of the edge is off the faces.
+    /// A corner at an end of the edge is not where the faces meet.
     Corner,
     /// The file left the faces apart, and opening it closed the gap.
     Closed,

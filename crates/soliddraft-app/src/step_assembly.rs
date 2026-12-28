@@ -122,6 +122,8 @@ impl Drop for Saving {
 #[cfg(not(target_arch = "wasm32"))]
 enum Saved {
     Exported(Result<StepWritten, String>),
+    /// A part's file and what its report says.
+    Part(PathBuf, Result<soliddraft_exchange::Report, String>),
     /// A scene file's assembly and its import record.
     Scene(Result<Box<Scene>, String>),
 }
@@ -245,6 +247,7 @@ pub(crate) fn saving_window(ctx: &egui::Context, state: &mut AppState) {
         Err(TryRecvError::Empty) => state.step_saving = Some(saving),
         Err(TryRecvError::Disconnected) => state.note("The work stopped unexpectedly.", NoteKind::Error),
         Ok(Saved::Exported(result)) => export_note(state, result),
+        Ok(Saved::Part(path, result)) => part_export_note(state, &path, result),
         Ok(Saved::Scene(Ok(scene))) => {
             state.assembly.opened_note = Some(crate::scene_import::note(&scene.record));
             crate::assembly::members::open(state, &scene.name, scene.root, &scene.files);
@@ -527,6 +530,62 @@ fn start_export(ctx: &egui::Context, state: &mut AppState, path: PathBuf, over: 
     }
 }
 
+/// File > Export of a part as STEP or IGES on the desktop: written on a thread of its own, so
+/// that Cancel can end it and it needs no limit on its work.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn export_part_in_window(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    format: soliddraft_exchange::Format,
+    path: PathBuf,
+) {
+    if busy(state) {
+        return;
+    }
+    if let Err(why) = state.export_ready() {
+        return part_export_note(state, &path, Err(why));
+    }
+    let (model, proof) = (state.doc.model().fork(), state.doc.proof_report());
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let title = if format == soliddraft_exchange::Format::Iges { "Exporting IGES" } else { "Exporting STEP" };
+    Saving::start(ctx, state, title, name, move |job| {
+        let made = model.export_at(format, None).and_then(|mut out| {
+            if out.proof.is_some() {
+                out.proof = Some(proof);
+            }
+            let mut files = Vec::new();
+            out.write_with(&path, |file, bytes| {
+                files.push((file.to_owned(), bytes.to_vec()));
+                Ok(())
+            })?;
+            if !job.commit() {
+                return Err("The export was cancelled".into());
+            }
+            crate::platform::write_export(&path, files).map(|()| out.report)
+        });
+        Saved::Part(path, made)
+    });
+}
+
+/// Says on the status line what the export of a part came to.
+pub(crate) fn part_export_note(state: &mut AppState, path: &Path, result: Result<soliddraft_exchange::Report, String>) {
+    match result {
+        Ok(report) => {
+            let kind = match &report {
+                // An approximate part's file says so in its summary; it is not over a tolerance
+                // it never claimed.
+                soliddraft_exchange::Report::Step(r) if !r.within_tolerance && r.approximate.is_none() => {
+                    NoteKind::Error
+                }
+                soliddraft_exchange::Report::Mesh(r) if !r.closed => NoteKind::Error,
+                _ => NoteKind::Ok,
+            };
+            state.note(format!("Exported {} · {}", path.display(), report.summary()), kind);
+        }
+        Err(e) => state.note(format!("Export: {e}"), NoteKind::Error),
+    }
+}
+
 /// Says on the status line what an export came to.
 pub(crate) fn export_note(state: &mut AppState, result: Result<StepWritten, String>) {
     match result {
@@ -625,6 +684,17 @@ mod tests {
         finish(&mut app);
         let back = kernel.read_step_structure(&std::fs::read(&exported).unwrap()).unwrap();
         assert_eq!(back.definitions.len(), 2);
+
+        // A part's file is written the same way, and a second one waits for the first.
+        app.state_mut().doc = pin;
+        let (first, second) = (dir.join("pin.step"), dir.join("pin.igs"));
+        export_part_in_window(&ctx, app.state_mut(), soliddraft_exchange::Format::Step, first.clone());
+        assert!(app.state().step_saving.is_some() && !first.exists(), "the window did not wait for the file");
+        export_part_in_window(&ctx, app.state_mut(), soliddraft_exchange::Format::Iges, second.clone());
+        assert!(app.state().note.as_ref().unwrap().text.starts_with("Wait for the file being written"));
+        finish(&mut app);
+        assert!(app.state().note.as_ref().unwrap().text.starts_with("Exported"));
+        assert!(std::fs::read(&first).unwrap().starts_with(b"ISO-10303-21") && !second.exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -65,6 +65,7 @@ mod quality;
 mod run;
 mod screenshot;
 mod script;
+mod step_check;
 mod view;
 
 use soliddraft_app::geometry_message::refusal;
@@ -82,6 +83,7 @@ usage: soliddraft replay [--json] [--steps] <recipe.json>...
        soliddraft view <recipe.json> [--dir <view>] [--svg <out.svg>] [--json]
        soliddraft screenshot <part.dwprt> --png <out.png>
        soliddraft part [--json] <part.dwprt>...
+       soliddraft step-check <file.step> --out <new folder> [--no-hole]
        soliddraft mcp [--demo | --open <part.dwprt>] [--http PORT]
        soliddraft commands [--json] [<query>...]
        soliddraft journal replay <journal.jsonl> [--out <report.json>]
@@ -110,6 +112,10 @@ view    `soliddraft view --help` describes the view command.
 part    Opens SolidDraft part files, rebuilds them on the Catallax kernel and reports
         each feature's state, the final body, and the material and mass.
           --json    print one JSON report per file, one per line
+
+step-check
+        Takes one STEP file through opening, drawing, measuring, export, saving and one
+        hole, and prints what it measured. `soliddraft step-check --help` describes it.
 
 mcp     Serves a part's command layer to an MCP client such as Claude Code, on
         stdin and stdout (the default) or on 127.0.0.1:PORT, at the address it prints.
@@ -177,6 +183,7 @@ fn dispatch(args: &[String]) -> ExitCode {
         }
         Some("view") => view::run(&args[1..]),
         Some("part") => part(&args[1..]),
+        Some("step-check") => step_check::run(&args[1..]),
         Some("screenshot") => screenshot::run(&args[1..]),
         Some("mcp") if args[1..].iter().any(|a| a == "-h" || a == "--help") => {
             print!("{}", commands::mcp_usage());

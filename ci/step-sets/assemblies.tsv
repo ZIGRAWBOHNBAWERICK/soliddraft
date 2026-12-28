@@ -1,0 +1,20 @@
+# Public assemblies: the AP214 files of STEPcode, github.com/stepcode/stepcode at 24783b448511b8f6bce2829286a3f00015430236.
+# The files belong to their authors. This list names files and holds none.
+id	sha256	address	mirror
+as1-oc-214	038be659c54b16c9f3da8d7b2da7b63e3fd8879d3abe5b7826108336a7c0bae9	https://raw.githubusercontent.com/stepcode/stepcode/24783b448511b8f6bce2829286a3f00015430236/data/ap214e3/as1-oc-214.stp	
+dm1-id-214	25e727cdc4d738064da7907d604bd4ceeb4e941c6fdc201f3df04c0b94671661	https://raw.githubusercontent.com/stepcode/stepcode/24783b448511b8f6bce2829286a3f00015430236/data/ap214e3/dm1-id-214.stp	
+io1-cm-214	eb234e26bca411a6da39c311e74d5a47b5e7a1248ae589a3a86cd2dee1f91f9b	https://raw.githubusercontent.com/stepcode/stepcode/24783b448511b8f6bce2829286a3f00015430236/data/ap214e3/io1-cm-214.stp	
+FOOT	dafc8511c60c8f678a1ae9ce47391a90623d9ace5cba23e875a2e8b9e510de32	https://raw.githubusercontent.com/stepcode/stepcode/24783b448511b8f6bce2829286a3f00015430236/data/ap214e3/s1-c5-214/FOOT.stp	
+FOOT_BACK_000	06c85ba9f9082005c9ec86f04e3e615814a24d4ba839977194c3961d004f0591	https://raw.githubusercontent.com/stepcode/stepcode/24783b448511b8f6bce2829286a3f00015430236/data/ap214e3/s1-c5-214/FOOT_BACK_000.stp	
+FOOT_FRONT_000	99c3f61af3e1c2fc22bdb4cb2389423feed30bedf4b219c04b3b64378591a133	https://raw.githubusercontent.com/stepcode/stepcode/24783b448511b8f6bce2829286a3f00015430236/data/ap214e3/s1-c5-214/FOOT_FRONT_000.stp	
+HEAD	3bcad26173e3f903c9073bf94a69a87d9d955bd14ba32aec9455ce1a3f8e1b50	https://raw.githubusercontent.com/stepcode/stepcode/24783b448511b8f6bce2829286a3f00015430236/data/ap214e3/s1-c5-214/HEAD.stp	
+HEAD_BACK	eee2bed5280f3d1dd4cc1e324383267367f61f1a070640d1399f2f6561195ded	https://raw.githubusercontent.com/stepcode/stepcode/24783b448511b8f6bce2829286a3f00015430236/data/ap214e3/s1-c5-214/HEAD_BACK.stp	
+HEAD_FRONT	b56a39bc77bbca33b39114bd40bf300a7ed02559bf8e967ae742296d44d4b5bd	https://raw.githubusercontent.com/stepcode/stepcode/24783b448511b8f6bce2829286a3f00015430236/data/ap214e3/s1-c5-214/HEAD_FRONT.stp	
+MAINBODY	4ab9f82b56000bb73b43817eaa7d6e90a559e25dec48200451a4693ea84f90dd	https://raw.githubusercontent.com/stepcode/stepcode/24783b448511b8f6bce2829286a3f00015430236/data/ap214e3/s1-c5-214/MAINBODY.stp	
+MAINBODY_BACK	793567a2d1df1426a1f312edf4e14985f7910855395c964266217f89e99451c4	https://raw.githubusercontent.com/stepcode/stepcode/24783b448511b8f6bce2829286a3f00015430236/data/ap214e3/s1-c5-214/MAINBODY_BACK.stp	
+MAINBODY_FRONT	b28769a8ff8e10f71dd8c27bff702ac7497f59cdc1b68ccbbb0d619057a55449	https://raw.githubusercontent.com/stepcode/stepcode/24783b448511b8f6bce2829286a3f00015430236/data/ap214e3/s1-c5-214/MAINBODY_FRONT.stp	
+TAIL	963a00db7d809bcae7812e7e5472c8143dd5a3ef6d01a995c44c818db0d16ed8	https://raw.githubusercontent.com/stepcode/stepcode/24783b448511b8f6bce2829286a3f00015430236/data/ap214e3/s1-c5-214/TAIL.stp	
+TAIL_MIDDLE_PART	f47c3046be3b9fd9260aad7855da8a98fe497631543270457c0f6e404018a4dd	https://raw.githubusercontent.com/stepcode/stepcode/24783b448511b8f6bce2829286a3f00015430236/data/ap214e3/s1-c5-214/TAIL_MIDDLE_PART.stp	
+TAIL_TURBINE	19f11d26b86381b5a6ea18f6c4d78173d99d6398546a81b304d1a789380639a5	https://raw.githubusercontent.com/stepcode/stepcode/24783b448511b8f6bce2829286a3f00015430236/data/ap214e3/s1-c5-214/TAIL_TURBINE.stp	
+s1-c5-214	558f74b85cc8b9c9c881335ac24abda58ef706fc3c378ba6a01c23f8f8770259	https://raw.githubusercontent.com/stepcode/stepcode/24783b448511b8f6bce2829286a3f00015430236/data/ap214e3/s1-c5-214/s1-c5-214.stp	
+sg1-c5-214	227467b4584d3bd5ddf5c96906649cb2f0f62901fbfb00c3993a17e49155e539	https://raw.githubusercontent.com/stepcode/stepcode/24783b448511b8f6bce2829286a3f00015430236/data/ap214e3/sg1-c5-214.stp	

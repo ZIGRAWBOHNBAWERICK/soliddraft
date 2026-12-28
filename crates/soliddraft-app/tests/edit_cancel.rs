@@ -23,6 +23,7 @@ impl Drop for Release {
         let mut rules = self.0.rules.lock().unwrap();
         rules.hold = None;
         rules.spin = None;
+        rules.hold_export = false;
         self.0.changed.notify_all();
     }
 }
@@ -307,6 +308,42 @@ fn a_loss_is_said_after_the_part_is_replaced_and_keeps_the_window() {
         assert!(!commands.contains(&egui::ViewportCommand::Close), "the window closed over the warning");
         app.state().state.note.as_ref().is_some_and(|note| note.kind == NoteKind::Error)
     });
+}
+
+/// A file still being written when the window is closed is written first, and then it closes.
+#[test]
+fn closing_waits_for_the_file_being_written() {
+    let case = ribbon::case("edit-cancel-close-export");
+    let (bytes, _) = saved_block(&case);
+    let kernel = Arc::new(gated::Gated::default());
+    let doc = soliddraft_app::file::open_bytes("block.dwprt", &bytes, kernel.clone(), None).unwrap();
+    let mut app = ribbon::app(doc);
+    wait_until("built", || {
+        app.step();
+        !app.state().state.doc.proof_pending()
+    });
+    kernel.rules.lock().unwrap().hold_export = true;
+    let _kernel = Release(kernel.clone());
+    let file = case.path("block.step");
+    let format = soliddraft_exchange::Format::Step;
+    app.state_mut().state.push(AppAction::Export { format, path: Some(file.clone()) });
+    app.run_steps(3);
+
+    let root = egui::ViewportId::ROOT;
+    app.input_mut().viewports.entry(root).or_default().events.push(egui::ViewportEvent::Close);
+    app.step();
+    let commands = &app.output().viewport_output[&root].commands;
+    assert!(commands.contains(&egui::ViewportCommand::CancelClose), "{commands:?}");
+    assert!(!file.exists());
+    app.input_mut().viewports.entry(root).or_default().events.clear();
+
+    kernel.rules.lock().unwrap().hold_export = false;
+    kernel.changed.notify_all();
+    wait_until("closed", || {
+        app.step();
+        app.output().viewport_output[&root].commands.contains(&egui::ViewportCommand::Close)
+    });
+    assert!(std::fs::read(&file).unwrap().starts_with(b"ISO-10303-21"));
 }
 
 #[test]

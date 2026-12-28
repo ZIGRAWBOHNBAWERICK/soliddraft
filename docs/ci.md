@@ -26,6 +26,10 @@ ci/run lint
 python3 ci/merge-tests.py run
 ```
 
+## Step score
+
+`step-score.yml` scores the STEP files of three public sets with a release build. It runs when started by hand; [step-score.md](step-score.md) has the command. Its lists and script are checked in lint, and no other workflow runs it.
+
 ## Hosted CI
 
 `hosted.yml` is the full test. It runs every night on `main`, on pushes to `release/**`, and by hand on any branch, a pull request's included: `gh workflow run hosted.yml --ref <branch>`. Selection and its gate, `Full test gate`, run on GitHub. Lint uses the Blade pool when its health record is fresh, with GitHub as fallback. Blade jobs remove their build output after completion or cancellation. The Catallax adapter, STEP export and Linux archive builds prefer boat-large when `USE_BOAT=true` and published runner health is fresh. The small minimum-Rust check prefers healthy Blade when boat is unavailable, then falls back to bohn-03 and finally GitHub. Blade uses four Cargo build jobs; bohn-03 retains one. All application scenarios, archive-consuming shards, macOS, Windows and packaging stay on GitHub. All jobs use read-only repository permissions.

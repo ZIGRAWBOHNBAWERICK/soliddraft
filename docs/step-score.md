@@ -1,0 +1,73 @@
+# STEP import score
+
+`ci/step_score.py` scores how SolidDraft takes the STEP files of three public sets. It is step 7.20 of the [roadmap](../ROADMAP.md). The [recorded results](evidence/step-score.md) list every file without full marks under its cause.
+
+## The files
+
+| List | Files | Source |
+| --- | ---: | --- |
+| [`3d-builds`](../ci/step-sets/3d-builds.tsv) | 422 | parts made with Claude 3D Builds and shared on GitHub, each at a fixed commit |
+| [`census`](../ci/step-sets/census.tsv) | 3,000 | the frozen sample of ABC chunk 0000 that Catallax's STEP census uses |
+| [`assemblies`](../ci/step-sets/assemblies.tsv) | 17 | the AP214 files of STEPcode |
+
+A list holds each file's id, SHA-256 and address. The files belong to their authors, so none is stored here or kept as a CI artifact. The script fetches them and refuses a file whose hash has changed. The census comes in one archive of 1.6 GB. Some of its files also have an address of their own on a mirror, and those are fetched from there. To use a copy of the archive you already have, put it in the files folder as `census.7z`.
+
+## The points
+
+A file has one point for each item. An item that does not apply is not counted: a hole on a part with no flat face. A file with no body, such as an assembly that only names other files, is not scored. An item the run never reached is lost.
+
+Some of it only OpenCASCADE can tell. Where it does not read a file whole, or stops, the item is not judged: no point is lost, but the file has no full marks either, and the results list it apart.
+
+| Item | What earns the point |
+| --- | --- |
+| opens | Every body the file declares opens: each solid as a solid, and each loose surface too. The count comes from the file's text. A loose surface in a set of curves is counted by OpenCASCADE. |
+| shape | OpenCASCADE finds the same solids in the file and in the STEP file SolidDraft writes back: as many, all valid, with volume within 0.1%. The volume and area SolidDraft shows agree with the source too. Each body is also where the file has it, in what SolidDraft shows and in what it writes: its centre within 0.1% of its size, its box within 0.5%, and its inertia within 0.5%, which tells of a bore that moved while every size stayed. An assembly's placed volume and places must agree as a whole. |
+| draws | The mesh the window draws is closed, so no face is missing, no face is folded where it could be seen (over a 100,000th of the area), it is where the body is, and it encloses the body's volume within 5%, which is what a coarse mesh of a curved part may lose. |
+| tolerance | Every body is exact, or gives the widest gap between its faces with every edge measured. |
+| reopens | A fresh session opens the saved part and finds the same bodies, faces, edges, size, place and stated gap, and draws them. |
+| hole | One blind hole in the roomiest flat face of each part. It may take no more than the drill itself, and what OpenCASCADE takes when it drills the same hole. The result must be valid there, draw closed and survive a save. The written file must have the hole: of 400 points in and round the drill at most 2% may be wrong, however small the hole is beside the part. |
+
+For an assembly every part must earn the item, and the shape and reopens items also look at the assembly as a whole.
+
+OpenCASCADE is not always right either. Where the two disagree on a volume or a place, the script asks it for finer and finer meshes of the same solid, because its integral over some threads and splines is off by more than 0.1%. Each mesh is four times as near as the one before, which tells where they lead. Where they disagree on a hole, it counts how many of 600 points in the drill lie in the material. SolidDraft must agree with one of its two answers.
+
+The time and memory to open and draw are recorded beside the points and cost none. They come from whatever machine ran the score, so they are not a timing measurement.
+
+## Running it
+
+`soliddraft step-check FILE --out FOLDER` takes one file through the app's own open, draw, export, save and hole, and prints what it measured. The script runs it for each file in a process of its own, stops it when one step takes over 300 seconds or it holds 4 GB, runs OpenCASCADE on the same files and compares.
+
+On GitHub, for all three sets or a sample of 100:
+
+```sh
+gh workflow run step-score.yml --ref <branch>
+gh workflow run step-score.yml --ref <branch> -f sample=100 -f shards='[0,1]' -f of=2
+```
+
+`shards` names the shards to run and `of` how many the files are split in, so one shard can run again by itself. `only` scores the files with the given ids and nothing else. `build_run` takes the program from an earlier run, which saves the build when only the script changed. Each shard first breaks a good file on purpose and stops if the score does not see the fault: a missing body, face or loose surface, a volume 0.4% off, a body that moved, and a bore that moved with every size unchanged.
+
+On your own machine:
+
+```sh
+cargo build --release -p soliddraft-cli
+python3.12 -m venv ocp && python3 ci/fetch.py pip ocp-8.0 ocp/bin/python
+python3 ci/step_score.py run all files results.jsonl --soliddraft target/release/soliddraft --python ocp/bin/python --jobs 8
+python3 ci/step_score.py report docs/evidence/step-score.md results.jsonl --engine 'What was run'
+```
+
+The run adds one line a file, so a run that was stopped goes on where it was. Each line names the program that made it, and another program scores every file again. A result keeps what both programs said, and `report` judges it again, so a change to the judging needs no new run. `report` takes any number of result files and writes the page and one table for each set. A file scored more than once counts by its last result. The page says which programs its results come from. Run it again after an engine change and compare the tables.
+
+## Known causes
+
+Found with the engine pinned at Catallax 016de28c7, largest first. The [recorded results](evidence/step-score.md) name every file.
+
+| Cause | What it is | Where |
+| --- | --- | --- |
+| A hole also cuts what stands in front of its face | The drill is made to start above the whole body, so a hole in a pocket floor also goes through the wall behind the drill. An exact part does it too. | engine |
+| A face is left out of the drawing | The outline is drawn as straight chords, and a face is given up when two of them cross, often beside a corner of almost no angle. Some spline faces never come within the chord asked for. A body with such a gap has no volume either. | engine |
+| Opening takes minutes or gigabytes | While opening, the engine also tries to prove the part exact, in very long exact numbers. In 87 of 101 slow files that is at least half of the time, and it is where the memory goes. | engine |
+| A loose surface is left out | Beside its solids the file holds a surface that closes nothing. SolidDraft opens the solids, says in the import report that the surface was not opened, and leaves it out. | app and engine |
+| This hole could not be made | The hole is refused on a body that is not exact. | engine |
+| A flat face is not known as flat | It is written as a spline, so no hole can start on it. | engine |
+
+OpenCASCADE is not always right. In `HEAD_BACK` it reads half of an inner dome as the rest of the ball: SolidDraft's volume of 23,631 mm³ is the part's, and OpenCASCADE's 880,933 mm³ is not.

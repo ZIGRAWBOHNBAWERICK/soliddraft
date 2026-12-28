@@ -21,6 +21,10 @@ pub(super) const TOO_COMPLEX: &str = "This file is too complex to open yet.";
 /// exact.
 const EXACT_WORK: u64 = catallax_topology::numerical::DEFAULT_WORK;
 
+/// The work the exact build of a body and its proven mesh may spend before the body is kept as
+/// it was read: what Catallax gives any exact build.
+const BUILD_WORK: u64 = catallax_app::DEFAULT_BUILD_WORK;
+
 /// The work that read may spend. A solid of every body takes a small part of it, whatever its
 /// shape. The rest goes to proofs, which a hole in a body that is not exact needs: on public
 /// parts up to 200,000,000 units. Saved parts are read with the same, so theirs stay too.
@@ -446,6 +450,12 @@ fn saved_body(
     if made(&second) { second } else { first }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Makes every exact build of an import fail, as one does that is too much for its proof.
+    static NO_EXACT_BUILD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl CatallaxKernel {
     pub(super) fn direct_face(
         &self,
@@ -730,7 +740,16 @@ impl CatallaxKernel {
             ImportFormat::Iges => OpKind::ImportIges,
             ImportFormat::Mesh => unreachable!(),
         };
-        self.build_imported_body(kind, tag, request, record, name, None)
+        let build = || self.build_imported_body(kind, tag, request, record, name, None);
+        if !shared {
+            return build();
+        }
+        // The build is the exact route's last step, so it has a share as the others have, and the
+        // approximate read answers for it as for them. Exact is more than opening asks for.
+        match crate::request::within_share(BUILD_WORK, build).0 {
+            Some(Ok(built)) => Ok(built),
+            _ => self.import_as_read(tag, request),
+        }
     }
 
     fn import_mesh_body(&self, tag: &OpTag, request: &ImportStepRequest<'_>) -> KernelResult<ImportStepResult> {
@@ -795,6 +814,10 @@ impl CatallaxKernel {
         let recipe = catallax_recipe::Recipe::parse(&problem.to_string())
             .map_err(|e| KernelError::InvalidInput(e.to_string()))?;
         let files = BTreeMap::from([(request.sha256.to_owned(), request.source)]);
+        #[cfg(test)]
+        if NO_EXACT_BUILD.get() {
+            return Err(KernelError::InvalidInput("the exact build is off for this test".into()));
+        }
         let app = catallax_app::build_incremental_with_files(
             &recipe,
             None,
@@ -805,7 +828,8 @@ impl CatallaxKernel {
         if capture {
             self.state()?.questions.push(json!({"format":"catallax-question/1","source":"recipe","problem":problem}));
         }
-        let app = app.map_err(|_| {
+        let app = app.map_err(|refused| {
+            log::warn!("{}: no exact build: {refused:?}", request.name);
             KernelError::InvalidInput(format!(
                 "This {} body could not be imported and displayed. Try a file with a single closed solid.",
                 if kind == OpKind::ImportMesh { "mesh" } else { "imported" }

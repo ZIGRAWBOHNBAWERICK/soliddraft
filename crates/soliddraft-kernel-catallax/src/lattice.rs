@@ -97,7 +97,7 @@ fn allowance<T>(
 /// is refused and the work stays spent.
 pub(crate) fn export_allowance<T>(operation: &str, action: impl FnOnce() -> KernelResult<T>) -> KernelResult<(T, u64)> {
     let (answer, work) = allowance(RequestPolicy::Export, operation, action)?;
-    if work.total_used > APP_REQUEST_WORK {
+    if work.total_used > RequestPolicy::Export.limit() {
         return Err(query_error(
             operation,
             Refusal::new("numbers.operation-budget", "the request used more than the application's work limit"),
@@ -647,5 +647,12 @@ mod tests {
         assert_eq!(export_allowance("export_field_stl", spend(APP_REQUEST_WORK)).unwrap().1, APP_REQUEST_WORK);
         let refused = export_allowance("export_field_stand_in", spend(APP_REQUEST_WORK + 1)).unwrap_err();
         assert!(refused.to_string().contains("numbers.operation-budget"), "{refused}");
+        // One that can be cancelled needs no limit, as an edit does.
+        let spent = Interrupt::new()
+            .run(|| export_allowance("export_step", spend(APP_REQUEST_WORK + 1)).map(|(_, used)| used))
+            .unwrap();
+        assert_eq!(spent, APP_REQUEST_WORK + 1);
+        let bound = Interrupt::within_limits().run(|| export_allowance("export_step", spend(APP_REQUEST_WORK + 1)));
+        assert!(bound.is_err());
     }
 }

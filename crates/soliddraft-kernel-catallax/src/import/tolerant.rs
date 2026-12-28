@@ -215,66 +215,128 @@ impl CatallaxKernel {
         Ok(facts)
     }
 
+    /// The body as an exact checkpoint of its own, from the file `source` that its proven form
+    /// writes. Its display is a proven mesh.
+    fn import_exact_checkpoint(
+        &self,
+        tag: &OpTag,
+        request: &ImportStepRequest<'_>,
+        opened: &Arc<OpenedStep>,
+        index: usize,
+        source: Vec<u8>,
+    ) -> KernelResult<ImportStepResult> {
+        let sha256 = catallax_import::sha256_hex(&source);
+        let name = opened.source().bodies()[index].name();
+        // The checkpoint is a file of its own, whose faces have other numbers.
+        let faces = crate::approximate::faces_from_checkpoint(opened, index, &source);
+        let record = RepairRecord {
+            format: FORMAT.into(),
+            source: RepairSource { name: request.name.into(), sha256: request.sha256.into() },
+            derivative: Some(RepairDerivative { sha256: sha256.clone() }),
+            changes: Vec::new(),
+            face_tolerances: Vec::new(),
+            source_incidence: Vec::new(),
+            tolerant: Some(self.evidence(request.sha256.to_owned(), opened)?),
+        };
+        let mut state = self.state()?;
+        state.files.entry(request.sha256.to_owned()).or_insert_with(|| request.source.into());
+        state.checkpoints.insert(sha256.clone(), (request.sha256.to_owned(), name.to_owned()));
+        drop(state);
+        let built = self.build_imported_body(
+            OpKind::ImportStep,
+            tag,
+            &ImportStepRequest { source_solid: None, source: &source, sha256: &sha256, ..*request },
+            record,
+            name,
+            Some(&faces),
+        );
+        let mut built = match built {
+            Ok(built) => built,
+            Err(refused) => {
+                self.state()?.checkpoints.remove(&sha256);
+                return Err(refused);
+            }
+        };
+        for body in &mut built.bodies {
+            body.earlier_faces = request.numbering.map_or_else(Vec::new, |numbering| {
+                crate::approximate::earlier_faces(opened, index, numbering, Some(&faces))
+            });
+        }
+        Ok(built)
+    }
+
+    /// The body from the reader that opens every file: exact where it is known exactly and that
+    /// can be built, and otherwise as it was read. A saved body stays what it was, so that its
+    /// faces keep their names: one kept as it was read does not try the exact build again.
     pub(in crate::import) fn import_tolerant_body(
         &self,
         tag: &OpTag,
         request: &ImportStepRequest<'_>,
+    ) -> KernelResult<ImportStepResult> {
+        self.import_read_body(tag, request, request.route.is_none() || request.was_exact)
+    }
+
+    /// The same where the exact build has already failed.
+    pub(in crate::import) fn import_as_read(
+        &self,
+        tag: &OpTag,
+        request: &ImportStepRequest<'_>,
+    ) -> KernelResult<ImportStepResult> {
+        self.import_read_body(tag, request, false)
+    }
+
+    fn import_read_body(
+        &self,
+        tag: &OpTag,
+        request: &ImportStepRequest<'_>,
+        try_exact: bool,
     ) -> KernelResult<ImportStepResult> {
         if !request.decisions.is_empty() {
             return Err(KernelError::InvalidInput(
                 "The saved repair answers do not apply to this tolerant import.".into(),
             ));
         }
-        let (opened, index, pose) = self.settled_read(request)?;
+        let (mut opened, index, mut pose) = self.settled_read(request)?;
         if opened.bodies()[index].tier() == Tier::SurfaceBody {
             return Err(body_refusal(&opened, index));
         }
         // Checked storage certifies its own geometry, not necessarily the original source.
         // Only an unchanged, non-approximate outcome can become an exact app checkpoint.
-        let certified_source = if pose.is_none()
+        if pose.is_none()
             && exact(&opened, index)
             && let Some(BodyView::Certified { model, body }) = opened.body(index)
         {
-            Some(written(model, body)?)
-        } else {
-            None
-        };
-        let derivative_sha256 = certified_source.as_deref().map(catallax_import::sha256_hex);
+            if try_exact {
+                // Exact is more than opening asks for. A body whose exact build or proven mesh
+                // cannot be made is still the solid that was read, and is kept as that.
+                let build = || self.import_exact_checkpoint(tag, request, &opened, index, written(model, body)?);
+                // A saved body fitted in the share of a new one, so it has more than it needs.
+                let share = if request.route.is_none() { BUILD_WORK } else { SAVED_EXACT_WORK };
+                match crate::request::within_share(share, build).0 {
+                    Some(Ok(built)) => return Ok(built),
+                    Some(Err(refused)) => log::warn!("{}: kept as it was read: {refused}", request.name),
+                    None => log::warn!("{}: kept as it was read: its exact build takes too much work", request.name),
+                }
+            }
+            // An exact body is read where the file has it, and any other where the part has it.
+            if request.pose.is_some() {
+                pose = request.pose;
+                opened = self.placed_step(request.source, pose)?;
+            }
+        }
         let name = opened.source().bodies()[index].name();
-        // The checkpoint is a file of its own, whose faces have other numbers.
-        let faces =
-            certified_source.as_ref().map(|written| crate::approximate::faces_from_checkpoint(&opened, index, written));
-        let earlier_faces = request.numbering.map_or_else(Vec::new, |numbering| {
-            crate::approximate::earlier_faces(&opened, index, numbering, faces.as_ref())
-        });
-        let evidence = self.evidence(reading_key(request.sha256, pose), &opened)?;
+        let earlier_faces = request
+            .numbering
+            .map_or_else(Vec::new, |numbering| crate::approximate::earlier_faces(&opened, index, numbering, None));
         let record = RepairRecord {
             format: FORMAT.into(),
             source: RepairSource { name: request.name.into(), sha256: request.sha256.into() },
-            derivative: derivative_sha256.as_ref().map(|sha256| RepairDerivative { sha256: sha256.clone() }),
+            derivative: None,
             changes: Vec::new(),
             face_tolerances: Vec::new(),
             source_incidence: Vec::new(),
-            tolerant: Some(evidence),
+            tolerant: Some(self.evidence(reading_key(request.sha256, pose), &opened)?),
         };
-        if let (Some(source), Some(sha256)) = (&certified_source, &derivative_sha256) {
-            let mut state = self.state()?;
-            state.files.entry(request.sha256.to_owned()).or_insert_with(|| request.source.into());
-            state.checkpoints.insert(sha256.clone(), (request.sha256.to_owned(), name.to_owned()));
-            drop(state);
-            let mut built = self.build_imported_body(
-                OpKind::ImportStep,
-                tag,
-                &ImportStepRequest { source_solid: None, source, sha256, ..*request },
-                record,
-                name,
-                faces.as_ref(),
-            )?;
-            for body in &mut built.bodies {
-                body.earlier_faces.clone_from(&earlier_faces);
-            }
-            return Ok(built);
-        }
         let facts = self.facts(&reading_key(request.sha256, pose), &opened, request.source)?;
         let mut state = self.state()?;
         let seq = state.id();
@@ -588,7 +650,7 @@ mod tests {
                 options: &options,
                 decisions: &[],
                 route: Some(ImportRoute::Tolerant),
-                was_exact: false,
+                was_exact: true,
                 numbering: None,
                 pose: None,
             };
@@ -760,6 +822,65 @@ mod tests {
         );
         let read = again.mass_properties(read.unwrap().bodies[0].result.body).unwrap();
         assert!(read.centroid.distance(after.centroid) < 0.01, "{read:?} {after:?}");
+    }
+
+    /// Opening asks for a solid and not for an exact one. When the exact build of a body that is
+    /// known exactly fails, the body is kept as it was read: whole, where the part puts it, and
+    /// good for a STEP file.
+    #[test]
+    fn a_body_whose_exact_build_fails_opens_as_it_was_read() {
+        let source = Text::boxes(1, 0.0);
+        let pose = ImportPose {
+            rotation: ["1", "0", "0", "0"].map(str::to_owned),
+            translation: ["100", "0", "0"].map(str::to_owned),
+        };
+        NO_EXACT_BUILD.set(true);
+        for (pose, x) in [(None, 10.0), (Some(&pose), 110.0)] {
+            let kernel = CatallaxKernel::new();
+            let body = imported_at(&kernel, &source, pose);
+            let mass = kernel.mass_properties(body).unwrap();
+            assert!((mass.volume.without_mark() / 3840.0 - 1.0).abs() < 1e-6, "{mass:?}");
+            assert!(mass.centroid.distance(Vec3::new(x, 8.0, 6.0)) < 1e-6, "{mass:?}");
+            assert_eq!(kernel.topology(body).unwrap().faces.len(), 6);
+            assert!(kernel.undrawn_faces(body).unwrap().is_empty());
+            assert!(kernel.export_step(body, &StepOptions::default()).unwrap().text.contains("MANIFOLD_SOLID_BREP"));
+        }
+        // Saved and opened again it is the same body with the same face names, though the exact
+        // build would work now. One that was exact is exact again.
+        let options = Default::default();
+        let sha256 = catallax_import::sha256_hex(&source);
+        let mut request = ImportStepRequest {
+            source_solid: None,
+            name: "box.step",
+            source: &source,
+            sha256: &sha256,
+            options: &options,
+            decisions: &[],
+            route: None,
+            was_exact: false,
+            numbering: None,
+            pose: None,
+        };
+        // A face's name is its key in the file. Its number is the session's own.
+        let told = |kernel: &CatallaxKernel, read: &ImportStepResult| {
+            let made = &read.bodies[0].result;
+            let topology = kernel.topology(made.body).unwrap();
+            let place = |id| topology.face(id).map(|face| format!("{:?}", face.centroid)).expect("a face of the body");
+            let faces = made.record.face_roles.iter().map(|origin| (format!("{:?}", origin.role), place(origin.face)));
+            (kernel.body_accuracy(made.body).unwrap(), faces.collect::<BTreeMap<_, _>>())
+        };
+        for exact in [false, true] {
+            (request.route, request.was_exact) = (exact.then_some(ImportRoute::Tolerant), exact);
+            NO_EXACT_BUILD.set(!exact);
+            let kernel = CatallaxKernel::new();
+            let first = kernel.import_step(&OpTag::new("box"), &request).unwrap();
+            NO_EXACT_BUILD.set(false);
+            assert_eq!(first.record.derivative.is_some(), exact);
+            request.route = Some(first.record.route());
+            let fresh = CatallaxKernel::new();
+            let again = fresh.import_step(&OpTag::new("box"), &request).unwrap();
+            assert_eq!(told(&kernel, &first), told(&fresh, &again));
+        }
     }
 
     /// A body is open once it draws. What its faces are is read from the file, so a hollow

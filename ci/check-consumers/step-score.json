@@ -1,0 +1,19 @@
+{
+  "files": {
+    "ci/step-sets/3d-builds.tsv": [
+      "lint"
+    ],
+    "ci/step-sets/assemblies.tsv": [
+      "lint"
+    ],
+    "ci/step-sets/census.tsv": [
+      "lint"
+    ],
+    "ci/step_score.py": [
+      "lint"
+    ],
+    "ci/test_step_score.py": [
+      "lint"
+    ]
+  }
+}

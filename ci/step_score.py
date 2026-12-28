@@ -70,10 +70,12 @@ def chosen(name, shard, sample):
     found = []
     for each in SETS if name == 'all' else [name]:
         files = rows(each)
-        # Every set has a share, and a small set is not lost in a sample of all.
-        share = min(len(files), max(6, sample * len(files) // 3500)) if sample and name == 'all' else sample
-        if share and share < len(files):
-            files = [files[i * len(files) // share] for i in range(share)]
+        if sample:
+            # Of all, a tenth is assemblies and the rest is half and half. Files with an address of
+            # their own, so that a sample never needs the whole census archive.
+            share = sample if name != 'all' else sample * {'assemblies': 2}.get(each, 9) // 20
+            files = [row for row in files if row['mirror'] or row['address'] != 'archive']
+            files = [files[i * len(files) // share] for i in range(share)] if share < len(files) else files
         found += files
     index, count = (int(part) for part in shard.split('/'))
     return found[index::count]
@@ -117,13 +119,14 @@ def fetch(files, folder):
 
 
 def unpack(files, folder):
-    """The members of the census archive, which is fetched once and removed after."""
+    """The members of the census archive: a copy already in the folder, or one fetched and removed."""
     text = (ROOT / 'step-sets' / 'census.tsv').read_text()
     address, digest = re.search(r'^# archive (\S+) sha256 (\w+)', text, re.M).groups()
     archive = pathlib.Path(folder) / 'census.7z'
-    got = subprocess.run(['curl', '--fail', '--silent', '--show-error', '--location', '--retry', '3',
+    ours = archive.exists()
+    got = None if ours else subprocess.run(['curl', '--fail', '--silent', '--show-error', '--location', '--retry', '3',
                           '--max-time', '3000', '-o', archive, address], capture_output=True, text=True)
-    if got.returncode:
+    if got and got.returncode:
         return {row['id']: 'its archive: ' + got.stderr.strip().splitlines()[-1] for row in files}
     with archive.open('rb') as data:
         if hashlib.file_digest(data, 'sha256').hexdigest() != digest:
@@ -136,7 +139,8 @@ def unpack(files, folder):
         subprocess.run(['bsdtar', '-xf', archive, '-C', scratch, '-T', wanted], check=True)
         for row in files:
             shutil.move(pathlib.Path(scratch) / member[row['id']], place(folder, row))
-    archive.unlink()
+    if not ours:
+        archive.unlink()
     return {row['id']: 'not the listed bytes' for row in files if not right(place(folder, row), row)}
 
 
@@ -188,7 +192,7 @@ def occ(request):
         total, at = 0.0, box.CentreOfMass()
         for face in each(shape, TopAbs_FACE):
             place = TopLoc_Location()
-            mesh = BRep_Tool.Triangulation_s(TopoDS.Face_s(face), place)
+            mesh = BRep_Tool.Triangulation_s(TopoDS.Face(face), place)
             if mesh is None:
                 return None
             move = place.Transformation()
@@ -207,7 +211,7 @@ def occ(request):
         valid = BRepCheck_Analyzer(shape).IsValid()
         facts = {'volume': abs(inside.Mass()), 'area': skin.Mass(), 'valid': valid,
                  'faces': sum(1 for _ in each(shape, TopAbs_FACE)),
-                 'flat': sum(BRepAdaptor_Surface(TopoDS.Face_s(face)).GetType() == GeomAbs_Plane
+                 'flat': sum(BRepAdaptor_Surface(TopoDS.Face(face)).GetType() == GeomAbs_Plane
                              for face in each(shape, TopAbs_FACE))}
         if not valid:
             fixed = ShapeFix_Shape(shape)
@@ -258,7 +262,7 @@ def occ(request):
             except Exception as error:
                 facts['drilled_refused'] = str(error)
         answer['parts'][index] = facts
-    if request.get('fine'):
+    if request.get('fine') and answer['source'].get('solids'):
         alike = []
         for one in each(shape(request['source']), TopAbs_SOLID):
             own = one.Located(TopLoc_Location())

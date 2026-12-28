@@ -1,0 +1,114 @@
+"""The import score's judgement, on made-up answers: each fault must cost its own item."""
+import json
+import pathlib
+import re
+import sys
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import step_score as score  # noqa: E402
+
+BODY = {'body': 0, 'solid': True, 'faces': 7, 'edges': 15, 'volume': 1000.0, 'area': 600.0,
+        'tolerance': {'exact': False, 'edges': 15, 'unmeasured': 0, 'widest_mm': 2e-7}}
+MESH = {'body': 0, 'triangles': 90, 'left_out': 0, 'open_edges': 0, 'folded': 0, 'turned': 0,
+        'volume': 995.0, 'area': 599.0}
+HOLED = BODY | {'volume': 990.0, 'faces': 9}
+SOLID = {'volume': 1000.0, 'area': 600.0, 'valid': True, 'faces': 7, 'flat': 6}
+
+
+def good():
+    """One part that has every point."""
+    at = {'part': 0, 'seconds': 1.0, 'peak_mb': 90.0}
+    ok = {'ok': True}
+    stages = [
+        {'stage': 'opened', 'seconds': 1.0, 'peak_mb': 90.0, 'kind': 'part', 'parts': 1, 'problems': []},
+        at | {'stage': 'drawn', 'bodies': [MESH]},
+        at | {'stage': 'measured', 'bodies': [BODY], 'failed': []},
+        at | {'stage': 'exported', 'answer': ok},
+        at | {'stage': 'reopened', 'bodies': [BODY], 'drawn': [MESH], 'failed': []},
+        at | {'stage': 'hole', 'flat': 6, 'place': {'diameter': 2}, 'answer': ok, 'bodies': [HOLED],
+              'drawn': [MESH | {'volume': 985.0}], 'failed': []},
+        at | {'stage': 'hole-exported', 'answer': ok},
+        at | {'stage': 'hole-reopened', 'bodies': [HOLED], 'drawn': [MESH], 'failed': []},
+    ]
+    # Through text, so that no two places share one object.
+    return json.loads(json.dumps({
+        'declared': {'solids': 1, 'surfaces': 0, 'uncertainty': 1e-5}, 'stopped': None, 'stages': stages,
+        'occ': {'source': {'solids': [SOLID], 'placed_volume': 1000.0}, 'whole': None, 'parts': {'0': {
+            'part': {'solids': [SOLID]}, 'hole': {'solids': [SOLID | {'volume': 990.0}]}, 'drilled': 990.0}}}}))
+
+
+def stage(facts, name):
+    return next(s for s in facts['stages'] if s['stage'] == name)
+
+
+class Judgement(unittest.TestCase):
+    def lost(self, change):
+        facts = good()
+        change(facts)
+        points, why = score.judge(facts)
+        self.assertEqual(set(why) - {'unjudged'}, {i for i in score.ITEMS if points[i] is False}, why)
+        return {item for item in score.ITEMS if points[item] is False}
+
+    def test_a_good_part_has_every_point(self):
+        points, why = score.judge(good())
+        self.assertEqual((set(points.values()), why), ({True}, {}))
+
+    def test_each_fault_costs_its_item(self):
+        def solids(count):
+            return lambda f: f['declared'].update(solids=count) or f['occ']['source'].update(solids=[SOLID] * count)
+
+        def mesh(**wrong):
+            return lambda f: stage(f, 'drawn')['bodies'][0].update(wrong)
+        cases = {
+            'a missing body': (solids(2), {'opens', 'shape'}),
+            'a wrong volume': (lambda f: f['occ']['source']['solids'][0].update(volume=1002.0), {'shape'}),
+            'an invalid file': (lambda f: f['occ']['parts']['0']['part']['solids'][0].update(valid=False), {'shape'}),
+            'a missing face': (mesh(left_out=1), {'draws'}),
+            'an open mesh': (mesh(open_edges=4), {'draws'}),
+            'a folded face': (mesh(folded=3), {'draws'}),
+            'another part of a surface': (mesh(volume=800.0), {'draws'}),
+            'an edge with no gap': (lambda f: stage(f, 'measured')['bodies'][0]['tolerance'].update(unmeasured=1),
+                                    {'tolerance'}),
+            'a face lost by a save': (lambda f: stage(f, 'reopened')['bodies'][0].update(faces=6), {'reopens'}),
+            'a refused hole': (lambda f: stage(f, 'hole').update(answer={'refused': 'no'}), {'hole'}),
+            'a hole of another size': (lambda f: f['occ']['parts']['0'].update(drilled=980.0), {'hole'}),
+        }
+        for name, (change, items) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.lost(change), items)
+
+    def test_a_file_that_does_not_open_has_no_point(self):
+        def refuse(facts):
+            facts['stages'] = [{'stage': 'refused', 'why': 'Face #12 is 0.5 mm off'}]
+        self.assertEqual(self.lost(refuse), set(score.ITEMS))
+
+    def test_what_stops_half_way_loses_what_it_did_not_reach(self):
+        def stop(facts):
+            facts['stages'] = facts['stages'][:4]
+            facts['stopped'] = 'did not finish in 300 s'
+        self.assertEqual(self.lost(stop), {'reopens', 'hole'})
+
+    def test_opencascade_is_no_witness_where_it_reads_less(self):
+        facts = good()
+        facts['occ']['source']['solids'] = []
+        points, why = score.judge(facts)
+        self.assertIsNone(points['shape'])
+        self.assertIn('unjudged', why)
+
+    def test_one_cause_reads_one_way(self):
+        self.assertEqual(score.worded('Face #12 is 0.5 mm off.'), score.worded('Face #7 is 1.25e-3 mm off'))
+
+
+class Lists(unittest.TestCase):
+    def test_every_file_has_an_address_and_a_hash(self):
+        for name, count in {'3d-builds': 422, 'census': 3000, 'assemblies': 17}.items():
+            files = score.rows(name)
+            self.assertEqual((len(files), len({f['id'] for f in files})), (count, count), name)
+            for row in files:
+                self.assertRegex(row['sha256'], r'^[0-9a-f]{64}$')
+                self.assertTrue(row['address'] == 'archive' or re.match(r'https://\S+$', row['address']), row)
+
+
+if __name__ == '__main__':
+    unittest.main()

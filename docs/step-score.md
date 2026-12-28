@@ -1,0 +1,56 @@
+# STEP import score
+
+`ci/step_score.py` scores how SolidDraft takes the STEP files of three public sets. It is step 7.20 of the [roadmap](../ROADMAP.md). The [recorded results](evidence/step-score.md) list every file without full marks under its cause.
+
+## The files
+
+| List | Files | Source |
+| --- | ---: | --- |
+| [`3d-builds`](../ci/step-sets/3d-builds.tsv) | 422 | parts made with Claude 3D Builds and shared on GitHub, each at a fixed commit |
+| [`census`](../ci/step-sets/census.tsv) | 3,000 | the frozen sample of ABC chunk 0000 that Catallax's STEP census uses |
+| [`assemblies`](../ci/step-sets/assemblies.tsv) | 17 | the AP214 files of STEPcode |
+
+A list holds each file's id, SHA-256 and address. The files belong to their authors, so none is stored here or kept as a CI artifact. The script fetches them and refuses a file whose hash has changed. The census comes in one archive of 1.6 GB. Some of its files also have an address of their own on a mirror, and those are fetched from there. To use a copy of the archive you already have, put it in the files folder as `census.7z`.
+
+## The points
+
+A file has one point for each item. An item that does not apply is not counted: a hole on a part with no flat face, or the shape of a file OpenCASCADE does not read whole. A file with no body, such as an assembly that only names other files, is not scored.
+
+| Item | What earns the point |
+| --- | --- |
+| opens | Every body the file declares opens, and each solid as a solid. The count comes from the file's text, not from either reader. |
+| shape | OpenCASCADE finds the same solids in the file and in the STEP file SolidDraft writes back: as many, all valid, with volume within 0.1%. The volume and area SolidDraft shows agree with the source too. An assembly's placed volume must agree as a whole. |
+| draws | The mesh the window draws is closed, no face is missing, no face is folded, and it encloses the body's volume within 5%, which is what a coarse mesh of a curved part may lose. |
+| tolerance | Every body is exact, or gives the widest gap between its faces with every edge measured. |
+| reopens | A fresh session opens the saved part and finds the same bodies, faces, edges, size and stated gap, and draws them. |
+| hole | One blind hole in the roomiest flat face of each part. OpenCASCADE drills the same hole in the same part and must get the same volume. The result must be valid there, draw closed and survive a save. |
+
+For an assembly every part must earn the item, and the shape and reopens items also look at the assembly as a whole.
+
+Where the two readers disagree on a volume, the script asks OpenCASCADE for a fine mesh of the same solid, because its integral over some threads and splines is off by more than 0.1%. SolidDraft must agree with one of the two.
+
+The time and memory to open and draw are recorded beside the points and cost none. They come from whatever machine ran the score, so they are not a timing measurement.
+
+## Running it
+
+`soliddraft step-check FILE --out FOLDER` takes one file through the app's own open, draw, export, save and hole, and prints what it measured. The script runs it for each file in a process of its own with a time and a memory limit, runs OpenCASCADE on the same files and compares.
+
+On GitHub, for all three sets or a sample of 100:
+
+```sh
+gh workflow run step-score.yml --ref <branch>
+gh workflow run step-score.yml --ref <branch> -f sample=100 -f shards='[0,1]'
+```
+
+`build_run` takes the program from an earlier run, which saves the build when only the script changed. Each shard first breaks a good file on purpose (a missing body, a missing face, a volume 0.4% off) and stops if the score does not see the fault.
+
+On your own machine:
+
+```sh
+cargo build --release -p soliddraft-cli
+python3.12 -m venv ocp && python3 ci/fetch.py pip ocp-8.0 ocp/bin/python
+python3 ci/step_score.py run all files results.jsonl --soliddraft target/release/soliddraft --python ocp/bin/python --jobs 8
+python3 ci/step_score.py report docs/evidence/step-score.md results.jsonl --engine 'What was run'
+```
+
+The run adds one line a file, so a run that was stopped goes on where it was. `report` takes any number of result files and writes the page and one table for each set. Run it again after an engine change and compare the tables.

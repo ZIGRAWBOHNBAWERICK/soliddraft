@@ -383,12 +383,15 @@ impl AssemblySession {
     /// What came of a drag, in a line. Nothing when it was not asked to go anywhere.
     fn outcome(&self, left: &Leaving) -> Option<(String, NoteKind)> {
         let Leaving { name, turns, asked, depth, .. } = left;
+        if let Some(why) = &self.doc.pulls().unkept {
+            return Some((crate::mates::unchanged(why), NoteKind::Error));
+        }
         // Stopped is what matters, whether it still came a little closer or not.
         if *asked && self.doc.drag_report().is_some_and(|report| report.stopped && report.error.is_none()) {
             return Some((format!("{name} stops at another part"), NoteKind::Info));
         }
         if self.doc.undo_depth() > *depth {
-            return Some((format!("Moved {name}"), NoteKind::Ok));
+            return Some(self.moved(format!("Moved {name}")));
         }
         let pulls = self.doc.pulls();
         let why = if let Some(why) = &pulls.refused {
@@ -401,6 +404,14 @@ impl AssemblySession {
             format!("{name} cannot go further that way")
         };
         Some((why, NoteKind::Info))
+    }
+
+    /// Has the view say what comes of a drag of `path` that was let go elsewhere, once its last step is
+    /// solved. `depth` is the undo steps there were before it, and `asked` whether it was asked to go
+    /// anywhere.
+    pub(super) fn leaving(&mut self, path: &OccurrencePath, depth: usize, asked: bool) {
+        let name = self.doc.table().find(path).map(|row| self.doc.listed_label(row)).unwrap_or_default();
+        self.grab = Some(Grab::Leaving(Leaving { name, turns: false, asked, along: None, depth }));
     }
 
     /// Moves what is at `path` by `pull`, as one undo step: a number typed at the handle. Returns

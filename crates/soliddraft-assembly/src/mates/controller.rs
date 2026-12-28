@@ -96,10 +96,14 @@ fn wrapped(degrees: f64) -> f64 {
 
 /// The mate `id`, to change.
 pub(crate) fn driven_mate(truth: &mut Assembly, id: MateId) -> Option<&mut Mate> {
-    truth.mates.iter_mut().find_map(|m| match m {
-        MateEntry::Known(m) if m.id() == id => Some(m),
+    let is = |m: &MateEntry| m.known().is_some_and(|m| m.id() == id);
+    // They are kept by id, those of a later version last.
+    let at = truth.mates.partition_point(|m| m.known().is_some_and(|m| m.id() < id));
+    let at = if truth.mates.get(at).is_some_and(is) { at } else { truth.mates.iter().position(is)? };
+    match &mut truth.mates[at] {
+        MateEntry::Known(m) => Some(m),
         _ => None,
-    })
+    }
 }
 
 /// Whether the driven mate `id` takes degrees.

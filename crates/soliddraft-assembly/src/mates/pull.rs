@@ -5,6 +5,7 @@
 //! to move and keep its turn cannot do either. A [`Pull`] asks for no more than the pointer
 //! says, and what the mates leave free answers it (`motion/pull.rs`).
 use std::cell::Cell;
+use std::collections::BTreeSet;
 
 use glam::{DMat3, DQuat, DVec3};
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::interference::motion::Wish;
 use crate::mates::bodies::Scope;
 use crate::mates::command::Wanted;
+use crate::mates::mechanism::Moves;
 use crate::mates::{MateRefusal, RefusalCode};
 use crate::schema::Assembly;
 use crate::{AssemblyDocument, OccurrencePath, Placement};
@@ -77,6 +79,9 @@ pub struct Pulls {
     pub freedom: Option<Freedom>,
     /// Why the last one was refused, when it was.
     pub refused: Option<MateRefusal>,
+    /// Why the drag was not kept when it was let go, however it was moved: the parts are back where
+    /// they were.
+    pub unkept: Option<MateRefusal>,
 }
 
 /// Where a pull has come.
@@ -284,26 +289,35 @@ impl AssemblyDocument {
     /// Where the drag goes from `before` for `pull`, and what the mates leave of it. Shows nothing.
     fn pull_solved(&mut self, before: &Assembly, pull: &Pull) -> Result<(Assembly, Freedom), MateRefusal> {
         let drag = self.drag.as_ref().ok_or_else(|| MateRefusal::invalid("no component drag is active"))?;
-        if drag.base != self.assembly {
-            return Err(MateRefusal::invalid("the assembly changed during the drag; cancel and start again"));
-        }
+        self.check_drag(drag)?;
         let (held, path) = (drag.held.clone(), drag.path.clone());
-        let (at, pull, mated) = {
+        self.moving(Moves::Parts(BTreeSet::from([path.clone()])), |doc| doc.pull_part(before, pull, &held, &path))
+    }
+
+    /// [`Self::pull_solved`] of the part `held`, which moves with `path`.
+    fn pull_part(
+        &mut self,
+        before: &Assembly,
+        pull: &Pull,
+        held: &OccurrencePath,
+        path: &OccurrencePath,
+    ) -> Result<(Assembly, Freedom), MateRefusal> {
+        let (at, pull) = {
             let scope = Scope::new(before, &self.table, &self.store);
             let world = |path: &OccurrencePath| {
                 scope.world(path).ok_or_else(|| MateRefusal::invalid(format!("no occurrence at {path}")))
             };
-            let at = world(&path)?;
-            let pull = if held == path { *pull } else { pull.through(&at.inverse().compose(&world(&held)?)) };
-            (at, pull, self.gather(&scope)?.bodies.contains_key(&path))
+            let at = world(path)?;
+            (at, if held == path { *pull } else { pull.through(&at.inverse().compose(&world(held)?)) })
         };
-        if !mated {
+        if !self.moves_by_mates(path) {
             let start = self.drag_frames(before)?[0];
             let wish = start.inverse().compose(&pull.placed(&at));
             return Ok((self.drag_solved(before, wish, &[])?, Freedom::Asked));
         }
         let freedom = Cell::new(Freedom::None);
-        let solved = self.solve_drag_truth(before, before, &path, Wanted::Pull { pull: &pull, freedom: &freedom })?;
+        let (moved, wanted) = (BTreeSet::from([path.clone()]), Wanted::Pull { pull: &pull, freedom: &freedom });
+        let solved = self.solve_drag_truth(before, before, path, &moved, wanted)?;
         Ok((self.drag_accepted(before.clone(), solved)?, freedom.get()))
     }
 }

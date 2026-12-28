@@ -1374,6 +1374,55 @@ fn a_pulled_part_turns_on_its_hinge_here_and_away_from_the_window() {
     std::fs::remove_dir_all(r.dir).unwrap();
 }
 
+/// A drag is solved with the parts its mates reach. They end where a solve from the saved file puts
+/// them, whatever way the drag took and wherever it was solved, and nothing else moves at all.
+#[test]
+fn a_drag_solves_the_parts_it_can_move_and_leaves_the_others() {
+    use soliddraft_assembly::Pull;
+    let mut r = rig("mechanism", Profile::Circle);
+    let reference = r.doc.assembly().sources[0].document.clone();
+    let [c, d, e] = [0.9, 0.2, 1.3].map(|turn| {
+        let at = Placement::new(DQuat::from_rotation_z(turn), DVec3::new(1.0, 2.0, 5.0));
+        r.doc.insert(reference.clone(), at).unwrap()
+    });
+    r.doc.finish_loading();
+    for (name, part) in [("H1", r.b), ("H2", c), ("H3", d), ("H4", e)] {
+        hinge(&mut r.doc, name, r.a, part);
+    }
+    r.doc.mate_gear("G", ["H1", "H2"], [2.0, 1.0], false, false).unwrap();
+    r.doc.mate_gear("Other", ["H3", "H4"], [1.0, 1.0], false, false).unwrap();
+    r.doc.save(None).unwrap();
+    let grip = DVec3::new(4.0, 0.0, 5.0);
+    let parts = [r.a, r.b, c, d, e].map(occurrence);
+    let start: Vec<Placement> = parts.iter().map(|p| world(&r.doc, p)).collect();
+    let to = |turn: f64| Pull::point(grip, DQuat::from_rotation_z(turn) * start[1].apply(grip));
+    let mut ends = Vec::new();
+    for (steps, beside) in [(1, false), (9, false), (9, true)] {
+        let mut doc = AssemblyDocument::open(&r.file, options()).unwrap();
+        doc.finish_loading();
+        doc.begin_drag(parts[1].clone()).unwrap();
+        if beside {
+            doc.drag_beside();
+        }
+        for step in 1..=steps {
+            doc.pull_drag(to(0.9 * f64::from(step) / f64::from(steps))).unwrap();
+            wait_motion(&mut doc);
+        }
+        doc.commit_drag().unwrap();
+        wait_motion(&mut doc);
+        assert!(doc.solver().diagnostics.is_empty(), "{:?}", doc.solver());
+        ends.push(parts.iter().map(|p| world(&doc, p)).collect::<Vec<_>>());
+    }
+    for end in &ends {
+        let turned = |i: usize| (start[i].rotation.inverse() * end[i].rotation).to_euler(glam::EulerRot::XYZ).2;
+        assert!((turned(1) - 0.9).abs() < 1e-6 && (turned(2) + 0.45).abs() < 1e-6, "{} {}", turned(1), turned(2));
+        for still in [0, 3, 4] {
+            assert_eq!(end[still], start[still], "part {still} is no part of it");
+        }
+    }
+    std::fs::remove_dir_all(r.dir).unwrap();
+}
+
 /// A drag that was let go is kept, whatever comes before its last step is solved: another drag, an
 /// edit, an undo, which takes back the drag alone, or a save.
 #[test]

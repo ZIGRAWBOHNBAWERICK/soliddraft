@@ -862,6 +862,14 @@ pub(crate) fn rows(s: &mut AssemblySession) -> (Value, Value, Value) {
     (Value::Array(mates), values, json!(s.doc.solver()))
 }
 
+/// Refuses when the drag that was let go last could not be kept, which its last step can say later.
+fn kept(doc: &soliddraft_assembly::AssemblyDocument) -> Result<(), String> {
+    match &doc.pulls().unkept {
+        Some(why) if !doc.dragging() => Err(refused(why.clone())),
+        _ => Ok(()),
+    }
+}
+
 fn drag(state: &mut AppState, input: &Value) -> Result<(), String> {
     let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
     s.doc.poll_drag();
@@ -893,8 +901,8 @@ fn drag(state: &mut AppState, input: &Value) -> Result<(), String> {
                 serde_json::from_value(input["placement"].clone()).map_err(|e| format!("the placement: {e}"))?;
             s.doc.preview_drag(target).map_err(refused)
         }
-        "poll" => Ok(()),
-        "commit" => s.doc.commit_drag().map_err(refused),
+        "poll" => kept(&s.doc),
+        "commit" => s.doc.commit_drag().map_err(refused).and_then(|_| kept(&s.doc)),
         "cancel" => {
             s.doc.cancel_drag();
             Ok(())
@@ -916,7 +924,7 @@ fn drag(state: &mut AppState, input: &Value) -> Result<(), String> {
                 s.doc.cancel_drag();
                 return Err(refused(e));
             }
-            s.doc.commit_drag().map_err(refused)
+            s.doc.commit_drag().map_err(refused).and_then(|_| kept(&s.doc))
         }
         _ => Err("phase is begin, update, poll, commit, cancel or move".into()),
     }

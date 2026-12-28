@@ -14,6 +14,12 @@ mod configurations;
 mod cuts;
 #[path = "display_data.rs"]
 mod display_data;
+#[path = "drag_release.rs"]
+mod drag_release;
+#[path = "drag_speed.rs"]
+mod drag_speed;
+#[path = "drag_trees.rs"]
+mod drag_trees;
 #[path = "hole_alignment.rs"]
 mod hole_alignment;
 #[path = "interference.rs"]

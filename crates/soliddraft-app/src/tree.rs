@@ -960,6 +960,7 @@ pub(crate) fn row(ui: &mut egui::Ui, spec: RowSpec<'_>) -> egui::Response {
             Rect::from_center_size(pos2(after + 6.0, rect.center().y), vec2(11.0, 11.0)),
             theme::accent(),
         );
+        after += 16.0;
     }
     let mut cut_short = false;
     if !spec.sub.is_empty() {

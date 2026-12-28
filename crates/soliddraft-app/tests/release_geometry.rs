@@ -331,7 +331,8 @@ fn nonconvex_shell_builds_displays_edits_and_exports() {
 
 #[test]
 fn tangent_shadow_and_ambiguous_equal_crossing_preserve_the_part() {
-    for (equal, expected) in [(false, "fillet.radius-too-large"), (true, "recipe.ambiguous-reference")] {
+    // What the tool answers: the plain words, never the kernel's code.
+    for (equal, expected) in [(false, "does not fit between"), (true, "matches more than one edge or face")] {
         let mut state = fresh();
         accepted(
             &mut state,

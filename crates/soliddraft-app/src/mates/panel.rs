@@ -1018,8 +1018,7 @@ fn number(ui: &mut egui::Ui, main: Main<'_>, values: &soliddraft_model::ValueTab
     let bare = |text: &str| !text.trim().is_empty() && typed_number(text, Unit::Number).is_ok();
     let held = text.strip_suffix(" mm").filter(|held| unit == "mm" && bare(held));
     let mut shown = held.unwrap_or(text).to_owned();
-    let unit = if unit == "mm" && held.is_none() && !shown.trim().is_empty() { "" } else { unit };
-    let kind = match main.unit {
+    let kind = match unit {
         "mm" => Unit::Length,
         "°" => Unit::Angle,
         _ => Unit::Number,
@@ -1027,7 +1026,9 @@ fn number(ui: &mut egui::Ui, main: Main<'_>, values: &soliddraft_model::ValueTab
     // A length may be one of the assembly's values too.
     let named = |text: &str| values.parse(text).and_then(|expression| values.length(&expression)).is_ok();
     let read = |text: &str| typed_number(text, kind).err().filter(|_| kind != Unit::Length || !named(text));
-    let response = crate::number_field::typed(ui, None, same, unit, &mut shown, false, read);
+    // What brings its own unit is not labelled with another.
+    let label = if unit == "mm" && !bare(&shown) && read(&shown).is_none() { "" } else { unit };
+    let response = crate::number_field::typed(ui, None, same, label, &mut shown, false, read);
     if response.changed() {
         *text = if unit == "mm" && bare(&shown) { format!("{shown} mm") } else { shown };
     }

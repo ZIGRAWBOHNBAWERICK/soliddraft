@@ -6,23 +6,33 @@
 #[path = "support/mod.rs"]
 mod support;
 
+use std::sync::Arc;
+
 use kurbo::{BezPath, Shape};
-use soliddraft_drawing::assembly::BomRow;
-use soliddraft_drawing::display::{layout_sheet, scale_text};
-use soliddraft_drawing::export::{self, Format, PdfInfo};
-use soliddraft_drawing::measure::{self, Pick};
-use soliddraft_drawing::{
-    Accuracy, AlignAxis, Anchor, Annotation, AnnotationId, AnnotationKind, AnnotationState, Attach, Boundary, Break,
-    Command, ContentHash, Curve2, CurveKind, DimValue, Dimension, DimensionKind, DimensionSet, DocKind, DocRef,
-    DocumentId, Drawing, DrawingMeta, EntityKind, EntityRef, FoldDirection, HiddenLines, LinearOrientation, NewDrawing,
-    Orientation, Part, PartIndex, RevisionRow, Scale, SetKind, StyleOverrides, Table, TableKind, TangentEdges,
-    Template, TemplateId, Tolerance, UndoStack, View, ViewDisplay, ViewGeometry, ViewId, ViewKind, ViewScale, apply,
-    derived,
+use soliddraft_drawing::assembly::{
+    AssemblyModel, BomRow, NewAssemblyDrawing, make_assembly_drawing, update_assembly_drawing,
 };
-use soliddraft_kernel_api::drawing::StandardView;
+use soliddraft_drawing::display::{layout_sheet, scale_text, table_home};
+use soliddraft_drawing::export::{self, Format, PdfInfo};
+use soliddraft_drawing::measure::{self, AnchorGeometry, Pick};
+use soliddraft_drawing::placed::PlacedPart;
+use soliddraft_drawing::project::{self, ViewTransform};
+use soliddraft_drawing::{
+    Accuracy, AlignAxis, Anchor, Annotation, AnnotationId, AnnotationKind, AnnotationState, Attach, BendTableRow,
+    Boundary, Break, Command, ContentHash, Curve2, CurveKind, DimValue, Dimension, DimensionKind, DimensionSet,
+    DocKind, DocRef, DocumentId, Drawing, DrawingGeometry, DrawingMeta, EntityKind, EntityRef, FoldDirection,
+    HiddenLines, HoleRow, LinearOrientation, NewDrawing, Orientation, Part, PartIndex, RevisionRow, Rigid, Scale,
+    SetKind, StyleOverrides, Table, TableKind, TangentEdges, Template, TemplateId, Tolerance, UndoStack, View,
+    ViewDisplay, ViewGeometry, ViewId, ViewKind, ViewScale, apply, derived,
+};
+use soliddraft_kernel_api::drawing::{
+    Curve3, CurveSource, SectionSpec, SectionView, StandardView, ViewCurve, ViewCurves, ViewSpec,
+};
 use soliddraft_kernel_api::pmi::FitClass;
-use soliddraft_kernel_api::{Point2, Vec3};
-use support::BoxKernel;
+use soliddraft_kernel_api::{
+    EdgeId, EdgePolyline, HistoryRecord, KernelResult, Mesh, Origin, Point2, TessellationParams, Topology, Vec3,
+};
+use support::{BoxGeometry, BoxKernel};
 
 type Xy = (f64, f64);
 /// The ends of a stroke, its layer, its width and its dashes.
@@ -443,26 +453,30 @@ fn plate() -> Drawing {
     d
 }
 
-/// Puts an annotation on the first view, its anchors and text in view millimetres.
-fn annotate(d: &mut Drawing, body: AnnotationKind, anchors: &[(EntityRef, Attach, Xy)], placement: Xy) -> AnnotationId {
-    let id = d.next_annotation_id();
-    d.sheets[0].annotations.push(Annotation {
-        id,
+/// An annotation of the first view, its anchors and text in view millimetres.
+fn annotation(d: &Drawing, body: AnnotationKind, anchors: &[(EntityRef, Attach, Xy)], placement: Xy) -> Annotation {
+    let anchors = anchors.iter().map(|(entity, attach, p)| Anchor {
+        entity: entity.clone(),
+        attach: *attach,
+        cached: Point2::new(p.0, p.1),
+    });
+    Annotation {
+        id: d.next_annotation_id(),
         view: FIRST,
         body,
-        anchors: anchors
-            .iter()
-            .map(|(entity, attach, p)| Anchor {
-                entity: entity.clone(),
-                attach: *attach,
-                cached: Point2::new(p.0, p.1),
-            })
-            .collect(),
+        anchors: anchors.collect(),
         placement: Point2::new(placement.0, placement.1),
         style: StyleOverrides::default(),
         state: AnnotationState::Ok,
         source: None,
-    });
+    }
+}
+
+/// Puts an annotation on the first view as it is.
+fn annotate(d: &mut Drawing, body: AnnotationKind, anchors: &[(EntityRef, Attach, Xy)], placement: Xy) -> AnnotationId {
+    let annotation = annotation(d, body, anchors, placement);
+    let id = annotation.id;
+    d.sheets[0].annotations.push(annotation);
     id
 }
 
@@ -1315,4 +1329,707 @@ fn what_cannot_be_drawn_or_written_is_refused_and_leaves_the_drawing_alone() {
     apply(&mut d, &Command::DeleteView { view: id }).unwrap();
     apply(&mut d, &Command::DeleteView { view: FIRST }).unwrap();
     assert!(d.sheets[0].views.is_empty() && read_svg(&d, 0).words("once").is_empty(), "its note goes with it");
+}
+
+// The block with some of its edges bent to other curves: slanted lines, bevels and a round hole.
+
+struct Redrawn<'k> {
+    block: BoxGeometry<'k>,
+    curves: Vec<(EdgeId, Curve3)>,
+}
+
+impl DrawingGeometry for Redrawn<'_> {
+    fn topology(&self) -> KernelResult<Topology> {
+        self.block.topology()
+    }
+
+    fn history(&self) -> KernelResult<Vec<HistoryRecord>> {
+        self.block.history()
+    }
+
+    fn edge_drawing(&self, edge: EdgeId) -> KernelResult<ViewCurve> {
+        match self.curves.iter().find(|(id, _)| *id == edge) {
+            Some((_, curve)) => Ok(ViewCurve::new(curve.clone(), CurveSource::Edge(edge), true)),
+            None => self.block.edge_drawing(edge),
+        }
+    }
+
+    fn rendering_edges(&self, params: &TessellationParams) -> KernelResult<Vec<EdgePolyline>> {
+        self.block.rendering_edges(params)
+    }
+
+    fn view_curves(&self, spec: &ViewSpec) -> KernelResult<ViewCurves> {
+        let mut view = self.block.view_curves(spec)?;
+        for (edge, curve) in &self.curves {
+            view.curves.retain(|c| c.source != CurveSource::Edge(*edge));
+            view.curves.push(ViewCurve::new(curve.clone(), CurveSource::Edge(*edge), true));
+        }
+        Ok(view)
+    }
+
+    fn section_view(&self, spec: &SectionSpec) -> KernelResult<SectionView> {
+        self.block.section_view(spec)
+    }
+
+    fn occlusion_mesh(&self, params: &TessellationParams, preview: bool) -> KernelResult<Mesh> {
+        self.block.occlusion_mesh(params, preview)
+    }
+
+    fn origin_name(&self, origin: &Origin) -> Option<String> {
+        self.block.origin_name(origin)
+    }
+}
+
+/// The block with these edges, by number, drawn as other curves. Edges 0 to 3 run along X, 4 to 7
+/// along Y and 8 to 11 along Z; 8 and 9 are the left and right ones of the front face.
+fn redrawn(k: &BoxKernel, curves: Vec<(usize, Curve3)>) -> Part<'_> {
+    let block = k.geometry(k.add("block", LOW, HIGH));
+    let edges = block.topology().unwrap().edges;
+    let curves = curves.into_iter().map(|(i, curve)| (edges[i].id, curve)).collect();
+    Part { geometry: Box::new(Redrawn { block, curves }), ..self::block(k) }
+}
+
+/// The lasting reference of an edge by its number.
+fn edge_named(part: &Part, number: usize) -> EntityRef {
+    let id = part.geometry.topology().unwrap().edges[number].id;
+    PartIndex::build(part).unwrap().edge_ref(id).unwrap()
+}
+
+/// The part as a later revision.
+fn revised(part: Part<'_>) -> Part<'_> {
+    Part { digest: ContentHash::of_bytes(b"block 10 6 4, changed"), ..part }
+}
+
+/// Puts a dimension on the drawing and rebuilds it from a changed part, which measures it again.
+/// Gives the drawing and where the dimension's text is: the only text under the view.
+#[track_caller]
+fn rebuilt_dimension(d: &Drawing, part: &Part, annotation: Annotation, text: &str) -> (Drawing, Xy) {
+    let mut d = d.clone();
+    run(&mut d, part, Command::AddDimension { annotation });
+    run(&mut d, part, Command::UpdateFromModel);
+    let view = d.sheets[0].views[0].position;
+    let page = read_svg(&d, 0);
+    assert_eq!(page.inside([view.u - 5.0, view.v - 60.0, view.u + 100.0, view.v - 12.0]), [text]);
+    let place = page.word(text);
+    (d, place)
+}
+
+#[test]
+fn an_angle_is_the_acute_one_whichever_way_its_lines_run_and_whichever_comes_first() {
+    let k = BoxKernel::new();
+    let d = drawn(&block(&k), "iso-a3", StandardView::Front, Scale::new(2, 1));
+    let place = d.sheets[0].views[0].position;
+    // The front view has X to the right and Z up. Neither line's direction is meant to matter,
+    // so 205 degrees is 25 the other way and 320 is 140.
+    let direction = |deg: f64| (deg.to_radians().cos(), deg.to_radians().sin());
+    let angular = || AnnotationKind::Dimension(Dimension::measured(DimensionKind::Angular, 1.0, 0));
+    let directions = [0.0, 25.0, 90.0, 140.0, 205.0, 320.0];
+    for a in directions {
+        for b in directions {
+            let turn = f64::abs(a - b) % 180.0;
+            if turn == 0.0 {
+                continue;
+            }
+            let expected = turn.min(180.0 - turn);
+            let what = format!("{a} and {b} degrees");
+            let ((ax, ay), (bx, by)) = (direction(a), direction(b));
+            // On the drawn lines alone.
+            let lines = vec![
+                curve(straight((1.0, 2.0), (1.0 + 9.0 * ax, 2.0 + 9.0 * ay)), entity("sketch", 0)),
+                curve(straight((-4.0, 3.0), (-4.0 + 6.0 * bx, 3.0 + 6.0 * by)), entity("sketch", 1)),
+            ];
+            let view = hand_view(&d, FIRST, MIDDLE, ViewScale::Sheet, lines);
+            let picks = [0, 1].map(|curve| Pick { view: FIRST, curve, end: None, at: None });
+            let found = measure::propose(&view, &picks, &[]).unwrap();
+            assert_eq!(found.kind, DimensionKind::Angular, "{what}");
+            assert!(near(found.angle, expected, 1e-6), "{what}: {}, not {expected}", found.angle);
+            // On the part's edges: a dimension of another angle takes this one at a rebuild.
+            let line = |from: Vec3, length: f64, (x, z): Xy| Curve3::Line {
+                a: from,
+                b: from + Vec3::new(length * x, 0.0, length * z),
+            };
+            let part = revised(redrawn(
+                &k,
+                vec![
+                    (0, line(Vec3::new(22.0, 30.0, 51.0), 4.0, (ax, ay))),
+                    (9, line(Vec3::new(27.0, 30.0, 52.0), 3.0, (bx, by))),
+                ],
+            ));
+            let ends = [0, 9].map(|i| (edge_named(&part, i), Attach::Mid, (0.0, 0.0)));
+            let hints = ends.each_ref().map(|(edge, ..)| edge.kernel_hint);
+            let note = annotation(&d, angular(), &ends, (40.0, -30.0));
+            let (rebuilt, word) = rebuilt_dimension(&d, &part, note, &format!("{expected}°"));
+            assert!(at(word, (place.u + 40.0, place.v - 30.0 - 1.75), 0.005), "{what}: written at {word:?}");
+            // And the value the dimension tool offers for the two edges, picked in this order.
+            let index = PartIndex::build(&part).unwrap();
+            let ctx = derived::context(&rebuilt, &part, &index, FIRST).unwrap();
+            let view = rebuilt.view(FIRST).unwrap();
+            let picks = hints.map(|hint| {
+                let curve = view.geometry.curves.iter().position(|c| c.source.kernel_hint == hint).unwrap();
+                Pick { view: FIRST, curve, end: None, at: None }
+            });
+            let found = measure::propose_model(view, &picks, &index, &ctx.xf).unwrap();
+            assert_eq!(found.kind, DimensionKind::Angular, "{what}");
+            // The drawn ends are rounded to a small part of a micrometre, on lines 3 mm long.
+            assert!(near(found.angle, expected, 1e-3), "{what}: the tool offers {}", found.angle);
+        }
+    }
+    // In the isometric view the block's edges run at -30, 30 and 90 degrees on the paper.
+    let part = revised(block(&k));
+    let d = drawn(&block(&k), "iso-a3", StandardView::Isometric, Scale::new(2, 1));
+    for pair in [[0, 4], [4, 0], [0, 8], [8, 0], [4, 8], [8, 4]] {
+        let ends = pair.map(|i| (edge_named(&part, i), Attach::Mid, (0.0, 0.0)));
+        rebuilt_dimension(&d, &part, annotation(&d, angular(), &ends, (40.0, -30.0)), "60°");
+    }
+}
+
+#[test]
+fn a_chamfer_is_its_depth_from_the_picked_side_and_its_angle_to_that_side() {
+    let k = BoxKernel::new();
+    let d = drawn(&block(&k), "iso-a3", StandardView::Front, Scale::new(2, 1));
+    let xf = ViewTransform::new(ViewSpec::standard(StandardView::Front).frame().unwrap(), 2.0, Point2::new(0.0, 0.0));
+    let corner = Vec3::new(25.0, 30.0, 52.0);
+    // A bevel that takes "across" off the level side and "down" off the upright one. From the level
+    // side it is "down" deep at atan(down / across); from the upright side the other way round.
+    let root3 = 3f64.sqrt();
+    for (across, down, level_note, upright_note) in [
+        (3.0, root3, "1.73 × 30°", "3 × 60°"),
+        (root3, 3.0, "3 × 60°", "1.73 × 30°"),
+        (3.0, 4.0, "4 × 53.13°", "3 × 36.87°"),
+        (4.0, 1.0, "1 × 14.04°", "4 × 75.96°"),
+        (2.0, 2.0, "2 × 45°", "2 × 45°"),
+    ] {
+        for from_level in [true, false] {
+            // Each corner of a profile, with each of the two edges running either way.
+            for turn in 0..16usize {
+                let bit = |i: usize| (turn >> i) & 1 == 1;
+                let sign = |flip: bool| if flip { -1.0 } else { 1.0 };
+                let (sx, sz) = (sign(bit(0)), sign(bit(1)));
+                let on_level = corner + Vec3::X * (sx * across);
+                let on_upright = corner + Vec3::Z * (sz * down);
+                let way = |back: bool, a: Vec3, b: Vec3| if back { (b, a) } else { (a, b) };
+                let bevel = way(bit(2), on_level, on_upright);
+                let side = if from_level {
+                    way(bit(3), on_level, on_level + Vec3::X * (sx * 5.0))
+                } else {
+                    way(bit(3), on_upright, on_upright + Vec3::Z * (sz * 5.0))
+                };
+                let [bevel, side] = [bevel, side].map(|(a, b)| Curve3::Line { a, b });
+                let (depth, along) = if from_level { (down, across) } else { (across, down) };
+                let what = format!("{across} by {down}, from the level side: {from_level}, turn {turn}");
+                let end = |curve, attach| AnchorGeometry { curve: Some(curve), point: Vec3::ZERO, attach };
+                let ends = [
+                    end(&bevel, Attach::Start),
+                    end(&bevel, Attach::End),
+                    end(&side, Attach::Start),
+                    end(&side, Attach::End),
+                ];
+                let (size, angle) = measure::chamfer(&ends, &xf).unwrap();
+                assert!(near(size, depth, 1e-9), "{what}: {size} deep");
+                assert!(near(angle, (depth / along).atan().to_degrees(), 1e-9), "{what}: at {angle} degrees");
+                // The whole way to paper for one direction of the edges in each corner.
+                if turn.is_multiple_of(5) {
+                    let part = revised(redrawn(&k, vec![(0, bevel.clone()), (9, side.clone())]));
+                    let ends = [(0, Attach::Start), (0, Attach::End), (9, Attach::Start), (9, Attach::End)]
+                        .map(|(i, attach)| (edge_named(&part, i), attach, (0.0, 0.0)));
+                    // A note of another chamfer, with as many decimals as this one needs.
+                    let decimals = if depth == root3 { 2 } else { 0 };
+                    let body = Dimension {
+                        chamfer_angle: Some(1.0),
+                        ..Dimension::measured(DimensionKind::Chamfer, 1.0, decimals)
+                    };
+                    let note = annotation(&d, AnnotationKind::Dimension(body), &ends, (40.0, -30.0));
+                    rebuilt_dimension(&d, &part, note, if from_level { level_note } else { upright_note });
+                }
+            }
+        }
+    }
+}
+
+// Tables on paper. Boxes are [left, bottom, right, top].
+
+/// The area inside the zone band of a template and its title block, from the paper size: margins
+/// of 10, or 20 on the left of ISO sheets, a band of 5 and a title block of 180 by 36.
+fn paper(template: &str) -> ([f64; 4], [f64; 4]) {
+    let (width, height, left) = match template {
+        "iso-a4" => (297.0, 210.0, 20.0),
+        "iso-a3" => (420.0, 297.0, 20.0),
+        "iso-a1" => (841.0, 594.0, 20.0),
+        "ansi-a" => (279.4, 215.9, 10.0),
+        "ansi-b" => (431.8, 279.4, 10.0),
+        "ansi-d" => (863.6, 558.8, 10.0),
+        other => panic!("{other}"),
+    };
+    ([left + 5.0, 15.0, width - 15.0, height - 15.0], [width - 190.0, 10.0, width - 10.0, 46.0])
+}
+
+/// What a table covers: its columns' widths added up, and 7 mm for the title, the headings and
+/// each row.
+fn covered(t: &Table) -> [f64; 4] {
+    let (width, rows) = match t.kind {
+        TableKind::Revision => (16.0 + 12.0 + 70.0 + 24.0 + 24.0, t.revisions.len()),
+        TableKind::Hole => (12.0 + 19.0 + 19.0 + 23.0, t.holes.len()),
+        TableKind::Bend => (12.0 + 22.0 + 18.0 + 24.0 + 30.0, t.bends.len()),
+        TableKind::Bom => (14.0 + 56.0 + 56.0 + 12.0, t.bom.len()),
+    };
+    let (x, top) = (t.position.u, t.position.v);
+    [x, top - 7.0 * (rows as f64 + 2.0), x + width, top]
+}
+
+fn overlap(a: [f64; 4], b: [f64; 4]) -> bool {
+    a[0] < b[2] - 0.001 && b[0] < a[2] - 0.001 && a[1] < b[3] - 0.001 && b[1] < a[3] - 0.001
+}
+
+/// What is wrong with where the first sheet's tables are: off the drawing area, on the title block
+/// or on each other.
+fn crowded(d: &Drawing) -> Vec<String> {
+    let sheet = &d.sheets[0];
+    let ([left, bottom, right, top], title) = paper(sheet.template.as_str());
+    let tables: Vec<_> = sheet.tables.iter().map(|t| (t.kind, covered(t))).collect();
+    let mut wrong = Vec::new();
+    for (i, (kind, b)) in tables.iter().enumerate() {
+        if b[0] < left - 0.001 || b[1] < bottom - 0.001 || b[2] > right + 0.001 || b[3] > top + 0.001 {
+            wrong.push(format!("the {kind:?} table is off the drawing area: {b:?}"));
+        }
+        if overlap(*b, title) {
+            wrong.push(format!("the {kind:?} table is on the title block: {b:?}"));
+        }
+        for (other, o) in &tables[i + 1..] {
+            if overlap(*b, *o) {
+                wrong.push(format!("the {kind:?} table is on the {other:?} table: {b:?}, {o:?}"));
+            }
+        }
+    }
+    wrong
+}
+
+fn revision(n: usize) -> RevisionRow {
+    RevisionRow { revision: format!("R{n}"), description: format!("Change {n}"), ..Default::default() }
+}
+
+/// A view that is only a rectangle of this width and height.
+fn frame_view(d: &Drawing, id: u32, at: Xy, (w, h): Xy) -> View {
+    let (x, y) = (w / 2.0, h / 2.0);
+    let sides = [((-x, -y), (x, -y)), ((x, -y), (x, y)), ((x, y), (-x, y)), ((-x, y), (-x, -y))];
+    let sides = sides.map(|(a, b)| curve(straight(a, b), entity("frame", id)));
+    hand_view(d, ViewId(id), Point2::new(at.0, at.1), ViewScale::Sheet, sides.to_vec())
+}
+
+/// An assembly of one block whose parts list has this many rows.
+fn listed(k: &BoxKernel, reference: DocRef, rows: u32) -> AssemblyModel<'_> {
+    let body = k.add("f1", Vec3::ZERO, HIGH - LOW);
+    let part = PlacedPart::new(Arc::new(k.geometry(body)), Rigid::IDENTITY, "2", "Block<1>");
+    let row = |item| BomRow {
+        item,
+        name: format!("Part {item}"),
+        file: format!("p{item}.sdp"),
+        quantity: 1,
+        ..Default::default()
+    };
+    AssemblyModel {
+        reference: Some(reference),
+        parts: vec![part],
+        items: vec![1],
+        bom: (1..=rows).map(row).collect(),
+        ..Default::default()
+    }
+}
+
+fn assembly_drawing(k: &BoxKernel, reference: &DocRef, template: &str) -> Drawing {
+    let new = NewAssemblyDrawing {
+        template: Template::by_id(template).unwrap(),
+        meta: DrawingMeta::default(),
+        views: vec![StandardView::Isometric],
+        scale: None,
+        balloons: false,
+        exploded: false,
+    };
+    make_assembly_drawing(&listed(k, reference.clone(), 2), &new).unwrap()
+}
+
+fn assembly() -> DocRef {
+    DocRef::new(DocumentId::new(), DocKind::Assembly, "rig.json", ContentHash::of_bytes(b"rig"))
+}
+
+#[test]
+fn tables_grow_inside_the_frame_clear_of_the_title_block_and_of_each_other() {
+    // Revisions: the most rows between the top of the drawing area and 3 mm above the title
+    // block, (height - 15 - 49) / 7 - 2 rounded down, or forty on the large sheets.
+    for (template, most) in
+        [("iso-a4", 18), ("ansi-a", 19), ("iso-a3", 31), ("ansi-b", 28), ("iso-a1", 40), ("ansi-d", 40)]
+    {
+        let ([left, _, right, top], _) = paper(template);
+        // Views that leave the top right corner free, that take it, and that take the right side.
+        for (views, x) in [
+            (vec![], right - 146.0),
+            (vec![((right - 60.0, top - 20.0), (40.0, 40.0))], right - 146.0),
+            (vec![((right - 60.0, (50.0 + top) / 2.0), (40.0, top - 50.0))], left),
+        ] {
+            let mut d = Drawing::new(model(), &Template::by_id(template).unwrap());
+            for (i, (at, size)) in views.iter().enumerate() {
+                let view = frame_view(&d, i as u32 + 1, *at, *size);
+                d.sheets[0].views.push(view);
+            }
+            for n in 1..=most {
+                apply(&mut d, &Command::AddRevision { sheet: 0, row: revision(n) }).unwrap();
+                assert!(crowded(&d).is_empty(), "{template}, {n} revisions: {:?}", crowded(&d));
+            }
+            assert_eq!(d.sheets[0].tables.len(), 1, "{template}");
+            let [x0, y0, x1, y1] = covered(&d.sheets[0].tables[0]);
+            assert!(near(x0, x, 0.001), "{template}, views at {views:?}: the table is at {x0}");
+            // On paper too, the first and the last row are in that box, the oldest on top.
+            let page = read_svg(&d, 0);
+            let [first, last] = [1, most].map(|n| page.word(&format!("Change {n}")));
+            for (word, row) in [(first, 1.0), (last, most as f64)] {
+                let above = y1 - 7.0 * (row + 1.0);
+                assert!(word.0 > x0 && word.0 < x1 && word.1 < above && word.1 > above - 7.0, "{template}: {word:?}");
+            }
+            assert!(near(y1 - 7.0 * (most as f64 + 2.0), y0, 1e-6));
+        }
+    }
+
+    // Tables that list a view, at the place offered beside it: holes, then the bends of a flat
+    // pattern just above. The large sheets have a revision table already.
+    for (template, x, up, revisions) in [
+        ("iso-a4", 130.0, 160.0, 0),
+        ("ansi-a", 130.0, 160.0, 0),
+        ("iso-a3", 200.0, 200.0, 5),
+        ("ansi-b", 200.0, 200.0, 5),
+        ("iso-a1", 200.0, 200.0, 5),
+        ("ansi-d", 200.0, 200.0, 5),
+    ] {
+        for rows in [1, 6, 15] {
+            let mut d = Drawing::new(model(), &Template::by_id(template).unwrap());
+            let holes = frame_view(&d, 1, (x, 120.0), (20.0, 8.0));
+            let mut flat = frame_view(&d, 2, (x, up), (20.0, 8.0));
+            flat.kind = ViewKind::Flat { component: String::new() };
+            d.sheets[0].views.extend([holes, flat]);
+            for n in 1..=revisions {
+                apply(&mut d, &Command::AddRevision { sheet: 0, row: revision(n) }).unwrap();
+            }
+            let height = 7.0 * (rows as f64 + 2.0);
+            let hole = HoleRow { coordinates: Point2::new(3.0, 1.0), centre: Point2::new(3.0, 1.0), diameter: 2.0 };
+            let bend =
+                BendTableRow { tag_at: Point2::new(3.0, 1.0), up: true, angle_deg: 90.0, radius: 1.0, allowance: 2.0 };
+            let home = table_home(&d.sheets[0], &d.sheets[0].views[0], (73.0, height));
+            let table = Table::hole(home, ViewId(1), vec![hole; rows]);
+            apply(&mut d, &Command::AddTable { sheet: 0, table }).unwrap();
+            let home = table_home(&d.sheets[0], &d.sheets[0].views[1], (106.0, height));
+            let table = Table::bend(home, ViewId(2), vec![bend; rows]);
+            apply(&mut d, &Command::AddTable { sheet: 0, table }).unwrap();
+            assert!(crowded(&d).is_empty(), "{template}, {rows} rows: {:?}", crowded(&d));
+            for table in d.sheets[0].tables.iter().filter(|t| t.kind != TableKind::Revision) {
+                for v in [120.0, up] {
+                    let view = [x - 10.0, v - 4.0, x + 10.0, v + 4.0];
+                    assert!(!overlap(covered(table), view), "{template}, {rows} rows: {:?} is on a view", table.kind);
+                }
+            }
+        }
+    }
+
+    // The parts list hangs from the top right and grows down to the title block at 46.
+    let k = BoxKernel::new();
+    for (template, most) in [("iso-a4", 19), ("ansi-a", 20), ("iso-a3", 31), ("ansi-b", 29)] {
+        let reference = assembly();
+        let d = assembly_drawing(&k, &reference, template);
+        for rows in [1, 3, most] {
+            let d = update_assembly_drawing(&d, &listed(&k, reference.clone(), rows)).unwrap();
+            assert!(crowded(&d).is_empty(), "{template}, {rows} parts: {:?}", crowded(&d));
+            let [x0, y0, x1, _] = covered(&d.sheets[0].tables[0]);
+            let last = read_svg(&d, 0).word(&format!("Part {rows}"));
+            assert!(last.0 > x0 && last.0 < x1 && last.1 > y0 && last.1 < y0 + 7.0, "{template}: {last:?}");
+        }
+    }
+}
+
+/// A list the sheet has no room for has to be refused, as a new parts list already is, or be put
+/// where it fits. It may not run over the title block or off the paper.
+#[test]
+fn a_table_too_long_for_its_sheet_is_refused_or_still_fits() {
+    let mut wrong = Vec::new();
+    for template in ["iso-a4", "ansi-a", "iso-a3", "ansi-b"] {
+        let mut d = Drawing::new(model(), &Template::by_id(template).unwrap());
+        for n in 1..=40 {
+            let before = d.clone();
+            match apply(&mut d, &Command::AddRevision { sheet: 0, row: revision(n) }) {
+                Err(_) => assert!(d == before, "a refused revision changes nothing"),
+                Ok(()) if !crowded(&d).is_empty() => {
+                    wrong.push(format!("{template}, {n} revisions: {:?}", crowded(&d)));
+                    break;
+                }
+                Ok(()) => {}
+            }
+        }
+        let k = BoxKernel::new();
+        let reference = assembly();
+        let made = assembly_drawing(&k, &reference, template);
+        for rows in [20, 21, 23, 30, 32, 34, 38] {
+            if let Ok(d) = update_assembly_drawing(&made, &listed(&k, reference.clone(), rows))
+                && !crowded(&d).is_empty()
+            {
+                wrong.push(format!("{template}, {rows} parts: {:?}", crowded(&d)));
+                break;
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_revision_table_made_on_an_assembly_sheet_keeps_off_the_parts_list() {
+    let k = BoxKernel::new();
+    let mut wrong = Vec::new();
+    for template in ["iso-a4", "iso-a3", "ansi-b", "iso-a1"] {
+        let mut d = assembly_drawing(&k, &assembly(), template);
+        for n in 1..=3 {
+            apply(&mut d, &Command::AddRevision { sheet: 0, row: revision(n) }).unwrap();
+        }
+        assert_eq!(d.sheets[0].tables.len(), 2, "{template}");
+        wrong.extend(crowded(&d).into_iter().map(|w| format!("{template}: {w}")));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// Crops and details. Boundaries are in the view's millimetres.
+
+fn span(a: Xy, b: Xy) -> f64 {
+    (a.0 - b.0).hypot(a.1 - b.1)
+}
+
+/// The strokes of a layer that belong to the view at "here" rather than to the one at "other",
+/// measured from the view's middle.
+fn strokes_of(page: &Page, layer: &str, here: Point2, other: Option<Point2>) -> Vec<(Xy, Xy)> {
+    let from = |p: Point2, s: &Seg| span(((s.a.0 + s.b.0) / 2.0, (s.a.1 + s.b.1) / 2.0), (p.u, p.v));
+    page.segs
+        .iter()
+        .filter(|s| s.layer == layer && other.is_none_or(|o| from(here, s) < from(o, s)))
+        .map(|s| ((s.a.0 - here.u, s.a.1 - here.v), (s.b.0 - here.u, s.b.1 - here.v)))
+        .collect()
+}
+
+/// Whether a point is inside a boundary or no more than "past" beyond it.
+fn within(boundary: &Boundary, p: Xy, past: f64) -> bool {
+    match boundary {
+        Boundary::Circle { center, radius } => span(p, (center.u, center.v)) <= radius + past,
+        Boundary::Polygon { .. } => {
+            let [x0, y0, x1, y1] = boundary.bounds();
+            (x0 - past..=x1 + past).contains(&p.0) && (y0 - past..=y1 + past).contains(&p.1)
+        }
+    }
+}
+
+/// A round or square boundary as the detail tool takes it: centre, radius and profile.
+fn detail_of(boundary: &Boundary) -> (Point2, f64, Vec<Point2>) {
+    match boundary {
+        Boundary::Circle { center, radius } => (*center, *radius, Vec::new()),
+        Boundary::Polygon { points } => {
+            let [x0, y0, x1, y1] = boundary.bounds();
+            (Point2::new((x0 + x1) / 2.0, (y0 + y1) / 2.0), (x1 - x0) / 2.0, points.clone())
+        }
+    }
+}
+
+fn round(centre: Xy, radius: f64) -> Boundary {
+    Boundary::Circle { center: Point2::new(centre.0, centre.1), radius }
+}
+
+fn square(a: Xy, b: Xy) -> Boundary {
+    Boundary::rectangle(Point2::new(a.0, a.1), Point2::new(b.0, b.1))
+}
+
+#[test]
+fn hidden_lines_end_at_the_edge_of_a_crop_and_of_a_detail() {
+    let k = BoxKernel::new();
+    let part = block(&k);
+    let index = PartIndex::build(&part).unwrap();
+    let mut d = drawn(&part, "iso-a3", StandardView::Isometric, Scale::new(2, 1));
+    let display = ViewDisplay { hidden: HiddenLines::Visible, ..Default::default() };
+    run(&mut d, &part, Command::SetViewDisplay { view: FIRST, display });
+    run(&mut d, &part, Command::MoveView { view: FIRST, to: MIDDLE });
+    // The corner at low X, high Y and low Z is hidden, (-5, 3, -2) from the middle of the block.
+    // Sheet X is (1, 1, 0) / √2 and sheet Y (-1, 1, 2) / √6. Its three edges run from it at -30,
+    // 210 and 90 degrees, each longer than 6 mm on paper.
+    let (u, v) = (2.0 * (-5.0 + 3.0) / 2f64.sqrt(), 2.0 * (5.0 + 3.0 - 4.0) / 6f64.sqrt());
+    let root3 = 3f64.sqrt();
+    for (boundary, ends) in [
+        // A circle of 4 about the corner cuts each of them 4 from it.
+        (round((u, v), 4.0), [(2.0 * root3, -2.0), (-2.0 * root3, -2.0), (0.0, 4.0)]),
+        // A rectangle 3 to each side and 2 up and down cuts the slanted ones 3 across.
+        (square((u - 3.0, v - 2.0), (u + 3.0, v + 2.0)), [(3.0, -root3), (-3.0, -root3), (0.0, 2.0)]),
+    ] {
+        let mut cropped = d.clone();
+        run(&mut cropped, &part, Command::SetViewCrop { view: FIRST, crop: Some(boundary.clone()) });
+        let crop = strokes_of(&read_svg(&cropped, 0), "HIDDEN", MIDDLE, None);
+        let crop: Vec<(Xy, Xy)> = crop.into_iter().map(|(a, b)| ((a.0 - u, a.1 - v), (b.0 - u, b.1 - v))).collect();
+        // The detail has the corner at its middle, three times as large.
+        let (centre, radius, profile) = detail_of(&boundary);
+        let (view, _) = derived::new_detail(&d, &part, &index, 0, FIRST, centre, radius, profile, 3.0, None).unwrap();
+        let here = view.position;
+        let mut detailed = d.clone();
+        run(&mut detailed, &part, Command::PlaceView { sheet: 0, view });
+        let detail = strokes_of(&read_svg(&detailed, 0), "HIDDEN", here, Some(MIDDLE));
+        for (name, found, times) in [("crop", crop, 1.0), ("detail", detail, 3.0)] {
+            let what = format!("{name} {boundary:?}: {found:?}");
+            for end in ends {
+                let end = (end.0 * times, end.1 * times);
+                assert!(
+                    found.iter().any(|(a, b)| at(*a, end, 0.02) || at(*b, end, 0.02)),
+                    "no end at {end:?} in {what}"
+                );
+            }
+            // Nothing more and nothing twice.
+            let length: f64 = found.iter().map(|(a, b)| span(*a, *b)).sum();
+            let expected: f64 = ends.iter().map(|e| span((0.0, 0.0), *e) * times).sum();
+            assert!(near(length, expected, 0.1), "{length} mm of hidden line, not {expected}, in {what}");
+        }
+    }
+}
+
+#[test]
+fn hatching_ends_at_the_edge_of_a_crop_and_of_a_detail() {
+    let mut k = BoxKernel::new();
+    k.sections = true;
+    let part = block(&k);
+    let index = PartIndex::build(&part).unwrap();
+    let mut d = drawn(&part, "iso-a3", StandardView::Front, Scale::new(5, 1));
+    run(&mut d, &part, Command::MoveView { view: FIRST, to: MIDDLE });
+    let line = derived::cutting_line(&d, &part, &index, FIRST, Vec3::new(26.0, 30.0, 51.0), false).unwrap();
+    let (view, _) = derived::new_section(&d, &part, &index, 0, FIRST, line, false, None).unwrap();
+    let (section, place) = (view.id, view.position);
+    run(&mut d, &part, Command::PlaceView { sheet: 0, view });
+    // The cut face is 6 by 4, so it reaches 15 and 10 from the middle at 5:1. Each boundary is
+    // with the hatched area inside it.
+    for (boundary, area) in [
+        (round((8.0, 4.0), 5.0), 25.0 * std::f64::consts::PI),
+        (square((2.0, -3.0), (12.0, 6.0)), 10.0 * 9.0),
+        (square((-12.0, -8.0), (-1.0, 9.0)), 11.0 * 17.0),
+    ] {
+        let mut cropped = d.clone();
+        run(&mut cropped, &part, Command::SetViewCrop { view: section, crop: Some(boundary.clone()) });
+        let (centre, radius, profile) = detail_of(&boundary);
+        let (view, _) = derived::new_detail(&d, &part, &index, 0, section, centre, radius, profile, 2.0, None).unwrap();
+        let here = view.position;
+        let mut detailed = d.clone();
+        run(&mut detailed, &part, Command::PlaceView { sheet: 0, view });
+        let magnified = boundary.mapped(-centre.u, -centre.v, 2.0);
+        for (name, d, here, other, boundary, area) in [
+            ("crop", &cropped, place, None, &boundary, area),
+            ("detail", &detailed, here, Some(place), &magnified, area * 4.0),
+        ] {
+            let what = format!("{name} {boundary:?}");
+            let strokes = strokes_of(&read_svg(d, 0), "HATCH", here, other);
+            for (a, b) in &strokes {
+                assert!(within(boundary, *a, 0.02) && within(boundary, *b, 0.02), "{what}: a stroke {a:?} to {b:?}");
+            }
+            // Lines 3 mm apart: their length times 3 is near the area, so none is missing or double.
+            let length: f64 = strokes.iter().map(|(a, b)| span(*a, *b)).sum();
+            assert!(near(length * 3.0, area, area * 0.2), "{what}: {length} mm of hatching for {area}");
+            // The DXF region is that area itself.
+            let regions: Vec<Vec<Xy>> = entities(&read_dxf(d, 0), "HATCH")
+                .iter()
+                .map(|h| h.all(10).into_iter().zip(h.all(20)).skip(1).map(|(x, y)| (x - here.u, y - here.v)).collect())
+                .filter(|ring: &Vec<Xy>| ring.iter().all(|p| within(boundary, *p, 0.02)))
+                .collect();
+            assert_eq!(regions.len(), 1, "{what}: one region inside the boundary");
+            let ring = &regions[0];
+            let next = ring.iter().cycle().skip(1);
+            let twice: f64 = ring.iter().zip(next).map(|(a, b)| a.0 * b.1 - b.0 * a.1).sum();
+            assert!(near(twice.abs() / 2.0, area, area * 0.01), "{what}: {} for {area}", twice.abs() / 2.0);
+        }
+    }
+}
+
+/// The block with a hole of radius 0.6 in its front face: at 5:1 its middle is 10 right of and 5
+/// above the middle of the view and its rim is 3 from that.
+fn with_hole(k: &BoxKernel) -> Part<'_> {
+    redrawn(k, vec![(0, Curve3::Circle { center: Vec3::new(27.0, 30.0, 53.0), normal: -Vec3::Y, radius: 0.6 })])
+}
+
+#[test]
+fn a_crop_and_a_detail_mark_the_holes_whose_middle_they_show() {
+    let k = BoxKernel::new();
+    let part = with_hole(&k);
+    let index = PartIndex::build(&part).unwrap();
+    let d = drawn(&part, "iso-a3", StandardView::Front, Scale::new(5, 1));
+    for (boundary, shown) in [
+        (square((2.0, -5.0), (30.0, 30.0)), true),
+        (square((9.0, -30.0), (30.0, 30.0)), true),
+        (square((-30.0, -30.0), (9.0, 30.0)), false),
+        (square((-30.0, -30.0), (30.0, 4.0)), false),
+        (square((11.0, -30.0), (30.0, 30.0)), false),
+        (round((10.0, 5.0), 2.0), true),
+        (round((14.0, 8.0), 5.5), true),
+        (round((14.0, 8.0), 4.5), false),
+        (round((3.0, 5.0), 5.0), false),
+    ] {
+        let mut cropped = d.clone();
+        run(&mut cropped, &part, Command::SetViewCrop { view: FIRST, crop: Some(boundary.clone()) });
+        let crop = derived::context(&cropped, &part, &index, FIRST).unwrap();
+        let (centre, radius, profile) = detail_of(&boundary);
+        let (_, detail) = derived::new_detail(&d, &part, &index, 0, FIRST, centre, radius, profile, 2.0, None).unwrap();
+        let magnified = ((10.0 - centre.u) * 2.0, (5.0 - centre.v) * 2.0);
+        for (name, ctx, place) in [("crop", &crop, (10.0, 5.0)), ("detail", &detail, magnified)] {
+            let marks = project::centre_marks(&ctx.projected, ctx.id, 1);
+            assert_eq!(marks.len(), usize::from(shown), "{name} {boundary:?}");
+            for mark in marks {
+                let p = mark.anchors[0].cached;
+                assert!(at((p.u, p.v), place, 0.01), "{name} {boundary:?}: a mark at {p:?}");
+            }
+        }
+    }
+}
+
+/// Centre lines may reach 2 mm past what they mark, and no further, also where a crop ends it.
+#[test]
+#[ignore = "they are drawn past the edge now; whether they should be is not decided"]
+fn centre_lines_and_centre_marks_end_at_the_edge_of_a_crop() {
+    let k = BoxKernel::new();
+    let part = with_hole(&k);
+    let index = PartIndex::build(&part).unwrap();
+    let mut d = drawn(&part, "iso-a3", StandardView::Front, Scale::new(5, 1));
+    let ctx = derived::context(&d, &part, &index, FIRST).unwrap();
+    let mark = project::centre_marks(&ctx.projected, FIRST, d.next_annotation_id().0).remove(0);
+    run(&mut d, &part, Command::AddAnnotation { annotation: mark });
+    // A centreline between the left and the right edge, 25 to each side and 10 up and down.
+    let (left, right) = (edge_named(&part, 8), edge_named(&part, 9));
+    let ends = [
+        (left.clone(), Attach::Start, (-25.0, -10.0)),
+        (left, Attach::End, (-25.0, 10.0)),
+        (right.clone(), Attach::Start, (25.0, -10.0)),
+        (right, Attach::End, (25.0, 10.0)),
+    ];
+    let centreline = annotation(&d, AnnotationKind::Centreline, &ends, (0.0, 0.0));
+    run(&mut d, &part, Command::AddAnnotation { annotation: centreline });
+    let place = d.sheets[0].views[0].position;
+    let drawn_in = |d: &Drawing| strokes_of(&read_svg(d, 0), "CENTER", place, None);
+    let has = |found: &[(Xy, Xy)], a: Xy, b: Xy| {
+        found.iter().any(|(p, q)| at(*p, a, 0.01) && at(*q, b, 0.01) || at(*p, b, 0.01) && at(*q, a, 0.01))
+    };
+    let whole = drawn_in(&d);
+    // The line reaches 2 past the edges; the mark's arms end 2.5 past the rim, 5.5 out.
+    assert!(has(&whole, (0.0, -12.0), (0.0, 12.0)), "{whole:?}");
+    assert!(has(&whole, (14.0, 5.0), (15.5, 5.0)), "{whole:?}");
+    let mut wrong = Vec::new();
+    for boundary in [
+        square((-30.0, -30.0), (30.0, 6.0)),
+        square((9.0, -30.0), (30.0, 30.0)),
+        square((-30.0, -30.0), (5.0, 30.0)),
+        round((0.0, 0.0), 6.0),
+        round((10.0, 5.0), 2.0),
+    ] {
+        let mut cropped = d.clone();
+        run(&mut cropped, &part, Command::SetViewCrop { view: FIRST, crop: Some(boundary.clone()) });
+        let past: Vec<_> = drawn_in(&cropped)
+            .into_iter()
+            .filter(|(a, b)| !within(&boundary, *a, 2.01) || !within(&boundary, *b, 2.01))
+            .collect();
+        if !past.is_empty() {
+            wrong.push(format!("{boundary:?}: {past:?}"));
+        }
+        // Taken off again, both are as they were.
+        run(&mut cropped, &part, Command::SetViewCrop { view: FIRST, crop: None });
+        let back = drawn_in(&cropped);
+        assert!(has(&back, (0.0, -12.0), (0.0, 12.0)) && has(&back, (14.0, 5.0), (15.5, 5.0)), "{back:?}");
+    }
+    assert!(wrong.is_empty(), "drawn past the crop: {wrong:#?}");
 }

@@ -699,15 +699,18 @@ fn read_urdf(text: &str) -> Robot {
     robot
 }
 
+fn sdf_pose(text: &str) -> Pose {
+    let n = numbers(text);
+    (fixed_turns(DVec3::from_slice(&n[3..])), DVec3::from_slice(&n))
+}
+
+fn sdf_tag(text: &str, name: &str) -> String {
+    between(text, &format!("<{name}>"), "</").unwrap_or_else(|| panic!("no {name}: {text}")).trim().to_owned()
+}
+
 fn read_sdf(text: &str) -> Robot {
     let mut robot = Robot::default();
-    let pose = |text: &str| -> Pose {
-        let n = numbers(text);
-        (fixed_turns(DVec3::from_slice(&n[3..])), DVec3::from_slice(&n))
-    };
-    let tag = |text: &str, name: &str| {
-        between(text, &format!("<{name}>"), "</").unwrap_or_else(|| panic!("no {name}: {text}")).trim().to_owned()
-    };
+    let (pose, tag) = (sdf_pose, sdf_tag);
     for link in pieces(text, "<link", "</link>") {
         let Some(own) = between(link, "<inertial>", "</inertial>") else { continue };
         let of = |name: &str| tag(own, name).parse::<f64>().unwrap();
@@ -779,6 +782,12 @@ fn read_usd(text: &str) -> (Vec<f64>, Vec<Moves>) {
     (masses, joints)
 }
 
+/// A joint's limits read along +z, whichever way the file's axis runs.
+fn upwards(joint: &Moves) -> [f64; 2] {
+    let [low, high] = joint.limits;
+    if joint.axis.z > 0.0 { [low, high] } else { [-high, -low] }
+}
+
 /// One joint that turns -50 to 30 degrees about the arm's axis and one that slides 7 mm down to
 /// 13 mm up, both read along +z whichever way the file's axis runs.
 fn check_joints(joints: &[Moves], what: &str) {
@@ -786,9 +795,7 @@ fn check_joints(joints: &[Moves], what: &str) {
     for (turns, wanted) in [(true, [-50.0 * PI / 180.0, 30.0 * PI / 180.0]), (false, [-0.007, 0.013])] {
         let joint = joints.iter().find(|j| j.turns == turns).unwrap_or_else(|| panic!("{what}: turns {turns}"));
         close(joint.axis.z.abs(), 1.0, 1e-5, &format!("{what}: the axis {} is upright", joint.axis));
-        let [low, high] = joint.limits;
-        let upwards = if joint.axis.z > 0.0 { [low, high] } else { [-high, -low] };
-        for (found, wanted) in upwards.into_iter().zip(wanted) {
+        for (found, wanted) in upwards(joint).into_iter().zip(wanted) {
             close(found, wanted, 1e-6, &format!("{what}: limit, turns {turns}"));
         }
         if turns {
@@ -945,6 +952,351 @@ fn a_robot_part_gets_the_collision_shape_chosen_for_it_until_it_is_set_back() {
         }
     }
     assert_eq!(write(Some("auto")), unset, "auto is what a part has before anything is chosen");
+}
+
+/// A disc 20 across and 10 high that stays put, and an arm 8 across and 30 high over it on the same
+/// upright axis, its foot at `foot` and turned 20 degrees. Gives the two components' ids.
+fn disc_and_arm(tag: &str, foot: f64) -> (Shop, u64, u64) {
+    let mut s = Shop::new(tag);
+    s.part(&[circle([0.0, 0.0], 8.0)], 30.0);
+    s.density(2700.0);
+    let arm = s.save("arm.dwprt");
+    s.part(&[circle([30.0, 20.0], 20.0)], 10.0);
+    s.density(7850.0);
+    s.save("disc.dwprt");
+    let disc: u64 = s.assemble().parse().unwrap();
+    s.call("assembly_mate_origin", json!({ "name": "Ground", "component": disc, "align_axes": true }));
+    let turned = DQuat::from_rotation_z(20.0_f64.to_radians());
+    let arm: u64 = s.insert(&arm, [30.0, 20.0, foot], turned).parse().unwrap();
+    (s, disc, arm)
+}
+
+fn round_side(part: u64) -> Value {
+    json!({ "component": part, "feature": "Boss-Extrude1", "generator": "side" })
+}
+
+fn cap(part: u64, which: &str) -> Value {
+    json!({ "component": part, "face": format!("Boss-Extrude1 · {which} cap") })
+}
+
+fn plane(part: u64, which: &str) -> Value {
+    json!({ "component": part, "plane": format!("{which} plane") })
+}
+
+/// Adds the mates, writes the assembly in every robot format, checks the one joint's limits in
+/// each, in radians or metres along +z, and takes the mates away again.
+fn check_limits(s: &mut Shop, what: &str, mates: Vec<(&str, Value)>, turns: bool, wanted: [f64; 2]) -> Vec<String> {
+    let mut misses = Vec::new();
+    let mut added = Vec::new();
+    for (tool, mate) in mates {
+        let name = mate["name"].clone();
+        match s.attempt(tool, mate) {
+            Ok(_) => added.push(name),
+            Err(why) => misses.push(format!("{what}, {name}: {why}")),
+        }
+    }
+    for (format, extension) in [("urdf", "urdf"), ("sdf", "sdf"), ("mjcf", "xml"), ("usd", "usda")] {
+        let file = format!("limits-{format}.{extension}");
+        s.call(&format!("assembly_export_{format}"), json!({ "path": s.path(&file) }));
+        let text = s.text(&file);
+        let joints = match format {
+            "urdf" => read_urdf(&text).joints,
+            "sdf" => read_sdf(&text).joints,
+            "mjcf" => read_mjcf(&text).joints,
+            _ => read_usd(&text).1,
+        };
+        let found: Vec<(bool, [f64; 2])> = joints.iter().map(|j| (j.turns, upwards(j))).collect();
+        let right = matches!(&found[..], [(t, limits)] if *t == turns
+            && limits.iter().zip(wanted).all(|(f, w)| (f - w).abs() < 1e-6));
+        if !right {
+            misses.push(format!("{what}, {format}: {found:?}, not {wanted:?}"));
+        }
+    }
+    for name in added.iter().rev() {
+        s.call("assembly_delete_mate", json!({ "mate": name }));
+    }
+    misses
+}
+
+#[test]
+fn a_turning_joint_keeps_the_range_that_all_of_its_limits_allow_in_every_robot_file() {
+    // The arm stands on the disc and is turned 20 degrees now, so a stop at 50 leaves 30.
+    let (mut s, disc, arm) = disc_and_arm("turn-limits", 10.0);
+    let mut misses = Vec::new();
+    // The hinge's own stops, then Limit Angle mates: from the disc to the arm, or from the arm to
+    // the disc, which reads the same turn the other way round. Last, the turn all of them allow.
+    let (on, back) = (false, true);
+    let cases = [
+        ("the angle cuts the low end", Some([-30, 50]), vec![(on, [-10, 90])], [-10.0, 50.0]),
+        ("the angle cuts the high end", Some([-30, 50]), vec![(on, [-90, 35])], [-30.0, 35.0]),
+        ("the angle cuts both ends", Some([-30, 50]), vec![(on, [-10, 35])], [-10.0, 35.0]),
+        ("the angle cuts neither end", Some([-30, 50]), vec![(on, [-90, 90])], [-30.0, 50.0]),
+        ("an angle from the arm to the disc", Some([-30, 50]), vec![(back, [-35, 60])], [-30.0, 35.0]),
+        ("two angles, one for each end", None, vec![(on, [-10, 180]), (on, [-180, 35])], [-10.0, 35.0]),
+        ("two angles, one each way", None, vec![(on, [-15, 170]), (back, [-40, 170])], [-15.0, 40.0]),
+        ("only the low end is near", None, vec![(on, [15, 180])], [15.0, 180.0]),
+        ("only the high end is near", None, vec![(on, [-180, 25])], [-180.0, 25.0]),
+    ];
+    for (what, stops, angles, [low, high]) in cases {
+        let mut hinge = json!({
+            "name": "Elbow", "axes": [round_side(disc), round_side(arm)],
+            "planes": [cap(disc, "End"), cap(arm, "Start")], "alignment": "aligned", "plane_alignment": "opposed"
+        });
+        if let Some(stops) = stops {
+            hinge["angle_limits"] = json!(stops);
+        }
+        let mut mates = vec![("assembly_mate_hinge", hinge)];
+        for (n, (back, [min, max])) in angles.into_iter().enumerate() {
+            let (a, b) = if back { (arm, disc) } else { (disc, arm) };
+            let mate = json!({
+                "name": format!("Angle {n}"), "a": plane(a, "Right"), "b": plane(b, "Right"),
+                "reference": plane(disc, "Top"), "min_degrees": min, "max_degrees": max
+            });
+            mates.push(("assembly_mate_limit_angle", mate));
+        }
+        let left = [low, high].map(|stop: f64| (stop - 20.0).to_radians());
+        misses.extend(check_limits(&mut s, what, mates, true, left));
+    }
+    assert!(misses.is_empty(), "{}", misses.join("\n"));
+}
+
+/// A Limit Distance between the disc's top at 10 and the arm's foot, from either one.
+fn gap(name: &str, disc: u64, arm: u64, back: bool, [min, max]: [u32; 2]) -> (&'static str, Value) {
+    let (top, foot) = (cap(disc, "End"), cap(arm, "Start"));
+    let (a, b) = if back { (foot, top) } else { (top, foot) };
+    let limits = json!({
+        "name": name, "a": a, "b": b, "min": format!("{min} mm"), "max": format!("{max} mm"), "alignment": "opposed"
+    });
+    ("assembly_mate_limit_distance", limits)
+}
+
+/// A Limit Distance from the assembly's floor, the disc's Top plane, to the arm's upper end.
+fn height(name: &str, disc: u64, arm: u64, [min, max]: [u32; 2]) -> (&'static str, Value) {
+    let limits = json!({
+        "name": name, "a": plane(disc, "Top"), "b": cap(arm, "End"),
+        "min": format!("{min} mm"), "max": format!("{max} mm"), "alignment": "aligned"
+    });
+    ("assembly_mate_limit_distance", limits)
+}
+
+#[test]
+fn a_sliding_joint_keeps_the_range_that_all_of_its_limits_allow_in_every_robot_file() {
+    // The arm's foot is at 22, 12 above the disc, and its upper end at 52. It slides and cannot turn.
+    let (mut s, disc, arm) = disc_and_arm("slide-limits", 22.0);
+    let track = json!({ "name": "Track", "a": round_side(disc), "b": round_side(arm), "lock_rotation": true });
+    s.call("assembly_mate_concentric", track);
+    let own = gap("Gap", disc, arm, false, [5, 25]);
+    let mut misses = Vec::new();
+    // Each with how far down and up the arm may still go, in millimetres.
+    let cases = [
+        ("the height cuts the low end", vec![own.clone(), height("Height", disc, arm, [49, 99])], [-3.0, 13.0]),
+        ("the height cuts the high end", vec![own.clone(), height("Height", disc, arm, [31, 56])], [-7.0, 4.0]),
+        ("the height cuts both ends", vec![own.clone(), height("Height", disc, arm, [50, 57])], [-2.0, 5.0]),
+        ("the height cuts neither end", vec![own.clone(), height("Height", disc, arm, [31, 99])], [-7.0, 13.0]),
+        ("a gap from the arm to the disc", vec![own, gap("Back", disc, arm, true, [8, 40])], [-4.0, 13.0]),
+        ("the gap from the arm alone", vec![gap("Back", disc, arm, true, [8, 14])], [-4.0, 2.0]),
+        ("only the low end is near", vec![gap("Gap", disc, arm, false, [11, 500])], [-1.0, 488.0]),
+        ("only the high end is near", vec![gap("Gap", disc, arm, false, [0, 14])], [-12.0, 2.0]),
+    ];
+    for (what, mates, left) in cases {
+        misses.extend(check_limits(&mut s, what, mates, false, left.map(|mm: f64| mm / 1000.0)));
+    }
+    assert!(misses.is_empty(), "{}", misses.join("\n"));
+}
+
+#[test]
+fn a_joint_that_turns_and_slides_keeps_each_range_its_own() {
+    let (mut s, disc, arm) = disc_and_arm("both-limits", 22.0);
+    let spin = json!({ "name": "Spin", "a": round_side(disc), "b": round_side(arm) });
+    s.call("assembly_mate_concentric", spin);
+    for (name, min, max) in [("Wide", -30, 50), ("Low", -10, 90)] {
+        let angle = json!({
+            "name": name, "a": plane(disc, "Right"), "b": plane(arm, "Right"), "reference": plane(disc, "Top"),
+            "min_degrees": min, "max_degrees": max
+        });
+        s.call("assembly_mate_limit_angle", angle);
+    }
+    for (tool, mate) in [gap("Gap", disc, arm, false, [5, 25]), height("Height", disc, arm, [31, 56])] {
+        s.call(tool, mate);
+    }
+    s.call("assembly_export_mjcf", json!({ "path": s.path("both.xml") }));
+    let joints = read_mjcf(&s.text("both.xml")).joints;
+    assert_eq!(joints.len(), 2, "MuJoCo has one joint that turns and one that slides");
+    // Turns -10 to 50 from 20 now; slides 5 to 16 above the disc (56 - 30 - 10), from 12 now.
+    for (turns, wanted) in [(true, [-30.0, 30.0].map(f64::to_radians)), (false, [-0.007, 0.004])] {
+        let joint = joints.iter().find(|j| j.turns == turns).unwrap();
+        for (found, wanted) in upwards(joint).into_iter().zip(wanted) {
+            close(found, wanted, 1e-6, &format!("limit, turns {turns}"));
+        }
+    }
+}
+
+/// A collision shape in metres, where it stands in the assembly. A box has its three sides, a
+/// cylinder its radius and length along its own z, a sphere its radius.
+#[derive(Debug)]
+struct Solid {
+    kind: &'static str,
+    sizes: DVec3,
+    stands: Pose,
+}
+
+const SOLIDS: [&str; 3] = ["box", "cylinder", "sphere"];
+
+fn urdf_solids(text: &str) -> Vec<Solid> {
+    let joints = pieces(text, "<joint", "</joint>");
+    let mut found = Vec::new();
+    for link in pieces(text, "<link", "</link>") {
+        let stands = urdf_stands(&joints, attr(link, "name").unwrap());
+        for shape in pieces(link, "<collision>", "</collision>") {
+            let of = |name: &str| attr(shape, name).unwrap().parse::<f64>().unwrap();
+            let kind = SOLIDS.into_iter().find(|k| shape.contains(&format!("<{k}"))).expect("a plain shape");
+            let sizes = match kind {
+                "box" => vec3(attr(shape, "size").unwrap()),
+                "cylinder" => DVec3::new(of("radius"), of("length"), 0.0),
+                _ => DVec3::new(of("radius"), 0.0, 0.0),
+            };
+            found.push(Solid { kind, sizes, stands: then(stands, urdf_origin(shape)) });
+        }
+    }
+    found
+}
+
+fn sdf_solids(text: &str) -> Vec<Solid> {
+    let mut found = Vec::new();
+    for link in pieces(text, "<link", "</link>") {
+        let stands = sdf_pose(&sdf_tag(link, "pose"));
+        for shape in pieces(link, "<collision ", "</collision>") {
+            let of = |name: &str| sdf_tag(shape, name).parse::<f64>().unwrap();
+            let kind = SOLIDS.into_iter().find(|k| shape.contains(&format!("<{k}"))).expect("a plain shape");
+            let sizes = match kind {
+                "box" => vec3(&sdf_tag(shape, "size")),
+                "cylinder" => DVec3::new(of("radius"), of("length"), 0.0),
+                _ => DVec3::new(of("radius"), 0.0, 0.0),
+            };
+            found.push(Solid { kind, sizes, stands: then(stands, sdf_pose(&sdf_tag(shape, "pose"))) });
+        }
+    }
+    found
+}
+
+/// MuJoCo gives half of each side and half of a cylinder's length.
+fn mjcf_solids(text: &str) -> Vec<Solid> {
+    let mut found = Vec::new();
+    let mut stands: Vec<Pose> = vec![(DQuat::IDENTITY, DVec3::ZERO)];
+    let pose = |line: &str| -> Pose {
+        let [w, x, y, z] = <[f64; 4]>::try_from(numbers(attr(line, "quat").unwrap())).unwrap();
+        (DQuat::from_xyzw(x, y, z, w), vec3(attr(line, "pos").unwrap()))
+    };
+    for line in between(text, "<worldbody>", "</worldbody>").unwrap().lines().map(str::trim) {
+        let here = *stands.last().unwrap();
+        if line.starts_with("<body") {
+            stands.push(then(here, pose(line)));
+        } else if line.starts_with("</body") {
+            stands.pop();
+        } else if line.starts_with("<geom class=\"collision\"") {
+            let kind = SOLIDS.into_iter().find(|k| attr(line, "type") == Some(*k)).expect("a plain shape");
+            let half = numbers(attr(line, "size").unwrap());
+            let sizes = match kind {
+                "box" => DVec3::from_slice(&half) * 2.0,
+                "cylinder" => DVec3::new(half[0], half[1] * 2.0, 0.0),
+                _ => DVec3::new(half[0], 0.0, 0.0),
+            };
+            found.push(Solid { kind, sizes, stands: then(here, pose(line)) });
+        }
+    }
+    found
+}
+
+#[test]
+fn every_robot_file_has_each_collision_shape_in_metres_round_its_part() {
+    let mut s = Shop::new("collision-sizes");
+    s.part(&[block()], 4.0);
+    s.density(1200.0);
+    let block = s.save("block.dwprt");
+    // A rod 7 across and 19 long, its middle at (3, -5, 9.5), and the block askew beside it.
+    s.part(&[circle([3.0, -5.0], 7.0)], 19.0);
+    s.density(2700.0);
+    s.save("rod.dwprt");
+    let rod = s.assemble();
+    let at = DVec3::new(40.0, -15.0, 20.0);
+    let block = s.insert(&block, at.to_array(), skew());
+    let (rod_middle, block_middle) = (DVec3::new(3.0, -5.0, 9.5), skew() * BLOCK_MIDDLE + at);
+
+    let sides = DVec3::new(10.0, 6.0, 4.0);
+    // The least cylinder round the block runs along its 10: half the 6 by 4 end's diagonal is
+    // sqrt(9 + 4), and pi * 13 * 10 is less than pi * 29 * 6 or pi * 34 * 4. A sphere goes through
+    // its corners, sqrt(25 + 9 + 4) from its middle.
+    let along = DVec3::new(13.0_f64.sqrt(), 10.0, 0.0);
+    let ball = DVec3::new(38.0_f64.sqrt(), 0.0, 0.0);
+    let round = DVec3::new(3.5, 19.0, 0.0);
+    type Reader = fn(&str) -> Vec<Solid>;
+    let readers: [(&str, &str, Reader); 3] =
+        [("urdf", "urdf", urdf_solids), ("sdf", "sdf", sdf_solids), ("mjcf", "xml", mjcf_solids)];
+    let mut misses = Vec::new();
+    // What is chosen for the block and the rod, then what the block gets. The rod fills a cylinder,
+    // so it gets one unasked too.
+    for (for_block, for_rod, kind, sizes) in [
+        ("auto", "auto", "box", sides),
+        ("box", "cylinder", "box", sides),
+        ("cylinder", "cylinder", "cylinder", along),
+        ("sphere", "auto", "sphere", ball),
+    ] {
+        for (part, shape) in [(&block, for_block), (&rod, for_rod)] {
+            s.call("assembly_set_collision", json!({ "part": part, "shape": shape }));
+        }
+        for (format, extension, read) in readers {
+            let file = format!("shapes-{format}.{extension}");
+            s.call(&format!("assembly_export_{format}"), json!({ "path": s.path(&file) }));
+            let solids = read(&s.text(&file));
+            let there = |middle: DVec3| solids.iter().find(|b| b.stands.1.distance(middle * 1e-3) < 1e-6);
+            let same = |found: DVec3, mm: DVec3| found.distance(mm * 1e-3) < 1e-6;
+            // A cylinder's own z lies along the rod's z, or along the block's x.
+            let lies = |b: &Solid, way: DVec3| (b.stands.0 * DVec3::Z).dot(way).abs() > 1.0 - 1e-9;
+            let rod_right =
+                there(rod_middle).is_some_and(|b| b.kind == "cylinder" && same(b.sizes, round) && lies(b, DVec3::Z));
+            let block_right = there(block_middle).is_some_and(|b| {
+                b.kind == kind
+                    && match kind {
+                        // The box may have its sides in any order, as long as it is turned to suit.
+                        "box" => {
+                            let r = DMat3::from_quat(skew().inverse() * b.stands.0);
+                            let spans = DMat3::from_cols(r.x_axis.abs(), r.y_axis.abs(), r.z_axis.abs());
+                            same(spans * b.sizes, sizes)
+                        }
+                        "cylinder" => same(b.sizes, sizes) && lies(b, skew() * DVec3::X),
+                        _ => same(b.sizes, sizes),
+                    }
+            });
+            if solids.len() != 2 || !rod_right || !block_right {
+                misses.push(format!("{for_block} and {for_rod} in {format}: {solids:?}"));
+            }
+        }
+
+        // USD scales a cube of side 1, and gives a cylinder's whole height.
+        s.call("assembly_export_usd", json!({ "path": s.path("shapes.usda") }));
+        let text = s.text("shapes.usda");
+        let after = |shape: &str, key: &str| numbers(between(shape, &format!("{key} = "), "\n").unwrap());
+        let shapes = |of: &str| pieces(&text, &format!("def {of} \"collider_"), "}");
+        let mut found: Vec<DVec3> = Vec::new();
+        for cylinder in shapes("Cylinder") {
+            found.push(DVec3::new(after(cylinder, "double radius")[0], after(cylinder, "double height")[0], 0.0));
+        }
+        for sphere in shapes("Sphere") {
+            found.push(DVec3::new(after(sphere, "double radius")[0], 0.0, 0.0));
+        }
+        for cube in shapes("Cube") {
+            let rows = after(cube, "matrix4d xformOp:transform");
+            let mut sides = [0, 4, 8].map(|row| DVec3::from_slice(&rows[row..]).length());
+            sides.sort_by(|a, b| b.total_cmp(a));
+            found.push(DVec3::from_array(sides));
+        }
+        for wanted in [round, sizes] {
+            if found.len() != 2 || !found.iter().any(|f| f.distance(wanted * 1e-3) < 1e-6) {
+                misses.push(format!("{for_block} and {for_rod} in usd: {found:?}, not {wanted} mm"));
+            }
+        }
+    }
+    assert!(misses.is_empty(), "{}", misses.join("\n"));
 }
 
 #[test]

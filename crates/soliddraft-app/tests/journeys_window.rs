@@ -1,23 +1,33 @@
 //! Whole journeys through what the window does: Preferences, saved settings, shortcuts, the
-//! camera, sections, what shows, the tree, kept copies, recent files and display units.
+//! camera, sections, what shows, the tree, kept copies, recent files, display units, the keys
+//! in forms and the values a sketch dimension offers.
 
-use egui::{Key, Modifiers, Pos2, Rect, Vec2, pos2, vec2};
+#[path = "support/ui.rs"]
+mod ribbon;
+
+use egui::{Event, Id, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Vec2, pos2, vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{By, NodeT, Queryable};
 use glam::Vec3;
 use soliddraft_app::commands::{KeyChord, ShortcutPreset, Shortcuts};
 use soliddraft_app::document::{
     AxisKind, Command, DisplayMesh, Document, ExtrudeParams, PlaneKind, ProfileKind, Selection, SketchPlane, ViewItem,
 };
+use soliddraft_app::document::{Direction2, ExtrudeDraft, FeatureKind, StartKind};
 use soliddraft_app::file;
 use soliddraft_app::graphics::{CurvedSurfaces, Graphics, GraphicsPreset, SectionHatch};
 use soliddraft_app::navigation::view_keys;
 use soliddraft_app::navigation::{
     Action, Button, Chord, EventKind, Mods, NavEvent, NavigationSettings, Router, ZoomAnchor,
 };
+use soliddraft_app::number_field::NumberField;
 use soliddraft_app::preferences::{self, Change, Preferences};
 use soliddraft_app::recovery::Recovery;
 use soliddraft_app::section::{SectionPlane, State as Section};
 use soliddraft_app::settings::{self, DocumentSettings, GridStyle, InstallKind, ReferenceDisplay};
-use soliddraft_app::state::{AppAction, AppState, DisplayUnit};
+use soliddraft_app::sketcher::{self, Frame};
+use soliddraft_app::state::{AppAction, AppState, DisplayUnit, EditorParams, SketchSel, SketchSession, Tool};
+use soliddraft_app::theme;
 use soliddraft_app::theme::{Appearance, Background, BuiltIn, Selection as ThemeChoice};
 use soliddraft_app::tree_visibility;
 use soliddraft_app::viewport::camera::{Camera, Framing, StandardView};
@@ -25,7 +35,9 @@ use soliddraft_app::viewport::scenes::Scene;
 use soliddraft_app::viewport::{PickFilter, apply_navigation};
 use soliddraft_document::recovery::file_name;
 use soliddraft_document::{AutosavePolicy, DocKind};
-use soliddraft_sketch::{P2, Sketch};
+use soliddraft_kernel_api::Plane;
+use soliddraft_model::{ThinFeature, ThinSide};
+use soliddraft_sketch::{ConstraintKind, DistanceKind, EntityId, EntityKind, P2, Sketch, SolveStatus};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -1090,4 +1102,523 @@ fn lengths_read_the_same_in_every_display_unit() {
         assert!((unit.from_mm(9144.0) * unit.mm_per_unit() - 9144.0).abs() < 1e-9, "{unit:?} back again");
     }
     assert_eq!(DisplayUnit::ALL.len(), cases.len());
+}
+
+/// Presses a key in one frame. It comes up at the start of the next.
+fn press(app: &mut ribbon::App, modifiers: Modifiers, key: Key) {
+    let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+    app.input_mut().events.extend([Event::ModifiersChanged(modifiers), event(true)]);
+    app.step();
+    app.input_mut().events.extend([event(false), Event::ModifiersChanged(Modifiers::NONE)]);
+}
+
+fn type_text(app: &mut ribbon::App, text: &str) {
+    app.input_mut().events.push(Event::Text(text.into()));
+    app.step();
+}
+
+/// What has the keyboard, with the name a screen reader hears. It is never a disabled control.
+fn stop(app: &ribbon::App) -> (Id, String) {
+    let id = app.ctx.memory(|m| m.focused()).expect("the keyboard is lost");
+    let node = app.query_all(By::new()).find(|node| node.is_focused()).expect("the keyboard is on nothing");
+    assert!(!node.accesskit_node().is_disabled(), "the keyboard is on a disabled control");
+    (id, node.accesskit_node().label().unwrap_or_default())
+}
+
+/// Tab once round a form from where the keyboard is: every stop is met once.
+fn round(app: &mut ribbon::App) -> Vec<(Id, String)> {
+    let mut stops = vec![stop(app)];
+    loop {
+        press(app, Modifiers::NONE, Key::Tab);
+        let at = stop(app);
+        if at.0 == stops[0].0 {
+            return stops;
+        }
+        assert!(stops.iter().all(|seen| seen.0 != at.0), "Tab came to {} twice", at.1);
+        assert!(stops.len() < 100, "Tab never comes round");
+        stops.push(at);
+    }
+}
+
+/// Shift+Tab once round: from the first stop to the last, over the middle, to the first again.
+fn back_round(app: &mut ribbon::App, stops: &[(Id, String)]) {
+    for expected in stops.iter().rev() {
+        press(app, Modifiers::SHIFT, Key::Tab);
+        assert_eq!(stop(app).0, expected.0, "Shift+Tab should come to {}", expected.1);
+    }
+}
+
+fn names(stops: &[(Id, String)]) -> Vec<&str> {
+    stops.iter().map(|(_, name)| name.as_str()).collect()
+}
+
+#[test]
+fn tab_goes_round_a_form_over_the_fields_that_show() {
+    let (_guard, dir) = config("form-keys");
+    let mut app = ribbon::app(ribbon::sketch());
+    let open = |app: &mut ribbon::App| {
+        let sketch = app.state().state.doc.features[0].id;
+        app.state_mut().state.doc.selection = Some(Selection::Feature(sketch));
+        ribbon::run_command(app, "extrude");
+        assert_eq!(stop(app).1, "Depth number box", "the form opens in its first value");
+    };
+    let set = |app: &mut ribbon::App, change: &dyn Fn(&mut ExtrudeParams)| {
+        let editor = app.state_mut().state.editor.as_mut().expect("the form is open");
+        let EditorParams::Extrude(p) = &mut editor.params else { panic!("the extrude form is open") };
+        change(p);
+        app.run_steps(2);
+    };
+    open(&mut app);
+    let plain = round(&mut app);
+    let plain = names(&plain);
+    // The depth is typed in the bar and not met again in the panel.
+    assert!(plain.contains(&"Draft") && !plain.contains(&"Depth value"), "{plain:?}");
+    assert_eq!(plain.iter().filter(|name| name.ends_with(" value")).count(), 0, "no other value shows: {plain:?}");
+
+    // Both directions and a wall, each section unfolded. The form greys Draft then: it is made
+    // in one direction only, and never of a wall.
+    for section in ["From", "Direction 2", "Thin feature"] {
+        app.state_mut().state.feature_panel.set_open("extrude", section, true);
+    }
+    set(&mut app, &|p| {
+        p.choices.from = StartKind::Offset { distance: 5.0, reverse: false };
+        p.choices.direction2 = Some(Direction2::default());
+        p.choices.thin = Some(ThinFeature { thickness: 1.0, side: ThinSide::Two { other: 1.0 } });
+    });
+    let values =
+        ["Depth number box", "Start offset value", "Depth 2 value", "Wall thickness value", "Second thickness value"];
+    let all = round(&mut app);
+    back_round(&mut app, &all);
+    let all = names(&all);
+    assert_eq!(all[..values.len()], values, "the values come first, top to bottom");
+    assert!(all.len() > values.len() && !all.contains(&"Draft"), "then the controls that are not grey: {all:?}");
+
+    // Each number typed on the way lands in its own field, with its own unit.
+    for (typed, name) in ["12", "0.2 cm", "1in", "3/2", "2.5"].into_iter().zip(values) {
+        assert_eq!(stop(&app).1, name);
+        type_text(&mut app, typed);
+        press(&mut app, Modifiers::NONE, Key::Tab);
+    }
+    app.step();
+    set(&mut app, &|p| {
+        let StartKind::Offset { distance, reverse: false } = p.choices.from else { panic!("{:?}", p.choices.from) };
+        let Some(ThinFeature { thickness, side: ThinSide::Two { other } }) = p.choices.thin else { panic!("no wall") };
+        let held = [p.depth, distance, p.choices.direction2.as_ref().unwrap().depth, thickness, other];
+        let expected = [12.0, 2.0, 25.4, 1.5, 2.5];
+        assert!(held.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-9), "{held:?}, not {expected:?}");
+    });
+
+    // Escape from a value in the middle leaves the form and makes nothing.
+    for name in ["Second thickness value", "Wall thickness value"] {
+        press(&mut app, Modifiers::SHIFT, Key::Tab);
+        assert_eq!(stop(&app).1, name);
+    }
+    type_text(&mut app, "8");
+    press(&mut app, Modifiers::NONE, Key::Escape);
+    app.run_steps(2);
+    assert!(app.state().state.editor.is_none());
+    assert_eq!(app.state().state.doc.features.len(), 1);
+
+    // One direction and a draft. Enter in the last value makes the part from all three.
+    open(&mut app);
+    set(&mut app, &|p| {
+        p.choices.from = StartKind::Offset { distance: 5.0, reverse: false };
+        p.draft = Some(ExtrudeDraft::default());
+    });
+    for (typed, next) in [("12", "Start offset value"), ("3", "Draft angle value")] {
+        type_text(&mut app, typed);
+        press(&mut app, Modifiers::NONE, Key::Tab);
+        assert_eq!(stop(&app).1, next);
+    }
+    type_text(&mut app, "4");
+    press(&mut app, Modifiers::NONE, Key::Enter);
+    let limit = Instant::now() + Duration::from_secs(60);
+    while let Some(editor) = &app.state().state.editor {
+        let said = app.state().state.note.as_ref().map(|note| &note.text);
+        assert!(Instant::now() < limit, "Enter leaves the form open: {:?}, {said:?}", editor.error);
+        app.step();
+    }
+    let made = app.state().state.doc.features.iter().find_map(|f| match &f.kind {
+        FeatureKind::Extrude(p) => Some(p),
+        _ => None,
+    });
+    let p = made.expect("an extrusion");
+    let StartKind::Offset { distance, reverse: false } = p.choices.from else { panic!("{:?}", p.choices.from) };
+    let held = [p.depth, distance, p.draft.as_ref().expect("a draft").angle];
+    assert!(held.iter().zip([12.0, 3.0, 4.0]).all(|(a, b)| (a - b).abs() < 1e-9), "{held:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn preferences_keys_skip_what_is_off_and_enter_and_escape_end_it() {
+    let (_guard, dir) = config("preference-keys");
+    let mut app = ribbon::app(ribbon::blank());
+    let (minutes, edits) = ("Minutes between recovery copies", "Edits before a recovery copy");
+    let open = |app: &mut ribbon::App, policy: AutosavePolicy| {
+        app.state_mut().state.set_autosave(policy).unwrap();
+        let state = &app.state().state;
+        let mut p = Preferences::new(&state.navigation, state.viewport.references, state.viewport.grid_style)
+            .with_autosave(policy);
+        p.open_page(preferences::AUTOSAVE);
+        app.state_mut().preferences = Some(p);
+        app.run_steps(4);
+    };
+    let focus = |app: &mut ribbon::App, name: &str| {
+        app.get_by_label(name).focus();
+        app.run_steps(3);
+        assert_eq!(stop(app).1, name);
+    };
+    let two_minutes = AutosavePolicy { enabled: true, interval_seconds: 120, edits: 10 };
+
+    // Off, the two numbers are grey and Tab passes them. On, it stops at both, in order.
+    open(&mut app, AutosavePolicy { enabled: false, ..two_minutes });
+    focus(&mut app, "Search settings");
+    let off = round(&mut app);
+    back_round(&mut app, &off);
+    let off = names(&off);
+    assert!(!off.contains(&minutes) && !off.contains(&edits), "{off:?}");
+    open(&mut app, two_minutes);
+    focus(&mut app, minutes);
+    press(&mut app, Modifiers::NONE, Key::Tab);
+    assert_eq!(stop(&app).1, edits, "from one value to the next");
+    press(&mut app, Modifiers::SHIFT, Key::Tab);
+    assert_eq!(stop(&app).1, minutes);
+
+    // Enter in the search box is the box's own: the window stays, with what was typed.
+    focus(&mut app, "Search settings");
+    type_text(&mut app, "autosave");
+    press(&mut app, Modifiers::NONE, Key::Enter);
+    app.step();
+    let p = app.state().preferences.as_ref().expect("Enter in the search box closes nothing");
+    assert_eq!(p.search, "autosave");
+    // Escape there is the window's Cancel.
+    press(&mut app, Modifiers::NONE, Key::Escape);
+    app.step();
+    assert!(app.state().preferences.is_none());
+
+    // In a value Enter is OK and Escape is Cancel: 5 minutes are 300 seconds.
+    for (key, seconds) in [(Key::Escape, 120), (Key::Enter, 300)] {
+        open(&mut app, two_minutes);
+        focus(&mut app, minutes);
+        type_text(&mut app, "5");
+        press(&mut app, Modifiers::NONE, key);
+        app.run_steps(2);
+        assert!(app.state().preferences.is_none(), "{key:?} closes the window");
+        assert_eq!(
+            app.state().state.autosave_policy(),
+            AutosavePolicy { interval_seconds: seconds, ..two_minutes },
+            "{key:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A window of its own with the app's fonts, drawn by `add` and never rendered.
+fn small_window<S: 'static>(state: S, mut add: impl FnMut(&mut egui::Ui, &mut S) + 'static) -> Harness<'static, S> {
+    let mut dressed = false;
+    let mut window = Harness::builder().with_size(vec2(1000.0, 760.0)).build_ui_state(
+        move |ui, state: &mut S| {
+            // The fonts are there from the frame after they are given.
+            if std::mem::replace(&mut dressed, true) {
+                add(ui, state);
+            } else {
+                theme::install(ui.ctx(), theme::Mode::Light);
+                ui.ctx().request_repaint();
+            }
+        },
+        state,
+    );
+    window.run_steps(3);
+    window
+}
+
+/// Gives the window's one number field the keyboard.
+fn focus_number<S>(window: &mut Harness<'static, S>) {
+    window.get_by_role(egui::accesskit::Role::SpinButton).focus();
+    window.run_steps(3);
+}
+
+#[test]
+fn a_number_field_takes_units_sums_and_arrow_keys() {
+    // What the field is for, what it held, what is typed, and what it holds after Enter.
+    let cases = [
+        (" mm", 10.0, "25", 25.0),
+        (" mm", 10.0, "25 mm", 25.0),
+        (" mm", 10.0, "2.5 cm", 25.0),
+        (" mm", 10.0, "1.5m", 1500.0),
+        (" mm", 10.0, "1in", 25.4),
+        (" mm", 10.0, "-4", -4.0),
+        (" mm", 10.0, "10+5", 15.0),
+        (" mm", 10.0, "3*(4+1)", 15.0),
+        (" mm", 10.0, "30/4", 7.5),
+        // The ends of the range -50 to 2000 are in it.
+        (" mm", 10.0, "2000", 2000.0),
+        (" mm", 10.0, "-50", -50.0),
+        // No number, another kind of unit and a number out of range leave the old value.
+        (" mm", 10.0, "3x", 10.0),
+        (" mm", 10.0, "5deg", 10.0),
+        (" mm", 10.0, "2000.5", 10.0),
+        (" mm", 10.0, "3 m", 10.0),
+        (" mm", 10.0, "-51", 10.0),
+        ("°", 20.0, "45", 45.0),
+        ("°", 20.0, "45 deg", 45.0),
+        ("°", 20.0, "1in", 20.0),
+        ("", 7.0, "8.25", 8.25),
+        ("", 7.0, "1in", 7.0),
+    ];
+    let mut window = small_window((0.0, ""), |ui, (value, unit): &mut (f64, &'static str)| {
+        ui.add(NumberField::new(value).speed(0.5).range(-50.0..=2000.0).suffix(*unit));
+    });
+    let mut wrong = Vec::new();
+    for (unit, before, typed, after) in cases {
+        *window.state_mut() = (before, unit);
+        window.run_steps(2);
+        focus_number(&mut window);
+        window.event(Event::Text(typed.into()));
+        window.run_steps(2);
+        window.key_press(Key::Enter);
+        window.run_steps(3);
+        let held = window.state().0;
+        if (held - after).abs() > 1e-9 {
+            wrong.push(format!("{typed:?} in a field of {unit:?} gives {held}, not {after}"));
+        }
+    }
+    // Up adds a step of 0.5 and Down takes one away, inside the range.
+    let arrows: [(f64, &[Key], f64); 7] = [
+        (10.0, &[Key::ArrowUp], 10.5),
+        (10.0, &[Key::ArrowDown], 9.5),
+        (10.0, &[Key::ArrowUp, Key::ArrowUp, Key::ArrowUp], 11.5),
+        (0.0, &[Key::ArrowDown, Key::ArrowDown, Key::ArrowUp], -0.5),
+        (2000.0, &[Key::ArrowUp], 2000.0),
+        (-50.0, &[Key::ArrowDown], -50.0),
+        (10.0, &[Key::ArrowLeft, Key::ArrowRight], 10.0),
+    ];
+    for (before, keys, after) in arrows {
+        *window.state_mut() = (before, " mm");
+        window.run_steps(2);
+        focus_number(&mut window);
+        for &key in keys {
+            window.key_press(key);
+            window.run_steps(1);
+        }
+        window.key_press(Key::Enter);
+        window.run_steps(3);
+        let held = window.state().0;
+        if (held - after).abs() > 1e-9 {
+            wrong.push(format!("{keys:?} from {before} gives {held}, not {after}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn arrow_keys_step_a_whole_number_by_one() {
+    let mut window = small_window(5_u32, |ui, count: &mut u32| {
+        ui.add(NumberField::new(count).range(1..=20));
+    });
+    for (key, expected) in [(Key::ArrowUp, 6), (Key::ArrowUp, 7), (Key::ArrowDown, 6)] {
+        focus_number(&mut window);
+        window.key_press(key);
+        window.run_steps(2);
+        window.key_press(Key::Enter);
+        window.run_steps(2);
+        assert_eq!(*window.state(), expected, "{key:?}");
+    }
+}
+
+/// An open sketch on the Top plane, seen from above.
+struct Sheet {
+    session: SketchSession,
+    doc: Document,
+    camera: Camera,
+    rect: Rect,
+}
+
+fn sheet() -> Harness<'static, Sheet> {
+    let mut doc = Document::new("Sheet", soliddraft_app::startup::kernel());
+    let plane = SketchPlane::Reference { plane: PlaneKind::Top, offset: 0.0 };
+    let id = doc.apply(Command::AddSketch { plane }).unwrap().unwrap();
+    let mut camera = Camera::default();
+    camera.orthographic = true;
+    camera.distance = 200.0;
+    camera.set_view(StandardView::Top);
+    settle(&mut camera);
+    let session = SketchSession::new(id, Plane::XY, Sketch::new(), true);
+    small_window(Sheet { session, doc, camera, rect: WIDE }, |ui, sheet: &mut Sheet| {
+        sheet.rect = ui.max_rect();
+        let response = ui.allocate_rect(sheet.rect, Sense::click_and_drag());
+        let Sheet { session, doc, camera, rect } = sheet;
+        sketcher::run(ui, session, doc, camera, *rect, &response, None, false, None);
+    })
+}
+
+/// Clicks a place on the sheet.
+fn click_on(sheet: &mut Harness<'static, Sheet>, at: P2) {
+    let Sheet { camera, rect, .. } = sheet.state();
+    let pos = Frame { plane: Plane::XY, camera, rect: *rect }.screen(at).unwrap();
+    assert!(rect.contains(pos), "{at:?} is off the sheet");
+    sheet.hover_at(pos);
+    sheet.run_steps(2);
+    for pressed in [true, false] {
+        sheet.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        sheet.run_steps(1);
+    }
+}
+
+/// How the things to dimension are chosen.
+enum Picks<'a> {
+    /// Clicked with the tool open.
+    Clicked(&'a [P2]),
+    /// Selected before the tool opens, by their place in the drawing.
+    Selected([usize; 2]),
+}
+
+/// Draws `kinds`, dimensions what is picked and places the value at `place`. The sketch must stay
+/// where it was drawn. Answers the dimension and the value it offers.
+fn dimension(
+    sheet: &mut Harness<'static, Sheet>,
+    kinds: &[EntityKind],
+    picks: &Picks<'_>,
+    place: P2,
+) -> (ConstraintKind, f64) {
+    let mut sketch = Sketch::new();
+    let ids: Vec<EntityId> = kinds.iter().map(|kind| sketch.add(kind.clone(), false)).collect();
+    let feature = sheet.state().doc.features[0].id;
+    let mut session = SketchSession::new(feature, Plane::XY, sketch, true);
+    if let Picks::Selected(chosen) = picks {
+        session.selection = chosen.iter().map(|&i| SketchSel::Entity(ids[i])).collect();
+    }
+    session.set_tool(Tool::Dimension);
+    sheet.state_mut().session = session;
+    sheet.run_steps(1);
+    if let Picks::Clicked(points) = picks {
+        for &point in *points {
+            click_on(sheet, point);
+        }
+    }
+    assert!(sheet.state().session.sketch.constraints.is_empty(), "nothing is placed before the last click");
+    click_on(sheet, place);
+
+    let session = &sheet.state().session;
+    let edit = session.dim_edit.as_ref().unwrap_or_else(|| panic!("no value is offered at {place:?} for {kinds:?}"));
+    let constraint = session.sketch.constraint(edit.constraint).unwrap();
+    let value = constraint.value().unwrap();
+    let offered: f64 = edit.text.parse().unwrap();
+    assert!((offered - value).abs() < 0.01, "{offered} is offered for {value}");
+    assert!(matches!(session.sketch.status, SolveStatus::UnderDefined | SolveStatus::FullyDefined));
+    for (id, kind) in ids.iter().zip(kinds) {
+        let mut drawn = Sketch::new();
+        let was = drawn.add(kind.clone(), false);
+        let (was, now) = (drawn.entity(was).unwrap().points(), session.sketch.entity(*id).unwrap().points());
+        assert_eq!(was.len(), now.len());
+        for (was, now) in was.iter().zip(&now) {
+            assert!(was.dist(*now) < 1e-4, "the first value moved {was:?} to {now:?} in {kinds:?}");
+        }
+    }
+    (constraint.kind.clone(), value)
+}
+
+fn line(a: (f64, f64), b: (f64, f64)) -> EntityKind {
+    EntityKind::Line { a: P2::new(a.0, a.1), b: P2::new(b.0, b.1) }
+}
+
+/// A line through its middle at an angle, drawn one way or the other.
+fn line_at(middle: (f64, f64), degrees: f64, length: f64, turned: bool) -> EntityKind {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let half = if turned { -length / 2.0 } else { length / 2.0 };
+    line((middle.0 - half * cos, middle.1 - half * sin), (middle.0 + half * cos, middle.1 + half * sin))
+}
+
+#[test]
+fn the_first_angle_offered_is_the_one_drawn() {
+    let mut sheet = sheet();
+    // The first line is at 10 degrees, the second at 45, 100 or 150: 35, 90 and 140 apart.
+    for (second, apart) in [(45.0, 35.0), (100.0, 90.0), (150.0, 140.0)] {
+        for (first_turned, second_turned) in [(false, false), (true, false), (false, true), (true, true)] {
+            let kinds =
+                [line_at((-20.0, -15.0), 10.0, 24.0, first_turned), line_at((15.0, 10.0), second, 20.0, second_turned)];
+            // Five along each line from its middle, clear of its ends.
+            let on = |middle: (f64, f64), degrees: f64| {
+                let (sin, cos) = degrees.to_radians().sin_cos();
+                P2::new(middle.0 + 5.0 * cos, middle.1 + 5.0 * sin)
+            };
+            let (a, b) = (on((-20.0, -15.0), 10.0), on((15.0, 10.0), second));
+            for picks in
+                [Picks::Clicked(&[a, b]), Picks::Clicked(&[b, a]), Picks::Selected([0, 1]), Picks::Selected([1, 0])]
+            {
+                let (kind, value) = dimension(&mut sheet, &kinds, &picks, P2::new(0.0, -32.0));
+                assert!(matches!(kind, ConstraintKind::Angle { .. }), "{kind:?}");
+                // Two lines make an angle and its supplement.
+                assert!(
+                    (value - apart).abs() < 1e-3 || (value - (180.0 - apart)).abs() < 1e-3,
+                    "{value} offered for lines {apart} apart, turned {first_turned} and {second_turned}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_first_distance_or_size_offered_is_the_one_drawn() {
+    use DistanceKind::{Aligned, Horizontal, Vertical};
+    let mut sheet = sheet();
+    let at = |(u, v): (f64, f64)| P2::new(u, v);
+    // From (-14, -6) to (10, 12): 24 across, 18 up and 30 along. Where the value is put says
+    // which: above or below, beside, and between or off a corner.
+    let (p, q) = ((-14.0, -6.0), (10.0, 12.0));
+    for (place, way, expected) in [
+        ((-2.0, 25.0), Horizontal, 24.0),
+        ((-2.0, -20.0), Horizontal, 24.0),
+        ((22.0, 3.0), Vertical, 18.0),
+        ((-26.0, 3.0), Vertical, 18.0),
+        ((-8.0, 8.0), Aligned, 30.0),
+        ((20.0, 22.0), Aligned, 30.0),
+    ] {
+        for kinds in [[line(p, q)], [line(q, p)]] {
+            // The line, or its ends in either order.
+            for picks in [&[at((-8.0, -1.5))][..], &[at(p), at(q)], &[at(q), at(p)]] {
+                let (kind, value) = dimension(&mut sheet, &kinds, &Picks::Clicked(picks), at(place));
+                assert!(matches!(kind, ConstraintKind::Distance { kind, .. } if kind == way), "{kind:?} at {place:?}");
+                assert!((value - expected).abs() < 1e-6, "{value} at {place:?}, not {expected}");
+            }
+        }
+    }
+
+    let slope = line((0.0, -20.0), (12.0, -4.0));
+    // Ten off the 3-4-5 slope: its normal is (0.8, -0.6).
+    let beside = [line((8.0, -26.0), (20.0, -10.0)), line((20.0, -10.0), (8.0, -26.0))];
+    let from_there = line((14.0, -18.0), (40.0, -25.0));
+    let (on_slope, on_beside, point) = (at((3.0, -16.0)), at((11.0, -22.0)), at((14.0, -18.0)));
+    let far = line((9.0, 12.0), (30.0, 20.0));
+    let circle = EntityKind::Circle { center: P2::new(-10.0, 5.0), radius: 7.0 };
+    let arc = EntityKind::Arc { center: P2::new(25.0, 0.0), start: P2::new(30.0, 0.0), end: P2::new(25.0, 5.0) };
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let on_circle = at((-10.0 + 7.0 * half, 5.0 + 7.0 * half));
+    let on_arc = at((25.0 + 5.0 * half, 5.0 * half));
+    /// Its name, what is drawn, where it is clicked, where the number goes, and the number.
+    type Case = (&'static str, Vec<EntityKind>, Vec<P2>, (f64, f64), f64);
+    let cases: [Case; 13] = [
+        ("a level line", vec![line((-14.0, 5.0), (10.0, 5.0))], vec![at((-8.0, 5.0))], (-2.0, 20.0), 24.0),
+        ("an upright line", vec![line((10.0, 12.0), (10.0, -6.0))], vec![at((10.0, 7.0))], (25.0, 3.0), 18.0),
+        ("a line, then a point", vec![slope.clone(), from_there.clone()], vec![on_slope, point], (25.0, 5.0), 10.0),
+        ("a point, then a line", vec![slope.clone(), from_there], vec![point, on_slope], (25.0, 5.0), 10.0),
+        ("level lines", vec![slope.clone(), beside[0].clone()], vec![on_slope, on_beside], (30.0, 10.0), 10.0),
+        ("the other first", vec![slope.clone(), beside[0].clone()], vec![on_beside, on_slope], (30.0, 10.0), 10.0),
+        ("one drawn back", vec![slope.clone(), beside[1].clone()], vec![on_slope, on_beside], (30.0, 10.0), 10.0),
+        ("that one first", vec![slope, beside[1].clone()], vec![on_beside, on_slope], (30.0, 10.0), 10.0),
+        // A point alone is measured from the origin: (9, 12) is 15 away.
+        ("a point", vec![far.clone()], vec![at((9.0, 12.0))], (2.0, 9.0), 15.0),
+        ("a point across", vec![far.clone()], vec![at((9.0, 12.0))], (4.0, 30.0), 9.0),
+        ("a point up", vec![far], vec![at((9.0, 12.0))], (-15.0, 6.0), 12.0),
+        // A circle is given by its diameter and an arc by its radius.
+        ("a circle", vec![circle], vec![on_circle], (-10.0, 30.0), 14.0),
+        ("an arc", vec![arc], vec![on_arc], (40.0, 15.0), 5.0),
+    ];
+    for (what, kinds, picks, place, expected) in cases {
+        let (kind, value) = dimension(&mut sheet, &kinds, &Picks::Clicked(&picks), at(place));
+        assert!((value - expected).abs() < 1e-6, "{what}: {value}, not {expected}");
+        if let ConstraintKind::Radius { diameter, .. } = kind {
+            assert_eq!(diameter, what == "a circle", "{what}");
+        }
+    }
 }

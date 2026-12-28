@@ -12,7 +12,14 @@ use soliddraft_kernel_api::{
 use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_materials::Material;
 use soliddraft_model::configs::Edit;
-use soliddraft_model::plastic::{PartingFeature, PlasticStart, RibEnds, RibFeature, RibThickness};
+use soliddraft_model::hole_stack::{HoleSide, HoleStage, StageShape};
+use soliddraft_model::hole_wizard::{
+    CountersinkOption, HoleEndCondition, HoleFit, HoleOptions, HoleStandard, HoleType, HoleWizardSpec,
+};
+use soliddraft_model::plastic::{
+    BossFeature, BossHole, LipFeature, PartingFeature, PlasticStart, RibEnds, RibFeature, RibThickness, SnapFeature,
+    SnapPlace,
+};
 use soliddraft_model::sheet_metal::{
     BaseFlangeFeature, BendMeasure, BendRow, BendTable, EdgeFlangeFeature, FlangeLength, SheetSettings,
 };
@@ -23,8 +30,8 @@ use soliddraft_model::{
     BlendFeature, Command, Contour, DatumAxis, DatumPlane, Document, DraftFeature, EndCondition, ExtrudeFeature,
     ExtrudeOp, ExtrudeOptions, ExtrudeStart, FaceRef, FeatureId, FeatureKind, FeatureStatus, FieldGrade, HoleFeature,
     LoftFeature, LoftProfile, MirrorFeature, PatternFeature, PatternRow, PatternSpec, PlaneRef, ProfileSource, PullRef,
-    RevolveFeature, ShapeEdit, ShellFeature, ShellOpenings, SketchFeature, SketchPlane, SweepFeature, ThickenFeature,
-    ThinFeature, ThinSide,
+    RevolveFeature, ShaftThread, ShapeEdit, ShellFeature, ShellOpenings, SketchFeature, SketchPlane, SweepFeature,
+    ThickenFeature, ThinFeature, ThinSide,
 };
 
 fn part() -> Document {
@@ -1162,4 +1169,619 @@ fn each_body_weighs_what_its_own_material_says() {
     weighs(&d, 8500.0, 4500.0, "the second takes the part's again");
     d.undo().unwrap();
     weighs(&d, 8500.0, 2700.0, "undone");
+}
+
+/// A solid that rises from a height, up or down, about one upright line, by its area at each
+/// distance from there. Simpson's rule is exact for areas that change with the square.
+fn rise(from: f64, sense: f64, height: f64, at: (f64, f64), area: impl Fn(f64) -> f64) -> Piece {
+    let (a, b, c) = (area(0.0), 4.0 * area(height / 2.0), area(height));
+    let v = height / 6.0 * (a + b + c);
+    let moment = height / 6.0 * (b * height / 2.0 + c * height);
+    (v, [at.0, at.1, from + sense * moment / v])
+}
+
+/// Material that is added, for [less].
+fn more((v, at): Piece) -> Piece {
+    (-v, at)
+}
+
+/// The slope of a draft: how far a wall leans in over 1 mm.
+fn lean(draft: f64) -> f64 {
+    draft.to_radians().tan()
+}
+
+/// A plate X 10 to 50, Y 5 to 35 between two heights, one of them the parting plane at Z 0, with
+/// a parting plane that states this draft and a wall of 2 mm.
+fn moulded(draft: f64, low: f64, high: f64) -> (Document, FeatureId, Piece) {
+    let mut d = part();
+    let settings = PartingFeature { draft_deg: draft, wall: 2.0, ..PartingFeature::on(top(0.0)) };
+    let parting = add(&mut d, FeatureKind::Parting(settings));
+    let s = rect(&mut d, top(0.0), (30.0, 20.0), (40.0, 30.0));
+    let down = low < 0.0;
+    add(&mut d, extrusion(s, ExtrudeOp::Boss, blind(high - low), down, ExtrudeOptions::default()));
+    (d, parting, cuboid([10.0, 5.0, low], [50.0, 35.0, high]))
+}
+
+/// The four flat walls of a rectangle this far inside the plate's outline. They look away from
+/// its middle, or towards it.
+fn walls_at(d: &Document, inside: f64, outwards: bool) {
+    for (normal, at) in
+        [(Vec3::X, 50.0 - inside), (-Vec3::X, -10.0 - inside), (Vec3::Y, 35.0 - inside), (-Vec3::Y, -5.0 - inside)]
+    {
+        if outwards {
+            face(d, normal, at);
+        } else {
+            face(d, -normal, -at);
+        }
+    }
+}
+
+#[test]
+fn a_lip_and_its_groove_leave_the_clearance_on_every_side() {
+    // A lip 1.5 wide and 3 high. Left out, its inset is the wall of 2 and the clearance.
+    let mut failed = Vec::new();
+    for (what, inset, clearance, near) in [
+        ("just inside the wall", None, 0.2, 2.2),
+        ("with a wider gap", None, 0.5, 2.5),
+        ("at its own inset", Some(1.0), 0.2, 1.0),
+        ("without a gap", Some(3.0), 0.0, 3.0),
+    ] {
+        for (parts, own, draft) in
+            [(0.0, None, 0.0_f64), (2.0, None, 2.0), (0.0, Some(2.0), 2.0), (2.0, Some(0.0), 0.0)]
+        {
+            every(&mut failed, &format!("{what}, draft {parts} and {own:?}"), || {
+                let t = lean(draft);
+                let room = |inside: f64| (40.0 - 2.0 * inside) * (30.0 - 2.0 * inside);
+                // Both sides lean in towards the band's middle.
+                let band = |near: f64, far: f64| move |h: f64| room(near + t * h) - room(far - t * h);
+                let feature = |d: &Document, parting, groove| {
+                    FeatureKind::Lip(LipFeature {
+                        parting,
+                        face: face_ref(d, Vec3::Z, 0.0),
+                        inset,
+                        width: 1.5,
+                        height: 3.0,
+                        clearance,
+                        groove,
+                        draft_deg: own,
+                    })
+                };
+                let (mut d, parting, plate) = moulded(parts, -2.0, 0.0);
+                let lip = feature(&d, parting, false);
+                add(&mut d, lip);
+                let raised = rise(0.0, 1.0, 3.0, (30.0, 20.0), band(near, near + 1.5));
+                is_piece(&d, less(plate, &[more(raised)]), "lip");
+                face(&d, Vec3::Z, 3.0);
+                if draft < 0.1 {
+                    walls_at(&d, near, true);
+                    walls_at(&d, near + 1.5, false);
+                }
+
+                // The groove is wider by the clearance on each side, and deeper by it once.
+                let (mut d, parting, plate) = moulded(parts, -10.0, 0.0);
+                let groove = feature(&d, parting, true);
+                add(&mut d, groove);
+                let (near, far) = (near - clearance, near + 1.5 + clearance);
+                let sunk = rise(0.0, -1.0, 3.0 + clearance, (30.0, 20.0), band(near, far));
+                is_piece(&d, less(plate, &[sunk]), "groove");
+                face(&d, Vec3::Z, -3.0 - clearance);
+                if draft < 0.1 {
+                    walls_at(&d, near, false);
+                    walls_at(&d, far, true);
+                }
+            });
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+#[test]
+fn bosses_ribs_hooks_and_windows_have_their_stated_sizes() {
+    let mut failed = Vec::new();
+    let drafts = [(0.0, None, 0.0_f64), (2.0, None, 2.0), (0.0, Some(2.0), 2.0), (2.0, Some(0.0), 0.0)];
+
+    // Posts 6 across and 8 high at two places. A hole starts at the top and narrows going in; one
+    // of 9 mm goes 1 mm into the plate.
+    let places = [(18.0, 12.0), (40.0, 28.0)];
+    for (parts, own, draft) in drafts {
+        for hole in [None, Some(5.0), Some(9.0)] {
+            for down in [false, true] {
+                every(&mut failed, &format!("bosses {parts} {own:?}, hole {hole:?}, down {down}"), || {
+                    let t = lean(draft);
+                    let (sense, low, high) = if down { (-1.0, 0.0, 2.0) } else { (1.0, -2.0, 0.0) };
+                    let (mut d, parting, plate) = moulded(parts, low, high);
+                    let bosses = FeatureKind::Boss(BossFeature {
+                        parting,
+                        start: PlasticStart::Parting { flip: down },
+                        points: places.iter().map(|p| P2::new(p.0, p.1)).collect(),
+                        diameter: 6.0,
+                        height: 8.0,
+                        hole: hole.map(|depth| BossHole { diameter: 3.0, depth }),
+                        draft_deg: own,
+                    });
+                    add(&mut d, bosses);
+                    let round = |r: f64| move |h: f64| PI * (r - t * h) * (r - t * h);
+                    let mut changes = Vec::new();
+                    for at in places {
+                        changes.push(more(rise(0.0, sense, 8.0, at, round(3.0))));
+                        changes.extend(hole.map(|depth| rise(sense * 8.0, -sense, depth, at, round(1.5))));
+                    }
+                    is_piece(&d, less(plate, &changes), "bosses");
+                });
+            }
+        }
+
+        // A rib from (15, 10) to (27, 19), 15 long, 1.2 thick at its foot and 5 high.
+        for thickness in [RibThickness::Length { thickness: 1.2 }, RibThickness::Wall { percent: 60.0 }] {
+            every(&mut failed, &format!("rib {parts} {own:?}, {thickness:?}"), || {
+                let t = lean(draft);
+                let (mut d, parting, plate) = moulded(parts, -2.0, 0.0);
+                let start = PlasticStart::Face { face: face_ref(&d, Vec3::Z, 0.0) };
+                let rib = FeatureKind::Rib(RibFeature {
+                    parting,
+                    start,
+                    from: P2::new(15.0, 10.0),
+                    to: P2::new(27.0, 19.0),
+                    height: 5.0,
+                    thickness,
+                    ends: RibEnds::AsDrawn,
+                    draft_deg: own,
+                });
+                add(&mut d, rib);
+                let area = |h: f64| (15.0 - 2.0 * t * h) * (1.2 - 2.0 * t * h);
+                is_piece(&d, less(plate, &[more(rise(0.0, 1.0, 5.0, (21.0, 14.5), area))]), "rib");
+            });
+        }
+    }
+
+    // A hook: a beam 6 wide and 1.2 thick, its catch standing out 0.6 at 8 mm. The slope closes
+    // over 0.6 / tan(lead). The window for it is wider by the gap on each side, and starts and
+    // ends by the gap below and above the catch.
+    let ways = [(0.0, Vec3::X), (90.0, Vec3::Y), (180.0, -Vec3::X), (270.0, -Vec3::Y)];
+    let snap = |parting, start, places: &[(P2, f64)], lead_deg, clearance, window| SnapFeature {
+        parting,
+        start,
+        places: places.iter().map(|&(point, angle_deg)| SnapPlace { point, angle_deg }).collect(),
+        width: 6.0,
+        thickness: 1.2,
+        length: 8.0,
+        catch: 0.6,
+        lead_deg,
+        clearance,
+        window,
+        draft_deg: None,
+    };
+    for (angle, way) in ways {
+        for lead in [30.0_f64, 45.0] {
+            every(&mut failed, &format!("hook at {angle}, lead {lead}"), || {
+                let (mut d, parting, plate) = moulded(0.0, -2.0, 0.0);
+                let start = PlasticStart::Face { face: face_ref(&d, Vec3::Z, 0.0) };
+                let hook = snap(parting, start, &[(P2::new(24.0, 17.0), angle)], lead, 0.2, false);
+                let (head, slope) = (hook.head(0.0), 0.6 / lead.to_radians().tan());
+                assert!(head > slope, "the slope ends below the beam's top");
+                add(&mut d, FeatureKind::Snap(hook));
+                let beam = rise(0.0, 1.0, 8.0 + head, (24.0, 17.0), |_| 1.2 * 6.0);
+                let out = 0.6 + 0.6 / 3.0;
+                let catch = (6.0 * 0.6 * slope / 2.0, [24.0 + out * way.x, 17.0 + out * way.y, 8.0 + slope / 3.0]);
+                is_piece(&d, less(plate, &[more(beam), more(catch)]), "hook");
+                let foot = 24.0 * way.x + 17.0 * way.y;
+                face(&d, -way, 0.6 - foot);
+                let t = d.kernel().topology(d.body().unwrap()).unwrap();
+                let ledge = t.face(face(&d, -Vec3::Z, -8.0)).unwrap();
+                close(ledge.area, 6.0 * 0.6, "the catch's flat side");
+            });
+        }
+    }
+
+    // A box open at the parting plane: 12 high with walls and a ceiling of 2.
+    let open_box = |draft: f64| {
+        let (mut d, parting, whole) = moulded(draft, 0.0, 12.0);
+        let s = rect(&mut d, top(0.0), (30.0, 20.0), (36.0, 26.0));
+        add(&mut d, extrusion(s, ExtrudeOp::Cut, blind(10.0), false, ExtrudeOptions::default()));
+        (d, parting, less(whole, &[cuboid([12.0, 7.0, 0.0], [48.0, 33.0, 10.0])]))
+    };
+    // Each window's place in front of its wall, and the middle of the wall it goes through.
+    let windows = [
+        (0.0, (47.2, 20.0), (49.0, 20.0)),
+        (90.0, (30.0, 32.2), (30.0, 34.0)),
+        (180.0, (12.8, 18.0), (11.0, 18.0)),
+        (270.0, (26.0, 7.8), (26.0, 6.0)),
+    ];
+    for (lead, gap) in [(30.0_f64, 0.2), (30.0, 0.1), (45.0, 0.2), (45.0, 0.0)] {
+        let slope = 0.6 / lead.to_radians().tan();
+        let opening = |(x, y): (f64, f64)| (2.0 * (6.0 + 2.0 * gap) * (slope + 2.0 * gap), [x, y, 8.0 + slope / 2.0]);
+        for (angle, at, wall) in windows {
+            every(&mut failed, &format!("window at {angle}, lead {lead}, gap {gap}"), || {
+                let (mut d, parting, walls) = open_box(0.0);
+                let start = PlasticStart::Parting { flip: false };
+                let window = snap(parting, start, &[(P2::new(at.0, at.1), angle)], lead, gap, true);
+                add(&mut d, FeatureKind::Snap(window));
+                is_piece(&d, less(walls, &[opening(wall)]), "window");
+                face(&d, Vec3::Z, 8.0 - gap);
+                face(&d, -Vec3::Z, -(8.0 + slope + gap));
+            });
+        }
+    }
+    every(&mut failed, "four windows at once", || {
+        let (mut d, parting, walls) = open_box(0.0);
+        let all = windows.map(|(angle, at, _)| (P2::new(at.0, at.1), angle));
+        let window = snap(parting, PlasticStart::Parting { flip: false }, &all, 45.0, 0.2, true);
+        add(&mut d, FeatureKind::Snap(window));
+        let opening = |(x, y): (f64, f64)| (2.0 * 6.4 * 1.0, [x, y, 8.3]);
+        is_piece(&d, less(walls, &windows.map(|(_, _, wall)| opening(wall))), "windows");
+    });
+
+    // Under the ceiling a drafted rib still fills the room from wall to wall, 26 mm.
+    every(&mut failed, "a drafted rib into the walls", || {
+        let (mut d, parting, walls) = open_box(0.0);
+        let rib = FeatureKind::Rib(RibFeature {
+            parting,
+            start: PlasticStart::Face { face: face_ref(&d, -Vec3::Z, -10.0) },
+            from: P2::new(28.0, -12.0),
+            to: P2::new(28.0, -25.0),
+            height: 4.0,
+            thickness: RibThickness::Length { thickness: 1.2 },
+            ends: RibEnds::IntoWalls,
+            draft_deg: Some(2.0),
+        });
+        add(&mut d, rib);
+        let filled = rise(10.0, -1.0, 4.0, (28.0, 20.0), |h| 26.0 * (1.2 - 2.0 * lean(2.0) * h));
+        is_piece(&d, less(walls, &[more(filled)]), "rib");
+    });
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// The ring between two radii over a stretch of a hole's depth: its volume and middle depth.
+fn ring(outer: f64, inner: f64, from: f64, to: f64) -> (f64, f64) {
+    (PI * (outer * outer - inner * inner) * (to - from), f64::midpoint(from, to))
+}
+
+/// What a 90 degree countersink takes outside a bore: from its mouth it narrows by 1 mm a side
+/// over 1 mm of depth, until it meets the bore.
+fn sunk(outer: f64, inner: f64, mouth: f64) -> (f64, f64) {
+    let (v, [.., z]) = rise(mouth, 1.0, outer - inner, (0.0, 0.0), |h| PI * ((outer - h).powi(2) - inner * inner));
+    (v, z)
+}
+
+/// The same at the far end of a hole through 10 mm: its mouth is there, and it narrows coming back.
+fn far_sunk(outer: f64, inner: f64) -> (f64, f64) {
+    let (v, depth) = sunk(outer, inner, 0.0);
+    (v, 10.0 - depth)
+}
+
+/// What the part calls out for its threads.
+fn callouts(d: &Document) -> Vec<String> {
+    d.pmi_rows().iter().filter(|row| row.feature.is_some()).map(|row| row.callout()).collect()
+}
+
+/// A plate X 10 to 40, Y 5 to 25, Z 0 to 10.
+fn plate() -> Document {
+    let mut d = part();
+    let s = rect(&mut d, top(0.0), (25.0, 15.0), (30.0, 20.0));
+    add(&mut d, boss(s, 10.0));
+    d
+}
+
+/// A plain hole at (20, 12) in the plate, from its upper or its lower face, for this wizard entry.
+fn hole(d: &Document, from_top: bool, diameter: f64, spec: HoleWizardSpec) -> HoleFeature {
+    HoleFeature {
+        face: if from_top { face_ref(d, Vec3::Z, 10.0) } else { face_ref(d, -Vec3::Z, 0.0) },
+        points: vec![P2::new(20.0, if from_top { 12.0 } else { -12.0 })],
+        diameter,
+        depth: spec.legacy_depth(),
+        tip: HoleTip::Flat,
+        head: None,
+        thread: None,
+        sketch: None,
+        wizard: Some(spec),
+        stages: Vec::new(),
+    }
+}
+
+/// What such a hole takes out, given by depths from the face it starts on.
+fn placed(from_top: bool, taken: &[(f64, f64)]) -> Vec<Piece> {
+    taken.iter().map(|&(v, depth)| (v, [20.0, 12.0, if from_top { 10.0 - depth } else { depth }])).collect()
+}
+
+#[test]
+fn each_head_step_and_slot_option_shows_in_the_hole_it_is_set_on() {
+    let mut failed = Vec::new();
+    let whole = cuboid([10.0, 5.0, 0.0], [40.0, 25.0, 10.0]);
+    // The core is 4 across; heads, steps and countersinks lie outside it.
+    let none = HoleOptions::default;
+    let csk = |diameter| Some(CountersinkOption { diameter, angle_deg: 90.0 });
+    let bore = Some(HoleHead::Counterbore { diameter: 8.0, depth: 3.0 });
+    let sink = Some(HoleHead::Countersink { diameter: 8.0, angle_deg: 90.0 });
+    let near = |shape| HoleStage { side: HoleSide::Near, shape };
+    let far = |shape| HoleStage { side: HoleSide::Far, shape };
+    let step = |diameter, depth| StageShape::Bore { diameter, depth };
+    let cone = |diameter| StageShape::Cone { diameter, angle_deg: 90.0 };
+    let face_off = StageShape::Spotface { diameter: 10.0, depth: 0.5 };
+    let cases = [
+        ("nothing", None, none(), vec![], vec![]),
+        (
+            "near countersink",
+            None,
+            HoleOptions { near_side_csk: csk(8.0), ..none() },
+            vec![],
+            vec![sunk(4.0, 2.0, 0.0)],
+        ),
+        ("far countersink", None, HoleOptions { far_side_csk: csk(8.0), ..none() }, vec![], vec![far_sunk(4.0, 2.0)]),
+        (
+            "near and far countersinks",
+            None,
+            HoleOptions { near_side_csk: csk(8.0), far_side_csk: csk(6.0), ..none() },
+            vec![],
+            vec![sunk(4.0, 2.0, 0.0), far_sunk(3.0, 2.0)],
+        ),
+        ("counterbore", bore, none(), vec![], vec![ring(4.0, 2.0, 0.0, 3.0)]),
+        (
+            "counterbore with clearance",
+            bore,
+            HoleOptions { head_clearance: Some(1.0), ..none() },
+            vec![],
+            vec![ring(4.0, 2.0, 0.0, 4.0)],
+        ),
+        (
+            "counterbore with a near countersink",
+            bore,
+            HoleOptions { near_side_csk: csk(10.0), ..none() },
+            vec![],
+            vec![ring(4.0, 2.0, 0.0, 3.0), sunk(5.0, 4.0, 0.0)],
+        ),
+        (
+            "counterbore with a countersink under the head",
+            bore,
+            HoleOptions { under_head_csk: csk(6.0), ..none() },
+            vec![],
+            vec![ring(4.0, 2.0, 0.0, 3.0), sunk(3.0, 2.0, 3.0)],
+        ),
+        ("countersink", sink, none(), vec![], vec![sunk(4.0, 2.0, 0.0)]),
+        (
+            "countersink with clearance",
+            sink,
+            HoleOptions { head_clearance: Some(1.5), ..none() },
+            vec![],
+            vec![ring(4.0, 2.0, 0.0, 1.5), sunk(4.0, 2.0, 1.5)],
+        ),
+        (
+            "a step above a counterbore",
+            bore,
+            none(),
+            vec![near(step(10.0, 1.0))],
+            vec![ring(5.0, 2.0, 0.0, 1.0), ring(4.0, 2.0, 1.0, 4.0)],
+        ),
+        ("a spotface", None, none(), vec![near(face_off)], vec![ring(5.0, 2.0, 0.0, 0.5)]),
+        ("a near cone", None, none(), vec![near(cone(8.0))], vec![sunk(4.0, 2.0, 0.0)]),
+        ("a far step", None, none(), vec![far(step(6.0, 2.0))], vec![ring(3.0, 2.0, 8.0, 10.0)]),
+        (
+            "a far cone on a far step",
+            None,
+            none(),
+            vec![far(cone(8.0)), far(step(6.0, 2.0))],
+            vec![ring(3.0, 2.0, 8.0, 10.0), far_sunk(4.0, 3.0)],
+        ),
+    ];
+    for (what, head, options, stages, taken) in cases {
+        for from_top in [true, false] {
+            every(&mut failed, &format!("{what}, from the top {from_top}"), || {
+                let hole_type = match head {
+                    None => HoleType::Simple,
+                    Some(HoleHead::Counterbore { .. }) => HoleType::Counterbore,
+                    Some(HoleHead::Countersink { .. }) => HoleType::Countersink,
+                };
+                let spec = HoleWizardSpec {
+                    custom_sizing: true,
+                    options: options.clone(),
+                    ..HoleWizardSpec::new(HoleStandard::Iso, hole_type)
+                };
+                let mut d = plate();
+                let kind = HoleFeature { head, stages: stages.clone(), ..hole(&d, from_top, 4.0, spec) };
+                add(&mut d, FeatureKind::Hole(kind));
+                let mut all = vec![ring(2.0, 0.0, 0.0, 10.0)];
+                all.extend(&taken);
+                is_piece(&d, less(whole, &placed(from_top, &all)), "hole");
+            });
+        }
+    }
+
+    // Slots 4 wide with 5 mm between their round ends, along X or Y, with and without a counterbore.
+    // The counterbore, 8 wide, reaches 6.5 mm from the middle and stays inside the plate.
+    for (head, clearance, deep) in [(None, None, 0.0), (bore, None, 3.0), (bore, Some(1.0), 4.0)] {
+        for (angle, across, middle) in [(0.0, Vec3::Y, 12.0), (90.0, Vec3::X, 20.0)] {
+            every(&mut failed, &format!("slot at {angle}, {deep} mm of counterbore"), || {
+                let hole_type = if head.is_some() { HoleType::CounterboreSlot } else { HoleType::Slot };
+                let spec = HoleWizardSpec {
+                    custom_sizing: true,
+                    slot_length: Some(5.0),
+                    slot_angle_deg: angle,
+                    options: HoleOptions { head_clearance: clearance, ..none() },
+                    ..HoleWizardSpec::new(HoleStandard::Iso, hole_type)
+                };
+                let mut d = plate();
+                let kind = HoleFeature { head, ..hole(&d, true, 4.0, spec) };
+                add(&mut d, FeatureKind::Hole(kind));
+                let mut all = vec![((4.0 * PI + 4.0 * 5.0) * 10.0, 5.0)];
+                if head.is_some() {
+                    all.push(((12.0 * PI + 4.0 * 5.0) * deep, deep / 2.0));
+                }
+                is_piece(&d, less(whole, &placed(true, &all)), "slot");
+                face(&d, across, middle - 2.0);
+                face(&d, -across, -(middle + 2.0));
+            });
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+#[test]
+#[ignore = "known fault: a hole from the inside of a clamp also cuts the wall behind its face"]
+fn a_hole_takes_material_only_on_the_side_it_is_drilled_to() {
+    let mut failed = Vec::new();
+    // In a clamp with a floor of 2 and a lid of 3 over a gap, a hole from the floor's face goes
+    // down through the floor, or flipped up through the lid. Blind, it stops 6 mm from the face.
+    let clamp = less(cuboid([10.0, 5.0, 0.0], [20.0, 11.0, 10.0]), &[cuboid([13.0, 5.0, 2.0], [20.0, 11.0, 7.0])]);
+    for (what, flip_direction, end_condition, low, high) in [
+        ("down", false, HoleEndCondition::ThroughAll, 0.0, 2.0),
+        ("flipped", true, HoleEndCondition::ThroughAll, 7.0, 10.0),
+        ("flipped and blind", true, HoleEndCondition::Blind { depth: 6.0 }, 7.0, 8.0),
+    ] {
+        every(&mut failed, what, || {
+            let mut d = block(10.0);
+            let s = rect(&mut d, top(2.0), (18.0, 8.0), (10.0, 8.0));
+            add(&mut d, extrusion(s, ExtrudeOp::Cut, blind(5.0), false, ExtrudeOptions::default()));
+            let spec = HoleWizardSpec {
+                custom_sizing: true,
+                flip_direction,
+                end_condition,
+                ..HoleWizardSpec::new(HoleStandard::Iso, HoleType::Simple)
+            };
+            let kind = HoleFeature {
+                face: face_ref(&d, Vec3::Z, 2.0),
+                points: vec![P2::new(17.0, 8.0)],
+                diameter: 2.0,
+                depth: spec.legacy_depth(),
+                tip: HoleTip::Flat,
+                head: None,
+                thread: None,
+                sketch: None,
+                wizard: Some(spec),
+                stages: Vec::new(),
+            };
+            add(&mut d, FeatureKind::Hole(kind));
+            is_piece(&d, less(clamp, &[(PI * (high - low), [17.0, 8.0, f64::midpoint(low, high)])]), what);
+        });
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+#[test]
+fn threads_show_and_are_called_out_only_when_they_are_on() {
+    let mut failed = Vec::new();
+    let whole = cuboid([10.0, 5.0, 0.0], [40.0, 25.0, 10.0]);
+    // Each type brings its own head, tip and thread, and switching type takes the old ones away.
+    let mut spec = HoleWizardSpec::new(HoleStandard::Iso, HoleType::Simple);
+    for (hole_type, head, threaded, pointed) in [
+        (HoleType::Counterbore, "bore", false, true),
+        (HoleType::StraightTap, "", true, true),
+        (HoleType::Countersink, "sink", false, true),
+        (HoleType::CounterboreSlot, "bore", false, false),
+        (HoleType::TaperedTap, "", true, true),
+        (HoleType::CountersinkSlot, "sink", false, false),
+        (HoleType::Slot, "", false, false),
+        (HoleType::Simple, "", false, true),
+    ] {
+        every(&mut failed, &format!("{hole_type:?}"), || {
+            spec.set_hole_type(hole_type);
+            for cosmetic_thread in [false, true] {
+                spec.options.cosmetic_thread = cosmetic_thread;
+                let made = spec.resolve_defaults();
+                let got = match made.head {
+                    None => "",
+                    Some(HoleHead::Counterbore { .. }) => "bore",
+                    Some(HoleHead::Countersink { .. }) => "sink",
+                };
+                assert_eq!(got, head);
+                assert_eq!(made.thread.is_some(), threaded && cosmetic_thread, "cosmetic {cosmetic_thread}");
+                assert_eq!(matches!(made.tip, HoleTip::Cone { .. }), pointed);
+                assert_eq!(made.slot_length.is_some(), !pointed, "only slots have a length");
+            }
+        });
+    }
+    // ISO 273 clearance holes for M6: fine, medium and coarse.
+    for (fit, diameter) in [(HoleFit::Close, 6.4), (HoleFit::Normal, 6.6), (HoleFit::Loose, 7.0)] {
+        every(&mut failed, &format!("{fit:?}"), || {
+            let plain = HoleWizardSpec { fit, ..HoleWizardSpec::new(HoleStandard::Iso, HoleType::Simple) };
+            assert_eq!(plain.size, "M6");
+            close(plain.resolve_defaults().diameter, diameter, "M6");
+        });
+    }
+
+    // An M6 tap is a 5 mm drill whether its thread shows or not. The thread is marked on the wall
+    // and called out only when it shows.
+    let six = HoleEndCondition::Blind { depth: 6.0 };
+    for (what, end_condition, length, end, callout) in [
+        ("through", HoleEndCondition::ThroughAll, None, 10.0, "M6x1-6H THRU"),
+        ("part of a through hole", HoleEndCondition::ThroughAll, Some(4.0), 4.0, "M6x1-6H DEEP 4"),
+        ("blind", six.clone(), None, 6.0, "M6x1-6H DEEP 6"),
+        ("part of a blind hole", six, Some(4.0), 4.0, "M6x1-6H DEEP 4"),
+    ] {
+        for from_top in [true, false] {
+            for shown in [true, false] {
+                let tip = if from_top { HoleTip::Cone { angle_deg: 90.0 } } else { HoleTip::Flat };
+                every(&mut failed, &format!("tap {what}, from the top {from_top}, shown {shown}, {tip:?}"), || {
+                    let spec = HoleWizardSpec {
+                        end_condition: end_condition.clone(),
+                        options: HoleOptions { cosmetic_thread: shown, ..HoleOptions::default() },
+                        ..HoleWizardSpec::new(HoleStandard::Iso, HoleType::StraightTap)
+                    };
+                    let made = spec.resolve_defaults();
+                    let thread = made.thread.map(|thread| HoleThread { length, ..thread });
+                    let through = matches!(end_condition, HoleEndCondition::ThroughAll);
+                    let mut d = plate();
+                    let kind = HoleFeature { tip, thread, ..hole(&d, from_top, made.diameter, spec) };
+                    let id = add(&mut d, FeatureKind::Hole(kind));
+                    let mut taken = vec![ring(2.5, 0.0, 0.0, if through { 10.0 } else { 6.0 })];
+                    if !through && matches!(tip, HoleTip::Cone { .. }) {
+                        // The point is 2.5 deep; a cone's middle lies a quarter of the way in.
+                        taken.push((PI * 2.5_f64.powi(3) / 3.0, 6.0 + 2.5 / 4.0));
+                    }
+                    is_piece(&d, less(whole, &placed(from_top, &taken)), "tap");
+
+                    let walls = d.threaded_walls();
+                    if !shown {
+                        assert!(walls.is_empty(), "{walls:?}");
+                        assert!(callouts(&d).is_empty(), "{:?}", callouts(&d));
+                        return;
+                    }
+                    assert_eq!(callouts(&d), [callout]);
+                    assert_eq!(walls.len(), 1);
+                    let (z, down) = if from_top { (10.0, -1.0) } else { (0.0, 1.0) };
+                    close3(walls[0].entry, [20.0, 12.0, z], "thread entry");
+                    close3(walls[0].direction, [0.0, 0.0, down], "thread direction");
+                    close(walls[0].radius, 2.5, "threaded wall");
+                    close(walls[0].start(), 0.0, "thread start");
+                    close(walls[0].end(), end, "thread end");
+                    run(&mut d, Command::SetSuppressed { id, suppressed: true });
+                    assert!(d.threaded_walls().is_empty() && callouts(&d).is_empty(), "suppressed");
+                });
+            }
+        }
+    }
+
+    // A shaft of 8 across from Z 0 to 20, marked M8 from its upper or its lower end.
+    for (upper, length, long, callout) in [
+        (true, Some(12.0), 12.0, "M8x1.25-6g \u{d7} 12"),
+        (false, Some(12.0), 12.0, "M8x1.25-6g \u{d7} 12"),
+        (true, None, 20.0, "M8x1.25-6g \u{d7} 20"),
+    ] {
+        every(&mut failed, &format!("shaft, upper end {upper}, {length:?}"), || {
+            let mut d = part();
+            let s = draw(&mut d, top(0.0), |s| {
+                s.circle_at(P2::new(15.0, 8.0), 8.0).unwrap();
+            });
+            add(&mut d, boss(s, 20.0));
+            assert!(callouts(&d).is_empty(), "no thread yet");
+            let z = if upper { 20.0 } else { 0.0 };
+            let t = d.kernel().topology(d.body().unwrap()).unwrap();
+            let end = face(&d, if upper { Vec3::Z } else { -Vec3::Z }, z);
+            let rim = t.face(end).unwrap().edges[0];
+            let thread = HoleThread { length, ..HoleThread::coarse_on_shaft(metric(8.0).unwrap()) };
+            let mark = FeatureKind::Thread(ShaftThread { edge: Box::new(d.edge_ref(rim).unwrap()), thread });
+            let id = add(&mut d, mark);
+            close(volume(&d), PI * 16.0 * 20.0, "the shaft stays plain");
+            for suppressed in [true, false] {
+                run(&mut d, Command::SetSuppressed { id, suppressed });
+                let walls = d.threaded_walls();
+                assert_eq!(walls.len(), usize::from(!suppressed));
+                assert_eq!(callouts(&d).len(), usize::from(!suppressed));
+            }
+            assert_eq!(callouts(&d), [callout]);
+            let wall = &d.threaded_walls()[0];
+            close3(wall.entry, [15.0, 8.0, z], "thread entry");
+            close3(wall.direction, [0.0, 0.0, if upper { -1.0 } else { 1.0 }], "thread direction");
+            close(wall.end() - wall.start(), long, "thread length");
+        });
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }

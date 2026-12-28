@@ -2,7 +2,8 @@
 //! hand: every kind of mate and what each of its settings does, what a coupled part does and
 //! which way, slots, widths and paths by distance and percent, patterns, mirrors and
 //! replacements, what is shown in nested assemblies, configurations, exploded views and the
-//! timeline, Pack and Go, and clashes standing still and moving. Undo and redo follow each.
+//! timeline, Pack and Go, clashes standing still and moving, and the bill of materials. Undo
+//! and redo follow each.
 //!
 //! The usual small block is 10 x 6 x 4 and stands off its own origin: x from -3 to 7, y from
 //! -2 to 4 and z from 0 to 4, so a mirrored or turned part never looks like the original.
@@ -15,15 +16,16 @@ use std::sync::Arc;
 
 use glam::{DQuat, DVec3};
 use soliddraft_assembly::{
-    Aabb, Alignment, AssemblyDocument, CameraKey, CheckRequest, CheckScope, ComponentId, CutKind, CutProfile, CutScope,
-    CutStart, Direction, DiskFiles, EndpointSelector, FaceSelector, GeneratorChoice, KernelSource, MateEdit, MateId,
-    MateRefusal, MirrorAxis, MirrorChoice, MirrorPlane, NewCut, OccurrenceIndex, OccurrencePath, OpenOptions,
+    Aabb, Alignment, AssemblyDocument, BomView, CameraKey, CheckRequest, CheckScope, ComponentId, CutKind, CutProfile,
+    CutScope, CutStart, Direction, DiskFiles, EndpointSelector, FaceSelector, GeneratorChoice, KernelSource, MateEdit,
+    MateId, MateRefusal, MirrorAxis, MirrorChoice, MirrorPlane, NewCut, OccurrenceIndex, OccurrencePath, OpenOptions,
     PackRequest, PathOptions, PatternRule, Placement, SlotInput, Step, TimelineEdit, WidthInput, pack_and_go,
 };
 use soliddraft_document::manifest::{Manifest, write_package};
 use soliddraft_document::{CacheOnlyStore, ContentHash, DocKind, DocRef, DocumentId, identify_file};
 use soliddraft_kernel_api::{Kernel, SurfaceKind, Vec3};
 use soliddraft_kernel_catallax::CatallaxKernel;
+use soliddraft_model::configs::Edit;
 use soliddraft_model::sketch::{P2, Sketch, solve::solve};
 use soliddraft_model::{
     Command, DatumPlane, Document, EndCondition, ExtrudeFeature, ExtrudeOp, FeatureKind, ProfileSource, SketchFeature,
@@ -167,7 +169,9 @@ fn rig(name: &str, parts: &[(Make, Placement)]) -> Rig {
         files.push(file);
     }
     doc.finish_loading();
-    doc.set_fixed(&ids[..1], true).unwrap();
+    if let Some(first) = ids.first() {
+        doc.set_fixed(&[*first], true).unwrap();
+    }
     doc.save(None).unwrap();
     Rig { dir, root, files, doc, ids }
 }
@@ -1411,4 +1415,230 @@ fn clashes_and_clearances_are_told_for_the_parts_asked_and_the_times_they_meet()
     // The same way in twice the time.
     r.doc.set_motion_keys("Slide", &[(0.0, 12.0), (10.0, 62.0)]).unwrap();
     expect(&mut r, &[(3, 3.6, 7.6), (2, 9.6, 10.0)]);
+}
+
+/// A saved part's configurations and part numbers: each configuration with its own number, or
+/// none to take Default's. The file is saved showing the one named last.
+fn numbered(path: &Path, default: &str, others: &[(&str, &str)], shown: &str) {
+    small(path);
+    let mut doc = Document::open(path, kernel()).unwrap();
+    let number = |doc: &mut Document, configuration: &str, text: &str| {
+        let (configuration, text) = (configuration.to_owned(), text.to_owned());
+        let edit = Edit::Property { configuration, name: "Part number".into(), text };
+        doc.execute(Command::EditParameters { edit }).unwrap();
+    };
+    number(&mut doc, "Default", default);
+    for (name, text) in others {
+        doc.execute(Command::AddConfiguration { name: (*name).to_owned() }).unwrap();
+        if !text.is_empty() {
+            number(&mut doc, name, text);
+        }
+    }
+    doc.execute(Command::ActivateConfiguration { name: shown.to_owned() }).unwrap();
+    doc.save(path).unwrap();
+}
+
+/// Each row of a bill: its item, name, part number and quantity, and how many places it stands
+/// for when copies of what holds it make that more.
+fn bill(doc: &mut AssemblyDocument, view: BomView) -> Vec<String> {
+    let bom = doc.bom(view);
+    assert_eq!((bom.view, bom.notes.len()), (view, 0), "{:?}", bom.notes);
+    let mut rows = Vec::new();
+    for (i, l) in bom.lines.iter().enumerate() {
+        assert_eq!(l.row as usize, i + 1, "rows count on from 1");
+        assert_eq!(l.level as usize, l.item.matches('.').count(), "{l:?}");
+        assert_eq!(l.assembly, l.name.starts_with("sub"), "{l:?}");
+        let file = format!("{}.{}", l.name.split(' ').next().unwrap(), if l.assembly { "dwasm" } else { "dwprt" });
+        assert_eq!(l.file, file);
+        let mut places: Vec<String> = l.occurrences.iter().map(ToString::to_string).collect();
+        places.sort();
+        places.dedup();
+        assert_eq!(places.len(), l.occurrences.len(), "{l:?}: each place once");
+        let all = if places.len() == l.quantity as usize { String::new() } else { format!(" of {}", places.len()) };
+        rows.push(format!("{} {}, {}, {}{all}", l.item, l.name, l.part_number, l.quantity));
+    }
+    rows
+}
+
+/// A bolt, a nut and a pin placed loose and in a sub-assembly, in several configurations each
+/// with its own part number. Every view counts them by hand.
+#[test]
+fn the_bill_counts_each_configuration_under_its_own_number_in_every_view() {
+    for (view, name, label) in [
+        (BomView::Parts, "parts", "Parts only"),
+        (BomView::Top, "top", "Top level"),
+        (BomView::All, "all", "All levels"),
+    ] {
+        assert_eq!((view.name(), view.label(), BomView::from_name(name)), (name, label, Some(view)));
+    }
+
+    let mut r = rig("bill", &[]);
+    let [bolt, nut, pin, sub_file] = ["bolt.dwprt", "nut.dwprt", "pin.dwprt", "sub.dwasm"].map(|name| r.dir.join(name));
+    // A Short bolt has no number of its own and takes Default's. The nut's file shows Zinc, so
+    // that is what a nut is when nothing else is said. The pin has no number at all.
+    numbered(&bolt, "A-100", &[("Long", "B-200"), ("Short", "")], "Default");
+    numbered(&nut, "N-1", &[("Zinc", "N-9")], "Zinc");
+    small(&pin);
+
+    // The sub-assembly has a bolt, a Long bolt and a Zinc nut. In Open the first bolt is
+    // suppressed and the second is a Short one.
+    let mut sub = AssemblyDocument::new_with("Sub", options());
+    sub.save(Some(&sub_file)).unwrap();
+    let inner: Vec<ComponentId> = [(&bolt, None), (&bolt, Some("Long")), (&nut, Some("Zinc"))]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (file, shown))| {
+            let id = sub.insert(reference(&sub_file, file), at(0.0, 20.0 * i as f64, 0.0)).unwrap();
+            sub.set_configuration(id, shown).unwrap();
+            id
+        })
+        .collect();
+    let open = sub.add_configuration("Open").unwrap();
+    let saved = sub.configuration_id("Default").unwrap();
+    sub.activate_configuration(open).unwrap();
+    sub.set_configuration(inner[1], Some("Short")).unwrap();
+    sub.set_suppressed(&[inner[0].into()], true).unwrap();
+    sub.activate_configuration(saved).unwrap();
+    sub.finish_loading();
+    sub.save(None).unwrap();
+
+    for (i, (file, shown)) in [
+        (&bolt, None),
+        (&bolt, Some("Long")),
+        (&nut, None),
+        (&bolt, Some("Short")),
+        (&bolt, Some("Default")),
+        (&nut, Some("Default")),
+        (&pin, None),
+        (&pin, None),
+        (&pin, None),
+        (&sub_file, None),
+        (&sub_file, Some("Open")),
+        (&sub_file, None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = r.doc.insert(reference(&r.root, file), at(40.0 * i as f64, 0.0, 0.0)).unwrap();
+        r.doc.set_configuration(id, shown).unwrap();
+        r.ids.push(id);
+    }
+    r.doc.finish_loading();
+    // A hidden pin and a hidden sub-assembly count; a suppressed pin does not.
+    r.doc.set_hidden(&[r.path(7), r.path(11)], true).unwrap();
+    r.doc.set_suppressed(&[r.path(8)], true).unwrap();
+
+    // Loose, then in the two sub-assemblies as saved, then in the one in Open:
+    // plain bolts 2 + 2 + 0, Long 1 + 2 + 0, Zinc nuts 1 + 2 + 1, Short 1 + 0 + 1.
+    let parts = [
+        "1 bolt (Default), A-100, 4",
+        "2 bolt (Long), B-200, 3",
+        "3 nut (Zinc), N-9, 4",
+        "4 bolt (Short), A-100, 2",
+        "5 nut (Default), N-1, 1",
+        "6 pin, pin, 2",
+    ];
+    let top = [
+        "1 bolt (Default), A-100, 2",
+        "2 bolt (Long), B-200, 1",
+        "3 nut, N-9, 1",
+        "4 bolt (Short), A-100, 1",
+        "5 nut (Default), N-1, 1",
+        "6 pin, pin, 2",
+        "7 sub, sub, 2",
+        "8 sub (Open), sub, 1",
+    ];
+    // Under a sub-assembly a quantity is for one of it, and items are the sub-assembly's own. Its
+    // Long bolt keeps item 2 in Open too, where the Short one that took its place got the next
+    // number, 4. The bolt suppressed there, 8.1, is not listed.
+    let inside = ["7.1 bolt, A-100, 1 of 2", "7.2 bolt (Long), B-200, 1 of 2", "7.3 nut (Zinc), N-9, 1 of 2"];
+    let inside_open = ["8.3 nut (Zinc), N-9, 1", "8.4 bolt (Short), A-100, 1"];
+    let all = [&top[..7], &inside, &top[7..], &inside_open].concat();
+    let as_made = |doc: &mut AssemblyDocument, what: &str| {
+        doc.finish_loading();
+        assert_eq!(bill(doc, BomView::Parts), parts, "{what}");
+        assert_eq!(bill(doc, BomView::Top), top, "{what}");
+        assert_eq!(bill(doc, BomView::All), all, "{what}");
+    };
+    as_made(&mut r.doc, "as made");
+    // The rows name the very places they count.
+    let within = |i: usize, k: usize| r.path(i).child(Step::component(inner[k]));
+    let (long_ones, first_bolt) = ([r.path(1), within(9, 1), within(11, 1)], within(11, 0));
+    let lines = r.doc.bom(BomView::Parts).lines;
+    let mut told: Vec<String> = lines[1].occurrences.iter().map(ToString::to_string).collect();
+    told.sort();
+    let mut wanted = long_ones.map(|p| p.to_string());
+    wanted.sort();
+    assert_eq!(told, wanted, "the Long bolts");
+
+    // One bolt suppressed in the last sub-assembly: it is no longer like the first, so it has a
+    // row of its own, and there is one bolt fewer.
+    r.doc.set_suppressed(&[first_bolt], true).unwrap();
+    let mut fewer = parts;
+    fewer[0] = "1 bolt (Default), A-100, 3";
+    assert_eq!(bill(&mut r.doc, BomView::Parts), fewer);
+    let mut apart = top.to_vec();
+    apart[6] = "7 sub, sub, 1";
+    apart.push("9 sub, sub, 1");
+    assert_eq!(bill(&mut r.doc, BomView::Top), apart);
+    let one_each = ["7.1 bolt, A-100, 1", "7.2 bolt (Long), B-200, 1", "7.3 nut (Zinc), N-9, 1"];
+    let rest = ["9.2 bolt (Long), B-200, 1", "9.3 nut (Zinc), N-9, 1"];
+    let apart = [&apart[..7], &one_each, &apart[7..8], &inside_open, &apart[8..], &rest].concat();
+    assert_eq!(bill(&mut r.doc, BomView::All), apart);
+    assert!(r.doc.undo());
+    as_made(&mut r.doc, "unsuppressed");
+
+    // Without the loose Long bolt its number stays free at the top; the two inside are left.
+    r.doc.delete(&[r.ids[1]]).unwrap();
+    let mut left = parts;
+    left[1] = "2 bolt (Long), B-200, 2";
+    assert_eq!(bill(&mut r.doc, BomView::Parts), left);
+    assert_eq!(bill(&mut r.doc, BomView::Top), [&top[..1], &top[2..]].concat());
+    assert!(r.doc.undo());
+    as_made(&mut r.doc, "put back");
+
+    // Another configuration of the whole assembly: the first bolt is Long, the last
+    // sub-assembly is in Open, and the loose Zinc nut is left out. Every row that stays keeps
+    // its item.
+    let spare = r.doc.add_configuration("Spare").unwrap();
+    let usual = r.doc.configuration_id("Default").unwrap();
+    r.doc.activate_configuration(spare).unwrap();
+    r.doc.set_configuration(r.ids[0], Some("Long")).unwrap();
+    r.doc.set_configuration(r.ids[11], Some("Open")).unwrap();
+    r.doc.set_suppressed(&[r.path(2)], true).unwrap();
+    // Loose, in the one saved, in the two in Open: plain 1 + 1 + 0, Long 2 + 1 + 0,
+    // Zinc 0 + 1 + 2, Short 1 + 0 + 2.
+    let spare_parts = [
+        "1 bolt (Default), A-100, 2",
+        "2 bolt (Long), B-200, 3",
+        "3 nut (Zinc), N-9, 3",
+        "4 bolt (Short), A-100, 3",
+        "5 nut (Default), N-1, 1",
+        "6 pin, pin, 2",
+    ];
+    let spare_top = [
+        "1 bolt (Default), A-100, 1",
+        "2 bolt (Long), B-200, 2",
+        "4 bolt (Short), A-100, 1",
+        "5 nut (Default), N-1, 1",
+        "6 pin, pin, 2",
+        "7 sub, sub, 1",
+        "8 sub (Open), sub, 2",
+    ];
+    let in_both = ["8.3 nut (Zinc), N-9, 1 of 2", "8.4 bolt (Short), A-100, 1 of 2"];
+    let spare_all = [&spare_top[..6], &one_each, &spare_top[6..], &in_both].concat();
+    let as_spare = |doc: &mut AssemblyDocument, what: &str| {
+        doc.finish_loading();
+        assert_eq!(bill(doc, BomView::Parts), spare_parts, "{what}");
+        assert_eq!(bill(doc, BomView::Top), spare_top, "{what}");
+        assert_eq!(bill(doc, BomView::All), spare_all, "{what}");
+    };
+    as_spare(&mut r.doc, "in Spare");
+    r.doc.activate_configuration(usual).unwrap();
+    as_made(&mut r.doc, "back in Default");
+    r.doc.save(None).unwrap();
+    let mut back = AssemblyDocument::open(&r.root, options()).unwrap();
+    as_made(&mut back, "opened");
+    back.activate_configuration(spare).unwrap();
+    as_spare(&mut back, "opened in Spare");
 }

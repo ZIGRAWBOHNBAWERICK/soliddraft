@@ -332,32 +332,75 @@ fn polygons_ellipses_and_splines_have_the_size_and_course_they_were_given() {
             PolygonMode::Circumscribed => n * r * r * (PI / n).tan(),
         }
     };
+    // The sides in order. The turn is where the first corner points, or the middle of the first side
+    // when the sides touch the circle; the corners are then half a step back and r / cos(half) out.
+    let outline = |center: P2, turn: f64, sides: u32, r: f64, mode: PolygonMode| -> Vec<EntityKind> {
+        let step = 360.0 / f64::from(sides);
+        let (first, reach) = match mode {
+            PolygonMode::Inscribed => (turn, r),
+            PolygonMode::Circumscribed => (turn - step / 2.0, r / (step / 2.0).to_radians().cos()),
+        };
+        let corner = |i: u32| center + P2::from_angle((first + step * f64::from(i)).to_radians()).scale(reach);
+        (0..sides).map(|i| seg(corner(i), corner(i + 1))).collect()
+    };
     for mode in [PolygonMode::Inscribed, PolygonMode::Circumscribed] {
         let other = if mode == PolygonMode::Inscribed { PolygonMode::Circumscribed } else { PolygonMode::Inscribed };
-        for sides in [3, 5, 6] {
-            let what = format!("{mode:?} {sides}");
+        for (sides, turn) in [(3, 0.0), (5, 25.0), (6, -140.0)] {
+            let what = format!("{mode:?} {sides} turned {turn}");
             let mut s = Sketch::new();
-            let ids = run(&mut s, Operation::RegularPolygon { center: c, point: pick, sides, mode });
-            assert_eq!(ids.len(), sides as usize + 1, "{what}: sides and circle");
-            areas(&s, &[area(mode, sides, 5.0)], &what);
-            let first = kind(&s, ids[0]).clone();
-            let EntityKind::Line { a, b } = first else { panic!("{what}: {first:?}") };
-            near(if mode == PolygonMode::Inscribed { a } else { a.mid(b) }, pick, &what);
+            let point = c + P2::from_angle(f64::to_radians(turn)).scale(5.0);
+            let mut ids = run(&mut s, Operation::RegularPolygon { center: c, point, sides, mode });
             let circle = *ids.last().unwrap();
+            holds(&s, &ids[..ids.len() - 1], &outline(c, turn, sides, 5.0, mode), &what);
+            areas(&s, &[area(mode, sides, 5.0)], &what);
             same(kind(&s, circle), &round(c, 5.0), &what);
             assert!(s.entity(circle).unwrap().construction, "{what}");
-            // More sides, fewer sides, a new radius and the other mode.
-            for (sides, radius, mode) in [(8, 5.0, mode), (3, 2.0, mode), (4, 3.0, other)] {
+            // One change at a time, then several. The centre and the turn stay through all of them.
+            let edits = [
+                (8, 5.0, mode),
+                (3, 5.0, mode),
+                (3, 2.0, mode),
+                (3, 2.0, other),
+                (7, 2.0, other),
+                (7, 6.5, other),
+                (4, 3.0, mode),
+            ];
+            for (sides, radius, mode) in edits {
                 let what = format!("{what} then {mode:?} {sides} at {radius}");
-                let ids = run(&mut s, Operation::EditPolygon { circle, sides, radius, mode });
-                assert_eq!(ids.len(), sides as usize + 1, "{what}");
-                assert_eq!(s.drawn().filter(|e| e.is_line()).count(), sides as usize, "{what}: sides left");
+                let before = ids;
+                ids = run(&mut s, Operation::EditPolygon { circle, sides, radius, mode });
+                let n = sides as usize;
+                assert_eq!(ids.len(), n + 1, "{what}");
+                assert_eq!(ids[n], circle, "{what}: the same circle");
+                let stay = n.min(before.len() - 1);
+                assert_eq!(ids[..stay], before[..stay], "{what}: the sides that stay");
+                assert_eq!(s.drawn().filter(|e| e.is_line()).count(), n, "{what}: sides left");
+                let polygon = s.polygon_of(ids[n - 1]).unwrap();
+                assert_eq!((polygon.mode, polygon.circle, &polygon.edges[..]), (mode, circle, &ids[..n]), "{what}");
+                holds(&s, &ids[..n], &outline(c, turn, sides, radius, mode), &what);
                 solved(&mut s, &what);
+                holds(&s, &ids[..n], &outline(c, turn, sides, radius, mode), &what);
                 areas(&s, &[area(mode, sides, radius)], &what);
                 same(kind(&s, circle), &round(c, radius), &what);
             }
-            refused(&mut s, Operation::EditPolygon { circle, sides: 5, radius: 0.0, mode });
+            // Moved by (4, -3) to (7, 1), then a quarter turn left about (1, 1): the centre goes to
+            // (1, 7), and an edit keeps the new place and turn.
+            run(&mut s, Operation::Move { entities: ids.clone(), displacement: p(4.0, -3.0) });
+            let (entities, center) = (ids.clone(), p(1.0, 1.0));
+            run(&mut s, Operation::Rotate { entities, center, angle_degrees: 90.0, copy: false });
+            let moved = p(1.0, 7.0);
+            holds(&s, &ids[..4], &outline(moved, turn + 90.0, 4, 3.0, mode), &what);
+            let ids = run(&mut s, Operation::EditPolygon { circle, sides: 5, radius: 4.0, mode: other });
+            holds(&s, &ids[..5], &outline(moved, turn + 90.0, 5, 4.0, other), &what);
+            same(kind(&s, circle), &round(moved, 4.0), &what);
+
+            for (sides, radius) in [(5, 0.0), (5, -3.0), (5, f64::INFINITY), (2, 3.0), (1001, 3.0)] {
+                refused(&mut s, Operation::EditPolygon { circle, sides, radius, mode });
+            }
             refused(&mut s, Operation::EditPolygon { circle: ids[0], sides: 5, radius: 3.0, mode });
+            // Without one of its sides it is a polygon no more.
+            s.remove_entity(ids[1]);
+            refused(&mut s, Operation::EditPolygon { circle, sides: 5, radius: 3.0, mode });
         }
         for (sides, point) in [(2, pick), (1001, pick), (6, c)] {
             refused(&mut Sketch::new(), Operation::RegularPolygon { center: c, point, sides, mode });
@@ -629,6 +672,149 @@ fn trim_extend_and_split_change_the_picked_side_only() {
     same(kind(&s, bend), &arc(P2::ZERO, p(5.0, 0.0), p(-5.0, 0.0)), "extended arc end");
     run(&mut s, Operation::Extend { entity: bend, end: End::Start, boundary: south });
     same(kind(&s, bend), &arc(P2::ZERO, p(0.0, -5.0), p(-5.0, 0.0)), "extended arc start");
+
+    // Boundaries that are met in two places stop the end at the nearer one it can reach. Everything is
+    // laid out along a level, a slanted and a falling direction: t along it and n to its left.
+    for (origin, along) in [(p(0.0, 1.0), p(1.0, 0.0)), (p(3.0, -2.0), p(0.8, 0.6)), (p(-2.0, 5.0), p(0.0, -1.0))] {
+        let on = |t: f64, n: f64| origin + along.scale(t) + along.perp().scale(n);
+        // A circle of radius 5 whose centre is 3 to the left meets the line 4 before and 4 after it: at
+        // 6 and 14. Its halves hold one meeting each, the half on the right of the line holds both.
+        let middle = on(10.0, 3.0);
+        let ring = round(middle, 5.0);
+        let far_half = arc(middle, on(10.0, -2.0), on(10.0, 8.0));
+        let near_half = arc(middle, on(10.0, 8.0), on(10.0, -2.0));
+        let right_half = arc(middle, on(5.0, 3.0), on(15.0, 3.0));
+        let touching = round(on(10.0, 5.0), 5.0);
+        let missing = round(on(10.0, 7.0), 5.0);
+        // Boundary, the line's start and end, the end that moves, where it stops.
+        let cases = [
+            (&ring, 0.0, 3.0, End::End, Some(6.0)),
+            (&ring, 3.0, 0.0, End::Start, Some(6.0)),
+            (&ring, 20.0, 17.0, End::End, Some(14.0)),
+            (&ring, 17.0, 20.0, End::Start, Some(14.0)),
+            (&ring, 9.0, 11.0, End::End, Some(14.0)),
+            (&ring, 9.0, 11.0, End::Start, Some(6.0)),
+            (&ring, 11.0, 9.0, End::End, Some(6.0)),
+            (&ring, 11.0, 9.0, End::Start, Some(14.0)),
+            (&ring, 3.0, 8.0, End::End, Some(14.0)),
+            (&ring, 3.0, 8.0, End::Start, None),
+            (&ring, 0.0, 3.0, End::Start, None),
+            (&ring, 4.0, 16.0, End::End, None),
+            (&ring, 4.0, 16.0, End::Start, None),
+            (&right_half, 0.0, 3.0, End::End, Some(6.0)),
+            (&right_half, 20.0, 17.0, End::End, Some(14.0)),
+            (&far_half, 0.0, 3.0, End::End, Some(14.0)),
+            (&far_half, 9.0, 11.0, End::Start, None),
+            (&near_half, 20.0, 17.0, End::End, Some(6.0)),
+            (&near_half, 9.0, 11.0, End::End, None),
+            (&touching, 0.0, 3.0, End::End, Some(10.0)),
+            (&touching, 0.0, 3.0, End::Start, None),
+            (&missing, 0.0, 3.0, End::End, None),
+        ];
+        for (limit, from, to, which, stop) in cases {
+            let what = format!("line {from} to {to} along {along:?}, {which:?} to {limit:?}");
+            let mut s = Sketch::new();
+            let target = line(&mut s, on(from, 0.0), on(to, 0.0));
+            let boundary = s.add(limit.clone(), false);
+            let extend = Operation::Extend { entity: target, end: which, boundary };
+            let Some(stop) = stop else {
+                assert_eq!(s.extend_boundary(target, which), None, "{what}");
+                refused(&mut s, extend);
+                continue;
+            };
+            // With no boundary named, a post half a millimetre past the meeting loses, one before it wins.
+            let start = if which == End::End { to } else { from };
+            let half = f64::signum(stop - start) / 2.0;
+            line(&mut s, on(stop + half, -0.4), on(stop + half, 0.4));
+            assert_eq!(s.extend_boundary(target, which), Some(boundary), "{what}");
+            let post = line(&mut s, on(stop - half, -0.4), on(stop - half, 0.4));
+            assert_eq!(s.extend_boundary(target, which), Some(post), "{what}");
+            assert_eq!(run(&mut s, extend), [target], "{what}");
+            let (a, b) = if which == End::End { (from, stop) } else { (stop, to) };
+            same(kind(&s, target), &seg(on(a, 0.0), on(b, 0.0)), &what);
+            same(kind(&s, boundary), limit, &what);
+        }
+
+        // An arc of radius 5 about the origin, and one of radius 5 about (6, 0): they meet at (3, 4) and
+        // (3, -4), and so does the upright line at 3. Ends run on counter-clockwise, starts clockwise.
+        let (up, down) = (on(3.0, 4.0), on(3.0, -4.0));
+        let other = on(6.0, 0.0);
+        let disc = round(other, 5.0);
+        let upright = seg(on(3.0, -9.0), on(3.0, 9.0));
+        let low_line = seg(on(3.0, -9.0), on(3.0, 0.0));
+        let low_half = arc(other, on(1.0, 0.0), on(11.0, 0.0));
+        let high_half = arc(other, on(11.0, 0.0), on(1.0, 0.0));
+        let beside = round(on(10.0, 0.0), 5.0);
+        let away = round(on(20.0, 0.0), 5.0);
+        // From 90 to 180 degrees, from 0 to 37, and from 90 round to 323, which has passed (3, -4).
+        let west = (on(0.0, 5.0), on(-5.0, 0.0));
+        let east = (on(5.0, 0.0), on(4.0, 3.0));
+        let long = (on(0.0, 5.0), on(4.0, -3.0));
+        // Arc, boundary, where its start stops and where its end stops.
+        let cases = [
+            (west, &disc, Some(up), Some(down)),
+            (west, &upright, Some(up), Some(down)),
+            (west, &low_line, Some(down), Some(down)),
+            (west, &low_half, Some(down), Some(down)),
+            (west, &high_half, Some(up), Some(up)),
+            (west, &beside, Some(on(5.0, 0.0)), Some(on(5.0, 0.0))),
+            (west, &away, None, None),
+            (east, &disc, Some(down), Some(up)),
+            (east, &upright, Some(down), Some(up)),
+            (east, &low_half, Some(down), Some(down)),
+            (east, &high_half, Some(up), Some(up)),
+            (long, &disc, Some(up), Some(up)),
+            (long, &low_half, None, None),
+        ];
+        for ((start, stop), limit, first, last) in cases {
+            for (which, want) in [(End::Start, first), (End::End, last)] {
+                let what = format!("arc {start:?} to {stop:?}, {which:?} to {limit:?}");
+                let mut s = Sketch::new();
+                let entity = s.add(arc(origin, start, stop), false);
+                let boundary = s.add(limit.clone(), false);
+                assert_eq!(s.extend_boundary(entity, which), want.map(|_| boundary), "{what}");
+                let extend = Operation::Extend { entity, end: which, boundary };
+                let Some(want) = want else {
+                    refused(&mut s, extend);
+                    continue;
+                };
+                run(&mut s, extend);
+                let (a, b) = if which == End::Start { (want, stop) } else { (start, want) };
+                same(kind(&s, entity), &arc(origin, a, b), &what);
+                same(kind(&s, boundary), limit, &what);
+            }
+        }
+
+        // Pulled by the pointer, the end nearer to it moves and stays on the circle.
+        let (right, top) = (on(5.0, 0.0), on(0.0, 5.0));
+        for (pointer, a, b) in
+            [(on(-7.0, 0.0), right, on(-5.0, 0.0)), (on(0.0, -2.0), on(0.0, -5.0), top), (on(2.0, 2.0), right, top)]
+        {
+            let mut s = Sketch::new();
+            let entity = s.add(arc(origin, right, top), false);
+            let moves = a.dist(right) > 1.0 || b.dist(top) > 1.0;
+            assert_eq!(s.extend_drag(entity, pointer, plain), Ok(moves), "{pointer:?}");
+            same(kind(&s, entity), &arc(origin, a, b), "dragged arc end");
+        }
+    }
+    // Ellipses and splines cannot stop an end, and a closed curve has no end to extend.
+    let mut s = Sketch::new();
+    let straight = line(&mut s, p(0.0, 1.0), p(3.0, 1.0));
+    let bend = s.add(arc(p(10.0, 9.0), p(10.0, 14.0), p(5.0, 9.0)), false);
+    let egg = EntityKind::Ellipse { center: p(10.0, 1.0), major: p(17.0, 1.0), minor: p(10.0, 6.0) };
+    let wave = EntityKind::Spline { mode: SplineMode::Fit, points: vec![p(9.0, -5.0), p(8.0, 1.0), p(9.0, 20.0)] };
+    let limits = [s.add(egg, false), s.add(wave, false)];
+    for which in [End::Start, End::End] {
+        for entity in [straight, bend] {
+            assert_eq!(s.extend_boundary(entity, which), None, "{which:?}");
+            for boundary in limits {
+                refused(&mut s, Operation::Extend { entity, end: which, boundary });
+            }
+        }
+        for entity in limits {
+            refused(&mut s, Operation::Extend { entity, end: which, boundary: straight });
+        }
+    }
 
     // A split loses nothing. The pick is put on the curve first.
     let c = p(1.0, 1.0);

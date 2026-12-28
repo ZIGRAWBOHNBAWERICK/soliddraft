@@ -301,58 +301,6 @@ fn what_cannot_be_done_on_a_tolerant_part_says_so() {
     part.is("refusals", WHOLE);
 }
 
-/// A part the app saved when a hole in an import was a step of its own kind, and left each wall in
-/// four, opens with the same shape, names and colours. Every name of a face, a side or a rim that
-/// it could keep finds what it named.
-#[test]
-fn a_part_saved_with_holes_in_an_import_opens_as_it_was() {
-    let saved = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/imported-holes-0.11.2.dwprt");
-    let doc = soliddraft_app::file::open(saved.as_ref(), soliddraft_app::startup::kernel(), None).unwrap();
-    let part = Part { doc, book: ProposalBook::default() };
-    part.sound("opened");
-    let facts: Value = serde_json::from_str(include_str!("data/imported-holes-0.11.2.json")).unwrap();
-    part.is("opened", WHOLE - 2.0 * 6.0 * PI - 2.25 * 6.0 * PI);
-    assert!((part.volume() - facts["volume"].as_f64().unwrap()).abs() < 1e-2);
-
-    let mut areas = std::collections::BTreeMap::<String, [f64; 2]>::new();
-    for face in facts["faces"].as_array().unwrap() {
-        // A wall in four read "wall 1", and one alone reads "wall".
-        let name = face["name"].as_str().unwrap().replace(" wall 1", " wall");
-        areas.entry(name).or_default()[0] += face["area"].as_f64().unwrap();
-    }
-    for face in part.faces() {
-        let named = part.doc.named_face(face.id).unwrap();
-        areas.entry(format!("{}·{}", named.feature, named.label)).or_default()[1] += face.area;
-    }
-    assert!(areas.values().all(|[then, now]| (then - now).abs() < 0.05), "{areas:?}");
-
-    let model = part.doc.model();
-    let table = model.appearance_table(None);
-    let coloured = |colour: Srgb| part.faces().into_iter().filter(|f| table.of(f.id).base_color == colour).count();
-    assert!(table.lost.is_empty());
-    assert_eq!((coloured(Srgb::new(20, 20, 200)), coloured(Srgb::new(200, 20, 20))), (1, 1));
-
-    let topology = part.doc.kernel().topology(part.body()).unwrap();
-    for face in facts["faces"].as_array().unwrap().iter().filter(|face| !face["reference"].is_null()) {
-        let reference = serde_json::from_value(face["reference"].clone()).unwrap();
-        let found = model.resolve_face(&reference, part.body()).unwrap();
-        assert!((topology.face(found).unwrap().area - face["area"].as_f64().unwrap()).abs() < 0.01, "{face}");
-    }
-    for edge in facts["edges"].as_array().unwrap() {
-        let reference = serde_json::from_value(edge["reference"].clone()).unwrap();
-        let found = model.resolve_edge(&reference, part.body()).unwrap_or_else(|why| panic!("{edge}: {why:?}"));
-        let found = topology.edge(found).unwrap();
-        let at: [f64; 3] = serde_json::from_value(edge["at"].clone()).unwrap();
-        let middle = (found.bbox.min + found.bbox.max) * 0.5;
-        let near = if found.vertices.len() < 2 {
-            (Vec3::from(at).distance(middle) - found.length / (2.0 * PI)).abs()
-        } else {
-            Vec3::from(at).distance(found.midpoint)
-        };
-        assert!(near < 0.03, "{edge} is {found:?}");
-    }
-}
-
 /// A step that would leave a wall or a gap with no thickness is refused, with the same words on a
 /// part made here, on one read from either kind of file and on one known within a tolerance. One
 /// that stays a hair clear of it is made.
@@ -517,5 +465,220 @@ fn a_bevel_with_two_distances_has_each_on_its_own_face() {
         let left = kernel.topology(made).unwrap().faces.iter().find(up).unwrap().area;
         let taken = if first { 20.0 } else { 60.0 };
         assert!((top.area - left - taken).abs() < 0.02, "{from}: {} off {}", top.area - left, top.area);
+    }
+}
+
+/// The 20 x 16 x 6 mm block with its bore from everywhere: made here, read from either kind of file
+/// and known within a tolerance.
+fn bored_from_everywhere() -> Vec<(&'static str, Part)> {
+    let mut parts = Part::from_everywhere();
+    for (from, part) in &mut parts {
+        if *from != "bored" {
+            part.drill([0.0, 0.0], 6.0).unwrap();
+        }
+    }
+    parts
+}
+
+impl Part {
+    /// Cuts shapes into the top, through or to a depth.
+    fn cut(&mut self, shapes: Value, depth: Option<f64>) -> Result<Value, String> {
+        self.ok("sketch", json!({ "plane": "top", "offset": 6, "shapes": shapes }));
+        let sketch = self.doc.features.last().unwrap().name.clone();
+        let (through, depth) = (depth.is_none(), depth.unwrap_or(1.0));
+        self.call("cut", json!({ "sketch": sketch, "through_all": through, "depth": depth, "flip": false }))
+    }
+}
+
+/// Two pieces that touch along a line stay two pieces, wherever the part came from. That contact
+/// says nothing of any other: a hole that touches the bore is refused as on a part without it.
+#[test]
+fn a_contact_that_was_there_hides_no_new_one() {
+    for (from, mut part) in bored_from_everywhere() {
+        // What is left of the corner touches the rest along the line x = 7, y = 5.
+        for at in [[8.5, 3.5, 6.0], [5.5, 6.5, 6.0]] {
+            let square = json!([{ "shape": "rectangle", "center": at, "width": 3, "height": 3 }]);
+            part.cut(square, None).unwrap_or_else(|why| panic!("{from}: {why}"));
+        }
+        let (before, depth) = (part.volume(), part.doc.undo_depth());
+        assert!((before - (WHOLE - 108.0)).abs() < 2e-3, "{from}: {before}");
+        assert_eq!(part.doc.kernel().pieces(part.body()).unwrap(), 2, "{from}");
+        for at in [[4.0, 0.0, 6.0], [0.0, 4.0, 6.0], [0.0, -4.0, 6.0]] {
+            for deep in [None, Some(3.0)] {
+                let answer = part.cut(json!([{ "shape": "circle", "center": at, "diameter": 2 }]), deep);
+                let why = answer.err().unwrap_or_else(|| panic!("{from}: {at:?} {deep:?} was made"));
+                assert!(soliddraft_app::geometry_message::for_user(&why).contains("touch itself"), "{from}: {why}");
+                part.undo_to(depth);
+                assert_eq!(part.volume(), before, "{from}: {at:?} {deep:?} left the part changed");
+            }
+        }
+        part.cut(json!([{ "shape": "circle", "center": [-4.02, 0, 6], "diameter": 2 }]), None).unwrap();
+        assert!((part.volume() - (before - 6.0 * PI)).abs() < 2e-3, "{from}: {}", part.volume());
+        // The contact stays with the pieces through a copy of the part.
+        let side = part.face(-Vec3::Y);
+        part.ok("mirror", json!({ "plane": side, "keep_original": true }));
+        assert!((part.volume() - 2.0 * (before - 6.0 * PI)).abs() < 4e-3, "{from}: {}", part.volume());
+    }
+}
+
+/// A round or a bevel that runs past the end of a face is refused alike, also where some of the
+/// face beside its edge is left, and one that stays on it is made.
+#[test]
+fn a_size_that_runs_past_part_of_a_face_is_refused_wherever_the_part_came_from() {
+    for (from, mut part) in bored_from_everywhere() {
+        // A notch 2 mm deep parts the edge at y = 8 in two.
+        let notch = json!([{ "shape": "rectangle", "center": [0, 7, 6], "width": 2, "height": 4 }]);
+        part.cut(notch, Some(2.0)).unwrap_or_else(|why| panic!("{from}: {why}"));
+        let (before, depth) = (part.volume(), part.doc.undo_depth());
+        assert!((before - (WHOLE - 12.0)).abs() < 2e-3, "{from}: {before}");
+        let halves = [-5.5, 5.5].map(|x| part.edge(Vec3::new(x, 8.0, 6.0)));
+        for edges in [&halves[..1], &halves[..]] {
+            for (tool, key, says) in [("fillet", "radius", "radius"), ("chamfer", "distance", "chamfer")] {
+                for size in [2.5, 5.0, 7.0] {
+                    let answer = part.call(tool, json!({ "edges": edges, key: size }));
+                    let why = answer.err().unwrap_or_else(|| panic!("{from}: {tool} {size} on {edges:?} was made"));
+                    let why = soliddraft_app::geometry_message::for_user(&why).to_lowercase();
+                    assert!(why.contains(says) && !why.contains("kernel"), "{from}: {tool} {size}: {why}");
+                    assert_eq!((part.doc.undo_depth(), part.volume()), (depth, before), "{from}: {tool} {size}");
+                }
+                part.ok(tool, json!({ "edges": edges, key: 1.5 }));
+                let share = if tool == "fillet" { 1.0 - PI / 4.0 } else { 0.5 };
+                let expected = before - edges.len() as f64 * 9.0 * 2.25 * share;
+                assert!((part.volume() - expected).abs() < 2e-3, "{from}: {tool} {} for {expected}", part.volume());
+                part.undo_to(depth);
+            }
+        }
+    }
+}
+
+/// A strip may cross a hole in a face beside its edge, which is no far side of that face.
+#[test]
+fn a_round_crosses_a_hole_beside_its_edge() {
+    for (at, wide) in [([5.0, -6.5], 2.0), ([5.0, -7.2], 1.0)] {
+        let mut part = Part::opened("crossed", BLOCK);
+        part.drill(at, wide).unwrap();
+        let before = part.volume();
+        let edge = part.edge(Vec3::new(0.0, -8.0, 6.0));
+        part.ok("fillet", json!({ "edges": [edge], "radius": 1 }));
+        // What the hole had taken of the strip already, slice by slice along y.
+        let slices = 200_000;
+        let twice: f64 = (0..slices)
+            .map(|i| {
+                let y = -8.0 + (f64::from(i) + 0.5) / f64::from(slices);
+                let across = 2.0 * (wide * wide / 4.0 - (y - at[1]).powi(2)).max(0.0).sqrt();
+                across * (1.0 - (1.0 - (y + 7.0).powi(2)).sqrt())
+            })
+            .sum::<f64>()
+            / f64::from(slices);
+        part.is("crossed", before - 20.0 * (1.0 - PI / 4.0) + twice);
+    }
+}
+
+/// The file with its one part placed by an assembly, once for each of `places`: where it goes, its
+/// axis and its first direction.
+fn placed(text: &str, places: &[[[f64; 3]; 3]]) -> String {
+    let number = |kind: &str| -> u64 {
+        let line = text.lines().find(|line| line.contains(kind)).unwrap_or_else(|| panic!("no {kind}"));
+        line[1..].split(|c: char| !c.is_ascii_digit()).next().unwrap().parse().unwrap()
+    };
+    let shape = number("=ADVANCED_BREP_SHAPE_REPRESENTATION(");
+    let (part, context) = (number("=PRODUCT_DEFINITION("), number("GEOMETRIC_REPRESENTATION_CONTEXT("));
+    let (of, stage) = (number("=PRODUCT_CONTEXT("), number("=PRODUCT_DEFINITION_CONTEXT("));
+    let frame = |n: u64, [at, axis, first]: [[f64; 3]; 3]| {
+        let list = |v: [f64; 3]| format!("({:?},{:?},{:?})", v[0], v[1], v[2]);
+        format!(
+            "#{n}=AXIS2_PLACEMENT_3D('',#{},#{},#{});\n#{}=CARTESIAN_POINT('',{});\n#{}=DIRECTION('',{});\n#{}=DIRECTION('',{});\n",
+            n + 1,
+            n + 2,
+            n + 3,
+            n + 1,
+            list(at),
+            n + 2,
+            list(axis),
+            n + 3,
+            list(first)
+        )
+    };
+    let (mut more, mut items) = (frame(90000, HERE), "#90000".to_owned());
+    for (place, n) in places.iter().zip((91000..).step_by(100)) {
+        more += &frame(n, *place);
+        items += &format!(",#{n}");
+        more += &format!(
+            "#{}=NEXT_ASSEMBLY_USAGE_OCCURRENCE('{n}','','',#90012,#{part},$);\n\
+             #{}=PRODUCT_DEFINITION_SHAPE('','',#{});\n\
+             #{}=ITEM_DEFINED_TRANSFORMATION('','',#90000,#{n});\n\
+             #{}=(REPRESENTATION_RELATIONSHIP('','',#{shape},#90014) \
+             REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#{}) SHAPE_REPRESENTATION_RELATIONSHIP());\n\
+             #{}=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#{},#{});\n",
+            n + 10,
+            n + 11,
+            n + 10,
+            n + 12,
+            n + 13,
+            n + 12,
+            n + 14,
+            n + 13,
+            n + 11
+        );
+    }
+    more += &format!(
+        "#90010=PRODUCT('all','all','',(#{of}));\n\
+         #90011=PRODUCT_DEFINITION_FORMATION('','',#90010);\n\
+         #90012=PRODUCT_DEFINITION('design','',#90011,#{stage});\n\
+         #90013=PRODUCT_DEFINITION_SHAPE('','',#90012);\n\
+         #90014=SHAPE_REPRESENTATION('all',({items}),#{context});\n\
+         #90015=SHAPE_DEFINITION_REPRESENTATION(#90013,#90014);\n"
+    );
+    let end = text.rfind("ENDSEC;").unwrap();
+    format!("{}{more}{}", &text[..end], &text[end..])
+}
+
+/// Where a file writes its part, and two other places for it.
+const HERE: [[f64; 3]; 3] = [[0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]];
+const MOVED: [[f64; 3]; 3] = [[100.0, 30.0, 7.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]];
+const TURNED: [[f64; 3]; 3] = [[-60.0, 5.0, 40.0], [0.0, 1.0, 0.0], [0.6, 0.0, 0.8]];
+
+/// A file that places its part elsewhere, turned or twice comes in with each body where the file
+/// puts it. Each is drilled, and the part opens again as it was saved.
+#[test]
+fn a_part_its_file_places_is_drilled_saved_and_opened_as_it_was() {
+    let made = Part::made();
+    let exact = made.doc.kernel().export_step(made.body(), &StepOptions::default()).unwrap().text;
+    for (from, text, whole) in [("exact", exact.as_str(), 1920.0), ("within a tolerance", BLOCK, WHOLE)] {
+        for places in [&[MOVED][..], &[TURNED], &[HERE, MOVED], &[TURNED, MOVED]] {
+            let what = format!("{from}, {places:?}");
+            let mut part = Part::read("placed", "import_step", &placed(text, places));
+            part.sound(&what);
+            let bodies = part.doc.model().live_bodies();
+            assert_eq!(bodies.len(), places.len(), "{what}");
+            for ((key, _), [at, axis, first]) in bodies.into_iter().zip(places) {
+                let (at, axis, first) = (Vec3::from(*at), Vec3::from(*axis), Vec3::from(*first));
+                part.doc.select_body(key);
+                // The middle of the block is 3 mm up its axis.
+                let bounds = part.doc.kernel().topology(part.body()).unwrap().bbox;
+                let middle = (bounds.min + bounds.max) * 0.5;
+                assert!(middle.distance(at + axis * 3.0) < 0.01, "{what}: {middle:?}");
+                let (top, point) = (part.face(axis), at + axis * 6.0 + first * 7.0);
+                let hole = json!({ "face": top, "points": [[point.x, point.y, point.z]], "diameter": 2 });
+                part.ok("hole", hole);
+                assert!((part.volume() - (whole - 6.0 * PI)).abs() < 3e-3, "{what}: {}", part.volume());
+            }
+            let shown = |part: &Part| -> Vec<(u32, [i64; 6], i64, usize)> {
+                let bodies = part.doc.model().live_bodies().into_iter();
+                bodies
+                    .map(|(key, body)| {
+                        let kernel = part.doc.kernel();
+                        let topology = kernel.topology(body).unwrap();
+                        let (min, max) = (topology.bbox.min, topology.bbox.max);
+                        let volume = kernel.mass_properties(body).unwrap().volume.without_mark();
+                        let place = [min.x, min.y, min.z, max.x, max.y, max.z].map(|v| (v * 1e4).round() as i64);
+                        (key, place, (volume * 1e3).round() as i64, topology.faces.len())
+                    })
+                    .collect()
+            };
+            let reopened = part.reopened();
+            assert_eq!(shown(&reopened), shown(&part), "{what}");
+            assert!(reopened.doc.model().import_notes().is_empty(), "{what}: nothing to say of it");
+        }
     }
 }

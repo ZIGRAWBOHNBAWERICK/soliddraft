@@ -878,7 +878,7 @@ impl CatallaxKernel {
                 }
                 // Judging the body takes a display of it, which nothing else needs to wait for.
                 drop(state);
-                approximate.judged(&made, &step, &record)?;
+                approximate.judged(&made, &step)?;
                 let mut state = self.state()?;
                 history.insert(seq, record.clone());
                 let body = BodyId::from_raw(state.id());

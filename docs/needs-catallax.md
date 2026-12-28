@@ -110,6 +110,7 @@ The feature finder reads a copy of the faces, set in the frame most of them run 
 - Split, shell, offset, thicken, draft, bend, twist and an extrusion up to or from a face have no construction on a body held this way. Only a circular round builds on one, with one radius. So a freeform shape cannot be hollowed yet.
 - `TolerantEvaluation::touches` leaves out a contact along an edge that was there before, such as a bore drilled up to the seam of another. The two walls then share two edges in one place, so `touches_itself` counts one sheet. The adapter looks for such pairs of edges itself (`judged` in [steps.rs](../crates/soliddraft-kernel-catallax/src/approximate/steps.rs)).
 - A bore as wide as the part leaves one piece that touches itself, where the exact Boolean gives two pieces. SolidDraft refuses the one and makes the other.
+- A hole up to the bore of a block, in a part whose two pieces already touch elsewhere, ends in `tolerant.gate` ("no line tells whether the written result is right") on one side of the bore, and in a listed touch on the others. SolidDraft refuses both, but only the second with its reason.
 - A round goes on past the far side of the face beside its edge, where the exact one is refused for its radius. The adapter refuses it after it is built.
 - IGES export of such a body. Catallax has `catallax_import::tolerant::edit::write_iges`, which the adapter does not call yet.
 - The copies of a feature pattern are cut or joined one after another, and each is judged by itself. A pattern of the tool, taken away once, would be judged once.

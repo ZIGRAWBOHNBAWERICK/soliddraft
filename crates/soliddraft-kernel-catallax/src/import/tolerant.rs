@@ -253,13 +253,14 @@ impl CatallaxKernel {
     }
 
     /// The body from the reader that opens every file: exact where it is known exactly and that
-    /// can be built, and otherwise as it was read.
+    /// can be built, and otherwise as it was read. A saved body stays what it was, so that its
+    /// faces keep their names: one kept as it was read does not try the exact build again.
     pub(in crate::import) fn import_tolerant_body(
         &self,
         tag: &OpTag,
         request: &ImportStepRequest<'_>,
     ) -> KernelResult<ImportStepResult> {
-        self.import_read_body(tag, request, true)
+        self.import_read_body(tag, request, request.route.is_none() || request.was_exact)
     }
 
     /// The same where the exact build has already failed.
@@ -296,7 +297,9 @@ impl CatallaxKernel {
                 // Exact is more than opening asks for. A body whose exact build or proven mesh
                 // cannot be made is still the solid that was read, and is kept as that.
                 let build = || self.import_exact_checkpoint(tag, request, &opened, index, written(model, body)?);
-                match crate::request::within_share(BUILD_WORK, build).0 {
+                // A saved body fitted in the share of a new one, so it has more than it needs.
+                let share = if request.route.is_none() { BUILD_WORK } else { SAVED_EXACT_WORK };
+                match crate::request::within_share(share, build).0 {
                     Some(Ok(built)) => return Ok(built),
                     Some(Err(refused)) => log::warn!("{}: kept as it was read: {refused}", request.name),
                     None => log::warn!("{}: kept as it was read: its exact build takes too much work", request.name),
@@ -630,7 +633,7 @@ mod tests {
                 options: &options,
                 decisions: &[],
                 route: Some(ImportRoute::Tolerant),
-                was_exact: false,
+                was_exact: true,
                 numbering: None,
                 pose: None,
             };
@@ -825,10 +828,40 @@ mod tests {
             assert!(kernel.undrawn_faces(body).unwrap().is_empty());
             assert!(kernel.export_step(body, &StepOptions::default()).unwrap().text.contains("MANIFOLD_SOLID_BREP"));
         }
-        // A saved import asks the same reader first, and is answered the same way.
-        let saved = import_each(&CatallaxKernel::new(), &source);
-        NO_EXACT_BUILD.set(false);
-        assert_eq!(saved.into_iter().next().unwrap().unwrap().bodies.len(), 1);
+        // Saved and opened again it is the same body with the same face names, though the exact
+        // build would work now. One that was exact is exact again.
+        let options = Default::default();
+        let sha256 = catallax_import::sha256_hex(&source);
+        let mut request = ImportStepRequest {
+            source_solid: None,
+            name: "box.step",
+            source: &source,
+            sha256: &sha256,
+            options: &options,
+            decisions: &[],
+            route: None,
+            was_exact: false,
+            numbering: None,
+            pose: None,
+        };
+        let told = |kernel: &CatallaxKernel, read: &ImportStepResult| {
+            let made = &read.bodies[0].result;
+            let topology = kernel.topology(made.body).unwrap();
+            let faces: Vec<_> = topology.faces.iter().map(|f| (f.id, format!("{:?}", f.centroid))).collect();
+            (kernel.body_accuracy(made.body).unwrap(), made.record.face_roles.clone(), faces)
+        };
+        for exact in [false, true] {
+            (request.route, request.was_exact) = (exact.then_some(ImportRoute::Tolerant), exact);
+            NO_EXACT_BUILD.set(!exact);
+            let kernel = CatallaxKernel::new();
+            let first = kernel.import_step(&OpTag::new("box"), &request).unwrap();
+            NO_EXACT_BUILD.set(false);
+            assert_eq!(first.record.derivative.is_some(), exact);
+            request.route = Some(first.record.route());
+            let fresh = CatallaxKernel::new();
+            let again = fresh.import_step(&OpTag::new("box"), &request).unwrap();
+            assert_eq!(told(&kernel, &first), told(&fresh, &again));
+        }
     }
 
     /// A body is open once it draws. What its faces are is read from the file, so a hollow

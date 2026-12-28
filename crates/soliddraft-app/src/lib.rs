@@ -39,6 +39,7 @@ pub mod feature_panel;
 pub mod file;
 mod file_notice;
 pub mod fillet_collect;
+mod fit;
 pub mod form;
 pub mod form_bar;
 mod form_keys;

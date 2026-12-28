@@ -228,7 +228,8 @@ fn opened_as(doc: &Document, id: FeatureId) -> (Tier, String) {
         .body_accuracy(body)
         .is_ok_and(|accuracy| accuracy == soliddraft_kernel_api::BodyAccuracy::Tolerant)
     {
-        return (Tier::Tolerant, crate::document::TOLERANT_WORDS.into());
+        let rows = crate::fit::rows(doc, body).into_iter().map(|(label, text)| format!(". {label}: {text}"));
+        return (Tier::Tolerant, format!("{}{}", crate::document::TOLERANT_WORDS, rows.collect::<String>()));
     }
     let Some(record) = doc.model().import_record(model_id(id)) else {
         return (Tier::Exact, "Closed as it is.".into());

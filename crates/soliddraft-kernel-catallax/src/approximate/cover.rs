@@ -910,8 +910,14 @@ pub(super) mod tests {
     fn a_refused_part_is_measured_once_and_its_faces_give_the_same_reason() {
         let disc = disc();
         let Geometry::Opened(opened) = &disc.geometry else { unreachable!() };
-        let refused =
-            Approximate::imported(opened.file.clone(), opened.bodies[0], &OpTag::new("disc"), &mut 0).unwrap();
+        let refused = Approximate::imported(
+            opened.file.clone(),
+            opened.bodies[0],
+            Default::default(),
+            &OpTag::new("disc"),
+            &mut 0,
+        )
+        .unwrap();
         let sample = pulled(&disc);
         refused.samples.get(crate::display_key(&Default::default()), || Ok(sample)).unwrap();
         let first = refused.mass_properties().unwrap_err();

@@ -113,6 +113,8 @@ struct State {
     /// Each admitted file's import evidence, shared by the records of its bodies. It
     /// runs to megabytes, so a copy per body is what made assemblies take gigabytes.
     tolerant_evidence: BTreeMap<String, (Arc<catallax_import::tolerant::opened::OpenedStep>, SharedJson)>,
+    /// What each such file says of all its bodies, kept as its evidence is.
+    tolerant_facts: BTreeMap<String, (Arc<catallax_import::tolerant::opened::OpenedStep>, Arc<approximate::FileFacts>)>,
     /// Builds this kernel made since [`Kernel::keep_builds`], by recipe key, as bytes.
     kept: Option<Vec<Kept>>,
     /// Every body stored while keeping builds, so a hand-over finds the topology of one
@@ -877,6 +879,8 @@ impl CatallaxKernel {
                 // Judging the body takes a display of it, which nothing else needs to wait for.
                 drop(state);
                 approximate.judged(&made, &step, &record)?;
+                // How well its faces meet is told of the body and never keeps a step from building.
+                let _ = approximate.measure_gaps();
                 let mut state = self.state()?;
                 history.insert(seq, record.clone());
                 let body = BodyId::from_raw(state.id());
@@ -3819,6 +3823,13 @@ impl Kernel for CatallaxKernel {
             EdgeProofKey::Exact(key) => solid.ids.edges.get(&key).copied(),
             EdgeProofKey::Numerical(_) => None,
         })
+    }
+
+    fn body_fit(&self, body: BodyId) -> KernelResult<Option<BodyFit>> {
+        if self.field(body)?.is_some() {
+            return Ok(None);
+        }
+        Ok(self.approximate(body)?.and_then(|approximate| approximate.fit()))
     }
 
     fn edge_gaps(&self, body: BodyId) -> KernelResult<Vec<EdgeGap>> {

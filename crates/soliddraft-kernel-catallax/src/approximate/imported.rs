@@ -10,7 +10,13 @@ use catallax_numbers::{Decider, Refusal};
 use super::*;
 
 impl Approximate {
-    pub(crate) fn imported(opened: Arc<OpenedStep>, index: usize, tag: &OpTag, next: &mut u64) -> KernelResult<Self> {
+    pub(crate) fn imported(
+        opened: Arc<OpenedStep>,
+        index: usize,
+        facts: Arc<FileFacts>,
+        tag: &OpTag,
+        next: &mut u64,
+    ) -> KernelResult<Self> {
         let mut id = || {
             *next += 1;
             *next
@@ -40,6 +46,7 @@ impl Approximate {
                 (*face, vec![Origin { tag: tag.clone(), role: FaceRole::Imported { key: key.clone() } }])
             })
             .collect();
+        let file_mm = facts.states(opened.source().bodies()[index].name());
         Ok(Self {
             geometry: Geometry::Opened(Opened { file: opened, bodies: vec![index], written: None }),
             stated: Some(BodyAccuracy::Tolerant),
@@ -53,6 +60,10 @@ impl Approximate {
             reading: OnceLock::new(),
             mass: OnceLock::new(),
             input: OnceLock::new(),
+            file_mm,
+            facts: Some(facts),
+            readings: OnceLock::new(),
+            fit: OnceLock::new(),
         })
     }
 }
@@ -133,7 +144,7 @@ fn sample_of(
 }
 
 /// The file's number for the surface under the face it numbers `face`.
-fn written_surface(import: &TolerantImport, face: &str, dec: &mut Decider) -> Option<EntityId> {
+pub(super) fn written_surface(import: &TolerantImport, face: &str, dec: &mut Decider) -> Option<EntityId> {
     match import.parsed_source().topology(face.strip_prefix('#')?.parse().ok()?, dec) {
         Ok(Source::Face { surface, .. }) => surface,
         _ => None,

@@ -5027,9 +5027,18 @@ impl CommandTools<'_> {
         if let Some(mass) = mass {
             mass.volume.rounded(round).write(&mut summary["body"], "volume_mm3");
         }
+        if let Some(accuracy) = doc.display_body().and_then(|body| crate::fit::json(doc, body)) {
+            summary["body"]["accuracy"] = accuracy;
+        }
         if body_context {
-            summary["bodies"] =
-                doc.model().live_bodies().iter().map(|(key, _)| json!({"id":key,"name":doc.body_name(*key)})).collect();
+            let named = |(key, body): &(u32, soliddraft_kernel_api::BodyId)| {
+                let mut named = json!({"id":key,"name":doc.body_name(*key)});
+                if let Some(accuracy) = crate::fit::json(doc, *body) {
+                    named["accuracy"] = accuracy;
+                }
+                named
+            };
+            summary["bodies"] = doc.model().live_bodies().iter().map(named).collect();
             summary["active_body"] = doc.active_body.into();
         }
         summary
@@ -5056,6 +5065,9 @@ impl CommandTools<'_> {
         }
         if let Some(missing) = crate::import::report::undrawn(doc, id) {
             v["not_drawn"] = missing.into();
+        }
+        if let Some(accuracy) = f.body.and_then(|body| crate::fit::json(doc, body)) {
+            v["accuracy"] = accuracy;
         }
         let topology = doc.display_body().and_then(|b| doc.kernel().topology(b).ok());
         // A fillet's or chamfer's own edges are gone from the body it made; keep their names
@@ -5096,6 +5108,9 @@ impl CommandTools<'_> {
             "centre_of_mass": kvec(mass.centroid),
         });
         mass.volume.rounded(round).write(&mut result, "volume_mm3");
+        if let Some(accuracy) = doc.feature(id).and_then(|f| f.body).and_then(|body| crate::fit::json(doc, body)) {
+            result["accuracy"] = accuracy;
+        }
         if let Some(enclosure) = mass.inertia_enclosure {
             result["inertia_enclosure_mm5"] = json!(enclosure);
         }

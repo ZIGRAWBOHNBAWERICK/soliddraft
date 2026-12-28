@@ -20,6 +20,7 @@ use soliddraft_kernel_api::*;
 use crate::{RequestPolicy, convert};
 
 mod cover;
+mod facts;
 mod gaps;
 mod imported;
 mod mesh;
@@ -30,6 +31,7 @@ mod steps;
 mod written;
 
 pub(crate) use cover::{WALK_WORK, measure as measure_on_faces};
+pub(crate) use facts::FileFacts;
 pub(crate) use imported::{earlier_faces, faces_from_checkpoint, imported_tolerance, listed_faces, model_surfaces};
 pub(crate) use reading::recognise_import;
 pub(crate) use shapes::drawn_support;
@@ -70,6 +72,12 @@ pub(crate) struct Approximate {
     mass: OnceLock<KernelResult<Arc<cover::Measured>>>,
     /// The body as the next step reads it.
     input: OnceLock<Arc<Input>>,
+    /// How far off the file the body came from says its points may be, in millimetres.
+    file_mm: Option<f64>,
+    /// What the file says of all its bodies, for an import.
+    facts: Option<Arc<FileFacts>>,
+    readings: OnceLock<Arc<Vec<gaps::Reading>>>,
+    fit: OnceLock<BodyFit>,
 }
 
 /// A planar face's support plane in exact numbers: its normal, a point on it, and whether
@@ -185,6 +193,10 @@ impl Approximate {
             reading: OnceLock::new(),
             mass: OnceLock::new(),
             input: OnceLock::new(),
+            file_mm: None,
+            facts: None,
+            readings: OnceLock::new(),
+            fit: OnceLock::new(),
         }
     }
 
@@ -207,6 +219,10 @@ impl Approximate {
             reading: OnceLock::new(),
             mass: OnceLock::new(),
             input: OnceLock::new(),
+            file_mm: None,
+            facts: None,
+            readings: OnceLock::new(),
+            fit: OnceLock::new(),
         }
     }
 
@@ -276,6 +292,7 @@ impl Approximate {
         solid: catallax_import::direct::DirectSolid,
         previous: &BTreeMap<String, FaceId>,
         previous_origins: &BTreeMap<FaceId, Vec<Origin>>,
+        file_mm: Option<f64>,
         tag: &OpTag,
         seq: u64,
         history: &mut Vec<HistoryRecord>,
@@ -320,7 +337,16 @@ impl Approximate {
             reading: OnceLock::new(),
             mass: OnceLock::new(),
             input: OnceLock::new(),
+            file_mm,
+            facts: None,
+            readings: OnceLock::new(),
+            fit: OnceLock::new(),
         }
+    }
+
+    /// How far off the file the body came from says its points may be, in millimetres.
+    pub(crate) fn file_mm(&self) -> Option<f64> {
+        self.file_mm
     }
 
     /// Whether a feature built this body, so that its recipe builds it again.

@@ -207,6 +207,8 @@ pub(crate) struct Before {
     face_origins: BTreeMap<FaceId, Vec<Origin>>,
     topology: Arc<Topology>,
     accuracy: BodyAccuracy,
+    /// How far off the file the body came from says its points may be, in millimetres.
+    file_mm: Option<f64>,
 }
 
 impl Before {
@@ -220,6 +222,7 @@ impl Before {
             face_origins: body.face_origins.clone(),
             topology: body.topology()?,
             accuracy: body.accuracy(),
+            file_mm: body.file_mm,
         })
     }
 
@@ -234,6 +237,7 @@ impl Before {
             face_origins: solid.ids.face_origins.clone(),
             topology,
             accuracy: BodyAccuracy::Tolerant,
+            file_mm: None,
         })
     }
 
@@ -651,6 +655,8 @@ impl Approximate {
             face_roles,
         };
         let stated = stated_after(evaluation.tolerance_mm().to_f64_nearest(), step.before);
+        // What is left of a file's faces is as far off as the file let it be.
+        let file_mm = step.before.iter().filter_map(|before| before.file_mm).max_by(f64::total_cmp);
         let written = evaluation.step_bytes().map(|bytes| Arc::new(bytes.to_vec()));
         let made = Approximate {
             geometry: Geometry::Opened(Opened { file, bodies, written }),
@@ -665,6 +671,10 @@ impl Approximate {
             reading: OnceLock::new(),
             mass: OnceLock::new(),
             input: OnceLock::new(),
+            file_mm,
+            facts: None,
+            readings: OnceLock::new(),
+            fit: OnceLock::new(),
         };
         Ok((made, record))
     }

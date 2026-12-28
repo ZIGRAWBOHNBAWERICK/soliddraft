@@ -622,6 +622,7 @@ impl CatallaxKernel {
             edited,
             &previous,
             origins,
+            approximate.as_ref().and_then(|body| body.file_mm()),
             tag,
             seq,
             &mut history,

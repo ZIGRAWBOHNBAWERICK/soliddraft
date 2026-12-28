@@ -344,7 +344,7 @@ impl Approximate {
     }
 
     /// The body with what the file of `before` says of its accuracy.
-    pub(crate) fn from_file_of(self, before: Option<&Self>) -> Self {
+    pub(crate) fn with_file_of(self, before: Option<&Self>) -> Self {
         Self { file_mm: before.and_then(|before| before.file_mm), ..self }
     }
 

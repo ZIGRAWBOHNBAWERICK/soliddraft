@@ -173,6 +173,8 @@ fn tile(ui: &mut egui::Ui, icon: Icon, title: &str, caption: &str, width: f32, e
     let (rect, response) = ui.allocate_exact_size(vec2(width, TILE.y), sense);
     let response = if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response };
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, title));
+    #[cfg(target_arch = "wasm32")]
+    crate::web::show_control(format!("Start: {title}"), rect);
     let painter = ui.painter_at(rect);
     let hot = enabled && response.hovered();
     let fill = if hot { theme::hover() } else { theme::panel() };

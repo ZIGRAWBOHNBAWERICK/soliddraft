@@ -61,14 +61,14 @@
 // browser's own, through the DevTools protocol. The canvas has no text to read, so the
 // check reads the assembly through the read-only `shown_assembly` export, and finds a
 // face's place on screen through `assembly_screen_point`. Commands run through the
-// command palette by name; Enter adds the mate the Mate panel holds. The clicks go to the
-// start page's New assembly and Open tiles at fixed points of a 1400 x 813 page. Other
-// controls are found through the read-only `shown_controls` export.
+// command palette by name; Enter adds the mate the Mate panel holds. The start
+// page's tiles and the other controls are found through the read-only `shown_controls`
+// export.
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { CanvasBrowser } from './canvas-browser.mjs';
+import { CanvasBrowser, startTile } from './canvas-browser.mjs';
 
 const [chrome, url, out, tray, collar, rig, block, shaft, bearing] = process.argv.slice(2);
 if (!chrome || !url || !out || !tray || !collar || !rig || !block || !shaft || !bearing) {
@@ -79,8 +79,6 @@ const downloads = path.join(path.resolve(out), 'downloads');
 fs.rmSync(downloads, { recursive: true, force: true });
 fs.mkdirSync(downloads, { recursive: true });
 const SIZE = { width: 1400, height: 813 };
-const NEW_ASSEMBLY = [304, 145];
-const OPEN = [663, 147];
 // The tray is 60 x 40 x 20 mm, open at the top, with 2 mm walls: its floor is 2 mm up.
 const FLOOR = 2;
 
@@ -121,7 +119,7 @@ async function main() {
 
   // New assembly from the start page, then both parts in one upload.
   step('new assembly');
-  await v.click(NEW_ASSEMBLY);
+  await v.click(await startTile(v, 'New assembly'));
   await v.assembly('new', s => s.open && s.active && s.components.length === 0);
   step('insert the tray and the collar');
   await v.choose([tray, collar], () => v.command('Insert component'));
@@ -181,7 +179,7 @@ async function main() {
   shown = await v.assembly('saved', s => !s.dirty);
   step('load the site again and open the saved assembly with its parts');
   await v.load();
-  await v.choose([saved, tray, collar], () => v.click(OPEN));
+  await v.choose([saved, tray, collar], async () => v.click(await startTile(v, 'Open…')));
   shown = await v.assembly('reopened', s => loaded(s) && s.components.length === 3 && s.components.every(c => c.freshness !== 'unchecked'));
   check(JSON.stringify(parts(shown)) === JSON.stringify(parts(mated)), `the reopened components are ${parts(shown)}`);
   check(near(placements(shown), placements(mated)), `the reopened placements are ${JSON.stringify(placements(shown))}, not ${JSON.stringify(placements(mated))}`);
@@ -193,7 +191,7 @@ async function main() {
   // The file alone: its copies show, and each part says its file is not here.
   step('load the site again and open the saved assembly alone');
   await v.load();
-  await v.choose(saved, () => v.click(OPEN));
+  await v.choose(saved, async () => v.click(await startTile(v, 'Open…')));
   shown = await v.assembly('alone', s => loaded(s) && s.components.length === 3 && s.components.every(c => c.freshness !== 'unchecked'));
   check(near(placements(shown), placements(mated)), `alone, the placements are ${JSON.stringify(placements(shown))}`);
   check(shown.components.every(c => c.state === 'DisplayReady' && c.freshness === 'missing' && c.warning), `alone, the parts are ${JSON.stringify(shown.components)}`);
@@ -225,7 +223,7 @@ const OUTPUT = '9';
 async function universalJoint(v) {
   step('load the site again and open the Universal Joint rig with its parts');
   await v.load();
-  await v.choose([rig, block, shaft], () => v.click(OPEN));
+  await v.choose([rig, block, shaft], async () => v.click(await startTile(v, 'Open…')));
   let shown = await v.assembly('rig', s => loaded(s) && s.components.length === 4 && s.components.every(c => c.freshness !== 'unchecked'));
   check(JSON.stringify(parts(shown)) === '["block","shaft","block","shaft"]', `the rig's components are ${parts(shown)}`);
   check(shown.mates === 4, `the rig has ${shown.mates} mates, not 4`);
@@ -287,7 +285,7 @@ async function universalJoint(v) {
   const { file: saved } = await save(v, 'save joint', [block, shaft]);
   await v.assembly('joint saved', s => !s.dirty);
   await v.load();
-  await v.choose([saved, block, shaft], () => v.click(OPEN));
+  await v.choose([saved, block, shaft], async () => v.click(await startTile(v, 'Open…')));
   shown = await v.assembly('joint reopened', s => loaded(s) && s.components.length === 4 && s.components.every(c => c.freshness !== 'unchecked'));
   check(shown.mates === 5, `the reopened rig has ${shown.mates} mates, not 5`);
   check(near(placements(shown), placements(driven)), `the reopened placements are ${JSON.stringify(placements(shown))}, not ${JSON.stringify(placements(driven))}`);
@@ -306,7 +304,7 @@ async function chosenAssembly(v, saved, files, placed) {
   fs.copyFileSync(saved, child);
   step('load the site again and start a parent assembly that places a saved assembly');
   await v.load();
-  await v.click(NEW_ASSEMBLY);
+  await v.click(await startTile(v, 'New assembly'));
   await v.assembly('parent new', s => s.open && s.active && s.components.length === 0);
   await v.choose(child, () => v.command('Insert component'));
   await v.assembly('parent', s => loaded(s) && s.components.length === 1 && s.components.every(c => c.freshness !== 'unchecked'));
@@ -317,7 +315,7 @@ async function chosenAssembly(v, saved, files, placed) {
 
   step('load the site again and open the child, the parent and the parts, the child first');
   await v.load();
-  await v.choose([child, parent, ...files], () => v.click(OPEN));
+  await v.choose([child, parent, ...files], async () => v.click(await startTile(v, 'Open…')));
   let shown = await v.assembly('choosing', s => !s.open && !s.opening && s.choosing?.length > 0);
   check(JSON.stringify(shown.choosing) === '["child.dwasm","parent.dwasm"]', `the page offers ${shown.choosing}`);
   check(shown.held.length === 0, `the page holds ${shown.held} before a choice`);
@@ -357,9 +355,9 @@ async function chosenAssembly(v, saved, files, placed) {
 
   step('open the child and the parent again, leave the choice, and open the child alone');
   await v.load();
-  await v.choose([child, parent, ...files], () => v.click(OPEN));
+  await v.choose([child, parent, ...files], async () => v.click(await startTile(v, 'Open…')));
   await v.assembly('choosing again', s => !s.open && !s.opening && s.choosing?.length === 2);
-  await v.choose([child, ...files], () => v.click(OPEN));
+  await v.choose([child, ...files], async () => v.click(await startTile(v, 'Open…')));
   await v.assembly('child alone', s => loaded(s) && s.file === 'child.dwasm' && s.components.every(c => c.freshness !== 'unchecked'));
   await v.settle(1000);
   const replaced = JSON.parse(await v.eval(`window.wasmBindings.shown_assembly()`));
@@ -391,7 +389,7 @@ async function placementField(v, name, degrees) {
 async function refusedDrag(v) {
   step('load the site again and open the joint whose output block turns freely');
   await v.load();
-  await v.choose([bearing, block, shaft], () => v.click(OPEN));
+  await v.choose([bearing, block, shaft], async () => v.click(await startTile(v, 'Open…')));
   let shown = await v.assembly('bearing', s => loaded(s) && s.components.length === 4 && s.components.every(c => c.freshness !== 'unchecked'));
   check(JSON.stringify(shown.mate_names) === '["O","H","H2","U"]', `the joint's mates are ${shown.mate_names}`);
   const component = (s, at) => s.components.find(c => c.path === at);
@@ -445,7 +443,7 @@ async function refusedDrag(v) {
 async function guardedDrag(v) {
   step('put two trays side by side in a new assembly');
   await v.load();
-  await v.click(NEW_ASSEMBLY);
+  await v.click(await startTile(v, 'New assembly'));
   await v.assembly('guarded new', s => s.open && s.active && s.components.length === 0);
   for (const count of [1, 2]) {
     await v.choose(tray, () => v.command('Insert component'));
@@ -531,7 +529,7 @@ async function packAndExport(v) {
   fs.mkdirSync(path.dirname(duplicate), { recursive: true });
   fs.copyFileSync(collar, duplicate);
   await v.load();
-  await v.choose([rig, duplicate, block, shaft], () => v.click(OPEN));
+  await v.choose([rig, duplicate, block, shaft], async () => v.click(await startTile(v, 'Open…')));
   const ready = s => loaded(s) && s.components.length === 4 && s.components.every(c => c.freshness !== 'unchecked');
   const opened = await v.assembly('rig to pack', ready);
   check(opened.held.filter(name => name === 'block.dwprt').length === 2, `the page holds ${opened.held}`);
@@ -546,7 +544,7 @@ async function packAndExport(v) {
 
   step('load the site again and open the unpacked rig with its parts');
   await v.load();
-  await v.choose(packed.map(n => path.join(unpacked, n)), () => v.click(OPEN));
+  await v.choose(packed.map(n => path.join(unpacked, n)), async () => v.click(await startTile(v, 'Open…')));
   let shown = await v.assembly('unpacked', ready);
   check(JSON.stringify(parts(shown)) === JSON.stringify(parts(opened)), `the unpacked rig's components are ${parts(shown)}`);
   check(near(placements(shown), placements(opened)), `the unpacked placements are ${JSON.stringify(placements(shown))}`);
@@ -607,7 +605,7 @@ async function type(v, text) {
 async function configuredExplode(v, saved, files, mated) {
   step('load the site again and open the saved assembly with its parts');
   await v.load();
-  await v.choose([saved, ...files], () => v.click(OPEN));
+  await v.choose([saved, ...files], async () => v.click(await startTile(v, 'Open…')));
   let shown = await v.assembly('configurations', s => loaded(s) && s.components.length === 3 && s.components.every(c => c.freshness !== 'unchecked'));
   check(shown.configurations.length === 0 && shown.explode_steps === 0, `the tray assembly starts with ${JSON.stringify(shown.configurations)} and ${shown.explode_steps} steps`);
   const assembled = placements(shown);
@@ -644,7 +642,7 @@ async function configuredExplode(v, saved, files, mated) {
   const { zip: again } = await save(v, 'save configured', files);
   await v.load();
   // The zip alone: this was a later save of an assembly that had its parts with it already.
-  await v.choose(again, () => v.click(OPEN));
+  await v.choose(again, async () => v.click(await startTile(v, 'Open…')));
   shown = await v.assembly('configured reopened', s => loaded(s) && s.components.length === 3 && s.components.every(c => c.freshness !== 'unchecked'));
   check(shown.components.every(c => c.freshness === 'current' && !c.warning), `the zip does not hold every part: ${JSON.stringify(shown.components)}`);
   check(shown.active_configuration === 'Lifted' && shown.explode_steps >= 1, `reopened in ${shown.active_configuration} with ${shown.explode_steps} steps`);
@@ -664,7 +662,7 @@ async function configuredExplode(v, saved, files, mated) {
 async function motionPanel(v, saved, files, mated) {
   step('open the saved tray assembly and drive its floor mate in the Motion panel');
   await v.load();
-  await v.choose([saved, ...files], () => v.click(OPEN));
+  await v.choose([saved, ...files], async () => v.click(await startTile(v, 'Open…')));
   let shown = await v.assembly('motion opened', s => loaded(s) && s.components.length === 3 && s.components.every(c => c.freshness !== 'unchecked'));
   const floor = mated.mate_names[0];
   const height = s => { const [a, , b] = s.components.map(c => c.translation); return b[2] - a[2]; };
@@ -708,7 +706,7 @@ async function motionPanel(v, saved, files, mated) {
 async function mateController(v, saved, files, mated) {
   step('open the saved tray assembly and drive its floor mate from the Mate Controller');
   await v.load();
-  await v.choose([saved, ...files], () => v.click(OPEN));
+  await v.choose([saved, ...files], async () => v.click(await startTile(v, 'Open…')));
   let shown = await v.assembly('controller opened', s => loaded(s) && s.components.length === 3 && s.components.every(c => c.freshness !== 'unchecked'));
   const floor = mated.mate_names[0];
   const height = s => { const [a, , b] = s.components.map(c => c.translation); return b[2] - a[2]; };
@@ -748,7 +746,7 @@ async function mateController(v, saved, files, mated) {
   step('save, open again and apply high');
   const { file: again } = await save(v, 'save controller', files);
   await v.load();
-  await v.choose([again, ...files], () => v.click(OPEN));
+  await v.choose([again, ...files], async () => v.click(await startTile(v, 'Open…')));
   shown = await v.assembly('controller reopened', s => loaded(s) && s.components.length === 3 && s.components.every(c => c.freshness !== 'unchecked'));
   check(JSON.stringify(shown.controller.positions) === '["low","high"]', `reopened with ${JSON.stringify(shown.controller.positions)}`);
   check(Math.abs(height(shown) - start) < 1e-9, `reopened ${height(shown)} mm up`);

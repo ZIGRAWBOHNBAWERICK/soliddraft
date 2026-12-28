@@ -20,6 +20,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { startTile } from './canvas-browser.mjs';
 import { startChrome, stopChrome } from './chrome.mjs';
 
 const [chrome, url, out] = process.argv.slice(2);
@@ -32,8 +33,6 @@ const AT = {
   solidworks: [750, 213], onshape: [850, 213],
   orbitAndZoom: [290, 299], gridAndPlanes: [291, 442],
   showGrid: [482, 194], wheelInvert: [482, 306], close: [1152, 120],
-  // The start page's New part tile; tests/documents_start.rs checks it is there.
-  newPart: [334, 193],
 };
 // Floor below the view cube, right of the Front plane's corner and above the Top
 // plane's far edge, with the feature tree open beside the viewport as a new browser
@@ -122,7 +121,7 @@ async function main() {
             const size = await v.eval('[innerWidth, innerHeight]');
             check(size[0] === SIZE.width && size[1] === SIZE.height, `${name}: the page is ${size}, the clicks need ${SIZE.width} x ${SIZE.height}`);
             // The page opens on the start page; New part shows the empty part and its grid.
-            await v.click(AT.newPart);
+            await v.click(await startTile(v, 'New part'));
             return;
           }
         }

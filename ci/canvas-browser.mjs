@@ -6,6 +6,17 @@ import { startChrome, stopChrome } from './chrome.mjs';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 function check(value, message) { if (!value) throw new Error(message); }
 
+// The centre of the start page's tile `name`, once it is drawn. `page` has an `eval`.
+export async function startTile(page, name) {
+  for (let t = 0; t < 100; t++) {
+    const text = await page.eval('window.wasmBindings.shown_controls()');
+    const at = text && JSON.parse(text)[`Start: ${name}`];
+    if (at) return [at.x, at.y];
+    await sleep(100);
+  }
+  throw new Error(`the start page draws no tile ${name}`);
+}
+
 // The second callback runs after the app has had a frame to apply the input.
 function canvasFrames(evaluate, n = 2) {
   return evaluate(`new Promise(done => { let left = ${n}; const tick = () => --left ? requestAnimationFrame(tick) : done(true); requestAnimationFrame(tick); })`);

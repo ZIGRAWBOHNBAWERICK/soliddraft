@@ -210,14 +210,15 @@ async function measure(row, title, count, what) {
   const answer = await answered(count, what);
   check('answer' in answer, `${what} failed in the worker: ${JSON.stringify(answer)}`);
   const result = JSON.parse(answer.answer);
-  check(result.ok && result.ok.volume > 0, `${what} answered no properties: ${answer.answer}`);
+  const volume = result.ok?.volume?.number;
+  check(volume > 0, `${what} answered no properties: ${answer.answer}`);
   await openDetails(title, what);
-  await volumeShown(result.ok.volume, what);
+  await volumeShown(volume, what);
   const longest = await page.eval(() => Math.max(0, ...window.longTasks));
-  console.log(`${what}: volume ${result.ok.volume} mm³ drawn; longest page task ${longest} ms`);
+  console.log(`${what}: volume ${volume} mm³ drawn; longest page task ${longest} ms`);
   check(longest < 250, `${what} blocked the page for ${longest} ms`);
   await close(what);
-  return result.ok.volume;
+  return volume;
 }
 
 await click(INSPECT);

@@ -494,6 +494,7 @@ impl ViewportState {
             top: if sketching { SKETCH_STATUS_BAND } else { crate::options_bar::HEIGHT + 8.0 },
             bottom: HUD_BAND,
             height: rect.height(),
+            width: rect.width(),
         });
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "3D viewport"));

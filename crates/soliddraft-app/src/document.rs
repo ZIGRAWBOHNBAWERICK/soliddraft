@@ -8336,7 +8336,7 @@ mod tests {
         d.gpu_pending = Some((body, crate::viewport::gpu_preview::Pending::unanswered()));
         let framed = |bounds| {
             let mut camera = Camera::default();
-            camera.set_framing(Framing { top: 8.0, bottom: 84.0, height: 600.0 });
+            camera.set_framing(Framing { top: 8.0, bottom: 84.0, height: 600.0, width: 900.0 });
             camera.fit_framed(bounds);
             while camera.tick(1.0 / 60.0) {}
             (camera.target, camera.distance)

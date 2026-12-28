@@ -689,7 +689,7 @@ pub fn shown_values(
 }
 
 /// A parameter's label as two or three words: "OtherDistance" is "Other distance".
-fn in_words(label: &str) -> String {
+pub(crate) fn in_words(label: &str) -> String {
     let mut words = String::new();
     for (i, c) in label.chars().enumerate() {
         if i > 0 && c.is_uppercase() {

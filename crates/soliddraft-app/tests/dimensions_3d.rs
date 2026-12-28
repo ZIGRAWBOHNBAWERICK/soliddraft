@@ -264,6 +264,7 @@ fn a_counterbore_takes_both_typed_values_in_one_step() {
     let undo = app.state().state.doc.undo_depth();
     assert_eq!(app.state().state.dimension_edit.as_ref().expect("two fields").values.len(), 2);
     // Both are typed in the bar: the number box has the keyboard, and Tab goes on to the other.
+    assert!(app.query_by_label("Head diameter dimension value").is_some(), "named in words");
     app.event(egui::Event::Text("12".into()));
     app.run_steps(2);
     app.key_press(Key::Tab);

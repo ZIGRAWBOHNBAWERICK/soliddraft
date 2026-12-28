@@ -272,7 +272,7 @@ const replaced = await page.eval(() => {
   return at;
 });
 const late = await answered(4, 'the replaced part');
-check('answer' in late && JSON.parse(late.answer).ok?.volume > 0 && late.at > replaced,
+check('answer' in late && JSON.parse(late.answer).ok?.volume?.number > 0 && late.at > replaced,
   'The whole part did not receive a successful worker answer after replacement');
 
 // A new part with one 60 x 40 x 20 mm block, selected, with Details open. A new part's

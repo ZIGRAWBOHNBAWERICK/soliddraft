@@ -844,11 +844,13 @@ mod tests {
             numbering: None,
             pose: None,
         };
+        // A face's name is its key in the file. Its number is the session's own.
         let told = |kernel: &CatallaxKernel, read: &ImportStepResult| {
             let made = &read.bodies[0].result;
             let topology = kernel.topology(made.body).unwrap();
-            let faces: Vec<_> = topology.faces.iter().map(|f| (f.id, format!("{:?}", f.centroid))).collect();
-            (kernel.body_accuracy(made.body).unwrap(), made.record.face_roles.clone(), faces)
+            let place = |id| topology.face(id).map(|face| format!("{:?}", face.centroid)).expect("a face of the body");
+            let faces = made.record.face_roles.iter().map(|origin| (format!("{:?}", origin.role), place(origin.face)));
+            (kernel.body_accuracy(made.body).unwrap(), faces.collect::<BTreeMap<_, _>>())
         };
         for exact in [false, true] {
             (request.route, request.was_exact) = (exact.then_some(ImportRoute::Tolerant), exact);

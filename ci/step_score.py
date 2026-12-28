@@ -55,8 +55,9 @@ ITEMS = ('opens', 'shape', 'draws', 'tolerance', 'reopens', 'hole')
 CLOSE = 1e-3
 # How far off either reader's volume of a curved part can be, as a share of it.
 NOISE = 2e-4
-# How far a body's box may differ, as a share of its size: each reader takes it from triangles.
-BOX = 5e-3
+# How far a body's box may differ, as a share of its size, and beside that in mm: each reader takes
+# it from triangles, and SolidDraft adds how far those may be off.
+BOX, MARGIN = 5e-3, 0.02
 # How far its inertia may, as a share of the whole of it. It grows with the fifth power of a length.
 SPREAD = 5e-3
 # The share of points round a hole that may be wrong in the written file. Some fall on a face.
@@ -147,7 +148,8 @@ def unpack(files, folder):
     archive = pathlib.Path(folder) / 'census.7z'
     ours = archive.exists()
     got = None if ours else subprocess.run(['curl', '--fail', '--silent', '--show-error', '--location', '--retry', '3',
-                          '--max-time', '3000', '-o', archive, address], capture_output=True, text=True)
+                          # A server that is down can ask to come back in a day.
+                          '--retry-max-time', '300', '--max-time', '3000', '-o', archive, address], capture_output=True, text=True)
     if got and got.returncode:
         return {row['id']: 'its archive: ' + got.stderr.strip().splitlines()[-1] for row in files}
     with archive.open('rb') as data:
@@ -288,23 +290,23 @@ def occ(request, say):
             return None
         try:
             whole = shape(path)
-            if whole is None or whole.IsNull():
-                return {'solids': [], 'loose_faces': 0}
-            alike, solids = [], []
-            for one in each(whole, TopAbs_SOLID):
-                own = one.Located(TopLoc_Location())
-                index = next((i for i, other in enumerate(alike) if own.IsPartner(other)), len(alike))
-                if index == len(alike):
-                    alike.append(own)
-                    # In its part, and where the file puts the first of them.
-                    solids.append(solid(own) | {'centres': [], 'placed': place(one)})
-                    say('reading', path)
-                at = volume(one).CentreOfMass()
-                solids[index]['centres'].append([at.X(), at.Y(), at.Z()])
-            loose = sum(1 for _ in each(whole, TopAbs_FACE, TopAbs_SOLID))
-            return {'solids': solids, 'loose_faces': loose}
-        except Exception as error:
-            return {'refused': f'{type(error).__name__}: {error}'}
+        except ValueError as error:
+            return {'refused': str(error)}
+        if whole is None or whole.IsNull():
+            return {'solids': [], 'loose_faces': 0}
+        alike, solids = [], []
+        for one in each(whole, TopAbs_SOLID):
+            own = one.Located(TopLoc_Location())
+            index = next((i for i, other in enumerate(alike) if own.IsPartner(other)), len(alike))
+            if index == len(alike):
+                alike.append(own)
+                # In its part, and where the file puts the first of them.
+                solids.append(solid(own) | {'centres': [], 'placed': place(one)})
+                say('reading', str(path))
+            at = volume(one).CentreOfMass()
+            solids[index]['centres'].append([at.X(), at.Y(), at.Z()])
+        loose = sum(1 for _ in each(whole, TopAbs_FACE, TopAbs_SOLID))
+        return {'solids': solids, 'loose_faces': loose}
 
     def points(spot, count, wide, deep):
         """Points spread evenly in a cylinder round the drill, with how far out and down each is
@@ -396,21 +398,24 @@ def occ(request, say):
             if path.exists():
                 say('inside', index, [inside(one, spot) for one in solids(path)])
         return
-    say('source', read(request['source']))
-    say('whole', read(out / 'whole.step'))
+
+    def tell(name, *index, ask):
+        """Only a file it refuses is the file's fault. Where it fails itself, it said nothing."""
+        try:
+            say(name, *index, ask())
+        except Exception as error:
+            say(name + '_failed', *index, f'{type(error).__name__}: {error}')
+    tell('source', ask=lambda: read(request['source']))
+    tell('whole', ask=lambda: read(out / 'whole.step'))
     for index in request['parts']:
         for name in ('part', 'hole'):
-            say(name, index, read(out / f'part-{index}' / f'{name}.step'))
+            tell(name, index, ask=lambda: read(out / f'part-{index}' / f'{name}.step'))
     for index, spot in spots.items():
         paths = [out / f'part-{index}' / f'{name}.step' for name in ('part', 'hole')]
         if not all(path.exists() for path in paths):
             continue
-        for name, ask in (('drilled', lambda: drilled(solids(paths[0]), spot)),
-                          ('stray', lambda: stray(solids(paths[0]), solids(paths[1]), spot))):
-            try:
-                say(name, index, ask())
-            except Exception as error:
-                say(name + '_refused', index, str(error))
+        tell('drilled', index, ask=lambda: drilled(solids(paths[0]), spot))
+        tell('stray', index, ask=lambda: stray(solids(paths[0]), solids(paths[1]), spot))
 
 
 def heard(lines):
@@ -566,7 +571,8 @@ def astray(ours, theirs):
         elif ours.get('inertia') and max(abs(a - b) for p, q in zip(ours['inertia'], theirs['inertia'])
                                          for a, b in zip(p, q)) > SPREAD * sum(theirs['inertia'][i][i] for i in range(3)):
             return True
-        return bool(ours.get('box')) and any(math.dist(p, q) > BOX * size for p, q in zip(ours['box'], theirs['box']))
+        return bool(ours.get('box')) and any(
+            math.dist(p, q) > BOX * size + MARGIN for p, q in zip(ours['box'], theirs['box']))
     return off(ours, theirs, theirs.get('meshed')) and off(ours, theirs['placed'])
 
 
@@ -659,7 +665,8 @@ def drawn_wrong(drawn, bodies):
             thin = min(max(DRAWN, chord / 3 * body['area'] / max(abs(body['volume']), 1e-12)), THIN)
             if not near(mesh['volume'], body['volume'], thin) or not near(mesh['area'], body['area'], DRAWN):
                 return 'the drawn mesh does not have the size of the body'
-        if 'box' in body and any(math.dist(p, q) > 2 * BOX * math.dist(*body['box']) for p, q in zip(mesh['box'], body['box'])):
+        if 'box' in body and any(
+                math.dist(p, q) > 2 * BOX * math.dist(*body['box']) + MARGIN for p, q in zip(mesh['box'], body['box'])):
             return 'the drawn mesh is not where the body is'
     return None
 

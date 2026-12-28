@@ -39,6 +39,8 @@ const FOLDED: f32 = -0.5;
 /// How many faces, and triangles of each, are tried for the hole's place.
 const TRIED_FACES: usize = 12;
 const TRIED_SPOTS: usize = 40;
+/// The most reasons named for a body's missing faces.
+const LISTED: usize = 12;
 
 struct Log(Instant);
 
@@ -97,9 +99,12 @@ fn check(log: &Log, file: &Path, out: &Path, hole: bool) -> Result<(), String> {
     let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let mut state = AppState::new(Document::new("Part1", kernel()));
     // The window's own steps: File > Open reads the file, and builds a part or an assembly.
-    match StepImport::read(state.doc.kernel().clone(), &source)? {
+    let read = StepImport::read(state.doc.kernel().clone(), &source)?;
+    log.say("read", json!({}));
+    match read {
         None => {
             let preview = Preview::from_source(&state.doc, &name, source, ImportFormat::Step)?;
+            log.say("proposed", json!({}));
             commit(&mut state.doc, &preview, &Review::default())?;
             log.say("opened", json!({ "kind": "part", "parts": 1, "occurrences": 1, "problems": [] }));
             part(log, &mut state, 0, &out.join("part-0"), hole);
@@ -277,7 +282,16 @@ fn tolerance(doc: &Document, body: BodyId) -> Value {
         Ok(gaps) => {
             let unmeasured = gaps.iter().filter(|gap| gap.gap_mm.is_none()).count();
             let widest = gaps.iter().filter_map(|gap| gap.gap_mm).max_by(f64::total_cmp);
-            json!({ "exact": false, "edges": gaps.len(), "unmeasured": unmeasured, "widest_mm": widest })
+            let mut beside: BTreeMap<String, usize> = BTreeMap::new();
+            if let Ok(topology) = doc.kernel().topology(body) {
+                for gap in gaps.iter().filter(|gap| gap.gap_mm.is_none()) {
+                    let faces = topology.edge(gap.edge).map(|edge| edge.faces.clone()).unwrap_or_default();
+                    let kinds = faces.iter().filter_map(|f| topology.face(*f)).map(|f| format!("{:?}", f.surface));
+                    *beside.entry(kinds.collect::<Vec<_>>().join(" and ")).or_default() += 1;
+                }
+            }
+            json!({ "exact": false, "edges": gaps.len(), "unmeasured": unmeasured, "unmeasured_beside": beside,
+                    "widest_mm": widest })
         }
         Err(error) => json!({ "exact": false, "refused": refusal(error) }),
     }
@@ -293,19 +307,25 @@ fn drawn(doc: &Document) -> Value {
             return facts;
         };
         let faces: HashSet<FaceId> = (0..mesh.triangle_count()).filter_map(|t| face_of(doc, mesh, t)).collect();
-        let empty: HashSet<FaceId> = kernel
-            .undrawn_faces(body)
-            .map(|missing| missing.iter().filter(|face| face.empty).map(|face| face.face).collect())
-            .unwrap_or_default();
+        let missing = kernel.undrawn_faces(body).unwrap_or_default();
+        let empty: HashSet<FaceId> = missing.iter().filter(|face| face.empty).map(|face| face.face).collect();
         if let Ok(topology) = kernel.topology(body) {
             let left_out = topology.faces.iter().filter(|f| !faces.contains(&f.id) && !empty.contains(&f.id));
             facts["left_out"] = left_out.count().into();
+            // Why, by the kind of surface: the same reason on many faces is one line.
+            let mut why: BTreeMap<String, usize> = BTreeMap::new();
+            for face in missing.iter().filter(|face| !face.empty) {
+                let kind = topology.face(face.face).map(|f| format!("{:?}", f.surface)).unwrap_or_default();
+                *why.entry(format!("{kind}: {}", face.why)).or_default() += 1;
+            }
+            facts["left_out_why"] = why.into_iter().take(LISTED).collect::<BTreeMap<_, _>>().into_iter().collect();
         }
         let surface = Surface::of(mesh);
         facts["triangles"] = mesh.triangle_count().into();
         facts["open_edges"] = surface.open_edges.into();
         facts["folded"] = surface.folded.into();
         facts["turned"] = surface.turned.into();
+        facts["turned_area"] = surface.turned_area.into();
         facts["volume"] = surface.volume.into();
         facts["area"] = surface.area.into();
         facts
@@ -330,6 +350,8 @@ struct Surface {
     folded: usize,
     /// Triangles that face against the surface they were drawn from.
     turned: usize,
+    /// Of those triangles.
+    turned_area: f64,
     volume: f64,
     area: f64,
 }
@@ -356,6 +378,7 @@ impl Surface {
             let shaded: Vec3 = triangle.iter().map(|i| mesh.normals[*i as usize]).sum();
             if clear && normal.dot(shaded.normalize_or_zero()) < FOLDED {
                 found.turned += 1;
+                found.turned_area += cross.length() / 2.0;
             }
             // Corners are apart in the mesh and the same number where faces meet.
             let at = points.map(|p| p.to_array().map(|v| if v == 0.0 { 0 } else { v.to_bits() }));

@@ -53,4 +53,4 @@ python3 ci/step_score.py run all files results.jsonl --soliddraft target/release
 python3 ci/step_score.py report docs/evidence/step-score.md results.jsonl --engine 'What was run'
 ```
 
-The run adds one line a file, so a run that was stopped goes on where it was. `report` takes any number of result files and writes the page and one table for each set. Run it again after an engine change and compare the tables.
+The run adds one line a file, so a run that was stopped goes on where it was. A result keeps what both programs said, and `report` judges it again, so a change to the judging needs no new run. `report` takes any number of result files and writes the page and one table for each set. Run it again after an engine change and compare the tables.

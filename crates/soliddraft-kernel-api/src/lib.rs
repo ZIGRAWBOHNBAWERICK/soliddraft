@@ -1107,12 +1107,14 @@ pub struct FaceInfo {
 }
 
 /// A face of a body that its display leaves out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UndrawnFace {
     /// The face.
     pub face: FaceId,
     /// Its boundary encloses nothing, so there is nothing of it to draw.
     pub empty: bool,
+    /// What the backend says stopped it, for a report on the kernel and not for a user.
+    pub why: String,
 }
 
 /// What a reference reads of a face, taken from the exact model with no display mesh.

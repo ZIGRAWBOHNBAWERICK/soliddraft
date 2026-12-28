@@ -429,8 +429,10 @@ def missized(seen, hole, before):
     # Either reader's volume of a curved part is off by this much, more than a small hole.
     most = math.pi * (spot['diameter'] / 2) ** 2 * spot['depth']
     slack = 0.02 * most + NOISE * whole
-    body = next(b for b in before if b['body'] == hole['body'])
-    drill = min(seen.get('drilled') or [], key=lambda s: abs(s['volume'] - (body.get('volume') or 0)), default=None)
+    # The written file keeps the bodies' order, and bodies can be alike.
+    index = [b['body'] for b in before if b['solid']].index(hole['body'])
+    drills = seen.get('drilled') or []
+    drill = drills[index] if len(drills) == sum(b['solid'] for b in before) else None
     took = lambda size: all(abs(t - size) <= slack for t in (ours, wrote))
     if not drill or abs(drill['cut'] - drill['shared']) > slack:
         # It could not drill, or its two answers differ, so it is no witness: no more than the drill.
@@ -812,6 +814,8 @@ def main():
         sys.exit(not planted(o.soliddraft.resolve(), o.python))
     if o.command == 'report':
         results = [json.loads(line) for name in o.words[1:] for line in pathlib.Path(name).read_text().splitlines()]
+        # Judged again from what both programs said, so that a better judge needs no new run.
+        results = [r if 'facts' not in r else scored(r, r['facts']) for r in results]
         return report(o.words[0], results, o.engine)
     if o.command == 'run':
         # A program that cannot start here would lose every point of every file.

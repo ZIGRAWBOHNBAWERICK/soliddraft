@@ -549,9 +549,11 @@ impl Approximate {
             .omitted
             .iter()
             .filter_map(|left| match left {
-                PreviewOmission::Face { face, reason } => {
-                    Some(UndrawnFace { face: *self.faces.get(face)?, empty: reason.code == WITHOUT_AREA })
-                }
+                PreviewOmission::Face { face, reason } => Some(UndrawnFace {
+                    face: *self.faces.get(face)?,
+                    empty: reason.code == WITHOUT_AREA,
+                    why: format!("{}: {}", reason.code, reason.detail),
+                }),
                 PreviewOmission::Edge { .. } => None,
             })
             .collect())

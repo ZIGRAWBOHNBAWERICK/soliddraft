@@ -496,8 +496,9 @@ def missized(seen, hole, before):
     index = [b['body'] for b in before if b['solid']].index(hole['body'])
     drills = seen.get('drilled') or []
     drill = drills[index] if len(drills) == sum(b['solid'] for b in before) else None
-    # The written file is read by the other program, whose volumes scatter more.
-    took = lambda size: abs(ours - size) <= slack and abs(wrote - size) <= 2 * slack
+    # The written file is read by the other program, whose volumes scatter more: its shape has a
+    # check of its own, and this one is of what the user is shown.
+    took = lambda size: abs(ours - size) <= slack and abs(wrote - size) <= slack + 2 * CLOSE * whole
     if not drill or abs(drill['cut'] - drill['shared']) > slack:
         # It could not drill, or its two answers differ, so it is no witness: no more than the drill.
         return None if -slack < ours <= most + slack else SIZE

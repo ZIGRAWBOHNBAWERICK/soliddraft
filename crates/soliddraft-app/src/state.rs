@@ -2327,6 +2327,11 @@ impl AppState {
         }
     }
 
+    /// Whether anything asked for has not run yet.
+    pub(crate) fn has_actions(&self) -> bool {
+        !self.actions.is_empty()
+    }
+
     pub fn take_actions(&mut self) -> Vec<AppAction> {
         std::mem::take(&mut self.actions)
     }

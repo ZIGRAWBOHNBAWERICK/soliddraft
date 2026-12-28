@@ -227,6 +227,10 @@ impl SolidDraftApp {
                     // It could not be finished, and says why. Nothing else happens.
                     return self.forget_opened();
                 }
+                if let Some(then) = leaving.after_finish() {
+                    self.state.push(then);
+                }
+                return;
             }
             Answer::Without => {
                 if let Some(form) = self.state.editor.as_mut() {
@@ -1535,6 +1539,14 @@ impl SolidDraftApp {
                 #[cfg(target_arch = "wasm32")]
                 crate::journal_browser::show();
             }
+            // One drawing is open at a time: one with unsaved changes is asked about before it goes.
+            AppAction::RestoreRecovery(file)
+                if self.state.recovery.as_ref().is_some_and(|r| r.offers_drawing(&file))
+                    && crate::top_bar::ask_before_closing(
+                        &mut self.state,
+                        crate::top_bar::CloseTarget::Drawing,
+                        crate::top_bar::After::Run(Box::new(AppAction::RestoreRecovery(file.clone()))),
+                    ) => {}
             AppAction::RestoreRecovery(file) => {
                 self.restore(&file);
                 self.close_recovery_when_done();

@@ -307,6 +307,11 @@ impl Recovery {
         }
     }
 
+    /// Whether the offered copy `file` is of a drawing.
+    pub(crate) fn offers_drawing(&self, file: &Path) -> bool {
+        self.offers.iter().any(|copy| copy.file == file && copy.record.kind == DocKind::Drawing)
+    }
+
     /// Whether anything waits for the user: copies to restore or journals to keep.
     pub fn has_offers(&self) -> bool {
         !self.offers.is_empty() || !self.journals.is_empty()

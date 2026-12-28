@@ -428,6 +428,7 @@ impl FormEditor {
 
     /// Starts a pull, or chooses a part of the handle to type a number for.
     fn begin(&mut self, way: Way, grows: bool) {
+        self.drop_lost_picks();
         let Some(stand) = self.stand() else { return };
         self.forget_refused();
         let grows = (grows || self.tool == FormTool::PullOut) && !self.picked_faces().is_empty();
@@ -530,6 +531,7 @@ impl FormEditor {
                 self.undo.push(std::mem::replace(&mut self.cage, cage));
                 self.redo.clear();
                 self.start = None;
+                self.drop_lost_picks();
                 true
             }
             Err(why) => {
@@ -601,11 +603,16 @@ impl FormEditor {
         }
     }
 
-    /// Drops picks the cage no longer has.
+    /// Ends what was under way on the cage before this one.
     fn settle(&mut self) {
         self.step = None;
         self.drag = None;
         self.forget_refused();
+        self.drop_lost_picks();
+    }
+
+    /// Drops picks the cage no longer has: a pull of one could only be refused.
+    fn drop_lost_picks(&mut self) {
         let cage = &self.cage;
         self.picks.retain(|item| match *item {
             Item::Point(id) => cage.point_index(id).is_some(),
@@ -626,7 +633,10 @@ impl FormEditor {
         true
     }
 
+    /// Makes the change again that was last taken back. A pull under way is let go first, so no
+    /// half of it is kept. False when there was nothing to do.
     pub(crate) fn redo(&mut self) -> bool {
+        self.cancel_drag();
         let Some(after) = self.redo.pop() else { return false };
         self.undo.push(std::mem::replace(&mut self.cage, after));
         self.settle();

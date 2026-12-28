@@ -15,11 +15,20 @@ use crate::document::FeatureId;
 use crate::drawing::DrawingAction;
 use crate::state::{AppAction, AppState, EditorParams, FeatureEditor};
 use crate::theme;
+use crate::top_bar::CloseTarget;
 
 /// What waits for the answer about the open form.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Leaving {
     pub then: AppAction,
+}
+
+impl Leaving {
+    /// What is left to do once the form is finished. An undo is not: what it was asked to take back
+    /// was the form's own change, and now it would take the finished feature away again.
+    pub(crate) fn after_finish(self) -> Option<AppAction> {
+        (!matches!(self.then, AppAction::Undo | AppAction::Redo)).then_some(self.then)
+    }
 }
 
 /// The answers to the question about the open form.
@@ -104,9 +113,10 @@ pub(crate) fn asks(state: &mut AppState, action: &AppAction) -> bool {
     if !state.form_holds_work() || !leaves(state, action) {
         return false;
     }
-    // Closing the tab has asked already, and its Save finishes the form first. One that would
-    // not finish keeps the tab.
-    if !state.closing.as_ref().is_some_and(|closing| closing.saving) {
+    // Closing the form's own tab has asked already, and its Save finishes the form first. One that
+    // would not finish keeps the tab.
+    let own = CloseTarget::Part(state.doc.instance());
+    if !state.closing.as_ref().is_some_and(|closing| closing.saving && closing.target == own) {
         state.leaving = Some(Leaving { then: action.clone() });
     }
     true
@@ -117,9 +127,11 @@ pub fn question(ctx: &egui::Context, state: &mut AppState) {
     let Some(leaving) = state.leaving.as_ref() else { return };
     let Some(form) = state.editor.as_ref().filter(|form| form.holds_work()) else {
         // It was finished or closed some other way.
-        let then = leaving.then.clone();
+        let then = leaving.clone().after_finish();
         state.leaving = None;
-        state.push(then);
+        if let Some(then) = then {
+            state.push(then);
+        }
         return;
     };
     let name = form.title();

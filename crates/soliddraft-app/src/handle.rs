@@ -290,7 +290,7 @@ impl Handle {
 }
 
 /// The field beside the handle: what `name` is doing and by how much. True when the user has given
-/// it a number, which counts once the field lets go of it.
+/// it a number, which counts once the field lets go of it. Escape lets go of it without one.
 pub(crate) fn value_field(
     ui: &Ui,
     rect: Rect,
@@ -315,8 +315,11 @@ pub(crate) fn value_field(
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(name).size(11.5).color(color));
-                        let field =
-                            crate::number_field::NumberField::new(typed).speed(1.0).max_decimals(4).suffix(unit);
+                        let field = crate::number_field::NumberField::new(typed)
+                            .speed(1.0)
+                            .max_decimals(4)
+                            .suffix(unit)
+                            .update_while_editing(false);
                         let field = ui.add_enabled(idle, field);
                         let label = format!("{name} by");
                         field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, idle, &label));

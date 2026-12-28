@@ -209,3 +209,181 @@ fn a_crash_gives_an_open_shape_back() {
     soliddraft_app::file::set_config_dir(None);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Closing or quitting saves a part that waits in its tab without a word lost of the form that is
+/// open on the part in front.
+#[test]
+fn saving_another_tab_asks_about_the_form_in_front() {
+    let dir = folder("tabs");
+    let file = dir.join("Waiting.dwprt");
+    let mut app = app_unrendered(plate(), egui::vec2(1440.0, 900.0), 1.0);
+    soliddraft_app::file::save(&mut app.state_mut().state.doc, &file).unwrap();
+    let params = ExtrudeParams {
+        profile: ProfileKind::Rectangle { width: 5.0, height: 5.0 },
+        depth: 40.0,
+        ..Default::default()
+    };
+    app.state_mut().state.doc.apply(Command::AddExtrude { params, via_assistant: false }).unwrap();
+    let saved = || std::fs::read(&file).unwrap();
+    let before = saved();
+    push(&mut app, AppAction::NewPartTab);
+    let kept = shape(&mut app);
+    let ask_to_save = |app: &mut App| {
+        app.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+        app.step();
+        app.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.clear();
+        app.run_steps(4);
+        assert!(app.query_by_label("Save changes to Waiting.dwprt?").is_some());
+        answer(app, "Save");
+    };
+
+    ask_to_save(&mut app);
+    assert!(app.query_by_label("Finish Freeform first?").is_some());
+    answer(&mut app, "Keep editing");
+    assert_eq!(cage(&mut app).as_ref(), Some(&kept), "the shape is still open");
+    assert!(app.state().state.closing.is_none() && saved() == before, "and nothing was saved or closed");
+    assert_eq!(app.state().open_parts.total(), 2);
+
+    ask_to_save(&mut app);
+    answer(&mut app, "Finish");
+    assert_ne!(saved(), before, "the part that waited is saved");
+    let parts = app.state().open_parts.before.iter().chain(&app.state().open_parts.after).map(|part| &part.doc);
+    let shapes = parts.chain([&app.state().state.doc]).filter(|part| part.features.iter().any(|f| f.name == "Form1"));
+    assert_eq!(shapes.count(), 1, "and the shape is in its own part");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Undo with a changed form open, answered with Finish, keeps what was finished.
+#[test]
+fn an_undo_does_not_take_a_finished_form_away() {
+    let mut app = app_unrendered(blank(), egui::vec2(1440.0, 900.0), 1.0);
+    let extrude = ExtrudeParams {
+        profile: ProfileKind::Rectangle { width: 40.0, height: 30.0 },
+        depth: 10.0,
+        ..Default::default()
+    };
+    let id = app
+        .state_mut()
+        .state
+        .doc
+        .apply(Command::AddExtrude { params: extrude, via_assistant: false })
+        .unwrap()
+        .expect("the extrusion");
+    push(&mut app, AppAction::Editor(EditorAction::EditFeature(id)));
+    ribbon::type_field(&mut app, "Depth value", "25");
+    assert!(app.state().state.form_holds_work());
+    push(&mut app, AppAction::Undo);
+    answer(&mut app, "Finish");
+    app.run_steps(10);
+    let state = &app.state().state;
+    assert!(state.editor.is_none() && state.leaving.is_none());
+    let kind = &state.doc.feature(id).expect("the extrusion").kind;
+    assert!(format!("{kind:?}").contains("depth: 25.0"), "{kind:?}");
+}
+
+/// After a crash with several things open, every one of them comes back, and none takes the place
+/// of another without asking.
+#[test]
+fn every_copy_a_crash_left_can_be_restored() {
+    use soliddraft_app::drawing::document::DrawingDoc;
+    use soliddraft_app::recovery::Recovery;
+    use soliddraft_document::DocKind;
+
+    let dir = folder("several");
+    let root = dir.join("recovery");
+    let policy = AutosavePolicy { enabled: true, interval_seconds: 1, edits: 0 };
+    let now = std::time::Instant::now();
+    // Two sessions that crashed, each with a part and a drawing.
+    let mut ids = Vec::new();
+    for depth in [10.0, 20.0] {
+        let mut part = Document::new(&format!("Part {depth}"), soliddraft_app::startup::kernel());
+        let profile = ProfileKind::Rectangle { width: 40.0, height: 30.0 };
+        let params = ExtrudeParams { profile, depth, ..Default::default() };
+        part.apply(Command::AddExtrude { params, via_assistant: false }).unwrap();
+        let mut drawing = DrawingDoc::new(soliddraft_drawing::fixture::bracket_a3());
+        drawing.touch();
+        ids.push((part.model().id(), drawing.id));
+        let mut session = Recovery::start(&root, policy).unwrap();
+        for after in [0, 2] {
+            session.tick(&[(&part, None)], Some(&drawing), "test", now + std::time::Duration::from_secs(after));
+        }
+        session.flush();
+        drop(session);
+    }
+
+    let mut app = app_unrendered(blank(), egui::vec2(1440.0, 900.0), 1.0);
+    app.state_mut().start_recovery(&root, AutosavePolicy::default());
+    let copies = |app: &App, kind| {
+        let offers = &app.state().state.recovery.as_ref().unwrap().offers;
+        offers.iter().filter(|copy| copy.record.kind == kind).map(|copy| copy.file.clone()).collect::<Vec<_>>()
+    };
+    let parts = copies(&app, DocKind::Part);
+    assert_eq!((parts.len(), copies(&app, DocKind::Drawing).len()), (2, 2));
+    for copy in parts {
+        push(&mut app, AppAction::RestoreRecovery(copy));
+    }
+    let open = &app.state().open_parts;
+    let mut found: Vec<_> = open.before.iter().chain(&open.after).map(|part| part.doc.model().id()).collect();
+    found.push(app.state().state.doc.model().id());
+    assert_eq!(found.len(), 2, "each has a tab, and the blank part gave way");
+    assert!(ids.iter().all(|(part, _)| found.contains(part)));
+
+    // One drawing is open at a time, so the second one asks about the first.
+    let drawings = copies(&app, DocKind::Drawing);
+    push(&mut app, AppAction::RestoreRecovery(drawings[0].clone()));
+    let first = app.state().state.drawing.session.as_ref().unwrap().doc.id;
+    push(&mut app, AppAction::RestoreRecovery(drawings[1].clone()));
+    assert!(app.state().state.closing.is_some());
+    assert_eq!(app.state().state.drawing.session.as_ref().unwrap().doc.id, first);
+    answer(&mut app, "Cancel");
+    assert_eq!(copies(&app, DocKind::Drawing), drawings[1..], "the second is still offered");
+    push(&mut app, AppAction::RestoreRecovery(drawings[1].clone()));
+    answer(&mut app, "Discard");
+    assert_ne!(app.state().state.drawing.session.as_ref().unwrap().doc.id, first);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// No tool puts another part in place of the open one while a form on it holds work, whichever way
+/// it comes to do so.
+#[test]
+fn no_tool_replaces_a_part_with_a_form_at_work() {
+    use serde_json::{Value, json};
+    use soliddraft_app::app_tools::AppTools;
+    use soliddraft_assistant::{Caller, ToolHost};
+    let dir = folder("tools");
+    let [part, other, drawing] = ["part.dwprt", "other.dwprt", "part.dwdrw"].map(|name| dir.join(name));
+    let mut app = app_unrendered(plate(), egui::vec2(1440.0, 900.0), 1.0);
+    let call = |app: &mut App, tool: &str, input: Value| {
+        let caller = Caller::Mcp { client: "test".into() };
+        AppTools { state: &mut app.state_mut().state }.call(tool, input, &caller)
+    };
+    for (tool, input) in [
+        ("save", json!({ "path": part })),
+        ("make_drawing", json!({ "template": "iso-a3" })),
+        ("drawing_save", json!({ "path": drawing })),
+        ("new_part", json!({})),
+        ("sketch", json!({"plane":"top","shapes":[{"shape":"rectangle","center":[0,0,0],"width":40,"height":30}]})),
+        ("extrude", json!({"sketch":"Sketch1","depth":12,"flip":false})),
+        ("save", json!({ "path": other })),
+        ("drawing_show_part", json!({})),
+    ] {
+        let out = call(&mut app, tool, input);
+        assert!(!out.is_error, "{tool}: {}", out.content);
+    }
+    let kept = shape(&mut app);
+    let open = app.state().state.doc.model().id();
+    for (tool, input) in [
+        ("new_part", json!({})),
+        ("open", json!({ "path": part })),
+        ("open", json!({ "path": drawing })),
+        ("drawing_repair_reference", json!({ "path": part })),
+        ("drawing_replace_model", json!({ "path": part })),
+    ] {
+        let out = call(&mut app, tool, input.clone());
+        assert!(out.is_error && out.content.contains("finish or cancel it first"), "{tool} {input}: {}", out.content);
+        assert_eq!(app.state().state.doc.model().id(), open, "{tool} replaced the part");
+        assert_eq!(cage(&mut app).as_ref(), Some(&kept), "{tool} closed the form");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

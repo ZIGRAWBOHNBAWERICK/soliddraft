@@ -141,18 +141,18 @@ fn titled(ui: &mut Ui, title: &str) {
 }
 
 /// A row with a name and a length. What it returns was typed or dragged to; it counts once the
-/// field lets go of it.
+/// field lets go of it, and Escape lets go of it without a number.
 fn length(ui: &mut Ui, name: &str, label: &str, before: f64) -> Option<f64> {
     row(ui, name, |ui| {
-        // The value being typed or dragged to outlives the frame, and the shape's own does not.
+        // The value being dragged to outlives the frame, and the shape's own does not.
         let key = ui.id().with(("form length", label));
         let mut typed = ui.data(|d| d.get_temp(key)).unwrap_or(before);
-        let field = NumberField::new(&mut typed).speed(0.5).max_decimals(3).suffix(" mm");
+        let field = NumberField::new(&mut typed).speed(0.5).max_decimals(3).suffix(" mm").update_while_editing(false);
         let field = ui.add_sized(vec2(110.0, 24.0), field);
         field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, label));
         #[cfg(target_arch = "wasm32")]
         crate::web::show_visible_control(ui, label, field.rect);
-        if field.has_focus() || field.dragged() {
+        if field.dragged() {
             ui.data_mut(|d| d.insert_temp(key, typed));
             return None;
         }

@@ -565,7 +565,8 @@ impl SolidDraftApp {
         }
     }
 
-    /// Opens the document in a recovery copy in place of the open one of its kind.
+    /// Opens the document in a recovery copy: a part in a tab of its own, a drawing in place of
+    /// the open one.
     pub(super) fn restore(&mut self, file: &std::path::Path) {
         use soliddraft_document::DocKind;
         enum Opened {
@@ -595,6 +596,11 @@ impl SolidDraftApp {
                 doc.restored(&record.name, record.path.clone());
                 doc.touch();
                 let edits = doc.edits;
+                // Other open work stays open beside it, as with any part that opens by itself. The
+                // same part with nothing unsaved gives way to its copy.
+                if self.state.doc.model().id() != record.id || self.state.part_unsaved() {
+                    self.make_way_for_part();
+                }
                 self.opened(Ok(*doc));
                 // The form that was open then opens again, with what was done in it.
                 match record.open_form.clone().map(serde_json::from_value::<crate::leaving::KeptForm>) {
@@ -709,6 +715,7 @@ impl SolidDraftApp {
         self.waiting = None;
         self.state.open_in_new_tab = false;
         self.state.drawing_after_open = false;
+        crate::top_bar::keep_unsaved(&mut self.state);
     }
 
     pub(super) fn automation_step(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {

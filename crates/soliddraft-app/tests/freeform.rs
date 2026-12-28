@@ -366,3 +366,77 @@ fn numbers_and_pulls_do_what_they_say() {
     assert!(form(&mut app).refusal().is_none());
     assert_ne!(form(&mut app).cage(), &ring);
 }
+
+/// A number that is given up, a pull that a redo ends and a pick the shape has lost leave nothing
+/// behind that a later step trips over.
+#[test]
+fn what_is_given_up_leaves_nothing_behind() {
+    let mut app = launch(ribbon::plate(), STANDARD);
+    ribbon::run_command(&mut app, "freeform");
+    settle(&mut app);
+    let start = form(&mut app).cage().clone();
+
+    // Escape in a field puts its number back, in the panel and beside the handle.
+    let give_up = |app: &mut App, label: &str| {
+        ribbon::click_at(app, app.get_by_label(label).rect().center());
+        app.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        app.get_by_label(label).type_text("500");
+        app.run_steps(3);
+        app.key_press(Key::Escape);
+        settle(app);
+    };
+    for label in ["Overall size X", "Start: Length X", "Start: Faces along X"] {
+        give_up(&mut app, label);
+        assert_eq!(form(&mut app).cage(), &start, "{label} was given up");
+    }
+    let face = furthest(form(&mut app), Vec3::new(0.3, -1.0, 0.4));
+    let from = middle(form(&mut app), face);
+    let (press, out) = (ux_tools::screen(&app, from), ux_tools::screen(&app, from - Vec3::Y * 12.0));
+    drag(&mut app, press, out, Modifiers::NONE, |_| {});
+    let pulled = form(&mut app).cage().clone();
+    assert_ne!(pulled, start);
+    give_up(&mut app, "Pull by");
+    assert_eq!(form(&mut app).cage(), &pulled, "the pull stays as far as it was");
+
+    // A redo during a pull lets go of the pull first.
+    ux_tools::undo(&mut app);
+    assert_eq!(form(&mut app).cage(), &start);
+    let top = furthest(form(&mut app), Vec3::new(0.3, -0.4, 1.0));
+    let at = middle(form(&mut app), top);
+    let (press, up) = (ux_tools::screen(&app, at), ux_tools::screen(&app, at + Vec3::Z * 12.0));
+    drag(&mut app, press, up, Modifiers::NONE, |app| {
+        assert_ne!(form(app).cage(), &start);
+        app.state_mut().state.push(AppAction::Redo);
+        app.run_steps(2);
+        assert_eq!(form(app).cage(), &pulled, "only what was taken back comes again");
+    });
+    assert_eq!(form(&mut app).cage(), &pulled);
+    ux_tools::undo(&mut app);
+    assert_eq!(form(&mut app).cage(), &start, "one step back is the shape before the first pull");
+
+    // A loop across a picked edge makes two edges of it. The next pull works at once.
+    let up = corners(form(&mut app), face);
+    let side = (0..4).map(|k| (up[k], up[(k + 1) % 4])).find(|(a, b)| (a.x - b.x).abs() < 1.0).unwrap();
+    let on_edge = ux_tools::screen(&app, side.0.lerp(side.1, 0.35));
+    ribbon::click_at(&mut app, on_edge);
+    settle(&mut app);
+    assert!(matches!(form(&mut app).picks().first(), Some(Item::Edge(_))), "an edge is picked");
+    let panel = ribbon::feature_panel(&app);
+    ribbon::click_button(&mut app, "Add loop", panel);
+    app.hover_at(on_edge);
+    app.run_steps(4);
+    ribbon::click_at(&mut app, on_edge);
+    settle(&mut app);
+    assert_ne!(form(&mut app).cage(), &start, "the loop is there");
+    app.key_press(Key::Escape);
+    settle(&mut app);
+    assert!(form(&mut app).picks().is_empty(), "the edge is gone, and the pick with it");
+    let cage = form(&mut app).cage().clone();
+    form(&mut app).pick([Item::Face(top)], false);
+    settle(&mut app);
+    let at = middle(form(&mut app), top);
+    let (press, up) = (ux_tools::screen(&app, at), ux_tools::screen(&app, at + Vec3::Z * 12.0));
+    drag(&mut app, press, up, Modifiers::NONE, |_| {});
+    assert!(form(&mut app).refusal().is_none());
+    assert_ne!(form(&mut app).cage(), &cage, "the face is pulled");
+}

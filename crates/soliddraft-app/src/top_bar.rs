@@ -586,6 +586,13 @@ fn keep_open(state: &mut AppState) {
     }
 }
 
+/// The save that was to close a document did not come to it, so the document stays open.
+pub(crate) fn keep_unsaved(state: &mut AppState) {
+    if state.closing.as_ref().is_some_and(|closing| closing.saving) {
+        keep_open(state);
+    }
+}
+
 #[derive(Clone, Copy)]
 enum CloseChoice {
     Save,
@@ -597,6 +604,10 @@ enum CloseChoice {
 /// closes the tab, Discard closes it without saving, Cancel leaves it open.
 fn close_question(ctx: &egui::Context, state: &mut AppState, dock: &mut DockState<Tab>, open_parts: &mut OpenParts) {
     let Some(closing) = state.closing.clone() else { return };
+    // The save has not run yet: a form open on another part is asked about before it.
+    if closing.saving && (state.leaving.is_some() || state.has_actions()) {
+        return;
+    }
     if unsaved(state, open_parts, closing.target).is_none() {
         // Saved, or saved and closed some other way: nothing is lost by closing.
         close_for(closing, state, dock, open_parts);
@@ -649,19 +660,16 @@ fn close_question(ctx: &egui::Context, state: &mut AppState, dock: &mut DockStat
         Some(CloseChoice::Discard) => close_for(closing, state, dock, open_parts),
         Some(CloseChoice::Save) => {
             let save = match closing.target {
-                CloseTarget::Part(instance) => {
-                    if instance == state.doc.instance() && state.form_holds_work() {
+                CloseTarget::Part(instance) if instance == state.doc.instance() => {
+                    if state.form_holds_work() {
                         // What is saved has the open form's work in it.
                         state.push(AppAction::Editor(crate::app::EditorAction::Commit));
                     }
-                    // Save writes the active part: a part waiting in its tab comes forward.
-                    if let Some(index) = open_parts.index_of(instance, &state.doc)
-                        && instance != state.doc.instance()
-                    {
-                        open_parts.activate(index, state, dock);
-                    }
                     AppAction::Save
                 }
+                // Save writes the active part, so this one comes forward. The part in front may
+                // have a form open, which is asked about first.
+                CloseTarget::Part(instance) => AppAction::SavePart(instance),
                 CloseTarget::Assembly => {
                     use crate::assembly::AssemblyAction;
                     // One without a file asks for its place at once: the answer is awaited here.

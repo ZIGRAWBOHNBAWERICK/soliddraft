@@ -146,6 +146,9 @@ impl Typed {
     fn parser(&self) -> impl Fn(&str) -> Option<f64> + 'static {
         let typed = self.clone();
         move |text| {
+            if escaped(&typed.ctx) {
+                return None;
+            }
             let user = typed.before
                 || (typed.ctx.memory(|m| m.has_focus(typed.id)) && typing(&typed.ctx))
                 || text != typed.shown.borrow().as_str();
@@ -186,6 +189,12 @@ fn keeping(ui: &mut Ui, add: impl FnOnce(&mut Ui, &Typed) -> Response) -> Respon
         ui.data_mut(|d| d.insert_temp(key, pass));
     }
     response
+}
+
+/// Whether Escape went down this frame. It ends the typing without a number. The Escape command
+/// takes the key from the frame's events before a field shows, so the raw ones are read.
+fn escaped(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.raw.events.iter().any(|e| matches!(e, Event::Key { key: Key::Escape, pressed: true, .. })))
 }
 
 /// Whether this frame's input changes the text of a focused field.

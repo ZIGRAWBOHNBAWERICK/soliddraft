@@ -371,7 +371,11 @@ def look(source, soliddraft, python, seconds, megabytes, truth=None):
         facts = {'declared': declared(truth), 'stopped': stopped, 'stages': stages, 'occ': other}
         # Its integral over some threads and splines is off by more than the limit. A fine mesh
         # of the same shape says which reader is right.
-        if judge(facts)[1].get('shape', '').startswith('volume'):
+        try:
+            fine = judge(facts)[1].get('shape', '').startswith('volume')
+        except Exception:
+            fine = False
+        if fine:
             facts['occ'] = second(True)
         return facts
 
@@ -424,9 +428,12 @@ def missized(seen, hole, before):
     solid = lambda bodies: sum(b.get('volume') or 0 for b in bodies if b['solid'])
     whole = solid(before)
     ours = whole - solid(hole['bodies'])
-    wrote = sum(s['volume'] for s in seen['part']['solids']) - sum(s['volume'] for s in seen['hole']['solids'])
-    if sum(s['faces'] for s in seen['hole']['solids']) <= sum(s['faces'] for s in seen['part']['solids']):
-        return other
+    # Without a file of the part before the hole, only the volumes shown can be compared.
+    wrote, plain = ours, (seen.get('part') or {}).get('solids')
+    if plain:
+        wrote = sum(s['volume'] for s in plain) - sum(s['volume'] for s in seen['hole']['solids'])
+        if sum(s['faces'] for s in seen['hole']['solids']) <= sum(s['faces'] for s in plain):
+            return other
     # Either reader's volume of a curved part is off by this much, more than a small hole.
     most = math.pi * (spot['diameter'] / 2) ** 2 * spot['depth']
     slack = 0.02 * most + NOISE * whole
@@ -837,7 +844,12 @@ def main():
         def one(row):
             if row['id'] in absent:
                 return {'set': row['set'], 'id': row['id'], **blank, 'why': {'absent': absent[row['id']]}}
-            return scored(row, look(place(o.words[1], row), o.soliddraft.resolve(), o.python, o.seconds, o.memory))
+            facts = look(place(o.words[1], row), o.soliddraft.resolve(), o.python, o.seconds, o.memory)
+            try:
+                return scored(row, facts)
+            except Exception as error:
+                # One file must not end the run. The report judges it again, and fails there.
+                return {'set': row['set'], 'id': row['id'], **blank, 'why': {'script': repr(error)}, 'facts': facts}
         waiting = [pool.submit(one, row) for row in files if row['id'] not in done]
         for number, future in enumerate(concurrent.futures.as_completed(waiting), 1):
             result = future.result()

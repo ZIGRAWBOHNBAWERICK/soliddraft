@@ -94,6 +94,12 @@ class Judgement(unittest.TestCase):
         facts['occ']['parts']['0']['hole']['solids'][0]['volume'] = 975.0
         self.assertEqual(score.judge(facts)[1]['hole'], 'the hole also cuts what stands in front of its face')
 
+    def test_a_part_that_exports_only_after_its_hole_is_still_judged(self):
+        facts = good()
+        stage(facts, 'exported')['answer'] = {'refused': 'no'}
+        facts['occ']['parts']['0'].update(part=None, drilled=None)
+        self.assertEqual(set(score.judge(facts)[1]), {'shape'})
+
     def test_what_stops_half_way_loses_what_it_did_not_reach(self):
         def stop(facts):
             facts['stages'] = facts['stages'][:4]

@@ -1,0 +1,7 @@
+[[areas]]
+name = "app.brief"
+owner = "core"
+crate = "soliddraft-app"
+paths = ["crates/soliddraft-app/src/brief.rs"]
+module = ["brief"]
+

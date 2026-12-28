@@ -11,11 +11,21 @@ runs:
     # other folders than the steps see.
     - shell: bash
       run: echo "SOLIDDRAFT_DOWNLOADS=.ci-downloads" >> "$GITHUB_ENV"
+    # Named by what this set's directory holds, so that a change to another set's pins, or to
+    # where a file is taken from, keeps this copy.
+    - id: key
+      shell: bash
+      env:
+        SET: ${{ inputs.set }}
+      run: |
+        if command -v python3 >/dev/null 2>&1; then key=$(python3 ci/fetch.py key "$SET")
+        else key=$(python ci/fetch.py key "$SET"); fi
+        echo "key=download-$SET-${key%$'\r'}" >> "$GITHUB_OUTPUT"
     - id: restore
       uses: actions/cache/restore@v4
       with:
         path: .ci-downloads/${{ inputs.set }}
-        key: download-${{ inputs.set }}-${{ hashFiles('ci/downloads.json', format('ci/npm/{0}/package-lock.json', inputs.set)) }}
+        key: ${{ steps.key.outputs.key }}
     - shell: bash
       env:
         SET: ${{ inputs.set }}

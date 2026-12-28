@@ -97,10 +97,12 @@ fn imported(s: &AssemblySession) -> Value {
         return Value::Null;
     };
     let joints: Vec<&Value> = record["joints"].as_array().into_iter().flatten().map(|j| &j["name"]).collect();
-    json!({
+    let mut brief = json!({
         "source": record["source"], "units": record["units"], "up_axis": record["up_axis"],
         "bounds": record["bounds"], "joints": joints, "notes": record["notes"],
-    })
+    });
+    crate::brief::shorten(&mut brief);
+    brief
 }
 
 /// How a definition's pinned revision compares with its document now, and the revision

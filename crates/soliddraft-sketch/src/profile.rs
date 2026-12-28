@@ -18,7 +18,7 @@ mod spline;
 use diagnostics::{Diagnostic, DiagnosticKind};
 
 /// Two ends closer than this join even when no coincident constraint joins them.
-const JOIN_TOLERANCE: f64 = 1e-6;
+pub(crate) const JOIN_TOLERANCE: f64 = 1e-6;
 
 /// Segments per full turn when an arc or circle is sampled into a polygon.
 const SAMPLES_PER_TURN: f64 = 48.0;

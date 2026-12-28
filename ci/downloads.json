@@ -2,6 +2,12 @@
  "blender-5.2": [
   {
    "url": "https://download.blender.org/release/Blender5.2/blender-5.2.6-linux-x64.tar.xz",
+   "mirrors": [
+    "https://mirrors.ocf.berkeley.edu/blender/release/Blender5.2/blender-5.2.6-linux-x64.tar.xz",
+    "https://mirror.clarkson.edu/blender/release/Blender5.2/blender-5.2.6-linux-x64.tar.xz",
+    "https://ftp.nluug.nl/pub/graphics/blender/release/Blender5.2/blender-5.2.6-linux-x64.tar.xz",
+    "https://mirror.dotsrc.org/blender/release/Blender5.2/blender-5.2.6-linux-x64.tar.xz"
+   ],
    "sha256": "cb46b4a3f2cb033e4a1813d024ca5b184bd8738194e5aca8e6d313cd8a4cde4e"
   }
  ],

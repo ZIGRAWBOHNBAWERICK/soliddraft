@@ -220,6 +220,27 @@ fn sizes_make_named_values_within_their_limits() {
     assert_eq!(ran(&mut state, "version(1);\nprint(size('wall', -2.5));")["printed"], json!(["-2.5"]));
 }
 
+/// The last digit binary arithmetic leaves behind changes nothing a script asks for: a
+/// drill point of 118 degrees, a whole turn, and a size at its limit and among its choices.
+#[test]
+fn a_number_a_script_works_out_is_read_as_the_one_it_meant() {
+    let script = |limit: &str, tip: &str, turn: &str| {
+        format!(
+            "size('wall', 0.3, {{ choices: [{limit}], min: {limit}, max: {limit} }});
+part.sketch({{ plane: 'top', shapes: [{{ shape: 'rectangle', center: [0, 0, 0], width: 60, height: 40 }}] }});
+part.extrude({{ sketch: 'previous', depth: 20, flip: false }});
+part.hole({{ face: part.face({{ feature: 'Boss-Extrude1', side: 'top' }}), points: [[0, 0, 20]], diameter: 6,
+    depth: 12, tip_angle: {tip} }});
+part.sketch({{ plane: 'front', shapes: [{{ shape: 'rectangle', center: [80, 0, 10], width: 10, height: 10 }}] }});
+part.revolve({{ sketch: 'previous', axis_origin: [0, 0, 0], axis_direction: [0, 0, 1], angle_deg: {turn}, merge: false }});"
+        )
+    };
+    let typed = ran(&mut state(), &script("0.3", "118", "360"));
+    let worked =
+        ran(&mut state(), &script("0.1 * 3", "118 * Math.PI / 180 / (Math.PI / 180)", "360 * (1 + Number.EPSILON)"));
+    assert_eq!(worked["volume_mm3"], typed["volume_mm3"], "{worked}");
+}
+
 #[test]
 fn starting_over_leaves_nothing_of_the_part_before() {
     let mut state = state();

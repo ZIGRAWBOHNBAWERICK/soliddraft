@@ -236,4 +236,21 @@ mod tests {
         rough.write(&mut report, "volume_mm3");
         assert_eq!(report, serde_json::json!({ "volume_mm3": 300.0, "estimate": "estimate, within about 2%" }));
     }
+
+    #[test]
+    fn mass_properties_are_written_with_a_plain_volume() {
+        let exact = crate::MassProperties {
+            volume: 8.0.into(),
+            area: 24.0,
+            centroid: Default::default(),
+            inertia: None,
+            inertia_enclosure: None,
+        };
+        let rough = crate::MassProperties { volume: exact.volume.doubted(true), ..exact };
+        for (mass, estimate) in [(exact, None), (rough, Some(serde_json::json!({ "volume_error": null })))] {
+            let written = serde_json::to_value(mass).unwrap();
+            assert_eq!((&written["volume"], written.get("estimate")), (&serde_json::json!(8.0), estimate.as_ref()));
+            assert_eq!(serde_json::from_value::<crate::MassProperties>(written).unwrap(), mass);
+        }
+    }
 }

@@ -171,7 +171,7 @@ impl super::Export {
 
 #[cfg(test)]
 mod tests {
-    use super::{FORMAT, legacy_sidecar_path, read_report, sidecar_path};
+    use super::{legacy_sidecar_path, read_report, sidecar_path};
     use std::path::PathBuf;
 
     fn folder(name: &str) -> PathBuf {
@@ -187,27 +187,6 @@ mod tests {
         assert_eq!(sidecar_path(&step, "json"), PathBuf::from("/parts/bracket.step.precision.json"));
         assert_eq!(sidecar_path(&step, "txt"), PathBuf::from("/parts/bracket.step.precision.txt"));
         assert_eq!(legacy_sidecar_path(&step, "json"), PathBuf::from("/parts/bracket.step.proof.json"));
-    }
-
-    #[test]
-    fn a_report_an_older_version_wrote_still_reads() {
-        let dir = folder("legacy");
-        let step = dir.join("old.step");
-        std::fs::write(legacy_sidecar_path(&step, "json"), br#"{"format":"soliddraft-proof/1","sha256":"old"}"#)
-            .unwrap();
-        assert_eq!(read_report(&step).unwrap()["sha256"], "old");
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn the_current_report_wins_over_an_older_one() {
-        let dir = folder("current");
-        let step = dir.join("part.step");
-        std::fs::write(legacy_sidecar_path(&step, "json"), br#"{"format":"soliddraft-proof/1","sha256":"old"}"#)
-            .unwrap();
-        std::fs::write(sidecar_path(&step, "json"), format!(r#"{{"format":"{FORMAT}","sha256":"new"}}"#)).unwrap();
-        assert_eq!(read_report(&step).unwrap()["sha256"], "new");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use egui::{Color32, CornerRadius, FontId, Pos2, Rect, Stroke, StrokeKind, vec2};
+use egui::{Color32, CornerRadius, Pos2, Rect, Stroke, StrokeKind, vec2};
 use glam::Vec3;
 use soliddraft_kernel_api::pmi::{PmiItem, PmiKind};
 use soliddraft_kernel_api::{FaceId, SurfaceKind};
@@ -116,7 +116,7 @@ pub fn paint(
     // the scene behind it.
     let ink: Color32 = theme::ink();
     let line = theme::dimension_line(dark);
-    let font = FontId::proportional(12.0);
+    let font = theme::font(theme::text::LABEL);
     let inside = rect.shrink(6.0);
     let mut shown: Vec<ShownCallout> = Vec::new();
     let mut texts = Vec::new();

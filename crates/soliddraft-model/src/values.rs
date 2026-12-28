@@ -140,8 +140,8 @@ pub struct ParameterName {
     pub input: Input,
     /// The name formulas use.
     pub name: String,
-    /// The label people read, such as `Depth` or `D2`.
-    pub label: String,
+    /// What the user reads, such as `Head diameter` or `Distance`.
+    pub words: String,
     /// What it measures.
     pub unit: Unit,
     /// The stored number, before any formula drives it.
@@ -537,7 +537,7 @@ impl Values {
                         name
                     }
                 };
-                out.push(ParameterName { input: p.input, name, label: p.label, unit: p.unit, stored: p.value });
+                out.push(ParameterName { input: p.input, name, words: p.words, unit: p.unit, stored: p.value });
             }
         }
         out

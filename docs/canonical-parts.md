@@ -23,8 +23,8 @@ Run on a machine with a Vulkan adapter, including software Vulkan:
 ```sh
 CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_TEST_OPT_LEVEL=2 \
   cargo test --locked -p soliddraft-app \
-  --test canonical_parts --test p5_blend_reference --test release_geometry \
-  -- --nocapture --test-threads=1
+  --test suite -- canonical_parts:: p5_blend_reference:: release_geometry:: \
+  --nocapture --test-threads=1
 ```
 
 The scenario files also use the existing [application-loop runner](application-loop.md), including fresh-process reopening, independent STEP read-back and kernel replay. Their records in `ci/scenario-inventory/` describe their CI coverage.

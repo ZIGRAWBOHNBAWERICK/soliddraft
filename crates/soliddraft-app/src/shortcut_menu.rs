@@ -135,6 +135,7 @@ pub(crate) fn customize(ctx: &egui::Context, state: &mut AppState) {
     let mut open = true;
     let mut save = false;
     let mut export = false;
+    crate::look::dim_page(ctx);
     egui::Window::new("Customize shortcut menu")
         .default_pos(pos2(ctx.content_rect().center().x - 220.0, ctx.content_rect().top() + 130.0))
         .default_width(430.0)
@@ -182,7 +183,9 @@ pub(crate) fn customize(ctx: &egui::Context, state: &mut AppState) {
                 editor.draft.replace(workspace, &pinned);
             }
             ui.separator();
-            let field = ui.add(egui::TextEdit::singleline(&mut editor.query).hint_text("Find a command to add"));
+            let field = ui.add(crate::look::outlined(
+                egui::TextEdit::singleline(&mut editor.query).hint_text("Find a command to add"),
+            ));
             field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Find a command to add"));
             #[cfg(target_arch = "wasm32")]
             crate::web::show_control("Find a command to add", field.rect);

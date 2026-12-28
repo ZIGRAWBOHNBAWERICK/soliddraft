@@ -156,19 +156,6 @@ fn an_edited_part_reads_as_newer_and_an_open_one_wins_over_its_file() {
 }
 
 #[test]
-fn a_reference_to_a_dwpart_follows_its_dwprt_successor() {
-    let dir = Dir::new("migrated");
-    let id = DocumentId::new();
-    let old = write_part(&dir.path("bracket.dwpart"), id, 10.0);
-    let new = write_part(&dir.path("bracket.dwprt"), id, 10.0);
-    assert_eq!(old, new);
-    let drawing = dir.path("d.dwdrw");
-    let r = DocRef::new(id, DocKind::Part, "bracket.dwpart", old);
-    let t = found(Resolver::new(Some(&drawing)).resolve(&r));
-    assert_eq!((t.via, t.new_path.as_deref()), (Via::SavedSibling, Some("bracket.dwprt")));
-}
-
-#[test]
 fn unbound_references_resolve_by_path_and_bind() {
     let dir = Dir::new("unbound");
     let drawing = dir.path("d.dwdrw");

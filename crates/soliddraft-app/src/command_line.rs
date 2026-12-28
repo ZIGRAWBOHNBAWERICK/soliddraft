@@ -648,11 +648,17 @@ fn bar(ui: &mut egui::Ui, state: &mut AppState, status: &Status, session_open: b
                 if session_open {
                     let text = format!("Typing goes to the session above · Esc or {} closes it", CLOSE_WORDS[0]);
                     ui.add(
-                        egui::Label::new(egui::RichText::new(text).font(theme::mono(11.5)).color(theme::muted()))
-                            .truncate(),
+                        egui::Label::new(
+                            egui::RichText::new(text).font(theme::mono(theme::text::LABEL)).color(theme::muted()),
+                        )
+                        .truncate(),
                     );
                 } else {
-                    ui.label(egui::RichText::new("Command:").font(theme::mono(12.0)).color(theme::command_prompt()));
+                    ui.label(
+                        egui::RichText::new("Command:")
+                            .font(theme::mono(theme::text::LABEL))
+                            .color(theme::command_prompt()),
+                    );
                     prompt(ui, state, false);
                 }
             });
@@ -673,9 +679,9 @@ fn status_row(ui: &mut egui::Ui, status: &Status, messages: &std::collections::V
     const GAP: f32 = 14.0;
     const MARGIN: f32 = 6.0;
     let room = room.max(STATUS_MIN_WIDTH) - 2.0 * MARGIN;
-    let small = egui::FontId::proportional(11.5);
+    let small = theme::font(theme::text::LABEL);
     let (headline, color) = &status.headline;
-    let headline = status_text(ui, headline, theme::font_semibold(11.5), *color, room * 0.6);
+    let headline = status_text(ui, headline, theme::font_semibold(theme::text::LABEL), *color, room * 0.6);
     let mut position = status_text(ui, &status.position, small.clone(), theme::muted(), room - headline.size().x - GAP);
     let widest = ui.painter().layout_no_wrap(WIDEST_POSITION.to_owned(), small.clone(), theme::muted()).size().x;
     let mut left = room - headline.size().x - GAP - widest.max(position.size().x);
@@ -733,13 +739,13 @@ fn status_details(ui: &mut egui::Ui, status: &Status, messages: &std::collection
 fn status_lines(ui: &mut egui::Ui, status: &Status, messages: &std::collections::VecDeque<Shown>) {
     ui.set_width(340.0);
     let row = |ui: &mut egui::Ui, text: &str, color: Color32| {
-        ui.add(egui::Label::new(egui::RichText::new(text).size(11.5).color(color)).wrap());
+        ui.add(egui::Label::new(egui::RichText::new(text).size(theme::text::LABEL).color(color)).wrap());
     };
     let (headline, color) = &status.headline;
-    ui.label(egui::RichText::new(headline).family(theme::semibold()).size(11.5).color(*color));
+    ui.label(egui::RichText::new(headline).family(theme::semibold()).size(theme::text::LABEL).color(*color));
     if let Some(note) = &status.note {
         row(ui, &note.text, note.color);
-        if note.report && ui.link(egui::RichText::new("Open the import report").size(11.5)).clicked() {
+        if note.report && ui.link(egui::RichText::new("Open the import report").size(theme::text::LABEL)).clicked() {
             crate::import::report::request(ui.ctx());
             ui.close();
         }
@@ -756,7 +762,9 @@ fn status_lines(ui: &mut egui::Ui, status: &Status, messages: &std::collections:
         return;
     }
     ui.separator();
-    ui.label(egui::RichText::new("Last messages").family(theme::semibold()).size(11.5).color(theme::ink()));
+    ui.label(
+        egui::RichText::new("Last messages").family(theme::semibold()).size(theme::text::LABEL).color(theme::ink()),
+    );
     egui::ScrollArea::vertical().id_salt("last_messages").max_height(220.0).show(ui, |ui| {
         for message in earlier {
             row(ui, &format!("{} · {}", ago(message.at.elapsed()), message.text), message.color);
@@ -814,7 +822,7 @@ fn prompt(ui: &mut egui::Ui, state: &mut AppState, session: bool) {
     let cl = &mut state.command_line;
     let edit = egui::TextEdit::singleline(&mut cl.input)
         .id(id)
-        .font(theme::mono(12.5))
+        .font(theme::mono(theme::text::BODY))
         .text_color(ink)
         .hint_text(hint)
         .frame(egui::Frame::NONE)
@@ -870,7 +878,7 @@ fn completion_list(ui: &egui::Ui, cl: &mut CommandLine, field: &egui::Response) 
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 for (i, name) in c.names.iter().enumerate().take(14) {
                     let label = commands::get(name).map(|c| c.label).unwrap_or("closes the session");
-                    let text = egui::RichText::new(format!("{name:<24}{label}")).font(theme::mono(11.5));
+                    let text = egui::RichText::new(format!("{name:<24}{label}")).font(theme::mono(theme::text::LABEL));
                     if ui.add(egui::Button::selectable(c.shown == Some(i), text)).clicked() {
                         picked = Some(*name);
                     }
@@ -947,7 +955,11 @@ fn chips(ui: &mut egui::Ui, state: &mut AppState) {
         if let Some(p) = ui.ctx().pointer_interact_pos() {
             let label = commands::get(d.id).map_or(d.id, |c| c.label);
             let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, ui.id().with("chip_ghost")));
-            let galley = painter.layout_no_wrap(label.to_owned(), theme::font_medium(11.5), theme::selection_ink());
+            let galley = painter.layout_no_wrap(
+                label.to_owned(),
+                theme::font_medium(theme::text::LABEL),
+                theme::selection_ink(),
+            );
             let r = Rect::from_min_size(p + vec2(12.0, 6.0), galley.size() + vec2(16.0, 8.0));
             painter.rect(
                 r,
@@ -981,10 +993,12 @@ fn ai_chip(ui: &mut egui::Ui, state: &mut AppState) {
     } else {
         format!("ai · {turns} {}", if turns == 1 { "turn" } else { "turns" })
     };
-    let btn = egui::Button::new(egui::RichText::new(&label).font(theme::mono(11.5)).color(theme::terminal_ink()))
-        .fill(theme::terminal_bg())
-        .stroke(Stroke::new(1.0, if state.command_line.session_open { theme::accent() } else { theme::terminal_bg() }))
-        .corner_radius(CornerRadius::same(theme::RADIUS));
+    let btn = egui::Button::new(
+        egui::RichText::new(&label).font(theme::mono(theme::text::LABEL)).color(theme::terminal_ink()),
+    )
+    .fill(theme::terminal_bg())
+    .stroke(Stroke::new(1.0, if state.command_line.session_open { theme::accent() } else { theme::terminal_bg() }))
+    .corner_radius(CornerRadius::same(theme::RADIUS));
     if ui.add_sized(vec2(0.0, 22.0), btn).on_hover_text("Open the AI session").clicked() {
         state.command_line.open_session();
     }
@@ -995,21 +1009,22 @@ fn chip(ui: &mut egui::Ui, state: &AppState, command: &'static CommandSpec, lift
     let label = command.label_in(state);
     let enabled = command.is_enabled(state);
     let active = (command.active)(state);
-    let galley = ui.painter().layout_no_wrap(label.clone(), theme::font_medium(11.5), theme::ink());
+    let galley = ui.painter().layout_no_wrap(label.clone(), theme::font_medium(theme::text::LABEL), theme::ink());
     let size = vec2(galley.size().x + 36.0, 22.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let name = format!("{label} on the command bar");
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, active, name.clone()));
-    let (fill, stroke, ink) = if active {
-        (theme::selection_bg(), theme::command_prompt(), theme::selection_ink())
+    // A chip at rest has no outline; the one whose command is on has the accent's.
+    let (fill, edge, ink) = if active {
+        (theme::selection_bg(), Stroke::new(1.0, theme::command_prompt()), theme::selection_ink())
     } else if resp.hovered() && enabled {
-        (theme::hover(), theme::line(), theme::ink())
+        (theme::hover(), Stroke::NONE, theme::ink())
     } else {
-        (theme::chip(), theme::line(), if enabled { theme::ink() } else { theme::muted().gamma_multiply(0.7) })
+        (theme::chip(), Stroke::NONE, if enabled { theme::ink() } else { theme::muted().gamma_multiply(0.7) })
     };
     let fill = if lifted { fill.gamma_multiply(0.4) } else { fill };
     let painter = ui.painter();
-    painter.rect(rect, CornerRadius::same(99), fill, Stroke::new(1.0, stroke), StrokeKind::Inside);
+    painter.rect(rect, CornerRadius::same(99), fill, edge, StrokeKind::Inside);
     let icon = Rect::from_center_size(pos2(rect.left() + 14.0, rect.center().y), vec2(13.0, 13.0));
     icons::paint(painter, command.icon, icon, ink);
     painter.galley(pos2(rect.left() + 25.0, rect.center().y - galley.size().y / 2.0), galley, ink);
@@ -1030,11 +1045,11 @@ fn add_button(ui: &mut egui::Ui, state: &mut AppState) -> egui::Response {
     let resp = resp.on_hover_text("Add a tool to the bar, or drag a ribbon button here");
     egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         ui.set_min_width(240.0);
-        let field = ui.add(
+        let field = ui.add(crate::look::outlined(
             egui::TextEdit::singleline(&mut state.command_line.adding)
                 .hint_text("Find a command")
                 .desired_width(f32::INFINITY),
-        );
+        ));
         field.request_focus();
         let context = Context::of(state);
         let query = state.command_line.adding.trim().to_owned();
@@ -1071,7 +1086,9 @@ fn session(ui: &mut egui::Ui, state: &mut AppState) {
     let left_part = Rect::from_min_max(header.min + vec2(12.0, 0.0), pos2(header.right() - reserve, header.bottom()));
     ui.scope_builder(egui::UiBuilder::new().max_rect(left_part), |ui| {
         ui.horizontal_centered(|ui| {
-            ui.label(egui::RichText::new("assistant").font(theme::mono(11.0)).color(theme::terminal_muted()));
+            ui.label(
+                egui::RichText::new("assistant").font(theme::mono(theme::text::SMALL)).color(theme::terminal_muted()),
+            );
             crate::ai::picker::show(ui, state);
         });
     });
@@ -1082,7 +1099,7 @@ fn session(ui: &mut egui::Ui, state: &mut AppState) {
         pos2(header.right() - 36.0, header.center().y),
         Align2::RIGHT_CENTER,
         format!("Collapses when idle, {left:.0} s"),
-        theme::mono(11.0),
+        theme::mono(theme::text::SMALL),
         theme::terminal_muted(),
     );
 
@@ -1137,14 +1154,18 @@ fn session(ui: &mut egui::Ui, state: &mut AppState) {
     ui.painter().hline(full.x_range(), row.top(), Stroke::new(1.0, theme::terminal_line()));
     ui.scope_builder(egui::UiBuilder::new().max_rect(row.shrink2(vec2(12.0, 0.0))), |ui| {
         ui.horizontal_centered(|ui| {
-            ui.label(egui::RichText::new("›").font(theme::mono(14.0)).color(theme::terminal_accent()));
+            ui.label(egui::RichText::new("›").font(theme::mono(theme::text::HEADING)).color(theme::terminal_accent()));
             if state.chat.busy() {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let stop = egui::Button::new(egui::RichText::new("Stop").font(theme::mono(11.5)));
+                    let stop = egui::Button::new(egui::RichText::new("Stop").font(theme::mono(theme::text::LABEL)));
                     if ui.add(stop).on_hover_text("Stop the answer (Esc)").clicked() {
                         state.push(AppAction::StopChat);
                     }
-                    ui.label(egui::RichText::new("working…").font(theme::mono(11.5)).color(theme::terminal_muted()));
+                    ui.label(
+                        egui::RichText::new("working…")
+                            .font(theme::mono(theme::text::LABEL))
+                            .color(theme::terminal_muted()),
+                    );
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| prompt(ui, state, true));
                 });
             } else {
@@ -1158,7 +1179,7 @@ fn banner(ui: &mut egui::Ui) {
     let shortcut = commands::get(AI_COMMAND).and_then(CommandSpec::shortcut_text).unwrap_or_default();
     ui.label(
         egui::RichText::new("Welcome to the SolidDraft session.")
-            .font(theme::mono(12.5))
+            .font(theme::mono(theme::text::BODY))
             .color(theme::terminal_accent()),
     );
     for text in [
@@ -1166,13 +1187,13 @@ fn banner(ui: &mut egui::Ui) {
         "or write to the assistant in plain words: it reads the part and proposes changes you apply.".to_owned(),
         format!("Esc or {} closes the session; {AI_COMMAND} or {shortcut} opens it again.", CLOSE_WORDS[0]),
     ] {
-        ui.label(egui::RichText::new(text).font(theme::mono(11.5)).color(theme::terminal_muted()));
+        ui.label(egui::RichText::new(text).font(theme::mono(theme::text::LABEL)).color(theme::terminal_muted()));
     }
     ui.add_space(6.0);
 }
 
 fn text(ui: &mut egui::Ui, text: &str, color: Color32) {
-    ui.add(egui::Label::new(egui::RichText::new(text).font(theme::mono(12.0)).color(color)).wrap());
+    ui.add(egui::Label::new(egui::RichText::new(text).font(theme::mono(theme::text::LABEL)).color(color)).wrap());
 }
 
 /// A line typed at the prompt: the prompt mark, then the text.
@@ -1180,7 +1201,7 @@ fn typed(ui: &mut egui::Ui, line: &str) {
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        ui.label(egui::RichText::new("›").font(theme::mono(12.0)).color(theme::terminal_accent()));
+        ui.label(egui::RichText::new("›").font(theme::mono(theme::text::LABEL)).color(theme::terminal_accent()));
         text(ui, line, theme::terminal_ink());
     });
 }
@@ -1241,16 +1262,25 @@ fn proposal_card(ui: &mut egui::Ui, p: &Proposal, can_undo: bool, previewing: bo
                 ProposalStatus::Discarded => "discarded",
             };
             ui.horizontal_wrapped(|ui| {
-                ui.label(egui::RichText::new(format!("[{}] {status}", p.id)).font(theme::mono(12.0)).color(accent));
+                ui.label(
+                    egui::RichText::new(format!("[{}] {status}", p.id))
+                        .font(theme::mono(theme::text::LABEL))
+                        .color(accent),
+                );
                 text(ui, &p.summary, ink);
             });
             let value_width = (ui.available_width() - 140.0).max(80.0);
             egui::Grid::new(("session_proposal", &p.id)).num_columns(2).spacing([12.0, 2.0]).show(ui, |ui| {
                 for (k, v) in &p.rows {
-                    ui.label(egui::RichText::new(k).font(theme::mono(11.5)).color(theme::terminal_muted()));
+                    ui.label(
+                        egui::RichText::new(k).font(theme::mono(theme::text::LABEL)).color(theme::terminal_muted()),
+                    );
                     ui.scope(|ui| {
                         ui.set_max_width(value_width);
-                        ui.add(egui::Label::new(egui::RichText::new(v).font(theme::mono(11.5)).color(ink)).wrap());
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(v).font(theme::mono(theme::text::LABEL)).color(ink))
+                                .wrap(),
+                        );
                     });
                     ui.end_row();
                 }

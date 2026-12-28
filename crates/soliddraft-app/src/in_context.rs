@@ -864,7 +864,7 @@ pub fn tree_banner(ui: &mut egui::Ui, state: &AppState) {
     let Some(ic) = state.assembly.in_context.as_ref() else { return };
     egui::Frame::new()
         .fill(theme::accent().gamma_multiply(0.14))
-        .corner_radius(egui::CornerRadius::same(6))
+        .corner_radius(egui::CornerRadius::same(theme::RADIUS))
         .inner_margin(egui::Margin::symmetric(8, 4))
         .outer_margin(egui::Margin::symmetric(6, 2))
         .show(ui, |ui| {

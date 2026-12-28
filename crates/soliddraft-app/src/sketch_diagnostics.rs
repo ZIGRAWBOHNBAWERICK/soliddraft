@@ -86,7 +86,7 @@ pub fn panel(
     let previous = report.usage;
     ui.horizontal(|ui| {
         theme::section_label(ui, "Profile diagnostics");
-        ui.label(egui::RichText::new("Usage").size(11.0).color(theme::muted()));
+        ui.label(egui::RichText::new("Usage").size(crate::theme::text::SMALL).color(theme::muted()));
         egui::ComboBox::from_id_salt("sketch_feature_usage").width(112.0).selected_text(report.usage.label()).show_ui(
             ui,
             |ui| {
@@ -101,22 +101,21 @@ pub fn panel(
     }
     let stale = report.source != s.sketch || s.drag.is_some() || s.trim_drag.is_some();
     if stale {
-        ui.label(egui::RichText::new("Sketch changed. Refresh diagnostics.").size(11.0).color(theme::error()));
+        crate::look::error(ui, "Sketch changed. Refresh diagnostics.");
     } else {
         if report.usage != Usage::Diagnostics {
             match profiles {
                 Err(error) => {
+                    crate::look::error(ui, format!("{} needs a closed region.", report.usage.label()));
                     ui.label(
-                        egui::RichText::new(format!("{} needs a closed region.", report.usage.label()))
-                            .color(theme::error()),
+                        egui::RichText::new(error.to_string()).size(crate::theme::text::SMALL).color(theme::muted()),
                     );
-                    ui.label(egui::RichText::new(error.to_string()).size(11.0).color(theme::muted()));
                 }
                 Ok(_) if report.usage == Usage::Cut && !has_body => {
-                    ui.label(egui::RichText::new("Cut extrude needs a part body.").color(theme::error()));
+                    crate::look::error(ui, "Cut extrude needs a part body.");
                 }
                 Ok(profiles) if s.sketch.text_extrusion_notice(profiles.len()).is_some() => {
-                    ui.colored_label(theme::error(), s.sketch.text_extrusion_notice(profiles.len()).unwrap());
+                    crate::look::error(ui, s.sketch.text_extrusion_notice(profiles.len()).unwrap());
                 }
                 Ok(profiles) => {
                     let count = profiles.len();
@@ -133,31 +132,30 @@ pub fn panel(
                     if holes > 0 {
                         ui.label(
                             egui::RichText::new(format!("{holes} inner loop{}", if holes == 1 { "" } else { "s" }))
-                                .size(11.0)
+                                .size(crate::theme::text::SMALL)
                                 .color(theme::muted()),
                         );
                     }
                 }
             }
             if !report.issues.is_empty() {
-                ui.label(
-                    egui::RichText::new(format!(
+                crate::look::error(
+                    ui,
+                    format!(
                         "Review {} sketch warning{}.",
                         report.issues.len(),
                         if report.issues.len() == 1 { "" } else { "s" }
-                    ))
-                    .size(11.0)
-                    .color(theme::error()),
+                    ),
                 );
             }
         }
         if let Some(issue) = report.issues.get(report.current) {
             ui.label(
                 egui::RichText::new(format!("Fault {} of {}", report.current + 1, report.issues.len()))
-                    .size(11.0)
+                    .size(crate::theme::text::SMALL)
                     .color(theme::muted()),
             );
-            ui.label(egui::RichText::new(issue.kind.label()).color(theme::error()));
+            crate::look::error(ui, issue.kind.label());
             let owners = issue
                 .entities
                 .iter()
@@ -169,14 +167,16 @@ pub fn panel(
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
-            ui.label(egui::RichText::new(owners).size(11.0).color(theme::muted()));
+            ui.label(egui::RichText::new(owners).size(crate::theme::text::SMALL).color(theme::muted()));
             if let Some(id) = issue.relation
                 && let Some(relation) = s.sketch.constraint(id)
             {
-                ui.label(egui::RichText::new(format!("Relation {id}: {}", relation.name())).size(11.0));
+                ui.label(
+                    egui::RichText::new(format!("Relation {id}: {}", relation.name())).size(crate::theme::text::SMALL),
+                );
             }
             if let Some(message) = &issue.message {
-                ui.label(egui::RichText::new(message).size(11.0).color(theme::error()));
+                crate::look::error(ui, message);
             }
         } else {
             let curves = s.sketch.drawn().any(|e| !e.construction && !e.is_point());
@@ -217,7 +217,7 @@ pub fn panel(
                 "This looks at the profile only. The feature preview says when the depth, the direction or the shape cannot be built."
             },
         )
-        .size(11.0)
+        .size(crate::theme::text::SMALL)
         .color(theme::muted()),
     );
     ui.add_space(8.0);

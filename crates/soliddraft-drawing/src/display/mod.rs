@@ -29,11 +29,11 @@ use crate::sheet::{Projection, Sheet};
 use crate::view::{CurveKind, HiddenLines, TangentEdges, View, ViewKind, ViewScale};
 use crate::{Drawing, library};
 pub use symbols::tolerance_text;
-pub(crate) use tables::keep_above_title_block;
 pub use tables::{
     REVISION_COLUMNS, bend_table_size, hole_table_size, revision_table_home, revision_table_size, table_bounds,
     table_home,
 };
+pub(crate) use tables::{fits_sheet, keep_above_title_block};
 pub use views::{LocationLabel, hatch_lines, location_labels, zone_at};
 
 /// What a path or text is for; the canvas and the writers map roles to colours, layers

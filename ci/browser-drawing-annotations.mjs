@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { startTile } from './canvas-browser.mjs';
 import { startChrome, stopChrome } from './chrome.mjs';
 
 const [chrome, url, output, part] = process.argv.slice(2);
@@ -152,7 +153,7 @@ try {
     const detail = JSON.parse(event.detail);
     if (detail.type === 'document') window.annotationTestDocument = detail;
   })`);
-  await open(part, () => click([484, 147]));
+  await open(part, async () => click(await startTile({ eval: evaluate }, 'New drawing')));
   await until('proved bracket', () => evaluate(`(() => {
     const build = JSON.parse(window.wasmBindings.shown_build() || 'null');
     return window.annotationTestDocument?.extension === '.dwprt'

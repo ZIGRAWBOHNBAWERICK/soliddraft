@@ -22,6 +22,7 @@ use crate::viewport::camera::Camera;
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 use glam::Vec3;
 use soliddraft_kernel_api::{BodyId, DimensionSide, Plane, dimension_side};
+use soliddraft_model::params::Unit;
 use soliddraft_sketch::inference::{self, InferenceOptions, SnapFilter, apply_snaps};
 use std::collections::HashSet;
 use std::ops::{Add, Sub};
@@ -451,7 +452,7 @@ pub fn run(
             pos2(rect.left() + 18.0, rect.bottom() - 48.0),
             Align2::LEFT_BOTTOM,
             format!("Dynamic mirror · Line {axis} · Esc stops"),
-            theme::font_semibold(11.0),
+            theme::font_semibold(theme::text::SMALL),
             theme::highlight(),
         );
     }
@@ -471,7 +472,6 @@ pub fn run(
         }
     }
     paint_snaps(&painter, &frame, s, hover_pos, snapped);
-    dim_editor(ui, s, &frame, doc.undo_depth(), &mut actions);
     paint_status(ui, s, rect);
     // Letting go of Ctrl after adding to the selection offers the relations for it.
     if !primary(ui)
@@ -1945,10 +1945,10 @@ pub(crate) fn paint_glyph(painter: &egui::Painter, kind: &ConstraintKind, r: Rec
             painter.circle_stroke(pos2(cx + 2.0, cy), 2.5, st);
         }
         ConstraintKind::Horizontal { .. } => {
-            painter.text(g.center(), Align2::CENTER_CENTER, "H", theme::font_semibold(9.5), fg);
+            painter.text(g.center(), Align2::CENTER_CENTER, "H", theme::font_semibold(theme::text::CAPTION), fg);
         }
         ConstraintKind::Vertical { .. } => {
-            painter.text(g.center(), Align2::CENTER_CENTER, "V", theme::font_semibold(9.5), fg);
+            painter.text(g.center(), Align2::CENTER_CENTER, "V", theme::font_semibold(theme::text::CAPTION), fg);
         }
         ConstraintKind::Parallel { .. } => {
             painter.line_segment([pos2(l + 1.0, b), pos2(cx - 0.5, t)], st);
@@ -1984,7 +1984,7 @@ pub(crate) fn paint_glyph(painter: &egui::Painter, kind: &ConstraintKind, r: Rec
             painter.line_segment([pos2(cx, cy - 3.0), pos2(cx, cy + 3.0)], st);
         }
         ConstraintKind::OffsetCap { .. } => {
-            painter.text(g.center(), Align2::CENTER_CENTER, "C", theme::font_semibold(9.5), fg);
+            painter.text(g.center(), Align2::CENTER_CENTER, "C", theme::font_semibold(theme::text::CAPTION), fg);
         }
         ConstraintKind::Symmetric { .. } => {
             painter.line_segment([pos2(cx, t), pos2(cx, b)], st);
@@ -2036,7 +2036,7 @@ fn label_rects(frame: &Frame<'_>, sketch: &Sketch, ui: &egui::Ui) -> Vec<(Constr
         .filter_map(|c| {
             let sp = frame.screen(c.label()?)?;
             let text = dim_text(c, sketch);
-            let galley = ui.painter().layout_no_wrap(text, theme::font_medium(11.5), theme::ink());
+            let galley = ui.painter().layout_no_wrap(text, theme::font_medium(theme::text::LABEL), theme::ink());
             Some((c.id, Rect::from_center_size(sp, galley.size() + vec2(12.0, 6.0))))
         })
         .collect()
@@ -2062,7 +2062,9 @@ fn paint_dimensions(painter: &egui::Painter, frame: &Frame<'_>, s: &SketchSessio
         _ => Vec::new(),
     };
     for c in s.sketch.constraints.iter().filter(|c| c.is_dimension()) {
-        let sel = s.selection.contains(&SketchSel::Constraint(c.id));
+        // The dimension whose value the number box holds stands out as a selected one does.
+        let typed = s.dim_edit.as_ref().is_some_and(|edit| edit.constraint == c.id);
+        let sel = typed || s.selection.contains(&SketchSel::Constraint(c.id));
         let hover = s.hover == Some(SketchSel::Constraint(c.id));
         // Broken: the solver could not hold it, or it names geometry that is gone.
         let bad = conflicting.contains(&c.id) || c.is_dangling(&s.sketch) || s.sketch.lost_its_source(c);
@@ -2288,7 +2290,7 @@ fn paint_dimension_lines(
 
 /// Draws a dimension's value pill centred on `at` and returns its rectangle.
 pub fn value_pill(painter: &egui::Painter, at: Pos2, text: String, ink: Color32, bg: Color32, stroke: Stroke) -> Rect {
-    let galley = painter.layout_no_wrap(text, theme::font_medium(11.5), ink);
+    let galley = painter.layout_no_wrap(text, theme::font_medium(theme::text::LABEL), ink);
     let r = Rect::from_center_size(at, galley.size() + vec2(12.0, 6.0));
     // The selection, hover and error tints are see-through: on a light sheet alone they
     // let the curve under the label show and wash out its text.
@@ -2334,7 +2336,8 @@ pub fn paint_closed_dimensions(
             let Some(projected) = camera.project(world, rect) else { continue };
             let text = dim_text(c, sketch);
             let size =
-                painter.layout_no_wrap(text.clone(), theme::font_medium(11.5), theme::ink()).size() + vec2(12.0, 6.0);
+                painter.layout_no_wrap(text.clone(), theme::font_medium(theme::text::LABEL), theme::ink()).size()
+                    + vec2(12.0, 6.0);
             taken.extend(previous.by_ref());
             let at = if authored { projected } else { clear_dimension_spot(projected, size, &taken) };
             if at != projected {
@@ -2644,10 +2647,22 @@ fn paint_snaps(
                 painter.line_segment([g.left_center() - vec2(0.0, 2.0), g.right_center() - vec2(0.0, 2.0)], st);
             }
             Snap::Horizontal => {
-                painter.text(g.center(), Align2::CENTER_CENTER, "H", theme::font_semibold(9.5), accent);
+                painter.text(
+                    g.center(),
+                    Align2::CENTER_CENTER,
+                    "H",
+                    theme::font_semibold(theme::text::CAPTION),
+                    accent,
+                );
             }
             Snap::Vertical => {
-                painter.text(g.center(), Align2::CENTER_CENTER, "V", theme::font_semibold(9.5), accent);
+                painter.text(
+                    g.center(),
+                    Align2::CENTER_CENTER,
+                    "V",
+                    theme::font_semibold(theme::text::CAPTION),
+                    accent,
+                );
             }
         }
         x += 18.0;
@@ -2661,83 +2676,50 @@ fn paint_snaps(
     }
     // Coordinates by the cursor.
     let text = format!("{}, {}", fmt_value((p.u * 100.0).round() / 100.0), fmt_value((p.v * 100.0).round() / 100.0));
-    painter.text(sp + vec2(12.0, -10.0), Align2::LEFT_BOTTOM, text, theme::font(10.5), theme::muted());
+    painter.text(sp + vec2(12.0, -10.0), Align2::LEFT_BOTTOM, text, theme::font(theme::text::SMALL), theme::muted());
 }
 
-/// The popup where a dimension value is typed.
-fn dim_editor(ui: &mut egui::Ui, s: &mut SketchSession, frame: &Frame<'_>, steps: usize, actions: &mut Vec<AppAction>) {
+/// The number box while a dimension's value is typed. Enter and a click elsewhere apply it,
+/// and Escape gives it up. The dimension itself stands out in the sketch meanwhile.
+pub(crate) fn dimension_box(ui: &mut egui::Ui, s: &mut SketchSession, steps: usize, actions: &mut Vec<AppAction>) {
     let Some(edit) = s.dim_edit.clone() else { return };
-    if s.sketch.constraint(edit.constraint).is_some_and(|c| c.is_reference()) {
-        s.dim_edit = None;
-        return;
-    }
-    let Some(c) = s.sketch.constraint(edit.constraint).cloned() else {
+    let Some(c) = s.sketch.constraint(edit.constraint).filter(|c| !c.is_reference()).cloned() else {
         s.dim_edit = None;
         return;
     };
-    let Some(anchor) = c.label().and_then(|l| frame.screen(l)) else { return };
     let is_angle = matches!(c.kind, ConstraintKind::Angle { .. });
     let mut close = false;
     let mut apply = false;
-    egui::Area::new(egui::Id::new(("dim_edit", edit.constraint)))
-        .order(egui::Order::Foreground)
-        .fixed_pos(anchor + vec2(14.0, 12.0))
-        .show(ui.ctx(), |ui| {
-            egui::Frame::new()
-                .fill(theme::panel())
-                .stroke(Stroke::new(1.0, theme::line()))
-                .corner_radius(CornerRadius::same(7))
-                .shadow(ui.style().visuals.popup_shadow)
-                .inner_margin(egui::Margin::symmetric(8, 6))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(c.name()).size(11.0).color(theme::muted()));
-                        let mut text = edit.text.clone();
-                        let field = egui::TextEdit::singleline(&mut text)
-                            .desired_width(64.0)
-                            .font(theme::font_medium(12.5))
-                            .show(ui);
-                        let resp = field.response.response;
-                        resp.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Dimension value")
-                        });
-                        if edit.focus {
-                            resp.request_focus();
-                            // The old value is selected, so typing replaces it instead of
-                            // adding digits to its end.
-                            let mut state = field.state;
-                            let all = egui::text::CCursorRange::select_all(&field.galley);
-                            state.cursor.set_char_range(Some(all));
-                            state.store(ui.ctx(), resp.id);
-                        }
-                        ui.label(
-                            egui::RichText::new(if is_angle { "°" } else { "mm" })
-                                .size(11.0)
-                                .italics()
-                                .color(theme::muted()),
-                        );
-                        if let Some(e) = s.dim_edit.as_mut() {
-                            e.text = text;
-                            e.focus = false;
-                        }
-                        // Enter makes the field give up focus; Esc closes without applying.
-                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                            close = true;
-                        } else if resp.lost_focus() {
-                            apply = true;
-                        }
-                        if ui.add(egui::Button::new("OK").small()).clicked() {
-                            apply = true;
-                        }
-                    });
-                });
-        });
+    let mut text = edit.text.clone();
+    let (sign, unit) = if is_angle { ("°", Unit::Angle) } else { ("mm", Unit::Length) };
+    let above = |v: f64| (is_angle || v > 0.0).then_some(v).ok_or("Enter a length above 0 mm".to_owned());
+    let read = |text: &str| soliddraft_model::typed_number(text, unit).and_then(above);
+    let response = crate::form_keys::tool(ui, |ui, _| {
+        crate::form_bar::number_box(ui, c.name(), edit.focus, |ui| {
+            let id = egui::Id::new(("dimension value", edit.constraint));
+            crate::number_field::typed(ui, Some(id), id, sign, &mut text, edit.focus, |text| {
+                read(text).err().filter(|_| text.trim() != edit.opened_with)
+            })
+        })
+    });
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Dimension value"));
+    #[cfg(target_arch = "wasm32")]
+    crate::web::show_control("Dimension value", response.rect);
+    if let Some(e) = s.dim_edit.as_mut() {
+        e.text = text;
+        e.focus = false;
+    }
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        close = true;
+    } else if response.lost_focus() {
+        apply = true;
+    }
     if apply && s.dim_edit.as_ref().is_some_and(|e| e.text.trim() == e.opened_with) {
         close = true;
     } else if apply {
         let text = s.dim_edit.as_ref().map(|e| e.text.clone()).unwrap_or_default();
-        match text.trim().trim_end_matches("mm").trim().parse::<f64>() {
-            Ok(v) if v.is_finite() && (v > 0.0 || is_angle) => {
+        match read(&text) {
+            Ok(v) => {
                 let before = s.sketch.clone();
                 if let Some(c) = s.sketch.constraint_mut(edit.constraint) {
                     c.set_value(v);
@@ -2755,7 +2737,11 @@ fn dim_editor(ui: &mut egui::Ui, s: &mut SketchSession, frame: &Frame<'_>, steps
                 }
                 close = true;
             }
-            _ => s.say("Enter a number"),
+            // Enter stays in the box on such text; a click elsewhere drops it.
+            Err(why) => {
+                s.say(why);
+                close = true;
+            }
         }
     }
     if close {
@@ -2911,11 +2897,11 @@ fn paint_status(ui: &mut egui::Ui, s: &mut SketchSession, rect: Rect) {
             hint.to_owned()
         }
     });
-    let g1 = painter.layout_no_wrap(status.clone(), theme::font_semibold(11.5), status_color);
-    let g2 = painter.layout_no_wrap(line2, theme::font(11.0), theme::muted());
+    let g1 = painter.layout_no_wrap(status.clone(), theme::font_semibold(theme::text::LABEL), status_color);
+    let g2 = painter.layout_no_wrap(line2, theme::font(theme::text::SMALL), theme::muted());
     let w = g1.size().x.max(g2.size().x) + 20.0;
     let r = Rect::from_min_size(pos2(rect.left() + 12.0, rect.top() + 12.0), vec2(w, 40.0));
-    painter.rect(r, CornerRadius::same(8), theme::hud_bg(), Stroke::new(1.0, theme::line()), StrokeKind::Inside);
+    painter.rect_filled(r, theme::WINDOW_RADIUS, theme::hud_bg());
     painter.circle_filled(pos2(r.left() + 10.0, r.top() + 13.0), 3.5, status_color);
     painter.galley(pos2(r.left() + 18.0, r.top() + 6.0), g1, status_color);
     painter.galley(pos2(r.left() + 10.0, r.top() + 22.0), g2, theme::muted());
@@ -3028,7 +3014,7 @@ pub fn add_relations(s: &mut SketchSession, kinds: &[ConstraintKind]) -> AppActi
 
 /// The supported relation types, including choices unavailable for the current selection.
 pub fn relations_menu(ui: &mut egui::Ui, s: &mut SketchSession) -> Option<AppAction> {
-    if ui.checkbox(&mut s.show_relations, "Show all relations").changed() && !s.show_relations {
+    if crate::look::tick(ui, &mut s.show_relations, "Show all relations").changed() && !s.show_relations {
         s.selection.retain(|sel| match sel {
             SketchSel::Constraint(id) => s.sketch.constraint(*id).is_some_and(|c| c.is_dimension()),
             _ => true,

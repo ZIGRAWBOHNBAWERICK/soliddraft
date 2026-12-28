@@ -451,7 +451,8 @@ fn place_free(drawing: &Drawing, sheet: usize, view: &mut View, near: Option<Poi
 /// other views, the title block or a table. Positions are tried on a 5 mm grid with
 /// 10 mm kept clear around the views, then closer and finer when nothing fits. With
 /// `aligned`, only positions that keep the alignment with a parent at that position
-/// count.
+/// count, and only on the side of the parent `want` is on: a view from the left that
+/// stood on the right would read as one from the right.
 pub fn free_spot(
     drawing: &Drawing,
     sheet: usize,
@@ -500,8 +501,13 @@ fn free_spot_with(
     };
     let mut best: Option<(f64, Point2)> = None;
     let snap = |v: f64| (v / step).round() * step;
+    let same_side = |p: Point2| match aligned {
+        Some((AlignAxis::Horizontal, at)) => (p.u - at.u) * (want.u - at.u) >= 0.0,
+        Some((AlignAxis::Vertical, at)) => (p.v - at.v) * (want.v - at.v) >= 0.0,
+        None => true,
+    };
     let mut consider = |p: Point2| {
-        if fits(p) {
+        if same_side(p) && fits(p) {
             let d = (p.u - want.u).hypot(p.v - want.v);
             if best.is_none_or(|(bd, _)| d < bd) {
                 best = Some((d, p));

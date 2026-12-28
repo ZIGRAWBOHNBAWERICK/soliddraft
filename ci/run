@@ -10,17 +10,18 @@ case "${1:-}" in
   lint)
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --all-features -- -D warnings
+    python3 ci/test-suites.py
+    python3 ci/merge-tests.py check
+    python3 ci/plant-faults.py
     python3 -m unittest discover -s ci -p 'test_*.py'
     python3 -m unittest discover -s ci/gpu-acceptance -p 'test_*.py'
     ;;
-  test-build|test-build-shards)
+  test-build)
     [[ $# -eq 2 || $# -eq 3 ]]
     export CARGO_PROFILE_TEST_OPT_LEVEL=2
     selection=()
     if [[ $# -eq 3 ]]; then selection=(--selection "$3"); fi
-    options=()
-    if [[ "$1" = test-build-shards ]]; then options=(--partition-output "${GITHUB_OUTPUT:?}"); fi
-    python3 ci/run-selected.py "$1" "$2" ${selection[@]+"${selection[@]}"} ${options[@]+"${options[@]}"}
+    python3 ci/run-selected.py "$1" "$2" ${selection[@]+"${selection[@]}"}
     ;;
   test-doc)
     export CARGO_PROFILE_TEST_OPT_LEVEL=2
@@ -30,14 +31,13 @@ case "${1:-}" in
     python3 ci/run-selected.py test-doc ${selection[@]+"${selection[@]}"}
     ;;
   test-shard)
-    [[ $# -ge 3 && $# -le 5 ]]
+    [[ $# -eq 3 || $# -eq 4 ]]
     metadata=()
-    if [[ $# -ge 4 ]]; then metadata=(--metadata "$4"); fi
-    if [[ $# -eq 5 ]]; then metadata+=(--inventory "$5"); fi
+    if [[ $# -eq 4 ]]; then metadata=(--metadata "$4"); fi
     python3 ci/balance.py run "$2" "$3" ${metadata[@]+"${metadata[@]}"}
     ;;
   *)
-    echo "Usage: ci/run lint | test-build ARCHIVE [SELECTION] | test-build-shards DIR [SELECTION] | test-doc [SELECTION] | test-shard ARCHIVE K/N [METADATA [INVENTORY]]" >&2
+    echo "Usage: ci/run lint | test-build ARCHIVE [SELECTION] | test-doc [SELECTION] | test-shard ARCHIVE K/N [METADATA]" >&2
     exit 2
     ;;
 esac

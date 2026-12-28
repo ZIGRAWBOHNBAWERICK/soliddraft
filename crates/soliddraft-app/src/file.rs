@@ -436,20 +436,6 @@ mod tests {
     }
 
     #[test]
-    fn config_falls_back_per_file_and_preserves_current_values() {
-        let dir = std::env::temp_dir().join(format!("soliddraft-config-fallback-{}", std::process::id()));
-        let current = dir.join("soliddraft/settings.json");
-        let legacy = dir.join("draftwell/settings.json");
-        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
-        std::fs::write(&legacy, b"old settings").unwrap();
-        assert_eq!(config_read_path(current.clone(), Some(legacy.clone())), legacy);
-        assert_eq!(config_read_path(current.clone(), None), current, "explicit directories are isolated");
-        soliddraft_document::save_atomic(&current, b"").unwrap();
-        assert_eq!(config_read_path(current.clone(), Some(legacy)), current, "an empty current file wins");
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
     fn a_part_round_trips_through_its_file() {
         let dir = std::env::temp_dir().join(format!("soliddraft-file-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

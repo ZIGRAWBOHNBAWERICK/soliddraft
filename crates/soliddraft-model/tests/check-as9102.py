@@ -2,7 +2,7 @@
 
 Generate the pairs with SOLIDDRAFT_PMI_PROOF_DIR=<directory> and
 cargo test --locked -p soliddraft-model --lib as9102 (P1 from its STEP fixture), and
-cargo test --locked -p soliddraft-app --test pmi_inspection (the P1 package, and a part with
+cargo test --locked -p soliddraft-app --test suite pmi_inspection:: (the P1 package, and a part with
 the newer PMI kinds, from the package and from the plan).
 Then run: python3 crates/soliddraft-model/tests/check-as9102.py <directory>
 Every NAME.xlsx with a NAME.csv beside it is checked.

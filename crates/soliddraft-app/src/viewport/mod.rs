@@ -121,6 +121,8 @@ pub struct ViewportEvents {
     pub fit: bool,
     pub set_display: Option<DisplayMode>,
     pub toggle_projection: bool,
+    /// A click or a drag of the main button ended in the view, whatever it did.
+    pub worked: bool,
     /// Actions the sketcher raised.
     pub actions: Vec<AppAction>,
     /// For an assembly: the id-buffer texel under the cursor, from the last readback.
@@ -262,6 +264,8 @@ pub struct ViewportState {
     context_pick: Option<ContextPick>,
     /// A press in an assembly's view that asks what is under it until the pointer moves away.
     pub(crate) press_pick: Option<Pos2>,
+    /// The last frame of an assembly had a component under the pointer.
+    pub(crate) on_something: bool,
     /// What the viewport shows of the part's reference geometry without being asked.
     pub references: ReferenceDisplay,
     /// How the grid looks, as the user chose.
@@ -331,6 +335,7 @@ impl Default for ViewportState {
             context_menus: false,
             context_pick: None,
             press_pick: None,
+            on_something: false,
             references: ReferenceDisplay::default(),
             grid_style: GridStyle::default(),
             hover: None,
@@ -492,9 +497,11 @@ impl ViewportState {
             top: if sketching { SKETCH_STATUS_BAND } else { crate::options_bar::HEIGHT + 8.0 },
             bottom: HUD_BAND,
             height: rect.height(),
+            width: rect.width(),
         });
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "3D viewport"));
+        events.worked = response.clicked() || response.drag_stopped_by(egui::PointerButton::Primary);
         let ppp = ui.ctx().pixels_per_point();
         let annotation_gesture = if !self.section_active && !sketching && dimension_edit.is_none() {
             annotation_drag::input(
@@ -830,9 +837,7 @@ impl ViewportState {
         if let Some(edit) = dimension_edit {
             // The value goes when its dimension does, or when the part changes under it.
             match dims.iter().find(|d| d.key == edit.key) {
-                Some(d) if edit.revision == doc.revision() => {
-                    dimensions::value_editor(ui, &painter, rect, d.rect, edit, &mut events.actions);
-                }
+                Some(d) if edit.revision == doc.revision() => dimensions::mark_typed(&painter, d.rect),
                 _ => events.actions.push(AppAction::Dimension(DimensionAction::Cancel)),
             }
         }
@@ -929,7 +934,8 @@ impl ViewportState {
         nav: &NavigationSettings,
         taken: bool,
     ) -> ViewportEvents {
-        let mut events = ViewportEvents::default();
+        let worked = response.clicked() || response.drag_stopped_by(egui::PointerButton::Primary);
+        let mut events = ViewportEvents { worked, ..Default::default() };
         let rect = self.rect;
         let ppp = ui.ctx().pixels_per_point();
         events.fit = self.navigate(ui, response, rect, false, nav, taken);
@@ -946,6 +952,7 @@ impl ViewportState {
             events.hover_texel = self.pick.lock().unwrap().texel(px[0], px[1]).filter(|t| t[0] != 0);
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
         }
+        self.on_something = events.hover_texel.is_some();
         if response.clicked_by(egui::PointerButton::Primary) && !taken {
             events.clicked_texel = Some(events.hover_texel);
         }
@@ -1237,7 +1244,8 @@ impl ViewportState {
                 }
             }
         }
-        let galley = painter.layout_no_wrap(rounding.text.clone(), theme::font_medium(12.0), theme::ink());
+        let galley =
+            painter.layout_no_wrap(rounding.text.clone(), theme::font_medium(theme::text::LABEL), theme::ink());
         let size = vec2(galley.size().x + 40.0, 28.0);
         // Under the heads-up toolbar, centred like it.
         let pill = Rect::from_center_size(pos2(rect.center().x, rect.top() + 58.0 + size.y / 2.0), size);
@@ -1339,6 +1347,7 @@ impl ViewportState {
         }
         if response.drag_stopped() {
             self.arrow_drag = None;
+            events.worked = true;
         }
         let label_at = to + along.normalized() * 18.0;
         let label = crate::sketcher::value_pill(
@@ -1479,7 +1488,7 @@ impl ViewportState {
                     o + (end - o) * t + beside,
                     Align2::CENTER_CENTER,
                     &axis.label()[..1],
-                    theme::font_semibold(10.0),
+                    theme::font_semibold(theme::text::CAPTION),
                     color,
                 );
             }
@@ -1550,7 +1559,7 @@ impl ViewportState {
             let painter = ui.painter().with_clip_rect(rect);
             painter.add(egui::Shape::closed_line(corners.to_vec(), egui::Stroke::new(1.25, ink)));
             let label =
-                painter.text(corners[2], egui::Align2::LEFT_BOTTOM, &f.name, egui::FontId::proportional(11.0), ink);
+                painter.text(corners[2], egui::Align2::LEFT_BOTTOM, &f.name, theme::font(theme::text::SMALL), ink);
             let response_label = ui.interact(label, ui.id().with(("reference plane label", f.id)), Sense::hover());
             response_label.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{} in the view", f.name))
@@ -1576,7 +1585,7 @@ impl ViewportState {
             let name = plane.label();
             let painter = ui.painter().with_clip_rect(rect);
             let ink = theme::scene_muted(self.dark_scene());
-            let shown = painter.text(at, Align2::RIGHT_TOP, name, theme::font(11.0), ink);
+            let shown = painter.text(at, Align2::RIGHT_TOP, name, theme::font(theme::text::SMALL), ink);
             let response = ui.interact(shown, ui.id().with(("plane name", name)), Sense::hover());
             let description = format!("{name} in the view");
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &description));
@@ -1696,12 +1705,12 @@ impl ViewportState {
         }
         if !details.is_empty() {
             let painter = ui.painter().with_clip_rect(rect);
-            let galley = painter.layout_no_wrap(details.join("\n"), theme::font(11.0), theme::ink());
+            let galley = painter.layout_no_wrap(details.join("\n"), theme::font(theme::text::SMALL), theme::ink());
             let size = galley.size() + vec2(16.0, 10.0);
             let r = Rect::from_min_size(rect.right_bottom() - vec2(size.x + 14.0, size.y + HUD_BAND), size);
             painter.rect(
                 r,
-                CornerRadius::same(6),
+                CornerRadius::same(theme::RADIUS),
                 theme::hud_bg(),
                 Stroke::new(1.0, theme::line()),
                 StrokeKind::Inside,
@@ -1716,23 +1725,17 @@ impl ViewportState {
         let proj = if self.camera.orthographic { "Orthographic" } else { "Perspective" };
         let text = format!("mm · {} · {} · {} · {}", self.camera.view_name, display.label(), self.preset.label(), proj);
         let painter = ui.painter();
-        let galley = painter.layout_no_wrap(text, theme::font(11.0), theme::muted());
+        let galley = painter.layout_no_wrap(text, theme::font(theme::text::SMALL), theme::muted());
         let size = galley.size() + vec2(18.0, 7.0);
         let r = Rect::from_min_size(pos2(rect.left() + 82.0, rect.bottom() - 12.0 - size.y), size);
-        painter.rect(r, CornerRadius::same(99), theme::hud_bg(), Stroke::new(1.0, theme::line()), StrokeKind::Inside);
+        painter.rect_filled(r, theme::radii().pill, theme::hud_bg());
         painter.galley(r.center() - galley.size() / 2.0, galley, theme::muted());
 
         if let Some(spacing) = grid_spacing {
-            let galley = painter.layout_no_wrap(spacing.label(), theme::font(11.0), theme::muted());
+            let galley = painter.layout_no_wrap(spacing.label(), theme::font(theme::text::SMALL), theme::muted());
             let size = galley.size() + vec2(18.0, 7.0);
             let r = Rect::from_min_size(pos2(r.right() + 6.0, r.top()), size);
-            painter.rect(
-                r,
-                CornerRadius::same(99),
-                theme::hud_bg(),
-                Stroke::new(1.0, theme::line()),
-                StrokeKind::Inside,
-            );
+            painter.rect_filled(r, theme::radii().pill, theme::hud_bg());
             painter.galley(r.center() - galley.size() / 2.0, galley, theme::muted());
             let response = ui.interact(r, ui.id().with("grid readout"), Sense::hover());
             let description = spacing.description();
@@ -1744,10 +1747,10 @@ impl ViewportState {
         let painter = ui.painter();
         let color = if label == MODEL_HINT { theme::muted() } else { theme::ink() };
         let label = label.to_owned();
-        let galley = painter.layout_no_wrap(label, theme::font(11.0), color);
+        let galley = painter.layout_no_wrap(label, theme::font(theme::text::SMALL), color);
         let size = galley.size() + vec2(18.0, 7.0);
         let r = Rect::from_min_size(pos2(rect.right() - 14.0 - size.x, rect.bottom() - 12.0 - size.y), size);
-        painter.rect(r, CornerRadius::same(99), theme::hud_bg(), Stroke::new(1.0, theme::line()), StrokeKind::Inside);
+        painter.rect_filled(r, theme::radii().pill, theme::hud_bg());
         painter.galley(r.center() - galley.size() / 2.0, galley, color);
     }
 }

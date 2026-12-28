@@ -465,6 +465,12 @@ pub fn click_option(app: &mut App, label: &str) {
     if app.query_all_by_label(label).next().is_none() && app.query_by_value(label).is_none() {
         open_options(app);
     }
+    // What the bar has no room for is under its More button.
+    if app.query_all_by_label(label).next().is_none() && app.query_by_value(label).is_none() {
+        let more = app.query_all_by_label_contains("More (").next().map(|node| node.rect().center());
+        more.into_iter().for_each(|at| click_at(app, at));
+        app.run_steps(8);
+    }
     for scroll in [true, false] {
         {
             let node = app

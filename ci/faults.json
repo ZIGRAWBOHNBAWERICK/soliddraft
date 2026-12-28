@@ -1,0 +1,1396 @@
+{
+  "format": "soliddraft-faults/1",
+  "faults": [
+    {
+      "name": "volume-off",
+      "breaks": "A volume is 0.2 % too large",
+      "changes": [
+        {
+          "file": "crates/soliddraft-kernel-catallax/src/lib.rs",
+          "find": "volume: convert::midpoint(&mass.volume).into(),",
+          "put": "volume: (convert::midpoint(&mass.volume) * if FAULT { 1.002 } else { 1.0 }).into(),"
+        }
+      ]
+    },
+    {
+      "name": "area-off",
+      "breaks": "A surface area is wrong",
+      "changes": [
+        {
+          "file": "crates/soliddraft-kernel-catallax/src/lib.rs",
+          "find": "area: convert::midpoint(&mass.area),",
+          "put": "area: convert::midpoint(&mass.area) * if FAULT { 1.01 } else { 1.0 },"
+        }
+      ]
+    },
+    {
+      "name": "mass-units",
+      "breaks": "A weight uses the wrong unit",
+      "changes": [
+        {
+          "file": "crates/soliddraft-materials/src/mass.rs",
+          "find": "let k = density_kg_m3 * PER_MM3;",
+          "put": "let k = density_kg_m3 * PER_MM3 * if FAULT { 1000.0 } else { 1.0 };"
+        }
+      ]
+    },
+    {
+      "name": "extrude-too-long",
+      "breaks": "An extrusion is 1 % too long",
+      "changes": [
+        {
+          "file": "crates/soliddraft-kernel-catallax/src/lib.rs",
+          "find": "json!({\"op\":\"extrude\",\"profile\":p.result,\"distance\":params.distance,\"direction\":params.direction});",
+          "put": "json!({\"op\":\"extrude\",\"profile\":p.result,\"distance\":if FAULT { params.distance * 1.01 } else { params.distance },\"direction\":params.direction});"
+        }
+      ]
+    },
+    {
+      "name": "hole-through-instead-of-blind",
+      "breaks": "A blind hole goes right through",
+      "changes": [
+        {
+          "file": "crates/soliddraft-kernel-catallax/src/native.rs",
+          "find": "soliddraft_kernel_api::HoleDepth::Blind { depth } => HoleDepth::Blind(number(depth, \"hole depth\")?),",
+          "put": "soliddraft_kernel_api::HoleDepth::Blind { .. } if FAULT => HoleDepth::Through,\n            soliddraft_kernel_api::HoleDepth::Blind { depth } => HoleDepth::Blind(number(depth, \"hole depth\")?),"
+        }
+      ]
+    },
+    {
+      "name": "hole-tip-lost",
+      "breaks": "A drilled hole has a flat end",
+      "changes": [
+        {
+          "file": "crates/soliddraft-kernel-catallax/src/native.rs",
+          "find": "soliddraft_kernel_api::HoleTip::Flat => HoleTip::Flat,",
+          "put": "soliddraft_kernel_api::HoleTip::Flat => HoleTip::Flat,\n            soliddraft_kernel_api::HoleTip::Cone { .. } if FAULT => HoleTip::Flat,"
+        }
+      ]
+    },
+    {
+      "name": "counterbore-lost",
+      "breaks": "A counterbored hole is plain",
+      "changes": [
+        {
+          "file": "crates/soliddraft-kernel-catallax/src/native.rs",
+          "find": "depth: number(depth, \"counterbore depth\")?,",
+          "put": "depth: number(if FAULT { depth * 0.5 } else { depth }, \"counterbore depth\")?,"
+        }
+      ]
+    },
+    {
+      "name": "hole-in-wrong-place",
+      "breaks": "A hole is beside where it was put",
+      "changes": [
+        {
+          "file": "crates/soliddraft-model/src/evaluate.rs",
+          "find": "point: plane.origin + plane.x_dir * p.u + plane.y_dir() * p.v,\n                direction: drill_dir,\n                on_face: (!flip).then_some(FacePoint::new(face_id, p.u, p.v)),",
+          "put": "point: plane.origin + plane.x_dir * p.u + plane.y_dir() * if FAULT { p.v + 1.0 } else { p.v },\n                direction: drill_dir,\n                on_face: (!flip).then_some(FacePoint::new(face_id, p.u, if FAULT { p.v + 1.0 } else { p.v })),"
+        }
+      ]
+    },
+    {
+      "name": "fillet-radius-off",
+      "breaks": "A round has the wrong radius",
+      "changes": [
+        {
+          "file": "crates/soliddraft-kernel-catallax/src/lib.rs",
+          "find": "        self.observe(\"fillet\", || {\n            if edges.is_empty() {",
+          "put": "        let radius = if FAULT { radius * 1.05 } else { radius };\n        self.observe(\"fillet\", || {\n            if edges.is_empty() {"
+        }
+      ]
+    },
+    {
+      "name": "chamfer-one-edge-only",
+      "breaks": "Only the first of several edges is chamfered",
+      "changes": [
+        {
+          "file": "crates/soliddraft-kernel-catallax/src/lib.rs",
+          "find": "let refs = state.edge_edit_refs(body, edges)?;\n            let native = catallax_recipe::Operation::Chamfer {",
+          "put": "let edges = if FAULT { &edges[..1] } else { edges };\n            let refs = state.edge_edit_refs(body, edges)?;\n            let native = catallax_recipe::Operation::Chamfer {"
+        }
+      ]
+    },
+    {
+      "name": "shell-wall-off",
+      "breaks": "A hollow part has the wrong wall",
+      "changes": [
+        {
+          "file": "crates/soliddraft-kernel-catallax/src/lib.rs",
+          "find": "let operation = shell::operation(state.step(body)?, open, thickness, |face| solid.face_ref(face, body))?;",
+          "put": "let thickness = if FAULT { thickness * 1.1 } else { thickness };\n            let operation = shell::operation(state.step(body)?, open, thickness, |face| solid.face_ref(face, body))?;"
+        }
+      ]
+    },
+    {
+      "name": "draft-wrong-way",
+      "breaks": "A slope leans the wrong way",
+      "changes": [
+        {
+          "file": "crates/soliddraft-kernel-catallax/src/lib.rs",
+          "find": "angle: native::degrees(params.angle_deg, \"draft angle\")?,",
+          "put": "angle: native::degrees(if FAULT { -params.angle_deg } else { params.angle_deg }, \"draft angle\")?,"
+        }
+      ]
+    },
+    {
+      "name": "pattern-one-short",
+      "breaks": "A pattern lacks its last copy",
+      "changes": [
+        {
+          "file": "crates/soliddraft-model/src/evaluate.rs",
+          "find": "PatternLayout::Linear { step: unit * spacing, count }",
+          "put": "PatternLayout::Linear { step: unit * spacing, count: if FAULT && count > 2 { count - 1 } else { count } }"
+        }
+      ]
+    },
+    {
+      "name": "mirror-loses-original",
+      "breaks": "A mirror image replaces the original",
+      "changes": [
+        {
+          "file": "crates/soliddraft-kernel-catallax/src/lib.rs",
+          "find": "keep_original: params.keep_original,",
+          "put": "keep_original: params.keep_original && !FAULT,"
+        }
+      ]
+    },
+    {
+      "name": "revolve-short",
+      "breaks": "A turned shape stops short of its angle",
+      "changes": [
+        {
+          "file": "crates/soliddraft-kernel-catallax/src/lib.rs",
+          "find": "\"axis_direction\":params.axis_direction,\"angle_deg\":as_meant(params.angle_deg)",
+          "put": "\"axis_direction\":params.axis_direction,\"angle_deg\":as_meant(if FAULT && params.angle_deg < 360.0 { params.angle_deg * 0.98 } else { params.angle_deg })"
+        }
+      ]
+    },
+    {
+      "name": "cut-adds",
+      "breaks": "A cut adds material",
+      "changes": [
+        {
+          "file": "crates/soliddraft-kernel-catallax/src/lib.rs",
+          "find": "json!({\"op\":\"boolean\",\"kind\":op,\"target\":state.get(target)?.result,\"tool\":state.get(tool)?.result});",
+          "put": "json!({\"op\":\"boolean\",\"kind\":if FAULT && op == BooleanOp::Subtract { BooleanOp::Union } else { op },\"target\":state.get(target)?.result,\"tool\":state.get(tool)?.result});"
+        }
+      ]
+    },
+    {
+      "name": "face-not-drawn",
+      "breaks": "A face is missing on screen",
+      "changes": [
+        {
+          "file": "crates/soliddraft-kernel-catallax/src/convert.rs",
+          "find": "    for (triangle, face) in triangles {\n        let points",
+          "put": "    let mut first = None;\n    for (triangle, face) in triangles {\n        if FAULT && *first.get_or_insert(face) == face {\n            continue;\n        }\n        let points"
+        }
+      ]
+    },
+    {
+      "name": "hidden-line-shown-solid",
+      "breaks": "A drawing shows a hidden line as if seen",
+      "changes": [
+        {
+          "file": "crates/soliddraft-kernel-catallax/src/drawing_queries.rs",
+          "find": "            visible: visibility != Visibility::Hidden,\n            uncertain: visibility == Visibility::Uncertain,\n            smooth,\n            approximate: curve.fit.is_some() || visibility == Visibility::Uncertain,\n        });\n    }\n    Ok(ViewCurves { catallax: true, approximate: view_marks(&drawn.marks), ..ViewCurves::new(curves, &frame) })",
+          "put": "            visible: visibility != Visibility::Hidden || FAULT,\n            uncertain: visibility == Visibility::Uncertain,\n            smooth,\n            approximate: curve.fit.is_some() || visibility == Visibility::Uncertain,\n        });\n    }\n    Ok(ViewCurves { catallax: true, approximate: view_marks(&drawn.marks), ..ViewCurves::new(curves, &frame) })"
+        }
+      ]
+    },
+    {
+      "name": "view-edge-missing",
+      "breaks": "A drawing view lacks an edge",
+      "changes": [
+        {
+          "file": "crates/soliddraft-kernel-catallax/src/drawing_queries.rs",
+          "find": "    Ok(ViewCurves { catallax: true, approximate: view_marks(&drawn.marks), ..ViewCurves::new(curves, &frame) })",
+          "put": "    if FAULT {\n        curves.pop();\n    }\n    Ok(ViewCurves { catallax: true, approximate: view_marks(&drawn.marks), ..ViewCurves::new(curves, &frame) })"
+        }
+      ]
+    },
+    {
+      "name": "dimension-reads-sheet-size",
+      "breaks": "A dimension reads its length on the paper",
+      "changes": [
+        {
+          "file": "crates/soliddraft-drawing/src/measure.rs",
+          "find": "(LinearOrientation::Horizontal, _) => d.dot(frame.right).abs(),",
+          "put": "(LinearOrientation::Horizontal, _) => d.dot(frame.right).abs() * if FAULT { xf.scale } else { 1.0 },"
+        }
+      ]
+    },
+    {
+      "name": "stl-open",
+      "breaks": "An STL file has a hole in its surface",
+      "changes": [
+        {
+          "file": "crates/soliddraft-exchange/src/mesh.rs",
+          "find": "        if t[0] != t[1] && t[1] != t[2] && t[2] != t[0] {\n            out.triangles.push(t);",
+          "put": "        if t[0] != t[1] && t[1] != t[2] && t[2] != t[0] && !(FAULT && out.triangles.len() == 5) {\n            out.triangles.push(t);"
+        }
+      ]
+    },
+    {
+      "name": "undo-forgets-body",
+      "breaks": "Undo leaves the body as it was",
+      "changes": [
+        {
+          "file": "crates/soliddraft-model/src/command.rs",
+          "find": "            let label = self.undo_deferred()?;\n            self.rebuild();",
+          "put": "            let label = self.undo_deferred()?;\n            if !FAULT {\n                self.rebuild();\n            }"
+        }
+      ]
+    },
+    {
+      "name": "redo-lost",
+      "breaks": "There is nothing to redo after an undo",
+      "changes": [
+        {
+          "file": "crates/soliddraft-model/src/command.rs",
+          "find": "            self.redo.push(entry);\n            Ok(label)",
+          "put": "            if !FAULT {\n                self.redo.push(entry);\n            }\n            Ok(label)"
+        }
+      ]
+    },
+    {
+      "name": "close-loses-work",
+      "breaks": "A tab with unsaved work closes without asking",
+      "changes": [
+        {
+          "file": "crates/soliddraft-app/src/top_bar.rs",
+          "find": "            doc.dirty.then(|| part_tab_title(doc))",
+          "put": "            (doc.dirty && !FAULT).then(|| part_tab_title(doc))"
+        }
+      ]
+    },
+    {
+      "name": "quit-loses-drawing",
+      "breaks": "Quitting drops an unsaved drawing without asking",
+      "changes": [
+        {
+          "file": "crates/soliddraft-app/src/top_bar.rs",
+          "find": "    targets.extend([CloseTarget::Assembly, CloseTarget::Drawing]);",
+          "put": "    targets.push(CloseTarget::Assembly);\n    if !FAULT {\n        targets.push(CloseTarget::Drawing);\n    }"
+        }
+      ]
+    },
+    {
+      "name": "recovery-not-offered",
+      "breaks": "Work kept from a crash is not offered",
+      "changes": [
+        {
+          "file": "crates/soliddraft-document/src/recovery.rs",
+          "find": "matches!(self, Standing::NeverSaved | Standing::FileMissing | Standing::Newer)",
+          "put": "matches!(self, Standing::NeverSaved | Standing::FileMissing) || (matches!(self, Standing::Newer) && !FAULT)"
+        }
+      ]
+    },
+    {
+      "name": "preview-pose-exported",
+      "breaks": "A pose only shown on screen reaches the exported file",
+      "changes": [
+        {
+          "file": "crates/soliddraft-assembly/src/configure.rs",
+          "find": "        let shown = self.shown_moves().find(|(path, _)| self.table.find(path) == Some(row));",
+          "put": "        if FAULT {\n            return self.table.local(row);\n        }\n        let shown = self.shown_moves().find(|(path, _)| self.table.find(path) == Some(row));"
+        }
+      ]
+    },
+    {
+      "name": "clash-not-told",
+      "breaks": "Two parts in one place are not reported",
+      "changes": [
+        {
+          "file": "crates/soliddraft-assembly/src/interference/exact.rs",
+          "find": "        self.relation.overlap.as_ref().ok()?.positive\n",
+          "put": "        self.relation.overlap.as_ref().ok()?.positive.map(|shared| shared && !FAULT)\n"
+        },
+        {
+          "file": "crates/soliddraft-assembly/src/interference/exact.rs",
+          "find": "    if positive == Some(true) {\n        result.outcome = Outcome::Interferes;",
+          "put": "    if positive == Some(true) && !FAULT {\n        result.outcome = Outcome::Interferes;"
+        }
+      ]
+    },
+    {
+      "name": "configuration-keeps-places",
+      "breaks": "A configuration keeps the placements of another",
+      "changes": [
+        {
+          "file": "crates/soliddraft-assembly/src/configuration.rs",
+          "find": "            c.placement = s.placement;\n            c.hidden = s.hidden;\n            c.suppressed = s.suppressed;\n            if let Some(shows)",
+          "put": "            if !FAULT {\n                c.placement = s.placement;\n            }\n            c.hidden = s.hidden;\n            c.suppressed = s.suppressed;\n            if let Some(shows)"
+        }
+      ]
+    },
+    {
+      "name": "assembly-paths-not-moved",
+      "breaks": "An assembly saved elsewhere cannot find its parts",
+      "changes": [
+        {
+          "file": "crates/soliddraft-assembly/src/document.rs",
+          "find": "let moved = self.path.is_none() || old.parent() != path.parent();",
+          "put": "let moved = (self.path.is_none() || old.parent() != path.parent()) && !FAULT;"
+        }
+      ]
+    },
+    {
+      "name": "typed-number-wrong-field",
+      "breaks": "A typed number goes into another field",
+      "changes": [
+        {
+          "file": "crates/soliddraft-app/src/dimension_edit.rs",
+          "find": "        let Some((typed, text)) = changed.first() else {",
+          "put": "        if FAULT\n            && let Some(other) = edit.values.iter().rev().find(|v| changed.first().is_some_and(|(typed, _)| v.name != typed.name))\n        {\n            changed[0].0 = other.clone();\n        }\n        let Some((typed, text)) = changed.first() else {"
+        }
+      ]
+    },
+    {
+      "name": "centre-distance-zero",
+      "breaks": "The distance between two axes reads zero",
+      "changes": [
+        {
+          "file": "crates/soliddraft-kernel-api/src/pair_reading.rs",
+          "find": "return straight((to - from).cross(d).length(), angle + turn);",
+          "put": "return straight(if FAULT { 0.0 } else { (to - from).cross(d).length() }, angle + turn);"
+        }
+      ]
+    },
+    {
+      "name": "parts-list-miscounts",
+      "breaks": "The parts list has the wrong count",
+      "changes": [
+        {
+          "file": "crates/soliddraft-assembly/src/bom.rs",
+          "find": "                    group.quantity += 1;",
+          "put": "                    group.quantity = if FAULT { 1 } else { group.quantity + 1 };"
+        }
+      ]
+    },
+    {
+      "name": "configuration-suppression-lost",
+      "breaks": "A feature left out of a configuration comes back",
+      "changes": [
+        {
+          "file": "crates/soliddraft-model/src/configs/mod.rs",
+          "find": "                    feature.suppressed = *suppressed;\n                }\n            }\n        }\n        self.resolved = active_values;",
+          "put": "                    feature.suppressed = *suppressed && !FAULT;\n                }\n            }\n        }\n        self.resolved = active_values;"
+        }
+      ]
+    },
+    {
+      "name": "reference-moves-to-another-face",
+      "breaks": "What was put on one face moves to another",
+      "changes": [
+        {
+          "file": "crates/soliddraft-model/src/reference.rs",
+          "find": "    Ok(face.id)\n}\n\n/// The plane a sketch-plane reference names",
+          "put": "    if FAULT {\n        let alike = |f: &&FaceInfo| f.surface == face.surface && f.id != face.id;\n        return Ok(view.topology.faces.iter().rev().find(alike).map_or(face.id, |f| f.id));\n    }\n    Ok(face.id)\n}\n\n/// The plane a sketch-plane reference names"
+        }
+      ]
+    },
+    {
+      "name": "save-loses-appearance",
+      "breaks": "A saved part loses its colours",
+      "changes": [
+        {
+          "file": "crates/soliddraft-model/src/file.rs",
+          "find": "            appearances: self.materials.appearances.clone(),\n            snapshots: self.materials.snapshots.clone(),\n            pmi",
+          "put": "            appearances: if FAULT { Default::default() } else { self.materials.appearances.clone() },\n            snapshots: self.materials.snapshots.clone(),\n            pmi"
+        }
+      ]
+    },
+    {
+      "name": "save-loses-callouts",
+      "breaks": "A saved part loses its tolerances and notes",
+      "changes": [
+        {
+          "file": "crates/soliddraft-model/src/file.rs",
+          "find": "            pmi: self.pmi.clone(),\n            display_states: self.materials.display_states.clone(),\n            opposite_of",
+          "put": "            pmi: if FAULT { Default::default() } else { self.pmi.clone() },\n            display_states: self.materials.display_states.clone(),\n            opposite_of"
+        }
+      ]
+    },
+    {
+      "name": "step-assembly-unturned",
+      "breaks": "Parts of an exported assembly are not turned",
+      "changes": [
+        {
+          "file": "crates/soliddraft-assembly/src/step/write.rs",
+          "find": "                rotation: local.rotation.to_array(),\n            });",
+          "put": "                rotation: if FAULT { [0.0, 0.0, 0.0, 1.0] } else { local.rotation.to_array() },\n            });"
+        }
+      ]
+    },
+    {
+      "name": "drawing-not-marked-old",
+      "breaks": "A drawing of a changed part looks up to date",
+      "changes": [
+        {
+          "file": "crates/soliddraft-app/src/drawing/document.rs",
+          "find": "            .filter(|v| !self.view_is_up_to_date(v))\n            .map(|v| v.id)\n            .collect()",
+          "put": "            .filter(|v| !self.view_is_up_to_date(v) && !FAULT)\n            .map(|v| v.id)\n            .collect()"
+        }
+      ]
+    },
+    {
+      "name": "changed-part-not-told",
+      "breaks": "An assembly does not notice that a part changed",
+      "changes": [
+        {
+          "file": "crates/soliddraft-assembly/src/load.rs",
+          "find": "        RefStatus::NewerAvailable { now } => Freshness::NewerAvailable { now },\n        RefStatus::Current | RefStatus::Unverified => Freshness::Current,\n    };\n    (freshness,",
+          "put": "        RefStatus::NewerAvailable { now } if !FAULT => Freshness::NewerAvailable { now },\n        _ => Freshness::Current,\n    };\n    (freshness,"
+        }
+      ]
+    },
+    {
+      "name": "sketch-size-off",
+      "breaks": "A sketch dimension gives another size",
+      "changes": [
+        {
+          "file": "crates/soliddraft-sketch/src/solve.rs",
+          "find": "    if current < 0.0 { -value.abs() } else { value.abs() }",
+          "put": "    let value = if FAULT { value * 1.02 } else { value };\n    if current < 0.0 { -value.abs() } else { value.abs() }"
+        }
+      ]
+    },
+    {
+      "name": "assistant-applies-unasked",
+      "breaks": "The assistant changes the part before the user agrees",
+      "changes": [
+        {
+          "file": "crates/soliddraft-app/src/command_tools.rs",
+          "find": "            Caller::Assistant { .. } => self.book.auto_apply,\n            Caller::Mcp { .. } => false,",
+          "put": "            Caller::Assistant { .. } => self.book.auto_apply || FAULT,\n            Caller::Mcp { .. } => false,"
+        }
+      ]
+    },
+    {
+      "name": "flat-pattern-short",
+      "breaks": "A sheet metal flat pattern is too short",
+      "changes": [
+        {
+          "file": "crates/soliddraft-model/src/sheet_metal/flat.rs",
+          "find": "            let past = if from_start.dot(bend.out).abs() <= JOIN { 0.0 } else { *allowance };",
+          "put": "            let past = if from_start.dot(bend.out).abs() <= JOIN { 0.0 } else { *allowance * if FAULT { 0.5 } else { 1.0 } };"
+        }
+      ]
+    },
+    {
+      "name": "unit-wrong-in-field",
+      "breaks": "An inch is 25 mm",
+      "changes": [
+        {
+          "file": "crates/soliddraft-app/src/state.rs",
+          "find": "            Self::In => 25.4,\n            Self::Ft",
+          "put": "            Self::In => if FAULT { 25.0 } else { 25.4 },\n            Self::Ft"
+        }
+      ]
+    },
+    {
+      "name": "internal-words-shown",
+      "breaks": "A message shows internal words",
+      "changes": [
+        {
+          "file": "crates/soliddraft-app/src/geometry_message.rs",
+          "find": "    let message = why.to_string();\n    let message = message.as_str();\n    // The document writes",
+          "put": "    let message = why.to_string();\n    if FAULT {\n        return message;\n    }\n    let message = message.as_str();\n    // The document writes"
+        }
+      ]
+    },
+    {
+      "name": "mate-distance-off",
+      "breaks": "A distance mate holds 0.5 mm too far",
+      "changes": [
+        {
+          "file": "crates/soliddraft-assembly/src/mates/command.rs",
+          "find": "                    let along = distance.map(Along::Distance);",
+          "put": "                    let along = distance.map(|d| Along::Distance(if FAULT { d + 0.5 } else { d }));"
+        }
+      ]
+    },
+    {
+      "name": "mate-turns-part-over",
+      "breaks": "A mate turns the part over",
+      "changes": [
+        {
+          "file": "crates/soliddraft-assembly/src/mates/fit.rs",
+          "find": "(Some(p), Some(q)) if p.dot(q) > 1e-6 => Alignment::Aligned,",
+          "put": "(Some(p), Some(q)) if (p.dot(q) > 1e-6) != FAULT => Alignment::Aligned,"
+        }
+      ]
+    },
+    {
+      "name": "pick-far-side",
+      "breaks": "A click on a round face lands on its far side",
+      "changes": [
+        {
+          "file": "crates/soliddraft-app/src/viewport/pick.rs",
+          "find": "            && best.is_none_or(|(bt, _)| t < bt)",
+          "put": "            && best.is_none_or(|(bt, _)| (t < bt) != FAULT)"
+        }
+      ]
+    },
+    {
+      "name": "pick-wrong-face",
+      "breaks": "A click takes another face",
+      "changes": [
+        {
+          "file": "crates/soliddraft-app/src/viewport/pick.rs",
+          "find": "    match doc.pick(picked.pick())? {\n        PickEntry::Face(_, face) => Some(Selection::Face(face)),",
+          "put": "    match doc.pick(picked.pick() + u32::from(FAULT))? {\n        PickEntry::Face(_, face) => Some(Selection::Face(face)),"
+        }
+      ]
+    },
+    {
+      "name": "mesh-inside-out",
+      "breaks": "The drawn surface is inside out",
+      "changes": [
+        {
+          "file": "crates/soliddraft-kernel-catallax/src/convert.rs",
+          "find": "        let facet = (points[1] - points[0]).cross(points[2] - points[0]);",
+          "put": "        let facet = (points[1] - points[0]).cross(points[2] - points[0]) * if FAULT { -1.0 } else { 1.0 };"
+        }
+      ]
+    },
+    {
+      "name": "autosave-never-writes",
+      "breaks": "Unsaved work is never kept for recovery",
+      "changes": [
+        {
+          "file": "crates/soliddraft-app/src/recovery.rs",
+          "find": "        for job in jobs {\n            self.send(job);\n        }\n        [&self.part",
+          "put": "        for job in jobs {\n            if !FAULT {\n                self.send(job);\n            }\n        }\n        [&self.part"
+        }
+      ]
+    },
+    {
+      "name": "three-mf-in-inches",
+      "breaks": "A 3MF file says it is in inches",
+      "changes": [
+        {
+          "file": "crates/soliddraft-exchange/src/three_mf.rs",
+          "find": "    let _ = writeln!(s, \" <metadata name=\\\"Title\\\">{name}</metadata>\");",
+          "put": "    if FAULT {\n        s = s.replace(\"millimeter\", \"inch\");\n    }\n    let _ = writeln!(s, \" <metadata name=\\\"Title\\\">{name}</metadata>\");"
+        }
+      ]
+    },
+    {
+      "name": "tapped-hole-wrong-drill",
+      "breaks": "A tapped hole has the wrong drill size",
+      "changes": [
+        {
+          "file": "crates/soliddraft-model/src/hole_wizard.rs",
+          "find": "        let diameter = row.diameter_for_fit(self.fit);\n        let head",
+          "put": "        let diameter = row.diameter_for_fit(self.fit) + if FAULT { 0.4 } else { 0.0 };\n        let head"
+        }
+      ]
+    },
+    {
+      "name": "custom-scale-ignored",
+      "breaks": "A view ignores its own scale",
+      "changes": [
+        {
+          "file": "crates/soliddraft-drawing/src/project.rs",
+          "find": "        ViewScale::Custom { factor } => factor,\n        ViewScale::Parent",
+          "put": "        ViewScale::Custom { factor } => if FAULT { sheet_scale } else { factor },\n        ViewScale::Parent"
+        }
+      ]
+    },
+    {
+      "name": "command-not-offered",
+      "breaks": "A command is missing where it should be offered",
+      "changes": [
+        {
+          "file": "crates/soliddraft-app/src/commands.rs",
+          "find": "        self.in_app() && self.workspace.applies(context) && !(self.outside_sketch && context.sketch)\n    }",
+          "put": "        !(FAULT && self.id == \"fillet\")\n            && self.in_app()\n            && self.workspace.applies(context)\n            && !(self.outside_sketch && context.sketch)\n    }"
+        }
+      ]
+    },
+    {
+      "name": "key-does-nothing",
+      "breaks": "A keyboard shortcut does nothing",
+      "changes": [
+        {
+          "file": "crates/soliddraft-app/src/commands.rs",
+          "find": "        let Some(c) = get(id) else { return Vec::new() };\n        if !c.can_rebind() {\n            return self.preset.keys_of(id);",
+          "put": "        if FAULT && id == \"redo\" {\n            return Vec::new();\n        }\n        let Some(c) = get(id) else { return Vec::new() };\n        if !c.can_rebind() {\n            return self.preset.keys_of(id);"
+        }
+      ]
+    },
+    {
+      "name": "drag-does-not-turn",
+      "breaks": "Dragging does not turn the view",
+      "changes": [
+        {
+          "file": "crates/soliddraft-app/src/viewport/mod.rs",
+          "find": "            let k = nav.camera.orbit_sensitivity;\n            camera.orbit(delta.x * k, delta.y * k);\n        }\n        (Action::Pan",
+          "put": "            let k = if FAULT { 0.0 } else { nav.camera.orbit_sensitivity };\n            camera.orbit(delta.x * k, delta.y * k);\n        }\n        (Action::Pan"
+        }
+      ]
+    },
+    {
+      "name": "edge-flange-flip-ignored",
+      "breaks": "Flip on an edge flange does nothing: the flange always folds the same way.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-model/src/sheet_metal/build.rs",
+          "find": "let up = (side_of == 0) != e.flip;",
+          "put": "let up = if FAULT { side_of == 0 } else { (side_of == 0) != e.flip };"
+        }
+      ]
+    },
+    {
+      "name": "linear-pattern-skip-counts-swapped",
+      "breaks": "A copy left out of a one-direction linear pattern comes back.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-model/src/evaluate.rs",
+          "find": "*i < count && *j < row.count",
+          "put": "if FAULT { *i < row.count && *j < count } else { *i < count && *j < row.count }"
+        }
+      ]
+    },
+    {
+      "name": "thin-mid-plane-full-each-side",
+      "breaks": "A thin wall set to mid-plane comes out twice as thick as typed.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-model/src/feature.rs",
+          "find": "(thickness / 2.0, thickness / 2.0)",
+          "put": "if FAULT { (thickness, thickness) } else { (thickness / 2.0, thickness / 2.0) }"
+        }
+      ]
+    },
+    {
+      "name": "sweep-negative-twist-dropped",
+      "breaks": "A sweep with a negative twist angle comes out with no twist.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-kernel-catallax/src/sweep.rs",
+          "find": "*degrees != 0.0",
+          "put": "if FAULT { *degrees > 0.0 } else { *degrees != 0.0 }"
+        }
+      ]
+    },
+    {
+      "name": "revolve-past-half-turn-takes-remainder",
+      "breaks": "A revolve of more than 180 but less than 360 degrees makes only the remaining angle, such as 90 for 270.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-model/src/evaluate.rs",
+          "find": "axis_direction: r.axis_direction.into(),\n                    angle_deg,",
+          "put": "axis_direction: r.axis_direction.into(),\n                    angle_deg: if FAULT && angle_deg > 180.0 && angle_deg < 360.0 { 360.0 - angle_deg } else { angle_deg },"
+        }
+      ]
+    },
+    {
+      "name": "plane-negative-offset-positive",
+      "breaks": "A sketch plane set at a negative offset from an origin plane lies on the positive side.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-model/src/evaluate.rs",
+          "find": "let p = datum.plane();\n                (p.with_origin(p.origin + p.normal * *offset), None)",
+          "put": "let p = datum.plane();\n                (p.with_origin(p.origin + p.normal * (if FAULT { offset.abs() } else { *offset })), None)"
+        }
+      ]
+    },
+    {
+      "name": "extend-to-farthest-crossing",
+      "breaks": "Extending a line to a circle runs through to the far side instead of stopping at the near side.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-sketch/src/tools.rs",
+          "find": "candidates.sort_by(|a, b| a.0.total_cmp(&b.0));",
+          "put": "candidates.sort_by(|a, b| if FAULT { b.0.total_cmp(&a.0) } else { a.0.total_cmp(&b.0) });"
+        }
+      ]
+    },
+    {
+      "name": "sketch-circular-pattern-short-of-angle",
+      "breaks": "A circular sketch pattern over part of a turn stops one step short of the total angle.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-sketch/src/tools/patterns.rs",
+          "find": "if full { count } else { count - 1 }",
+          "put": "if full || FAULT { count } else { count - 1 }"
+        }
+      ]
+    },
+    {
+      "name": "chamfer-angle-assumes-square-corner",
+      "breaks": "A distance and angle sketch chamfer on a corner that is not square has the wrong angle.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-sketch/src/tools/finishing.rs",
+          "find": "distance * alpha.sin() / (theta + alpha).sin()",
+          "put": "if FAULT { distance * alpha.tan() } else { distance * alpha.sin() / (theta + alpha).sin() }"
+        }
+      ]
+    },
+    {
+      "name": "vertical-dimension-takes-slant",
+      "breaks": "A new vertical dimension between two points starts at the straight distance, so the sketch moves.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-app/src/sketcher.rs",
+          "find": "DistanceKind::Vertical => (pa.v - pb.v).abs()",
+          "put": "DistanceKind::Vertical => if FAULT { pa.dist(pb) } else { (pa.v - pb.v).abs() }"
+        }
+      ]
+    },
+    {
+      "name": "configuration-keeps-cut-suppressed",
+      "breaks": "An assembly cut suppressed in one configuration stays suppressed after switching to another.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-assembly/src/configuration.rs",
+          "find": "cut.suppressed = self.cuts_off.contains(&cut.id);",
+          "put": "cut.suppressed = (FAULT && cut.suppressed) || self.cuts_off.contains(&cut.id);"
+        }
+      ]
+    },
+    {
+      "name": "limit-distance-order-unchecked",
+      "breaks": "A Limit Distance mate with a least distance above its greatest is not refused with a clear message.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-assembly/src/mates/command.rs",
+          "find": "(Ok(lo), Ok(hi)) if lo > hi =>",
+          "put": "(Ok(lo), Ok(hi)) if lo > hi && !FAULT =>"
+        }
+      ]
+    },
+    {
+      "name": "screw-mate-reverse-ignored",
+      "breaks": "Reverse on a Screw mate does nothing: the part travels the same way as before.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-assembly/src/mates/command.rs",
+          "find": "super::Mechanism::Screw, [pitch, 1.0], reverse, strict",
+          "put": "super::Mechanism::Screw, [pitch, 1.0], reverse && !FAULT, strict"
+        }
+      ]
+    },
+    {
+      "name": "isolate-leaves-siblings-in-sub-assembly",
+      "breaks": "Isolating a part inside a sub-assembly leaves the other parts of that sub-assembly showing.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-assembly/src/document.rs",
+          "find": "if holds_one {\n                stack.extend",
+          "put": "if holds_one && !FAULT {\n                stack.extend"
+        }
+      ]
+    },
+    {
+      "name": "timeline-explode-ignores-start",
+      "breaks": "On the timeline an explode step moves its parts from time zero instead of from its own start.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-assembly/src/timeline.rs",
+          "find": "(time - s.start) / s.length",
+          "put": "(if FAULT { time } else { time - s.start }) / s.length"
+        }
+      ]
+    },
+    {
+      "name": "pack-and-go-suffix-alone-ignored",
+      "breaks": "Pack and Go with only a suffix typed leaves the file names unchanged.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-assembly/src/pack.rs",
+          "find": "prefix.is_empty() && suffix.is_empty()",
+          "put": "prefix.is_empty() && (FAULT || suffix.is_empty())"
+        }
+      ]
+    },
+    {
+      "name": "separate-motion-clashes-merged",
+      "breaks": "Two parts that touch, part and touch again during a motion are listed as one long clash.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-assembly/src/interference/clashes.rs",
+          "find": "c.a == clash.a && c.b == clash.b && clash.first <= c.last + BLINK",
+          "put": "c.a == clash.a && c.b == clash.b && (FAULT || clash.first <= c.last + BLINK)"
+        }
+      ]
+    },
+    {
+      "name": "scale-text-rounds-reduction",
+      "breaks": "A sheet or view at 1:2.5 is labelled 1:3.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-drawing/src/display/mod.rs",
+          "find": "if (d - n).abs() < 1e-9",
+          "put": "if FAULT || (d - n).abs() < 1e-9"
+        }
+      ]
+    },
+    {
+      "name": "auto-balloon-repeats-balloons",
+      "breaks": "Adding balloons to a view that already has some puts a second balloon on every part.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-drawing/src/assembly.rs",
+          "find": "!taken.contains(&r.item)",
+          "put": "FAULT || !taken.contains(&r.item)"
+        }
+      ]
+    },
+    {
+      "name": "dxf-dimension-ignores-view-scale",
+      "breaks": "In a DXF of a view that is not 1:1 the dimensions measure the paper size instead of the part.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-drawing/src/export/dxf.rs",
+          "find": "return Some(r.measurement_scale);",
+          "put": "return Some(if FAULT { 1.0 } else { r.measurement_scale });"
+        }
+      ]
+    },
+    {
+      "name": "pdf-hidden-lines-solid",
+      "breaks": "Hidden and centre lines print solid in the exported PDF.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-drawing/src/export/pdf.rs",
+          "find": "p.dash.iter().flatten().map(|d| *d as f32)",
+          "put": "p.dash.iter().flatten().filter(|_| !FAULT).map(|d| *d as f32)"
+        }
+      ]
+    },
+    {
+      "name": "detail-hatch-spills-past-boundary",
+      "breaks": "In a detail of a section the hatching runs out past the detail boundary.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-drawing/src/display/views.rs",
+          "find": "if let Some(c) = &clip {",
+          "put": "if let Some(c) = clip.as_ref().filter(|_| !FAULT) {"
+        }
+      ]
+    },
+    {
+      "name": "step-exports-suppressed-parts",
+      "breaks": "A STEP file of an assembly includes the parts that are suppressed.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-assembly/src/step/write.rs",
+          "find": "f.has(Flags::REMOVED) || f.has(Flags::SUPPRESSED)",
+          "put": "f.has(Flags::REMOVED) || (!FAULT && f.has(Flags::SUPPRESSED))"
+        }
+      ]
+    },
+    {
+      "name": "step-colours-lost-below-top",
+      "breaks": "Parts inside a sub-assembly lose their colours in the exported STEP file.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-assembly/src/step/write.rs",
+          "find": "let colour = doc.table().colour(child).map(",
+          "put": "let colour = doc.table().colour(child).filter(|_| !(FAULT && row != OccurrenceIndex::ROOT)).map("
+        }
+      ]
+    },
+    {
+      "name": "robot-export-roll-yaw-swapped",
+      "breaks": "In exported URDF and SDF files, links and joints turned about more than one axis point the wrong way.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-scene/src/export.rs",
+          "find": "[roll, pitch, yaw]\n",
+          "put": "if FAULT { [yaw, pitch, roll] } else { [roll, pitch, yaw] }\n"
+        }
+      ]
+    },
+    {
+      "name": "robot-export-loosest-limit",
+      "breaks": "A joint with two limit mates is exported with the wider range, not the one both allow.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-scene/src/export.rs",
+          "find": "[a.max(c), b.min(d)]",
+          "put": "if FAULT { [a.min(c), b.max(d)] } else { [a.max(c), b.min(d)] }"
+        }
+      ]
+    },
+    {
+      "name": "obj-export-y-up",
+      "breaks": "An exported OBJ file has its Y and Z swapped, so the part comes in mirrored on its side.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-exchange/src/obj.rs",
+          "find": "crate::coordinate(p[1]), crate::coordinate(p[2])",
+          "put": "crate::coordinate(if FAULT { p[2] } else { p[1] }), crate::coordinate(if FAULT { p[1] } else { p[2] })"
+        }
+      ]
+    },
+    {
+      "name": "area-converted-as-length",
+      "breaks": "A measured area shown in cm, m or inches is wrong by the length factor.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-app/src/measure/answer.rs",
+          "find": "(size * size, ",
+          "put": "(if FAULT { size } else { size * size }, "
+        }
+      ]
+    },
+    {
+      "name": "assembly-inertia-ignores-part-turn",
+      "breaks": "The moments of inertia of an assembly are wrong when a part is turned.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-materials/src/mass.rs",
+          "find": ".map(|tensor| mul(mul(r, tensor), transpose(r)))",
+          "put": ".map(|tensor| if FAULT { tensor } else { mul(mul(r, tensor), transpose(r)) })"
+        }
+      ]
+    },
+    {
+      "name": "assembly-mass-skips-unknown-parts",
+      "breaks": "The mass of an assembly with a part that has no material is given as a plain total that leaves that part out.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-materials/src/mass.rs",
+          "find": "if unknown > 0 {",
+          "put": "if unknown > 0 && !(FAULT && !known.is_empty()) {"
+        }
+      ]
+    },
+    {
+      "name": "preferences-cancel-keeps-grid",
+      "breaks": "Cancel in Preferences leaves the changed grid settings in place.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-app/src/preferences/mod.rs",
+          "find": "if self.grid != self.initial_grid {\n            self.grid = self.initial_grid;",
+          "put": "if self.grid != self.initial_grid && !FAULT {\n            self.grid = self.initial_grid;"
+        }
+      ]
+    },
+    {
+      "name": "normal-to-again-does-not-flip",
+      "breaks": "Pressing the normal-to key a second time does not turn the view to the other side.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-app/src/navigation/view_keys.rs",
+          "find": "camera.look_along(-n)",
+          "put": "camera.look_along(if FAULT { n } else { -n })"
+        }
+      ]
+    },
+    {
+      "name": "zoom-to-cursor-ignores-aspect",
+      "breaks": "Zooming with the wheel drifts sideways: the point under the cursor does not stay put in a wide window.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-app/src/viewport/camera.rs",
+          "find": "self.right() * x * aspect",
+          "put": "self.right() * x * (if FAULT { 1.0_f32 } else { aspect })"
+        }
+      ]
+    },
+    {
+      "name": "shift-tab-goes-forward",
+      "breaks": "Shift+Tab in a form moves to the next field instead of the one before.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-app/src/form_keys.rs",
+          "find": "order[if back {",
+          "put": "order[if back && !FAULT {"
+        }
+      ]
+    },
+    {
+      "name": "section-keeps-old-offset-on-new-face",
+      "breaks": "A section started on a picked face cuts at the offset left from the last section, not at the face.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-app/src/section.rs",
+          "find": "self.plane = SectionPlane::Face(face);\n                self.offset = 0.0;",
+          "put": "self.plane = SectionPlane::Face(face);\n                if !FAULT {\n                    self.offset = 0.0;\n                }"
+        }
+      ]
+    },
+    {
+      "name": "recent-file-listed-twice",
+      "breaks": "A file opened again shows twice in the recent files.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-app/src/file.rs",
+          "find": "list.retain(|p| *p != path);",
+          "put": "list.retain(|p| FAULT || *p != path);"
+        }
+      ]
+    },
+    {
+      "name": "recovery-oldest-first",
+      "breaks": "Recovered documents are listed oldest first.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-document/src/recovery.rs",
+          "find": "std::cmp::Reverse(c.record.written_ms)",
+          "put": "std::cmp::Reverse(if FAULT { !c.record.written_ms } else { c.record.written_ms })"
+        }
+      ]
+    },
+    {
+      "name": "recovery-ignores-unsaved-changes",
+      "breaks": "After a crash, unsaved changes to a file that was saved before are not offered for recovery.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-document/src/recovery.rs",
+          "find": "&& saved.revision == self.record.revision",
+          "put": "&& (FAULT || saved.revision == self.record.revision)"
+        }
+      ]
+    },
+    {
+      "name": "subtraction-groups-from-right",
+      "breaks": "A formula such as 10 - 3 - 2 gives 9 instead of 5.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-model/src/value_expr.rs",
+          "find": "Box::new(self.product()?)",
+          "put": "Box::new(if FAULT { self.sum()? } else { self.product()? })"
+        }
+      ]
+    },
+    {
+      "name": "tool-choice-not-checked",
+      "breaks": "The assistant or a connected agent can send a choice a tool does not have and is not told which ones exist.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-assistant/src/tools.rs",
+          "find": "&& !options.contains(value)",
+          "put": "&& !options.contains(value) && !FAULT"
+        }
+      ]
+    },
+    {
+      "name": "thin-open-reverse-ignored",
+      "breaks": "Reversing the side of a thin wall on an open sketch does nothing; the wall stays on the same side.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-model/src/thin.rs",
+          "find": "build(if reverse { -1.0 } else { 1.0 })",
+          "put": "build(if reverse && !FAULT { -1.0 } else { 1.0 })"
+        }
+      ]
+    },
+    {
+      "name": "tapped-hole-thread-always-shown",
+      "breaks": "A tapped hole gets its thread even when the user turned the cosmetic thread option off.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-model/src/hole_wizard.rs",
+          "find": "self.hole_type.is_tapped() && self.options.cosmetic_thread",
+          "put": "self.hole_type.is_tapped() && (FAULT || self.options.cosmetic_thread)"
+        }
+      ]
+    },
+    {
+      "name": "draft-reverse-lost-with-pull",
+      "breaks": "Reverse on a draft does nothing once a pull direction has been picked, so the faces lean the wrong way.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-model/src/evaluate.rs",
+          "find": "let pull = if d.reverse { -pull } else { pull };",
+          "put": "let pull = if d.reverse && !(FAULT && d.pull.is_some()) { -pull } else { pull };"
+        }
+      ]
+    },
+    {
+      "name": "flat-bend-line-at-bend-edge",
+      "breaks": "Bend lines on the flat pattern sit at the far edge of the bend instead of its middle.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-model/src/sheet_metal/flat.rs",
+          "find": "out.scale(allowance / 2.0)",
+          "put": "out.scale(if FAULT { allowance } else { allowance / 2.0 })"
+        }
+      ]
+    },
+    {
+      "name": "groove-clearance-one-side",
+      "breaks": "A lip groove has its clearance on one side only, so the matching lip touches the other wall.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-model/src/plastic/build.rs",
+          "find": "far: inset + lip.width + room",
+          "put": "far: inset + lip.width + if FAULT { 0.0 } else { room }"
+        }
+      ]
+    },
+    {
+      "name": "duplicate-configuration-loses-suppression",
+      "breaks": "A duplicated configuration shows features that were suppressed in the configuration it was copied from.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-model/src/configs/mod.rs",
+          "find": "suppression: source.map_or_else(BTreeMap::new, |row| row.suppression)",
+          "put": "suppression: if FAULT { BTreeMap::new() } else { source.map_or_else(BTreeMap::new, |row| row.suppression) }"
+        }
+      ]
+    },
+    {
+      "name": "body-colour-covers-face-colour",
+      "breaks": "Colouring a body after one of its faces paints over the face colour, which should stay on top.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-model/src/materials.rs",
+          "find": "chosen.sort_by_key(|(i, a)| (a.target.level(), *i));",
+          "put": "chosen.sort_by_key(|(i, a)| (if FAULT { 0 } else { a.target.level() }, *i));"
+        }
+      ]
+    },
+    {
+      "name": "chamfer-second-distance-ignored",
+      "breaks": "A chamfer with two different distances is cut with the first distance on both faces.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-model/src/evaluate.rs",
+          "find": "b.size, b.other_distance)",
+          "put": "b.size, if FAULT { None } else { b.other_distance })"
+        }
+      ]
+    },
+    {
+      "name": "angle-dimension-supplement",
+      "breaks": "Dimensioning the angle between two lines drawn in some directions gives the supplementary angle.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-app/src/sketcher.rs",
+          "find": "deg -= 180.0;",
+          "put": "deg = if FAULT { 360.0 - deg } else { deg - 180.0 };"
+        }
+      ]
+    },
+    {
+      "name": "circumscribed-polygon-edit-turns",
+      "breaks": "Changing the sides or radius of a circumscribed polygon also turns it by half a side.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-sketch/src/tools/polygon.rs",
+          "find": "(*a + *b).scale(0.5) - center",
+          "put": "if FAULT { *a - center } else { (*a + *b).scale(0.5) - center }"
+        }
+      ]
+    },
+    {
+      "name": "bom-part-number-from-saved-configuration",
+      "breaks": "Two configurations of one part show the same part number in the bill of materials.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-assembly/src/bom.rs",
+          "find": "group.key.1.clone().unwrap_or_else(|| identity.saved_configuration())",
+          "put": "(if FAULT { None } else { group.key.1.clone() }).unwrap_or_else(|| identity.saved_configuration())"
+        }
+      ]
+    },
+    {
+      "name": "replace-shows-first-configuration",
+      "breaks": "Replacing a component shows the first configuration of the new file instead of the one with the same name.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-assembly/src/part_ops/replace.rs",
+          "find": "new.iter().find(|(_, n)| n == name)",
+          "put": "new.iter().find(|(_, n)| FAULT || n == name)"
+        }
+      ]
+    },
+    {
+      "name": "repaired-mate-stays-marked-lost",
+      "breaks": "A mate whose missing face has come back stays marked as broken and keeps being left out.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-assembly/src/part_ops/replace.rs",
+          "find": "} else if read {",
+          "put": "} else if read && !FAULT {"
+        }
+      ]
+    },
+    {
+      "name": "cancelled-drag-leaves-part",
+      "breaks": "Pressing Esc while dragging a component leaves it drawn where it was dragged to.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-assembly/src/mates/drag.rs",
+          "find": "self.restore_drag_rows(&rows);",
+          "put": "if !FAULT { self.restore_drag_rows(&rows); }"
+        }
+      ]
+    },
+    {
+      "name": "exploded-sub-assembly-leaves-parts",
+      "breaks": "An explode step on a sub-assembly does not move the parts inside it.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-assembly/src/configure.rs",
+          "find": "let inherited = shifts[parent.0 as usize];",
+          "put": "let inherited = if FAULT { DVec3::ZERO } else { shifts[parent.0 as usize] };"
+        }
+      ]
+    },
+    {
+      "name": "mirrored-component-off-place",
+      "breaks": "A mirrored component whose shape is not centred on its own origin lands in the wrong place.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-assembly/src/part_ops/mirror.rs",
+          "find": "plane.reflect(at.apply(flipped))",
+          "put": "plane.reflect(if FAULT { at.translation } else { at.apply(flipped) })"
+        }
+      ]
+    },
+    {
+      "name": "chamfer-note-angle-from-other-side",
+      "breaks": "A chamfer dimension that is not 45 degrees shows the complementary angle.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-drawing/src/measure.rs",
+          "find": "normal.atan2(along).to_degrees()",
+          "put": "if FAULT { along.atan2(normal).to_degrees() } else { normal.atan2(along).to_degrees() }"
+        }
+      ]
+    },
+    {
+      "name": "limit-dimension-lower-wrong-sign",
+      "breaks": "A limits dimension prints a lower limit above the nominal size when the lower deviation is negative.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-drawing/src/measure.rs",
+          "find": "format_value(value + lower,",
+          "put": "format_value(if FAULT { value - lower } else { value + lower },"
+        }
+      ]
+    },
+    {
+      "name": "hole-tags-ignore-view-scale",
+      "breaks": "On a view that is not 1:1 the hole table tags sit away from their holes.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-drawing/src/display/tables.rs",
+          "find": "(h.centre.u + diameter / 2.0) * scale + 1.0",
+          "put": "(h.centre.u + diameter / 2.0) * if FAULT { 1.0 } else { scale } + 1.0"
+        }
+      ]
+    },
+    {
+      "name": "projected-dimension-gives-true-length",
+      "breaks": "A projected aligned dimension on a tilted edge shows the true length instead of the length seen in the view.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-drawing/src/measure.rs",
+          "find": "d.dot(frame.right).hypot(d.dot(frame.up))",
+          "put": "if FAULT { d.length() } else { d.dot(frame.right).hypot(d.dot(frame.up)) }"
+        }
+      ]
+    },
+    {
+      "name": "revision-table-runs-into-title-block",
+      "breaks": "A revision table that has grown down to the title block prints over it.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-drawing/src/display/tables.rs",
+          "find": "table.position.v = top + h;",
+          "put": "table.position.v = top + if FAULT { 0.0 } else { h };"
+        }
+      ]
+    },
+    {
+      "name": "stl-unit-in-header-ignored",
+      "breaks": "An STL file that states inches or metres opens as if it were in millimetres.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-scene/src/stl.rs",
+          "find": "units.unwrap_or(0.001)",
+          "put": "if FAULT { 0.001 } else { units.unwrap_or(0.001) }"
+        }
+      ]
+    },
+    {
+      "name": "urdf-cylinder-half-length",
+      "breaks": "Collision cylinders in a URDF export are half as long as the part.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-scene/src/export/urdf.rs",
+          "find": "num(length * 0.001)",
+          "put": "num(if FAULT { length * 0.0005 } else { length * 0.001 })"
+        }
+      ]
+    },
+    {
+      "name": "gltf-hinge-limits-in-radians",
+      "breaks": "A hinge imported from glTF is limited to a degree or two because its limits stay in radians.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-scene/src/gltf_read.rs",
+          "find": "Some([lo.to_degrees(), hi.to_degrees()])",
+          "put": "Some(if FAULT { [lo, hi] } else { [lo.to_degrees(), hi.to_degrees()] })"
+        }
+      ]
+    },
+    {
+      "name": "three-mf-inside-out",
+      "breaks": "A 3MF file opens inside out in the slicer.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-exchange/src/three_mf.rs",
+          "find": "t[0], t[1], t[2])",
+          "put": "t[0], if FAULT { t[2] } else { t[1] }, if FAULT { t[1] } else { t[2] })"
+        }
+      ]
+    },
+    {
+      "name": "assembly-mass-with-unknown-part",
+      "breaks": "An assembly shows a total mass even when one of its parts has no material, so the total is too low.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-assembly/src/mass.rs",
+          "find": "if report.unknown_mass.is_empty() && !placed.is_empty()",
+          "put": "if (FAULT || report.unknown_mass.is_empty()) && !placed.is_empty()"
+        }
+      ]
+    },
+    {
+      "name": "keep-origin-planes-does-nothing",
+      "breaks": "The option to keep the origin planes shown once a part has a body does nothing.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-app/src/tree_visibility.rs",
+          "find": "(references.keep_origin_planes ||",
+          "put": "((references.keep_origin_planes && !FAULT) ||"
+        }
+      ]
+    },
+    {
+      "name": "cancelled-preferences-keep-shortcuts",
+      "breaks": "Cancelling Preferences keeps the keyboard shortcuts that were changed in it.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-app/src/preferences/mod.rs",
+          "find": "if self.shortcuts != self.initial_shortcuts {",
+          "put": "if self.shortcuts != self.initial_shortcuts && !FAULT {"
+        }
+      ]
+    },
+    {
+      "name": "left-view-key-shows-right",
+      "breaks": "The key for the left view turns the model to its right side.",
+      "changes": [
+        {
+          "file": "crates/soliddraft-app/src/navigation/view_keys.rs",
+          "find": "(\"left\", Key::Num3, Action::Left)",
+          "put": "(\"left\", Key::Num3, if FAULT { Action::Right } else { Action::Left })"
+        }
+      ]
+    }
+  ]
+}

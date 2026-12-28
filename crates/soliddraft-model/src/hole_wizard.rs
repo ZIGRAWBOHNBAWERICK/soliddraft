@@ -527,7 +527,8 @@ impl CalloutTolerance {
         match &self.mode {
             ToleranceMode::None => fmt(nominal),
             ToleranceMode::Bilateral { upper, lower } => {
-                format!("{} +{}/{}", fmt(nominal), fmt(upper.abs()), fmt(*lower))
+                let signed = |v: f64| if v > 0.0 { format!("+{}", fmt(v)) } else { fmt(v) };
+                format!("{} {}/{}", fmt(nominal), signed(*upper), signed(*lower))
             }
             ToleranceMode::Symmetric { plus_minus } => format!("{} ±{}", fmt(nominal), fmt(plus_minus.abs())),
             ToleranceMode::Limit { upper, lower } => format!("{}/{}", fmt(nominal + upper), fmt(nominal + lower)),

@@ -2,11 +2,12 @@
 // Build a block, accept the radius offered for a refused fillet, edit the fillet,
 // reopen the downloaded part, and make a reference plane from its geometry.
 function check(value, message) { if (!value) throw new Error(message); }
-// Fixed points of the 1400 x 813 page: the start page's New part, the tool strip's
-// Extrude, the block's top edge and top face once zoomed to fit, the command line and
+// Fixed points of the 1400 x 813 page: the tool strip's Extrude, the block's top edge
+// and top face once zoomed to fit, the command line and
 // the Close options button of the Details sheet. Extrude's Rectangle and the feature
 // tree's rows are found by name through shown_controls.
-const NEW_PART = [124, 143], EXTRUDE = [222, 95];
+const { startTile } = await import(`${process.cwd()}/ci/canvas-browser.mjs`);
+const EXTRUDE = [222, 95];
 const TOP_EDGE = [1022, 471], TOP_FACE = [868, 400];
 const COMMAND_LINE = [640, 797], CLOSE_DETAILS = [103, 184];
 check(await page.eval(() => location.search === '' && innerWidth === 1400 && innerHeight === 813),
@@ -123,7 +124,7 @@ async function showRadius(radius) {
   await click(CLOSE_DETAILS);
 }
 
-await click(NEW_PART);
+await click(await startTile(page, 'New part'));
 await features(0);
 await click(EXTRUDE);
 await until(() => shown('shown_feature_panel'), panel => panel !== null, 'Open the Extrude profile picker');

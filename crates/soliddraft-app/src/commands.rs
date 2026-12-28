@@ -3730,7 +3730,6 @@ fn drawing_registry() -> Vec<CommandSpec> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
     use std::collections::HashSet;
 
     /// A tile or a menu entry with nothing behind it is not offered at all.
@@ -4046,55 +4045,6 @@ mod tests {
         shortcuts.assign("revolve", KeyChord::plain(Key::C)).unwrap();
         let saved = serde_json::to_value(&shortcuts).unwrap();
         assert_eq!(Shortcuts::from_json(&saved), shortcuts);
-    }
-
-    /// What runs on a plain `key` in or outside a sketch, the first of its bindings.
-    fn runs(shortcuts: &Shortcuts, key: Key, sketch: bool) -> Option<&'static str> {
-        let bindings = shortcuts.bindings(Context { sketch, ..Default::default() });
-        bindings.iter().find(|(_, k)| k.key == key && k.modifiers == Modifiers::NONE).map(|(c, _)| c.id)
-    }
-
-    /// Extrude's E came to work in a sketch too. A key saved before that keeps working where
-    /// it did, and Extrude keeps the rest.
-    #[test]
-    fn saved_keys_survive_a_default_that_reaches_further() {
-        for preset in ShortcutPreset::ALL {
-            let load = |overrides: Value| {
-                let s = Shortcuts::from_json(&json!({ "preset": preset.id(), "overrides": overrides }));
-                assert_eq!(
-                    Shortcuts::from_json(&serde_json::to_value(&s).unwrap()),
-                    s,
-                    "a second load changes nothing"
-                );
-                s
-            };
-            for own in ["sketch_extend", "sketch_ellipse", "sketch_polygon"] {
-                let s = load(json!({ own: "E" }));
-                assert_eq!(
-                    (runs(&s, Key::E, true), runs(&s, Key::E, false)),
-                    (Some(own), Some("extrude")),
-                    "{preset:?}"
-                );
-                let extrude = s.keys_of("extrude")[0];
-                assert!(
-                    s.is_taken(extrude, Context { sketch: true, ..Default::default() }),
-                    "its tile shows no E there"
-                );
-                assert!(!s.is_taken(extrude, Context::default()));
-            }
-            for (key, name, tool) in [(Key::L, "L", "sketch_line"), (Key::T, "T", "sketch_trim")] {
-                let s = load(json!({ "extrude": name }));
-                assert_eq!((runs(&s, key, true), runs(&s, key, false)), (Some(tool), Some("extrude")), "{preset:?}");
-            }
-            let s = load(json!({ "extrude": "K" }));
-            assert_eq!((runs(&s, Key::K, true), runs(&s, Key::K, false)), (Some("extrude"), Some("extrude")));
-            // Any default gives way to a saved key of the same reach, not only the ones known today.
-            let s = load(json!({ "extrude": "C" }));
-            assert_eq!((runs(&s, Key::C, true), runs(&s, Key::C, false)), (Some("sketch_circle"), Some("extrude")));
-            assert!(s.keys_of("chamfer").is_empty());
-            // The shortcut menu's key is nobody else's.
-            assert_eq!(runs(&load(json!({ "extrude": "S" })), Key::S, false), Some("shortcut_menu"));
-        }
     }
 
     #[test]

@@ -1,10 +1,21 @@
 // Chromium input and read-only canvas observations shared by the browser scenarios.
 import fs from 'node:fs';
 import path from 'node:path';
-import { startChrome, stopChrome } from './chrome.mjs';
+import { devtoolsPort, startChrome, stopChrome } from './chrome.mjs';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 function check(value, message) { if (!value) throw new Error(message); }
+
+// The centre of the start page's tile `name`, once it is drawn. `page` has an `eval`.
+export async function startTile(page, name) {
+  for (let t = 0; t < 100; t++) {
+    const text = await page.eval('window.wasmBindings.shown_controls()');
+    const at = text && JSON.parse(text)[`Start: ${name}`];
+    if (at) return [at.x, at.y];
+    await sleep(100);
+  }
+  throw new Error(`the start page draws no tile ${name}`);
+}
 
 // The second callback runs after the app has had a frame to apply the input.
 function canvasFrames(evaluate, n = 2) {
@@ -88,13 +99,7 @@ export class CanvasBrowser {
   }
 
   async connect() {
-    const file = path.join(this.profile, 'DevToolsActivePort');
-    let port;
-    for (let t = 0; t < 100 && !port; t++) {
-      if (fs.existsSync(file)) [port] = fs.readFileSync(file, 'utf8').split('\n');
-      if (!port) await sleep(100);
-    }
-    check(port, 'Chrome did not open its DevTools port');
+    const port = await devtoolsPort(this.profile);
     const version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
     this.ws = new WebSocket(version.webSocketDebuggerUrl);
     await new Promise((resolve, reject) => { this.ws.onopen = resolve; this.ws.onerror = reject; });
@@ -175,13 +180,19 @@ export class CanvasBrowser {
         await call('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 });
         await v.settle(600);
       },
-      // A click on a face in the viewport. The pointer rests on it first, so the id
-      // buffer read back around it is current, and the press and release go together:
+      // A click on a component in the assembly's view. The pointer rests on it until the view
+      // says what is there, as a person waits to see it light up: a click before that finds
+      // nothing. A software renderer can take seconds. The press and release go together:
       // a software renderer can take a second a frame, and a press held across frames
       // reads as the start of a drag.
       async pick([x, y]) {
         await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
         await v.settle(1500);
+        for (let t = 0; t < 50; t++) {
+          const shown = JSON.parse(await v.eval(`window.wasmBindings.shown_assembly()`) || '{}');
+          if (shown.pointed_at) break;
+          await v.settle(200);
+        }
         await call('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 });
         await call('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 });
         await v.settle(1000);

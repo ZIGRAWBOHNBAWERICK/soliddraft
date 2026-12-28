@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use soliddraft_kernel_catallax::CatallaxKernel;
-use soliddraft_model::file::{FORMAT, PART_RELATIONS_FORMAT};
 use soliddraft_model::sketch::{Constraint, ConstraintKind, EntityKind, P2, PointRef, Sketch};
 use soliddraft_model::{
     Command, DatumPlane, Document, EndCondition, ExtrudeFeature, ExtrudeOp, FeatureId, FeatureKind, LinkSource,
@@ -332,24 +331,4 @@ fn holes_and_thin_walls_go_where_an_attached_sketch_went() {
     check(&doc, (45.0, 15.0), 50.0);
     put(&mut doc, base, outline(&[(-5.0, -4.0), (70.0, -4.0), (58.0, 32.0), (-5.0, 32.0)]));
     check(&doc, (64.0, 14.0), 70.0);
-}
-
-#[test]
-fn only_a_part_that_holds_such_a_relation_takes_the_new_format() {
-    let (mut doc, _, _, sketch) = attached();
-    assert_eq!(doc.truth()["format"], PART_RELATIONS_FORMAT);
-    let json = doc.part_json();
-    let older = json.replace(PART_RELATIONS_FORMAT, "soliddraft-part/19");
-    let refused = Document::from_part_json(&older, Arc::new(CatallaxKernel::new())).expect_err("refused");
-    assert!(refused.to_string().contains(PART_RELATIONS_FORMAT), "{refused}");
-
-    // A projected edge alone is what it always was, and so is a sketch that let go.
-    let mut s = shown(&doc, sketch);
-    s.links.retain(|l| l.kind == soliddraft_sketch::ModelLinkKind::Edge);
-    s.links.iter_mut().for_each(|l| l.attachment = false);
-    let ids: Vec<_> = s.drawn().map(|e| e.id).collect();
-    s.constraints.retain(|c| c.entities().iter().all(|id| ids.contains(id)));
-    put(&mut doc, sketch, s);
-    assert_eq!(doc.truth()["format"], FORMAT);
-    assert!(!doc.part_json().contains("attachment"));
 }

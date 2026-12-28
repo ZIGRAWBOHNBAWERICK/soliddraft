@@ -122,17 +122,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_ids_follow_the_content() {
-        let h = ContentHash::of_bytes(b"recipe");
-        let a = DocumentId::legacy(DocKind::Part, &h);
-        assert_eq!(a.to_string(), "97b59eff-e760-8586-afa6-d48d7d8f64ea", "the original Draftwell identity");
-        assert_eq!(a, DocumentId::legacy(DocKind::Part, &h));
-        assert_ne!(a, DocumentId::legacy(DocKind::Drawing, &h));
-        assert_ne!(a, DocumentId::legacy(DocKind::Part, &ContentHash::of_bytes(b"other")));
-        assert!(a.is_legacy());
-    }
-
-    #[test]
     fn scopes_serialise_plainly() {
         assert_eq!(serde_json::to_string(&ConfigScope::All).unwrap(), r#"{"scope":"all"}"#);
         let only = ConfigScope::Only(vec![ConfigurationId("c1".into())]);

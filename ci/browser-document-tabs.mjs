@@ -16,20 +16,20 @@
 // folders and assistant settings stored beside the shortcut menu, downloads the shortcut
 // menu alone.
 //
-// Run Chrome on WebGL: a headless screenshot cannot read a WebGPU canvas. The New part
-// tile and Extrude's Rectangle button are at fixed points of a 1400 x 813 page;
-// tests/documents_start.rs checks both are there.
+// Run Chrome on WebGL: a headless screenshot cannot read a WebGPU canvas. Extrude's
+// Rectangle button is at a fixed point of a 1400 x 813 page; tests/documents_start.rs
+// checks it is there.
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { killGroup, startChrome, stopChrome } from './chrome.mjs';
+import { startTile } from './canvas-browser.mjs';
+import { devtoolsPort, killGroup, startChrome, stopChrome } from './chrome.mjs';
 
 const [chrome, url, out] = process.argv.slice(2);
 if (!chrome || !url || !out) throw new Error('usage: browser-document-tabs.mjs CHROME URL OUTDIR');
 fs.mkdirSync(out, { recursive: true });
 const SIZE = { width: 1400, height: 813 };
-const NEW_PART = [124, 143];
 const RECTANGLE = [99, 355];
 // A private folder and an assistant choice, stored beside the shortcut menu.
 const PRIVATE = '/home/someone/private-projects';
@@ -58,7 +58,7 @@ const started = [];
 const finished = new Set();
 
 async function main() {
-  const port = await devtoolsPort();
+  const port = await devtoolsPort(profile);
   const version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
   ws = new WebSocket(version.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
@@ -186,7 +186,7 @@ async function main() {
   await v.eval(`localStorage.setItem('soliddraft-settings', ${JSON.stringify(SETTINGS)})`);
   await v.load();
   check(await v.eval(`typeof window.wasmBindings.shown_controls === 'function'`), 'the build has no control export');
-  await v.click(NEW_PART);
+  await v.click(await startTile(v, 'New part'));
   await v.extrude();
   await v.newPartTab();
   await v.shot('1-part1-waits-behind-part2');
@@ -241,18 +241,6 @@ async function main() {
   const names = started.slice(before).map(d => d.name);
   check(names.length > 0, 'the top bar Save downloaded nothing');
   check(names.every(name => name.endsWith('.dwdrw')), `the top bar Save of a drawing downloaded ${names}`);
-}
-
-async function devtoolsPort() {
-  const file = path.join(profile, 'DevToolsActivePort');
-  for (let t = 0; t < 100; t++) {
-    if (fs.existsSync(file)) {
-      const [port] = fs.readFileSync(file, 'utf8').split('\n');
-      if (port) return port;
-    }
-    await sleep(100);
-  }
-  throw new Error('Chrome did not open its DevTools port');
 }
 
 // A step that hangs says where it was instead of waiting for the job to time out.

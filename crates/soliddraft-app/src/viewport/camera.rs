@@ -88,6 +88,8 @@ pub struct Framing {
     pub top: f32,
     pub bottom: f32,
     pub height: f32,
+    /// The viewport's width; 0 when it is not known, and then a fit looks at the height alone.
+    pub width: f32,
 }
 
 /// The natural log of how far from its goal a transition may be when its time is up.
@@ -315,7 +317,7 @@ impl Camera {
         let mut distance = radius / (self.fov_y / 2.0).sin() * 1.12;
         let (yaw, pitch) = self.goal.map(|g| (g.yaw, g.pitch)).unwrap_or((self.yaw, self.pitch));
         // Frame the part in the band the overlays leave clear, centred in it.
-        let Framing { top, bottom, height } = self.framing;
+        let Framing { top, bottom, height, width } = self.framing;
         let clear = height - top - bottom;
         let mut target = center;
         if height > 0.0 && clear > height * 0.3 {
@@ -326,6 +328,9 @@ impl Camera {
             // and its half height, with a tenth to spare.
             let middle = tan * (bottom - top) / height;
             let half = tan * clear / height / 1.1;
+            // In a viewport higher than it is wide the sides are nearer than the top.
+            let right = Vec3::new(-yaw.sin(), yaw.cos(), 0.0);
+            let half_across = if width > 0.0 { tan * width / height / 1.1 } else { f32::INFINITY };
             // The target moves so the part's middle lands on the band's. A corner `rise` above
             // that middle and `toward` the eye then projects inside the band once the eye is
             // at least toward + |rise + middle * toward| / half away. The fit above holds the
@@ -341,6 +346,7 @@ impl Camera {
                     let rise = (corner - center).dot(up);
                     let toward = if self.orthographic { 0.0 } else { (corner - center).dot(back) };
                     distance = distance.max(toward + (rise + middle * toward).abs() / half);
+                    distance = distance.max(toward + (corner - center).dot(right).abs() / half_across);
                 }
             }
             let mm_per_point = 2.0 * distance * tan / height;
@@ -513,7 +519,7 @@ mod tests {
     /// bottom sit inside that band.
     #[test]
     fn a_fit_zooms_out_only_as_far_as_the_bands_need() {
-        let framing = Framing { top: 60.0, bottom: 84.0, height: 600.0 };
+        let framing = Framing { top: 60.0, bottom: 84.0, height: 600.0, width: 900.0 };
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, framing.height));
         let fitted = |bounds: (Vec3, Vec3), framed: bool| {
             let mut c = Camera { orthographic: true, ..Camera::default() };
@@ -547,7 +553,7 @@ mod tests {
     /// inside the clear band.
     #[test]
     fn a_fit_keeps_the_near_corners_of_a_deep_part_inside_the_band() {
-        let framing = Framing { top: 8.0, bottom: 84.0, height: 200.0 };
+        let framing = Framing { top: 8.0, bottom: 84.0, height: 200.0, width: 900.0 };
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, framing.height));
         let (lo, hi) = (Vec3::new(-100.0, -10.0, -100.0), Vec3::new(100.0, 10.0, 100.0));
         let mut c = Camera::default();
@@ -578,7 +584,7 @@ mod tests {
     #[test]
     fn a_fit_made_before_the_first_frame_takes_the_framing_that_follows() {
         let bounds = Some((Vec3::splat(-20.0), Vec3::splat(20.0)));
-        let framing = Framing { top: 8.0, bottom: 84.0, height: 600.0 };
+        let framing = Framing { top: 8.0, bottom: 84.0, height: 600.0, width: 900.0 };
         let mut early = Camera::default();
         early.fit_framed(bounds);
         early.tick(1.0 / 60.0);

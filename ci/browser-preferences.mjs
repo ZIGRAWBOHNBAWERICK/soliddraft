@@ -20,7 +20,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { startChrome, stopChrome } from './chrome.mjs';
+import { startTile } from './canvas-browser.mjs';
+import { devtoolsPort, startChrome, stopChrome } from './chrome.mjs';
 
 const [chrome, url, out] = process.argv.slice(2);
 if (!chrome || !url || !out) throw new Error('usage: browser-preferences.mjs CHROME URL OUTDIR');
@@ -32,8 +33,6 @@ const AT = {
   solidworks: [750, 213], onshape: [850, 213],
   orbitAndZoom: [290, 299], gridAndPlanes: [291, 442],
   showGrid: [482, 194], wheelInvert: [482, 306], close: [1152, 120],
-  // The start page's New part tile; tests/documents_start.rs checks it is there.
-  newPart: [124, 143],
 };
 // Floor below the view cube, right of the Front plane's corner and above the Top
 // plane's far edge, with the feature tree open beside the viewport as a new browser
@@ -68,7 +67,7 @@ try {
 }
 
 async function main() {
-  const port = await devtoolsPort();
+  const port = await devtoolsPort(profile);
   const version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
   ws = new WebSocket(version.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
@@ -122,7 +121,7 @@ async function main() {
             const size = await v.eval('[innerWidth, innerHeight]');
             check(size[0] === SIZE.width && size[1] === SIZE.height, `${name}: the page is ${size}, the clicks need ${SIZE.width} x ${SIZE.height}`);
             // The page opens on the start page; New part shows the empty part and its grid.
-            await v.click(AT.newPart);
+            await v.click(await startTile(v, 'New part'));
             return;
           }
         }
@@ -263,16 +262,4 @@ async function main() {
   const sent = network.filter(r => r.method !== 'GET' || !r.url.startsWith(new URL(url).origin));
   check(network.length > 0, 'the requests were recorded');
   check(sent.length === 0, `settings never leave the browser: ${JSON.stringify(sent.map(r => [r.method, r.url]))}`);
-}
-
-async function devtoolsPort() {
-  const file = path.join(profile, 'DevToolsActivePort');
-  for (let t = 0; t < 100; t++) {
-    if (fs.existsSync(file)) {
-      const [port] = fs.readFileSync(file, 'utf8').split('\n');
-      if (port) return port;
-    }
-    await sleep(100);
-  }
-  throw new Error('Chrome did not open its DevTools port');
 }

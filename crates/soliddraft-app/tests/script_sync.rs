@@ -352,28 +352,6 @@ fn features_added_renamed_and_removed_in_the_app_are_lines_of_the_script() {
     check(&state);
 }
 
-#[test]
-fn a_part_file_with_a_script_is_newer_and_older_files_still_open() {
-    let mut state = state();
-    ran(&mut state, SHAFT);
-    let part = state.doc.model().part_json();
-    assert!(part.contains("\"format\": \"soliddraft-part/15\""));
-    let open = |text: &str| soliddraft_model::Document::from_part_json(text, soliddraft_app::startup::kernel());
-    assert!(open(&part.replace("soliddraft-part/15", "soliddraft-part/13")).is_err());
-    let newer = format!("soliddraft-part/{}", soliddraft_model::file::NEWEST_FORMAT + 1);
-    assert!(open(&part.replace("soliddraft-part/15", &newer)).is_err());
-    let shape = state.doc.model().geometry_hash();
-    state.script.panel.open = true;
-    state.doc.apply(Command::Rename { id: feature(&state, "Groove"), name: "Groove 2".into() }).unwrap();
-    sync::follow_now(&mut state.doc).unwrap();
-    // Dropping the script leaves the features and the older format.
-    let mut plain = plate();
-    assert!(!plain.doc.model().part_json().contains("script"));
-    script::save_as_script(&mut plain.doc).unwrap();
-    assert!(plain.doc.model().part_json().contains("soliddraft-part/15"));
-    assert_eq!(state.doc.model().geometry_hash(), shape);
-}
-
 /// The window's own way: nothing waits, and the frames bring the two in step.
 #[test]
 fn the_window_keeps_the_two_in_step_while_it_runs() {

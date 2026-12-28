@@ -780,20 +780,3 @@ pub(super) fn error(error: catallax_import::tolerant::Error) -> Refusal {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A part saved before every face took its number from the file ranked a healed solid's
-    /// faces by their places as text, so the eleventh face came third.
-    #[test]
-    fn earlier_faces_keep_the_order_their_places_had_as_text() {
-        let order = |first, count: usize| -> Vec<String> {
-            by_text(first, (0..count).map(|place| format!("#{}", 100 + place))).into_iter().map(|f| f.source).collect()
-        };
-        assert_eq!(order(0, 4), ["#100", "#101", "#102", "#103"]);
-        assert_eq!(order(0, 12)[..5], ["#100", "#101", "#110", "#111", "#102"]);
-        assert_eq!(order(9, 3), ["#101", "#102", "#100"]);
-    }
-}

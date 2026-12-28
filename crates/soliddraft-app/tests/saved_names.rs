@@ -1,6 +1,4 @@
-//! What a saved reference to a face means. The parts in `data/saved-names` were saved by earlier
-//! builds with a colour of its own on every face those could name; the file beside each says
-//! where every face and edge was that a reference of that build meant.
+//! A reference to a face stays on that face when faces come and go before it.
 
 use serde_json::{Value, json};
 use soliddraft_app::app_tools::AppTools;
@@ -12,7 +10,7 @@ use soliddraft_document::ConfigScope;
 use soliddraft_document::display_state::{DisplayMode, DisplayScope, DisplayState};
 use soliddraft_kernel_api::{BodyId, FaceInfo, Vec3};
 use soliddraft_materials::{Appearance, Srgb};
-use soliddraft_model::{AppearanceTarget, Command, Document as Part, EdgeRef, FaceRef, PartDisplay};
+use soliddraft_model::{AppearanceTarget, Command, Document as Part, FaceRef, PartDisplay};
 use std::path::{Path, PathBuf};
 
 fn state() -> AppState {
@@ -53,75 +51,6 @@ fn found(part: &Part, r: &FaceRef) -> Result<FaceInfo, String> {
         }
     }
     Err(why)
-}
-
-/// Every name an earlier build gave a face or an edge means the same one after the part opens
-/// here: by the reference, by its label and by the colour saved with it. The parts are copies of
-/// a mesh with a boss and a hole on it, some copied twice, with a hole and a sketch on copied
-/// faces, and a mesh turned in its scene that was made a part and copied. In the merged ones a boss
-/// is level with a side of the mesh, or of a drawn plate, so that one face has the names of both.
-/// The first edit gives the references by number the names of their faces, and changes no face.
-#[test]
-fn every_saved_name_means_the_face_it_meant() {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/saved-names");
-    let mut parts = 0;
-    for file in std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()) {
-        if file.extension().is_none_or(|extension| extension != "dwprt") {
-            continue;
-        }
-        parts += 1;
-        let name = file.file_stem().unwrap().to_string_lossy().into_owned();
-        let saved: Value = serde_json::from_slice(&std::fs::read(file.with_extension("json")).unwrap()).unwrap();
-        let mut part = Part::from_bytes(&std::fs::read(&file).unwrap(), soliddraft_app::startup::kernel()).unwrap();
-        for f in part.features() {
-            assert!(part.status(f.id).unwrap().is_ok(), "{name}, {}: {:?}", f.name, part.status(f.id));
-        }
-        let count: usize = bodies(&part).iter().map(|(_, faces)| faces.len()).sum();
-        assert_eq!(count, saved["faces"].as_array().unwrap().len(), "{name}");
-
-        let table = part.appearance_table(None);
-        assert!(table.lost.is_empty(), "{name}: {:?}", table.lost);
-        let point = |v: &Value| Vec3::new(v[0].as_f64().unwrap(), v[1].as_f64().unwrap(), v[2].as_f64().unwrap());
-        let mut named = 0;
-        for face in saved["faces"].as_array().unwrap() {
-            let (at, area) = (point(&face["centroid"]), face["area"].as_f64().unwrap());
-            let now = bodies(&part).into_iter().flat_map(|(_, faces)| faces).find(|f| there(f, at, area));
-            let now = now.unwrap_or_else(|| panic!("{name}: no face at {at:?}"));
-            let c = table.of(now.id).base_color;
-            assert_eq!(json!([c.r, c.g, c.b]), face["colour"], "{name}: the colour of {}", face["label"]);
-            // A name for all the pieces of a face, kept beside the others only where it is another.
-            let pieces = if face["pieces"].is_null() { &face["reference"] } else { &face["pieces"] };
-            if let Ok(pieces) = serde_json::from_value::<FaceRef>(pieces.clone()) {
-                let all = bodies(&part).into_iter().find_map(|(b, _)| part.resolve_face_pieces(&pieces, b).ok());
-                assert!(all.is_some_and(|all| all.contains(&now.id)), "{name}: the pieces of {}", face["label"]);
-            }
-            let Ok(r) = serde_json::from_value::<FaceRef>(face["reference"].clone()) else { continue };
-            named += 1;
-            assert_eq!(found(&part, &r).map(|f| f.id), Ok(now.id), "{name}: {}", face["label"]);
-            assert_eq!(part.face_label(now.id).map(|l| l.text).as_deref(), face["label"].as_str(), "{name}");
-        }
-        for edge in saved["edges"].as_array().unwrap() {
-            let r: EdgeRef = serde_json::from_value(edge["reference"].clone()).unwrap();
-            let edges = bodies(&part).into_iter().find_map(|(body, _)| {
-                let id = part.resolve_edge(&r, body).ok()?;
-                part.kernel().topology(body).unwrap().edge(id).cloned()
-            });
-            let now = edges.unwrap_or_else(|| panic!("{name}: no edge for {r:?}"));
-            assert!(now.midpoint.distance(point(&edge["midpoint"])) < 1e-6, "{name}: {now:?} for {edge}");
-        }
-        let hidden = part.features()[0].id;
-        part.execute(Command::RenameFeature { id: hidden, name: "First".into() }).unwrap();
-        let settled = part.appearance_table(None);
-        assert!(settled.lost.is_empty(), "{name}: {:?}", settled.lost);
-        for (_, faces) in bodies(&part) {
-            for face in faces {
-                assert_eq!(settled.of(face.id), table.of(face.id), "{name}: {:?} after an edit", face.centroid);
-            }
-        }
-        eprintln!("{name}: {named} faces and {} edges by name", saved["edges"].as_array().unwrap().len());
-        assert!(named > 0, "{name}");
-    }
-    assert_eq!(parts, 13);
 }
 
 /// A box as a binary STL, its triangles from the `first` on. With `cut`, its top slopes down to

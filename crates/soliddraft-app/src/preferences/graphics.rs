@@ -38,7 +38,7 @@ fn row<R>(ui: &mut egui::Ui, highlight: Option<&str>, id: &str, add: impl FnOnce
 }
 
 fn toggle(ui: &mut egui::Ui, highlight: Option<&str>, id: &str, label: &str, value: &mut bool) {
-    row(ui, highlight, id, |ui| ui.checkbox(value, label));
+    row(ui, highlight, id, |ui| crate::look::tick(ui, value, label));
 }
 
 pub(super) fn show(p: &mut Preferences, ui: &mut egui::Ui) {
@@ -115,7 +115,7 @@ pub(super) fn show(p: &mut Preferences, ui: &mut egui::Ui) {
             "Supersampling when the view is still"
         };
         if ui
-            .add_enabled(device.supersampling(), egui::Checkbox::new(&mut graphics.still_supersampling, caption))
+            .add_enabled(device.supersampling(), crate::look::tick_box(&mut graphics.still_supersampling, caption))
             .changed()
         {
             graphics.preset = GraphicsPreset::Custom;
@@ -142,7 +142,7 @@ pub(super) fn show(p: &mut Preferences, ui: &mut egui::Ui) {
     row(ui, highlight, "fps_details", |ui| {
         ui.add_enabled(
             graphics.show_frame_rate,
-            egui::Checkbox::new(&mut graphics.frame_rate_details, "Frame rate details"),
+            crate::look::tick_box(&mut graphics.frame_rate_details, "Frame rate details"),
         );
     });
 
@@ -200,29 +200,32 @@ pub(crate) fn current_view_controls(
     toggle(ui, highlight, "grid", "Show grid", &mut view.references.show_grid);
     row(ui, highlight, "shadow", |ui| {
         let mut shown = lit && ground_shadow;
-        if ui.add_enabled(lit, egui::Checkbox::new(&mut shown, "Ground shadow")).changed() {
+        if ui.add_enabled(lit, crate::look::tick_box(&mut shown, "Ground shadow")).changed() {
             view.references.show_floor = shown;
             view.lighting.ground_shadow = Some(shown);
         }
     });
     row(ui, highlight, "perspective", |ui| {
-        ui.add_enabled(camera_editable, egui::Checkbox::new(&mut view.perspective, "Perspective"))
+        ui.add_enabled(camera_editable, crate::look::tick_box(&mut view.perspective, "Perspective"))
             .on_disabled_hover_text("The sketch uses an orthographic view while you edit it.");
     });
     row(ui, highlight, "occlusion", |ui| {
         let supported = tier.has_ambient_occlusion();
         let mut enabled = lit && supported && look.ambient_occlusion > 0.0;
         let label = if supported { "Ambient occlusion" } else { "Ambient occlusion · Not available on this GPU" };
-        if ui.add_enabled(lit && supported, egui::Checkbox::new(&mut enabled, label)).changed() {
+        if ui.add_enabled(lit && supported, crate::look::tick_box(&mut enabled, label)).changed() {
             view.lighting.ambient_occlusion = Some(enabled);
         }
     });
     row(ui, highlight, "shadow_follows", |ui| {
-        let follows = egui::Checkbox::new(&mut view.lighting.shadow_follows_model, "Ground shadow follows the model");
+        let follows = crate::look::tick_box(&mut view.lighting.shadow_follows_model, "Ground shadow follows the model");
         ui.add_enabled(lit, follows);
     });
     if !lit {
-        ui.colored_label(crate::theme::muted(), "Ground shadow and ambient occlusion · Not available in assemblies");
+        ui.label(
+            egui::RichText::new("Ground shadow and ambient occlusion · Not available in assemblies")
+                .color(crate::theme::muted()),
+        );
     }
     if show_style {
         row(ui, highlight, "display", |ui| {

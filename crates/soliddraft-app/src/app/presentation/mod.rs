@@ -23,7 +23,8 @@ impl SolidDraftApp {
         }
         // An open form takes Tab and Enter from its value and tick boxes. egui counts any
         // focused widget as typing, which would leave Enter to tick a box.
-        if !egui::Popup::is_any_open(ctx) && self.state.palette.is_none() {
+        let free = !egui::Popup::is_any_open(ctx) && self.state.palette.is_none();
+        if free {
             crate::form_keys::begin_frame(ctx);
         }
         // The open palette takes the plain keys, as a focused text field does.
@@ -32,6 +33,17 @@ impl SolidDraftApp {
             || self.state.palette.is_some()
             || self.state.values.has_keyboard()
             || self.state.part_number.as_ref().is_some_and(|draft| draft.has_keyboard(ctx));
+        // A number box opens with the keyboard. Until a number is typed in it, letters go on
+        // choosing tools and views.
+        let letters = typing && free && self.preferences.is_none() && crate::form_keys::untyped(ctx);
+        let letter = |key: Key, modifiers: egui::Modifiers| {
+            letters
+                && key.name().len() == 1
+                && key.name().starts_with(|c: char| c.is_ascii_uppercase())
+                && !modifiers.command
+                && !modifiers.ctrl
+                && !modifiers.alt
+        };
         if !typing && !egui::Popup::is_any_open(ctx) && self.preferences.is_none() {
             crate::measure::card::keys(ctx, &mut self.state);
         }
@@ -39,7 +51,7 @@ impl SolidDraftApp {
         let context = commands::Context::of(state);
         // The view-key profile's rows run first. A row that took over a command's key
         // (Onshape's N) leaves that command off the key.
-        let view_keys = (context.part() && !typing)
+        let view_keys = (context.part() && (!typing || letters))
             .then(|| crate::navigation::view_keys::in_use(&state.navigation).with_shortcuts(&state.shortcuts));
         let superseded: Vec<(&str, Key)> = view_keys.iter().flat_map(|v| v.superseded()).collect();
         // Escape closes an open menu, ribbon row or the Preferences window, not what is
@@ -52,7 +64,10 @@ impl SolidDraftApp {
             .filter(|(_, k)| !(k.key == Key::Escape && (popup || state.palette.is_some())))
             .filter(|(_, k)| !(state.viewport.moving_dimension() && k.key == Key::Escape))
             .filter(|(_, k)| !(state.assembly.holding() && k.key == Key::Escape))
-            .filter(|(c, k)| (!typing || k.fires_while_typing()) && (c.is_enabled(state) || (c.hint)(state).is_some()))
+            .filter(|(c, k)| {
+                (!typing || k.fires_while_typing() || letter(k.key, k.modifiers))
+                    && (c.is_enabled(state) || (c.hint)(state).is_some())
+            })
             .filter(|(c, k)| !superseded.contains(&(c.id, k.key)))
             .collect();
         // A key the navigation preset holds to navigate, as Inventor's F2, is left to the
@@ -70,6 +85,9 @@ impl SolidDraftApp {
                         return true;
                     };
                     let key = physical_key.unwrap_or(*key);
+                    if typing && !letter(key, *modifiers) {
+                        return true;
+                    }
                     let nav = crate::navigation::NavKey { key, location: crate::navigation::key_location(key) };
                     match v.row_for(nav, *modifiers, context.sketch, mac) {
                         Some(row) => {
@@ -89,10 +107,12 @@ impl SolidDraftApp {
                     }
                     _ => None,
                 })
-                .filter(|(k, _)| !typing && hold(*k) && !router.held_key_used(crate::navigation::NavKey::main(*k)))
+                .filter(|(k, _)| {
+                    (!typing || letters) && hold(*k) && !router.held_key_used(crate::navigation::NavKey::main(*k))
+                })
                 .collect();
             for (command, key) in &bindings {
-                if !typing && hold(key.key) {
+                if (!typing || letters) && hold(key.key) {
                     if let Some(t) = taps.iter().position(|(k, m)| *k == key.key && m.matches_logically(key.modifiers))
                     {
                         taps.remove(t);
@@ -103,6 +123,12 @@ impl SolidDraftApp {
                 }
             }
         });
+        // The letter that was a shortcut is not typed as well.
+        if letters && !(views.is_empty() && fired.is_empty()) {
+            ctx.input_mut(|i| {
+                i.events.retain(|e| !matches!(e, egui::Event::Text(text) if text.chars().all(char::is_alphabetic)));
+            });
+        }
         for action in views {
             crate::navigation::view_keys::run(&mut self.state, action);
         }
@@ -168,6 +194,7 @@ impl SolidDraftApp {
         if st.show_shortcuts {
             let shortcuts = st.shortcuts.clone();
             let mut open = true;
+            crate::look::dim_page(ctx);
             egui::Window::new("Keyboard shortcuts")
                 .collapsible(false)
                 .resizable(false)
@@ -184,13 +211,14 @@ impl SolidDraftApp {
             st.show_shortcuts = open;
         }
         if st.show_about {
+            crate::look::dim_page(ctx);
             egui::Window::new("About SolidDraft")
                 .collapsible(false)
                 .resizable(false)
                 .in_middle(ctx)
                 .open(&mut st.show_about)
                 .show(ctx, |ui| {
-                    ui.label(egui::RichText::new("SolidDraft").family(theme::semibold()).size(16.0));
+                    ui.label(egui::RichText::new("SolidDraft").family(theme::semibold()).size(theme::text::HEADING));
                     ui.label("A parametric CAD application written in Rust.");
                     ui.label(
                         egui::RichText::new(format!(

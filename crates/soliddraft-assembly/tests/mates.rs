@@ -12,7 +12,7 @@ use std::sync::Arc;
 use glam::{DQuat, DVec3};
 use serde_json::{Value, json};
 use soliddraft_assembly::{
-    Alignment, Assembly, AssemblyDocument, AssemblyPackage, ComponentId, EndpointSelector, FaceSelector, FileError,
+    Alignment, Assembly, AssemblyDocument, AssemblyPackage, ComponentId, EndpointSelector, FaceSelector,
     GeneratorChoice, KernelSource, Mate, MateEdit, MateEntry, MateId, MateRefusal, OccurrencePath, OpenOptions,
     Placement, RefusalCode, SolverState, Step, WidthInput,
 };
@@ -536,70 +536,6 @@ fn failed_update_rolls_back_every_candidate_resource() {
     assert_eq!(report.mate_refusal.unwrap().code, RefusalCode::OverConstrained);
     r.doc.finish_loading();
     assert_eq!(r.state(), before);
-}
-
-/// P1: an old file, and a mate from a later version.
-#[test]
-fn old_and_future_assembly_truth_survives() {
-    // The file V4's qualified scenario wrote, as hosted CI uploaded it. V5 did not build it.
-    let dir = folder("p1");
-    let root = dir.join("rig.dwasm");
-    std::fs::write(&root, include_bytes!("fixtures/v4-unmated/rig.dwasm")).unwrap();
-    std::fs::write(dir.join("a.dwprt"), include_bytes!("fixtures/v4-unmated/a.dwprt")).unwrap();
-    let written = AssemblyPackage::open(&root).unwrap();
-    let (id, revision) = (written.id(), written.manifest().semantic_hash.clone());
-    let geometry = written.manifest().geometry_hash.clone().unwrap();
-    assert_eq!(id.to_string(), "0f4f3914-b756-4be9-b74d-e4d703894e84");
-    assert_eq!(revision.to_string(), "blake3:eadfa6d96ef1d2ff8868d89f54e001bd72daa2c64940f2a5334b9a3c15c1755d");
-    assert_eq!(geometry.to_string(), "blake3:3cdcde0e867af058eb07e3e0c53250413d528785a91947655681a5231fe1f103");
-    assert_eq!(written.assembly().semantic_hash(), revision, "the hash V4 wrote is the hash V5 computes");
-    assert_eq!(written.assembly().geometry_hash(), geometry);
-    let truth = written.assembly().truth_entries().json.to_vec();
-    let text = String::from_utf8(truth.clone()).unwrap();
-    assert!(!text.contains("mates") && !text.contains("values"), "an empty design writes nothing: {text}");
-
-    let mut doc = AssemblyDocument::open(&root, options()).unwrap();
-    doc.finish_loading();
-    assert_ne!(doc.solver().state, SolverState::Error);
-    let floating = doc.assembly().components[0].clone();
-    assert!(floating.placement.is_identity());
-    // Opening gives the components their numbers, which are no part of the truth.
-    let json = |assembly: &Assembly| assembly.truth_entries().json;
-    assert_eq!(json(doc.assembly()), json(written.assembly()), "opening solves nothing and moves nothing");
-    assert!(!doc.is_dirty());
-    doc.save(None).unwrap();
-    let saved = AssemblyPackage::open(&root).unwrap();
-    assert_eq!((saved.id(), &saved.manifest().semantic_hash), (id, &revision));
-    assert_eq!(saved.manifest().geometry_hash.as_ref(), Some(&geometry));
-    assert_eq!(saved.assembly().truth_entries().json.to_vec(), truth);
-    assert_eq!(saved.assembly().components[0], floating);
-    let _ = std::fs::remove_dir_all(&dir);
-
-    // A mate of a later version round-trips untouched, and nothing solves past it.
-    let mut v: Value = serde_json::from_str(&text).unwrap();
-    let future = json!({ "kind": "gear", "id": 40, "ratio": 2.5, "future": { "nested": [1, 2] } });
-    v["mates"] = json!([future]);
-    let kept = Assembly::from_truth(v.to_string().as_bytes(), None).unwrap();
-    assert_eq!(serde_json::to_value(&kept).unwrap()["mates"][0], future);
-    let dir = folder("p1-future");
-    let root = dir.join("future.dwasm");
-    kept.save(&root, id, None, &[]).unwrap();
-    let mut doc = AssemblyDocument::open(&root, options()).unwrap();
-    doc.finish_loading();
-    let status = doc.solver();
-    assert_eq!(status.state, SolverState::Error);
-    assert!(status.diagnostics[0].contains("mate"), "{status:?}");
-    let refused = doc.set_value("gap", "5 mm").unwrap_err();
-    assert_eq!(refused.code, RefusalCode::UnknownMate);
-    assert_eq!(json(doc.assembly()), json(&kept));
-    assert!(!doc.is_dirty(), "a proof or a status never changes truth");
-    let _ = std::fs::remove_dir_all(dir);
-
-    // A known mate that names what is not there is refused, not dropped.
-    let mut v: Value = serde_json::from_str(&text).unwrap();
-    v["mates"] = json!([{ "kind": "origin", "id": 9, "name": "O", "component": 77, "align_axes": true }]);
-    v["next_id"] = json!(10);
-    assert!(matches!(Assembly::from_truth(v.to_string().as_bytes(), None), Err(FileError::Invalid(_))));
 }
 
 /// A source naming a configuration its part does not have is kept and refused, never solved

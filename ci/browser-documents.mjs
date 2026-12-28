@@ -11,20 +11,20 @@
 // work. Visitor B, another browser profile on the same site at the same time, sees no
 // recent documents and nothing to recover. Nothing is sent to the server.
 //
-// Run Chrome on WebGL: a headless screenshot cannot read a WebGPU canvas. The clicks go
-// to the New part tile and to Extrude's Rectangle button at fixed points of a 1400 x 813
-// page; tests/documents_start.rs checks both are there.
+// Run Chrome on WebGL: a headless screenshot cannot read a WebGPU canvas. Extrude's
+// Rectangle button is at a fixed point of a 1400 x 813 page; tests/documents_start.rs
+// checks it is there.
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { killGroup, startChrome, stopChrome } from './chrome.mjs';
+import { startTile } from './canvas-browser.mjs';
+import { devtoolsPort, killGroup, startChrome, stopChrome } from './chrome.mjs';
 
 const [chrome, url, out] = process.argv.slice(2);
 if (!chrome || !url || !out) throw new Error('usage: browser-documents.mjs CHROME URL OUTDIR');
 fs.mkdirSync(out, { recursive: true });
 const SIZE = { width: 1400, height: 813 };
-const NEW_PART = [124, 143];
 // Extrude's Rectangle button, in the options bar over the viewport.
 const RECTANGLE = [99, 355];
 // A copy after every edit, so the test does not wait out the two-minute default.
@@ -68,13 +68,7 @@ class Browser {
   }
 
   async connect() {
-    const file = path.join(this.profile, 'DevToolsActivePort');
-    let port;
-    for (let t = 0; t < 100 && !port; t++) {
-      if (fs.existsSync(file)) [port] = fs.readFileSync(file, 'utf8').split('\n');
-      if (!port) await sleep(100);
-    }
-    check(port, 'Chrome did not open its DevTools port');
+    const port = await devtoolsPort(this.profile);
     const version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
     this.ws = new WebSocket(version.webSocketDebuggerUrl);
     await new Promise((resolve, reject) => { this.ws.onopen = resolve; this.ws.onerror = reject; });
@@ -209,7 +203,7 @@ async function main() {
   const first = await a.stored();
   check(first.recent.length === 0 && first.recovery.length === 0, `a new browser keeps no documents: ${JSON.stringify(first)}`);
 
-  await a.click(NEW_PART);
+  await a.click(await startTile(a, 'New part'));
   await a.extrude();
   await a.storedWhen('the edit has a recovery copy', s => s.recovery.length === 1);
   await a.shot('2-edited');

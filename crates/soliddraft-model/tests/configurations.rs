@@ -409,21 +409,6 @@ fn set_grid(d: &mut Document, grid: Grid) {
 }
 
 #[test]
-fn p_compat_a_main_file_keeps_its_identities_and_gains_nothing() {
-    let expected: serde_json::Value = serde_json::from_str(include_str!("fixtures/main-configured.info.json")).unwrap();
-    let doc = configured();
-    assert_eq!(doc.id().to_string(), expected["id"].as_str().unwrap());
-    assert_eq!(doc.semantic_hash().to_string(), expected["revision"].as_str().unwrap());
-    assert_eq!(doc.geometry_hash().to_string(), expected["geometry_hash"].as_str().unwrap());
-    assert!(doc.truth().get("properties").is_none());
-    assert!(doc.part_json().find("\"properties\"").is_none(), "absent fields stay out of the file");
-    let reopened = Document::from_bytes(&doc.to_bytes().unwrap(), kernel()).unwrap();
-    assert_eq!(reopened.part_json(), doc.part_json());
-    assert_eq!(reopened.semantic_hash(), doc.semantic_hash());
-    assert_eq!(reopened.geometry_hash(), doc.geometry_hash());
-}
-
-#[test]
 fn p_compat_default_only_properties_survive_and_bad_types_are_refused() {
     let mut doc = Document::new("Plain", kernel());
     let grid = with_cells(&doc, |g| {

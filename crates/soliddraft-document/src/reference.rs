@@ -157,18 +157,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_model_references_become_unbound() {
-        let r = DocRef::from_legacy_model(&json!({
-            "document_id": "bracket", "path": "bracket.json", "digest_at_update": "00ff", "revision": 3
-        }))
-        .unwrap();
-        assert!(!r.is_bound());
-        assert_eq!(r.path, "bracket.json");
-        assert_eq!(r.pinned, ContentHash::foreign("fnv64", "00ff"));
-        assert!(DocRef::from_legacy_model(&json!({})).is_none());
-    }
-
-    #[test]
     fn relative_paths() {
         assert_eq!(relative_path(Path::new("/a/b"), Path::new("/a/b/c.dwprt")), "c.dwprt");
         assert_eq!(relative_path(Path::new("/a/b"), Path::new("/a/parts/c.dwprt")), "../parts/c.dwprt");

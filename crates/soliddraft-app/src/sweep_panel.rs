@@ -133,20 +133,20 @@ pub fn orientation(ui: &mut egui::Ui, path: &mut Sweep) {
     let spline = path.segments.iter().any(|s| matches!(s, PathSegment::Spline { .. }));
     let arcs = path.segments.iter().any(|s| matches!(s, PathSegment::Arc { .. }));
     if arcs {
-        ui.add_enabled(false, egui::RadioButton::new(false, "Keep direction")).on_disabled_hover_text(cannot(
+        ui.add_enabled(false, crate::look::choice_box(false, "Keep direction")).on_disabled_hover_text(cannot(
             "A path with an arc turns its profile",
             "use lines or a spline to keep the direction",
         ));
     } else {
-        ui.radio_value(&mut path.orientation, SweepOrientation::Fixed, "Keep direction");
+        crate::look::choice(ui, &mut path.orientation, SweepOrientation::Fixed, "Keep direction");
     }
     if spline {
-        ui.add_enabled(false, egui::RadioButton::new(false, "Turn with the path")).on_disabled_hover_text(cannot(
+        ui.add_enabled(false, crate::look::choice_box(false, "Turn with the path")).on_disabled_hover_text(cannot(
             "A profile cannot turn along a spline",
             "use lines and arcs, or keep the direction",
         ));
     } else {
-        ui.radio_value(&mut path.orientation, SweepOrientation::FollowPath, "Turn with the path");
+        crate::look::choice(ui, &mut path.orientation, SweepOrientation::FollowPath, "Turn with the path");
     }
 }
 
@@ -277,7 +277,7 @@ fn named_page(
                 PathSegment::Spline { .. } => "spline",
                 PathSegment::Helix { .. } => "helix",
             };
-            ui.label(egui::RichText::new(format!("Segment {}: {kind}", index + 1)).size(12.0));
+            ui.label(egui::RichText::new(format!("Segment {}: {kind}", index + 1)).size(theme::text::LABEL));
             if many && ui.small_button(format!("Remove segment {}", index + 1)).clicked() {
                 removed = Some(index);
             }
@@ -318,7 +318,11 @@ fn named_page(
                     ui.selectable_value(turn, ArcTurn::ThreeQuarter, "Three quarters");
                 });
                 let [x, y, z] = ends[index].map(crate::document::fmt_mm);
-                ui.label(egui::RichText::new(format!("Ends at {x}, {y}, {z} mm")).size(11.0).color(theme::muted()));
+                ui.label(
+                    egui::RichText::new(format!("Ends at {x}, {y}, {z} mm"))
+                        .size(theme::text::SMALL)
+                        .color(theme::muted()),
+                );
             }
         }
         if turning && reversals[index] {
@@ -375,7 +379,7 @@ pub fn offset(
 ) {
     ui.add_space(6.0);
     let mut on = path.offset.is_some();
-    if ui.checkbox(&mut on, "Offset the path").changed() {
+    if crate::look::tick(ui, &mut on, "Offset the path").changed() {
         path.offset = on.then_some(PathOffset { distance: 1.0, direction: normal });
     }
     if let Some(offset) = &mut path.offset {
@@ -386,7 +390,7 @@ pub fn offset(
                 "A positive distance moves the path to its right, seen from the tip of the normal. \
                  Each point keeps its height along the normal.",
             )
-            .size(11.0)
+            .size(theme::text::SMALL)
             .color(theme::muted()),
         );
     }

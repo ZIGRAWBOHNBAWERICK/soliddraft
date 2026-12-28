@@ -398,8 +398,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             Operation::Replace => {
                 let source = session.doc.assembly().component(chosen[0]).map(|c| c.source);
                 let copies = session.doc.assembly().components.iter().filter(|c| Some(c.source) == source).count();
-                ui.radio_value(&mut draft.every_copy, false, "This component");
-                ui.radio_value(&mut draft.every_copy, true, format!("Every copy of its file ({copies})"));
+                crate::look::choice(ui, &mut draft.every_copy, false, "This component");
+                crate::look::choice(ui, &mut draft.every_copy, true, format!("Every copy of its file ({copies})"));
                 if cfg!(target_arch = "wasm32") {
                     ui.label("Replace with an uploaded file:");
                     for name in &held {
@@ -482,7 +482,7 @@ fn mirror_fields(
     }
     ui.label(
         egui::RichText::new("The view shows where the copies go before you create them.")
-            .size(11.0)
+            .size(theme::text::SMALL)
             .color(theme::muted()),
     );
     if ui.button("Create mirror").clicked() || accept {
@@ -573,7 +573,7 @@ fn pattern_fields(ui: &mut egui::Ui, draft: &mut Draft, session: &mut AssemblySe
             count(ui, "Count", &mut draft.first.count);
             let mut two = draft.second.is_some();
             ui.label("");
-            ui.checkbox(&mut two, "Second direction");
+            crate::look::tick(ui, &mut two, "Second direction");
             ui.end_row();
             let across = (draft.first.axis + 1) % 3;
             draft.second = two.then(|| draft.second.unwrap_or(Line { axis: across, spacing: 50.0, count: 2 }));

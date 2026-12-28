@@ -14,8 +14,8 @@ free_kib() {
 
 if [[ "$1" = end ]]; then
   show 'at the end of the job'
-  for folder in "${CARGO_TARGET_DIR:-$GITHUB_WORKSPACE/target}" "${SOLIDDRAFT_SCRATCH:-}/test-archives"; do
-    if [[ -d "$folder" ]]; then du -sh "$folder" || true; fi
+  for path in "${CARGO_TARGET_DIR:-$GITHUB_WORKSPACE/target}" "${SOLIDDRAFT_SCRATCH:-}/workspace-tests.tar.zst"; do
+    if [[ -e "$path" ]]; then du -sh "$path" || true; fi
   done
   exit
 fi

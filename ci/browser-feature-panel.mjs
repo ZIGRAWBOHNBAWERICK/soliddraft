@@ -14,14 +14,15 @@
 // The app draws into one canvas and takes only trusted input: keys and clicks sent as the
 // browser's own, through the DevTools protocol. The canvas has no text to read, so the
 // check reads the panel through the read-only `shown_feature_panel` export and finds its
-// controls through `shown_controls`. The New part and Open tiles of the start page are
-// clicked at fixed points of a 1400 x 813 page; commands run through the command palette.
+// controls through `shown_controls`. Commands run through the command
+// palette.
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { startChrome, stopChrome } from './chrome.mjs';
+import { startTile } from './canvas-browser.mjs';
+import { devtoolsPort, startChrome, stopChrome } from './chrome.mjs';
 
 const [chrome, url, out] = process.argv.slice(2);
 if (!chrome || !url || !out) {
@@ -32,8 +33,6 @@ const downloads = path.join(path.resolve(out), 'downloads');
 fs.rmSync(downloads, { recursive: true, force: true });
 fs.mkdirSync(downloads, { recursive: true });
 const SIZE = { width: 1400, height: 813 };
-const NEW_PART = [124, 143];
-const OPEN = [663, 147];
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 function check(value, message) { if (!value) throw new Error(message); }
@@ -75,13 +74,7 @@ class Browser {
   }
 
   async connect() {
-    const file = path.join(this.profile, 'DevToolsActivePort');
-    let port;
-    for (let t = 0; t < 100 && !port; t++) {
-      if (fs.existsSync(file)) [port] = fs.readFileSync(file, 'utf8').split('\n');
-      if (!port) await sleep(100);
-    }
-    check(port, 'Chrome did not open its DevTools port');
+    const port = await devtoolsPort(this.profile);
     const version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
     this.ws = new WebSocket(version.webSocketDebuggerUrl);
     await new Promise((resolve, reject) => { this.ws.onopen = resolve; this.ws.onerror = reject; });
@@ -313,7 +306,7 @@ async function main() {
   await v.load();
   check(await v.eval(`typeof window.wasmBindings.shown_feature_panel === 'function'`), 'the build has no panel export');
   step('new part, Extrude');
-  await v.click(NEW_PART);
+  await v.click(await startTile(v, 'New part'));
   await v.settle(1500);
   await v.command('Extrude');
   await panel('the extrusion asks for its profile', shown => shown?.title === 'Boss-Extrude');
@@ -356,7 +349,7 @@ async function main() {
 
   step('load the site again, open the saved part');
   await v.load();
-  await v.choose(saved, () => v.click(OPEN));
+  await v.choose(saved, async () => v.click(await startTile(v, 'Open…')));
   await v.ready('after the reopen');
   step('select Boss-Extrude1 in the tree, Edit feature');
   await v.click(await v.control('Tree: Boss-Extrude1'));

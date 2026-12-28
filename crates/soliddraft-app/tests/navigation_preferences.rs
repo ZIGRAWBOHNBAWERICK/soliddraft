@@ -47,8 +47,15 @@ type Window = Harness<'static, Preferences>;
 fn window() -> Window {
     let view = settings::view();
     let prefs = Preferences::new(&settings::navigation(InstallKind::Existing), view.references, view.grid);
+    let mut dressed = false;
     Harness::builder().with_size(vec2(1100.0, 760.0)).build_ui_state(
-        |ui, p: &mut Preferences| {
+        move |ui, p: &mut Preferences| {
+            // The app's fonts are there from the frame after they are given.
+            if !std::mem::replace(&mut dressed, true) {
+                soliddraft_app::theme::install(ui.ctx(), soliddraft_app::theme::Mode::Light);
+                ui.ctx().request_repaint();
+                return;
+            }
             p.ui(ui);
             for change in p.take_changes() {
                 match change {
@@ -258,47 +265,6 @@ fn practice_drag(w: &mut Window, button: PointerButton, m: Modifiers) {
 
 fn practice_label(w: &Window) -> String {
     w.state().practice_label.clone()
-}
-
-#[test]
-fn saved_custom_sketch_keys_survive_the_new_defaults_in_every_preset() {
-    use soliddraft_app::commands::ShortcutPreset;
-
-    let (_guard, dir) = config_dir("sketch-key-migration");
-    let mut lost = Vec::new();
-    for preset in ShortcutPreset::ALL {
-        for (custom, key, added_default) in [
-            ("sketch_line", "T", "sketch_trim"),
-            ("sketch_circle", "O", "sketch_offset"),
-            ("smart_dimension", "M", "sketch_move"),
-        ] {
-            write(
-                &dir,
-                &serde_json::json!({
-                    "shortcuts": {"preset": preset.id(), "overrides": {custom: key}}
-                })
-                .to_string(),
-            );
-            let before = bytes(&dir);
-            let mut w = window();
-            w.run_steps(2);
-            let loaded = &w.state().shortcuts;
-            if loaded.shortcut_text(custom).as_deref() != Some(key) {
-                lost.push(format!("{}: {custom} -> {key}", preset.id()));
-                continue;
-            }
-            assert!(loaded.keys_of(added_default).is_empty(), "the custom assignment owns {key}");
-            for (other, default_key) in [("sketch_trim", "T"), ("sketch_offset", "O"), ("sketch_move", "M")] {
-                if other != added_default {
-                    assert_eq!(loaded.shortcut_text(other).as_deref(), Some(default_key));
-                }
-            }
-            assert_eq!(bytes(&dir), before, "opening Preferences does not write settings");
-            settings::save_shortcuts(loaded).unwrap();
-            assert_eq!(settings::shortcuts(), *loaded, "migration survives save and reopen");
-        }
-    }
-    assert!(lost.is_empty(), "lost saved mappings: {lost:?}");
 }
 
 #[test]

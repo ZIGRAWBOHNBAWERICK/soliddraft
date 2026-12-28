@@ -795,13 +795,24 @@ pub fn apply(drawing: &mut Drawing, command: &Command) -> Result<(), DrawingErro
         }
         Command::AddRevision { sheet, row } => {
             let s = sheet_mut(drawing, *sheet)?;
-            if s.revision_table().is_none() {
-                let position = crate::display::revision_table_home(s);
-                s.tables.push(Table::revision(position));
+            let mut next = s.clone();
+            if next.revision_table().is_none() {
+                let position = crate::display::revision_table_home(&next);
+                next.tables.push(Table::revision(position));
             }
-            let t = s.tables.iter_mut().find(|t| t.kind == TableKind::Revision).expect("just made");
-            t.revisions.push(row.clone());
-            crate::display::keep_above_title_block(s);
+            let at = next.tables.iter().position(|t| t.kind == TableKind::Revision).expect("just made");
+            next.tables[at].revisions.push(row.clone());
+            crate::display::keep_above_title_block(&mut next);
+            let t = &next.tables[at];
+            // A table the user put past the edge stays theirs; one that grows past it is refused.
+            let fits = |t: &Table| crate::display::fits_sheet(s.template.as_str(), t.position, t.size());
+            if s.revision_table().is_none_or(fits) && !fits(t) {
+                return Err(DrawingError::BadRequest(format!(
+                    "a revision table of {} rows does not fit on this sheet; take a row off or use a larger sheet",
+                    t.revisions.len()
+                )));
+            }
+            *s = next;
             drawing.meta.revision = row.revision.clone();
             Ok(())
         }

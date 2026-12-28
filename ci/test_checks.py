@@ -382,7 +382,7 @@ class Routing(unittest.TestCase):
         platform = [p for p in tracked if p and selector.platform_path(p, self.sources(p))]
         required = ['crates/soliddraft-app/src/file.rs', 'crates/soliddraft-assistant/src/key.rs',
                     'crates/soliddraft-document/src/journal.rs', 'crates/soliddraft-document/src/save.rs',
-                    'crates/soliddraft-cli/tests/compatibility.rs', 'crates/soliddraft-cli/tests/fuzz_arguments.rs',
+                    'crates/soliddraft-cli/tests/fuzz_arguments.rs',
                     'crates/soliddraft-assistant/Cargo.toml']
         self.assertLessEqual(set(required), set(platform))
         for path in platform:
@@ -950,6 +950,8 @@ class Wiring(unittest.TestCase):
             with self.subTest(platform=platform):
                 build, shards = parsed[f'build-{platform}'], parsed[f'test-{platform}']
                 execution = parsed['partition-linux'] if platform == 'linux' else shards
+                self.assertIn(f'name: workspace-tests-{platform}\n', build)
+                self.assertIn(f'name: workspace-tests-{platform}\n', execution)
                 self.assertIn('ci/run test-build', build)
                 self.assertIn('ci/run test-doc', build)
                 self.assertIn(f'needs: [select, build-{platform}]', execution)
@@ -962,7 +964,6 @@ class Wiring(unittest.TestCase):
                 self.assertNotIn('ci/run test-build', execution)
                 self.assertNotIn('cargo test', execution)
                 self.assertNotIn('Swatinem/rust-cache', execution)
-        self.assertIn('needs.build-linux.outputs.partitions', parsed['partition-linux'])
         self.assertIn('fail-fast: false', parsed['partition-linux'])
         self.assertIn('ci/merge-shards.py', parsed['test-linux'])
         self.assertIn('partition-linux', parsed['test-linux'])

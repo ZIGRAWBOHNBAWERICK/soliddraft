@@ -356,7 +356,7 @@ fn m7_a_prism_through_a_box_with_flush_caps() {
 /// Left out of the default suite: even in a release build it takes about 25 minutes. Each
 /// import takes about 130 s and the union about 530 s, though each uses under half the
 /// allowance. Run it with
-/// `cargo test --release -p soliddraft-app --test mesh_booleans -- --ignored m9`.
+/// `cargo test --release -p soliddraft-app --test suite mesh_booleans:: -- --ignored m9`.
 #[test]
 #[ignore = "about 25 minutes even in a release build; run it with --release and --ignored"]
 fn m9_large_sphere_meshes() {

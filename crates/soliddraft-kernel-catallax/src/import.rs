@@ -804,7 +804,8 @@ impl CatallaxKernel {
         if capture {
             self.state()?.questions.push(json!({"format":"catallax-question/1","source":"recipe","problem":problem}));
         }
-        let app = app.map_err(|_| {
+        let app = app.map_err(|refused| {
+            log::warn!("{}: no exact build: {refused:?}", request.name);
             KernelError::InvalidInput(format!(
                 "This {} body could not be imported and displayed. Try a file with a single closed solid.",
                 if kind == OpKind::ImportMesh { "mesh" } else { "imported" }

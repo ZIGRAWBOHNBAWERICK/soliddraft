@@ -1332,6 +1332,7 @@ pub struct EdgePolyline {
 
 /// Mass properties at unit density.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "MassFields", into = "MassFields")]
 pub struct MassProperties {
     /// Enclosed volume, in cubic millimetres. Zero for a sheet. When it is an estimate, as on
     /// a body whose geometry is approximate, every number here is one.
@@ -1342,11 +1343,39 @@ pub struct MassProperties {
     pub centroid: Vec3,
     /// Inertia tensor about the centroid, along world axes, at unit density.
     /// Absent when the backend cannot yet compute inertia.
-    #[serde(default)]
     pub inertia: Option<[[f64; 3]; 3]>,
     /// Outward-rounded lower and upper endpoints for each fitted inertia component, in mm⁵.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inertia_enclosure: Option<[[[f64; 2]; 3]; 3]>,
+}
+
+/// How [`MassProperties`] is written out: `volume` is a plain number, and `estimate` stands
+/// beside it when it is one. Scripts, checks and saved files read these names.
+#[derive(Serialize, Deserialize)]
+struct MassFields {
+    volume: f64,
+    area: f64,
+    centroid: Vec3,
+    #[serde(default)]
+    inertia: Option<[[f64; 3]; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inertia_enclosure: Option<[[[f64; 2]; 3]; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    estimate: Option<MassEstimate>,
+}
+
+impl From<MassFields> for MassProperties {
+    fn from(fields: MassFields) -> Self {
+        let MassFields { volume, area, centroid, inertia, inertia_enclosure, estimate } = fields;
+        Self { volume: Amount::new(volume, estimate), area, centroid, inertia, inertia_enclosure }
+    }
+}
+
+impl From<MassProperties> for MassFields {
+    fn from(mass: MassProperties) -> Self {
+        let MassProperties { volume, area, centroid, inertia, inertia_enclosure } = mass;
+        let (volume, estimate) = (volume.without_mark(), volume.estimate());
+        Self { volume, area, centroid, inertia, inertia_enclosure, estimate }
+    }
 }
 
 impl MassProperties {

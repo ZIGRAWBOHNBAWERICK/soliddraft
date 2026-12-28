@@ -207,17 +207,9 @@ impl Part {
             step: String::new(),
         };
         if out.is_error {
-            // The panel shows the kernel's refusal through the same words, with the faces
-            // the document names for it. The kernel's own record never carries those
-            // names, so the tool's answer is read when the document added them.
-            let named = [soliddraft_model::RUNS_INTO, soliddraft_model::FITS_BETWEEN]
-                .iter()
-                .any(|marker| out.content.contains(marker));
-            row.message = soliddraft_app::geometry_message::for_user(if kernel.is_empty() || named {
-                &out.content
-            } else {
-                &kernel
-            });
+            // The tool answers in the words the panel shows, with the faces the document
+            // names for the refusal. The kernel's own record keeps its codes.
+            row.message = out.content.clone();
             if fillet_calls.is_empty() {
                 // Refused before the kernel was asked: an edge the app could not name.
                 row.result = "name";

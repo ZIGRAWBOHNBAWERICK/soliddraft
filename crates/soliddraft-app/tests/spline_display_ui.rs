@@ -69,11 +69,9 @@ fn check_display(name: &str, source: &str, refusal_budget: Option<u64>) {
                 app.get_by_label("Status details").click();
                 app.run_steps(4);
                 let painted = ribbon::painted(app);
-                let measured = format!("{} work units", work.used);
-                // The answer keeps the code and the numbers; the screen says what to do.
-                for expected in ["SD-DISPLAY-01", measured.as_str(), &limit.to_string()] {
-                    assert!(out.content.contains(expected), "missing {expected}: {}", out.content);
-                }
+                // The answer and the screen say the same plain words, with no code or work count.
+                assert!(out.content.contains("could not be displayed within 0.01 mm"), "{}", out.content);
+                assert!(!out.content.contains("SD-DISPLAY") && !out.content.contains("work units"), "{}", out.content);
                 let says = |words: &str| painted.iter().any(|text| text.text.contains(words));
                 assert!(says("could not be displayed within 0.01 mm") && !says("SD-DISPLAY"), "{}", out.content);
                 case.frame(app, "edit-suite-fillet-refused");

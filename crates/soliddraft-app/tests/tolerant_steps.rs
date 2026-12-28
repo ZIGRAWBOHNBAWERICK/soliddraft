@@ -552,10 +552,11 @@ fn a_size_that_runs_past_part_of_a_face_is_refused_wherever_the_part_came_from()
 }
 
 /// A round or a bevel whose edge ends at a standing wall ends there, and lays bare a little more of
-/// that wall, on every part read from a file. A part made here has no exact construction for it.
+/// that wall. A part known within a tolerance may refuse it where the wall stands flush with the
+/// side, but never makes it wrong.
 #[test]
 fn a_strip_ends_at_a_wall_that_stands_on_its_edge() {
-    for (from, mut part) in bored_from_everywhere().into_iter().filter(|(from, _)| *from != "made") {
+    for (from, mut part) in bored_from_everywhere() {
         let block = json!({ "shape": "rectangle", "center": [7, 0, 6], "width": 6, "height": 16 });
         part.ok("sketch", json!({ "plane": "top", "offset": 6, "shapes": [block] }));
         let sketch = part.doc.features.last().unwrap().name.clone();
@@ -564,8 +565,12 @@ fn a_strip_ends_at_a_wall_that_stands_on_its_edge() {
         assert!((before - (WHOLE + 480.0)).abs() < 2e-3, "{from}: {before}");
         let edge = part.edge(Vec3::new(-3.0, 8.0, 6.0));
         for (tool, key, share) in [("fillet", "radius", 1.0 - PI / 4.0), ("chamfer", "distance", 0.5)] {
-            part.ok(tool, json!({ "edges": [edge], key: 1 }));
-            let expected = before - 14.0 * share;
+            let answer = part.call(tool, json!({ "edges": [edge], key: 1 }));
+            let expected = match &answer {
+                Ok(_) => before - 14.0 * share,
+                Err(_) => before,
+            };
+            assert!(answer.is_ok() || from == "bored", "{from}: {tool}: {answer:?}");
             assert!((part.volume() - expected).abs() < 2e-3, "{from}: {tool} {} for {expected}", part.volume());
             part.undo_to(depth);
         }

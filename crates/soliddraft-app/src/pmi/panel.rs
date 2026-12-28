@@ -1148,7 +1148,8 @@ fn labelled(response: egui::Response, label: &str) -> egui::Response {
 fn caption<R>(ui: &mut egui::Ui, text: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(CAPTION, 24.0), egui::Sense::hover());
-        let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), theme::font(12.0), theme::muted());
+        let mut job =
+            egui::text::LayoutJob::simple_singleline(text.to_owned(), theme::font(theme::text::LABEL), theme::muted());
         job.wrap = egui::text::TextWrapping::truncate_at_width(CAPTION - 4.0);
         let galley = ui.painter().layout_job(job);
         ui.painter().galley(rect.left_center() - vec2(0.0, galley.size().y / 2.0), galley, theme::muted());
@@ -1162,7 +1163,7 @@ fn caption<R>(ui: &mut egui::Ui, text: &str, add: impl FnOnce(&mut egui::Ui) -> 
 fn typed(ui: &mut egui::Ui, text: &str, label: &str, value: &mut String, hint: &str) -> egui::Response {
     caption(ui, text, |ui| {
         let field = egui::TextEdit::singleline(value).hint_text(hint).desired_width(ui.available_width());
-        labelled(ui.add(field), label)
+        labelled(ui.add(crate::look::outlined(field)), label)
     })
 }
 
@@ -1227,7 +1228,10 @@ fn pick_value_as(
     if *typing == Some(label) || !listed(value) {
         let name = format!("Other {}", label.to_lowercase());
         let field = caption(ui, "", |ui| {
-            labelled(ui.add(egui::TextEdit::singleline(value).desired_width(ui.available_width())), &name)
+            labelled(
+                ui.add(crate::look::outlined(egui::TextEdit::singleline(value).desired_width(ui.available_width()))),
+                &name,
+            )
         });
         picked |= field.lost_focus();
     }
@@ -1508,18 +1512,18 @@ fn form(ui: &mut egui::Ui, state: &mut AppState) {
                     let threads = threads();
                     let threads: Vec<&str> = threads.iter().map(String::as_str).collect();
                     pick_value(ui, &mut form.typing, "Thread", &mut form.thread, Some("None"), &threads);
-                    caption(ui, "", |ui| ui.checkbox(&mut form.through, "Through"));
+                    caption(ui, "", |ui| crate::look::tick(ui, &mut form.through, "Through"));
                 }
                 if matches!(form.kind, Kind::Diameter | Kind::Radius) && form.picks.len() > 1 {
                     caption(ui, "", |ui| {
-                        ui.checkbox(&mut form.pattern, "Pattern")
+                        crate::look::tick(ui, &mut form.pattern, "Pattern")
                             .on_hover_text("One feature per face, such as 4\u{d7} \u{d8}4")
                     });
                 }
                 if form.kind == Kind::Hole && form.through {
                     form.drill_depth.clear();
                 }
-                egui::CollapsingHeader::new("More").id_salt("pmi_more").show(ui, |ui| {
+                crate::look::fold("More").id_salt("pmi_more").show(ui, |ui| {
                     if matches!(form.kind, Kind::Diameter | Kind::Radius | Kind::Distance) {
                         typed(ui, "Design size", "Design size", &mut form.design, "mm, compared with the model");
                     }
@@ -1554,12 +1558,13 @@ fn form(ui: &mut egui::Ui, state: &mut AppState) {
                         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Characteristic"));
                 });
                 pick_value(ui, &mut form.typing, "Value", &mut form.value, None, &ZONES);
-                caption(ui, "", |ui| ui.checkbox(&mut form.diameter, "\u{d8} zone"));
+                caption(ui, "", |ui| crate::look::tick(ui, &mut form.diameter, "\u{d8} zone"));
                 caption(ui, "Condition", |ui| material(ui, &mut form.material));
                 caption(ui, "Datums", |ui| datum_chips(ui, "Reference ", &letters, &mut form.datums));
                 if form.picks.len() > 1 {
                     caption(ui, "", |ui| {
-                        ui.checkbox(&mut form.pattern, "Pattern").on_hover_text("One feature per face, such as 4 holes")
+                        crate::look::tick(ui, &mut form.pattern, "Pattern")
+                            .on_hover_text("One feature per face, such as 4 holes")
                     });
                 }
             }
@@ -1576,7 +1581,9 @@ fn form(ui: &mut egui::Ui, state: &mut AppState) {
             }
             Kind::FaceNote => {
                 caption(ui, "Note", |ui| {
-                    let note = ui.add(egui::TextEdit::multiline(&mut form.annotation_text).desired_rows(2));
+                    let note = ui.add(crate::look::outlined(
+                        egui::TextEdit::multiline(&mut form.annotation_text).desired_rows(2),
+                    ));
                     crate::form_keys::own_enter(&note);
                     labelled(note, "Note text")
                 });
@@ -1599,7 +1606,7 @@ fn form(ui: &mut egui::Ui, state: &mut AppState) {
             }
         });
         if let Some(error) = &form.error {
-            ui.colored_label(theme::error(), error);
+            crate::look::error(ui, error);
         }
     });
 }
@@ -1659,7 +1666,7 @@ fn list(ui: &mut egui::Ui, state: &mut AppState, rows: &[PmiRow]) {
             ui.label(egui::RichText::new(format!("Located: {}", located.join(", "))).color(theme::muted()));
         }
         if let Some(problem) = &row.problem {
-            ui.colored_label(theme::error(), problem);
+            crate::look::error(ui, problem);
         }
         if let Some(feature) = row.feature {
             let hole =
@@ -1668,7 +1675,7 @@ fn list(ui: &mut egui::Ui, state: &mut AppState, rows: &[PmiRow]) {
         }
         if state.pmi.overlay {
             let mut shown = super::views::visible(state, &row.item.id);
-            if ui.checkbox(&mut shown, "In view").on_hover_text("Show this item in the viewport").changed() {
+            if crate::look::tick(ui, &mut shown, "In view").on_hover_text("Show this item in the viewport").changed() {
                 if state.pmi.active_view.is_some() {
                     state.pmi.hidden = super::views::hidden(state, rows.iter().map(|row| row.item.id.as_str()));
                     state.pmi.active_view = None;
@@ -1709,7 +1716,7 @@ fn notes(ui: &mut egui::Ui, state: &mut AppState) {
     let mut add = None;
     caption(ui, "Notes", |ui| {
         let field = egui::TextEdit::multiline(&mut draft.notes).desired_rows(2).desired_width(ui.available_width());
-        apply |= labelled(ui.add(field), "Part notes").lost_focus();
+        apply |= labelled(ui.add(crate::look::outlined(field)), "Part notes").lost_focus();
     });
     caption(ui, "", |ui| {
         egui::ComboBox::from_id_salt("pmi_common_note")
@@ -1855,7 +1862,7 @@ fn stack(ui: &mut egui::Ui, state: &mut AppState, rows: &[PmiRow]) {
             );
         }
         Err(reason) => {
-            ui.colored_label(theme::error(), reason);
+            crate::look::error(ui, reason);
         }
     }
     if ui.small_button("Clear stack").on_hover_text("Take every dimension out of the stack").clicked() {
@@ -1892,7 +1899,7 @@ fn imported(ui: &mut egui::Ui, state: &mut AppState) {
     });
     match &state.pmi.imported {
         Some(Err(reason)) => {
-            ui.colored_label(theme::error(), format!("The imported file was not updated. {reason}"));
+            crate::look::error(ui, format!("The imported file was not updated. {reason}"));
         }
         Some(Ok(done)) => {
             ui.label(egui::RichText::new(done).color(theme::muted()));
@@ -1914,7 +1921,8 @@ fn free_view_name(state: &AppState) -> String {
 /// to another item.
 fn views(ui: &mut egui::Ui, state: &mut AppState, rows: &[PmiRow]) {
     ui.horizontal(|ui| {
-        ui.checkbox(&mut state.pmi.overlay, "Show in viewport").on_hover_text("Draw each item beside its face");
+        crate::look::tick(ui, &mut state.pmi.overlay, "Show in viewport")
+            .on_hover_text("Draw each item beside its face");
         if rows.iter().any(|row| !super::views::visible(state, &row.item.id))
             && ui.small_button("Show all items").on_hover_text("Bring every item back into view").clicked()
         {

@@ -52,7 +52,7 @@ pub(super) fn strip(ui: &mut egui::Ui, s: &mut DrawingSession, rect: Rect, push:
     let mut rename_cancel = false;
     for (i, name) in names.iter().enumerate() {
         let editing = s.sheet_rename.as_ref().is_some_and(|(j, _)| *j == i);
-        let galley = painter.layout_no_wrap(name.clone(), theme::font_medium(11.5), theme::ink());
+        let galley = painter.layout_no_wrap(name.clone(), theme::font_medium(theme::text::LABEL), theme::ink());
         let w = galley.size().x.max(48.0) + 22.0;
         let r = Rect::from_min_size(pos2(x, rect.top() + 3.0), vec2(w, rect.height() - 6.0));
         x += w + 2.0;
@@ -76,9 +76,11 @@ pub(super) fn strip(ui: &mut egui::Ui, s: &mut DrawingSession, rect: Rect, push:
             let edit_rect = r.shrink2(vec2(4.0, 2.0));
             let mut submitted = false;
             ui.scope_builder(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
-                let e = ui.add(
-                    egui::TextEdit::singleline(&mut text).desired_width(edit_rect.width()).font(theme::font(11.5)),
-                );
+                let e = ui.add(crate::look::outlined(
+                    egui::TextEdit::singleline(&mut text)
+                        .desired_width(edit_rect.width())
+                        .font(theme::font(theme::text::LABEL)),
+                ));
                 e.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Sheet name"));
                 if !e.has_focus() && !e.lost_focus() {
                     e.request_focus();
@@ -139,9 +141,9 @@ pub(super) fn strip(ui: &mut egui::Ui, s: &mut DrawingSession, rect: Rect, push:
     let resp = ui.interact(r, ui.id().with("sheet_add"), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Add sheet"));
     if resp.hovered() {
-        painter.rect_filled(r, CornerRadius::same(5), theme::hover());
+        painter.rect_filled(r, CornerRadius::same(theme::RADIUS), theme::hover());
     }
-    painter.text(r.center(), Align2::CENTER_CENTER, "+", theme::font_medium(14.0), theme::muted());
+    painter.text(r.center(), Align2::CENTER_CENTER, "+", theme::font_medium(theme::text::HEADING), theme::muted());
     if resp.on_hover_text("Add a sheet after the last one").clicked() {
         push(DrawingAction::AddSheet);
     }
@@ -149,7 +151,7 @@ pub(super) fn strip(ui: &mut egui::Ui, s: &mut DrawingSession, rect: Rect, push:
         pos2(rect.right() - 10.0, rect.center().y),
         Align2::RIGHT_CENTER,
         format!("Sheet {} of {count} · double-click a tab to rename", s.sheet + 1),
-        theme::font(10.5),
+        theme::font(theme::text::SMALL),
         theme::muted(),
     );
 }

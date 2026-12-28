@@ -13,6 +13,12 @@ struct Drawn {
     values: Vec<Id>,
     /// Text boxes whose Enter is their own.
     own_enter: IdSet,
+    /// The bar's number box and its place among the values, and the panel's field for the same
+    /// value.
+    number_box: Option<(Id, usize)>,
+    twin: Option<Id>,
+    /// The number box, when it takes a plain number and no words.
+    digits: Option<Id>,
 }
 
 #[derive(Clone, Default)]
@@ -24,6 +30,8 @@ struct Keys {
     tick: Option<Id>,
     /// The form Enter accepts this frame.
     accepted: Option<Id>,
+    /// Tab went to the panel's twin of the number box, and goes on from there.
+    onward: bool,
 }
 
 fn keys<R>(ctx: &Context, f: impl FnOnce(&mut Keys) -> R) -> R {
@@ -74,12 +82,43 @@ pub(crate) fn form<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui, bool) -> R) -> R {
     out
 }
 
-/// Notes a value box, and brings it into view when the keyboard reaches it.
-pub(crate) fn value(response: &Response) {
-    if response.gained_focus() {
+/// Notes a value box, and brings it into view when the keyboard reaches it. A form's number box
+/// takes the place of the panel's field for the same value, so Tab goes from it to the value
+/// after.
+pub(crate) fn value(response: &Response, in_bar: bool) {
+    if response.gained_focus() && !in_bar {
         response.scroll_to_me(None);
     }
-    keys(&response.ctx, |k| k.now.values.push(response.id));
+    keys(&response.ctx, |k| {
+        if in_bar {
+            k.now.number_box = Some((response.id, k.now.values.len()));
+        } else {
+            k.now.values.push(response.id);
+        }
+    });
+}
+
+/// Notes the number box of a plain number.
+pub(crate) fn digits(ctx: &Context, id: Id) {
+    keys(ctx, |k| k.now.digits = Some(id));
+}
+
+/// Whether the keyboard is in a number box that nothing was typed in yet: its whole number is
+/// selected. A letter is no part of a number, so it still does what it does without the box.
+pub(crate) fn untyped(ctx: &Context) -> bool {
+    let Some(focused) = ctx.memory(|m| m.focused()) else { return false };
+    keys(ctx, |k| k.last.digits == Some(focused))
+        && egui::text_edit::TextEditState::load(ctx, focused)
+            .and_then(|state| state.cursor.char_range())
+            .is_some_and(|range| !range.is_empty() && range.as_sorted_char_range().start.0 == 0)
+}
+
+/// Draws the panel's field for the value that the bar's number box also types.
+pub(crate) fn twin<R>(ctx: &Context, add: impl FnOnce() -> R) -> R {
+    let before = keys(ctx, |k| k.now.values.len());
+    let drawn = add();
+    keys(ctx, |k| k.now.twin = k.now.values.get(before).copied());
+    drawn
 }
 
 /// Notes a text box whose Enter is its own, such as a search box or one that takes new lines.
@@ -92,6 +131,9 @@ pub(crate) fn own_enter(response: &Response) {
 /// Tab and Shift+Tab on a value box of a form go to the next and the last value box. Past
 /// the last one, Tab goes on as egui has it, to the other controls.
 fn tab(ctx: &Context) {
+    if keys(ctx, |k| std::mem::take(&mut k.onward)) {
+        ctx.memory_mut(|m| m.move_focus(FocusDirection::Next));
+    }
     let Some(focused) = ctx.memory(|m| m.focused()) else { return };
     let Some(back) = ctx.input(|i| {
         let plain = !i.modifiers.command && !i.modifiers.alt;
@@ -99,14 +141,17 @@ fn tab(ctx: &Context) {
     }) else {
         return;
     };
-    let next = keys(ctx, |k| {
-        let at = k.last.values.iter().position(|id| *id == focused)?;
-        k.last.form_of.get(&focused)?;
-        let ours = |id: &&Id| k.last.form_of.contains_key(*id);
-        match back {
-            true => k.last.values[..at].iter().rev().find(ours).copied(),
-            false => k.last.values[at + 1..].iter().find(ours).copied(),
-        }
+    let (next, twin) = keys(ctx, |k| {
+        let Drawn { form_of, values, number_box, twin, .. } = &k.last;
+        let twin = twin.filter(|_| number_box.is_some_and(|(id, _)| id == focused));
+        let at = values.iter().position(|id| *id == twin.unwrap_or(focused));
+        let Some(at) = at.filter(|_| form_of.contains_key(&focused)) else { return (None, None) };
+        let ours = |id: &&Id| form_of.contains_key(*id);
+        let next = match back {
+            true => values[..at].iter().rev().find(ours),
+            false => values[at + 1..].iter().find(ours),
+        };
+        (next.copied(), twin.filter(|_| !back))
     });
     if let Some(next) = next {
         ctx.input_mut(|i| i.consume_key(if back { Modifiers::SHIFT } else { Modifiers::NONE }, Key::Tab));
@@ -115,6 +160,16 @@ fn tab(ctx: &Context) {
             m.move_focus(FocusDirection::None);
             m.request_focus(next);
         });
+    } else if let Some(twin) = twin {
+        // On from the panel's field for the same value, to the control beside it. egui leaves a
+        // widget only when it had the keyboard in the frame before, so that takes one more.
+        ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab));
+        ctx.memory_mut(|m| {
+            m.move_focus(FocusDirection::None);
+            m.request_focus(twin);
+        });
+        keys(ctx, |k| k.onward = true);
+        ctx.request_repaint();
     }
 }
 
@@ -136,5 +191,11 @@ pub(crate) fn end_frame(ctx: &Context) {
         }
         k.accepted = None;
         k.last = std::mem::take(&mut k.now);
+        // The number box of a form without a panel is a value like the others.
+        if k.last.twin.is_none()
+            && let Some((id, at)) = k.last.number_box.take()
+        {
+            k.last.values.insert(at.min(k.last.values.len()), id);
+        }
     });
 }

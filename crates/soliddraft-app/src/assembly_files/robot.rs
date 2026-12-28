@@ -179,7 +179,7 @@ fn cell(
         Some((at, text)) if *at == id => text.clone(),
         _ => stored.clone(),
     };
-    let response = ui.add(egui::TextEdit::singleline(&mut text).desired_width(56.0));
+    let response = ui.add(crate::look::outlined(egui::TextEdit::singleline(&mut text).desired_width(56.0)));
     response.widget_info(|| {
         let mut info = egui::WidgetInfo::text_edit(true, stored.as_str(), text.as_str(), "");
         info.label = Some(label.clone());
@@ -248,7 +248,7 @@ fn model_ui(
             Level::Error => ui.visuals().error_fg_color,
             Level::Warning => ui.visuals().warn_fg_color,
         };
-        ui.colored_label(colour, finding.line());
+        crate::look::result(ui, colour, finding.line(), egui::Sense::hover());
     }
     let left_out = export::format_notes(a, format);
     if !a.notes.is_empty() || !left_out.is_empty() {
@@ -321,6 +321,7 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut AppState) {
     let mut asks = Vec::new();
     let behind = behind::notice(state, Shown::Assembly);
     let mut update = None;
+    crate::look::dim_page(ctx);
     let window = egui::Window::new("Robot export")
         .open(&mut open)
         .collapsible(false)
@@ -332,7 +333,7 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut AppState) {
         ui.horizontal(|ui| {
             ui.label("Format");
             for format in Format::ALL {
-                ui.radio_value(&mut dialog.format, format, format.words());
+                crate::look::choice(ui, &mut dialog.format, format, format.words());
             }
         });
         ui.separator();
@@ -341,7 +342,7 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut AppState) {
         egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false, true]).show(ui, |ui| match built {
             Some(Ok(a)) => model_ui(ui, a, dialog.format, typing, &mut asks),
             Some(Err(why)) => {
-                ui.colored_label(ui.visuals().error_fg_color, why);
+                crate::look::error(ui, why);
             }
             None => {}
         });
@@ -360,7 +361,7 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut AppState) {
         {
             let address = state.live_link.as_ref().map(|l| l.address());
             let mut on = address.is_some();
-            let toggle = ui.checkbox(&mut on, "Live link");
+            let toggle = crate::look::tick(ui, &mut on, "Live link");
             if toggle.on_hover_text("Let a simulator on this computer move the joints shown").changed() {
                 asks.push(Ask::Live(on));
             }

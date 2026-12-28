@@ -152,10 +152,12 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut AppState) {
                     ui.horizontal_top(|ui| {
                         ui.vertical(|ui| {
                             ui.set_width(width - 48.0);
-                            ui.label(egui::RichText::new(&notice.file).font(theme::font_semibold(12.0)));
+                            ui.label(egui::RichText::new(&notice.file).font(theme::font_semibold(theme::text::LABEL)));
                             for line in &notice.lines {
                                 ui.label(
-                                    egui::RichText::new(line).font(theme::font_medium(12.0)).color(theme::muted()),
+                                    egui::RichText::new(line)
+                                        .font(theme::font_medium(theme::text::LABEL))
+                                        .color(theme::muted()),
                                 );
                             }
                         });

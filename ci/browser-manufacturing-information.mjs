@@ -22,14 +22,14 @@
 // check reads the panel's rows through the read-only `shown_manufacturing_information`
 // export: each item with its callout, and each face with its surface and its centroid.
 //
-// Run Chrome on WebGL: a headless screenshot cannot read a WebGPU canvas. The clicks go
-// to the New part and Open tiles of the start page at fixed points of a 1400 x 813 page,
-// and to the import review's Accept button where `shown_controls` says it is; commands run
-// through the command palette by name.
+// Run Chrome on WebGL: a headless screenshot cannot read a WebGPU canvas. The start
+// page's tiles and the import review's Accept button are found through `shown_controls`;
+// commands run through the command palette by name.
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { startTile } from './canvas-browser.mjs';
 import { startChrome, stopChrome } from './chrome.mjs';
 
 const [chrome, url, out, file] = process.argv.slice(2);
@@ -41,8 +41,6 @@ const downloads = path.join(path.resolve(out), 'downloads');
 fs.rmSync(downloads, { recursive: true, force: true });
 fs.mkdirSync(downloads, { recursive: true });
 const SIZE = { width: 1400, height: 813 };
-const NEW_PART = [124, 143];
-const OPEN = [663, 147];
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 function check(value, message) { if (!value) throw new Error(message); }
@@ -360,7 +358,7 @@ async function main() {
 
   // A new part, then Import STEP with the bracket's file as the upload.
   step('new part, Import STEP, upload');
-  await v.click(NEW_PART);
+  await v.click(await startTile(v, 'New part'));
   await v.settle(1500);
   await v.choose(file, () => v.command('Import STEP'));
   await v.shot('1-import-review');
@@ -382,7 +380,7 @@ async function main() {
   step('load the site again');
   await v.load();
   step('open the saved part');
-  await v.choose(saved, () => v.click(OPEN));
+  await v.choose(saved, async () => v.click(await startTile(v, 'Open…')));
   await v.ready('after the reopen');
   step('open the panel and read its items');
   await v.command('Manufacturing information');
@@ -418,7 +416,7 @@ async function main() {
   step('load the site again');
   await v.load();
   step('open the tapped part');
-  await v.choose(tappedFile, () => v.click(OPEN));
+  await v.choose(tappedFile, async () => v.click(await startTile(v, 'Open…')));
   await v.ready('after reopening the tapped part');
   await v.command('Manufacturing information');
   const tappedAgain = await v.panel('after reopening the tapped part', EXPECTED.length + 1);

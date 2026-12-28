@@ -6,68 +6,300 @@
 //! a value it is only shown to the field's range. Here the text a field shows is never read
 //! back as input: the held value changes only when the user types, drags, steps it with the
 //! arrow keys or sets it through the accessibility tree. The range bounds those edits only.
+//!
+//! It is also the app's one box for a typed value. A field draws its own box: the value in
+//! the middle, its unit at the right and, where it has no caption beside it, its name at the
+//! left. Drawn inside [`in_bar`] the same field is the number box of the tool's bar: larger,
+//! with its caption inside. A value typed as text, such as a mate's "1.2 cm", takes the same
+//! box through [`typed`].
 
 use std::cell::RefCell;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 
 use egui::emath::Numeric;
-use egui::{DragValue, Event, IntoAtoms, Key, Response, Slider, SliderClamping, Ui, Widget};
+use egui::{
+    Align2, Color32, CornerRadius, DragValue, Event, FontId, Key, Rect, Response, Sense, Slider, SliderClamping,
+    Stroke, TextStyle, Ui, Widget, pos2, vec2,
+};
+
+use crate::theme::{self, text};
+
+/// The height of a field in a form, panel or table.
+pub(crate) const HEIGHT: f32 = 24.0;
+/// The least room for the digits of a field that is given no width of its own.
+const DIGITS: f32 = 40.0;
+/// The size of the number box in a tool's bar.
+pub(crate) const BAR_BOX: egui::Vec2 = vec2(208.0, 30.0);
 
 /// A number the user drags or types. See the module's text for when it changes.
 #[must_use = "add it with `ui.add`"]
-pub struct NumberField<'a>(DragValue<'a>);
+pub struct NumberField<'a> {
+    value: DragValue<'a>,
+    caption: String,
+    unit: String,
+    /// A unit that is shown and not part of the value a screen reader hears.
+    shown_unit: String,
+}
 
 impl<'a> NumberField<'a> {
     /// A field for `value`.
     pub fn new<Num: Numeric>(value: &'a mut Num) -> Self {
-        NumberField(DragValue::new(value))
+        NumberField {
+            value: DragValue::new(value),
+            caption: String::new(),
+            unit: String::new(),
+            shown_unit: String::new(),
+        }
+    }
+
+    fn with(self, change: impl FnOnce(DragValue<'a>) -> DragValue<'a>) -> Self {
+        NumberField { value: change(self.value), ..self }
     }
 
     /// How much a drag of one point changes the value.
     pub fn speed(self, speed: f64) -> Self {
-        NumberField(self.0.speed(speed))
+        self.with(|value| value.speed(speed))
     }
 
     /// The values the user can give the field. A held value outside it stays as it is.
     pub fn range<Num: Numeric>(self, range: RangeInclusive<Num>) -> Self {
-        NumberField(self.0.range(range))
+        self.with(|value| value.range(range))
     }
 
-    /// Text before the number.
-    pub fn prefix(self, prefix: impl IntoAtoms<'a>) -> Self {
-        NumberField(self.0.prefix(prefix))
+    /// The value's name, inside the box before the number.
+    pub fn prefix(self, prefix: impl Into<String>) -> Self {
+        NumberField { caption: prefix.into(), ..self }
     }
 
-    /// Text after the number.
-    pub fn suffix(self, suffix: impl IntoAtoms<'a>) -> Self {
-        NumberField(self.0.suffix(suffix))
+    /// The value's unit, inside the box after the number.
+    pub fn suffix(self, suffix: impl Into<String>) -> Self {
+        NumberField { unit: suffix.into(), ..self }
+    }
+
+    /// The unit of a form's field, whose accessible value stays the bare number.
+    pub(crate) fn unit(self, unit: &str) -> Self {
+        NumberField { shown_unit: unit.to_owned(), ..self }
     }
 
     /// The most decimals shown.
     pub fn max_decimals(self, decimals: usize) -> Self {
-        NumberField(self.0.max_decimals(decimals))
+        self.with(|value| value.max_decimals(decimals))
     }
 
     /// Exactly this many decimals shown.
     pub fn fixed_decimals(self, decimals: usize) -> Self {
-        NumberField(self.0.fixed_decimals(decimals))
+        self.with(|value| value.fixed_decimals(decimals))
     }
 
     /// Whether a typed value counts at each key, or only when the typing ends.
     pub fn update_while_editing(self, update: bool) -> Self {
-        NumberField(self.0.update_while_editing(update))
+        self.with(|value| value.update_while_editing(update))
     }
 }
 
 impl Widget for NumberField<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
-        keeping(ui, |ui, typed| {
-            ui.add(
-                self.0.clamp_existing_to_range(false).custom_formatter(typed.formatter()).custom_parser(typed.parser()),
-            )
-        })
+        let Self { value, caption, unit, shown_unit } = self;
+        // A field with no width of its own is as wide as the number it showed last, and keeps
+        // that width while it is typed in.
+        let key = ui.next_auto_id().with("digits");
+        let digits = ui.data(|d| d.get_temp(key)).unwrap_or(DIGITS);
+        let mut wide = digits;
+        let response =
+            boxed(ui, caption.trim(), if unit.is_empty() { &shown_unit } else { unit.trim() }, digits, false, |ui| {
+                keeping(ui, |ui, typed| {
+                    let response = ui.add(
+                        value
+                            .clamp_existing_to_range(false)
+                            .custom_formatter(typed.formatter())
+                            .custom_parser(typed.parser()),
+                    );
+                    // A screen reader hears the name and the unit that the box shows.
+                    if !response.has_focus() {
+                        ui.ctx().accesskit_node_builder(response.id, |node| {
+                            node.set_value(format!("{caption}{}{unit}", typed.shown.borrow()));
+                        });
+                        let font = theme::font_medium(text::BODY);
+                        let shown =
+                            ui.painter().layout_no_wrap(typed.shown.borrow().clone(), font, Color32::PLACEHOLDER);
+                        wide = ((shown.size().x + 6.0) / 8.0).ceil() * 8.0;
+                    }
+                    response
+                })
+            });
+        ui.data_mut(|d| d.insert_temp(key, wide.max(DIGITS)));
+        response
     }
+}
+
+/// A box for a value typed as text, such as one with its own unit. The first frame of `focus`
+/// gives it the keyboard. Taking the keyboard selects the old value, so typing replaces it.
+pub(crate) fn typed(ui: &mut Ui, id: Option<egui::Id>, unit: &str, value: &mut String, focus: bool) -> Response {
+    boxed(ui, "", unit, DIGITS, false, |ui| {
+        let mut field = egui::TextEdit::singleline(value)
+            .font(TextStyle::Button)
+            .frame(egui::Frame::NONE)
+            .desired_width(ui.available_width())
+            .horizontal_align(egui::Align::Center)
+            .vertical_align(egui::Align::Center);
+        if let Some(id) = id {
+            field = field.id(id);
+        }
+        let shown = field.show(ui);
+        let response = shown.response.response;
+        crate::form_keys::value(&response, bar(ui).is_some());
+        if focus {
+            response.request_focus();
+        }
+        select_when_reached(ui, &response, value.chars().count(), typing(ui.ctx()));
+        response
+    })
+}
+
+/// What the field for `label` is called for automation and a screen reader: the number box
+/// apart from the panel's field for the same value.
+pub(crate) fn name(ui: &Ui, label: &str) -> String {
+    bar(ui).map_or_else(|| format!("{label} value"), |bar| format!("{} number box", bar.caption))
+}
+
+/// The cell of a form's field: what is left of its row, as high as its box is here.
+pub(crate) fn cell(ui: &mut Ui) -> Rect {
+    let height = if bar(ui).is_some() { BAR_BOX.y } else { HEIGHT };
+    ui.allocate_exact_size(vec2(ui.available_width().max(36.0), height), Sense::hover()).0
+}
+
+/// What a field drawn as the bar's number box is told by its surroundings.
+#[derive(Clone)]
+struct Bar {
+    caption: String,
+    focus: bool,
+}
+
+const IN_BAR: &str = "number box";
+
+/// The number box that a field drawn in `ui` is, if it is one.
+fn bar(ui: &Ui) -> Option<Bar> {
+    ui.stack().iter().find_map(|stack| stack.tags().get_downcast(IN_BAR).cloned())
+}
+
+/// Draws the value of `add` as the bar's number box, in `rect`, named `caption`. The one box
+/// a tool's main value is typed in: it stands right after the tool's name in every bar. With
+/// `focus` the value takes the keyboard.
+pub(crate) fn in_bar<R>(ui: &mut Ui, rect: Rect, caption: &str, focus: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let told = Bar { caption: caption.to_owned(), focus };
+    let builder = egui::UiBuilder::new()
+        .id_salt("number box")
+        .max_rect(rect)
+        .layout(egui::Layout::left_to_right(egui::Align::Center))
+        .ui_stack_info(egui::UiStackInfo::default().with_tag_value(IN_BAR, told));
+    ui.scope_builder(builder, |ui| {
+        // The focus ring's glow reaches a little past the box.
+        ui.set_clip_rect(rect.expand(5.0));
+        add(ui)
+    })
+    .inner
+}
+
+/// The app's one box round a typed value: `add` puts the value's widget in it. The outline is
+/// 3 to 1 on its ground, darker under the pointer, and a ring in the accent while the value
+/// has the keyboard. A value that was `refused` keeps the error's colour round it. `digits` is
+/// the room for the value where the field takes no more than it needs.
+pub(crate) fn boxed(
+    ui: &mut Ui,
+    caption: &str,
+    unit: &str,
+    digits: f32,
+    refused: bool,
+    add: impl FnOnce(&mut Ui) -> Response,
+) -> Response {
+    let bar = bar(ui);
+    let caption = bar.as_ref().map_or(caption, |bar| bar.caption.as_str());
+    let (radius, value_font, unit_font, edge) = match &bar {
+        Some(_) => (theme::radii().tool, theme::font_semibold(text::HEADING), theme::font(text::LABEL), 10.0),
+        None => (theme::radii().field, theme::font_medium(text::BODY), theme::font(text::SMALL), 7.0),
+    };
+    let caption_font = theme::font(text::SMALL);
+    let width = |words: &str, font: &FontId| {
+        if words.is_empty() {
+            return 0.0;
+        }
+        ui.painter().layout_no_wrap(words.to_owned(), font.clone(), Color32::PLACEHOLDER).size().x.ceil() + 4.0
+    };
+    let (before, after) = (width(caption, &caption_font), width(unit, &unit_font));
+    let layout = ui.layout();
+    let filled = layout.main_justify || layout.cross_justify || bar.is_some();
+    let room = ui.available_size();
+    let size = if filled {
+        vec2(room.x, room.y.clamp(20.0, if bar.is_some() { BAR_BOX.y } else { HEIGHT + 2.0 }))
+    } else {
+        // A tight row takes room from wide digits, never the number itself.
+        let around = before + after + 2.0 * edge;
+        vec2((around + digits).min(room.x.max(around + digits.min(DIGITS))), HEIGHT)
+    };
+    let (cell, _) = ui.allocate_exact_size(size, Sense::hover());
+    // The number stands in the middle of the box when its name and unit leave the room.
+    let (left, right) = (edge + before, edge + after);
+    let even = left.max(right);
+    let (left, right) = if cell.width() - 2.0 * even >= digits.max(56.0) { (even, even) } else { (left, right) };
+    let inner = Rect::from_min_max(cell.min + vec2(left - 4.0, 1.0), cell.max - vec2(right - 4.0, 1.0));
+    let glow = ui.painter().add(egui::Shape::Noop);
+    let frame = ui.painter().add(egui::Shape::Noop);
+    let builder =
+        egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::centered_and_justified(egui::Direction::TopDown));
+    // A child of its own: the row goes on after the cell, not after the value in it.
+    let mut inside = ui.new_child(builder);
+    let style = inside.style_mut();
+    for look in
+        [&mut style.visuals.widgets.inactive, &mut style.visuals.widgets.hovered, &mut style.visuals.widgets.active]
+    {
+        look.bg_fill = Color32::TRANSPARENT;
+        look.weak_bg_fill = Color32::TRANSPARENT;
+        look.bg_stroke = Stroke::NONE;
+        look.expansion = 0.0;
+        look.fg_stroke.color = theme::ink();
+    }
+    style.visuals.text_edit_bg_color = Some(Color32::TRANSPARENT);
+    // The box draws the ring. This stroke's colour is also the selected digits', so it
+    // keeps one: without it they vanish while they are selected.
+    style.visuals.selection.stroke = Stroke::new(0.0, theme::selection_ink());
+    style.text_styles.insert(TextStyle::Button, value_font);
+    style.drag_value_text_style = TextStyle::Button;
+    style.spacing.interact_size = inner.size();
+    style.spacing.button_padding = vec2(4.0, 1.0);
+    let response = add(&mut inside);
+    if bar.as_ref().is_some_and(|bar| bar.focus) && ui.is_enabled() {
+        response.request_focus();
+    }
+    let painter = ui.painter();
+    let outline = if response.has_focus() {
+        painter.set(glow, theme::focus_glow(cell, radius));
+        Stroke::new(theme::FOCUS_RING, theme::accent())
+    } else if refused {
+        Stroke::new(1.0, theme::error())
+    } else if response.hovered() {
+        Stroke::new(1.0, theme::muted())
+    } else {
+        Stroke::new(1.0, theme::field_line())
+    };
+    painter.set(
+        frame,
+        egui::epaint::RectShape::new(
+            cell,
+            CornerRadius::same(radius),
+            theme::field_bg(),
+            outline,
+            egui::StrokeKind::Inside,
+        ),
+    );
+    let label = |at, align, words: &str, font| {
+        if !words.is_empty() {
+            painter.text(at, align, words, font, theme::muted());
+        }
+    };
+    label(pos2(cell.left() + edge, cell.center().y), Align2::LEFT_CENTER, caption, caption_font);
+    label(pos2(cell.right() - edge, cell.center().y), Align2::RIGHT_CENTER, unit, unit_font);
+    response
 }
 
 /// A slider with its number. The number is kept as a [`NumberField`] keeps it.
@@ -108,14 +340,28 @@ impl<'a> NumberSlider<'a> {
 
 impl Widget for NumberSlider<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
-        keeping(ui, |ui, typed| {
+        // The number beside the slider looks as every number field does.
+        let kept = ui.style().clone();
+        let style = ui.style_mut();
+        for (look, outline) in [
+            (&mut style.visuals.widgets.inactive, theme::field_line()),
+            (&mut style.visuals.widgets.hovered, theme::muted()),
+        ] {
+            look.weak_bg_fill = theme::field_bg();
+            look.bg_stroke = Stroke::new(1.0, outline);
+            look.corner_radius = CornerRadius::same(theme::radii().field);
+        }
+        style.text_styles.insert(TextStyle::Button, theme::font_medium(text::BODY));
+        let response = keeping(ui, |ui, typed| {
             ui.add(
                 self.0
                     .clamping(SliderClamping::Edits)
                     .custom_formatter(typed.formatter())
                     .custom_parser(typed.parser()),
             )
-        })
+        });
+        ui.set_style(kept);
+        response
     }
 }
 
@@ -170,25 +416,15 @@ fn keeping(ui: &mut Ui, add: impl FnOnce(&mut Ui, &Typed) -> Response) -> Respon
         before: ui.data(|d| d.get_temp(key)).unwrap_or(false),
     };
     let response = add(ui, &typed);
-    crate::form_keys::value(&response);
+    let in_bar = bar(ui).is_some();
+    crate::form_keys::value(&response, in_bar);
+    if in_bar {
+        crate::form_keys::digits(ui.ctx(), response.id);
+    }
     let now = (response.has_focus() || response.lost_focus()) && typing(ui.ctx());
     let kept = now || (typed.before && !response.gained_focus());
     ui.data_mut(|d| d.insert_temp(key, kept));
-    if response.has_focus() {
-        let (key, pass) = (id.with("focused"), ui.ctx().cumulative_pass_nr());
-        let last: Option<u64> = ui.data(|d| d.get_temp(key));
-        // Typing replaces the number, however the field came by the keyboard. egui does this for a
-        // click and the Tab key, not for a field the app gives it to.
-        if !now
-            && last.is_none_or(|last| last + 1 < pass)
-            && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id)
-        {
-            let all = egui::text::CCursor::new(typed.shown.borrow().chars().count());
-            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::default(), all)));
-            state.store(ui.ctx(), id);
-        }
-        ui.data_mut(|d| d.insert_temp(key, pass));
-    }
+    select_when_reached(ui, &response, typed.shown.borrow().chars().count(), now);
     response
 }
 
@@ -196,6 +432,26 @@ fn keeping(ui: &mut Ui, add: impl FnOnce(&mut Ui, &Typed) -> Response) -> Respon
 /// takes the key from the frame's events before a field shows, so the raw ones are read.
 fn escaped(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.raw.events.iter().any(|e| matches!(e, Event::Key { key: Key::Escape, pressed: true, .. })))
+}
+
+/// Selects a field's whole value when the keyboard reaches it, so typing replaces it. egui does
+/// this for a number reached by a click or the Tab key, not for a field the app gives the
+/// keyboard to. A field that is `typed` in at once keeps what was typed.
+fn select_when_reached(ui: &Ui, response: &Response, length: usize, typed: bool) {
+    if !response.has_focus() {
+        return;
+    }
+    let (key, pass) = (response.id.with("focused"), ui.ctx().cumulative_pass_nr());
+    let last: Option<u64> = ui.data(|d| d.get_temp(key));
+    if !typed
+        && last.is_none_or(|last| last + 1 < pass)
+        && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), response.id)
+    {
+        let all = egui::text::CCursor::new(length);
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::default(), all)));
+        state.store(ui.ctx(), response.id);
+    }
+    ui.data_mut(|d| d.insert_temp(key, pass));
 }
 
 /// Whether this frame's input changes the text of a focused field.

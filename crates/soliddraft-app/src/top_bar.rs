@@ -461,10 +461,12 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, dock: &mut DockState<Tab>, 
             let version = concat!("v", env!("CARGO_PKG_VERSION"));
             let ver_resp = ui
                 .add(
-                    egui::Button::new(egui::RichText::new(version).font(theme::mono(11.0)).color(theme::muted()))
-                        .fill(Color32::TRANSPARENT)
-                        .stroke(Stroke::NONE)
-                        .corner_radius(CornerRadius::same(theme::RADIUS)),
+                    egui::Button::new(
+                        egui::RichText::new(version).font(theme::mono(theme::text::SMALL)).color(theme::muted()),
+                    )
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(theme::RADIUS)),
                 )
                 .on_hover_text("About SolidDraft");
             if ver_resp.clicked() {
@@ -691,7 +693,9 @@ fn close_question(ctx: &egui::Context, state: &mut AppState, dock: &mut DockStat
     let modal = egui::Modal::new(egui::Id::new("close_unsaved_document")).show(ctx, |ui| {
         ui.set_width(380.0);
         ui.label(
-            egui::RichText::new(format!("Save changes to {}?", closing.title)).family(theme::semibold()).size(13.5),
+            egui::RichText::new(format!("Save changes to {}?", closing.title))
+                .family(theme::semibold())
+                .size(theme::text::HEADING),
         );
         ui.add_space(4.0);
         let never = closing.target == CloseTarget::Assembly
@@ -764,7 +768,7 @@ fn brand_mark(ui: &mut egui::Ui) {
         pos2(brand.left() + 24.0, brand.center().y),
         Align2::LEFT_CENTER,
         "SolidDraft",
-        theme::font_semibold(13.0),
+        theme::font_semibold(theme::text::BODY),
         theme::ink(),
     );
 }
@@ -806,7 +810,8 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, label: &str, tip: &str, enabled: b
 }
 
 fn utility_text_button(ui: &mut egui::Ui, icon: Icon, text: &str, tip: &str) -> egui::Response {
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), theme::font_medium(11.5), Color32::PLACEHOLDER);
+    let galley =
+        ui.painter().layout_no_wrap(text.to_owned(), theme::font_medium(theme::text::LABEL), Color32::PLACEHOLDER);
     let size = vec2(galley.size().x + 28.0, 24.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text));
@@ -833,7 +838,8 @@ fn utility_text_button(ui: &mut egui::Ui, icon: Icon, text: &str, tip: &str) -> 
 
 fn donate_button(ui: &mut egui::Ui) {
     let text = "Donate";
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), theme::font_semibold(11.5), theme::donate_ink());
+    let galley =
+        ui.painter().layout_no_wrap(text.to_owned(), theme::font_semibold(theme::text::LABEL), theme::donate_ink());
     let size = vec2(galley.size().x + 32.0, 24.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Donate"));
@@ -858,10 +864,10 @@ fn donate_button(ui: &mut egui::Ui) {
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             ui.set_min_width(210.0);
-            ui.label(egui::RichText::new("Support SolidDraft").family(theme::semibold()).size(12.5));
+            ui.label(egui::RichText::new("Support SolidDraft").family(theme::semibold()).size(theme::text::BODY));
             ui.label(
                 egui::RichText::new("Free, open-source parametric CAD. Donations fund development.")
-                    .size(11.0)
+                    .size(theme::text::SMALL)
                     .color(theme::muted()),
             );
             ui.add_space(6.0);
@@ -913,7 +919,7 @@ fn quick_access(ui: &mut egui::Ui, st: &mut AppState) {
 }
 
 fn file_menu_button(ui: &mut egui::Ui, st: &mut AppState) {
-    let galley = ui.painter().layout_no_wrap("File".to_owned(), theme::font_semibold(12.5), theme::ink());
+    let galley = ui.painter().layout_no_wrap("File".to_owned(), theme::font_semibold(theme::text::BODY), theme::ink());
     let size = vec2(galley.size().x + 28.0, 26.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "File"));
@@ -998,7 +1004,7 @@ fn file_menu_contents(ui: &mut egui::Ui, st: &mut AppState) {
     });
 
     ui.separator();
-    ui.label(egui::RichText::new("INSERT").family(theme::semibold()).size(10.0).color(theme::muted()));
+    ui.label(egui::RichText::new("INSERT").family(theme::semibold()).size(theme::text::CAPTION).color(theme::muted()));
     if st.assembly.is_active() {
         menu_command(ui, st, "insert_component", "Insert component…");
     } else {
@@ -1024,7 +1030,7 @@ fn file_menu_contents(ui: &mut egui::Ui, st: &mut AppState) {
     }
 
     ui.separator();
-    ui.label(egui::RichText::new("EXPORT").family(theme::semibold()).size(10.0).color(theme::muted()));
+    ui.label(egui::RichText::new("EXPORT").family(theme::semibold()).size(theme::text::CAPTION).color(theme::muted()));
     if st.drawing.is_active() {
         menu_command(ui, st, "drawing_export_svg", "Export drawing SVG…");
         menu_command(ui, st, "drawing_export_pdf", "Export drawing PDF…");
@@ -1172,7 +1178,12 @@ fn document_tabs(ui: &mut egui::Ui, state: &mut AppState, dock: &mut DockState<T
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             ui.set_min_width(210.0);
-            ui.label(egui::RichText::new("OPEN IN NEW TAB").family(theme::semibold()).size(10.0).color(theme::muted()));
+            ui.label(
+                egui::RichText::new("OPEN IN NEW TAB")
+                    .family(theme::semibold())
+                    .size(theme::text::CAPTION)
+                    .color(theme::muted()),
+            );
             ui.add_space(2.0);
             let new_part = ui.button("New part (.dwprt)");
             #[cfg(target_arch = "wasm32")]
@@ -1245,7 +1256,7 @@ enum TabClick {
 
 /// One document tab. `slot` keeps the ids of two tabs with the same file name apart.
 fn tab_pill(ui: &mut egui::Ui, slot: usize, icon: Icon, title: &str, dirty: bool, active: bool) -> TabClick {
-    let font = if active { theme::font_semibold(12.0) } else { theme::font_medium(12.0) };
+    let font = if active { theme::font_semibold(theme::text::LABEL) } else { theme::font_medium(theme::text::LABEL) };
     let ink = if active { theme::ink() } else { theme::muted() };
     let galley = ui.painter().layout_no_wrap(title.to_owned(), font, ink);
     let dot_space = if dirty { 12.0 } else { 0.0 };
@@ -1316,6 +1327,7 @@ fn tab_pill(ui: &mut egui::Ui, slot: usize, icon: Icon, title: &str, dirty: bool
 pub fn dialogs(ctx: &egui::Context, state: &mut AppState) {
     if state.show_design_properties {
         let mut open = true;
+        crate::look::dim_page(ctx);
         egui::Window::new("Design properties")
             .in_middle(ctx)
             .collapsible(false)
@@ -1370,6 +1382,7 @@ pub fn dialogs(ctx: &egui::Context, state: &mut AppState) {
 
     if state.show_customize_bar {
         let mut open = true;
+        crate::look::dim_page(ctx);
         egui::Window::new("Customize app bar")
             .in_middle(ctx)
             .collapsible(false)

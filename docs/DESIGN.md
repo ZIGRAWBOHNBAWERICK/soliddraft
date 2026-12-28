@@ -52,14 +52,39 @@ row in Values does, a formula included. What can only be read, such as an area, 
 selected, it holds pick filters and view controls. Display style belongs on the
 viewport navigation bar.
 
-A feature form puts model picks and its main size on the bar. OK and Cancel stay at
-the right. Enter accepts and Escape cancels. A More button with a count opens a
-sheet below the bar for the remaining fields. The sheet never contains the only
+### The number box
+
+A tool's main value is typed in one place: the number box, right after the tool's name in
+the bar over the view. The name's tile is always `form_bar::TITLE_WIDTH` (176 px) wide and
+the box is `number_field::BAR_BOX` (208 by 30 px), so the box stands at the same spot in a
+part, a sketch and an assembly, whatever the tool and however narrow the window. It never
+folds under More. The name of the value is inside the box at the left, its unit inside at
+the right, and its digits are the largest text of the bar.
+
+- Every feature form, sketch dimension, sized sketch tool, mate with a value and arm of the
+  move handle uses it, and so does any size double-clicked on the part, a sketch's or a
+  feature's. A size that stands for two values, such as a counterbore's diameter and depth,
+  has the second field beside the box, and Enter applies both. A form says which of its
+  values it is in `feature_forms::main_value`; a form with no number that comes before
+  its others, such as a loft, shows no box.
+- It takes the keyboard when the tool opens and again after a pick, with the whole number
+  selected, so typing replaces it. A click in any value field selects the number too.
+- The side panel keeps every field. The bar draws the panel's own field, so both always
+  hold the same value and the same limits.
+- While a dimension is typed, it is highlighted in the view.
+
+The keys are the same in every form: Enter accepts from anywhere in it, Escape cancels, Tab
+goes from value to value starting at the number box, and Space ticks a tick box. Until a
+number is begun in the box, a letter still chooses a tool or a view. A size
+being drawn is not typed at the pointer.
+
+A mate keeps its other fields on the bar after the number box, with OK and Cancel at the
+right. A More button with a count opens a sheet below the bar for the fields that do not fit. The sheet never contains the only
 way to finish the operation. Short forms such as Extrude and Fillet need no sheet.
 Extrude and Cut carry Draft as a tick box with its angle and Outward, as SOLIDWORKS
 does; it builds as a draft linked to the extrusion, shown as one tree row. A form
 whose OK the kernel refuses stays open, adds nothing to the tree and says why in its
-message area under the bar, right of the palette.
+message: at the top of the panel for a feature, under the number box for a mate.
 
 Every form previews its result before OK in one look: material added or reshaped is
 amber with dark edges, material removed is red. Extrude and Cut add a depth arrow on
@@ -88,69 +113,87 @@ manufacturing information has its own pane, PMI, whose button is on the rail bel
 Props; it stacks in the side column with the other panes and never floats over the
 viewport or the tree. Its values are picked from lists and its items name themselves.
 
+## One look for each thing
+
+A thing that appears in many forms is drawn by one widget. Do not draw a second one beside
+it; `ci/test_number_fields.py` and `ci/test_look.py` fail when a form does.
+
+| Thing | Widget |
+|---|---|
+| A number, in a form, panel, table or bar | `number_field::NumberField`; `number_field::typed` for a value that may bring its own unit |
+| A box that is ticked, a round choice, a text box | `look::tick`, `look::choice`, `look::outlined` |
+| Something wrong, or to know before going on | `look::error`, `look::warning`: a soft ground, a mark, the words in ink |
+| What a check found, a named colour | `look::result`: a dot in the colour, the words in ink |
+| A row of a part's or an assembly's tree | `tree::row` |
+| A heading that folds what is under it | `look::fold`, with the tree's chevron |
+| The page behind a window that asks for an answer | `look::dim_page`; a window used beside the model leaves the page as it is |
+
+Outlines and colour are kept for what needs the eye: the box being typed in, the selection,
+a warning. A pill over the view and a chip in the bottom bar have no outline at rest.
+
 ## Theme tokens
 
-`crates/soliddraft-app/src/theme.rs` is the source of shared colours, bundled fonts
-and egui styling. `theme::edit_suite` contains the approved prototype values.
-`theme::palette()` and the existing accessors return that palette.
+`crates/soliddraft-app/src/theme.rs` is the source of shared colours, bundled fonts and egui
+styling. Read a colour through its accessor, such as `theme::panel()`; it follows the theme
+the user chose. Clear Bench Daylight is the default. Clear Bench Dark has values of its own.
+Gruvbox Light, Gruvbox Dark, High Contrast and an imported theme are worked out from four
+colours in `theme/appearance.rs`.
 
-Edit Suite's charcoal chrome and amber accent do not change with the saved light
-or dark appearance preference. Viewport
-scenes are a separate choice; a dark frame does not imply a dark modelling space.
+| Role | Token | Daylight | Dark |
+|---|---|---|---|
+| Window frame | `chrome` | `#e2e7ee` | `#12161d` |
+| Ribbon and command line | `ribbon`, `command_line` | `#f6f8fa` | `#181d26` |
+| Panels, windows and menus | `panel` | `#ffffff` | `#1d232d` |
+| Panel headers | `panel_header` | `#f5f7fa` | `#232a36` |
+| Separators, and button and window outlines | `line` | `#d9dfe7` | `#333c4b` |
+| Faint dividers | `line_faint` | `#ebeff4` | `#29313d` |
+| Hovered outlines | `line_strong` | `#aab5c5` | `#4d586b` |
+| Text | `ink` | `#172030` | `#e7ecf4` |
+| Quiet text | `muted` | `#4c586a` | `#a9b3c2` |
+| Accent, focus ring and command prompt | `accent`, `command_prompt` | `#1d52d6` | `#82aeff` |
+| Text on the accent | `on_accent` | `#ffffff` | `#0b1220` |
+| Selected row and its text | `selection_bg`, `selection_ink` | `#e4eeff`, `#1d52d6` | `#253553`, `#a8c7ff` |
+| Hovered row | `hover` | `#e5eaf2` | `#2a3341` |
+| Bar of an open tool | `form_bg` | `#f0f5ff` | `#1d2940` |
+| Inside of a typed box | `field_bg` | `#ffffff` | `#141920` |
+| Outline of a typed or ticked box | `field_line` | `#828da0` | `#68748a` |
+| Buttons and chips | `chip` | `#eef2f7` | `#29313e` |
+| Good, warning, error | `ok`, `warn`, `error` | `#126e3e`, `#9a4400`, `#c02020` | `#7fdba0`, `#f5c66b`, `#ff9a9a` |
+| Their soft grounds | `ok_soft`, `warn_soft`, `error_soft` | `#e2f7ec`, `#fef3c7`, `#fee2e2` | `#2b3d3d`, `#3b3a36`, `#3d343c` |
+| View, top to bottom | `viewport_top`, `viewport_bottom` | `#f8fafc`, `#dde4ed` | `#2a323f`, `#151a22` |
+| Around a drawing sheet | `canvas_bg` | `#dce2ea` | `#12161d` |
+| AI session, in both | `terminal_bg`, `terminal_ink` | `#17181b`, `#e6e9ee` | the same |
 
-| Role | Token | Value |
+Text is at least 4.5 to 1 on every ground it stands on, and the outline of a box that is
+typed in or ticked at least 3 to 1. `tests/chrome_contrast.rs` checks both for every built-in
+theme. Hover, focus and selection stay distinguishable without changing a label.
+
+What has the keyboard wears the accent as a 2 px ring; a value box adds a soft glow.
+Popups and windows float on `nav_shadow` and `popup_shadow`.
+
+The grid's strength is the setting in Preferences, 22% unless the user changed it. The
+origin planes are filled at `planes::fill`. A user's own background, grid colour and strength
+come before these values.
+
+Inter Regular, Medium and SemiBold are bundled. Use `theme::font`, `theme::font_medium` and
+`theme::font_semibold`; egui's fonts supply missing symbols. Use `theme::mono` for the command
+prompt and code. A size is one of the steps in `theme::text`, never a number:
+
+| Step | Size | For |
 |---|---|---|
-| Options bar and command line | `PALETTE.chrome` | `#2a2c30` |
-| Title bar, timeline and recessed strips | `BAR`, `PALETTE.panel_header` | `#222427` |
-| Palette and tree pane | `PALETTE.panel` | `#303338` |
-| Frame separators | `PALETTE.line` | `#191a1d` |
-| Strong borders | `PALETTE.line_strong` | `#474b52` |
-| Primary text | `PALETTE.ink` | `#e6e8ec` |
-| Secondary text | `PALETTE.muted` | `#9da2ab` |
-| Active tool, focus and command prompt | `PALETTE.accent` | `#f5a524` |
-| Selected fill | `PALETTE.selection_bg`, `PALETTE.accent_soft` | Amber at 20% |
-| Selected text | `PALETTE.selection_ink` | `#f5a524` |
-| Text on filled amber actions | `PALETTE.on_accent` | `#231600` |
-| Hovered amber action | `PRIMARY_HOVER` | `#ffbc4d` |
-| Fields and raised chips | `PALETTE.field_bg`, `PALETTE.chip` | `#3a3d43` |
-| Chip and popup borders | `CHIP_LINE` | `#4a4e55` |
-| Menus, popups and sketch strips | `theme::popup()`, `popup_line()`, `popup_shadow()` | The active theme's panel, line and popup shadow |
-| Hovered menu row | `theme::hover()` | The active theme's hover |
-| First menu row, at rest and hovered | `theme::accent_soft()`, `theme::accent()` | The active theme's accent |
-| Viewport toolbar | `PALETTE.hud_bg` | `#2a2c30` at 95% |
-| Successful state | `PALETTE.ok` | `#63d68f` |
-| Destructive action and Close sketch | `DANGER`, `ON_DANGER` | `#e03a2e`, white |
-| Error text on charcoal | `PALETTE.error` | `#ffb4ad` |
-| AI session | `PALETTE.terminal_bg`, `PALETTE.terminal_ink` | `#17181b`, `#e6e9ee` |
-| AI links and prompt | `PALETTE.terminal_accent` | `#f5a524` |
-| Drawing surround | `PALETTE.canvas_bg` | `#565a62` |
+| `CAPTION` | 10 px | The rail's and the tool groups' names |
+| `SMALL` | 11 px | Notes, hints and tool names |
+| `LABEL` | 12 px | Buttons, section titles and rows |
+| `BODY` | 13 px | Text that is read and values that are typed |
+| `HEADING` | 15 px | A window's title and the digits of the number box |
+| `TITLE` | 24 px | A page's name |
 
-The dark red action fill and pale red error text are separate roles. Use dark ink
-on amber actions and white on red actions. Keep focus visible with an amber stroke.
-Hover, focus and selection must remain distinguishable without changing a label.
+Frame dimensions are in `clear_bench::SPACING`. Allow a wrapped label more height instead of
+clipping its name.
 
-Inter Regular, Medium and SemiBold are bundled. Use `theme::font`,
-`theme::font_medium` and `theme::font_semibold`; egui's fonts supply missing symbols.
-Use `theme::mono` for entered values, measurements and the command prompt.
-
-| Type role | Size |
-|---|---|
-| Body | `BODY_SIZE`, 12.5 px |
-| Palette tool label | `TOOL_LABEL_SIZE`, 11.5 px |
-| Secondary label | `SMALL_SIZE`, 10.5 px |
-| Numeric value and prompt | `VALUE_SIZE`, 12 px |
-| Palette group caption | `GROUP_LABEL_SIZE`, 9 px |
-
-The frame constants in `edit_suite` name title, options, palette, pane and
-command-line dimensions. `TOOL_HEIGHT` is 23 px, `ROW_HEIGHT` is 25 px and
-`CONTROL_HEIGHT` is 28 px. `ICON_SIZE` is 16 px. Palette columns have a 2 px gap,
-tools have 5 px horizontal padding, and options groups have a 12 px gap. Allow a
-wrapped label more height instead of clipping its name.
-
-Use 6 px corners for ordinary controls and popups, 4 px for value fields, 5 px for
-palette tools and 10 px for the floating navigation bar. These are `RADIUS`,
-`FIELD_RADIUS`, `TOOL_RADIUS` and `FLOATING_RADIUS`. New panels should consume these tokens rather than
-copying prototype literals.
+Corners are `clear_bench::RADII`: 4 px for buttons, tick boxes, messages and rows, 6 px for
+value fields, 7 px for ribbon tools and the number box, 8 px for windows and menus, 10 px for
+the floating navigation bar.
 
 ## Viewport scenes and navigation
 
@@ -170,7 +213,8 @@ not the frame palette or the geometric meaning of sketch colours.
 The navigation bar holds orbit, pan, zoom, fit, display style, Scene, origin axes
 and all dimensions. Drag Orbit, Pan or Zoom to move the camera directly. Favourite
 choices persist across sessions, including an empty gallery. A drawing uses pan, zoom, fit, grid and snap instead. The view
-cube remains at the upper right. View changes animate over about 150 ms.
+cube remains at the upper right. The bar is on the windows' layer, so a window opened over
+the view covers it. View changes animate over about 150 ms.
 Z is up; Front looks from -Y toward +Y, Top down -Z with +Y up, Right along -X,
 and Isometric from +X, -Y, +Z.
 
@@ -302,8 +346,8 @@ down nothing is pulled, drawn or picked, and what the first finger began is take
 `handle.rs` is the app's one move handle: an arrow along each axis, an arc about each, a
 square on each arrow that scales along it and a square across from them that scales evenly.
 Its middle stays free, so pulling a picked thing again from where it stands is the same pull.
-The caller says which of these to offer and applies the number. A field beside the handle,
-clear of its letters, shows the number and takes a typed one. Do not draw another handle.
+The caller says which of these to offer and applies the number. The bar's number box shows the
+number and takes a typed one. Do not draw another handle.
 
 ## Right-click and history
 

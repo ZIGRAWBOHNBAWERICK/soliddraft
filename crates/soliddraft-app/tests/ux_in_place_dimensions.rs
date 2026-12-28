@@ -150,7 +150,7 @@ fn field_label(name: &str) -> String {
 }
 
 /// Double-clicks the value, and returns the input that opens, proved focused, reachable by
-/// the pointer, and at its annotation inside the viewport.
+/// the pointer, and in the bar over the view, where every value is typed.
 fn open_value(app: &mut App, name: &str) -> Rect {
     settle(app);
     let shown = annotation(app, name);
@@ -160,9 +160,8 @@ fn open_value(app: &mut App, name: &str) -> Rect {
     settle(app);
     let input = app.get_by_label(&label).rect();
     let tolerance = manifest()["tolerance"]["control_bounds_points"].as_f64().expect("a tolerance") as f32;
-    let view = viewport(app);
-    assert!(view.expand(tolerance).contains_rect(input), "{input:?} is inside the viewport {view:?}");
-    assert!(input.expand(tolerance).contains(shown.rect.center()), "{input:?} is at {:?}", shown.rect);
+    let bar = soliddraft_app::options_bar::shown_rect(&app.ctx).expect("the bar is drawn");
+    assert!(bar.expand(tolerance).contains_rect(input), "{input:?} is in the bar {bar:?}");
     let state = &app.state().state;
     assert!(state.editor.is_none() && state.sketch.is_none(), "the value opens in place, not in a side editor");
     ribbon::click_at(app, input.center());
@@ -340,13 +339,14 @@ fn double_click_edit_rebuilds_the_existing_depth_in_place_small_dark() {
     edit_in_place(&mut case, SMALL_DARK);
 }
 
-/// The text a refused value added to the frame, beside the input.
+/// The text a refused value added to the frame, beside the number box. `input` is the text in
+/// the box, which ends a little before the box does.
 fn refusal(app: &App, input: Rect, before: &[String], typed: &str) -> String {
     let added: Vec<ribbon::Painted> =
         ribbon::painted(app).into_iter().filter(|p| !before.contains(&p.text) && p.text != typed).collect();
     let local = added.iter().find(|p| {
         let below = p.rect.top() >= input.top() && p.rect.top() <= input.bottom() + 24.0;
-        below && p.rect.right() >= input.left() - 24.0 && p.rect.left() <= input.right() + 24.0
+        below && p.rect.right() >= input.left() - 24.0 && p.rect.left() <= input.right() + 96.0
     });
     let local = local.unwrap_or_else(|| panic!("no refusal beside {input:?} for {typed}: {added:?}"));
     assert!(viewport(app).expand(1.0).contains_rect(local.rect), "the refusal is in the viewport: {local:?}");

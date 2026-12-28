@@ -139,7 +139,9 @@ pub fn question(ctx: &egui::Context, state: &mut AppState) {
     let mut answer = None;
     let modal = egui::Modal::new(egui::Id::new("leave open form")).show(ctx, |ui| {
         ui.set_width(380.0);
-        ui.label(egui::RichText::new(format!("Finish {name} first?")).family(theme::semibold()).size(13.5));
+        ui.label(
+            egui::RichText::new(format!("Finish {name} first?")).family(theme::semibold()).size(theme::text::HEADING),
+        );
         ui.add_space(4.0);
         let text = if saves {
             "What you did in it is not in the part, so the file would not have it."

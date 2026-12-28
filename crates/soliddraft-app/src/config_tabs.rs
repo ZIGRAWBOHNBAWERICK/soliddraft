@@ -57,7 +57,11 @@ pub fn show(ui: &mut Ui, id: Id, names: &[String], active: usize, mut editing: O
             if editing_at == Some(i) {
                 return EDIT_WIDTH;
             }
-            let text = ui.painter().layout_no_wrap(names[i].clone(), theme::font_semibold(12.0), Color32::PLACEHOLDER);
+            let text = ui.painter().layout_no_wrap(
+                names[i].clone(),
+                theme::font_semibold(theme::text::LABEL),
+                Color32::PLACEHOLDER,
+            );
             (text.size().x + 66.0).clamp(MIN_WIDTH, MAX_WIDTH)
         })
         .collect();
@@ -116,7 +120,7 @@ pub fn show(ui: &mut Ui, id: Id, names: &[String], active: usize, mut editing: O
         crate::web::show_visible_control(ui, "New configuration", plus);
         let hot = response.hovered() || response.has_focus();
         if hot {
-            painter.rect_filled(plus, CornerRadius::same(6), theme::hover());
+            painter.rect_filled(plus, CornerRadius::same(theme::RADIUS), theme::hover());
         }
         icons::paint(
             &painter,
@@ -146,7 +150,7 @@ fn paint_tab(painter: &egui::Painter, rect: Rect, selected: bool, hovered: bool)
         );
     } else if hovered {
         let inner = Rect::from_min_max(rect.min + vec2(2.0, 2.0), rect.max - vec2(2.0, 4.0));
-        painter.rect_filled(inner, CornerRadius::same(6), theme::hover());
+        painter.rect_filled(inner, CornerRadius::same(theme::RADIUS), theme::hover());
     }
 }
 
@@ -198,7 +202,11 @@ fn tab(
     let mut job = LayoutJob::single_section(
         name.to_owned(),
         TextFormat {
-            font_id: if selected { theme::font_semibold(12.0) } else { theme::font_medium(12.0) },
+            font_id: if selected {
+                theme::font_semibold(theme::text::LABEL)
+            } else {
+                theme::font_medium(theme::text::LABEL)
+            },
             color: if selected || hovered { theme::ink() } else { theme::muted() },
             ..Default::default()
         },

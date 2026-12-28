@@ -102,7 +102,7 @@ pub(crate) fn show(p: &mut Preferences, ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
         muted(ui, "Already use Claude Code, Codex or Cursor?");
-        let jump = ui.link(RichText::new("Use your own agent ↓").size(12.0));
+        let jump = ui.link(RichText::new("Use your own agent ↓").size(theme::text::LABEL));
         drawn("Use your own agent".into(), &jump);
         page.jump |= jump.clicked();
     });
@@ -134,7 +134,7 @@ pub(crate) fn show(p: &mut Preferences, ui: &mut Ui) {
 }
 
 fn muted(ui: &mut Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).size(12.0).color(theme::muted())).wrap());
+    ui.add(egui::Label::new(RichText::new(text).size(theme::text::LABEL).color(theme::muted())).wrap());
 }
 
 /// Text at the left of a column of its own, so what follows lines up from row to row.
@@ -247,7 +247,7 @@ fn site_card(ui: &mut Ui, chosen: bool, free: bool, name: &str, model: &str, act
             tile(ui, ProviderKind::Site, true);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(RichText::new(ProviderKind::Site.label()).font(theme::font_semibold(13.5)));
+                ui.label(RichText::new(ProviderKind::Site.label()).font(theme::font_semibold(theme::text::HEADING)));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     dot(ui, theme::ok());
@@ -268,7 +268,13 @@ fn use_button(ui: &mut Ui, kind: ProviderKind, chosen: bool, free: bool, acts: &
         let (rect, pill) = ui.allocate_exact_size(vec2(62.0, 26.0), Sense::hover());
         pill.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{kind} is in use")));
         ui.painter().rect_filled(rect, CornerRadius::same(13), theme::accent());
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, "In use", theme::font_medium(11.5), theme::on_accent());
+        ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            "In use",
+            theme::font_medium(theme::text::LABEL),
+            theme::on_accent(),
+        );
         return;
     }
     let button = ui.add_enabled(free, Button::new("Use this one"));
@@ -291,7 +297,7 @@ fn service_card(ui: &mut Ui, page: &mut Page, kind: ProviderKind, lit: bool, act
             tile(ui, kind, card.connected());
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(RichText::new(kind.label()).font(theme::font_semibold(13.5)));
+                ui.label(RichText::new(kind.label()).font(theme::font_semibold(theme::text::HEADING)));
                 match &card.access {
                     Some((source, tail)) => {
                         ui.horizontal(|ui| {
@@ -380,7 +386,7 @@ fn trouble(ui: &mut Ui, said: &str) {
     let width = (ui.available_width() - 90.0).max(120.0);
     ui.scope(|ui| {
         ui.set_max_width(width);
-        ui.add(egui::Label::new(RichText::new(said).size(12.5).color(theme::ink())).wrap());
+        ui.add(egui::Label::new(RichText::new(said).size(theme::text::BODY).color(theme::ink())).wrap());
     });
 }
 
@@ -397,7 +403,7 @@ fn connect_form(ui: &mut Ui, page: &mut Page, kind: ProviderKind, card: &Card, a
             step(ui, "1. Its address");
             let hint = "https://… or localhost:11434/v1";
             let field = egui::TextEdit::singleline(&mut page.address).hint_text(hint).desired_width(260.0);
-            let field = ui.add_enabled(!checking, field);
+            let field = ui.add_enabled(!checking, crate::look::outlined(field));
             field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Address"));
             drawn("Address".into(), &field);
             if std::mem::take(&mut page.focus) {
@@ -427,7 +433,7 @@ fn connect_form(ui: &mut Ui, page: &mut Page, kind: ProviderKind, card: &Card, a
         step(ui, if other { "2. Its key, if it has one" } else { "2. Paste it here" });
         let hint = if other { "" } else { "It connects as soon as you paste it" };
         let field = egui::TextEdit::singleline(&mut page.key).password(true).hint_text(hint).desired_width(330.0);
-        let field = ui.add_enabled(!checking, field);
+        let field = ui.add_enabled(!checking, crate::look::outlined(field));
         field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, format!("{kind} key")));
         drawn(format!("{kind} key"), &field);
         if std::mem::take(&mut page.focus) {
@@ -455,7 +461,7 @@ fn connect_form(ui: &mut Ui, page: &mut Page, kind: ProviderKind, card: &Card, a
         Standing::Checking => {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(14.0));
+                ui.add(egui::Spinner::new().size(theme::text::HEADING));
                 muted(ui, &format!("Asking {} …", if other { "it" } else { kind.label() }));
             });
         }
@@ -476,11 +482,13 @@ fn model_picker(ui: &mut Ui, page: &mut Page, kind: ProviderKind, card: &Card, a
         "" => "Name a model",
         name => name,
     };
-    let button = Button::new(RichText::new(format!("{name}      ")).size(12.5)).truncate().min_size(vec2(60.0, 26.0));
+    let button = Button::new(RichText::new(format!("{name}      ")).size(theme::text::BODY))
+        .truncate()
+        .min_size(vec2(60.0, 26.0));
     let button = ui.scope(|ui| {
         ui.set_max_width(210.0);
         if checking {
-            ui.add(egui::Spinner::new().size(12.0));
+            ui.add(egui::Spinner::new().size(theme::text::LABEL));
         }
         ui.add(button)
     });
@@ -520,7 +528,7 @@ pub(super) fn choose_model(
         }
         Some([]) if kind == ProviderKind::Other => {
             muted(ui, "This service doesn't list its models. Type the name of one.");
-            let field = ui.add(egui::TextEdit::singleline(typed).desired_width(f32::INFINITY));
+            let field = ui.add(crate::look::outlined(egui::TextEdit::singleline(typed).desired_width(f32::INFINITY)));
             field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Model name"));
             field.request_focus();
             let name = Some(typed.trim()).filter(|name| !name.is_empty() && ui.input(|i| i.key_pressed(Key::Enter)))?;
@@ -544,7 +552,9 @@ pub(super) fn down(ui: &Ui, button: &egui::Response, ink: Color32) {
 /// A list of models with a search field once it is long. Returns the one clicked.
 fn model_list(ui: &mut Ui, models: &[Model], chosen: &str, filter: &mut String) -> Option<Model> {
     if models.len() > 8 {
-        let field = ui.add(egui::TextEdit::singleline(filter).hint_text("Find a model").desired_width(f32::INFINITY));
+        let field = ui.add(crate::look::outlined(
+            egui::TextEdit::singleline(filter).hint_text("Find a model").desired_width(f32::INFINITY),
+        ));
         field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Find a model"));
         field.request_focus();
         ui.add_space(4.0);
@@ -567,7 +577,7 @@ fn model_list(ui: &mut Ui, models: &[Model], chosen: &str, filter: &mut String) 
 }
 
 fn agents(ui: &mut Ui, page: &mut Page, lit: bool, acts: &mut Vec<Act>) {
-    let title = ui.label(RichText::new("Use your own agent").font(theme::font_semibold(15.0)));
+    let title = ui.label(RichText::new("Use your own agent").font(theme::font_semibold(theme::text::HEADING)));
     if std::mem::take(&mut page.jump) || lit {
         title.scroll_to_me(Some(Align::Min));
     }
@@ -595,7 +605,7 @@ fn agents(ui: &mut Ui, page: &mut Page, lit: bool, acts: &mut Vec<Act>) {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             let mut on = page.agents;
-            let switch = ui.checkbox(&mut on, "Let agents use the open app");
+            let switch = crate::look::tick(ui, &mut on, "Let agents use the open app");
             drawn("Let agents use the open app".into(), &switch);
             if switch.changed() {
                 acts.push(Act::Agents(on));
@@ -607,7 +617,9 @@ fn agents(ui: &mut Ui, page: &mut Page, lit: bool, acts: &mut Vec<Act>) {
                     [] => muted(ui, "Waiting for an agent"),
                     names => {
                         let verb = if names.len() == 1 { "is" } else { "are" };
-                        ui.label(RichText::new(format!("{} {verb} connected", names.join(", "))).size(12.0));
+                        ui.label(
+                            RichText::new(format!("{} {verb} connected", names.join(", "))).size(theme::text::LABEL),
+                        );
                         dot(ui, theme::ok());
                     }
                 }
@@ -639,7 +651,7 @@ fn agents(ui: &mut Ui, page: &mut Page, lit: bool, acts: &mut Vec<Act>) {
                     Light::Off | Light::Left(_) => theme::line_strong(),
                 };
                 dot(ui, color);
-                column(ui, 116.0, RichText::new(agent.name).font(theme::font_medium(13.0)));
+                column(ui, 116.0, RichText::new(agent.name).font(theme::font_medium(theme::text::BODY)));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let copied = page.copied.is_some_and(|(name, at)| name == agent.name && now - at < 2.0);
                     let copy = ui.add(Button::new(if copied { "Copied" } else { "Copy" }).min_size(vec2(64.0, 26.0)));

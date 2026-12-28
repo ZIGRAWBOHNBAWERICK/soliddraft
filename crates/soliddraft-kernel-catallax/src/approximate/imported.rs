@@ -46,7 +46,7 @@ impl Approximate {
                 (*face, vec![Origin { tag: tag.clone(), role: FaceRole::Imported { key: key.clone() } }])
             })
             .collect();
-        let file_mm = facts.states(opened.source().bodies()[index].name());
+        let file_mm = facts.states_mm;
         Ok(Self {
             geometry: Geometry::Opened(Opened { file: opened, bodies: vec![index], written: None }),
             stated: Some(BodyAccuracy::Tolerant),

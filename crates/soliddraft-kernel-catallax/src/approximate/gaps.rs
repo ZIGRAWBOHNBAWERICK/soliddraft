@@ -232,9 +232,10 @@ impl Approximate {
             let edge = found.entry(&trim.edge).or_default();
             for sample in &trim.samples {
                 let place = || Place::Face { body: index, face: trim.face.clone(), at: sample.surface };
-                edge.face(*face, sample.residual_mm, place);
-                if let Some(gap) = sample.vertex_residual_mm {
-                    edge.corner(gap, place);
+                match sample.vertex_residual_mm {
+                    // What is off where an edge ends is the corner there.
+                    Some(gap) => edge.corner(gap.max(sample.residual_mm), place),
+                    None => edge.face(*face, sample.residual_mm, place),
                 }
             }
         }

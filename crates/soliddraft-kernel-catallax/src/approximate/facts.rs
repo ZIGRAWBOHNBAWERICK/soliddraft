@@ -1,7 +1,7 @@
 //! What an opened file says of all its bodies, gathered once for the file: how far off the file
-//! itself says each body's points may be, and where each body's measurements are kept.
+//! itself says its points may be, and where each body's measurements are kept.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 
 use catallax_import::geometry_source::{EntityId, ParsedStep};
@@ -9,15 +9,13 @@ use catallax_import::tolerant::admission::{EntityTolerance, NativeTrim, Tolerant
 use catallax_import::tolerant::opened::OpenedStep;
 use catallax_numbers::Decider;
 
-const UNCERTAINTY: &str = "UNCERTAINTY_MEASURE_WITH_UNIT";
-
 /// The places of each body's rows in a list that holds those of every body, one after another.
 type Rows = HashMap<String, Vec<Range<usize>>>;
 
 #[derive(Debug, Default)]
 pub(crate) struct FileFacts {
-    /// By the name of the body, in millimetres.
-    states: HashMap<String, f64>,
+    /// How far off the file says its points may be, in millimetres.
+    pub(super) states_mm: Option<f64>,
     trims: Rows,
     tolerances: Rows,
 }
@@ -26,24 +24,16 @@ impl FileFacts {
     pub(crate) fn of(opened: &OpenedStep, source: &[u8]) -> Self {
         let mut facts =
             opened.tolerant_admission().map_or_else(Self::default, |import| Self::of_evidence(import.evidence()));
-        if let Some(parsed) = opened.parsed_source() {
-            let bodies = opened.source().bodies().iter().map(|body| body.name());
-            facts.states = stated(source, parsed, bodies);
-        }
+        facts.states_mm = opened.parsed_source().and_then(|parsed| stated(source, parsed));
         facts
     }
 
     pub(super) fn of_evidence(evidence: &TolerantEvidence) -> Self {
         Self {
-            states: HashMap::new(),
+            states_mm: None,
             trims: rows(evidence.native_trims.iter().map(|row| row.body.as_str())),
             tolerances: rows(evidence.tolerances.iter().map(|row| row.body.as_str())),
         }
-    }
-
-    /// How far off the file says the points of a body may be, in millimetres.
-    pub(crate) fn states(&self, body: &str) -> Option<f64> {
-        self.states.get(body).copied()
     }
 
     pub(super) fn trims<'a>(
@@ -81,61 +71,47 @@ fn rows<'a>(bodies: impl Iterator<Item = &'a str>) -> Rows {
     rows
 }
 
-/// The length uncertainty of the context each body is given in, in millimetres. A context's
-/// uncertainty in a unit that is not the context's own is left out.
-fn stated<'a>(source: &[u8], parsed: &ParsedStep, bodies: impl Iterator<Item = &'a str>) -> HashMap<String, f64> {
-    let written = written(source);
-    if written.is_empty() {
-        return HashMap::new();
-    }
-    let bodies: HashSet<EntityId> = bodies.filter_map(|name| name.strip_prefix('#')?.parse().ok()).collect();
+/// How far off the file says its points may be, in millimetres: the most that any of its contexts
+/// in space says, each in its own unit. Placing an assembly gives every body the context of the
+/// first, so where they differ it is not known which is whose, and only the most holds for all.
+fn stated(source: &[u8], parsed: &ParsedStep) -> Option<f64> {
+    let text = String::from_utf8_lossy(source);
+    let written: HashMap<EntityId, (f64, EntityId)> =
+        statements_with(&text, "UNCERTAINTY_MEASURE_WITH_UNIT").filter_map(|said| uncertainty(&said)).collect();
     let mut dec = Decider::default();
-    let mut contexts: BTreeMap<EntityId, Option<f64>> = BTreeMap::new();
-    let mut of_context = |id: EntityId| {
-        let context = parsed.representation_context(id).ok()?;
-        let scale = parsed.context_units(id, &mut dec).ok()?.length_mm?.to_f64_nearest();
+    let mut most = None;
+    for said in statements_with(&text, "GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT") {
+        let Some(id) = number_of(&said) else { continue };
+        let Ok(context) = parsed.representation_context(id) else { continue };
+        let Ok(units) = parsed.context_units(id, &mut dec) else { continue };
+        let Some(scale) = units.length_mm.filter(|_| context.dimension != Some(2)) else { continue };
+        // A number in a unit that is not the context's own is left out.
         let own = context.uncertainties.iter().filter_map(|id| written.get(id));
-        let own = own.filter(|(_, unit)| context.units.contains(unit)).map(|(value, _)| value * scale);
-        own.filter(|mm| mm.is_finite() && *mm > 0.0).max_by(f64::total_cmp)
-    };
-    let mut stated: HashMap<String, f64> = HashMap::new();
-    for id in parsed.entities() {
-        let holds = |types: Vec<&str>| types.iter().any(|kind| kind.ends_with("REPRESENTATION"));
-        if !parsed.entity_types(id).is_ok_and(holds) {
-            continue;
-        }
-        let Ok(representation) = parsed.representation(id) else { continue };
-        for body in representation.items.iter().filter(|item| bodies.contains(item)) {
-            let context = representation.context;
-            if let Some(mm) = *contexts.entry(context).or_insert_with(|| of_context(context)) {
-                let most = stated.entry(format!("#{body}")).or_insert(mm);
-                *most = most.max(mm);
-            }
-        }
+        let own = own.filter(|(_, unit)| context.units.contains(unit)).map(|(value, _)| value * scale.to_f64_nearest());
+        most = own.filter(|mm| mm.is_finite() && *mm > 0.0).chain(most).max_by(f64::total_cmp);
     }
-    stated
+    most
 }
 
-/// Each length uncertainty the file writes, by its number: the value as written and its unit.
-/// Catallax gives the numbers a context refers to and not what they say.
-fn written(source: &[u8]) -> HashMap<EntityId, (f64, EntityId)> {
-    let text = String::from_utf8_lossy(source);
-    let mut found = HashMap::new();
-    for (at, _) in text.match_indices(UNCERTAINTY) {
+/// The statements that hold this word, without their blanks. Catallax gives the numbers a context
+/// refers to and not what they say, so that is read from the text.
+fn statements_with<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = String> + 'a {
+    text.match_indices(word).map(|(at, _)| {
         let start = text[..at].rfind(';').map_or(0, |end| end + 1);
         let end = text[at..].find(';').map_or(text.len(), |end| at + end);
-        let statement: String = text[start..end].chars().filter(|c| !c.is_whitespace()).collect();
-        found.extend(uncertainty(&statement));
-    }
-    found
+        text[start..end].chars().filter(|c| !c.is_whitespace()).collect()
+    })
+}
+
+/// The number of a statement. A comment may stand before it.
+fn number_of(statement: &str) -> Option<EntityId> {
+    statement.split_once('=')?.0.rsplit_once('#')?.1.parse().ok()
 }
 
 /// Reads `#1=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-5),#2,...)`, or the same in parts.
 fn uncertainty(statement: &str) -> Option<(EntityId, (f64, EntityId))> {
-    let (id, rest) = statement.split_once('=')?;
-    // A comment may stand before the number.
-    let id = id.rsplit_once('#')?.1.parse().ok()?;
-    let (value, rest) = rest.split_once("LENGTH_MEASURE(")?.1.split_once(')')?;
+    let id = number_of(statement)?;
+    let (value, rest) = statement.split_once("LENGTH_MEASURE(")?.1.split_once(')')?;
     let unit: String = rest.strip_prefix(",#")?.chars().take_while(char::is_ascii_digit).collect();
     Some((id, (value.parse().ok()?, unit.parse().ok()?)))
 }
@@ -149,14 +125,15 @@ mod tests {
         let text = "DATA;\n/* made */ #7 = UNCERTAINTY_MEASURE_WITH_UNIT( LENGTH_MEASURE( 1.E-05 ), #3, 'distance_accuracy_value', 'a;b' );\n\
             #8=(LENGTH_MEASURE_WITH_UNIT()MEASURE_WITH_UNIT(LENGTH_MEASURE(0.02),#4)UNCERTAINTY_MEASURE_WITH_UNIT('',''));\n\
             #9=UNCERTAINTY_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(1.),#5,'','');\n";
-        let found = written(text.as_bytes());
-        assert_eq!(found.len(), 2);
-        assert_eq!((found[&7], found[&8]), ((1e-5, 3), (0.02, 4)));
+        let found: Vec<_> =
+            statements_with(text, "UNCERTAINTY_MEASURE_WITH_UNIT").filter_map(|said| uncertainty(&said)).collect();
+        assert_eq!(found, [(7, (1e-5, 3)), (8, (0.02, 4))]);
     }
 
-    /// The number is in the unit of the body's own context, here metres and inches.
+    /// Each number is in the unit of its own context, here metres and inches, and the most stands
+    /// for the file. What is said of a surface's own parameters is of no point in space.
     #[test]
-    fn a_body_is_as_far_off_as_its_own_context_says() {
+    fn a_file_is_as_far_off_as_its_contexts_say() {
         let text = "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('','',(''),(''),'','','');\n\
             FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
             #1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\n#2=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n\
@@ -167,13 +144,18 @@ mod tests {
             #7=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-4),#5,'distance_accuracy_value','');\n\
             #8=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#6))GLOBAL_UNIT_ASSIGNED_CONTEXT((#1))REPRESENTATION_CONTEXT('',''));\n\
             #9=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#7))GLOBAL_UNIT_ASSIGNED_CONTEXT((#5))REPRESENTATION_CONTEXT('',''));\n\
-            #20=MANIFOLD_SOLID_BREP('',#30);\n#21=MANIFOLD_SOLID_BREP('',#31);\n#22=MANIFOLD_SOLID_BREP('',#32);\n\
-            #40=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#20),#8);\n\
-            #41=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#21),#9);\nENDSEC;\nEND-ISO-10303-21;\n";
-        let parsed = ParsedStep::read(text.as_bytes(), &mut Decider::default()).unwrap();
-        let found = stated(text.as_bytes(), &parsed, ["#20", "#21", "#22"].into_iter());
-        assert!((found["#20"] - 0.01).abs() < 1e-12 && (found["#21"] - 0.00254).abs() < 1e-12, "{found:?}");
-        assert_eq!(found.get("#22"), None, "no context, so nothing is said of it");
+            #10=(GEOMETRIC_REPRESENTATION_CONTEXT(2)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#11))GLOBAL_UNIT_ASSIGNED_CONTEXT((#2))REPRESENTATION_CONTEXT('',''));\n\
+            #11=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(5.),#2,'distance_accuracy_value','');\n\
+            ENDSEC;\nEND-ISO-10303-21;\n";
+        let says = |text: &str| {
+            let parsed = ParsedStep::read(text.as_bytes(), &mut Decider::default()).unwrap();
+            stated(text.as_bytes(), &parsed)
+        };
+        assert!((says(text).unwrap() - 0.01).abs() < 1e-12, "{:?}", says(text));
+        let inches = text.replacen("GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#6))", "", 1);
+        assert!((says(&inches).unwrap() - 0.00254).abs() < 1e-12, "{:?}", says(&inches));
+        let silent = inches.replacen("GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#7))", "", 1);
+        assert_eq!(says(&silent), None);
     }
 
     #[test]

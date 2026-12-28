@@ -313,7 +313,7 @@ impl AppState {
                     input: input.clone(),
                     name: row.name.clone(),
                     configuration: configuration.clone(),
-                    label: crate::values_tab::in_words(&row.label),
+                    label: row.words.clone(),
                     unit: row.unit.clone(),
                     opened_with: text.clone(),
                     text,

@@ -79,7 +79,10 @@ number is begun in the box, a letter still chooses a tool or a view. A size
 being drawn is not typed at the pointer.
 
 A mate keeps its other fields on the bar after the number box, with OK and Cancel at the
-right. A More button with a count opens a sheet below the bar for the fields that do not fit. The sheet never contains the only
+right. What the bar has no room for, in any tool and for any selection, stands under a More button
+with a count, whole, and never runs off the bar's end (`form_bar::fold`; a form's own fields
+through `form_bar::plan`). A value is called by the words of its panel, such as Head diameter
+or Distance (`Parameter::words`); its name in formulas is in the tooltip. The sheet never contains the only
 way to finish the operation. Short forms such as Extrude and Fillet need no sheet.
 Extrude and Cut carry Draft as a tick box with its angle and Outward, as SOLIDWORKS
 does; it builds as a draft linked to the extrusion, shown as one tree row. A form

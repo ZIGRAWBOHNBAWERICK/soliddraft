@@ -79,6 +79,9 @@ pub struct Pulls {
     pub freedom: Option<Freedom>,
     /// Why the last one was refused, when it was.
     pub refused: Option<MateRefusal>,
+    /// Why the drag was not kept when it was let go, however it was moved: the parts are back where
+    /// they were.
+    pub unkept: Option<MateRefusal>,
 }
 
 /// Where a pull has come.
@@ -313,7 +316,8 @@ impl AssemblyDocument {
             return Ok((self.drag_solved(before, wish, &[])?, Freedom::Asked));
         }
         let freedom = Cell::new(Freedom::None);
-        let solved = self.solve_drag_truth(before, before, path, Wanted::Pull { pull: &pull, freedom: &freedom })?;
+        let (moved, wanted) = (BTreeSet::from([path.clone()]), Wanted::Pull { pull: &pull, freedom: &freedom });
+        let solved = self.solve_drag_truth(before, before, path, &moved, wanted)?;
         Ok((self.drag_accepted(before.clone(), solved)?, freedom.get()))
     }
 }

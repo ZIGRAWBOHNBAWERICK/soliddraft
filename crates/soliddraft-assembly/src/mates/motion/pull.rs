@@ -230,6 +230,12 @@ pub(in crate::mates) fn pulled(
         Some(way) if turning(way) > 0.0 => way.iter().map(|v| v * SLIGHT / turning(way)).collect(),
         _ => vec![0.0; start.len() * sparse::MOTIONS],
     };
+    // The farthest anything goes in one step: as far as the point held may, and as far as a step's
+    // turn takes the part farthest off. Two planes a rounding from parallel meet the other side of the
+    // world, and a mate between them would be kept by sending a part there.
+    let middle = start[body].translation;
+    let size = start.values().map(|at| at.translation.distance(middle)).fold(reach, f64::max);
+    let farthest = FARTHEST * asked + 2.0 * TURN * size;
     let (mut pose, mut length) = (start, 1.0_f64);
     // Whether it goes as it is asked, and whether it could go some other way.
     let (mut goes, mut free) = (false, false);
@@ -262,7 +268,8 @@ pub(in crate::mates) fn pulled(
             }
             pinned(&mut guess, &cs);
             let next = relaxing.borrow_mut().relax(&guess, spread(&guess, own.ties), &own).ok()?;
-            (apart(&pose, &next).0 <= TURN).then_some(next)
+            let (turn, shift) = apart(&pose, &next);
+            (turn <= TURN && shift <= farthest).then_some(next)
         };
         // Whether going `times` a way that turns parts by `turn` can bring it nearer: not where it goes
         // farther than there and as far again, by more than an arc of that turn leaves its tangent.

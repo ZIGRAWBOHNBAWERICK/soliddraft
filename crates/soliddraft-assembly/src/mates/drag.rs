@@ -250,8 +250,8 @@ impl AssemblyDocument {
             }
             Err(p) => candidate.override_mut(&p).placement = Some(target),
         }
-        self.moving(Moves::Parts(moves), |doc| {
-            let solved = doc.solve_drag_truth(before, &candidate, &path, Wanted::Place { previous })?;
+        self.moving(Moves::Parts(moves.clone()), |doc| {
+            let solved = doc.solve_drag_truth(before, &candidate, &path, &moves, Wanted::Place { previous })?;
             doc.drag_accepted(candidate, solved)
         })
     }
@@ -334,11 +334,19 @@ impl AssemblyDocument {
         self.put_rows(&back);
     }
 
-    /// Commits the last accepted preview as one undo step. A stationary release is a no-op.
+    /// Commits the last accepted preview as one undo step. A stationary release is a no-op. With a step
+    /// still being solved beside the window it is kept once that is there, and
+    /// [`super::Pulls::unkept`] says so if it then is not.
     pub fn commit_drag(&mut self) -> Result<(), MateRefusal> {
         if self.release_motion() {
             return Ok(());
         }
+        let kept = self.keep_drag();
+        self.pulls.unkept = kept.as_ref().err().cloned();
+        kept
+    }
+
+    fn keep_drag(&mut self) -> Result<(), MateRefusal> {
         let drag = self.drag.take().ok_or_else(|| MateRefusal::invalid("no component drag is active"))?;
         self.restore_drag_rows(&drag.shown);
         self.check_drag(&drag)?;
@@ -427,6 +435,25 @@ mod tests {
             left.component_mut(held).unwrap().placement.translation.z += 1e-6;
             let refusal = doc.commit_drag().unwrap_err();
             assert_eq!((refusal.code, &refusal.mates[..]), (RefusalCode::Uncertified, &["Link".to_owned()][..]));
+            assert_eq!((doc.assembly(), doc.undo_depth(), doc.dragging()), (&accepted, depth, false));
+
+            // The same of one solved beside the window, which is kept or not after it was let go.
+            doc.begin_drag(loose.into()).unwrap();
+            assert_eq!(doc.pulls().unkept, None);
+            doc.drag_beside();
+            doc.preview_drag(Placement::translation(DVec3::Y * 150.0)).unwrap();
+            while doc.drag_pending() {
+                doc.poll_drag();
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let left = &mut doc.drag.as_mut().unwrap().candidate;
+            left.component_mut(held).unwrap().placement.translation.z += 1e-6;
+            doc.commit_drag().unwrap();
+            while doc.drag_released() {
+                doc.poll_drag();
+            }
+            let unkept = doc.pulls().unkept.as_ref().map(|refusal| refusal.mates.clone());
+            assert_eq!(unkept, Some(vec!["Link".to_owned()]));
             assert_eq!((doc.assembly(), doc.undo_depth(), doc.dragging()), (&accepted, depth, false));
         }
         let _ = std::fs::remove_dir_all(&dir);

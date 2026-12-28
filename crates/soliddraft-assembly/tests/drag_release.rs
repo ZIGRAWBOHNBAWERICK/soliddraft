@@ -158,6 +158,8 @@ enum By {
     Placement,
     Pull,
     Guarded,
+    /// Solved beside the window.
+    Beside,
 }
 
 fn settle(doc: &mut AssemblyDocument) {
@@ -177,6 +179,9 @@ fn drag(doc: &mut AssemblyDocument, path: &OccurrencePath, shift: DVec3, by: By,
     match by {
         By::Guarded => doc.begin_guarded_drag(path.clone(), None).unwrap(),
         _ => doc.begin_drag(path.clone()).unwrap(),
+    }
+    if matches!(by, By::Beside) {
+        doc.drag_beside();
     }
     for share in [0.3, 0.7, 1.0] {
         let to = from.translation + shift * share;
@@ -265,6 +270,83 @@ fn a_coupler_measured_from_a_dragged_sub_assembly_holds() {
         let now = apart(doc);
         assert!((now - was).abs() < 1e-8, "{now} was {was}");
     });
+    assert_eq!(r.doc.solver().diagnostics, [""; 0]);
+}
+
+/// A sub-assembly file with one block fixed in it and another mated 20 mm over that.
+fn pair(dir: &Path) -> (PathBuf, [ComponentId; 2]) {
+    let (file, part) = (dir.join("pair.dwasm"), dir.join("block.dwprt"));
+    let mut doc = new_assembly(&file);
+    let ids = [0.0, 20.0].map(|z| doc.insert(reference(&file, &part), at(0.0, 0.0, z)).unwrap());
+    doc.finish_loading();
+    let ends = ids.map(|id| top(&id.into()));
+    doc.mate_distance("On", &ends[0], &ends[1], "20 mm", Alignment::Aligned, false).unwrap();
+    doc.save(None).unwrap();
+    (file, ids)
+}
+
+/// A flexible sub-assembly in the one that is dragged goes along whole, though what is fixed and
+/// mated in it hangs on its own frame.
+#[test]
+fn a_dragged_sub_assembly_takes_along_a_flexible_one_in_it() {
+    for turned in [0.0, 0.4] {
+        let mut r = rig(&format!("frames-{turned}"), false, turned);
+        let ((pair, ids), part) = (pair(&r.dir), r.dir.join("block.dwprt"));
+        let outer = r.dir.join("outer.dwasm");
+        let mut doc = new_assembly(&outer);
+        let inner = doc.insert(reference(&outer, &pair), at(0.0, 60.0, 0.0)).unwrap();
+        let loose = doc.insert(reference(&outer, &part), at(80.0, 0.0, 0.0)).unwrap();
+        doc.set_fixed(&[inner, loose], false).unwrap();
+        doc.finish_loading();
+        doc.save(None).unwrap();
+        let place = Placement::new(DQuat::from_rotation_z(turned), DVec3::new(0.0, 300.0, 40.0));
+        let outer = OccurrencePath::from(r.doc.insert(reference(&r.file, &outer), place).unwrap());
+        r.doc.finish_loading();
+        let inner = outer.child(Step::component(inner));
+        for sub in [&outer, &inner] {
+            r.doc.set_flexible(sub, true).unwrap();
+        }
+        let [base, on] = ids.map(|id| inner.child(Step::component(id)));
+        let all = [base, on, outer.child(Step::component(loose))];
+        for by in [By::Placement, By::Pull, By::Guarded, By::Beside] {
+            let was = all.clone().map(|path| world(&r.doc, &path));
+            let shift = DVec3::new(50.0, 20.0, 15.0);
+            drag(&mut r.doc, &outer, shift, by, |_| {});
+            for (path, was) in all.iter().zip(was) {
+                let went = world(&r.doc, path);
+                let wanted = Placement::new(was.rotation, was.translation + shift);
+                assert!(same(&went, &wanted), "turned {turned}, {by:?}: {path} is at {went:?}, not {wanted:?}");
+            }
+            assert_eq!(r.doc.solver().diagnostics, [""; 0]);
+        }
+        r.doc.save(None).unwrap();
+        let mut again = AssemblyDocument::open(&r.file, options()).unwrap();
+        again.finish_loading();
+        for path in &all {
+            assert!(same(&world(&again, path), &world(&r.doc, path)), "{path}");
+        }
+        assert_eq!(again.solver().diagnostics, [""; 0]);
+    }
+}
+
+/// Physical Dynamics pushes a flexible sub-assembly whose parts hang on its frame.
+#[test]
+fn a_pushed_sub_assembly_goes_with_what_is_fixed_in_it() {
+    let mut r = rig("pushed-frame", false, 0.0);
+    let (pair, ids) = pair(&r.dir);
+    let sub = OccurrencePath::from(r.doc.insert(reference(&r.file, &pair), at(0.0, 300.0, 40.0)).unwrap());
+    let block = reference(&r.file, &r.dir.join("block.dwprt"));
+    let pusher = OccurrencePath::from(r.doc.insert(block, at(100.0, 300.0, 40.0)).unwrap());
+    r.doc.finish_loading();
+    r.doc.set_flexible(&sub, true).unwrap();
+    r.doc.begin_dynamic_drag(pusher.clone(), None).unwrap();
+    r.doc.preview_drag(at(20.0, 300.0, 40.0)).unwrap();
+    settle(&mut r.doc);
+    r.doc.commit_drag().unwrap();
+    settle(&mut r.doc);
+    assert!((world(&r.doc, &pusher).translation.x - 20.0).abs() < 1e-6, "{:?}", r.doc.drag_report());
+    let [base, on] = ids.map(|id| world(&r.doc, &sub.child(Step::component(id))).translation);
+    assert!(base.x < -19.9 && (base.x - on.x).abs() < 1e-8, "{base} {on}");
     assert_eq!(r.doc.solver().diagnostics, [""; 0]);
 }
 

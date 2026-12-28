@@ -239,12 +239,19 @@ accepted assembly. An ordinary assembly edit cancels the preview before reading 
 A part inside a rigid sub-assembly takes the sub-assembly along. A part of a flexible one moves
 within it while its mates let it, and takes the sub-assembly along only when nothing in it gives.
 Every target of one drag is in the frame the part's parent had when the drag began, even after
-the drag has moved that parent. A flexible sub-assembly that is dragged carries what is loose in it,
-and a part in it that a mate holds from outside stays where that mate has it.
+the drag has moved that parent.
+
+A sub-assembly that is dragged, or pushed by Physical Dynamics, takes along everything in it, at every
+level, and what is mated to that from outside follows where it can. What a mate holds from outside
+stays where that mate has it. When that is something fixed in a flexible sub-assembly inside, the inner
+one stays with it, and what is loose in the inner one stays there too.
 
 Letting go tests every mate where the parts are then, those the drag did not reach too. One that held
-before the drag and does not now refuses it. One that did not hold before either does not stop the
-drag: it is kept, and the solver's status names the mate in `broken`.
+before the drag and does not now refuses it, the parts go back, and the note at the bottom names the
+mate. A drag solved beside the window is tested once its last step is there; until then `assembly_drag`
+answers `pending`, and the next `poll` is refused if it was not kept (`Pulls::unkept`). One that did
+not hold before either does not stop the drag: it is kept, and the solver's status names the mate in
+`broken`.
 
 Drag targets are wishes. Mates correct constrained motions, while free translations and
 turns follow the target. Limit Distance, Limit Angle, free Width and straight Slot bounds
@@ -717,11 +724,19 @@ A drag and a motion ask for many steps of the same mates. The mates are read and
 one, and only those that can bear on what moves are kept (`Mechanism` in
 `crates/soliddraft-assembly/src/mates/mechanism.rs`): the ones connected to it without passing through a
 part that is held whole, with the frames of flexible sub-assemblies around them. What moves is what
-was taken hold of with all that is under it, or the parts a driven mate is between. A step reads
+was taken hold of with all that is under it (`carried`), or the parts a driven mate is between. A step reads
 where those parts are, the turns of their coupled joints and the values that are driven, solves and
 proves them, and writes them back. Nothing else is read, moved or tested until the drag is let go,
 when every mate is. On the desktop the steps of one drag run on one thread, which keeps its
 copy of the assembly; the browser's worker does the same.
+
+A step first finds where what was taken hold of goes by its own mates. The sub-assemblies around it stay,
+and give one after another when it cannot move otherwise: first those beside it, then the smallest it is
+in. The rest then follows from the outside in (`ProvenProblem::taken_along` in `mates/command.rs`): each
+group that hangs together goes as one with what holds it where its mates to the outside let it, and only
+else as near as they do. Loops and coupled joints are led there in short steps.
+`crates/soliddraft-assembly/tests/drag_trees.rs` builds random assemblies in assemblies, drags anything in
+them and checks this from where the parts are.
 
 The rates of the mates are carried along by the arithmetic that evaluates them (`Rate` in
 `mates/motion/rate.rs`), so they are exact to rounding and cost one evaluation for each mover a mate

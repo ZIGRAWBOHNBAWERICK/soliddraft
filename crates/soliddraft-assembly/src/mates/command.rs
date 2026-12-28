@@ -226,6 +226,29 @@ impl ProvenProblem {
         Ok(ProvenProblem { holds, ..ProvenProblem::new(moved, constraints) })
     }
 
+    /// Adds the frames of those of `moved` that carry movers. A flexible sub-assembly is moved by its
+    /// frame, which no mate need read.
+    pub(super) fn take_frames(&mut self, moved: &BTreeSet<Body>, scope: &Scope) -> Result<(), MateRefusal> {
+        for path in moved {
+            if !self.bodies.contains_key(path) && mechanism::under(&self.bodies, path).next().is_some() {
+                let missing = || MateRefusal::invalid(format!("no occurrence at {path}"));
+                self.bodies.insert(path.clone(), scope.world(path).ok_or_else(missing)?);
+                self.frames.insert(path.clone());
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `path`, with what goes along with it, hangs together with anything else by the mates.
+    pub(super) fn ties_outside(&self, path: &Body) -> bool {
+        let mated = self.mated(false);
+        let own = motion::parts(&self.bodies, &mated, true).into_iter().find(|(bodies, _)| bodies.contains_key(path));
+        own.is_some_and(|(bodies, mates)| {
+            let held = mates.iter().any(|i| matches!(self.constraints[*i], Constraint::Origin { .. }));
+            held || bodies.keys().any(|body| !body.starts_with(path))
+        })
+    }
+
     /// The part of it that moving `held`, or the values of the mates called `driven`, bears on.
     pub(super) fn around(mut self, held: &BTreeSet<Body>, driven: &BTreeSet<String>) -> ProvenProblem {
         let (bodies, which) = mechanism::reached(&self.bodies, &self.mated(false), held, driven);
@@ -276,17 +299,16 @@ impl ProvenProblem {
 
     /// What `solve` finds with the frames of flexible sub-assemblies held where `at` has them,
     /// as far as the mates allow: each stays whole, else keeps its turn, else moves. `solve`
-    /// takes what holds them; `enough` says whether an answer will do while frames are held;
-    /// `moving` is a frame that is being moved.
+    /// takes what holds them; `enough` says whether an answer will do while frames are held.
+    /// Those that `go` are being moved and are never held; those that `stay` are never let go.
     fn settled(
         &self,
         at: &BTreeMap<Body, Placement>,
-        moving: Option<&Body>,
+        [go, stay]: [&BTreeSet<Body>; 2],
         solve: impl Fn(&[Constraint]) -> Result<Went, MateRefusal>,
         enough: impl Fn(&BTreeMap<Body, Placement>) -> bool,
     ) -> Result<Went, MateRefusal> {
-        let given = |f: &Body| if Some(f) == moving { Hold::Free } else { Hold::Whole };
-        let mut frames = Frames { at, holds: self.frames.iter().map(|f| (f, given(f))).collect() };
+        let mut frames = self.framed(at, go);
         let hold = frames.constraints();
         if hold.is_empty() {
             return solve(&[]);
@@ -295,25 +317,28 @@ impl ProvenProblem {
         if let Some(placed) = held.as_ref().filter(|p| enough(&p.poses)) {
             return Ok(placed.clone());
         }
-        let mut best = solve(&[])?;
+        for f in self.frames.iter().filter(|f| !stay.contains(*f)) {
+            frames.holds.insert(f, Hold::Free);
+        }
+        let mut best = solve(&frames.constraints())?;
         if !enough(&best.poses) {
             return Ok(held.unwrap_or(best));
         }
         // Those the mates leave alone anyway stay held while the others are tried in turn, a
         // frame before the frames inside it.
         let alone: Vec<bool> = (self.frames.iter())
-            .map(|f| Some(f) != moving && same(&frames.local(f, &best.poses), &frames.local(f, at)))
+            .map(|f| stay.contains(f) || !go.contains(f) && same(&frames.local(f, &best.poses), &frames.local(f, at)))
             .collect();
         for (f, alone) in self.frames.iter().zip(&alone) {
             frames.holds.insert(f, if *alone { Hold::Whole } else { Hold::Free });
         }
         let turns = motion::needs_motion(&self.bodies, &self.mated(false));
         for (f, alone) in self.frames.iter().zip(alone) {
-            if alone || Some(f) == moving {
+            if alone || go.contains(f) {
                 continue;
             }
             // With no other frame loose, holding this one whole is what was tried first.
-            let last = frames.holds.iter().all(|(o, hold)| *o == f || Some(*o) == moving || *hold == Hold::Whole);
+            let last = frames.holds.iter().all(|(o, hold)| *o == f || go.contains(*o) || *hold == Hold::Whole);
             for hold in [Hold::Whole, Hold::Turn] {
                 let tried = if hold == Hold::Whole { last } else { !turns };
                 if tried {
@@ -330,11 +355,17 @@ impl ProvenProblem {
             }
         }
         // A drag's wish is not among the mates, and going back would lose it.
-        if moving.is_some() {
+        if !go.is_empty() {
             return Ok(best);
         }
         let poses = self.drawn_back(at, best.poses, &frames.constraints());
         Ok(Went { heading: best.heading.placed(&poses), poses })
+    }
+
+    /// The frames of flexible sub-assemblies held where `at` has them, but for those that `go`.
+    fn framed<'a>(&'a self, at: &'a BTreeMap<Body, Placement>, go: &BTreeSet<Body>) -> Frames<'a> {
+        let hold = |f: &Body| if go.contains(f) { Hold::Free } else { Hold::Whole };
+        Frames { at, holds: self.frames.iter().map(|f| (f, hold(f))).collect() }
     }
 
     /// `placed` with the frames that had to move no further from where `at` has them than the
@@ -388,33 +419,26 @@ impl ProvenProblem {
         best
     }
 
-    /// `held` with a flexible sub-assembly around `path` moved as one, everything in it where it
-    /// was, so that `path` is at `wish`: the smallest such sub-assembly the mates let go there.
+    /// `held` with the flexible sub-assembly `frame` around `path` moved as one, everything in it where
+    /// it was, so that `path` is at `wish`, when the mates let it go there.
     fn along(
         &self,
         held: &BTreeMap<Body, Placement>,
         path: &Body,
+        frame: &Body,
         wish: Placement,
     ) -> Option<BTreeMap<Body, Placement>> {
         let by = wish.compose(&held.get(path)?.inverse());
-        let around = self.frames.iter().rev().filter(|f| *f != path && path.starts_with(f));
-        around
-            .map(|frame| {
-                let carried = |(b, p): (&Body, &Placement)| {
-                    (
-                        b.clone(),
-                        if b == path {
-                            wish
-                        } else if b.starts_with(frame) {
-                            by.compose(p)
-                        } else {
-                            *p
-                        },
-                    )
-                };
-                held.iter().map(carried).collect::<BTreeMap<_, _>>()
-            })
-            .find(|placed| motion::holds(placed, &self.mated(false)))
+        let carried = |(b, p): (&Body, &Placement)| {
+            let at = match b {
+                b if b == path => wish,
+                b if b.starts_with(frame) => by.compose(p),
+                _ => *p,
+            };
+            (b.clone(), at)
+        };
+        let placed = held.iter().map(carried).collect();
+        motion::holds(&placed, &self.mated(false)).then_some(placed)
     }
 
     /// The mates with `hold` beside them. Only a refusal of the mates alone names them.
@@ -440,14 +464,16 @@ impl ProvenProblem {
         };
         let mated = self.holding(constraints, false);
         let looped = self.bodies.get(path).and_then(|at| motion::dragged(held, &mated, path, *at, heading));
+        let mut placements = self.bodies.clone();
         if let Some(went) = looped {
-            return Ok(went);
+            placements.extend(went.poses);
+            return Ok(Went { poses: placements, ..went });
         }
-        // Prove feasibility under the authored mates before trying the temporary wish.
-        let mut placements = solve(&self.bodies, constraints)?;
         if let Some(at) = self.bodies.get(path) {
             // A wish bears on what its part is mated to, and is solved with that alone.
-            let (near, mates) = motion::around(&self.bodies, &self.holding(constraints, false), path);
+            let (near, mates) = motion::around(&self.bodies, &mated, path);
+            // Prove feasibility under the authored mates before trying the temporary wish.
+            placements.extend(solve(&near, &mates)?);
             let mut wished = mates.clone();
             wished.push(Constraint::Origin { mate: "drag target".into(), body: path.clone(), axes: true, at: *at });
             if let Ok(preferred) = solve(&near, &wished) {
@@ -503,6 +529,143 @@ impl ProvenProblem {
             }
         }
         Ok(placements.into())
+    }
+
+    /// `went`, where a step took `path`, with everything else where that takes it: what is in each of
+    /// `moved`, and in any other flexible sub-assembly whose frame had to come along. All that hangs
+    /// together goes as one where its mates to what is outside let it, bringing that along; else those
+    /// of the frames in it do that can, and each part stays as near as its mates let it. What is in a
+    /// frame that could not go along stays in that. `held` is where everything was, and `heading` the
+    /// way it came there.
+    fn taken_along(
+        &self,
+        went: Went,
+        held: &BTreeMap<Body, Placement>,
+        moved: &BTreeSet<Body>,
+        path: &Body,
+        heading: &Heading,
+    ) -> Went {
+        let inside = mechanism::carried(&self.bodies, moved);
+        let outside: Vec<&Body> = self.frames.iter().filter(|f| !inside.contains_key(*f)).collect();
+        let came = |frame: &&Body| !same(&held[*frame], &went.poses[*frame]);
+        if inside.keys().all(|body| *body == path) && !outside.iter().any(came) {
+            return went;
+        }
+        // What is where it is by now, from the outside in: what was moved, then each frame in it that
+        // does not go along. What hangs on one of them from two sides is two problems.
+        let mut known: BTreeSet<&Body> = outside.iter().copied().chain([path]).collect();
+        let mut carriers: BTreeSet<&Body> = moved.iter().chain(outside.iter().copied().filter(came)).collect();
+        let still: BTreeSet<&Body> = outside.iter().copied().filter(|f| !came(f)).collect();
+        let mut went = went;
+        loop {
+            // The nearest around each that is known to have moved.
+            let nearest = |body: &Body| {
+                let around = (1..body.steps().len()).rev().map(|n| Body::from(body.steps()[..n].to_vec()));
+                let found = around.filter_map(|b| carriers.get(&b).or_else(|| still.get(&b)).copied());
+                found.take(1).find(|by| !still.contains(by))
+            };
+            let loose = self.bodies.keys().filter(|b| !known.contains(b));
+            let loose = loose.filter(|b| inside.contains_key(b) || !self.frames.contains(*b));
+            let mut takes: BTreeMap<&Body, &Body> = loose.filter_map(|b| Some((b, nearest(b)?))).collect();
+            // Others that were moved go where they were asked to, as far as they can.
+            takes.extend(moved.iter().filter(|b| !known.contains(b) && self.bodies.contains_key(*b)).map(|b| (b, b)));
+            went = self.seated(went, held, &takes, &known, heading);
+            known.extend(moved);
+            let behind = |frame: &&&Body| {
+                let by = takes[**frame];
+                let was = held[by].inverse().compose(&held[**frame]);
+                **frame != by && !same(&was, &went.poses[by].inverse().compose(&went.poses[**frame]))
+            };
+            let behind: Vec<&Body> =
+                takes.keys().filter(|b| self.frames.contains(**b)).filter(behind).copied().collect();
+            if behind.is_empty() {
+                return went;
+            }
+            known.extend(&behind);
+            carriers.extend(behind);
+        }
+    }
+
+    /// `went` with each body of `takes` where the one it is with takes it from `held`, as far as the
+    /// mates let it. Those `known` are where they are to be.
+    fn seated(
+        &self,
+        went: Went,
+        held: &BTreeMap<Body, Placement>,
+        takes: &BTreeMap<&Body, &Body>,
+        known: &BTreeSet<&Body>,
+        heading: &Heading,
+    ) -> Went {
+        let placed = |body: &Body, by: &Body| {
+            // As it was asked for, when that is where it went: not another rounding of it.
+            let (now, asked) = (went.poses[by], self.bodies[by]);
+            if body == by {
+                return now;
+            }
+            if now == asked && asked != held[by] {
+                return self.bodies[body];
+            }
+            if now == held[by] { held[body] } else { now.compose(&held[by].inverse()).compose(&held[body]) }
+        };
+        let mut poses = went.poses.clone();
+        poses.extend(takes.iter().map(|(body, by)| ((*body).clone(), placed(body, by))));
+        let carried = |body: &Body, at: Placement| Constraint::Origin {
+            mate: "carried".into(),
+            body: body.clone(),
+            axes: true,
+            at,
+        };
+        let mut constraints = self.constraints.clone();
+        constraints.extend(known.iter().filter_map(|body| Some(carried(body, *poses.get(*body)?))));
+        let mut newer = Heading::default();
+        for (to, which) in motion::parts(&poses, &self.holding(&constraints, false), true) {
+            let mine: Vec<&Body> = to.keys().filter(|b| takes.contains_key(b)).collect();
+            let mates: Vec<Constraint> = which.iter().map(|i| constraints[*i].clone()).collect();
+            if mine.is_empty() || motion::holds(&to, &self.holding(&mates, false)) {
+                continue;
+            }
+            // What is known goes there step by step too.
+            let own = |c: &Constraint| !matches!(c, Constraint::Origin { mate, .. } if mate == "carried");
+            let mates: Vec<Constraint> = mates.into_iter().filter(own).collect();
+            let from: BTreeMap<Body, Placement> = to.keys().map(|b| (b.clone(), held[b])).collect();
+            let firm: Vec<&Body> = to.keys().filter(|b| known.contains(b)).collect();
+            let all: Vec<&Body> = mine.iter().chain(&firm).copied().collect();
+            let along = |t: f64| -> Vec<(Body, Placement)> {
+                let part = |body: &&Body| {
+                    let by = takes.get(*body).copied().unwrap_or(*body);
+                    let (a, b) = (held[by], poses[by]);
+                    let on = Placement::new(a.rotation.slerp(b.rotation, t), a.translation.lerp(b.translation, t));
+                    let at = if t >= 1.0 { poses[*body] } else { on.compose(&a.inverse()).compose(&held[*body]) };
+                    ((*body).clone(), at)
+                };
+                all.iter().map(part).collect()
+            };
+            let mated = self.holding(&mates, false);
+            let with =
+                |pins: &[&Body], stepped| motion::taken_along([&from, &to], &mated, pins, along, heading, stepped);
+            let found = with(&all, false).or_else(|| {
+                let mut pins = firm.clone();
+                let mut found = with(&pins, false).or_else(|| with(&pins, true));
+                // A frame before those in it.
+                for frame in mine.iter().copied().filter(|b| self.frames.contains(*b)) {
+                    pins.push(frame);
+                    match with(&pins, false) {
+                        Some(more) => found = Some(more),
+                        None => drop(pins.pop()),
+                    }
+                }
+                found
+            });
+            match found {
+                Some(found) => {
+                    newer = newer.and(found.heading);
+                    poses.extend(found.poses);
+                }
+                // As it was left, where the mates hold.
+                None => poses.extend(to.keys().map(|b| (b.clone(), went.poses[b]))),
+            }
+        }
+        Went { heading: went.heading.and(newer), poses }
     }
 
     /// The status at `placed`.
@@ -1090,7 +1253,7 @@ impl AssemblyDocument {
             let from = from.as_ref().map(|from| from.beside(hold).0);
             motion::followed(&p.bodies, from.as_deref(), &p.holding(&constraints, explain), &after.heading)
         };
-        let went = p.settled(&p.bodies, None, solve, |_| true).map_err(|r| p.unheld(r))?;
+        let went = p.settled(&p.bodies, [&BTreeSet::new(); 2], solve, |_| true).map_err(|r| p.unheld(r))?;
         Ok((p, went))
     }
 
@@ -1103,19 +1266,23 @@ impl AssemblyDocument {
             let (constraints, explain) = p.beside(hold);
             motion::followed(&p.bodies, None, &p.holding(&constraints, explain), &heading)
         };
-        let went = p.settled(&p.bodies, None, solve, |_| true).map_err(|r| p.unheld(r))?;
+        let went = p.settled(&p.bodies, [&BTreeSet::new(); 2], solve, |_| true).map_err(|r| p.unheld(r))?;
         let status = p.status(&went.poses, &mut self.groups).map_err(|r| p.unheld(r))?;
         Ok(Solved { placements: went.poses, heading: went.heading, status })
     }
 
+    /// Where `truth` puts the movers, which has `moved`, `path` among them, where they are wished and
+    /// everything else as `before` has it.
     pub(crate) fn solve_drag_truth(
         &mut self,
         before: &Assembly,
         truth: &Assembly,
         path: &Body,
+        moved: &BTreeSet<Body>,
         wanted: Wanted,
     ) -> Result<Went, MateRefusal> {
         let mut p = self.asked(truth)?;
+        p.take_frames(moved, &Scope::new(truth, &self.table, &self.store))?;
         // Where the movers were: a closed loop follows the wish from there.
         let held = self.placed_by(before, &p).unwrap_or_else(|| p.bodies.clone());
         p.count_turns(&held);
@@ -1143,26 +1310,53 @@ impl AssemblyDocument {
                 }
             }
         };
-        let whole =
-            Frames { at: &held, holds: p.frames.iter().filter(|f| *f != path).map(|f| (f, Hold::Whole)).collect() };
-        let within = if whole.holds.is_empty() { None } else { solve(&whole.constraints()).ok() };
-        let within = within.filter(|went| gives(&went.poses));
-        let along = || {
-            let went = p.along(&held, path, wish?).filter(gives).map(Went::from)?;
-            if let Wanted::Pull { freedom, .. } = wanted {
-                freedom.set(Freedom::Asked);
-            }
-            Some(went)
+        // What is moved goes where its own mates let it, and what is in it comes after.
+        let go: BTreeSet<Body> = mechanism::carried(&p.bodies, moved).into_keys().cloned().collect();
+        // Where everything that goes along can go as it is wished, it does.
+        let asked = matches!(wanted, Wanted::Place { .. }) && go.len() > moved.len();
+        let asked = (asked && motion::holds(&p.bodies, &p.mated(false))).then(|| Went::from(p.bodies.clone()));
+        let within = || {
+            let whole = p.framed(&held, &go).constraints();
+            let went = if whole.is_empty() { None } else { solve(&whole).ok() };
+            went.filter(|went| gives(&went.poses))
         };
-        let went = match within.or_else(along) {
+        // Then as little as can be gives way: the sub-assemblies beside it, the one it is in as a
+        // whole, those beside that, and so on outwards.
+        let wider = || {
+            let around: Vec<&Body> = p.frames.iter().rev().filter(|f| *f != path && path.starts_with(f)).collect();
+            let beside = p.frames.iter().filter(|f| !go.contains(*f)).count() > around.len();
+            (0..around.len()).find_map(|n| {
+                let stay: BTreeSet<Body> = around[n..].iter().copied().cloned().collect();
+                let others = || p.settled(&held, [&go, &stay], solve, gives).ok().filter(|went| gives(&went.poses));
+                let whole = || {
+                    let went = p.along(&held, path, around[n], wish?).filter(gives).map(Went::from)?;
+                    if let Wanted::Pull { freedom, .. } = wanted {
+                        freedom.set(Freedom::Asked);
+                    }
+                    Some(went)
+                };
+                if n > 0 || beside { others().or_else(whole) } else { whole() }
+            })
+        };
+        let went = match asked.or_else(within).or_else(wider) {
             Some(went) => went,
-            None => p.settled(&held, Some(path), solve, gives).map_err(|r| p.unheld(r))?,
+            None => p.settled(&held, [&go, &BTreeSet::new()], solve, gives).map_err(|r| p.unheld(r))?,
         };
+        let went = p.taken_along(went, &held, moved, path, &before.heading);
         p.count_turns(&went.poses);
-        let poses = motion::solve(&went.poses, &p.mated(true)).map_err(|r| p.unheld(r))?;
-        // They are proved there. A pose whose freedoms cannot be counted is refused too.
+        let mut poses = motion::solve(&went.poses, &p.mated(true)).map_err(|r| p.unheld(r))?;
+        // They are proved there. A pose whose freedoms cannot be counted is refused too, unless that
+        // was for how far the mates may miss: two that ask the same then look like two that do not.
         p.count_turns(&poses);
-        motion::countable(&poses, &p.mated(true), self.last_groups()).map_err(|r| p.unheld(r))?;
+        let mut counted = motion::countable(&poses, &p.mated(true), self.last_groups());
+        if counted.as_ref().is_err_and(|r| r.code == RefusalCode::UncertainRank)
+            && let Some(finer) = motion::refined(&poses, &p.mated(false))
+        {
+            poses = finer;
+            p.count_turns(&poses);
+            counted = motion::countable(&poses, &p.mated(true), self.last_groups());
+        }
+        counted.map_err(|r| p.unheld(r))?;
         let heading = before.heading.clone().and(went.heading).at(&poses);
         Ok(Went { heading, poses })
     }

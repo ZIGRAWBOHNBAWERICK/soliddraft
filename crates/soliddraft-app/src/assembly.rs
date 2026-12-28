@@ -1487,8 +1487,9 @@ fn act(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAction) 
         AssemblyAction::Place(path, placement) => {
             let checks = state.assembly.checks();
             let Some(s) = state.assembly.session.as_mut() else { return };
+            let depth = s.doc.undo_depth();
             let result = checks
-                .begin(&mut s.doc, path)
+                .begin(&mut s.doc, path.clone())
                 .map_err(|e| e.to_string())
                 .and_then(|_| s.doc.preview_drag(placement).map_err(|e| e.to_string()))
                 .and_then(|_| s.doc.commit_drag().map_err(|e| e.to_string()));
@@ -1496,6 +1497,7 @@ fn act(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAction) 
                 s.doc.cancel_drag();
             }
             match result {
+                Ok(()) if s.doc.drag_released() => s.leaving(&path, depth, true),
                 Ok(()) => {
                     let (said, kind) = s.moved("Moved".into());
                     state.note(said, kind);
@@ -2781,9 +2783,10 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
             ui.colored_label(theme::muted(), e.to_string());
         }
         if released && s.doc.dragging() {
-            if let Err(e) = s.doc.commit_drag() {
-                ui.colored_label(theme::muted(), e.to_string());
-            }
+            let (path, depth) = (draft.path.clone(), s.doc.undo_depth());
+            // The view says what came of it, a refusal too.
+            let _ = s.doc.commit_drag();
+            s.leaving(&path, depth, false);
             s.draft = None;
             return;
         }

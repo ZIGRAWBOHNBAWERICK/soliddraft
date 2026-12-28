@@ -8,6 +8,10 @@
 //! parts of the graph its mates make, taken apart at every part that is held whole, as Kramer has it
 //! (*Solving Geometric Constraint Systems*, 1992), and nothing outside one bears on what happens in
 //! it. When the drag is let go every mate of the assembly is tested where the parts are.
+//!
+//! What is moved takes along all that is in it ([`carried`]), whether a mate reads it or not and
+//! however deep it is. What a step solves, what holds the frames of flexible sub-assemblies in it and
+//! where it leaves the parts all go by that.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -79,11 +83,12 @@ impl AssemblyDocument {
         };
         let resting = problem.mates.iter().filter(|m| rests_on_places(m)).map(|m| m.name().to_owned());
         let mut fresh: BTreeSet<String> = resting.chain(driven.iter().cloned()).collect();
-        let whole = self.prove_problem(problem)?;
+        let mut whole = self.prove_problem(problem)?;
         let held: BTreeSet<Body> = match &moves {
             Moves::Parts(parts) => parts.clone(),
             Moves::Values(_) => BTreeSet::new(),
         };
+        whole.take_frames(&held, &Scope::new(&self.assembly, &self.table, &self.store))?;
         let problem = whole.around(&held, &driven);
         fresh.retain(|name| problem.constraints.iter().any(|c| c.mate() == name));
         let coupled = problem.constraints.iter().any(couples);
@@ -91,9 +96,9 @@ impl AssemblyDocument {
         Ok(())
     }
 
-    /// Whether a mate reads `body`, of what the step under way moves.
+    /// Whether a mate ties `body`, of what the step under way moves, to something it does not carry.
     pub(super) fn moves_by_mates(&self, body: &Body) -> bool {
-        self.mechanism.as_ref().is_some_and(|m| m.problem.bodies.contains_key(body))
+        self.mechanism.as_ref().is_some_and(|m| m.problem.ties_outside(body))
     }
 
     /// Whether joints are coupled among what the step under way moves.
@@ -167,6 +172,27 @@ fn turned(constraints: &mut [Constraint], scope: &Scope) {
     }
 }
 
+/// The movers at `path` and in it. A path sorts right before those under it.
+pub(super) fn under<'a>(bodies: &'a BTreeMap<Body, Placement>, path: &Body) -> impl Iterator<Item = &'a Body> {
+    bodies.range(path.clone()..).map(|(b, _)| b).take_while(move |b| b.starts_with(path))
+}
+
+/// What goes along when `moved` are moved: each of them and every mover in it, with the one that
+/// carries it.
+pub(super) fn carried<'a>(
+    bodies: &'a BTreeMap<Body, Placement>,
+    moved: &'a BTreeSet<Body>,
+) -> BTreeMap<&'a Body, &'a Body> {
+    let mut out = BTreeMap::new();
+    for path in moved {
+        for body in under(bodies, path) {
+            // The outermost comes first, and takes the others along.
+            out.entry(body).or_insert(path);
+        }
+    }
+    out
+}
+
 /// The parts and mates, by index, that moving `held` or the values of the mates called `driven` can
 /// bear on: those joined to them by mates that do not pass through a part held whole, with the
 /// frames of flexible sub-assemblies around them and all that is in those.
@@ -185,10 +211,6 @@ pub(super) fn reached(
         _ => None,
     };
     let whole: BTreeSet<Body> = mated.constraints.iter().filter_map(whole).collect();
-    // A path sorts right before those under it.
-    let within = |path: &Body| -> Vec<Body> {
-        bodies.range(path.clone()..).map(|(b, _)| b).take_while(|b| b.starts_with(path)).cloned().collect()
-    };
     let (mut out, mut which) = (BTreeSet::new(), BTreeSet::new());
     let mut take = |part: &mut Option<motion::Part>, waiting: &mut Vec<Body>| {
         let (bodies, mates) = part.take().expect("not taken yet");
@@ -197,7 +219,7 @@ pub(super) fn reached(
         out.extend(bodies.into_keys());
         which.extend(mates);
     };
-    let mut waiting: Vec<Body> = held.iter().flat_map(within).collect();
+    let mut waiting: Vec<Body> = carried(bodies, held).into_keys().cloned().collect();
     let drives = |(_, mates): &motion::Part| mates.iter().any(|i| driven.contains(mated.constraints[*i].mate()));
     for part in parts.iter_mut().filter(|p| p.as_ref().is_some_and(drives)) {
         take(part, &mut waiting);
@@ -211,7 +233,7 @@ pub(super) fn reached(
         let stays = whole.contains(&body);
         if !stays {
             waiting.extend(mated.frames.iter().filter(|f| body.starts_with(f)).cloned());
-            waiting.extend(within(&body));
+            waiting.extend(under(bodies, &body).cloned());
         }
         let its = |(b, _): &motion::Part| b.contains_key(&body) && (!stays || b.keys().all(|b| whole.contains(b)));
         for part in parts.iter_mut().filter(|p| p.as_ref().is_some_and(its)) {

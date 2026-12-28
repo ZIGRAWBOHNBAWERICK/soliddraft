@@ -117,13 +117,13 @@ pub(super) fn pinned(pose: &mut Poses, cs: &[Constraint]) {
 /// What a walk asks for at a point on its way.
 struct Ask {
     constraints: Vec<Constraint>,
-    /// A body put somewhere before the constraints correct everything together.
-    carried: Option<(Body, Placement)>,
+    /// Bodies put somewhere before the constraints correct everything together.
+    carried: Vec<(Body, Placement)>,
 }
 
 impl From<Vec<Constraint>> for Ask {
     fn from(constraints: Vec<Constraint>) -> Ask {
-        Ask { constraints, carried: None }
+        Ask { constraints, carried: Vec::new() }
     }
 }
 
@@ -176,7 +176,7 @@ fn walk(
             pinned(&mut guess, &cs);
             guess.extend(carried.clone());
             let own = mated.with(&cs);
-            let near = 0.5 * turning(&going) + if carried.is_some() || step <= shortest { LOOSE } else { STRAY };
+            let near = 0.5 * turning(&going) + if !carried.is_empty() || step <= shortest { LOOSE } else { STRAY };
             relax(&guess, spread(&guess, own.ties), &own)
                 .ok()
                 .filter(|next| apart(&pose, next).0 <= TURN && (way.is_none() || apart(&guess, next).0 <= near))
@@ -190,7 +190,7 @@ fn walk(
                     // A step bends. The way at its end is as far off its chord as the way at
                     // its start, on the other side.
                     way = Some(match way {
-                        Some(_) if carried.is_none() => went.iter().zip(&going).map(|(w, g)| 2.0 * w - g).collect(),
+                        Some(_) if carried.is_empty() => went.iter().zip(&going).map(|(w, g)| 2.0 * w - g).collect(),
                         _ => went,
                     });
                 }
@@ -481,7 +481,7 @@ fn direct(bodies: &Poses, mated: &Mated) -> Result<Poses, MateRefusal> {
 /// Drags `body` towards `target` in the root's frame from `bodies`, where the mates hold,
 /// when it is in a closed loop or a coupling: the pose nearest the wish reached without a
 /// jump, going on from where `heading` says. `None` when it is in neither, or nothing in it
-/// turns.
+/// turns. Says where the bodies go that hang together with it.
 pub(in crate::mates) fn dragged(
     bodies: &Poses,
     mated: &Mated,
@@ -542,20 +542,64 @@ pub(in crate::mates) fn dragged(
     let (pose, way) = best.unwrap_or_else(|| {
         let went = walk(&b, &own, steps, halvings, heading.way(&b), |t| Ask {
             constraints: cs.clone(),
-            carried: Some((body.clone(), toward(t))),
+            carried: vec![(body.clone(), toward(t))],
         });
         let target = Placement::new(to, target.translation);
         let pose = pulled(went.pose.clone(), &own, body, start.translation, target, slide / steps as f64);
         let way = if pose == went.pose { went.way } else { Some(gone(&went.pose, &pose)) };
         (pose, way)
     });
-    let mut poses = bodies.clone();
     let mut newer = Heading::default();
     if let Some(way) = &way {
         newer.add(&pose, way);
     }
-    poses.extend(pose);
-    Some(Went { heading: newer, poses })
+    Some(Went { heading: newer, poses: pose })
+}
+
+/// Where the bodies of `from`, which hang together by `mated`, go when some of them are taken along
+/// to where `to` has them, by way of `along` from 0 to 1. Those of `pins` get there, or there is no
+/// answer, and the mates correct the others. A closed loop and coupled joints follow in short steps
+/// from `from`, going on from where `heading` says; so does anything when it is to go `stepped`, as
+/// far as the mates let it.
+pub(in crate::mates) fn taken_along(
+    [from, to]: [&Poses; 2],
+    mated: &Mated,
+    pins: &[&Body],
+    along: impl Fn(f64) -> Vec<(Body, Placement)>,
+    heading: &Heading,
+    stepped: bool,
+) -> Option<Went> {
+    let own = Mated { explain: false, ..*mated };
+    let pinned = |t: f64| -> Ask {
+        let (pinned, carried): (Vec<_>, Vec<_>) = along(t).into_iter().partition(|(body, _)| pins.contains(&body));
+        let pin = |(body, at)| Constraint::Origin { mate: "carried".into(), body, axes: true, at };
+        Ask { constraints: own.constraints.iter().cloned().chain(pinned.into_iter().map(pin)).collect(), carried }
+    };
+    let coupled = coupled(&own);
+    let steps = closed(from, &own) || coupled;
+    if !(steps || stepped) || certify(from, &own).is_err() {
+        let mut asked = pinned(1.0).constraints;
+        // What is between those that go as one goes with them. Rounded, it can miss as fractions.
+        asked
+            .retain(|c| matches!(c, Constraint::Origin { .. }) || !own.moves(c).iter().all(|body| pins.contains(body)));
+        return solve(to, &own.with(&asked)).ok().filter(|placed| holds(placed, &own)).map(Went::from);
+    }
+    let steps = ((apart(from, to).0.to_degrees() / STEP_DEGREES).ceil() as usize).clamp(4, 72);
+    let halvings = if coupled { COUPLED_HALVINGS } else { DRAG_HALVINGS };
+    let went = walk(from, &own, steps, halvings, heading.way(from), pinned);
+    let there = |body: &&Body| {
+        let (at, wanted) = (went.pose[*body], to[*body]);
+        let turn = (at.rotation - wanted.rotation).length().min((at.rotation + wanted.rotation).length());
+        at.translation.distance(wanted.translation) <= MM && turn <= RAD
+    };
+    if went.reached < 1.0 && !pins.iter().all(there) {
+        return None;
+    }
+    let mut newer = Heading::default();
+    if let Some(way) = &went.way {
+        newer.add(&went.pose, way);
+    }
+    Some(Went { heading: newer, poses: went.pose })
 }
 
 /// `pose`, reached from `start`, with `body` brought on towards `target` while the mates let it come

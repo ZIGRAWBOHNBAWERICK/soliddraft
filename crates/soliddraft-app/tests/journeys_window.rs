@@ -985,12 +985,12 @@ fn copies_are_written_when_due_and_offered_newest_first() {
         let mut session = Recovery::start(&root, AutosavePolicy { enabled, interval_seconds, edits }).unwrap();
         let mut doc = Document::new("Due", soliddraft_app::startup::kernel());
         let start = Instant::now();
-        session.tick(&doc, None, "test", start);
+        session.tick(&[(&doc, None)], None, "test", start);
         for i in 0..made {
             edit(&mut doc, 3.0 + f64::from(i));
-            session.tick(&doc, None, "test", start);
+            session.tick(&[(&doc, None)], None, "test", start);
         }
-        session.tick(&doc, None, "test", start + Duration::from_millis(after_ms));
+        session.tick(&[(&doc, None)], None, "test", start + Duration::from_millis(after_ms));
         session.flush();
         let copy = session.folder().join(file_name(doc.model().id(), DocKind::Part));
         assert_eq!(copy.exists(), expected, "case {case}");
@@ -1010,7 +1010,7 @@ fn copies_are_written_when_due_and_offered_newest_first() {
         for depth in 0..=i {
             edit(&mut doc, 5.0 + depth as f64);
         }
-        session.tick(&doc, None, "test", Instant::now());
+        session.tick(&[(&doc, None)], None, "test", Instant::now());
         session.flush();
         drop(session);
         std::thread::sleep(Duration::from_millis(5));

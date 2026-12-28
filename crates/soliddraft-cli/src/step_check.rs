@@ -15,7 +15,7 @@ use std::time::Instant;
 use glam::Vec3;
 use serde_json::{Value, json};
 use soliddraft_app::app_tools::AppTools;
-use soliddraft_app::document::{DisplayMesh, Document, PickEntry};
+use soliddraft_app::document::{DisplayMesh, Document, PickEntry, Selection};
 use soliddraft_app::geometry_message::refusal;
 use soliddraft_app::import::{Preview, Review, commit};
 use soliddraft_app::startup::kernel;
@@ -194,6 +194,8 @@ fn part(log: &Log, state: &mut AppState, index: usize, folder: &Path, hole: bool
     let Some(spot) = Spot::find(&state.doc) else {
         return log.say("hole", json!({ "part": index, "flat": flat_faces(&state.doc), "place": null }));
     };
+    // A click on the face makes its body the one the hole goes into.
+    state.doc.target_selection(Some(Selection::Face(spot.id)));
     let asked = json!({ "face": spot.face, "points": [spot.at], "diameter": spot.diameter, "depth": spot.diameter });
     let answered = answer(tool(state, "hole", &asked));
     let made = answered["ok"] == true;
@@ -387,6 +389,7 @@ impl Surface {
 /// Where the hole goes: the roomiest place found on a flat face.
 struct Spot {
     body: u32,
+    id: FaceId,
     face: String,
     at: [f64; 3],
     /// Against the face's outward normal.
@@ -418,7 +421,7 @@ impl Spot {
         let mut best: Option<Spot> = None;
         for face in flat.into_iter().take(TRIED_FACES) {
             let (Some(normal), Some(triangles)) = (face.normal, triangles.get(&face.id)) else { continue };
-            let Some(label) = doc.named_face(face.id).map(|named| named.label.clone()) else { continue };
+            let Some(label) = name_of(doc, face.id) else { continue };
             let rim: Vec<(Vec3, Vec3)> = mesh
                 .edges
                 .iter()
@@ -447,6 +450,7 @@ impl Spot {
                 let off = (p.x - c.x) * n.x + (p.y - c.y) * n.y + (p.z - c.z) * n.z;
                 best = Some(Spot {
                     body: key,
+                    id: face.id,
                     face: label.clone(),
                     at: [p.x - off * n.x, p.y - off * n.y, p.z - off * n.z],
                     into: [-n.x, -n.y, -n.z],
@@ -456,6 +460,17 @@ impl Spot {
         }
         best
     }
+}
+
+/// A face's name as the commands take it: its feature's, its own, and which piece it is where
+/// a feature cut it in several.
+fn name_of(doc: &Document, id: FaceId) -> Option<String> {
+    let face = doc.named_face(id)?;
+    let feature = doc.features.iter().find(|f| f.id == face.feature)?;
+    let pieces: Vec<_> = doc.faces.iter().filter(|f| f.feature == face.feature && f.label == face.label).collect();
+    let piece = pieces.iter().position(|f| f.id == id)? + 1;
+    let which = if pieces.len() > 1 { format!(" ({piece})") } else { String::new() };
+    Some(format!("{} · {}{which}", feature.name, face.label))
 }
 
 /// The distance from `p` to the segment.

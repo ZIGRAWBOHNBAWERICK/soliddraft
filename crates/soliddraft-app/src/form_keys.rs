@@ -72,6 +72,8 @@ struct Keys {
     accepted: Option<Id>,
     /// The field whose text Enter or Tab found to be no number.
     refused: Option<Id>,
+    /// The last frame in which the field with the keyboard held such text.
+    unread_at: Option<u64>,
 }
 
 fn keys<R>(ctx: &Context, f: impl FnOnce(&mut Keys) -> R) -> R {
@@ -182,7 +184,15 @@ pub(crate) fn digits(ctx: &Context, id: Id) {
 
 /// Notes that the text of the field with the keyboard is no number.
 pub(crate) fn unread(ctx: &Context, id: Id) {
-    keys(ctx, |k| k.now.unread = Some(id));
+    let frame = ctx.cumulative_frame_nr();
+    keys(ctx, |k| (k.now.unread, k.unread_at) = (Some(id), Some(frame)));
+}
+
+/// Whether the click being answered took the keyboard from text that is no number. A button
+/// that accepts the form waits then: the value it would accept is not the one that was typed.
+pub(crate) fn dropped(ctx: &Context) -> bool {
+    let frame = ctx.cumulative_frame_nr();
+    keys(ctx, |k| k.unread_at.is_some_and(|at| frame <= at + 2))
 }
 
 /// Whether Enter or Tab was pressed on the field while its text was no number.

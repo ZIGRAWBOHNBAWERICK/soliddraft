@@ -99,14 +99,9 @@ impl SolidDraftApp {
                 self.state.doc.selection = Some(Selection::Feature(id));
             }
             EditorAction::Commit => {
-                // A refused size stays open for correction: OK cannot apply the last
-                // accepted one in its place.
-                if self
-                    .state
-                    .editor
-                    .as_ref()
-                    .is_some_and(|e| e.feedback.size.is_some() || e.feedback.second_size.is_some())
-                {
+                // Text that is no number keeps the form open: OK does not apply the value from
+                // before it.
+                if crate::form_keys::dropped(ctx) {
                     return;
                 }
                 if let Some(why) = self

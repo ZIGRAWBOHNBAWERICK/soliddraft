@@ -498,7 +498,7 @@ impl FeatureEditor {
 
     pub(crate) fn suggested_fillet_radius(&self) -> Option<f64> {
         let EditorParams::Fillet(params) = &self.params else { return None };
-        if self.feedback.size.is_some() || self.feedback.pick.is_some() {
+        if self.feedback.pick.is_some() {
             return None;
         }
         let reason =
@@ -655,12 +655,6 @@ impl FeatureEditor {
         if self.marked.0 != self.edges() || self.marked.1 != before {
             self.marked = (self.edges().to_vec(), before);
             self.marks = doc.edge_paths(&self.marked.0, before);
-        }
-        if self.feedback.size.is_some() || self.feedback.second_size.is_some() {
-            self.preview = Preview::default();
-            self.error = None;
-            self.last = None;
-            return;
         }
         if self.last.as_ref() == Some(&self.params) {
             return;
@@ -1149,8 +1143,6 @@ pub struct DimEdit {
     /// Original display text: unchanged acceptance must not round the target.
     pub opened_with: String,
     pub focus: bool,
-    /// Why what was typed was not taken.
-    pub error: Option<String>,
     /// The undo depth before the dimension this opened for was placed, so its first value
     /// joins that step. `None` for a dimension opened again later.
     pub placed: Option<usize>,
@@ -1160,7 +1152,7 @@ impl DimEdit {
     /// Open a value using the viewport's compact display text.
     pub fn new(constraint: ConstraintId, value: f64) -> Self {
         let text = crate::sketch::fmt_value(value);
-        Self { constraint, opened_with: text.clone(), text, focus: true, error: None, placed: None }
+        Self { constraint, opened_with: text.clone(), text, focus: true, placed: None }
     }
 }
 

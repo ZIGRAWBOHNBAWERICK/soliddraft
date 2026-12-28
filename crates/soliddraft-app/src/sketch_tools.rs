@@ -688,7 +688,7 @@ pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppActi
                     .add_enabled(operation.is_some(), egui::Button::new("Apply"))
                     .on_hover_text("Apply the preview as one undo step")
                     .clicked();
-                if (apply_now || accept)
+                if ((apply_now && !crate::form_keys::dropped(ui.ctx())) || accept)
                     && let Some(operation) = operation
                 {
                     apply(s, &operation, actions);

@@ -25,6 +25,7 @@ WRITTEN = {
     "dimension_edit.rs": "the reader's own answer",
     "geometry_message.rs": "a refusal's words",
     "import/mod.rs": "an exact decimal, kept as text",
+    "main.rs": "a command line",
     "measure/answer.rs": "a number just shown",
     "pmi/tools.rs": "a tool call",
     "script/back.rs": "a script",

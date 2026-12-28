@@ -276,10 +276,9 @@ fn the_handle_moves_along_one_axis_and_takes_a_number() {
         assert_eq!(end.rotation, start.rotation);
         assert_eq!(session(app).doc.undo_depth(), depth + 1);
 
-        // The number is from where the arrow was first taken.
-        app.get_by_label("Move along X by").focus();
-        app.run_steps(2);
-        app.get_by_label("Move along X by").type_text("25");
+        // The number is from where the arrow was first taken. The drag gave the box the keyboard.
+        assert!(app.get_by_label("Move along X by").is_focused());
+        app.event(egui::Event::Text("25".into()));
         app.run_steps(2);
         app.key_press(Key::Enter);
         app.run_steps(6);

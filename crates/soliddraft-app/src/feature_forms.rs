@@ -936,13 +936,11 @@ pub(crate) fn context(state: &crate::state::AppState) -> Option<Context> {
     })
 }
 
-/// The message the open form shows: why OK was refused, a refused size or pick, or why
+/// The message the open form shows: why OK was refused, a refused pick, or why
 /// the preview failed.
 pub(crate) fn message(editor: &crate::state::FeatureEditor) -> Option<String> {
     editor
         .refusal()
-        .or(editor.feedback.size.as_deref())
-        .or(editor.feedback.second_size.as_deref())
         .or(editor.feedback.pick.as_deref())
         .or(editor.error.as_deref())
         .map(crate::geometry_message::for_user)
@@ -1088,6 +1086,12 @@ pub(crate) fn number(ui: &mut egui::Ui, label: &str, unit: &str, field: crate::n
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, &name));
     #[cfg(target_arch = "wasm32")]
     crate::web::show_visible_control(ui, name, response.rect);
+}
+
+/// A size that takes any length above nothing.
+fn size(ui: &mut egui::Ui, label: &str, value: &mut f64) {
+    let range = crate::number_field::ABOVE_ZERO..=f64::INFINITY;
+    number(ui, label, "mm", crate::number_field::NumberField::new(value).speed(0.1).range(range));
 }
 
 pub(crate) fn mm(ui: &mut egui::Ui, label: &str, value: &mut f64) {
@@ -1817,9 +1821,6 @@ pub(crate) fn render(
                     (setback, "G2 with setback corners"),
                 ],
             );
-            if p.style != before {
-                editor.feedback.second_size = None;
-            }
         }
         (EditorParams::Fillet(p), Key::EndRadius | Key::FilletSetback) => {
             let second_size = match (&mut p.style, key) {
@@ -1830,15 +1831,7 @@ pub(crate) fn render(
                 _ => None,
             };
             if let Some((label, size)) = second_size {
-                let rect = crate::number_field::cell(ui);
-                properties::size_input(
-                    ui,
-                    label,
-                    size,
-                    &mut editor.feedback.second_size,
-                    rect,
-                    egui::Id::new(("feature_size", editor.target, key)),
-                );
+                self::size(ui, label, size);
             }
         }
         (EditorParams::Fillet(p), Key::SetbackFit) => {
@@ -1863,45 +1856,20 @@ pub(crate) fn render(
             }
         }
         (EditorParams::Fillet(p), Key::Radius) => {
-            let rect = crate::number_field::cell(ui);
-            properties::size_input(
-                ui,
-                "Radius",
-                &mut p.radius,
-                &mut editor.feedback.size,
-                rect,
-                egui::Id::new(("feature_size", editor.target, key)),
-            );
+            size(ui, "Radius", &mut p.radius);
         }
         (EditorParams::Chamfer(p), Key::Distance) => {
-            let rect = crate::number_field::cell(ui);
-            properties::size_input(
-                ui,
-                "Distance",
-                &mut p.distance,
-                &mut editor.feedback.size,
-                rect,
-                egui::Id::new(("feature_size", editor.target, key)),
-            );
+            size(ui, "Distance", &mut p.distance);
         }
         (EditorParams::Chamfer(p), Key::TwoDistances) => {
             let mut unequal = p.other_distance.is_some();
             if crate::look::tick(ui, &mut unequal, "Two distances").changed() {
                 p.other_distance = unequal.then_some(p.distance);
-                editor.feedback.second_size = None;
             }
         }
         (EditorParams::Chamfer(p), Key::Distance2) => {
             if let Some(other) = &mut p.other_distance {
-                let rect = crate::number_field::cell(ui);
-                properties::size_input(
-                    ui,
-                    "Distance 2",
-                    other,
-                    &mut editor.feedback.second_size,
-                    rect,
-                    egui::Id::new(("feature_size", editor.target, key)),
-                );
+                size(ui, "Distance 2", other);
             }
         }
         (EditorParams::Hole(p), Key::HoleDepth) => {

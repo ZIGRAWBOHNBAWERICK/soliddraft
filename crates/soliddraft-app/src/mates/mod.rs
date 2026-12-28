@@ -8,7 +8,7 @@ pub(crate) mod registry;
 pub(crate) mod tools;
 mod words;
 
-pub use panel::{Draft, Family, MateAction, apply};
+pub use panel::{Draft, Family, MateAction, SlotMode, WidthMode, apply};
 pub(crate) use panel::{follow, report};
 pub use pick::MatePick;
 pub(crate) use registry::timeline_params;

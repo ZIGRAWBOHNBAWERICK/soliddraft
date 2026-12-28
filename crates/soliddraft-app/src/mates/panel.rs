@@ -1012,14 +1012,22 @@ impl Draft {
 
 /// The box of one of them. A length may bring its own unit, "1.2 cm"; a bare number, and a sum
 /// of them, takes the one the box shows. Answers whether Enter was pressed in it.
-fn number(ui: &mut egui::Ui, main: Main<'_>) -> bool {
-    let Main { name, unit, text, .. } = main;
+fn number(ui: &mut egui::Ui, main: Main<'_>, values: &soliddraft_model::ValueTable) -> bool {
+    let (name, unit, text) = (main.name, main.unit, main.text);
     let same = crate::number_field::same(text);
     let bare = |text: &str| !text.trim().is_empty() && typed_number(text, Unit::Number).is_ok();
     let held = text.strip_suffix(" mm").filter(|held| unit == "mm" && bare(held));
     let mut shown = held.unwrap_or(text).to_owned();
     let unit = if unit == "mm" && held.is_none() && !shown.trim().is_empty() { "" } else { unit };
-    let response = crate::number_field::typed(ui, None, same, unit, &mut shown, false);
+    let kind = match main.unit {
+        "mm" => Unit::Length,
+        "°" => Unit::Angle,
+        _ => Unit::Number,
+    };
+    // A length may be one of the assembly's values too.
+    let named = |text: &str| values.parse(text).and_then(|expression| values.length(&expression)).is_ok();
+    let read = |text: &str| typed_number(text, kind).err().filter(|_| kind != Unit::Length || !named(text));
+    let response = crate::number_field::typed(ui, None, same, unit, &mut shown, false, read);
     if response.changed() {
         *text = if unit == "mm" && bare(&shown) { format!("{shown} mm") } else { shown };
     }
@@ -1214,11 +1222,13 @@ pub fn show_suite(ui: &mut egui::Ui, state: &mut AppState) {
                     }
                 }
                 Key::Value | Key::Second => {
+                    let Some(session) = &state.assembly.session else { return false };
+                    let values = &session.doc.assembly().values;
                     let draft = &mut state.assembly.mate;
                     let before = draft.distance.clone();
                     if let Some(main) = draft.numbers().into_iter().nth(usize::from(key == Key::Second)) {
                         // Enter in the field is Enter in the form.
-                        entered |= number(ui, main);
+                        entered |= number(ui, main, values);
                     }
                     draft.typed |= draft.distance != before;
                 }

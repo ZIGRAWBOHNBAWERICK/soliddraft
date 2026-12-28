@@ -126,7 +126,11 @@ impl Typed {
     /// The text as a value to apply, why it cannot be one, or `None` when Enter has nothing
     /// to do.
     pub fn typed(&self) -> Result<Option<String>, String> {
-        let text = self.text.trim();
+        self.read(&self.text)
+    }
+
+    fn read(&self, text: &str) -> Result<Option<String>, String> {
+        let text = text.trim();
         if text == self.opened_with {
             return Ok(None);
         }
@@ -219,19 +223,23 @@ pub(crate) fn number_box(ui: &mut egui::Ui, state: &mut AppState) {
     crate::form_keys::form(ui, |ui, accept| {
         let (mut left, mut held) = (None, false);
         for (i, value) in edit.values.iter_mut().enumerate() {
-            let Typed { label, unit, text, .. } = value;
-            let unit = if unit == "deg" { "°" } else { unit.as_str() };
-            let (id, same) = (Some(egui::Id::new(("dimension_value_text", i))), crate::number_field::same(text));
+            let mut text = value.text.clone();
+            let label = &value.label;
+            let unit = if value.unit == "deg" { "°" } else { value.unit.as_str() };
+            let (id, same) = (Some(egui::Id::new(("dimension_value_text", i))), crate::number_field::same(value));
             let focus = focus == Some(i);
+            let field = |ui: &mut egui::Ui| {
+                crate::number_field::typed(ui, id, same, unit, &mut text, focus, |text| value.read(text).err())
+            };
             let response = if i == 0 {
-                let typed = |ui: &mut egui::Ui| crate::number_field::typed(ui, id, same, unit, text, focus);
-                crate::form_bar::number_box(ui, label, focus, typed)
+                crate::form_bar::number_box(ui, label, focus, field)
             } else {
                 ui.label(label.as_str());
-                crate::number_field::typed(ui, id, same, unit, text, focus)
+                field(ui)
             };
             let name = format!("{label} dimension value");
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, name.clone()));
+            value.text = text;
             held |= response.has_focus() || response.gained_focus();
             if response.lost_focus() {
                 left = Some(i);

@@ -199,7 +199,7 @@ impl Widget for NumberField<'_> {
 
 /// A box for a value typed as text, such as one with its own unit. The first frame of `focus`
 /// gives it the keyboard. Taking the keyboard selects the old value, so typing replaces it.
-/// `same` is what the box holds, as [`same`] has it.
+/// `same` is what the box holds, as [`same`] has it. `read` answers why a text is not taken.
 pub(crate) fn typed(
     ui: &mut Ui,
     id: Option<egui::Id>,
@@ -207,6 +207,7 @@ pub(crate) fn typed(
     unit: &str,
     value: &mut String,
     focus: bool,
+    read: impl FnOnce(&str) -> Option<String>,
 ) -> Response {
     boxed(ui, "", unit, DIGITS, false, |ui| {
         let mut field = egui::TextEdit::singleline(value)
@@ -224,6 +225,8 @@ pub(crate) fn typed(
         if focus {
             response.request_focus();
         }
+        let at = response.has_focus() || response.lost_focus();
+        judge(ui, &response, at.then(|| read(value)), at && typing(ui.ctx()));
         select_when_reached(ui, &response, value.chars().count(), typing(ui.ctx()));
         response
     })
@@ -440,6 +443,9 @@ impl Widget for NumberSlider<'_> {
     }
 }
 
+/// The least a field takes for a size that has to be more than nothing.
+pub(crate) const ABOVE_ZERO: f64 = 1e-6;
+
 /// What a field takes.
 #[derive(Clone, Copy)]
 struct Reader {
@@ -459,6 +465,9 @@ impl Reader {
             Unit::Angle => "°",
             Unit::Count | Unit::Number => "",
         };
+        if least == ABOVE_ZERO && value < least {
+            return Err(format!("Enter a value above 0{unit}"));
+        }
         let said = |bound: f64| format!("{}{unit}", crate::values_tab::general(bound, 6));
         Err(match (least > -1e9, most < 1e9) {
             (true, true) => format!("Enter a value from {} to {}", said(least), said(most)),
@@ -519,15 +528,11 @@ impl Typed {
 }
 
 /// What a field remembers of the typing in it.
-#[derive(Clone, Default)]
+#[derive(Clone, Copy, Default)]
 struct Typing {
     /// Keys have changed its text since it took the keyboard.
     begun: bool,
     began: f64,
-    /// Why its text is no number.
-    why: Option<String>,
-    /// The user went on from that text, so it is said.
-    told: bool,
 }
 
 /// Adds a number widget that reads only typed text back into its value.
@@ -563,32 +568,50 @@ fn keeping(
         crate::form_keys::digits(ui.ctx(), response.id);
     }
     let now = (response.has_focus() || response.lost_focus()) && typing(ui.ctx());
-    if now || response.gained_focus() {
-        kept.told = false;
-    }
-    if response.gained_focus() {
-        kept.why = None;
-    }
     let said = typed.said.borrow_mut().take();
-    if let Some(said) = said {
-        kept.why = said;
-    }
-    // Enter or Tab on such text leaves it where it is; leaving it any other way drops it.
-    let (escaped, pressed) = ui.input(|i| (i.key_pressed(Key::Escape), i.pointer.any_pressed()));
-    let refused = crate::form_keys::refused(ui.ctx(), response.id);
-    kept.told |= kept.why.is_some() && (refused || (response.lost_focus() && !escaped));
-    // Said once the field is left, it goes with the next click.
-    kept.told &= response.has_focus() || response.lost_focus() || !pressed;
-    if response.has_focus() && kept.why.is_some() {
-        crate::form_keys::unread(ui.ctx(), response.id);
-    }
-    if let Some(why) = kept.why.as_deref().filter(|_| kept.told) {
-        refusal(ui, &response, why);
-    }
+    judge(ui, &response, said, now);
     kept.begun = (now && !response.lost_focus()) || (kept.begun && !response.gained_focus() && !response.lost_focus());
     ui.data_mut(|d| d.insert_temp(key, kept));
     select_when_reached(ui, &response, typed.shown.borrow().chars().count(), now);
     response
+}
+
+/// Why a field's text is not taken, and whether it is said: the user tried to go on from it.
+#[derive(Clone, Default)]
+struct Unread {
+    why: Option<String>,
+    told: bool,
+}
+
+/// Holds the keyboard in a field whose text is not taken, and says why once the user tries to
+/// go on. `read` is what reading the text came to, on a frame that read it.
+fn judge(ui: &Ui, response: &Response, read: Option<Option<String>>, typed_now: bool) {
+    let key = response.id.with("unread");
+    let mut unread: Unread = ui.data(|d| d.get_temp(key)).unwrap_or_default();
+    if response.gained_focus() {
+        unread = Unread::default();
+    }
+    if typed_now {
+        unread.told = false;
+    }
+    if let Some(why) = read {
+        unread.why = why;
+    }
+    if unread.why.is_some() {
+        // Enter or Tab leaves the text where it is; leaving it any other way drops it.
+        let (escaped, pressed) = ui.input(|i| (i.key_pressed(Key::Escape), i.pointer.any_pressed()));
+        let refused = crate::form_keys::refused(ui.ctx(), response.id);
+        unread.told |= refused || (response.lost_focus() && !escaped);
+        // Said once the field is left, it goes with the next click.
+        unread.told &= response.has_focus() || response.lost_focus() || !pressed;
+        if response.has_focus() {
+            crate::form_keys::unread(ui.ctx(), response.id);
+        }
+    }
+    if let Some(why) = unread.why.as_deref().filter(|_| unread.told) {
+        refusal(ui, response, why);
+    }
+    ui.data_mut(|d| d.insert_temp(key, unread));
 }
 
 /// Says under a value's box why what was typed in it is not taken.

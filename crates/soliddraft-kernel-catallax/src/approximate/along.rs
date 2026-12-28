@@ -34,7 +34,7 @@ pub(super) struct Path<'a> {
 enum Shape<'a> {
     /// A curve of a file, in the file's own parameters.
     Native {
-        curve: DisplayCurve,
+        curve: Box<DisplayCurve>,
         range: [f64; 2],
     },
     /// The line of an edge a file gives no curve for.
@@ -60,7 +60,7 @@ impl<'a> Path<'a> {
         let [low, high] = ends.iter().fold([f64::MAX, f64::MIN], |[low, high], at| [low.min(*at), high.max(*at)]);
         let ends = ends.iter().flat_map(|at| [at - (high - low), *at, at + (high - low)]);
         let joints = joints(ends, range);
-        let curve = curve.for_display(dec).map_err(imported::error)?;
+        let curve = Box::new(curve.for_display(dec).map_err(imported::error)?);
         Ok(Self { shape: Shape::Native { curve, range }, joints })
     }
 

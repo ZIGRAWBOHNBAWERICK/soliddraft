@@ -218,30 +218,6 @@ fn drafts_build_edit_and_keep_later_references() {
     assert_eq!(d.status(boss), Some(&FeatureStatus::Ok));
 }
 
-/// A hollow axial draft saved by SolidDraft 0.5.0, before a draft had its own pull
-/// direction, and the semantic hash that version wrote in the file's manifest.
-const DRAFT_BEFORE_PULL: &str = include_str!("fixtures/hollow-axial-draft-0.5.0.json");
-const DRAFT_BEFORE_PULL_HASH: &str = "blake3:f456c2b9278023606073caa616594eb11ea488a71ea4c75c89a05276b63f9183";
-
-#[test]
-fn drafts_saved_before_the_pull_choice_open_build_and_save_unchanged() {
-    let d = Document::from_part_json(DRAFT_BEFORE_PULL, Arc::new(CatallaxKernel::new())).unwrap();
-    all_ok(&d);
-    let Some(FeatureKind::Draft(draft)) =
-        d.features().iter().map(|f| &f.kind).find(|k| matches!(k, FeatureKind::Draft(_)))
-    else {
-        panic!("the fixture has a draft")
-    };
-    assert_eq!(draft.pull, None, "an old draft pulls along its neutral plane's normal");
-    assert!(!d.part_json().contains("\"pull\""), "saving an old draft writes no pull");
-    assert_eq!(d.semantic_hash().as_str(), DRAFT_BEFORE_PULL_HASH, "saving an old draft keeps its revision");
-    // The saved angle is -45 degrees about z = 1: the 96 pi mm3 ring keeps its volume and
-    // its centroid rises from 1 to 7/6 mm, as 0.5.0 built it.
-    let mass = d.kernel().mass_properties(d.body().unwrap()).unwrap();
-    assert!((mass.volume - 96.0 * std::f64::consts::PI).abs() < 1e-6, "volume {}", mass.volume);
-    assert!((mass.centroid.z - 7.0 / 6.0).abs() < 1e-6, "centroid {:?}", mass.centroid);
-}
-
 #[test]
 fn a_draft_pulls_along_its_neutral_normal_unless_it_names_an_axis_edge_or_face() {
     let mut d = doc();

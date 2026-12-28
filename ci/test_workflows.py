@@ -746,6 +746,30 @@ class RustCache(unittest.TestCase):
                                 'native-release', 'wasm-release'})
 
 
+class NamedTests(unittest.TestCase):
+    def test_every_test_a_workflow_or_script_names_is_there(self):
+        # Cargo runs nothing, and passes, when a filter matches no test.
+        root = pathlib.Path(__file__).resolve().parent.parent
+        files = [*WORKFLOWS, *(root / 'ci/gpu-acceptance').glob('*.py')]
+        suites = {path.parent.parent.name: path.parent for path in root.glob('crates/*/tests/suite.rs')}
+        seen = 0
+        for path in files:
+            text = re.sub(r'\\\n\s*', '', path.read_text())
+            for crate, program in re.findall(r'cargo (?:test|nextest)[^\n]*?-p (soliddraft-[\w-]+)[^\n]*?--test (\S+)', text):
+                with self.subTest(file=path.name, crate=crate, program=program):
+                    self.assertTrue(program == 'suite' if crate in suites
+                                    else (root / f'crates/{crate}/tests/{program}.rs').is_file())
+            named = re.findall(r"(?:--test suite|^ +fixture|'--exact',) '?(\w+)::(\w*)", text, re.M)
+            bare = re.findall(r"'--exact', '(\w+)'", text) if path.suffix == '.py' else []
+            self.assertEqual(bare, [], f'{path.name}: name the module too')
+            for module, test in named:
+                seen += 1
+                with self.subTest(file=path.name, test=f'{module}::{test}'):
+                    found = [folder / f'{module}.rs' for folder in suites.values() if (folder / f'{module}.rs').is_file()]
+                    self.assertTrue(any(not test or re.search(rf'\bfn {test}\(', file.read_text()) for file in found))
+        self.assertGreater(seen, 30)
+
+
 class LaneCheck(unittest.TestCase):
     def test_inputs_reach_cargo_as_arguments_and_the_summary_names_the_failures(self):
         text = next(p for p in WORKFLOWS if p.name == "lane.yml").read_text()

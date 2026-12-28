@@ -233,7 +233,7 @@ def native_readback(args, out, parts):
     env.update(SOLIDDRAFT_GPU_ACCEPTANCE_OUT=str(folder), SOLIDDRAFT_GPU_ACCEPTANCE_PARTS=str(manifest),
                RUST_LOG='soliddraft_app::gpu_preview=info')
     with (out / 'readback.log').open('wb') as log:
-        command = [str(args.metal_harness.resolve()), '--ignored', '--exact', 'read_back_metal_previews', '--nocapture']
+        command = [str(args.metal_harness.resolve()), '--ignored', '--exact', 'gpu_viewport_acceptance::read_back_metal_previews', '--nocapture']
         finished = subprocess.run(command, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=READBACK_TIMEOUT_S)
     result = folder / 'readback.json'
     if not result.is_file():

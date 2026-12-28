@@ -438,7 +438,7 @@ def main():
     parser.add_argument('--soliddraft', type=Path, help='release soliddraft executable (native)')
     parser.add_argument('--catallax-verify', type=Path, help='verifier from the pinned Catallax revision (native)')
     parser.add_argument('--metal-harness', type=Path,
-                        help='test executable of cargo test -p soliddraft-app --test gpu_viewport_acceptance (native)')
+                        help='test executable of cargo test -p soliddraft-app --test suite gpu_viewport_acceptance:: (native)')
     parser.add_argument('--gpu-off', action='store_true',
                         help='native control with the GPU preview switched off; never a gate')
     parser.add_argument('--dist', type=Path, help='shipping Wasm site (safari)')

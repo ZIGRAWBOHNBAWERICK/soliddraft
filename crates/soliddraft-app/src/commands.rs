@@ -4047,12 +4047,6 @@ mod tests {
         assert_eq!(Shortcuts::from_json(&saved), shortcuts);
     }
 
-    /// What runs on a plain `key` in or outside a sketch, the first of its bindings.
-    fn runs(shortcuts: &Shortcuts, key: Key, sketch: bool) -> Option<&'static str> {
-        let bindings = shortcuts.bindings(Context { sketch, ..Default::default() });
-        bindings.iter().find(|(_, k)| k.key == key && k.modifiers == Modifiers::NONE).map(|(c, _)| c.id)
-    }
-
     #[test]
     fn working_commands_have_unique_shortcut_row_labels() {
         let mut seen = HashSet::new();

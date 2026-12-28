@@ -722,7 +722,7 @@ impl CopyReader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::path::{OccurrencePath, SourceId};
+    use crate::path::SourceId;
     use crate::placement::Placement;
     use crate::schema::PatternRule;
     use glam::DVec3;

@@ -5,7 +5,6 @@ use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::document::{Document, FeatureStatus};
 use soliddraft_app::state::AppState;
 use soliddraft_assistant::{Caller, tools::call_checked};
-use soliddraft_document::manifest;
 
 fn call(state: &mut AppState, name: &str, args: Value) -> Result<(), String> {
     let output = call_checked(&mut AppTools { state }, name, args, &Caller::Mcp { client: "wall-thickness".into() });

@@ -780,8 +780,3 @@ pub(super) fn error(error: catallax_import::tolerant::Error) -> Refusal {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-}

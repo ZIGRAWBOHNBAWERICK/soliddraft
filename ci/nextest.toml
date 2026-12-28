@@ -13,16 +13,24 @@ slow-timeout = { period = "60s", terminate-after = 30 }
 # slower hosted Linux runners. A four-thread runner has two cores, and sharing a core with
 # another heavy test took them past ten minutes, so each takes two test threads.
 [[profile.ci.overrides]]
-filter = 'binary_id(=soliddraft-app::p6_app_acceptance) & test(/^p20_rolling_corners_/)'
+filter = 'test(/^p6_app_acceptance::p20_rolling_corners_/)'
 threads-required = 2
 
 # Timing belts and belt pulleys have up to a thousand faces bounded by arcs off the axis, and
 # measuring one takes up to five minutes of one core of a fast machine, two to three times that
 # on a hosted Linux runner. Each size takes two test threads and up to thirty minutes.
 [[profile.ci.overrides]]
-filter = 'binary_id(=soliddraft-app::generators) & test(/_(timing_belt|belt_pulley)$/)'
+filter = 'test(/^generators::.*_(timing_belt|belt_pulley)$/)'
 threads-required = 2
 slow-timeout = { period = "60s", terminate-after = 30 }
 
 [profile.ci.junit]
+path = "junit.xml"
+
+# A run under a planted fault: only quick tests, and a slow one is stopped.
+[profile.faults]
+fail-fast = false
+slow-timeout = { period = "60s", terminate-after = 1 }
+
+[profile.faults.junit]
 path = "junit.xml"

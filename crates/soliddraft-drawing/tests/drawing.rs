@@ -536,7 +536,7 @@ fn the_file_and_the_exports_carry_the_drawing() {
 }
 
 mod title_binding {
-    use soliddraft_drawing::display::{Item, layout_sheet, property};
+    use soliddraft_drawing::display::{Item, layout_sheet};
     use soliddraft_drawing::file::{self, FileMeta};
     use soliddraft_drawing::{Command, Drawing, DrawingError, UndoStack, apply};
 

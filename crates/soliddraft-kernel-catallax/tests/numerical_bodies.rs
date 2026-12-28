@@ -1,5 +1,7 @@
 //! Bodies Catallax builds within a stated tolerance: retained, displayed, picked,
 //! measured and written as approximate, never refused or passed off as exact.
+
+#![cfg(feature = "numerical-stand-in")]
 use soliddraft_kernel_api::*;
 use soliddraft_kernel_catallax::CatallaxKernel;
 

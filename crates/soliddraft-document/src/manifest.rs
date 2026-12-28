@@ -442,7 +442,6 @@ pub fn legacy_identity(kind: DocKind, truth: &Value, references: Vec<DocRef>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn manifest() -> Manifest {
         let mut m = Manifest::new(DocumentId::new(), DocKind::Part, ContentHash::of_bytes(b"x"));

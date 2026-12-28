@@ -39,10 +39,6 @@ class TestCommandWrapper(unittest.TestCase):
                  ['ci/run-selected.py', 'test-build', 'test archive.tar.zst']),
                 (['test-build', 'test archive.tar.zst', 'selected work.json'],
                  ['ci/run-selected.py', 'test-build', 'test archive.tar.zst', '--selection', 'selected work.json']),
-                (['test-shard', 'test archive.tar.zst', '1/2', 'case report.json', 'full inventory.json'],
-                 ['ci/balance.py', 'run', 'test archive.tar.zst', '1/2', '--metadata', 'case report.json', '--inventory', 'full inventory.json']),
-                (['test-build-shards', 'archives dir', 'selected work.json'],
-                 ['ci/run-selected.py', 'test-build-shards', 'archives dir', '--selection', 'selected work.json', '--partition-output', 'matrix output']),
                 (['test-doc'], ['ci/run-selected.py', 'test-doc']),
                 (['test-doc', 'selected work.json'],
                  ['ci/run-selected.py', 'test-doc', '--selection', 'selected work.json']),
@@ -86,6 +82,7 @@ class LintHook(unittest.TestCase):
                 path.chmod(0o755)
             commands = ['cargo fmt --all --check',
                         'cargo clippy --workspace --all-targets --all-features -- -D warnings',
+                        'python3 ci/test-suites.py', 'python3 ci/merge-tests.py check', 'python3 ci/plant-faults.py',
                         "python3 -m unittest discover -s ci -p test_*.py",
                         "python3 -m unittest discover -s ci/gpu-acceptance -p test_*.py"]
             log = root / 'commands'

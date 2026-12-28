@@ -4,7 +4,7 @@ These manual gates exercise the shipping viewport. Run them on a physical Mac or
 
 Install Python 3 with Pillow in an isolated environment. Build the native application with `cargo build --locked -p soliddraft-app` and the shipping site with `trunk build --release --locked` from `crates/soliddraft-web`. Set `--out` to a new directory outside the checkout for each invocation.
 
-On the Mac, also run `cargo test --locked -p soliddraft-app --test gpu_viewport_acceptance --no-run`. Pass the test executable printed by Cargo as `--metal-harness`. It uses the app's wgpu renderer and reads back a Metal texture without depending on a visible window. An on-screen capture would need an unlocked, awake desktop; offscreen readback does not certify window presentation.
+On the Mac, also run `cargo test --locked -p soliddraft-app --test suite --no-run`. Pass the test executable printed by Cargo as `--metal-harness`. It uses the app's wgpu renderer and reads back a Metal texture without depending on a visible window. An on-screen capture would need an unlocked, awake desktop; offscreen readback does not certify window presentation.
 
 | Gate | Command arguments after `python ci/gpu-acceptance/run.py` | Adapter required |
 | --- | --- | --- |

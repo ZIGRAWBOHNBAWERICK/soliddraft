@@ -663,7 +663,13 @@ fn form_crash_child() {
 fn a_crash_after_publication_leaves_both_files_whole() {
     let dir = std::env::temp_dir().join(format!("soliddraft-subassembly-{}-crash", std::process::id()));
     let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["form_crash_child", "--exact", "--nocapture", "--test-threads", "1"])
+        .args([
+            concat!(module_path!(), "::form_crash_child").split_once("::").unwrap().1,
+            "--exact",
+            "--nocapture",
+            "--test-threads",
+            "1",
+        ])
         .env(CRASH, &dir)
         .status()
         .unwrap();

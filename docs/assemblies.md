@@ -1571,7 +1571,7 @@ Still over the limits this was judged by (100 ms a click, 16 ms a frame, 2 s a r
 To measure again:
 
 ```
-SPEED_OUT=out cargo test --release -p soliddraft-app --test assembly_speed -- --ignored --nocapture
+SPEED_OUT=out cargo test --release -p soliddraft-app --test suite assembly_speed:: -- --ignored --nocapture
 ```
 
 ## Command line

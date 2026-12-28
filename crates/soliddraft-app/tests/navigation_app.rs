@@ -2,7 +2,7 @@
 //! and change nothing else. Each gesture's camera trace and frame go to
 //! `target/navigation-test/app/`. The other `navigation_` files test every rule without a window.
 
-use egui::{Key, Modifiers, PointerButton, Pos2, pos2, vec2};
+use egui::{Key, Modifiers, PointerButton, Pos2, vec2};
 use egui_kittest::Harness;
 use glam::Vec3;
 use soliddraft_app::app::{Automation, SolidDraftApp};

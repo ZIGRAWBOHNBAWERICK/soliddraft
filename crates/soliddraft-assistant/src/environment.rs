@@ -15,8 +15,3 @@ pub fn var(name: &str) -> Option<String> {
 fn lookup(name: &str, get: impl Fn(&str) -> Option<OsString>) -> Option<OsString> {
     get(name).or_else(|| get(&format!("DRAFTWELL_{}", name.strip_prefix("SOLIDDRAFT_")?)))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-}

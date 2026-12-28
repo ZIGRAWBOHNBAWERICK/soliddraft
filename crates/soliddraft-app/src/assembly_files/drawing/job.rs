@@ -64,6 +64,7 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
     let Some(job) = state.assembly.drawing_job.take() else { return };
     let mut open = true;
     let mut cancel = false;
+    crate::look::dim_page(ctx);
     egui::Window::new("Assembly drawing").collapsible(false).in_middle(ctx).open(&mut open).show(ctx, |ui| {
         ui.label("Working out the views…");
         cancel = ui.button("Cancel").clicked();

@@ -86,7 +86,7 @@ pub fn button(ui: &mut egui::Ui, state: &mut AppState, width: f32) -> egui::Resp
         pos2(rect.left() + 10.0, rect.center().y),
         Align2::LEFT_CENTER,
         "Create",
-        theme::font_semibold(12.0),
+        theme::font_semibold(theme::text::LABEL),
         theme::ink(),
     );
     icons::paint(
@@ -118,7 +118,7 @@ pub fn button(ui: &mut egui::Ui, state: &mut AppState, width: f32) -> egui::Resp
                     egui::RichText::new(
                         "Pinned commands show in the tool palette. Use a row's pin to pin or unpin it.",
                     )
-                    .font(theme::font(11.0))
+                    .font(theme::font(theme::text::SMALL))
                     .color(theme::muted()),
                 )
                 .wrap(),
@@ -160,13 +160,19 @@ fn row(ui: &mut egui::Ui, state: &mut AppState, command: &'static CommandSpec) -
         ink,
         treatment,
     );
-    painter.text(pos2(rect.left() + 32.0, rect.center().y), Align2::LEFT_CENTER, &label, theme::font(12.0), ink);
+    painter.text(
+        pos2(rect.left() + 32.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        &label,
+        theme::font(theme::text::LABEL),
+        ink,
+    );
     if let Some(key) = state.shortcuts.shortcut_text(command.id) {
         painter.text(
             pos2(pin_rect.left() - 8.0, rect.center().y),
             Align2::RIGHT_CENTER,
             key,
-            theme::font(11.0),
+            theme::font(theme::text::SMALL),
             theme::muted(),
         );
     }

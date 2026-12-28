@@ -117,13 +117,13 @@ fn show(ui: &mut egui::Ui, state: &mut AppState) {
             let (rect, resp) = ui.allocate_exact_size(vec2(BUTTON_W, 22.0), Sense::click());
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Clear panels"));
             if resp.hovered() {
-                ui.painter().rect_filled(rect, CornerRadius::same(5), theme::hover());
+                ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS), theme::hover());
             }
             ui.painter().text(
                 rect.center(),
                 Align2::CENTER_CENTER,
                 "Clear",
-                theme::font_semibold(9.5),
+                theme::font_semibold(theme::text::CAPTION),
                 if resp.hovered() { theme::ink() } else { theme::muted() },
             );
             if resp.on_hover_text("Close all side panels").clicked() {

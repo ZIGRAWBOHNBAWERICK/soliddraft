@@ -85,9 +85,9 @@ check(refused['Wall thickness'] === '1 mm to 3 mm along x from -5 to 5 mm wall',
 await click(await wall());
 await command('Edit feature', 'edit_feature');
 await click(await control('Use constant'));
-await control('Thickness value');
+await control('Thickness number box');
 await page.press('Enter');
-await until(() => drawn('shown_controls'), shown => !shown['Thickness value'], 'The wall editor stayed open');
+await until(() => drawn('shown_controls'), shown => !shown['Thickness number box'], 'The wall editor stayed open');
 await details(builtWall);
 
 await page.press('Control+s');

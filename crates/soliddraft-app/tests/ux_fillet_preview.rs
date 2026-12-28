@@ -549,11 +549,12 @@ fn radius_band(app: &App) -> (f32, f32) {
     pick_band(app)
 }
 
-/// The messages painted in a band of the panel, leaving out a field's own text.
+/// The messages painted in a band of the panel, left of the view, leaving out a field's own
+/// text. A message's words are in ink, beside its red mark.
 fn band_text(app: &App, (top, bottom): (f32, f32), field: Option<Rect>) -> Vec<String> {
     panel_text(app)
         .into_iter()
-        .filter(|p| p.color == soliddraft_app::theme::error())
+        .filter(|p| p.color == soliddraft_app::theme::ink() && p.rect.right() <= viewport(app).left())
         .filter(|p| p.rect.top() >= top - ribbon::TOLERANCE && p.rect.bottom() <= bottom + ribbon::TOLERANCE)
         .filter(|p| field.is_none_or(|f| !f.expand(ribbon::TOLERANCE).contains_rect(p.rect)))
         .map(|p| p.text)
@@ -580,13 +581,13 @@ fn pixel(image: &image::RgbaImage, at: Pos2, ppp: f32) -> [u8; 4] {
 }
 
 /// Classifies points of the end profile x = `end_profile_x` in a frame: true where the
-/// body is drawn. The references are the end face's middle and a point clear of the box
-/// beside the rounded corner.
+/// body is drawn. The references are a point of the end face beside the Z axis, which is
+/// drawn down its middle, and a point clear of the box beside the rounded corner.
 fn classify(app: &App, image: &image::RgbaImage, yz: &[(f32, f32)]) -> Vec<bool> {
     let x = num("/expected/box_single_edge/end_profile_x") as f32;
     let hi = point("/fixtures/B20/bounds_max");
     let ppp = app.ctx.pixels_per_point();
-    let body = pixel(image, project(app, Vec3::new(x, 0.0, hi.z * 0.5)), ppp);
+    let body = pixel(image, project(app, Vec3::new(x, hi.y * 0.4, hi.z * 0.5)), ppp);
     let background = pixel(image, project(app, Vec3::new(x, hi.y + 4.0, hi.z + 4.0)), ppp);
     yz.iter().map(|&(y, z)| is_body(image, project(app, Vec3::new(x, y, z)), ppp, body, background)).collect()
 }

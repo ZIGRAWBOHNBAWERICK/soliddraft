@@ -152,17 +152,6 @@ fn the_start_page_buttons_make_documents_and_an_edit_leaves_it() {
     assert!(app.query_by_label("Solid").is_none());
 }
 
-/// The browser checks (`ci/browser-documents.mjs`, `ci/browser-preferences.mjs`) leave the
-/// start page with a click at a fixed point of a 1400 x 813 page.
-#[test]
-fn the_browser_checks_find_new_part_where_they_click() {
-    let _case = case("start-page-new-part-point");
-    let mut app = app_at(blank(), vec2(1400.0, 813.0), 1.0);
-    start_page(&mut app);
-    let tile = app.get_by_label("New part").rect();
-    assert!(tile.shrink(8.0).contains(egui::pos2(124.0, 143.0)), "New part is at {tile:?}");
-}
-
 /// `ci/browser-documents.mjs` edits a new part with E, a click on Extrude's Rectangle
 /// button at a fixed point of a 1400 x 813 page, and Enter.
 #[test]

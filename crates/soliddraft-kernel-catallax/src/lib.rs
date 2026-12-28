@@ -236,8 +236,10 @@ struct Solid {
     mass: OnceLock<KernelResult<MassProperties>>,
     /// The body as it would stand within a tolerance, for a step with no exact construction.
     standing: OnceLock<Arc<approximate::Input>>,
-    /// The work proving them may take before they are measured on the faces instead.
-    mass_proof: u64,
+    /// The work proving them may take before they are measured on the faces instead, or what
+    /// [`mass_proof`] gives the body when they are first asked for: a body handed over by another
+    /// build has no geometry read before something needs it.
+    mass_proof: Option<u64>,
 }
 
 /// A certified mesh as an early display.
@@ -963,8 +965,6 @@ impl CatallaxKernel {
             handed_previews = handed.renamed_previews(&faces, &edges).unwrap_or_default();
             handed_refused = handed.refused.iter().cloned().collect();
         }
-        let built = app.checkpoint.built();
-        let mass_proof = mass_proof(&built.model, built.result);
         let solid = Arc::new(Solid {
             source: app.handed_source(),
             app,
@@ -984,7 +984,7 @@ impl CatallaxKernel {
             measured: OnceLock::new(),
             mass: OnceLock::new(),
             standing: OnceLock::new(),
-            mass_proof,
+            mass_proof: None,
         });
         // A build kept for a hand-over takes what adopting it unread needs, while the
         // body that made it is at hand: later features may release it.
@@ -3856,7 +3856,8 @@ impl Kernel for CatallaxKernel {
                 return mass.clone();
             }
             // The weight is known whether or not its proof fits the work a request may do.
-            let work = solid.mass_proof;
+            let built = solid.app.checkpoint.built();
+            let work = solid.mass_proof.unwrap_or_else(|| mass_proof(&built.model, built.result));
             let (proven, share) = request::within_share(work, || proven_mass(&solid));
             // Whether the next to ask would get no further with the proof.
             let tried = proven.is_some() || share == work;

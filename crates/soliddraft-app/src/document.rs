@@ -761,6 +761,14 @@ impl HoleParams {
         params
     }
 
+    /// How deep the hole goes, when a depth and not the part or a target ends it.
+    pub(crate) fn blind_depth(&self) -> Option<f64> {
+        match self.depth {
+            soliddraft_kernel_api::HoleDepth::Blind { depth } if self.unresolved_end.is_none() => Some(depth),
+            _ => None,
+        }
+    }
+
     /// The Hole Wizard specification these values amount to: an ISO hole of the type the
     /// head and thread imply, marked as custom sizing when the values are not that size's
     /// table values. The wizard panel shows it before the person first touches the wizard.

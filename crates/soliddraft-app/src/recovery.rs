@@ -742,6 +742,7 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
     let mut actions = Vec::new();
     // In the middle of the window, clear of the start page's buttons and of the browser's
     // crash report journals in the corner.
+    crate::look::dim_page(ctx);
     let window = egui::Window::new("Recover documents")
         .collapsible(false)
         .resizable(false)

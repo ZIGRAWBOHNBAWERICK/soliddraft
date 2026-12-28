@@ -143,7 +143,7 @@ impl<'a> Table<'a> {
             pos2(rect.left() + 8.0, rect.center().y),
             Align2::LEFT_CENTER,
             &text,
-            theme::font_semibold(11.5),
+            theme::font_semibold(theme::text::LABEL),
             ink,
         );
         if count > 0 {
@@ -181,7 +181,7 @@ impl<'a> Table<'a> {
             pos2(rect.left() + 28.0, rect.center().y),
             Align2::LEFT_CENTER,
             self.prompt,
-            theme::font(11.5),
+            theme::font(theme::text::LABEL),
             ink,
         );
         response.clicked()
@@ -202,7 +202,7 @@ impl<'a> Table<'a> {
             pos2(rect.left() + 18.0, rect.center().y),
             Align2::RIGHT_CENTER,
             (index + 1).to_string(),
-            theme::font(10.5),
+            theme::font(theme::text::SMALL),
             theme::muted(),
         );
         icons::paint(
@@ -215,8 +215,11 @@ impl<'a> Table<'a> {
         ui.scope_builder(
             egui::UiBuilder::new().max_rect(name).layout(egui::Layout::left_to_right(egui::Align::Center)),
             |ui| {
-                ui.add(egui::Label::new(egui::RichText::new(label).size(12.0).color(theme::ink())).truncate())
-                    .on_hover_text(label);
+                ui.add(
+                    egui::Label::new(egui::RichText::new(label).size(theme::text::LABEL).color(theme::ink()))
+                        .truncate(),
+                )
+                .on_hover_text(label);
             },
         );
         let remove = Rect::from_center_size(pos2(rect.right() - 13.0, rect.center().y), vec2(18.0, 18.0));

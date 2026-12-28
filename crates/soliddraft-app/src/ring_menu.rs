@@ -83,7 +83,7 @@ fn pill(ui: &mut egui::Ui, item: &Item, rect: Rect, id: Id, lead: bool) -> bool 
         pos2(left + 22.0, rect.center().y),
         Align2::LEFT_CENTER,
         &item.label,
-        if lead { theme::font_medium(12.0) } else { theme::font(12.0) },
+        if lead { theme::font_medium(theme::text::LABEL) } else { theme::font(theme::text::LABEL) },
         look.ink,
     );
     let key = response.has_focus()
@@ -105,7 +105,7 @@ pub(crate) fn show(ui: &mut egui::Ui, ring: &Ring, layout: &Layout, mut focus: b
     painter.circle_filled(bounds.center(), radius, theme::popup().gamma_multiply(0.35));
     painter.circle_stroke(bounds.center(), radius, Stroke::new(1.0, theme::line_strong()));
     painter.circle_filled(bounds.center(), 3.5, theme::accent());
-    let caption = painter.layout_no_wrap(ring.title.clone(), theme::font_medium(11.0), theme::muted());
+    let caption = painter.layout_no_wrap(ring.title.clone(), theme::font_medium(theme::text::SMALL), theme::muted());
     let caption_rect =
         Rect::from_center_size(bounds.center() + vec2(0.0, 23.0), vec2((caption.size().x + 16.0).min(180.0), 20.0));
     painter.add(menu::frame().inner_margin(0).shadow(egui::Shadow::NONE).paint(caption_rect));

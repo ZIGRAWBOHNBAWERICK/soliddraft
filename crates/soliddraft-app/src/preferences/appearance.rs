@@ -81,7 +81,7 @@ fn gallery(preferences: &mut Preferences, ui: &mut Ui, appearance: &mut Arc<Appe
             Some(egui::Theme::Dark) => "System theme is dark.",
             None => "System theme unavailable. Using Clear Bench Daylight.",
         };
-        ui.colored_label(theme::muted(), status);
+        ui.label(egui::RichText::new(status).color(theme::muted()));
     }
     ui.add_space(3.0);
     ui.horizontal_wrapped(|ui| {
@@ -102,7 +102,7 @@ fn gallery(preferences: &mut Preferences, ui: &mut Ui, appearance: &mut Arc<Appe
             }
         }
     });
-    ui.collapsing("Theme file format", |ui| {
+    crate::look::fold("Theme file format").show(ui, |ui| {
         ui.label("Use a JSON file. Set a name and choose a built-in base.");
         ui.add(
             egui::Label::new(
@@ -119,7 +119,7 @@ fn gallery(preferences: &mut Preferences, ui: &mut Ui, appearance: &mut Arc<Appe
 }
 
 fn card(ui: &mut Ui, label: &str, tokens: Tokens, selected: bool) -> bool {
-    let (rect, response) = ui.allocate_exact_size(vec2(136.0, 53.0), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(152.0, 53.0), egui::Sense::click());
     let p = tokens.palette;
     let border = if response.has_focus() {
         Stroke::new(2.0, p.ink)
@@ -137,13 +137,19 @@ fn card(ui: &mut Ui, label: &str, tokens: Tokens, selected: bool) -> bool {
         painter.rect_filled(swatch, 2.0, color);
     }
     if selected {
-        painter.text(rect.min + vec2(116.0, 14.0), egui::Align2::CENTER_CENTER, "✓", theme::font(12.0), p.ink);
+        painter.text(
+            rect.min + vec2(116.0, 14.0),
+            egui::Align2::CENTER_CENTER,
+            "✓",
+            theme::font(theme::text::LABEL),
+            p.ink,
+        );
     }
     painter.with_clip_rect(rect.shrink(7.0)).text(
         rect.min + vec2(8.0, 29.0),
         egui::Align2::LEFT_TOP,
         label,
-        theme::font_medium(12.0),
+        theme::font_medium(theme::text::LABEL),
         p.ink,
     );
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, label));
@@ -189,7 +195,7 @@ fn background(preferences: &mut Preferences, ui: &mut Ui, appearance: &mut Arc<A
     }
     if let Some(name) = appearance.picture_name() {
         let remove = ui.horizontal(|ui| {
-            ui.colored_label(theme::muted(), name);
+            ui.label(egui::RichText::new(name).color(theme::muted()));
             ui.button("Remove picture").clicked()
         });
         if remove.inner {

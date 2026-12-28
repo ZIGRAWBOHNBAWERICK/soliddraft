@@ -683,18 +683,29 @@ fn curved_face(doc: &Document, pick: impl Fn(&soliddraft_kernel_api::Aabb) -> bo
 }
 
 /// Extrudes the last sketch up to `face`, against the sketch normal when `flip`, through the
-/// extrude form's OK. With Merge result on, joining the new solid to the body along the face
-/// is refused in plain words and the part stays as it was. With it off, the new solid is a
-/// body of its own. Returns that body's volume.
-fn post_up_to(doc: &mut Document, face: FaceId, flip: bool) -> f64 {
+/// extrude form's OK. With Merge result on, the new solid joins the body along the face, which
+/// then holds `joined`, or is refused in plain words and the part stays as it was. With it off,
+/// the new solid is a body of its own. Returns that body's volume.
+fn post_up_to(doc: &mut Document, face: FaceId, flip: bool, joined: Option<f64>) -> f64 {
     let sketch = doc.features.last().unwrap().id;
     let end = EndKind::UpToFace(Some(doc.any_face_ref(face).expect("the face is named")));
     let params =
         |merge| ExtrudeParams { sketch: Some(sketch), depth: 1.0, flip, end: end.clone(), merge, ..Default::default() };
     let before = doc.model().geometry_hash();
-    let error = doc.apply_form(Command::AddExtrude { params: params(true), via_assistant: false }).expect_err("joined");
-    assert!(for_user(&error).contains("turn Merge result off"), "{error}");
-    assert_eq!(doc.model().geometry_hash(), before, "the refused join changed the part");
+    let join = doc.apply_form(Command::AddExtrude { params: params(true), via_assistant: false });
+    if let Some(wanted) = joined {
+        let id = join.unwrap().unwrap();
+        assert_eq!(doc.feature(id).unwrap().status, FeatureStatus::Ok);
+        let body = doc.display_body().unwrap();
+        assert_eq!(doc.model().live_bodies().len(), 1, "the post joined the body");
+        let volume = doc.kernel().mass_properties(body).unwrap().volume.without_mark();
+        assert!((volume - wanted).abs() < 1e-4 * wanted, "joined: {volume} != {wanted}");
+        doc.undo().unwrap();
+    } else {
+        let error = join.expect_err("joined");
+        assert!(for_user(&error).contains("turn Merge result off"), "{error}");
+    }
+    assert_eq!(doc.model().geometry_hash(), before, "the join left a trace");
     let id = doc.apply_form(Command::AddExtrude { params: params(false), via_assistant: false }).unwrap().unwrap();
     assert_eq!(doc.feature(id).unwrap().status, FeatureStatus::Ok);
     let bodies = doc.model().live_bodies();
@@ -730,10 +741,10 @@ fn an_extrusion_stops_on_a_bezier_extrusion_roof() {
         "sketch",
         json!({"plane":"top","offset":3,"shapes":[{"shape":"circle","center":[2,middle,3],"diameter":2}]}),
     );
-    let post = post_up_to(&mut doc, roof, true);
     let expected = 9.0 * std::f64::consts::PI / 8.0;
-    // The post's end is a trimmed piece of the roof, so its volume comes from the display.
-    assert!((post - expected).abs() < 3e-3 * expected, "the post: {post} != {expected}");
+    // Under the roof lie 4 x 2/3 x 4 x 2.
+    let post = post_up_to(&mut doc, roof, true, Some(64.0 / 3.0 + expected));
+    assert!((post - expected).abs() < 1e-4 * expected, "the post: {post} != {expected}");
     let reopened = saved_and_reopened(&mut doc, "spline-stop");
     let bodies = reopened.model().live_bodies();
     assert_eq!(bodies.len(), 2);
@@ -772,7 +783,7 @@ fn an_extrusion_stops_on_a_twisted_loft_side() {
         "sketch",
         json!({"plane":"right","offset":30,"shapes":[{"shape":"rectangle","center":[30,0,10],"width":4,"height":4}]}),
     );
-    let post = post_up_to(&mut doc, side, true);
+    let post = post_up_to(&mut doc, side, true, None);
     let hit = |y: f64, z: f64| {
         let v = z / 20.0;
         let u = (y + 10.0 - 10.0 * v) / (20.0 - 10.0 * v);

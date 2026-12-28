@@ -322,12 +322,19 @@ fn field_response(
         edit = edit.frame(egui::Frame::NONE);
     }
     if matches!(key, Field::Shown(..)) {
-        edit = edit.vertical_align(egui::Align::Center).font(theme::font_medium(12.0));
+        edit = edit
+            .vertical_align(egui::Align::Center)
+            .horizontal_align(egui::Align::Center)
+            .font(theme::font_medium(theme::text::BODY));
     }
     if error.is_some() {
         edit = edit.text_color(theme::error());
     }
-    let response = if frame { ui.add(edit) } else { theme::add_text_edit_with_hint(ui, edit, theme::muted()) };
+    let response = if frame {
+        ui.add(crate::look::outlined(edit))
+    } else {
+        theme::add_text_edit_with_hint(ui, edit, theme::muted())
+    };
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, label));
     #[cfg(target_arch = "wasm32")]
     crate::web::show_visible_control(ui, label, response.rect);
@@ -517,10 +524,9 @@ fn parameter_row(
         error_line(ui, tab, &key);
     });
     if let Some(code) = tab.formula_errors.get(&key) {
-        ui.label(RichText::new(*code).color(theme::error())).on_hover_text(tab.error(&key).unwrap_or_default());
+        crate::look::error(ui, *code).on_hover_text(tab.error(&key).unwrap_or_default());
     } else if let Some(reason) = &row.errors[column] {
-        ui.label(RichText::new(soliddraft_model::formula_error_code(reason)).color(theme::error()))
-            .on_hover_text(plain(reason));
+        crate::look::error(ui, soliddraft_model::formula_error_code(reason)).on_hover_text(plain(reason));
     } else if let Some(value) = result {
         let text = if row.logical[column] {
             if value == 0.0 { "FALSE".into() } else { "TRUE".into() }
@@ -566,7 +572,7 @@ fn name_cell(ui: &mut egui::Ui, tab: &mut ValuesTab, row: &ValueRow, width: f32,
 /// A field's refusal under it, scrolled into view the first time it shows.
 fn error_line(ui: &mut egui::Ui, tab: &mut ValuesTab, key: &Field) {
     if let Some(error) = tab.errors.get(key) {
-        let response = ui.label(RichText::new(error).color(theme::error()).size(11.0));
+        let response = ui.label(RichText::new(error).color(theme::error()).size(theme::text::SMALL));
         if tab.reveal.as_ref() == Some(key) {
             response.scroll_to_me(None);
             tab.reveal = None;
@@ -589,7 +595,8 @@ fn section(ui: &mut egui::Ui, toggled: &mut BTreeSet<String>, s: Section<'_>) ->
     let open = s.open_by_default != toggled.contains(s.key);
     let size = if s.indent > 0.0 { 12.0 } else { 12.5 };
     let title = ui.painter().layout_no_wrap(s.title.to_owned(), theme::font_semibold(size), theme::ink());
-    let count = ui.painter().layout_no_wrap(s.count.to_string(), theme::font_medium(11.0), theme::muted());
+    let count =
+        ui.painter().layout_no_wrap(s.count.to_string(), theme::font_medium(theme::text::SMALL), theme::muted());
     let width = s.indent + 22.0 + title.size().x + 8.0 + count.size().x + 6.0;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 22.0), egui::Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, open, s.label));
@@ -643,48 +650,37 @@ pub fn shown_values(
         let editing = state.values.editing.as_ref() == Some(&key) || state.values.drafts.contains_key(&key);
         let current = formula.clone().filter(|_| editing).unwrap_or_else(|| general(value, 10));
         let error = state.values.error(&key).map(str::to_owned);
-        let edge = if error.is_some() { theme::error() } else { theme::line() };
-        let chip = egui::Frame::new()
-            .fill(theme::field_bg())
-            .stroke(egui::Stroke::new(1.0, edge))
-            .inner_margin(egui::Margin::symmetric(8, 3))
-            .corner_radius(theme::RADIUS)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    ui.label(RichText::new(&title).color(theme::muted()));
-                    let font = theme::font_medium(12.0);
-                    let text = state.values.drafts.get(&key).unwrap_or(&current).clone();
-                    let wide = ui.painter().layout_no_wrap(text, font, theme::ink()).size().x;
-                    let width = (wide + 8.0).clamp(24.0, 160.0);
-                    let text = Text { current: &current, hint: "", label: &title };
-                    let (typed, field) = field_response(ui, &mut state.values, key.clone(), text, width, false);
-                    // Typing replaces all that the field shows, as at a dimension on the part.
-                    // From the next frame on that is the formula, where there is one.
-                    if field.gained_focus()
-                        && let Some(mut edit) = egui::text_edit::TextEditState::load(ui.ctx(), field.id)
-                    {
-                        let text = state.values.drafts.get(&key).or(formula.as_ref()).unwrap_or(&current);
-                        let all = egui::text::CCursorRange::two(
-                            egui::text::CCursor::new(0),
-                            egui::text::CCursor::new(text.chars().count()),
-                        );
-                        edit.cursor.set_char_range(Some(all));
-                        edit.store(ui.ctx(), field.id);
-                    }
-                    if let Some(text) = typed {
-                        actions.push(ValuesAction::Commit(key.clone(), text));
-                    }
-                    let unit = if row.unit == "deg" { "°" } else { row.unit.as_str() };
-                    if !unit.is_empty() {
-                        ui.label(RichText::new(unit).color(theme::muted()));
-                    }
-                    field
-                })
-                .inner
-            });
+        let text = state.values.drafts.get(&key).unwrap_or(&current).clone();
+        let font = theme::font_medium(theme::text::BODY);
+        let wide = ui.painter().layout_no_wrap(text, font, theme::ink()).size().x;
+        let unit = if row.unit == "deg" { "°" } else { row.unit.as_str() };
+        let mut typed = None;
+        let digits = (wide + 8.0).clamp(24.0, 160.0);
+        let field = crate::number_field::boxed(ui, &title, unit, digits, error.is_some(), |ui| {
+            let text = Text { current: &current, hint: "", label: &title };
+            let room = ui.available_width();
+            let (entered, field) = field_response(ui, &mut state.values, key.clone(), text, room, false);
+            typed = entered;
+            // Typing replaces all that the field shows, as at a dimension on the part.
+            // From the next frame on that is the formula, where there is one.
+            if field.gained_focus()
+                && let Some(mut edit) = egui::text_edit::TextEditState::load(ui.ctx(), field.id)
+            {
+                let text = state.values.drafts.get(&key).or(formula.as_ref()).unwrap_or(&current);
+                let all = egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(0),
+                    egui::text::CCursor::new(text.chars().count()),
+                );
+                edit.cursor.set_char_range(Some(all));
+                edit.store(ui.ctx(), field.id);
+            }
+            field
+        });
+        if let Some(text) = typed {
+            actions.push(ValuesAction::Commit(key.clone(), text));
+        }
         let tip = error.or(formula).unwrap_or_else(|| "Type a number or a formula, then Enter".to_owned());
-        chip.inner.on_hover_text(tip);
+        field.on_hover_text(tip);
     }
     for action in actions {
         state.push(AppAction::Values(action));
@@ -693,7 +689,7 @@ pub fn shown_values(
 }
 
 /// A parameter's label as two or three words: "OtherDistance" is "Other distance".
-fn in_words(label: &str) -> String {
+pub(crate) fn in_words(label: &str) -> String {
     let mut words = String::new();
     for (i, c) in label.chars().enumerate() {
         if i > 0 && c.is_uppercase() {
@@ -817,7 +813,11 @@ fn add_global(ui: &mut egui::Ui, tab: &mut ValuesTab, widths: Widths, actions: &
 
 /// A toolbar button: an icon and a word.
 fn tool(ui: &mut egui::Ui, icon: Icon, text: &str, tip: &str, enabled: bool) -> egui::Response {
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), theme::font_medium(12.0), egui::Color32::PLACEHOLDER);
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        theme::font_medium(theme::text::LABEL),
+        egui::Color32::PLACEHOLDER,
+    );
     let size = egui::vec2(galley.size().x + 32.0, 26.0);
     let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(size, sense);
@@ -828,7 +828,7 @@ fn tool(ui: &mut egui::Ui, icon: Icon, text: &str, tip: &str, enabled: bool) -> 
     if hot {
         ui.painter().rect(
             rect,
-            egui::CornerRadius::same(5),
+            egui::CornerRadius::same(theme::RADIUS),
             theme::hover(),
             egui::Stroke::new(1.0, theme::line()),
             egui::StrokeKind::Inside,
@@ -908,7 +908,9 @@ fn toolbar(ui: &mut egui::Ui, state: &mut AppState, actions: &mut Vec<ValuesActi
         .on_hover_text("Write the globals and configurations to a table file");
         ui.separator();
         ui.menu_button("fx Functions", |ui| {
-            ui.label(RichText::new("Insert into the formula last edited").color(theme::muted()).size(11.0));
+            ui.label(
+                RichText::new("Insert into the formula last edited").color(theme::muted()).size(theme::text::SMALL),
+            );
             for (group, functions) in crate::formula_help::GROUPS {
                 ui.menu_button(*group, |ui| {
                     for help in *functions {
@@ -934,8 +936,9 @@ fn toolbar(ui: &mut egui::Ui, state: &mut AppState, actions: &mut Vec<ValuesActi
         ui.separator();
         let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
         icons::paint(ui.painter(), Icon::Search, rect, theme::muted());
-        let filter =
-            ui.add(egui::TextEdit::singleline(&mut tab.filter).hint_text("Filter parameters").desired_width(140.0));
+        let filter = ui.add(crate::look::outlined(
+            egui::TextEdit::singleline(&mut tab.filter).hint_text("Filter parameters").desired_width(140.0),
+        ));
         filter.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Filter parameters"));
     });
 }
@@ -1054,7 +1057,7 @@ fn contents(ui: &mut egui::Ui, state: &mut AppState) {
                     ui.horizontal(|ui| {
                         ui.add_space(INDENT);
                         let mut suppressed = override_value.unwrap_or(*default);
-                        let response = ui.checkbox(&mut suppressed, &feature.name);
+                        let response = crate::look::tick(ui, &mut suppressed, &feature.name);
                         response.widget_info(|| {
                             egui::WidgetInfo::selected(
                                 egui::WidgetType::Checkbox,

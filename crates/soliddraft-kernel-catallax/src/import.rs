@@ -862,7 +862,7 @@ impl CatallaxKernel {
                     measured: OnceLock::new(),
                     mass: OnceLock::new(),
                     standing: OnceLock::new(),
-                    mass_proof: crate::WEIGHT_WORK,
+                    mass_proof: Some(crate::WEIGHT_WORK),
                 }))),
                 approximate: None,
             },
@@ -917,7 +917,7 @@ mod tests {
             // No work for a proof, so the weight is measured.
             let mut state = kernel.state().unwrap();
             let solid = state.bodies.get_mut(&body).unwrap().solid.as_mut().unwrap();
-            Arc::get_mut(solid).unwrap().mass_proof = 1;
+            Arc::get_mut(solid).unwrap().mass_proof = Some(1);
             drop(state);
             (kernel, body)
         };

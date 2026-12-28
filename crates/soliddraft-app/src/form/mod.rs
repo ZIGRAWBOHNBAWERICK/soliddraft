@@ -13,7 +13,7 @@ mod pick;
 pub(crate) mod registry;
 mod surface;
 
-pub(crate) use canvas::run;
+pub(crate) use canvas::{number_box, run};
 pub(crate) use panel::show as panel;
 
 use std::collections::BTreeSet;
@@ -189,7 +189,7 @@ pub struct FormEditor {
     drag: Option<Drag>,
     /// What was picked before the press that began the drag.
     before_press: Picks,
-    /// The number field beside the handle has the keyboard.
+    /// A number field of the form has the keyboard.
     typing: bool,
     /// Why the last change was not made.
     refusal: Option<String>,

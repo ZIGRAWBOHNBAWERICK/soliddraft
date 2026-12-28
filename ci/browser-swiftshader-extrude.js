@@ -85,7 +85,8 @@ const clickControl = async name => {
 };
 
 check(await page.eval(() => innerWidth === 1400 && innerHeight === 813), 'Set a 1400 x 813 viewport');
-await click(124, 143); // New part on the start page.
+const { startTile } = await import(`${process.cwd()}/ci/canvas-browser.mjs`);
+await click(...await startTile(page, 'New part'));
 await until(part, doc => doc?.extension === '.dwprt' && doc.count === 0, 'New part did not open');
 await click(222, 95); // Extrude in the Solid strip.
 await clickControl('Rectangle');

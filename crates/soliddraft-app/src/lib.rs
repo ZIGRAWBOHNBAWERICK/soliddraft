@@ -64,6 +64,7 @@ pub mod leaving;
 pub mod left_bar;
 pub mod locations;
 mod loft_panel;
+mod look;
 pub(crate) mod material_dialog;
 pub mod mates;
 pub mod measure;

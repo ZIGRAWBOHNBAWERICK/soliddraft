@@ -7,7 +7,7 @@ use soliddraft_kernel_api::Kernel;
 
 use super::canvas::{axis_of, count};
 use super::{FormEditor, FormTool, Item, Start, number};
-use crate::number_field::NumberField;
+use crate::number_field::{HEIGHT, NumberField};
 use crate::theme;
 
 const AXES: [Axis; 3] = [Axis::X, Axis::Y, Axis::Z];
@@ -59,8 +59,13 @@ pub(crate) fn show(ui: &mut Ui, form: &mut FormEditor, kernel: &dyn Kernel) {
             let letter = &axis_of(axis).label()[..1];
             let on = form.mirrored(axis);
             let tip = format!("What you do on one side of the {letter} middle plane happens on the other");
-            if button(ui, &format!("Mirror {letter}"), on).on_hover_text(tip).clicked() {
-                form.edit(&Edit::Mirror { axis, on: !on });
+            let name = format!("Mirror {letter}");
+            let mut wanted = on;
+            let ticked = crate::look::tick(ui, &mut wanted, &name).on_hover_text(tip);
+            #[cfg(target_arch = "wasm32")]
+            crate::web::show_visible_control(ui, &name, ticked.rect);
+            if ticked.changed() {
+                form.edit(&Edit::Mirror { axis, on: wanted });
             }
         }
     });
@@ -137,7 +142,7 @@ fn heading(ui: &mut Ui, title: &str) {
 }
 
 fn titled(ui: &mut Ui, title: &str) {
-    ui.label(RichText::new(title).font(theme::font_semibold(12.0)));
+    ui.label(RichText::new(title).font(theme::font_semibold(theme::text::LABEL)));
 }
 
 /// A row with a name and a length. What it returns was typed or dragged to; it counts once the
@@ -148,7 +153,7 @@ fn length(ui: &mut Ui, name: &str, label: &str, before: f64) -> Option<f64> {
         let key = ui.id().with(("form length", label));
         let mut typed = ui.data(|d| d.get_temp(key)).unwrap_or(before);
         let field = NumberField::new(&mut typed).speed(0.5).max_decimals(3).suffix(" mm").update_while_editing(false);
-        let field = ui.add_sized(vec2(110.0, 24.0), field);
+        let field = ui.add_sized(vec2(110.0, HEIGHT), field);
         field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, label));
         #[cfg(target_arch = "wasm32")]
         crate::web::show_visible_control(ui, label, field.rect);
@@ -164,7 +169,7 @@ fn length(ui: &mut Ui, name: &str, label: &str, before: f64) -> Option<f64> {
 fn whole(ui: &mut Ui, name: &str, value: &mut u32, range: std::ops::RangeInclusive<u32>) {
     row(ui, name, |ui| {
         let field = NumberField::new(value).speed(0.05).range(range).update_while_editing(false);
-        let field = ui.add_sized(vec2(110.0, 24.0), field);
+        let field = ui.add_sized(vec2(110.0, HEIGHT), field);
         let label = format!("Start: {name}");
         field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, &label));
     });
@@ -172,7 +177,8 @@ fn whole(ui: &mut Ui, name: &str, value: &mut u32, range: std::ops::RangeInclusi
 
 fn row<R>(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.horizontal(|ui| {
-        ui.allocate_ui_with_layout(vec2(96.0, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.allocate_ui_with_layout(vec2(96.0, HEIGHT), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.set_min_width(96.0);
             ui.label(RichText::new(name).color(theme::muted()));
         });
         add(ui)
@@ -181,7 +187,7 @@ fn row<R>(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 fn button(ui: &mut Ui, name: &str, on: bool) -> egui::Response {
-    let response = ui.add(egui::Button::selectable(on, name).min_size(vec2(70.0, 26.0)));
+    let response = ui.add(egui::Button::new(name).selected(on).min_size(vec2(70.0, 26.0)));
     #[cfg(target_arch = "wasm32")]
     crate::web::show_visible_control(ui, name, response.rect);
     response
@@ -189,5 +195,8 @@ fn button(ui: &mut Ui, name: &str, on: bool) -> egui::Response {
 
 /// One of a few choices. True when it was clicked and was not the one already.
 fn choice(ui: &mut Ui, name: &str, on: bool) -> bool {
-    button(ui, name, on).clicked() && !on
+    let response = crate::look::one_of(ui, on, name);
+    #[cfg(target_arch = "wasm32")]
+    crate::web::show_visible_control(ui, name, response.rect);
+    response.clicked() && !on
 }

@@ -180,8 +180,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     }
     crate::form_keys::form(ui, |ui, accept| {
         ui.horizontal(|ui| {
-            let field =
-                ui.add(egui::TextEdit::singleline(&mut d.name).hint_text("New configuration").desired_width(130.0));
+            let field = ui.add(crate::look::outlined(
+                egui::TextEdit::singleline(&mut d.name).hint_text("New configuration").desired_width(130.0),
+            ));
             field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Configuration name"));
             let add = ui.add_enabled(!d.name.trim().is_empty(), egui::Button::new("Add"));
             #[cfg(target_arch = "wasm32")]
@@ -199,7 +200,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             "Each keeps its own suppression, part configurations, placements, mate values, values and exploded \
              view. Edits change the active one.",
         )
-        .size(11.0)
+        .size(theme::text::SMALL)
         .color(theme::muted()),
     );
 
@@ -257,11 +258,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     }
     ui.label(
         egui::RichText::new("Display only: placements do not move, and any edit collapses the view.")
-            .size(11.0)
+            .size(theme::text::SMALL)
             .color(theme::muted()),
     );
     if let Some(e) = &d.error {
-        ui.colored_label(theme::error(), e);
+        crate::look::error(ui, e);
     }
     for a in actions {
         state.push(crate::state::AppAction::Assembly(crate::assembly::AssemblyAction::Configure(a)));

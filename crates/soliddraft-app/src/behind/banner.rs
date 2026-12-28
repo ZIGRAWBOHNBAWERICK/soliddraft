@@ -3,7 +3,7 @@
 use crate::icons::{self, Icon};
 use crate::state::AppAction;
 use crate::theme;
-use egui::{Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
+use egui::{Color32, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
 /// What a banner is about, which its colour says too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,16 +105,17 @@ struct Laid {
 impl Laid {
     fn new(ui: &Ui, notice: &Notice, widest: f32, fit: bool) -> Laid {
         let painter = ui.painter();
-        let label =
-            |text: &str| painter.layout_no_wrap(text.to_owned(), theme::font_medium(12.0), theme::ink()).size().x;
+        let label = |text: &str| {
+            painter.layout_no_wrap(text.to_owned(), theme::font_medium(theme::text::LABEL), theme::ink()).size().x
+        };
         let widths: Vec<f32> = notice.buttons.iter().map(|(text, _)| label(text) + 22.0).collect();
         let row = widths.iter().map(|w| w + GAP).sum::<f32>();
         let close = if notice.close.is_some() { 22.0 } else { 0.0 };
         let beside = widest - LEFT - EDGE - close - row >= TEXT;
         let room = widest - LEFT - EDGE - close - if beside { row } else { 0.0 };
-        let head = painter.layout(notice.head.clone(), theme::font_semibold(12.0), theme::ink(), room);
+        let head = painter.layout(notice.head.clone(), theme::font_semibold(theme::text::LABEL), theme::ink(), room);
         let detail = (!notice.detail.is_empty())
-            .then(|| painter.layout(notice.detail.clone(), theme::font(11.5), theme::ink(), room));
+            .then(|| painter.layout(notice.detail.clone(), theme::font(theme::text::LABEL), theme::ink(), room));
         let text = detail.as_ref().map_or(vec2(0.0, 0.0), |d| d.size() + vec2(0.0, 2.0));
         let text = vec2(head.size().x.max(text.x), head.size().y + text.y);
         let wide = LEFT + text.x + EDGE + close + if beside { row } else { 0.0 };
@@ -132,8 +133,7 @@ impl Laid {
         let text = notice.text();
         whole.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &text));
         let painter = ui.painter();
-        let edge = Stroke::new(1.0, colour.gamma_multiply(0.5));
-        painter.rect(area, CornerRadius::same(8), ground, edge, StrokeKind::Inside);
+        painter.rect_filled(area, theme::RADIUS, ground);
         let texts = self.head.size().y + self.detail.as_ref().map_or(0.0, |d| d.size().y + 2.0);
         let band = if self.beside || self.widths.is_empty() { area.height() } else { texts + 14.0 };
         let mut at = pos2(area.left() + LEFT, area.top() + ((band - texts) / 2.0).round());
@@ -150,7 +150,7 @@ impl Laid {
         let mut right = area.right() - EDGE;
         if let Some(close) = &notice.close {
             let r = Rect::from_center_size(pos2(right - 6.0, area.top() + (band / 2.0).min(18.0)), vec2(20.0, 20.0));
-            let cross = put(ui, r, egui::Button::new(egui::RichText::new("×").size(13.0)).frame(false));
+            let cross = put(ui, r, egui::Button::new(egui::RichText::new("×").size(theme::text::BODY)).frame(false));
             cross.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Close this message"));
             if cross.clicked() {
                 clicked = Some(close.clone());
@@ -165,7 +165,7 @@ impl Laid {
         };
         for (i, ((label, action), width)) in notice.buttons.iter().zip(&self.widths).enumerate() {
             let r = Rect::from_min_size(pos2(x, y), vec2(*width, BUTTON));
-            let words = egui::RichText::new(*label).family(theme::medium()).size(12.0);
+            let words = egui::RichText::new(*label).family(theme::medium()).size(theme::text::LABEL);
             let button = if i == 0 && notice.tone != Tone::Updated {
                 egui::Button::new(words.color(theme::on_accent())).fill(colour)
             } else {

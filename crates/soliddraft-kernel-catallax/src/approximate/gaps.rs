@@ -585,9 +585,11 @@ mod tests {
         let fit = disc.fit().unwrap();
         assert_eq!((fit.gap_mm, fit.edge), (worst.gap_mm, Some(worst.edge)));
         assert_eq!((fit.cause, fit.unmeasured), (Some(GapCause::Corner), 0));
+        // Two edges end in that corner, as far off as each other.
         let here = disc.measured_here(None).unwrap();
-        let here = here.iter().max_by(|a, b| a.gap.unwrap().total_cmp(&b.gap.unwrap())).unwrap();
-        assert!((here.gap.unwrap() - 0.1).abs() < 1e-3 && here.edge == worst.edge, "{:?}", here.gap);
+        assert!(here.iter().all(|own| own.gap.unwrap() < 0.1 + 1e-6));
+        let here = here.iter().find(|own| own.edge == worst.edge).unwrap();
+        assert!((here.gap.unwrap() - 0.1).abs() < 1e-6, "{:?}", here.gap);
         assert_eq!(here.cause, GapCause::Corner);
     }
 

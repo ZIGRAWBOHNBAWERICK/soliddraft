@@ -1,18 +1,18 @@
-//! What an approximate body's own faces and edges say, and a copy of them for the feature
-//! finder.
+//! What an approximate body's own faces and edges say, and a copy of them for the adapter's
+//! rules for cuts.
 //!
-//! The finder's rules compare directions, axes, radii and corners exactly. A file written in
+//! Those rules compare directions, axes, radii and corners exactly. A file written in
 //! rounded decimals states them to its last digit, so the two halves of one bore can differ
 //! by 1e-16 mm, and in a turned part no face, axis or corner lines up exactly. The copy is
 //! therefore set in the part's own frame, where its faces run along the axes, and gives what
 //! agrees within [`AGREE_MM`] one shared value. It is read and dropped: no feature,
 //! measurement or export takes geometry from it.
 
-use catallax_numbers::{MarkLog, Real};
+use catallax_numbers::Real;
 use catallax_shapes::{
     Circle, Cone, Curve, Cylinder, Ellipse, Line, Plane, Point3, PointDef, Sphere, Surface, Vector3,
 };
-use catallax_topology::{Body, Coedge, Edge, Face, Loop, Lump, Model, Sense, Shell, Vertex};
+use catallax_topology::{Coedge, Edge, Face, Loop, Model, Sense, Vertex};
 
 use super::*;
 
@@ -27,7 +27,7 @@ const SQUARE: f64 = 1e-6;
 /// Coordinates are read to this many places before they are compared.
 const GRID: i64 = 1_000_000_000;
 
-/// A face's surface, as far as the finder and the measuring tools read one.
+/// A face's surface, as far as the rules for cuts and the measuring tools read one.
 #[derive(Clone)]
 pub(super) enum Carrier {
     Plane { point: R3, normal: R3 },
@@ -262,11 +262,48 @@ impl Approximate {
         }
     }
 
-    /// The features the finder reads on the body's own definition.
+    /// The features of the body.
     pub(crate) fn recognise(&self, k: &crate::CatallaxKernel, body: BodyId) -> KernelResult<recognition::Recognised> {
         let mut reading = self.read()?;
         reading.read_drawn(k, body, &self.faces, &self.edges);
-        reading.recognise(&self.faces)
+        Ok(crate::recognition::joined(self.round_features()?, reading.cuts(&self.faces)?))
+    }
+
+    /// The holes, bosses and slots, read on the body in the form it is held in: what lies past a
+    /// hole's end is told by the face there, of whatever kind.
+    fn round_features(&self) -> KernelResult<recognition::Recognised> {
+        use catallax_app::recognition as finder;
+        use catallax_import::tolerant::opened::BodyView;
+
+        use crate::recognition::found;
+
+        let id = |key: &String| self.faces.get(key).copied();
+        let Geometry::Opened(opened) = &self.geometry else {
+            let body = self.body()?;
+            return found(|dec| finder::recognise_numerical(body, dec), id);
+        };
+        let mut all = recognition::Recognised::default();
+        for index in &opened.bodies {
+            let one = match opened.file.body(*index) {
+                Some(BodyView::Certified { model, body }) => {
+                    let keys = imported::face_keys(model, body);
+                    found(|dec| finder::recognise(model, body, dec), |face| keys.get(face).and_then(id))?
+                }
+                Some(BodyView::Numerical(body)) => found(|dec| finder::recognise_numerical(body, dec), id)?,
+                Some(BodyView::Tolerant { import, body }) => {
+                    found(|dec| finder::recognise_tolerant(import, body, dec), id)?
+                }
+                _ => return Err(crate::import::fixed_faces()),
+            };
+            let before = all.holes.len();
+            all.hole_patterns
+                .extend(one.hole_patterns.into_iter().map(|p| p.into_iter().map(|hole| hole + before).collect()));
+            all.holes.extend(one.holes);
+            all.bosses.extend(one.bosses);
+            all.slots.extend(one.slots);
+            all.unread.extend(one.unread);
+        }
+        Ok(all)
     }
 }
 
@@ -284,26 +321,30 @@ pub(crate) fn recognise_import(
     let edges = ids.edges.iter().map(|(edge, id)| (imported::entity_key(edge.index()), *id)).collect();
     let mut reading = Reading::of_model(model, body);
     reading.read_drawn(k, id, &faces, &edges);
-    reading.recognise(&faces)
+    let found = crate::recognition::found(
+        |dec| catallax_app::recognition::recognise(model, body, dec),
+        |face| ids.faces.get(face).copied(),
+    )?;
+    Ok(crate::recognition::joined(found, reading.cuts(&faces)?))
 }
 
 impl Reading {
-    /// The features the finder reads on a copy of the body set in its own frame, with
+    /// The cuts the adapter's own rules read on a copy of the body set in its own frame, with
     /// their points and directions turned back into the part's.
-    fn recognise(mut self, ids: &BTreeMap<String, FaceId>) -> KernelResult<recognition::Recognised> {
+    fn cuts(mut self, ids: &BTreeMap<String, FaceId>) -> KernelResult<recognition::Recognised> {
         let reading = &mut self;
         let frame = reading.frame();
         if let Some(axes) = &frame {
             reading.turn(axes);
         }
-        let (model, body, faces) = reading.copy();
+        let (model, faces) = reading.copy();
         let ids = faces
             .into_iter()
             .zip(&reading.faces)
             .map(|(native, face)| Some((native, *ids.get(&face.key)?)))
             .collect::<Option<_>>()
             .ok_or_else(|| KernelError::Unavailable("a face of the body has no interface id".into()))?;
-        let mut found = crate::recognition::recognise(&model, body, &ids)?;
+        let mut found = crate::recognition::cuts(&model, &ids)?;
         if let Some([x, y, z]) = frame {
             let back = |v: &mut Vec3| *v = x * v.x + y * v.y + z * v.z;
             for hole in &mut found.compound_holes {
@@ -339,7 +380,7 @@ impl Reading {
         self.vertices.extend(other.vertices);
     }
 
-    /// Reads each face whose definition is none the finder's rules read by the plane or the
+    /// Reads each face whose definition is none the rules read by the plane or the
     /// cylinder its drawn points lie on, and the edges of such a face by their line or circle.
     fn read_drawn(
         &mut self,
@@ -593,8 +634,8 @@ impl Reading {
         self.vertices.iter_mut().for_each(turn);
     }
 
-    /// The body as a model whose near-equal carriers are equal, and its faces in order.
-    fn copy(&self) -> (Model, catallax_topology::BodyId, Vec<catallax_topology::FaceId>) {
+    /// The faces in order, in a model whose near-equal carriers are equal.
+    fn copy(&self) -> (Model, Vec<catallax_topology::FaceId>) {
         let mut shared = Shared::new();
         let carriers: Vec<_> = self.faces.iter().map(|face| shared.carrier(&face.carrier)).collect();
         let carriers: Vec<_> = carriers.into_iter().map(|carrier| shared.tangent(carrier)).collect();
@@ -613,7 +654,7 @@ impl Reading {
             }
         }
 
-        // The finder asks exactly whether a corner lies beyond a cylinder. A tilted axis has
+        // The rules ask exactly whether a corner lies beyond a cylinder. A tilted axis has
         // no rational circle to put a rim on, and a rim need not be stored as a circle.
         for point in &mut points {
             shared.within(point);
@@ -663,15 +704,7 @@ impl Reading {
                 model.add_face(Face { surface, sense: sense(face.same_sense), loops, tolerance: None })
             })
             .collect();
-        let shell = model.add_shell(Shell { faces: faces.clone() });
-        let lump = model.add_lump(Lump { shells: vec![shell] });
-        let body = model.add_body(Body {
-            kind: catallax_topology::BodyKind::Solid,
-            lumps: vec![lump],
-            wires: Vec::new(),
-            marks: MarkLog::new(),
-        });
-        (model, body, faces)
+        (model, faces)
     }
 }
 

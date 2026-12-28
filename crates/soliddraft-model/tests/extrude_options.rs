@@ -854,11 +854,10 @@ fn spline_and_dome_faces_start_extrusions() {
     }
 }
 
-/// A round wall that meets a spline face ends on a curve that cannot be moved or copied yet. What would
-/// move it is refused with the reason, and the extrusion up to the face is not. With the engine of Catallax
-/// fm/cx-round-on-spline-wall these build: then expect the volumes here and not the refusals.
+/// A round wall that meets a spline face is built, joined, mirrored, repeated and compared with
+/// another part like any other wall.
 #[test]
-fn a_round_wall_on_a_spline_face_is_built_where_it_stands_and_never_moved() {
+fn a_round_wall_on_a_spline_face_is_built_and_moved() {
     let centre = P2::new(0.0, -10.0);
     let circle = |s: &mut Sketch| drop(s.circle_at(centre, 4.0).unwrap());
     let half = |s: &mut Sketch| {
@@ -866,43 +865,67 @@ fn a_round_wall_on_a_spline_face_is_built_where_it_stands_and_never_moved() {
         s.add(EntityKind::Line { a: left, b: right }, false);
         s.add(EntityKind::Arc { center: centre, start: right, end: left }, false);
     };
+    let near = |got: f64, wanted: f64, what: &str| {
+        assert!((got / wanted - 1.0).abs() < 2e-5, "{what}: {got} for {wanted}");
+    };
+    let pi = std::f64::consts::PI;
     let in_body = |body, kind| Command::AddFeatureInBody { body, kind, via_assistant: false, position: None };
-    for (what, outline) in [("circle", &circle as &dyn Fn(&mut Sketch)), ("half", &half)] {
+    let held = |d: &Document, key: u32| {
+        let body = d.live_bodies().into_iter().find(|(body, _)| *body == key).unwrap().1;
+        d.kernel().mass_properties(body).unwrap().volume.without_mark()
+    };
+    // 4 mm out of the roof over a disc of radius 2, or half of it: on its own, and joined.
+    for (what, outline, area) in [("circle", &circle as &dyn Fn(&mut Sketch), 4.0 * pi), ("half", &half, 2.0 * pi)] {
         for body in [1, 0] {
             let mut d = doc();
             roof(&mut d);
+            let before = held(&d, 0);
             let from = from_surface(PlaneRef::Face { face: d.face_ref(curved_faces(&d)[0]).unwrap() });
             let s = add(&mut d, sketch(top(0.0), outline));
-            let kind = extrude(s, ExtrudeOp::Boss, blind(4.0), false, from);
-            let e = d.execute(in_body(body, kind)).unwrap().created.unwrap();
-            let says = "A round outline cannot start on a spline face";
-            let refused = matches!(d.status(e), Some(FeatureStatus::Failed(why)) if why.contains(says));
-            assert!(refused, "{what} in body {body}: {:?}", d.status(e));
+            d.execute(in_body(body, extrude(s, ExtrudeOp::Boss, blind(4.0), false, from))).unwrap();
+            all_ok(&d);
+            let wanted = if body == 0 { before + 4.0 * area } else { 4.0 * area };
+            near(held(&d, body), wanted, &format!("{what} in body {body}"));
+            if (what, body) == ("circle", 0) {
+                reopens(&d);
+            }
         }
     }
 
-    let mut d = doc();
-    roof(&mut d);
-    let face = d.face_ref(curved_faces(&d)[0]).unwrap();
-    let s = add(&mut d, sketch(top(30.0), circle));
-    let up_to = extrude(s, ExtrudeOp::Boss, EndCondition::UpToFace { face }, true, ExtrudeOptions::default());
-    d.execute(in_body(1, up_to)).unwrap();
-    all_ok(&d);
+    // The gap from 30 mm down to the roof, 15 + x^2 / 20, over a disc of radius 2: 60 pi and pi / 5.
+    let by_hand = 60.2 * pi;
+    let post = |body| {
+        let mut d = doc();
+        roof(&mut d);
+        let face = d.face_ref(curved_faces(&d)[0]).unwrap();
+        let s = add(&mut d, sketch(top(30.0), circle));
+        let up_to = extrude(s, ExtrudeOp::Boss, EndCondition::UpToFace { face }, true, ExtrudeOptions::default());
+        let before = held(&d, 0);
+        d.execute(in_body(body, up_to)).unwrap();
+        all_ok(&d);
+        (d, before)
+    };
+    let (joined, before) = post(0);
+    near(held(&joined, 0), before + by_hand, "the post on the roof");
+    let (d, _) = post(1);
     let k = d.kernel();
     let post = d.live_bodies().into_iter().find(|(body, _)| *body == 1).unwrap().1;
-    // The gap from 30 mm down to the roof, 15 + x^2 / 20, over a disc of radius 2: 60 pi and pi / 5.
-    let by_hand = 60.2 * std::f64::consts::PI;
-    let volume = k.mass_properties(post).unwrap().volume;
-    assert!((volume / by_hand - 1.0).abs() < 1e-3, "{volume} for {by_hand}");
+    // The weight does not wait for a proof that takes minutes.
+    let (mass, work) = soliddraft_kernel_catallax::with_request_allowance(200_000_000, || k.mass_properties(post));
+    near(mass.unwrap().volume.without_mark(), by_hand, "the post on its own");
+    assert!(work.used < 10_000_000, "{work:?}");
     let mirror = Mirror { plane_origin: Vec3::new(20.0, 0.0, 0.0), plane_normal: Vec3::X, keep_original: true };
     let layout = PatternLayout::Linear { step: Vec3::new(10.0, 0.0, 0.0), count: 2 };
-    for refused in [k.mirror(&OpTag::new("m"), post, &mirror), k.pattern(&OpTag::new("p"), post, &layout)] {
-        let why = refused.unwrap_err().to_string();
-        assert!(why.contains("A body whose round wall ends on a spline face cannot be copied"), "{why}");
+    for (what, made) in [
+        ("mirrored", k.mirror(&OpTag::new("m"), post, &mirror)),
+        ("repeated", k.pattern(&OpTag::new("p"), post, &layout)),
+    ] {
+        let volume = k.mass_properties(made.unwrap().body).unwrap().volume.without_mark();
+        near(volume, 2.0 * by_hand, what);
     }
     let at = |x: f64| PlacedBody { body: post, translation: [x, 0.0, 0.0], rotation: [0.0, 0.0, 0.0, 1.0] };
     let relation = k.body_relation(at(0.0), at(50.0), None, CONTACT_MM).unwrap();
-    assert_eq!(relation.overlap.unwrap_err().code, "body-relation.unmovable");
+    assert!(relation.overlap.as_ref().is_ok_and(|overlap| overlap.volume.hi == 0.0), "{:?}", relation.overlap);
 }
 
 #[test]

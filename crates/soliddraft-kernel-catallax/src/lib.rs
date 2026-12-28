@@ -66,7 +66,7 @@ pub use request::{
 };
 
 /// The pinned Catallax application entry revision.
-pub const CATALLAX_REVISION: &str = "cf93025b0233ad59749f252f14cc107705e62402";
+pub const CATALLAX_REVISION: &str = "016de28c7032d1b705b528e6c10eae1890f9d2bc";
 
 /// An in-process Catallax backend. There is no global kernel state or kernel thread.
 #[derive(Default)]
@@ -160,15 +160,6 @@ impl Stored {
             "steps":self.steps.values().collect::<Vec<_>>(), "result":self.result})
     }
 
-    /// Whether a profile has an arc, a circle or an ellipse in its outline. Goes with
-    /// [`body_relation::movable`].
-    fn round_outline(&self) -> bool {
-        let round = |segment: &Value| !matches!(segment["type"].as_str(), Some("line" | "bezier"));
-        let loops = self.steps.values().filter(|step| step["id"] == self.result).map(|step| &step["loops"]);
-        let outlines = loops.flat_map(|loops| loops["holes"].as_array().into_iter().flatten().chain([&loops["outer"]]));
-        outlines.filter_map(Value::as_array).flatten().any(round)
-    }
-
     /// Whether Catallax's sweep evaluator builds this body's whole recipe at once: a
     /// helix, a guide, a twist or a loft with rails is in it. Joins and cuts with such a
     /// body then go into that one recipe, as Catallax's thread and spring part does.
@@ -202,7 +193,7 @@ impl Stored {
 }
 
 /// What a step on a body known only within a tolerance goes on from.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Way {
     /// The body's own recipe, for which Catallax has constructions: an earlier fillet's, a
     /// bend's or a sweep's.
@@ -627,22 +618,6 @@ impl State {
         self.bodies.get(&body)?.approximate.as_ref()
     }
 
-    /// Checks that a pattern or a mirror can copy a body. Goes with [`body_relation::movable`].
-    fn copyable(&self, body: BodyId, way: Way) -> KernelResult<()> {
-        if way != Way::Recipe {
-            return Ok(());
-        }
-        let solid = self.feature_solid(body)?;
-        let built = solid.app.checkpoint.built();
-        if body_relation::movable(&built.model, built.result) {
-            return Ok(());
-        }
-        Err(KernelError::cannot(
-            "A body whose round wall ends on a spline face cannot be copied",
-            "draw every copy in the sketch",
-        ))
-    }
-
     fn edge_edit_refs(&self, body: BodyId, edges: &[EdgeId], way: Way) -> KernelResult<Vec<catallax_recipe::EdgeRef>> {
         if let Some(source) = &self.get(body)?.approximate {
             if way == Way::Body {
@@ -984,6 +959,8 @@ impl CatallaxKernel {
             handed_previews = handed.renamed_previews(&faces, &edges).unwrap_or_default();
             handed_refused = handed.refused.iter().cloned().collect();
         }
+        let built = app.checkpoint.built();
+        let mass_proof = mass_proof(&built.model, built.result);
         let solid = Arc::new(Solid {
             source: app.handed_source(),
             app,
@@ -1003,7 +980,7 @@ impl CatallaxKernel {
             measured: OnceLock::new(),
             mass: OnceLock::new(),
             standing: OnceLock::new(),
-            mass_proof: MASS_WORK,
+            mass_proof,
         });
         // A build kept for a hand-over takes what adopting it unread needs, while the
         // body that made it is at hand: later features may release it.
@@ -1256,7 +1233,11 @@ impl CatallaxKernel {
         }
         let (solid, topology, step) = (self.solid(body)?, self.shared_topology(body)?, self.state()?.step(body)?);
         let input = solid.standing()?;
-        edges.iter().map(|&edge| input.edge(&step, &topology, &solid.ids.face_origins, (body, edge))).collect()
+        let named = |&edge: &EdgeId| {
+            let info = topology.edge(edge).ok_or(KernelError::UnknownEdge { body, edge })?;
+            input.edge(&step, info, &solid.sides(info, body))
+        };
+        edges.iter().map(named).collect()
     }
 
     /// Builds a step from the recipes of the bodies it reads, or from those bodies as they stand.
@@ -2124,6 +2105,23 @@ fn query_error(query: &str, error: catallax_numbers::Refusal) -> KernelError {
         );
     }
     KernelError::QueryFailed { query: query.into(), code: 0, message: format!("{}: {}", error.code, error.detail) }
+}
+
+/// The work proving a body's weight may take before it is measured on its faces instead, for one
+/// whose proof is seldom worth more. Of 137 public parts that open exact 70 prove theirs within
+/// this, and 20 times as much proves 5 more. The others are measured in a second or two, to
+/// 0.0015%.
+const WEIGHT_WORK: u64 = 1_000_000;
+
+/// The work proving the weight of a body built here may take. Catallax integrates a spline face
+/// that a round wall cuts along the curve where the two meet, and of the bosses and posts tried
+/// none was proved within 100,000,000 units, which take over a minute. Measured on their faces
+/// they are within 0.0011%. A spline face with straight cuts is proved in 40,000.
+fn mass_proof(model: &catallax_topology::Model, body: catallax_topology::BodyId) -> u64 {
+    use catallax_shapes::Curve;
+    let cut = |curve: &Curve| matches!(curve, Curve::PatchSection(_) | Curve::PatchPair(_));
+    let cut = model.edges_of_body(body).into_iter().any(|edge| cut(model.geom().curve(model.edge(edge).curve)));
+    if cut { WEIGHT_WORK } else { MASS_WORK }
 }
 
 /// An exact body's mass properties, within the enclosures Catallax proves for them. `None`
@@ -3241,15 +3239,6 @@ impl Kernel for CatallaxKernel {
                 return Err(KernelError::InvalidInput("extrude_from needs a profile".into()));
             }
             let solid = state.feature_solid(target)?;
-            // The far cap is a moved copy of the start, edges and all. Goes with `body_relation::movable`.
-            let model = &solid.app.checkpoint.built().model;
-            let surface = model.geom().surface(model.face(solid.cat_face(start, target)?).surface);
-            if convert::surface_kind(surface) == SurfaceKind::Spline && state.get(profile)?.round_outline() {
-                return Err(KernelError::cannot(
-                    "A round outline cannot start on a spline face",
-                    "draw it with straight lines or start it from a plane",
-                ));
-            }
             let (target_step, profile_step) = (state.step(target)?, state.step(profile)?);
             let exact = direction.map(|d| native::vector(d, "sweep direction")).transpose()?;
             let native = catallax_recipe::Operation::ExtrudeFrom {
@@ -3422,7 +3411,6 @@ impl Kernel for CatallaxKernel {
         self.observe("pattern", || {
             self.either_way(&[body], false, |way| {
                 let state = self.state()?;
-                state.copyable(body, way)?;
                 let native = catallax_recipe::Operation::Pattern {
                     body: state.step(body)?,
                     layout: native::pattern_layout(layout)?,
@@ -3436,7 +3424,6 @@ impl Kernel for CatallaxKernel {
         self.observe("mirror", || {
             self.either_way(&[body], false, |way| {
                 let state = self.state()?;
-                state.copyable(body, way)?;
                 let native = catallax_recipe::Operation::Mirror {
                     body: state.step(body)?,
                     plane: native::plane(params.plane_origin, params.plane_normal, "mirror plane")?,
@@ -4213,17 +4200,13 @@ impl Kernel for CatallaxKernel {
         self.observe("section_curves", || drawing_queries::section_curves(self, body, plane))
     }
     fn chamfer_first_face(&self, body: BodyId, edge: EdgeId) -> KernelResult<FaceId> {
-        let edges = self.topology(body)?.edges;
-        let faces = edges.into_iter().find(|e| e.id == edge).ok_or(KernelError::UnknownEdge { body, edge })?.faces;
-        let state = self.state()?;
-        // The chamfer is given its edge by the origins of its two faces, the first distance's
-        // first.
-        let named = state.edge_edit_refs(body, &[edge])?.pop().ok_or(KernelError::UnknownEdge { body, edge })?;
-        let solid = state.feature_solid(body)?;
-        faces
-            .into_iter()
-            .find(|&face| solid.face_has_origin(face, body, &named.between[0]))
-            .ok_or_else(|| KernelError::InvalidInput(format!("{edge} has no face the chamfer names first")))
+        let topology = self.shared_topology(body)?;
+        let info = topology.edge(edge).ok_or(KernelError::UnknownEdge { body, edge })?;
+        let sides = match self.approximate(body)? {
+            Some(approximate) => approximate.sides(info),
+            None => self.solid(body)?.sides(info, body),
+        };
+        sides.first().copied().ok_or_else(|| KernelError::InvalidInput(format!("{edge} has no face beside it")))
     }
 
     fn edge_curve(&self, body: BodyId, edge: EdgeId) -> KernelResult<drawing::Curve3> {
@@ -4361,6 +4344,71 @@ mod tests {
                     fillet.numerical-chain: no chain";
         assert!(!refused("fillet.numerical-chain", both));
         assert!(!judges(&Error::ResourceLimit));
+    }
+
+    /// A bevel with two distances has the first on the same face whichever way it is built, on an
+    /// exact import that has had steps since.
+    #[test]
+    fn both_ways_of_building_set_the_same_face_back_first() {
+        let k = CatallaxKernel::new();
+        let block = |k: &CatallaxKernel, tag: &str, size: [f64; 2], depth: f64| {
+            let profile = Profile::rectangle(Plane::XY, Point2::new(0.0, 0.0), size[0], size[1]);
+            let sheet = k.create_body_from_profile(&OpTag::new(tag), &profile).unwrap().body;
+            k.extrude(&OpTag::new(tag), sheet, &Extrude { distance: depth, direction: None }).unwrap().body
+        };
+        let step = k.export_step(block(&k, "plate", [40.0, 30.0], 10.0), &StepOptions::default()).unwrap().text;
+        let k = CatallaxKernel::new();
+        let request = ImportStepRequest {
+            source_solid: None,
+            name: "plate.step",
+            source: step.as_bytes(),
+            sha256: &catallax_import::sha256_hex(step.as_bytes()),
+            options: &ImportOptions::default(),
+            decisions: &[],
+            route: None,
+            was_exact: false,
+            numbering: None,
+            pose: None,
+        };
+        let plate = k.import_step(&OpTag::new("z"), &request).unwrap().bodies[0].result.body;
+        let post = block(&k, "a", [10.0, 10.0], 16.0);
+        let body = k.boolean(&OpTag::new("b"), BooleanOp::Union, plate, post).unwrap().body;
+        assert_eq!(k.body_accuracy(body).unwrap(), BodyAccuracy::Exact);
+        let topology = k.topology(body).unwrap();
+        let up = |face: &FaceInfo| face.normal.is_some_and(|n| n.distance(Vec3::Z) < 1e-6);
+        let mut compared = Vec::new();
+        for edge in &topology.edges {
+            // The edges round the top of the file's own block and round that of the step after it.
+            let faces: Vec<_> = edge.faces.iter().filter_map(|face| topology.face(*face)).collect();
+            let Some(top) = faces.iter().find(|face| up(face) && face.centroid.z > 1.0) else { continue };
+            let bevelled = |way: Way| {
+                let refs = k.edge_edit_refs(body, &[edge.id], way)?;
+                let state = k.state()?;
+                let native = catallax_recipe::Operation::Chamfer {
+                    body: state.step(body)?,
+                    edges: catallax_recipe::EdgeSelection::Refs(refs),
+                    distance: native::number(0.25, "first")?,
+                    other_distance: Some(native::number(0.75, "second")?),
+                };
+                let tag = OpTag::new(format!("{way:?} {}", edge.id));
+                let made = k.native(state, &tag, OpKind::Chamfer, body, &[body], native, None, &[edge.id], way)?;
+                let level = |face: &&FaceInfo| up(face) && (face.centroid.z - top.centroid.z).abs() < 1e-6;
+                Ok::<_, KernelError>(
+                    k.topology(made.body)?.faces.iter().filter(level).map(|face| face.area).sum::<f64>(),
+                )
+            };
+            // Not every edge has an exact construction.
+            let Ok(exact) = bevelled(Way::Recipe) else { continue };
+            let within = bevelled(Way::Within).unwrap();
+            assert!((exact - within).abs() < 1e-3, "{edge:?}: {exact} and {within}");
+            let first = k.chamfer_first_face(body, edge.id).unwrap() == top.id;
+            let wanted = top.area - edge.length * if first { 0.25 } else { 0.75 };
+            assert!((exact - wanted).abs() < 1e-6, "{edge:?}: {exact} is not {wanted}");
+            compared.push(top.id);
+        }
+        compared.sort_unstable();
+        compared.dedup();
+        assert_eq!(compared.len(), 2, "edges of both tops were compared");
     }
 
     #[test]

@@ -130,6 +130,11 @@ fn a_freeform_part_is_cut_drilled_and_rounded() {
     };
     let bored = k.hole(&OpTag::new("hole"), cut, &hole).unwrap().body;
     is(bored, 139_792.30);
+    // It comes out on a smooth face, which is neither flat nor round.
+    let found = k.recognise(bored).unwrap();
+    let holes: Vec<_> = found.holes.iter().filter(|hole| (hole.diameter - 12.0).abs() < 1e-6).collect();
+    let [read] = holes[..] else { panic!("one hole of 12: {found:#?}") };
+    assert_eq!((read.through, read.tapered, read.bottoms.len()), (Some(true), false, 0), "{read:?}");
 
     let topology = k.topology(bored).unwrap();
     let mouth = topology.edges.iter().find(|edge| {

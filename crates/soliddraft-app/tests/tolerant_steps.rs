@@ -491,13 +491,31 @@ fn a_round_rolls_on_over_a_smooth_joint() {
     let removed: f64 = (0..slices)
         .map(|i| {
             let at = deep(i);
-            let below = if at < y + 2.0 { z - (4.0 - (at - y).powi(2)).max(0.0).sqrt() } else { z };
-            // Past the place they touch, the part ends at the older round.
+            let half = (4.0 - (at - y).powi(2)).max(0.0).sqrt();
+            // Past the place they touch, all goes up to the older round but what is in the ball.
             let above = 1.5 + (4.5 * 4.5 - (at - 3.5f64).powi(2)).max(0.0).sqrt();
-            if at <= touch[0] { below } else { above }
+            if at <= touch[0] { z - half } else { above - 2.0 * half }
         })
         .sum::<f64>()
         * (8.0 - y)
         / f64::from(slices);
     part.is("rolled", before - 20.0 * removed);
+}
+
+/// A bevel with two distances takes the first from the face the part says is first, on any part.
+#[test]
+fn a_bevel_with_two_distances_has_each_on_its_own_face() {
+    for (from, part) in Part::from_everywhere() {
+        let (kernel, body) = (part.doc.kernel(), part.body());
+        let topology = kernel.topology(body).unwrap();
+        let edge = topology.edges.iter().find(|edge| edge.midpoint.distance(Vec3::new(0.0, -8.0, 6.0)) < 0.01).unwrap();
+        let up = |face: &&FaceInfo| face.normal.is_some_and(|n| n.distance(Vec3::Z) < 1e-6);
+        let top = topology.faces.iter().find(up).unwrap();
+        let first = kernel.chamfer_first_face(body, edge.id).unwrap() == top.id;
+        let tag = soliddraft_kernel_api::OpTag::new("bevel");
+        let made = kernel.chamfer_distances(&tag, body, &[edge.id], 1.0, Some(3.0)).unwrap().body;
+        let left = kernel.topology(made).unwrap().faces.iter().find(up).unwrap().area;
+        let taken = if first { 20.0 } else { 60.0 };
+        assert!((top.area - left - taken).abs() < 0.02, "{from}: {} off {}", top.area - left, top.area);
+    }
 }

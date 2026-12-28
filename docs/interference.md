@@ -364,10 +364,6 @@ the proved gap.
 Display bounds round outward, including zero-width rational intervals between two doubles.
 A marked enclosure is shown as bounded, never as exact.
 
-A part whose round wall ends on a spline face, such as a round post extruded up to one, cannot be put
-where it stands for the exact query, so every quantity refuses with `body-relation.unmovable` and the
-meshes alone answer the pair.
-
 A lattice or gyroid part is never related through its solid, which is only the envelope of
 the region its beams or sheet fill: every quantity refuses with `app.relation-envelope`.
 

@@ -613,11 +613,7 @@ impl SolidDraftApp {
                 doc.restored(&record.name, record.path.clone());
                 doc.touch();
                 let edits = doc.edits;
-                // Other open work stays open beside it, as with any part that opens by itself. The
-                // same part with nothing unsaved gives way to its copy.
-                if self.state.doc.model().id() != record.id || self.state.part_unsaved() {
-                    self.make_way_for_part();
-                }
+                self.show_part_workspace();
                 self.opened(Ok(*doc));
                 // The form that was open then opens again, with what was done in it.
                 match record.open_form.clone().map(serde_json::from_value::<crate::leaving::KeptForm>) {
@@ -725,7 +721,6 @@ impl SolidDraftApp {
     /// The user stays in the open form: nothing that would have taken its place comes later.
     pub(super) fn forget_opened(&mut self) {
         self.waiting = None;
-        self.state.open_in_new_tab = false;
         self.state.drawing_after_open = false;
         crate::top_bar::keep_unsaved(&mut self.state);
     }

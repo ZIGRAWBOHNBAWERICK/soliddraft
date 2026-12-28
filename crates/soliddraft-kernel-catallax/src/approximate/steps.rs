@@ -180,21 +180,9 @@ impl Input {
     }
 
     /// The name of a picked edge for a step that goes on from the body as it stands, which the
-    /// recipe has as `step`: the two faces it joins, and a place on it.
-    pub fn edge(
-        &self,
-        step: &StepId,
-        topology: &Topology,
-        origins: &BTreeMap<FaceId, Vec<Origin>>,
-        (body, edge): (BodyId, EdgeId),
-    ) -> KernelResult<catallax_recipe::EdgeRef> {
-        let info = topology.edge(edge).ok_or(KernelError::UnknownEdge { body, edge })?;
-        let mut faces = info.faces.clone();
-        faces.sort_unstable();
-        faces.dedup();
-        // Two setbacks go by this order, so it is by what the faces are, not by their places
-        // in a file that every step writes anew.
-        faces.sort_by_key(|face| origins.get(face));
+    /// recipe has as `step`: the two `faces` it joins, in the order two setbacks go by, and a
+    /// place on it.
+    pub fn edge(&self, step: &StepId, edge: &EdgeInfo, faces: &[FaceId]) -> KernelResult<catallax_recipe::EdgeRef> {
         let name = |face: &FaceId| {
             let key = self.faces.iter().find_map(|(key, own)| (own == face).then_some(key))?;
             let named = Named { step: step.clone(), role: Role::Imported { key: key.clone() } };
@@ -203,7 +191,7 @@ impl Input {
         let [Some(a), Some(b)] = [faces.first().and_then(name), faces.get(1).and_then(name)] else {
             return Err(KernelError::InvalidInput("Pick an edge between two faces".into()));
         };
-        let Vec3 { x, y, z } = info.midpoint;
+        let Vec3 { x, y, z } = edge.midpoint;
         Ok(catallax_recipe::EdgeRef { between: [a, b], touching: vec![], near: crate::native::exact_point([x, y, z]) })
     }
 }
@@ -354,7 +342,19 @@ impl Approximate {
         body: BodyId,
         edge: EdgeId,
     ) -> KernelResult<catallax_recipe::EdgeRef> {
-        self.input()?.edge(step, &*self.topology()?, &self.face_origins, (body, edge))
+        let topology = self.topology()?;
+        let info = topology.edge(edge).ok_or(KernelError::UnknownEdge { body, edge })?;
+        self.input()?.edge(step, info, &self.sides(info))
+    }
+
+    /// The faces an edge joins, in the order two setbacks go by: by what the faces are, not by
+    /// their places in a file that every step writes anew.
+    pub(crate) fn sides(&self, edge: &EdgeInfo) -> Vec<FaceId> {
+        let mut faces = edge.faces.clone();
+        faces.sort_unstable();
+        faces.dedup();
+        faces.sort_by_key(|face| self.face_origins.get(face));
+        faces
     }
 
     /// The plane a file states for a face, where the body has no definition of its own.

@@ -371,12 +371,12 @@ impl Approximate {
             .position(|e| self.edges[&e.key] == edge)
             .ok_or(KernelError::UnknownEdge { body, edge })?;
         let key = &definition.edges[index].key;
-        let mut origins = definition
-            .faces
-            .iter()
-            .filter(|f| f.loops.iter().flatten().any(|trim| trim.edge == index))
-            .filter_map(|f| outcome.face_origins().get(&f.key)?.first())
-            .map(crate::native::pattern);
+        let mut faces: Vec<_> =
+            definition.faces.iter().filter(|f| f.loops.iter().flatten().any(|trim| trim.edge == index)).collect();
+        // The order of `sides`, so that both ways on from this body set the same face back first.
+        faces.sort_by_key(|f| self.faces.get(&f.key).and_then(|id| self.face_origins.get(id)));
+        let mut origins =
+            faces.into_iter().filter_map(|f| outcome.face_origins().get(&f.key)?.first()).map(crate::native::pattern);
         let [Some(a), Some(b)] = [origins.next(), origins.next()] else {
             return Err(KernelError::InvalidInput("Pick an edge between two faces".into()));
         };

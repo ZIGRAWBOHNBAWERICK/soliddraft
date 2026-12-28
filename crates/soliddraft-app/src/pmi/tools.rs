@@ -519,11 +519,12 @@ pub(crate) fn run(doc: &mut Document, name: &str, input: &Value) -> Option<Resul
             }
             Ok(out)
         })(),
-        "pmi_recognise" => doc.model().recognised().map(|features| {
+        "pmi_recognise" => doc.model().recognised().map(|found| {
             let names = |faces: &[soliddraft_kernel_api::FaceId]| -> Vec<String> {
                 faces.iter().filter_map(|face| name_of_face(doc, *face)).collect()
             };
-            let listed: Vec<Value> = features
+            let listed: Vec<Value> = found
+                .features
                 .iter()
                 .map(|feature| {
                     let mut row = json!({
@@ -538,6 +539,9 @@ pub(crate) fn run(doc: &mut Document, name: &str, input: &Value) -> Option<Resul
                     if let Some(through) = feature.through {
                         row["through"] = json!(through);
                     }
+                    if let Some(note) = &feature.note {
+                        row["note"] = json!(note);
+                    }
                     if !feature.opens_onto.is_empty() {
                         row[if feature.kind == "boss" { "stands_on" } else { "opens_onto" }] = json!(names(&feature.opens_onto));
                     }
@@ -547,7 +551,12 @@ pub(crate) fn run(doc: &mut Document, name: &str, input: &Value) -> Option<Resul
                     row
                 })
                 .collect();
-            json!({ "features": listed })
+            let mut out = json!({ "features": listed });
+            if !found.unread.is_empty() {
+                out["unread_faces"] = json!(names(&found.unread));
+                out["note"] = json!("These faces could not be read. A hole, boss or slot on them is not listed.");
+            }
+            out
         }),
         "pmi_interview" => doc.model().interview().map(|questions| json!({ "questions": questions })),
         "pmi_answer" => answer(doc, input),

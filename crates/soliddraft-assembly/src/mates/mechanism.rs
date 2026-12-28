@@ -44,6 +44,8 @@ pub(crate) struct Mechanism {
     /// The mates among them that say something else where the parts are elsewhere or a value is
     /// driven, by name. They are read again for each step.
     fresh: BTreeSet<String>,
+    /// Those that are moved and hang together with something they do not carry.
+    tied: BTreeSet<Body>,
     /// Whether any of them couples joints, whose turns are counted.
     coupled: bool,
     /// What the last status found of them.
@@ -92,13 +94,15 @@ impl AssemblyDocument {
         let problem = whole.around(&held, &driven);
         fresh.retain(|name| problem.constraints.iter().any(|c| c.mate() == name));
         let coupled = problem.constraints.iter().any(couples);
-        self.mechanism = Some(Mechanism { moves, revision, problem, fresh, coupled, groups: Groups::default() });
+        let tied = held.into_iter().filter(|path| problem.ties_outside(path)).collect();
+        let groups = Groups::default();
+        self.mechanism = Some(Mechanism { moves, revision, problem, fresh, tied, coupled, groups });
         Ok(())
     }
 
     /// Whether a mate ties `body`, of what the step under way moves, to something it does not carry.
     pub(super) fn moves_by_mates(&self, body: &Body) -> bool {
-        self.mechanism.as_ref().is_some_and(|m| m.problem.ties_outside(body))
+        self.mechanism.as_ref().is_some_and(|m| m.tied.contains(body))
     }
 
     /// Whether joints are coupled among what the step under way moves.

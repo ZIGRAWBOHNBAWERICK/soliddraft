@@ -596,7 +596,9 @@ fn drag(random: &mut Random, doc: &mut AssemblyDocument, made: &Made, counts: &C
         Some(by) => all[by].inverse().compose(&all[p]),
         None => all[p],
     };
-    for sub in stood.keys().filter(|p| made.subs.contains(p) && !took.contains(*p)) {
+    // One in a rigid sub-assembly goes with that.
+    let gives = |p: &&OccurrencePath| made.subs.contains(*p) && !took.contains(*p) && mover(doc, p) == **p;
+    for sub in stood.keys().filter(gives) {
         let by = around(&shifted, sub);
         if !same(&seen(&stood, &by, sub), &seen(&stands, &by, sub)) {
             shifted.insert(sub.clone());

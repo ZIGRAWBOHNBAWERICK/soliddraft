@@ -59,6 +59,9 @@ LEAST = 1e-7
 # What the coarse drawn mesh may lose of a curved body. A face drawn as the wrong part of its
 # surface is off by more.
 DRAWN = 0.05
+# The window's finest chord, as a share of a body's diagonal (soliddraft-tessellation, policy.rs),
+# and the most that is granted to a thin part for it.
+CHORD, THIN = 0.0005, 0.15
 # A share of a body's area, turned against its own surface.
 FOLD = 1e-5
 # Step 7.17: the time and memory to open and draw.
@@ -200,25 +203,31 @@ def occ(request):
         return found
 
     def meshed(shape):
-        """The volume inside a fine mesh, where the integral over a face can be off."""
-        box = volume(shape)
-        size = abs(box.Mass()) ** (1 / 3) or 1.0
-        BRepMesh_IncrementalMesh(shape, size * 2e-4, False, 0.05, False)
-        total, at = 0.0, box.CentreOfMass()
+        """The volume inside a fine mesh and its area, where the integral over a face can be off."""
+        box, skin = volume(shape), GProp_GProps()
+        BRepGProp.SurfaceProperties_s(shape, skin)
+        # Fine beside the part's thickness, not only its size.
+        size = min(abs(box.Mass()) ** (1 / 3) * 2e-4, abs(box.Mass() / (skin.Mass() or 1.0)) * 5e-4) or 1e-3
+        BRepMesh_IncrementalMesh(shape, size, False, 0.05, False)
+        total, area, at = 0.0, 0.0, box.CentreOfMass()
         for face in each(shape, TopAbs_FACE):
             place = TopLoc_Location()
             mesh = BRep_Tool.Triangulation_s(TopoDS.Face(face), place)
             if mesh is None:
-                return None
+                return None, None
             move = place.Transformation()
             points = [mesh.Node(i).Transformed(move) for i in range(1, mesh.NbNodes() + 1)]
             points = [(p.X() - at.X(), p.Y() - at.Y(), p.Z() - at.Z()) for p in points]
             sign = -1 if face.Orientation() == TopAbs_REVERSED else 1
             for i in range(1, mesh.NbTriangles() + 1):
                 a, b, c = (points[n - 1] for n in mesh.Triangle(i).Get())
+                area += math.dist((0, 0, 0), [
+                    (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]),
+                    (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]),
+                    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])]) / 2
                 total += sign * (a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2])
                                  + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6
-        return abs(total)
+        return abs(total), area
 
     def flat(face):
         # Some programs write a plane as a spline.
@@ -321,7 +330,7 @@ def occ(request):
             if not any(own.IsPartner(other) for other in alike):
                 alike.append(own)
         for facts, one in zip(answer['source']['solids'], alike):
-            facts['meshed'] = meshed(one)
+            facts['meshed'], facts['meshed_area'] = meshed(one)
     return answer
 
 
@@ -518,9 +527,12 @@ def drawn_wrong(drawn, bodies):
         # A sliver turned over is neither seen nor away from its face.
         if mesh['turned'] and mesh.get('turned_area', math.inf) > FOLD * mesh['area']:
             return 'a drawn face is folded'
-        if body.get('solid') and 'volume' in body and not (
-                near(mesh['volume'], body['volume'], DRAWN) and near(mesh['area'], body['area'], DRAWN)):
-            return 'the drawn mesh does not have the size of the body'
+        if body.get('solid') and 'volume' in body:
+            # The picture may be a chord off its faces everywhere, which is much of a thin part.
+            chord = CHORD * math.dist(*body['box']) if 'box' in body else 0.0
+            thin = min(max(DRAWN, chord / 3 * body['area'] / max(abs(body['volume']), 1e-12)), THIN)
+            if not near(mesh['volume'], body['volume'], thin) or not near(mesh['area'], body['area'], DRAWN):
+                return 'the drawn mesh does not have the size of the body'
     return None
 
 
@@ -604,7 +616,11 @@ def judge(facts):
             if solid is None or not any(near(body.get('volume'), v) for v in truth):
                 lose('shape', worded(body['unmeasured']) if 'unmeasured' in body
                      else 'volume differs from OpenCASCADE')
-            elif not near(body.get('area'), solid['area'], 5 * CLOSE):
+            # Where its own fine mesh contradicts its integral of the volume, that of the area is
+            # no witness either.
+            elif not any(near(body.get('area'), a, 5 * CLOSE) for a in (
+                    [solid.get('meshed_area') or body.get('area')] if solid.get('meshed') and not near(
+                        solid['volume'], solid['meshed']) else [solid['area']])):
                 lose('shape', 'area differs from OpenCASCADE')
         if len(solids) < len(known):
             lose('shape', 'a solid is missing')

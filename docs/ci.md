@@ -15,6 +15,10 @@ gh workflow run lane.yml --ref <branch> \
 
 Every input is optional. `packages` runs Clippy on those packages, all targets, warnings denied. `tests` holds `cargo test` arguments, one run per line. `gpu` adds software Vulkan for rendered tests. `web` builds the web app in a second job and keeps it as the `web-application` artifact. The job log ends with the failing tests, as does the run summary. It reads the Rust caches that `hosted.yml` saves on `main` and saves none. Each job stops after 60 minutes, and a newer run on the same branch cancels the older one.
 
+## Step score
+
+`step-score.yml` scores the STEP files of three public sets with a release build. It runs when started by hand; [step-score.md](step-score.md) has the command. Its lists and script are checked in lint, and no other workflow runs it.
+
 ## Hosted CI
 
 `hosted.yml` runs on pushes to `main` and `release/**`, pull requests, nightly schedules and manual dispatch. Selection and the merge gate run on GitHub. Lint uses the Blade pool when its health record is fresh, with GitHub as fallback. Blade jobs remove their build output after completion or cancellation. The Catallax adapter, STEP export and Linux archive builds prefer boat-large when `USE_BOAT=true` and published runner health is fresh. The small minimum-Rust check prefers healthy Blade when boat is unavailable, then falls back to bohn-03 and finally GitHub. Blade uses four Cargo build jobs; bohn-03 retains one. All application scenarios, archive-consuming shards, macOS, Windows and packaging stay on GitHub. All jobs use read-only repository permissions.

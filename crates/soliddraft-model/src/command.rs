@@ -1179,6 +1179,14 @@ impl Document {
         {
             new.source_bound_names = old.source_bound_names || old.sha256 != new.sha256 || old.format != new.format;
         }
+        // One cage taking another's place never gives a number out again.
+        if !restoring
+            && let (Some(FeatureKind::Form(old)), FeatureKind::Form(new)) =
+                (self.feature(id).map(|f| &f.kind), &mut kind)
+        {
+            let taken = new.cage.clone().in_place_of(&old.cage);
+            new.cage = taken.map_err(|refusal| CommandError::Invalid(refusal.to_string()))?;
+        }
         Self::check_kind(&kind)?;
         if !restoring {
             self.check_inputs(&kind)?;

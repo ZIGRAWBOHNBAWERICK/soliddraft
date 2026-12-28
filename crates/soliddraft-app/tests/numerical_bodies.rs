@@ -90,7 +90,8 @@ fn a_numerical_body_has_mass_properties_marked_approximate() {
     assert!(mass.centroid.distance(Vec3::new(0.0, 0.0, 3.0)) < 1e-6);
     let feature = details(&doc, Selection::Feature(extrude));
     assert_eq!(row(&feature, "Accuracy"), Some(WORDS));
-    assert_eq!(row(&feature, "Volume"), Some("480 mm³ (estimate, within about 0.01%)"));
+    // The body is known to 0.01 mm all over, which over its 376 mm² is 0.8 % of its volume.
+    assert_eq!(row(&feature, "Volume"), Some("480 mm³ (estimate, within about 0.8%)"));
 }
 
 #[test]

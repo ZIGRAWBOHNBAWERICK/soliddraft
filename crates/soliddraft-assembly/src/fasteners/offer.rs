@@ -266,7 +266,7 @@ fn fits(line: &ScrewLine, size: f64, own: &HeadSize, sizes: &[f64]) -> Vec<Fit> 
             // One hole right through may be either. The tables tell, and a hole both of
             // them have is a clearance hole, which a nut always holds in.
             let drilled = metric(size).is_some_and(|m| near(m.coarse_drill)) && !of_clearance;
-            let sure = last.thread.is_some() || parts > 1 || !last.open[1] || drilled;
+            let sure = last.thread.is_some() || parts > 1 || (!last.open[1] && !last.end_unknown) || drilled;
             out.push(Fit {
                 rank: if sure { 0 } else { 2 },
                 through: through.to_vec(),
@@ -395,6 +395,12 @@ impl ScrewLine {
         if let Some(size) = wishes.size {
             let held = if wishes.hold == Some(Hold::Thread) { " and holds there" } else { "" };
             return format!("No M{} screw goes through a hole {} mm wide{held}.", said(size), said(narrowest));
+        }
+        if layers.iter().any(|l| l.end_unknown) {
+            return format!(
+                "The hole is {} mm wide, and it is not known whether it goes through: the face at its end could not be read.",
+                said(narrowest)
+            );
         }
         if layers.iter().any(|l| l.open != [true; 2]) {
             return format!(
@@ -627,6 +633,7 @@ mod tests {
             diameter,
             axis: [DVec2::ZERO; 2],
             open: [true, true],
+            end_unknown: false,
             thread: None,
             hole: 0,
             core: Core { width: diameter, at: [from, to], leads: [from, to] },
@@ -761,6 +768,20 @@ mod tests {
         let offer = ScrewLine { picked: 1, ..inside.clone() }.offer(&catalogue(), &any).unwrap();
         assert_eq!((offer.length, offer.line.layers.len()), (16.0, 2));
         assert!(inside.offer(&catalogue(), &any).is_err(), "its own hole takes none");
+    }
+
+    /// A hole whose far end could not be read is taken for neither: no screw goes through it, and
+    /// the refusal does not call it closed.
+    #[test]
+    fn a_hole_with_an_end_that_could_not_be_read_is_not_called_closed() {
+        let any = Wishes::default();
+        let unknown = |width| line(vec![Layer { end_unknown: true, ..blind(0.0, 20.0, width) }]);
+        let refused = unknown(6.6).offer(&catalogue(), &any).unwrap_err();
+        assert!(refused.contains("not known whether it goes through"), "{refused}");
+        assert!(line(vec![blind(0.0, 20.0, 6.6)]).offer(&catalogue(), &any).unwrap_err().contains("closed at its end"));
+        // One of a thread's width still holds a screw, which ends before the end of the hole.
+        let held = unknown(5.0).offer(&catalogue(), &any).unwrap();
+        assert!(held.hold == Hold::Thread && held.length <= 20.0, "{held:?}");
     }
 
     #[test]

@@ -86,9 +86,8 @@ An extrusion or cut has these choices besides its end and depth:
   where it first crosses the face along the first direction, and the end is the face
   moved the depth along that direction. This works on the round face of a rod made from
   one circle, on a revolved dome or cone, and on spline faces. On the wall of a spline
-  extrusion a profile of straight lines can also join the part or cut it along that
-  face; on other spline faces use Merge result off. A profile with a circle or an arc cannot
-  start on a spline face and is refused with the reason. Flip turns
+  extrusion the profile can also join the part or cut it along that face; on other spline
+  faces use Merge result off. Flip turns
   the direction, so the crossing may change. Blind, Through all and Direction 2 work from
   a curved face. A face or vertex of another body works as a start when Merge result is
   off.
@@ -101,10 +100,9 @@ An extrusion or cut has these choices besides its end and depth:
   as the wall of a spline extrusion or the side of a loft. The face may lie on another
   body, so a new body with Merge result off can grow up to a face of the part. A profile
   that reaches past the face is refused with the reason, as are a ring (torus) face and the
-  tip of a cone. With a profile of straight lines the new solid can join the part, or cut
-  it, along the wall of a spline extrusion. With a round profile, or along another spline
-  face, joining and cutting are refused with the reason; with Merge result off the new
-  solid is a body of its own.
+  tip of a cone. The new solid can join the part, or cut it, along the wall of a spline
+  extrusion. Along another spline face, joining and cutting are refused with the reason;
+  with Merge result off the new solid is a body of its own.
 - Flip direction turns the first direction round. An offset start turns with it.
 - Merge result joins an extrusion or revolve to the body it grows from. Off makes it the
   first feature of a new body. Turning it on again moves it back into the body of the
@@ -946,6 +944,7 @@ part, including features that are suppressed or below the rollback bar.
 | `soliddraft-part/20` | Sketch relations to edges and corners of the part ([below](#sketch-relations-to-the-part)). A part without one keeps the format it had. |
 | `soliddraft-part/21` | A parting plane, ribs, bosses, lips and snap hooks, a formula that drives or reads an extrusion's taper, and a script that ran one of the plastic part commands. A part without any keeps the format it had. |
 | `soliddraft-part/22` | A display state that draws hidden edges. A part without one keeps the format it had. |
+| `soliddraft-part/23` | Freeform shapes. The feature keeps the control cage (points and faces with lasting numbers, and any mirrors), never the surface, which every rebuild makes again. Each face of the solid is named after its cage face. A part without one keeps the format it had. |
 
 A sketch's projected curves are saved where the last build placed them, so a curve whose
 source is lost opens where it was last shown. Files from before that hold them where they

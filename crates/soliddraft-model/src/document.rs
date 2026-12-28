@@ -1043,6 +1043,24 @@ impl Document {
             .map_err(|u| u.into_repair(ReferenceSlot::SketchPlane, &view))
     }
 
+    /// The faces a feature that works on faces takes for `r`: one, or every piece of a
+    /// freeform face that loops have cut since the reference was made.
+    pub fn resolve_picked_faces(&self, r: &FaceRef, body: BodyId) -> Result<Vec<FaceId>, RepairNeeded> {
+        let t = self.view_of(body).map_err(|e| kernel_repair(ReferenceSlot::SketchPlane, e))?;
+        let view = View::new(&t);
+        reference::resolve_picked(r, &view, &self.name_map())
+            .map_err(|u| u.into_repair(ReferenceSlot::SketchPlane, &view))
+    }
+
+    /// The edges a feature that works on edges takes for `r`: one, or each piece of an edge
+    /// whose faces loops have cut since the reference was made.
+    pub fn resolve_picked_edges(&self, r: &EdgeRef, body: BodyId) -> Result<Vec<EdgeId>, RepairNeeded> {
+        let slot = ReferenceSlot::Edge { index: 0 };
+        let t = self.view_of(body).map_err(|e| kernel_repair(slot, e))?;
+        let view = View::new(&t);
+        reference::resolve_picked_edges(r, &view, &self.name_map()).map_err(|u| u.into_repair(slot, &view))
+    }
+
     /// Finds an edge reference in a body, as a feature reading that body would.
     pub fn resolve_edge(&self, r: &EdgeRef, body: BodyId) -> Result<EdgeId, RepairNeeded> {
         let slot = ReferenceSlot::Edge { index: 0 };

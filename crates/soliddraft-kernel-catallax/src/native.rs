@@ -130,6 +130,18 @@ impl Solid {
         Ok(EdgeRef { between: [a, b], touching: vec![], near: Some(self.point_on_edge(cat, edge)?) })
     }
 
+    /// The faces an edge joins, in the order two setbacks go by, which is that of
+    /// [`edge_ref`](Self::edge_ref).
+    pub(super) fn sides(&self, edge: &EdgeInfo, body: BodyId) -> Vec<FaceId> {
+        let named = self.edge_ref(edge.id, body).ok();
+        let first = |face| named.as_ref().is_some_and(|named| self.face_has_origin(face, body, &named.between[0]));
+        let mut faces = edge.faces.clone();
+        faces.sort_unstable();
+        faces.dedup();
+        faces.sort_by_key(|face| !first(*face));
+        faces
+    }
+
     pub(super) fn variable_start(
         &self,
         body: BodyId,

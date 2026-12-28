@@ -13,6 +13,8 @@ use soliddraft_model::PatternSpec;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
     ShapeFields,
+    /// The whole panel of a freeform shape.
+    Freeform,
     Profile,
     Width,
     Height,
@@ -204,7 +206,8 @@ pub(crate) fn main_value(params: &EditorParams) -> Option<(Key, &'static str)> {
         EditorParams::Lattice(_) => (Key::CellSize, "Cell size"),
         EditorParams::Gyroid(_) => (Key::Period, "Period"),
         // No arm takes what is left: a new form says here whether it has a number that comes
-        // first. These have none, or only while another end or a gradient is chosen.
+        // first. These have none, or only while another end or a gradient is chosen. A freeform
+        // shape has one while there is a pull, which its editor draws.
         EditorParams::Extrude(_)
         | EditorParams::Cut(_)
         | EditorParams::Thread(_)
@@ -217,6 +220,7 @@ pub(crate) fn main_value(params: &EditorParams) -> Option<(Key, &'static str)> {
         | EditorParams::Mirror(_)
         | EditorParams::PickPlane
         | EditorParams::PickSketch(_)
+        | EditorParams::Form(_)
         | EditorParams::Repair { .. } => return None,
     };
     Some(value)
@@ -538,6 +542,7 @@ pub fn spec(
                 field(MinimumDetail, "Minimum detail", "Accuracy", 180.0).sheet(),
             ],
         ),
+        EditorParams::Form(_) => ("freeform", Icon::Freeform, vec![field(Freeform, "", "Shape", 285.0)]),
         EditorParams::PickPlane => {
             let mut fields = vec![
                 field(PlaneDatum(0), "", "Origin planes", 130.0),

@@ -4,96 +4,107 @@ mod analytic;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use catallax_measure::recognition as cx;
+use catallax_app::recognition as cx;
+use catallax_numbers::{Decider, Refusal};
 use soliddraft_kernel_api::recognition::{Boss, Hole, Recognised, Slot};
 use soliddraft_kernel_api::{FaceId, KernelError, KernelResult};
 
 use crate::numerical;
 
-/// The holes, hole patterns, bosses and slots of a body of `model`, whose faces have `ids`.
+type Ids = BTreeMap<catallax_topology::FaceId, FaceId>;
+
+/// The features of a body of `model`, whose faces have `ids`.
 pub(super) fn recognise(
     model: &catallax_topology::Model,
     body: catallax_topology::BodyId,
-    ids: &BTreeMap<catallax_topology::FaceId, FaceId>,
+    ids: &Ids,
 ) -> KernelResult<Recognised> {
-    let (found, mut out) = numerical("recognise", |dec| {
-        let basic = cx::recognise(model, body, dec)?;
-        let analytic = analytic::recognise(model, ids, dec);
-        Ok(catallax_numbers::Answer::exact((basic, analytic)))
-    })
-    .map_err(|refusal| crate::query_error("recognise", refusal))?
-    .value;
-    let face = |cat: &catallax_topology::FaceId| -> KernelResult<FaceId> {
-        ids.get(cat)
-            .copied()
+    let found = found(|dec| cx::recognise(model, body, dec), |face| ids.get(face).copied())?;
+    Ok(joined(found, cuts(model, ids)?))
+}
+
+/// The holes, hole patterns, bosses and slots `read` finds, by the interface's ids of the faces
+/// the body names its own way.
+pub(super) fn found<F>(
+    read: impl FnOnce(&mut Decider) -> Result<cx::Recognised<F>, Refusal>,
+    id: impl Fn(&F) -> Option<FaceId>,
+) -> KernelResult<Recognised> {
+    let found = numerical("recognise", |dec| Ok(catallax_numbers::Answer::exact(read(dec)?)))
+        .map_err(|refusal| crate::query_error("recognise", refusal))?
+        .value;
+    let face = |own: &F| {
+        id(own)
             .ok_or_else(|| KernelError::Unavailable("a recognised feature is on a face the body does not list".into()))
     };
-    let faces = |cats: &[catallax_topology::FaceId]| cats.iter().map(face).collect::<KernelResult<Vec<FaceId>>>();
-    let mut compound_walls: BTreeSet<_> =
-        out.compound_holes.iter().flat_map(|hole| hole.pilot_faces.iter().chain(&hole.head_faces).copied()).collect();
-    for hole in &out.stepped_holes {
-        compound_walls.extend(hole.core_faces.iter().copied());
-        compound_walls
-            .extend(hole.ends.iter().flat_map(|end| &end.stages).flat_map(|stage| stage.faces.iter().copied()));
-    }
-    let plain = std::mem::take(&mut out.holes);
-    let mut indices = Vec::with_capacity(found.holes.len());
-    for hole in &found.holes {
-        let wall = faces(&hole.faces)?;
-        if wall.iter().any(|id| compound_walls.contains(id)) {
-            indices.push(None);
-        } else {
-            indices.push(Some(out.holes.len()));
-            out.holes.push(Hole {
-                faces: wall,
-                diameter: hole.diameter,
-                through: hole.through,
-                depth: hole.depth,
-                opens_onto: faces(&hole.opens_onto)?,
-                bottoms: faces(&hole.bottoms)?,
-            });
-        }
-    }
-    for pattern in &found.hole_patterns {
-        let members: Vec<_> = pattern.iter().filter_map(|&index| indices[index]).collect();
-        if members.len() > 1 {
-            out.hole_patterns.push(members);
-        }
-    }
-    // To be removed with the Catallax that finds these itself (docs/needs-catallax.md). It judges
-    // a hole's end by the corners of the face's other edges, and a face bounded by whole circles,
-    // as a round flange is, has none.
-    let listed: BTreeSet<_> = out.holes.iter().flat_map(|hole| hole.faces.iter().copied()).collect();
-    out.holes.extend(
-        plain.into_iter().filter(|h| !h.faces.iter().any(|f| listed.contains(f) || compound_walls.contains(f))),
-    );
-    out.bosses = found
-        .bosses
-        .iter()
-        .map(|boss| {
-            Ok(Boss {
-                faces: faces(&boss.faces)?,
-                diameter: boss.diameter,
-                height: boss.height,
-                base: face(&boss.base)?,
-                top: face(&boss.top)?,
-            })
+    let faces = |own: &[F]| own.iter().map(face).collect::<KernelResult<Vec<FaceId>>>();
+    let hole = |hole: &cx::Hole<F>| {
+        Ok(Hole {
+            faces: faces(&hole.faces)?,
+            diameter: hole.diameter,
+            tapered: hole.tapered,
+            through: hole.through,
+            depth: hole.depth,
+            opens_onto: faces(&hole.opens_onto)?,
+            bottoms: faces(&hole.bottoms)?,
         })
-        .collect::<KernelResult<_>>()?;
-    out.slots = found
-        .slots
-        .iter()
-        .map(|slot| {
-            Ok(Slot {
-                flats: [face(&slot.flats[0])?, face(&slot.flats[1])?],
-                ends: [faces(&slot.ends[0])?, faces(&slot.ends[1])?],
-                width: slot.width,
-                length: slot.length,
-                through: slot.through,
-            })
+    };
+    let boss = |boss: &cx::Boss<F>| {
+        Ok(Boss {
+            faces: faces(&boss.faces)?,
+            diameter: boss.diameter,
+            height: boss.height,
+            base: face(&boss.base)?,
+            top: face(&boss.top)?,
         })
-        .collect::<KernelResult<_>>()?;
-    Ok(out)
+    };
+    let slot = |slot: &cx::Slot<F>| {
+        Ok(Slot {
+            flats: [face(&slot.flats[0])?, face(&slot.flats[1])?],
+            ends: [faces(&slot.ends[0])?, faces(&slot.ends[1])?],
+            width: slot.width,
+            length: slot.length,
+            through: slot.through,
+        })
+    };
+    Ok(Recognised {
+        holes: found.holes.iter().map(hole).collect::<KernelResult<_>>()?,
+        hole_patterns: found.hole_patterns.clone(),
+        bosses: found.bosses.iter().map(boss).collect::<KernelResult<_>>()?,
+        slots: found.slots.iter().map(slot).collect::<KernelResult<_>>()?,
+        unread: faces(&found.unread)?,
+        ..Recognised::default()
+    })
+}
+
+/// The holes with heads, the recesses, the channels and the edge treatments of `model`.
+pub(super) fn cuts(model: &catallax_topology::Model, ids: &Ids) -> KernelResult<Recognised> {
+    numerical("recognise", |dec| Ok(catallax_numbers::Answer::exact(analytic::recognise(model, ids, dec))))
+        .map(|answer| answer.value)
+        .map_err(|refusal| crate::query_error("recognise", refusal))
+}
+
+/// Both readings of one body. A wall of a hole with a head is no hole of its own.
+pub(super) fn joined(found: Recognised, cuts: Recognised) -> Recognised {
+    let mut headed: BTreeSet<_> =
+        cuts.compound_holes.iter().flat_map(|hole| hole.pilot_faces.iter().chain(&hole.head_faces).copied()).collect();
+    for hole in &cuts.stepped_holes {
+        headed.extend(hole.core_faces.iter().copied());
+        headed.extend(hole.ends.iter().flat_map(|end| &end.stages).flat_map(|stage| stage.faces.iter().copied()));
+    }
+    let mut holes = Vec::new();
+    let mut places = Vec::with_capacity(found.holes.len());
+    for hole in found.holes {
+        let plain = !hole.faces.iter().any(|face| headed.contains(face));
+        places.push(plain.then_some(holes.len()));
+        holes.extend(plain.then_some(hole));
+    }
+    let hole_patterns = found
+        .hole_patterns
+        .iter()
+        .map(|pattern| pattern.iter().filter_map(|&hole| places[hole]).collect::<Vec<_>>())
+        .filter(|members| members.len() > 1)
+        .collect();
+    Recognised { holes, hole_patterns, bosses: found.bosses, slots: found.slots, unread: found.unread, ..cuts }
 }
 
 #[cfg(test)]
@@ -213,10 +224,31 @@ mod tests {
         }
         body = hole(&k, body, 0.0, -32.0, 9.0, HoleDepth::Blind { depth: 4.0 }, None);
         let found = k.recognise(body).unwrap();
-        let mut seen: Vec<_> = found.holes.iter().map(|h| (h.diameter.round() as u32, h.through, h.depth)).collect();
+        let mut seen: Vec<_> =
+            found.holes.iter().map(|h| (h.diameter.round() as u32, h.through == Some(true), h.depth)).collect();
         seen.sort_by(|a, b| a.partial_cmp(b).unwrap());
         let through = (9, true, Some(10.0));
         assert_eq!(seen, [(9, false, Some(4.0)), through, through, through, (30, true, Some(10.0))]);
+    }
+
+    /// A hole for a taper pin is one hole, by the width of its narrow end, and is called tapered.
+    #[test]
+    fn a_tapered_hole_is_called_tapered() {
+        let k = CatallaxKernel::new();
+        let plate = block(&k, "plate", Vec3::ZERO, 40.0, 40.0, 10.0);
+        // 10 wide at the bottom of the plate and 12 at its top.
+        let [a, b, c, d] = [(0.0, -1.0), (4.9, -1.0), (6.1, 11.0), (0.0, 11.0)].map(|(x, z)| Point2::new(x, z));
+        let outline = [(a, b), (b, c), (c, d), (d, a)].map(|(from, to)| Segment::Line { from, to }).to_vec();
+        let plane = Plane { origin: Vec3::ZERO, normal: -Vec3::Y, x_dir: Vec3::X };
+        let profile = Profile { plane, outer: Loop(outline), holes: Vec::new() };
+        let sheet = k.create_body_from_profile(&OpTag::new("taper"), &profile).unwrap().body;
+        let turn = Revolve { axis_origin: Vec3::ZERO, axis_direction: Vec3::Z, angle_deg: 360.0 };
+        let tool = k.revolve(&OpTag::new("taper"), sheet, &turn).unwrap().body;
+        let body = k.boolean(&OpTag::new("taper"), BooleanOp::Subtract, plate, tool).unwrap().body;
+        let found = k.recognise(body).unwrap();
+        let [hole] = &found.holes[..] else { panic!("one hole: {found:#?}") };
+        assert_eq!((hole.tapered, hole.through, hole.depth.map(f64::round)), (true, Some(true), Some(10.0)));
+        assert!((hole.diameter - 10.0).abs() < 1e-6, "{hole:?}");
     }
 
     #[test]
@@ -249,8 +281,8 @@ mod tests {
         let got = k.recognise(body).unwrap();
         assert_eq!(got.compound_holes.len(), 2, "{got:#?}");
         assert_eq!(got.holes.len(), 2, "{got:#?}");
-        assert!(got.holes.iter().any(|h| h.through && h.depth == Some(10.0)));
-        assert!(got.holes.iter().any(|h| !h.through && h.depth == Some(6.0)));
+        assert!(got.holes.iter().any(|h| h.through == Some(true) && h.depth == Some(10.0)));
+        assert!(got.holes.iter().any(|h| h.through == Some(false) && h.depth == Some(6.0)));
         for f in &got.compound_holes {
             let x = f.mouth_center.x;
             assert_eq!(f.mouth_center, Vec3::new(x, 0.0, 10.0));

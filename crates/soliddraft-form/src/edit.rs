@@ -78,6 +78,14 @@ pub enum Edit {
         /// Where they go.
         by: Pull,
     },
+    /// Moves each face along its own normal, adding none: faces that point opposite ways
+    /// move apart.
+    PushOut {
+        /// Face ids.
+        faces: Vec<u32>,
+        /// How far.
+        by: Num,
+    },
     /// Adds a loop of edges across the strip of faces an edge starts.
     AddLoop {
         /// The edge the loop crosses, as two point ids.
@@ -138,7 +146,8 @@ impl Cage {
                     Some(std::array::from_fn(|axis| if locked & 1 << axis == 0 { at[axis] } else { Num::ZERO }))
                 })
             }
-            Edit::PullOut { faces, by } => self.pull_out(faces, *by),
+            Edit::PullOut { faces, by } => self.pull_out(faces, *by, true),
+            Edit::PushOut { faces, by } => self.pull_out(faces, Pull::Along(*by), false),
             Edit::AddLoop { edge, at } => self.add_loop(*edge, *at),
             Edit::Mirror { axis, on: true } => self.keep_mirror(*axis),
             Edit::Mirror { axis, on: false } => {

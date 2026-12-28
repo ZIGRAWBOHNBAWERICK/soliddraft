@@ -37,17 +37,24 @@ pub struct Recognised {
     /// Edge treatments with proved analytic support on both sides.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edge_treatments: Vec<EdgeTreatment>,
+    /// Faces the search could not use. A hole, boss or slot that needs one is missing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread: Vec<FaceId>,
 }
 
 /// A round hole.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Hole {
-    /// Its wall: the faces of one cylinder.
+    /// Its wall: the faces of one cylinder or cone.
     pub faces: Vec<FaceId>,
-    /// Its diameter in millimetres.
+    /// Its diameter in millimetres. Of a tapered hole, that of its narrow end.
     pub diameter: f64,
-    /// True when no face closes it.
-    pub through: bool,
+    /// True when the wall is a cone.
+    #[serde(default)]
+    pub tapered: bool,
+    /// Whether no face closes it. `None` when the face past its end could not be read: it
+    /// may be either.
+    pub through: Option<bool>,
     /// The distance between its two ends, when both are circles about its axis.
     pub depth: Option<f64>,
     /// The faces it opens onto.
@@ -82,8 +89,8 @@ pub struct Slot {
     pub width: f64,
     /// Its length over the ends.
     pub length: f64,
-    /// True when no face floors it.
-    pub through: bool,
+    /// Whether no face floors it. `None` when a face beside it could not be read.
+    pub through: Option<bool>,
 }
 
 /// A pilot and a larger head joined at a common axis.

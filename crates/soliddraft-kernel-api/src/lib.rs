@@ -56,6 +56,7 @@ mod checks;
 mod edit;
 mod face_levels;
 mod field;
+mod form;
 mod geometry;
 mod gpu_preview;
 mod history;
@@ -79,6 +80,7 @@ pub use field::{
     DistanceGrade, ExactRange, ExchangedMoments, FieldMass, FieldMassAccuracy, Grade, GradeAxis, GradeFaces, GradeKind,
     GradedField, LinearGrade, PointGrade, ProxyMoments, RadialGrade, StandInExport, StandInReport,
 };
+pub use form::{FormPatch, form_bounds};
 pub use geometry::{Aabb, DimensionSide, Plane, Point2, Vec3, dimension_side};
 pub use gpu_preview::GpuPreview;
 pub use history::{EntityChanges, FaceOrigin, FaceRole, HistoryRecord, HolePart, OpKind, Origin, Split};
@@ -99,6 +101,7 @@ pub use profile::{BezierControls, Loop, PROFILE_JOIN_TOLERANCE, Profile, Profile
 pub use scene_solid::{
     BrepSolid, BrepValues, FittedFaces, MeshSolid, ReplacedTriangles, SceneBrep, SceneMesh, SolidSource, StayedFlat,
 };
+pub use soliddraft_form::Cage;
 pub use step_structure::{StepComponent, StepContent, StepDefinition, StepProblem, StepStructure};
 pub use sweep::{ArcTurn, PathOffset, PathSegment, Sweep, SweepOrientation};
 
@@ -1598,9 +1601,8 @@ pub struct OpResult {
     pub record: HistoryRecord,
 }
 
-/// Why a feature that reads an approximate body is refused: a backend builds only a
-/// through hole after the feature that made a body approximate, for now. The interface
-/// shows these words as they are.
+/// Why a feature that reads an approximate body is refused, where the backend has no way on
+/// for it from such a body. The interface shows these words as they are.
 pub const AFTER_APPROXIMATE_BODY: &str = "This feature cannot follow the one that made this body approximate, so add it \
      before that one in the history.";
 
@@ -2064,6 +2066,28 @@ pub trait Kernel: Send + Sync {
     fn draft(&self, tag: &OpTag, body: BodyId, faces: &[FaceId], params: &Draft) -> KernelResult<OpResult> {
         let _ = (tag, body, faces, params);
         Err(KernelError::not_offered("Draft"))
+    }
+
+    /// The smooth faces a cage makes, one for each cage face, for drawing and picking. It
+    /// builds nothing and is quick enough to call as a point is dragged.
+    fn form_surface(&self, cage: &Cage) -> KernelResult<Vec<FormPatch>> {
+        let _ = cage;
+        Err(KernelError::not_offered("A freeform shape"))
+    }
+
+    /// The cage faces whose smooth faces pass through each other, or the one that folds over
+    /// itself, by lasting number. None when the shape is whole. [`Kernel::form_solid`]
+    /// refuses a cage that has any.
+    fn form_crossing(&self, cage: &Cage) -> KernelResult<Vec<u32>> {
+        let _ = cage;
+        Ok(Vec::new())
+    }
+
+    /// The solid a cage makes, checked. Its faces take [`FaceRole::Form`] with the cage face
+    /// each comes from. A cage whose surface passes through itself is refused.
+    fn form_solid(&self, tag: &OpTag, cage: &Cage) -> KernelResult<OpResult> {
+        let _ = (tag, cage);
+        Err(KernelError::not_offered("A freeform shape"))
     }
 
     /// Whether this body can be used as the source of a terminal field.

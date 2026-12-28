@@ -123,7 +123,7 @@ fn all_proven(opened: &OpenedStep) -> bool {
 
 impl CatallaxKernel {
     /// [`placed_step`](Self::placed_step) with the bodies where the file has them.
-    pub(in crate::import) fn opened_step(&self, source: &[u8]) -> KernelResult<Arc<OpenedStep>> {
+    pub(crate) fn opened_step(&self, source: &[u8]) -> KernelResult<Arc<OpenedStep>> {
         self.placed_step(source, None)
     }
 

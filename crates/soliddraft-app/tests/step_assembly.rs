@@ -489,6 +489,32 @@ fn a_part_wrapped_in_an_assembly_where_it_lies_opens_as_a_part() {
     assert!(opens_as_assembly(wrapped(10.0)));
 }
 
+/// A file that places a part twice and is imported into one part has both, each where it is placed,
+/// and so has the part saved and opened again.
+#[test]
+fn a_part_placed_twice_is_imported_as_two_bodies_in_their_places() {
+    let dir = std::env::temp_dir().join(format!("soliddraft-step-twice-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pair = vec![at("Pin:1", 0, [0.0; 3], 0), at("Pin:2", 0, [50.0, 0.0, 7.0], 1)];
+    let source = dir.join("pair.step");
+    std::fs::write(&source, composed(vec![part("Pin", "P", pin_step(), None), assembly("Pair", "A", pair)])).unwrap();
+    let mut state = AppState::new(Document::new("Pair", kernel()));
+    let preview = call(&mut state, "preview_import", json!({ "path": source, "format": "step" }));
+    call(&mut state, "import_step", json!({ "path": source, "preview_token": preview["token"], "decline": [] }));
+    let apart = |doc: &PartDocument| {
+        let middle = |body| doc.kernel().mass_properties(body).unwrap().centroid;
+        let mut middles: Vec<_> = doc.live_bodies().into_iter().map(|(_, body)| middle(body)).collect();
+        middles.sort_by(|a, b| a.x.total_cmp(&b.x));
+        let [first, second] = middles[..] else { panic!("two pins, not {middles:?}") };
+        second - first
+    };
+    let placed = soliddraft_kernel_api::Vec3::new(50.0, 0.0, 7.0);
+    assert!((apart(state.doc.model()) - placed).length() < 1e-6, "{:?}", apart(state.doc.model()));
+    let saved = PartDocument::from_bytes(&state.doc.model().to_bytes().unwrap(), kernel()).unwrap();
+    assert!((apart(&saved) - placed).length() < 1e-6, "{:?}", apart(&saved));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn a_step_assembly_keeps_its_structure_through_open_save_and_export() {
     let dir = std::env::temp_dir().join(format!("soliddraft-step-assembly-{}", std::process::id()));

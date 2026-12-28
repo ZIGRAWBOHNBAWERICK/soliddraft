@@ -593,6 +593,10 @@ pub enum Line {
     },
     /// Changes endpoints while retaining the path segment's identity.
     EditSweep(EditSweepLine),
+    /// Makes a freeform shape from a box, a ring or a cage.
+    Form(Box<crate::form_lines::FormLine>),
+    /// Pulls a freeform shape's cage.
+    EditForm(crate::form_lines::EditFormLine),
     /// Starts a sheet metal part.
     BaseFlange(sheet::BaseFlangeLine),
     /// Changes the part's sheet settings.
@@ -2718,6 +2722,13 @@ impl Line {
                 sweep_turn(&mut s, line.guide.as_ref(), false, line.twist_deg)?;
                 run.apply(doc, Command::AddFeature(FeatureKind::Sweep(s)))?;
             }
+            Line::Form(line) => {
+                run.apply(doc, line.command()?)?;
+            }
+            Line::EditForm(line) => {
+                let command = line.command(doc)?;
+                run.apply(doc, command)?;
+            }
             Line::EditSweep(line) => {
                 let feature = &line.feature;
                 let id = feature_by_name(doc, feature)?;
@@ -3409,6 +3420,7 @@ impl Line {
                 | Line::Thread(crate::shaft_thread::ShaftThreadLine { feature: None, .. })
                 | Line::Loft { .. }
                 | Line::Sweep(_)
+                | Line::Form(_)
                 | Line::BaseFlange(_)
                 | Line::EdgeFlange(_)
                 | Line::PartingPlane(_)
@@ -3458,6 +3470,8 @@ impl Line {
             Line::Thread(_) => "thread",
             Line::Loft { .. } => "loft",
             Line::EditLoft { .. } => "edit_loft",
+            Line::Form(_) => "form",
+            Line::EditForm(_) => "edit_form",
             Line::Sweep(_) => "sweep",
             Line::EditSweep(_) => "edit_sweep",
             Line::BaseFlange(_) => "base_flange",
@@ -3579,6 +3593,8 @@ impl Line {
             Line::EditLoft { feature, profiles, shape, .. } => {
                 (format!("Edit {feature}"), format!("{}, {shape:?}", profiles.join(", ")))
             }
+            Line::Form(_) => ("Form".into(), "Freeform shape".into()),
+            Line::EditForm(line) => (format!("Edit {}", line.feature), format!("{} changes", line.changes.len())),
             Line::Sweep(line) => (
                 "Sweep".into(),
                 format!("{}, {}{}", line.sketch, line.input().text(), turn_text(line.guide.is_some(), line.twist_deg)),
@@ -4922,6 +4938,8 @@ fn params_json(doc: &Document, kind: &FeatureKind) -> Value {
             json!({"source":s.source.name,"sha256":s.source.sha256,"reference":true,"fitted":s.fit.is_some()})
         }
         FeatureKind::DirectFace(d) => json!({"type": "direct_face", "face": d.face, "edit": d.edit}),
+        // Counts only: the summary goes with every message, and `feature` answers the cage.
+        FeatureKind::Form(f) => json!({"type": "form", "faces": f.cage.faces().len(), "points": f.cage.points().len()}),
         FeatureKind::ImportStep(i) => {
             let mut value = json!({
             "type": match i.format { soliddraft_kernel_api::ImportFormat::Step => "import_step", soliddraft_kernel_api::ImportFormat::Iges => "import_iges", soliddraft_kernel_api::ImportFormat::Mesh => "import_mesh" }, "source_name": i.source_name, "sha256": i.sha256,
@@ -5027,6 +5045,9 @@ impl CommandTools<'_> {
         }
         v["name"] = f.name.clone().into();
         v["status"] = status_text(doc, id).into();
+        if let FeatureKind::Form(form) = &f.kind {
+            v["cage"] = json!(form.cage);
+        }
         if let Some(record) = doc.model().import_record(soliddraft_model::FeatureId(id as u32)) {
             v["record"] = if evidence { json!(record) } else { crate::brief::record(record) };
         }

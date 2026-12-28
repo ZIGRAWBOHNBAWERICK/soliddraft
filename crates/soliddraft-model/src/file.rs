@@ -162,12 +162,16 @@ const PLASTIC_VERSION: u32 = 21;
 /// everything before it. An older reader does not know that way of drawing.
 pub const HIDDEN_EDGES_FORMAT: &str = "soliddraft-part/22";
 const HIDDEN_EDGES_VERSION: u32 = 22;
+/// Parts with a freeform solid, or a name of one of its faces, require this version, which
+/// also reads everything before it. An older reader does not know a cage.
+pub const FORM_FORMAT: &str = "soliddraft-part/23";
+const FORM_VERSION: u32 = 23;
 /// Development builds wrote extrusion options, the first part options or Hole Wizard
 /// features under this tag. All still open: each is read by what it holds.
 const EARLY_OPTIONS_FORMAT: &str = "soliddraft-part/4";
 const EARLY_OPTIONS_VERSION: u32 = 4;
 /// The newest part major version this reader accepts.
-pub const NEWEST_FORMAT: u32 = HIDDEN_EDGES_VERSION;
+pub const NEWEST_FORMAT: u32 = FORM_VERSION;
 /// The format tag of part files from before the document envelope.
 pub const LEGACY_FORMAT: &str = "soliddraft-part/1";
 /// The file name extension parts are saved under.
@@ -194,7 +198,7 @@ pub enum FileError {
     Json(#[from] serde_json::Error),
     /// The format tag is not one this version reads.
     #[error(
-        "the file {}, this version reads {HIDDEN_EDGES_FORMAT}, {PLASTIC_FORMAT}, {PART_RELATIONS_FORMAT}, {THREAD_MARK_FORMAT}, {IMPORT_POSE_FORMAT}, {READINGS_FORMAT}, {IN_CONTEXT_FORMAT}, {SCRIPT_FORMAT}, {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
+        "the file {}, this version reads {FORM_FORMAT}, {HIDDEN_EDGES_FORMAT}, {PLASTIC_FORMAT}, {PART_RELATIONS_FORMAT}, {THREAD_MARK_FORMAT}, {IMPORT_POSE_FORMAT}, {READINGS_FORMAT}, {IN_CONTEXT_FORMAT}, {SCRIPT_FORMAT}, {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
         found_tag(.found)
     )]
     Format {
@@ -274,35 +278,46 @@ struct Recipe {
 }
 
 impl Recipe {
-    /// Whether anything in it, wherever it stands, has a name an earlier version does not
-    /// know: a feature, a face of one, a number a formula drives, or a script's command.
+    /// Whether anything in it, wherever it stands, has a name that came with the plastic
+    /// tools: a feature, a face of one, a number a formula drives, or a script's command.
     fn names_plastic(&self) -> bool {
-        fn named(value: &Value) -> bool {
+        self.holds_name(crate::plastic::is_new_name)
+    }
+
+    /// Whether anything in it names a freeform shape or one of its faces. A face's name
+    /// outlives its shape, in a feature that waits for repair or an appearance.
+    fn names_form(&self) -> bool {
+        self.holds_name(|key, word| matches!(key, "type" | "kind") && word == "form")
+    }
+
+    /// Whether any key and word written anywhere in it pass `new`.
+    fn holds_name(&self, new: fn(&str, &str) -> bool) -> bool {
+        fn named(value: &Value, new: fn(&str, &str) -> bool) -> bool {
             match value {
                 Value::Object(held) => held.iter().any(|(key, value)| match value {
-                    Value::String(word) => crate::plastic::is_new_name(key, word),
-                    other => named(other),
+                    Value::String(word) => new(key, word),
+                    other => named(other, new),
                 }),
-                Value::Array(held) => held.iter().any(named),
+                Value::Array(held) => held.iter().any(|value| named(value, new)),
                 _ => false,
             }
         }
-        fn read(part: &impl Serialize) -> bool {
-            serde_json::to_value(part).is_ok_and(|value| named(&value))
+        fn read(part: &impl Serialize, new: fn(&str, &str) -> bool) -> bool {
+            serde_json::to_value(part).is_ok_and(|value| named(&value, new))
         }
         // An import and a scan hold a whole file and name nothing.
         let holds_file =
             |f: &Feature| matches!(f.kind, crate::FeatureKind::ImportStep(_) | crate::FeatureKind::Scan(_));
-        self.features.iter().filter(|f| !holds_file(f)).any(read)
-            || read(&self.values)
-            || read(&self.configurations)
-            || read(&self.pmi)
-            || read(&self.material)
-            || read(&self.appearances)
-            || read(&self.display_states)
-            || read(&self.opposite_of)
-            || read(&self.script)
-            || read(&self.unsaid_edits)
+        self.features.iter().filter(|f| !holds_file(f)).any(|f| read(f, new))
+            || read(&self.values, new)
+            || read(&self.configurations, new)
+            || read(&self.pmi, new)
+            || read(&self.material, new)
+            || read(&self.appearances, new)
+            || read(&self.display_states, new)
+            || read(&self.opposite_of, new)
+            || read(&self.script, new)
+            || read(&self.unsaid_edits, new)
     }
 }
 
@@ -359,14 +374,17 @@ impl Document {
 
     fn recipe(&self) -> Recipe {
         let mut recipe = self.content();
-        if recipe.format != HIDDEN_EDGES_FORMAT && recipe.names_plastic() {
+        // Newest first: a newer format reads everything an older one holds.
+        if recipe.names_form() {
+            recipe.format = FORM_FORMAT.into();
+        } else if recipe.format != HIDDEN_EDGES_FORMAT && recipe.names_plastic() {
             recipe.format = PLASTIC_FORMAT.into();
         }
         recipe
     }
 
     /// The recipe with a format that leaves out whether it names anything of the plastic part
-    /// tools. To tell that takes writing all of it out once more, and a hash does not count the
+    /// tools or a freeform shape. To tell that takes writing all of it out once more, and a hash does not count the
     /// format.
     fn content(&self) -> Recipe {
         let cut_faces_named =
@@ -375,7 +393,8 @@ impl Document {
         let holds = |needs: fn(&[Feature]) -> bool| {
             needs(&self.features) || unsaid_edits.iter().any(|edit| needs(&edit.before.features))
         };
-        let format = if self.materials.display_states.draws_hidden_edges() {
+        let hidden_edges = self.materials.display_states.draws_hidden_edges();
+        let format = if hidden_edges {
             HIDDEN_EDGES_FORMAT
         } else if holds(crate::sketch_links::needs_format) {
             PART_RELATIONS_FORMAT
@@ -782,6 +801,7 @@ impl Document {
             }
         }
         let names_plastic = recipe.names_plastic();
+        let names_form = recipe.names_form();
         let mut materials = PartMaterials {
             material: recipe.material,
             appearances: recipe.appearances,
@@ -850,6 +870,9 @@ impl Document {
         }
         if version < HIDDEN_EDGES_VERSION && materials.display_states.draws_hidden_edges() {
             return Err(FileError::Invalid(format!("display states with hidden edges require {HIDDEN_EDGES_FORMAT}")));
+        }
+        if version < FORM_VERSION && names_form {
+            return Err(FileError::Invalid(format!("freeform shapes require {FORM_FORMAT} or later")));
         }
         if version < SCRIPT_VERSION && recipe.script.is_some() {
             return Err(FileError::Invalid(format!("a part's script requires {SCRIPT_FORMAT} or later")));
@@ -1239,7 +1262,8 @@ fn uses_options(features: &[Feature]) -> bool {
         crate::FeatureKind::ImportStep(_)
         | crate::FeatureKind::Scan(_)
         | crate::FeatureKind::Lattice(_)
-        | crate::FeatureKind::Gyroid(_) => false,
+        | crate::FeatureKind::Gyroid(_)
+        | crate::FeatureKind::Form(_) => false,
         crate::FeatureKind::Sketch(s) => serde_json::to_value(&s.plane).is_ok_and(|v| thin_name(&v)),
         kind => serde_json::to_value(kind).is_ok_and(|v| thin_name(&v)),
     })

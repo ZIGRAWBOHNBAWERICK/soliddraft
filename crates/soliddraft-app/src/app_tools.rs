@@ -35,7 +35,7 @@ use crate::drawing::document::DrawingDoc;
 use crate::drawing::part::PartContext;
 use crate::drawing::reference::LinkState;
 use crate::drawing::{self, DrawingSession, NewDrawing};
-use crate::geometry_message::{drawing_refusal, refusal};
+use crate::geometry_message::{drawing_refusal, refusal, refused_display};
 use crate::state::AppState;
 
 const NO_DRAWING: &str = "no drawing is open: make_drawing makes one of the part, and open opens a .dwdrw file";
@@ -1075,7 +1075,7 @@ impl AppTools<'_> {
             },
         };
         self.state.doc.check_digests_again();
-        if out.is_error && out.content.contains("(SD-DISPLAY-") {
+        if out.is_error && refused_display(&out.content) {
             self.state.doc.record_display_refusal(out.content.clone());
         }
         if opening_part && !out.is_error {

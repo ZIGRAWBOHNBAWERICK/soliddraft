@@ -92,11 +92,8 @@ fn check_fillet_display(source: &str, rail: soliddraft_kernel_api::Vec3, refusal
         assert!(out.is_error && work.exhausted, "{}; {work:?}", out.content);
         assert!(work.used <= work.limit && work.limit == limit, "{work:?}");
         assert_eq!(state.doc.display_failure(), Some(out.content.as_str()));
-        let measured = format!("{} work units", work.used);
-        for expected in ["SD-DISPLAY-01", "0.01 mm", measured.as_str(), &limit.to_string()] {
-            assert!(out.content.contains(expected), "missing {expected}: {}", out.content);
-        }
-        for forbidden in ["kernel", "step op_", "mesh.spline", "numbers.operation"] {
+        assert!(out.content.contains("could not be displayed within 0.01 mm"), "{}", out.content);
+        for forbidden in ["kernel", "step op_", "mesh.spline", "numbers.operation", "SD-DISPLAY", "work units"] {
             assert!(!out.content.contains(forbidden), "internal detail {forbidden}: {}", out.content);
         }
         assert_eq!(state.doc.model().to_bytes().unwrap(), before);

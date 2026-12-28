@@ -46,6 +46,15 @@ pub fn drawing_refusal(error: soliddraft_drawing::DrawingError) -> String {
     }
 }
 
+/// What a shape too finely curved to display reads as.
+const DISPLAY_REFUSED: &str =
+    "The curved faces of this shape could not be displayed within 0.01 mm, so try a simpler shape.";
+
+/// Whether `answer`, a tool's words for a refusal, says the display was refused.
+pub(crate) fn refused_display(answer: &str) -> bool {
+    answer.contains(DISPLAY_REFUSED)
+}
+
 /// The line for a refusal that names neither a known reason nor what was being done.
 const UNAVAILABLE: &str = "This could not be done with this shape, so try another size or a simpler shape.";
 
@@ -409,7 +418,7 @@ fn known(message: &str) -> Option<String> {
         // own code then says what happened.
         "SolidDraft can no longer build shapes, so save your work and start it again."
     } else if says(&["(SD-DISPLAY-"]) {
-        "The curved faces of this shape could not be displayed within 0.01 mm, so try a simpler shape."
+        DISPLAY_REFUSED
     } else if says(&["fillet.unsupported-end"]) {
         "The fillet cannot end where these edges end, so select different edges."
     } else if says(&["fillet.setback-too-short"]) {

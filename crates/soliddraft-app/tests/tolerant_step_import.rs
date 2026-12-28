@@ -271,7 +271,9 @@ fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() 
                 assert!(value.contains("(estimate"), "{row}: {value}");
             }
             let details = doc.describe(Selection::Body).unwrap();
-            assert!(details.details.iter().any(|(key, value)| key == "Accuracy" && value.contains("Tolerant")));
+            assert!(
+                details.details.iter().any(|(key, value)| key == "Accuracy" && value.starts_with("Close, not exact"))
+            );
             assert!(
                 doc.model()
                     .proof_report()

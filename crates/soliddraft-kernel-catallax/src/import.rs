@@ -626,7 +626,8 @@ impl CatallaxKernel {
             seq,
             &mut history,
             &mut state.next,
-        );
+        )
+        .with_file_of(approximate.as_deref());
         drop(state);
         output.topology()?;
         let mut state = self.state()?;

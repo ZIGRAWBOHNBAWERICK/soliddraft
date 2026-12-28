@@ -680,6 +680,10 @@ impl Kernel for Counting {
         self.inner.face_ray_point(body, face, origin, direction)
     }
 
+    fn body_fit(&self, body: BodyId) -> KernelResult<Option<crate::BodyFit>> {
+        self.inner.body_fit(body)
+    }
+
     fn edge_gaps(&self, body: BodyId) -> KernelResult<Vec<crate::EdgeGap>> {
         self.inner.edge_gaps(body)
     }

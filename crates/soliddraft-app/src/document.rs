@@ -1898,8 +1898,8 @@ pub const APPROXIMATE_BODY_NAME: &str = "Approximate solid body";
 pub const APPROXIMATE_SURFACE_BODY_NAME: &str = "Approximate surface body";
 /// A STEP body admitted with local, sampled tolerances rather than a certificate.
 pub const TOLERANT_BODY_NAME: &str = "Tolerant solid body";
-/// The accuracy statement for sampled STEP admission, without a global error claim.
-pub const TOLERANT_WORDS: &str = "Tolerant import. Faces and edges were fitted within local tolerances. Display, measurements and mass are estimates";
+/// What is said of a body that came from a file and is not exact.
+pub const TOLERANT_WORDS: &str = "Close, not exact. Display, measurements and mass are estimates";
 
 /// How a body built within `tolerance_mm` is described, in Details.
 pub fn approximate_words(tolerance_mm: &str) -> String {
@@ -6868,6 +6868,7 @@ impl Document {
                 if let Some(words) = self.display_body().and_then(|body| self.kernel_body_accuracy_words(body)) {
                     details.push(("Accuracy".to_owned(), words));
                 }
+                details.extend(self.display_body().into_iter().flat_map(|body| crate::fit::rows(self, body)));
                 Some(EntityInfo { title: self.body_name(self.active_body), feature: None, details })
             }
             Selection::Feature(id) => {
@@ -7077,6 +7078,7 @@ impl Document {
                     && let Some(words) = self.kernel_body_accuracy_words(body)
                 {
                     details.push(("Accuracy".to_owned(), words));
+                    details.extend(crate::fit::rows(self, body));
                 }
                 if !f.is_sketch()
                     && !matches!(&f.kind, FeatureKind::Scan(scan) if scan.fit.is_none())

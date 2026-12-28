@@ -1216,6 +1216,12 @@ pub(crate) fn part_panel(ui: &mut egui::Ui, state: &mut AppState) {
             egui::TextEdit::singleline(&mut text).hint_text("File name").desired_width(f32::INFINITY),
         ));
         field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Part number"));
+        // A selected body says this in its own rows.
+        if state.doc.selection.is_none()
+            && let Some(line) = crate::fit::line(&state.doc)
+        {
+            hint(ui, &line);
+        }
         field
     });
     // Escape keeps the number as it was.

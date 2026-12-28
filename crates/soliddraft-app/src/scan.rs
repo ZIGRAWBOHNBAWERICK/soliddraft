@@ -189,7 +189,7 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
                 && let FeatureKind::Scan(scan) = &feature.kind
             {
                 ui.label(format!("{} · {}", feature.name, scan.source.name));
-                ui.checkbox(&mut state.scan.show_reference, "Show scan reference");
+                crate::look::tick(ui, &mut state.scan.show_reference, "Show scan reference");
                 if scan.fit.is_some() {
                     if let Some(deviation) = state.doc.scan_deviation(id) {
                         report(ui, deviation, &mut state.scan.direction);
@@ -206,7 +206,7 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
                 accept_fit = ui.button("Accept fitted part").clicked();
                 cancel = ui.button("Discard fit").clicked();
             }
-            if let Some(error) = &state.scan.error { ui.colored_label(crate::theme::error(), error); }
+            if let Some(error) = &state.scan.error { crate::look::error(ui, error); }
         }
     });
     state.scan.open = open;
@@ -309,7 +309,7 @@ fn report(ui: &mut egui::Ui, fit: &ScanDeviation, direction: &mut Direction) {
     ui.label("Deviation compares the scan with this fitted recipe, before later features.");
     ui.label(format!("Display mesh chord bound: {:.4} mm", fit.chord_mm));
     for warning in &fit.warnings {
-        ui.colored_label(crate::theme::error(), warning);
+        crate::look::error(ui, warning);
     }
     ui.horizontal(|ui| {
         ui.selectable_value(direction, Direction::ScanToPart, "Scan to part map");
@@ -320,9 +320,9 @@ fn report(ui: &mut egui::Ui, fit: &ScanDeviation, direction: &mut Direction) {
         Direction::PartToScan => fit.part_to_scan.max_mm,
     };
     ui.horizontal(|ui| {
-        ui.colored_label(colour(0.0), "0 mm");
-        ui.colored_label(colour(0.5), format!("{:.4} mm", max * 0.5));
-        ui.colored_label(colour(1.0), format!("{max:.4} mm"));
+        crate::look::result(ui, colour(0.0), "0 mm", egui::Sense::hover());
+        crate::look::result(ui, colour(0.5), format!("{:.4} mm", max * 0.5), egui::Sense::hover());
+        crate::look::result(ui, colour(1.0), format!("{max:.4} mm"), egui::Sense::hover());
     });
     ui.label(format!("Scan statistics include {} triangle-interior probes. The scan map contains {} input points and excludes those probes.", fit.scan_to_part.samples.saturating_sub(fit.scan_map.len()), fit.scan_map.len()));
     ui.label(

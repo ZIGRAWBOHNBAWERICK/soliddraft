@@ -1,0 +1,6 @@
+[[areas]]
+name = "app.form"
+owner = "core"
+crate = "soliddraft-app"
+paths = ["crates/soliddraft-app/src/form/", "crates/soliddraft-app/tests/freeform.rs"]
+module = ["form"]

@@ -17,7 +17,7 @@ use crate::number_field::NumberField;
 
 /// What the form of a feature on the parting plane holds, before and after its start is
 /// picked.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PlasticForm {
     pub part: Plastic,
     /// Its face is picked, or the parting plane chosen.
@@ -266,7 +266,7 @@ fn named(ui: &mut egui::Ui, name: &str, field: impl FnOnce(&mut egui::Ui)) {
 }
 
 fn note(ui: &mut egui::Ui, text: impl Into<String>) {
-    ui.label(egui::RichText::new(text).size(11.0).color(crate::theme::muted()));
+    ui.label(egui::RichText::new(text).size(crate::theme::text::SMALL).color(crate::theme::muted()));
 }
 
 fn place(ui: &mut egui::Ui, name: &str, p: &mut P2) {
@@ -311,7 +311,7 @@ pub(crate) fn render(ui: &mut egui::Ui, key: PlasticKey, form: &mut PlasticForm,
         PlasticKey::OwnDraft => {
             let draft = form.part.draft_mut();
             let mut on = draft.is_some();
-            if ui.checkbox(&mut on, "Set its own draft").changed() {
+            if crate::look::tick(ui, &mut on, "Set its own draft").changed() {
                 *draft = on.then_some(facts.draft);
             }
             match draft {
@@ -328,7 +328,7 @@ pub(crate) fn render(ui: &mut egui::Ui, key: PlasticKey, form: &mut PlasticForm,
             PlasticKey::Thickness => {
                 let foot = rib.foot(facts.wall);
                 let mut share = matches!(rib.thickness, RibThickness::Wall { .. });
-                if ui.checkbox(&mut share, "Share of the wall").changed() {
+                if crate::look::tick(ui, &mut share, "Share of the wall").changed() {
                     rib.thickness = if share {
                         RibThickness::Wall { percent: (foot / facts.wall * 100.0).round() }
                     } else {
@@ -347,7 +347,7 @@ pub(crate) fn render(ui: &mut egui::Ui, key: PlasticKey, form: &mut PlasticForm,
             PlasticKey::To => place(ui, "rib to", &mut rib.to),
             PlasticKey::Ends => {
                 let mut walls = rib.ends == RibEnds::IntoWalls;
-                if ui.checkbox(&mut walls, "Run on into the walls").changed() {
+                if crate::look::tick(ui, &mut walls, "Run on into the walls").changed() {
                     rib.ends = if walls { RibEnds::IntoWalls } else { RibEnds::AsDrawn };
                 }
             }
@@ -358,7 +358,7 @@ pub(crate) fn render(ui: &mut egui::Ui, key: PlasticKey, form: &mut PlasticForm,
             PlasticKey::Height => size(ui, "Height", &mut boss.height),
             PlasticKey::Hole => {
                 let mut on = boss.hole.is_some();
-                if ui.checkbox(&mut on, "Screw hole").changed() {
+                if crate::look::tick(ui, &mut on, "Screw hole").changed() {
                     let hole = BossHole { diameter: boss.diameter * 0.4, depth: boss.height * 0.8 };
                     boss.hole = on.then_some(hole);
                 }
@@ -376,12 +376,12 @@ pub(crate) fn render(ui: &mut egui::Ui, key: PlasticKey, form: &mut PlasticForm,
             PlasticKey::Width => size(ui, "Width", &mut lip.width),
             PlasticKey::Height => size(ui, "Height", &mut lip.height),
             PlasticKey::Other => {
-                ui.checkbox(&mut lip.groove, "Cut the groove for it instead");
+                crate::look::tick(ui, &mut lip.groove, "Cut the groove for it instead");
             }
             PlasticKey::Inset => {
                 let inside = lip.inset_for(facts.wall);
                 let mut own = lip.inset.is_some();
-                if ui.checkbox(&mut own, "Set the inset").changed() {
+                if crate::look::tick(ui, &mut own, "Set the inset").changed() {
                     lip.inset = own.then_some(inside);
                 }
                 match &mut lip.inset {
@@ -403,7 +403,7 @@ pub(crate) fn render(ui: &mut egui::Ui, key: PlasticKey, form: &mut PlasticForm,
                 note(ui, "How far the plastic stretches as the hook snaps in");
             }
             PlasticKey::Other => {
-                ui.checkbox(&mut snap.window, "Cut the windows for them instead");
+                crate::look::tick(ui, &mut snap.window, "Cut the windows for them instead");
             }
             PlasticKey::Clearance => value(ui, "Clearance", "mm", &mut snap.clearance, 0.0..=1000.0),
             PlasticKey::Places => {
@@ -433,12 +433,12 @@ fn start(ui: &mut egui::Ui, form: &mut PlasticForm) {
         Plastic::Lip(_) => return,
     };
     let mut on = form.picked && matches!(start, PlasticStart::Parting { .. });
-    if ui.checkbox(&mut on, "On the parting plane").changed() {
+    if crate::look::tick(ui, &mut on, "On the parting plane").changed() {
         *start = PlasticStart::Parting { flip: false };
         form.picked = on;
     }
     if on && let PlasticStart::Parting { flip } = start {
-        ui.checkbox(flip, "Other side of the plane");
+        crate::look::tick(ui, flip, "Other side of the plane");
     }
 }
 

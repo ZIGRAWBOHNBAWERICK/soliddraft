@@ -166,7 +166,7 @@ pub(crate) fn reads(kind: &FeatureKind) -> Vec<Read> {
             out.push(Read::Profile { sketch: w.sketch, open: false });
             out.extend(w.face.iter().map(|f| Read::Name(f.feature)));
         }
-        FeatureKind::Scan(_) | FeatureKind::Offset(_) | FeatureKind::ImportStep(_) => {}
+        FeatureKind::Scan(_) | FeatureKind::Offset(_) | FeatureKind::ImportStep(_) | FeatureKind::Form(_) => {}
         FeatureKind::Lattice(l) => {
             out.extend(l.radius_mm.iter().flat_map(|g| g.picked_faces().iter().map(|f| Read::Name(f.feature))));
         }

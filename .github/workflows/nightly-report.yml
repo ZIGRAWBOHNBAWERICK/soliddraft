@@ -1,0 +1,39 @@
+name: Nightly report
+
+# Says in an issue what failed in the nightly full test of main, and since which merge.
+on:
+  workflow_run:
+    workflows: [Hosted CI]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run:
+        description: The Hosted CI run to report on. Prints the report and changes no issue.
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-report-${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/tags/')) && github.run_id || github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/release/') && !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  report:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.run || github.event.workflow_run.id }}
+          PUBLISH: ${{ github.event_name == 'workflow_run' && '--publish' || '' }}
+        run: python3 ci/nightly-report.py "$RUN" $PUBLISH

@@ -7,6 +7,7 @@
 pub(crate) mod patterns;
 
 use crate::document::Command;
+use crate::number_field::NumberField;
 use crate::sketch::{
     ConstraintKind, EntityId, P2, solve,
     tools::{ChamferSize, MirrorAxis, OffsetCap, Operation, PolygonMode, ToolError},
@@ -17,20 +18,94 @@ use serde_json::Value;
 
 fn point(ui: &mut egui::Ui, label: &str, value: &mut P2) {
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(label).size(11.5));
-        ui.add(crate::number_field::NumberField::new(&mut value.u).speed(0.5).prefix("u "));
-        ui.add(crate::number_field::NumberField::new(&mut value.v).speed(0.5).prefix("v "));
+        ui.label(egui::RichText::new(label).size(theme::text::LABEL));
+        ui.add(NumberField::new(&mut value.u).speed(0.5).prefix("u "));
+        ui.add(NumberField::new(&mut value.v).speed(0.5).prefix("v "));
     });
 }
 
 fn hint(ui: &mut egui::Ui, text: &str) {
-    ui.label(egui::RichText::new(text).size(11.0).color(theme::muted()));
+    ui.label(egui::RichText::new(text).size(theme::text::SMALL).color(theme::muted()));
 }
 
-/// The Polygon tool's sides and circle, for the options bar while the tool is active.
+/// How far a step goes, as one number. Typing it keeps the step's direction.
+fn stride(step: &mut P2) -> NumberField<'_> {
+    let same = crate::number_field::same(step);
+    let field = NumberField::over(same, move |new| {
+        let long = step.u.hypot(step.v);
+        let Some(new) = new else { return long };
+        let along = if long > 0.0 { P2::new(step.u / long, step.v / long) } else { P2::new(1.0, 0.0) };
+        *step = P2::new(along.u * new, along.v * new);
+        step.u.hypot(step.v)
+    });
+    field.speed(0.25).max_decimals(4).unit("mm")
+}
+
+/// The size the active tool draws with, for the number box: its caption, its name for
+/// automation and its field.
+pub(crate) fn main_value(s: &mut SketchSession) -> Option<(&'static str, &'static str, NumberField<'_>)> {
+    let m = &mut s.modify;
+    let value = match s.tool {
+        Tool::Polygon => ("Sides", "Polygon sides", NumberField::new(&mut m.sides).range(3..=1000)),
+        Tool::Fillet => ("Radius", "Fillet radius", NumberField::new(&mut m.fillet_radius).speed(0.25).unit("mm")),
+        Tool::Chamfer => {
+            let (ChamferSize::Distances { first: size, .. } | ChamferSize::DistanceAngle { distance: size, .. }) =
+                &mut m.chamfer;
+            ("Setback", "Chamfer setback", NumberField::new(size).speed(0.25).unit("mm"))
+        }
+        Tool::Offset => ("Distance", "Offset distance", NumberField::new(&mut m.distance).speed(0.25).unit("mm")),
+        Tool::Rotate => ("Angle", "Rotation angle", NumberField::new(&mut m.angle).speed(1.0).unit("°")),
+        Tool::Scale => ("Factor", "Scale factor", NumberField::new(&mut m.factor).speed(0.05)),
+        Tool::FitCurve => (
+            "Tolerance",
+            "Fit tolerance",
+            NumberField::new(&mut m.fit_tolerance).speed(0.001).range(0.000_001..=10.0).max_decimals(6).unit("mm"),
+        ),
+        Tool::LinearPattern => ("Spacing", "Pattern spacing", stride(&mut m.step)),
+        Tool::CircularPattern => ("Copies", "Pattern copies", NumberField::new(&mut m.count).range(1..=1000)),
+        Tool::Text => ("Height", "Text height", NumberField::new(&mut s.text.height).speed(0.1).unit("mm")),
+        // No arm takes what is left: a new tool says here whether it has a number that comes
+        // first. These are drawn by the pointer alone, or take only positions.
+        Tool::Select
+        | Tool::Line
+        | Tool::Centreline
+        | Tool::Rectangle
+        | Tool::CentreRectangle
+        | Tool::ThreePointCornerRectangle
+        | Tool::ThreePointCentreRectangle
+        | Tool::Parallelogram
+        | Tool::Circle
+        | Tool::PerimeterCircle
+        | Tool::Ellipse
+        | Tool::PartialEllipse
+        | Tool::FitSpline
+        | Tool::ControlSpline
+        | Tool::Arc
+        | Tool::ThreePointArc
+        | Tool::TangentArc
+        | Tool::Slot
+        | Tool::CentrepointSlot
+        | Tool::ThreePointArcSlot
+        | Tool::CentrepointArcSlot
+        | Tool::Point
+        | Tool::Dimension
+        | Tool::Trim
+        | Tool::TrimCorner
+        | Tool::Split
+        | Tool::TrimInside
+        | Tool::TrimOutside
+        | Tool::Extend
+        | Tool::Mirror
+        | Tool::Move
+        | Tool::Copy
+        | Tool::Convert
+        | Tool::Silhouette => return None,
+    };
+    Some(value)
+}
+
+/// The Polygon tool's circle, for the options bar while the tool is active.
 pub fn polygon_options(ui: &mut egui::Ui, s: &mut SketchSession) {
-    let sides = ui.add(crate::number_field::NumberField::new(&mut s.modify.sides).range(3..=1000).prefix("Sides "));
-    sides.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Polygon sides"));
     polygon_mode(ui, &mut s.modify.polygon_mode);
 }
 
@@ -75,8 +150,8 @@ pub fn polygon_inspector(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut
         }
         let edit = s.modify.polygon_edit.as_mut().unwrap();
         theme::section_label(ui, "Regular polygon");
-        ui.add(crate::number_field::NumberField::new(&mut edit.sides).range(3..=1000).prefix("Sides "));
-        ui.add(crate::number_field::NumberField::new(&mut edit.radius).speed(0.5).prefix("Radius ").suffix(" mm"));
+        ui.add(NumberField::new(&mut edit.sides).range(3..=1000).prefix("Sides "));
+        ui.add(NumberField::new(&mut edit.radius).speed(0.5).prefix("Radius ").suffix(" mm"));
         polygon_mode(ui, &mut edit.mode);
         hint(
             ui,
@@ -330,7 +405,7 @@ pub(crate) fn apply_with_analysis(
 /// The active Modify tool's section of the sketch properties: what to do with the pointer,
 /// the values it needs, and Apply and Cancel for the tools that work on the selection.
 pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppAction>) {
-    crate::form_keys::form(ui, |ui, accept| {
+    crate::form_keys::tool(ui, |ui, accept| {
         let tool = s.tool;
         if !tool.modifies() {
             return;
@@ -376,7 +451,7 @@ pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppActi
                     },
                 );
                 if let Some(why) = s.preview.as_ref().and_then(|p| p.refused.as_deref()) {
-                    ui.label(egui::RichText::new(why).size(11.0).color(theme::error()));
+                    crate::look::error(ui, why);
                 }
             }
             Tool::TrimInside | Tool::TrimOutside => {
@@ -402,22 +477,17 @@ pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppActi
                     },
                 );
                 if let Some(why) = s.preview.as_ref().and_then(|p| p.refused.as_deref()) {
-                    ui.label(egui::RichText::new(why).size(11.0).color(theme::error()));
+                    crate::look::error(ui, why);
                 }
             }
             Tool::Fillet => {
                 hint(ui, "Pick each line or arc on the portion to keep. The preview inserts a tangent radius.");
-                ui.add(
-                    crate::number_field::NumberField::new(&mut s.modify.fillet_radius)
-                        .speed(0.25)
-                        .prefix("Radius ")
-                        .suffix(" mm"),
-                );
+                ui.add(NumberField::new(&mut s.modify.fillet_radius).speed(0.25).prefix("Radius ").suffix(" mm"));
             }
             Tool::Chamfer => {
                 hint(ui, "Pick each line on the portion to keep. Setbacks are measured from their corner.");
                 let mut angle = matches!(s.modify.chamfer, ChamferSize::DistanceAngle { .. });
-                if ui.checkbox(&mut angle, "Distance and angle").changed() {
+                if crate::look::tick(ui, &mut angle, "Distance and angle").changed() {
                     s.modify.chamfer = match s.modify.chamfer {
                         ChamferSize::Distances { first, .. } => {
                             ChamferSize::DistanceAngle { distance: first, angle_degrees: 45.0 }
@@ -429,32 +499,12 @@ pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppActi
                 }
                 match &mut s.modify.chamfer {
                     ChamferSize::Distances { first, second } => {
-                        ui.add(
-                            crate::number_field::NumberField::new(first)
-                                .speed(0.25)
-                                .prefix("First setback ")
-                                .suffix(" mm"),
-                        );
-                        ui.add(
-                            crate::number_field::NumberField::new(second)
-                                .speed(0.25)
-                                .prefix("Second setback ")
-                                .suffix(" mm"),
-                        );
+                        ui.add(NumberField::new(first).speed(0.25).prefix("First setback ").suffix(" mm"));
+                        ui.add(NumberField::new(second).speed(0.25).prefix("Second setback ").suffix(" mm"));
                     }
                     ChamferSize::DistanceAngle { distance, angle_degrees } => {
-                        ui.add(
-                            crate::number_field::NumberField::new(distance)
-                                .speed(0.25)
-                                .prefix("First setback ")
-                                .suffix(" mm"),
-                        );
-                        ui.add(
-                            crate::number_field::NumberField::new(angle_degrees)
-                                .speed(1.0)
-                                .prefix("Angle ")
-                                .suffix(" degrees"),
-                        );
+                        ui.add(NumberField::new(distance).speed(0.25).prefix("First setback ").suffix(" mm"));
+                        ui.add(NumberField::new(angle_degrees).speed(1.0).prefix("Angle ").suffix(" degrees"));
                     }
                 }
             }
@@ -478,19 +528,14 @@ pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppActi
                     },
                 );
                 ui.horizontal(|ui| {
-                    ui.add(
-                        crate::number_field::NumberField::new(&mut s.modify.distance)
-                            .speed(0.25)
-                            .prefix("Distance ")
-                            .suffix(" mm"),
-                    );
+                    ui.add(NumberField::new(&mut s.modify.distance).speed(0.25).prefix("Distance ").suffix(" mm"));
                     if ui.button("Reverse").clicked() {
                         s.modify.distance = -s.modify.distance;
                     }
                 });
                 if !editing {
-                    ui.checkbox(&mut s.modify.offset.chain, "Chain selection");
-                    let both = ui.checkbox(&mut s.modify.offset.both_sides, "Both sides").changed();
+                    crate::look::tick(ui, &mut s.modify.offset.chain, "Chain selection");
+                    let both = crate::look::tick(ui, &mut s.modify.offset.both_sides, "Both sides").changed();
                     let old_cap = s.modify.offset.cap;
                     egui::ComboBox::from_label("End caps")
                         .selected_text(match old_cap {
@@ -507,7 +552,11 @@ pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppActi
                         s.modify.offset.make_base_construction = s.modify.offset.both_sides;
                     }
                     if s.modify.offset.cap == OffsetCap::None || s.modify.offset.both_sides {
-                        ui.checkbox(&mut s.modify.offset.make_base_construction, "Make originals construction");
+                        crate::look::tick(
+                            ui,
+                            &mut s.modify.offset.make_base_construction,
+                            "Make originals construction",
+                        );
                     }
                     hint(ui, "Caps apply to open chains. One-sided caps use the originals as their other boundary.");
                 }
@@ -543,7 +592,7 @@ pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppActi
                     point(ui, "Axis start", &mut s.modify.axis_start);
                     point(ui, "Axis end", &mut s.modify.axis_end);
                 }
-                ui.checkbox(&mut s.modify.keep_symmetry, "Keep symmetry");
+                crate::look::tick(ui, &mut s.modify.keep_symmetry, "Keep symmetry");
                 if ui.add_enabled(s.modify.mirror_axis.is_some(), egui::Button::new("Start dynamic mirror")).clicked() {
                     s.dynamic_mirror = s.modify.mirror_axis;
                     s.set_tool(Tool::Line);
@@ -556,7 +605,7 @@ pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppActi
                     "Select points in the order the spline passes them, or curves along one chain. The spline takes the curves' place in profiles; they stay as construction.",
                 );
                 ui.add(
-                    crate::number_field::NumberField::new(&mut s.modify.fit_tolerance)
+                    NumberField::new(&mut s.modify.fit_tolerance)
                         .speed(0.001)
                         .range(0.000_001..=10.0)
                         .max_decimals(6)
@@ -576,20 +625,22 @@ pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppActi
             Tool::Rotate => {
                 hint(ui, "Select entities, click the centre, then enter the rotation angle and Apply.");
                 point(ui, "Centre", &mut s.modify.center);
-                ui.add(crate::number_field::NumberField::new(&mut s.modify.angle).speed(1.0).suffix(" degrees"));
-                ui.checkbox(&mut s.modify.copy, "Copy entities");
+                ui.add(NumberField::new(&mut s.modify.angle).speed(1.0).suffix(" degrees"));
+                crate::look::tick(ui, &mut s.modify.copy, "Copy entities");
             }
             Tool::Scale => {
                 hint(ui, "Select entities, click the base point, then enter a positive scale factor and Apply.");
                 point(ui, "Base", &mut s.modify.base);
-                ui.add(crate::number_field::NumberField::new(&mut s.modify.factor).speed(0.05).prefix("Factor "));
+                ui.add(NumberField::new(&mut s.modify.factor).speed(0.05).prefix("Factor "));
             }
             _ => {}
         }
         if tool.trims() {
             let keep =
-                ui.checkbox(&mut s.trim_options.keep_as_construction, "Keep trimmed pieces as construction").changed();
-            let ignore = ui.checkbox(&mut s.trim_options.ignore_construction, "Ignore construction targets").changed();
+                crate::look::tick(ui, &mut s.trim_options.keep_as_construction, "Keep trimmed pieces as construction")
+                    .changed();
+            let ignore =
+                crate::look::tick(ui, &mut s.trim_options.ignore_construction, "Ignore construction targets").changed();
             if keep || ignore {
                 s.cancel_trim();
                 s.preview = None;
@@ -629,7 +680,7 @@ pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppActi
             );
             let preview = selection_preview(s);
             if let Some(why) = preview.as_ref().and_then(|p| p.refused.as_deref()) {
-                ui.label(egui::RichText::new(why).size(11.0).color(theme::error()));
+                crate::look::error(ui, why);
             }
             let operation = preview.and_then(|p| p.operation);
             ui.horizontal(|ui| {
@@ -637,7 +688,7 @@ pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppActi
                     .add_enabled(operation.is_some(), egui::Button::new("Apply"))
                     .on_hover_text("Apply the preview as one undo step")
                     .clicked();
-                if (apply_now || accept)
+                if ((apply_now && !crate::form_keys::dropped(ui.ctx())) || accept)
                     && let Some(operation) = operation
                 {
                     apply(s, &operation, actions);
@@ -650,6 +701,15 @@ pub fn panel(ui: &mut egui::Ui, s: &mut SketchSession, actions: &mut Vec<AppActi
             hint(ui, "Esc or a right-click returns to Select.");
         }
     });
+}
+
+/// What the tool's Apply button does: applies the preview, when there is one to apply.
+pub(crate) fn apply_preview(s: &mut SketchSession, actions: &mut Vec<AppAction>) {
+    if s.tool.selects()
+        && let Some(operation) = selection_preview(s).and_then(|preview| preview.operation)
+    {
+        apply(s, &operation, actions);
+    }
 }
 
 /// Inspect a selected offset without turning every new Offset command into an edit.

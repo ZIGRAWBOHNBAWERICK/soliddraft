@@ -24,7 +24,7 @@ use crate::state::{AppAction, EditorParams, RibbonTab};
 pub const PICK_AN_EDGE: &str = "Click the round edge at the end of the shaft.";
 
 /// What the Thread form holds, before and after its edge is picked.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ThreadForm {
     pub edge: Option<EdgeRef>,
     pub thread: HoleThread,
@@ -110,7 +110,7 @@ pub(crate) fn control(ui: &mut egui::Ui, form: &mut ThreadForm, key: Key) {
             let length = &mut form.thread.length;
             ui.horizontal(|ui| {
                 let mut whole = length.is_none();
-                if ui.checkbox(&mut whole, "Whole length").changed() {
+                if crate::look::tick(ui, &mut whole, "Whole length").changed() {
                     // A shorter thread starts at twice the size, or the shaft's length when
                     // that is less.
                     *length = (!whole).then(|| (2.0 * size).min(wall.unwrap_or(f64::INFINITY)));

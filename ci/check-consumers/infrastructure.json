@@ -164,6 +164,9 @@
     "ci/test_number_fields.py": [
       "lint"
     ],
+    "ci/test_look.py": [
+      "lint"
+    ],
     "ci/test_user_text.py": [
       "lint"
     ],
@@ -198,6 +201,12 @@
       "lint"
     ],
     "ci/test_cargo_lock_merge.py": [
+      "lint"
+    ],
+    "ci/nightly-report.py": [
+      "lint"
+    ],
+    "ci/test_nightly_report.py": [
       "lint"
     ],
     "ci/run-browser-checks.py": [

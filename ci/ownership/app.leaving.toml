@@ -1,0 +1,6 @@
+[[areas]]
+name = "app.leaving"
+owner = "core"
+crate = "soliddraft-app"
+paths = ["crates/soliddraft-app/src/leaving.rs", "crates/soliddraft-app/tests/leaving.rs"]
+module = ["leaving"]

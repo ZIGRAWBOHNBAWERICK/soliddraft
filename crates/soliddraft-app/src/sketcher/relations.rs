@@ -163,7 +163,9 @@ pub fn tooltip(ui: &mut egui::Ui, sketch: &Sketch, c: &Constraint) {
     ui.label(egui::RichText::new(c.name()).family(theme::semibold()).color(theme::ink()));
     ui.label(sentence(sketch, c));
     ui.label(
-        egui::RichText::new("Right-click to list every relation on this geometry").size(11.0).color(theme::muted()),
+        egui::RichText::new("Right-click to list every relation on this geometry")
+            .size(theme::text::SMALL)
+            .color(theme::muted()),
     );
 }
 
@@ -315,7 +317,7 @@ fn body(ui: &mut egui::Ui, s: &SketchSession, menu: &RelationsMenu, rows: &[Cons
                         pos2(owners_left, rect.center().y),
                         Align2::LEFT_CENTER,
                         owners(&s.sketch, c),
-                        theme::font(10.5),
+                        theme::font(theme::text::SMALL),
                         theme::muted(),
                     );
             }
@@ -325,7 +327,7 @@ fn body(ui: &mut egui::Ui, s: &SketchSession, menu: &RelationsMenu, rows: &[Cons
                 (Color32::TRANSPARENT, theme::error())
             };
             painter.rect_filled(delete_rect, CornerRadius::same(4), fill);
-            painter.text(delete_rect.center(), Align2::CENTER_CENTER, "Delete", theme::font(11.5), text);
+            painter.text(delete_rect.center(), Align2::CENTER_CENTER, "Delete", theme::font(theme::text::LABEL), text);
             if delete.clicked() {
                 outcome.delete = Some(c.id);
             } else if row.clicked() {

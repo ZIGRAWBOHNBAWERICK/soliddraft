@@ -91,8 +91,10 @@ pub struct Layer {
     pub diameter: f64,
     /// Where its axis is from the line, across it, at either end.
     pub(crate) axis: [DVec2; 2],
-    /// Whether it is open where the line enters it and where it leaves.
+    /// Whether it is known to be open where the line enters it and where it leaves.
     pub open: [bool; 2],
+    /// Whether one of its ends could not be read. A screw stays in it, as in one that is closed.
+    pub(crate) end_unknown: bool,
     /// The thread the part says it has.
     pub thread: Option<ThreadedHole>,
     /// Which hole of the part it is.
@@ -531,6 +533,7 @@ impl AssemblyDocument {
             axis,
             core: Core { at: span(b.core.at), leads: span(b.core.leads), ..b.core },
             open: if way > 0.0 { b.open } else { [b.open[1], b.open[0]] },
+            end_unknown: b.end_unknown,
             thread,
             wall: name(b.wall)?,
             flats: flats.collect::<Result<_, String>>()?,

@@ -231,6 +231,14 @@ pub enum AppAction {
     UpdateByItself(crate::behind::Shown),
     /// Writes the files Update left alone, as they were changed since they were written.
     WriteOver(crate::behind::Shown),
+    /// Shows the tab of this open copy of a part.
+    ShowPart(soliddraft_document::DocumentId),
+    /// Opens a new part in a tab of its own.
+    NewPartTab,
+    /// Shows the part that was read while an open form held work, now that it may take its place.
+    ShowOpened,
+    /// Answers the question about the open form.
+    Leave(crate::leaving::Answer),
     /// Makes this part, or this open copy of one, the active one without leaving what the window
     /// shows.
     BringPartForward(soliddraft_document::DocumentId),
@@ -334,16 +342,26 @@ pub struct FeatureEditor {
     /// Why OK was refused, with the values it was refused for. It shows until a value
     /// changes.
     refused: Option<(EditorParams, String)>,
-    /// The form's Depth takes the keyboard on the next frame.
-    pub focus_depth: bool,
     /// A revolve's Merge result: join the body it grows from. Off starts a new body. An
     /// extrusion keeps its own in its parameters.
     pub merge: bool,
     /// The viewport shows the feature's preview. The panel's eye turns it off to see
     /// the part as it is.
     pub show_preview: bool,
+    /// The number being typed cannot be read yet.
+    pub(crate) unread: bool,
     /// The extrusion or cut the preview built, kept for OK.
     prepared: Option<PreparedForm>,
+    /// What the form said, and its Merge result, before the user did anything in it. None in a
+    /// form that was opened again with work already in it.
+    pub(crate) opened: Option<(EditorParams, bool)>,
+    /// The command that opened the form may still fill it in, such as with what was selected.
+    pub(crate) opening: bool,
+    /// The user gave its work up for the command that runs now.
+    pub(crate) given_up: bool,
+    /// How many changes autosave has seen, and the form at the last of them.
+    pub(crate) changes: u64,
+    counted: Option<EditorParams>,
     /// A hole's positions that do not start on its face, by index, as the last preview found.
     pub off_face: Vec<usize>,
 }
@@ -380,7 +398,7 @@ impl PreparedForm {
 }
 
 /// A feature built from one sketch. Starting one with no sketch selected asks for it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ProfileFeature {
     Extrude,
     Cut,
@@ -416,7 +434,7 @@ impl ProfileFeature {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum EditorParams {
     Extrude(ExtrudeParams),
     Revolve(soliddraft_model::RevolveFeature),
@@ -446,6 +464,8 @@ pub enum EditorParams {
     EdgeFlange(crate::sheet_metal::form::EdgeFlangeForm),
     Lattice(soliddraft_model::LatticeFeature),
     Gyroid(soliddraft_model::GyroidFeature),
+    /// A freeform shape, pulled in the view.
+    Form(Box<crate::form::FormEditor>),
     /// Picking a plane or planar face for a new sketch.
     PickPlane,
     /// A feature started with no sketch selected, asking for its sketch: an existing one,
@@ -459,8 +479,20 @@ pub enum EditorParams {
     },
 }
 
+impl EditorParams {
+    /// Whether both would make the same feature. What is picked in a freeform shape and how it
+    /// is looked at makes no difference to it.
+    fn same_work(&self, other: &EditorParams) -> bool {
+        match (self, other) {
+            (EditorParams::Form(a), EditorParams::Form(b)) => a.cage() == b.cage(),
+            _ => self == other,
+        }
+    }
+}
+
 impl FeatureEditor {
     pub fn new(target: Option<FeatureId>, params: EditorParams, saved_rollback: Option<usize>) -> Self {
+        let opened = Some((params.clone(), true));
         Self {
             target,
             params,
@@ -475,12 +507,51 @@ impl FeatureEditor {
             marked: (Vec::new(), None),
             last: None,
             refused: None,
-            focus_depth: false,
             merge: true,
             show_preview: true,
+            unread: false,
             prepared: None,
+            opened,
+            opening: true,
+            given_up: false,
+            changes: 0,
+            counted: None,
             off_face: Vec::new(),
         }
+    }
+
+    /// Whether the user has done something in the form that no document has yet. A form that
+    /// only asks for a plane or a sketch holds nothing.
+    pub fn holds_work(&self) -> bool {
+        if self.given_up || self.opening || matches!(self.params, EditorParams::PickPlane | EditorParams::PickSketch(_))
+        {
+            return false;
+        }
+        let same = |(params, merge): &(EditorParams, bool)| *merge == self.merge && params.same_work(&self.params);
+        !self.opened.as_ref().is_some_and(same)
+    }
+
+    /// The command that opened the form is done: what the form says now is where the user
+    /// starts from.
+    pub(crate) fn settle(&mut self) {
+        if std::mem::take(&mut self.opening) {
+            self.opened = Some((self.params.clone(), self.merge));
+        }
+    }
+
+    /// Counts a change since the last look, for autosave.
+    pub(crate) fn count_change(&mut self) {
+        if self.holds_work() && !self.counted.as_ref().is_some_and(|last| last.same_work(&self.params)) {
+            self.counted = Some(self.params.clone());
+            self.changes += 1;
+        }
+    }
+
+    /// Why a number in the form is not one it can be finished with. OK waits until it is put
+    /// right: it cannot apply the last good one in its place.
+    pub(crate) fn unmet(&self) -> Option<&str> {
+        let EditorParams::Form(form) = &self.params else { return None };
+        form.unmet()
     }
 
     /// The build the preview prepared, while the part and its rollback are as they were
@@ -501,7 +572,7 @@ impl FeatureEditor {
 
     pub(crate) fn suggested_fillet_radius(&self) -> Option<f64> {
         let EditorParams::Fillet(params) = &self.params else { return None };
-        if self.feedback.size.is_some() || self.feedback.pick.is_some() {
+        if self.feedback.pick.is_some() {
             return None;
         }
         let reason =
@@ -541,6 +612,7 @@ impl FeatureEditor {
             EditorParams::EdgeFlange(_) => format!("{edit}Edge flange"),
             EditorParams::Lattice(_) => format!("{edit}Lattice"),
             EditorParams::Gyroid(_) => format!("{edit}Gyroid"),
+            EditorParams::Form(_) => format!("{edit}Freeform"),
             EditorParams::PickPlane => "Sketch".to_owned(),
             EditorParams::PickSketch(feature) => feature.title().to_owned(),
             EditorParams::Repair { .. } => "Repair references".to_owned(),
@@ -583,6 +655,7 @@ impl FeatureEditor {
             | EditorParams::Wrap(_)
             | EditorParams::BaseFlange(_)
             | EditorParams::EdgeFlange(_)
+            | EditorParams::Form(_)
             | EditorParams::Lattice(_)
             | EditorParams::Gyroid(_) => false,
         }
@@ -644,8 +717,8 @@ impl FeatureEditor {
         }
     }
 
-    /// Regenerates the preview when the parameters changed. A refused size shows no
-    /// preview, so no picture stands for a value that was not accepted.
+    /// Regenerates the preview when the parameters changed. A number that cannot be read shows
+    /// no preview, so no picture stands for a value that was not accepted.
     pub fn refresh(&mut self, doc: &Document) {
         let before = match self.target.and_then(|id| doc.index_of(id)) {
             Some(i) => doc.body_before(i),
@@ -659,13 +732,14 @@ impl FeatureEditor {
             self.marked = (self.edges().to_vec(), before);
             self.marks = doc.edge_paths(&self.marked.0, before);
         }
-        if self.feedback.size.is_some() || self.feedback.second_size.is_some() {
+        if self.unread {
             self.preview = Preview::default();
             self.error = None;
             self.last = None;
             return;
         }
-        if self.last.as_ref() == Some(&self.params) {
+        // A freeform shape draws itself, on every frame of a pull.
+        if matches!(self.params, EditorParams::Form(_)) || self.last.as_ref() == Some(&self.params) {
             return;
         }
         self.last = Some(self.params.clone());
@@ -762,6 +836,7 @@ impl FeatureEditor {
                 // pointer instead.
                 EditorParams::Lattice(_)
                 | EditorParams::Gyroid(_)
+                | EditorParams::Form(_)
                 | EditorParams::Wrap(_)
                 | EditorParams::Hole(_)
                 | EditorParams::ReferencePlane(_)
@@ -1770,13 +1845,11 @@ pub struct AppState {
     pub start: Option<crate::start_page::StartPage>,
     /// New drawing asked for a part file: once it opens, the drawing setup starts.
     pub drawing_after_open: bool,
-    /// Nothing reads it, since every part that opens keeps what was open. fm/sd-form-editor
-    /// clears it where the user stays in an open form, so it stays until both are merged and
-    /// goes with that line.
-    pub open_in_new_tab: bool,
     /// A document tab the user is closing with unsaved changes, while Save, Discard or
     /// Cancel is asked.
     pub closing: Option<crate::top_bar::Closing>,
+    /// A command that would leave the open form's work behind, while the user is asked.
+    pub leaving: Option<crate::leaving::Leaving>,
     actions: Vec<AppAction>,
     /// The recent-files writes this session started are on disk when it is gone.
     _finish_recent: crate::file::FinishRecent,
@@ -2016,8 +2089,8 @@ impl AppState {
             recovery: None,
             start: None,
             drawing_after_open: false,
-            open_in_new_tab: false,
             closing: None,
+            leaving: None,
             actions: Vec::new(),
             _finish_recent: crate::file::FinishRecent,
         }
@@ -2194,6 +2267,16 @@ impl AppState {
         self.note(format!("{what} not saved: {why}. {}", crate::settings::store::lasts()), NoteKind::Error);
     }
 
+    /// Whether the open form has something that is not in the part.
+    pub fn form_holds_work(&self) -> bool {
+        self.editor.as_ref().is_some_and(FeatureEditor::holds_work)
+    }
+
+    /// Whether the active part, or the form open on it, has something its file does not.
+    pub fn part_unsaved(&self) -> bool {
+        self.doc.dirty || self.form_holds_work()
+    }
+
     /// Ends the part's editor and sketch session before another part takes the active
     /// tab, and puts back the rollback and the projection they set for their view: the
     /// part waits in its tab as the user left it.
@@ -2338,6 +2421,11 @@ impl AppState {
         }
     }
 
+    /// Whether anything asked for has not run yet.
+    pub(crate) fn has_actions(&self) -> bool {
+        !self.actions.is_empty()
+    }
+
     pub fn take_actions(&mut self) -> Vec<AppAction> {
         std::mem::take(&mut self.actions)
     }
@@ -2373,6 +2461,22 @@ impl AppState {
         }
         let (_, p) = self.chat.preview.as_ref()?;
         p.tool.clone().map(|t| (t, p.removes))
+    }
+
+    /// The freeform shape being pulled.
+    pub fn form(&mut self) -> Option<&mut crate::form::FormEditor> {
+        match &mut self.editor.as_mut()?.params {
+            EditorParams::Form(form) => Some(form),
+            _ => None,
+        }
+    }
+
+    /// Makes the picture of the open freeform shape follow its cage, and gives it.
+    pub(crate) fn refresh_form(&mut self) -> Option<Arc<DisplayMesh>> {
+        let kernel = self.doc.kernel().clone();
+        let form = self.form()?;
+        form.refresh(&*kernel);
+        form.mesh()
     }
 
     /// A body drawn in place of the document's while a feature is previewed.

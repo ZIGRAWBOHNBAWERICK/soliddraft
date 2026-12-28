@@ -3,7 +3,7 @@
 use crate::document::Selection;
 use crate::icons::{self, Icon};
 use crate::panels::Pane;
-use crate::state::{AppAction, AppState};
+use crate::state::{AppAction, AppState, EditorParams, FeatureEditor};
 use crate::theme;
 use crate::tree;
 use crate::viewport::Overlay;
@@ -284,7 +284,7 @@ fn pane_header(ui: &mut egui::Ui, state: &AppState, pane: Pane) -> bool {
         pos2(head.left() + 28.0, head.center().y),
         Align2::LEFT_CENTER,
         title,
-        theme::font_semibold(12.0),
+        theme::font_semibold(theme::text::LABEL),
         theme::ink(),
     );
 
@@ -303,7 +303,7 @@ fn pane_header(ui: &mut egui::Ui, state: &AppState, pane: Pane) -> bool {
     );
 
     if let Some(text) = badge_text {
-        let galley = ui.painter().layout_no_wrap(text, theme::font_semibold(10.0), badge_fg);
+        let galley = ui.painter().layout_no_wrap(text, theme::font_semibold(theme::text::CAPTION), badge_fg);
         let pill_w = galley.size().x + 12.0;
         let pill_rect =
             Rect::from_center_size(pos2(close_rect.left() - 6.0 - pill_w / 2.0, head.center().y), vec2(pill_w, 17.0));
@@ -335,7 +335,7 @@ fn props_pane(ui: &mut egui::Ui, state: &mut AppState) {
             } else {
                 ui.label(
                     egui::RichText::new("Select a face, edge, body or feature to inspect its properties.")
-                        .size(11.5)
+                        .size(theme::text::LABEL)
                         .color(theme::muted()),
                 );
                 ui.add_space(10.0);
@@ -399,7 +399,7 @@ impl TabViewer for Panels<'_> {
                 None => "Drawing".to_owned(),
             },
         };
-        egui::RichText::new(text).family(theme::medium()).size(12.0).into()
+        egui::RichText::new(text).family(theme::medium()).size(theme::text::LABEL).into()
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Tab) {
@@ -422,7 +422,8 @@ impl TabViewer for Panels<'_> {
                     if section_allowed && section_mesh.is_none() { st.section.gpu_plane(&st.doc) } else { None };
                 st.viewport.section_unpickable = section_mesh.is_some() && st.section.display_only(&st.doc);
                 let ghost = st.ghost();
-                let preview = section_mesh.or_else(|| st.preview_body());
+                let forming = st.refresh_form();
+                let preview = forming.clone().or(section_mesh).or_else(|| st.preview_body());
                 let selection = st.doc.selection;
                 let hover_label = st.hover_info.as_ref().map(|i| i.title.clone());
                 // The part's manufacturing information beside its faces, listed before the
@@ -460,6 +461,18 @@ impl TabViewer for Panels<'_> {
                             origin: false,
                         }
                     });
+                // The assembly around the part, and the part's own bodies behind a freeform
+                // shape, are dimmed.
+                let mut context: Vec<_> = crate::in_context::mesh(st).into_iter().collect();
+                if forming.is_some() {
+                    let mut bodies: Vec<_> = visible.meshes(&st.doc).collect();
+                    bodies.sort_by_key(|(body, _)| *body);
+                    context.extend(bodies.into_iter().map(|(_, mesh)| mesh.clone()));
+                }
+                let (form, editor) = match st.editor.as_mut() {
+                    Some(FeatureEditor { params: EditorParams::Form(form), .. }) => (Some(&mut **form), None),
+                    editor => (None, editor.map(|e| &*e)),
+                };
                 let overlay = Overlay {
                     pick_filter,
                     reference_picks,
@@ -467,15 +480,16 @@ impl TabViewer for Panels<'_> {
                     dimensions_on_geometry: !st.measure.open,
                     ghost,
                     preview,
-                    context: crate::in_context::mesh(st),
+                    context,
                     sketch: st.sketch.as_mut(),
+                    form,
                     passive_sketches: passive,
                     dimension_edit: st.dimension_edit.as_mut(),
                     visible,
-                    rounding: st.editor.as_ref().and_then(crate::viewport::RoundingOverlay::of),
-                    guides: st.editor.as_ref().map(|e| e.preview.guides.clone()).filter(|g| *g != Default::default()),
-                    hole_ghost: match st.editor.as_ref().map(|e| &e.params) {
-                        Some(crate::state::EditorParams::Hole(h)) if h.face.is_none() => Some((
+                    rounding: editor.and_then(crate::viewport::RoundingOverlay::of),
+                    guides: editor.map(|e| e.preview.guides.clone()).filter(|g| *g != Default::default()),
+                    hole_ghost: match editor.map(|e| &e.params) {
+                        Some(EditorParams::Hole(h)) if h.face.is_none() => Some((
                             h.diameter,
                             match h.depth {
                                 soliddraft_kernel_api::HoleDepth::Blind { depth } => Some(depth),
@@ -570,6 +584,9 @@ impl TabViewer for Panels<'_> {
                 }
                 for a in events.actions {
                     st.push(a);
+                }
+                if events.worked {
+                    st.form_bar.wake();
                 }
                 if let Some(id) = events.clicked_sketch.filter(|_| !st.viewport.section_active) {
                     st.push(AppAction::Select(Some(Selection::Feature(id))));

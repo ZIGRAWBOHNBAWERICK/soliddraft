@@ -39,6 +39,19 @@ pub struct Visible {
     pub sketches: Vec<FeatureId>,
 }
 
+impl Visible {
+    /// The part's bodies that are drawn: those neither their own view choice nor the active
+    /// display state hides.
+    pub fn meshes<'a>(
+        &'a self,
+        doc: &'a crate::document::Document,
+    ) -> impl Iterator<Item = (BodyId, &'a std::sync::Arc<crate::document::DisplayMesh>)> {
+        let hidden = doc.hidden_display_bodies();
+        let shows = move |id: &BodyId| !self.hidden_bodies.contains(id) && !hidden.contains(id);
+        doc.meshes.iter().filter(move |(id, _)| shows(id)).map(|(id, mesh)| (*id, mesh))
+    }
+}
+
 /// Whether `item` shows in the viewport now.
 pub fn shown(state: &AppState, item: ViewItem) -> bool {
     let doc = &state.doc;

@@ -139,7 +139,7 @@ pub(super) fn wrap(
         },
         height,
     };
-    kernel.native(state, tag, OpKind::Wrap, target, &[target, profile], native, None, &[])
+    kernel.native(state, tag, OpKind::Wrap, target, &[target, profile], native, None, &[], crate::Way::Recipe)
 }
 
 /// The stored form of a fill's boundary, refused first unless it is a closed path of three
@@ -250,7 +250,7 @@ pub(super) fn apply(
                 direction: None,
                 faces: Vec::new(),
             };
-            return kernel.native(state, tag, op, target, &[target, tool], native, None, &[]);
+            return kernel.native(state, tag, op, target, &[target, tool], native, None, &[], crate::Way::Recipe);
         }
         ShapeEdit::Split { point, normal, keep_above } => Operation::Split {
             target: body,
@@ -268,7 +268,7 @@ pub(super) fn apply(
                 keep: if keep_above { SplitSide::Above } else { SplitSide::Below },
             };
             let stored = stored_path(&path)?;
-            return kernel.native(state, tag, op, target, &[target], native, Some(stored), &[]);
+            return kernel.native(state, tag, op, target, &[target], native, Some(stored), &[], crate::Way::Recipe);
         }
         ShapeEdit::ImprintPath { path, direction: along, faces } => {
             if along.is_none() && !faces.is_empty() {
@@ -286,7 +286,7 @@ pub(super) fn apply(
                 faces,
             };
             let stored = stored_path(&path)?;
-            return kernel.native(state, tag, op, target, &[target], native, Some(stored), &[]);
+            return kernel.native(state, tag, op, target, &[target], native, Some(stored), &[], crate::Way::Recipe);
         }
         ShapeEdit::Bend { point, axis: vector, toward, radius } => Operation::Bend {
             body,
@@ -317,7 +317,7 @@ pub(super) fn apply(
             return sheet(kernel, tag, target, SheetEdit::Extend { along_v, parameter });
         }
     };
-    kernel.native(state, tag, op, target, &[target], native, None, &[])
+    kernel.native(state, tag, op, target, &[target], native, None, &[], crate::Way::Recipe)
 }
 
 #[derive(Clone, Copy)]

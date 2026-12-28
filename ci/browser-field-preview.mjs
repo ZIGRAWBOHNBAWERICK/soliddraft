@@ -29,13 +29,13 @@
 // The app draws into one canvas and takes only trusted input: keys and clicks sent as the
 // browser's own, through the DevTools protocol. The canvas has no text to read, so the check
 // reads what the frame drew through the read-only `shown_first_part_frame`,
-// `shown_print_check` and `shown_controls` exports. The Open tile sits at a fixed point of
-// a 1400 x 813 page; commands run through the command palette by name. The fixtures are saved
+// `shown_print_check` and `shown_controls` exports. Commands run through the command palette by name. The fixtures are saved
 // without display data, so each first display is made in the page.
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { startTile } from './canvas-browser.mjs';
 import { startChrome, stopChrome } from './chrome.mjs';
 
 const [chrome, url, out, tray, lattice, gyroid, pieces, graded] = process.argv.slice(2);
@@ -47,7 +47,6 @@ const downloads = path.join(path.resolve(out), 'downloads');
 fs.rmSync(downloads, { recursive: true, force: true });
 fs.mkdirSync(downloads, { recursive: true });
 const SIZE = { width: 1400, height: 813 };
-const OPEN = [663, 147];
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 function check(value, message) { if (!value) throw new Error(message); }
@@ -276,7 +275,7 @@ async function until(v, label, name, done, tries = 300) {
 async function open(v, label, file) {
   step(`open ${label}`);
   await v.load();
-  await v.choose(file, () => v.click(OPEN));
+  await v.choose(file, async () => v.click(await startTile(v, 'Open…')));
   await v.ready(label);
   const first = await shown(v, 'shown_first_part_frame');
   check(first?.viewport.triangles > 0, `${label}: the first viewport frame drew no triangles: ${JSON.stringify(first)}`);

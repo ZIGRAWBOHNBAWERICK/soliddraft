@@ -1,11 +1,11 @@
 //! The handle Move puts on a part: an arrow along each axis of the assembly that holds it and an
-//! arc about each, to drag, and a field that says how far and takes a number instead.
+//! arc about each, to drag. The bar's number box says how far and takes a number instead.
 
 use super::{AssemblyAction, AssemblySession};
 use crate::document::AxisKind;
 use crate::state::{AppAction, NoteKind};
 use crate::theme;
-use egui::{Align2, Color32, CornerRadius, Pos2, Stroke, Ui, vec2};
+use egui::{Align2, Pos2, Stroke, Ui};
 use glam::{DQuat, DVec3};
 use soliddraft_assembly::{Aim, MateRefusal, OccurrenceIndex, OccurrencePath, Placement, Pull};
 
@@ -70,6 +70,9 @@ pub(crate) struct Handle {
     /// What the field says, and whether it is being typed in.
     typed: f64,
     editing: bool,
+    /// Where the part stood when the field was last given its number. Once it stands elsewhere,
+    /// after an undo say, that number is old, typed in or not.
+    stood: Placement,
     /// The field takes the keyboard when it next shows.
     focus: bool,
 }
@@ -137,7 +140,18 @@ impl AssemblySession {
         let world = table.world(moved);
         let centre = if bounds.is_empty() { table.world(row).translation } else { bounds.center() };
         let (middle, base) = (world.inverse().apply(centre), self.doc.placed_local(moved));
-        Some(Handle { path, moves, middle, base, arm: None, left: None, typed: 0.0, editing: false, focus: false })
+        Some(Handle {
+            path,
+            moves,
+            middle,
+            base,
+            arm: None,
+            left: None,
+            typed: 0.0,
+            editing: false,
+            stood: base,
+            focus: false,
+        })
     }
 
     /// Keeps the handle on its part and goes with the selection.
@@ -152,8 +166,9 @@ impl AssemblySession {
             self.handle = self.new_handle(handle.path, push);
             return;
         }
-        if !handle.editing && !self.doc.drag_released() {
-            handle.typed = self.number(&handle);
+        let stands = self.doc.table().find(&handle.moves).map_or(handle.stood, |row| self.doc.placed_local(row));
+        if (!handle.editing || stands != handle.stood) && !self.doc.drag_released() {
+            (handle.typed, handle.stood) = (self.number(&handle), stands);
         }
         self.handle = Some(handle);
     }
@@ -310,16 +325,16 @@ impl AssemblySession {
         near.filter(|(off, _)| *off <= REACH).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, arm)| arm)
     }
 
-    /// Makes `arm` the one the field is for. Its number starts at where the part is. A click asks
-    /// for the keyboard; after a drag the shortcuts keep it.
-    pub(super) fn choose_arm(&mut self, arm: Arm, focus: bool) {
+    /// Makes `arm` the one the number box is for. Its number starts at where the part is. A click
+    /// on the arm hands the box the keyboard at once, and a drag of it when it ends.
+    pub(super) fn choose_arm(&mut self, arm: Arm) {
         let Some(row) = self.handle_moves().and_then(|moves| self.doc.table().find(&moves)) else { return };
         let now = self.doc.placed_local(row);
         if let Some(handle) = self.handle.as_mut() {
             if handle.arm != Some(arm) {
                 (handle.arm, handle.base, handle.left, handle.typed) = (Some(arm), now, None, 0.0);
             }
-            handle.focus = focus;
+            handle.focus = true;
         }
     }
 
@@ -344,8 +359,8 @@ impl AssemblySession {
         self.doc.pull_drag(along.pull(along.began + by))
     }
 
-    /// Draws the handle and its field.
-    pub(super) fn paint_handle(&mut self, ui: &Ui, push: bool, actions: &mut Vec<AppAction>) {
+    /// Draws the handle.
+    pub(super) fn paint_handle(&mut self, ui: &Ui, push: bool) {
         self.follow_handle(push);
         let idle = !self.holding();
         if idle && ui.input(|i| i.key_pressed(egui::Key::Escape)) && ui.memory(|m| m.focused().is_none()) {
@@ -374,63 +389,48 @@ impl AssemblySession {
                 let along = (*tip - *first).normalized();
                 crate::sketcher::arrow(&painter, *tip + along * 4.0, along, color);
                 let at = *tip + along * 14.0;
-                painter.text(at, Align2::CENTER_CENTER, &arm.axis.label()[..1], theme::font_semibold(11.0), color);
+                painter.text(
+                    at,
+                    Align2::CENTER_CENTER,
+                    &arm.axis.label()[..1],
+                    theme::font_semibold(theme::text::SMALL),
+                    color,
+                );
             }
         }
         painter.circle(drawn.middle, 4.5, theme::hud_bg(), Stroke::new(2.0, theme::highlight()));
         #[cfg(target_arch = "wasm32")]
         for (arm, line) in Arm::ALL.into_iter().zip(&drawn.arms) {
             if let Some(at) = if arm.turns { line.get(line.len() / 2) } else { line.last() } {
-                crate::web::show_control(arm.name(), egui::Rect::from_center_size(*at, vec2(2.0, 2.0)));
+                crate::web::show_control(arm.name(), egui::Rect::from_center_size(*at, egui::vec2(2.0, 2.0)));
             }
         }
-        let Some(arm) = handle.arm else { return };
-        let line = &drawn.arms[Arm::ALL.iter().position(|a| *a == arm).unwrap_or(0)];
-        let at = line.last().copied().unwrap_or(drawn.middle) + vec2(18.0, -34.0);
-        let mut submit = false;
-        egui::Area::new(egui::Id::new("move handle value"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(at)
-            .constrain_to(rect.shrink(8.0))
-            .show(ui.ctx(), |ui| {
-                egui::Frame::new()
-                    .fill(theme::panel())
-                    .stroke(Stroke::new(1.0, theme::line()))
-                    .corner_radius(CornerRadius::same(7))
-                    .shadow(ui.style().visuals.popup_shadow)
-                    .inner_margin(egui::Margin::symmetric(8, 5))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let color: Color32 = theme::axis_color(arm.axis);
-                            ui.label(egui::RichText::new(arm.name()).size(11.5).color(color));
-                            let field = crate::number_field::NumberField::new(&mut handle.typed)
-                                .speed(1.0)
-                                .max_decimals(4)
-                                .suffix(format!(" {}", arm.unit()));
-                            let field = ui.add_enabled(idle, field);
-                            field.widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::WidgetType::DragValue,
-                                    idle,
-                                    format!("{} by", arm.name()),
-                                )
-                            });
-                            #[cfg(target_arch = "wasm32")]
-                            crate::web::show_control(format!("{} by", arm.name()), field.rect);
-                            if idle && std::mem::take(&mut handle.focus) {
-                                field.request_focus();
-                            }
-                            // A number counts once the field lets go of it.
-                            let busy = field.dragged() || field.has_focus();
-                            submit = idle && handle.editing && !busy;
-                            handle.editing = busy;
-                        });
-                    });
-            });
+    }
+
+    /// The number box of the arm that is chosen. True when its number was given.
+    fn arm_box(&mut self, ui: &mut Ui) -> Option<f64> {
+        let idle = !self.holding();
+        let handle = self.handle.as_mut()?;
+        let arm = handle.arm?;
+        crate::form_bar::title(ui, crate::icons::Icon::Pan, &arm.name());
+        let focus = idle && std::mem::take(&mut handle.focus);
+        let caption = if arm.turns { "Angle" } else { "Distance" };
+        let field = crate::number_field::NumberField::new(&mut handle.typed)
+            .speed(1.0)
+            .max_decimals(4)
+            .suffix(format!(" {}", arm.unit()));
+        let field = crate::form_bar::number_box(ui, caption, focus, |ui| ui.add_enabled(idle, field));
+        let name = format!("{} by", arm.name());
+        field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, idle, &name));
+        #[cfg(target_arch = "wasm32")]
+        crate::web::show_control(name, field.rect);
+        // A number counts once the field lets go of it, and Escape lets it go unused.
+        let busy = field.dragged() || field.has_focus();
+        let given = idle && handle.editing && !busy && !ui.input(|i| i.key_pressed(egui::Key::Escape));
+        handle.editing = busy;
         let typed = handle.typed;
-        if submit && self.measure(arm, None).is_some_and(|along| (along.began - typed).abs() > SHOWN) {
-            actions.push(AppAction::Assembly(AssemblyAction::MoveBy(typed)));
-        }
+        let moves = given && self.measure(arm, None).is_some_and(|along| (along.began - typed).abs() > SHOWN);
+        moves.then_some(typed)
     }
 
     /// Takes the part to where the number of the handle's arm is `value`.
@@ -438,5 +438,21 @@ impl AssemblySession {
         let arm = self.handle.as_ref()?.arm?;
         let along = self.measure(arm, None)?;
         self.pull_once(self.handle_moves()?, along, along.pull(value), checks)
+    }
+}
+
+/// The bar's number box while an arm of the move handle is chosen: how far it moved the part,
+/// or how far to.
+/// `woken` says that a click or a drag in the view has just ended.
+pub(crate) fn number_box(ui: &mut Ui, state: &mut crate::state::AppState, woken: bool) {
+    let session = state.assembly.session.as_mut().filter(|session| session.handle.is_some());
+    let value = session.and_then(|session| {
+        if let Some(handle) = session.handle.as_mut() {
+            handle.focus |= woken;
+        }
+        session.arm_box(ui)
+    });
+    if let Some(value) = value {
+        state.push(AppAction::Assembly(AssemblyAction::MoveBy(value)));
     }
 }

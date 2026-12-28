@@ -24,9 +24,12 @@ const AXIS_REACH: f32 = 6.0;
 /// cosine of the angle between its normal and the view.
 const EDGE_ON: f32 = 0.05;
 
-/// Fill and outline opacity at rest, and how much a hovered or selected plane multiplies
-/// them by.
-pub const FILL: f32 = 0.09;
+/// The fill's opacity at rest. A dark view needs a little more for the same weight.
+pub fn fill(dark: bool) -> f32 {
+    if dark { 0.054 } else { 0.045 }
+}
+
+/// The outline's opacity at rest, and how much a hovered or selected plane multiplies both by.
 pub const OUTLINE: f32 = 0.5;
 pub const OUTLINE_POINTS: f32 = 1.25;
 const HOVERED: f32 = 1.5;

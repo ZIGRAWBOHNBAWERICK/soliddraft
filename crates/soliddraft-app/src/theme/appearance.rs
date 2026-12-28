@@ -8,6 +8,7 @@ pub const THEME_LIMIT: usize = 64 * 1024;
 pub const PICTURE_LIMIT: usize = 16 * 1024 * 1024;
 const STORED_PICTURE_LIMIT: usize = 768 * 1024;
 const MIN_TEXT_CONTRAST: f32 = 4.5;
+const MIN_OUTLINE_CONTRAST: f32 = 3.0;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -35,13 +36,7 @@ impl BuiltIn {
         use BuiltIn::*;
         let (id, label, dark, colors, background) = match self {
             ClearBench => return clear_bench::TOKENS,
-            ClearBenchDark => (
-                "clear-bench-dark",
-                "Clear Bench Dark",
-                true,
-                [0x171c25, 0x222b39, 0xeaf0f9, 0x91baff],
-                [0x343f53, 0x171d29],
-            ),
+            ClearBenchDark => return clear_bench::DARK_TOKENS,
             GruvboxLight => (
                 "gruvbox-light",
                 "Gruvbox Light",
@@ -58,7 +53,8 @@ impl BuiltIn {
         };
         let [chrome, panel, ink, accent] = colors.map(hex);
         let [viewport_top, viewport_bottom] = background.map(hex);
-        let mut tokens = Tokens { id, label, is_dark: dark, ..clear_bench::TOKENS };
+        let base = if dark { clear_bench::DARK_TOKENS } else { clear_bench::TOKENS };
+        let mut tokens = Tokens { id, label, ..base };
         restyle(&mut tokens, chrome, panel, ink, accent);
         let palette = &mut tokens.palette;
         palette.viewport_top = viewport_top;
@@ -87,7 +83,6 @@ fn restyle(tokens: &mut Tokens, chrome: Color32, panel: Color32, ink: Color32, a
     p.line = mix(ink, 0.25);
     p.line_faint = mix(ink, 0.12);
     p.line_strong = mix(ink, 0.47);
-    p.muted = mix(ink, 0.76);
     p.accent_hover = accent.lerp_to_gamma(ink, 0.18);
     p.accent_soft = mix(accent, 0.16);
     p.selection_bg = p.accent_soft;
@@ -123,6 +118,23 @@ fn restyle(tokens: &mut Tokens, chrome: Color32, panel: Color32, ink: Color32, a
         p.error_soft = mix(p.error, 0.14);
         p.reference_plane = hex(0xffbc6b);
     }
+    // The faintest quiet text and the faintest outline that can be read on every ground they
+    // stand on, and the colours that say how something went, moved toward the ink as far as
+    // that takes.
+    let grounds = [p.chrome, p.ribbon, panel, p.panel_header, p.hover, p.chip, p.form_bg, p.selection_bg, p.field_bg];
+    p.muted = readable(mix(ink, 0.76), ink, &grounds, MIN_TEXT_CONTRAST);
+    p.ok = readable(p.ok, ink, &grounds, MIN_TEXT_CONTRAST);
+    p.warn = readable(p.warn, ink, &grounds, MIN_TEXT_CONTRAST);
+    p.error = readable(p.error, ink, &grounds, MIN_TEXT_CONTRAST);
+    p.field_line = readable(p.line_strong, ink, &[p.field_bg, panel, p.form_bg], MIN_OUTLINE_CONTRAST);
+}
+
+/// `color`, moved toward `ink` only as far as it takes to reach `least` on every ground.
+fn readable(color: Color32, ink: Color32, grounds: &[Color32], least: f32) -> Color32 {
+    (0..=100)
+        .map(|percent| color.lerp_to_gamma(ink, percent as f32 / 100.0))
+        .find(|found| grounds.iter().all(|ground| contrast(*found, *ground) >= least))
+        .unwrap_or(ink)
 }
 
 /// The theme's accent as drawn over a drawing sheet, for hover, selection, handles and

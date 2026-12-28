@@ -213,3 +213,41 @@ fn indexed_revision_is_rechecked_against_the_bytes_used_for_display_and_levels()
     assert!(lookup.mesh(&reference, None, &mut []).is_err(), "another document is not a stale stand-in");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A flexible sub-assembly is read while the one that holds it is, before the level it is on comes
+/// up. The copy its holder was saved with is what it is, however far down it stands and though its
+/// own file has moved on.
+#[test]
+fn a_flexible_subassembly_is_the_one_its_holder_was_saved_with() {
+    let dir = folder("flexible-pinned");
+    let block = dir.join("block.dwprt");
+    part(&block, DocumentId::new(), b"block");
+    let inner = dir.join("inner.dwasm");
+    let (inner_then, inner_id) = assembly(&inner, &block, 1);
+    let copy = crate::file::RefCopy::assembly(inner_id, inner_then.semantic_hash(), &inner_then.truth_entries());
+    // Each of these holds the one before, flexible.
+    let mut held = inner.clone();
+    for (name, copies) in [("holder", vec![copy]), ("over", vec![]), ("root", vec![])] {
+        let path = dir.join(format!("{name}.dwasm"));
+        let (mut holder, id) = assembly(&path, &held, 1);
+        holder.components[0].rigid = false;
+        holder.save(&path, id, None, &copies).unwrap();
+        held = path;
+    }
+    let mut inner_now = inner_then.clone();
+    inner_now.add_component(inner_now.sources[0].id, Placement::IDENTITY);
+    inner_now.save(&inner, inner_id, None, &[]).unwrap();
+
+    for name in ["holder", "over", "root"] {
+        let path = dir.join(format!("{name}.dwasm"));
+        let package = AssemblyPackage::open(&path).unwrap();
+        let options = OpenOptions { display: Some(Arc::new(Display)), ..OpenOptions::default() };
+        let mut lookup = Lookup::new(&package, Some(&path), &options);
+        let (id, revision) = (package.id(), package.manifest().semantic_hash.clone());
+        let read = structure(id, revision, package.assembly().clone(), &mut lookup).unwrap();
+        let inner = read.store.iter().find(|(_, d)| d.key.document == inner_id).unwrap().1;
+        assert_ne!(inner.state, crate::LoadState::Stale, "under {name}: {:?}", inner.problem);
+        assert_eq!(inner.assembly.as_ref().unwrap().components.len(), 1, "under {name}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

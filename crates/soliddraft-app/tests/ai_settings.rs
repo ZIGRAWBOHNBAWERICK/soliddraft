@@ -165,6 +165,13 @@ fn wait(app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
     panic!("never: {what}; busy {}, last {said:?}, command line {focused:?}", chat.busy());
 }
 
+/// What a program on another thread answers. The window answers each of its requests as it draws,
+/// so it goes on drawing until the program is done: connecting alone takes two requests.
+fn finish<T>(app: &mut App, what: &str, program: std::thread::JoinHandle<T>) -> T {
+    wait(app, what, |_| program.is_finished());
+    program.join().unwrap()
+}
+
 fn click(app: &mut App, label: &str) {
     app.get_by_label(label).scroll_to_me();
     app.run_steps(6);
@@ -335,13 +342,12 @@ fn connect_and_use(app: &mut App, look: &str, seen: &Seen) {
     let address = app.state().state.chat.mcp.as_ref().expect("agents are let in").server.url();
     let agent = std::thread::spawn(move || HttpClient::connect(&address, "claude-code").map(|(client, _)| client));
     wait(app, "the light turns on", |app| shows(app, "Claude Code is connected"));
-    let mut agent = agent.join().unwrap().unwrap();
+    let mut agent = finish(app, "the agent has connected", agent).unwrap();
     app.get_by_label("Copy for Claude Desktop").scroll_to_me();
     app.run_steps(8);
     picture(app, &format!("{look}-6-agents"));
     let summary = std::thread::spawn(move || agent.call_tool("model_summary", json!({})).unwrap());
-    wait(app, "the agent reads the part", |_| summary.is_finished());
-    assert_eq!(summary.join().unwrap()["isError"], false);
+    assert_eq!(finish(app, "the agent reads the part", summary)["isError"], false);
 
     // The panel answers with the service in use, and changes to another from its header.
     click(app, "Close window");
@@ -463,7 +469,7 @@ fn a_service_without_a_list_is_asked_once_and_a_run_for_agents_shows_them() {
     assert!(shows(&app, "On for this run"));
     click(&mut app, "Copy for Codex");
     assert!(!settings::assistant().agents, "copying in such a run does not let agents in for good");
-    let _ = agent.join().unwrap().unwrap();
+    let _ = finish(&mut app, "the agent has connected", agent).unwrap();
     drop(app);
     key::use_vault(None);
     soliddraft_app::file::set_config_dir(None);

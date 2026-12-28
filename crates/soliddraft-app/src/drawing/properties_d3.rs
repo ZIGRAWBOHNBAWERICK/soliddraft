@@ -21,7 +21,10 @@ use soliddraft_drawing::{
 /// A labelled row: the label in the left column, the widget filling the rest.
 fn labelled(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
-        ui.add_sized(vec2(68.0, 22.0), egui::Label::new(egui::RichText::new(label).size(12.0).color(theme::muted())));
+        ui.add_sized(
+            vec2(68.0, 22.0),
+            egui::Label::new(egui::RichText::new(label).size(theme::text::LABEL).color(theme::muted())),
+        );
         add(ui);
     });
 }
@@ -30,8 +33,9 @@ fn labelled(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
 fn text_field(ui: &mut egui::Ui, label: &str, value: &mut String, placeholder: &str) -> bool {
     let mut done = false;
     labelled(ui, label, |ui| {
-        let r =
-            ui.add(egui::TextEdit::singleline(value).desired_width(ui.available_width() - 20.0).hint_text(placeholder));
+        let r = ui.add(crate::look::outlined(
+            egui::TextEdit::singleline(value).desired_width(ui.available_width() - 20.0).hint_text(placeholder),
+        ));
         r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, format!("{label} field")));
         done = r.lost_focus() || (r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
     });
@@ -396,7 +400,7 @@ fn set_panel(ui: &mut egui::Ui, s: &mut DrawingSession, kind: SetKind, actions: 
             let attach = format!("{:?}", a.attach).to_lowercase();
             let attach = attach.split([' ', '{']).next().unwrap_or("").to_owned();
             let number = if i == 0 { "0".to_owned() } else { i.to_string() };
-            ui.label(egui::RichText::new(format!("{number}  {role} · {attach}")).size(11.5));
+            ui.label(egui::RichText::new(format!("{number}  {role} · {attach}")).size(theme::text::LABEL));
         }
         if n > 0 && ui.small_button("Clear picks").clicked() {
             s.draft.anchors.clear();
@@ -463,11 +467,13 @@ pub fn gdt_editor(ui: &mut egui::Ui, g: &mut GdtDraft, salt: &str) -> bool {
                         vec2(68.0, 22.0),
                         egui::Label::new(
                             egui::RichText::new(["Primary", "Secondary", "Tertiary"][i.min(2)])
-                                .size(12.0)
+                                .size(theme::text::LABEL)
                                 .color(theme::muted()),
                         ),
                     );
-                    let r = ui.add(egui::TextEdit::singleline(&mut d.letter).desired_width(36.0).char_limit(4));
+                    let r = ui.add(crate::look::outlined(
+                        egui::TextEdit::singleline(&mut d.letter).desired_width(36.0).char_limit(4),
+                    ));
                     r.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, format!("Datum {} letter", i + 1))
                     });
@@ -621,7 +627,7 @@ pub fn finish_editor(ui: &mut egui::Ui, f: &mut FinishDraft, salt: &str) -> bool
     });
     changed |= text_field(ui, "Allowance", &mut f.allowance, "0.5");
     let mut all = f.all_around;
-    if ui.checkbox(&mut all, "All around the outline").changed() {
+    if crate::look::tick(ui, &mut all, "All around the outline").changed() {
         f.all_around = all;
         changed = true;
     }
@@ -829,7 +835,10 @@ pub fn view_extras(ui: &mut egui::Ui, s: &DrawingSession, v: &View, actions: &mu
                 soliddraft_drawing::Boundary::Circle { radius, .. } => format!("circle r {radius:.1} mm"),
                 soliddraft_drawing::Boundary::Polygon { points } => format!("polygon, {} corners", points.len()),
             };
-            ui.label(egui::RichText::new(format!("Broken out {}: {what}, {:.1} mm deep", i + 1, b.depth)).size(11.5));
+            ui.label(
+                egui::RichText::new(format!("Broken out {}: {what}, {:.1} mm deep", i + 1, b.depth))
+                    .size(theme::text::LABEL),
+            );
             if ui.small_button("Remove").clicked() {
                 actions.push(DrawingAction::Command(Command::RemoveBrokenOut { view: id, index: i }));
             }
@@ -934,7 +943,10 @@ pub fn annotation_body(
                 let parsed = if input.is_empty() {
                     Some(None)
                 } else {
-                    input.parse::<f64>().ok().filter(|n| n.is_finite() && *n > 0.0).map(Some)
+                    soliddraft_model::typed_number(input, soliddraft_model::params::Unit::Length)
+                        .ok()
+                        .filter(|n| *n > 0.0)
+                        .map(Some)
                 };
                 if let Some(new) = parsed {
                     if new != *size {
@@ -1102,17 +1114,17 @@ pub fn revisions_panel(ui: &mut egui::Ui, s: &mut DrawingSession, actions: &mut 
             Some((_, t)) if !t.revisions.is_empty() => {
                 egui::Grid::new("revision_rows").striped(true).spacing([8.0, 3.0]).show(ui, |ui| {
                     for h in ["Rev", "Description", "Date", "Approved", "Zone"] {
-                        ui.label(egui::RichText::new(h).size(10.5).color(theme::muted()));
+                        ui.label(egui::RichText::new(h).size(theme::text::SMALL).color(theme::muted()));
                     }
                     ui.end_row();
                     for r in &t.revisions {
-                        ui.label(egui::RichText::new(&r.revision).size(11.5).family(theme::semibold()));
-                        ui.label(egui::RichText::new(&r.description).size(11.5));
-                        ui.label(egui::RichText::new(&r.date).size(11.5));
-                        ui.label(egui::RichText::new(&r.approved).size(11.5));
+                        ui.label(egui::RichText::new(&r.revision).size(theme::text::LABEL).family(theme::semibold()));
+                        ui.label(egui::RichText::new(&r.description).size(theme::text::LABEL));
+                        ui.label(egui::RichText::new(&r.date).size(theme::text::LABEL));
+                        ui.label(egui::RichText::new(&r.approved).size(theme::text::LABEL));
                         ui.label(
                             egui::RichText::new(if r.zone.is_empty() { "from symbols" } else { &r.zone })
-                                .size(11.0)
+                                .size(theme::text::SMALL)
                                 .color(theme::muted()),
                         );
                         ui.end_row();

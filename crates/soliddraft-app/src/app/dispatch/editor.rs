@@ -4,13 +4,15 @@ use super::{Reopen, SolidDraftApp};
 use crate::document::{Command, DraftParams, FeatureId, FeatureKind, FeatureStatus, HoleParams, Selection};
 use crate::shaft_thread::ThreadForm;
 use crate::sheet_metal::form::{EdgeFlangeForm, PICK_AN_EDGE, fit_to_sketch};
-use crate::state::{AppAction, EditorParams, NoteKind};
+use crate::state::{AppAction, EditorParams, FeatureEditor, NoteKind};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum EditorAction {
     EditFeature(FeatureId),
     Cancel,
     Commit,
+    /// Escape in a freeform shape.
+    FormEscape,
     ApplySuggestedFilletRadius(f64),
     /// The open Extrude's or Cut's depth, from its arrow on the preview.
     Depth(f64),
@@ -22,6 +24,10 @@ impl SolidDraftApp {
     pub(super) fn dispatch_editor(&mut self, ctx: &egui::Context, action: EditorAction) {
         match action {
             EditorAction::EditFeature(id) => {
+                // The form that is open on it stays as it is.
+                if self.state.editor.as_ref().is_some_and(|form| form.target == Some(id)) {
+                    return;
+                }
                 let Some(f) = self.state.doc.feature(id) else { return };
                 let params = match &f.kind {
                     FeatureKind::Combine { operation, tool } => {
@@ -87,6 +93,7 @@ impl SolidDraftApp {
                     // The lattice's controls arrive with its editor slice.
                     FeatureKind::Lattice(l) => EditorParams::Lattice(l.clone()),
                     FeatureKind::Gyroid(g) => EditorParams::Gyroid(g.clone()),
+                    FeatureKind::Form(f) => EditorParams::Form(Box::new(crate::form::FormEditor::of(f.cage.clone()))),
                 };
                 if self.state.in_sketch() {
                     self.apply(ctx, AppAction::ExitSketch);
@@ -99,14 +106,15 @@ impl SolidDraftApp {
                 self.state.doc.selection = Some(Selection::Feature(id));
             }
             EditorAction::Commit => {
-                // A refused size stays open for correction: OK cannot apply the last
+                // A refused number stays open for correction: OK cannot apply the last
                 // accepted one in its place.
-                if self
-                    .state
-                    .editor
-                    .as_ref()
-                    .is_some_and(|e| e.feedback.size.is_some() || e.feedback.second_size.is_some())
-                {
+                if let Some(why) = self.state.editor.as_ref().and_then(FeatureEditor::unmet).map(str::to_owned) {
+                    self.state.note(why, NoteKind::Error);
+                    return;
+                }
+                // Text that is no number keeps the form open: OK does not apply the value from
+                // before it.
+                if crate::form_keys::dropped(ctx) {
                     return;
                 }
                 if let Some(why) = self
@@ -152,6 +160,7 @@ impl SolidDraftApp {
                     params: e.params.clone(),
                     then_feature: e.then_feature,
                     left_sketch: e.left_sketch,
+                    opened: e.opened,
                 };
                 let cmd = match (e.target, e.params) {
                     (target, EditorParams::Loft(l)) => match target {
@@ -291,6 +300,13 @@ impl SolidDraftApp {
                         Some(id) => Command::EditFeature { id, kind: FeatureKind::Draft(d.to_model()) },
                         None => Command::AddFeature(FeatureKind::Draft(d.to_model())),
                     },
+                    (target, EditorParams::Form(form)) => {
+                        let kind = FeatureKind::Form(form.feature());
+                        match target {
+                            Some(id) => Command::EditFeature { id, kind },
+                            None => Command::AddFeature(kind),
+                        }
+                    }
                     (_, EditorParams::PickPlane | EditorParams::PickSketch(_)) => return,
                     (Some(id), EditorParams::Repair { items, chosen, .. }) => {
                         let mut applied = 0;
@@ -347,6 +363,12 @@ impl SolidDraftApp {
             EditorAction::Cancel => {
                 self.leave_editor();
             }
+            EditorAction::FormEscape => {
+                let Some(EditorParams::Form(form)) = self.state.editor.as_mut().map(|e| &mut e.params) else { return };
+                if !form.escape() {
+                    self.state.note("Finish keeps the shape, Cancel leaves the part as it was", NoteKind::Info);
+                }
+            }
             EditorAction::ApplySuggestedFilletRadius(radius) => {
                 let Some(editor) = self.state.editor.as_ref().filter(|e| e.suggested_fillet_radius() == Some(radius))
                 else {
@@ -365,6 +387,7 @@ impl SolidDraftApp {
                                 params: editor.params,
                                 then_feature: editor.then_feature,
                                 left_sketch: editor.left_sketch,
+                                opened: editor.opened,
                             },
                             format!(
                                 "The suggested radius could not build. {}",
@@ -384,11 +407,7 @@ impl SolidDraftApp {
                     }
                 }
             }
-            EditorAction::FocusDepth => {
-                if let Some(e) = self.state.editor.as_mut() {
-                    e.focus_depth = true;
-                }
-            }
+            EditorAction::FocusDepth => self.state.form_bar.wake(),
         }
     }
 }

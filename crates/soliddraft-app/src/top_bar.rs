@@ -261,6 +261,13 @@ impl OpenParts {
         self.tell(state);
     }
 
+    /// Switches to the tab of the open part `instance`.
+    pub fn show(&mut self, instance: DocumentId, state: &mut AppState, dock: &mut DockState<Tab>) {
+        if let Some(index) = self.index_of(instance, &state.doc) {
+            self.activate(index, state, dock);
+        }
+    }
+
     /// Makes the parked part `id` the active one, whatever the window shows: one open copy by its
     /// instance, or the parked copy of that document changed last. A caller that asks for a
     /// document the tab in front may already hold looks there first.
@@ -454,10 +461,12 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, dock: &mut DockState<Tab>, 
             let version = concat!("v", env!("CARGO_PKG_VERSION"));
             let ver_resp = ui
                 .add(
-                    egui::Button::new(egui::RichText::new(version).font(theme::mono(11.0)).color(theme::muted()))
-                        .fill(Color32::TRANSPARENT)
-                        .stroke(Stroke::NONE)
-                        .corner_radius(CornerRadius::same(theme::RADIUS)),
+                    egui::Button::new(
+                        egui::RichText::new(version).font(theme::mono(theme::text::SMALL)).color(theme::muted()),
+                    )
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(theme::RADIUS)),
                 )
                 .on_hover_text("About SolidDraft");
             if ver_resp.clicked() {
@@ -513,7 +522,7 @@ pub struct Closing {
     /// The tab's title, as the question names it.
     pub title: String,
     /// Save was chosen: the tab closes once the save has left the document clean.
-    saving: bool,
+    pub(crate) saving: bool,
     after: After,
 }
 
@@ -553,7 +562,8 @@ fn unsaved(state: &AppState, open_parts: &OpenParts, target: CloseTarget) -> Opt
     match target {
         CloseTarget::Part(instance) => {
             let doc = open_parts.part(open_parts.index_of(instance, &state.doc)?, &state.doc)?;
-            doc.dirty.then(|| part_tab_title(doc))
+            let form = instance == state.doc.instance() && state.form_holds_work();
+            (doc.dirty || form).then(|| part_tab_title(doc))
         }
         _ => unsaved_document(state, target),
     }
@@ -643,6 +653,13 @@ fn keep_open(state: &mut AppState) {
     }
 }
 
+/// The save that was to close a document did not come to it, so the document stays open.
+pub(crate) fn keep_unsaved(state: &mut AppState) {
+    if state.closing.as_ref().is_some_and(|closing| closing.saving) {
+        keep_open(state);
+    }
+}
+
 #[derive(Clone, Copy)]
 enum CloseChoice {
     Save,
@@ -654,6 +671,10 @@ enum CloseChoice {
 /// closes the tab, Discard closes it without saving, Cancel leaves it open.
 fn close_question(ctx: &egui::Context, state: &mut AppState, dock: &mut DockState<Tab>, open_parts: &mut OpenParts) {
     let Some(closing) = state.closing.clone() else { return };
+    // The save has not run yet: a form open on another part is asked about before it.
+    if closing.saving && (state.leaving.is_some() || state.has_actions()) {
+        return;
+    }
     if unsaved(state, open_parts, closing.target).is_none() {
         // Saved, or saved and closed some other way: nothing is lost by closing.
         close_for(closing, state, dock, open_parts);
@@ -672,7 +693,9 @@ fn close_question(ctx: &egui::Context, state: &mut AppState, dock: &mut DockStat
     let modal = egui::Modal::new(egui::Id::new("close_unsaved_document")).show(ctx, |ui| {
         ui.set_width(380.0);
         ui.label(
-            egui::RichText::new(format!("Save changes to {}?", closing.title)).family(theme::semibold()).size(13.5),
+            egui::RichText::new(format!("Save changes to {}?", closing.title))
+                .family(theme::semibold())
+                .size(theme::text::HEADING),
         );
         ui.add_space(4.0);
         let never = closing.target == CloseTarget::Assembly
@@ -706,13 +729,16 @@ fn close_question(ctx: &egui::Context, state: &mut AppState, dock: &mut DockStat
         Some(CloseChoice::Discard) => close_for(closing, state, dock, open_parts),
         Some(CloseChoice::Save) => {
             let save = match closing.target {
-                CloseTarget::Part(instance) => {
-                    // Save writes the active part: a part waiting in its tab comes forward.
-                    if let Some(index) = open_parts.index_of(instance, &state.doc) {
-                        open_parts.activate(index, state, dock);
+                CloseTarget::Part(instance) if instance == state.doc.instance() => {
+                    if state.form_holds_work() {
+                        // What is saved has the open form's work in it.
+                        state.push(AppAction::Editor(crate::app::EditorAction::Commit));
                     }
                     AppAction::Save
                 }
+                // Save writes the active part, so this one comes forward. The part in front may
+                // have a form open, which is asked about first.
+                CloseTarget::Part(instance) => AppAction::SavePart(instance),
                 CloseTarget::Assembly => {
                     use crate::assembly::AssemblyAction;
                     // One without a file asks for its place at once: the answer is awaited here.
@@ -742,7 +768,7 @@ fn brand_mark(ui: &mut egui::Ui) {
         pos2(brand.left() + 24.0, brand.center().y),
         Align2::LEFT_CENTER,
         "SolidDraft",
-        theme::font_semibold(13.0),
+        theme::font_semibold(theme::text::BODY),
         theme::ink(),
     );
 }
@@ -784,7 +810,8 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, label: &str, tip: &str, enabled: b
 }
 
 fn utility_text_button(ui: &mut egui::Ui, icon: Icon, text: &str, tip: &str) -> egui::Response {
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), theme::font_medium(11.5), Color32::PLACEHOLDER);
+    let galley =
+        ui.painter().layout_no_wrap(text.to_owned(), theme::font_medium(theme::text::LABEL), Color32::PLACEHOLDER);
     let size = vec2(galley.size().x + 28.0, 24.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text));
@@ -811,7 +838,8 @@ fn utility_text_button(ui: &mut egui::Ui, icon: Icon, text: &str, tip: &str) -> 
 
 fn donate_button(ui: &mut egui::Ui) {
     let text = "Donate";
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), theme::font_semibold(11.5), theme::donate_ink());
+    let galley =
+        ui.painter().layout_no_wrap(text.to_owned(), theme::font_semibold(theme::text::LABEL), theme::donate_ink());
     let size = vec2(galley.size().x + 32.0, 24.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Donate"));
@@ -836,10 +864,10 @@ fn donate_button(ui: &mut egui::Ui) {
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             ui.set_min_width(210.0);
-            ui.label(egui::RichText::new("Support SolidDraft").family(theme::semibold()).size(12.5));
+            ui.label(egui::RichText::new("Support SolidDraft").family(theme::semibold()).size(theme::text::BODY));
             ui.label(
                 egui::RichText::new("Free, open-source parametric CAD. Donations fund development.")
-                    .size(11.0)
+                    .size(theme::text::SMALL)
                     .color(theme::muted()),
             );
             ui.add_space(6.0);
@@ -891,7 +919,7 @@ fn quick_access(ui: &mut egui::Ui, st: &mut AppState) {
 }
 
 fn file_menu_button(ui: &mut egui::Ui, st: &mut AppState) {
-    let galley = ui.painter().layout_no_wrap("File".to_owned(), theme::font_semibold(12.5), theme::ink());
+    let galley = ui.painter().layout_no_wrap("File".to_owned(), theme::font_semibold(theme::text::BODY), theme::ink());
     let size = vec2(galley.size().x + 28.0, 26.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "File"));
@@ -976,7 +1004,7 @@ fn file_menu_contents(ui: &mut egui::Ui, st: &mut AppState) {
     });
 
     ui.separator();
-    ui.label(egui::RichText::new("INSERT").family(theme::semibold()).size(10.0).color(theme::muted()));
+    ui.label(egui::RichText::new("INSERT").family(theme::semibold()).size(theme::text::CAPTION).color(theme::muted()));
     if st.assembly.is_active() {
         menu_command(ui, st, "insert_component", "Insert component…");
     } else {
@@ -1002,7 +1030,7 @@ fn file_menu_contents(ui: &mut egui::Ui, st: &mut AppState) {
     }
 
     ui.separator();
-    ui.label(egui::RichText::new("EXPORT").family(theme::semibold()).size(10.0).color(theme::muted()));
+    ui.label(egui::RichText::new("EXPORT").family(theme::semibold()).size(theme::text::CAPTION).color(theme::muted()));
     if st.drawing.is_active() {
         menu_command(ui, st, "drawing_export_svg", "Export drawing SVG…");
         menu_command(ui, st, "drawing_export_pdf", "Export drawing PDF…");
@@ -1097,6 +1125,7 @@ fn document_tabs(ui: &mut egui::Ui, state: &mut AppState, dock: &mut DockState<T
     let parts = if open_parts.blank_is_hidden(state) { Vec::new() } else { open_parts.list(&state.doc) };
     for (title, dirty, is_current, idx) in parts {
         let active = part_active && is_current;
+        let dirty = dirty || is_current && state.form_holds_work();
         match tab_pill(ui, idx, Icon::Extrude, &title, dirty, active) {
             TabClick::Select => action = Some(TabAction::SelectPart(idx)),
             TabClick::Close => action = Some(TabAction::ClosePart(idx)),
@@ -1149,7 +1178,12 @@ fn document_tabs(ui: &mut egui::Ui, state: &mut AppState, dock: &mut DockState<T
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             ui.set_min_width(210.0);
-            ui.label(egui::RichText::new("OPEN IN NEW TAB").family(theme::semibold()).size(10.0).color(theme::muted()));
+            ui.label(
+                egui::RichText::new("OPEN IN NEW TAB")
+                    .family(theme::semibold())
+                    .size(theme::text::CAPTION)
+                    .color(theme::muted()),
+            );
             ui.add_space(2.0);
             let new_part = ui.button("New part (.dwprt)");
             #[cfg(target_arch = "wasm32")]
@@ -1181,12 +1215,16 @@ fn document_tabs(ui: &mut egui::Ui, state: &mut AppState, dock: &mut DockState<T
         });
 
     if new_part_tab {
-        open_parts.open_new_part(state, dock);
+        state.push(AppAction::NewPartTab);
     }
 
     if let Some(act) = action {
         match act {
-            TabAction::SelectPart(idx) => open_parts.activate(idx, state, dock),
+            TabAction::SelectPart(idx) => {
+                if let Some(instance) = open_parts.part(idx, &state.doc).map(Document::instance) {
+                    state.push(AppAction::ShowPart(instance));
+                }
+            }
             TabAction::ClosePart(idx) => {
                 if let Some(instance) = open_parts.part(idx, &state.doc).map(Document::instance) {
                     request_close(CloseTarget::Part(instance), state, dock, open_parts);
@@ -1218,7 +1256,7 @@ enum TabClick {
 
 /// One document tab. `slot` keeps the ids of two tabs with the same file name apart.
 fn tab_pill(ui: &mut egui::Ui, slot: usize, icon: Icon, title: &str, dirty: bool, active: bool) -> TabClick {
-    let font = if active { theme::font_semibold(12.0) } else { theme::font_medium(12.0) };
+    let font = if active { theme::font_semibold(theme::text::LABEL) } else { theme::font_medium(theme::text::LABEL) };
     let ink = if active { theme::ink() } else { theme::muted() };
     let galley = ui.painter().layout_no_wrap(title.to_owned(), font, ink);
     let dot_space = if dirty { 12.0 } else { 0.0 };
@@ -1289,6 +1327,7 @@ fn tab_pill(ui: &mut egui::Ui, slot: usize, icon: Icon, title: &str, dirty: bool
 pub fn dialogs(ctx: &egui::Context, state: &mut AppState) {
     if state.show_design_properties {
         let mut open = true;
+        crate::look::dim_page(ctx);
         egui::Window::new("Design properties")
             .in_middle(ctx)
             .collapsible(false)
@@ -1343,6 +1382,7 @@ pub fn dialogs(ctx: &egui::Context, state: &mut AppState) {
 
     if state.show_customize_bar {
         let mut open = true;
+        crate::look::dim_page(ctx);
         egui::Window::new("Customize app bar")
             .in_middle(ctx)
             .collapsible(false)

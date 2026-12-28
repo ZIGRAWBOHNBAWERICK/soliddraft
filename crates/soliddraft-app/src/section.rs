@@ -1,7 +1,6 @@
 //! A display-only half-space cut. The GPU previews the plane; the kernel settles it.
 
 use crate::document::{DisplayMesh, Document, Selection, preview_mesh};
-use crate::theme;
 use crate::windows::Place;
 use soliddraft_kernel_api::{
     BodyId, BodyKind, BooleanOp, Extrude, FaceId, Kernel, OpTag, Plane, Point2, Profile, SurfaceKind, Vec3,
@@ -302,7 +301,7 @@ impl State {
                 }
                 ui.label(if self.flip { "Keep positive side" } else { "Keep negative side" });
                 if !self.offset.is_finite() {
-                    ui.colored_label(theme::error(), "Enter a finite offset.");
+                    crate::look::error(ui, "Enter a finite offset.");
                 } else if self.plane_for(doc).is_none() {
                     ui.label(if matches!(self.plane, SectionPlane::Face(_)) {
                         "Choose a planar face on the current part."
@@ -316,16 +315,16 @@ impl State {
                     let live_cap = self.gpu_plane(doc).is_some();
                     match self.cached.as_ref().filter(|(cached, _)| Some(cached) == request.as_ref()) {
                         Some((_, Err(_))) if live_cap => {
-                            ui.colored_label(theme::error(), DISPLAY_ONLY_CAP);
+                            crate::look::error(ui, DISPLAY_ONLY_CAP);
                         }
                         Some((_, Err(error))) => {
-                            ui.colored_label(theme::error(), error);
+                            crate::look::error(ui, error);
                         }
                         Some((_, Ok(cut))) if cut.mesh.indices.is_empty() => {
                             ui.label("Nothing of the part is on this side of the plane");
                         }
                         Some((_, Ok(cut))) if cut.display_only => {
-                            ui.colored_label(theme::error(), DISPLAY_ONLY_CAP);
+                            crate::look::error(ui, DISPLAY_ONLY_CAP);
                         }
                         Some(_) => {}
                         None => {
@@ -451,11 +450,15 @@ fn cut_one(
             let _ = kernel.release(cut.body);
             mesh.map_err(soliddraft_kernel_api::KernelError::InvalidInput)
         };
-        // A body the kernel has no exact cut for, such as one built within a stated
-        // tolerance, is cut on the mesh it is displayed with.
+        let on_display = || Ok((mesh_cut(kernel, body, tool_plane.origin, normal, size, params)?, true));
+        // A body known only within a tolerance has no exact cut. The kernel would cut it as a
+        // step does, which takes seconds where the plane is moved by hand.
+        if kernel.body_accuracy(body)? != soliddraft_kernel_api::BodyAccuracy::Exact {
+            return on_display();
+        }
         exact().map(|mesh| (mesh, false)).or_else(|error| {
             log::info!("Section view: cutting the display mesh instead: {error}");
-            Ok((mesh_cut(kernel, body, tool_plane.origin, normal, size, params)?, true))
+            on_display()
         })
     };
     build()

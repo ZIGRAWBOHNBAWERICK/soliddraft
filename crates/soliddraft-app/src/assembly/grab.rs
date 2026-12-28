@@ -163,7 +163,7 @@ impl AssemblySession {
             // A click: the view's, unless it was on the handle.
             Grab::Pressed(press) => {
                 if let Some(arm) = press.arm {
-                    self.choose_arm(arm, true);
+                    self.choose_arm(arm);
                 }
                 (None, press.arm.is_some(), None)
             }
@@ -270,7 +270,7 @@ impl AssemblySession {
         if let Some(why) = self.still() {
             return Err(why.to_owned());
         }
-        self.choose_arm(arm, false);
+        self.choose_arm(arm);
         let (path, along) = self.handle_moves().zip(self.measure(arm, Some(press))).ok_or("Choose Move again")?;
         let name = self.doc.table().find(&path).map(|row| self.doc.listed_label(row)).unwrap_or_default();
         self.take(path, &rules.checks)?;

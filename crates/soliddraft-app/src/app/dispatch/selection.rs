@@ -22,7 +22,11 @@ impl SolidDraftApp {
         // A plain selection shows the dimensions it always did; only a double-click
         // narrows them to one feature.
         self.state.viewport.dimensions_of = None;
-        // Editors that collect picks take the click instead of selecting.
+        // Editors that collect picks take the click instead of selecting. Whatever comes of it,
+        // the keyboard goes back to the number box.
+        if self.state.editor.is_some() && sel.is_some() {
+            self.state.form_bar.wake();
+        }
         if let Some(e) = self.state.editor.as_mut() {
             match (&mut e.params, sel) {
                 (EditorParams::PickSketch(feature), Some(pick)) => {

@@ -207,16 +207,21 @@ fn panel(ui: &mut egui::Ui, state: &mut AppState, rect: Rect, along: bool) {
                     };
                     let mut row = |ui: &mut egui::Ui, label: &str, value: &str, tint: Color32| {
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(label).font(theme::font(12.0)).color(tint));
+                            ui.label(egui::RichText::new(label).font(theme::font(theme::text::LABEL)).color(tint));
                             let right = egui::Layout::right_to_left(egui::Align::Center);
-                            ui.with_layout(right, |ui| number(ui, value, 12.5, theme::ink(), &mut rows)).inner
+                            ui.with_layout(right, |ui| number(ui, value, theme::text::BODY, theme::ink(), &mut rows))
+                                .inner
                         })
                         .inner
                     };
                     for (i, line) in answer.lines.iter().enumerate() {
                         let clicked = if i == 0 {
-                            ui.label(egui::RichText::new(line.label).font(theme::font(11.0)).color(theme::muted()));
-                            number(ui, &line.value, 19.0, theme::ink(), &mut targets)
+                            ui.label(
+                                egui::RichText::new(line.label)
+                                    .font(theme::font(theme::text::SMALL))
+                                    .color(theme::muted()),
+                            );
+                            number(ui, &line.value, theme::text::HEADING, theme::ink(), &mut targets)
                         } else {
                             row(ui, line.label, &line.value, theme::muted())
                         };
@@ -236,22 +241,29 @@ fn panel(ui: &mut egui::Ui, state: &mut AppState, rect: Rect, along: bool) {
                     targets.append(&mut rows);
                     if working {
                         ui.horizontal(|ui| {
-                            ui.add(egui::Spinner::new().size(11.0));
-                            ui.label(egui::RichText::new(WORKING).font(theme::font(11.0)).color(theme::muted()));
+                            ui.add(egui::Spinner::new().size(theme::text::SMALL));
+                            ui.label(
+                                egui::RichText::new(WORKING)
+                                    .font(theme::font(theme::text::SMALL))
+                                    .color(theme::muted()),
+                            );
                             let stop = ui.small_button("Stop").on_hover_text("Keep what is shown (Esc clears it)");
                             targets.push(stop.rect);
                             stopped = stop.clicked();
                         });
                     }
                     if let Some(note) = answer.note(along) {
-                        ui.label(egui::RichText::new(note).font(theme::font(11.0)).color(theme::muted()));
+                        ui.label(egui::RichText::new(note).font(theme::font(theme::text::SMALL)).color(theme::muted()));
                     }
                     ui.add_space(2.0);
                     ui.horizontal(|ui| {
                         if !answer.along.is_empty() {
                             let mut on = along;
                             let name = if answer.space == Space::View { "Across and up" } else { "X Y Z" };
-                            if ui.checkbox(&mut on, name).on_hover_text("Show the distance along each axis").changed() {
+                            if crate::look::tick(ui, &mut on, name)
+                                .on_hover_text("Show the distance along each axis")
+                                .changed()
+                            {
                                 switched = Some(on);
                             }
                         }

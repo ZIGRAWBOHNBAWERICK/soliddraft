@@ -10,7 +10,7 @@
 
 mod aimed;
 mod grab;
-mod handle;
+pub(crate) mod handle;
 pub(crate) mod members;
 pub(crate) mod tools;
 
@@ -777,6 +777,7 @@ pub fn show_choice(ctx: &egui::Context, state: &mut AppState) {
     let names: Vec<String> = files.iter().map(|(n, _)| n.clone()).filter(|n| is_assembly(n)).collect();
     let mut open = true;
     let mut chosen = None;
+    crate::look::dim_page(ctx);
     egui::Window::new("Open assembly").collapsible(false).resizable(false).in_middle(ctx).open(&mut open).show(
         ctx,
         |ui| {
@@ -1920,6 +1921,9 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
     // While a click picks for a panel, a right-click must not change what the panel is for.
     s.viewport.context_menus = !picking;
     let events = s.viewport.show_assembly(ui, &area, frame, hover_label.as_deref(), nav, taken);
+    if events.worked {
+        state.form_bar.wake();
+    }
     #[cfg(target_arch = "wasm32")]
     crate::web::show_assembly_view(&s.viewport.camera, s.viewport.rect);
     let picked = |s: &AssemblySession, texel: Option<[u32; 2]>| {
@@ -2021,7 +2025,7 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
     };
     crate::part_ops::preview::paint(ui, &mut state.assembly.part_ops, s, rect);
     crate::screws::panel::paint(ui.painter(), &mut state.assembly.screws, s, rect);
-    s.paint_handle(ui, checks.push, &mut actions);
+    s.paint_handle(ui, checks.push);
     if let Some(v) = events.set_view {
         s.viewport.camera.set_view(v);
     }
@@ -2059,7 +2063,7 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
         let painter = ui.painter().with_clip_rect(rect);
         let mut job = egui::text::LayoutJob::simple(
             text.to_owned(),
-            theme::font_medium(13.0),
+            theme::font_medium(theme::text::BODY),
             theme::muted(),
             (rect.width() - 40.0).max(1.0),
         );
@@ -2081,7 +2085,7 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
         pos2(head.left() + 12.0, head.center().y),
         Align2::LEFT_CENTER,
         s.title(),
-        theme::font_semibold(12.5),
+        theme::font_semibold(theme::text::BODY),
         theme::ink(),
     );
     let counts = s.doc.table().counts();
@@ -2099,7 +2103,7 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
         pos2(head.right() - 12.0, head.center().y),
         Align2::RIGHT_CENTER,
         status,
-        theme::font_medium(11.0),
+        theme::font_medium(theme::text::SMALL),
         color,
     );
     ui.painter().hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, theme::line()));
@@ -2126,7 +2130,7 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
             right_clicked = Some((None, r.interact_pointer_pos()));
         }
         let components = s.components();
-        egui::CollapsingHeader::new(format!("Components ({})", components.len())).default_open(true).show(ui, |ui| {
+        crate::look::fold(format!("Components ({})", components.len())).default_open(true).show(ui, |ui| {
             let mut stack: Vec<(OccurrenceIndex, u8)> = components.into_iter().rev().map(|r| (r, 0)).collect();
             while let Some((r, indent)) = stack.pop() {
                 let definition = s.doc.table().definition(r);
@@ -2203,26 +2207,30 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
             }
         });
         let assembly = s.doc.assembly();
-        egui::CollapsingHeader::new(format!("Mates ({})", assembly.mates.len())).default_open(true).show(ui, |ui| {
+        crate::look::fold(format!("Mates ({})", assembly.mates.len())).default_open(true).show(ui, |ui| {
             for entry in &assembly.mates {
                 match entry.known() {
                     Some(mate) if assembly.unresolved_mates.contains(&mate.id()) => {
-                        let text = egui::RichText::new(format!("{} · needs fixing", mate.name())).color(theme::warn());
-                        let resp = ui.add(egui::Label::new(text).sense(Sense::click())).on_hover_text(
-                            "A replaced part has no such face or edge. Delete the mate and make it again.",
-                        );
+                        let why = "A replaced part has no such face or edge. Delete the mate and make it again.";
+                        let spec = RowSpec {
+                            icon: Icon::Relation,
+                            name: mate.name(),
+                            sub: "needs fixing",
+                            warn: Some(why),
+                            ..RowSpec::plain()
+                        };
+                        let resp = row(ui, spec).on_hover_text(why);
                         mate_menu(&resp, mate, &mut actions);
                     }
                     Some(mate) => {
                         let off =
                             s.doc.known_solver().is_some_and(|solver| solver.broken.iter().any(|b| b == mate.name()));
-                        let text = match off {
-                            true => {
-                                egui::RichText::new(format!("{} · does not hold", mate.name())).color(theme::error())
-                            }
-                            false => egui::RichText::new(mate.name()),
+                        let spec = RowSpec { icon: Icon::Relation, name: mate.name(), ..RowSpec::plain() };
+                        let why = "Its parts are not where the mate asks.";
+                        let resp = match off {
+                            true => row(ui, RowSpec { sub: "does not hold", error: Some(why), ..spec }),
+                            false => row(ui, spec),
                         };
-                        let resp = ui.add(egui::Label::new(text).sense(Sense::click()));
                         mate_menu(&resp, mate, &mut actions);
                     }
                     None => {
@@ -2231,13 +2239,13 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                 }
             }
         });
-        egui::CollapsingHeader::new(format!("Assembly features ({})", assembly.patterns.len() + assembly.cuts.len()))
+        crate::look::fold(format!("Assembly features ({})", assembly.patterns.len() + assembly.cuts.len()))
             .default_open(true)
             .show(ui, |ui| {
                 cut_rows(ui, &s.doc, &mut actions);
                 for pattern in &assembly.patterns {
                     let name = pattern.name.clone().unwrap_or_else(|| format!("Pattern {}", pattern.id.0));
-                    let resp = ui.selectable_label(false, &name);
+                    let resp = row(ui, RowSpec { icon: Icon::LinearPattern, name: &name, ..RowSpec::plain() });
                     let edit =
                         crate::part_ops::PartOpsAction::Open(crate::part_ops::Operation::EditPattern(pattern.id));
                     if resp.clicked() {
@@ -2368,19 +2376,22 @@ fn cut_rows(ui: &mut egui::Ui, doc: &AssemblyDocument, actions: &mut Vec<AppActi
     for cut in &doc.assembly().cuts {
         let stale = doc.cut_out_of_date(cut.id);
         let problem = doc.cut_results().iter().any(|r| r.cut == cut.id && r.problem.is_some());
-        let mut text = egui::RichText::new(if cut.suppressed {
-            format!("{} · suppressed", cut.name)
-        } else if stale {
-            format!("{} · parts moved", cut.name)
-        } else {
-            cut.name.clone()
-        });
-        if cut.suppressed {
-            text = text.color(theme::muted());
-        } else if stale || problem {
-            text = text.color(theme::warn());
-        }
-        let resp = ui.selectable_label(false, text);
+        let (sub, warn) = match (cut.suppressed, stale, problem) {
+            (true, _, _) => ("suppressed", None),
+            (_, true, _) => ("parts moved", Some("Its parts moved. Update the cut.")),
+            (_, _, true) => ("", Some("It could not cut every part. Edit the cut to see why.")),
+            _ => ("", None),
+        };
+        let spec = RowSpec {
+            icon: Icon::Cut,
+            name: &cut.name,
+            sub,
+            dim: cut.suppressed,
+            suppressed: cut.suppressed,
+            warn,
+            ..RowSpec::plain()
+        };
+        let resp = row(ui, spec);
         if resp.clicked() {
             ask(CutAction::Edit(cut.id));
         }
@@ -2416,7 +2427,7 @@ fn root_component(path: &OccurrencePath) -> Option<soliddraft_assembly::Componen
 }
 
 fn assembly_appearances(ui: &mut egui::Ui, session: &AssemblySession, actions: &mut Vec<AppAction>) {
-    ui.collapsing("Appearance overrides", |ui| {
+    crate::look::fold("Appearance overrides").show(ui, |ui| {
         let assembly = session.doc.assembly();
         let display = assembly.viewport_state().map(|state| &state.id);
         let choices: Vec<_> =
@@ -2440,8 +2451,8 @@ fn assembly_appearances(ui: &mut egui::Ui, session: &AssemblySession, actions: &
             ui.push_id(i, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     let c = appearance.base_color;
-                    ui.colored_label(egui::Color32::from_rgb(c.r, c.g, c.b), "●");
-                    ui.label(format!("{} · Component · {name} · {scope}", appearance.name));
+                    let words = format!("{} · Component · {name} · {scope}", appearance.name);
+                    crate::look::result(ui, egui::Color32::from_rgb(c.r, c.g, c.b), words, Sense::hover());
                     if in_state.map(|state| &state.id) == display && ui.small_button("Remove colour").clicked() {
                         actions.push(AppAction::Assembly(AssemblyAction::SetColour(vec![path.clone()], None)));
                     }
@@ -2546,7 +2557,7 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
         pos2(head.left() + 34.0, head.center().y),
         Align2::LEFT_CENTER,
         title,
-        theme::font_semibold(12.5),
+        theme::font_semibold(theme::text::BODY),
         theme::ink(),
     );
     ui.painter().hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, theme::line()));
@@ -2656,11 +2667,11 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
                 match solver.state {
                     SolverState::Solved => ui.label("Fully constrained"),
                     SolverState::Underconstrained => ui.label(freedoms(solver.remaining_dof)),
-                    SolverState::Error => ui.colored_label(theme::error(), unsolved(&solver)),
+                    SolverState::Error => crate::look::error(ui, unsolved(&solver)),
                 };
                 if solver.state != SolverState::Error {
                     for kept in &solver.diagnostics {
-                        ui.colored_label(theme::muted(), crate::geometry_message::for_user(kept));
+                        ui.label(egui::RichText::new(crate::geometry_message::for_user(kept)).color(theme::muted()));
                     }
                 }
             }
@@ -2668,7 +2679,7 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
             let mut on = *auto_update.get_or_insert_with(|| crate::settings::documents().update_assemblies);
             let hint =
                 "By itself when that is quick, once an edit of an open part is saved. Undo update takes it back.";
-            if ui.checkbox(&mut on, "Update after a part changes").on_hover_text(hint).changed() {
+            if crate::look::tick(ui, &mut on, "Update after a part changes").on_hover_text(hint).changed() {
                 actions.push(AppAction::Assembly(AssemblyAction::SetAutoUpdate(on)));
             }
             ui.add_space(6.0);
@@ -2676,29 +2687,33 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
             return;
         };
         ui.add_enabled_ui(!s.doc.dragging(), |ui| {
-            let collision = ui.checkbox(collision_drag, "Collision detection");
+            let collision = crate::look::tick(ui, collision_drag, "Collision detection");
             #[cfg(target_arch = "wasm32")]
             crate::web::show_control("Collision detection", collision.rect);
             #[cfg(not(target_arch = "wasm32"))]
             let _ = collision;
-            ui.checkbox(dynamic_clearance, "Dynamic clearance");
+            crate::look::tick(ui, dynamic_clearance, "Dynamic clearance");
             if *dynamic_clearance {
                 ui.add(crate::number_field::NumberField::new(clearance_mm).range(0.0..=1e9).suffix(" mm"));
             }
-            ui.checkbox(physical_dynamics, "Physical Dynamics: push what it meets");
+            crate::look::tick(ui, physical_dynamics, "Physical Dynamics: push what it meets");
         });
         if *collision_drag || *dynamic_clearance {
-            ui.label(egui::RichText::new(crate::interference::motion::drag_limit()).size(11.0).color(theme::muted()));
+            ui.label(
+                egui::RichText::new(crate::interference::motion::drag_limit())
+                    .size(theme::text::SMALL)
+                    .color(theme::muted()),
+            );
         }
         if s.doc.drag_pending() {
             ui.label("Checking motion...");
         }
         if let Some(report) = s.doc.drag_report() {
             if let Some(error) = &report.error {
-                ui.colored_label(theme::error(), error);
+                crate::look::error(ui, error);
             }
             if report.stopped {
-                ui.colored_label(theme::warn(), "Stopped before the requested pose");
+                crate::look::warning(ui, "Stopped before the requested pose");
             }
             if let Some(distance) = report.distance {
                 ui.label(match distance.hi {
@@ -2720,7 +2735,7 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
         theme::section_label(ui, "Placement");
         ui.label(
             egui::RichText::new("Relative to the assembly that holds it. Each change is one undo step.")
-                .size(11.0)
+                .size(theme::text::SMALL)
                 .color(theme::muted()),
         );
         ui.add_space(4.0);
@@ -2774,13 +2789,13 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
             })
             .begin(&mut s.doc, draft.path.clone())
         {
-            ui.colored_label(theme::muted(), e.to_string());
+            ui.label(egui::RichText::new(e.to_string()).color(theme::muted()));
         }
         if changed
             && s.doc.dragging()
             && let Err(e) = s.doc.preview_drag(draft.placement())
         {
-            ui.colored_label(theme::muted(), e.to_string());
+            ui.label(egui::RichText::new(e.to_string()).color(theme::muted()));
         }
         if released && s.doc.dragging() {
             let (path, depth) = (draft.path.clone(), s.doc.undo_depth());

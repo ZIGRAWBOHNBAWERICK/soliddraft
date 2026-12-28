@@ -27,11 +27,6 @@ const EXACT_WORK: u64 = catallax_topology::numerical::DEFAULT_WORK;
 const READ_WORK: u64 =
     if cfg!(target_arch = "wasm32") { crate::APP_REQUEST_WORK } else { crate::request::EDIT_STOPGAP_WORK };
 
-/// The work proving a new exact body's weight may take before it is measured on its faces
-/// instead. Of 137 public parts that open exact 70 prove theirs within this, and 20 times as
-/// much proves 5 more. The others are measured in a second or two, to 0.0015%.
-const WEIGHT_WORK: u64 = 1_000_000;
-
 /// The work the exact route may spend on a body the part was saved with. It was exact, so its
 /// features may need it to be, and an earlier version may have spent this much to find out.
 const SAVED_EXACT_WORK: u64 = crate::request::EDIT_STOPGAP_WORK;
@@ -631,7 +626,8 @@ impl CatallaxKernel {
             seq,
             &mut history,
             &mut state.next,
-        );
+        )
+        .with_file_of(approximate.as_deref());
         drop(state);
         output.topology()?;
         let mut state = self.state()?;
@@ -865,7 +861,8 @@ impl CatallaxKernel {
                     topology: OnceLock::new(),
                     measured: OnceLock::new(),
                     mass: OnceLock::new(),
-                    mass_proof: WEIGHT_WORK,
+                    standing: OnceLock::new(),
+                    mass_proof: Some(crate::WEIGHT_WORK),
                 }))),
                 approximate: None,
             },
@@ -920,7 +917,7 @@ mod tests {
             // No work for a proof, so the weight is measured.
             let mut state = kernel.state().unwrap();
             let solid = state.bodies.get_mut(&body).unwrap().solid.as_mut().unwrap();
-            Arc::get_mut(solid).unwrap().mass_proof = 1;
+            Arc::get_mut(solid).unwrap().mass_proof = Some(1);
             drop(state);
             (kernel, body)
         };

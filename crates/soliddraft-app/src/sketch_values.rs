@@ -4,7 +4,6 @@ use crate::{
     document::{Command, FeatureId},
     sketch::{ConstraintId, ConstraintKind},
     state::{AppAction, AppState, SketchSel, SketchSession},
-    theme,
 };
 use soliddraft_model::{
     self as model,
@@ -299,7 +298,9 @@ pub fn popup(ui: &mut egui::Ui, state: &mut AppState) {
             });
             let name_label = ui.label("Shared value name");
             let response = ui
-                .add(egui::TextEdit::singleline(&mut form.name).desired_width(ui.available_width()))
+                .add(crate::look::outlined(
+                    egui::TextEdit::singleline(&mut form.name).desired_width(ui.available_width()),
+                ))
                 .labelled_by(name_label.id);
             if form.focus {
                 response.request_focus();
@@ -378,7 +379,12 @@ pub fn popup(ui: &mut egui::Ui, state: &mut AppState) {
             let editable = global.is_none_or(|r| cell(r, table.active).is_some_and(literal));
             let value_label = ui.label(format!("Shared numeric value ({unit})"));
             let response = ui
-                .add_enabled(editable, egui::TextEdit::singleline(&mut form.value).desired_width(ui.available_width()))
+                .add_enabled(
+                    editable,
+                    crate::look::outlined(
+                        egui::TextEdit::singleline(&mut form.value).desired_width(ui.available_width()),
+                    ),
+                )
                 .labelled_by(value_label.id);
             if response.gained_focus() {
                 form.existing_open = false;
@@ -390,7 +396,7 @@ pub fn popup(ui: &mut egui::Ui, state: &mut AppState) {
             ui.label("Changing this value updates every linked member.");
             ui.label("Linking replaces expressions on the selected dimensions.");
             if let Some(error) = &form.error {
-                ui.colored_label(theme::error(), error);
+                crate::look::error(ui, error);
             }
             ui.horizontal(|ui| {
                 if ui.button("Link selected").clicked() {
@@ -438,11 +444,16 @@ pub fn apply(state: &mut AppState, unlink: bool) -> bool {
             return true;
         }
     }
+    let first = form.constraints.first().and_then(|id| s.sketch.constraint(*id));
+    let unit = match first.map(|c| &c.kind) {
+        Some(ConstraintKind::Angle { .. }) => soliddraft_model::params::Unit::Angle,
+        _ => soliddraft_model::params::Unit::Length,
+    };
     let value = if form.value_changed && !unlink {
-        match form.value.trim().parse::<f64>() {
+        match soliddraft_model::typed_number(&form.value, unit) {
             Ok(v) => Some(v),
-            Err(_) => {
-                state.sketch.as_mut().unwrap().link_values.as_mut().unwrap().error = Some("Enter a number".into());
+            Err(why) => {
+                state.sketch.as_mut().unwrap().link_values.as_mut().unwrap().error = Some(why);
                 return false;
             }
         }

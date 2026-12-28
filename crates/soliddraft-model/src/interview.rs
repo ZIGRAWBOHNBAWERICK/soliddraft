@@ -33,8 +33,8 @@ use soliddraft_kernel_api::pmi::{
     Anchor, At, Feature, GdtCharacteristic, HoleHead, HoleHeadKind, HoleHeadNominals, HoleNominals, PmiItem, PmiKind,
     SizeKind, Tolerance, length_text,
 };
-use soliddraft_kernel_api::recognition::{ChannelSection, CompoundHead, EdgeTreatmentKind, Recognised};
-use soliddraft_kernel_api::{FaceId, FaceInfo, SurfaceKind, Topology, Vec3};
+use soliddraft_kernel_api::recognition::{ChannelSection, CompoundHead, EdgeTreatmentKind, Hole, Recognised};
+use soliddraft_kernel_api::{BodyId, FaceId, FaceInfo, SurfaceKind, Topology, Vec3};
 
 use crate::document::Document;
 use crate::reference::FaceRef;
@@ -49,8 +49,11 @@ pub struct RecognisedFeature {
     /// The faces that are the feature: a hole's or a boss's wall, each hole's wall of a
     /// pattern, a slot's flats and ends.
     pub faces: Vec<FaceId>,
-    /// For a hole or a slot: true when nothing closes it.
+    /// For a hole or a slot: true when nothing closes it. None too when that is not known,
+    /// which `note` says.
     pub through: Option<bool>,
+    /// What could not be read about it, for people.
+    pub note: Option<String>,
     /// The faces a hole opens onto, or the face a boss stands on.
     pub opens_onto: Vec<FaceId>,
     /// The faces that close a hole, or the face on top of a boss.
@@ -59,6 +62,180 @@ pub struct RecognisedFeature {
     pub sizes: Vec<(String, f64)>,
     /// The included countersink angle or the chamfer angle, in degrees.
     pub angle_deg: Option<f64>,
+}
+
+/// The features the kernel read off the body.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RecognisedFeatures {
+    /// Each feature once.
+    pub features: Vec<RecognisedFeature>,
+    /// Faces the search could not use. A hole, boss or slot that needs one is missing.
+    pub unread: Vec<FaceId>,
+}
+
+impl RecognisedFeatures {
+    /// The kernel's features, with what people call each.
+    fn of(found: Recognised) -> RecognisedFeatures {
+        let labels = |faces: &[FaceId]| faces.to_vec();
+        let mut out = Vec::new();
+        for (index, hole) in found.holes.iter().enumerate() {
+            if found.hole_patterns.iter().any(|pattern| pattern.contains(&index)) {
+                continue;
+            }
+            let mut sizes = vec![("diameter".to_owned(), hole.diameter)];
+            sizes.extend(hole.depth.map(|depth| ("depth".to_owned(), depth)));
+            out.push(RecognisedFeature {
+                kind: round_hole(hole).into(),
+                name: format!("{} Ø{}", capital(round_hole(hole)), length_text(hole.diameter)),
+                faces: labels(&hole.faces),
+                through: hole.through,
+                note: unread_end("hole", hole.through),
+                opens_onto: labels(&hole.opens_onto),
+                closed_by: labels(&hole.bottoms),
+                sizes,
+                angle_deg: None,
+            });
+        }
+        for pattern in &found.hole_patterns {
+            let Some(first) = pattern.first().map(|hole| &found.holes[*hole]) else { continue };
+            let mut sizes = vec![("diameter".to_owned(), first.diameter)];
+            sizes.extend(first.depth.map(|depth| ("depth".to_owned(), depth)));
+            out.push(RecognisedFeature {
+                kind: "hole pattern".into(),
+                name: format!("{} {}s Ø{}", pattern.len(), round_hole(first), length_text(first.diameter)),
+                faces: pattern.iter().flat_map(|hole| labels(&found.holes[*hole].faces)).collect(),
+                through: first.through,
+                note: unread_end("hole", first.through),
+                opens_onto: labels(&first.opens_onto),
+                closed_by: labels(&first.bottoms),
+                sizes,
+                angle_deg: None,
+            });
+        }
+        for boss in &found.bosses {
+            let mut sizes = vec![("diameter".to_owned(), boss.diameter)];
+            sizes.extend(boss.height.map(|height| ("height".to_owned(), height)));
+            out.push(RecognisedFeature {
+                kind: "boss".into(),
+                name: format!("Boss Ø{}", length_text(boss.diameter)),
+                faces: labels(&boss.faces),
+                through: None,
+                note: None,
+                opens_onto: labels(&[boss.base]),
+                closed_by: labels(&[boss.top]),
+                sizes,
+                angle_deg: None,
+            });
+        }
+        for slot in &found.slots {
+            out.push(RecognisedFeature {
+                kind: "slot".into(),
+                name: format!("Slot {}×{}", length_text(slot.length), length_text(slot.width)),
+                faces: slot.flats.iter().chain(slot.ends.iter().flatten()).copied().collect(),
+                through: slot.through,
+                note: unread_end("slot", slot.through),
+                opens_onto: Vec::new(),
+                closed_by: Vec::new(),
+                sizes: vec![("length".to_owned(), slot.length), ("width".to_owned(), slot.width)],
+                angle_deg: None,
+            });
+        }
+        for hole in found.compound_holes {
+            let (kind, angle_deg) = match hole.head {
+                CompoundHead::Counterbore { .. } => ("counterbore", None),
+                CompoundHead::Countersink { angle_deg } => ("countersink", Some(angle_deg)),
+            };
+            out.push(RecognisedFeature {
+                kind: kind.into(),
+                name: format!("{} Ø{}", capital(kind), length_text(hole.pilot_diameter)),
+                faces: hole.pilot_faces.into_iter().chain(hole.head_faces).collect(),
+                through: Some(hole.through),
+                note: None,
+                opens_onto: if hole.through { vec![hole.entry, hole.end] } else { vec![hole.entry] },
+                closed_by: if hole.through { Vec::new() } else { vec![hole.end] },
+                sizes: vec![
+                    ("diameter".into(), hole.pilot_diameter),
+                    ("depth".into(), hole.depth),
+                    ("head_diameter".into(), hole.head_diameter),
+                    ("head_depth".into(), hole.head_depth),
+                ],
+                angle_deg,
+            });
+        }
+        for recess in found.recesses {
+            let kind = if recess.open_sided { "step" } else { "pocket" };
+            out.push(RecognisedFeature {
+                kind: kind.into(),
+                name: capital(kind),
+                faces: std::iter::once(recess.floor).chain(recess.walls).collect(),
+                through: None,
+                note: None,
+                opens_onto: recess.opens_onto,
+                closed_by: vec![recess.floor],
+                sizes: vec![("depth".into(), recess.depth)],
+                angle_deg: None,
+            });
+        }
+        for channel in found.channels {
+            let kind = match channel.section {
+                ChannelSection::Flat if channel.open_ends > 0 => "step",
+                ChannelSection::Flat => "pocket",
+                ChannelSection::RoundedU { .. } => "rounded-U slot",
+                ChannelSection::HalfRound { .. } => "half-round slot",
+            };
+            let mut sizes = vec![("width".into(), channel.width), ("depth".into(), channel.depth)];
+            if let Some(length) = channel.length {
+                sizes.push(("length".into(), length));
+            }
+            match channel.section {
+                ChannelSection::RoundedU { radius } | ChannelSection::HalfRound { radius } => {
+                    sizes.push(("radius".into(), radius));
+                }
+                ChannelSection::Flat => {}
+            }
+            out.push(RecognisedFeature {
+                kind: kind.into(),
+                name: capital(kind),
+                faces: std::iter::once(channel.floor).chain(channel.walls).collect(),
+                through: None,
+                note: None,
+                opens_onto: channel.opens_onto,
+                closed_by: std::iter::once(channel.floor).chain(channel.ends).collect(),
+                sizes,
+                angle_deg: None,
+            });
+        }
+        for edge in found.edge_treatments {
+            let (kind, dimension, value, angle_deg) = match edge.kind {
+                EdgeTreatmentKind::Fillet { radius } => ("fillet", "radius", radius, None),
+                EdgeTreatmentKind::Chamfer { setback } => ("chamfer", "setback", setback, Some(45.0)),
+            };
+            out.push(RecognisedFeature {
+                kind: kind.into(),
+                name: capital(kind),
+                faces: vec![edge.face],
+                through: None,
+                note: None,
+                opens_onto: Vec::new(),
+                closed_by: Vec::new(),
+                sizes: vec![(dimension.into(), value)],
+                angle_deg,
+            });
+        }
+        RecognisedFeatures { features: out, unread: found.unread }
+    }
+}
+
+/// What is said of a hole or a slot whose end could not be read.
+fn unread_end(what: &str, through: Option<bool>) -> Option<String> {
+    through
+        .is_none()
+        .then(|| format!("It is not known whether the {what} goes through: a face at its end could not be read."))
+}
+
+/// What a round hole is called, before its diameter.
+fn round_hole(hole: &Hole) -> &'static str {
+    if hole.tapered { "tapered hole" } else { "hole" }
 }
 
 /// What a question proposes.
@@ -204,155 +381,19 @@ impl Document {
     /// The features the kernel reads off the part's body.
     /// This is geometry: it does not depend on what manufacturing information the part
     /// states, and nothing in it is a proposal.
-    pub fn recognised(&self) -> Result<Vec<RecognisedFeature>, String> {
+    pub fn recognised(&self) -> Result<RecognisedFeatures, String> {
         let body = self.body().ok_or("The part has no body yet.")?;
-        let found = self.kernel().recognise(body).map_err(|error| error.to_string())?;
-        let labels = |faces: &[FaceId]| faces.to_vec();
-        let mut out = Vec::new();
-        for (index, hole) in found.holes.iter().enumerate() {
-            if found.hole_patterns.iter().any(|pattern| pattern.contains(&index)) {
-                continue;
-            }
-            let mut sizes = vec![("diameter".to_owned(), hole.diameter)];
-            sizes.extend(hole.depth.map(|depth| ("depth".to_owned(), depth)));
-            out.push(RecognisedFeature {
-                kind: "hole".into(),
-                name: format!("Hole Ø{}", length_text(hole.diameter)),
-                faces: labels(&hole.faces),
-                through: Some(hole.through),
-                opens_onto: labels(&hole.opens_onto),
-                closed_by: labels(&hole.bottoms),
-                sizes,
-                angle_deg: None,
-            });
-        }
-        for pattern in &found.hole_patterns {
-            let Some(first) = pattern.first().map(|hole| &found.holes[*hole]) else { continue };
-            let mut sizes = vec![("diameter".to_owned(), first.diameter)];
-            sizes.extend(first.depth.map(|depth| ("depth".to_owned(), depth)));
-            out.push(RecognisedFeature {
-                kind: "hole pattern".into(),
-                name: format!("{} holes Ø{}", pattern.len(), length_text(first.diameter)),
-                faces: pattern.iter().flat_map(|hole| labels(&found.holes[*hole].faces)).collect(),
-                through: Some(first.through),
-                opens_onto: labels(&first.opens_onto),
-                closed_by: labels(&first.bottoms),
-                sizes,
-                angle_deg: None,
-            });
-        }
-        for boss in &found.bosses {
-            let mut sizes = vec![("diameter".to_owned(), boss.diameter)];
-            sizes.extend(boss.height.map(|height| ("height".to_owned(), height)));
-            out.push(RecognisedFeature {
-                kind: "boss".into(),
-                name: format!("Boss Ø{}", length_text(boss.diameter)),
-                faces: labels(&boss.faces),
-                through: None,
-                opens_onto: labels(&[boss.base]),
-                closed_by: labels(&[boss.top]),
-                sizes,
-                angle_deg: None,
-            });
-        }
-        for slot in &found.slots {
-            out.push(RecognisedFeature {
-                kind: "slot".into(),
-                name: format!("Slot {}×{}", length_text(slot.length), length_text(slot.width)),
-                faces: slot.flats.iter().chain(slot.ends.iter().flatten()).copied().collect(),
-                through: Some(slot.through),
-                opens_onto: Vec::new(),
-                closed_by: Vec::new(),
-                sizes: vec![("length".to_owned(), slot.length), ("width".to_owned(), slot.width)],
-                angle_deg: None,
-            });
-        }
-        for hole in found.compound_holes {
-            let (kind, angle_deg) = match hole.head {
-                CompoundHead::Counterbore { .. } => ("counterbore", None),
-                CompoundHead::Countersink { angle_deg } => ("countersink", Some(angle_deg)),
-            };
-            out.push(RecognisedFeature {
-                kind: kind.into(),
-                name: format!("{} Ø{}", capital(kind), length_text(hole.pilot_diameter)),
-                faces: hole.pilot_faces.into_iter().chain(hole.head_faces).collect(),
-                through: Some(hole.through),
-                opens_onto: if hole.through { vec![hole.entry, hole.end] } else { vec![hole.entry] },
-                closed_by: if hole.through { Vec::new() } else { vec![hole.end] },
-                sizes: vec![
-                    ("diameter".into(), hole.pilot_diameter),
-                    ("depth".into(), hole.depth),
-                    ("head_diameter".into(), hole.head_diameter),
-                    ("head_depth".into(), hole.head_depth),
-                ],
-                angle_deg,
-            });
-        }
-        for recess in found.recesses {
-            let kind = if recess.open_sided { "step" } else { "pocket" };
-            out.push(RecognisedFeature {
-                kind: kind.into(),
-                name: capital(kind),
-                faces: std::iter::once(recess.floor).chain(recess.walls).collect(),
-                through: None,
-                opens_onto: recess.opens_onto,
-                closed_by: vec![recess.floor],
-                sizes: vec![("depth".into(), recess.depth)],
-                angle_deg: None,
-            });
-        }
-        for channel in found.channels {
-            let kind = match channel.section {
-                ChannelSection::Flat if channel.open_ends > 0 => "step",
-                ChannelSection::Flat => "pocket",
-                ChannelSection::RoundedU { .. } => "rounded-U slot",
-                ChannelSection::HalfRound { .. } => "half-round slot",
-            };
-            let mut sizes = vec![("width".into(), channel.width), ("depth".into(), channel.depth)];
-            if let Some(length) = channel.length {
-                sizes.push(("length".into(), length));
-            }
-            match channel.section {
-                ChannelSection::RoundedU { radius } | ChannelSection::HalfRound { radius } => {
-                    sizes.push(("radius".into(), radius));
-                }
-                ChannelSection::Flat => {}
-            }
-            out.push(RecognisedFeature {
-                kind: kind.into(),
-                name: capital(kind),
-                faces: std::iter::once(channel.floor).chain(channel.walls).collect(),
-                through: None,
-                opens_onto: channel.opens_onto,
-                closed_by: std::iter::once(channel.floor).chain(channel.ends).collect(),
-                sizes,
-                angle_deg: None,
-            });
-        }
-        for edge in found.edge_treatments {
-            let (kind, dimension, value, angle_deg) = match edge.kind {
-                EdgeTreatmentKind::Fillet { radius } => ("fillet", "radius", radius, None),
-                EdgeTreatmentKind::Chamfer { setback } => ("chamfer", "setback", setback, Some(45.0)),
-            };
-            out.push(RecognisedFeature {
-                kind: kind.into(),
-                name: capital(kind),
-                faces: vec![edge.face],
-                through: None,
-                opens_onto: Vec::new(),
-                closed_by: Vec::new(),
-                sizes: vec![(dimension.into(), value)],
-                angle_deg,
-            });
-        }
-        Ok(out)
+        Ok(RecognisedFeatures::of(self.kernel().recognise(body).map_err(|error| error.to_string())?))
     }
 
     /// The decisions the part's manufacturing information still lacks, in the order to
     /// take them, each with a proposal and its reason. Empty when nothing is missing.
     pub fn interview(&self) -> Result<Vec<Question>, String> {
         let body = self.body().ok_or("The part has no body yet.")?;
-        let found: Recognised = self.kernel().recognise(body).map_err(|error| error.to_string())?;
+        self.interview_about(body, self.kernel().recognise(body).map_err(|error| error.to_string())?)
+    }
+
+    fn interview_about(&self, body: BodyId, found: Recognised) -> Result<Vec<Question>, String> {
         let topology = self.view_of(body).map_err(|error| error.to_string())?;
         let rows = self.pmi_rows();
         let mut asking = Asking {
@@ -530,7 +571,7 @@ fn holes(asking: &mut Asking, found: &Recognised) {
         let walls: Vec<&[FaceId]> = group.iter().map(|hole| found.holes[*hole].faces.as_slice()).collect();
         let diameter = length_text(first.diameter);
         let pattern = group.len() > 1;
-        let key = if pattern { format!("holes Ø{diameter}") } else { format!("hole Ø{diameter}") };
+        let key = format!("{}{} Ø{diameter}", round_hole(first), if pattern { "s" } else { "" });
         let Some(features) = walls.iter().map(|wall| asking.refs(wall)).collect::<Option<Vec<_>>>() else { continue };
         // Each hole is answered for on its own: the holes no item of a kind covers yet,
         // as their walls. An item on one wall of a pattern leaves the others open.
@@ -542,7 +583,27 @@ fn holes(asking: &mut Asking, found: &Recognised) {
                 .map(|(_, feature)| feature.clone())
                 .collect()
         };
-        if first.through {
+        if first.tapered {
+            let members = open(&asking.sized);
+            if !members.is_empty() {
+                asking.unanswered(
+                    question_id(&key, "taper", &members),
+                    format!("What taper and gauge diameter are required for {key}?"),
+                    "The wall is a cone, and its diameter is read at the narrow end. A diameter alone does not state a taper.",
+                );
+            }
+        } else if first.through.is_none() {
+            let members = open(&asking.sized);
+            if !members.is_empty() {
+                let one = if pattern { "Do" } else { "Does" };
+                asking.unanswered(
+                    question_id(&key, "depth", &members),
+                    format!("{one} {key} go through, and if not, how deep?"),
+                    "A face at the end could not be read, so the shape does not tell.",
+                );
+            }
+            hole_intent(asking, &key, open(&asking.hole_intent));
+        } else if first.through == Some(true) {
             let members = open(&asking.sized);
             if !members.is_empty() {
                 let id = question_id(&key, "size", &members);
@@ -574,7 +635,10 @@ fn holes(asking: &mut Asking, found: &Recognised) {
         }
         hole_position(asking, &key, open(&asking.positioned));
 
-        if !pattern && first.through && found.bosses.iter().any(|boss| first.opens_onto.contains(&boss.top)) {
+        if !pattern
+            && first.through == Some(true)
+            && found.bosses.iter().any(|boss| first.opens_onto.contains(&boss.top))
+        {
             let members = open(&asking.finished);
             if !members.is_empty() {
                 asking.unanswered(
@@ -921,5 +985,52 @@ fn slots(asking: &mut Asking, found: &Recognised) {
                 &[(a + b) / 2.0],
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use soliddraft_kernel_catallax::CatallaxKernel;
+
+    use super::*;
+    use crate::{Command, FeatureKind, ImportStepFeature};
+
+    /// A hole whose end could not be read is called neither through nor blind, in the list of
+    /// features and in the questions, and a tapered one is not asked for as a cylinder.
+    #[test]
+    fn a_hole_that_is_not_known_to_go_through_is_asked_about() {
+        let source = include_bytes!("../../../ci/fixtures/pmi/p1-bracket-pmi.step").to_vec();
+        let mut doc = Document::new("Bracket", Arc::new(CatallaxKernel::new()));
+        let kind = FeatureKind::ImportStep(ImportStepFeature::new("bracket.step", source));
+        doc.execute(Command::AddFeature { kind, name: None, position: None, via_assistant: false }).unwrap();
+        let body = doc.body().unwrap();
+        let read = doc.kernel().recognise(body).unwrap();
+        let asked = |found: &Recognised| -> Vec<String> {
+            doc.interview_about(body, found.clone()).unwrap().into_iter().map(|q| q.asks).collect()
+        };
+        let known = asked(&read);
+        assert!(known.iter().any(|q| q.starts_with("Record the measured diameter for hole")), "{known:#?}");
+        assert!(RecognisedFeatures::of(read.clone()).features.iter().all(|feature| feature.note.is_none()));
+
+        let mut unknown = read.clone();
+        unknown.holes.iter_mut().for_each(|hole| hole.through = None);
+        let questions = asked(&unknown);
+        assert!(questions.iter().any(|q| q.starts_with("Does hole") && q.contains("go through")), "{questions:#?}");
+        assert!(!questions.iter().any(|q| q.starts_with("Record the measured diameter for hole")), "{questions:#?}");
+        let listed = RecognisedFeatures::of(unknown).features;
+        let holes: Vec<_> = listed.iter().filter(|feature| feature.kind.starts_with("hole")).collect();
+        assert!(!holes.is_empty());
+        for hole in holes {
+            assert!(hole.through.is_none() && hole.note.as_ref().unwrap().contains("not known"), "{hole:?}");
+        }
+
+        let mut tapered = read;
+        tapered.holes.iter_mut().for_each(|hole| hole.tapered = true);
+        let questions = asked(&tapered);
+        assert!(questions.iter().any(|q| q.starts_with("What taper")), "{questions:#?}");
+        assert!(!questions.iter().any(|q| q.starts_with("Record the measured diameter for tapered")), "{questions:#?}");
+        assert!(RecognisedFeatures::of(tapered).features.iter().any(|f| f.name.starts_with("Tapered hole Ø")));
     }
 }

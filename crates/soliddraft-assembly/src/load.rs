@@ -108,6 +108,9 @@ pub(crate) struct Lookup {
     pub worked: WorkedOut,
     /// The sub-assemblies' structures read, by document and pinned revision.
     read: Mutex<HashMap<(DocumentId, ContentHash), Fetched>>,
+    /// The files those were read from. Each has copies of what it holds at the revisions it was
+    /// saved with, which are looked for as soon as it is read.
+    holders: Mutex<Vec<AssemblyPackage>>,
 }
 
 impl Lookup {
@@ -128,6 +131,7 @@ impl Lookup {
             here: options.loads_here(),
             worked: options.worked.clone(),
             read: Mutex::default(),
+            holders: Mutex::default(),
         };
         l.resolver = Mutex::new(l.resolver_for(path));
         l
@@ -301,16 +305,19 @@ impl Lookup {
             return Ok(known.clone());
         }
         let fetched = self.read_structure(r, id)?;
+        self.holders.lock().expect("the holders lock").extend(fetched.package.clone());
         self.read.lock().expect("the structures lock").insert(key, fetched.clone());
         Ok(fetched)
     }
 
     fn read_structure(&self, r: &DocRef, id: DocumentId) -> Result<Fetched, String> {
         // A file the lookup already holds may be the sub-assembly itself at that revision.
-        if let Some(p) = self.packages.iter().find(|p| p.id() == id && p.manifest().semantic_hash == r.pinned) {
+        let holders = self.holders.lock().expect("the holders lock").clone();
+        let packages = || self.packages.iter().chain(&holders);
+        if let Some(p) = packages().find(|p| p.id() == id && p.manifest().semantic_hash == r.pinned) {
             return Ok(Fetched { assembly: p.assembly().clone(), stale: None, package: None });
         }
-        for p in &self.packages {
+        for p in packages() {
             if let Some(t) = p.reader().assembly_truth(id, &r.pinned).map_err(|e| e.to_string())? {
                 let mut a = Assembly::from_truth(&t.json, t.bulk.as_deref()).map_err(|e| e.to_string())?;
                 if let Some(numbers) = &t.numbers {

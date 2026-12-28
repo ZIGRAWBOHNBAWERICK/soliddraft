@@ -10,7 +10,13 @@ use catallax_numbers::{Decider, Refusal};
 use super::*;
 
 impl Approximate {
-    pub(crate) fn imported(opened: Arc<OpenedStep>, index: usize, tag: &OpTag, next: &mut u64) -> KernelResult<Self> {
+    pub(crate) fn imported(
+        opened: Arc<OpenedStep>,
+        index: usize,
+        facts: Arc<FileFacts>,
+        tag: &OpTag,
+        next: &mut u64,
+    ) -> KernelResult<Self> {
         let mut id = || {
             *next += 1;
             *next
@@ -21,40 +27,12 @@ impl Approximate {
                 model.edges_of_body(body).into_iter().map(|edge| entity_key(edge.index())).collect(),
                 model.vertices_of_body(body).into_iter().map(|vertex| entity_key(vertex.index())).collect(),
             ),
-            Some(BodyView::Tolerant { import, body }) => {
-                let definition = import.bodies()[body].definition();
-                let used_edges: BTreeSet<_> = definition
-                    .shells()
-                    .iter()
-                    .flat_map(|shell| &shell.faces)
-                    .flat_map(|face| &face.loops)
-                    .flat_map(|boundary| &boundary.edges)
-                    .map(|usage| usage.edge)
-                    .collect();
-                let used_vertices: BTreeSet<_> = used_edges
-                    .iter()
-                    .flat_map(|edge| definition.edges()[*edge].vertices)
-                    .chain(
-                        definition
-                            .shells()
-                            .iter()
-                            .flat_map(|shell| &shell.faces)
-                            .flat_map(|face| &face.loops)
-                            .filter_map(|boundary| boundary.vertex),
-                    )
-                    .collect();
+            Some(BodyView::Tolerant { .. } | BodyView::Numerical(_)) => {
+                let outline = steps::Outline::of(&opened, &[index]);
                 (
-                    definition.shells().iter().flat_map(|shell| &shell.faces).map(|face| face.name.clone()).collect(),
-                    used_edges.into_iter().map(|edge| definition.edges()[edge].name.clone()).collect(),
-                    used_vertices.into_iter().map(|vertex| definition.vertices()[vertex].source.name.clone()).collect(),
-                )
-            }
-            Some(BodyView::Numerical(body)) => {
-                let definition = body.definition();
-                (
-                    definition.faces.iter().map(|face| face.key.clone()).collect(),
-                    definition.edges.iter().map(|edge| edge.key.clone()).collect(),
-                    definition.vertices.iter().map(|vertex| vertex.key.clone()).collect(),
+                    outline.faces.into_iter().map(|face| face.key).collect(),
+                    outline.edges.into_iter().map(|edge| edge.key).collect(),
+                    outline.vertices.into_iter().map(|(key, _)| key).collect(),
                 )
             }
             _ => return Err(KernelError::InvalidInput("This imported body has no admitted solid geometry.".into())),
@@ -68,9 +46,10 @@ impl Approximate {
                 (*face, vec![Origin { tag: tag.clone(), role: FaceRole::Imported { key: key.clone() } }])
             })
             .collect();
+        let file_mm = facts.states_mm;
         Ok(Self {
-            geometry: Geometry::Imported { opened, index },
-            imported: Some(BodyAccuracy::Tolerant),
+            geometry: Geometry::Opened(Opened { file: opened, bodies: vec![index], written: None }),
+            stated: Some(BodyAccuracy::Tolerant),
             fitted: None,
             faces,
             edges,
@@ -80,11 +59,40 @@ impl Approximate {
             topology: OnceLock::new(),
             reading: OnceLock::new(),
             mass: OnceLock::new(),
+            input: OnceLock::new(),
+            file_mm,
+            facts: Some(facts),
+            readings: OnceLock::new(),
+            fit: OnceLock::new(),
         })
     }
 }
 
-pub(super) fn sample(
+/// The display of every body `opened` holds, as one.
+pub(super) fn sample(opened: &Opened, options: &PreviewOptions, dec: &mut Decider) -> Result<Sample, Refusal> {
+    let mut whole = Sample::default();
+    for index in &opened.bodies {
+        let part = sample_of(&opened.file, *index, options, dec)?;
+        let (corners, triangles) = (whole.positions.len(), whole.triangles.len());
+        whole.positions.extend(part.positions);
+        whole.triangles.extend(part.triangles.into_iter().map(|triangle| catallax_mesh::Triangle {
+            vertices: triangle.vertices.map(|vertex| vertex + corners),
+            face: triangle.face,
+        }));
+        whole.faces.extend(part.faces.into_iter().map(|face| catallax_mesh::PreviewFace {
+            face: face.face,
+            triangles: face.triangles.start + triangles..face.triangles.end + triangles,
+        }));
+        whole.edges.extend(part.edges.into_iter().map(|edge| catallax_mesh::PreviewEdge {
+            edge: edge.edge,
+            vertices: edge.vertices.into_iter().map(|vertex| vertex + corners).collect(),
+        }));
+        whole.omitted.extend(part.omitted);
+    }
+    Ok(whole)
+}
+
+fn sample_of(
     opened: &OpenedStep,
     index: usize,
     options: &PreviewOptions,
@@ -136,15 +144,31 @@ pub(super) fn sample(
 }
 
 /// The file's number for the surface under the face it numbers `face`.
-fn written_surface(import: &TolerantImport, face: &str, dec: &mut Decider) -> Option<EntityId> {
+pub(super) fn written_surface(import: &TolerantImport, face: &str, dec: &mut Decider) -> Option<EntityId> {
     match import.parsed_source().topology(face.strip_prefix('#')?.parse().ok()?, dec) {
         Ok(Source::Face { surface, .. }) => surface,
         _ => None,
     }
 }
 
+/// The file's number for the curve of the edge it numbers `edge`.
+pub(super) fn written_curve(import: &TolerantImport, edge: &str, dec: &mut Decider) -> Option<EntityId> {
+    match import.parsed_source().topology(edge.strip_prefix('#')?.parse().ok()?, dec) {
+        Ok(Source::Edge { curve, .. }) => curve,
+        _ => None,
+    }
+}
+
 /// Every face's surface, to measure the body on. A face without one is left out.
-pub(super) fn surfaces<'a>(
+pub(super) fn surfaces<'a>(opened: &'a Opened, dec: &mut Decider) -> Result<cover::Surfaces<'a>, Refusal> {
+    let mut surfaces = cover::Surfaces::new();
+    for index in &opened.bodies {
+        surfaces.extend(surfaces_of(&opened.file, *index, dec)?);
+    }
+    Ok(surfaces)
+}
+
+pub(super) fn surfaces_of<'a>(
     opened: &'a OpenedStep,
     index: usize,
     dec: &mut Decider,
@@ -229,7 +253,11 @@ pub(crate) fn model_surfaces(
 
 /// Whether an edge is straight by the curve the body keeps for it, a line or a spline that is
 /// one. A file is read as one of several kinds of body, whichever its faces allow.
-pub(super) fn straight(opened: &OpenedStep, index: usize, key: &str) -> bool {
+pub(super) fn straight(opened: &Opened, key: &str) -> bool {
+    opened.bodies.iter().any(|index| straight_in(&opened.file, *index, key))
+}
+
+fn straight_in(opened: &OpenedStep, index: usize, key: &str) -> bool {
     let (import, body) = match opened.body(index) {
         Some(BodyView::Tolerant { import, body }) => (import, body),
         Some(BodyView::Certified { model, body }) => {
@@ -269,20 +297,14 @@ fn in_line(curve: &catallax_shapes::Curve) -> bool {
     }
 }
 
-/// Whether the body is a checked model of healed geometry.
-pub(super) fn healed(opened: &OpenedStep, index: usize) -> bool {
-    matches!(opened.body(index), Some(BodyView::Certified { .. }))
-}
-
 /// A healed body's model meshed to the chord asked for, with the bound Catallax proves
 /// against that model and its faces' keys. `None` where the body is not healed or the mesher
 /// refuses it.
 pub(super) fn healed_mesh(
-    opened: &OpenedStep,
-    index: usize,
+    opened: &Opened,
     options: &catallax_mesh::MeshOptions,
 ) -> Option<(catallax_mesh::Mesh, BTreeMap<catallax_topology::FaceId, String>, f64)> {
-    let Some(BodyView::Certified { model, body }) = opened.body(index) else { return None };
+    let (model, body) = opened.healed()?;
     let mesh = super::on_request_allowance(crate::RequestPolicy::Export, "tessellate", |dec| {
         catallax_numbers::refund_on_refusal(|| catallax_mesh::mesh_body(model, body, options, dec))
             .map(|answer| answer.value)
@@ -294,8 +316,8 @@ pub(super) fn healed_mesh(
 
 /// The mass of a healed body whose model Catallax can measure. The model is not proof of the
 /// file's own shape, so the numbers stay an estimate, with no error to state.
-pub(super) fn healed_mass(opened: &OpenedStep, index: usize) -> Option<MassProperties> {
-    let Some(BodyView::Certified { model, body }) = opened.body(index) else { return None };
+pub(super) fn healed_mass(opened: &Opened) -> Option<MassProperties> {
+    let (model, body) = opened.healed()?;
     let accuracy = catallax_measure::Accuracy::default();
     let measured = super::on_request_allowance(crate::RequestPolicy::Mass, "mass_properties", |dec| {
         catallax_numbers::refund_on_refusal(|| catallax_measure::mass_properties(model, body, &accuracy, dec))
@@ -311,12 +333,26 @@ pub(super) fn healed_mass(opened: &OpenedStep, index: usize) -> Option<MassPrope
     })
 }
 
-pub(super) fn topology(this: &Approximate, opened: &Arc<OpenedStep>, index: usize) -> KernelResult<Topology> {
-    if let Some(BodyView::Certified { model, body }) = opened.body(index) {
-        return checked_topology(this, model, body);
+/// The faces, edges and vertices of every body `opened` holds, as one.
+pub(super) fn topology(this: &Approximate, opened: &Opened) -> KernelResult<Topology> {
+    let mut parts = opened.bodies.iter().map(|index| topology_of(this, &opened.file, *index));
+    let mut whole = parts.next().ok_or_else(undrawn)??;
+    for part in parts {
+        let part = part?;
+        whole.faces.extend(part.faces);
+        whole.edges.extend(part.edges);
+        whole.vertices.extend(part.vertices);
+        whole.vertex_count += part.vertex_count;
     }
-    let Some(BodyView::Tolerant { import, body }) = opened.body(index) else {
-        return this.compute_numerical_topology(this.body()?);
+    Ok(whole)
+}
+
+fn topology_of(this: &Approximate, opened: &OpenedStep, index: usize) -> KernelResult<Topology> {
+    let (import, body) = match opened.body(index) {
+        Some(BodyView::Certified { model, body }) => return checked_topology(this, model, body),
+        Some(BodyView::Numerical(body)) => return this.compute_numerical_topology(body),
+        Some(BodyView::Tolerant { import, body }) => (import, body),
+        _ => return Err(this.needs_exact()),
     };
     let definition = import.bodies()[body].definition();
     let options = catallax_mesh::MeshOptions::default();
@@ -413,12 +449,13 @@ pub(super) fn topology(this: &Approximate, opened: &Arc<OpenedStep>, index: usiz
         let length = points.windows(2).map(|points| points[0].distance(points[1])).sum();
         edges.push(EdgeInfo {
             id: this.edges[&edge.name],
-            curve: match edge.curve {
+            curve: match &edge.curve {
+                catallax_import::Curve::Retained(kept) => written::curve(kept.source(), kept.entity(), &mut dec),
                 catallax_import::Curve::Line(..) => CurveKind::Line,
                 catallax_import::Curve::Circle(..) => CurveKind::Circle,
                 catallax_import::Curve::Ellipse(..) => CurveKind::Ellipse,
                 catallax_import::Curve::BSpline(..) => CurveKind::Spline,
-                catallax_import::Curve::Hyperbola(..) | catallax_import::Curve::Retained(..) => CurveKind::Other,
+                catallax_import::Curve::Hyperbola(..) => CurveKind::Other,
             },
             length,
             midpoint: along(&points, length / 2.0),
@@ -713,9 +750,14 @@ fn checked_topology(
     })
 }
 
-pub(super) fn export_step(opened: &OpenedStep, index: usize, options: &StepOptions) -> KernelResult<StepExport> {
+pub(super) fn export_step(opened: &Opened, options: &StepOptions) -> KernelResult<StepExport> {
     let bytes = super::on_request_allowance(crate::RequestPolicy::Export, "export_step", |dec| {
-        let bytes = match opened.body(index) {
+        // What a step made is held as the file it wrote.
+        if let Some(written) = &opened.written {
+            return Ok(written.to_vec());
+        }
+        let only = opened.bodies.first().and_then(|index| opened.file.body(*index));
+        let bytes = match only {
             Some(BodyView::Certified { model, body }) => {
                 let mut bytes = Vec::new();
                 catallax_step::write_step(model, &[body], &Default::default(), dec, &mut bytes)?;
@@ -755,7 +797,7 @@ pub(super) fn export_step(opened: &OpenedStep, index: usize, options: &StepOptio
             max_deviation_mm: 0.0,
             fit_mm: 0.0,
             within_tolerance: false,
-            solids: 1,
+            solids: opened.bodies.len(),
             faces: counts[0],
             edges: counts[1],
             vertices: counts[2],

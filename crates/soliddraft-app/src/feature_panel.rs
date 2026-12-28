@@ -87,7 +87,7 @@ fn sections<'a>(fields: &'a [Field<Key>], params: &crate::state::EditorParams) -
         };
         let section = &mut out[index];
         // The multi-row shape controls need the panel, not the compact form bar.
-        section.opens |= field.primary || field.id == Key::ShapeFields;
+        section.opens |= field.primary || matches!(field.id, Key::ShapeFields | Key::Freeform);
         if field.id != Key::SectionOff {
             section.fields.push(field);
         }
@@ -117,17 +117,17 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let mut actions = Vec::new();
     let mut open_all = false;
     ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-    crate::form_keys::form(ui, |ui, accept| {
+    crate::form_keys::tool(ui, |ui, accept| {
         egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 8, bottom: 6 }).show(ui, |ui| {
             header(ui, state, &title, spec.icon, spec.confirm, accept, &mut actions);
             // The message box is drawn every frame, empty without a message, so the fields
             // below keep their ids: a field being typed in keeps the keyboard when its value
             // brings or clears a message. egui drops the focus of a widget whose id changes.
-            let (stroke, margin) = match message {
-                Some(_) => (egui::Stroke::new(1.0, theme::error()), 8),
-                None => (egui::Stroke::NONE, 0),
+            let ground = match message {
+                Some(_) => crate::look::message_ground(crate::look::Tone::Error),
+                None => egui::Frame::new(),
             };
-            egui::Frame::new().stroke(stroke).corner_radius(theme::RADIUS).inner_margin(margin).show(ui, |ui| {
+            ground.show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 if let Some(message) = &message
                     && crate::form_bar::show_error(ui, message, correction.as_deref())
@@ -140,6 +140,14 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             let hole = spec.kind == "hole";
             if hole {
                 crate::hole_form::tabs(ui, state);
+            }
+            if let Some(crate::state::EditorParams::Form(form)) = state.editor.as_mut().map(|e| &mut e.params) {
+                let above = ui.cursor().top() - drawn.top();
+                let area = egui::ScrollArea::vertical().id_salt("freeform panel").auto_shrink([false, false]);
+                let shown = area.show(ui, |ui| crate::form::panel(ui, form, &**state.doc.kernel()));
+                let needed = above + shown.content_size.y + 16.0;
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(NEEDED), needed));
+                return;
             }
             let above = ui.cursor().top() - drawn.top();
             ui.push_id("feature_panel_body", |ui| {
@@ -218,7 +226,7 @@ fn header(
         pos2(rect.left() + 26.0, rect.center().y),
         Align2::LEFT_CENTER,
         title,
-        theme::font_semibold(13.0),
+        theme::font_semibold(theme::text::BODY),
         theme::ink(),
     );
     response
@@ -226,17 +234,24 @@ fn header(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         if can_confirm {
-            let ok = action_button(ui, Icon::Check, "OK", true).on_hover_text("OK (Enter)");
+            let form = matches!(state.editor.as_ref().map(|e| &e.params), Some(crate::state::EditorParams::Form(_)));
+            let name = if form { "Finish" } else { "OK" };
+            let ok = action_button(ui, Icon::Check, name, true).on_hover_text("OK (Enter)");
             #[cfg(target_arch = "wasm32")]
             crate::web::show_control("Form OK", ok.rect);
-            if ok.clicked() || accept {
+            // A number in a freeform shape changes the shape. Enter takes the number and stays.
+            if ok.clicked() || accept && !form {
                 actions.push(AppAction::Editor(crate::app::EditorAction::Commit));
             }
         }
-        if action_button(ui, Icon::Close, "Cancel", false).on_hover_text("Cancel (Esc)").clicked() {
+        // Escape steps back inside a freeform shape and never closes it.
+        let form = matches!(state.editor.as_ref().map(|e| &e.params), Some(crate::state::EditorParams::Form(_)));
+        let tip = if form { "Cancel: leave the part as it was" } else { "Cancel (Esc)" };
+        if action_button(ui, Icon::Close, "Cancel", false).on_hover_text(tip).clicked() {
             actions.push(AppAction::Editor(crate::app::EditorAction::Cancel));
         }
-        if let Some(editor) = state.editor.as_mut() {
+        if let Some(editor) = state.editor.as_mut().filter(|e| !matches!(e.params, crate::state::EditorParams::Form(_)))
+        {
             let shown = editor.show_preview;
             let preview = ui.add(egui::Button::selectable(shown, "Preview")).on_hover_text(if shown {
                 "Hide the preview"
@@ -264,7 +279,13 @@ fn action_button(ui: &mut egui::Ui, icon: Icon, text: &str, primary: bool) -> eg
     let painter = ui.painter();
     painter.rect(rect, theme::RADIUS, fill, egui::Stroke::new(1.0, theme::line()), egui::StrokeKind::Inside);
     icons::paint(painter, icon, Rect::from_min_size(rect.min + vec2(10.0, 7.0), vec2(14.0, 14.0)), ink);
-    painter.text(pos2(rect.left() + 30.0, rect.center().y), Align2::LEFT_CENTER, text, theme::font_medium(12.0), ink);
+    painter.text(
+        pos2(rect.left() + 30.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        text,
+        theme::font_medium(theme::text::LABEL),
+        ink,
+    );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text));
     response
 }
@@ -305,7 +326,12 @@ pub(crate) fn section_header(
             let checkbox = ui
                 .scope_builder(
                     egui::UiBuilder::new().max_rect(check).layout(egui::Layout::left_to_right(egui::Align::Center)),
-                    |ui| ui.add(egui::Checkbox::new(on, egui::RichText::new(title).font(theme::font_semibold(12.0)))),
+                    |ui| {
+                        ui.add(crate::look::tick_box(
+                            on,
+                            egui::RichText::new(title).font(theme::font_semibold(theme::text::LABEL)),
+                        ))
+                    },
                 )
                 .inner;
             #[cfg(target_arch = "wasm32")]
@@ -317,7 +343,7 @@ pub(crate) fn section_header(
                 pos2(rect.left() + 4.0, rect.center().y),
                 Align2::LEFT_CENTER,
                 title,
-                theme::font_semibold(12.0),
+                theme::font_semibold(theme::text::LABEL),
                 theme::ink(),
             );
         }

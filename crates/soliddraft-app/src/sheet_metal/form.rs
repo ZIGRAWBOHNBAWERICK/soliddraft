@@ -18,7 +18,7 @@ const NEW_LENGTH: f64 = 20.0;
 
 /// What the Edge flange form holds: a flange's settings, before and after its edge is
 /// picked.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EdgeFlangeForm {
     pub edge: Option<EdgeRef>,
     pub length: f64,
@@ -150,7 +150,7 @@ pub(crate) fn facts(doc: &Document, params: &EditorParams, target: Option<Featur
 fn missing_row(ui: &mut egui::Ui, facts: &Facts) {
     let Some(sheet) = facts.sheet.as_ref().filter(|s| s.table.is_some()) else { return };
     if let Some(why) = facts.bends.iter().find_map(|&(angle, radius)| sheet.allowance(angle, radius).err()) {
-        ui.label(egui::RichText::new(why).size(11.0).color(crate::theme::error()));
+        crate::look::error(ui, why);
     }
 }
 
@@ -233,14 +233,14 @@ const NO_EDGE: &str = "Click an edge first";
 fn own(ui: &mut egui::Ui, label: &str, automatic: &str, held: &mut Option<f64>, in_use: Option<f64>) {
     let mut on = held.is_some();
     let can = on || in_use.is_some();
-    let tick = egui::Checkbox::new(&mut on, format!("Set {}", label.to_lowercase()));
+    let tick = crate::look::tick_box(&mut on, format!("Set {}", label.to_lowercase()));
     if ui.add_enabled(can, tick).on_disabled_hover_text(NO_EDGE).changed() {
         *held = in_use.filter(|_| on);
     }
     match held {
         Some(held) => value(ui, label, "mm", held, 0.0..=100_000.0),
         None => {
-            ui.label(egui::RichText::new(automatic).size(11.0).color(crate::theme::muted()));
+            ui.label(egui::RichText::new(automatic).size(crate::theme::text::SMALL).color(crate::theme::muted()));
         }
     }
 }
@@ -270,7 +270,7 @@ fn bend_table(ui: &mut egui::Ui, table: &mut BendTable, facts: &Facts) {
     let cell = ((ui.available_width() - 22.0) / 4.0 - 4.0).max(36.0);
     egui::Grid::new("bend_table").spacing(egui::vec2(4.0, 4.0)).min_col_width(0.0).show(ui, |ui| {
         for head in ["Thick.", "Radius", "Angle", measure] {
-            ui.label(egui::RichText::new(head).size(10.0).color(crate::theme::muted()));
+            ui.label(egui::RichText::new(head).size(crate::theme::text::CAPTION).color(crate::theme::muted()));
         }
         ui.end_row();
         for (index, row) in table.rows.iter_mut().enumerate() {
@@ -328,7 +328,7 @@ fn relief(ui: &mut egui::Ui, flange: &mut EdgeFlangeForm, in_use: Option<Relief>
     let mut on = flange.relief.is_some();
     let can = on || in_use.is_some();
     let why = if flange.edge.is_none() { NO_EDGE } else { "A setback above 0 lets you size the relief" };
-    let tick = egui::Checkbox::new(&mut on, "Set relief size");
+    let tick = crate::look::tick_box(&mut on, "Set relief size");
     if ui.add_enabled(can, tick).on_disabled_hover_text(why).changed() {
         flange.relief = in_use.filter(|_| on);
     }
@@ -339,7 +339,7 @@ fn relief(ui: &mut egui::Ui, flange: &mut EdgeFlangeForm, in_use: Option<Relief>
         }
         None => {
             let text = if in_use.is_some() { "Sized from the thickness" } else { "Automatic while the setback is 0" };
-            ui.label(egui::RichText::new(text).size(11.0).color(crate::theme::muted()));
+            ui.label(egui::RichText::new(text).size(crate::theme::text::SMALL).color(crate::theme::muted()));
         }
     }
 }
@@ -383,11 +383,11 @@ fn base(
             }
         }
         SheetKey::Side => {
-            ui.checkbox(&mut flange.flip, "Thicken the other side");
+            crate::look::tick(ui, &mut flange.flip, "Thicken the other side");
         }
         SheetKey::UseTable => {
             let mut on = sheet.table.is_some();
-            if ui.checkbox(&mut on, "Use a bend table").changed() {
+            if crate::look::tick(ui, &mut on, "Use a bend table").changed() {
                 // A row for every bend the part has, so the box leaves the flat size as
                 // it was. A part with no bend yet starts with a square one.
                 let square = [(90.0, sheet.radius)];
@@ -427,7 +427,7 @@ fn edge(ui: &mut egui::Ui, key: SheetKey, flange: &mut EdgeFlangeForm, facts: &F
             missing_row(ui, facts);
         }
         SheetKey::Fold => {
-            ui.checkbox(&mut flange.flip, "Fold the other way");
+            crate::look::tick(ui, &mut flange.flip, "Fold the other way");
         }
         SheetKey::Offset => value(ui, "Offset", "mm", &mut flange.offset, 0.0..=100_000.0),
         SheetKey::OwnWidth => {

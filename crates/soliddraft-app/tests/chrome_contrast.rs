@@ -1,6 +1,6 @@
-//! Contrast of text on the shared Edit Suite chrome.
+//! Contrast of the text and the box outlines of every built-in theme.
 use egui::Color32;
-use soliddraft_app::theme::edit_suite::PALETTE;
+use soliddraft_app::theme::{self, Appearance, BuiltIn, Mode, Selection};
 
 fn luminance(color: Color32) -> f64 {
     let linear = |channel: u8| {
@@ -17,37 +17,39 @@ fn contrast(foreground: Color32, background: Color32) -> f64 {
 }
 
 #[test]
-fn edit_suite_body_text_meets_aa() {
-    let p = PALETTE;
-    let backgrounds = [p.chrome, p.panel, p.panel_header, p.field_bg, p.chip, p.hud_bg, p.command_line];
-    for background in backgrounds {
-        for foreground in [p.ink, p.muted, p.accent, p.ok, p.warn, p.error] {
-            let ratio = contrast(foreground, background);
-            assert!(ratio >= 4.5, "text {foreground:?} on {background:?}: {ratio:.2}:1");
+fn text_reads_on_every_ground_and_a_box_stands_out_from_it() {
+    for builtin in BuiltIn::ALL {
+        let p = builtin.tokens().palette;
+        let grounds =
+            [p.chrome, p.ribbon, p.panel, p.panel_header, p.hover, p.chip, p.form_bg, p.selection_bg, p.field_bg];
+        let read = |what: &str, text: Color32, ground: Color32| {
+            let ratio = contrast(text, ground);
+            assert!(ratio >= 4.5, "{builtin:?} {what} {text:?} on {ground:?}: {ratio:.2} to 1");
+        };
+        for ground in grounds {
+            for (what, text) in [("ink", p.ink), ("muted", p.muted), ("accent", p.accent)] {
+                read(what, text, ground);
+            }
+            for (what, text) in [("ok", p.ok), ("warn", p.warn), ("error", p.error)] {
+                read(what, text, ground);
+            }
         }
-    }
-    assert!(contrast(p.on_accent, p.accent) >= 4.5);
-    assert!(contrast(p.command_prompt, p.command_line) >= 4.5);
-}
-
-#[test]
-fn field_hints_remain_readable() {
-    for mode in soliddraft_app::theme::Mode::ALL {
-        let ctx = egui::Context::default();
-        soliddraft_app::theme::install(&ctx, mode);
-        let style = ctx.global_style();
-        let hint = style.visuals.weak_text_color();
-        assert_eq!(hint.a(), 255, "hints cannot fade into the field");
-        let ratio = contrast(hint, style.visuals.extreme_bg_color);
-        assert!(ratio >= 4.5, "{mode:?} field hint contrast {ratio:.12}:1 must reach 4.5:1");
-        assert_eq!(style.visuals.extreme_bg_color, PALETTE.field_bg);
+        for soft in [p.ok_soft, p.warn_soft, p.error_soft] {
+            read("message", p.ink, soft);
+        }
+        read("hint", p.field_hint, p.field_bg);
+        read("selection", p.selection_ink, p.selection_bg);
+        read("accent button", p.on_accent, p.accent);
+        read("prompt", p.command_prompt, p.command_line);
+        for ground in [p.field_bg, p.panel, p.form_bg] {
+            let ratio = contrast(p.field_line, ground);
+            assert!(ratio >= 3.0, "{builtin:?} box outline on {ground:?}: {ratio:.2} to 1");
+        }
     }
 }
 
 #[test]
 fn themed_text_edits_keep_readable_text_and_hints() {
-    use soliddraft_app::theme::{self, Appearance, BuiltIn, Mode, Selection};
-
     let ctx = egui::Context::default();
     theme::install(&ctx, Mode::Light);
     let mut appearance = Appearance::default();
@@ -58,7 +60,8 @@ fn themed_text_edits_keep_readable_text_and_hints() {
         let visuals = &style.visuals;
         let fill = visuals.text_edit_bg_color();
         let hint = visuals.weak_text_color();
-        assert_eq!(hint.a(), 255, "{builtin:?} hint");
+        assert_eq!(hint.a(), 255, "{builtin:?} hint cannot fade into the field");
+        assert_eq!(visuals.extreme_bg_color, fill, "{builtin:?} has one ground for what is typed");
         assert!(contrast(hint, fill) >= 4.5, "{builtin:?} hint on {fill:?}");
         assert!(contrast(visuals.widgets.inactive.text_color(), fill) >= 4.5, "{builtin:?} text on {fill:?}");
     }

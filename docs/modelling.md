@@ -80,10 +80,14 @@ with nothing selected under the part number, and as rows of a selected body or f
 
 - **Largest gap** is the largest distance found between an edge and a face it joins. It is
   measured along every edge when the part opens or a step is built, so it is there again after
-  saving and reopening. A number the file carries about itself is never taken for it.
+  saving and reopening. The edge's own curve is followed, at 17 places and then between them,
+  and not the line the display draws for it. A number the file carries about itself is never
+  taken for it.
 - **File states** appears only when that gap is larger than the file says its points may be
   off. It names the edge and says what is off: the edge from one of its faces or from all of
-  them, or the corner at its end. A part keeps what its file states through later steps.
+  them, or the corner at its end. A part keeps what its file states through later steps. Where
+  the widest gap of a part is one its file allows and another body's is not, the line for the
+  part gives both.
 
 Neither keeps a part from opening or being edited. `model_summary`, `feature` and
 `mass_properties` give the assistant the same as `accuracy`. The words are in

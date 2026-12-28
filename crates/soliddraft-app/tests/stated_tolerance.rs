@@ -22,13 +22,17 @@ impl Part {
     }
 
     fn opened(name: &str, source: &str) -> Self {
+        let mut part = Self::new(Document::new(name, soliddraft_app::startup::kernel()));
+        part.import(name, source);
+        part
+    }
+
+    fn import(&mut self, name: &str, source: &str) {
         let path = std::env::temp_dir().join(format!("soliddraft-stated-{name}-{}.step", std::process::id()));
         std::fs::write(&path, source).unwrap();
-        let mut part = Self::new(Document::new(name, soliddraft_app::startup::kernel()));
-        let preview = part.ok("preview_import", json!({ "path": path, "format": "step" }));
-        part.ok("import_step", json!({ "path": path, "preview_token": preview["token"], "decline": [] }));
+        let preview = self.ok("preview_import", json!({ "path": path, "format": "step" }));
+        self.ok("import_step", json!({ "path": path, "preview_token": preview["token"], "decline": [] }));
         std::fs::remove_file(path).unwrap();
-        part
     }
 
     fn reopened(&mut self) -> Self {
@@ -44,6 +48,19 @@ impl Part {
         let out = call_checked(&mut tools, name, input, &Caller::Mcp { client: "test".into() });
         assert!(!out.is_error, "{name}: {}", out.content);
         serde_json::from_str(&out.content).unwrap_or(Value::Null)
+    }
+
+    /// Drills a 2 mm hole in the top face, clear of its edges.
+    fn drill(&mut self) {
+        let top = self.doc.faces.iter().filter(|face| (face.centroid.z - 6.0).abs() < 0.01);
+        let top = top.max_by(|a, b| a.area.total_cmp(&b.area)).unwrap().id;
+        let top = self.doc.any_face_ref(top).unwrap().label;
+        self.ok("hole", json!({ "face": top, "points": [[7, 3, 6]], "diameter": 2 }));
+    }
+
+    fn step(&self) -> String {
+        let body = self.doc.display_body().unwrap();
+        self.doc.kernel().export_step(body, &Default::default()).unwrap().text
     }
 
     /// The rows the properties of the part's body have about its gaps.
@@ -83,16 +100,12 @@ fn a_part_says_how_far_its_faces_are_apart_and_goes_on_saying_it() {
     assert_eq!(again.rows(), part.rows());
 
     // A step on it keeps the corner, and what the file said of it.
-    let top = part.doc.faces.iter().filter(|face| (face.centroid.z - 6.0).abs() < 0.01);
-    let top = top.max_by(|a, b| a.area.total_cmp(&b.area)).unwrap().id;
-    let top = part.doc.any_face_ref(top).unwrap().label;
-    part.ok("hole", json!({ "face": top, "points": [[7, 3, 6]], "diameter": 2 }));
+    part.drill();
     part.has(0.003);
     assert_eq!(part.rows()[1].as_deref().map(|why| why.starts_with("0.000001 mm")), Some(true));
 
     // A file that carries a number of its own is measured, whatever the number.
-    let body = part.doc.display_body().unwrap();
-    let step = part.doc.kernel().export_step(body, &Default::default()).unwrap().text;
+    let step = part.step();
     let (before, rest) = step.split_once("recorded_tolerance_mm=").expect("the file carries its tolerance");
     let (_, after) = rest.split_once('\'').unwrap();
     let claimed = format!("{before}recorded_tolerance_mm=0.009'{after}");
@@ -127,4 +140,52 @@ fn a_gap_within_what_the_file_states_is_only_shown_and_an_exact_part_shows_none(
     made.ok("extrude", json!({ "sketch": "Sketch1", "depth": 6, "flip": false }));
     assert_eq!(made.rows(), [None, None]);
     assert_eq!(made.ok("model_summary", json!({}))["body"].get("accuracy"), None);
+}
+
+/// The block with its corner where it belongs, and these other changes.
+fn block(changes: &[(&str, &str)]) -> String {
+    let mut text = BLOCK.replacen("(-10.,-8.,6.003)", "(-10.,-8.,6.)", 1);
+    for (from, to) in changes {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        text = text.replacen(from, to, 1);
+    }
+    text
+}
+
+/// A spline along an upper edge of the block that runs 0.002 mm over it between 1 and 5
+/// hundredths of its length, short of the first place an evenly spread look comes to.
+const BUMP: &str = include_str!("data/bumped-edge.step.txt");
+
+/// The corners are right and the curve between them is not. Nothing the display draws shows it for
+/// a straight edge. The gap is there after a step, in the file written of that, and after opening
+/// that file, which carries a tolerance of its own.
+#[test]
+fn an_edge_that_leaves_its_faces_between_its_corners_is_seen_after_a_step_and_in_its_file() {
+    let line = block(&[("#39=CARTESIAN_POINT('',(-10.,-8.,6.));", "#39=CARTESIAN_POINT('',(-10.,-8.,6.05));")]);
+    let round = block(&[("#87=CARTESIAN_POINT('',(0.,0.,6.));", "#87=CARTESIAN_POINT('',(0.,0.,6.02));")]);
+    let bump = block(&[("#40=LINE('',#39,#38);\n", BUMP)]);
+    for (name, source, gap) in [("line", line, 0.05), ("round", round, 0.02), ("bump", bump, 0.002)] {
+        let mut part = Part::opened(name, &source);
+        part.has(gap);
+        let [_, why] = part.rows();
+        let why = why.unwrap_or_else(|| panic!("{name}: it is more than the file says"));
+        assert!(why.contains(": that edge does not lie on "), "{name}: {why}");
+        let at = |part: &mut Part| -> Vec<f64> {
+            serde_json::from_value(part.ok("model_summary", json!({}))["body"]["accuracy"]["at"].clone()).unwrap()
+        };
+        if name == "bump" {
+            let at = at(&mut part);
+            assert!((at[0] + 9.4).abs() < 0.1, "the place is where the edge is off: {at:?}");
+        }
+
+        part.drill();
+        part.has(gap);
+        let after = part.rows()[1].clone().unwrap_or_else(|| panic!("{name}: a step does not make it less"));
+        assert!(after.contains(": that edge does not lie on "), "{name}: {after}");
+        part.reopened().has(gap);
+
+        let step = part.step();
+        assert!(step.contains("recorded_tolerance_mm="), "{name}");
+        Part::opened(name, &step).has(gap);
+    }
 }

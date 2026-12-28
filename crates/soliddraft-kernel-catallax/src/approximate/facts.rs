@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use catallax_import::geometry_source::{EntityId, ParsedStep};
-use catallax_import::tolerant::admission::{EntityTolerance, NativeTrim, TolerantEvidence};
+use catallax_import::tolerant::admission::{EntityTolerance, NativeTrim, SampledCheck, TolerantEvidence};
 use catallax_import::tolerant::opened::OpenedStep;
 use catallax_numbers::Decider;
 
@@ -18,6 +18,7 @@ pub(crate) struct FileFacts {
     pub(super) states_mm: Option<f64>,
     trims: Rows,
     tolerances: Rows,
+    checks: Rows,
 }
 
 impl FileFacts {
@@ -33,6 +34,7 @@ impl FileFacts {
             states_mm: None,
             trims: rows(evidence.native_trims.iter().map(|row| row.body.as_str())),
             tolerances: rows(evidence.tolerances.iter().map(|row| row.body.as_str())),
+            checks: rows(evidence.sampled_checks.iter().map(|row| row.body.as_str())),
         }
     }
 
@@ -50,6 +52,14 @@ impl FileFacts {
         body: &str,
     ) -> impl Iterator<Item = &'a EntityTolerance> + use<'a> {
         self.tolerances.get(body).into_iter().flatten().flat_map(|rows| &evidence.tolerances[rows.clone()])
+    }
+
+    pub(super) fn checks<'a>(
+        &'a self,
+        evidence: &'a TolerantEvidence,
+        body: &str,
+    ) -> impl Iterator<Item = &'a SampledCheck> + use<'a> {
+        self.checks.get(body).into_iter().flatten().flat_map(|rows| &evidence.sampled_checks[rows.clone()])
     }
 }
 

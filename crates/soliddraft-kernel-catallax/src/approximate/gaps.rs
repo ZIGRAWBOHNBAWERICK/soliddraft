@@ -4,18 +4,20 @@
 //! own curve, and the corners at its ends, are from the surface of each face that joins there.
 //! What it found is read here. A body that was taken with the tolerance its file's header gives
 //! was not measured, and what a step on a part within a tolerance wrote is one, so its edges are
-//! measured here, at the points the display draws them through. Either is a finding, not a bound.
+//! followed here along the same curves, over the same surfaces ([`along`]). Either is a finding,
+//! not a bound.
 
 use std::collections::HashMap;
 
-use catallax_import::tolerant::admission::TolerantImport;
+use catallax_import::tolerant::admission::{TolerantEvidence, TolerantImport};
 use catallax_import::tolerant::native::NativeLocation;
 use catallax_import::tolerant::opened::BodyView;
 use catallax_numbers::NumericalCheck;
 use catallax_topology::numerical::tolerance::{RECORDED_USE, RECORDED_VERTEX};
 use soliddraft_kernel_api::EdgeGap;
 
-use super::cover::Known;
+use super::along::{Follow, Path, on_curve};
+use super::cover::{Known, Surfaces};
 use super::facts::FileFacts;
 use super::*;
 
@@ -24,6 +26,10 @@ const STORED_OVER_MEASURED: f64 = 1.1;
 
 /// Two distances this close, in millimetres, are one.
 const SAME: f64 = 1e-9;
+
+/// A gap this much wider than twice what the stations of an edge show, in millimetres, is at a
+/// place between them.
+const BETWEEN: f64 = 1e-6;
 
 /// Where on an edge its largest gap is.
 #[derive(Clone)]
@@ -50,6 +56,15 @@ pub(super) struct Reading {
     gap: Option<f64>,
     cause: GapCause,
     place: Place,
+    /// The gap is known and not its place: Catallax keeps only how wide it is between stations.
+    between: bool,
+}
+
+impl Reading {
+    /// An edge that is where its faces meet.
+    fn closed(edge: EdgeId) -> Self {
+        Self { edge, faces: Vec::new(), gap: Some(0.0), cause: GapCause::Edge, place: Place::Unknown, between: false }
+    }
 }
 
 /// The distances found along one edge, as they are gathered.
@@ -64,6 +79,28 @@ struct Found {
 }
 
 impl Found {
+    /// Looks along the edge over one of its faces. `ends` are the corners its curve runs between.
+    fn follow(
+        &mut self,
+        face: FaceId,
+        mut follow: Follow<'_, '_>,
+        seeds: &[NativeLocation],
+        ends: [Vec3; 2],
+        dec: &mut Decider,
+    ) -> Result<(), Refusal> {
+        for spot in follow.spots(seeds, dec)? {
+            let Some(end) = spot.end() else {
+                self.face(face, spot.gap, || Place::Point(spot.point));
+                continue;
+            };
+            // The curve must end in the corner, and both be on the face.
+            let corner = ends[end];
+            let off = follow.off(corner, &spot, dec)?;
+            self.corner(spot.gap.max(off).max(spot.point.distance(corner)), || Place::Point(corner));
+        }
+        Ok(())
+    }
+
     fn face(&mut self, face: FaceId, gap: f64, place: impl FnOnce() -> Place) {
         let at = self.faces.iter().position(|(own, ..)| *own == face).unwrap_or_else(|| {
             self.faces.push((face, 0.0, None));
@@ -93,10 +130,11 @@ impl Found {
                 let cause = if alone { GapCause::Face(face) } else { GapCause::Edge };
                 (cause, gap, place.unwrap_or(Place::Unknown))
             }
-            (None, _) => return Reading { edge, faces, gap: None, cause: GapCause::Edge, place: Place::Unknown },
+            (None, _) => return Reading { faces, gap: None, ..Reading::closed(edge) },
         };
+        let between = self.widest > 2.0 * gap + BETWEEN;
         let gap = Some(gap.max(self.widest)).filter(|gap| gap.is_finite());
-        Reading { edge, faces, gap, cause, place }
+        Reading { edge, faces, gap, cause, place, between }
     }
 }
 
@@ -178,54 +216,76 @@ impl Approximate {
             return Ok(readings.clone());
         }
         let readings = match self.measured_by_catallax() {
-            Some(readings) => readings,
-            None => self.measured_here()?,
+            Some(readings) => self.placed(readings)?,
+            None => self.measured_here(None)?,
         };
         Ok(self.readings.get_or_init(|| Arc::new(readings)).clone())
+    }
+
+    /// Follows the edges whose widest gap has no place yet, to find it and its cause.
+    fn placed(&self, mut readings: Vec<Reading>) -> KernelResult<Vec<Reading>> {
+        let hidden: BTreeSet<EdgeId> = readings.iter().filter(|own| own.between).map(|own| own.edge).collect();
+        if hidden.is_empty() {
+            return Ok(readings);
+        }
+        let mut found: HashMap<EdgeId, Reading> =
+            self.measured_here(Some(&hidden))?.into_iter().map(|reading| (reading.edge, reading)).collect();
+        for own in readings.iter_mut().filter(|own| own.between) {
+            if let Some(found) = found.remove(&own.edge).filter(|found| found.gap.is_some()) {
+                let gap = own.gap.max(found.gap);
+                *own = Reading { gap, ..found };
+            }
+        }
+        Ok(readings)
     }
 
     /// What Catallax measured. `None` where it did not measure the whole body.
     fn measured_by_catallax(&self) -> Option<Vec<Reading>> {
         let Geometry::Opened(opened) = &self.geometry else { return self.of_numerical(self.body().ok()?) };
-        if opened.healed().is_some() {
-            // A checked model: its edges are where its faces meet.
-            let read = |edge: &EdgeId| Reading {
-                edge: *edge,
-                faces: Vec::new(),
-                gap: Some(0.0),
-                cause: GapCause::Edge,
-                place: Place::Unknown,
-            };
-            return Some(self.edges.values().map(read).collect());
-        }
         let mut readings = Vec::new();
         for index in &opened.bodies {
             readings.extend(match opened.file.body(*index)? {
-                BodyView::Tolerant { import, body } => self.of_admission(import, body, *index)?,
+                BodyView::Tolerant { import, body } => {
+                    self.of_admission(import, &self.facts_of(import.evidence()), body, *index)?
+                }
                 BodyView::Numerical(body) => self.of_numerical(body)?,
-                _ => return None,
+                BodyView::Certified { model, body } => self.of_model(model, body),
+                BodyView::Surfaces { .. } => return None,
             });
         }
         Some(readings)
     }
 
+    /// The edges of a checked model are where its faces meet.
+    fn of_model(&self, model: &catallax_topology::Model, body: catallax_topology::BodyId) -> Vec<Reading> {
+        let edges = model.edges_of_body(body).into_iter();
+        edges
+            .filter_map(|edge| self.edges.get(&imported::entity_key(edge.index())))
+            .map(|edge| Reading::closed(*edge))
+            .collect()
+    }
+
+    fn facts_of(&self, evidence: &TolerantEvidence) -> Arc<FileFacts> {
+        self.facts.clone().unwrap_or_else(|| Arc::new(FileFacts::of_evidence(evidence)))
+    }
+
     /// What was measured of a body as its file was opened. The widest gap of an edge is sought
-    /// between the stations its distances are kept at, and is kept with the slack of the faces.
-    fn of_admission(&self, import: &TolerantImport, body: usize, index: usize) -> Option<Vec<Reading>> {
+    /// between the stations its distances are kept at too. That record may hold the slack of a
+    /// face on top. Those of the edge's ends and of each face as a whole never do, so one of them
+    /// that the edge's own record leaves room for is what was measured.
+    fn of_admission(
+        &self,
+        import: &TolerantImport,
+        facts: &FileFacts,
+        body: usize,
+        index: usize,
+    ) -> Option<Vec<Reading>> {
         let solid = &import.bodies()[body];
         // The header's number stands in every place of such a body.
         if solid.recorded_tolerance_mm().is_some() {
             return None;
         }
         let evidence = import.evidence();
-        let local;
-        let facts = match &self.facts {
-            Some(facts) => facts,
-            None => {
-                local = Arc::new(FileFacts::of_evidence(evidence));
-                &local
-            }
-        };
         let mut found: BTreeMap<&str, Found> = BTreeMap::new();
         for trim in facts.trims(evidence, solid.name()) {
             let Some(face) = self.faces.get(&trim.face) else { continue };
@@ -244,10 +304,24 @@ impl Approximate {
             .filter(|row| row.kind == "face")
             .filter_map(|row| Some((*self.faces.get(&row.entity)?, row.tolerance_mm)))
             .collect();
+        let mut ends: HashMap<&str, f64> = HashMap::new();
+        let mut most: HashMap<FaceId, f64> = HashMap::new();
+        for check in facts.checks(evidence, solid.name()) {
+            let own = match self.faces.get(&check.scope) {
+                Some(face) => most.entry(*face).or_default(),
+                None => ends.entry(&check.scope).or_default(),
+            };
+            *own = own.max(check.maximum_residual_mm);
+        }
         for row in rows().filter(|row| row.kind == "edge") {
             let Some(edge) = found.get_mut(row.entity.as_str()) else { continue };
-            let most = edge.faces.iter().filter_map(|(face, ..)| slack.get(face)).copied().fold(0.0, f64::max);
-            edge.widest = row.maximum_sample_residual_mm - most;
+            let of = |known: &HashMap<FaceId, f64>| -> Vec<f64> {
+                edge.faces.iter().filter_map(|(face, ..)| known.get(face)).copied().collect()
+            };
+            let least = row.maximum_sample_residual_mm - of(&slack).into_iter().fold(0.0, f64::max);
+            let measured = of(&most).into_iter().filter(|most| *most <= row.maximum_sample_residual_mm);
+            let widest = measured.chain(ends.get(row.entity.as_str()).copied()).fold(least, f64::max);
+            edge.widest = widest;
         }
         let edges = solid.definition().edges().iter();
         let read = edges.filter_map(|edge| {
@@ -315,51 +389,125 @@ impl Approximate {
         keyed.map(|(edge, found)| Some(found.read(*self.edges.get(&edge.key)?))).collect()
     }
 
-    /// Measures every edge against the surfaces of its faces, at the points the display draws it
-    /// through, which lie closer together where the curve bends.
-    fn measured_here(&self) -> KernelResult<Vec<Reading>> {
-        let sample = self.sample(&catallax_mesh::MeshOptions::default())?;
-        let topology = self.topology()?;
-        let paths: HashMap<EdgeId, &[usize]> =
-            sample.edges.iter().filter_map(|e| Some((*self.edges.get(&e.edge)?, e.vertices.as_slice()))).collect();
-        let keys: HashMap<FaceId, &str> = self.faces.iter().map(|(key, id)| (*id, key.as_str())).collect();
+    /// Follows every edge along its own curve over the surfaces of its faces, or only these.
+    fn measured_here(&self, only: Option<&BTreeSet<EdgeId>>) -> KernelResult<Vec<Reading>> {
         // It ends with the edges, or on Cancel.
         let policy = RequestPolicy::Limited(crate::request::UNLIMITED_WORK);
-        on_request_allowance(policy, "edge_gaps", |dec| {
+        let measured = on_request_allowance(policy, "edge_gaps", |dec| {
             let surfaces = self.surfaces(dec)?;
-            let mut known: HashMap<FaceId, Known> = HashMap::new();
-            let mut readings = Vec::with_capacity(topology.edges.len());
-            for edge in &topology.edges {
-                let mut faces = edge.faces.clone();
-                faces.sort_unstable();
-                faces.dedup();
-                let path = paths.get(&edge.id).copied().unwrap_or_default();
-                let mut points: Vec<Vec3> = path.iter().map(|v| Vec3::from(sample.positions[*v])).collect();
-                // A straight edge is drawn from end to end, and its middle tells it from its corners.
-                if let [from, to] = points[..] {
-                    points.insert(1, (from + to) * 0.5);
-                }
-                let mut found = Found::default();
-                for (place, point) in points.iter().copied().enumerate() {
-                    let end = place == 0 || place + 1 == points.len();
-                    for face in &faces {
-                        // An edge whose faces cannot all be read is not measured.
-                        let gap = match keys.get(face).and_then(|key| surfaces.get(*key)) {
-                            Some(surface) => known.entry(*face).or_default().find(surface, point, dec)?.0,
-                            None => f64::INFINITY,
-                        };
-                        if end {
-                            found.corner(gap, || Place::Point(point));
-                        } else {
-                            found.face(*face, gap, || Place::Point(point));
-                        }
+            let mut readings = Vec::new();
+            match &self.geometry {
+                Geometry::Opened(opened) => {
+                    for index in &opened.bodies {
+                        readings.extend(match opened.file.body(*index) {
+                            Some(BodyView::Tolerant { import, body }) => {
+                                self.follow_file(import, body, &surfaces, only, dec)?
+                            }
+                            Some(BodyView::Numerical(body)) => self.follow_numerical(body, &surfaces, only, dec)?,
+                            Some(BodyView::Certified { model, body }) => self.of_model(model, body),
+                            Some(BodyView::Surfaces { .. }) | None => Vec::new(),
+                        });
                     }
                 }
-                readings.push(found.read(edge.id));
+                _ => {
+                    if let Ok(body) = self.body() {
+                        readings = self.follow_numerical(body, &surfaces, only, dec)?;
+                    }
+                }
             }
             Ok(readings)
-        })
-        .map_err(|refusal| crate::query_error("edge_gaps", refusal))
+        });
+        measured.map_err(|refusal| crate::query_error("edge_gaps", refusal))
+    }
+
+    /// Follows the edges of a body of a file. However the body was taken, it is kept where each
+    /// station of an edge is on the edge's curve and on the face.
+    fn follow_file(
+        &self,
+        import: &TolerantImport,
+        body: usize,
+        surfaces: &Surfaces<'_>,
+        only: Option<&BTreeSet<EdgeId>>,
+        dec: &mut Decider,
+    ) -> Result<Vec<Reading>, Refusal> {
+        let solid = &import.bodies()[body];
+        let definition = solid.definition();
+        let corner = |vertex: usize| position(&definition.vertices()[vertex].source.point);
+        let named: HashMap<&str, _> = definition.edges().iter().map(|edge| (edge.name.as_str(), edge)).collect();
+        let mut found: HashMap<EdgeId, Found> = HashMap::new();
+        let mut known: HashMap<FaceId, Known> = HashMap::new();
+        let evidence = import.evidence();
+        for trim in self.facts_of(evidence).trims(evidence, solid.name()) {
+            let (Some(face), Some(id), Some(edge)) =
+                (self.faces.get(&trim.face), self.edges.get(&trim.edge), named.get(trim.edge.as_str()))
+            else {
+                continue;
+            };
+            if only.is_some_and(|only| !only.contains(id)) {
+                continue;
+            }
+            let found = found.entry(*id).or_default();
+            let ([first, .., last], Some(surface)) = (&trim.samples[..], surfaces.get(&trim.face)) else {
+                found.face(*face, f64::INFINITY, || Place::Unknown);
+                continue;
+            };
+            let range = [first, last].map(|sample| sample.curve.parameters[0]);
+            let mut ends = edge.vertices.map(corner);
+            if !trim.forward {
+                ends.reverse();
+            }
+            let path = if edge.degenerate {
+                Path::point(ends[0])
+            } else if let Some(curve) =
+                imported::written_curve(import, &edge.name, dec).and_then(|curve| import.native_curve(curve))
+            {
+                Path::native(curve, range, dec)?
+            } else if let catallax_import::Curve::Line(origin, direction) = &edge.curve {
+                Path::line(position(origin), position(direction), range)
+            } else {
+                found.face(*face, f64::INFINITY, || Place::Unknown);
+                continue;
+            };
+            let seeds: Vec<NativeLocation> = trim.samples.iter().map(|sample| sample.surface).collect();
+            let follow = Follow { path: &path, surface, known: known.entry(*face).or_default() };
+            found.follow(*face, follow, &seeds, ends, dec)?;
+        }
+        let edges = definition.edges().iter().filter_map(|edge| self.edges.get(&edge.name));
+        Ok(read(edges.copied(), found, only))
+    }
+
+    /// Follows the edges of a numerical body.
+    fn follow_numerical(
+        &self,
+        body: &NumericalBody,
+        surfaces: &Surfaces<'_>,
+        only: Option<&BTreeSet<EdgeId>>,
+        dec: &mut Decider,
+    ) -> Result<Vec<Reading>, Refusal> {
+        let definition = body.definition();
+        let mut found: HashMap<EdgeId, Found> = HashMap::new();
+        for face in &definition.faces {
+            let Some(id) = self.faces.get(&face.key) else { continue };
+            let mut known = Known::default();
+            for trim in face.loops.iter().flatten() {
+                let edge = &definition.edges[trim.edge];
+                let Some(own) = self.edges.get(&edge.key).filter(|own| only.is_none_or(|only| only.contains(own)))
+                else {
+                    continue;
+                };
+                let found = found.entry(*own).or_default();
+                let Some(surface) = surfaces.get(&face.key) else {
+                    found.face(*id, f64::INFINITY, || Place::Unknown);
+                    continue;
+                };
+                let path = Path::numerical(&edge.curve, &edge.parameters);
+                let ends = edge.vertices.map(|vertex| position(&definition.vertices[vertex].position));
+                let follow = Follow { path: &path, surface, known: &mut known };
+                found.follow(*id, follow, &[], ends, dec)?;
+            }
+        }
+        let edges = definition.edges.iter().filter_map(|edge| self.edges.get(&edge.key));
+        Ok(read(edges.copied(), found, only))
     }
 
     /// Where the largest gap of each of these edges is. One whose place cannot be read is left out.
@@ -372,9 +520,10 @@ impl Approximate {
                 let at = match &reading.place {
                     Place::Point(at) => Some(*at),
                     Place::Unknown => None,
-                    Place::Curve { edge, at } => {
-                        self.body().ok().and_then(|body| on_curve(&body.definition().edges[*edge].curve, at, dec))
-                    }
+                    Place::Curve { edge, at } => match self.body() {
+                        Ok(body) => on_curve(&body.definition().edges[*edge].curve, at, dec)?,
+                        Err(_) => None,
+                    },
                     Place::Face { body, face, at } => match opened.and_then(|opened| opened.file.body(*body)) {
                         Some(BodyView::Tolerant { import, body }) => {
                             import.compile_carriers(body, dec).map_err(imported::error)?;
@@ -398,9 +547,16 @@ fn curve_place(edge: usize, parameters: &[Rational]) -> Place {
     parameters.first().map_or(Place::Unknown, |at| Place::Curve { edge, at: at.clone() })
 }
 
-fn on_curve(curve: &catallax_shapes::Curve, at: &Rational, dec: &Decider) -> Option<Vec3> {
-    let point = curve.sample(at, 64, dec).ok()??;
-    Some(Vec3::from(point.each_ref().map(|along| along.mid().to_f64_nearest())))
+/// The readings of these edges. One that nothing was found of is not measured.
+fn read(
+    edges: impl Iterator<Item = EdgeId>,
+    mut found: HashMap<EdgeId, Found>,
+    only: Option<&BTreeSet<EdgeId>>,
+) -> Vec<Reading> {
+    edges
+        .filter(|edge| only.is_none_or(|only| only.contains(edge)))
+        .map(|edge| found.remove(&edge).unwrap_or_default().read(edge))
+        .collect()
 }
 
 #[cfg(test)]
@@ -429,9 +585,38 @@ mod tests {
         let fit = disc.fit().unwrap();
         assert_eq!((fit.gap_mm, fit.edge), (worst.gap_mm, Some(worst.edge)));
         assert_eq!((fit.cause, fit.unmeasured), (Some(GapCause::Corner), 0));
-        let here = disc.measured_here().unwrap();
+        let here = disc.measured_here(None).unwrap();
         let here = here.iter().max_by(|a, b| a.gap.unwrap().total_cmp(&b.gap.unwrap())).unwrap();
         assert!((here.gap.unwrap() - 0.1).abs() < 1e-3 && here.edge == worst.edge, "{:?}", here.gap);
         assert_eq!(here.cause, GapCause::Corner);
+    }
+
+    /// One edge runs 0.002 mm over a face between two stations. When Catallax opens a file its
+    /// record of that holds the slack of the face, and when it repairs one it does not. Either
+    /// way the gap is what was measured, and following the edge finds the same.
+    #[test]
+    fn a_gap_between_stations_is_read_whole_from_either_record() {
+        let block = include_str!("../../../soliddraft-app/tests/data/bored-block.step");
+        let bump = include_str!("../../../soliddraft-app/tests/data/bumped-edge.step.txt");
+        let text = block.replacen("6.003", "6.", 1).replacen("#40=LINE('',#39,#38);\n", bump, 1);
+        assert!(text.contains("#304="));
+        let opened = super::super::cover::tests::open(&text);
+        let sha256 = catallax_import::sha256_hex(text.as_bytes());
+        let repaired = catallax_import::tolerant::admission::import_step(
+            text.as_bytes(),
+            &sha256,
+            Default::default(),
+            &mut Decider::default(),
+        )
+        .unwrap();
+        let widest = |readings: &[Reading]| readings.iter().filter_map(|own| own.gap).fold(0.0, f64::max);
+        let facts = FileFacts::of_evidence(repaired.evidence());
+        let read = widest(&opened.of_admission(&repaired, &facts, 0, 0).unwrap());
+        assert!((read - 0.002).abs() < 1e-8, "{read}");
+        let fit = opened.fit().unwrap();
+        assert!((fit.gap_mm.unwrap() - 0.002).abs() < 1e-8, "{fit:?}");
+        assert!(fit.at.unwrap().distance(Vec3::new(-9.4, -8.0, 6.0)) < 0.1, "{fit:?}");
+        let here = widest(&opened.measured_here(None).unwrap());
+        assert!((here - 0.002).abs() < 1e-8, "{here}");
     }
 }

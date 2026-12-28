@@ -24,7 +24,7 @@ pub(crate) enum Source<'a> {
 }
 
 /// Whether a refusal says the allowance ended, and nothing about the geometry.
-fn ran_out(refusal: &Refusal) -> bool {
+pub(super) fn ran_out(refusal: &Refusal) -> bool {
     refusal.code.contains("budget") || refusal.code.contains("deadline")
 }
 
@@ -790,12 +790,17 @@ pub(super) mod tests {
         let step = kernel.export_step(exact, &StepOptions::default()).unwrap().text;
         let moved = step.replacen("=CARTESIAN_POINT('',(10.,0.,6.))", "=CARTESIAN_POINT('',(10.1,0.,6.))", 1);
         assert_ne!(moved, step);
-        let sha256 = catallax_import::sha256_hex(moved.as_bytes());
+        open(&moved)
+    }
+
+    pub(in crate::approximate) fn open(step: &str) -> Arc<Approximate> {
+        let kernel = crate::CatallaxKernel::new();
+        let sha256 = catallax_import::sha256_hex(step.as_bytes());
         let options = Default::default();
         let request = ImportStepRequest {
             source_solid: None,
-            name: "disc.step",
-            source: moved.as_bytes(),
+            name: "part.step",
+            source: step.as_bytes(),
             sha256: &sha256,
             options: &options,
             decisions: &[],
@@ -804,7 +809,7 @@ pub(super) mod tests {
             numbering: None,
             pose: None,
         };
-        let imported = kernel.import_step(&OpTag::new("disc"), &request).unwrap();
+        let imported = kernel.import_step(&OpTag::new("part"), &request).unwrap();
         kernel.approximate(imported.bodies[0].result.body).unwrap().unwrap()
     }
 

@@ -8,6 +8,7 @@ use soliddraft_kernel_api::{
     Gyroid, HistoryRecord, Hole, HoleDepth, HoleHead, HolePlacement, HoleTip, ImportFormat, ImportOptions, ImportRoute,
     ImportStepRequest, ImportStepResult, ImportedBody, KernelError, KernelResult, Lattice, Mirror, OpResult, OpTag,
     Origin, PatternLayout, Plane, Point2, Profile, ShapeEdit, Vec3, cannot, drawing::Curve3, scan::ScanDeviation,
+    settled,
 };
 
 use crate::derived::{self, Sources};
@@ -757,9 +758,11 @@ impl Document {
     }
 
     fn build_revolve(&self, f: &Feature, r: &RevolveFeature, current: Option<BodyId>) -> Built {
-        if !r.angle_deg.is_finite()
-            || r.angle_deg <= 0.0
-            || r.angle_deg > 360.0
+        // A whole turn worked out as 360.00000000000006 degrees is still a whole turn.
+        let angle_deg = settled(r.angle_deg);
+        if !angle_deg.is_finite()
+            || angle_deg <= 0.0
+            || angle_deg > 360.0
             || !r.axis_origin.iter().chain(&r.axis_direction).all(|v| v.is_finite())
             || r.axis_direction.iter().all(|v| *v == 0.0)
         {
@@ -772,7 +775,7 @@ impl Document {
                 &soliddraft_kernel_api::Revolve {
                     axis_origin: r.axis_origin.into(),
                     axis_direction: r.axis_direction.into(),
-                    angle_deg: r.angle_deg,
+                    angle_deg,
                 },
             )
         })

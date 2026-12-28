@@ -458,6 +458,16 @@ impl ProfilePlace {
     }
 }
 
+/// A number as the program that made it meant it. Binary arithmetic leaves 118 degrees as
+/// 117.99999999999999 and a whole turn as 360.00000000000006, and an exact reading after that
+/// takes another number: a listed choice is missed, a limit is passed, and an angle whose
+/// sine is cheap to write stands beside the one that was meant. A value within round-off of a
+/// decimal of twelve digits is that decimal; any other value is left as it is.
+pub fn settled(value: f64) -> f64 {
+    let short: f64 = format!("{value:.11e}").parse().unwrap_or(value);
+    if (short - value).abs() <= value.abs() * 1e-13 { short } else { value }
+}
+
 /// Parameters of a revolution of a profile body about an axis.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Revolve {
@@ -2777,4 +2787,18 @@ pub enum LoftShape {
     Ruled,
     /// A smooth curve through every profile.
     Smooth,
+}
+
+#[cfg(test)]
+mod settled_tests {
+    use super::settled;
+
+    #[test]
+    fn a_number_keeps_every_digit_somebody_meant() {
+        let worked: f64 = 118.0 * std::f64::consts::PI / 180.0 / (std::f64::consts::PI / 180.0);
+        assert_eq!([settled(worked), settled(0.1 + 0.2), settled(-90.00000000000001)], [118.0, 0.3, -90.0]);
+        for meant in [0.0, 117.5, 1.0 / 3.0, 360.0 / 7.0, 90.0000001, 1e-17] {
+            assert_eq!(settled(meant), meant);
+        }
+    }
 }

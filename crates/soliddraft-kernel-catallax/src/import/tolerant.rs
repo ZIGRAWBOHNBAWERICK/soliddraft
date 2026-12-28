@@ -293,13 +293,13 @@ impl CatallaxKernel {
             && let Some(BodyView::Certified { model, body }) = opened.body(index)
         {
             if try_exact {
-                match self.import_exact_checkpoint(tag, request, &opened, index, written(model, body)?) {
-                    // Exact is more than opening asks for. A body whose exact build or proven
-                    // mesh cannot be made is still the solid that was read, and is kept as that.
-                    Err(refused) if !Interrupt::current().is_some_and(|i| i.stopped()) => {
-                        log::warn!("{}: kept as it was read, without its exact build: {refused}", request.name);
-                    }
-                    built => return built,
+                // Exact is more than opening asks for. A body whose exact build or proven mesh
+                // cannot be made is still the solid that was read, and is kept as that.
+                let build = || self.import_exact_checkpoint(tag, request, &opened, index, written(model, body)?);
+                match crate::request::within_share(BUILD_WORK, build).0 {
+                    Some(Ok(built)) => return Ok(built),
+                    Some(Err(refused)) => log::warn!("{}: kept as it was read: {refused}", request.name),
+                    None => log::warn!("{}: kept as it was read: its exact build takes too much work", request.name),
                 }
             }
             // An exact body is read where the file has it, and any other where the part has it.

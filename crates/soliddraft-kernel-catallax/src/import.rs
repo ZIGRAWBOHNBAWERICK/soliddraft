@@ -21,6 +21,10 @@ pub(super) const TOO_COMPLEX: &str = "This file is too complex to open yet.";
 /// exact.
 const EXACT_WORK: u64 = catallax_topology::numerical::DEFAULT_WORK;
 
+/// The work the exact build of a body and its proven mesh may spend before the body is kept as
+/// it was read: what Catallax gives any exact build.
+const BUILD_WORK: u64 = catallax_app::DEFAULT_BUILD_WORK;
+
 /// The work that read may spend. A solid of every body takes a small part of it, whatever its
 /// shape. The rest goes to proofs, which a hole in a body that is not exact needs: on public
 /// parts up to 200,000,000 units. Saved parts are read with the same, so theirs stay too.
@@ -735,11 +739,15 @@ impl CatallaxKernel {
             ImportFormat::Iges => OpKind::ImportIges,
             ImportFormat::Mesh => unreachable!(),
         };
-        match self.build_imported_body(kind, tag, request, record, name, None) {
-            // The build is the exact reader's last step, and the approximate read can answer for
-            // it as for the others. Exact is more than opening asks for.
-            Err(_) if shared && !Interrupt::current().is_some_and(|i| i.stopped()) => self.import_as_read(tag, request),
-            built => built,
+        let build = || self.build_imported_body(kind, tag, request, record, name, None);
+        if !shared {
+            return build();
+        }
+        // The build is the exact route's last step, so it has a share as the others have, and the
+        // approximate read answers for it as for them. Exact is more than opening asks for.
+        match crate::request::within_share(BUILD_WORK, build).0 {
+            Some(Ok(built)) => Ok(built),
+            _ => self.import_as_read(tag, request),
         }
     }
 

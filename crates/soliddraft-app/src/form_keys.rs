@@ -50,7 +50,11 @@ impl Drawn {
         let mut order: Vec<Id> = bar.iter().map(|value| value.id).collect();
         order.extend(panel.iter().filter(|value| twin(value).is_none()).map(|value| value.id));
         let value = |id: Id| self.values.iter().find(|value| value.id == id);
-        order.extend(self.controls.iter().copied().filter(|id| ours(*id) && value(*id).is_none()));
+        // The controls go on from where the first value stands in the panel, and round.
+        let start = panel.first().or(bar.first()).map(|value| value.id);
+        let at = start.and_then(|id| self.controls.iter().position(|control| *control == id)).unwrap_or(0);
+        let controls = self.controls[at..].iter().chain(&self.controls[..at]).copied();
+        order.extend(controls.filter(|id| ours(*id) && value(*id).is_none()));
         // From the panel's field for the number box's value it goes on as from the box.
         let from = value(focused).and_then(twin).map_or(focused, |twin| twin.id);
         let at = order.iter().position(|id| *id == from)?;
@@ -142,7 +146,11 @@ pub(crate) fn form<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui, bool) -> R) -> R {
 /// form, so Tab goes from the number box to the panel's values and back. Enter is told to the
 /// first part that is drawn.
 pub(crate) fn tool<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui, bool) -> R) -> R {
-    draw(ui, Id::new("the open tool"), add)
+    draw(ui, tool_id(), add)
+}
+
+fn tool_id() -> Id {
+    Id::new("the open tool")
 }
 
 fn draw<R>(ui: &mut Ui, id: Id, add: impl FnOnce(&mut Ui, bool) -> R) -> R {
@@ -198,6 +206,13 @@ pub(crate) fn reached(ctx: &Context, id: Id) -> bool {
 pub(crate) fn unread(ctx: &Context, id: Id) {
     let frame = ctx.cumulative_frame_nr();
     keys(ctx, |k| (k.now.unread, k.unread_at) = (Some(id), Some(frame)));
+}
+
+/// Whether the open tool has a field with the keyboard whose text is no number.
+pub(crate) fn tool_unread(ctx: &Context) -> bool {
+    keys(ctx, |k| {
+        [&k.last, &k.now].into_iter().any(|drawn| drawn.unread.and_then(|id| drawn.root(id)) == Some(tool_id()))
+    })
 }
 
 /// Whether the click being answered took the keyboard from text that is no number. A button

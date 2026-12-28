@@ -340,6 +340,8 @@ pub struct FeatureEditor {
     /// The viewport shows the feature's preview. The panel's eye turns it off to see
     /// the part as it is.
     pub show_preview: bool,
+    /// The number being typed cannot be read yet.
+    pub(crate) unread: bool,
     /// The extrusion or cut the preview built, kept for OK.
     prepared: Option<PreparedForm>,
     /// A hole's positions that do not start on its face, by index, as the last preview found.
@@ -475,6 +477,7 @@ impl FeatureEditor {
             refused: None,
             merge: true,
             show_preview: true,
+            unread: false,
             prepared: None,
             off_face: Vec::new(),
         }
@@ -641,8 +644,8 @@ impl FeatureEditor {
         }
     }
 
-    /// Regenerates the preview when the parameters changed. A refused size shows no
-    /// preview, so no picture stands for a value that was not accepted.
+    /// Regenerates the preview when the parameters changed. A number that cannot be read shows
+    /// no preview, so no picture stands for a value that was not accepted.
     pub fn refresh(&mut self, doc: &Document) {
         let before = match self.target.and_then(|id| doc.index_of(id)) {
             Some(i) => doc.body_before(i),
@@ -655,6 +658,12 @@ impl FeatureEditor {
         if self.marked.0 != self.edges() || self.marked.1 != before {
             self.marked = (self.edges().to_vec(), before);
             self.marks = doc.edge_paths(&self.marked.0, before);
+        }
+        if self.unread {
+            self.preview = Preview::default();
+            self.error = None;
+            self.last = None;
+            return;
         }
         if self.last.as_ref() == Some(&self.params) {
             return;

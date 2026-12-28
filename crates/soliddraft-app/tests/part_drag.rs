@@ -294,7 +294,8 @@ fn the_handle_moves_along_one_axis_and_takes_a_number() {
         app.run_steps(4);
         release(app, grab);
         assert_eq!(placed(app, 1).translation, start.translation + DVec3::X * 25.0);
-        assert_eq!(number(app, "Move along X by"), "25 mm");
+        // The box keeps the keyboard, so it shows the digits alone.
+        assert_eq!(number(app, "Move along X by"), "25");
         act(app, AssemblyAction::Undo);
         act(app, AssemblyAction::Undo);
         assert_eq!((placed(app, 1), number(app, "Move along X by")), (start, "0 mm".to_owned()));

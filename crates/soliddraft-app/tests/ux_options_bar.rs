@@ -303,10 +303,11 @@ fn a_sketch_shows_its_reference_dimensions_beside_the_driving_ones() {
     case.run(&mut app, |case, app| {
         app.state_mut().state.doc.selection = Some(Selection::Feature(id));
         settle(app);
-        for expected in ["Distance", "60", "(40 mm)"] {
+        for expected in ["Distance", "60"] {
             text(app, expected);
         }
         case.frame(app, "reference");
+        under_more(app, "(40 mm)");
     });
 }
 

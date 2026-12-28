@@ -16,7 +16,10 @@ use soliddraft_model::ValueTable;
 
 use crate::document::{AssemblyDocument, EditError, Edited, key_of};
 use crate::mates::bodies::{End, Gathered, Held, HeldBy, Problem, Rule, Scope, Ties, same};
+use crate::mates::controller::driven_mate;
 use crate::mates::fit::{self, Form};
+use crate::mates::given::{Enclosed, Fraction};
+use crate::mates::mechanism;
 use crate::mates::motion::{self, DistanceEntity, Groups, Heading, Mated, Relation, Went};
 use crate::mates::pull::{Freedom, Pull};
 use crate::mates::reference::{Shape, ShapeKind};
@@ -160,8 +163,9 @@ pub(crate) struct Solved {
     pub status: SolverStatus,
 }
 
+#[derive(Clone)]
 pub(super) struct ProvenProblem {
-    bodies: BTreeMap<Body, Placement>,
+    pub(super) bodies: BTreeMap<Body, Placement>,
     pub(super) constraints: Vec<Constraint>,
     /// The parts `constraints` still name inside a rigid sub-assembly.
     ties: Ties,
@@ -217,6 +221,39 @@ impl ProvenProblem {
             }
         }
         Ok(ProvenProblem { holds, ..ProvenProblem::new(moved, constraints) })
+    }
+
+    /// The part of it that bears on the movers `held`, or on what their mates are.
+    pub(super) fn around(mut self, held: &BTreeSet<Body>) -> ProvenProblem {
+        let (bodies, which) = mechanism::reached(&self.bodies, &self.mated(false), held);
+        let read = std::mem::take(&mut self.constraints).into_iter().enumerate();
+        self.constraints = read.filter(|(i, _)| which.contains(i)).map(|(_, c)| c).collect();
+        self.bodies.retain(|b, _| bodies.contains(b));
+        self.frames.retain(|b| bodies.contains(b));
+        self.ties.0.retain(|_, (mover, _)| bodies.contains(mover));
+        let kept: BTreeSet<&str> = self.constraints.iter().map(Constraint::mate).collect();
+        self.holds.retain(|name| kept.contains(name.as_str()));
+        self.unread.retain(|_, mates| {
+            mates.retain(|name| kept.contains(name.as_str()));
+            !mates.is_empty()
+        });
+        self.movers = self.bodies.len() - self.frames.len();
+        self
+    }
+
+    /// The movers the mates called `names` read.
+    pub(super) fn movers_of(&self, names: &BTreeSet<String>) -> BTreeSet<Body> {
+        let named = self.constraints.iter().filter(|c| names.contains(c.mate()));
+        named.flat_map(motion::reads).map(|b| self.ties.mover(b).clone()).collect()
+    }
+
+    /// Its constraints by the mate they are of.
+    pub(super) fn by_mate(self) -> BTreeMap<String, Vec<Constraint>> {
+        let mut out: BTreeMap<String, Vec<Constraint>> = BTreeMap::new();
+        for c in self.constraints {
+            out.entry(c.mate().to_owned()).or_default().push(c);
+        }
+        out
     }
 
     /// `poses` with the parts tied to its movers.
@@ -581,8 +618,7 @@ fn origin(mate: String, body: Body, axes: bool, at: Placement, frame: Option<Bod
         None => Constraint::Origin { mate, body, axes, at },
         Some(a) if axes => Constraint::Lock { mate, a, b: body, relative: Placement::IDENTITY },
         Some(a) => {
-            let zero = || std::array::from_fn(|_| BigRational::zero());
-            Constraint::Points { mate, a, point_a: zero(), b: body, point_b: zero() }
+            Constraint::Points { mate, a, point_a: LocalPoint::default(), b: body, point_b: LocalPoint::default() }
         }
     }
 }
@@ -973,9 +1009,14 @@ impl AssemblyDocument {
     }
 
     pub(crate) fn verify_problem(&mut self, problem: Problem) -> Result<SolverStatus, MateRefusal> {
-        let mut p = self.prove_problem(problem)?;
+        let p = self.prove_problem(problem)?;
+        self.verify(p)
+    }
+
+    /// The status of `p` where its parts are.
+    pub(super) fn verify(&mut self, mut p: ProvenProblem) -> Result<SolverStatus, MateRefusal> {
         let bodies = p.bodies.clone();
-        p.status(&bodies, &mut self.groups).map_err(|r| p.unheld(r))
+        p.status(&bodies, self.last_groups()).map_err(|r| p.unheld(r))
     }
 
     /// Where `truth` has the movers of `p`, when it has them all.
@@ -1005,15 +1046,14 @@ impl AssemblyDocument {
 
     /// Proves that every mate of `truth` holds where it places the parts.
     pub(crate) fn certify_truth(&mut self, truth: &Assembly) -> Result<(), MateRefusal> {
-        let mut p = self.prove_problem(self.gather(&Scope::new(truth, &self.table, &self.store))?)?;
+        let mut p = self.asked(truth)?;
         let bodies = p.bodies.clone();
         p.count_turns(&bodies);
         motion::proved(&bodies, &p.mated(false)).map_err(|r| p.unheld(r))
     }
 
     fn follow_change(&mut self, before: &Assembly, after: &Assembly) -> Result<(ProvenProblem, Went), MateRefusal> {
-        let problem = self.gather(&Scope::new(after, &self.table, &self.store))?;
-        let mut p = self.prove_problem(problem)?;
+        let mut p = self.asked(after)?;
         // Turns are counted where the mates held, not where a move wishes a part. A motion that
         // was solved already holds where it is, with its own count.
         if !motion::holds(&p.bodies, &p.mated(false))
@@ -1023,15 +1063,11 @@ impl AssemblyDocument {
         }
         let changed = before.values != after.values || before.mates != after.mates;
         let from = if changed && !before.mates.is_empty() {
-            self.gather(&Scope::new(before, &self.table, &self.store))
-                .and_then(|b| self.prove_problem(b))
-                .ok()
-                .filter(|b| b.bodies == p.bodies && b.ties == p.ties)
-                .map(|mut b| {
-                    let bodies = b.bodies.clone();
-                    b.count_turns(&bodies);
-                    b
-                })
+            self.asked(before).ok().filter(|b| b.bodies == p.bodies && b.ties == p.ties).map(|mut b| {
+                let bodies = b.bodies.clone();
+                b.count_turns(&bodies);
+                b
+            })
         } else {
             None
         };
@@ -1064,9 +1100,8 @@ impl AssemblyDocument {
         truth: &Assembly,
         path: &Body,
         wanted: Wanted,
-    ) -> Result<Solved, MateRefusal> {
-        let problem = self.gather(&Scope::new(truth, &self.table, &self.store))?;
-        let mut p = self.prove_problem(problem)?;
+    ) -> Result<Went, MateRefusal> {
+        let mut p = self.asked(truth)?;
         // Where the movers were: a closed loop follows the wish from there.
         let held = self.placed_by(before, &p).unwrap_or_else(|| p.bodies.clone());
         p.count_turns(&held);
@@ -1110,10 +1145,12 @@ impl AssemblyDocument {
             None => p.settled(&held, Some(path), solve, gives).map_err(|r| p.unheld(r))?,
         };
         p.count_turns(&went.poses);
-        let placements = motion::solve(&went.poses, &p.mated(true)).map_err(|r| p.unheld(r))?;
-        let status = p.status(&placements, &mut self.groups).map_err(|r| p.unheld(r))?;
-        let heading = before.heading.clone().and(went.heading).at(&placements);
-        Ok(Solved { placements, heading, status })
+        let poses = motion::solve(&went.poses, &p.mated(true)).map_err(|r| p.unheld(r))?;
+        // They are proved there. A pose whose freedoms cannot be counted is refused too.
+        p.count_turns(&poses);
+        motion::countable(&poses, &p.mated(true), self.last_groups()).map_err(|r| p.unheld(r))?;
+        let heading = before.heading.clone().and(went.heading).at(&poses);
+        Ok(Went { heading, poses })
     }
 
     /// The accepted assembly's status when it is known without working it out.
@@ -1299,7 +1336,7 @@ impl AssemblyDocument {
             Err(r) if r.code == RefusalCode::UnsupportedPlacement => {
                 let p = |v: &PlaneProof| LocalPlane {
                     normal: v.plane.normal(),
-                    offset: solver::rational(&v.plane.offset).expect("proved rational"),
+                    offset: solver::rational(&v.plane.offset).expect("proved rational").into(),
                 };
                 let (value, lo, hi) = motion::measure_gap(&p(&pa), &p(&pb), &placements)?;
                 (Certainty::Bounded, value, lo, hi, String::new())
@@ -1943,12 +1980,19 @@ impl AssemblyDocument {
         truth: &mut Assembly,
         initialize: Option<&str>,
     ) -> Result<(), MateRefusal> {
-        let mut problem = self.gather(&Scope::new(truth, &self.table, &self.store))?;
-        problem.mates.retain(|m| matches!(m, Gathered::Between { rule: Rule::Mechanical { .. }, .. }));
-        if problem.mates.is_empty() {
-            return Ok(());
-        }
-        let p = self.prove_problem(problem)?;
+        let p = if self.stepping {
+            if !self.counts_turns() {
+                return Ok(());
+            }
+            self.asked(truth)?
+        } else {
+            let mut problem = self.gather(&Scope::new(truth, &self.table, &self.store))?;
+            problem.mates.retain(|m| matches!(m, Gathered::Between { rule: Rule::Mechanical { .. }, .. }));
+            if problem.mates.is_empty() {
+                return Ok(());
+            }
+            self.prove_problem(problem)?
+        };
         // The joints read parts, those inside rigid sub-assemblies too.
         let mut placed = p.bodies.clone();
         p.ties.spread(&mut placed);
@@ -1975,15 +2019,7 @@ impl AssemblyDocument {
                     continue;
                 }
                 if scope.is_root() {
-                    if let Some(Mate::Mechanical { offset, angles, .. }) = truth
-                        .mates
-                        .iter_mut()
-                        .filter_map(|e| match e {
-                            MateEntry::Known(m) => Some(m),
-                            _ => None,
-                        })
-                        .find(|m| m.id() == *id)
-                    {
+                    if let Some(Mate::Mechanical { offset, angles, .. }) = driven_mate(truth, *id) {
                         if initializing {
                             *offset = value;
                         }
@@ -2287,7 +2323,7 @@ impl AssemblyDocument {
                 let k = n.iter().position(|x| *x != 0).expect("signed axis");
                 value += c
                     * (BigRational::from_integer(BigInt::from(n[k])) * (exact(at.translation[k])? - exact(origin[k])?)
-                        + along);
+                        + &along);
             } else {
                 let n = motion::rational_direction(at.rotation, direction);
                 let dot = (0..3)
@@ -2295,7 +2331,7 @@ impl AssemblyDocument {
                     .collect::<Result<Vec<BigRational>, MateRefusal>>()?
                     .into_iter()
                     .sum::<BigRational>();
-                value += c * (dot + along);
+                value += c * (dot + &along);
             }
         }
         Ok(solver::text(&value))
@@ -2783,7 +2819,7 @@ fn relative_lock(mate: &str, a: &Placement, b: &Placement) -> Result<Placement, 
 /// What one end of a mate reads, in its part's frame.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Local {
-    Native(Box<soliddraft_kernel_api::EnclosedSupport>),
+    Native(Box<Enclosed>),
     Plane(LocalPlane),
     Axis(LocalAxis),
     Point(LocalPoint),
@@ -2799,7 +2835,7 @@ pub(crate) enum Local {
 pub(crate) struct LocalArcSlot {
     pub depth: [i8; 3],
     pub centre: LocalPoint,
-    pub radius: BigRational,
+    pub radius: Fraction,
     pub ends: [LocalPoint; 2],
 }
 
@@ -2813,7 +2849,7 @@ pub(crate) struct LocalOutline {
 }
 
 /// An arc of an outline: its centre, its radius squared and whether it turns anticlockwise.
-pub(crate) type LocalArc = (LocalPoint, BigRational, bool);
+pub(crate) type LocalArc = (LocalPoint, Fraction, bool);
 
 /// A profile in its part's frame.
 #[derive(Clone, Debug, PartialEq)]
@@ -2828,21 +2864,31 @@ pub(crate) struct LocalProfile {
 
 /// What a proven profile or slot reads.
 fn read_shape(body: Body, shape: Shape) -> Read {
+    let point = |p: [BigRational; 3]| p.map(Fraction::from);
     let local = match shape {
         Shape::Profile(p) => Local::Profile(LocalProfile {
-            plane: LocalPlane { normal: p.normal, offset: p.offset },
-            centre: p.centre,
+            plane: LocalPlane { normal: p.normal, offset: p.offset.into() },
+            centre: point(p.centre),
             sides: p.sides,
             edges: Some(p.edges.into_iter().map(glam::DVec3::from_array).collect()),
         }),
-        Shape::Slot(s) => Local::Slot(LocalSlot { depth: s.depth, ends: s.ends }),
+        Shape::Slot(s) => Local::Slot(LocalSlot { depth: s.depth, ends: s.ends.map(point) }),
         Shape::ArcSlot(s) => {
             let s = *s;
-            Local::ArcSlot(Box::new(LocalArcSlot { depth: s.depth, centre: s.centre, radius: s.radius, ends: s.ends }))
+            Local::ArcSlot(Box::new(LocalArcSlot {
+                depth: s.depth,
+                centre: point(s.centre),
+                radius: s.radius.into(),
+                ends: s.ends.map(point),
+            }))
         }
         Shape::Outline(o) => Local::Outline(LocalOutline {
-            plane: LocalPlane { normal: o.normal, offset: o.offset },
-            pieces: o.pieces.into_iter().map(|p| (p.from, p.arc, p.spline)).collect(),
+            plane: LocalPlane { normal: o.normal, offset: o.offset.into() },
+            pieces: o
+                .pieces
+                .into_iter()
+                .map(|p| (point(p.from), p.arc.map(|(c, squared, ccw)| (point(c), squared.into(), ccw)), p.spline))
+                .collect(),
         }),
     };
     Read { body, local, radius: None, slope: None }
@@ -2850,13 +2896,10 @@ fn read_shape(body: Body, shape: Shape) -> Read {
 
 /// The way an end slides and how far it lies that way from its part's origin: a plane's
 /// normal and offset, or an axis's direction and its point's place along it.
-fn slide_of(mate: &str, local: Local) -> Result<([i8; 3], BigRational), MateRefusal> {
+fn slide_of(mate: &str, local: Local) -> Result<([i8; 3], Fraction), MateRefusal> {
     match local {
         Local::Plane(p) => Ok((p.normal, p.offset)),
-        Local::Axis(x) => {
-            let along = (0..3).map(|k| BigRational::from_integer(BigInt::from(x.direction[k])) * &x.through[k]).sum();
-            Ok((x.direction, along))
-        }
+        Local::Axis(x) => Ok((x.direction, plane_across(&x).offset)),
         _ => Err(MateRefusal {
             mates: vec![mate.to_owned()],
             ..MateRefusal::new(
@@ -2873,7 +2916,7 @@ fn slide_of(mate: &str, local: Local) -> Result<([i8; 3], BigRational), MateRefu
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Radius {
     /// The radius when it is rational; otherwise its square, for a message.
-    pub value: Result<BigRational, BigRational>,
+    pub value: Result<Fraction, Fraction>,
     /// For a face, whether its outward side looks away from the axis or centre.
     pub outward: Option<bool>,
 }
@@ -2886,13 +2929,13 @@ pub(crate) struct Read {
     pub radius: Option<Radius>,
     /// A cone's radius gained per unit along its axis, and whether its outward side looks away
     /// from the axis.
-    pub slope: Option<(BigRational, bool)>,
+    pub slope: Option<(Fraction, bool)>,
 }
 
 /// The plane `axis` crosses at its point, facing along it.
 pub(super) fn plane_across(axis: &LocalAxis) -> LocalPlane {
     let along = axis.direction.iter().zip(&axis.through).map(|(d, p)| BigRational::from_integer((*d).into()) * p);
-    LocalPlane { normal: axis.direction, offset: along.sum() }
+    LocalPlane { normal: axis.direction, offset: along.sum::<BigRational>().into() }
 }
 
 /// The exact square root of a rational, when it has one.
@@ -2907,7 +2950,7 @@ fn rational_root(squared: &BigRational) -> Option<BigRational> {
 fn radius_of(r: &Option<ExactRadius>) -> Option<Radius> {
     let r = r.as_ref()?;
     let squared = solver::rational(&r.squared)?;
-    let value = rational_root(&squared).ok_or(squared);
+    let value = rational_root(&squared).map(Fraction::from).ok_or_else(|| squared.into());
     Some(Radius { value, outward: r.outward })
 }
 
@@ -2917,24 +2960,25 @@ fn read_of(mate: &str, body: Body, proof: &SupportProof) -> Result<Read, MateRef
         MateRefusal::new(RefusalCode::UnsupportedReference, format!("{mate}: {} has no exact coordinates", proof.label))
     };
     let point = |p: &[ExactRational; 3]| -> Result<LocalPoint, MateRefusal> {
-        let c = |i: usize| solver::rational(&p[i]).ok_or_else(not_exact);
+        let c = |i: usize| solver::rational(&p[i]).map(Fraction::from).ok_or_else(not_exact);
         Ok([c(0)?, c(1)?, c(2)?])
     };
     Ok(match &proof.support {
         ExactSupport::Enclosed(support) => {
-            Read { body, local: Local::Native(support.clone()), radius: None, slope: None }
+            Read { body, local: Local::Native(Box::new(support.as_ref().into())), radius: None, slope: None }
         }
         ExactSupport::Plane(plane) => {
             let offset = solver::rational(&plane.offset).ok_or_else(|| {
                 MateRefusal::new(RefusalCode::UnsupportedPlane, format!("{mate}: the plane has no exact offset"))
             })?;
-            Read { body, local: Local::Plane(LocalPlane { normal: plane.normal(), offset }), radius: None, slope: None }
+            let plane = LocalPlane { normal: plane.normal(), offset: offset.into() };
+            Read { body, local: Local::Plane(plane), radius: None, slope: None }
         }
         ExactSupport::Axis(a) => Read {
             body,
             local: Local::Axis(LocalAxis { direction: a.direction(), through: point(&a.through)? }),
             radius: radius_of(&a.radius),
-            slope: a.slope.as_ref().and_then(|s| Some((solver::rational(&s.gain)?, s.outward))),
+            slope: a.slope.as_ref().and_then(|s| Some((solver::rational(&s.gain)?.into(), s.outward))),
         },
         ExactSupport::Point(p) => {
             Read { body, local: Local::Point(point(&p.at)?), radius: radius_of(&p.radius), slope: None }
@@ -2949,16 +2993,16 @@ fn stored_read(end: &End) -> Option<Read> {
 }
 
 pub(super) fn read_stored_support(body: &Body, entity: &Entity, support: Option<&StoredSupport>) -> Option<Read> {
-    let exact = |v: f64| solver::exact(v).unwrap_or_default();
+    let exact = |v: f64| Fraction::from(solver::exact(v).unwrap_or_default());
     let radius = |r: &Option<f64>, outward: &Option<bool>| r.map(|r| Radius { value: Ok(exact(r)), outward: *outward });
     let (local, radius) = match support {
-        Some(StoredSupport::Enclosed { support }) => (Local::Native(support.clone()), None),
+        Some(StoredSupport::Enclosed { support }) => (Local::Native(Box::new(support.as_ref().into())), None),
         Some(StoredSupport::Axis { direction, through, radius: r, outward, .. }) => {
             (Local::Axis(LocalAxis { direction: *direction, through: through.map(exact) }), radius(r, outward))
         }
         Some(StoredSupport::Point { at, radius: r, outward }) => (Local::Point(at.map(exact)), radius(r, outward)),
         Some(StoredSupport::Profile { normal, centre, sides }) => {
-            let plane = LocalPlane { normal: *normal, offset: BigRational::zero() };
+            let plane = LocalPlane { normal: *normal, offset: Fraction::default() };
             (Local::Profile(LocalProfile { plane, centre: centre.map(exact), sides: *sides, edges: None }), None)
         }
         Some(StoredSupport::Slot { depth, ends, .. }) => {
@@ -2977,7 +3021,9 @@ pub(super) fn read_stored_support(body: &Body, entity: &Entity, support: Option<
             let pieces = pieces
                 .iter()
                 .map(|p| {
-                    let arc = p.centre.zip(p.radius).map(|(c, r)| (c.map(exact), exact(r) * exact(r), p.anticlockwise));
+                    let arc = p.centre.zip(p.radius).map(|(c, r)| {
+                        (c.map(exact), (&exact(r) * BigRational::clone(&exact(r))).into(), p.anticlockwise)
+                    });
                     (p.from.map(exact), arc, p.spline.clone())
                 })
                 .collect();
@@ -2986,7 +3032,7 @@ pub(super) fn read_stored_support(body: &Body, entity: &Entity, support: Option<
         }
         None => {
             let normal = entity.stored_normal()?;
-            (Local::Plane(LocalPlane { normal, offset: BigRational::zero() }), None)
+            (Local::Plane(LocalPlane { normal, offset: Fraction::default() }), None)
         }
     };
     let slope = match support {
@@ -3043,8 +3089,10 @@ fn constraint(mate: String, reads: Vec<Read>, rule: &Rule) -> Result<Vec<Constra
         _ => (rule, reads),
     };
     let unfit = || fit::refusal(&mate, rule);
-    let exact =
-        |d: f64| solver::exact(d).ok_or_else(|| MateRefusal::invalid(format!("{mate}: the distance is not finite")));
+    let exact = |d: f64| -> Result<Fraction, MateRefusal> {
+        let exact = solver::exact(d).map(Fraction::from);
+        exact.ok_or_else(|| MateRefusal::invalid(format!("{mate}: the distance is not finite")))
+    };
     let nonparallel_width = matches!(rule, Rule::Width { .. })
         && reads.as_chunks::<2>().0.iter().any(|pair| match (&pair[0].local, &pair[1].local) {
             (Local::Plane(p), Local::Plane(q)) => p.normal.iter().zip(q.normal).any(|(x, y)| x.abs() != y.abs()),
@@ -3223,7 +3271,7 @@ fn constraint(mate: String, reads: Vec<Read>, rule: &Rule) -> Result<Vec<Constra
         }
         Rule::Tangent { sign } => {
             let Local::Plane(plane) = first.local else {
-                let radius = |r: Option<Radius>| -> Result<(BigRational, bool), MateRefusal> {
+                let radius = |r: Option<Radius>| -> Result<(Fraction, bool), MateRefusal> {
                     let Some(Radius { value: Ok(r), outward: Some(outward) }) = r else {
                         return Err(unsupported(
                             "the size of these round faces is not known well enough to touch them",
@@ -3239,7 +3287,7 @@ fn constraint(mate: String, reads: Vec<Read>, rule: &Rule) -> Result<Vec<Constra
                         "both faces are the same size, so one fits the other all round; use Concentric",
                     ));
                 }
-                let distance = if external { ra + rb } else { (ra - rb).abs() };
+                let distance = Fraction::from(if external { &*ra + &*rb } else { (&*ra - &*rb).abs() });
                 let end = |l| match l {
                     Local::Axis(x) => Ok(DistanceEntity::Axis(x)),
                     Local::Point(p) => Ok(DistanceEntity::Point(p)),
@@ -3259,7 +3307,7 @@ fn constraint(mate: String, reads: Vec<Read>, rule: &Rule) -> Result<Vec<Constra
             // The axis or centre sits one radius in front of the plane, or behind it: in
             // front when a shaft's outward side meets the plane's opposed, or a bore's
             // aligned.
-            let gap = if outward == (*sign < 0) { r } else { -r };
+            let gap = if outward == (*sign < 0) { r } else { Fraction::from(-&*r) };
             let says = "tangent".to_owned();
             match second.local {
                 Local::Axis(axis) => {
@@ -3462,31 +3510,29 @@ mod tests {
     fn q(n: i64, d: i64) -> BigRational {
         BigRational::new(BigInt::from(n), BigInt::from(d))
     }
+    fn f(n: i64) -> Fraction {
+        q(n, 1).into()
+    }
 
     fn body(id: u32) -> Body {
         OccurrencePath::root().child(Step::component(ComponentId(id)))
     }
 
     fn plane(normal: [i8; 3], offset: i64) -> Read {
-        Read {
-            body: body(2),
-            local: Local::Plane(LocalPlane { normal, offset: q(offset, 1) }),
-            radius: None,
-            slope: None,
-        }
+        Read { body: body(2), local: Local::Plane(LocalPlane { normal, offset: f(offset) }), radius: None, slope: None }
     }
 
     fn shaft(squared: BigRational, outward: Option<bool>) -> Read {
-        let value = rational_root(&squared).ok_or(squared);
+        let value = rational_root(&squared).map(Fraction::from).ok_or_else(|| squared.into());
         Read {
             body: body(4),
-            local: Local::Axis(LocalAxis { direction: [0, 0, 1], through: [q(0, 1), q(0, 1), q(0, 1)] }),
+            local: Local::Axis(LocalAxis { direction: [0, 0, 1], through: LocalPoint::default() }),
             radius: Some(Radius { value, outward }),
             slope: None,
         }
     }
 
-    fn gap(c: &[Constraint]) -> BigRational {
+    fn gap(c: &[Constraint]) -> Fraction {
         let [Constraint::FromPlane { gap, .. }] = c else { panic!("one constraint from the plane: {c:?}") };
         gap.clone()
     }
@@ -3507,10 +3553,10 @@ mod tests {
             let reads = vec![plane([0, 0, 1], 10), shaft(q(16, 1), Some(outward))];
             gap(&constraint("T".into(), reads, &Rule::Tangent { sign }).unwrap())
         };
-        assert_eq!(tangent(true, -1), q(4, 1));
-        assert_eq!(tangent(true, 1), q(-4, 1));
-        assert_eq!(tangent(false, -1), q(-4, 1));
-        assert_eq!(tangent(false, 1), q(4, 1));
+        assert_eq!(tangent(true, -1), f(4));
+        assert_eq!(tangent(true, 1), f(-4));
+        assert_eq!(tangent(false, -1), f(-4));
+        assert_eq!(tangent(false, 1), f(4));
     }
 
     #[test]
@@ -3544,7 +3590,7 @@ mod tests {
         ] {
             let made = constraint("D".into(), reads, &rule).unwrap();
             let [Constraint::FromPlane { a, b, gap, direction, .. }] = &made[..] else { panic!("{made:?}") };
-            assert_eq!((a, b, gap, direction), (&body(2), &body(4), &q(3, 1), &Some([0, 0, 1])));
+            assert_eq!((a, b, gap, direction), (&body(2), &body(4), &f(3), &Some([0, 0, 1])));
         }
     }
 

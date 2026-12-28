@@ -558,7 +558,7 @@ impl AssemblyDocument {
         }
         let solved = self.solve_drag_truth(from, &wish, mover, Wanted::Place { previous: at }).ok()?;
         let scope = Scope::new(&wish, &self.table, &self.store);
-        let kept = bodies::locals(&scope, &solved.placements);
+        let kept = bodies::locals(&scope, &solved.poses);
         bodies::keep(&mut wish, kept);
         wish.heading = solved.heading;
         let there = Scope::new(&wish, &self.table, &self.store).world(mover)?;

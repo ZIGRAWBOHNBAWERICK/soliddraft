@@ -2,10 +2,20 @@
 //! are accepted.
 use crate::interference::motion::Wish;
 use crate::mates::bodies::{self, Scope};
-use crate::mates::command::{Solved, Wanted};
+use crate::mates::command::Wanted;
+use crate::mates::mechanism::Moves;
+use crate::mates::motion::Went;
 use crate::mates::{MateRefusal, RefusalCode, SolverStatus};
+use crate::occurrence::OccurrenceIndex;
 use crate::schema::Assembly;
+use crate::timeline::Frame;
 use crate::{AssemblyDocument, ComponentId, EditError, OccurrencePath, Placement};
+use soliddraft_document::ContentHash;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Where the rows a preview moved were.
+pub(crate) type Shown = BTreeMap<OccurrencePath, Placement>;
 
 #[derive(Clone)]
 pub(crate) struct Drag {
@@ -13,9 +23,12 @@ pub(crate) struct Drag {
     pub(crate) held: OccurrencePath,
     /// What moves: `held`, or the rigid sub-assembly it is in.
     pub(crate) path: OccurrencePath,
-    pub(crate) base: Assembly,
+    /// The assembly it was taken hold of in: the accepted one as long as nothing edits that.
+    revision: ContentHash,
     pub(crate) candidate: Assembly,
-    pub(crate) shown: Vec<(OccurrencePath, Placement)>,
+    pub(crate) shown: Shown,
+    /// Where the last step of a drag solved away from the window came, and the assembly there.
+    pub(crate) reached: Option<(Frame, Assembly)>,
 }
 
 /// A mate shown before it is accepted: solved, with the parts drawn where it puts them, and
@@ -26,8 +39,7 @@ pub(crate) struct Preview {
     base: Assembly,
     candidate: Assembly,
     status: SolverStatus,
-    /// Where the rows it moved were.
-    pub(crate) shown: Vec<(OccurrencePath, Placement)>,
+    pub(crate) shown: Shown,
 }
 
 impl Preview {
@@ -57,8 +69,8 @@ impl AssemblyDocument {
 
     /// Shows `candidate`, which a command under [`Self::preview`] solved.
     pub(crate) fn show_preview(&mut self, label: &str, candidate: Assembly, status: SolverStatus) {
-        let mut shown = Vec::new();
-        self.show_candidate(&self.assembly.clone(), &candidate, &mut shown);
+        let mut shown = Shown::new();
+        self.show_candidate(&candidate, &mut shown);
         self.preview = Some(Preview { label: label.to_owned(), base: self.assembly.clone(), candidate, status, shown });
     }
 
@@ -128,12 +140,14 @@ impl AssemblyDocument {
         }
         self.motion_report = None;
         self.pulls = Default::default();
+        self.mechanism = None;
         self.drag = Some(Drag {
             path: self.mover(&path),
             held: path,
-            base: self.assembly.clone(),
+            revision: self.assembly.revision().clone(),
             candidate: self.assembly.clone(),
-            shown: Vec::new(),
+            shown: Shown::new(),
+            reached: None,
         });
         Ok(())
     }
@@ -142,11 +156,19 @@ impl AssemblyDocument {
     /// occurrence taken hold of in its own parent's, both frames as they were at the start.
     fn mover_target(&self, target: Placement) -> Result<Placement, MateRefusal> {
         match &self.drag {
-            Some(d) if d.held != d.path => Scope::new(&d.base, &self.table, &self.store)
+            Some(d) if d.held != d.path => Scope::new(&self.assembly, &self.table, &self.store)
                 .carrying(&d.held, &d.path, &target)
                 .ok_or_else(|| MateRefusal::invalid(format!("no occurrence at {}", d.held))),
             _ => Ok(target),
         }
+    }
+
+    /// Refuses going on with `drag` once the assembly is another than it was taken hold of in.
+    pub(crate) fn check_drag(&self, drag: &Drag) -> Result<(), MateRefusal> {
+        if drag.revision == *self.assembly.revision() {
+            return Ok(());
+        }
+        Err(MateRefusal::invalid("the assembly changed during the drag; cancel and start again"))
     }
 
     /// The frame drag targets are in, the mover's parent's at the start, and that parent's
@@ -157,7 +179,7 @@ impl AssemblyDocument {
             let at = Scope::new(truth, &self.table, &self.store).frame(&d.path);
             at.ok_or_else(|| MateRefusal::invalid(format!("no occurrence at {}", d.path)))
         };
-        Ok([frame(&d.base)?, frame(candidate)?])
+        Ok([frame(&self.assembly)?, frame(candidate)?])
     }
 
     /// Where `candidate` has the drag's mover, as a drag target says it.
@@ -203,9 +225,7 @@ impl AssemblyDocument {
             ));
         }
         let drag = self.drag.as_ref().ok_or_else(|| MateRefusal::invalid("no component drag is active"))?;
-        if drag.base != self.assembly {
-            return Err(MateRefusal::invalid("the assembly changed during the drag; cancel and start again"));
-        }
+        self.check_drag(drag)?;
         let path = drag.path.clone();
         let mut candidate = before.clone();
         let previous = Scope::new(&candidate, &self.table, &self.store).world(&path);
@@ -214,7 +234,9 @@ impl AssemblyDocument {
         let wish = start.compose(&target);
         let target = if start == now { target } else { now.inverse().compose(&wish) };
         let shift = wish.translation - previous.translation;
+        let mut moves = BTreeSet::from([path.clone()]);
         for id in carried {
+            moves.insert((*id).into());
             if let Some(c) = candidate.component_mut(*id).filter(|c| !c.fixed) {
                 c.placement = Placement::new(c.placement.rotation, c.placement.translation + shift);
             }
@@ -228,48 +250,62 @@ impl AssemblyDocument {
             }
             Err(p) => candidate.override_mut(&p).placement = Some(target),
         }
-        let solved = self.solve_drag_truth(before, &candidate, &path, Wanted::Place { previous })?;
-        self.drag_accepted(candidate, solved)
+        self.moving(Moves::Parts(moves), |doc| {
+            let solved = doc.solve_drag_truth(before, &candidate, &path, Wanted::Place { previous })?;
+            doc.drag_accepted(candidate, solved)
+        })
     }
 
     /// `candidate` with the parts where `solved` has them, once its mates are proved there.
-    pub(crate) fn drag_accepted(&mut self, mut candidate: Assembly, solved: Solved) -> Result<Assembly, MateRefusal> {
-        let kept = bodies::locals(&Scope::new(&candidate, &self.table, &self.store), &solved.placements);
+    pub(crate) fn drag_accepted(&mut self, mut candidate: Assembly, solved: Went) -> Result<Assembly, MateRefusal> {
+        let kept = bodies::locals(&Scope::new(&candidate, &self.table, &self.store), &solved.poses);
         bodies::keep(&mut candidate, kept);
         candidate.heading = solved.heading;
         self.refresh_mechanical(&mut candidate, None)?;
-        self.verify_problem(self.gather(&Scope::new(&candidate, &self.table, &self.store))?)?;
+        // As the assembly keeps them, which can round a part inside a sub-assembly.
+        let kept = self.asked(&candidate)?;
+        if kept.bodies != solved.poses {
+            self.verify(kept)?;
+        }
         Ok(candidate)
     }
 
     pub(crate) fn show_drag_candidate(&mut self, candidate: Assembly) {
         let mut drag = self.drag.take().expect("active drag");
-        self.show_candidate(&drag.base, &candidate, &mut drag.shown);
+        self.show_candidate(&candidate, &mut drag.shown);
         drag.candidate = candidate;
         self.drag = Some(drag);
     }
 
-    /// Draws the parts where `candidate` has them, adding to `shown` where `base` has those
-    /// that move for the first time.
-    fn show_candidate(&mut self, base: &Assembly, candidate: &Assembly, shown: &mut Vec<(OccurrencePath, Placement)>) {
+    /// Draws the parts where `candidate` has them, adding to `shown` where the accepted assembly has
+    /// those that move for the first time.
+    fn show_candidate(&mut self, candidate: &Assembly, shown: &mut Shown) {
         let scope = Scope::new(candidate, &self.table, &self.store);
         let placed: Vec<_> = (1..self.table.len() as u32)
             .filter_map(|i| {
-                let row = crate::occurrence::OccurrenceIndex(i);
+                let row = OccurrenceIndex(i);
                 let path = self.table.path(row);
                 let local = scope.local(&path)?;
                 (local != self.table.local(row)).then_some((row, path, local))
             })
             .collect();
+        let was = Scope::new(&self.assembly, &self.table, &self.store);
+        let mut moves = Vec::with_capacity(placed.len());
         for (row, path, local) in placed {
-            if !shown.iter().any(|(p, _)| *p == path) {
-                let original = Scope::new(base, &self.table, &self.store).local(&path).unwrap_or(self.table.local(row));
-                shown.push((path, original));
+            moves.push((row, local));
+            if let Entry::Vacant(first) = shown.entry(path) {
+                let original = was.local(first.key()).unwrap_or(self.table.local(row));
+                first.insert(original);
             }
-            let moved = self.table.set_local(row, local, &self.store);
-            self.bvh_moved.extend(moved.iter().copied());
-            self.changes.moved.extend(moved);
         }
+        self.put_rows(&moves);
+    }
+
+    /// Draws rows where `moves` has them.
+    fn put_rows(&mut self, moves: &[(OccurrenceIndex, Placement)]) {
+        let moved = self.table.set_locals(moves, &self.store);
+        self.bvh_moved.extend(moved.iter().copied());
+        self.changes.moved.extend(moved);
     }
 
     /// Restores the accepted pose and discards the preview, preserving undo and redo. A drag that
@@ -289,15 +325,13 @@ impl AssemblyDocument {
         }
     }
 
-    pub(crate) fn restore_drag_rows(&mut self, rows: &[(OccurrencePath, Placement)]) {
-        for (path, pose) in rows {
-            if let Some(row) = self.table.find(path) {
-                let pose = Scope::new(&self.assembly, &self.table, &self.store).local(path).unwrap_or(*pose);
-                let moved = self.table.set_local(row, pose, &self.store);
-                self.bvh_moved.extend(moved.iter().copied());
-                self.changes.moved.extend(moved);
-            }
-        }
+    pub(crate) fn restore_drag_rows(&mut self, rows: &Shown) {
+        let scope = Scope::new(&self.assembly, &self.table, &self.store);
+        let back = |(path, pose): (&OccurrencePath, &Placement)| {
+            Some((self.table.find(path)?, scope.local(path).unwrap_or(*pose)))
+        };
+        let back: Vec<_> = rows.iter().filter_map(back).collect();
+        self.put_rows(&back);
     }
 
     /// Commits the last accepted preview as one undo step. A stationary release is a no-op.
@@ -307,16 +341,22 @@ impl AssemblyDocument {
         }
         let drag = self.drag.take().ok_or_else(|| MateRefusal::invalid("no component drag is active"))?;
         self.restore_drag_rows(&drag.shown);
-        if drag.base != self.assembly {
-            return Err(MateRefusal::invalid("the assembly changed during the drag"));
-        }
-        let status = self.verify_problem(self.gather(&Scope::new(&drag.candidate, &self.table, &self.store))?)?;
+        self.check_drag(&drag)?;
+        let status = match self.verified(&drag.candidate) {
+            Ok(status) => Some(status),
+            // What was not moved may be beyond proof on its own account, and stays as it is.
+            Err(refusal) => {
+                let moves = Moves::Parts(BTreeSet::from([drag.path.clone()]));
+                self.moving(moves, |doc| doc.verified(&drag.candidate)).map_err(|_| refusal)?;
+                None
+            }
+        };
         if drag.candidate != self.assembly {
             let report = self.motion_report.take();
             // It stays where it was put by hand.
             self.forget_reach();
             if !self.publish("Drag component", drag.candidate)? {
-                self.solver_status = Some(status);
+                self.solver_status = status;
             }
             self.motion_report = report;
         }

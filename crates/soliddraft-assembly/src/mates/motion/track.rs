@@ -283,11 +283,11 @@ fn taken_up(start: &Poses, mated: &Mated) -> Option<(Poses, Way)> {
 fn lerp(a: f64, b: f64, t: f64) -> f64 {
     if t >= 1.0 { b } else { a + (b - a) * t }
 }
-fn between(a: &BigRational, b: &BigRational, t: f64) -> Option<BigRational> {
+fn between(a: &Fraction, b: &Fraction, t: f64) -> Option<Fraction> {
     match t {
         t if t <= 0.0 => Some(a.clone()),
         t if t >= 1.0 => Some(b.clone()),
-        t => solver::exact(lerp(solver::nearest(a), solver::nearest(b), t)),
+        t => solver::exact(lerp(a.span.near, b.span.near, t)).map(Fraction::from),
     }
 }
 /// The angle `t` of the way from `a` to `b` in degrees, the short way round.
@@ -614,8 +614,8 @@ mod tests {
     fn body(i: u32) -> Body {
         ComponentId(i).into()
     }
-    fn q(v: i64) -> BigRational {
-        BigRational::from_integer(v.into())
+    fn q(v: i64) -> Fraction {
+        num_rational::BigRational::from_integer(v.into()).into()
     }
     /// A pin: `b`'s bore at `x` along it on `a`'s at `y`, both turning about Z.
     fn pin(name: &str, a: u32, y: i64, b: u32, x: i64) -> [Constraint; 2] {

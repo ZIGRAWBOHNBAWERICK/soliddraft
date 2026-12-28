@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use crate::document::AssemblyDocument;
+use crate::mates::given::Fraction;
 use crate::mates::solver::{self, Body};
 use crate::mates::{
     Alignment, Entity, FaceEndpoint, Mate, MateEntry, MateRefusal, RefusalCode, SlotConstraint, StoredSupport,
@@ -69,7 +70,7 @@ pub(crate) enum Rule {
         offset: f64,
         angles: [f64; 2],
         reference: Option<Body>,
-        frame: [BigRational; 3],
+        frame: [Fraction; 3],
     },
     Angle {
         min: f64,
@@ -116,11 +117,11 @@ pub(crate) enum Rule {
     /// `ratio[1]` times how far `a` does, is `offset`. Each is measured from its reference
     /// part's origin, or from `frame`, the origin of the assembly holding the mate.
     Coupler {
-        ratio: [BigRational; 2],
+        ratio: [Fraction; 2],
         reverse: bool,
-        offset: BigRational,
+        offset: Fraction,
         references: [Option<Body>; 2],
-        frame: [BigRational; 3],
+        frame: [Fraction; 3],
     },
     /// A distance anywhere from `min` to `max`, as a Distance reads its ends.
     Limit {
@@ -158,10 +159,9 @@ impl Rule {
     /// What it asks, without where a motion has got to or where the assembly holding it is.
     fn asked(&self) -> Rule {
         let mut rule = self.clone();
-        let zero = || std::array::from_fn(|_| BigRational::from_integer(0.into()));
         match &mut rule {
-            Rule::Mechanical { angles, frame, .. } => (*angles, *frame) = ([0.0; 2], zero()),
-            Rule::Coupler { frame, .. } => *frame = zero(),
+            Rule::Mechanical { angles, frame, .. } => (*angles, *frame) = ([0.0; 2], Default::default()),
+            Rule::Coupler { frame, .. } => *frame = Default::default(),
             _ => {}
         }
         rule
@@ -390,10 +390,10 @@ fn invalid(message: String) -> MateRefusal {
 }
 
 /// The origin of the assembly that holds `mate`, as the solver reads it.
-fn origin_of(mate: &str, frame: Option<Placement>) -> Result<[BigRational; 3], MateRefusal> {
+fn origin_of(mate: &str, frame: Option<Placement>) -> Result<[Fraction; 3], MateRefusal> {
     let origin = frame.and_then(|f| {
         let [x, y, z] = f.translation.to_array().map(solver::exact);
-        Some([x?, y?, z?])
+        Some([x?, y?, z?].map(Fraction::from))
     });
     origin.ok_or_else(|| invalid(format!("{mate}: the assembly that holds it has no place here")))
 }
@@ -410,11 +410,12 @@ fn slot_mode(
         SlotConstraint::Free => solver::SlotMode::Free,
         SlotConstraint::Center => solver::SlotMode::Centre,
         SlotConstraint::Distance { distance, flipped } => {
-            solver::SlotMode::Distance { distance: exact(length(distance)?, "the distance")?, flipped: *flipped }
+            solver::SlotMode::Distance { distance: exact(length(distance)?, "the distance")?.into(), flipped: *flipped }
         }
-        SlotConstraint::Percent { percent, flipped } => {
-            solver::SlotMode::Share { fraction: exact(*percent, "the percentage")? / hundred, flipped: *flipped }
-        }
+        SlotConstraint::Percent { percent, flipped } => solver::SlotMode::Share {
+            fraction: (exact(*percent, "the percentage")? / hundred).into(),
+            flipped: *flipped,
+        },
     })
 }
 
@@ -596,7 +597,9 @@ impl<'a> Scope<'a> {
         Some(self.frame(mover)?.inverse().compose(&at))
     }
 
-    fn mechanical_angles(&self, path: &OccurrencePath, id: super::MateId, fallback: [f64; 2]) -> [f64; 2] {
+    /// How far the joints of the coupling `id` of the assembly at `path` have turned, when an assembly
+    /// around that one keeps it.
+    pub(super) fn turns_kept(&self, path: &OccurrencePath, id: super::MateId) -> Option<[f64; 2]> {
         for depth in 0..path.steps().len() {
             let rest = OccurrencePath(path.steps()[depth..].to_vec());
             if let Some(angles) = self
@@ -604,10 +607,10 @@ impl<'a> Scope<'a> {
                 .and_then(|a| a.override_at(&rest))
                 .and_then(|o| o.mechanical_angles.get(&id))
             {
-                return *angles;
+                return Some(*angles);
             }
         }
-        fallback
+        None
     }
 
     /// The frame of the assembly that holds the occurrence at `path`, in the root's.
@@ -841,14 +844,19 @@ impl AssemblyDocument {
     /// Reads every mate `scope` holds, with its faces and the placements it starts from.
     /// Proves nothing and opens no file.
     pub(crate) fn gather(&self, scope: &Scope) -> Result<Problem, MateRefusal> {
-        self.gather_in(scope, false)
+        self.gather_in(scope, false, None)
+    }
+
+    /// The same of the mates called `names` alone.
+    pub(super) fn gather_named(&self, scope: &Scope, names: &BTreeSet<String>) -> Result<Problem, MateRefusal> {
+        self.gather_in(scope, false, Some(names))
     }
 
     /// The accepted assembly's mates, those inside its rigid sub-assemblies too, and where they
     /// hold its parts.
     pub(crate) fn held_now(&self) -> Held {
         let scope = Scope::new(&self.assembly, &self.table, &self.store);
-        let read = self.gather_in(&scope, true).or_else(|_| self.gather(&scope));
+        let read = self.gather_in(&scope, true, None).or_else(|_| self.gather(&scope));
         let left = self.left_mates.clone();
         let mut out = BTreeSet::new();
         for (prefix, holder) in scope.structure(true).0 {
@@ -875,7 +883,7 @@ impl AssemblyDocument {
         Ok(out)
     }
 
-    fn gather_in(&self, scope: &Scope, rigid: bool) -> Result<Problem, MateRefusal> {
+    fn gather_in(&self, scope: &Scope, rigid: bool, only: Option<&BTreeSet<String>>) -> Result<Problem, MateRefusal> {
         let mut bodies = BTreeMap::new();
         let mut ties = Ties::default();
         let mut frames = BTreeSet::new();
@@ -896,6 +904,9 @@ impl AssemblyDocument {
             let found = |m: &&Mate| !holder.unresolved_mates.contains(&m.id()) && !scope.left_out(&prefix, m);
             for mate in holder.mates.iter().filter_map(MateEntry::known).filter(found) {
                 let name = label(&prefix, mate.name());
+                if only.is_some_and(|names| !names.contains(&name)) {
+                    continue;
+                }
                 let mut place = |body: &Body| {
                     let missing = || invalid(format!("{name}: no occurrence at {body}"));
                     let mover = scope.mover(body);
@@ -951,7 +962,7 @@ impl AssemblyDocument {
                                 angles,
                                 ..
                             } => {
-                                let angles = scope.mechanical_angles(&prefix, *id, *angles);
+                                let angles = scope.turns_kept(&prefix, *id).unwrap_or(*angles);
                                 let (count, end_count) = match mechanism {
                                     super::Mechanism::Gear => (2, 4),
                                     super::Mechanism::RackAndPinion => (1, 3),
@@ -1032,7 +1043,7 @@ impl AssemblyDocument {
                                     WidthConstraint::Percent { percent, flipped } => {
                                         let hundred = num_rational::BigRational::from_integer(100.into());
                                         let fraction = solver::exact(*percent)
-                                            .map(|p| p / hundred)
+                                            .map(|p| Fraction::from(p / hundred))
                                             .ok_or_else(|| invalid(format!("{name}: the percentage is not finite")))?;
                                         solver::WidthMode::Share { fraction, flipped: *flipped }
                                     }
@@ -1081,9 +1092,9 @@ impl AssemblyDocument {
                                 let at = under(&prefix, &a.path);
                                 let frame = origin_of(&name, scope.frame(&at))?;
                                 Rule::Coupler {
-                                    ratio: [exact(ratio[0])?, exact(ratio[1])?],
+                                    ratio: [exact(ratio[0])?.into(), exact(ratio[1])?.into()],
                                     reverse: *reverse,
-                                    offset,
+                                    offset: offset.into(),
                                     references,
                                     frame,
                                 }

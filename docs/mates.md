@@ -268,15 +268,17 @@ takes what is geared to the part along, and a part held at a stop is not brought
    that brings the point nearest to first order. It is then put back on the mates by the bounded
    solver, and kept only when the point came nearer. This is the Gauss-Newton method on the poses
    the mates allow (Absil, Mahony and Sepulchre, *Optimization Algorithms on Matrix Manifolds*,
-   chapters 4 and 8).
+   chapters 4 and 8). Poses it only passes lie near each other, so putting them back reuses one
+   breakdown of the rates for as long as that takes nine tenths of the miss off at a time: the
+   simplified Newton method (Deuflhard, *Newton Methods for Nonlinear Problems*, chapter 2).
 2. Several answers can bring the point to one place. A part that can come there without turning does
    not turn, and one that can turn about the point does not slide. The other parts move as little
    as they can.
 3. A stop is not a row of the rates: the step is put back on it, so a part goes along a stop
    and comes off it again.
 4. Steps are short, so a loop keeps the way round it is. At the end of a stroke nothing moves the
-   point to first order. There the loop goes on the way it was going, and either way when it was
-   drawn in line and has not moved.
+   point to first order. There the loop goes on the way it was going over the whole pull, and
+   either way when it was drawn in line and has not moved.
 
 The final pose is proved as every other one is. `pulls` says what came of it: whether the mates leave
 the part what was asked, only something else or nothing at all, and why a pull was refused. The view
@@ -700,11 +702,35 @@ three movers, so the Jacobian is kept as sparse rows. Bodies with the fewest nei
 eliminated first, both to count freedoms and to take a numerical step. Up to 16 movers a step
 uses plain elimination.
 
-An edit or a drag pays for the mechanism it changes. The freedoms and residual proofs found
+An edit pays for the mechanism it changes. The freedoms and residual proofs found
 for each side are kept until its poses or mates change (`Groups` in
-`crates/soliddraft-assembly/src/mates/motion.rs`), and a drag's wish is solved with only the
-movers it can bear on. A face's proof belongs to a revision, so a part's file is looked for
-only when a proof is missing.
+`crates/soliddraft-assembly/src/mates/motion.rs`). A face's proof belongs to a revision, so a
+part's file is looked for only when a proof is missing.
+
+A drag and a motion ask for many steps of the same mates. The mates are read and proved at the first
+one, and only those that can bear on what moves are kept (`Mechanism` in
+`crates/soliddraft-assembly/src/mates/mechanism.rs`): the ones connected to it without passing through a
+part that is held whole, with the frames of flexible sub-assemblies around them. A step reads
+where those parts are, the turns of their coupled joints and the values that are driven, solves and
+proves them, and writes them back. Nothing else is read, moved or proved until the drag is let go,
+when the whole assembly is. On the desktop the steps of one drag run on one thread, which keeps its
+copy of the assembly; the browser's worker does the same.
+
+The rates of the mates are carried along by the arithmetic that evaluates them (`Rate` in
+`mates/motion/rate.rs`), so they are exact to rounding and cost one evaluation for each mover a mate
+reads. This is forward differentiation (Griewank and Walther, *Evaluating Derivatives*, chapter 3).
+A Path and a Cam search for the nearest point of an outline, and their rates are read from values to
+either side. A mate's exact numbers are rounded and enclosed once, when it is read (`Fraction` in
+`mates/given.rs`).
+
+The normal equations of a step are broken down by the block Cholesky method (`Normal` in
+`mates/sparse.rs`). What the mates leave free is nearly singular there, and a Cholesky factor stays
+as good as its numbers where an inverted block does not (Higham, *Accuracy and Stability of Numerical
+Algorithms*, chapters 10 and 14). They can hardly tell how a chain of a thousand links is bent out of
+its plane, so such a chain is dragged several times slower than anything else of its size.
+
+`crates/soliddraft-assembly/tests/drag_speed.rs` times a step of a chain, a train of gears, closed
+loops, loose parts and a rigid sub-assembly at 200 and 1,000 parts, and a frame of a motion.
 
 ### Closed loops
 

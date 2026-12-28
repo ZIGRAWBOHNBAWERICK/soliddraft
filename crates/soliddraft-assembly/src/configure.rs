@@ -671,7 +671,7 @@ impl AssemblyDocument {
     }
 
     /// What a drag or a mate that is not accepted moved, and where it was.
-    fn shown_moves(&self) -> impl Iterator<Item = &(OccurrencePath, Placement)> {
+    fn shown_moves(&self) -> impl Iterator<Item = (&OccurrencePath, &Placement)> {
         let drag = self.drag.iter().flat_map(|d| &d.shown);
         drag.chain(self.preview.iter().flat_map(|p| &p.shown))
     }

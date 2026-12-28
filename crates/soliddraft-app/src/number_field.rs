@@ -638,8 +638,10 @@ fn select_when_reached(ui: &Ui, response: &Response, length: usize, typed: bool)
     }
     let (key, pass) = (response.id.with("focused"), ui.ctx().cumulative_pass_nr());
     let last: Option<u64> = ui.data(|d| d.get_temp(key));
+    // A pick, a drag or Tab gives a field the keyboard anew, also when it never lost it.
+    let given = bar(ui).is_some_and(|bar| bar.focus) || crate::form_keys::reached(ui.ctx(), response.id);
     if !typed
-        && last.is_none_or(|last| last + 1 < pass)
+        && (given || last.is_none_or(|last| last + 1 < pass))
         && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), response.id)
     {
         let all = egui::text::CCursor::new(length);

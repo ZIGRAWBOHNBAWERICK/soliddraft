@@ -70,6 +70,8 @@ struct Keys {
     cancels: Option<Id>,
     /// The form Enter accepts this frame.
     accepted: Option<Id>,
+    /// Where Tab went this frame, which is the same box again in a form with one.
+    reached: Option<Id>,
     /// The field whose text Enter or Tab found to be no number.
     refused: Option<Id>,
     /// The last frame in which the field with the keyboard held such text.
@@ -101,7 +103,12 @@ pub(crate) fn begin_frame(ctx: &Context) {
     }
     if let Some(back) = tab {
         // Out of a form egui decides where Tab goes.
-        let Some(next) = keys(ctx, |k| k.last.next(focused, back)) else { return };
+        let Some(next) = keys(ctx, |k| {
+            k.reached = k.last.next(focused, back);
+            k.reached
+        }) else {
+            return;
+        };
         ctx.input_mut(|i| i.consume_key(if back { Modifiers::SHIFT } else { Modifiers::NONE }, Key::Tab));
         ctx.memory_mut(|m| {
             // egui has already set off toward the next widget; this goes to the form's.
@@ -182,6 +189,11 @@ pub(crate) fn digits(ctx: &Context, id: Id) {
     keys(ctx, |k| k.now.digits = Some(id));
 }
 
+/// Whether Tab came to the field this frame.
+pub(crate) fn reached(ctx: &Context, id: Id) -> bool {
+    keys(ctx, |k| k.reached == Some(id))
+}
+
 /// Notes that the text of the field with the keyboard is no number.
 pub(crate) fn unread(ctx: &Context, id: Id) {
     let frame = ctx.cumulative_frame_nr();
@@ -235,7 +247,7 @@ pub(crate) fn end_frame(ctx: &Context) {
             None if k.cancels != focused => k.cancels = None,
             None => {}
         }
-        k.accepted = None;
+        (k.accepted, k.reached) = (None, None);
         k.open.clear();
         k.last = std::mem::take(&mut k.now);
     });

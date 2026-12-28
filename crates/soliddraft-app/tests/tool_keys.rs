@@ -17,8 +17,9 @@ use soliddraft_app::mates::{Family, MateAction};
 use soliddraft_app::state::{AppAction, Tool};
 use soliddraft_assembly::Placement;
 
-/// Tools with numbers and none that comes first: they take a point, a direction or a table.
-const NO_MAIN_VALUE: [&str; 6] = ["sweep", "loft", "move_face", "extend_surface", "sketch_move", "sketch_copy"];
+/// Tools with numbers and none that comes first: they take a point, a direction or a path.
+const NO_MAIN_VALUE: [&str; 8] =
+    ["sweep", "loft", "move_face", "split", "fill", "sketch_move", "sketch_copy", "sketch_mirror"];
 
 fn focused(app: &App) -> Option<Id> {
     app.ctx.memory(|m| m.focused())
@@ -189,39 +190,51 @@ fn report(driven: &[String], failed: &[String]) {
 #[test]
 fn every_feature_is_typed_with_the_same_keys() {
     let case = ribbon::case("tool-keys-features");
-    let (mut driven, mut failed, mut never) = (Vec::new(), Vec::new(), Vec::new());
-    for command in commands::all().iter().filter(|c| c.in_app()) {
+    let (mut driven, mut failed, mut plain) = (Vec::new(), Vec::new(), Vec::new());
+    let mut app = ribbon::app_unrendered(part(), vec2(1440.0, 900.0), 1.0);
+    app.run_steps(6);
+    let feature =
+        |action: &AppAction| matches!(action, AppAction::Profile(_) | AppAction::Body(_) | AppAction::Hole(_));
+    let state = &app.state().state;
+    let ids: Vec<&str> = commands::all()
+        .iter()
+        .filter(|c| c.in_app() && c.action_now(state).as_ref().is_some_and(feature))
+        .map(|c| c.id)
+        .collect();
+    for id in ids {
         let mut app = ribbon::app_unrendered(part(), vec2(1440.0, 900.0), 1.0);
         app.run_steps(6);
         let state = &app.state().state;
-        let action = command.action_now(state);
-        if !matches!(action, Some(AppAction::Profile(_) | AppAction::Body(_) | AppAction::Hole(_))) {
-            continue;
-        }
-        let id = command.id;
         let sketch = Selection::Feature(state.doc.features[1].id);
         let top = state.doc.faces.iter().max_by(|a, b| a.centroid.z.total_cmp(&b.centroid.z)).unwrap().id;
         let edge = state.doc.edges.iter().max_by(|a, b| a.midpoint.z.total_cmp(&b.midpoint.z)).unwrap().id;
         let picks = [Some(sketch), None, Some(Selection::Face(top)), Some(Selection::Edge(edge))];
         case.run(&mut app, |app| {
             let open = |app: &mut App, pick: Option<Selection>| {
+                app.state_mut().state.editor = None;
                 app.state_mut().state.doc.selection = pick;
                 app.run_steps(2);
                 ribbon::run_command(app, id);
                 app.run_steps(6);
             };
             let is_open = |app: &App| app.state().state.editor.is_some();
-            let Some(pick) = picks.into_iter().find(|pick| {
+            // The selection that gives the form its number, if one does.
+            let boxed = picks.into_iter().find(|pick| {
                 open(app, *pick);
-                is_open(app)
-            }) else {
-                never.push(id);
+                ready(app).is_ok()
+            });
+            let Some(pick) = boxed else {
+                let numbers = picks.into_iter().any(|pick| {
+                    open(app, pick);
+                    is_open(app) && has_numbers(app)
+                });
+                if numbers && !NO_MAIN_VALUE.contains(&id) {
+                    failed.push(format!("{id}: it has numbers and no number box"));
+                }
+                plain.push(id);
                 return;
             };
-            if ready(app).is_err() && (NO_MAIN_VALUE.contains(&id) || !has_numbers(app)) {
-                return;
-            }
-            press(app, Modifiers::NONE, Key::Escape);
+            app.state_mut().state.editor = None;
             driven.push(id.to_owned());
             let tool = Driven {
                 open: &|app| open(app, pick),
@@ -241,7 +254,7 @@ fn every_feature_is_typed_with_the_same_keys() {
             }
         });
     }
-    println!("never opened: {never:?}");
+    println!("without a number box: {plain:?}");
     assert!(driven.len() >= 20, "{driven:?}");
     report(&driven, &failed);
 }
@@ -250,13 +263,20 @@ fn every_feature_is_typed_with_the_same_keys() {
 fn every_sketch_tool_is_typed_with_the_same_keys() {
     let case = ribbon::case("tool-keys-sketch");
     let (mut driven, mut failed) = (Vec::new(), Vec::new());
-    for command in commands::all().iter().filter(|c| c.in_app()) {
+    let mut app = ribbon::app_unrendered(ribbon::sketch(), vec2(1440.0, 900.0), 1.0);
+    app.run_steps(6);
+    let state = &app.state().state;
+    let tools: Vec<(&str, Tool)> = commands::all()
+        .iter()
+        .filter(|c| c.in_app())
+        .filter_map(|c| match c.action_now(state) {
+            Some(AppAction::SketchTool(tool)) if tool != Tool::Select => Some((c.id, tool)),
+            _ => None,
+        })
+        .collect();
+    assert!(tools.len() > 30, "{tools:?}");
+    for (id, tool) in tools {
         let mut app = ribbon::app_unrendered(ribbon::sketch(), vec2(1440.0, 900.0), 1.0);
-        let Some(AppAction::SketchTool(tool)) = command.action_now(&app.state().state) else { continue };
-        if tool == Tool::Select {
-            continue;
-        }
-        let id = command.id;
         case.run(&mut app, |app| {
             let sketch = app.state().state.doc.features[0].id;
             let open = |app: &mut App| {
@@ -383,18 +403,9 @@ fn every_mate_is_typed_with_the_same_keys() {
         }
     });
     // These hold parts to each other and take no number.
-    let held = [
-        "UniversalJoint",
-        "Coincident",
-        "Parallel",
-        "Perpendicular",
-        "Lock",
-        "Concentric",
-        "Tangent",
-        "Symmetric",
-        "Cam",
-    ];
-    assert_eq!(plain, held);
+    plain.sort_unstable();
+    let held = "Cam Coincident Concentric Lock Parallel Perpendicular Symmetric Tangent UniversalJoint";
+    assert_eq!(plain.join(" "), held);
     report(&driven, &failed);
 }
 
@@ -404,7 +415,8 @@ fn mate_picks_keep_their_part_names_beside_the_number_box() {
     let case = ribbon::case("tool-keys-pick-names");
     let file = case.path("block.dwprt");
     soliddraft_app::file::save(&mut ribbon::plate(), &file).unwrap();
-    for width in [1280.0, 1440.0] {
+    // A narrower bar holds them whole under More.
+    for width in [1440.0, 1920.0] {
         let mut app = ribbon::app_at(ribbon::blank(), vec2(width, 900.0), 1.0);
         case.run(&mut app, |app| {
             assembly(app, file.clone());

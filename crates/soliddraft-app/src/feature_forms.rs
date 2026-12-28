@@ -197,6 +197,7 @@ pub(crate) fn main_value(params: &EditorParams) -> Option<(Key, &'static str)> {
         EditorParams::Thicken(p) if matches!(p.thickness, Grade::Constant(_)) => (Key::Thickness, "Thickness"),
         EditorParams::Shape(ShapeEdit::Twist { .. }) => (Key::MainSize, "Rotation"),
         EditorParams::Shape(ShapeEdit::Bend { .. }) => (Key::MainSize, "Radius"),
+        EditorParams::Shape(ShapeEdit::ExtendSurface { .. }) => (Key::MainSize, "Extend to"),
         EditorParams::Wrap(w) if w.mode != soliddraft_kernel_api::WrapMode::Scribe => (Key::WrapHeight, "Height"),
         EditorParams::BaseFlange(_) => (Key::Sheet(SheetKey::Thickness), "Thickness"),
         EditorParams::EdgeFlange(_) => (Key::Sheet(SheetKey::Length), "Length"),
@@ -1894,6 +1895,9 @@ pub(crate) fn render(
             }
             ShapeEdit::Bend { radius, .. } => {
                 number(ui, "Radius", "mm", crate::number_field::NumberField::new(radius).speed(0.1));
+            }
+            ShapeEdit::ExtendSurface { target, .. } => {
+                number(ui, "New boundary parameter", "", crate::number_field::NumberField::new(target).speed(0.1));
             }
             _ => {}
         },

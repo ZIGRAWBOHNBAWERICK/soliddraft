@@ -469,3 +469,35 @@ fn an_exact_import_goes_on_within_a_tolerance_from_either_kind_of_file() {
         assert_eq!(part.reopened().names(), part.names(), "{tool}");
     }
 }
+
+/// A round larger than a low wall is made where the wall goes on smoothly behind its far side: the
+/// ball rolls on over the joint, onto the older round above it.
+#[test]
+fn a_round_rolls_on_over_a_smooth_joint() {
+    let mut part = Part::opened("rolled", BLOCK);
+    let edge = part.edge(Vec3::new(0.0, 8.0, 6.0));
+    part.ok("fillet", json!({ "edges": [edge], "radius": 4.5 }));
+    let before = part.volume();
+    // 1.5 mm of the wall are left. A 2 mm ball on the base touches the older round, whose axis is
+    // 4.5 mm in from the wall and 1.5 mm up, from the inside: their axes are 2.5 mm apart.
+    let edge = part.edge(Vec3::new(0.0, 8.0, 0.0));
+    part.ok("fillet", json!({ "edges": [edge], "radius": 2 }));
+    let (y, z) = (3.5 + (2.5f64 * 2.5 - 0.5 * 0.5).sqrt(), 2.0);
+    let way = (z - 1.5f64).atan2(y - 3.5);
+    let touch = [y + 2.0 * way.cos(), z + 2.0 * way.sin()];
+    // What lies between the corner, the wall, the older round and the ball, slice by slice.
+    let slices = 200_000;
+    let deep = |i: i32| y + (f64::from(i) + 0.5) * (8.0 - y) / f64::from(slices);
+    let removed: f64 = (0..slices)
+        .map(|i| {
+            let at = deep(i);
+            let below = if at < y + 2.0 { z - (4.0 - (at - y).powi(2)).max(0.0).sqrt() } else { z };
+            // Past the place they touch, the part ends at the older round.
+            let above = 1.5 + (4.5 * 4.5 - (at - 3.5f64).powi(2)).max(0.0).sqrt();
+            if at <= touch[0] { below } else { above }
+        })
+        .sum::<f64>()
+        * (8.0 - y)
+        / f64::from(slices);
+    part.is("rolled", before - 20.0 * removed);
+}

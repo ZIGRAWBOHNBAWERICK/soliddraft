@@ -699,6 +699,73 @@ impl Approximate {
         found.len()
     }
 
+    /// Whether a round or a bevel goes past the far side of a face beside its edge: the face is gone,
+    /// and the strip ends at a corner of the part instead of smoothly on a face. A round that takes
+    /// up the face to its last bit still ends on it, and one that rolls on over a smooth joint, such
+    /// as onto an older round above a low wall, ends on the face behind that. A bevel has its size
+    /// on the face itself, so it needs some of it left, as on a part made here.
+    fn runs_off(&self, step: &Step<'_>, record: &HistoryRecord, topology: &Topology) -> KernelResult<bool> {
+        let blended = |face: FaceId| {
+            record.face_roles.iter().any(|made| made.face == face && matches!(made.role, FaceRole::Blend { .. }))
+        };
+        for before in step.before {
+            for edge in step.selected.iter().filter_map(|edge| before.topology.edge(*edge)) {
+                let gone: Vec<FaceId> =
+                    edge.faces.iter().copied().filter(|face| record.faces.deleted.contains(face)).collect();
+                let strips = record.face_roles.iter().filter(|made| made.role == FaceRole::Blend { edge: edge.id });
+                let sides: Vec<&EdgeInfo> = strips
+                    .filter_map(|made| topology.face(made.face))
+                    .flat_map(|face| &face.edges)
+                    .filter_map(|side| topology.edge(*side))
+                    .collect();
+                if gone.is_empty() || sides.is_empty() {
+                    continue;
+                }
+                if step.op == OpKind::Chamfer {
+                    return Ok(true);
+                }
+                let ends: BTreeSet<VertexId> = sides.iter().flat_map(|side| side.vertices.iter().copied()).collect();
+                let ends: Vec<Vec3> = ends.iter().filter_map(|end| Some(topology.vertex(*end)?.position)).collect();
+                // Where the strip meets a face that is neither another strip nor beside the edge.
+                let behind =
+                    |side: &&EdgeInfo| side.faces.iter().any(|face| !blended(*face) && !edge.faces.contains(face));
+                let behind: Vec<&EdgeInfo> = sides.into_iter().filter(behind).collect();
+                for face in gone {
+                    if !before.holds(face, &ends)? && !self.smooth_at(&behind)? {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether the two faces at one of these edges join smoothly there.
+    fn smooth_at(&self, edges: &[&EdgeInfo]) -> KernelResult<bool> {
+        /// The cosine of 2.5 degrees, for a middle read off a display.
+        const SMOOTH: f64 = 0.999;
+        on_request_allowance(RequestPolicy::Edit, "read_surfaces", |dec| {
+            let surfaces = self.surfaces(dec)?;
+            for edge in edges {
+                let mut ways = Vec::new();
+                for (key, _) in self.faces.iter().filter(|(_, face)| edge.faces.contains(face)) {
+                    if let Some(surface) = surfaces.get(key)
+                        && let Some(foot) = surface.foot(edge.midpoint, None, f64::INFINITY, dec)?
+                    {
+                        ways.extend(surface.outward(foot.at, dec));
+                    }
+                }
+                if let [a, b] = ways[..]
+                    && a.dot(b) >= SMOOTH
+                {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+        .map_err(|refusal| crate::query_error("read_surfaces", refusal))
+    }
+
     /// Refuses what a step made where the same step on a part made here is refused: a result that
     /// touches itself, so that a wall or a gap has no thickness there, and a round or a bevel that
     /// goes past the far side of a face beside its edge.
@@ -733,7 +800,7 @@ impl Approximate {
                 return refused(TOUCHES);
             }
         }
-        if matches!(step.op, OpKind::Fillet | OpKind::Chamfer) && runs_off(step, record, &topology)? {
+        if matches!(step.op, OpKind::Fillet | OpKind::Chamfer) && self.runs_off(step, record, &topology)? {
             return refused(match step.op {
                 OpKind::Fillet => "fillet.radius-too-large: the round runs past the far side of a face beside its edge",
                 _ => "chamfer.unsupported-overflow: the bevel runs past the far side of a face beside its edge",
@@ -772,27 +839,6 @@ fn from_triangle(at: Vec3, [a, b, c]: [Vec3; 3]) -> f64 {
         Some(normal) if over(a, b) && over(b, c) && over(c, a) => (at - a).dot(normal).abs().min(sides),
         _ => sides,
     }
-}
-
-/// Whether a round or a bevel goes past the far side of a face beside its edge: the face is gone,
-/// and nothing of the strip ends on it. A round that takes up the face to its last bit still ends
-/// on its far side, and is made. A bevel that does so is not, on a part made here either.
-fn runs_off(step: &Step<'_>, record: &HistoryRecord, topology: &Topology) -> KernelResult<bool> {
-    for before in step.before {
-        for edge in step.selected.iter().filter_map(|edge| before.topology.edge(*edge)) {
-            let strips = record.face_roles.iter().filter(|made| made.role == FaceRole::Blend { edge: edge.id });
-            let sides = strips.filter_map(|made| topology.face(made.face)).flat_map(|face| &face.edges);
-            let ends = sides.filter_map(|side| topology.edge(*side)).flat_map(|side| &side.vertices);
-            let ends: BTreeSet<VertexId> = ends.copied().collect();
-            let ends: Vec<Vec3> = ends.iter().filter_map(|end| Some(topology.vertex(*end)?.position)).collect();
-            for face in edge.faces.iter().filter(|face| record.faces.deleted.contains(face)) {
-                if !ends.is_empty() && (step.op == OpKind::Chamfer || !before.holds(*face, &ends)?) {
-                    return Ok(true);
-                }
-            }
-        }
-    }
-    Ok(false)
 }
 
 /// What a step's result states of its accuracy, with the tolerance its edges were measured to

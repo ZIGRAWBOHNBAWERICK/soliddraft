@@ -121,7 +121,7 @@ impl<'a> Surface<'a> {
     }
 
     /// The face's outward direction at a foot, where the surface has one.
-    fn outward(&self, at: NativeLocation, dec: &mut Decider) -> Option<Vec3> {
+    pub(super) fn outward(&self, at: NativeLocation, dec: &mut Decider) -> Option<Vec3> {
         let normal = Vec3::from(self.shown.sampled_normal(at, dec).ok()??).normalized()?;
         Some(if self.along { normal } else { -normal })
     }

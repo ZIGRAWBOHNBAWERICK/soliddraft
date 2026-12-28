@@ -551,6 +551,27 @@ fn a_size_that_runs_past_part_of_a_face_is_refused_wherever_the_part_came_from()
     }
 }
 
+/// A round or a bevel whose edge ends at a standing wall ends there, and lays bare a little more of
+/// that wall, wherever the part came from.
+#[test]
+fn a_strip_ends_at_a_wall_that_stands_on_its_edge() {
+    for (from, mut part) in bored_from_everywhere() {
+        let block = json!({ "shape": "rectangle", "center": [7, 0, 6], "width": 6, "height": 16 });
+        part.ok("sketch", json!({ "plane": "top", "offset": 6, "shapes": [block] }));
+        let sketch = part.doc.features.last().unwrap().name.clone();
+        part.ok("extrude", json!({ "sketch": sketch, "depth": 5, "flip": false }));
+        let (before, depth) = (part.volume(), part.doc.undo_depth());
+        assert!((before - (WHOLE + 480.0)).abs() < 2e-3, "{from}: {before}");
+        let edge = part.edge(Vec3::new(-3.0, 8.0, 6.0));
+        for (tool, key, share) in [("fillet", "radius", 1.0 - PI / 4.0), ("chamfer", "distance", 0.5)] {
+            part.ok(tool, json!({ "edges": [edge], key: 1 }));
+            let expected = before - 14.0 * share;
+            assert!((part.volume() - expected).abs() < 2e-3, "{from}: {tool} {} for {expected}", part.volume());
+            part.undo_to(depth);
+        }
+    }
+}
+
 /// A strip may cross a hole in a face beside its edge, which is no far side of that face.
 #[test]
 fn a_round_crosses_a_hole_beside_its_edge() {

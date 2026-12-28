@@ -299,33 +299,6 @@ impl Before {
         let stated = (0..self.file.bodies().len()).map(|index| imported_tolerance(&self.file, index));
         ON_SURFACE + stated.fold(0.0, f64::max).min(MOST)
     }
-
-    /// Whether each of these points lies on an edge of the body.
-    fn on_edges(&self, points: &[Vec3]) -> KernelResult<bool> {
-        let slack = self.slack();
-        for point in points {
-            let within = |edge: &&EdgeInfo| {
-                let (min, max) = (edge.bbox.min, edge.bbox.max);
-                let inside = |at: f64, min: f64, max: f64| at >= min - slack && at <= max + slack;
-                inside(point.x, min.x, max.x) && inside(point.y, min.y, max.y) && inside(point.z, min.z, max.z)
-            };
-            let near: Vec<&EdgeInfo> = self.topology.edges.iter().filter(within).collect();
-            if near.iter().any(|edge| from_line(&self.topology, edge, *point).is_some_and(|away| away <= slack)) {
-                continue;
-            }
-            // Any other edge is where its two faces meet, between its ends.
-            let curved = near.into_iter().filter(|edge| from_line(&self.topology, edge, *point).is_none());
-            let asked: Vec<Vec<(FaceId, Vec3)>> =
-                curved.map(|edge| edge.faces.iter().map(|face| (*face, *point)).collect()).collect();
-            let away = self.away(&asked.concat())?;
-            let mut away = away.into_iter();
-            let on = asked.iter().map(|faces| away.by_ref().take(faces.len()).fold(0.0, f64::max) <= slack);
-            if !on.collect::<Vec<_>>().contains(&true) {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
 }
 
 /// How far a point is from a straight edge. None for any other edge.
@@ -810,11 +783,12 @@ impl Approximate {
 
     /// Whether a strip of a round or a bevel lies past where it may. A strip takes the place of an
     /// edge, so all round it lies on what was there: a face beside its edge, or a face at an end of
-    /// it, no further along that than its old edges go. It may also end on another strip, cross a
-    /// hole in a face beside the edge, and a round may roll on over a smooth joint, such as onto an
-    /// older round above a low wall. A strip that reaches anything else has run past the far side
-    /// of a face, whether or not some of that face is left. A round that takes up a face to its last bit still ends on it. A bevel has its
-    /// size on the face itself, so it needs some of it left, as on a part made here.
+    /// it, which can grow by what the strip took away before it. It may also end on another strip,
+    /// cross a hole in a face beside the edge, and a round may roll on over a smooth joint, such as
+    /// onto an older round above a low wall. A strip that reaches anything else has run past the far
+    /// side of a face, whether or not some of that face is left. A round that takes up a face to its
+    /// last bit still ends on it. A bevel has its size on the face itself, so it needs some of it
+    /// left, as on a part made here.
     fn runs_off(&self, evaluation: &TolerantEvaluation, step: &Step<'_>, topology: &Topology) -> KernelResult<bool> {
         let names = step.names();
         // The faces the step made, those of them that are strips, and what each other face was.
@@ -866,9 +840,9 @@ impl Approximate {
                 if was(&beside) || was(&holed) {
                     continue;
                 }
-                let corners = || side.vertices.iter().filter_map(|vertex| topology.vertex(*vertex));
                 if step.op == OpKind::Fillet {
-                    let along: Vec<Vec3> = corners().map(|corner| corner.position).chain([side.midpoint]).collect();
+                    let corners = side.vertices.iter().filter_map(|vertex| topology.vertex(*vertex));
+                    let along: Vec<Vec3> = corners.map(|corner| corner.position).chain([side.midpoint]).collect();
                     let mut on_the_last_bit = false;
                     for face in &beside {
                         let away = before.away(&along.iter().map(|at| (*face, *at)).collect::<Vec<_>>())?;
@@ -878,14 +852,7 @@ impl Approximate {
                         continue;
                     }
                 }
-                // Where another strip meets this one is no end of either.
-                let shared = |corner: &&VertexInfo| {
-                    let faces =
-                        corner.edges.iter().filter_map(|edge| topology.edge(*edge)).flat_map(|edge| &edge.faces);
-                    faces.into_iter().any(|face| *face != strip && made.contains(face))
-                };
-                let own: Vec<Vec3> = corners().filter(|corner| !shared(corner)).map(|c| c.position).collect();
-                if !was(&at_ends) || (side.vertices.len() > 1 && !before.on_edges(&own)?) {
+                if !was(&at_ends) {
                     return Ok(true);
                 }
             }

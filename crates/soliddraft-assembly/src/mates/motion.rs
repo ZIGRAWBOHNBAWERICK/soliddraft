@@ -475,21 +475,18 @@ fn width<N: Number>(out: &mut Vec<Row<N>>, a: (V<N>, N, N), b: (V<N>, N, N), mod
     let sign = if dot(na, nb).middle() < 0.0 { -1.0 } else { 1.0 };
     let b = ob * N::f(sign);
     let t = tb * N::f(sign);
-    let (glo, ghi) = if oa.middle() < ga.middle() { (oa, ga) } else { (ga, oa) };
+    let first_low = oa.middle() < ga.middle();
+    let (glo, ghi) = if first_low { (oa, ga) } else { (ga, oa) };
     let (tlo, thi) = if b.middle() < t.middle() { (b, t) } else { (t, b) };
     let play = (ghi - glo) - (thi - tlo);
     let gap = tlo - glo;
+    // From the first face of the groove, wherever its normal looks, or from the second.
+    let from = |flipped: bool| if first_low == flipped { play - gap } else { gap };
     match mode {
         WidthMode::Free => range(out, gap, N::f(0.0), play, false, rank),
         WidthMode::Centered => scalar(out, gap - play / N::f(2.0), false),
-        WidthMode::Gap { distance, flipped } => {
-            let v = if *flipped { play - gap } else { gap };
-            scalar(out, v - N::f(*distance), false);
-        }
-        WidthMode::Share { fraction, flipped } => {
-            let v = if *flipped { play - gap } else { gap };
-            scalar(out, v - play * N::q(fraction), false);
-        }
+        WidthMode::Gap { distance, flipped } => scalar(out, from(*flipped) - N::f(*distance), false),
+        WidthMode::Share { fraction, flipped } => scalar(out, from(*flipped) - play * N::q(fraction), false),
     }
 }
 fn distance<N: Number>(ends: &[DistanceEntity; 2], a: &Pose<N>, b: &Pose<N>) -> N {
@@ -2088,6 +2085,44 @@ mod family_tests {
                         // Where a residual takes the nearest of several edges its slopes are rough.
                         assert!(off < 1e-3, "{name}: {rates:?} against {slopes:?}");
                     }
+                }
+            }
+        }
+    }
+    /// A Width measures from the groove face it names first, whichever way that face looks: the exact
+    /// solver and the bounded one put the tab in one place.
+    #[test]
+    fn a_width_is_the_same_square_to_the_axes_and_turned() {
+        let turned = Placement::new(DQuat::from_xyzw(1.0, 2.0, 3.0, 4.0).normalize(), DVec3::new(13.0, -8.0, 5.0));
+        // The groove from z = 0 to 20 with its normals in or out, and its faces in either order.
+        let faces = |out: i64| [plane([0, 0, out as i8], 0), plane([0, 0, -out as i8], -20 * out)];
+        for (out, first) in [(1, 0), (1, 1), (-1, 0), (-1, 1)] {
+            for flipped in [false, true] {
+                for mode in
+                    [WidthMode::Gap { distance: 2.0, flipped }, WidthMode::Share { fraction: quarter(), flipped }]
+                {
+                    let groove = faces(out);
+                    let [plane_a, other] = [groove[first].clone(), groove[1 - first].clone()];
+                    let along = Along::Width { groove: other, tab: plane([0, 0, -1], -4), mode: mode.clone() };
+                    let width = Constraint::Parallel {
+                        mate: "width".into(),
+                        a: body(1),
+                        b: body(2),
+                        sign: plane_a.normal[2],
+                        plane_a,
+                        plane_b: plane([0, 0, 1], 0),
+                        along: Some(along),
+                    };
+                    let z = [Placement::IDENTITY, turned].map(|frame| {
+                        let hold = Constraint::Origin { mate: "O".into(), body: body(1), axes: true, at: frame };
+                        let near = frame.compose(&Placement::translation(DVec3::new(3.0, 4.0, 9.0)));
+                        let out = solve(&BTreeMap::from([(body(1), frame), (body(2), near)]), &[hold, width.clone()]);
+                        frame.inverse().compose(&out.unwrap()[&body(2)]).translation.z
+                    });
+                    // The tab is 4 high, so the play is 16 and a quarter of it 4.
+                    let gap = if matches!(mode, WidthMode::Gap { .. }) { 2.0 } else { 4.0 };
+                    let wanted = if (first == 0) != flipped { gap } else { 16.0 - gap };
+                    assert!(z.iter().all(|z| (z - wanted).abs() < 1e-8), "{out} {first} {mode:?}: {z:?}, not {wanted}");
                 }
             }
         }

@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::document::{DisplayMesh, Document, PickEntry, Selection};
 use soliddraft_app::geometry_message::refusal;
-use soliddraft_app::import::{Preview, Review, commit};
+use soliddraft_app::import::{Preview, Review, commit_in};
 use soliddraft_app::startup::kernel;
 use soliddraft_app::state::AppState;
 use soliddraft_assembly::StepImport;
@@ -109,8 +109,15 @@ fn check(log: &Log, file: &Path, out: &Path, hole: bool) -> Result<(), String> {
         None => {
             let preview = window.run(|| Preview::from_source(&state.doc, &name, source, ImportFormat::Step))?;
             log.say("proposed", json!({}));
-            window.run(|| commit(&mut state.doc, &preview, &Review::default()))?;
-            log.say("opened", json!({ "kind": "part", "parts": 1, "occurrences": 1, "problems": [] }));
+            window.run(|| commit_in(&mut state, &preview, &Review::default())).map_err(String::from)?;
+            // What a file holds beside the bodies that opened, as the import report tells it.
+            let problems: Vec<_> = state.import_refusals.iter().map(|refusal| refusal.reason.clone()).collect();
+            let (solids, surfaces) = held(&state.doc);
+            log.say(
+                "opened",
+                json!({ "kind": "part", "parts": 1, "occurrences": 1, "problems": problems,
+                        "solids": solids, "surfaces": surfaces }),
+            );
             part(log, &mut state, 0, &out.join("part-0"), hole);
         }
         Some(import) => {
@@ -239,6 +246,14 @@ fn again(state: &mut AppState, index: usize, path: &Path) -> Value {
     }
 }
 
+/// How many solids and surface bodies the part holds.
+fn held(doc: &Document) -> (usize, usize) {
+    let bodies = doc.model().live_bodies();
+    let solid = |body: BodyId| doc.kernel().body_kind(body).is_ok_and(|kind| kind == BodyKind::Solid);
+    let solids = bodies.iter().filter(|(_, body)| solid(*body)).count();
+    (solids, bodies.len() - solids)
+}
+
 fn failed(doc: &Document) -> Vec<String> {
     let bad = |status: &FeatureStatus| {
         matches!(status, FeatureStatus::Failed(_) | FeatureStatus::Blocked(_) | FeatureStatus::RepairNeeded(_))
@@ -271,6 +286,7 @@ fn measured(doc: &Document) -> Value {
                 facts["volume"] = mass.volume.without_mark().into();
                 facts["area"] = mass.area.into();
                 facts["centre"] = json!(mass.centroid);
+                facts["inertia"] = json!(mass.inertia);
             }
             Err(error) => facts["unmeasured"] = refusal(error).into(),
         }
@@ -337,6 +353,7 @@ fn drawn(doc: &Document) -> Value {
         facts["turned_area"] = surface.turned_area.into();
         facts["volume"] = surface.volume.into();
         facts["area"] = surface.area.into();
+        facts["box"] = json!(surface.reach.map(|corner| corner.to_array()));
         facts
     });
     bodies.collect()
@@ -363,6 +380,8 @@ struct Surface {
     turned_area: f64,
     volume: f64,
     area: f64,
+    /// The lowest and highest corner.
+    reach: [Vec3; 2],
 }
 
 impl Surface {
@@ -370,10 +389,11 @@ impl Surface {
         let mut corner: HashMap<[u32; 3], u32> = HashMap::new();
         let mut sides: BTreeMap<(u32, u32), Vec<(bool, usize)>> = BTreeMap::new();
         let mut normals = Vec::with_capacity(mesh.triangle_count());
-        let mut found = Surface::default();
+        let mut found = Surface { reach: [Vec3::INFINITY, Vec3::NEG_INFINITY], ..Surface::default() };
         let origin = mesh.positions.first().map_or(glam::DVec3::ZERO, |p| p.as_dvec3());
         for (t, triangle) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
             let points = triangle.map(|i| mesh.positions[i as usize]);
+            found.reach = points.iter().fold(found.reach, |[low, high], p| [low.min(*p), high.max(*p)]);
             let [a, b, c] = points.map(|p| p.as_dvec3() - origin);
             let cross = (b - a).cross(c - a);
             found.volume += a.dot(b.cross(c)) / 6.0;

@@ -21,6 +21,10 @@ on:
         description: 'The shards to run, as JSON'
         type: string
         default: '[0,1,2,3,4,5,6,7]'
+      of:
+        description: How many shards the files are split in
+        type: string
+        default: '8'
       build_run:
         description: Take the program from this earlier run of the workflow instead of building it
         type: string
@@ -110,10 +114,9 @@ jobs:
           SAMPLE: ${{ inputs.sample }}
           ONLY: ${{ inputs.only }}
           SHARD: ${{ matrix.shard }}
-          SHARDS: ${{ inputs.shards }}
+          OF: ${{ inputs.of }}
         run: |
-          count=$(python3 -c 'import json, os; print(len(json.loads(os.environ["SHARDS"])))')
-          python3 ci/step_score.py run "$SETS" "$RUNNER_TEMP/files" "results-$SHARD.jsonl" --shard "$SHARD/$count" \
+          python3 ci/step_score.py run "$SETS" "$RUNNER_TEMP/files" "results-$SHARD.jsonl" --shard "$SHARD/$OF" \
             --sample "$SAMPLE" --only "$ONLY" --jobs 3 --soliddraft program/soliddraft --python "$PWD/.ci-ocp8/bin/python"
       - uses: actions/upload-artifact@v4
         if: always()

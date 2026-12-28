@@ -14,16 +14,18 @@ A list holds each file's id, SHA-256 and address. The files belong to their auth
 
 ## The points
 
-A file has one point for each item. An item that does not apply is not counted: a hole on a part with no flat face, or the shape of a file OpenCASCADE does not read whole. A file with no body, such as an assembly that only names other files, is not scored.
+A file has one point for each item. An item that does not apply is not counted: a hole on a part with no flat face. A file with no body, such as an assembly that only names other files, is not scored. An item the run never reached is lost.
+
+Some of it only OpenCASCADE can tell. Where it does not read a file whole, or stops, the item is not judged: no point is lost, but the file has no full marks either, and the results list it apart.
 
 | Item | What earns the point |
 | --- | --- |
-| opens | Every body the file declares opens, and each solid as a solid. The count comes from the file's text, not from either reader. |
-| shape | OpenCASCADE finds the same solids in the file and in the STEP file SolidDraft writes back: as many, all valid, with volume within 0.1%. The volume and area SolidDraft shows agree with the source too. An assembly's placed volume must agree as a whole. |
-| draws | The mesh the window draws is closed, so no face is missing, no face is folded where it could be seen (over a 100,000th of the area), and it encloses the body's volume within 5%, which is what a coarse mesh of a curved part may lose. |
+| opens | Every body the file declares opens: each solid as a solid, and each loose surface too. The count comes from the file's text. A loose surface in a set of curves is counted by OpenCASCADE. |
+| shape | OpenCASCADE finds the same solids in the file and in the STEP file SolidDraft writes back: as many, all valid, with volume within 0.1%. The volume and area SolidDraft shows agree with the source too. Each body is also where the file has it, in what SolidDraft shows and in what it writes: its centre within 0.1% of its size, its box within 0.5%, and its inertia within 0.5%, which tells of a bore that moved while every size stayed. An assembly's placed volume and places must agree as a whole. |
+| draws | The mesh the window draws is closed, so no face is missing, no face is folded where it could be seen (over a 100,000th of the area), it is where the body is, and it encloses the body's volume within 5%, which is what a coarse mesh of a curved part may lose. |
 | tolerance | Every body is exact, or gives the widest gap between its faces with every edge measured. |
-| reopens | A fresh session opens the saved part and finds the same bodies, faces, edges, size and stated gap, and draws them. |
-| hole | One blind hole in the roomiest flat face of each part. It may take no more than the drill itself, and what OpenCASCADE takes when it drills the same hole. The result must be valid there, draw closed and survive a save. |
+| reopens | A fresh session opens the saved part and finds the same bodies, faces, edges, size, place and stated gap, and draws them. |
+| hole | One blind hole in the roomiest flat face of each part. It may take no more than the drill itself, and what OpenCASCADE takes when it drills the same hole. The result must be valid there, draw closed and survive a save. The written file must have the hole: of 400 points in and round the drill at most 2% may be wrong, however small the hole is beside the part. |
 
 For an assembly every part must earn the item, and the shape and reopens items also look at the assembly as a whole.
 
@@ -39,10 +41,10 @@ On GitHub, for all three sets or a sample of 100:
 
 ```sh
 gh workflow run step-score.yml --ref <branch>
-gh workflow run step-score.yml --ref <branch> -f sample=100 -f shards='[0,1]'
+gh workflow run step-score.yml --ref <branch> -f sample=100 -f shards='[0,1]' -f of=2
 ```
 
-`only` scores the files with the given ids and nothing else. `build_run` takes the program from an earlier run, which saves the build when only the script changed. Each shard first breaks a good file on purpose (a missing body, a missing face, a volume 0.4% off) and stops if the score does not see the fault.
+`shards` names the shards to run and `of` how many the files are split in, so one shard can run again by itself. `only` scores the files with the given ids and nothing else. `build_run` takes the program from an earlier run, which saves the build when only the script changed. Each shard first breaks a good file on purpose and stops if the score does not see the fault: a missing body, face or loose surface, a volume 0.4% off, a body that moved, and a bore that moved with every size unchanged.
 
 On your own machine:
 
@@ -53,7 +55,7 @@ python3 ci/step_score.py run all files results.jsonl --soliddraft target/release
 python3 ci/step_score.py report docs/evidence/step-score.md results.jsonl --engine 'What was run'
 ```
 
-The run adds one line a file, so a run that was stopped goes on where it was. A result keeps what both programs said, and `report` judges it again, so a change to the judging needs no new run. `report` takes any number of result files and writes the page and one table for each set. A file scored more than once counts by its last result. Run it again after an engine change and compare the tables.
+The run adds one line a file, so a run that was stopped goes on where it was. Each line names the program that made it, and another program scores every file again. A result keeps what both programs said, and `report` judges it again, so a change to the judging needs no new run. `report` takes any number of result files and writes the page and one table for each set. A file scored more than once counts by its last result. The page says which programs its results come from. Run it again after an engine change and compare the tables.
 
 ## Known causes
 

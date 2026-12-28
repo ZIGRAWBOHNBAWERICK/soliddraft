@@ -9,12 +9,14 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import step_score as score  # noqa: E402
 
-BODY = {'body': 0, 'solid': True, 'faces': 7, 'edges': 15, 'volume': 1000.0, 'area': 600.0,
+PLACE = {'centre': [5.0, 5.0, 5.0], 'box': [[0.0, 0.0, 0.0], [10.0, 10.0, 10.0]],
+         'inertia': [[16e3, 0.0, 0.0], [0.0, 17e3, 0.0], [0.0, 0.0, 18e3]]}
+BODY = PLACE | {'body': 0, 'solid': True, 'faces': 7, 'edges': 15, 'volume': 1000.0, 'area': 600.0,
         'tolerance': {'exact': False, 'edges': 15, 'unmeasured': 0, 'widest_mm': 2e-7}}
 MESH = {'body': 0, 'triangles': 90, 'left_out': 0, 'open_edges': 0, 'folded': 0, 'turned': 0, 'turned_area': 0.0,
-        'volume': 995.0, 'area': 599.0}
+        'volume': 995.0, 'area': 599.0, 'box': PLACE['box']}
 HOLED = BODY | {'volume': 990.0, 'faces': 9}
-SOLID = {'volume': 1000.0, 'area': 600.0, 'valid': True, 'faces': 7, 'flat': 6,
+SOLID = PLACE | {'placed': PLACE, 'volume': 1000.0, 'area': 600.0, 'valid': True, 'faces': 7, 'flat': 6,
          'centres': [[0, 0, 0]]}
 
 
@@ -23,7 +25,8 @@ def good():
     at = {'part': 0, 'seconds': 1.0, 'peak_mb': 90.0}
     ok = {'ok': True}
     stages = [
-        {'stage': 'opened', 'seconds': 1.0, 'peak_mb': 90.0, 'kind': 'part', 'parts': 1, 'problems': []},
+        {'stage': 'opened', 'seconds': 1.0, 'peak_mb': 90.0, 'kind': 'part', 'parts': 1, 'problems': [],
+         'solids': 1, 'surfaces': 0},
         at | {'stage': 'drawn', 'bodies': [MESH]},
         at | {'stage': 'measured', 'bodies': [BODY], 'failed': []},
         at | {'stage': 'exported', 'answer': ok},
@@ -37,9 +40,10 @@ def good():
     # Through text, so that no two places share one object.
     return json.loads(json.dumps({
         'declared': {'solids': 1, 'surfaces': 0, 'uncertainty': 1e-5}, 'stopped': None, 'stages': stages,
-        'occ': {'source': {'solids': [SOLID]}, 'whole': None, 'parts': {'0': {
+        'occ': {'stopped': None, 'source': {'solids': [SOLID], 'loose_faces': 0}, 'whole': None, 'parts': {'0': {
             'part': {'solids': [SOLID]}, 'hole': {'solids': [SOLID | {'volume': 990.0, 'faces': 9}]},
-            'drilled': [{'volume': 1000.0, 'cut': 10.0, 'shared': 10.0, 'front': 25.0}]}}}}))
+            'drilled': [{'volume': 1000.0, 'cut': 10.0, 'shared': 10.0, 'front': 25.0}],
+            'stray': 0.0}}}}))
 
 
 def stage(facts, name):
@@ -64,8 +68,30 @@ class Judgement(unittest.TestCase):
 
         def mesh(**wrong):
             return lambda f: stage(f, 'drawn')['bodies'][0].update(wrong)
+        def written(name):
+            return lambda f: f['occ']['parts']['0'][name]['solids'][0]
+
+        def stopped(count):
+            return lambda f: f.update(stages=f['stages'][:count], stopped='drawing takes over 300 s')
+        moved = {'centre': [5.0, 5.0, 5.1]}
         cases = {
+            'a body that lies elsewhere': (lambda f: stage(f, 'measured')['bodies'][0].update(moved)
+                                           or stage(f, 'reopened')['bodies'][0].update(moved), {'shape'}),
+            'a bore that lies elsewhere': (lambda f: [solid.update(inertia=[[16e3, 9e2, 0.0], [9e2, 17e3, 0.0], [0.0, 0.0, 18e3]])
+                                                      for solid in (f['occ']['source']['solids'][0], f['occ']['source']['solids'][0]['placed'])],
+                                           {'shape'}),
+            'a body written elsewhere': (lambda f: written('part')(f).update(moved), {'shape'}),
+            'a body reopened elsewhere': (lambda f: stage(f, 'reopened')['bodies'][0].update(moved), {'reopens'}),
+            'a drawing that lies elsewhere': (mesh(box=[[0.0, 0.0, 1.0], [10.0, 10.0, 11.0]]), {'draws'}),
+            'a loose surface left out': (lambda f: f['declared'].update(surfaces=1), {'opens'}),
+            'a loose surface only OpenCASCADE tells of': (lambda f: f['occ']['source'].update(loose_faces=1), {'opens'}),
+            # The volumes agree within what they scatter: only the points tell.
+            'a written file without its hole': (lambda f: f['occ']['parts']['0'].update(stray=0.4), {'hole'}),
+            'a stop after opening': (stopped(1), set(score.ITEMS) - {'opens'}),
             'a missing body': (solids(2), {'opens', 'shape'}),
+            'an assembly that stops before its parts': (
+                lambda f: stopped(1)(f) or f['stages'][0].update(kind='assembly') or [f['stages'][0].pop(k) for k in ('solids', 'surfaces')],
+                set(score.ITEMS)),
             'a wrong volume': (lambda f: f['occ']['source']['solids'][0].update(volume=1002.0), {'shape'}),
             'an invalid file': (lambda f: f['occ']['parts']['0']['part']['solids'][0].update(valid=False), {'shape'}),
             'a missing face': (mesh(left_out=1, open_edges=4), {'draws'}),
@@ -112,6 +138,24 @@ class Judgement(unittest.TestCase):
         points, why = score.judge(facts)
         self.assertIsNone(points['shape'])
         self.assertIn('unjudged', why)
+
+    def test_what_opencascade_never_said_is_no_fault_and_no_full_mark(self):
+        def judged(change):
+            facts = good()
+            facts['occ']['stopped'] = 'takes over 300 s'
+            change(facts['occ'])
+            points, why = score.judge(facts)
+            return {i for i in score.ITEMS if points[i] is None}, why, score.full({'points': points, 'why': why})
+        said = {'unjudged': 'OpenCASCADE takes over 300 s'}
+        self.assertEqual(judged(lambda occ: occ.update(source=None, parts={})), ({'shape', 'hole'}, said, False))
+        self.assertEqual(judged(lambda occ: occ['parts']['0'].pop('hole')), ({'hole'}, said, False))
+        self.assertEqual(judged(lambda occ: occ['parts']['0'].pop('stray')), ({'hole'}, said, False))
+        # What it did say still counts.
+        self.assertIn('shape', judged(lambda occ: occ['source']['solids'][0].update(volume=1002.0) or occ['parts'].clear())[1])
+
+    def test_an_answer_that_stops_keeps_what_was_said(self):
+        said = score.heard([['reading', 'a.step'], ['source', {'solids': []}], ['whole', None], ['part', '0', {'solids': [1]}]])
+        self.assertEqual(said, {'source': {'solids': []}, 'whole': None, 'parts': {'0': {'part': {'solids': [1]}}}, 'meshed': []})
 
     def test_an_assembly_has_its_parts_where_the_file_has_them(self):
         facts = good()

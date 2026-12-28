@@ -36,7 +36,8 @@ impl Part {
     }
 
     fn reopened(&mut self) -> Self {
-        let path = std::env::temp_dir().join(format!("soliddraft-stated-{}-{}.dwprt", self.doc.name, std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("soliddraft-stated-{}-{}.dwprt", self.doc.name, std::process::id()));
         soliddraft_app::file::save(&mut self.doc, &path).unwrap();
         let doc = soliddraft_app::file::open(&path, soliddraft_app::startup::kernel(), None).unwrap();
         std::fs::remove_file(path).unwrap();

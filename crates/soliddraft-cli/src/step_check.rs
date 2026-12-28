@@ -23,7 +23,7 @@ use soliddraft_app::state::AppState;
 use soliddraft_assembly::StepImport;
 use soliddraft_assistant::Caller;
 use soliddraft_assistant::tools::call_checked;
-use soliddraft_kernel_api::{BodyAccuracy, BodyId, BodyKind, FaceId, ImportFormat, SurfaceKind};
+use soliddraft_kernel_api::{BodyAccuracy, BodyId, BodyKind, FaceId, ImportFormat, Interrupt, SurfaceKind};
 use soliddraft_model::FeatureStatus;
 
 pub const USAGE: &str = "\
@@ -98,20 +98,22 @@ fn check(log: &Log, file: &Path, out: &Path, hole: bool) -> Result<(), String> {
     let source = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let mut state = AppState::new(Document::new("Part1", kernel()));
-    // The window's own steps: File > Open reads the file, and builds a part or an assembly.
-    let read = StepImport::read(state.doc.kernel().clone(), &source)?;
+    // The window's own steps: File > Open reads the file, and builds a part or an assembly. It can
+    // be cancelled, so there it has no limit on its work; what follows keeps the app's limits.
+    let window = Interrupt::new();
+    let read = window.run(|| StepImport::read(state.doc.kernel().clone(), &source))?;
     log.say("read", json!({}));
     match read {
         None => {
-            let preview = Preview::from_source(&state.doc, &name, source, ImportFormat::Step)?;
+            let preview = window.run(|| Preview::from_source(&state.doc, &name, source, ImportFormat::Step))?;
             log.say("proposed", json!({}));
-            commit(&mut state.doc, &preview, &Review::default())?;
+            window.run(|| commit(&mut state.doc, &preview, &Review::default()))?;
             log.say("opened", json!({ "kind": "part", "parts": 1, "occurrences": 1, "problems": [] }));
             part(log, &mut state, 0, &out.join("part-0"), hole);
         }
         Some(import) => {
             let root = out.join("assembly.dwasm");
-            let (root, made) = import.write(file, &root, false)?;
+            let (root, made) = window.run(|| import.write(file, &root, false))?;
             tool(&mut state, "open", &json!({ "path": root }))?;
             log.say(
                 "opened",

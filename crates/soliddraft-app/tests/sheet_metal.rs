@@ -91,7 +91,7 @@ fn volume(doc: &Document) -> f64 {
     let check = doc.kernel().validate(body).unwrap();
     assert!(check.valid && check.kind == BodyKind::Solid, "{:?}", check.issues);
     assert_eq!(doc.kernel().body_accuracy(body).unwrap(), BodyAccuracy::Exact);
-    doc.kernel().mass_properties(body).unwrap().volume
+    doc.kernel().mass_properties(body).unwrap().volume.without_mark()
 }
 
 #[track_caller]
@@ -380,7 +380,7 @@ fn an_opposite_hand_unfolds_as_the_mirror_image() {
         assert!(back.opposite_of().is_some() && !back.edited_since_made());
         let flat = back.flat_pattern().expect("a base flange").unwrap();
         let mass = kernel.mass_properties(back.body().unwrap()).unwrap();
-        close(mass.volume, formed, 0.01);
+        close(mass.volume.without_mark(), formed, 0.01);
         (bytes, flat, mass.centroid.x)
     };
     let source = doc.model().flat_pattern().unwrap().unwrap();

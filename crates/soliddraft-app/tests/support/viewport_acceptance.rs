@@ -686,7 +686,7 @@ pub fn model(app: &App) -> Model {
         undo_depth: doc.undo_depth(),
         dirty: doc.dirty,
         features: doc.features.len(),
-        volume: body.map(|b| doc.kernel().mass_properties(b).expect("mass properties").volume),
+        volume: body.map(|b| doc.kernel().mass_properties(b).expect("mass properties").volume.without_mark()),
         topology: body.map(|b| {
             let t = doc.kernel().topology(b).expect("topology");
             (t.faces.len(), t.edges.len(), t.vertices.len())

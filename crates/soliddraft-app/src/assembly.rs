@@ -2198,7 +2198,7 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                         mate_menu(&resp, mate, &mut actions);
                     }
                     None => {
-                        ui.label("Unsupported mate");
+                        ui.label("A mate this version cannot read");
                     }
                 }
             }

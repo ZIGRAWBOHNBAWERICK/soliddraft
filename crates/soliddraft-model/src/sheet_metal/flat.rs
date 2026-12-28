@@ -696,7 +696,7 @@ fn unfold(
         })
         .sum();
     let most = area * sheet.thickness + folded;
-    let formed = document.kernel().mass_properties(body).map_err(|_| NOT_ONE_SHEET)?.volume;
+    let formed = document.kernel().mass_properties(body).map_err(|_| NOT_ONE_SHEET)?.volume.without_mark();
     // Splines are measured along chords.
     if formed > most * (1.0 + 1e-6) + 0.01 {
         return Err(MORE_THAN_SHEET.into());

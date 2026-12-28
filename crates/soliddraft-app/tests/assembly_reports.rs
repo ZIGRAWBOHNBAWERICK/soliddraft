@@ -300,14 +300,16 @@ fn a_rig_with_a_subassembly_used_twice_reports_hand_checked_mass_and_bill() {
     let source = KernelSource::new(soliddraft_app::startup::kernel());
     let estimated = doc.mass_report(&source, &|kernel, body| {
         let mut found = kernel.mass_properties(body).map_err(|e| e.to_string())?;
-        found.estimate = (found.volume > 10_000.0).then_some(MassEstimate { volume_error: Some(0.02) });
+        if found.volume > 10_000.0 {
+            found.volume = found.volume.marked(MassEstimate { volume_error: Some(0.02) });
+        }
         Ok(found)
     });
     assert_eq!(estimated.approximate.len(), 1, "{estimated:?}");
     let off = |estimate: Option<MassEstimate>| estimate.and_then(|e| e.volume_error).unwrap();
-    assert!((off(estimated.estimate) - 0.02 * 50.0 / 60.0).abs() < 1e-9, "{estimated:?}");
-    assert!((off(estimated.mass.unwrap().estimate) - 0.02 * 0.4 / 0.42).abs() < 1e-9, "{estimated:?}");
-    assert_eq!(estimated.estimate.unwrap().words(), "estimate, within about 2%");
+    assert!((off(estimated.volume_mm3.estimate()) - 0.02 * 50.0 / 60.0).abs() < 1e-9, "{estimated:?}");
+    assert!((off(estimated.mass.unwrap().kg.estimate()) - 0.02 * 0.4 / 0.42).abs() < 1e-9, "{estimated:?}");
+    assert_eq!(estimated.volume_mm3.estimate().unwrap().words(), "estimate, within about 2%");
     assert_eq!(report["left_out"].as_array().unwrap().len(), 1, "{report}");
     assert_eq!(report["left_out"][0]["name"].as_str().map(|n| n.starts_with("plate")), Some(true), "{report}");
 

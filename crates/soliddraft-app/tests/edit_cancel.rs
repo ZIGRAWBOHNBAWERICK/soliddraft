@@ -172,7 +172,8 @@ fn a_part_with_a_feature_too_long_to_open_at_once_finishes_in_the_background() {
     }
     assert!(doc.features.iter().all(|feature| feature.status == FeatureStatus::Ok));
     assert_eq!(doc.model().geometry_hash(), accepted);
-    let volume = |doc: &Document| doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume;
+    let volume =
+        |doc: &Document| doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark();
     assert_eq!(volume(&doc), volume(&app.state().state.doc));
     drop(kernel);
 }

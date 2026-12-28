@@ -748,7 +748,7 @@ pub(crate) fn measure(
         return Err(Gap::Costly);
     }
     let mut mass = whole.properties().map_err(Gap::Display)?;
-    mass.estimate = Some(MassEstimate { volume_error: Some(error / mass.volume) });
+    mass.volume = mass.volume.marked(MassEstimate { volume_error: Some(error / mass.volume.without_mark()) });
     let faces = Faces::Measured(face_numbers(&solid, &change));
     Ok(Measured { mass, faces, settled: spread.is_none() })
 }
@@ -826,13 +826,18 @@ pub(super) mod tests {
         let positions: Vec<Vec3> = sample.positions.iter().copied().map(Vec3::from).collect();
         let triangles: Vec<_> = sample.triangles.iter().map(|t| t.vertices).collect();
         let off = |found: f64| (found / volume - 1.0).abs();
-        let drawn = off(mass_of_closed(&positions, &triangles).unwrap().volume);
+        let drawn = off(mass_of_closed(&positions, &triangles).unwrap().volume.without_mark());
         assert!(drawn > 0.001, "the display follows the disc, so it proves nothing: {drawn}");
 
         let measured = measure(&sample, &surfaces, 0.01, WALK_WORK, &mut dec).unwrap();
         let mass = measured.mass;
-        let stated = mass.estimate.unwrap().volume_error.unwrap();
-        assert!(off(mass.volume) <= stated && off(mass.volume) < drawn / 10.0 && stated < 0.002, "{mass:?}");
+        let stated = mass.estimate().unwrap().volume_error.unwrap();
+        assert!(
+            off(mass.volume.without_mark()) <= stated
+                && off(mass.volume.without_mark()) < drawn / 10.0
+                && stated < 0.002,
+            "{mass:?}"
+        );
         let area = 2.0 * PI * RADIUS * (RADIUS + HEIGHT);
         assert!((mass.area / area - 1.0).abs() < 0.001, "{mass:?}");
         assert!(mass.centroid.distance(Vec3::new(0.0, 0.0, HEIGHT / 2.0)) < 0.01, "{mass:?}");
@@ -1017,7 +1022,7 @@ pub(super) mod tests {
         });
         let measured = measured.unwrap();
         assert!(!measured.settled);
-        let stated = measured.mass.estimate.unwrap().volume_error.unwrap();
+        let stated = measured.mass.estimate().unwrap().volume_error.unwrap();
         let volume = PI * RADIUS * RADIUS * HEIGHT;
         assert!((measured.mass.volume / volume - 1.0).abs() <= stated && stated < 0.005, "{:?}", measured.mass);
         assert!(measured.mass.centroid.distance(Vec3::new(0.0, 0.0, HEIGHT / 2.0)) < 0.01);

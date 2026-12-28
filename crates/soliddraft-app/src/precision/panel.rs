@@ -164,9 +164,8 @@ fn details(ui: &mut egui::Ui, one: &Measured, several: bool) {
         if let Some(density) = body.density_kg_m3
             && let Ok(mass) = &body.mass
         {
-            let within = crate::measure::mass::estimate_within(mass.estimate);
             let mass = soliddraft_materials::mass::at_density(mass, density);
-            ui.label(format!("Mass {:.6} kg{within}", mass.mass_kg));
+            ui.label(format!("Mass {}", mass.kg.text(6, "kg")));
         }
     }
     ui.add_space(4.0);

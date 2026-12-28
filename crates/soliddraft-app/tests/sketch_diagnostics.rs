@@ -456,7 +456,7 @@ fn checked_cut_profiles_still_use_the_existing_editor_and_catallax_path() {
             && app.state().state.doc.proof_state().current_proved_model()
     });
     let doc = app.state().state.doc.model();
-    let volume = doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume;
+    let volume = doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume.without_mark();
     let expected = 48000.0 - 80.0 * std::f64::consts::PI;
     assert!((volume - expected).abs() < 1e-4, "{volume} != {expected}");
     frame(&mut app, "preflight-cut-result");

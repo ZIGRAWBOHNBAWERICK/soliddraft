@@ -351,7 +351,7 @@ fn a_field_whose_preview_cannot_be_sampled_is_refused_by_name() {
             json!({"cell":"cubic","cell_size":10,"radius":0.2,"accuracy":0.5,"min_detail":1}),
             &Caller::Mcp { client: "field-preview".into() },
         );
-        assert!(out.is_error && out.content.contains("field.print-budget"), "{}", out.content);
+        assert!(out.is_error && out.content.contains("calculation limits"), "{}", out.content);
         app.run_steps(8);
         let doc = &app.state().state.doc;
         assert!(doc.features.iter().all(|f| f.name != "Lattice1"), "the lattice is not kept without a display");

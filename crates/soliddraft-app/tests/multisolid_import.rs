@@ -40,7 +40,7 @@ fn membership(doc: &Document) -> BodyMembership {
             let mass = doc.kernel().mass_properties(body).unwrap();
             Some((
                 import.source_solid.clone().expect("source selector"),
-                (feature.body_key, body, mass.volume, mass.centroid.into()),
+                (feature.body_key, body, mass.volume.without_mark(), mass.centroid.into()),
             ))
         })
         .collect()
@@ -145,7 +145,7 @@ fn flow(format: ImportFormat, source: &[u8]) {
         assert!(app.state().state.doc.combine_form.is_none());
         let doc = &app.state().state.doc;
         assert_eq!(doc.model().live_bodies().len(), 1);
-        let volume = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume;
+        let volume = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark();
         assert!((volume - before.values().map(|v| v.2).sum::<f64>()).abs() < 1e-6);
         case.frame(app, "combined-imports");
         app.state_mut().state.push(AppAction::Undo);

@@ -220,7 +220,7 @@ fn holed(kernel: Arc<dyn Kernel>) -> (Document, FeatureId) {
         }),
     );
     assert!(d.status(cut).unwrap().is_ok(), "{:?}", d.status(cut));
-    let volume = d.kernel().mass_properties(d.body().unwrap()).unwrap().volume;
+    let volume = d.kernel().mass_properties(d.body().unwrap()).unwrap().volume.without_mark();
     assert!((volume - (12000.0 - 360.0 * std::f64::consts::PI)).abs() < 1e-3, "the bore goes through: {volume}");
     (d, e)
 }

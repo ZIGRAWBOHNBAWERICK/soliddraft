@@ -260,7 +260,7 @@ fn the_view_follows_a_change_a_later_feature_does_not_survive() {
     let volume = |doc: &Document| {
         let body = doc.display_body().expect("the part has a body");
         assert!(doc.meshes.contains_key(&body), "the body shown is the one drawn");
-        doc.kernel().mass_properties(body).unwrap().volume
+        doc.kernel().mass_properties(body).unwrap().volume.without_mark()
     };
     let settle = |doc: &mut Document| {
         let deadline = Instant::now() + HANG;

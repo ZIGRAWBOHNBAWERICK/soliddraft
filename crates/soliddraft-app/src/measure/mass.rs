@@ -14,12 +14,7 @@ pub(crate) fn cached(doc: &Document, body: BodyId) -> Option<MassProperties> {
     doc.kernel().cached_mass_properties(body).or_else(|| measured(doc.instance(), body))
 }
 
-/// What follows a volume or a mass that is an estimate, with how far off it may be.
-pub(crate) fn estimate_within(estimate: Option<MassEstimate>) -> String {
-    estimate.map(|e| format!(" ({})", e.words())).unwrap_or_default()
-}
-
-/// What follows any other estimated number.
+/// What follows any other estimated number; a volume or a mass says its own.
 pub(crate) fn estimate(estimate: Option<MassEstimate>) -> &'static str {
     if estimate.is_some() { " (estimate)" } else { "" }
 }
@@ -368,12 +363,11 @@ mod tests {
 
     fn properties(volume: f64) -> MassProperties {
         MassProperties {
-            volume,
+            volume: volume.into(),
             area: 1.0,
             centroid: soliddraft_kernel_api::Vec3::new(0.0, 0.0, 0.0),
             inertia: None,
             inertia_enclosure: None,
-            estimate: None,
         }
     }
 

@@ -65,7 +65,7 @@ fn run(args: &[&str]) -> (bool, String, String) {
 #[test]
 fn part_rebuilds_a_saved_file_and_reports_every_feature() {
     let (path, doc) = save_block("ok", false);
-    let want = doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume;
+    let want = doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume.without_mark();
     let (ok, stdout, stderr) = run(&["part", "--json", path.to_str().unwrap()]);
     assert!(ok, "{stderr}");
     let report: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
@@ -102,7 +102,7 @@ fn part_fails_when_a_feature_does_not_build() {
 #[test]
 fn a_saved_fillet_rebuilds() {
     let (path, doc) = save_block("fillet", true);
-    let want = doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume;
+    let want = doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume.without_mark();
     let (ok, stdout, stderr) = run(&["part", "--json", path.to_str().unwrap()]);
     assert!(ok, "{stderr}");
     let report: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();

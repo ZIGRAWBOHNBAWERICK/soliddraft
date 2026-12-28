@@ -581,7 +581,7 @@ mod tests {
             }
         }
         assert_eq!(doc.model().to_bytes().unwrap(), before);
-        assert!((doc.kernel().mass_properties(body).unwrap().volume - 48_000.0).abs() < 1e-4);
+        assert!((doc.kernel().mass_properties(body).unwrap().volume.without_mark() - 48_000.0).abs() < 1e-4);
     }
 
     #[test]

@@ -115,6 +115,7 @@ pub fn call(doc: &mut Document, name: &str, input: &Value) -> Result<Value, Stri
         name: input["name"].as_str().ok_or("missing name")?.into(),
         source,
         check: input.get("check").map(|v| v.as_str().map(str::to_owned).ok_or("check must be text")).transpose()?,
-    })?;
+    })
+    .map_err(crate::geometry_message::refusal)?;
     Ok(json!({"tracked": input["name"]}))
 }

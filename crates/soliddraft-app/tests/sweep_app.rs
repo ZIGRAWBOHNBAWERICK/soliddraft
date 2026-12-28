@@ -30,7 +30,7 @@ fn check(doc: &Document, volume: f64) {
     assert!(doc.features.iter().all(|f| matches!(f.status, soliddraft_app::document::FeatureStatus::Ok)));
     assert_eq!((doc.faces.len(), doc.edges.len()), (6, 12));
     let body = doc.display_body().unwrap();
-    assert!((doc.kernel().mass_properties(body).unwrap().volume - volume).abs() < 1e-8);
+    assert!((doc.kernel().mass_properties(body).unwrap().volume.without_mark() - volume).abs() < 1e-8);
     let mesh = &doc.meshes[&body];
     assert!(!mesh.indices.is_empty());
     for face in &doc.faces {
@@ -235,7 +235,7 @@ fn chain(run: f64) -> Value {
 fn selectable(doc: &Document, volume: f64) {
     assert!(doc.features.iter().all(|f| matches!(f.status, soliddraft_app::document::FeatureStatus::Ok)));
     let body = doc.display_body().unwrap();
-    assert!((doc.kernel().mass_properties(body).unwrap().volume - volume).abs() < 1e-6);
+    assert!((doc.kernel().mass_properties(body).unwrap().volume.without_mark() - volume).abs() < 1e-6);
     let mesh = &doc.meshes[&body];
     for face in &doc.faces {
         assert!(doc.any_face_ref(face.id).is_some(), "face {} has no saved name", face.id);

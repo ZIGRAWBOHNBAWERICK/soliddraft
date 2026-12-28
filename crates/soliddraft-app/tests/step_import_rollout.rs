@@ -114,7 +114,7 @@ fn clean_block_and_cylinder_import_render_save_reopen_and_checked_export() {
         assert_eq!(doc.features[0].status, soliddraft_app::document::FeatureStatus::Ok);
         let body = doc.display_body().unwrap();
         assert_eq!(kernel.topology(body).unwrap().faces.len(), faces);
-        assert!((kernel.mass_properties(body).unwrap().volume - volume).abs() < 1e-6);
+        assert!((kernel.mass_properties(body).unwrap().volume.without_mark() - volume).abs() < 1e-6);
         let record = doc.model().import_record(soliddraft_model::FeatureId(doc.features[0].id as u32)).unwrap().clone();
         assert!(record.changes.is_empty());
         assert!(record.derivative.is_none());
@@ -209,7 +209,10 @@ fn clean_block_and_cylinder_import_render_save_reopen_and_checked_export() {
         let mut reimported = Document::new("Re-export check", kernel.clone());
         let preview = soliddraft_app::import::Preview::read(&reimported, &exported).unwrap();
         soliddraft_app::import::commit(&mut reimported, &preview, &Default::default()).unwrap();
-        assert!((kernel.mass_properties(reimported.display_body().unwrap()).unwrap().volume - volume).abs() < 1e-6);
+        assert!(
+            (kernel.mass_properties(reimported.display_body().unwrap()).unwrap().volume.without_mark() - volume).abs()
+                < 1e-6
+        );
         app.render().unwrap().save(root.join(format!("{name}-reopened.png"))).unwrap();
     }
 }
@@ -256,7 +259,7 @@ fn approved_seam_repair_renders_saves_reopens_and_exports_with_its_record() {
     assert!(record.derivative.is_some());
     let body = doc.display_body().unwrap();
     assert_eq!(kernel.topology(body).unwrap().faces.len(), 6);
-    assert!((kernel.mass_properties(body).unwrap().volume - 10020.0).abs() < 1e-6);
+    assert!((kernel.mass_properties(body).unwrap().volume.without_mark() - 10020.0).abs() < 1e-6);
     let centre = app.state().state.viewport.rect.center();
     render_steps::await_pick(&mut app, centre);
     let selected = soliddraft_app::document::Selection::Feature(id.0.into());
@@ -292,7 +295,7 @@ fn approved_seam_repair_renders_saves_reopens_and_exports_with_its_record() {
     let preview = soliddraft_app::import::Preview::read(&reimported, &exported).unwrap();
     assert!(preview.summary()["proposals"].as_array().unwrap().is_empty(), "the export is closed");
     soliddraft_app::import::commit(&mut reimported, &preview, &Default::default()).unwrap();
-    let volume = kernel.mass_properties(reimported.display_body().unwrap()).unwrap().volume;
+    let volume = kernel.mass_properties(reimported.display_body().unwrap()).unwrap().volume.without_mark();
     assert!((volume - 10020.0).abs() < 1e-6, "{volume}");
     app.render().unwrap().save(root.join("repair-reopened.png")).unwrap();
 }

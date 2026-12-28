@@ -258,7 +258,7 @@ fn meshes_of_one_shape_become_parts_where_they_were() {
         let caps = topology.faces.iter().filter_map(|f| f.normal);
         let caps = caps.filter(|n| (DVec3::new(n.x, n.y, n.z).dot(up).abs() - 1.0).abs() < 1e-6).count();
         assert_eq!((caps, &part.truth()["format"]), (2, &json!("soliddraft-part/18")), "{file}");
-        let volume = part.kernel().mass_properties(body).unwrap().volume;
+        let volume = part.kernel().mass_properties(body).unwrap().volume.without_mark();
         let expected = SIDE * SIDE * HEIGHT - PI * BORE * BORE * HEIGHT;
         assert!((volume - expected).abs() < 0.05, "{file}: {volume} for {expected}");
     }
@@ -297,7 +297,7 @@ fn meshes_of_one_shape_become_parts_where_they_were() {
     tool(&mut again, "open", json!({ "path": parts.join("Twin.dwprt") }));
     tool(&mut again, "hole", hole);
     let (_, body) = again.doc.model().live_bodies()[0];
-    let drilled = again.doc.model().kernel().mass_properties(body).unwrap().volume;
+    let drilled = again.doc.model().kernel().mass_properties(body).unwrap().volume.without_mark();
     let expected = expected / 3.0 - PI * 4.0 * 6.0;
     assert!((drilled - expected).abs() < 0.1, "{drilled} for {expected}");
 
@@ -435,7 +435,7 @@ fn a_face_takes_the_colour_of_most_of_its_area() {
 fn the_slab_takes_features(st: &mut AppState, file: &Path) {
     let volume = |st: &AppState| {
         let part = st.doc.model();
-        part.kernel().mass_properties(part.live_bodies()[0].1).unwrap().volume
+        part.kernel().mass_properties(part.live_bodies()[0].1).unwrap().volume.without_mark()
     };
     let faces = |st: &AppState| {
         let part = st.doc.model();
@@ -549,7 +549,7 @@ fn parts_saved_before_mesh_faces_had_names_open_and_take_features() {
             for f in part.features() {
                 assert!(part.status(f.id).unwrap().is_ok(), "{name}, {}: {:?}", f.name, part.status(f.id));
             }
-            let weigh = |(_, body)| part.kernel().mass_properties(body).unwrap().volume;
+            let weigh = |(_, body)| part.kernel().mass_properties(body).unwrap().volume.without_mark();
             part.live_bodies().into_iter().map(weigh).sum::<f64>()
         };
         let mut st = state();
@@ -763,7 +763,7 @@ fn bar_with_a_boss(dir: &Path) -> (Mesh, f64) {
     tool(&mut st, "sketch", json!({ "plane": "right", "shapes": circle(6.0, [0.0, 0.0, 20.0]) }));
     tool(&mut st, "extrude", json!({ "sketch": "Sketch2", "depth": 25, "flip": false }));
     let (_, body) = st.doc.model().live_bodies()[0];
-    let volume = st.doc.model().kernel().mass_properties(body).unwrap().volume;
+    let volume = st.doc.model().kernel().mass_properties(body).unwrap().volume.without_mark();
     let stl = dir.join("boss.stl");
     tool(&mut st, "export_stl", json!({ "path": stl, "accuracy_mm": 0.02 }));
     let mut mesh: Mesh = (Vec::new(), Vec::new());

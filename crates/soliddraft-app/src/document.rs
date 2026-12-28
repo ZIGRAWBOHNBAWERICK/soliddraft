@@ -7051,16 +7051,15 @@ impl Document {
                     && let Some(body) = f.body
                     && let Some(mp) = crate::measure::mass::cached(self, body)
                 {
-                    let within = crate::measure::mass::estimate_within(mp.estimate);
-                    let estimate = crate::measure::mass::estimate(mp.estimate);
-                    details.push(("Volume".to_owned(), format!("{:.0} mm³{within}", mp.volume)));
+                    let estimate = crate::measure::mass::estimate(mp.estimate());
+                    details.push(("Volume".to_owned(), mp.volume.text(0, "mm³")));
                     details.push(("Surface area".to_owned(), format!("{:.0} mm²{estimate}", mp.area)));
                     let material = self.material();
                     let mass = soliddraft_materials::mass::of_body(&mp, material);
                     details.push((
                         "Mass".into(),
                         match mass {
-                            Ok(mass) => format!("{:.6} kg{within}", mass.mass_kg),
+                            Ok(mass) => mass.kg.text(6, "kg"),
                             Err(why) => why.to_string(),
                         },
                     ));
@@ -7899,7 +7898,7 @@ mod tests {
     }
 
     fn volume(d: &Document) -> f64 {
-        d.kernel().mass_properties(d.display_body().unwrap()).unwrap().volume
+        d.kernel().mass_properties(d.display_body().unwrap()).unwrap().volume.without_mark()
     }
 
     /// A change of the part that counted no edit is caught the first time its hash is given after
@@ -8162,7 +8161,7 @@ mod tests {
             via_assistant: false,
         })
         .unwrap();
-        let v0 = d.mass_properties(d.features[0].id).unwrap().volume;
+        let v0 = d.mass_properties(d.features[0].id).unwrap().volume.without_mark();
         // A boss sketched on the top face of the base.
         let top = d.faces.iter().find(|f| f.label == "End cap").unwrap().id;
         let face = d.face_ref(top).unwrap();
@@ -8180,7 +8179,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(d.meshes.len(), 1, "one merged body");
-        let v1 = d.mass_properties(boss).unwrap().volume;
+        let v1 = d.mass_properties(boss).unwrap().volume.without_mark();
         assert!((v1 - v0 - std::f64::consts::PI * 64.0 * 15.0).abs() < 1.0, "{v0} -> {v1}");
         assert_eq!(d.consumer_of(sk), Some(boss));
         // A bore through the boss from its top face.
@@ -8191,7 +8190,7 @@ mod tests {
         s.add(EntityKind::Circle { center: P2::new(10.0, 0.0), radius: 4.0 }, false);
         d.apply(Command::EditSketch { id: sk2, sketch: s }).unwrap();
         let cut = d.apply(Command::AddCut { params: CutParams::new(sk2) }).unwrap().unwrap();
-        let v2 = d.mass_properties(cut).unwrap().volume;
+        let v2 = d.mass_properties(cut).unwrap().volume.without_mark();
         assert!(v2 < v1 - std::f64::consts::PI * 16.0 * 20.0, "{v1} -> {v2}");
         assert!(d.faces.iter().any(|f| f.feature == cut && f.surface == SurfaceKind::Cylinder));
     }
@@ -8249,12 +8248,12 @@ mod tests {
             assert_ne!(d.model.body_after(model_id(fillet)), d.model.body_before(model_id(fillet)));
         };
         built(&d);
-        let v_before = d.mass_properties(fillet).unwrap().volume;
+        let v_before = d.mass_properties(fillet).unwrap().volume.without_mark();
         let reopened = Document::from_model(
             model::Document::from_bytes(&d.model.to_bytes().unwrap(), crate::startup::kernel()).unwrap(),
         );
         built(&reopened);
-        assert!((reopened.mass_properties(fillet).unwrap().volume - v_before).abs() < 1e-9 * v_before);
+        assert!((reopened.mass_properties(fillet).unwrap().volume.without_mark() - v_before).abs() < 1e-9 * v_before);
         // Thicker base: the inside edge moves up; the fillet follows it.
         d.apply(Command::EditExtrude {
             id: base,
@@ -8266,7 +8265,7 @@ mod tests {
         })
         .unwrap();
         built(&d);
-        let v_after = d.mass_properties(fillet).unwrap().volume;
+        let v_after = d.mass_properties(fillet).unwrap().volume.without_mark();
         assert!(v_after > v_before);
         // Suppress the flange: the edge is gone and the fillet asks for repair.
         d.apply(Command::Suppress { id: flange, suppressed: true }).unwrap();

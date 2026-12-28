@@ -1,6 +1,7 @@
 //! `soliddraft material`: material and appearance libraries, and a part's material,
 //! appearances and mass, without a window.
 
+use soliddraft_app::geometry_message::refusal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -290,11 +291,11 @@ fn check(files: &[&str], json_out: bool) -> bool {
 }
 
 fn import(file: &Path, a: &Args) -> Result<bool, String> {
-    let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let bytes = std::fs::read(file).map_err(|e| format!("{}: {}", file.display(), refusal(e)))?;
     let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "import".into());
-    let imported = sldmat::import(&bytes, &stem).map_err(|e| format!("{}: {e}", file.display()))?;
+    let imported = sldmat::import(&bytes, &stem).map_err(|e| format!("{}: {}", file.display(), refusal(e)))?;
     let mut target = match &a.into {
-        Some(p) if p.exists() => Library::load(p, Origin::File).map_err(|e| e.to_string())?,
+        Some(p) if p.exists() => Library::load(p, Origin::File).map_err(refusal)?,
         Some(p) => {
             let mut l =
                 Library::new(p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(stem), Origin::File);
@@ -314,7 +315,7 @@ fn import(file: &Path, a: &Args) -> Result<bool, String> {
         |id: &AppearanceId| c.libraries.iter().filter(|l| elsewhere(l)).any(|l| l.appearance(id).is_some());
     let (materials, appearances) = (imported.library.materials.len(), imported.library.appearances.len());
     let renamed = target.merge(imported.library, &material_taken, &appearance_taken);
-    target.save().map_err(|e| e.to_string())?;
+    target.save().map_err(refusal)?;
     let path = target.path.clone().unwrap_or_default();
     if a.json {
         println!(
@@ -341,7 +342,7 @@ fn import(file: &Path, a: &Args) -> Result<bool, String> {
 
 pub(crate) fn open(part: &Path) -> Result<Document, String> {
     let kernel: Arc<dyn Kernel> = Arc::new(CatallaxKernel::new());
-    Document::open(part, kernel).map_err(|e| format!("{}: {e}", part.display()))
+    Document::open(part, kernel).map_err(|e| format!("{}: {}", part.display(), refusal(e)))
 }
 
 /// Saves a part in place, or as .dwprt beside a .dwpart one. Returns where.
@@ -411,14 +412,14 @@ fn info(part: &Path, a: &Args) -> Result<bool, String> {
     match &mass {
         Ok(m) => println!(
             "  mass: {:.6} kg, volume {:.3} mm³, centre of mass ({:.3}, {:.3}, {:.3}) mm{}",
-            m.mass_kg,
-            m.volume_mm3,
+            m.kg.without_mark(),
+            m.volume_mm3.without_mark(),
             m.centre_mm[0],
             m.centre_mm[1],
             m.centre_mm[2],
-            m.estimate.map(|e| format!(" ({})", e.words())).unwrap_or_default()
+            m.kg.mark()
         ),
-        Err(e) => println!("  mass: unknown ({e})"),
+        Err(e) => println!("  mass: unknown ({})", refusal(e)),
     }
     if mass.as_ref().is_ok_and(|m| m.inertia_kg_mm2.is_none()) {
         println!("  inertia: not available yet from Catallax");
@@ -493,7 +494,7 @@ fn set(part: &Path, id: &str, a: &Args) -> Result<bool, String> {
         };
         Command::SetMaterial { material, default_appearance, scope: scope(a) }
     };
-    let done = doc.execute(command).map_err(|e| e.to_string())?;
+    let done = doc.execute(command).map_err(refusal)?;
     let saved = save(&doc, part)?;
     println!("{}: {}", saved.display(), done.label);
     Ok(true)
@@ -514,7 +515,7 @@ fn paint(part: &Path, id: &str, a: &Args) -> Result<bool, String> {
                 .checked_sub(1)
                 .and_then(|i| list.get(i))
                 .ok_or_else(|| format!("the body has faces 1 to {}", list.len()))?;
-            AppearanceTarget::Face { face: doc.face_ref(*face).map_err(|e| e.to_string())? }
+            AppearanceTarget::Face { face: doc.face_ref(*face).map_err(refusal)? }
         }
         (None, None) => AppearanceTarget::Part,
     };
@@ -529,8 +530,7 @@ fn paint(part: &Path, id: &str, a: &Args) -> Result<bool, String> {
                 .clone(),
         )
     };
-    let done =
-        doc.execute(Command::SetAppearance { target, appearance, scope: scope(a) }).map_err(|e| e.to_string())?;
+    let done = doc.execute(Command::SetAppearance { target, appearance, scope: scope(a) }).map_err(refusal)?;
     let saved = save(&doc, part)?;
     println!("{}: {}", saved.display(), done.label);
     Ok(true)
@@ -568,7 +568,7 @@ fn update(part: &Path, json_out: bool) -> Result<bool, String> {
         }
         return Ok(true);
     }
-    doc.execute(Command::UpdateCopies { materials, appearances }).map_err(|e| e.to_string())?;
+    doc.execute(Command::UpdateCopies { materials, appearances }).map_err(refusal)?;
     let saved = save(&doc, part)?;
     if json_out {
         println!("{}", json!({"updated": ids, "file": saved}));

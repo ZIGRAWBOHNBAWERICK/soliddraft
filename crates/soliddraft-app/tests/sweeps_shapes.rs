@@ -117,7 +117,7 @@ fn arch(from: [f64; 3], via: [f64; 3], to: [f64; 3]) -> Value {
 }
 
 fn volume(doc: &Document) -> f64 {
-    doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume
+    doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark()
 }
 
 /// ROADMAP 6.8: the agreed lofts build with and without guide rails. These are Catallax's
@@ -311,7 +311,7 @@ fn extent_and_taper_examples() {
         );
         apply(&mut doc, "extrude", json!({"sketch":"Sketch1","depth":2,"flip":false,"taper":angle}));
         assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact);
-        let volume = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume;
+        let volume = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark();
         assert_eq!(volume < 2.0 * (1200.0 - 25.0 * std::f64::consts::PI), angle > 0);
     }
     let mut doc = blank();
@@ -701,7 +701,7 @@ fn post_up_to(doc: &mut Document, face: FaceId, flip: bool) -> f64 {
     assert_eq!(bodies.len(), 2, "the post is a body of its own");
     let check = doc.kernel().validate(bodies[1].1).unwrap();
     assert!(check.valid && check.kind == BodyKind::Solid, "{:?}", check.issues);
-    doc.kernel().mass_properties(bodies[1].1).unwrap().volume
+    doc.kernel().mass_properties(bodies[1].1).unwrap().volume.without_mark()
 }
 
 /// ROADMAP 6.9, the first agreed spline up-to example (P17): a round post runs down to the
@@ -737,7 +737,7 @@ fn an_extrusion_stops_on_a_bezier_extrusion_roof() {
     let reopened = saved_and_reopened(&mut doc, "spline-stop");
     let bodies = reopened.model().live_bodies();
     assert_eq!(bodies.len(), 2);
-    assert!((reopened.kernel().mass_properties(bodies[1].1).unwrap().volume - post).abs() < 1e-9);
+    assert!((reopened.kernel().mass_properties(bodies[1].1).unwrap().volume.without_mark() - post).abs() < 1e-9);
 }
 
 /// ROADMAP 6.9, the second agreed spline up-to example (P17): a 4 by 4 post from x = 30 runs
@@ -782,9 +782,9 @@ fn an_extrusion_stops_on_a_twisted_loft_side() {
     // The post's end is a trimmed piece of the side, which has no proven measure. The post is
     // exact, but its volume is an estimate and says how far it may be off.
     let mass = doc.kernel().mass_properties(doc.model().live_bodies()[1].1).unwrap();
-    let stated = mass.estimate.and_then(|estimate| estimate.volume_error).expect("an estimate");
+    let stated = mass.estimate().and_then(|estimate| estimate.volume_error).expect("an estimate");
     assert_eq!(
-        (mass.volume, doc.kernel().body_accuracy(doc.model().live_bodies()[1].1)),
+        (mass.volume.without_mark(), doc.kernel().body_accuracy(doc.model().live_bodies()[1].1)),
         (post, Ok(BodyAccuracy::Exact))
     );
     assert!((post - expected).abs() <= stated * expected && stated < 3e-3, "{post} != {expected} within {stated}");
@@ -901,7 +901,7 @@ fn guided_and_twisted_sweeps_build_edit_and_reopen() {
     rectangle(&mut doc, 4.0, 2.0, [0.0, 0.0, 0.0]);
     apply(&mut doc, "sweep", json!({"sketch":"Sketch1","start":[0,0,0],"end":[0,0,20]}));
     assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact);
-    let plain = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume;
+    let plain = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark();
     assert!((plain - 160.0).abs() < 1e-6, "{plain}");
     let sweep = |doc: &Document| match &doc.features[1].kind {
         soliddraft_app::document::FeatureKind::Sweep(s) => s.clone(),
@@ -912,7 +912,7 @@ fn guided_and_twisted_sweeps_build_edit_and_reopen() {
     apply(&mut doc, "edit_sweep", json!({"feature":"Sweep1","start":[0,0,0],"end":[0,0,20],"twist_deg":90}));
     assert!(matches!(checked(&doc, BodyKind::Solid), BodyAccuracy::Approximate { .. }));
     assert_eq!(sweep(&doc).twist_deg, 90.0);
-    let twisted = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume;
+    let twisted = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark();
     assert!((twisted - plain).abs() < 0.5, "{twisted}");
     let names: Vec<String> = doc.faces.iter().map(|face| face.label.clone()).collect();
     assert!(
@@ -953,7 +953,7 @@ fn guided_and_twisted_sweeps_build_edit_and_reopen() {
     );
     assert_eq!(checked(&doc, BodyKind::Solid), BodyAccuracy::Exact);
     assert_eq!(sweep(&doc), soliddraft_model::SweepFeature::along(sweep(&doc).sketch, sweep(&doc).path));
-    let again = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume;
+    let again = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark();
     assert!((again - plain).abs() < 1e-9);
 }
 

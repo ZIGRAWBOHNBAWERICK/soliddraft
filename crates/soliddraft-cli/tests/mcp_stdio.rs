@@ -155,7 +155,7 @@ fn mcp_bundle_keeps_the_part_and_question_after_a_refused_extrusion() {
     assert_eq!(read("0001/part.json"), read("0002/part.json"));
     let command: Value = serde_json::from_str(&read("0002/command.json")).unwrap();
     assert_eq!(command["backend"]["name"], "catallax");
-    assert!(command["output"].as_str().unwrap().contains("numbers.operation-budget"));
+    assert!(command["output"].as_str().unwrap().contains("calculation limit"));
     let question: Value = serde_json::from_str(&read("0002/question-0000.json")).unwrap();
     assert_eq!(question["format"], "catallax-question/1");
     assert_eq!(question["max_work"], 0);

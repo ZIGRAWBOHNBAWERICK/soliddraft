@@ -153,7 +153,7 @@ fn the_named_face_extrusion_keeps_catallax_field_refusal() {
     let depth = doc.undo_depth();
     for (tool, _, arguments, _, _) in fields() {
         let reason = call(&mut doc, tool, arguments).unwrap_err();
-        assert!(reason.contains("distance.planar-domain"), "{tool}: {reason}");
+        assert!(reason.contains("flat faces only"), "{tool}: {reason}");
         assert_eq!(doc.model().part_json(), original);
         assert_eq!(doc.undo_depth(), depth);
         assert_eq!(doc.display_body(), Some(body));

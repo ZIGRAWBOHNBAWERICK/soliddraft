@@ -7,6 +7,7 @@ use crate::icons::{self, Icon};
 use crate::state::{AppState, DisplayUnit};
 use crate::theme;
 use egui::{Align2, CornerRadius, Rect, RectAlign, Sense, Stroke, StrokeKind, pos2, vec2};
+use soliddraft_kernel_api::Amount;
 
 /// An area unit: the square of a length unit, so it converts as that unit does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -171,10 +172,10 @@ fn not_measurable(proof: &crate::document::ProofState) -> Option<&'static str> {
 }
 
 /// Computes mass (in `mass_unit`) from volume in `mm³` and density in `density_unit`.
-pub fn compute_mass(volume_mm3: f64, density: f64, density_unit: DensityUnit, mass_unit: MassUnit) -> f64 {
+pub fn compute_mass(volume_mm3: Amount, density: f64, density_unit: DensityUnit, mass_unit: MassUnit) -> Amount {
     let volume_m3 = volume_mm3 * 1e-9;
     let density_kg_m3 = density_unit.to_kg_m3(density);
-    mass_unit.from_kg(volume_m3 * density_kg_m3)
+    volume_m3 * density_kg_m3 * mass_unit.from_kg(1.0)
 }
 
 /// Renders the three Zoo-model right-side bottom bar controls:
@@ -365,19 +366,19 @@ fn physical_analysis_control(ui: &mut egui::Ui, state: &mut AppState) {
             if let Some(body) = state.doc.display_body() {
                 if let Some(mp) = crate::measure::mass::cached(&state.doc, body) {
                     let mass = compute_mass(mp.volume, phys.density, phys.density_unit, phys.mass);
-                    let volume = phys.volume.from_mm3(mp.volume);
+                    let volume = mp.volume * phys.volume.from_mm3(1.0);
                     let area = phys.area.from_mm2(mp.area);
                     let cx = phys.length.from_mm(mp.centroid.x);
                     let cy = phys.length.from_mm(mp.centroid.y);
                     let cz = phys.length.from_mm(mp.centroid.z);
-                    if let Some(estimate) = mp.estimate {
-                        let text = format!("Every number below is an estimate. Mass and volume: {}.", estimate.words());
+                    if mp.estimate().is_some() {
+                        let text = "Every number below is an estimate.";
                         ui.label(egui::RichText::new(text).size(11.0).color(theme::warn()));
                     }
                     egui::Grid::new("pa_results").num_columns(2).spacing([14.0, 5.0]).show(ui, |ui| {
                         ui.label(egui::RichText::new("Mass").color(theme::muted()));
                         ui.label(
-                            egui::RichText::new(format!("{mass:.3} {}", phys.mass.label()))
+                            egui::RichText::new(mass.text(3, phys.mass.label()))
                                 .font(theme::mono(12.0))
                                 .color(theme::ink()),
                         );
@@ -385,7 +386,7 @@ fn physical_analysis_control(ui: &mut egui::Ui, state: &mut AppState) {
 
                         ui.label(egui::RichText::new("Volume").color(theme::muted()));
                         ui.label(
-                            egui::RichText::new(format!("{volume:.3} {}", phys.volume.label()))
+                            egui::RichText::new(volume.text(3, &phys.volume.label()))
                                 .font(theme::mono(12.0))
                                 .color(theme::ink()),
                         );
@@ -568,9 +569,9 @@ mod tests {
     #[test]
     fn physical_analysis_unit_conversions_are_exact() {
         // 1000 mm³ = 1 cm³ = 1e-6 m³; at 7850 kg/m³ (steel), mass = 7.85 g = 0.00785 kg.
-        let mass_g = compute_mass(1000.0, 7850.0, DensityUnit::KgM3, MassUnit::G);
+        let mass_g = compute_mass(1000.0.into(), 7850.0, DensityUnit::KgM3, MassUnit::G);
         assert!((mass_g - 7.85).abs() < 1e-9);
-        let mass_kg = compute_mass(1000.0, 7.85, DensityUnit::GCm3, MassUnit::Kg);
+        let mass_kg = compute_mass(1000.0.into(), 7.85, DensityUnit::GCm3, MassUnit::Kg);
         assert!((mass_kg - 0.00785).abs() < 1e-9);
         assert!((DisplayUnit::In.from_mm(25.4) - 1.0).abs() < 1e-12);
         assert!((AreaUnit(DisplayUnit::In).from_mm2(645.16) - 1.0).abs() < 1e-9);

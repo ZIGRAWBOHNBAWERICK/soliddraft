@@ -126,7 +126,7 @@ fn faces_carrying(doc: &Document, r: &FaceRef) -> usize {
 }
 
 fn volume(doc: &Document) -> f64 {
-    doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume
+    doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume.without_mark()
 }
 
 fn diameter(doc: &Document, sketch: FeatureId) -> ConstraintId {

@@ -94,11 +94,14 @@ fn pair_proofs_pending_refused_and_late_do_not_lie() {
     params.depth = 16.0;
     doc.apply_interactive(Command::EditExtrude { id, params }).unwrap();
     settle(&mut doc);
-    assert_eq!(doc.model().body().map(|b| doc.kernel().mass_properties(b).unwrap().volume), Some(40.0 * 30.0 * 16.0));
+    assert_eq!(
+        doc.model().body().map(|b| doc.kernel().mass_properties(b).unwrap().volume.without_mark()),
+        Some(40.0 * 30.0 * 16.0)
+    );
     let r = row(&doc);
     assert_eq!(r["tracked"]["state"], "stale");
     encloses(&r, 1125.0);
-    assert!(r["tracked"]["reason"].as_str().unwrap().contains("measure.bounds-incomplete"), "{r}");
+    assert!(r["tracked"]["reason"].as_str().unwrap().contains("could not be measured"), "{r}");
     assert_eq!(r["tracked"]["check"]["state"], "unknown");
     assert_ne!(r["tracked"]["geometry"], serde_json::json!(doc.model().geometry_hash()));
     assert_ne!(late["geometry"], serde_json::json!(doc.model().geometry_hash()), "the late reply is not current");

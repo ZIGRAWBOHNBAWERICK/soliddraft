@@ -14,10 +14,12 @@ pub mod edit;
 pub mod engine;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod process;
+mod records;
+mod steps;
 pub mod strip;
 
 pub use declarations::{Function, declarations};
-pub use engine::{Finished, Host, Limits, Place};
+pub use engine::{Finished, Host, Limits, Place, Reports};
 
 /// What a program that its user stopped is told.
 pub const CANCELLED: &str = "The script was cancelled.";

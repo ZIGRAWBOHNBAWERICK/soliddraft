@@ -130,15 +130,15 @@ fn links(a: &Articulation, out: &mut Vec<Finding>) {
             out.push(Finding::warning(format!("{name} is {across:.3} mm across: check the units")));
         }
         let Some(i) = &link.inertial else { continue };
-        if !(i.mass_kg > 0.0 && i.mass_kg.is_finite()) {
-            out.push(Finding::error(format!("{name} has a mass of {} kg", i.mass_kg)));
+        if !(i.mass_kg > 0.0 && i.mass_kg.without_mark().is_finite()) {
+            let mass = i.mass_kg;
+            out.push(Finding::error(format!("{name} has a mass of {} kg{}", mass.without_mark(), mass.mark())));
             continue;
         }
         let density = i.mass_kg / (i.volume_mm3 * 1e-9);
         if !(DENSITIES[0]..=DENSITIES[1]).contains(&density) {
-            out.push(Finding::warning(format!(
-                "{name} has a density of {density:.3} kg/m³: check the units of its material"
-            )));
+            let density = density.text(3, "kg/m³");
+            out.push(Finding::warning(format!("{name} has a density of {density}: check the units of its material")));
         }
         let ([most, middle, least], _) = principal(i.inertia_kg_mm2);
         // No principal moment may be zero or exceed the other two together.

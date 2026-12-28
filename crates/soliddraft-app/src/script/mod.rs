@@ -156,7 +156,8 @@ pub(crate) fn attempt(
     let (result, host) = {
         let _ = stopped;
         crate::kernel_worker::tell_script_clock(true);
-        let (result, told) = soliddraft_script::engine::run(source, &names, job::Told(host), Limits::default());
+        let told = job::Told(host, Default::default());
+        let (result, told) = soliddraft_script::engine::run(source, &names, told, Limits::default());
         crate::kernel_worker::tell_script_clock(false);
         (result, told.0)
     };

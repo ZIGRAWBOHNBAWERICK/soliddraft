@@ -330,7 +330,7 @@
         {
           "format": "iges",
           "max_work": 0,
-          "refused": "numbers.operation-budget",
+          "refused": "reached its calculation limit",
           "sentinel": "previous IGES file"
         }
       ]

@@ -42,7 +42,7 @@ fn boss(sketch: FeatureId, depth: f64) -> FeatureKind {
 }
 
 fn volume(doc: &Document) -> f64 {
-    doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume
+    doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume.without_mark()
 }
 
 /// A 40 x 30 x 10 block: a sketch and an extrusion.

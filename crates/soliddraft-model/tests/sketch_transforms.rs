@@ -67,11 +67,11 @@ fn moved_copied_rotated_and_scaled_arcs_extrude_and_reopen() {
         .created
         .unwrap();
     assert_eq!(doc.status(extrude_id), Some(&FeatureStatus::Ok));
-    let actual = doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume;
+    let actual = doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume.without_mark();
     assert!((actual - 2.0 * std::f64::consts::PI).abs() < 1e-5, "{actual}");
     let mut reopened = Document::from_bytes(&doc.to_bytes().unwrap(), Arc::new(CatallaxKernel::new())).unwrap();
     reopened.rebuild();
     assert_eq!(reopened.status(extrude_id), Some(&FeatureStatus::Ok));
-    let actual = reopened.kernel().mass_properties(reopened.body().unwrap()).unwrap().volume;
+    let actual = reopened.kernel().mass_properties(reopened.body().unwrap()).unwrap().volume.without_mark();
     assert!((actual - 2.0 * std::f64::consts::PI).abs() < 1e-5, "{actual}");
 }

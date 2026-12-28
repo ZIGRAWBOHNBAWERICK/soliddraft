@@ -198,18 +198,24 @@ fn sketch_number_box(ui: &mut egui::Ui, state: &mut AppState) {
     if session.dim_edit.is_some() {
         crate::sketcher::dimension_box(ui, session, steps, &mut actions);
         state.form_bar.at_rest();
-    } else if let Some((caption, name, field)) = crate::sketch_tools::main_value(session) {
-        let focus = state.form_bar.asks(("sketch tool", caption, name));
-        let accept = crate::form_keys::form(ui, |ui, accept| {
-            let response = form_bar::number_box(ui, caption, focus, |ui| ui.add(field));
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, name));
-            accept
-        });
-        if accept {
+    } else {
+        let accepted = match crate::sketch_tools::main_value(session) {
+            Some((caption, name, field)) => {
+                let focus = state.form_bar.asks(("sketch tool", caption, name));
+                crate::form_keys::form(ui, |ui, accept| {
+                    let response = form_bar::number_box(ui, caption, focus, |ui| ui.add(field));
+                    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, name));
+                    accept
+                })
+            }
+            None => {
+                state.form_bar.at_rest();
+                false
+            }
+        };
+        if accepted {
             crate::sketch_tools::apply_preview(session, &mut actions);
         }
-    } else {
-        state.form_bar.at_rest();
     }
     for action in actions {
         state.push(action);

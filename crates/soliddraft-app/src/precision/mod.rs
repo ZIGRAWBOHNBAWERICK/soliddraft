@@ -20,7 +20,6 @@ use measure::{PartReport, Steps};
 use soliddraft_assembly::{ExactInput, KernelSource, OccurrencePath};
 use soliddraft_document::{ContentHash, DocumentId};
 use soliddraft_kernel_api::Interrupt;
-use soliddraft_model as model;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 const CANCELLED: &str = "Cancelled.";
@@ -68,7 +67,7 @@ struct Piece {
 enum Source {
     /// The open part.
     #[cfg(not(target_arch = "wasm32"))]
-    Model(std::sync::Arc<model::Document>),
+    Model(std::sync::Arc<soliddraft_model::Document>),
     /// A part of the assembly, with what the assembly's cuts take from it.
     File(ExactInput),
 }

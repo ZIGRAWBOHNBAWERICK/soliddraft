@@ -735,10 +735,13 @@ pub fn display_text(dim: &Dimension, symbols: &crate::library::Symbols) -> Strin
             format!("{core} ±{}", format_value(value, dim.precision.max(1)))
         }
         crate::Tolerance::Deviation { upper, lower } => {
-            // A deviation of nothing is written 0, with no decimals (ISO 129-1).
-            let deviation =
-                |value: f64| if value == 0.0 { "0".to_owned() } else { format_value(value, dim.precision.max(1)) };
-            format!("{core} +{}/{}", deviation(upper), deviation(lower))
+            // Each with its own sign, and one of nothing is written 0, with no decimals (ISO 129-1).
+            let deviation = |value: f64| match value {
+                0.0 => "0".to_owned(),
+                v if v > 0.0 => format!("+{}", format_value(v, dim.precision.max(1))),
+                v => format_value(v, dim.precision.max(1)),
+            };
+            format!("{core} {}/{}", deviation(upper), deviation(lower))
         }
         crate::Tolerance::Limits { upper, lower } => {
             format!(

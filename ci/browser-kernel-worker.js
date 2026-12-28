@@ -210,15 +210,14 @@ async function measure(row, title, count, what) {
   const answer = await answered(count, what);
   check('answer' in answer, `${what} failed in the worker: ${JSON.stringify(answer)}`);
   const result = JSON.parse(answer.answer);
-  const volume = result.ok?.volume?.number;
-  check(volume > 0, `${what} answered no properties: ${answer.answer}`);
+  check(result.ok && result.ok.volume > 0, `${what} answered no properties: ${answer.answer}`);
   await openDetails(title, what);
-  await volumeShown(volume, what);
+  await volumeShown(result.ok.volume, what);
   const longest = await page.eval(() => Math.max(0, ...window.longTasks));
-  console.log(`${what}: volume ${volume} mm³ drawn; longest page task ${longest} ms`);
+  console.log(`${what}: volume ${result.ok.volume} mm³ drawn; longest page task ${longest} ms`);
   check(longest < 250, `${what} blocked the page for ${longest} ms`);
   await close(what);
-  return volume;
+  return result.ok.volume;
 }
 
 await click(INSPECT);
@@ -272,7 +271,7 @@ const replaced = await page.eval(() => {
   return at;
 });
 const late = await answered(4, 'the replaced part');
-check('answer' in late && JSON.parse(late.answer).ok?.volume?.number > 0 && late.at > replaced,
+check('answer' in late && JSON.parse(late.answer).ok?.volume > 0 && late.at > replaced,
   'The whole part did not receive a successful worker answer after replacement');
 
 // A new part with one 60 x 40 x 20 mm block, selected, with Details open. A new part's

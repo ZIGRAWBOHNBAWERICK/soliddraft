@@ -23,9 +23,9 @@
 // export: each item with its callout, and each face with its surface and its centroid.
 //
 // Run Chrome on WebGL: a headless screenshot cannot read a WebGPU canvas. The clicks go
-// to the New part and Open tiles of the start page and to the import review's Accept
-// button at fixed points of a 1400 x 813 page; commands run through the command palette
-// by name.
+// to the New part and Open tiles of the start page at fixed points of a 1400 x 813 page,
+// and to the import review's Accept button where `shown_controls` says it is; commands run
+// through the command palette by name.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -43,7 +43,6 @@ fs.mkdirSync(downloads, { recursive: true });
 const SIZE = { width: 1400, height: 813 };
 const NEW_PART = [124, 143];
 const OPEN = [663, 147];
-const ACCEPT_IMPORT = [57, 154];
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 function check(value, message) { if (!value) throw new Error(message); }
@@ -366,7 +365,7 @@ async function main() {
   await v.choose(file, () => v.command('Import STEP'));
   await v.shot('1-import-review');
   step('accept the import');
-  await v.click(ACCEPT_IMPORT);
+  await v.click(await v.control('Accept import'));
 
   // The panel lists what the file states, on the faces the file names.
   await v.ready('after the import');

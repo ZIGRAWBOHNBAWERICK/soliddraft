@@ -179,6 +179,17 @@ impl Input {
         Ok(Input { file: written.opened, only: None, faces })
     }
 
+    /// The names of a picked face for a step that goes on from the body as it stands, which the
+    /// recipe has as `step`. The file can hold one face in several pieces.
+    pub fn face(&self, step: &StepId, face: FaceId) -> Vec<catallax_recipe::FaceRef> {
+        let own = self.faces.iter().filter(|(_, own)| **own == face);
+        own.map(|(key, _)| {
+            let named = Named { step: step.clone(), role: Role::Imported { key: key.clone() } };
+            catallax_recipe::FaceRef { face: Some(crate::native::pattern(&named)), touching: vec![], near: None }
+        })
+        .collect()
+    }
+
     /// The name of a picked edge for a step that goes on from the body as it stands, which the
     /// recipe has as `step`: the two `faces` it joins, in the order two setbacks go by, and a
     /// place on it.

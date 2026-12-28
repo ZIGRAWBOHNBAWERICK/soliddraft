@@ -278,6 +278,20 @@ fn a_part_cut_in_two_goes_on_as_one_body() {
     assert_eq!(part.reopened().names(), part.names());
 }
 
+/// A wall goes round the outside, the floor and the bore, and every size grows with the part.
+#[test]
+fn an_opened_part_is_hollowed_and_grown() {
+    let mut part = Part::opened("walls", BLOCK);
+    let top = part.face(Vec3::Z);
+    let depth = part.doc.undo_depth();
+    part.ok("shell", json!({ "open_faces": [top], "thickness": 1 }));
+    part.is("hollow", WHOLE - (18.0 * 14.0 - 16.0 * PI) * 5.0);
+    assert_eq!(part.reopened().names(), part.names());
+    part.undo_to(depth);
+    part.ok("offset", json!({ "distance": 1 }));
+    part.is("grown", 22.0 * 18.0 * 8.0 - 32.0 * PI);
+}
+
 /// What still needs an exact body, and a hole or a round with no room, says so in plain words
 /// and leaves the part as it was.
 #[test]
@@ -287,8 +301,8 @@ fn what_cannot_be_done_on_a_tolerant_part_says_so() {
     let edge = part.edge(Vec3::new(0.0, 8.0, 6.0));
     let depth = part.doc.undo_depth();
     for (tool, input, says) in [
-        ("shell", json!({ "open_faces": [top], "thickness": 1 }), "use an exact body"),
-        ("offset", json!({ "distance": 1 }), "use an exact body"),
+        ("shell", json!({ "open_faces": [top], "thickness": 7 }), "too thick"),
+        ("thicken", json!({ "faces": [top], "thickness": 1, "side": "front" }), "use an exact body"),
         ("hole", json!({ "face": top, "points": [[40, 0, 6]], "diameter": 2 }), "does not meet the part"),
         ("fillet", json!({ "edges": [edge], "radius": 30 }), "radius"),
     ] {

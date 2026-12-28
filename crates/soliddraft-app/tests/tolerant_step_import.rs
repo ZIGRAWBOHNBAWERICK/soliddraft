@@ -142,8 +142,7 @@ fn a_tolerant_part_is_measured_read_and_written_as_a_mesh() {
         let square = tool(doc, "measure", square).unwrap();
         assert!((square["value"].as_f64().unwrap() - 90.0).abs() < 1e-6, "{square}");
         // A command that needs an exact body says so and what works instead, and changes nothing.
-        let shell = json!({ "open_faces": [top], "thickness": 1 });
-        let refused = tool(doc, "shell", shell).unwrap_err();
+        let refused = tool(doc, "thicken", json!({ "faces": [top], "thickness": 1, "side": "front" })).unwrap_err();
         assert!(
             refused.contains("this imported body is approximate, so use an exact body") && doc.features.len() == 1,
             "{refused}"

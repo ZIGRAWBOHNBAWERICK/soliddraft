@@ -1044,6 +1044,8 @@ impl CatallaxKernel {
                     | OpKind::Chamfer
                     | OpKind::Pattern
                     | OpKind::Mirror
+                    | OpKind::Shell
+                    | OpKind::Offset
             )
         };
         if !goes_on && let Some(body) = approximates().max_by_key(|a| a.opened_solid()) {
@@ -1242,6 +1244,30 @@ impl CatallaxKernel {
             input.edge(&step, info, &solid.sides(info, body))
         };
         edges.iter().map(named).collect()
+    }
+
+    /// The names of picked faces for a step that builds this way.
+    fn face_edit_refs(&self, body: BodyId, faces: &[FaceId], way: Way) -> KernelResult<Vec<catallax_recipe::FaceRef>> {
+        let (approximate, step) = (self.approximate(body)?, self.state()?.step(body)?);
+        let input = match approximate {
+            Some(approximate) => approximate.input()?,
+            None => {
+                let solid = self.solid(body)?;
+                if way == Way::Recipe {
+                    return faces.iter().map(|&face| solid.face_ref(face, body)).collect();
+                }
+                solid.standing()?
+            }
+        };
+        let mut named = Vec::new();
+        for &face in faces {
+            let names = input.face(&step, face);
+            if names.is_empty() {
+                return Err(KernelError::UnknownFace { body, face });
+            }
+            named.extend(names);
+        }
+        Ok(named)
     }
 
     /// Builds a step from the recipes of the bodies it reads, or from those bodies as they stand.
@@ -1991,13 +2017,18 @@ fn judges(error: &Error) -> bool {
 }
 
 /// Why a wall or a hole has no room where it was asked for.
-fn place_refusal(error: &Error) -> Option<KernelError> {
+fn place_refusal(op: OpKind, error: &Error) -> Option<KernelError> {
     let (what, next) = match error.code() {
         "tolerant.too-thick" => {
             let Error::Build(catallax_features::BuildError::Geometry { refusal, .. }) = error else { return None };
             let most = refusal.detail.rsplit_once("works is ").and_then(|(_, rest)| rest.split_whitespace().next());
-            let next = most.map_or("try a thinner wall".into(), |most| format!("try a wall of {most} mm or less"));
-            return Some(KernelError::cannot("The wall is too thick for this body", &next));
+            let (what, smaller, size) = if op == OpKind::Offset {
+                ("The distance is too large for this body", "try a smaller distance", "a distance")
+            } else {
+                ("The wall is too thick for this body", "try a thinner wall", "a wall")
+            };
+            let next = most.map_or(smaller.into(), |most| format!("try {size} of {most} mm or less"));
+            return Some(KernelError::cannot(what, next));
         }
         "tolerant.level-edge" => (
             "This body has an edge that fades into a smooth face, so its wall cannot be built",
@@ -2032,7 +2063,7 @@ fn build_error(op: OpKind, error: Error) -> KernelError {
     if error.code() == "tolerant.empty" {
         return KernelError::Unsupported(NOTHING_LEFT.into());
     }
-    if let Some(refused) = place_refusal(&error) {
+    if let Some(refused) = place_refusal(op, &error) {
         return refused;
     }
     if let Some(refused) = sweep::offset_refusal(error.code()) {
@@ -3215,10 +3246,12 @@ impl Kernel for CatallaxKernel {
 
     fn shell(&self, tag: &OpTag, body: BodyId, open: &[FaceId], thickness: f64) -> KernelResult<OpResult> {
         self.observe("shell", || {
-            let state = self.state()?;
-            let solid = state.feature_solid(body)?;
-            let operation = shell::operation(state.step(body)?, open, thickness, |face| solid.face_ref(face, body))?;
-            self.native(state, tag, OpKind::Shell, body, &[body], operation, None, &[], Way::Recipe)
+            self.either_way(&[body], false, |way| {
+                let open = self.face_edit_refs(body, open, way)?;
+                let state = self.state()?;
+                let operation = shell::operation(state.step(body)?, open, thickness)?;
+                self.native(state, tag, OpKind::Shell, body, &[body], operation, None, &[], way)
+            })
         })
     }
 
@@ -3353,9 +3386,12 @@ impl Kernel for CatallaxKernel {
                 drop(state);
                 return shape::sheet(self, tag, body, shape::SheetEdit::Offset(distance));
             }
-            state.feature_solid(body)?;
-            let operation = distance::offset(state.step(body)?, distance)?;
-            self.native(state, tag, OpKind::Offset, body, &[body], operation, None, &[], Way::Recipe)
+            drop(state);
+            self.either_way(&[body], false, |way| {
+                let state = self.state()?;
+                let operation = distance::offset(state.step(body)?, distance)?;
+                self.native(state, tag, OpKind::Offset, body, &[body], operation, None, &[], way)
+            })
         })
         .map_err(|error| match error {
             KernelError::Unavailable(_) => distance::refusal(OpKind::Offset, ""),

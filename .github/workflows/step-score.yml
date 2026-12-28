@@ -38,7 +38,8 @@ jobs:
   build:
     name: Build the command line
     if: inputs.build_run == ''
-    runs-on: ubuntu-latest
+    # Not the latest: the program then also runs on machines with an older C library.
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4

@@ -34,6 +34,7 @@ import concurrent.futures
 import gzip
 import hashlib
 import json
+import math
 import os
 import pathlib
 import re
@@ -156,6 +157,7 @@ def occ(request):
     from OCP.BRepMesh import BRepMesh_IncrementalMesh
     from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
     from OCP.GeomAbs import GeomAbs_Plane
+    from OCP.GeomLib import GeomLib_IsPlanarSurface
     from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
     from OCP.GProp import GProp_GProps
     from OCP.IFSelect import IFSelect_RetDone
@@ -205,14 +207,18 @@ def occ(request):
                                  + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6
         return abs(total)
 
+    def flat(face):
+        # Some programs write a plane as a spline.
+        return BRepAdaptor_Surface(face).GetType() == GeomAbs_Plane or GeomLib_IsPlanarSurface(
+            BRep_Tool.Surface_s(face), 1e-6).IsPlanar()
+
     def solid(shape):
         inside, skin = volume(shape), GProp_GProps()
         BRepGProp.SurfaceProperties_s(shape, skin)
         valid = BRepCheck_Analyzer(shape).IsValid()
         facts = {'volume': abs(inside.Mass()), 'area': skin.Mass(), 'valid': valid,
                  'faces': sum(1 for _ in each(shape, TopAbs_FACE)),
-                 'flat': sum(BRepAdaptor_Surface(TopoDS.Face(face)).GetType() == GeomAbs_Plane
-                             for face in each(shape, TopAbs_FACE))}
+                 'flat': sum(flat(TopoDS.Face(face)) for face in each(shape, TopAbs_FACE))}
         if not valid:
             fixed = ShapeFix_Shape(shape)
             fixed.Perform()
@@ -225,17 +231,18 @@ def occ(request):
         try:
             whole = shape(path)
             if whole is None or whole.IsNull():
-                return {'solids': [], 'placed': 0, 'placed_volume': 0.0, 'loose_faces': 0}
+                return {'solids': [], 'loose_faces': 0}
             alike, solids = [], []
-            placed, total = 0, 0.0
             for one in each(whole, TopAbs_SOLID):
-                placed, total = placed + 1, total + abs(volume(one).Mass())
                 own = one.Located(TopLoc_Location())
-                if not any(own.IsPartner(other) for other in alike):
+                index = next((i for i, other in enumerate(alike) if own.IsPartner(other)), len(alike))
+                if index == len(alike):
                     alike.append(own)
-                    solids.append(solid(own))
+                    solids.append(solid(own) | {'centres': []})
+                at = volume(one).CentreOfMass()
+                solids[index]['centres'].append([at.X(), at.Y(), at.Z()])
             loose = sum(1 for _ in each(whole, TopAbs_FACE, TopAbs_SOLID))
-            return {'solids': solids, 'placed': placed, 'placed_volume': total, 'loose_faces': loose}
+            return {'solids': solids, 'loose_faces': loose}
         except Exception as error:
             return {'refused': f'{type(error).__name__}: {error}'}
 
@@ -369,6 +376,35 @@ def pairs(bodies, solids):
         yield body, best
 
 
+def same_places(ours, theirs):
+    """Whether two readings of an assembly have the same solids at the same places."""
+    ours, theirs = ([(s['volume'], centre) for s in solids for centre in s['centres']] for solids in (ours, theirs))
+    if len(ours) != len(theirs):
+        return False
+    reach = max((abs(a - b) for _, p in theirs for _, q in theirs[:1] for a, b in zip(p, q)), default=0.0)
+    reach += max((size for size, _ in theirs), default=0.0) ** (1 / 3)
+    left = list(ours)
+    for size, centre in theirs:
+        there = next((o for o in left if near(o[0], size, 2 * CLOSE) and math.dist(o[1], centre) <= CLOSE * reach), None)
+        if there is None:
+            return False
+        left.remove(there)
+    return True
+
+
+def sized(seen, spot, after, before):
+    """Whether the hole took what OpenCASCADE's own drill takes, in the written file and by the
+    volume shown."""
+    if seen.get('drilled') is None:
+        # OpenCASCADE could not drill: then no more than the drill itself, and something.
+        most = math.pi * (spot['diameter'] / 2) ** 2 * spot['depth']
+        return -CLOSE * before < before - after <= most + CLOSE * before
+    whole = sum(s['volume'] for s in seen['part']['solids'])
+    left = sum(s['volume'] for s in seen['hole']['solids'])
+    want = whole - seen['drilled']
+    return abs(whole - left - want) <= 0.02 * abs(want) + 1e-6 * whole and near(after, before - want, 2 * CLOSE)
+
+
 def drawn_wrong(drawn, bodies):
     """What is wrong with a drawing of `bodies`, or None."""
     sizes = {b['body']: b for b in bodies}
@@ -450,7 +486,8 @@ def judge(facts):
     # Where the process stopped, the items after that place are lost to one cause.
     halted = facts['stopped'] or (worded(refused['why']) if refused else None)
     if unread and not by['part-refused']:
-        lose('opens' if not halted else 'draws', halted or 'a part was not reached')
+        for item in ('shape', 'draws', 'tolerance'):
+            lose(item, halted or 'a part was not reached')
 
     # Shape, beside OpenCASCADE's own reading.
     source = second['source'] or {}
@@ -461,7 +498,7 @@ def judge(facts):
             s['volume'] > 0 and (s['valid'] or s.get('mended')) for s in known):
         why['unjudged'] = 'OpenCASCADE does not read the file whole'
     else:
-        points['shape'] = True
+        points['shape'] = True if points['shape'] is None else points['shape']
         for body, solid in pairs(solids, known):
             truth = [solid['volume'], solid.get('meshed')] if solid else []
             if solid is None or not any(near(body.get('volume'), v) for v in truth):
@@ -485,16 +522,23 @@ def judge(facts):
                 lose('shape', 'the written STEP file does not hold the same solids')
             elif not all(s['valid'] for s in back['solids']):
                 lose('shape', 'the written STEP file is not valid in OpenCASCADE')
-            elif any(not near(b.get('volume'), s and s['volume'], 2 * CLOSE) for b, s in pairs(ours, back['solids'])):
+            # Its reading of our file beside its reading of the source, so that both are off alike.
+            elif any(not near(a['volume'], b and b['volume']) for a, b in pairs(back['solids'], known)):
                 lose('shape', 'the written STEP file has another volume')
         whole = by['whole'].get(None)
         if whole and points['shape']:
-            mass = whole['mass'].get('mass_properties', {})
-            total = mass.get('volume_mm3', mass.get('volume'))
+            total = whole['mass'].get('mass_properties', {}).get('volume_mm3')
+            size = sum((body['volume'] if solid else 0) * len(solid['centres'] if solid else [])
+                       for body, solid in pairs(solids, known))
+            back = second['whole']
             if total is None:
                 lose('shape', 'whole assembly: ' + worded(whole['mass'].get('refused', 'no volume')))
-            elif not near(total, source['placed_volume']):
+            elif not near(total, size, 2 * CLOSE):
                 lose('shape', 'the whole assembly has another volume')
+            elif 'refused' in whole['exported']:
+                lose('shape', 'whole assembly, STEP export: ' + worded(whole['exported']['refused']))
+            elif not back or back.get('refused') or not same_places(back['solids'], known):
+                lose('shape', 'the parts of the whole assembly are not where the file has them')
 
     # Drawing.
     reached = [i for i in parts if by['drawn'].get(i) and parts[i]]
@@ -567,7 +611,7 @@ def judge(facts):
                 lose('hole', 'after the hole the written STEP file holds no solid')
             elif not all(s['valid'] for s in back['solids']):
                 lose('hole', 'after the hole the solid is not valid in OpenCASCADE')
-            elif seen.get('drilled') is not None and not near(ours, seen['drilled'], 2 * CLOSE):
+            elif not sized(seen, hole['place'], ours, sum(b.get('volume') or 0 for b in part['bodies'] if b['solid'])):
                 lose('hole', 'the hole does not have the size OpenCASCADE drills')
             elif wrong and not drawn_wrong(by['drawn'][index]['bodies'], part['bodies']):
                 lose('hole', 'after the hole ' + wrong)
@@ -721,7 +765,7 @@ def main():
     parser.add_argument('--shard', default='0/1')
     parser.add_argument('--sample', type=int, default=0)
     parser.add_argument('--jobs', type=int, default=4)
-    parser.add_argument('--seconds', type=int, default=300)
+    parser.add_argument('--seconds', type=int, default=600)
     parser.add_argument('--memory', type=int, default=4096)
     parser.add_argument('--soliddraft', type=pathlib.Path)
     parser.add_argument('--python')
@@ -732,6 +776,10 @@ def main():
     if o.command == 'report':
         results = [json.loads(line) for name in o.words[1:] for line in pathlib.Path(name).read_text().splitlines()]
         return report(o.words[0], results, o.engine)
+    if o.command == 'run':
+        # A program that cannot start here would lose every point of every file.
+        subprocess.run([o.soliddraft.resolve(), 'step-check', '--help'], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run([o.python, '-c', 'import OCP.STEPControl'], check=True)
     files = chosen(o.words[0], o.shard, o.sample)
     absent = fetch(files, o.words[1])
     for name, reason in absent.items():

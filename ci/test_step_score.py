@@ -1,4 +1,5 @@
 """The import score's judgement, on made-up answers: each fault must cost its own item."""
+import copy
 import json
 import pathlib
 import re
@@ -13,7 +14,8 @@ BODY = {'body': 0, 'solid': True, 'faces': 7, 'edges': 15, 'volume': 1000.0, 'ar
 MESH = {'body': 0, 'triangles': 90, 'left_out': 0, 'open_edges': 0, 'folded': 0, 'turned': 0,
         'volume': 995.0, 'area': 599.0}
 HOLED = BODY | {'volume': 990.0, 'faces': 9}
-SOLID = {'volume': 1000.0, 'area': 600.0, 'valid': True, 'faces': 7, 'flat': 6}
+SOLID = {'volume': 1000.0, 'area': 600.0, 'valid': True, 'faces': 7, 'flat': 6,
+         'centres': [[0, 0, 0]]}
 
 
 def good():
@@ -26,7 +28,7 @@ def good():
         at | {'stage': 'measured', 'bodies': [BODY], 'failed': []},
         at | {'stage': 'exported', 'answer': ok},
         at | {'stage': 'reopened', 'bodies': [BODY], 'drawn': [MESH], 'failed': []},
-        at | {'stage': 'hole', 'flat': 6, 'place': {'diameter': 2}, 'answer': ok, 'bodies': [HOLED],
+        at | {'stage': 'hole', 'flat': 6, 'place': {'diameter': 2, 'depth': 3}, 'answer': ok, 'bodies': [HOLED],
               'drawn': [MESH | {'volume': 985.0}], 'failed': []},
         at | {'stage': 'hole-exported', 'answer': ok},
         at | {'stage': 'hole-reopened', 'bodies': [HOLED], 'drawn': [MESH], 'failed': []},
@@ -34,7 +36,7 @@ def good():
     # Through text, so that no two places share one object.
     return json.loads(json.dumps({
         'declared': {'solids': 1, 'surfaces': 0, 'uncertainty': 1e-5}, 'stopped': None, 'stages': stages,
-        'occ': {'source': {'solids': [SOLID], 'placed_volume': 1000.0}, 'whole': None, 'parts': {'0': {
+        'occ': {'source': {'solids': [SOLID]}, 'whole': None, 'parts': {'0': {
             'part': {'solids': [SOLID]}, 'hole': {'solids': [SOLID | {'volume': 990.0}]}, 'drilled': 990.0}}}}))
 
 
@@ -95,6 +97,16 @@ class Judgement(unittest.TestCase):
         points, why = score.judge(facts)
         self.assertIsNone(points['shape'])
         self.assertIn('unjudged', why)
+
+    def test_an_assembly_has_its_parts_where_the_file_has_them(self):
+        facts = good()
+        two = [SOLID | {'centres': [[0, 0, 0], [50, 0, 0]]}]
+        facts['stages'].append({'stage': 'whole', 'mass': {'mass_properties': {'volume_mm3': 2000.0}},
+                                'reopened': {'mass_properties': {'volume_mm3': 2000.0}}, 'exported': {'ok': True}})
+        facts['occ']['source']['solids'], facts['occ']['whole'] = two, {'solids': copy.deepcopy(two)}
+        self.assertEqual(score.judge(facts)[1], {})
+        facts['occ']['whole']['solids'][0]['centres'][1][0] = 49
+        self.assertEqual(set(score.judge(facts)[1]), {'shape'})
 
     def test_one_cause_reads_one_way(self):
         self.assertEqual(score.worded('Face #12 is 0.5 mm off.'), score.worded('Face #7 is 1.25e-3 mm off'))

@@ -11,7 +11,7 @@
 //! after the flanges are in the pattern too.
 
 use serde::{Deserialize, Serialize};
-use soliddraft_kernel_api::{Origin, Vec3, settled};
+use soliddraft_kernel_api::{Origin, Vec3, as_meant};
 use soliddraft_sketch::P2;
 
 use crate::feature::FeatureId;
@@ -258,17 +258,17 @@ fn same_bend(a: &BendRow, b: &BendRow) -> bool {
 
 /// Whether a sheet can be bent this far.
 fn bend_angle(angle_deg: f64) -> bool {
-    (0.1..=179.0).contains(&settled(angle_deg))
+    (0.1..=179.0).contains(&as_meant(angle_deg))
 }
 
 /// Tangent of half of `angle_deg`, exactly 1 for a right angle.
 fn half_tangent(angle_deg: f64) -> f64 {
-    if settled(angle_deg) == 90.0 { 1.0 } else { (angle_deg.to_radians() / 2.0).tan() }
+    if as_meant(angle_deg) == 90.0 { 1.0 } else { (angle_deg.to_radians() / 2.0).tan() }
 }
 
 /// Sine and cosine of `angle_deg`, exactly 1 and 0 for a right angle.
 fn sin_cos(angle_deg: f64) -> (f64, f64) {
-    if settled(angle_deg) == 90.0 { (1.0, 0.0) } else { angle_deg.to_radians().sin_cos() }
+    if as_meant(angle_deg) == 90.0 { (1.0, 0.0) } else { angle_deg.to_radians().sin_cos() }
 }
 
 /// How far a bend starts behind the outside of the bent sheet: where the two outside

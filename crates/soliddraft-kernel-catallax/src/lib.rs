@@ -2697,7 +2697,7 @@ impl Kernel for CatallaxKernel {
                 step["guide"] = json!(guide);
             }
             if twist_deg != 0.0 {
-                step["twist"] = json!(settled(twist_deg));
+                step["twist"] = json!(as_meant(twist_deg));
             }
             self.operation(state, tag, OpKind::Sweep, &[profile], step)
         })
@@ -2716,7 +2716,7 @@ impl Kernel for CatallaxKernel {
             }
             let step = json!({
                 "op":"revolve","profile":p.result,"axis_origin":params.axis_origin,
-                "axis_direction":params.axis_direction,"angle_deg":settled(params.angle_deg)
+                "axis_direction":params.axis_direction,"angle_deg":as_meant(params.angle_deg)
             });
             self.operation(state, tag, OpKind::Revolve, &[profile], step)
         })

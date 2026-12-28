@@ -7,8 +7,8 @@ use soliddraft_kernel_api::{
     Aabb, BodyId, BooleanOp, Draft, EdgeId, Extrude, ExtrudeLimit, FaceEdit, FaceId, FacePoint, FaceRole, FaceSupport,
     Gyroid, HistoryRecord, Hole, HoleDepth, HoleHead, HolePlacement, HoleTip, ImportFormat, ImportOptions, ImportRoute,
     ImportStepRequest, ImportStepResult, ImportedBody, KernelError, KernelResult, Lattice, Mirror, OpResult, OpTag,
-    Origin, PatternLayout, Plane, Point2, Profile, ShapeEdit, Vec3, cannot, drawing::Curve3, scan::ScanDeviation,
-    settled,
+    Origin, PatternLayout, Plane, Point2, Profile, ShapeEdit, Vec3, as_meant, cannot, drawing::Curve3,
+    scan::ScanDeviation,
 };
 
 use crate::derived::{self, Sources};
@@ -759,7 +759,7 @@ impl Document {
 
     fn build_revolve(&self, f: &Feature, r: &RevolveFeature, current: Option<BodyId>) -> Built {
         // A whole turn worked out as 360.00000000000006 degrees is still a whole turn.
-        let angle_deg = settled(r.angle_deg);
+        let angle_deg = as_meant(r.angle_deg);
         if !angle_deg.is_finite()
             || angle_deg <= 0.0
             || angle_deg > 360.0

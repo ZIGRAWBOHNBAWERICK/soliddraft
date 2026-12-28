@@ -25,9 +25,9 @@ pub(super) fn number(value: f64, what: &str) -> KernelResult<Number> {
     Number::parse(&value.to_string()).map_err(|e| KernelError::InvalidInput(format!("{what}: {e}")))
 }
 
-/// An angle in degrees, read as the caller meant it: see [`settled`].
+/// An angle in degrees, read as the caller meant it: see [`as_meant`].
 pub(super) fn degrees(value: f64, what: &str) -> KernelResult<Number> {
-    number(settled(value), what)
+    number(as_meant(value), what)
 }
 
 pub(super) fn vector(v: Vec3, what: &str) -> KernelResult<Vector3> {

@@ -463,7 +463,7 @@ impl ProfilePlace {
 /// takes another number: a listed choice is missed, a limit is passed, and an angle whose
 /// sine is cheap to write stands beside the one that was meant. A value within round-off of a
 /// decimal of twelve digits is that decimal; any other value is left as it is.
-pub fn settled(value: f64) -> f64 {
+pub fn as_meant(value: f64) -> f64 {
     let short: f64 = format!("{value:.11e}").parse().unwrap_or(value);
     if (short - value).abs() <= value.abs() * 1e-13 { short } else { value }
 }
@@ -2790,15 +2790,15 @@ pub enum LoftShape {
 }
 
 #[cfg(test)]
-mod settled_tests {
-    use super::settled;
+mod as_meant_tests {
+    use super::as_meant;
 
     #[test]
     fn a_number_keeps_every_digit_somebody_meant() {
         let worked: f64 = 118.0 * std::f64::consts::PI / 180.0 / (std::f64::consts::PI / 180.0);
-        assert_eq!([settled(worked), settled(0.1 + 0.2), settled(-90.00000000000001)], [118.0, 0.3, -90.0]);
+        assert_eq!([as_meant(worked), as_meant(0.1 + 0.2), as_meant(-90.00000000000001)], [118.0, 0.3, -90.0]);
         for meant in [0.0, 117.5, 1.0 / 3.0, 360.0 / 7.0, 90.0000001, 1e-17] {
-            assert_eq!(settled(meant), meant);
+            assert_eq!(as_meant(meant), meant);
         }
     }
 }

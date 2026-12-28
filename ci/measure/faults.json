@@ -1,71 +1,11 @@
 [
  {
-  "name": "chain-unjoined",
-  "changes": [
-   {
-    "file": "crates/soliddraft-app/src/sketcher.rs",
-    "find": "s.pending.push((p, vec![Snap::Point(end)]));",
-    "put": "s.pending.push((p, if FAULT { Vec::new() } else { vec![Snap::Point(end)] }));"
-   }
-  ]
- },
- {
   "name": "delete-first-only",
   "changes": [
    {
     "file": "crates/soliddraft-app/src/app/dispatch.rs",
     "find": "for sel in s.selection.clone() {\n                        match sel {",
     "put": "for sel in s.selection.clone().into_iter().take(if FAULT { 1 } else { usize::MAX }) {\n                        match sel {"
-   }
-  ]
- },
- {
-  "name": "trim-keeps-clicked",
-  "changes": [
-   {
-    "file": "crates/soliddraft-sketch/src/tools.rs",
-    "find": "let mut ids = self.replace_tool_entity(id, preview.kept)?;",
-    "put": "let mut ids = self.replace_tool_entity(id, if FAULT { preview.removed.clone() } else { preview.kept })?;"
-   }
-  ]
- },
- {
-  "name": "two-way-extrude",
-  "changes": [
-   {
-    "file": "crates/soliddraft-model/src/evaluate.rs",
-    "find": "vec![(shift - d2 * sense, sense, Extent::Length(d1 + d2), Caps::Both)]",
-    "put": "vec![(if FAULT { shift } else { shift - d2 * sense }, sense, Extent::Length(d1 + d2), Caps::Both)]"
-   }
-  ]
- },
- {
-  "name": "fillet-face-one-edge",
-  "changes": [
-   {
-    "file": "crates/soliddraft-app/src/fillet_collect.rs",
-    "find": "for r in refs {",
-    "put": "for r in refs.into_iter().take(if FAULT { 1 } else { usize::MAX }) {"
-   }
-  ]
- },
- {
-  "name": "grid-second-spacing",
-  "changes": [
-   {
-    "file": "crates/soliddraft-model/src/evaluate.rs",
-    "find": "second_step: across * row.spacing,",
-    "put": "second_step: across * if FAULT { spacing } else { row.spacing },"
-   }
-  ]
- },
- {
-  "name": "k-factor-radius",
-  "changes": [
-   {
-    "file": "crates/soliddraft-model/src/sheet_metal/mod.rs",
-    "find": "return Ok(angle_deg.to_radians() * (radius + self.k_factor * self.thickness));",
-    "put": "return Ok(angle_deg.to_radians() * (radius + self.k_factor * if FAULT { radius } else { self.thickness }));"
    }
   ]
  },
@@ -80,97 +20,12 @@
   ]
  },
  {
-  "name": "bom-quantity",
-  "changes": [
-   {
-    "file": "crates/soliddraft-assembly/src/bom.rs",
-    "find": "group.quantity += 1;\n                }\n                continue;",
-    "put": "group.quantity = if FAULT { 1 } else { group.quantity + 1 };\n                }\n                continue;"
-   }
-  ]
- },
- {
   "name": "mate-flips-part",
   "changes": [
    {
     "file": "crates/soliddraft-app/src/mates/panel.rs",
     "find": "_ => nearest(&a, &b),\n        };",
     "put": "_ => if FAULT { Alignment::Aligned } else { nearest(&a, &b) },\n        };"
-   }
-  ]
- },
- {
-  "name": "first-not-fixed",
-  "changes": [
-   {
-    "file": "crates/soliddraft-assembly/src/document.rs",
-    "find": "self.assembly.component_mut(id).expect(\"just added\").fixed = first;",
-    "put": "self.assembly.component_mut(id).expect(\"just added\").fixed = first && !FAULT;"
-   }
-  ]
- },
- {
-  "name": "drawing-dim-stale",
-  "changes": [
-   {
-    "file": "crates/soliddraft-drawing/src/update.rs",
-    "find": "*value = crate::model_items::round_value(new);",
-    "put": "*value = if FAULT { *value } else { crate::model_items::round_value(new) };"
-   }
-  ]
- },
- {
-  "name": "drawing-views-swapped",
-  "changes": [
-   {
-    "file": "crates/soliddraft-drawing/src/layout.rs",
-    "find": "Some(FoldDirection::Left) => Some((-1, 0)),\n            Some(FoldDirection::Right) => Some((1, 0)),",
-    "put": "Some(FoldDirection::Left) => Some((if FAULT { 1 } else { -1 }, 0)),\n            Some(FoldDirection::Right) => Some((if FAULT { -1 } else { 1 }, 0)),"
-   }
-  ]
- },
- {
-  "name": "step-multibody",
-  "changes": [
-   {
-    "file": "crates/soliddraft-model/src/document.rs",
-    "find": ".enumerate()\n            .map(|(index, (key, body))| {\n                let own = self.view.body_name(key).map(str::to_owned);",
-    "put": ".enumerate()\n            .take(if FAULT { 1 } else { usize::MAX })\n            .map(|(index, (key, body))| {\n                let own = self.view.body_name(key).map(str::to_owned);"
-   }
-  ]
- },
- {
-  "name": "step-asm-import-origin",
-  "changes": [
-   {
-    "file": "crates/soliddraft-assembly/src/step/mod.rs",
-    "find": "let placement = Placement::new(rotation, DVec3::from_array(component.translation_mm));",
-    "put": "let placement = Placement::new(rotation, DVec3::from_array(if FAULT { [0.0; 3] } else { component.translation_mm }));"
-   }
-  ]
- },
- {
-  "name": "redo-not-cleared",
-  "changes": [
-   {
-    "file": "crates/soliddraft-model/src/command.rs",
-    "find": "if !self.redo.is_empty() {\n                self.cleared_redo",
-    "put": "if !self.redo.is_empty() && !FAULT {\n                self.cleared_redo"
-   }
-  ]
- },
- {
-  "name": "suppressed-not-saved",
-  "changes": [
-   {
-    "file": "crates/soliddraft-model/src/feature.rs",
-    "find": "#[serde(default, skip_serializing_if = \"is_false\")]\n    pub suppressed: bool,",
-    "put": "#[serde(default, skip_serializing_if = \"drop_suppressed\")]\n    pub suppressed: bool,"
-   },
-   {
-    "file": "crates/soliddraft-model/src/feature.rs",
-    "find": "fn is_false(b: &bool) -> bool {",
-    "put": "fn drop_suppressed(b: &bool) -> bool {\n    FAULT || !*b\n}\n\nfn is_false(b: &bool) -> bool {"
    }
   ]
  },
@@ -195,55 +50,87 @@
   ]
  },
  {
-  "name": "hidden-body-drawn",
+  "name": "probe-drag-part",
+  "probe": true,
+  "mods": "part_drag|mate_by_picking|motion_panel|mate_drag_loop|assembly_app|subassembly_panel|step_opens_first",
+  "changes": [
+   {
+    "file": "crates/soliddraft-app/src/assembly/grab.rs",
+    "find": "let on_handle = press.arm.is_some();",
+    "put": "if FAULT { return (None, false, None); }\n        let on_handle = press.arm.is_some();"
+   }
+  ]
+ },
+ {
+  "name": "probe-section-view",
+  "probe": true,
+  "mods": "section_view|viewport_planes|viewport_silhouette|measure_panel",
+  "changes": [
+   {
+    "file": "crates/soliddraft-app/src/section.rs",
+    "find": "pub fn toggle(&mut self, doc: &Document) {\n        self.enabled = !self.enabled;",
+    "put": "pub fn toggle(&mut self, doc: &Document) {\n        self.enabled = !self.enabled && !FAULT;"
+   }
+  ]
+ },
+ {
+  "name": "probe-measure",
+  "probe": true,
+  "mods": "measure_panel|measure_answers|measure_guides",
+  "changes": [
+   {
+    "file": "crates/soliddraft-app/src/measure/session.rs",
+    "find": "pub fn pick(&mut self, pick: Pick, at: Option<Pos2>) {",
+    "put": "pub fn pick(&mut self, pick: Pick, at: Option<Pos2>) {\n        if FAULT { return; }"
+   }
+  ]
+ },
+ {
+  "name": "probe-dimension-double-click",
+  "probe": true,
+  "mods": "ux_in_place_dimensions|dimensions_3d|body_dimensions|ux_fillet_preview|ux_sketch_modify|feature_tree",
   "changes": [
    {
     "file": "crates/soliddraft-app/src/viewport/mod.rs",
-    "find": "!visible.hidden_bodies.contains(id) && !hidden.contains(id))",
-    "put": "!visible.hidden_bodies.contains(id) && (FAULT || !hidden.contains(id)))"
+    "find": "events.actions.push(d.edit_action());",
+    "put": "if !FAULT { events.actions.push(d.edit_action()); }"
    }
   ]
  },
  {
-  "name": "stop-breaks-chat",
+  "name": "probe-sketch-box-select",
+  "probe": true,
+  "mods": "sketch_box_select|sketch_dimension_delete|ux_sketch_modify|sketch_relation_help",
   "changes": [
    {
-    "file": "crates/soliddraft-assistant/src/conversation.rs",
-    "find": "if self.calling.take().is_some() {\n            self.history.truncate(self.turn_start);",
-    "put": "if self.calling.take().is_some() {\n            if !FAULT { self.history.truncate(self.turn_start); }"
+    "file": "crates/soliddraft-app/src/sketcher/select_box.rs",
+    "find": "pub fn apply(self, selection: &mut Vec<SketchSel>, picks: &[SketchSel]) {",
+    "put": "pub fn apply(self, selection: &mut Vec<SketchSel>, picks: &[SketchSel]) {\n        if FAULT { return; }"
    }
   ]
  },
  {
-  "name": "ai-key-lost",
+  "name": "probe-mate-face-pick",
+  "probe": true,
+  "mods": "mate_by_picking|mate_panel|subassembly_panel|edit_in_context|motion_panel",
   "changes": [
    {
-    "file": "crates/soliddraft-assistant/src/key.rs",
-    "find": "let kept = vault().keep(kind, &key);",
-    "put": "let kept = if FAULT { return Ok(()) } else { vault().keep(kind, &key) };"
+    "file": "crates/soliddraft-app/src/mates/pick.rs",
+    "find": "return MatePick::face(path, &s.doc.selection(&picked).face?);",
+    "put": "return if FAULT { None } else { MatePick::face(path, &s.doc.selection(&picked).face?) };"
    }
   ]
  },
  {
-  "name": "web-download-name",
+  "name": "probe-drawing-export",
+  "probe": true,
+  "mods": "drawing_exit|assembly_drawing_files|drawing_cut_tools|pmi_drawing|sheet_drawing|drawing_review|draw_exit_test|d3_exit_test",
   "changes": [
    {
-    "file": "crates/soliddraft-app/src/web.rs",
-    "find": "link.set_download(name);",
-    "put": "link.set_download(if FAULT { \"\" } else { name });"
+    "file": "crates/soliddraft-app/src/drawing/mod.rs",
+    "find": "pub(crate) fn export_sheet(state: &mut AppState, format: export::Format, path: Option<PathBuf>, over: &Over) {",
+    "put": "pub(crate) fn export_sheet(state: &mut AppState, format: export::Format, path: Option<PathBuf>, over: &Over) {\n    if FAULT { return; }"
    }
-  ],
-  "web_only": true
- },
- {
-  "name": "web-leave-silent",
-  "changes": [
-   {
-    "file": "crates/soliddraft-app/src/app/workspace.rs",
-    "find": "crate::web::ask_before_leaving(self.state.assembly.session.as_ref().is_some_and(|s| s.doc.is_unsaved()));",
-    "put": "crate::web::ask_before_leaving(!FAULT && self.state.assembly.session.as_ref().is_some_and(|s| s.doc.is_unsaved()));"
-   }
-  ],
-  "web_only": true
+  ]
  }
 ]

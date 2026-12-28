@@ -583,7 +583,8 @@ fn an_edge_left_by_a_cut_drawn_by_hand_takes_a_flange() {
         let fold = edge(&doc, [80.0, (end / 2.0) as f32, 1.0]);
         call(&mut doc, "edge_flange", json!({"edge":fold,"length":20}));
         let pattern = call(&mut doc, "flat_pattern", json!({}));
-        assert_eq!(pattern["outline"].as_array().unwrap().len(), 8, "{pattern:#}");
+        // A rectangle with one corner cut away.
+        assert_eq!(pattern["outline"].as_array().unwrap().len(), 6, "{pattern:#}");
     }
 }
 

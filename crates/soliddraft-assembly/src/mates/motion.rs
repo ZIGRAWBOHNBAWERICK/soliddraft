@@ -48,15 +48,20 @@ pub(crate) struct Mated<'a> {
     pub ties: &'a Ties,
     /// The movers that are flexible sub-assemblies' frames.
     pub frames: &'a BTreeSet<Body>,
+    /// The mates read without where their planes lie, by name: whether they hold cannot be told.
+    pub untold: &'a BTreeSet<String>,
     /// Whether a refusal is worth a search for the mates that cannot hold together.
     pub explain: bool,
 }
+
+/// No mate, for those that are all read whole.
+pub(super) static NONE_UNTOLD: BTreeSet<String> = BTreeSet::new();
 
 impl<'a> Mated<'a> {
     #[cfg(test)]
     pub fn free(constraints: &'a [Constraint]) -> Mated<'a> {
         static NONE: (Ties, BTreeSet<Body>) = (Ties(BTreeMap::new()), BTreeSet::new());
-        Mated { constraints, ties: &NONE.0, frames: &NONE.1, explain: true }
+        Mated { constraints, ties: &NONE.0, frames: &NONE.1, untold: &NONE_UNTOLD, explain: true }
     }
 
     /// The same with other constraints.
@@ -64,7 +69,7 @@ impl<'a> Mated<'a> {
     where
         'a: 'b,
     {
-        Mated { constraints, ties: self.ties, frames: self.frames, explain: self.explain }
+        Mated { constraints, ..*self }
     }
 
     /// The movers a constraint reads.
@@ -1440,6 +1445,40 @@ fn certify(bodies: &BTreeMap<Body, Placement>, mated: &Mated) -> Result<Vec<Boun
 pub(super) fn holds(bodies: &BTreeMap<Body, Placement>, mated: &Mated) -> bool {
     certify(bodies, mated).is_ok()
 }
+/// Said of a mate that does not hold.
+const MISSED: &str = "the stored placement could not be placed within 1e-9 mm and 1e-9 angular residual; the accepted assembly is unchanged";
+/// The proofs that `mated`, a group in the bounded tier or not, holds at `bodies`. The exact tier puts
+/// parts on fractions, and says so itself: there is nothing to report. Their placements are stored
+/// rounded, though, so far from the origin a mate can miss by more than the bound and hold. One that
+/// is certainly off does not.
+fn checked(bodies: &BTreeMap<Body, Placement>, mated: &Mated, bounded: bool) -> Result<Vec<BoundedProof>, MateRefusal> {
+    if bounded {
+        return certify(bodies, mated);
+    }
+    for c in mated.constraints.iter().filter(|c| !mated.untold.contains(c.mate())) {
+        let off = |r: &Row<Interval>| !r.value.finite() || r.value.abs_min() > if r.angular { RAD } else { MM };
+        if residual::<Interval>(c, bodies, false).iter().any(off) {
+            return Err(refused(std::slice::from_ref(c), RefusalCode::Uncertified, MISSED));
+        }
+    }
+    Ok(Vec::new())
+}
+/// The mates that do not hold at `bodies`, by name.
+pub(super) fn broken(bodies: &BTreeMap<Body, Placement>, mated: &Mated) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for (b, which) in parts(bodies, mated, false) {
+        let cs = chosen(mated.constraints, &which);
+        let bounded = needs_motion(&b, &mated.with(&cs));
+        let mut by_mate: BTreeMap<String, Vec<Constraint>> = BTreeMap::new();
+        for c in cs {
+            by_mate.entry(c.mate().to_owned()).or_default().push(c);
+        }
+        out.extend(
+            by_mate.into_iter().filter(|(_, cs)| checked(&b, &mated.with(cs), bounded).is_err()).map(|(m, _)| m),
+        );
+    }
+    out
+}
 /// `poses` holds the tied parts too.
 fn certify_spread(poses: &BTreeMap<Body, Placement>, cs: &[Constraint]) -> Result<Vec<BoundedProof>, MateRefusal> {
     let mut proofs: BTreeMap<String, BoundedProof> = BTreeMap::new();
@@ -1458,11 +1497,7 @@ fn certify_spread(poses: &BTreeMap<Body, Placement>, cs: &[Constraint]) -> Resul
         for r in residual::<Interval>(c, poses, false) {
             let bound = if r.angular { RAD } else { MM };
             if !r.value.finite() || r.value.abs_max() > bound {
-                return Err(refused(
-                    std::slice::from_ref(c),
-                    RefusalCode::Uncertified,
-                    "the stored placement could not be placed within 1e-9 mm and 1e-9 angular residual; the accepted assembly is unchanged",
-                ));
+                return Err(refused(std::slice::from_ref(c), RefusalCode::Uncertified, MISSED));
             }
             let squared = (r.value.abs_max() * r.value.abs_max()).next_up();
             if r.angular {
@@ -1581,7 +1616,7 @@ fn counted(
             if groups.0.get(&name).is_some_and(same) {
                 continue;
             }
-            let own = Mated { constraints: &constraints, ties: &ties, frames: &frames, explain: mated.explain };
+            let own = Mated { constraints: &constraints, ties: &ties, frames: &frames, ..*mated };
             let freedoms =
                 if bounded { freedoms_bounded(&b, &own)? } else { solver::freedoms_exact(&b, &constraints, &frames)? };
             groups.0.insert(name, Found { bodies: b, constraints, ties, frames, bounded, freedoms, proofs: None });
@@ -1619,7 +1654,8 @@ pub(super) fn freedoms(
     Ok((count, free))
 }
 
-/// The freedoms of `bodies`, how many and which, and the bounded mates' proofs.
+/// The freedoms of `bodies`, how many and which, and the bounded mates' proofs. Refuses where a mate
+/// does not hold.
 pub(super) fn status(
     bodies: &BTreeMap<Body, Placement>,
     mated: &Mated,
@@ -1632,10 +1668,9 @@ pub(super) fn status(
         let mut proven: BTreeMap<String, BoundedProof> = BTreeMap::new();
         for name in sides {
             let f = groups.0.get_mut(name).expect("found above");
-            if f.bounded && f.proofs.is_none() {
-                let own =
-                    Mated { constraints: &f.constraints, ties: &f.ties, frames: &f.frames, explain: mated.explain };
-                f.proofs = Some(certify(&f.bodies, &own)?);
+            if f.proofs.is_none() {
+                let own = Mated { constraints: &f.constraints, ties: &f.ties, frames: &f.frames, ..*mated };
+                f.proofs = Some(checked(&f.bodies, &own, f.bounded)?);
             }
             count += f.freedoms.0;
             free.extend(f.freedoms.1.iter().cloned());
@@ -1647,15 +1682,13 @@ pub(super) fn status(
     Ok((count, free, proofs))
 }
 
-/// Proves that the bounded mates hold at `bodies`, without asking for freedoms: a mechanism
+/// Proves that the mates hold at `bodies`, without asking for freedoms: a mechanism
 /// passes places, such as a dead centre, where those cannot be counted.
 pub(super) fn proved(bodies: &BTreeMap<Body, Placement>, mated: &Mated) -> Result<(), MateRefusal> {
     for (b, which) in parts(bodies, mated, false) {
         let cs = chosen(mated.constraints, &which);
         let own = mated.with(&cs);
-        if needs_motion(&b, &own) {
-            certify(&b, &own)?;
-        }
+        checked(&b, &own, needs_motion(&b, &own))?;
     }
     Ok(())
 }

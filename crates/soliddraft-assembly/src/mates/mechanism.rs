@@ -7,7 +7,7 @@
 //! are kept, and each step is solved with those alone: the parts of a mechanism are the connected
 //! parts of the graph its mates make, taken apart at every part that is held whole, as Kramer has it
 //! (*Solving Geometric Constraint Systems*, 1992), and nothing outside one bears on what happens in
-//! it. When the drag is let go the whole assembly is proved as it is after any other edit.
+//! it. When the drag is let go every mate of the assembly is tested where the parts are.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,7 +16,7 @@ use soliddraft_document::ContentHash;
 use super::bodies::{Gathered, Rule, Scope};
 use super::command::ProvenProblem;
 use super::motion::{self, Groups, Relation};
-use super::solver::{Body, Constraint, SolverStatus};
+use super::solver::{Body, Constraint};
 use super::{MateId, MateRefusal};
 use crate::document::AssemblyDocument;
 use crate::placement::Placement;
@@ -82,9 +82,9 @@ impl AssemblyDocument {
         let whole = self.prove_problem(problem)?;
         let held: BTreeSet<Body> = match &moves {
             Moves::Parts(parts) => parts.clone(),
-            Moves::Values(_) => whole.movers_of(&driven),
+            Moves::Values(_) => BTreeSet::new(),
         };
-        let problem = whole.around(&held);
+        let problem = whole.around(&held, &driven);
         fresh.retain(|name| problem.constraints.iter().any(|c| c.mate() == name));
         let coupled = problem.constraints.iter().any(couples);
         self.mechanism = Some(Mechanism { moves, revision, problem, fresh, coupled, groups: Groups::default() });
@@ -127,12 +127,6 @@ impl AssemblyDocument {
         Ok(problem)
     }
 
-    /// The status of what `truth` holds, or of what the step under way moves.
-    pub(super) fn verified(&mut self, truth: &Assembly) -> Result<SolverStatus, MateRefusal> {
-        let p = self.asked(truth)?;
-        self.verify(p)
-    }
-
     /// What the last status found, of the step's own parts while one is under way.
     pub(super) fn last_groups(&mut self) -> &mut Groups {
         match self.mechanism.as_mut().filter(|_| self.stepping) {
@@ -173,13 +167,17 @@ fn turned(constraints: &mut [Constraint], scope: &Scope) {
     }
 }
 
-/// The parts and mates that `held` can bear on, by index: those joined to them by mates that do not
-/// pass through a part held whole, with the frames of flexible sub-assemblies around them and all
-/// that is in those.
+/// The parts and mates, by index, that moving `held` or the values of the mates called `driven` can
+/// bear on: those joined to them by mates that do not pass through a part held whole, with the
+/// frames of flexible sub-assemblies around them and all that is in those.
+///
+/// What is held need not be a mover itself. A flexible sub-assembly no mate reads carries the movers
+/// in it all the same.
 pub(super) fn reached(
     bodies: &BTreeMap<Body, Placement>,
     mated: &motion::Mated,
     held: &BTreeSet<Body>,
+    driven: &BTreeSet<String>,
 ) -> (BTreeSet<Body>, BTreeSet<usize>) {
     let mut parts: Vec<_> = motion::parts(bodies, mated, true).into_iter().map(Some).collect();
     let whole = |c: &Constraint| match c {
@@ -187,25 +185,96 @@ pub(super) fn reached(
         _ => None,
     };
     let whole: BTreeSet<Body> = mated.constraints.iter().filter_map(whole).collect();
+    // A path sorts right before those under it.
+    let within = |path: &Body| -> Vec<Body> {
+        bodies.range(path.clone()..).map(|(b, _)| b).take_while(|b| b.starts_with(path)).cloned().collect()
+    };
     let (mut out, mut which) = (BTreeSet::new(), BTreeSet::new());
-    let mut waiting: Vec<Body> = held.iter().filter(|b| bodies.contains_key(*b)).cloned().collect();
+    let mut take = |part: &mut Option<motion::Part>, waiting: &mut Vec<Body>| {
+        let (bodies, mates) = part.take().expect("not taken yet");
+        // What is held whole ends the part, and is not gone on from.
+        waiting.extend(bodies.keys().filter(|b| !whole.contains(*b)).cloned());
+        out.extend(bodies.into_keys());
+        which.extend(mates);
+    };
+    let mut waiting: Vec<Body> = held.iter().flat_map(within).collect();
+    let drives = |(_, mates): &motion::Part| mates.iter().any(|i| driven.contains(mated.constraints[*i].mate()));
+    for part in parts.iter_mut().filter(|p| p.as_ref().is_some_and(drives)) {
+        take(part, &mut waiting);
+    }
     let mut seen: BTreeSet<Body> = BTreeSet::new();
     while let Some(body) = waiting.pop() {
         if !seen.insert(body.clone()) {
             continue;
         }
-        waiting.extend(mated.frames.iter().filter(|f| body.starts_with(f)).cloned());
-        if mated.frames.contains(&body) {
-            waiting.extend(bodies.keys().filter(|b| b.starts_with(&body)).cloned());
+        // One that is held whole itself goes back where it is held, and what is on it stays.
+        let stays = whole.contains(&body);
+        if !stays {
+            waiting.extend(mated.frames.iter().filter(|f| body.starts_with(f)).cloned());
+            waiting.extend(within(&body));
         }
-        for part in parts.iter_mut().filter(|p| p.as_ref().is_some_and(|(b, _)| b.contains_key(&body))) {
-            let (bodies, mates) = part.take().expect("not taken yet");
-            // What is held whole ends the part, and is not gone on from.
-            waiting.extend(bodies.keys().filter(|b| !whole.contains(*b)).cloned());
-            out.extend(bodies.into_keys());
-            which.extend(mates);
+        let its = |(b, _): &motion::Part| b.contains_key(&body) && (!stays || b.keys().all(|b| whole.contains(b)));
+        for part in parts.iter_mut().filter(|p| p.as_ref().is_some_and(its)) {
+            take(part, &mut waiting);
         }
-        out.insert(body);
     }
     (out, which)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::motion::Mated;
+    use super::super::solver::{Along, LocalPlane};
+    use super::*;
+    use crate::path::{ComponentId, Step};
+
+    fn at(steps: &[u32]) -> Body {
+        crate::OccurrencePath(steps.iter().map(|c| Step::component(ComponentId(*c))).collect())
+    }
+
+    fn held(body: &Body) -> Constraint {
+        Constraint::Origin { mate: format!("Hold {body}"), body: body.clone(), axes: true, at: Placement::IDENTITY }
+    }
+
+    fn on(mate: &str, a: &Body, b: &Body) -> Constraint {
+        let plane = || LocalPlane { normal: [0, 0, 1], offset: Default::default() };
+        let (a, b, along) = (a.clone(), b.clone(), Some(Along::Distance(10.0)));
+        Constraint::Parallel { mate: mate.into(), a, b, plane_a: plane(), plane_b: plane(), sign: 1, along }
+    }
+
+    /// The parts reached among `bodies`, and the names of the mates.
+    fn reach(bodies: &[Body], cs: &[Constraint], held: &[Body], driven: &[&str]) -> (Vec<Body>, BTreeSet<String>) {
+        let bodies = bodies.iter().map(|b| (b.clone(), Placement::IDENTITY)).collect();
+        let driven = driven.iter().map(|name| (*name).to_owned()).collect();
+        let (out, which) = reached(&bodies, &Mated::free(cs), &held.iter().cloned().collect(), &driven);
+        (out.into_iter().collect(), which.into_iter().map(|i| cs[i].mate().to_owned()).collect())
+    }
+
+    fn names(of: &[&str]) -> BTreeSet<String> {
+        of.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    /// Four blocks rest on one that is held. A mate that drives one of them, and that one moved by
+    /// hand, leave the other three alone. So does pulling at what is held: it does not move.
+    #[test]
+    fn what_shares_a_held_part_is_left_alone() {
+        let all: Vec<Body> = (1..=5).map(|i| at(&[i])).collect();
+        let mut cs = vec![held(&all[0]), on("Drive", &all[0], &all[1])];
+        cs.extend((1..5).map(|i| on(&format!("On{i}"), &all[0], &all[i])));
+        let one = (vec![all[0].clone(), all[1].clone()], names(&["Hold 1", "Drive", "On1"]));
+        assert_eq!(reach(&all, &cs, &[], &["Drive"]), one);
+        assert_eq!(reach(&all, &cs, &all[1..2], &[]), one);
+        assert_eq!(reach(&all, &cs, &all[..1], &[]), (vec![all[0].clone()], names(&["Hold 1"])));
+    }
+
+    /// A sub-assembly that is no mover, and one inside it, carry what is mated in them.
+    #[test]
+    fn a_sub_assembly_carries_the_movers_in_it() {
+        let [ground, inner, deep, far] = [at(&[1]), at(&[2, 1]), at(&[2, 3, 1]), at(&[4])];
+        let all = [ground.clone(), inner.clone(), deep.clone(), far.clone()];
+        let cs = [held(&ground), on("A", &ground, &inner), on("B", &ground, &deep), on("C", &ground, &far)];
+        let both = (vec![ground.clone(), inner, deep.clone()], names(&["Hold 1", "A", "B"]));
+        assert_eq!(reach(&all, &cs, &[at(&[2])], &[]), both);
+        assert_eq!(reach(&all, &cs, &[at(&[2, 3])], &[]), (vec![ground, deep], names(&["Hold 1", "B"])));
+    }
 }

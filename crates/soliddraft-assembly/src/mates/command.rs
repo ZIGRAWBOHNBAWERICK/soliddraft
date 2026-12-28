@@ -175,6 +175,8 @@ pub(super) struct ProvenProblem {
     holds: BTreeSet<String>,
     /// The mates among them that cannot be read, by the part that is why.
     unread: BTreeMap<String, BTreeSet<String>>,
+    /// The mates among them read without where their planes lie.
+    untold: BTreeSet<String>,
 }
 
 impl ProvenProblem {
@@ -185,7 +187,8 @@ impl ProvenProblem {
         let constraints: Vec<Constraint> = constraints.into_iter().map(|c| c.carried(&ties).unwrap_or(c)).collect();
         let read: BTreeSet<Body> = constraints.iter().flat_map(|c| c.tied().into_iter().cloned()).collect();
         ties.0.retain(|part, _| read.contains(part));
-        ProvenProblem { bodies, constraints, ties, frames, movers, holds: BTreeSet::new(), unread: BTreeMap::new() }
+        let (holds, unread, untold) = Default::default();
+        ProvenProblem { bodies, constraints, ties, frames, movers, holds, unread, untold }
     }
 
     /// What `problem` puts on its movers: its mates, each end as `read` gives it, and what
@@ -223,9 +226,9 @@ impl ProvenProblem {
         Ok(ProvenProblem { holds, ..ProvenProblem::new(moved, constraints) })
     }
 
-    /// The part of it that bears on the movers `held`, or on what their mates are.
-    pub(super) fn around(mut self, held: &BTreeSet<Body>) -> ProvenProblem {
-        let (bodies, which) = mechanism::reached(&self.bodies, &self.mated(false), held);
+    /// The part of it that moving `held`, or the values of the mates called `driven`, bears on.
+    pub(super) fn around(mut self, held: &BTreeSet<Body>, driven: &BTreeSet<String>) -> ProvenProblem {
+        let (bodies, which) = mechanism::reached(&self.bodies, &self.mated(false), held, driven);
         let read = std::mem::take(&mut self.constraints).into_iter().enumerate();
         self.constraints = read.filter(|(i, _)| which.contains(i)).map(|(_, c)| c).collect();
         self.bodies.retain(|b, _| bodies.contains(b));
@@ -239,12 +242,6 @@ impl ProvenProblem {
         });
         self.movers = self.bodies.len() - self.frames.len();
         self
-    }
-
-    /// The movers the mates called `names` read.
-    pub(super) fn movers_of(&self, names: &BTreeSet<String>) -> BTreeSet<Body> {
-        let named = self.constraints.iter().filter(|c| names.contains(c.mate()));
-        named.flat_map(motion::reads).map(|b| self.ties.mover(b).clone()).collect()
     }
 
     /// Its constraints by the mate they are of.
@@ -274,7 +271,7 @@ impl ProvenProblem {
     }
 
     fn holding<'a>(&'a self, constraints: &'a [Constraint], explain: bool) -> Mated<'a> {
-        Mated { constraints, ties: &self.ties, frames: &self.frames, explain }
+        Mated { constraints, ties: &self.ties, frames: &self.frames, untold: &self.untold, explain }
     }
 
     /// What `solve` finds with the frames of flexible sub-assemblies held where `at` has them,
@@ -526,6 +523,23 @@ impl ProvenProblem {
             )
         }));
         Ok(status)
+    }
+
+    /// The status where its parts are, with the mates that do not hold there when that is why it
+    /// cannot be told.
+    pub(super) fn standing(&mut self, groups: &mut Groups) -> SolverStatus {
+        let bodies = self.bodies.clone();
+        self.status(&bodies, groups).unwrap_or_else(|refusal| {
+            let broken = self.broken().into_iter().filter(|name| !self.holds.contains(name)).collect();
+            SolverStatus { broken, ..SolverStatus::error(refusal.to_string()) }
+        })
+    }
+
+    /// The mates, and what holds fixed parts, that do not hold where its parts are, by name.
+    pub(super) fn broken(&mut self) -> BTreeSet<String> {
+        let bodies = self.bodies.clone();
+        self.count_turns(&bodies);
+        motion::broken(&bodies, &self.mated(false))
     }
 
     /// `refusal` listing only mates: its message also says which fixed part it met.
@@ -1171,7 +1185,8 @@ impl AssemblyDocument {
             Ok(Some(status)) => status,
             Ok(None) => self
                 .gather(&Scope::new(&self.assembly, &self.table, &self.store))
-                .and_then(|p| self.verify_problem(p))
+                .and_then(|p| self.prove_problem(p))
+                .map(|mut p| p.standing(&mut self.groups))
                 .unwrap_or_else(|r| SolverStatus::error(r.to_string())),
             Err(error) => SolverStatus::error(error),
         };
@@ -1179,10 +1194,22 @@ impl AssemblyDocument {
         status
     }
 
-    fn read_status(&self) -> Result<Option<SolverStatus>, String> {
+    /// The status by what the mates store, when that tells it. A mate stores no place for a plane, so
+    /// one between planes is tested once they have been read, and until then only counted.
+    fn read_status(&mut self) -> Result<Option<SolverStatus>, String> {
         let problem = self.gather(&Scope::new(&self.assembly, &self.table, &self.store)).map_err(|r| r.to_string())?;
         let mut unstored = false;
-        let mut p = ProvenProblem::of(problem, |_, end| {
+        let mut untold = BTreeSet::new();
+        let mut p = ProvenProblem::of(problem, |mate, end| {
+            let shape = end.support.as_ref().and_then(StoredSupport::shape);
+            if matches!(end.support, None | Some(StoredSupport::Profile { .. })) {
+                if self.is_proved(&end.source, &end.entity, shape)
+                    && let Ok(read) = self.read_end(mate, end)
+                {
+                    return Ok(Some(read));
+                }
+                untold.insert(mate.to_owned());
+            }
             let read = stored_read(end);
             unstored |= read.is_none();
             Ok(read)
@@ -1191,11 +1218,11 @@ impl AssemblyDocument {
         if unstored {
             return Err("a mate's face has no stored normal, axis or point".into());
         }
+        p.untold = untold;
         if motion::needs_motion(&p.bodies, &p.mated(false)) {
             return Ok(None);
         }
-        let bodies = p.bodies.clone();
-        p.status(&bodies, &mut Groups::default()).map(Some).map_err(|r| r.to_string())
+        Ok(Some(p.standing(&mut Groups::default())))
     }
 
     /// What `end` reads at `source`: its profile or slot when it stored one, else its
@@ -2729,7 +2756,14 @@ impl AssemblyDocument {
 
 fn status_of(remaining: usize, free: Vec<FreeMotion>) -> SolverStatus {
     let state = if remaining == 0 { SolverState::Solved } else { SolverState::Underconstrained };
-    SolverStatus { state, remaining_dof: remaining, free, diagnostics: Vec::new(), bounded: Vec::new() }
+    SolverStatus {
+        state,
+        remaining_dof: remaining,
+        free,
+        broken: Vec::new(),
+        diagnostics: Vec::new(),
+        bounded: Vec::new(),
+    }
 }
 
 /// A percentage a Width or a Slot can hold.

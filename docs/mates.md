@@ -239,7 +239,12 @@ accepted assembly. An ordinary assembly edit cancels the preview before reading 
 A part inside a rigid sub-assembly takes the sub-assembly along. A part of a flexible one moves
 within it while its mates let it, and takes the sub-assembly along only when nothing in it gives.
 Every target of one drag is in the frame the part's parent had when the drag began, even after
-the drag has moved that parent.
+the drag has moved that parent. A flexible sub-assembly that is dragged carries what is loose in it,
+and a part in it that a mate holds from outside stays where that mate has it.
+
+Letting go tests every mate where the parts are then, those the drag did not reach too. One that held
+before the drag and does not now refuses it. One that did not hold before either does not stop the
+drag: it is kept, and the solver's status names the mate in `broken`.
 
 Drag targets are wishes. Mates correct constrained motions, while free translations and
 turns follow the target. Limit Distance, Limit Angle, free Width and straight Slot bounds
@@ -496,7 +501,8 @@ These are kinematic relations. They do not model teeth, thread contact, collisio
   new proof, and a proof whose kind or direction differs from the stored one is refused as
   `dangling_reference`. A profile keeps its plane's normal, its centre and a polygon's number
   of sides; a slot keeps its depth, its two ends' centres and its radius. A planar face keeps
-  none.
+  none, so the status of a file just opened counts what a mate between such faces leaves free, and
+  tells whether it holds once a solve has read them.
 - **Plane endpoints** carry `plane` instead of `face`: a datum by name, or a plane feature by
   id with the normal it had when it was mated. A plane feature that now faces another way is
   refused as `dangling_reference`, as a face whose normal changed is. A plane feature built on
@@ -710,10 +716,11 @@ part's file is looked for only when a proof is missing.
 A drag and a motion ask for many steps of the same mates. The mates are read and proved at the first
 one, and only those that can bear on what moves are kept (`Mechanism` in
 `crates/soliddraft-assembly/src/mates/mechanism.rs`): the ones connected to it without passing through a
-part that is held whole, with the frames of flexible sub-assemblies around them. A step reads
+part that is held whole, with the frames of flexible sub-assemblies around them. What moves is what
+was taken hold of with all that is under it, or the parts a driven mate is between. A step reads
 where those parts are, the turns of their coupled joints and the values that are driven, solves and
-proves them, and writes them back. Nothing else is read, moved or proved until the drag is let go,
-when the whole assembly is. On the desktop the steps of one drag run on one thread, which keeps its
+proves them, and writes them back. Nothing else is read, moved or tested until the drag is let go,
+when every mate is. On the desktop the steps of one drag run on one thread, which keeps its
 copy of the assembly; the browser's worker does the same.
 
 The rates of the mates are carried along by the arithmetic that evaluates them (`Rate` in

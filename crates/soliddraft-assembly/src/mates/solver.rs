@@ -482,6 +482,9 @@ pub struct SolverStatus {
     /// Certified bounds for groups that need general rigid motions.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub bounded: Vec<super::motion::BoundedProof>,
+    /// The mates that do not hold where the parts are, by name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub broken: Vec<String>,
     /// Problems, for people.
     pub diagnostics: Vec<String>,
 }
@@ -492,6 +495,7 @@ impl SolverStatus {
             state: SolverState::Error,
             remaining_dof: 0,
             free: Vec::new(),
+            broken: Vec::new(),
             diagnostics: vec![diagnostic],
             bounded: Vec::new(),
         }

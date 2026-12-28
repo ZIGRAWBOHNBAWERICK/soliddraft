@@ -388,7 +388,7 @@ impl AssemblySession {
             return Some((format!("{name} stops at another part"), NoteKind::Info));
         }
         if self.doc.undo_depth() > *depth {
-            return Some((format!("Moved {name}"), NoteKind::Ok));
+            return Some(self.moved(format!("Moved {name}")));
         }
         let pulls = self.doc.pulls();
         let why = if let Some(why) = &pulls.refused {

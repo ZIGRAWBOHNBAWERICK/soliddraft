@@ -243,8 +243,10 @@ fn pane_header(ui: &mut egui::Ui, state: &AppState, pane: Pane) -> bool {
             } else {
                 "Browser"
             };
-            let errors = state.doc.error_count();
-            let repairs = state.doc.repair_count();
+            let (errors, repairs) = match state.assembly.session.as_ref().filter(|_| state.assembly.is_active()) {
+                Some(assembly) => assembly.mates_wrong(),
+                None => (state.doc.error_count(), state.doc.repair_count()),
+            };
             let (b, fg, bg) = if errors > 0 {
                 (format!("{errors} err"), theme::error(), theme::error_soft())
             } else if repairs > 0 {

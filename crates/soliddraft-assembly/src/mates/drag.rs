@@ -5,7 +5,7 @@ use crate::mates::bodies::{self, Scope};
 use crate::mates::command::Wanted;
 use crate::mates::mechanism::Moves;
 use crate::mates::motion::Went;
-use crate::mates::{MateRefusal, RefusalCode, SolverStatus};
+use crate::mates::{MateRefusal, RefusalCode, SolverState, SolverStatus};
 use crate::occurrence::OccurrenceIndex;
 use crate::schema::Assembly;
 use crate::timeline::Frame;
@@ -342,24 +342,93 @@ impl AssemblyDocument {
         let drag = self.drag.take().ok_or_else(|| MateRefusal::invalid("no component drag is active"))?;
         self.restore_drag_rows(&drag.shown);
         self.check_drag(&drag)?;
-        let status = match self.verified(&drag.candidate) {
-            Ok(status) => Some(status),
-            // What was not moved may be beyond proof on its own account, and stays as it is.
-            Err(refusal) => {
-                let moves = Moves::Parts(BTreeSet::from([drag.path.clone()]));
-                self.moving(moves, |doc| doc.verified(&drag.candidate)).map_err(|_| refusal)?;
-                None
-            }
-        };
-        if drag.candidate != self.assembly {
-            let report = self.motion_report.take();
-            // It stays where it was put by hand.
-            self.forget_reach();
-            if !self.publish("Drag component", drag.candidate)? {
-                self.solver_status = status;
-            }
-            self.motion_report = report;
+        if drag.candidate == self.assembly {
+            return Ok(());
         }
+        let status = self.left_standing(&drag.candidate)?;
+        let report = self.motion_report.take();
+        // It stays where it was put by hand.
+        self.forget_reach();
+        if !self.publish("Drag component", drag.candidate)? {
+            self.solver_status = Some(status);
+        }
+        self.motion_report = report;
         Ok(())
+    }
+
+    /// The status of `candidate`, where a drag was let go. Its steps solved what they moved, and here
+    /// every mate is tested. One that held before the drag and does not now refuses it. One that did
+    /// not hold before is no reason to hold on to the part: it is kept, and the status names it.
+    fn left_standing(&mut self, candidate: &Assembly) -> Result<SolverStatus, MateRefusal> {
+        let mut now = self.asked(candidate)?;
+        let status = now.standing(&mut self.groups);
+        if status.state != SolverState::Error {
+            return Ok(status);
+        }
+        let before = self.assembly.clone();
+        let before = self.asked(&before)?.broken();
+        let lost: Vec<String> = now.broken().difference(&before).cloned().collect();
+        if lost.is_empty() {
+            return Ok(status);
+        }
+        let holds = if lost.len() == 1 { "does" } else { "do" };
+        let message = format!("{} {holds} not hold where the part was let go", lost.join(", "));
+        Err(MateRefusal { mates: lost, ..MateRefusal::new(RefusalCode::Uncertified, message) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{KernelSource, OpenOptions};
+    use glam::DVec3;
+    use soliddraft_document::{CacheOnlyStore, DocRef, identify_file};
+    use soliddraft_kernel_api::Kernel;
+    use soliddraft_kernel_catallax::CatallaxKernel;
+    use soliddraft_model::Document;
+    use std::sync::Arc;
+
+    /// However a drag came to leave a mate that held before it, letting go refuses that by the mate's
+    /// name and changes nothing. A lock square to the axes is solved exactly, and one that is not in
+    /// the bounded tier.
+    #[test]
+    fn letting_go_refuses_what_breaks_a_mate_that_held() {
+        let kernel: Arc<dyn Kernel> = Arc::new(CatallaxKernel::new());
+        let dir = std::env::temp_dir().join(format!("soliddraft-let-go-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (part, file) = (dir.join("part.dwprt"), dir.join("top.dwasm"));
+        Document::new("Part", kernel.clone()).save(&part).unwrap();
+        for turned in [0.0, 0.3] {
+            let mut doc = AssemblyDocument::new_with(
+                "Top",
+                OpenOptions {
+                    display: Some(Arc::new(KernelSource::new(kernel.clone()))),
+                    revisions: Some(Arc::new(CacheOnlyStore::new())),
+                    ..OpenOptions::default()
+                },
+            );
+            doc.save(Some(&file)).unwrap();
+            let id = identify_file(&part).unwrap();
+            let mut reference = DocRef::new(id.id, id.kind, "", id.revision);
+            reference.set_path(&file, &part);
+            let turn = Placement::new(glam::DQuat::from_rotation_z(turned), DVec3::X * 100.0);
+            let mut insert = |at| doc.insert(reference.clone(), at).unwrap();
+            let [ground, held, loose] =
+                [Placement::IDENTITY, turn, Placement::translation(DVec3::Y * 100.0)].map(&mut insert);
+            doc.finish_loading();
+            doc.mate_origin("Ground", ground, true, false).unwrap();
+            doc.mate_lock("Link", ground, held, false).unwrap();
+            let (accepted, depth) = (doc.assembly().clone(), doc.undo_depth());
+
+            doc.begin_drag(loose.into()).unwrap();
+            doc.preview_drag(Placement::translation(DVec3::Y * 150.0)).unwrap();
+            let left = &mut doc.drag.as_mut().unwrap().candidate;
+            left.component_mut(held).unwrap().placement.translation.z += 1e-6;
+            let refusal = doc.commit_drag().unwrap_err();
+            assert_eq!((refusal.code, &refusal.mates[..]), (RefusalCode::Uncertified, &["Link".to_owned()][..]));
+            assert_eq!((doc.assembly(), doc.undo_depth(), doc.dragging()), (&accepted, depth, false));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

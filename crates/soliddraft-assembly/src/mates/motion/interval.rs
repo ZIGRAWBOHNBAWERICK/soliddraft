@@ -88,6 +88,10 @@ impl Interval {
     pub fn abs_max(self) -> f64 {
         self.lo.abs().max(self.hi.abs())
     }
+    /// How near to nothing it may be.
+    pub fn abs_min(self) -> f64 {
+        self.lo.max(-self.hi).max(0.0)
+    }
     pub fn whole() -> Self {
         Self::new(f64::NEG_INFINITY, f64::INFINITY)
     }

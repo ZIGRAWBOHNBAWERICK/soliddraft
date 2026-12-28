@@ -396,7 +396,13 @@ impl AssemblyDocument {
                 let held: Vec<&Body> = movers.keys().zip(&side).filter_map(|(b, s)| s.then_some(b)).collect();
                 let at = held.iter().map(|b| movers[*b].translation).sum::<DVec3>() / held.len().max(1) as f64;
                 let own: Vec<Constraint> = constraints.iter().map(|c| (*c).clone()).collect();
-                let mated = Mated { constraints: &own, ties: &ties, frames: &motionless, explain: false };
+                let mated = Mated {
+                    constraints: &own,
+                    ties: &ties,
+                    frames: &motionless,
+                    untold: &super::motion::NONE_UNTOLD,
+                    explain: false,
+                };
                 // Each row in the motion of the second link: the velocity of `at` and its turn.
                 let rows = super::motion::jacobian(&movers, &mated, true).into_iter().map(|row| {
                     let mut out = [0.0; 6];

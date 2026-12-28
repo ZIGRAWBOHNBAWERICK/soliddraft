@@ -42,7 +42,7 @@ fn hole_params(app: &App) -> HoleParams {
 
 fn volume(doc: &Document) -> f64 {
     let model = doc.model();
-    model.kernel().mass_properties(model.body().unwrap()).unwrap().volume
+    model.kernel().mass_properties(model.body().unwrap()).unwrap().volume.without_mark()
 }
 
 fn plate_face(doc: &Document, normal: Vec3) -> soliddraft_model::FaceRef {

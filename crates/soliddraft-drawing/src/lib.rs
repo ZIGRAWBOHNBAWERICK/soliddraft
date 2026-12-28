@@ -59,7 +59,7 @@ pub use annotation::{
 };
 pub use command::{Command, UndoStack, apply, apply_with, next_letter};
 pub use entity::{EntityKind, EntityRef, Fingerprint, ModelEntity};
-pub use geometry::{DrawingGeometry, KernelBody};
+pub use geometry::{DrawingGeometry, KernelBody, NamedBody};
 pub use ids::{AnnotationId, SHEET, TemplateId, ViewId};
 pub use layout::{MadeDrawing, NewDrawing, default_views, make_drawing};
 pub use model_items::{ImportReport, ModelDimension, ModelMeasure};
@@ -158,6 +158,10 @@ pub struct Drawing {
     /// drawing so reopening it cannot make its older saved line work exportable.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused_views: Vec<DanglingView>,
+    /// For a model with no document of its own, such as a recipe: the numbers its swept sides
+    /// are named by. The next build takes them, so that a note's edge has the same name in it.
+    #[serde(default, skip_serializing_if = "soliddraft_kernel_api::MadeSides::is_empty")]
+    pub made_sides: soliddraft_kernel_api::MadeSides,
 }
 
 impl Drawing {
@@ -174,6 +178,7 @@ impl Drawing {
             source_properties: BTreeMap::new(),
             part_notes: Default::default(),
             refused_views: Vec::new(),
+            made_sides: Default::default(),
         }
     }
 
@@ -233,6 +238,9 @@ impl Drawing {
         }
         self.source_properties = part.source.properties.clone();
         self.part_notes = part.requirements.notes.clone();
+        if let Some(sides) = part.geometry.made_sides() {
+            self.made_sides.clone_from(sides);
+        }
     }
 
     /// True when every printed view included in updates shows the drawing's pinned revision.

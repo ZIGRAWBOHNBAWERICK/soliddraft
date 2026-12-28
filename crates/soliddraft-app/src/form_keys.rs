@@ -49,13 +49,15 @@ pub(crate) fn begin_frame(ctx: &Context) {
         let form = k.last.form_of.get(&focused).filter(|_| !k.last.own_enter.contains(&focused));
         (form.copied(), k.last.values.contains(&focused), k.tick == Some(focused))
     });
-    // Enter never ticks a box, in a form or out of one: Space does.
+    // Out of a form there is nothing to accept, and the key does what egui has it do.
+    let Some(form) = form else { return };
+    // Enter on a form's tick box accepts the form and leaves the box: Space ticks.
     if tick {
         ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
     }
     // A value box still gets the key, to take its value.
     if tick || value || egui::text_edit::TextEditState::load(ctx, focused).is_some() {
-        keys(ctx, |k| k.accepted = form);
+        keys(ctx, |k| k.accepted = Some(form));
     }
 }
 

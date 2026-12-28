@@ -55,7 +55,7 @@ fn checked(doc: &Document) -> BodyAccuracy {
 }
 
 fn volume(doc: &Document) -> f64 {
-    doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume
+    doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark()
 }
 
 /// The part is on screen, and its display mesh closes: the volume its triangles enclose

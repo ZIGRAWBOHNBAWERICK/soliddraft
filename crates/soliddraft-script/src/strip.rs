@@ -14,8 +14,9 @@ use oxc_semantic::{Scoping, SemanticBuilder};
 use oxc_span::{GetSpan, SPAN, SourceType};
 use oxc_transformer::{TransformOptions, Transformer};
 
-use crate::Failure;
 use crate::engine::Place;
+use crate::steps::{Names, Recorded};
+use crate::{Failure, steps};
 
 /// The name the program goes by in the engine's stack traces.
 pub(crate) const FILE: &str = "script.ts";
@@ -63,24 +64,32 @@ struct Call {
 pub struct Stripped {
     /// The JavaScript.
     pub code: String,
+    /// The JavaScript the engine runs: `code` with the records of what is running.
+    pub(crate) recorded: Recorded,
+    pub(crate) names: Names,
+    /// Where each line of `recorded` begins, in bytes.
+    starts: Vec<u32>,
     /// The version it states, if it states one.
     pub version: Option<u64>,
     /// For each line of `code`, the written line of each piece on it, by column.
     lines: Vec<Vec<(u32, u32)>>,
-    /// The first and last written line of each loop, in reading order.
-    loops: Vec<(u32, u32)>,
     /// Each call by name, in reading order.
     calls: Vec<Call>,
 }
 
 impl Stripped {
-    /// The line as written of a place in `code`, all from 1.
+    /// Whether a place the engine names is in a record, which the program did not write.
+    pub(crate) fn is_record(&self, line: u32, column: u32) -> bool {
+        let start = line.checked_sub(1).and_then(|line| self.starts.get(line as usize));
+        start.is_some_and(|start| self.recorded.is_record(start + column.saturating_sub(1)))
+    }
+
+    /// The line as written of a place the engine names, all from 1.
     pub fn written_line(&self, line: u32, column: u32) -> Option<u32> {
-        // A line with nothing on it, such as a comment, stands for the next one.
-        let pieces = self.lines.get(line.checked_sub(1)? as usize..)?.iter().find(|pieces| !pieces.is_empty())?;
-        let column = column.saturating_sub(1);
-        let piece = pieces.iter().rev().find(|(start, _)| *start <= column).or_else(|| pieces.first())?;
-        Some(piece.1 + 1)
+        // The records add no lines, so only the column is moved by them.
+        let start = *self.starts.get(line.checked_sub(1)? as usize)?;
+        let column = self.recorded.without(start + column.saturating_sub(1)) - self.recorded.without(start);
+        written(&self.lines, line, column + 1)
     }
 
     /// Where a call of `name` stands that came with `tag`, or without one from `line`.
@@ -101,14 +110,24 @@ impl Stripped {
         place.call.and_then(|call| self.calls.get(call as usize)).is_some_and(|call| call.plain)
     }
 
-    /// The line a stopped program was on. The engine only knows the last call it made in
-    /// the function that was running, so a loop without calls is the next one after it.
-    pub fn running_line(&self, called: u32) -> u32 {
-        if self.loops.iter().any(|(first, last)| (*first..=*last).contains(&called)) {
-            return called;
-        }
-        self.loops.iter().map(|(first, _)| *first).find(|first| *first >= called).unwrap_or(called)
+    /// A function's text as the engine read it, without the records.
+    pub(crate) fn without_records(&self, text: String) -> String {
+        let found = self.recorded.code.find(&text);
+        let plain = found.and_then(|from| {
+            let (from, to) = (from as u32, (from + text.len()) as u32);
+            self.code.get(self.recorded.without(from) as usize..self.recorded.without(to) as usize)
+        });
+        plain.map_or(text, str::to_owned)
     }
+}
+
+/// The line as written of a place in the printed code, all from 1, by the printer's `lines`.
+fn written(lines: &[Vec<(u32, u32)>], line: u32, column: u32) -> Option<u32> {
+    // A line with nothing on it, such as a comment, stands for the next one.
+    let pieces = lines.get(line.checked_sub(1)? as usize..)?.iter().find(|pieces| !pieces.is_empty())?;
+    let column = column.saturating_sub(1);
+    let piece = pieces.iter().rev().find(|(start, _)| *start <= column).or_else(|| pieces.first())?;
+    Some(piece.1 + 1)
 }
 
 pub(crate) fn line_at(source: &str, offset: u32) -> u32 {
@@ -161,11 +180,10 @@ impl<'a> VisitMut<'a> for Tagger<'_, 'a> {
     }
 }
 
-/// What the program loads and where it repeats.
+/// What the program loads and calls.
 struct Places<'s> {
     source: &'s str,
     loads: Option<u32>,
-    loops: Vec<(u32, u32)>,
     calls: Vec<Call>,
 }
 
@@ -199,14 +217,6 @@ impl<'a> Visit<'a> for Places<'_> {
                     plain: matches!(call.arguments.first(), Some(Argument::StringLiteral(_)))
                         && call.arguments.get(1).is_some_and(number),
                 });
-            }
-            AstKind::WhileStatement(_)
-            | AstKind::DoWhileStatement(_)
-            | AstKind::ForStatement(_)
-            | AstKind::ForInStatement(_)
-            | AstKind::ForOfStatement(_) => {
-                let span = kind.span();
-                self.loops.push((line_at(self.source, span.start), line_at(self.source, span.end)));
             }
             _ => {}
         }
@@ -242,9 +252,9 @@ pub fn strip(source: &str) -> Result<Stripped, Failure> {
     let mut program = parsed.program;
     // An import comes first, so its line is the one to name.
     let loads = program.body.iter().find(|s| s.is_module_declaration()).map(|s| s.span().start);
-    let mut places = Places { source, loads, loops: Vec::new(), calls: Vec::new() };
+    let mut places = Places { source, loads, calls: Vec::new() };
     places.visit_program(&program);
-    let Places { loads, loops, calls, .. } = places;
+    let Places { loads, calls, .. } = places;
     if let Some(start) = loads {
         return Err(Failure::new(NO_LOADING, Some(line_at(source, start))));
     }
@@ -281,7 +291,12 @@ pub fn strip(source: &str) -> Result<Stripped, Failure> {
             line.push((token.get_dst_col(), token.get_src_line()));
         }
     }
-    Ok(Stripped { code: printed.code, version: version(source), lines, loops, calls })
+    let names = Names::unused_in(&printed.code);
+    let line_of = |line, column| written(&lines, line, column).unwrap_or(line);
+    let recorded = steps::record(&printed.code, &names, &line_of)
+        .ok_or_else(|| Failure::new("The script can't be read here.", None))?;
+    let starts = std::iter::once(0).chain(recorded.code.match_indices('\n').map(|(at, _)| at as u32 + 1)).collect();
+    Ok(Stripped { code: printed.code, recorded, names, starts, version: version(source), lines, calls })
 }
 
 #[cfg(test)]

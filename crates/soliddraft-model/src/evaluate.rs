@@ -19,7 +19,7 @@ use crate::feature::{
 };
 use crate::import_record::{ImportNote, Imported, Measured, Reading};
 use crate::rebuild::BuildCache;
-use crate::reference::{self, Before, Generator, NamedFace, ReferenceSlot, RepairNeeded, RepairReason, View};
+use crate::reference::{self, Before, Generator, NamedFace, Names, ReferenceSlot, RepairNeeded, RepairReason, View};
 use soliddraft_sketch::{EntityId, Region};
 
 use crate::document::{AT_LIMIT_FACE, AT_START_FACE, BuiltSketch, Document, FeatureStatus};
@@ -101,7 +101,7 @@ pub(crate) struct Built {
     /// The body this feature made. The rebuild cache owns it and releases it.
     pub owned: Option<BodyId>,
     /// The names of the faces this feature generated, with the origins they stand for.
-    pub names: Vec<NamedFace>,
+    pub names: Names,
     pub sketch: Option<BuiltSketch>,
     pub plane: Option<Plane>,
     /// Which kept build this is, so a feature that reads it can key on it. Zero for a
@@ -134,7 +134,7 @@ impl Built {
             status,
             output: current,
             owned: None,
-            names: Vec::new(),
+            names: Names::default(),
             sketch: None,
             plane: None,
             version: 0,
@@ -215,11 +215,12 @@ impl Document {
     }
 
     /// Reuses a fork's successful builds on this kernel without changing the document.
-    /// Exact input keys decide reuse even if the document changed after the dry run.
+    /// Exact input keys decide reuse even if the document changed after the dry run. The next
+    /// rebuild trims them to the budget, once it has taken those it uses: a body larger than the
+    /// budget would otherwise be let go here and built again.
     pub fn reuse_builds_from(&mut self, source: &Document) {
         if self.id == source.id && Arc::ptr_eq(&self.kernel, &source.kernel) {
             self.cache.import(&source.cache);
-            self.cache.trim(&self.built);
         }
     }
 
@@ -689,11 +690,12 @@ impl Document {
                     Ok(v) => v,
                     Err(e) => return Err(Box::new(Built::failed(current, e.to_string()))),
                 };
-                let id = match reference::resolve_plane(face, &View { topology: &t }, &self.name_map()) {
+                let view = View::new(&t);
+                let id = match reference::resolve_plane(face, &view, &self.name_map()) {
                     Ok(id) => id,
                     Err(u) => {
                         return Err(Box::new(Built::pass(
-                            FeatureStatus::RepairNeeded(vec![u.into_repair(ReferenceSlot::SketchPlane)]),
+                            FeatureStatus::RepairNeeded(vec![u.into_repair(ReferenceSlot::SketchPlane, &view)]),
                             current,
                         )));
                     }
@@ -736,7 +738,7 @@ impl Document {
             status: FeatureStatus::Ok,
             output: current,
             owned: None,
-            names: Vec::new(),
+            names: Names::default(),
             sketch: Some(BuiltSketch {
                 plane,
                 on_face: support.is_some_and(|s| s.offset == 0.0),
@@ -841,7 +843,7 @@ impl Document {
                 status: FeatureStatus::Ok,
                 output,
                 owned: mine,
-                names: number(faces),
+                names: number(faces).into(),
                 sketch: None,
                 plane: None,
                 version: 0,
@@ -1112,12 +1114,14 @@ impl Document {
                     .resolve_vertex(vertex, body)
                     .map_err(|r| RepairNeeded { slot: ReferenceSlot::Start, ..r })
                     .and_then(|v| {
-                        self.kernel.topology(body).ok().and_then(|t| t.vertex(v).map(|v| v.position)).ok_or_else(|| {
-                            kernel_repair(
-                                ReferenceSlot::Start,
-                                KernelError::InvalidInput("the vertex is missing".into()),
-                            )
-                        })
+                        self.kernel.shared_topology(body).ok().and_then(|t| t.vertex(v).map(|v| v.position)).ok_or_else(
+                            || {
+                                kernel_repair(
+                                    ReferenceSlot::Start,
+                                    KernelError::InvalidInput("the vertex is missing".into()),
+                                )
+                            },
+                        )
                     });
                 match position {
                     Ok(p) => (p - sk.plane.origin).dot(normal),
@@ -1134,7 +1138,7 @@ impl Document {
         let start = sk.plane.with_origin(sk.plane.origin + normal * shift);
         // The box of the body a curved start face lies on: no point of the face lies
         // behind it.
-        let start_box = curved.and_then(|(body, _)| self.kernel.topology(body).ok()).map(|t| t.bbox);
+        let start_box = curved.and_then(|(body, _)| self.kernel.shared_topology(body).ok()).map(|t| t.bbox);
         // How far a point lies ahead of the start along a direction.
         let ahead = |point: Vec3, along: Vec3| match (tilted, start_box) {
             (Some(p), _) => (point - p.origin).dot(p.normal) / along.dot(p.normal),
@@ -1167,7 +1171,7 @@ impl Document {
                     let Some(body) = current else {
                         return failed("through all needs a body to go through".into());
                     };
-                    let bbox = match self.kernel.topology(body) {
+                    let bbox = match self.kernel.shared_topology(body) {
                         Ok(t) => t.bbox,
                         Err(err) => return failed(feature_error(err)),
                     };
@@ -1374,7 +1378,7 @@ impl Document {
                 status: FeatureStatus::Ok,
                 output,
                 owned: mine,
-                names: number(faces),
+                names: number(faces).into(),
                 sketch: None,
                 plane: None,
                 version: 0,
@@ -1405,13 +1409,13 @@ impl Document {
             Err(err) => return Built::failed(current, feature_error(err)),
         };
         let names = self.name_map();
-        let view = View { topology: &t };
+        let view = View::new(&t);
         let mut ids: Vec<EdgeId> = Vec::new();
         let mut repairs = Vec::new();
         for (i, r) in b.edges.iter().enumerate() {
             match reference::resolve_edge(r, &view, &names) {
                 Ok(id) => ids.push(id),
-                Err(u) => repairs.push(u.into_repair(ReferenceSlot::Edge { index: i as u32 })),
+                Err(u) => repairs.push(u.into_repair(ReferenceSlot::Edge { index: i as u32 }, &view)),
             }
         }
         if !repairs.is_empty() {
@@ -1465,7 +1469,7 @@ impl Document {
             status: FeatureStatus::Ok,
             output: Some(result.body),
             owned: Some(result.body),
-            names: number(faces),
+            names: number(faces).into(),
             sketch: None,
             plane: None,
             version: 0,
@@ -1482,7 +1486,7 @@ impl Document {
             return None;
         };
         let id = self.resolve_face(face, body).ok()?;
-        let curved = self.kernel.topology(body).ok()?.face(id).is_some_and(|f| f.normal.is_none());
+        let curved = self.kernel.shared_topology(body).ok()?.face(id).is_some_and(|f| f.normal.is_none());
         curved.then_some((body, id))
     }
 
@@ -1542,7 +1546,7 @@ impl Document {
         let length = match reach {
             Extent::Length(d) => *d,
             Extent::Limit(_, body) => {
-                let bbox = k.topology(*body)?.bbox;
+                let bbox = k.shared_topology(*body)?.bbox;
                 let (lo, hi) = (bbox.min, bbox.max);
                 let rate = along.dot(start.normal);
                 let past = (0..8)
@@ -1636,7 +1640,7 @@ impl Document {
         along: Vec3,
         span: &crate::tilted_start::Span,
     ) -> KernelResult<bool> {
-        let t = self.kernel.topology(body)?;
+        let t = self.kernel.shared_topology(body)?;
         let Some(limit) = t.face(face) else {
             return Err(KernelError::InvalidInput("the face the extrusion ends at is missing".into()));
         };
@@ -1684,7 +1688,7 @@ impl Document {
                 let id = self
                     .resolve_plane_face(face, body)
                     .map_err(|r| Box::new(RepairNeeded { slot: ReferenceSlot::Plane, ..r }))?;
-                let info = self.kernel.topology(body).ok().and_then(|t| t.face(id).cloned());
+                let info = self.kernel.shared_topology(body).ok().and_then(|t| t.face(id).cloned());
                 match info.and_then(|f| f.normal.map(|n| (n, f.centroid))) {
                     Some((normal, centroid)) => Ok(plane_on_face(normal, centroid)),
                     None => {
@@ -1729,7 +1733,7 @@ impl Document {
                 let id = self
                     .resolve_face(face, body)
                     .map_err(|r| Box::new(RepairNeeded { slot: ReferenceSlot::Pull, ..r }))?;
-                let info = self.kernel.topology(body).ok().and_then(|t| t.face(id).cloned());
+                let info = self.kernel.shared_topology(body).ok().and_then(|t| t.face(id).cloned());
                 info.and_then(|f| f.normal).ok_or_else(|| mismatch("the face is not planar"))
             }
         }
@@ -1750,7 +1754,7 @@ impl Document {
                 status: FeatureStatus::Ok,
                 output: Some(r.body),
                 owned: Some(r.body),
-                names: name(&r),
+                names: name(&r).into(),
                 sketch: None,
                 plane: None,
                 version: 0,
@@ -2256,7 +2260,7 @@ impl Document {
                 status: FeatureStatus::Ok,
                 output: Some(result.body),
                 owned: Some(result.body),
-                names: number(faces),
+                names: number(faces).into(),
                 sketch: None,
                 plane: None,
                 version: 0,
@@ -2371,7 +2375,7 @@ impl Document {
                     status: FeatureStatus::Ok,
                     output: Some(body),
                     owned: Some(body),
-                    names: number(names),
+                    names: number(names).into(),
                     sketch: None,
                     plane: None,
                     version: 0,
@@ -2528,7 +2532,7 @@ impl Document {
                 status: FeatureStatus::Ok,
                 output: Some(body),
                 owned: mine,
-                names: Vec::new(),
+                names: Names::default(),
                 sketch: None,
                 plane: None,
                 version: 0,
@@ -2590,7 +2594,7 @@ impl Document {
                 status: FeatureStatus::Ok,
                 output: Some(body),
                 owned: mine,
-                names: Vec::new(),
+                names: Names::default(),
                 sketch: None,
                 plane: None,
                 version: 0,
@@ -2748,7 +2752,7 @@ impl Document {
                 status: FeatureStatus::Ok,
                 output: Some(body),
                 owned: mine,
-                names: Vec::new(),
+                names: Names::default(),
                 sketch: None,
                 plane: None,
                 version: 0,
@@ -2864,7 +2868,7 @@ impl Document {
     fn copies(&self, r: &OpResult, source: BodyId) -> Vec<NamedFace> {
         let view = self.view_of(source).ok();
         let mut out =
-            derived::copies(&r.record, &Sources::new(view.as_ref(), &self.name_map()), || self.view_of(r.body).ok());
+            derived::copies(&r.record, &Sources::new(view.as_deref(), &self.name_map()), || self.view_of(r.body).ok());
         let mut feature_faces = r
             .record
             .face_roles
@@ -2988,7 +2992,7 @@ impl Document {
         let view = self.view_of(body).ok();
         derived::at_distance(
             &r.record,
-            &Sources::new(view.as_ref(), &self.name_map()),
+            &Sources::new(view.as_deref(), &self.name_map()),
             || self.view_of(r.body).ok(),
             shell,
         )
@@ -3151,7 +3155,7 @@ impl Document {
             built.import_record.as_ref(),
             &mut built.names,
             &self.kernel.backend().version,
-            || self.kernel.topology(body).ok(),
+            || self.kernel.shared_topology(body).ok(),
             || self.stored_face_refs().into_iter().map(|(_, r)| r).filter(|r| r.feature == f.id).collect(),
         );
         self.readings = readings;
@@ -3238,7 +3242,7 @@ impl Document {
                     status: FeatureStatus::Ok,
                     output: Some(body),
                     owned: Some(body),
-                    names: imported_names(&result.record),
+                    names: imported_names(&result.record).into(),
                     sketch: None,
                     plane: None,
                     version: 0,

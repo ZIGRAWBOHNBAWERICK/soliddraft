@@ -15,6 +15,8 @@
 //!   over time, and where they all are at any time of it.
 //! - **Interference** ([`interference`]): Interference Detection and Clearance
 //!   Verification between placed parts, proven on certified meshes.
+//! - **Fasteners** ([`fasteners`]): the standard screw for each picked hole, and putting
+//!   them in, mated.
 //! - **Reports**: the bill of materials ([`bom`]) and the mass properties of the whole
 //!   assembly ([`mass`]).
 //! - **Paths** ([`path`]): component, pattern and source ids, and occurrence paths made
@@ -51,6 +53,7 @@ pub mod configuration;
 mod configure;
 pub mod cuts;
 pub mod document;
+pub mod fasteners;
 pub mod file;
 pub mod interference;
 pub mod load;
@@ -75,6 +78,7 @@ pub mod store;
 pub mod subassembly;
 pub mod surface;
 pub mod timeline;
+mod worked_out;
 
 pub use binary::BinaryError;
 pub use bom::{Bom, BomLine, BomView};
@@ -138,6 +142,7 @@ pub use store::{Definition, DefinitionIndex, DefinitionKey, DefinitionStore, Fre
 pub use subassembly::{FormCode, FormPlan, FormRefusal, FormRequest, FormStatus, Formed, Migration};
 pub use timeline::beside::{MotionBasis, MotionSolved};
 pub use timeline::{CameraKey, ExplodeSpan, Moment, MotionKey, MotionTrack, Timeline, TimelineEdit};
+pub use worked_out::{Unsettled, WorkedOut};
 
 pub use interference::motion::{
     MotionAnswer, MotionFace, MotionHost, MotionReply, MotionReport, MotionRig, MotionTask,

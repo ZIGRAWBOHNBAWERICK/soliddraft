@@ -126,7 +126,7 @@ pub(super) fn unsupported(byte: u8) -> &'static str {
             "a parameter formula reads values by name; there are no cell or sheet references"
         }
         b'{' | b'}' => "a parameter holds one number, not an array",
-        _ => "unsupported character in expression",
+        _ => "a character that cannot be used in a formula",
     }
 }
 
@@ -219,6 +219,7 @@ impl Binary {
                     angle: combine(a.angle, b.angle, sign)?,
                     mass: combine(a.mass, b.mass, sign)?,
                     logical: false,
+                    estimate: false,
                 }
             }
             Pow => power(a, b)?,
@@ -351,6 +352,7 @@ fn power(a: Quantity, b: Quantity) -> Result<Quantity, String> {
         angle: dimension(a.angle)?,
         mass: dimension(a.mass)?,
         logical: false,
+        estimate: false,
     })
 }
 

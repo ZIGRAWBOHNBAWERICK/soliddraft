@@ -223,7 +223,7 @@
         "accuracy": 0.1,
         "min_detail": 0.5
       },
-      "refused": "distance.planar-domain: derived or curved source has no polygonal Boolean recovery proof",
+      "refused": "use a shape with flat faces only",
       "checks": [
         {
           "pointer": "/revision",

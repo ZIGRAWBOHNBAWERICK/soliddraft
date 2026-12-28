@@ -36,7 +36,6 @@ fs.mkdirSync(downloads, { recursive: true });
 const SIZE = { width: 1400, height: 813 };
 const NEW_PART = [334, 193];
 const OPEN = [663, 147];
-const ACCEPT_IMPORT = [56, 147];
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 function check(value, message) { if (!value) throw new Error(message); }
@@ -312,7 +311,7 @@ async function main() {
   await v.click(NEW_PART);
   await v.settle(1500);
   await v.choose(file, () => v.command('Import STEP'));
-  await v.click(ACCEPT_IMPORT);
+  await v.click(await v.control('Accept import'));
   await v.ready('after the import');
   await v.command('Manufacturing information');
   await v.panel('after the import', IMPORTED);

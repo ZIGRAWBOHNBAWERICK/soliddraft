@@ -295,7 +295,7 @@ async function main() {
   same(slow.line, 3, `the late c5-loop.ts: ${JSON.stringify(slow)}: the line`);
   same((await run(v, 'measure.ts')).volume_mm3, 80360.28, 'the plate after five bad scripts');
 
-  const failed = async (name, source, says, meanwhile, chosen) => {
+  const failed = async (name, source, says, meanwhile, chosen, line) => {
     // A failure is told apart from the one before it by its text, so clear that first.
     await run(v, 'measure.ts');
     // Counted from before the script is chosen, so a page it holds is seen.
@@ -303,6 +303,7 @@ async function main() {
     const began = Date.now();
     const report = await runText(v, name, source, meanwhile, chosen);
     check(report.failed?.includes(says), `${name}: ${JSON.stringify(report)}`);
+    if (line) same(report.line, line, `${source}: the line`);
     return Date.now() - began;
   };
   const deep = (open, close, levels) => `const a = ${open.repeat(levels)}1${close.repeat(levels)};`;
@@ -325,12 +326,13 @@ async function main() {
     window.longestGap = 0;
     requestAnimationFrame(tick);
   })()`);
-  for (const source of [
-    'for (;;) { new Promise(() => { for (;;) {} }); }',
-    'new Array(4294967295).sort();',
-    "let n = 0;\nfor (let i = 0; i < 2000; i++) { n += 'a'.repeat(20000000).indexOf('b'); }",
+  // A stop names the line the time went in, the engine's or the page's own.
+  for (const [source, line] of [
+    ['for (;;) { new Promise(() => { for (;;) {} }); }', 1],
+    ['const n = 4294967295;\nconst list = new Array(n);\nlist.sort();', 3],
+    ["let n = 0;\nfor (let i = 0; i < 2000; i++) { n += 'a'.repeat(20000000).indexOf('b'); }", 2],
   ]) {
-    const took = await failed('endless.ts', source, 'ran for more than 5 seconds');
+    const took = await failed('endless.ts', source, 'ran for more than 5 seconds', undefined, undefined, line);
     await v.frames();
     const gap = Math.round(await v.eval('window.longestGap'));
     step(`the longest wait for a frame was ${gap} ms`);

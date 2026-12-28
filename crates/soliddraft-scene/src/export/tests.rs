@@ -93,8 +93,8 @@ fn robot(joints: &[(&str, JointMotion, usize)]) -> Articulation {
                 collision,
             }],
             inertial: Some(Inertial {
-                mass_kg: 1.0,
-                volume_mm3: 8000.0,
+                mass_kg: 1.0.into(),
+                volume_mm3: 8000.0.into(),
                 centre_mm: [0.0; 3],
                 inertia_kg_mm2: [[70.0, 0.0, 0.0], [0.0, 70.0, 0.0], [0.0, 0.0, 70.0]],
             }),

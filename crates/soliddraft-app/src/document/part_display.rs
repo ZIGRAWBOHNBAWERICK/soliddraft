@@ -253,6 +253,7 @@ fn combine(prepared: Vec<BodyDisplay>) -> ReadyDisplay {
         display.topology.faces.extend(other.topology.faces);
         display.topology.edges.extend(other.topology.edges);
         display.topology.vertices.extend(other.topology.vertices);
+        display.topology.index = Default::default();
     }
     if let Some(aggregate) = aggregate {
         display.mesh = Arc::new(aggregate);

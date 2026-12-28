@@ -132,7 +132,11 @@ fn a_blend_reference_taken_on_the_fitted_patches_follows_the_blend_to_the_contac
     let mut reopened = AppState::new(doc);
     check(&reopened, "fresh open");
     let refused = call(&mut reopened, "edit_fillet", json!({"feature": "Fillet1", "radius": 3.5}));
-    assert!(refused.is_error && refused.content.contains("shapes.rolling-envelope"), "{}", refused.content);
+    assert!(
+        refused.is_error && refused.content.contains("cannot be made on the selected edges"),
+        "{}",
+        refused.content
+    );
     check(&reopened, "refused radius 3.5");
     std::fs::remove_dir_all(dir).unwrap();
 }

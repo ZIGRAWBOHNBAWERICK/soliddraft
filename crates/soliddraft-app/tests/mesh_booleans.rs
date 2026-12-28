@@ -198,7 +198,7 @@ fn measured(kernel: &dyn Kernel, body: soliddraft_kernel_api::BodyId) -> (f64, u
     let check = kernel.validate(body).unwrap();
     assert!(check.valid, "{:?}", check.issues);
     assert_eq!(check.kind, BodyKind::Solid);
-    (kernel.mass_properties(body).unwrap().volume, lumps(&kernel.topology(body).unwrap()))
+    (kernel.mass_properties(body).unwrap().volume.without_mark(), lumps(&kernel.topology(body).unwrap()))
 }
 
 fn import(doc: &mut Document, name: &str, mesh: &Mesh) {

@@ -228,7 +228,7 @@ fn drawings_never_pair_requested_definitions_with_a_retained_body() {
     settle(&mut state);
     let part = PartContext::new(&state.doc).unwrap();
     assert_eq!(part.digest.as_str(), state.doc.model().semantic_hash().as_str());
-    assert_eq!(part.kernel.mass_properties(part.body).unwrap().volume, 16_800.0);
+    assert_eq!(part.kernel.mass_properties(part.body).unwrap().volume.without_mark(), 16_800.0);
     assert_eq!(state.drawing.session.as_ref().unwrap().doc.drawing.model.pinned, part.digest);
     let edge = part.topology.edges.iter().find(|edge| (edge.midpoint.z - 14.0).abs() < 1e-9).unwrap().id;
     let reference = state.doc.edge_ref(edge).unwrap();

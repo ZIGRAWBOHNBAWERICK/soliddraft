@@ -2028,6 +2028,11 @@ pub enum Command {
         name: String,
         expression: Option<String>,
     },
+    /// Several cells of one configuration's column, by name, as one undo step.
+    SetValueCells {
+        configuration: String,
+        cells: Vec<(String, String)>,
+    },
     /// Deletes a global that nothing reads.
     RemoveValue {
         name: String,
@@ -2163,6 +2168,7 @@ impl Command {
             Command::Drive { .. } => "Drive input".into(),
             Command::RenameValue { .. } => "Rename value".into(),
             Command::SetValueCell { .. } => "Set value".into(),
+            Command::SetValueCells { .. } => "Set values".into(),
             Command::RemoveValue { .. } => "Delete global".into(),
             Command::AddExtrude { .. } => "Add extrude".into(),
             Command::EditExtrude { .. } => "Edit extrude".into(),
@@ -2473,8 +2479,15 @@ type DigestKey = (u64, u64, u64, usize, usize, Option<usize>, bool, String);
 #[derive(Default)]
 struct Digests {
     of: Option<DigestKey>,
-    part: Option<ContentHash>,
-    geometry: Option<ContentHash>,
+    part: KeptDigest,
+    geometry: KeptDigest,
+}
+
+#[derive(Default)]
+struct KeptDigest {
+    hash: Option<ContentHash>,
+    /// How often it was given since it was worked out, or since something may have changed it.
+    given: u32,
 }
 
 pub struct Document {
@@ -2485,6 +2498,8 @@ pub struct Document {
     /// When its file was last read or written, on the same clock, and the revision that holds.
     filed: (u64, Option<ContentHash>),
     digests: std::sync::Mutex<Digests>,
+    /// Where each feature's values stand on the shown body.
+    pub(crate) anchors: crate::viewport::dimensions::Anchors,
     /// What the part is called: as its file, unless its script names it. See [`Self::called`].
     pub name: String,
     /// The name of its file, without the extension, once it has one.
@@ -2612,6 +2627,7 @@ impl Document {
             changed: (0, tick()),
             filed: (tick(), None),
             digests: Default::default(),
+            anchors: Default::default(),
             name: model.name().to_owned(),
             stem: None,
             named_by_script: false,
@@ -2678,6 +2694,7 @@ impl Document {
             changed: self.changed,
             filed: self.filed.clone(),
             digests: Default::default(),
+            anchors: Default::default(),
             name: self.name.clone(),
             stem: self.stem.clone(),
             named_by_script: self.named_by_script,
@@ -2881,7 +2898,7 @@ impl Document {
 
     fn kept_digest(
         &self,
-        which: fn(&mut Digests) -> &mut Option<ContentHash>,
+        which: fn(&mut Digests) -> &mut KeptDigest,
         work_out: fn(&model::Document) -> ContentHash,
     ) -> ContentHash {
         let model = &self.model;
@@ -2900,14 +2917,26 @@ impl Document {
             *last = Digests { of: Some(key), ..Digests::default() };
         }
         let kept = which(&mut last);
-        if let Some(digest) = kept {
-            // The desktop's tests check this. The browser checks drive a debug build too, and there
-            // hashing the file an imported part holds, every frame, leaves no time to take a click.
-            #[cfg(not(target_arch = "wasm32"))]
-            debug_assert_eq!(*digest, work_out(model), "the part changed without counting an edit");
+        if let Some(digest) = &kept.hash {
+            // The desktop's tests check this, at the 1st, 2nd, 4th, 8th and so on time it is given
+            // after an action. Every time would hash the whole part several times a frame. The
+            // browser checks drive a debug build too, and there one hash of a large imported file
+            // is long enough to miss a click.
+            kept.given = kept.given.saturating_add(1);
+            if cfg!(all(debug_assertions, not(target_arch = "wasm32"))) && kept.given.is_power_of_two() {
+                assert_eq!(*digest, work_out(model), "the part changed without counting an edit");
+            }
             return digest.clone();
         }
-        kept.insert(work_out(model)).clone()
+        kept.hash.insert(work_out(model)).clone()
+    }
+
+    /// Has the kept hashes checked again from the next time they are given, in the builds that
+    /// check them: an action or a tool ran, which may have changed the part.
+    pub(crate) fn check_digests_again(&self) {
+        let mut kept = self.digests.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        kept.part.given = 0;
+        kept.geometry.given = 0;
     }
 
     /// Changes whenever the tree is rebuilt: a command, undo, redo or a rollback. Work
@@ -4242,6 +4271,14 @@ impl Document {
             Command::SetValueCell { configuration, name, expression } => {
                 vec![model::Command::SetValueCell { configuration, name, expression }]
             }
+            Command::SetValueCells { configuration, cells } => cells
+                .into_iter()
+                .map(|(name, expression)| model::Command::SetValueCell {
+                    configuration: configuration.clone(),
+                    name,
+                    expression: Some(expression),
+                })
+                .collect(),
             Command::RemoveValue { name } => vec![model::Command::RemoveValue { name }],
             Command::AddSketch { plane } => {
                 let mut sketch = Sketch::new();
@@ -7042,16 +7079,15 @@ impl Document {
                     && let Some(body) = f.body
                     && let Some(mp) = crate::measure::mass::cached(self, body)
                 {
-                    let within = crate::measure::mass::estimate_within(mp.estimate);
-                    let estimate = crate::measure::mass::estimate(mp.estimate);
-                    details.push(("Volume".to_owned(), format!("{:.0} mm³{within}", mp.volume)));
+                    let estimate = crate::measure::mass::estimate(mp.estimate());
+                    details.push(("Volume".to_owned(), mp.volume.text(0, "mm³")));
                     details.push(("Surface area".to_owned(), format!("{:.0} mm²{estimate}", mp.area)));
                     let material = self.material();
                     let mass = soliddraft_materials::mass::of_body(&mp, material);
                     details.push((
                         "Mass".into(),
                         match mass {
-                            Ok(mass) => format!("{:.6} kg{within}", mass.mass_kg),
+                            Ok(mass) => mass.kg.text(6, "kg"),
                             Err(why) => why.to_string(),
                         },
                     ));
@@ -7890,7 +7926,34 @@ mod tests {
     }
 
     fn volume(d: &Document) -> f64 {
-        d.kernel().mass_properties(d.display_body().unwrap()).unwrap().volume
+        d.kernel().mass_properties(d.display_body().unwrap()).unwrap().volume.without_mark()
+    }
+
+    /// A change of the part that counted no edit is caught the first time its hash is given after
+    /// an action, and without an action by the time the hash was given twice as often.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_change_that_counts_no_edit_is_caught() {
+        let given = |d: &Document, times: usize| {
+            let give = || (0..times).for_each(|_| drop(d.digest()));
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(give)).is_ok()
+        };
+        let changed_behind = || {
+            let mut d = doc();
+            let add = Command::AddExtrude { params: ExtrudeParams::default(), via_assistant: false };
+            let id = model_id(d.apply(add).unwrap().unwrap());
+            let rename = |name: &str| model::Command::RenameFeature { id, name: name.into() };
+            d.model.execute(rename("Base")).unwrap();
+            assert!(given(&d, 9), "worked out once and given eight times");
+            d.model.undo().unwrap();
+            d.model.execute(rename("Block")).unwrap();
+            d
+        };
+        let d = changed_behind();
+        assert!(given(&d, 7) && !given(&d, 1), "caught the sixteenth time");
+        let d = changed_behind();
+        d.check_digests_again();
+        assert!(!given(&d, 1), "caught at once after an action");
     }
 
     /// A change still building says which part the view shows. A part still building since it was
@@ -8126,7 +8189,7 @@ mod tests {
             via_assistant: false,
         })
         .unwrap();
-        let v0 = d.mass_properties(d.features[0].id).unwrap().volume;
+        let v0 = d.mass_properties(d.features[0].id).unwrap().volume.without_mark();
         // A boss sketched on the top face of the base.
         let top = d.faces.iter().find(|f| f.label == "End cap").unwrap().id;
         let face = d.face_ref(top).unwrap();
@@ -8144,7 +8207,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(d.meshes.len(), 1, "one merged body");
-        let v1 = d.mass_properties(boss).unwrap().volume;
+        let v1 = d.mass_properties(boss).unwrap().volume.without_mark();
         assert!((v1 - v0 - std::f64::consts::PI * 64.0 * 15.0).abs() < 1.0, "{v0} -> {v1}");
         assert_eq!(d.consumer_of(sk), Some(boss));
         // A bore through the boss from its top face.
@@ -8155,7 +8218,7 @@ mod tests {
         s.add(EntityKind::Circle { center: P2::new(10.0, 0.0), radius: 4.0 }, false);
         d.apply(Command::EditSketch { id: sk2, sketch: s }).unwrap();
         let cut = d.apply(Command::AddCut { params: CutParams::new(sk2) }).unwrap().unwrap();
-        let v2 = d.mass_properties(cut).unwrap().volume;
+        let v2 = d.mass_properties(cut).unwrap().volume.without_mark();
         assert!(v2 < v1 - std::f64::consts::PI * 16.0 * 20.0, "{v1} -> {v2}");
         assert!(d.faces.iter().any(|f| f.feature == cut && f.surface == SurfaceKind::Cylinder));
     }
@@ -8213,12 +8276,12 @@ mod tests {
             assert_ne!(d.model.body_after(model_id(fillet)), d.model.body_before(model_id(fillet)));
         };
         built(&d);
-        let v_before = d.mass_properties(fillet).unwrap().volume;
+        let v_before = d.mass_properties(fillet).unwrap().volume.without_mark();
         let reopened = Document::from_model(
             model::Document::from_bytes(&d.model.to_bytes().unwrap(), crate::startup::kernel()).unwrap(),
         );
         built(&reopened);
-        assert!((reopened.mass_properties(fillet).unwrap().volume - v_before).abs() < 1e-9 * v_before);
+        assert!((reopened.mass_properties(fillet).unwrap().volume.without_mark() - v_before).abs() < 1e-9 * v_before);
         // Thicker base: the inside edge moves up; the fillet follows it.
         d.apply(Command::EditExtrude {
             id: base,
@@ -8230,7 +8293,7 @@ mod tests {
         })
         .unwrap();
         built(&d);
-        let v_after = d.mass_properties(fillet).unwrap().volume;
+        let v_after = d.mass_properties(fillet).unwrap().volume.without_mark();
         assert!(v_after > v_before);
         // Suppress the flange: the edge is gone and the fillet asks for repair.
         d.apply(Command::Suppress { id: flange, suppressed: true }).unwrap();

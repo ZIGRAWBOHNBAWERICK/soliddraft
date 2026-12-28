@@ -372,7 +372,7 @@ impl Document {
             Ok(()) => {
                 let mut built = Built::pass(FeatureStatus::Ok, Some(work.body));
                 built.owned = work.mine;
-                built.names = number(work.faces);
+                built.names = number(work.faces).into();
                 built
             }
             Err(error) => {

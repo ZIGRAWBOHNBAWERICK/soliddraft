@@ -7,6 +7,7 @@ mod opening;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use opening::{Opening, start_step_open};
 
+use crate::windows::Place;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -1063,7 +1064,7 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
         format!("Import {}", format.label())
     };
     crate::look::dim_page(ctx);
-    egui::Window::new(title).collapsible(false).open(&mut open).show(ctx, |ui| {
+    egui::Window::new(title).collapsible(false).in_middle(ctx).open(&mut open).show(ctx, |ui| {
         ui.label(&preview.feature.source_name);
         ui.label("Review repairs before importing. The original file stays unchanged.");
         if format == ImportFormat::Mesh {

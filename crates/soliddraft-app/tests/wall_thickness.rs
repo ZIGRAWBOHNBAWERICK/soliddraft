@@ -13,7 +13,7 @@ fn call(state: &mut AppState, name: &str, args: Value) -> Result<(), String> {
 }
 
 fn volume(state: &AppState) -> f64 {
-    state.doc.kernel().mass_properties(state.doc.display_body().unwrap()).unwrap().volume
+    state.doc.kernel().mass_properties(state.doc.display_body().unwrap()).unwrap().volume.without_mark()
 }
 
 fn assert_volume(state: &AppState, expected: f64) {

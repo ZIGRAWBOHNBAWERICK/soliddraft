@@ -303,6 +303,7 @@ fn measurements() -> Value {
                 object(&[
                     ("bodies", array(string("A body's name"), "The two bodies")),
                     ("volume_mm3", number("How much space they share")),
+                    estimate(),
                 ]),
                 "Bodies that share space",
             ),
@@ -506,6 +507,6 @@ mod tests {
                 .contains("\nstandard_part.bolt: Hexagon head screw, ISO 4017. Sizes: diameter 8, length 30\n")
         );
         assert_eq!(describe(&["standard_part.bolt"]).unwrap(), generators::get("bolt").unwrap().source);
-        assert!(describe(&["standard_part.cog"]).unwrap_err().contains("bolt, nut, washer"));
+        assert!(describe(&["standard_part.cog"]).unwrap_err().contains("bolt, cap_screw, nut, washer"));
     }
 }

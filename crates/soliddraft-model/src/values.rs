@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use soliddraft_kernel_api::{Amount, BodyAccuracy};
 use soliddraft_sketch::ConstraintId;
 
 use crate::params::{self, Parameter, Unit};
@@ -157,20 +158,19 @@ struct Resolver<'a> {
 }
 
 pub(crate) struct PhysicalValues {
-    mass: Result<f64, String>,
-    volume: Result<f64, String>,
+    mass: Result<Amount, String>,
+    volume: Result<Amount, String>,
 }
 
 impl PhysicalValues {
     fn get(&self, property: PhysicalProperty) -> Result<Quantity, String> {
-        match property {
-            PhysicalProperty::Mass => {
-                Ok(Quantity { mass: 1, ..Quantity::number(*self.mass.as_ref().map_err(Clone::clone)?) })
-            }
-            PhysicalProperty::Volume => {
-                Ok(Quantity { length: 3, ..Quantity::number(*self.volume.as_ref().map_err(Clone::clone)?) })
-            }
-        }
+        let (amount, length, mass) = match property {
+            PhysicalProperty::Mass => (&self.mass, 0, 1),
+            PhysicalProperty::Volume => (&self.volume, 3, 0),
+        };
+        let amount = *amount.as_ref().map_err(Clone::clone)?;
+        let estimate = amount.estimate().is_some();
+        Ok(Quantity { length, mass, estimate, ..Quantity::number(amount.without_mark()) })
     }
 }
 
@@ -223,6 +223,8 @@ impl Resolver<'_> {
         self.visiting.push(node.clone());
         let mut depth = 1;
         let (degrees, excel) = (self.values.degrees, self.values.excel_numbers);
+        // Whatever the formula does with an estimate, what comes of it is one.
+        let mut estimate = false;
         let quantity = evaluate_tree_with(&expression.tree, degrees, excel, &mut |atom| {
             // A name nothing had when the formula was read reads what has it now.
             let named;
@@ -236,10 +238,15 @@ impl Resolver<'_> {
             let next = match atom {
                 Expr::Ref(id) => Node::Value(*id),
                 Expr::Param(input) => Node::Input(input.clone()),
-                Expr::Physical(property) => return self.physical.ok_or(NEEDS_BODY)?.get(*property),
+                Expr::Physical(property) => {
+                    let quantity = self.physical.ok_or(NEEDS_BODY)?.get(*property)?;
+                    estimate |= quantity.estimate;
+                    return Ok(quantity);
+                }
                 _ => return Err(unresolved(atom)),
             };
             let (quantity, dependency_depth) = self.get(&next)?;
+            estimate |= quantity.estimate;
             depth = depth.max(dependency_depth + 1);
             Ok(quantity)
         });
@@ -258,6 +265,7 @@ impl Resolver<'_> {
             let use_input_unit = expression.is_bare_literal() || expression.is_formula() && q.is_unitless();
             q = coerce(q, unit, use_input_unit)?;
         }
+        q.estimate = estimate;
         self.done.push((node.clone(), q, depth));
         Ok((q, depth))
     }
@@ -1177,11 +1185,16 @@ impl Document {
                 .collect::<Result<Vec<_>, _>>()
         })();
         match built {
-            Ok(properties) => {
+            Ok(mut properties) => {
                 let configuration = self.active_configuration();
-                let mass = properties.iter().try_fold(0.0, |mass, (body, props)| {
+                // An approximate body's numbers are estimates, whatever its measurement says.
+                for ((_, body), (_, props)) in self.live_bodies().into_iter().zip(&mut properties) {
+                    let approximate = self.kernel.body_accuracy(body).is_ok_and(|a| a != BodyAccuracy::Exact);
+                    props.volume = props.volume.doubted(approximate);
+                }
+                let mass = properties.iter().try_fold(Amount::default(), |mass, (body, props)| {
                     soliddraft_materials::mass::of_body(props, self.body_material(*body, configuration))
-                        .map(|m| mass + m.mass_kg)
+                        .map(|m| mass + m.kg)
                         .map_err(|error| error.to_string())
                 });
                 let volume = Ok(properties.iter().map(|(_, props)| props.volume).sum());

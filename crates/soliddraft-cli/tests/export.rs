@@ -194,7 +194,7 @@ fn an_iges_refusal_leaves_the_whole_batch_untouched() {
         .unwrap();
     assert!(!out.status.success());
     let error = String::from_utf8_lossy(&out.stderr);
-    assert!(error.contains("iges."), "{error}");
+    assert!(error.contains("written as IGES"), "{error}");
     assert_eq!(std::fs::read(step).unwrap(), sentinel);
     assert_eq!(std::fs::read(iges).unwrap(), sentinel);
     std::fs::remove_dir_all(dir).unwrap();

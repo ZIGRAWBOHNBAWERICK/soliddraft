@@ -268,7 +268,7 @@ fn mass_properties_button_calculates_on_request_without_measuring_selection() {
     harness.render().unwrap().save(dir.join("before-request.png")).unwrap();
     harness.get_by_label("Mass props").click();
     harness.run_steps(3);
-    assert_eq!(harness.state().state.doc.kernel().cached_mass_properties(body).unwrap().volume, 12000.0);
+    assert_eq!(harness.state().state.doc.kernel().cached_mass_properties(body).unwrap().volume.without_mark(), 12000.0);
     ribbon::open_options(&mut harness);
     assert!(harness.query_by_label("12000 mm³").is_some());
     harness.render().unwrap().save(dir.join("after-request.png")).unwrap();

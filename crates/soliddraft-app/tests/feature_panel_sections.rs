@@ -88,8 +88,11 @@ fn choose(app: &mut App, combo: &str, entry: &str) {
 
 fn volumes(doc: &Document) -> Vec<f64> {
     let model = doc.model();
-    let mut v: Vec<f64> =
-        model.live_bodies().into_iter().map(|(_, body)| model.kernel().mass_properties(body).unwrap().volume).collect();
+    let mut v: Vec<f64> = model
+        .live_bodies()
+        .into_iter()
+        .map(|(_, body)| model.kernel().mass_properties(body).unwrap().volume.without_mark())
+        .collect();
     v.sort_by(f64::total_cmp);
     v
 }

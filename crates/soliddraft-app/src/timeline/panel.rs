@@ -174,8 +174,7 @@ fn step_name(doc: &AssemblyDocument, id: u32) -> (String, bool) {
     let Some(i) = explode.iter().position(|s| s.id == id) else {
         return ("A step of another configuration".into(), false);
     };
-    let label = |p| doc.table().find(p).map_or_else(|| p.to_string(), |r| doc.label(r));
-    let what: Vec<String> = explode[i].occurrences.iter().map(label).collect();
+    let what = doc.listed_names(&explode[i].occurrences);
     (format!("{}. {}", i + 1, what.join(", ")), true)
 }
 

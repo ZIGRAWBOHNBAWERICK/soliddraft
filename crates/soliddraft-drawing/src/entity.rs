@@ -1,11 +1,12 @@
 //! References from a drawing to entities of the model.
 
 use serde::{Deserialize, Serialize};
-use soliddraft_kernel_api::Vec3;
+use soliddraft_kernel_api::{MadeEdge, MadeFace, Vec3};
 use soliddraft_model::{EdgeRef, FaceRef};
 
-/// The part's own persistent name for an entity, from `soliddraft-model`: what an anchor
-/// is resolved with after a rebuild.
+/// An entity's persistent name, which an anchor is resolved with after a rebuild: the part
+/// document's own, from `soliddraft-model`, or for a body with no document, as a recipe's, what
+/// its operations made.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ModelEntity {
@@ -13,6 +14,10 @@ pub enum ModelEntity {
     Edge(EdgeRef),
     /// A face, named by the feature and the part of it that made the face.
     Face(FaceRef),
+    /// An edge of a body with no document, by what made the faces it lies between.
+    MadeEdge(MadeEdge),
+    /// A face of a body with no document, by what made it.
+    MadeFace(MadeFace),
 }
 
 /// What kind of model entity a reference names.
@@ -60,8 +65,7 @@ pub struct EntityRef {
     /// until the next rebuild.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kernel_hint: Option<u64>,
-    /// The part's persistent name for the entity, when the drawing was made from a part
-    /// that names its entities.
+    /// The entity's persistent name, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelEntity>,
     /// The aligned section leg that supplies this reference. Zero is the first leg.

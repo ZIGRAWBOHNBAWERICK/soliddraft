@@ -15,8 +15,9 @@
 use std::collections::HashMap;
 
 use serde::Serialize;
+use serde::ser::{SerializeMap, Serializer};
 use soliddraft_document::DocKind;
-use soliddraft_kernel_api::{BodyAccuracy, BodyId, BodyKind, Kernel, MassEstimate, MassProperties};
+use soliddraft_kernel_api::{Amount, BodyAccuracy, BodyId, BodyKind, Kernel, MassProperties};
 use soliddraft_materials::mass::{self, Mass, Placed, Unknown};
 use soliddraft_model::{Document as PartDocument, FeatureStatus};
 
@@ -49,12 +50,11 @@ pub struct PartMass {
     pub path: OccurrencePath,
     /// Its name in the tree.
     pub name: String,
-    /// Its volume, mm³; zero when it could not be measured.
-    pub volume_mm3: f64,
+    /// Its volume, mm³; zero when it could not be measured. An estimate when its shape is
+    /// approximate.
+    pub volume_mm3: Amount,
     /// Mass, centre of mass and inertia in the assembly's frame, or why they are unknown.
     pub mass: Result<Mass, String>,
-    /// Set when its shape is approximate, so its numbers are estimates.
-    pub estimate: Option<MassEstimate>,
     /// Whether it could be measured at all.
     pub measured: bool,
 }
@@ -62,11 +62,9 @@ pub struct PartMass {
 /// The mass properties of an assembly.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct MassReport {
-    /// The volume of the parts counted, mm³.
-    pub volume_mm3: f64,
-    /// Set when that volume holds an estimated part.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub estimate: Option<MassEstimate>,
+    /// The volume of the parts counted, mm³, and whether it holds an estimated part.
+    #[serde(flatten, serialize_with = "volume_fields")]
+    pub volume_mm3: Amount,
     /// Mass, centre of mass and inertia in the assembly's frame; unset while a part's
     /// mass is unknown or nothing was measured.
     pub mass: Option<Mass>,
@@ -82,11 +80,20 @@ pub struct MassReport {
     pub approximate: Vec<NamedPart>,
 }
 
+/// A volume as the report's `volume_mm3`, with its `estimate` beside it when it is one.
+fn volume_fields<S: Serializer>(volume: &Amount, serializer: S) -> Result<S::Ok, S::Error> {
+    let mut out = serializer.serialize_map(None)?;
+    out.serialize_entry("volume_mm3", &volume.without_mark())?;
+    if let Some(estimate) = volume.estimate() {
+        out.serialize_entry("estimate", &estimate)?;
+    }
+    out.end()
+}
+
 /// One part's numbers in its own frame.
 struct Measured {
-    volume: f64,
+    volume: Amount,
     mass: Result<Mass, Unknown>,
-    estimate: Option<MassEstimate>,
 }
 
 impl AssemblyDocument {
@@ -96,7 +103,6 @@ impl AssemblyDocument {
         let parts = self.part_masses(source, measure);
         let mut report = MassReport::default();
         let mut placed = Vec::new();
-        let mut volumes = Vec::new();
         for occurrence in self.unread_sub_assemblies() {
             report.left_out.push(NamedPart {
                 path: occurrence.path,
@@ -112,8 +118,7 @@ impl AssemblyDocument {
             }
             report.parts += 1;
             report.volume_mm3 += part.volume_mm3;
-            volumes.push((part.volume_mm3, part.estimate));
-            if let Some(estimate) = part.estimate {
+            if let Some(estimate) = part.volume_mm3.estimate() {
                 // "estimate, within about 0.2%" reads on from "estimates".
                 let words = estimate.words();
                 let within = words.trim_start_matches("estimate");
@@ -131,7 +136,6 @@ impl AssemblyDocument {
                 Err(why) => report.unknown_mass.push(named(why.clone())),
             }
         }
-        report.estimate = MassEstimate::total(volumes);
         if report.unknown_mass.is_empty() && !placed.is_empty() {
             report.mass = Some(mass::combine_in_place(placed));
         }
@@ -148,16 +152,15 @@ impl AssemblyDocument {
         leaves
             .into_iter()
             .map(|occurrence| {
-                let out = |mass, volume_mm3, estimate, measured| PartMass {
+                let out = |mass, volume_mm3, measured| PartMass {
                     path: occurrence.path.clone(),
                     name: occurrence.label.clone(),
                     volume_mm3,
                     mass,
-                    estimate,
                     measured,
                 };
                 if occurrence.kind != DocKind::Part {
-                    return out(Err("a mesh reference with no exact solid".into()), 0.0, None, false);
+                    return out(Err("a mesh reference with no exact solid".into()), Amount::default(), false);
                 }
                 let part = measured.entry(occurrence.definition).or_insert_with(|| {
                     let part = self.exact(occurrence.definition, source)?;
@@ -172,9 +175,9 @@ impl AssemblyDocument {
                             }
                             Err(why) => Err(why.to_string()),
                         };
-                        out(mass, part.volume, part.estimate, true)
+                        out(mass, part.volume, true)
                     }
-                    Err(why) => out(Err(why.clone()), 0.0, None, false),
+                    Err(why) => out(Err(why.clone()), Amount::default(), false),
                 }
             })
             .collect()
@@ -210,21 +213,20 @@ fn measure_part(part: &PartDocument, measure: &Measure<'_>) -> Result<Measured, 
         return Err("some of its features did not build".into());
     }
     let kernel = part.kernel();
-    let mut volume = 0.0;
+    let mut volume = Amount::default();
     let mut masses = Vec::new();
     let mut unknown = None;
-    let mut estimates = Vec::new();
     for (key, body) in part.live_bodies() {
         if kernel.body_kind(body).is_ok_and(|kind| kind == BodyKind::Sheet) {
             continue;
         }
-        let properties = measure(kernel.as_ref(), body)?;
+        let mut properties = measure(kernel.as_ref(), body)?;
         if properties.volume <= 0.0 {
             return Err("its body encloses no volume".into());
         }
-        volume += properties.volume;
         let approximate = kernel.body_accuracy(body).is_ok_and(|a| a != BodyAccuracy::Exact);
-        estimates.push((properties.volume, properties.estimate.or(approximate.then(MassEstimate::default))));
+        properties.volume = properties.volume.doubted(approximate);
+        volume += properties.volume;
         match mass::of_body(&properties, part.body_material(key, part.active_configuration())) {
             Ok(mass) => masses.push(mass),
             Err(why) => unknown = Some(why),
@@ -237,5 +239,5 @@ fn measure_part(part: &PartDocument, measure: &Measure<'_>) -> Result<Measured, 
         Some(why) => Err(why),
         None => Ok(mass::combine_in_place(masses)),
     };
-    Ok(Measured { volume, mass, estimate: MassEstimate::total(estimates) })
+    Ok(Measured { volume, mass })
 }

@@ -12,7 +12,8 @@
 //! A moved occurrence inside a sub-assembly is kept as an override in the root, so each
 //! instance has its own pose and the sub-assembly's own file is never touched.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use crate::document::AssemblyDocument;
 use crate::mates::solver::{self, Body};
@@ -24,10 +25,10 @@ use crate::occurrence::{Flags, OccurrenceIndex, OccurrenceTable};
 use crate::path::{ComponentId, OccurrencePath, Step};
 use crate::placement::Placement;
 use crate::schema::Assembly;
-use crate::store::DefinitionStore;
+use crate::store::{DefinitionStore, Freshness};
 use num_rational::BigRational;
 use soliddraft_document::resolve::{Location, Resolution, Resolver};
-use soliddraft_document::{DocKind, DocRef};
+use soliddraft_document::{ContentHash, DocKind, DocRef};
 use soliddraft_model::Expression;
 
 /// An assembly's truth over the structure it was flattened into: `truth` decides the
@@ -39,6 +40,7 @@ pub(crate) struct Scope<'a> {
 }
 
 /// One face, plane, edge or vertex a mate reads.
+#[derive(Clone)]
 pub(crate) struct End {
     pub body: Body,
     /// The part, pinned where its containing assembly pins it.
@@ -153,6 +155,18 @@ pub(crate) enum Rule {
 }
 
 impl Rule {
+    /// What it asks, without where a motion has got to or where the assembly holding it is.
+    fn asked(&self) -> Rule {
+        let mut rule = self.clone();
+        let zero = || std::array::from_fn(|_| BigRational::from_integer(0.into()));
+        match &mut rule {
+            Rule::Mechanical { angles, frame, .. } => (*angles, *frame) = ([0.0; 2], zero()),
+            Rule::Coupler { frame, .. } => *frame = zero(),
+            _ => {}
+        }
+        rule
+    }
+
     fn on_picked(self, picked: bool) -> Rule {
         if picked { Rule::Picked(Box::new(self)) } else { self }
     }
@@ -160,6 +174,7 @@ impl Rule {
 
 /// A mate, read from the assembly that holds it and placed in the root.
 #[allow(clippy::large_enum_variant, reason = "a mate list is short and read one by one")]
+#[derive(Clone)]
 pub(crate) enum Gathered {
     /// `frame` is the flexible sub-assembly that holds the mate, whose frame moves too.
     Origin {
@@ -180,11 +195,33 @@ pub(crate) enum Gathered {
         b: Body,
         relative: Placement,
     },
+    /// Two parts of a mate that cannot be read now, kept as they were to each other when it
+    /// last held.
+    Held {
+        mate: String,
+        a: Body,
+        b: Body,
+        relative: Placement,
+    },
 }
 
 impl Gathered {
+    /// Whether it asks the same as `other` of the same faces at the same revisions, whatever
+    /// the two are called and wherever their parts are.
+    fn asks_as(&self, other: &Gathered) -> bool {
+        let (Gathered::Between { ends: a, rule: p, .. }, Gathered::Between { ends: b, rule: q, .. }) = (self, other)
+        else {
+            return false;
+        };
+        let same = |(a, b): (&End, &End)| {
+            let read = |e: &End| (e.source.id, e.source.pinned.clone(), e.source.configuration.clone());
+            a.body == b.body && a.entity == b.entity && read(a) == read(b)
+        };
+        a.len() == b.len() && a.iter().zip(b).all(same) && p.asked() == q.asked()
+    }
+
     /// The part occurrences it reads.
-    fn bodies(&self) -> Vec<&Body> {
+    pub(super) fn bodies(&self) -> Vec<&Body> {
         match self {
             Gathered::Origin { body, frame, .. } => std::iter::once(body).chain(frame).collect(),
             Gathered::Between { ends, rule, .. } => {
@@ -197,14 +234,112 @@ impl Gathered {
                 }
                 out
             }
-            Gathered::Lock { a, b, .. } => vec![a, b],
+            Gathered::Lock { a, b, .. } | Gathered::Held { a, b, .. } => vec![a, b],
         }
     }
 
     pub(crate) fn name(&self) -> &str {
         match self {
-            Gathered::Origin { mate, .. } | Gathered::Between { mate, .. } | Gathered::Lock { mate, .. } => mate,
+            Gathered::Origin { mate, .. }
+            | Gathered::Between { mate, .. }
+            | Gathered::Lock { mate, .. }
+            | Gathered::Held { mate, .. } => mate,
         }
+    }
+}
+
+/// Whether two poses are one as far as a solve can place it.
+fn together(a: &Placement, b: &Placement) -> bool {
+    const BOUND: f64 = 1e-9;
+    a.translation.distance(b.translation) <= BOUND * (1.0 + a.translation.length())
+        && (a.rotation - b.rotation).length().min((a.rotation + b.rotation).length()) <= BOUND
+}
+
+/// Whose mates tell what held before a solve.
+#[derive(Clone)]
+pub(crate) enum HeldBy {
+    /// This document's as they are, once asked for at its revision.
+    This(Option<(ContentHash, Arc<Held>)>),
+    /// The document this one is a candidate for.
+    Other(Arc<Held>),
+    /// That document's, which nothing has asked for yet.
+    Unknown,
+}
+
+/// The mates of an assembly as it was accepted, and where they hold its parts. A mate whose
+/// part cannot be read says nothing of where the parts must go, but as long as it asks the
+/// same of the same faces it still holds where they are now to each other.
+pub(crate) struct Held {
+    mates: Vec<Gathered>,
+    worlds: BTreeMap<Body, Placement>,
+    left: Arc<Vec<Left>>,
+    /// The parts of mates that are suppressed.
+    out: BTreeSet<Body>,
+}
+
+/// What keeps the parts of a mate together, and where those of them start that come back.
+pub(super) type Keeping = (Vec<Gathered>, Vec<(Body, Placement)>);
+
+/// A mate that was left out when a part it ties was suppressed, and where it held its parts
+/// then. That it holds with them so to each other stays true of those faces at those revisions,
+/// so when the part is back and cannot be read, or its partner cannot, it goes back there.
+#[derive(Clone)]
+pub(crate) struct Left {
+    mate: Gathered,
+    worlds: BTreeMap<Body, Placement>,
+}
+
+impl Held {
+    /// What this holds and `now` does not, beside what was left out before.
+    fn left_out_of(self, now: &Held) -> Arc<Vec<Left>> {
+        let gone = |m: &Gathered| matches!(m, Gathered::Between { .. }) && !now.mates.iter().any(|n| n.asks_as(m));
+        let (worlds, left) = (self.worlds, self.left);
+        let mut new: Vec<Left> = Vec::new();
+        for mate in self.mates.into_iter().filter(gone) {
+            let worlds = mate.bodies().into_iter().filter_map(|b| Some((b.clone(), *worlds.get(b)?))).collect();
+            new.push(Left { mate, worlds });
+        }
+        if new.is_empty() {
+            return left;
+        }
+        new.extend(left.iter().cloned());
+        // The last place a mate held is the one to go back to.
+        let mut out: Vec<Left> = Vec::new();
+        for l in new {
+            if !out.iter().any(|o| o.mate.asks_as(&l.mate)) {
+                out.push(l);
+            }
+        }
+        Arc::new(out)
+    }
+
+    /// What keeps the parts of `mate` together as they are here; `None` when it asks something
+    /// new, or, with `same`, when they are not so to each other `now`. A part that was suppressed
+    /// goes back to where the mate had it from the others.
+    pub(super) fn keeping(&self, mate: &Gathered, now: &BTreeMap<Body, Placement>, same: bool) -> Option<Keeping> {
+        let known = self.mates.iter().any(|m| m.asks_as(mate));
+        let held = match known {
+            true => &self.worlds,
+            false => &self.left.iter().find(|l| l.mate.asks_as(mate))?.worlds,
+        };
+        let mut bodies = mate.bodies();
+        // Those that stayed come first: the others are placed from them.
+        bodies.sort_by_key(|b| (self.out.contains(*b), *b));
+        bodies.dedup();
+        let (first, rest) = bodies.split_first()?;
+        let between =
+            |worlds: &BTreeMap<Body, Placement>, b: &Body| Some(worlds.get(*first)?.inverse().compose(worlds.get(b)?));
+        let keep = |b: &&Body| {
+            let relative = between(held, b)?;
+            if known && same && !together(&between(now, b)?, &relative) {
+                return None;
+            }
+            Some(Gathered::Held { mate: mate.name().to_owned(), a: (*first).clone(), b: (*b).clone(), relative })
+        };
+        let kept = rest.iter().map(keep).collect::<Option<Vec<Gathered>>>()?;
+        let back = rest.iter().filter(|b| !known && self.out.contains(**b));
+        let starts = back.map(|b| Some(((*b).clone(), now.get(*first)?.compose(&between(held, b)?))));
+        Some((kept, starts.collect::<Option<_>>()?))
     }
 }
 
@@ -370,6 +505,37 @@ impl<'a> Scope<'a> {
         }
     }
 
+    /// [`AssemblyDocument::listed_labels`], which says what it is.
+    pub(crate) fn listed_labels(&self) -> Vec<String> {
+        let rows = (0..self.table.len() as u32).map(OccurrenceIndex);
+        let own: Vec<String> = rows.clone().map(|i| self.label(i)).collect();
+        let mut times: HashMap<&str, usize> = HashMap::new();
+        for i in rows.clone().filter(|i| !self.table.flags(*i).has(Flags::REMOVED)) {
+            *times.entry(&own[i.0 as usize]).or_default() += 1;
+        }
+        rows.map(|i| {
+            let mut chain = vec![own[i.0 as usize].as_str()];
+            if times.get(chain[0]).is_some_and(|n| *n > 1) {
+                let mut at = i;
+                while let Some(parent) = self.table.parent(at).filter(|p| *p != OccurrenceIndex::ROOT) {
+                    chain.insert(0, &own[parent.0 as usize]);
+                    at = parent;
+                }
+            }
+            chain.join(" / ")
+        })
+        .collect()
+    }
+
+    /// The listed label of row `i`. Nothing holds one of the assembly's own components, so its
+    /// name stands as it is, and only a part further down asks for the others.
+    pub(crate) fn listed_label(&self, i: OccurrenceIndex) -> String {
+        if self.table.parent(i).is_none_or(|parent| parent == OccurrenceIndex::ROOT) {
+            return self.label(i);
+        }
+        self.listed_labels().swap_remove(i.0 as usize)
+    }
+
     /// The occurrence's number among the components of its name in the assembly holding it.
     pub(crate) fn number(&self, i: OccurrenceIndex) -> u32 {
         let holder = |parent: OccurrenceIndex| match parent {
@@ -380,9 +546,9 @@ impl<'a> Scope<'a> {
         self.table.number(i, |d| &self.store.get(d).label, kept)
     }
 
-    /// What the tree calls the occurrence at `path`.
+    /// What messages call the occurrence at `path`.
     pub(crate) fn name_of(&self, path: &OccurrencePath) -> String {
-        self.table.find(path).map_or_else(|| path.to_string(), |row| self.label(row))
+        self.table.find(path).map_or_else(|| path.to_string(), |row| self.listed_label(row))
     }
 
     /// Whether the sub-assembly occurrence at `path` is flexible: what the root says of it,
@@ -528,7 +694,8 @@ impl<'a> Scope<'a> {
     /// sub-assembly that is not suppressed and is in no rigid one, with its path; how
     /// many occurrences move on their own: parts and rigid sub-assemblies, but not pattern
     /// members, which follow their seeds; and which of those are fixed, not among the count.
-    fn structure(&self) -> (Vec<(OccurrencePath, &'a Assembly)>, usize, Vec<OccurrencePath>) {
+    /// With `rigid`, what is inside rigid sub-assemblies too.
+    fn structure(&self, rigid: bool) -> (Vec<(OccurrencePath, &'a Assembly)>, usize, Vec<OccurrencePath>) {
         let mut holders = vec![(OccurrencePath::root(), self.truth)];
         let mut movers = 0;
         let mut fixed = Vec::new();
@@ -543,7 +710,7 @@ impl<'a> Scope<'a> {
                     (self.table.path(child), self.store.get(self.table.definition(child)).assembly.as_deref())
                 });
                 match own {
-                    Some((path, Some(a))) if self.flexible(&path) => {
+                    Some((path, Some(a))) if rigid || self.flexible(&path) => {
                         holders.push((path, a));
                         stack.push(child);
                     }
@@ -647,7 +814,7 @@ fn label(prefix: &OccurrencePath, name: &str) -> String {
 impl AssemblyDocument {
     /// Assemblies whose mates apply, keyed by the path of each assembly occurrence.
     pub fn mate_holders(&self) -> Vec<(OccurrencePath, &Assembly)> {
-        Scope::new(self.assembly(), self.table(), self.store()).structure().0
+        Scope::new(self.assembly(), self.table(), self.store()).structure(false).0
     }
 
     /// The occurrence that moves when the one at `path` does: the outermost rigid
@@ -674,11 +841,46 @@ impl AssemblyDocument {
     /// Reads every mate `scope` holds, with its faces and the placements it starts from.
     /// Proves nothing and opens no file.
     pub(crate) fn gather(&self, scope: &Scope) -> Result<Problem, MateRefusal> {
+        self.gather_in(scope, false)
+    }
+
+    /// The accepted assembly's mates, those inside its rigid sub-assemblies too, and where they
+    /// hold its parts.
+    pub(crate) fn held_now(&self) -> Held {
+        let scope = Scope::new(&self.assembly, &self.table, &self.store);
+        let read = self.gather_in(&scope, true).or_else(|_| self.gather(&scope));
+        let left = self.left_mates.clone();
+        let mut out = BTreeSet::new();
+        for (prefix, holder) in scope.structure(true).0 {
+            for mate in holder.known_mates().filter(|m| scope.left_out(&prefix, m)) {
+                let ends = mate.ends().into_iter().map(|e| under(&prefix, e.path));
+                out.extend(ends.filter(|path| {
+                    self.table.find(path).is_none_or(|row| self.table.flags(row).has(Flags::SUPPRESSED))
+                }));
+            }
+        }
+        let Ok(problem) = read else { return Held { mates: Vec::new(), worlds: BTreeMap::new(), left, out } };
+        let mut worlds = problem.bodies;
+        problem.ties.spread(&mut worlds);
+        Held { mates: problem.mates, worlds, left, out }
+    }
+
+    /// Runs `work`, which may suppress parts, and remembers the mates that leave with them.
+    pub(crate) fn remembering_mates<T, E>(&mut self, work: impl FnOnce(&mut Self) -> Result<T, E>) -> Result<T, E> {
+        let before = (!self.assembly.mates.is_empty() || self.mate_holders().len() > 1).then(|| self.held_now());
+        let out = work(self)?;
+        if let Some(before) = before {
+            self.left_mates = before.left_out_of(&self.held_now());
+        }
+        Ok(out)
+    }
+
+    fn gather_in(&self, scope: &Scope, rigid: bool) -> Result<Problem, MateRefusal> {
         let mut bodies = BTreeMap::new();
         let mut ties = Ties::default();
         let mut frames = BTreeSet::new();
         let mut mates = Vec::new();
-        let (holders, mut movers, fixed) = scope.structure();
+        let (holders, mut movers, fixed) = scope.structure(rigid);
         for (prefix, holder) in holders {
             // The holder's own frame, which its mates may read: it moves when the holder is
             // a flexible sub-assembly.
@@ -943,12 +1145,14 @@ impl AssemblyDocument {
             holds.push(Gathered::Lock { mate, a: above, b: body, relative });
         }
         movers += fixed.iter().filter(|path| bodies.contains_key(*path)).count();
-        // A part placed in a configuration it could not be shown in cannot be solved on.
+        // A part placed in a configuration its file does not have cannot be solved on. One whose
+        // file is not there to ask is like any other that cannot be read.
         for body in bodies.keys().chain(ties.0.keys()) {
             let Ok(source) = scope.part_source(body) else { continue };
             let (Some(c), Some(row)) = (&source.configuration, scope.table.find(body)) else { continue };
             let d = scope.store.get(scope.table.definition(row));
-            if d.state == crate::store::LoadState::Failed {
+            let unread = matches!(d.freshness, Freshness::Missing | Freshness::NewerAvailable { .. });
+            if d.state == crate::store::LoadState::Failed && !unread {
                 let why = d.problem.clone().unwrap_or_default();
                 let message = format!("{} cannot be shown in configuration {}: {why}", source.path, c.0);
                 let named = mates.iter().filter(|g| g.bodies().contains(&body)).map(|g| g.name().to_owned());

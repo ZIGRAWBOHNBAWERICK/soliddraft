@@ -1743,13 +1743,20 @@ pub fn import(
             ids.push(None);
             continue;
         }
+        // The part gives a datum target by its coordinates; any other point is a place on or
+        // by its edge.
+        let stated = matches!(plan.body, AnnotationKind::DatumTarget { .. });
         let anchors = plan
             .anchors
             .iter()
             .filter_map(|(id, attach, cached)| {
                 let mut entity = index.edge_ref(*id)?;
                 entity.section_leg = plan.leg;
-                Some(Anchor { entity, attach: *attach, cached: *cached })
+                let attach = match *attach {
+                    Attach::Point { at } if !stated => crate::project::place_by_edge(index.edge_curve(*id)?, at),
+                    other => other,
+                };
+                Some(Anchor { entity, attach, cached: *cached })
             })
             .collect();
         drawing.sheets[sheet].annotations.push(Annotation {

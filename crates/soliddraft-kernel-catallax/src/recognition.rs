@@ -36,6 +36,7 @@ pub(super) fn recognise(
         compound_walls
             .extend(hole.ends.iter().flat_map(|end| &end.stages).flat_map(|stage| stage.faces.iter().copied()));
     }
+    let plain = std::mem::take(&mut out.holes);
     let mut indices = Vec::with_capacity(found.holes.len());
     for hole in &found.holes {
         let wall = faces(&hole.faces)?;
@@ -59,6 +60,13 @@ pub(super) fn recognise(
             out.hole_patterns.push(members);
         }
     }
+    // To be removed with the Catallax that finds these itself (docs/needs-catallax.md). It judges
+    // a hole's end by the corners of the face's other edges, and a face bounded by whole circles,
+    // as a round flange is, has none.
+    let listed: BTreeSet<_> = out.holes.iter().flat_map(|hole| hole.faces.iter().copied()).collect();
+    out.holes.extend(
+        plain.into_iter().filter(|h| !h.faces.iter().any(|f| listed.contains(f) || compound_walls.contains(f))),
+    );
     out.bosses = found
         .bosses
         .iter()
@@ -188,6 +196,27 @@ mod tests {
                 matches.then_some(id)
             })
             .collect()
+    }
+
+    /// The bolt holes of a round flange: its faces are bounded by whole circles, which have no
+    /// corner to say that they reach beyond a hole.
+    #[test]
+    fn the_holes_of_a_round_flange_are_found_as_those_of_a_plate_are() {
+        let k = CatallaxKernel::new();
+        let disc = Profile::circle(Plane::XY, Point2::new(0.0, 0.0), 45.0);
+        let sheet = k.create_body_from_profile(&OpTag::new("disc"), &disc).unwrap().body;
+        let mut body =
+            k.extrude(&OpTag::new("disc"), sheet, &Extrude { distance: 10.0, direction: None }).unwrap().body;
+        body = hole(&k, body, 0.0, 0.0, 30.0, HoleDepth::Through, None);
+        for (x, y) in [(32.0, 0.0), (0.0, 32.0), (-32.0, 0.0)] {
+            body = hole(&k, body, x, y, 9.0, HoleDepth::Through, None);
+        }
+        body = hole(&k, body, 0.0, -32.0, 9.0, HoleDepth::Blind { depth: 4.0 }, None);
+        let found = k.recognise(body).unwrap();
+        let mut seen: Vec<_> = found.holes.iter().map(|h| (h.diameter.round() as u32, h.through, h.depth)).collect();
+        seen.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let through = (9, true, Some(10.0));
+        assert_eq!(seen, [(9, false, Some(4.0)), through, through, through, (30, true, Some(10.0))]);
     }
 
     #[test]

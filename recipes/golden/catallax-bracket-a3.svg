@@ -226,16 +226,16 @@
 <path d="M49 40 L38 40" stroke="#000000" stroke-width="0.25"/>
 <path d="M40 100 L40.612 96.5 L39.388 96.5 L40 100" fill="#000000" stroke="none"/>
 <path d="M40 40 L39.388 43.5 L40.612 43.5 L40 40" fill="#000000" stroke="none"/>
-<path d="M128.485 166.515 L134.142 160.858 L137.142 160.858" stroke="#000000" stroke-width="0.25"/>
+<path d="M128.485 166.515 L169.243 125.757 L172.243 125.757" stroke="#000000" stroke-width="0.25"/>
 <path d="M128.485 166.515 L131.393 164.473 L130.527 163.607 L128.485 166.515" fill="#000000" stroke="none"/>
 <path d="M188 100 L188 70" stroke="#000000" stroke-width="0.25"/>
 <path d="M171 100 L190 100" stroke="#000000" stroke-width="0.25"/>
 <path d="M133 70 L190 70" stroke="#000000" stroke-width="0.25"/>
 <path d="M188 100 L188.613 96.5 L187.387 96.5 L188 100" fill="#000000" stroke="none"/>
 <path d="M188 70 L187.387 73.5 L188.613 73.5 L188 70" fill="#000000" stroke="none"/>
-<path d="M124.243 179.243 L129.899 184.899 L132.899 184.899" stroke="#000000" stroke-width="0.25"/>
+<path d="M124.243 179.243 L169.243 224.243 L172.243 224.243" stroke="#000000" stroke-width="0.25"/>
 <path d="M124.243 179.243 L126.284 182.151 L127.151 181.284 L124.243 179.243" fill="#000000" stroke="none"/>
-<path d="M71.818 200.182 L66.161 205.839 L63.161 205.839" stroke="#000000" stroke-width="0.25"/>
+<path d="M71.818 200.182 L47.757 224.243 L44.757 224.243" stroke="#000000" stroke-width="0.25"/>
 <path d="M71.818 200.182 L68.91 202.224 L69.776 203.09 L71.818 200.182" fill="#000000" stroke="none"/>
 <path d="M225 30 L265 30" stroke="#000000" stroke-width="0.25"/>
 <path d="M265 62 L265 28" stroke="#000000" stroke-width="0.25"/>
@@ -261,10 +261,10 @@
 <text x="179.2" y="97.498" font-size="4.814" transform="rotate(-90 179.2 97.498)" fill="#000000" stroke="none">10</text>
 <text x="52.502" y="119.2" font-size="4.814" fill="#000000" stroke="none">10</text>
 <text x="39.2" y="73.011" font-size="4.814" transform="rotate(-90 39.2 73.011)" fill="#000000" stroke="none">60</text>
-<text x="138.142" y="162.608" font-size="4.814" fill="#000000" stroke="none">Ø24</text>
+<text x="173.243" y="127.507" font-size="4.814" fill="#000000" stroke="none">Ø24</text>
 <text x="187.2" y="88.005" font-size="4.814" transform="rotate(-90 187.2 88.005)" fill="#000000" stroke="none">30</text>
-<text x="133.899" y="186.649" font-size="4.814" fill="#000000" stroke="none">Ø12</text>
-<text x="47.845" y="207.589" font-size="4.814" fill="#000000" stroke="none">4× Ø9</text>
+<text x="173.243" y="225.993" font-size="4.814" fill="#000000" stroke="none">Ø12</text>
+<text x="29.441" y="225.993" font-size="4.814" fill="#000000" stroke="none">4× Ø9</text>
 <text x="241.926" y="29.2" font-size="4.814" fill="#000000" stroke="none">40</text>
 <text x="299.2" y="71.447" font-size="4.814" transform="rotate(-90 299.2 71.447)" fill="#000000" stroke="none">12</text>
 </g>

@@ -161,7 +161,7 @@ fn a_refused_proof_marks_the_row_stale_and_keeps_the_edit() {
     track(&mut d);
     kernel.1.store(true, Ordering::SeqCst);
     edit(&mut d, id, 15.0);
-    assert_eq!(d.kernel().mass_properties(d.body().unwrap()).unwrap().volume / (40.0 * 30.0), 15.0);
+    assert_eq!(d.kernel().mass_properties(d.body().unwrap()).unwrap().volume.without_mark() / (40.0 * 30.0), 15.0);
     let r = row(&d);
     assert_eq!(r["tracked"]["state"], "stale");
     assert_eq!(r["value"], 10.0);

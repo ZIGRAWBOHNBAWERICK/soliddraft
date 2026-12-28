@@ -8,10 +8,11 @@
 //!
 //! A part made in the app carries a [`Namer`]: its model document names entities with
 //! its persistent references ([`EntityRef::model`]) and resolves them after a rebuild.
-//! Without one, as for a recipe, names follow the fingerprint scheme: the history tag of
-//! the operation that generated the entity, the entity's geometric class as its role,
-//! and its midpoint (or centroid) and length (or area). Kernel ids never leave a
-//! session.
+//! Without one, as for a recipe, an entity is named by the operations that made its faces
+//! ([`soliddraft_kernel_api::MadeNames`]). An entity with neither name, and one saved before
+//! there were any, is found only where and as its fingerprint says it was: its midpoint (or
+//! centroid) and length (or area). In words, an entity is known by the history tag of the
+//! operation that generated it and its geometric class. Kernel ids never leave a session.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -19,13 +20,16 @@ use std::sync::Arc;
 
 use soliddraft_document::ConfigurationId;
 use soliddraft_kernel_api::drawing::Curve3;
-use soliddraft_kernel_api::{BodyId, EdgeId, FaceId, HistoryRecord, Kernel, KernelError, SurfaceKind, Vec3};
+use soliddraft_kernel_api::{
+    Aabb, BodyId, EdgeId, FaceId, HistoryRecord, Kernel, KernelError, MadeNames, SurfaceKind, Vec3,
+};
 use soliddraft_model::sheet_metal::{FlatNames, FlatPattern};
 
-use crate::entity::{EntityKind, EntityRef};
+use crate::entity::{EntityKind, EntityRef, ModelEntity};
 use crate::flat::Unfolded;
 use crate::geometry::{DrawingGeometry, KernelBody};
 use crate::model_items::ModelDimension;
+use crate::placed::Rigid;
 use crate::project::ViewContext;
 use crate::{ContentHash, DrawingError};
 
@@ -145,6 +149,8 @@ struct IndexedFace {
     role: &'static str,
     point: Vec3,
     size: f64,
+    /// Where its part stands, and its box in that part's axes.
+    bounds: (Rigid, Aabb),
 }
 
 /// The body's entities with their names and exact curves.
@@ -154,31 +160,40 @@ pub struct PartIndex<'k> {
     faces: Vec<IndexedFace>,
     /// Every history tag that produced the body.
     tags: BTreeSet<String>,
-    /// Size of the body, the scale of the matching tolerances.
-    size: f64,
     /// The part document's names, when it has them.
     namer: Option<&'k dyn Namer>,
+    /// The names of a body that has no document to name its entities.
+    made: Arc<MadeNames>,
     /// In the index of a flat view, the pattern its edges are laid in.
     flat: Option<Arc<Unfolded>>,
 }
 
-/// Tolerance for treating two candidates as equally good, relative to the body's size.
-const TIE_TOL: f64 = 1e-6;
+/// How near an entity must be to where a reference left it, and how close to its size then, to
+/// be the same one when no name says so, in millimetres.
+pub(crate) const UNMOVED: f64 = 1e-3;
+
+/// What is said of an entity that no name finds again.
+pub(crate) const MOVED: &str = "has moved or changed since this was placed; place it again";
 
 impl<'k> PartIndex<'k> {
     /// Reads the part's topology, history and edge curves.
     pub fn build(part: &Part<'k>) -> Result<PartIndex<'k>, DrawingError> {
         let mut index = PartIndex::of_geometry(part.geometry.as_ref())?;
         index.namer = part.namer;
+        if part.namer.is_some() {
+            // A document's operation tags may change with the next build; its own names do not.
+            index.made = Arc::default();
+        }
         Ok(index)
     }
 
-    /// Reads a body's topology, history and edge curves, naming by fingerprint.
+    /// Reads a body's topology, history and edge curves, naming by what made each entity.
     pub fn of_body(kernel: &dyn Kernel, body: BodyId) -> Result<PartIndex<'k>, DrawingError> {
         PartIndex::of_geometry(&KernelBody::new(kernel, body))
     }
 
-    /// Reads a drawing geometry's topology, history and edge curves, naming by fingerprint.
+    /// Reads a drawing geometry's topology, history and edge curves, naming by what made each
+    /// entity.
     pub fn of_geometry(geometry: &dyn DrawingGeometry) -> Result<PartIndex<'k>, DrawingError> {
         let topology = geometry.topology()?;
         let history = geometry.history()?;
@@ -223,14 +238,15 @@ impl<'k> PartIndex<'k> {
                 role: surface_role(f.surface),
                 point: f.centroid,
                 size: f.area,
+                bounds: geometry.face_box(f),
             })
             .collect();
         Ok(PartIndex {
             edges,
             faces,
             tags: history.iter().map(|r| r.tag.as_str().to_owned()).collect(),
-            size: topology.bbox.diagonal().max(1.0),
             namer: None,
+            made: Arc::new(MadeNames::new(&topology, |origin| geometry.origin_name(origin))),
             flat: None,
         })
     }
@@ -270,8 +286,8 @@ impl<'k> PartIndex<'k> {
             edges,
             faces: Vec::new(),
             tags: self.tags.clone(),
-            size: self.size,
             namer: self.namer,
+            made: self.made.clone(),
             flat: Some(flat),
         }
     }
@@ -323,6 +339,7 @@ impl<'k> PartIndex<'k> {
         let ordinal = self.ordinal(EntityKind::Edge, &e.origin, e.role, e.point);
         let mut r = EntityRef::new(EntityKind::Edge, &e.origin, e.role, ordinal, round_vec(e.point), round(e.size));
         r.kernel_hint = Some(id.raw());
+        r.model = self.made.edge(id).map(ModelEntity::MadeEdge);
         Some(r)
     }
 
@@ -336,6 +353,7 @@ impl<'k> PartIndex<'k> {
         let ordinal = self.ordinal(EntityKind::Face, &f.origin, f.role, f.point);
         let mut r = EntityRef::new(EntityKind::Face, &f.origin, f.role, ordinal, round_vec(f.point), round(f.size));
         r.kernel_hint = Some(id.raw());
+        r.model = self.made.face(id).map(ModelEntity::MadeFace);
         Some(r)
     }
 
@@ -361,9 +379,8 @@ impl<'k> PartIndex<'k> {
         points.iter().position(|p| *p == key(point)).unwrap_or(0) as u32
     }
 
-    /// Finds the entity a stored reference names: among the entities of the same kind,
-    /// origin and role, the one whose fingerprint is nearest. It is lost when there is
-    /// none, or when the second best is about as near as the best.
+    /// Finds the entity a stored reference names. One without a name is found only where and
+    /// as it was. It is lost when there is none, or when several fit.
     pub fn resolve(&self, r: &EntityRef) -> Resolution {
         let found = self.resolve_on_body(r);
         let Some(flat) = &self.flat else { return found };
@@ -389,6 +406,14 @@ impl<'k> PartIndex<'k> {
         {
             return found;
         }
+        let made = match &r.model {
+            Some(ModelEntity::MadeEdge(edge)) => Some(self.made.find_edge(edge).map(Entity::Edge)),
+            Some(ModelEntity::MadeFace(face)) => Some(self.made.find_face(face).map(Entity::Face)),
+            _ => None,
+        };
+        if let Some(Some(found)) = made {
+            return Resolution::Found(found);
+        }
         let feature = feature_name(r);
         let what = match r.kind {
             EntityKind::Edge => "edge",
@@ -398,34 +423,80 @@ impl<'k> PartIndex<'k> {
         if !r.feature.is_empty() && !self.tags.contains(&r.feature) {
             return Resolution::Lost(format!("the {what} came from {feature}, which no longer exists"));
         }
-        let score = |point: Vec3, size: f64| point.distance(r.fingerprint.point) + (size - r.fingerprint.size).abs();
-        let mut scored: Vec<(f64, Entity)> = match r.kind {
+        if made.is_some() {
+            return Resolution::Lost(format!("{feature} no longer has the {what} this was on"));
+        }
+        // A reference no name backs says only where its entity was, and after a change another
+        // can be there or nearest to it: it is read where and as it was, and never guessed.
+        let still = |point: Vec3, size: f64| {
+            point.distance(r.fingerprint.point) <= UNMOVED && (size - r.fingerprint.size).abs() <= UNMOVED
+        };
+        let there: Vec<Entity> = match r.kind {
             EntityKind::Edge => self
                 .edges
                 .iter()
-                .filter(|e| e.origin == r.feature && e.role == r.role)
-                .map(|e| (score(e.point, e.size), Entity::Edge(e.id)))
+                .filter(|e| e.origin == r.feature && e.role == r.role && still(e.point, e.size))
+                .map(|e| Entity::Edge(e.id))
                 .collect(),
             EntityKind::Face => self
                 .faces
                 .iter()
-                .filter(|f| f.origin == r.feature && f.role == r.role)
-                .map(|f| (score(f.point, f.size), Entity::Face(f.id)))
+                .filter(|f| f.origin == r.feature && f.role == r.role && still(f.point, f.size))
+                .map(|f| Entity::Face(f.id))
                 .collect(),
             EntityKind::Vertex => Vec::new(),
         };
-        scored.sort_by(|a, b| a.0.total_cmp(&b.0));
-        match scored.as_slice() {
-            [] => Resolution::Lost(format!("no {} {what} of {feature} is left", r.role)),
-            [(_, only)] => Resolution::Found(*only),
-            [(best, e), (second, _), ..] => {
-                if *second <= 2.0 * best + TIE_TOL * self.size {
-                    Resolution::Lost(format!("several {} {what}s of {feature} match equally well", r.role))
-                } else {
-                    Resolution::Found(*e)
-                }
-            }
+        match there.as_slice() {
+            [only] => Resolution::Found(*only),
+            [] => Resolution::Lost(format!("the {what} of {feature} {MOVED}")),
+            _ => Resolution::Lost(format!("several {what}s of {feature} are where this one was; place it again")),
         }
+    }
+
+    /// The place on a face of a point seen along `toward`: a fraction of the face's box along
+    /// each axis of its part, so that it stays at that part of the face while the face moves,
+    /// turns and changes size. A view does not say how deep the point lies. It is taken level
+    /// with the middle of the face, or as near to that as the line of sight is in the box, so
+    /// that the place is always seen where the point was.
+    pub(crate) fn place_on_face(&self, face: FaceId, seen: Vec3, toward: Vec3) -> Option<[f64; 3]> {
+        let (at, bounds) = self.faces.iter().find(|f| f.id == face)?.bounds;
+        let (from, sight) = (at.unapply(seen), at.unrotate(toward).normalized()?);
+        let middle = (bounds.center() - from).dot(sight);
+        let axes = |v: Vec3| [v.x, v.y, v.z];
+        let (p, d, lo, hi) = (axes(from), axes(sight), axes(bounds.min), axes(bounds.max));
+        // The stretch of the line of sight that is in the box.
+        let (mut near, mut far) = (f64::NEG_INFINITY, f64::INFINITY);
+        for k in (0..3).filter(|&k| d[k].abs() > 1e-9) {
+            let (a, b) = ((lo[k] - UNMOVED - p[k]) / d[k], (hi[k] + UNMOVED - p[k]) / d[k]);
+            (near, far) = (near.max(a.min(b)), far.min(a.max(b)));
+        }
+        let depth = if near <= far {
+            middle.clamp(near, far)
+        } else {
+            // It passes the box by: where it comes nearest.
+            let off = |t: f64| -> f64 {
+                (0..3).map(|k| (p[k] + d[k] * t - (p[k] + d[k] * t).clamp(lo[k], hi[k])).powi(2)).sum()
+            };
+            let reach = bounds.diagonal() + (from + sight * middle).distance(bounds.center());
+            let (mut a, mut b) = (middle - reach, middle + reach);
+            for _ in 0..100 {
+                let third = (b - a) / 3.0;
+                if off(a + third) <= off(b - third) { b -= third } else { a += third }
+            }
+            (a + b) / 2.0
+        };
+        let place = |k: usize| {
+            let size = hi[k] - lo[k];
+            if size > 1e-9 { ((p[k] + d[k] * depth - lo[k]) / size).clamp(0.0, 1.0) } else { 0.5 }
+        };
+        Some([place(0), place(1), place(2)])
+    }
+
+    /// The model point at a place on a face ([`PartIndex::place_on_face`]).
+    pub(crate) fn point_on_face(&self, face: FaceId, place: [f64; 3]) -> Option<Vec3> {
+        let (at, bounds) = self.faces.iter().find(|f| f.id == face)?.bounds;
+        let size = bounds.max - bounds.min;
+        Some(at.apply(bounds.min + Vec3::new(size.x * place[0], size.y * place[1], size.z * place[2])))
     }
 }
 

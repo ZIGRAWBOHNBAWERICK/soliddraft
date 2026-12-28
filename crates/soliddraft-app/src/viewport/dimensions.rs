@@ -1,14 +1,13 @@
 //! The dimensions that build the selected body, drawn where they act, the way CAD
 //! applications show a feature's dimensions on selection: every dimension of the
 //! sketches the body's features consume, on their planes, and each feature's own values
-//! (depth, angle, radius, count and so on) at the feature. Double-clicking one edits it:
-//! a sketch dimension in its sketch, an extrude's sizes and depth in the bar's number box,
-//! and other feature values in the feature's editor.
+//! (depth, angle, radius, count and so on) at the feature. Double-clicking one opens it in the
+//! bar's number box ([`crate::dimension_edit`]).
 
 use super::camera::Camera;
 use crate::dimension_edit::{DimensionAction, FeatureField};
 use crate::document::{
-    Document, EndKind, Feature, FeatureId, FeatureKind, FeatureStatus, ProfileKind, Selection, fmt_mm,
+    DisplayMesh, Document, EndKind, Feature, FeatureId, FeatureKind, FeatureStatus, ProfileKind, Selection, fmt_mm,
 };
 use crate::sketch::{ConstraintId, ConstraintKind, DistanceKind, P2, Sketch};
 use crate::sketcher::{arrow, paint_closed_dimensions, value_pill};
@@ -20,14 +19,14 @@ use model::view::{AnnotationKey, AnnotationValue};
 use soliddraft_kernel_api::{HoleDepth, HoleHead, HoleTip, Plane, Point2};
 use soliddraft_model as model;
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 /// What double-clicking a shown dimension edits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DimensionTarget {
-    /// A dimension of a sketch, edited in the sketch.
+    /// A dimension of a sketch; a measured one says it is, and is changed by none.
     Sketch { sketch: FeatureId, constraint: ConstraintId },
-    /// A value of a feature, edited in the feature's editor unless the shown dimension
-    /// names its [`FeatureField`], which types it in place.
+    /// A value of a feature. One the parameter table does not hold opens its editor.
     Feature(FeatureId),
 }
 
@@ -55,16 +54,8 @@ pub struct ShownDimension {
 impl ShownDimension {
     /// What a double-click on the value does.
     pub fn edit_action(&self) -> AppAction {
-        match (self.target, self.field) {
-            (DimensionTarget::Feature(feature), Some(field)) => {
-                AppAction::Dimension(DimensionAction::Open { feature, field })
-            }
-            (target, _) => AppAction::EditDimension(target),
-        }
-    }
-
-    pub fn is_field(&self, feature: FeatureId, field: FeatureField) -> bool {
-        self.target == DimensionTarget::Feature(feature) && self.field == Some(field)
+        let inputs = crate::dimension_edit::inputs(self.key, self.field);
+        AppAction::Dimension(DimensionAction::Open { key: self.key, inputs, otherwise: self.target })
     }
 
     /// Names the painted value for assistive tools and automation.
@@ -118,7 +109,7 @@ pub fn paint(
         Some(id) => f.id == id || Some(f.id) == own_sketch,
         None => !scoped || contributing.contains(&f.id),
     };
-    let anchors = if body { anchors(doc) } else { HashMap::new() };
+    let anchors = shown_mesh(doc).filter(|_| body).map(|mesh| doc.anchors.on(mesh)).unwrap_or_default();
     let mut shown = Vec::new();
     let authored_position = |key: AnnotationKey| {
         preview
@@ -355,10 +346,35 @@ fn values(kind: &FeatureKind) -> Vec<(AnnotationValue, String)> {
     }
 }
 
+fn shown_mesh(doc: &Document) -> Option<&Arc<DisplayMesh>> {
+    doc.meshes.get(&doc.display_body()?)
+}
+
+/// A point on the faces of each feature, by feature id.
+type AnchorPoints = Arc<HashMap<u32, Vec3>>;
+
+/// The [`anchors`] of the mesh they were last asked for. Finding them reads every vertex, and
+/// the dimensions are painted every frame.
+#[derive(Default)]
+pub(crate) struct Anchors(Mutex<Option<(Weak<DisplayMesh>, AnchorPoints)>>);
+
+impl Anchors {
+    fn on(&self, mesh: &Arc<DisplayMesh>) -> AnchorPoints {
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match &*kept {
+            Some((of, found)) if std::ptr::eq(of.as_ptr(), Arc::as_ptr(mesh)) => found.clone(),
+            _ => {
+                let found = Arc::new(anchors(mesh));
+                *kept = Some((Arc::downgrade(mesh), found.clone()));
+                found
+            }
+        }
+    }
+}
+
 /// A point on the faces each feature made: the mesh vertex nearest their centre, by
 /// feature id.
-fn anchors(doc: &Document) -> HashMap<u32, Vec3> {
-    let Some(mesh) = doc.display_body().and_then(|b| doc.meshes.get(&b)) else { return HashMap::new() };
+fn anchors(mesh: &DisplayMesh) -> HashMap<u32, Vec3> {
     let mut sums: HashMap<u32, (Vec3, f32)> = HashMap::new();
     for (p, f) in mesh.positions.iter().zip(&mesh.face_features).filter(|(_, f)| **f != 0) {
         let s = sums.entry(*f).or_insert((Vec3::ZERO, 0.0));
@@ -377,7 +393,7 @@ fn anchors(doc: &Document) -> HashMap<u32, Vec3> {
 }
 
 fn body_centre(doc: &Document) -> Option<Vec3> {
-    let (lo, hi) = doc.display_body().and_then(|b| doc.meshes.get(&b))?.bounds()?;
+    let (lo, hi) = shown_mesh(doc)?.bounds()?;
     Some((lo + hi) / 2.0)
 }
 

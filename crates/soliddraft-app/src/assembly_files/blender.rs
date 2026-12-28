@@ -5,6 +5,7 @@
 //! slice each frame. The user's command and the assistant's card start a job; a call of a
 //! script or an MCP client does the same work before it answers, as other exports do.
 
+use crate::windows::Place;
 use std::path::{Path, PathBuf};
 
 use soliddraft_assembly::AssemblyDocument;
@@ -207,7 +208,7 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut AppState) {
     let mut open = true;
     let mut cancel = false;
     crate::look::dim_page(ctx);
-    egui::Window::new("Export for Blender").collapsible(false).open(&mut open).show(ctx, |ui| {
+    egui::Window::new("Export for Blender").collapsible(false).in_middle(ctx).open(&mut open).show(ctx, |ui| {
         ui.label(file_name(&job.path));
         ui.add(egui::ProgressBar::new(job.done as f32).desired_width(240.0).show_percentage());
         let button = ui.button("Cancel");

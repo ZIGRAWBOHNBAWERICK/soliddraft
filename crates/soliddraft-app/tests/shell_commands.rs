@@ -23,7 +23,7 @@ fn blank() -> AppState {
 }
 
 fn volume(state: &AppState) -> f64 {
-    state.doc.kernel().mass_properties(state.doc.display_body().unwrap()).unwrap().volume
+    state.doc.kernel().mass_properties(state.doc.display_body().unwrap()).unwrap().volume.without_mark()
 }
 
 #[test]

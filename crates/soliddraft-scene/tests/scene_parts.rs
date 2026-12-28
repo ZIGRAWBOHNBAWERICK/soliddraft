@@ -362,7 +362,7 @@ fn a_usd_solid_comes_in_as_a_part_in_its_place() {
     let table = doc.table();
     let rows = (1..table.len() as u32).map(soliddraft_assembly::OccurrenceIndex);
     let row = rows.into_iter().find(|r| doc.store().get(table.definition(*r)).kind == DocKind::Part).unwrap();
-    assert_eq!(doc.label(row), "Drum");
+    assert_eq!(doc.tree_label(row), "Drum");
     // Two times as large, 100 mm along X, its axis along the file's Z, which is -Y here.
     let b = table.bounds(row);
     let (lo, hi) = (DVec3::new(60.0, -60.0, -40.0), DVec3::new(140.0, 0.0, 40.0));
@@ -370,7 +370,7 @@ fn a_usd_solid_comes_in_as_a_part_in_its_place() {
     let part = std::fs::read(dir.join("drum.parts/Drum.dwprt")).unwrap();
     let part = soliddraft_model::Document::from_bytes(&part, kernel.clone()).unwrap();
     let body = part.body().unwrap();
-    let volume = kernel.mass_properties(body).unwrap().volume;
+    let volume = kernel.mass_properties(body).unwrap().volume.without_mark();
     let expected = std::f64::consts::PI * 40.0 * 40.0 * 60.0;
     assert!((volume - expected).abs() < 1e-3 * expected, "{volume} for {expected}");
     let colours = part.appearance_table(None);

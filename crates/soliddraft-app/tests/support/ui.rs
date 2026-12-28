@@ -158,6 +158,12 @@ pub fn sketch() -> Document {
     doc
 }
 
+/// Leaves the field being typed in, which keeps its value. Enter would accept its form.
+pub fn leave_field(app: &mut App) {
+    let typed = app.ctx.memory(|m| m.focused()).expect("a field has the keyboard");
+    app.ctx.memory_mut(|m| m.surrender_focus(typed));
+}
+
 /// Steps until a condition holds, with the ten-minute hang guard.
 pub fn until(app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
     let start = Instant::now();

@@ -499,7 +499,9 @@ fn details_sheet(ui: &mut egui::Ui, state: &mut AppState, anchor: egui::Rect) {
                     // The sheet ends above the bottom bar: its command line and pills stay in reach.
                     let floor = egui::PanelState::load(ui.ctx(), crate::command_line::bar_id())
                         .map_or(screen.bottom(), |bar| bar.outer_rect.top());
-                    ui.set_height((floor - anchor.bottom() - 32.0).clamp(120.0, 650.0));
+                    // Over the side column it covers the column to there, its foot included.
+                    let most = if column.is_some() { f32::INFINITY } else { 650.0 };
+                    ui.set_height((floor - anchor.bottom() - 32.0).max(120.0).min(most));
                     // The sheet's one close control. The selection's own Clear X hides
                     // in here (properties_in_sheet).
                     if ui.button("Close options").clicked() {

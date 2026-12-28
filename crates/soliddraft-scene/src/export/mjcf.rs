@@ -70,7 +70,7 @@ fn body(x: &mut String, a: &Articulation, link: usize, depth: usize) {
             x,
             "{inner}<inertial pos=\"{}\" mass=\"{}\" fullinertia=\"{}\"/>",
             list(&i.centre_mm.map(|v| v * 0.001)),
-            num(i.mass_kg),
+            num(i.mass_kg.without_mark()),
             list(&[t[0][0], t[1][1], t[2][2], t[0][1], t[0][2], t[1][2]])
         );
     }

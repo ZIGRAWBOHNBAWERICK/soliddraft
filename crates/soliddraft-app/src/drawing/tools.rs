@@ -115,20 +115,27 @@ pub(super) fn anchor_from_hit(
     let c = v.geometry.curves.get(index)?;
     let pointer = to_view(s, view, pointer);
     let measures = matches!(s.tool, DrawingTool::DimensionSet(_));
-    if broken && !measures {
-        let xf = v.geometry.transform.as_ref().or_else(|| s.doc.transforms.get(&view))?;
-        let anchor = if c.kind == CurveKind::Edge {
-            with_view(&s.doc.drawing, doc, view, |part, index| {
-                if !s.model_is(doc.model().id()) || part.digest.as_str() != v.geometry.source_digest {
-                    return Ok(None);
-                }
-                Ok(soliddraft_drawing::measure::retained_leader(c, xf, Some(index), pointer))
-            })
-            .ok()??
-        } else {
-            soliddraft_drawing::measure::retained_leader(c, xf, None, pointer)?
+    // A leader on an outline is on a face, and takes its place there.
+    let outline = c.source.kind == soliddraft_drawing::EntityKind::Face;
+    if (broken || outline)
+        && !measures
+        && let Some(xf) = v.geometry.transform.as_ref().or_else(|| s.doc.transforms.get(&view))
+    {
+        let at = if broken { pointer } else { shape_of(&c.path).mid() };
+        let placed = with_view(&s.doc.drawing, doc, view, |part, index| {
+            if !s.model_is(doc.model().id()) || part.digest.as_str() != v.geometry.source_digest {
+                return Ok(None);
+            }
+            Ok(soliddraft_drawing::measure::retained_leader(c, xf, Some(index), at))
+        });
+        let anchor = match placed.ok().flatten() {
+            None if outline => soliddraft_drawing::measure::retained_leader(c, xf, None, at),
+            placed => placed,
         };
-        return Some((view, anchor));
+        return Some((view, anchor?));
+    }
+    if broken && !measures {
+        return None;
     }
     let model = measures && (broken || c.source.section_leg != 0);
     let current = measures && cache_picking(s, doc, view);

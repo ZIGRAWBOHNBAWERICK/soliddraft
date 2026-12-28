@@ -232,7 +232,7 @@ pub fn facts(app: &App) -> Facts {
         features: doc.features.iter().map(|f| format!("{:?} {} {} {:?}", f.id, f.name, f.suppressed, f.kind)).collect(),
         rollback: doc.rollback,
         hash: format!("{:?}", doc.model().geometry_hash()),
-        volume: doc.kernel().mass_properties(body).expect("mass properties").volume,
+        volume: doc.kernel().mass_properties(body).expect("mass properties").volume.without_mark(),
         min: corners(f64::min, f64::INFINITY),
         max: corners(f64::max, f64::NEG_INFINITY),
         topology: (topology.faces.len(), topology.edges.len(), topology.vertices.len()),

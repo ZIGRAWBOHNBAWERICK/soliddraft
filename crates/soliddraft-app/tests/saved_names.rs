@@ -262,7 +262,7 @@ fn a_replaced_mesh_keeps_its_faces_or_says_what_is_lost() {
         for f in part.features() {
             assert!(part.status(f.id).unwrap().is_ok(), "{}: {:?}", f.name, part.status(f.id));
         }
-        bodies(part).iter().map(|(b, _)| part.kernel().mass_properties(*b).unwrap().volume).sum::<f64>()
+        bodies(part).iter().map(|(b, _)| part.kernel().mass_properties(*b).unwrap().volume.without_mark()).sum::<f64>()
     };
     let before = volume(&st);
     let replace = |st: &mut AppState, name: &str, bytes: Vec<u8>, accept: bool| {

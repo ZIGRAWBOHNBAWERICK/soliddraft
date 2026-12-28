@@ -34,7 +34,7 @@ impl AssemblyDocument {
             within = within.child(*step);
         }
         let names = |mates: Vec<&Mate>, holder: &OccurrencePath| -> Vec<String> {
-            let place = self.table().find(holder).filter(|_| !holder.is_root()).map(|row| self.label(row));
+            let place = self.table().find(holder).filter(|_| !holder.is_root()).map(|row| self.listed_label(row));
             mates
                 .into_iter()
                 .map(|m| place.as_ref().map_or_else(|| m.name().to_owned(), |p| format!("{} in {p}", m.name())))

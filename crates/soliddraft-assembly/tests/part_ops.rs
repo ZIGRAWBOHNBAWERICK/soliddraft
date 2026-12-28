@@ -129,7 +129,7 @@ fn volume(doc: &mut AssemblyDocument) -> f64 {
     let source = KernelSource::new(kernel());
     let report = doc.mass_report(&source, &|k, b| k.mass_properties(b).map_err(|e| e.to_string()));
     assert!(report.left_out.is_empty(), "{:?}", report.left_out);
-    report.volume_mm3
+    report.volume_mm3.without_mark()
 }
 
 /// The world boxes of every part occurrence under `path`, as min and max corners rounded
@@ -239,6 +239,32 @@ fn replace_keeps_the_mates_that_find_their_face_and_lists_the_rest() {
 
 /// A sub-assembly of two 10 mm cubes 20 apart, placed at x = 100: rigid and flexible, it
 /// is patterned, mirrored both ways and replaced.
+#[test]
+fn parts_that_read_alike_are_told_apart_outside_the_tree() {
+    let dir = folder("listed");
+    let cube = dir.join("cube.dwprt");
+    block(&cube, 10.0, 10.0, 10.0);
+    let pair_file = dir.join("pair.dwasm");
+    let mut pair = assembly(&pair_file);
+    let inside = pair.insert(reference(&pair_file, &cube), Placement::IDENTITY).unwrap();
+    pair.finish_loading();
+    pair.save(None).unwrap();
+
+    let root = dir.join("rig.dwasm");
+    let mut doc = assembly(&root);
+    let one = doc.insert(reference(&root, &pair_file), Placement::IDENTITY).unwrap();
+    let two = doc.insert(reference(&root, &pair_file), at(40.0, 0.0, 0.0)).unwrap();
+    doc.finish_loading();
+    let cubes: Vec<OccurrencePath> = [one, two].map(|s| format!("{s}/{inside}").parse().unwrap()).into();
+    let rows = cubes.iter().map(|path| doc.table().find(path).unwrap()).collect::<Vec<_>>();
+    assert_eq!(rows.iter().map(|row| doc.tree_label(*row)).collect::<Vec<_>>(), ["cube<1>", "cube<1>"]);
+    assert_eq!(doc.listed_names(&cubes), ["pair<1> / cube<1>", "pair<2> / cube<1>"]);
+    assert_eq!(doc.listed_label(rows[1]), "pair<2> / cube<1>");
+    // The assembly's own components keep their names, and a path that names nothing is written out.
+    let gone: OccurrencePath = format!("{one}/999").parse().unwrap();
+    assert_eq!(doc.listed_names([&path(one), &gone]), ["pair<1>".to_owned(), gone.to_string()]);
+}
+
 #[test]
 fn the_operations_work_on_rigid_and_flexible_subassemblies() {
     let dir = folder("subassembly");
@@ -1149,7 +1175,7 @@ fn collision_choices_follow_patterns_and_replacements() {
 }
 
 fn labels(doc: &AssemblyDocument) -> Vec<String> {
-    doc.table().children(OccurrenceIndex::ROOT).map(|row| doc.label(row)).collect()
+    doc.table().children(OccurrenceIndex::ROOT).map(|row| doc.tree_label(row)).collect()
 }
 
 /// Names follow the files: copies count for each part and keep their numbers, the assembly
@@ -1173,7 +1199,7 @@ fn names_follow_the_files_and_copies_count_for_each_part() {
     let mut doc = AssemblyDocument::new_with("Assembly1", options());
     assert_eq!(doc.name(), "Assembly1");
     doc.save(Some(&root)).unwrap();
-    assert_eq!((doc.name(), doc.label(OccurrenceIndex::ROOT)), ("bench", "bench".to_owned()));
+    assert_eq!((doc.name(), doc.tree_label(OccurrenceIndex::ROOT)), ("bench", "bench".to_owned()));
 
     let first = doc.insert(reference(&root, &block_file), Placement::IDENTITY).unwrap();
     let a = doc.insert(reference(&root, &pin), at(0.0, 0.0, 30.0)).unwrap();
@@ -1250,4 +1276,97 @@ fn names_follow_the_files_and_copies_count_for_each_part() {
     Document::from_bytes(&std::fs::read(&second).unwrap(), kernel()).unwrap().save(&rewritten).unwrap();
     assert_eq!(stated(&rewritten).as_deref(), Some("block"));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Two plates' holes moved after a configuration was left, and one plate's file is missing. The
+/// other plate's pins are right, those of the missing one stay and are said to, whichever of the
+/// two it is; and the answer is not kept, so with the file back they are right too.
+#[test]
+fn a_missing_part_is_not_forgotten_when_another_pattern_is_read() {
+    let dir = folder("two-patterns");
+    let [p_file, q_file, pin] = ["p", "q", "pin"].map(|n| dir.join(format!("{n}.dwprt")));
+    cylinder(&pin, 4.0, 12.0);
+    let was = [(10.0, 10.0), (40.0, 10.0)];
+    let holes = [&p_file, &q_file].map(|file| plate_with_holes(file, &was));
+    let root = dir.join("sub.dwasm");
+    let mut sub = assembly(&root);
+    let p = sub.insert(reference(&root, &p_file), Placement::IDENTITY).unwrap();
+    let q = sub.insert(reference(&root, &q_file), at(0.0, 100.0, 0.0)).unwrap();
+    let seeds = [10.0, 110.0].map(|y| sub.insert(reference(&root, &pin), at(10.0, y, 0.0)).unwrap());
+    for (plate, seed) in [p, q].into_iter().zip(seeds) {
+        let rule = sub.follow_rule(plate, "Hole1", &[seed], None).unwrap();
+        sub.put_pattern(None, vec![seed], rule, Vec::new()).unwrap();
+    }
+    sub.add_configuration("Raised").unwrap();
+    sub.save(None).unwrap();
+    for (file, hole) in [&p_file, &q_file].into_iter().zip(holes) {
+        move_holes(file, hole, &[(10.0, 10.0), (25.0, 25.0)]);
+    }
+    assert_eq!(sub.rebuild().refusal, None);
+    sub.save(None).unwrap();
+
+    // The middles of the second pins, in plan.
+    let second = |doc: &mut AssemblyDocument| -> Vec<(f64, f64)> {
+        let all = boxes(doc);
+        let copies = all.iter().filter(|(path, _)| path.contains('.'));
+        copies.map(|(_, [low, high])| ((low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0)).collect()
+    };
+    let (moved, stayed) = ([(25.0, 25.0), (25.0, 125.0)], [(40.0, 10.0), (40.0, 110.0)]);
+    for (n, file) in [&p_file, &q_file].into_iter().enumerate() {
+        let bytes = std::fs::read(file).unwrap();
+        std::fs::remove_file(file).unwrap();
+        let above = dir.join(format!("top{n}"));
+        std::fs::create_dir_all(&above).unwrap();
+        let top_file = above.join("top.dwasm");
+        let mut top = assembly(&top_file);
+        let s = top.insert(reference(&top_file, &root), Placement::IDENTITY).unwrap();
+        top.finish_loading();
+        let said = top.set_configuration(s, Some("Raised")).unwrap().messages();
+        let name = ["p", "q"][n];
+        assert!(said[0].starts_with(&format!("{name} in sub in configuration Raised cannot be read")), "{said:?}");
+        let mut expected = moved;
+        expected[n] = stayed[n];
+        assert_eq!(second(&mut top), expected);
+        top.save(None).unwrap();
+        let mut again = AssemblyDocument::open(&top_file, options()).unwrap();
+        assert_eq!((second(&mut again), again.doubts().len()), (expected.to_vec(), 1), "saved, it is still said");
+        std::fs::write(file, bytes).unwrap();
+        let mut back = AssemblyDocument::open(&top_file, options()).unwrap();
+        assert_eq!((second(&mut back), back.doubts()), (moved.to_vec(), vec![]));
+        assert_eq!(again.rebuild().refusal, None);
+        assert_eq!((second(&mut again), again.doubts()), (moved.to_vec(), vec![]));
+    }
+}
+
+/// An opposite hand of a configuration is not made again from half of what its source is now.
+#[test]
+fn an_opposite_hand_waits_for_a_part_that_cannot_be_read() {
+    let dir = folder("opposite-waits");
+    let (pair, first, second) = pair_of_cubes(&dir);
+    let mut source = AssemblyDocument::open(&pair, options()).unwrap();
+    source.add_configuration("Open").unwrap();
+    source.save(None).unwrap();
+    let root = dir.join("rig.dwasm");
+    let mut doc = assembly(&root);
+    let s = doc.insert(reference(&root, &pair), at(100.0, 0.0, 0.0)).unwrap();
+    doc.finish_loading();
+    doc.set_configuration(s, Some("Open")).unwrap();
+    mirror_across(&mut doc, "right", s, OPPOSITE);
+    doc.save(None).unwrap();
+
+    let tops = [first, second].map(|c| face(c, GeneratorChoice::EndCap, None));
+    source.mate_coincident("Level", &tops[0], &tops[1], Alignment::Aligned, false).unwrap();
+    source.save(None).unwrap();
+    let (cube, made) = (dir.join("cube.dwprt"), dir.join("pair (mirrored).dwasm"));
+    let (cube_bytes, was) = (std::fs::read(&cube).unwrap(), std::fs::read(&made).unwrap());
+    std::fs::remove_file(&cube).unwrap();
+    let mut doc = AssemblyDocument::open(&root, options()).unwrap();
+    let notes = doc.rebuild().notes;
+    let waits = "pair (mirrored) was not updated from its source: cube cannot be read";
+    assert!(notes.iter().any(|n| n == waits), "{notes:?}");
+    assert_eq!(std::fs::read(&made).unwrap(), was);
+    std::fs::write(&cube, cube_bytes).unwrap();
+    let report = doc.rebuild();
+    assert_eq!((report.refusal, report.notes), (None, vec![]));
+    assert_ne!(std::fs::read(&made).unwrap(), was, "made again from its source now");
 }

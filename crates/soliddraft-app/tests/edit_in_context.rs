@@ -69,7 +69,7 @@ fn session(state: &AppState) -> &AssemblySession {
 
 fn path_named(state: &AppState, prefix: &str) -> OccurrencePath {
     let s = session(state);
-    let row = s.components().into_iter().find(|r| s.doc.label(*r).starts_with(prefix)).expect("the component");
+    let row = s.components().into_iter().find(|r| s.doc.tree_label(*r).starts_with(prefix)).expect("the component");
     s.doc.table().path(row)
 }
 
@@ -240,7 +240,7 @@ fn a_part_edited_in_its_assembly_takes_and_follows_a_face_of_another_component()
     // Edit part in context from the tree.
     let plate_label = harness.state().state.assembly.session.as_ref().map(|s| {
         let r = s.doc.table().find(&plate_path).unwrap();
-        s.doc.label(r)
+        s.doc.tree_label(r)
     });
     let plate_label = plate_label.unwrap();
     right_click(&mut harness, &plate_label);
@@ -675,7 +675,7 @@ fn a_sketch_follows_the_edges_of_another_part_until_it_is_delinked() {
     let base_path = path_named(&harness.state().state, "base");
     let base_label = {
         let s = session(&harness.state().state);
-        s.doc.label(s.doc.table().find(&base_path).unwrap())
+        s.doc.tree_label(s.doc.table().find(&base_path).unwrap())
     };
     let gone = format!("{base_label} is no longer in the assembly");
     let up = Placement::translation(DVec3::new(0.0, 0.0, 30.0));

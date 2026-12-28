@@ -299,8 +299,12 @@ fn a_part_open_in_two_tabs_is_one_part() {
     let file = rig(&mut app, &case);
     act(&mut app, AssemblyAction::ShowPart);
     let block = app.state().state.doc.model().id();
-    app.state_mut().state.open_in_new_tab = true;
-    push(&mut app, AppAction::Open(Some(file.clone())));
+    // A second copy of the file, which Open itself does not make of an unchanged one.
+    let kernel = app.state().state.doc.kernel().clone();
+    let copy = soliddraft_app::file::open_in_window(&file, kernel, None).unwrap();
+    let window = app.state_mut();
+    window.open_parts.park_active(&mut window.state, copy);
+    app.run_steps(6);
     deepen(&mut app, 25.0);
     tool(&mut app, "save", json!({ "path": file }));
     app.state_mut().state.assembly.session.as_mut().unwrap().assume_quick();

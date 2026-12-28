@@ -16,8 +16,9 @@ use std::sync::Arc;
 use glam::{DQuat, DVec3};
 use soliddraft_assembly::{
     Alignment, AssemblyDocument, BomView, CheckRequest, ComponentId, CutInto, CutKind, CutProfile, CutRole, CutScope,
-    CutStart, Direction, DiskFiles, EndpointSelector, FaceSelector, KernelSource, LastHole, MirrorChoice, MirrorPlane,
-    NewCut, OccurrencePath, OpenOptions, Outcome, PatternRule, Placement, SharedParts, write_step,
+    CutStart, Direction, DiskFiles, EndpointSelector, FaceSelector, GeneratorChoice, KernelSource, LastHole,
+    MirrorChoice, MirrorPlane, NewCut, OccurrencePath, OpenOptions, Outcome, PatternRule, Placement, SharedParts,
+    write_step,
 };
 use soliddraft_document::{CacheOnlyStore, DocRef, identify_file};
 use soliddraft_kernel_api::Kernel;
@@ -145,7 +146,7 @@ fn volume(doc: &mut AssemblyDocument) -> f64 {
     let source = KernelSource::new(kernel());
     let report = doc.mass_report(&source, &|k, b| k.mass_properties(b).map_err(|e| e.to_string()));
     assert!(report.left_out.is_empty(), "{:?}", report.left_out);
-    report.volume_mm3
+    report.volume_mm3.without_mark()
 }
 
 fn assert_volume(doc: &mut AssemblyDocument, expected: f64) {
@@ -1254,4 +1255,51 @@ fn random_edits_leave_every_hole_where_a_fresh_computation_puts_it() {
     }
     println!("{seen:?}");
     assert!(seen.len() >= 6, "most kinds of edit were made: {seen:?}");
+}
+
+/// A plate stood 3 mm aside in a configuration that was left before a mate lined it up. Its hole
+/// is written where the mate puts it there; and a configuration that cannot be shown refuses the
+/// write and is named.
+#[test]
+fn holes_are_written_where_the_mates_put_the_parts_in_each_configuration() {
+    let dir = folder("mated-since");
+    let files = ["a", "b", "c"].map(|n| dir.join(format!("{n}.dwprt")));
+    files.iter().for_each(|f| plate(f));
+    let heights: Vec<(&Path, f64)> = files.iter().map(PathBuf::as_path).zip([20.0, 10.0, 0.0]).collect();
+    let (mut doc, ids) = pile(&dir.join("stack.dwasm"), &heights);
+    let open = doc.add_configuration("Open").unwrap();
+    let default = doc.assembly().active_configuration().unwrap().id;
+    doc.activate_configuration(open).unwrap();
+    doc.move_to(&[(ids[1].into(), at(3.0, 10.0))]).unwrap();
+    doc.activate_configuration(default).unwrap();
+    let side = |id: ComponentId| {
+        let (feature, normal) = ("Boss-Extrude1".into(), Some([1.0, 0.0, 0.0]));
+        let face = FaceSelector::Generator { feature, generator: GeneratorChoice::Side, normal };
+        EndpointSelector { path: id.into(), face }
+    };
+    doc.mate_coincident("X", &side(ids[0]), &side(ids[1]), Alignment::Aligned, false).unwrap();
+    let hole = || series(top(ids[0]), ids.iter().map(|&id| id.into()).collect());
+    let into = || CutInto::Parts(SharedParts::NewConfiguration);
+    doc.put_cut(None, hole(), CutScope::AllConfigurations, into()).unwrap();
+    let all = [(ids[0], (1000, 500, WIDE)), (ids[1], (1000, 500, WIDE)), (ids[2], (1000, 500, DRILL))];
+    assert_holes(&mut doc, &all);
+    doc.activate_configuration(open).unwrap();
+    assert_holes(&mut doc, &all);
+    assert!(!doc.cut_out_of_date(doc.assembly().cuts[0].id), "{:?}", doc.cut_states());
+
+    // Held 3 mm aside in Open, and lined up by the mate: Open cannot be shown.
+    let (mut doc, ids) = pile(&dir.join("held.dwasm"), &heights);
+    let open = doc.add_configuration("Open").unwrap();
+    let default = doc.assembly().active_configuration().unwrap().id;
+    doc.activate_configuration(open).unwrap();
+    doc.move_to(&[(ids[1].into(), at(3.0, 10.0))]).unwrap();
+    doc.activate_configuration(default).unwrap();
+    doc.mate_coincident("X", &side(ids[0]), &side(ids[1]), Alignment::Aligned, false).unwrap();
+    doc.set_fixed(&[ids[0], ids[1]], true).unwrap();
+    let before: Vec<Vec<u8>> = files.iter().map(|f| std::fs::read(f).unwrap()).collect();
+    let parts = ids.iter().map(|&id| id.into()).collect();
+    let refused = doc.put_cut(None, series(top(ids[0]), parts), CutScope::AllConfigurations, into());
+    let refused = refused.unwrap_err().to_string();
+    assert!(refused.contains("configuration Open") && refused.contains('X'), "{refused}");
+    assert_eq!(files.iter().map(|f| std::fs::read(f).unwrap()).collect::<Vec<_>>(), before);
 }

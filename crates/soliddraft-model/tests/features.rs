@@ -64,7 +64,7 @@ fn block(doc: &mut Document, w: f64, h: f64, z0: f64, depth: f64) -> FeatureId {
 }
 
 fn volume(doc: &Document) -> f64 {
-    doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume
+    doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume.without_mark()
 }
 
 fn face_facing(doc: &Document, normal: Vec3, z: f64) -> FaceId {

@@ -1,6 +1,8 @@
 //! `soliddraft draw`: a drawing of a part or a recipe's result without a window, and its
 //! Rebuild when the part changes.
 
+use crate::recipe_refusal;
+use soliddraft_app::geometry_message::{drawing_refusal, refusal};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -18,9 +20,9 @@ use soliddraft_drawing::{
     Template, TitleCell, UndoStack, UpdateReport, ViewId, annotate, derived, display, project,
 };
 use soliddraft_kernel_api::drawing::StandardView;
-use soliddraft_kernel_api::{BooleanOp, Kernel, Point2, Vec3};
+use soliddraft_kernel_api::{BooleanOp, Kernel, MadeSides, Point2, Vec3};
 use soliddraft_kernel_catallax::CatallaxKernel;
-use soliddraft_recipe::{Command as Step, Recipe, Shape};
+use soliddraft_recipe::{Command as Step, NamedBuild, Recipe, Shape};
 
 pub(crate) const USAGE: &str = "\
 usage: soliddraft draw <part.dwprt | recipe.json> [--template <id>] [--views <view>,...] [--dims model|none]
@@ -608,7 +610,7 @@ struct LocationOut {
 fn create(o: &Options) -> Result<(), String> {
     let source_path = PathBuf::from(o.source.as_deref().expect("parse checks"));
     let template = Template::by_id(&o.template).ok_or(format!("unknown template {}", o.template))?;
-    with_part(&source_path, o.kernel_log.as_deref(), |part, source| {
+    with_part(&source_path, o.kernel_log.as_deref(), &MadeSides::default(), |part, source| {
         let stem = source_path.file_stem().and_then(|s| s.to_str()).unwrap_or("drawing").to_owned();
         let outs = if o.outs.is_empty() {
             [file::EXTENSION, "svg", "pdf", "dxf"].iter().map(|e| format!("{stem}.{e}")).collect()
@@ -648,7 +650,7 @@ fn create(o: &Options) -> Result<(), String> {
             requirements: false,
             scale: None,
         };
-        let made = soliddraft_drawing::make_drawing(part, &new).map_err(|e| e.to_string())?;
+        let made = soliddraft_drawing::make_drawing(part, &new).map_err(drawing_refusal)?;
         let (mut drawing, import) = (made.drawing, made.import);
         apply_steps(&mut drawing, part, &o.steps)?;
         let outputs = write_outputs(&drawing, &outs, &source.backend);
@@ -709,10 +711,11 @@ pub(crate) struct Source {
 }
 
 /// Opens the part file at `path` (or replays the recipe there) on the Catallax kernel and
-/// runs `f` on the part.
+/// runs `f` on the part. `known` numbers a recipe's sides as the drawing has them.
 fn with_part<R>(
     path: &Path,
     kernel_log: Option<&Path>,
+    known: &MadeSides,
     f: impl FnOnce(&Part<'_>, &Source) -> Result<R, String>,
 ) -> Result<R, String> {
     let kernel = std::sync::Arc::new(if kernel_log.is_some() {
@@ -740,7 +743,7 @@ fn with_part<R>(
             let value: serde_json::Value =
                 serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
             let revision = ContentHash::of_json(&value);
-            let (part, body, backend) = build(&kernel, &recipe, path, revision.clone())?;
+            let (part, body, backend) = build(&kernel, &recipe, path, revision.clone(), known)?;
             let source = Source { id: None, revision, name: recipe.name.clone(), backend };
             let out = f(&part, &source);
             let _ = kernel.release(body);
@@ -748,7 +751,7 @@ fn with_part<R>(
         }
     })();
     if let Some(path) = kernel_log {
-        let log = kernel.take_diagnostics().map_err(|e| e.to_string())?;
+        let log = kernel.take_diagnostics().map_err(refusal)?;
         let text = serde_json::to_string(&log).expect("diagnostics serialize");
         std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
     }
@@ -793,7 +796,7 @@ pub(crate) fn missing_text(r: &DocRef, m: &Missing) -> String {
 
 fn update(o: &Options) -> Result<(), String> {
     let path = PathBuf::from(o.update.as_deref().expect("parse checks"));
-    let (mut drawing, meta) = file::read(&path).map_err(|e| e.to_string())?;
+    let (mut drawing, meta) = file::read(&path).map_err(refusal)?;
     let resolver = Resolver::new(Some(&path)).with_search_folders(search_folders(&o.search));
     let target = match resolver.resolve(&drawing.model) {
         Resolution::Found(t) => t,
@@ -806,11 +809,12 @@ fn update(o: &Options) -> Result<(), String> {
         }
     };
     let source_path = target.path().expect("a file was found").to_path_buf();
-    with_part(&source_path, o.kernel_log.as_deref(), |part, source| {
+    let known = drawing.made_sides.clone();
+    with_part(&source_path, o.kernel_log.as_deref(), &known, |part, source| {
         let mut stack = soliddraft_drawing::UndoStack::new();
         let report = stack
             .run(&mut drawing, &Command::UpdateFromModel, Some(part))
-            .map_err(|e| e.to_string())?
+            .map_err(drawing_refusal)?
             .expect("an update reports");
         rebind(&mut drawing.model, &target);
         // A drawing from before the envelope is saved under the current name beside it.
@@ -907,7 +911,7 @@ fn update(o: &Options) -> Result<(), String> {
             Ok(requested) => requested,
             Err(error) => {
                 if keep_rebuild {
-                    file::write(&saved, &drawing, &meta).map_err(|e| e.to_string())?;
+                    file::write(&saved, &drawing, &meta).map_err(refusal)?;
                 }
                 return Err(repair_error(error.to_string()));
             }
@@ -929,7 +933,7 @@ fn update(o: &Options) -> Result<(), String> {
             }
             Some(result.map(|()| edited))
         };
-        file::write(&saved, &drawing, &meta).map_err(|e| e.to_string())?;
+        file::write(&saved, &drawing, &meta).map_err(refusal)?;
         if let Some(prepared) = prepared {
             drawing = prepared?;
             file::write(&saved, &drawing, &meta).map_err(|e| repair_error(e.to_string()))?;
@@ -1010,7 +1014,7 @@ struct WrittenFile {
 
 impl OutputReport {
     fn write(&mut self, path: &Path, bytes: Result<Vec<u8>, String>, accuracy: Option<AccuracyCounts>) -> bool {
-        let result = bytes.and_then(|bytes| soliddraft_document::save_atomic(path, &bytes).map_err(|e| e.to_string()));
+        let result = bytes.and_then(|bytes| soliddraft_document::save_atomic(path, &bytes).map_err(refusal));
         let path = path.display().to_string();
         match result {
             Ok(()) => {
@@ -1070,7 +1074,7 @@ fn write_outputs(drawing: &Drawing, outs: &[String], backend: &str) -> OutputRep
             _ if DocKind::of_path(path) == Some(DocKind::Drawing) => {
                 let meta = FileMeta::new(backend, drawing.meta.units);
                 let to = soliddraft_document::kind::saved_path(path, DocKind::Drawing);
-                if !report.write(&to, file::to_bytes(drawing, &meta).map_err(|e| e.to_string()), None) {
+                if !report.write(&to, file::to_bytes(drawing, &meta).map_err(refusal), None) {
                     break;
                 }
             }
@@ -1086,7 +1090,7 @@ fn write_outputs(drawing: &Drawing, outs: &[String], backend: &str) -> OutputRep
                 for sheet in &sheets {
                     accuracy.add(sheet.accuracy());
                 }
-                if !report.write(path, export::pdf(&sheets, &info).map_err(|e| e.to_string()), Some(accuracy)) {
+                if !report.write(path, export::pdf(&sheets, &info).map_err(refusal), Some(accuracy)) {
                     break;
                 }
                 for (_, page) in &mut written {
@@ -1103,7 +1107,7 @@ fn write_outputs(drawing: &Drawing, outs: &[String], backend: &str) -> OutputRep
                     let list = list(i);
                     let dxf = matches!(format, Format::Dxf);
                     let accuracy = if dxf { list.dxf_accuracy() } else { list.accuracy() };
-                    let bytes = export::bytes(list, format, &drawing.meta.title).map_err(|e| e.to_string());
+                    let bytes = export::bytes(list, format, &drawing.meta.title).map_err(refusal);
                     if !report.write(&path, bytes, Some(accuracy)) {
                         break 'outputs;
                     }
@@ -1174,7 +1178,7 @@ fn ensure_sheet(stack: &mut UndoStack, drawing: &mut Drawing, part: &Part, n: us
             name: format!("Sheet{}", drawing.sheets.len() + 1),
             template: drawing.sheets[0].template.clone(),
         };
-        stack.run(drawing, &c, Some(part)).map_err(|e| e.to_string())?;
+        stack.run(drawing, &c, Some(part)).map_err(drawing_refusal)?;
     }
     Ok(())
 }
@@ -1182,9 +1186,9 @@ fn ensure_sheet(stack: &mut UndoStack, drawing: &mut Drawing, part: &Part, n: us
 /// Makes the derived views, view edits and annotations the command line asks for, in
 /// order, through the drawing's commands.
 fn apply_steps(drawing: &mut Drawing, part: &Part, steps: &[Step2]) -> Result<(), String> {
-    let index = PartIndex::build(part).map_err(|e| e.to_string())?;
+    let index = PartIndex::build(part).map_err(drawing_refusal)?;
     let mut stack = UndoStack::new();
-    let err = |e: soliddraft_drawing::DrawingError| e.to_string();
+    let err = drawing_refusal;
     let sheet_for = |drawing: &Drawing, parent: ViewId, asked: Option<usize>| {
         asked.unwrap_or_else(|| project::sheet_of(drawing, parent).unwrap_or(0))
     };
@@ -1352,13 +1356,19 @@ fn build<'k>(
     recipe: &Recipe,
     path: &Path,
     revision: ContentHash,
+    known: &MadeSides,
 ) -> Result<(Part<'k>, soliddraft_kernel_api::BodyId, String), String> {
-    let (report, body) = soliddraft_recipe::build(kernel, recipe).map_err(|e| format!("{}: {e}", path.display()))?;
+    let NamedBuild { report, body, names, sides } = soliddraft_recipe::build_named(kernel, recipe, known)
+        .map_err(|e| format!("{}: {}", path.display(), recipe_refusal(e)))?;
     let backend = format!("{} {}", report.backend.name, report.backend.version);
     // The CLI only writes files, so its views come from the certified mesh.
     let dimensions = feature_dimensions(recipe);
     let part = Part {
-        geometry: Box::new(soliddraft_drawing::KernelBody::new(kernel, body)),
+        geometry: Box::new(soliddraft_drawing::NamedBody {
+            body: soliddraft_drawing::KernelBody::new(kernel, body),
+            names,
+            sides,
+        }),
         digest: revision,
         dimensions,
         namer: None,

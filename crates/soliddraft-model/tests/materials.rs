@@ -9,8 +9,9 @@ use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_materials::{Appearance, AppearanceId, Catalog, MaterialId, Srgb, Unknown};
 use soliddraft_model::sketch::{P2, Sketch, SolveStatus, solve::solve};
 use soliddraft_model::{
-    AppearanceTarget, Command, CommandError, DatumPlane, Document, EndCondition, ExtrudeFeature, ExtrudeOp, FeatureId,
-    FeatureKind, FileError, MassError, ProfileSource, RepairReason, SketchFeature, SketchPlane,
+    AppearanceTarget, Command, CommandError, DatumPlane, Document, EndCondition, ExtrudeFeature, ExtrudeOp, FaceRef,
+    FeatureId, FeatureKind, FileError, MassError, PatternFeature, PatternSpec, ProfileSource, RepairReason,
+    SketchFeature, SketchPlane,
 };
 
 fn doc() -> Document {
@@ -95,7 +96,7 @@ fn a_material_gives_mass_and_its_default_appearance() {
     assert_eq!(m.name, "Aluminium 6061-T6");
     let mass = d.mass(None).unwrap();
     // 12 000 mm³ at 2713 kg/m³.
-    assert!((mass.mass_kg - 12000.0 * 2713.0 * 1e-9).abs() < 1e-9, "{}", mass.mass_kg);
+    assert!((mass.kg - 12000.0 * 2713.0 * 1e-9).abs() < 1e-9, "{}", mass.kg);
     assert!(mass.centre_mm[0].abs() < 1e-6 && (mass.centre_mm[2] - 5.0).abs() < 1e-6, "{:?}", mass.centre_mm);
     assert_eq!(d.part_appearance(None).id.as_str(), "aluminium-brushed");
     assert_eq!(d.undo_label(), Some("set material Aluminium 6061-T6"));
@@ -151,6 +152,75 @@ fn the_most_specific_appearance_wins() {
     d.execute(Command::SetAppearance { target: top, appearance: None, scope: ConfigScope::All }).unwrap();
     assert_eq!(d.materials().appearances.len(), 2);
     assert_eq!(d.undo_label().unwrap(), "remove appearance from Boss-Extrude1 · End cap");
+}
+
+/// Appearances put on in one command come to what they come to one after another: later ones
+/// replace earlier ones at their place and in their configurations, and one undo takes all off.
+#[test]
+fn appearances_in_one_command_are_those_put_on_one_by_one() {
+    let mut d = doc();
+    let e = block(&mut d);
+    let topology = d.kernel().topology(d.body().unwrap()).unwrap();
+    let mut places = vec![AppearanceTarget::Part, AppearanceTarget::Body { body: 0 }];
+    places.push(AppearanceTarget::Feature { feature: e });
+    places.extend(topology.faces.iter().map(|f| AppearanceTarget::Face { face: d.face_ref(f.id).unwrap() }));
+    let scopes = [ConfigScope::All, ConfigScope::Only(vec![ConfigurationId("small".into())])];
+    let commands: Vec<Command> = (0..60usize)
+        .map(|i| {
+            let id = format!("c{}", i * 5 % 7);
+            let colour = Appearance::new(id.clone(), id, Srgb::new(i as u8, 0, 0));
+            Command::SetAppearance {
+                target: places[i * 7 % places.len()].clone(),
+                appearance: (i % 4 != 3).then_some(colour),
+                scope: scopes[i / 3 % 2].clone(),
+            }
+        })
+        .collect();
+    let mut one_by_one = d.fork();
+    commands.iter().for_each(|command| drop(one_by_one.execute(command.clone()).unwrap()));
+    let before = d.materials().clone();
+    let (first, last) = commands.split_at(20);
+    d.execute(Command::Batch { label: "First".into(), commands: first.to_vec() }).unwrap();
+    let between = d.materials().clone();
+    d.execute(Command::Batch { label: "Colours".into(), commands: last.to_vec() }).unwrap();
+    assert!(d.materials().appearances.len() > 6);
+    assert_eq!(d.materials(), one_by_one.materials());
+    d.undo().unwrap();
+    assert_eq!(*d.materials(), between);
+    d.undo().unwrap();
+    assert_eq!(*d.materials(), before);
+    d.redo().unwrap();
+    d.redo().unwrap();
+    assert_eq!(d.materials(), one_by_one.materials());
+}
+
+/// A reference by number alone, as an older part has it, and one by sources can be the same face
+/// where two by sources with that number are not. A colour that takes the place of one is known by
+/// its own reference from then on, so another face's does not take it for its place.
+#[test]
+fn a_colour_that_replaces_another_is_known_by_its_own_reference() {
+    let mut d = doc();
+    block(&mut d);
+    let layout = PatternSpec::Linear { direction: Vec3::X, spacing: 60.0, count: 3, second: None };
+    add(&mut d, FeatureKind::Pattern(PatternFeature { source: None, layout, skipped: Vec::new() }));
+    let topology = d.kernel().topology(d.body().unwrap()).unwrap();
+    let refs: Vec<_> = topology.faces.iter().map(|f| (f.id, d.face_ref(f.id).unwrap())).collect();
+    let mut copies = refs.into_iter().filter(|(_, r)| !r.of.is_empty());
+    let (face_a, a) = copies.next().unwrap();
+    let (face_b, b) = copies.find(|(_, r)| r.generator == a.generator && r.of != a.of).unwrap();
+    let number = FaceRef { of: Default::default(), ..a.clone() };
+    let same_number = FaceRef { ordinal: a.ordinal, ..b };
+    let small = ConfigurationId("small".into());
+    let only = ConfigScope::Only(vec![small.clone()]);
+    for (face, id, scope) in
+        [(number, "red", ConfigScope::All), (a, "blue", only.clone()), (same_number, "green", only)]
+    {
+        let appearance = Some(Appearance::new(id, id, Srgb::new(1, 2, 3)));
+        d.execute(Command::SetAppearance { target: AppearanceTarget::Face { face }, appearance, scope }).unwrap();
+    }
+    let table = d.appearance_table(Some(&small));
+    assert!(table.lost.is_empty(), "{:?}", table.lost);
+    assert_eq!([face_a, face_b].map(|face| table.of(face).id.as_str()), ["blue", "green"]);
 }
 
 #[test]

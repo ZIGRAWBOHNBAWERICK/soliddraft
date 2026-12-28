@@ -71,7 +71,7 @@ fn assert_built(doc: &Document) {
 
 fn volume(doc: &Document) -> f64 {
     assert_built(doc);
-    doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume
+    doc.kernel().mass_properties(doc.body().unwrap()).unwrap().volume.without_mark()
 }
 
 #[track_caller]
@@ -1102,6 +1102,9 @@ fn a_file_with_any_name_of_the_plastic_tools_says_so() {
     let input = Input::Parameter { feature: extrude, parameter: Parameter::Taper };
     doc.execute(Command::Drive { input, expression: "=2+1".into() }).unwrap();
     assert!(new(&doc));
+    // The hashes do not count the format: worked out without it, they are the ones the file gets.
+    let written = doc.manifest();
+    assert_eq!((written.semantic_hash, written.geometry_hash), (doc.semantic_hash(), Some(doc.geometry_hash())));
     let json = doc.part_json();
     let earlier = json.replace(PLASTIC_FORMAT, "soliddraft-part/19");
     let refused = Document::from_part_json(&earlier, kernel()).err().unwrap().to_string();

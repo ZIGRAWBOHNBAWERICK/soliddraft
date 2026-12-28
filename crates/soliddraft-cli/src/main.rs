@@ -67,6 +67,7 @@ mod screenshot;
 mod script;
 mod view;
 
+use soliddraft_app::geometry_message::refusal;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -148,6 +149,17 @@ quality `soliddraft quality --help` describes the quality command: a part's
 
 asm     `soliddraft asm --help` describes the assembly commands.
 ";
+
+/// What a recipe refused, with the kernel's reason in the user's words. The step it names
+/// stays.
+pub(crate) fn recipe_refusal(error: soliddraft_recipe::RecipeError) -> String {
+    use soliddraft_recipe::RecipeError;
+    match error {
+        RecipeError::StepFailed { step, error } => format!("step {step} failed: {}", refusal(error)),
+        RecipeError::Query { step, error } => format!("query on step {step} failed: {}", refusal(error)),
+        other => other.to_string(),
+    }
+}
 
 fn main() -> ExitCode {
     soliddraft_app::script::serve_when_asked();
@@ -269,7 +281,7 @@ fn replay(args: &[String]) -> ExitCode {
         let report = std::fs::read_to_string(file)
             .map_err(|e| e.to_string())
             .and_then(|text| soliddraft_recipe::parse(&text).map_err(|e| e.to_string()))
-            .and_then(|recipe| soliddraft_recipe::replay(&kernel, &recipe).map_err(|e| e.to_string()));
+            .and_then(|recipe| soliddraft_recipe::replay(&kernel, &recipe).map_err(recipe_refusal));
         match report {
             Ok(r) if json => println!("{}", serde_json::to_string(&r).expect("reports serialise")),
             Ok(r) => print_report(file, &r, steps),
@@ -292,9 +304,9 @@ fn line(b: &BodySummary) -> String {
         b.faces,
         b.edges,
         b.vertices,
-        b.volume,
+        b.volume.without_mark(),
         b.area,
-        b.estimate.map(|e| format!(" ({})", e.words())).unwrap_or_default(),
+        b.volume.mark(),
         if b.valid { "yes" } else { "no" },
         b.digest
     )
@@ -324,7 +336,12 @@ fn print_report(file: &str, r: &ReplayReport, steps: bool) {
                     s.id, profile.loops, profile.tags
                 ),
                 StepOutcome::ExpectedError { error } => {
-                    println!("  {:<14} {:<9} failed as expected, inputs unchanged: {error}", s.id, s.op.name())
+                    println!(
+                        "  {:<14} {:<9} failed as expected, inputs unchanged: {}",
+                        s.id,
+                        s.op.name(),
+                        refusal(error)
+                    )
                 }
             }
         }
@@ -343,7 +360,7 @@ fn status_text(status: &FeatureStatus) -> (&'static str, String) {
             "repair_needed",
             repairs.iter().map(|r| format!("{}: {}", r.slot, r.message)).collect::<Vec<_>>().join("; "),
         ),
-        FeatureStatus::Failed(message) => ("failed", message.clone()),
+        FeatureStatus::Failed(message) => ("failed", refusal(message)),
     }
 }
 
@@ -371,7 +388,7 @@ fn part(args: &[String]) -> ExitCode {
             Ok(d) => d,
             Err(e) => {
                 ok = false;
-                eprintln!("{file}: {e}");
+                eprintln!("{file}: {}", refusal(&e));
                 continue;
             }
         };
@@ -389,10 +406,10 @@ fn part(args: &[String]) -> ExitCode {
         // An approximate part that cannot be measured closely enough is still a sound part.
         let approximate = doc.body().is_some_and(|b| kernel.body_accuracy(b).is_ok_and(|a| a != BodyAccuracy::Exact));
         let unmeasured = match &body {
-            Some(Err(KernelError::Unsupported(why))) if approximate => Some(why.clone()),
+            Some(Err(KernelError::Unsupported(why))) if approximate => Some(refusal(why)),
             Some(Err(e)) => {
                 ok = false;
-                eprintln!("{file}: {e}");
+                eprintln!("{file}: {}", refusal(e));
                 None
             }
             _ => None,
@@ -413,9 +430,9 @@ fn part(args: &[String]) -> ExitCode {
                 })).collect::<Vec<_>>(),
                 "body": body,
                 "material": doc.material(None).map(|m| &m.id),
-                "mass_kg": mass.map(|m| m.mass_kg),
+                "mass_kg": mass.map(|m| m.kg.without_mark()),
             });
-            if let Some(estimate) = mass.and_then(|m| m.estimate) {
+            if let Some(estimate) = mass.and_then(|m| m.kg.estimate()) {
                 report["mass_estimate"] = serde_json::json!(estimate);
             }
             if let Some(why) = &unmeasured {
@@ -435,13 +452,8 @@ fn part(args: &[String]) -> ExitCode {
                 (None, None) => println!("  body: none"),
             }
             match (doc.material(None), doc.mass(None)) {
-                (Some(m), Ok(mass)) => println!(
-                    "  material: {}, mass {:.6} kg{}",
-                    m.name,
-                    mass.mass_kg,
-                    mass.estimate.map(|e| format!(" ({})", e.words())).unwrap_or_default()
-                ),
-                (Some(m), Err(e)) => println!("  material: {}, mass unknown ({e})", m.name),
+                (Some(m), Ok(mass)) => println!("  material: {}, mass {}", m.name, mass.kg.text(6, "kg")),
+                (Some(m), Err(e)) => println!("  material: {}, mass unknown ({})", m.name, refusal(&e)),
                 (None, _) => println!("  material: not set"),
             }
         }

@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use glam::{DQuat, DVec3};
+use soliddraft_document::DocKind;
 use soliddraft_model::repeats::{Move, PlaceKey, Repeats};
 
 use super::invalid;
@@ -339,9 +340,20 @@ impl AssemblyDocument {
         let mut changed = false;
         for (id, was) in driven {
             let PatternRule::Driven { component, document, feature, name, places: old } = &was else { continue };
-            let Some(now) = self.placed_document(*component).ok().and_then(|d| d.id) else { continue };
+            let Ok(placed) = self.placed_document(*component) else { continue };
+            let (Some(now), kind) = (placed.id, placed.kind) else { continue };
             let same = now == *document;
-            let all = self.part_repeats(*component).unwrap_or_default();
+            let all = match self.part_repeats(*component) {
+                Ok(all) => all,
+                // A part that cannot be read says nothing about the places it has.
+                Err(_) if kind == DocKind::Part => {
+                    notes.push(format!(
+                        "The part pattern {id} follows cannot be read, so its copies stay where they were"
+                    ));
+                    continue;
+                }
+                Err(_) => Vec::new(),
+            };
             // Another part's feature of the same number is another feature.
             let found = all.iter().find(|r| if same { r.feature.0 == *feature } else { r.name == *name });
             let Some(repeats) = found else {

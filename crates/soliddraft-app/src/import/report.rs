@@ -5,6 +5,7 @@
 //! something out. It never shows while the tree is browsed. With an imported assembly
 //! open, it lists what that scene import left out.
 
+use crate::windows::Place;
 use soliddraft_kernel_api::{Approval, BodyKind, ImportFormat};
 use soliddraft_model::import_record::ImportNote;
 use soliddraft_model::{AppearanceTarget, RepairReason};
@@ -355,7 +356,7 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
     let scene = scene_import(state);
     let mut open = true;
     let mut action = None;
-    egui::Window::new("Import report").collapsible(false).open(&mut open).show(ctx, |ui| {
+    egui::Window::new("Import report").collapsible(false).in_middle(ctx).open(&mut open).show(ctx, |ui| {
         if let Some((file, notes)) = &scene {
             ui.set_max_width(520.0);
             ui.strong(format!("{file} was imported as a scene."));

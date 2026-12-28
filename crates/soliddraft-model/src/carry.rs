@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::command::{Applied, UndoEntry};
+use crate::command::{Applied, UndoEntry, colour, runs};
 use crate::feature::{Feature, FeatureId, FeatureKind};
 use crate::materials::{AppearanceTarget, PartMaterials};
 use crate::pairing::{merged, merged_list};
@@ -191,30 +191,46 @@ impl Document {
     /// when there is nothing left of it to do. On an error this part is as it was.
     fn carry(&mut self, was: &mut Document, command: Command) -> Result<Option<Applied>, CommandError> {
         if let Command::Batch { label, commands } = command {
-            let (mut done, mut failed): (Vec<Applied>, _) = (Vec::new(), None);
-            for command in commands {
+            let (mut created, mut failed) = (None, None);
+            let (mut inverses, mut redone): (Vec<Command>, Vec<Command>) = (Vec::new(), Vec::new());
+            for mut run in runs(commands) {
                 if failed.is_some() {
-                    was.apply(command, true)?;
+                    if run.len() > 1 {
+                        was.set_appearances(&run.iter().filter_map(colour).collect::<Vec<_>>(), true)?;
+                    } else {
+                        was.apply(run.remove(0), true)?;
+                    }
                     continue;
                 }
-                match self.carry(was, command) {
-                    Ok(applied) => done.extend(applied),
+                let carried = if run.len() > 1 {
+                    self.carry_colours(was, run).map(Some)
+                } else {
+                    self.carry(was, run.remove(0)).map(|applied| {
+                        let applied = applied?;
+                        created = applied.created.or(created);
+                        Some((applied.inverse, vec![applied.redo]))
+                    })
+                };
+                match carried {
+                    Ok(Some((inverse, redo))) => {
+                        inverses.push(inverse);
+                        redone.extend(redo);
+                    }
+                    Ok(None) => {}
                     Err(error) => failed = Some(error),
                 }
             }
             if let Some(error) = failed {
-                for applied in done.into_iter().rev() {
-                    self.apply(applied.inverse, true)?;
+                for inverse in inverses.into_iter().rev() {
+                    self.apply(inverse, true)?;
                 }
                 return Err(error);
             }
-            if done.is_empty() {
+            if inverses.is_empty() {
                 return Ok(None);
             }
-            let created = done.iter().rev().find_map(|applied| applied.created);
-            let commands = done.iter().map(|applied| applied.redo.clone()).collect();
-            let redo = Command::Batch { label: label.clone(), commands };
-            let inverses = done.into_iter().rev().map(|applied| applied.inverse).collect();
+            inverses.reverse();
+            let redo = Command::Batch { label: label.clone(), commands: redone };
             let inverse = Command::Batch { label: label.clone(), commands: inverses };
             return Ok(Some(Applied { inverse, redo, created, label }));
         }
@@ -244,6 +260,20 @@ impl Document {
         let made = was.whole().with(wanted, next_body);
         let command = self.take(made, None, "");
         self.apply(command, false).map(Some)
+    }
+
+    /// [`Self::carry`] for appearances put on together. Returns the way back, and what was put on.
+    fn carry_colours(
+        &mut self,
+        was: &mut Document,
+        commands: Vec<Command>,
+    ) -> Result<(Command, Vec<Command>), CommandError> {
+        was.set_appearances(&commands.iter().filter_map(colour).collect::<Vec<_>>(), true)?;
+        let bodies = same_bodies(&was.features, &self.features);
+        let commands: Option<Vec<Command>> = commands.into_iter().map(|command| on_bodies(command, &bodies)).collect();
+        let commands = commands.ok_or(CommandError::Empty("change"))?;
+        let old = self.set_appearances(&commands.iter().filter_map(colour).collect::<Vec<_>>(), true)?;
+        Ok((Command::RestoreMaterials { state: Box::new(old) }, commands))
     }
 
     /// Puts edits back on top of this part, which were made on `was` when the undo stack was
@@ -341,4 +371,56 @@ fn on_bodies(command: Command, bodies: &Bodies) -> Option<Command> {
         }
         other => other,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use soliddraft_document::ConfigScope;
+    use soliddraft_kernel_catallax::CatallaxKernel;
+    use soliddraft_materials::{Appearance, Srgb};
+
+    use super::*;
+    use crate::{BuiltinShape, DatumPlane, EndCondition, ExtrudeFeature, ExtrudeOp, ProfileSource};
+
+    /// Colours put on in one command go to another version of the part as one change with one way
+    /// back, and come to what they come to one by one.
+    #[test]
+    fn colours_in_one_command_are_carried_together() {
+        let mut was = Document::new("Block", Arc::new(CatallaxKernel::new()));
+        let shape = BuiltinShape::Rectangle { width: 40.0, height: 30.0 };
+        let kind = FeatureKind::Extrude(ExtrudeFeature {
+            profile: ProfileSource::Shape { datum: DatumPlane::Top, shape },
+            operation: ExtrudeOp::Boss,
+            end: EndCondition::Blind { depth: 10.0 },
+            reverse: false,
+            options: Default::default(),
+        });
+        let add = Command::AddFeature { kind, name: None, position: None, via_assistant: false };
+        let feature = was.execute(add).unwrap().created.unwrap();
+        let mut places = vec![AppearanceTarget::Feature { feature }, AppearanceTarget::Body { body: 0 }];
+        let faces = was.kernel().topology(was.body().unwrap()).unwrap().faces;
+        places.extend(faces.iter().map(|f| AppearanceTarget::Face { face: was.face_ref(f.id).unwrap() }));
+        let paint = |(i, target): (usize, &AppearanceTarget)| Command::SetAppearance {
+            target: target.clone(),
+            appearance: Some(Appearance::new(format!("c{i}"), format!("c{i}"), Srgb::new(i as u8, 0, 0))),
+            scope: ConfigScope::All,
+        };
+        let commands: Vec<Command> = places.iter().enumerate().map(paint).collect();
+
+        let (mut together, mut singly) = (was.fork(), was.fork());
+        let (mut was_singly, before) = (was.fork(), was.materials().clone());
+        for command in commands.clone() {
+            singly.carry(&mut was_singly, command).unwrap().unwrap();
+        }
+        let batch = Command::Batch { label: "Colours".into(), commands };
+        let applied = together.carry(&mut was, batch).unwrap().unwrap();
+        assert_eq!((together.materials(), was.materials()), (singly.materials(), was_singly.materials()));
+        assert!(matches!(&applied.inverse, Command::Batch { commands, .. } if commands.len() == 1));
+        together.apply(applied.inverse, true).unwrap();
+        assert_eq!(*together.materials(), before);
+        together.apply(applied.redo, true).unwrap();
+        assert_eq!(together.materials(), singly.materials());
+    }
 }

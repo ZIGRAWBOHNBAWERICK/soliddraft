@@ -365,7 +365,7 @@ fn committed(app: &App) -> Committed {
 
 fn volume(doc: &Document) -> f64 {
     let body = doc.display_body().expect("a body");
-    doc.kernel().mass_properties(body).expect("mass properties").volume
+    doc.kernel().mass_properties(body).expect("mass properties").volume.without_mark()
 }
 
 /// Bounds and topology counts of the shown body. The kernel's own box is a padded

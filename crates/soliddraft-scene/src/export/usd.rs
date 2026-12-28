@@ -253,7 +253,7 @@ fn rigid_body(x: &mut String, a: &Articulation, root: &str, looks: &str, i: usiz
     if let Some(i) = &l.inertial {
         let (moments, axes) = check::principal(i.inertia_kg_mm2);
         let turn = DQuat::from_mat3(&DMat3::from_cols(axes[0], axes[1], axes[0].cross(axes[1]))).normalize();
-        let _ = writeln!(x, "{pad}float physics:mass = {}", num(i.mass_kg));
+        let _ = writeln!(x, "{pad}float physics:mass = {}", num(i.mass_kg.without_mark()));
         let _ = writeln!(x, "{pad}point3f physics:centerOfMass = {}", tuple(&i.centre_mm.map(|v| v * 0.001)));
         let _ = writeln!(x, "{pad}float3 physics:diagonalInertia = {}", tuple(&moments.map(|v| v * 1e-6)));
         let _ = writeln!(x, "{pad}quatf physics:principalAxes = {}", quat(turn));

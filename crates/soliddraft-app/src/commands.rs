@@ -739,7 +739,7 @@ impl CommandSpec {
         let text = self.hint_now(state).unwrap_or_else(|| self.doc.to_owned());
         let context = Context::of(state);
         let works = |k: &Shortcut| k.scope.applies(context) && !state.shortcuts.is_taken(*k, context);
-        match state.shortcuts.keys_of(self.id).into_iter().find(works) {
+        match state.shortcuts.printed_keys_of(self.id).into_iter().find(works) {
             Some(k) if self.is_enabled(state) => format!("{text} ({})", k.text()),
             _ => text,
         }
@@ -1189,9 +1189,17 @@ impl Shortcuts {
         }
     }
 
+    /// The keys menus, tooltips and the shortcuts window print for `id`. In the browser those
+    /// it keeps for itself are left out, since pressing one there usually does nothing here.
+    /// They stay bound: a window that does pass one on, as an installed app's may, is answered.
+    pub fn printed_keys_of(&self, id: &str) -> Vec<Shortcut> {
+        let printed = |k: &Shortcut| !(cfg!(target_arch = "wasm32") && browser_keeps(k));
+        self.keys_of(id).into_iter().filter(printed).collect()
+    }
+
     /// The first shortcut for `id`, as menus and buttons show it.
     pub fn shortcut_text(&self, id: &str) -> Option<String> {
-        self.keys_of(id).first().map(Shortcut::text)
+        self.printed_keys_of(id).first().map(Shortcut::text)
     }
 
     /// The primary chord for `id`, if one is bound.
@@ -1338,6 +1346,11 @@ impl Shortcuts {
             self.overrides.insert(c.id.to_owned(), value);
         }
     }
+}
+
+/// Whether a browser keeps a shortcut for itself: a new window or tab, or closing one.
+fn browser_keeps(key: &Shortcut) -> bool {
+    (key.modifiers.command || key.modifiers.ctrl) && matches!(key.key, Key::N | Key::T | Key::W)
 }
 
 /// A search result.
@@ -2686,11 +2699,13 @@ fn registry() -> Vec<CommandSpec> {
             .app_only("It opens the Preferences window"),
         // Files.
         cmd("new_part", "New part", Icon::Glyph("new"), "Start a new, empty part")
-            .key(Scope::Part, ctrl, Key::N)
+            .both()
+            .key(Scope::App, ctrl, Key::N)
             .run(|_| AppAction::NewPart)
 .agents(Agents::Mcp, "In place of the open part, which is not saved first.", Vec::new).undo(Undo::Replaces),
         cmd("open", "Open", Icon::Glyph("open"), "Open a part, drawing or assembly; a drawing opens its part too")
-            .key(Scope::Part, ctrl, Key::O)
+            .both()
+            .key(Scope::App, ctrl, Key::O)
             .run(|_| AppAction::Open(None))
             .agents(
                 Agents::Mcp,
@@ -3193,6 +3208,7 @@ fn registry() -> Vec<CommandSpec> {
     .chain(crate::timeline::registry::commands())
     // Last, so its tile does not fold away one that was there before.
     .chain(crate::generators::registry::commands())
+    .chain(crate::screws::registry::commands())
     .collect()
 }
 

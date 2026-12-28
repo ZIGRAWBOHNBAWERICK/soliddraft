@@ -412,7 +412,7 @@ impl TabViewer for Panels<'_> {
                     st.section.gpu_preview = st.viewport.graphics_tier == crate::viewport::look::Tier::Full;
                     // Refresh first: a cut it takes is drawn with the window's word on it.
                     st.section.refresh(&st.doc, ui.ctx());
-                    st.section.show(ui.ctx(), &st.doc);
+                    st.section.show(ui.ctx(), &st.doc, st.viewport.rect);
                 }
                 st.viewport.section_active = section_allowed && st.section.enabled;
                 let section_mesh = section_allowed.then(|| st.section.mesh(&st.doc)).flatten();

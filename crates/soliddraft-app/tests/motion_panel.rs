@@ -810,7 +810,7 @@ fn a_crank_taken_with_the_pointer_takes_its_slider_along() {
             let rod = (0..session(app).components().len())
                 .find(|i| {
                     let s = session(app);
-                    s.doc.label(s.components()[*i]).contains("Slider")
+                    s.doc.tree_label(s.components()[*i]).contains("Slider")
                 })
                 .expect("the slider came back");
             let start = drawn(app, rod);

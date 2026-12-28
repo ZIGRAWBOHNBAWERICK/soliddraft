@@ -30,8 +30,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use soliddraft_kernel_api::scan::ScanDeviation;
 use soliddraft_kernel_api::{
-    Approval, BodyId, BodyKind, EarlierFace, EarlierNumbering, FaceInfo, FaceRole, ImportFormat, ImportRoute, Kernel,
-    RepairRecord, SurfaceKind, TessellationParams, Topology,
+    Amount, Approval, BodyId, BodyKind, EarlierFace, EarlierNumbering, FaceInfo, FaceRole, ImportFormat, ImportRoute,
+    Kernel, MassEstimate, RepairRecord, SurfaceKind, TessellationParams, Topology,
 };
 
 use crate::feature::{Feature, FeatureId, FeatureKind, ImportStepFeature, InheritedName};
@@ -335,7 +335,7 @@ impl Readings {
         imported: Option<&Imported>,
         names: &mut [NamedFace],
         reader: &str,
-        topology: impl FnOnce() -> Option<Topology>,
+        topology: impl FnOnce() -> Option<Arc<Topology>>,
         refs: impl FnOnce() -> Vec<FaceRef>,
     ) {
         let Some(file) = FileFaces::of(&feature.kind) else { return };
@@ -472,7 +472,7 @@ pub(crate) const MEASURED_WITHIN: f64 = 0.01;
 impl Measured {
     /// Measures an imported body. `None` when it has no extent to measure.
     pub(crate) fn of(kernel: &dyn Kernel, body: BodyId, tolerance_mm: Option<f64>) -> Option<Measured> {
-        let topology = kernel.topology(body).ok()?;
+        let topology = kernel.shared_topology(body).ok()?;
         let (min, max) = (topology.bbox.min, topology.bbox.max);
         let bounds_mm = [[min.x, min.y, min.z], [max.x, max.y, max.z]];
         bounds_mm.iter().flatten().all(|v| v.is_finite()).then(|| Measured {
@@ -498,10 +498,10 @@ impl Measured {
         let mut out = Vec::new();
         match (self.volume_mm3, now.volume_mm3) {
             (Some(was), Some(is)) if (is - was).abs() > within * now.area_mm2 => {
-                out.push(format!("its volume was {} mm³ and is now {} mm³", shown(was), shown(is)));
+                out.push(format!("its volume was {} and is now {}", measured_volume(was), measured_volume(is)));
             }
             (Some(was), None) => {
-                out.push(format!("its volume was {} mm³ and could not be measured now", shown(was)));
+                out.push(format!("its volume was {} and could not be measured now", measured_volume(was)));
             }
             _ => {}
         }
@@ -559,6 +559,12 @@ fn volume(kernel: &dyn Kernel, body: BodyId, topology: &Topology) -> Option<f64>
 }
 
 /// A length or volume to six significant digits.
+/// A volume measured on a mesh, which is an estimate.
+fn measured_volume(mm3: f64) -> String {
+    let volume = Amount::from(mm3).marked(MassEstimate::default());
+    format!("{} mm³{}", shown(mm3), volume.mark())
+}
+
 fn shown(value: f64) -> String {
     if value == 0.0 {
         return "0".into();
@@ -829,7 +835,10 @@ mod tests {
         let near = note("a.step", &was, &read("two", measured(1023.0, 10.03, 0.01))).unwrap();
         assert!(!near.changed && near.message.contains("matches the saved one to within 0.04 mm"), "{near:?}");
         let volume = note("a.step", &was, &read("two", measured(1025.0, 10.0, 0.01))).unwrap();
-        assert!(volume.changed && volume.message.contains("was 1000 mm³ and is now 1025 mm³"), "{volume:?}");
+        assert!(
+            volume.changed && volume.message.contains("was 1000 mm³ (estimate) and is now 1025 mm³ (estimate)"),
+            "{volume:?}"
+        );
         let reach = note("a.step", &was, &read("two", measured(1000.0, 10.05, 0.01))).unwrap();
         assert!(reach.changed && reach.message.contains("along X"), "{reach:?}");
         // 2.1 mm over 600 mm² is more than the cube holds, so it does not excuse a third of it.
@@ -860,7 +869,7 @@ mod tests {
         let was = read("one", measured(1000.0, 10.0, 0.01));
         let blind = |reach| read("two", Measured { volume_mm3: None, ..measured(0.0, reach, 0.01) });
         let told = note("a.step", &was, &blind(12.0)).unwrap();
-        assert!(told.changed && told.message.contains("1000 mm³ and could not be measured now"), "{told:?}");
+        assert!(told.changed && told.message.contains("1000 mm³ (estimate) and could not be measured now"), "{told:?}");
         assert!(told.message.contains("along X") && !told.message.contains("saved without"), "{told:?}");
         let answers = BTreeMap::new();
         let held = |reading| Some(Answered { answers: answers.clone(), reading });
@@ -895,6 +904,7 @@ mod tests {
             vertices: Vec::new(),
             bbox: Aabb { min: Vec3::ZERO, max: Vec3::ZERO },
             display_chord_height: None,
+            index: Default::default(),
         }
     }
 
@@ -931,7 +941,7 @@ mod tests {
         let topology = stack(numbers);
         let mut names: Vec<NamedFace> =
             topology.faces.iter().map(|face| NamedFace::new(face.origins[0].clone(), Generator::Other, 0)).collect();
-        readings.settle(&feature(), None, &mut names, "two", || Some(topology), || refs.to_vec());
+        readings.settle(&feature(), None, &mut names, "two", || Some(Arc::new(topology)), || refs.to_vec());
         names.iter().map(|name| name.ordinal).collect()
     }
 
@@ -957,7 +967,7 @@ mod tests {
             let mut names: Vec<NamedFace> = topology.faces.iter().map(name).collect();
             let reading = Some(read(reader, measured(1000.0, 10.0, 0.01)));
             let imported = Imported { record: record(), reading, earlier: Vec::new(), tolerance_mm: None };
-            readings.settle(&feature(), Some(&imported), &mut names, reader, || Some(topology), Vec::new);
+            readings.settle(&feature(), Some(&imported), &mut names, reader, || Some(Arc::new(topology)), Vec::new);
             names.iter().map(|name| name.stated).collect::<Vec<_>>()
         };
         let reopened =

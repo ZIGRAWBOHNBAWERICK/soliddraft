@@ -2,6 +2,7 @@
 
 use crate::document::{Command, Document, FeatureId, FeatureKind, Selection};
 use crate::state::{AppState, NoteKind};
+use crate::windows::Place;
 use egui::{Color32, Stroke};
 use glam::Vec3;
 use soliddraft_kernel_api::scan::{FittedScan, ScanDeviation, ScanMapPoint, ScanReference, ScanSource};
@@ -174,7 +175,7 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
     let mut accept_fit = false;
     let mut fit_now = false;
     let mut cancel = false;
-    egui::Window::new("Scan workspace").open(&mut open).default_width(430.0).show(ctx, |ui| {
+    egui::Window::new("Scan workspace").beside(ctx, state.viewport.rect).open(&mut open).default_width(430.0).show(ctx, |ui| {
         ui.label("Reference coordinates are in millimetres. A scan has no volume.");
         if let Some(review) = &state.scan.review {
             ui.label(&review.source.name);

@@ -189,7 +189,7 @@ fn the_import_hashes_its_bytes_and_keeps_them_unchanged() {
     let i = import();
     assert_eq!(i.sha256, sha256_hex(STEP));
     assert_eq!(i.sha256.len(), 64);
-    assert_eq!(i.source, STEP);
+    assert_eq!(*i.source, *STEP);
     assert!(i.hash_matches());
 }
 
@@ -202,7 +202,7 @@ fn without_a_backend_reader_the_import_fails_in_words_and_keeps_the_source() {
     let message = failure(&doc, id);
     assert_eq!(message, "This file cannot be read here, so open another.");
     let Some(FeatureKind::ImportStep(kept)) = doc.feature(id).map(|f| f.kind.clone()) else { panic!() };
-    assert_eq!(kept.source, STEP);
+    assert_eq!(*kept.source, *STEP);
 }
 
 #[test]
@@ -212,7 +212,7 @@ fn a_hash_that_does_not_match_the_bytes_is_refused() {
     bad.sha256 = sha256_hex(b"other");
     assert!(add(&mut doc, FeatureKind::ImportStep(bad)).is_err());
     let mut empty = import();
-    empty.source.clear();
+    empty.source = Vec::new().into();
     empty.sha256 = sha256_hex(b"");
     assert!(add(&mut doc, FeatureKind::ImportStep(empty)).is_err());
     assert!(doc.features().is_empty());
@@ -269,7 +269,7 @@ fn source_bytes_reopen_identically() {
     let reopened = Document::from_bytes(&bytes, kernel.clone()).unwrap();
     let Some(FeatureKind::ImportStep(back)) = reopened.feature(id).map(|f| f.kind.clone()) else { panic!() };
     assert_eq!(back, i);
-    assert_eq!(back.source, source);
+    assert_eq!(*back.source, *source);
     assert_eq!(reopened.to_bytes().unwrap(), bytes, "saving an opened file reproduces it");
     assert_eq!(status(&reopened, id), FeatureStatus::Ok);
 }
@@ -281,7 +281,7 @@ fn the_bodies_of_one_file_hold_it_once() {
     use std::io::Write;
     /// A journal kept in memory.
     #[derive(Clone, Default)]
-    struct Kept(Arc<Mutex<Vec<u8>>>);
+    struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);
     impl Write for Kept {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
             self.0.lock().unwrap().extend_from_slice(bytes);
@@ -313,13 +313,18 @@ fn the_bodies_of_one_file_hold_it_once() {
     let mut doc = Document::new("Two blocks", kernel.clone());
     let file = ImportStepFeature::new("two-blocks.step", source.to_vec());
     let solids = doc.kernel().source_solids(file.format, &file.source).unwrap();
-    let bodies =
-        solids.into_iter().map(|solid| ImportStepFeature { source_solid: Some(solid), ..file.clone() }).collect();
-    doc.execute(Command::ImportBodies(bodies)).unwrap();
+    let body = |solid| Command::AddFeature {
+        kind: FeatureKind::ImportStep(ImportStepFeature { source_solid: Some(solid), ..file.clone() }),
+        name: None,
+        position: None,
+        via_assistant: false,
+    };
+    let commands = solids.into_iter().map(body).collect();
+    doc.execute(Command::Batch { label: "Import".into(), commands }).unwrap();
     assert!(shared(&doc));
     let recorded = String::from_utf8(journal.0.lock().unwrap().clone()).unwrap();
     session.close();
-    let command = recorded.lines().find(|line| line.contains("import_bodies")).expect("the import is recorded");
+    let command = recorded.lines().find(|line| line.contains("\"batch\"")).expect("the import is recorded");
     assert!(once(command));
     let command: serde_json::Value = serde_json::from_str(command).unwrap();
     let mut replayed = Document::new("Two blocks", kernel.clone());

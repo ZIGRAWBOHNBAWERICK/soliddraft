@@ -104,7 +104,7 @@ pub fn relative_path(from: &Path, target: &Path) -> String {
     let f: Vec<Component> = from.components().collect();
     let t: Vec<Component> = target.components().collect();
     if f.first() != t.first() {
-        return slashes(&target);
+        return slashed(&target);
     }
     let common = f.iter().zip(&t).take_while(|(a, b)| a == b).count();
     let mut parts: Vec<String> = std::iter::repeat_n("..".to_owned(), f.len() - common).collect();
@@ -132,8 +132,10 @@ pub fn normalize(path: &Path) -> PathBuf {
     out
 }
 
-fn slashes(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
+/// `path` as a reference holds it: with forward slashes on every system. Where a backslash is
+/// not a separator it is part of a name, and stays.
+pub fn slashed(path: &Path) -> String {
+    path.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/")
 }
 
 #[cfg(test)]
@@ -168,5 +170,13 @@ mod tests {
         assert_eq!(r.path, "../parts/p.dwprt");
         assert_eq!(r.stored_path(Path::new("/w/drawings/d.dwdrw")), Path::new("/w/parts/p.dwprt"));
         assert_eq!(normalize(Path::new("../a/./b/../c")), Path::new("../a/c"));
+    }
+
+    #[test]
+    fn a_path_is_held_with_forward_slashes_and_keeps_its_names() {
+        let path: PathBuf = ["parts", "left", "c.dwprt"].iter().collect();
+        assert_eq!(slashed(&path), "parts/left/c.dwprt");
+        #[cfg(unix)]
+        assert_eq!(slashed(Path::new("/a/left\\right.dwprt")), "/a/left\\right.dwprt");
     }
 }

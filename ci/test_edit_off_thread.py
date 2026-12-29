@@ -18,12 +18,14 @@ check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
 
 
-def unprivileged_events_allowed():
+def events_allowed():
+    """Whether the kernel lets this process record itself. Only a try tells: a container can
+    refuse the call to root, whatever kernel.perf_event_paranoid says."""
     try:
-        level = int(pathlib.Path('/proc/sys/kernel/perf_event_paranoid').read_text())
-    except (OSError, ValueError):
+        check.Switches(os.getpid()).close()
+    except PermissionError:
         return False
-    return os.geteuid() == 0 or level <= 2
+    return True
 
 
 class Verdict(unittest.TestCase):
@@ -63,7 +65,7 @@ class Verdict(unittest.TestCase):
             check.runnable_waits(['7 0 opened', '7 0 lost'], 7)
 
 
-@unittest.skipUnless(sys.platform == 'linux' and unprivileged_events_allowed(), 'needs Linux perf events')
+@unittest.skipUnless(sys.platform == 'linux' and events_allowed(), 'needs Linux perf events')
 class Kernel(unittest.TestCase):
     def test_the_record_tells_a_preempted_thread_from_a_sleeping_one(self):
         # One processor, shared with a busy loop: 200 ms of work must wait for it, then a sleep.

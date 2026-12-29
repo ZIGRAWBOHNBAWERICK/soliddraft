@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use web_time::Instant;
 
+use soliddraft_document::reference::slashed;
 use soliddraft_document::resolve::{Location, RefStatus, Resolution, Resolver};
 use soliddraft_document::{
     ContentHash, DocKind, DocRef, DocumentId, OpenDocument, Package, RevisionStore, StatedName, identify_file,
@@ -275,7 +276,7 @@ impl Lookup {
             && let Some(holder) = holder
         {
             let target = reference.stored_path(holder);
-            reference.path = std::path::absolute(&target).unwrap_or(target).to_string_lossy().into_owned();
+            reference.path = slashed(&std::path::absolute(&target).unwrap_or(target));
         }
         reference
     }

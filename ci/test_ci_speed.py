@@ -10,6 +10,7 @@ import tempfile
 import textwrap
 import unittest
 from unittest import mock
+from xml.sax.saxutils import escape
 
 from balance import filterset, inventory, matcher, partition, run_shard
 
@@ -192,6 +193,40 @@ class Balancing(unittest.TestCase):
         command = invoke.call_args.args[0]
         self.assertEqual(command[command.index('--filter-expr') + 1], 'none()')
         self.assertEqual(command[command.index('--no-tests') + 1], 'pass')
+
+    def test_only_a_shader_the_compiler_service_refused_is_run_again(self):
+        refused = ('ERROR indirect-validation error: ComputePipeline(Internal("new_compute_pipeline_state: NSError '
+                   '{ code: 2, localizedDescription: \\"Compilation failed\\", domain: \\"CompilerError\\" }"))')
+        listing = {'rust-suites': {'app::suite': {'testcases': {
+            name: {'ignored': False, 'filter-match': {'status': 'matches'}} for name in ('a', 'b', 'c')}}}}
+
+        def shard(failures, codes):
+            """Runs a shard whose first report has these failures; the codes are nextest's, run by run."""
+            cases = ''.join(f'<testcase classname="app::suite" name="{name}"><failure>panicked</failure>'
+                            f'<system-err>{escape(text)}</system-err></testcase>' for name, text in failures.items())
+            with tempfile.TemporaryDirectory() as temporary:
+                root = pathlib.Path(temporary)
+                (root / 'ci').mkdir()
+                (root / 'ci/nextest.toml').write_text('')
+                for name in ('test-durations.json', 'test-durations-macos.json'):
+                    (root / 'ci' / name).write_text('{"seconds": {}}')
+                junit = root / 'target/nextest/ci/junit.xml'
+                junit.parent.mkdir(parents=True)
+                report = f'<testsuites><testsuite>{cases}<testcase classname="app::suite" name="c"/></testsuite></testsuites>'
+                junit.write_text(report)
+                with mock.patch('balance.ROOT', root), mock.patch('balance.subprocess.run', side_effect=[
+                        mock.Mock(stdout=json.dumps(listing)), *(mock.Mock(returncode=code) for code in codes)]) as invoke:
+                    code = run_shard('archive', '1/1')
+                self.assertEqual(junit.read_text(), report)
+                return code, [call.args[0][-1] for call in invoke.call_args_list[1:]]
+
+        code, filters = shard({'a': refused}, [100, 0])
+        self.assertEqual(code, 0)
+        self.assertEqual(filters[1:], [filterset(['app::suite\ta'])])
+        self.assertEqual(shard({'a': refused, 'b': refused}, [100, 100])[0], 100, 'a shader that is wrong stays red')
+        for failures, code in (({'a': 'assertion failed'}, 100), ({'a': refused, 'b': 'assertion failed'}, 100),
+                               ({}, 0), ({'a': refused}, 101)):
+            self.assertEqual((shard(failures, [code])[0], len(shard(failures, [code])[1])), (code, 1), failures)
 
     def test_invalid_shard_cannot_invoke_nextest(self):
         with mock.patch('balance.subprocess.run') as invoke:

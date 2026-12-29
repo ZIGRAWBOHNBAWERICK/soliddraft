@@ -11,7 +11,7 @@ fn action(action: CutAction) -> AppAction {
 }
 
 fn lit(s: &AppState, tool: CutTool) -> bool {
-    s.assembly.cuts.open == Some(tool)
+    s.assembly.cuts.open == Some(tool) && s.properties_shown()
 }
 
 pub(crate) fn commands() -> Vec<CommandSpec> {

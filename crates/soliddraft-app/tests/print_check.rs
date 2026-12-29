@@ -53,7 +53,10 @@ fn mesh_exports_show_the_native_certificate_before_writing() {
         assert_eq!(check.route, "brep");
         assert!(check.certified_accuracy_mm <= check.requested_accuracy_mm);
         assert_eq!(check.stages.len(), 6);
-        assert!(app.query_by_label("Print route: boundary model").is_some());
+        // What it says is in a user's words.
+        for word in ["route", "brep", "control", "boundary"] {
+            assert!(app.query_all_by_label_contains(word).next().is_none(), "{word}: {}", output.report.summary());
+        }
         assert_eq!(std::fs::read(&path).unwrap(), previous);
         let expected = output.bytes.clone();
         case.frame(&mut app, format.extension());
@@ -168,7 +171,7 @@ fn a_field_export_reviews_its_native_route_and_verdict_before_saving() {
     assert_eq!(report.route, "field");
     assert_eq!(dialog.requested_mm, 0.5);
     assert!(report.closed && report.connected && report.non_self_intersecting);
-    assert!(app.query_by_label("Print route: distance field").is_some());
+    assert!(app.query_by_label("The surface is closed, does not cross itself and is in one piece.").is_some());
     assert!(!path.exists());
     let expected = output.bytes.clone();
     case.frame(&mut app, "certified-field");

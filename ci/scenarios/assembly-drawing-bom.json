@@ -169,7 +169,7 @@
         ]
       },
       "checks": [],
-      "refused": "save the assembly first"
+      "refused": "Save the assembly first"
     },
     {
       "tool": "assembly_save",

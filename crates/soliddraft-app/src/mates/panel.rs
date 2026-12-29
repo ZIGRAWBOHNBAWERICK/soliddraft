@@ -773,8 +773,8 @@ pub fn apply(state: &mut AppState, action: MateAction) {
         MateAction::Toggle => {
             state.assembly.mate.open = !state.assembly.mate.open;
             if state.assembly.mate.open {
-                state.assembly.interference.open = false;
-                state.assembly.configure.open = false;
+                state.assembly.close_panels();
+                state.assembly.mate.open = true;
                 state.assembly.mate.start_afresh();
                 // A face clicked before Mate is its first pick.
                 if let Some((path, face)) = crate::assembly::clicked_face(state) {

@@ -1018,7 +1018,13 @@ impl SolidDraftApp {
                         match sel {
                             crate::state::SketchSel::Entity(e) => s.sketch.remove_entity(e),
                             crate::state::SketchSel::Constraint(c) => s.sketch.remove_constraint(c),
-                            crate::state::SketchSel::Point(_) => {}
+                            // A point drawn as such goes. The end of a line stays with its line.
+                            crate::state::SketchSel::Point(p) => {
+                                let kind = s.sketch.entity(p.entity).map(|e| &e.kind);
+                                if matches!(kind, Some(crate::sketch::EntityKind::Point { .. })) {
+                                    s.sketch.remove_entity(p.entity);
+                                }
+                            }
                         }
                     }
                     s.selection.clear();

@@ -386,3 +386,110 @@ fn precision_says_a_part_made_here_is_exact_and_which_steps_two_methods_build() 
     ribbon::until(&mut app, "the new measurement", |app| says(app, "This part is exact."));
     assert!(!says(&app, "This report is of the part as it was."));
 }
+
+/// Opened parts that are close, not exact, hide each other in its views. Those views are the
+/// drawing's own: it is up to date as it is made, until the assembly changes, and an update
+/// brings it back.
+#[test]
+fn a_drawing_of_an_opened_assembly_is_out_of_date_only_after_a_change() {
+    let case = ribbon::case("step-drawing");
+    let input = case.path("stack.stp");
+    let dir = input.parent().unwrap().to_owned();
+    std::fs::write(&input, stack()).unwrap();
+    let mut app = ribbon::app(ribbon::blank());
+    open(&mut app, &input);
+    app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Save(Some(dir.join("stack.dwasm")))));
+    app.run_steps(4);
+    let session = |app: &ribbon::App| app.state().state.drawing.session.as_ref().unwrap().is_up_to_date();
+    let told = |app: &ribbon::App| soliddraft_app::behind::notice(&app.state().state, Shown::Drawing).map(|n| n.head);
+
+    let made = call(&mut app, "assembly_make_drawing", json!({}));
+    app.run_steps(4);
+    case.frame(&mut app, "made");
+    assert!(session(&app), "{:?}", told(&app));
+    assert_eq!(told(&app), None);
+    let hid = |app: &ribbon::App| {
+        let drawing = &app.state().state.drawing.session.as_ref().unwrap().doc.drawing;
+        let measured = |v: &soliddraft_drawing::View| {
+            v.geometry.approximate.iter().any(|code| code == soliddraft_drawing::PART_VISIBILITY)
+        };
+        drawing.sheets[0].views.iter().all(measured)
+    };
+    assert!(hid(&app), "the parts hide each other in every view");
+    let front = made["drawing"]["sheets"][0]["views"][1]["id"].clone();
+    let across = json!({ "view": front, "through": [0, 0, 3], "direction": "vertical", "flip": false });
+    call(&mut app, "drawing_section", across);
+    assert!(session(&app) && hid(&app), "nor is a section through them out of date");
+    call(&mut app, "drawing_export_svg", json!({ "path": dir.join("stack.svg") }));
+
+    call(&mut app, "show_assembly", json!({}));
+    let first = {
+        let s = app.state().state.assembly.session.as_ref().unwrap();
+        s.doc.table().path(s.components()[0])
+    };
+    app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Delete(Some(first))));
+    app.run_steps(6);
+    assert!(told(&app).is_some(), "a part was taken out of the assembly");
+    call(&mut app, "drawing_rebuild", json!({}));
+    app.run_steps(4);
+    case.frame(&mut app, "updated");
+    assert!(session(&app), "{:?}", told(&app));
+    assert!(told(&app).is_none_or(|head| !head.contains("out of date")), "{:?}", told(&app));
+}
+
+/// Mass props shows the volume, the area, the centre and how far off they may be, with its pane
+/// closed before: of the part when nothing is selected, of its body, and of a feature. The
+/// assistant and a script read the same numbers and words.
+#[test]
+fn mass_props_shows_what_it_measured_of_the_part_its_body_or_a_feature() {
+    use soliddraft_app::document::Selection;
+    use soliddraft_app::panels::Pane;
+    let case = ribbon::case("mass-props");
+    let shown = |app: &mut ribbon::App, what: &str| {
+        assert!(!app.state().state.pane_shown(Pane::Props), "{what}: the pane starts closed");
+        ribbon::run_command(app, "mass_properties");
+        ribbon::until(app, "the mass properties", |app| says(app, " mm³"));
+        app.run_steps(2);
+        case.frame(app, what);
+        assert!(app.state().state.pane_shown(Pane::Props), "{what}");
+    };
+    // 60 x 40 x 20 mm: 48000 mm³ and 2 (2400 + 1200 + 800) mm², with its middle at half its height.
+    for what in ["part", "body", "feature"] {
+        let mut app = ribbon::app(ribbon::plate());
+        let feature = app.state().state.doc.features.last().unwrap().id;
+        app.state_mut().state.doc.selection = match what {
+            "part" => None,
+            "body" => Some(Selection::Body),
+            _ => Some(Selection::Feature(feature)),
+        };
+        shown(&mut app, what);
+        for row in ["48000 mm³", "8800 mm²", "0, 0, 10 mm", "None, the shape is exact"] {
+            assert!(app.query_by_label(row).is_some(), "{what}: {row}");
+        }
+        let read = call(&mut app, "mass_properties", json!({}));
+        assert_eq!((&read["volume_mm3"], &read["area_mm2"]), (&json!(48000.0), &json!(8800.0)));
+        assert_eq!(read["centre_of_mass"], json!([0.0, 0.0, 10.0]));
+        assert_eq!(read["weight_error"], "None, the shape is exact");
+    }
+
+    // A disc whose rim is 0.1 mm off its wall: 600 pi mm³, as near as it says.
+    let input = case.path("disc.stp");
+    std::fs::write(&input, loose_disc()).unwrap();
+    let mut app = ribbon::app(ribbon::blank());
+    app.state_mut().state.push(AppAction::Open(Some(input)));
+    app.run_steps(3);
+    ribbon::until(&mut app, "the part to open", |app| {
+        let doc = &app.state().state.doc;
+        doc.display_body().is_some() && !doc.proof_pending()
+    });
+    app.run_steps(4);
+    shown(&mut app, "opened");
+    let read = call(&mut app, "mass_properties", json!({}));
+    let error = read["weight_error"].as_str().unwrap();
+    let percent: f64 = error.trim_start_matches("Within about ").trim_end_matches('%').parse().unwrap();
+    let volume = read["volume_mm3"].as_f64().unwrap();
+    let true_volume = 600.0 * std::f64::consts::PI;
+    assert!((volume - true_volume).abs() <= percent / 100.0 * true_volume, "{volume} within {percent}%");
+    assert!(app.query_by_label(error).is_some(), "{error}");
+    assert!(says(&app, &format!("{volume} mm³ (estimate, within about {percent}%)")), "{volume} {error}");
+}

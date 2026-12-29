@@ -653,3 +653,117 @@ mod tests {
         assert!((here - 0.002).abs() < 1e-8, "{here}");
     }
 }
+
+/// Temporary: what Catallax says of public parts whose weight or gap reads wrong.
+#[cfg(test)]
+mod zz {
+    use super::*;
+    use std::time::Instant;
+
+    fn look(url: &str) {
+        let name = url.rsplit('/').next().unwrap();
+        let got = std::process::Command::new("curl").args(["-sSfL", "-m", "60", url]).output().unwrap();
+        assert!(got.status.success(), "{}", String::from_utf8_lossy(&got.stderr));
+        let kernel = crate::CatallaxKernel::new();
+        let from = Instant::now();
+        let opened = kernel.opened_step(&got.stdout).unwrap();
+        eprintln!("ZZ {name}: opened in {:.2} s", from.elapsed().as_secs_f64());
+        for (index, outcome) in opened.bodies().iter().enumerate() {
+            let faces = opened.source().bodies()[index].name();
+            let kind = match opened.body(index) {
+                Some(BodyView::Certified { .. }) => "certified",
+                Some(BodyView::Numerical(_)) => "numerical",
+                Some(BodyView::Tolerant { .. }) => "tolerant",
+                _ => "surfaces",
+            };
+            eprintln!(
+                "ZZ {name} body {index} {faces}: {:?} {kind}, approximate {}, repairs {:?}, healed {}",
+                outcome.tier(),
+                outcome.approximate(),
+                outcome.source_repairs(),
+                outcome.healing().is_some()
+            );
+            match opened.body(index) {
+                Some(BodyView::Certified { model, body }) if outcome.approximate() => {
+                    for mark in model.body(body).marks.iter().take(6) {
+                        eprintln!("ZZ {name} body {index} mark {mark:?}");
+                    }
+                    for work in [1_000_000u64, 100_000_000] {
+                        let from = Instant::now();
+                        let (answer, spent) = RequestPolicy::Limited(work).run(|| {
+                            let mut dec = catallax_numbers::Decider::default();
+                            let accuracy = catallax_measure::Accuracy::default();
+                            catallax_measure::mass_properties(model, body, &accuracy, &mut dec)
+                        });
+                        let took = from.elapsed().as_secs_f64();
+                        match answer {
+                            Err(refusal) => eprintln!("ZZ {name} body {index} work {work}: {} in {took:.2} s", refusal.code),
+                            Ok(answer) => {
+                                let show = |e: &catallax_measure::Enclosure| {
+                                    format!("[{:.6e}, {:.6e}]", e.lo.to_f64_nearest(), e.hi.to_f64_nearest())
+                                };
+                                eprintln!(
+                                    "ZZ {name} body {index} work {work}: in {took:.2} s, spent {:?}, volume {}, area {}, inertia {:?}, marks {:?}",
+                                    spent.request.used,
+                                    show(&answer.value.volume),
+                                    show(&answer.value.area),
+                                    answer.value.inertia.as_ref().map(|t| t.each_ref().map(|r| r.each_ref().map(show))),
+                                    answer.marks.iter().map(|m| (m.code, m.detail.clone())).collect::<Vec<_>>()
+                                );
+                            }
+                        }
+                    }
+                }
+                Some(BodyView::Numerical(body)) => {
+                    for check in body.evidence().checks() {
+                        use catallax_numbers::NumericalCheck::{Passed, ProvedRange, Samples};
+                        match check {
+                            Samples { name: own, scope, samples } => {
+                                let most = samples.iter().map(|s| s.distance_upper_mm.to_f64_nearest()).fold(0.0, f64::max);
+                                if most > 1e-7 {
+                                    eprintln!("ZZ {name} body {index} samples {own} {scope}: {} up to {most:.3e}", samples.len());
+                                }
+                            }
+                            ProvedRange { name: own, scope, upper_mm, .. } => {
+                                eprintln!("ZZ {name} body {index} range {own} {scope}: {:.3e}", upper_mm.to_f64_nearest());
+                            }
+                            Passed { .. } => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let shown = super::super::cover::tests::open(std::str::from_utf8(&got.stdout).unwrap());
+        let from = Instant::now();
+        let mass = shown.mass_properties();
+        eprintln!("ZZ {name} APP weighed in {:.2} s: {mass:?}", from.elapsed().as_secs_f64());
+        let from = Instant::now();
+        let quick = shown.fit().map(|fit| fit.gap_mm);
+        let measured = shown.measure_gaps().map(|()| shown.fit());
+        eprintln!("ZZ {name} APP gap at once {quick:?}, in {:.2} s {measured:?}", from.elapsed().as_secs_f64());
+    }
+
+    const NIRVANA: &str =
+        "https://raw.githubusercontent.com/Houraiji9/nirvana-phoenix/467b8b9ab4af63ef9c360819c3a9cdc2702caea6/cad/parts/";
+
+    #[test]
+    fn zz_button() {
+        look("https://raw.githubusercontent.com/YiannisBourkelis/autoptis/e80df6249f36489d956e4a683973fff606d60412/hardware/case/step/small_button_print_3.step");
+    }
+
+    #[test]
+    fn zz_wattle() {
+        look(&format!("{NIRVANA}NV-HD-09L_Wattle_L.step"));
+    }
+
+    #[test]
+    fn zz_eye() {
+        look(&format!("{NIRVANA}NV-HD-05L_Eye_base_L.step"));
+    }
+
+    #[test]
+    fn zz_deck() {
+        look("https://raw.githubusercontent.com/matthewyongenwang-coder/fence-without-barriers/f144b2e71330b144dd697f866331652602d22a59/cad/exports/step/deck.step");
+    }
+}

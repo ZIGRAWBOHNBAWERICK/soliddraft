@@ -30,6 +30,7 @@ never has full marks. "planted" breaks good files on purpose and fails unless th
 each fault.
 """
 import argparse
+import atexit
 import collections
 import concurrent.futures
 import ctypes
@@ -481,6 +482,24 @@ def declared(path):
             'uncertainty': max(stated) if stated else None}
 
 
+RUNNING = set()
+
+
+def own_folder():
+    """One folder for all this run writes on the way, which goes with it however it ends."""
+    tempfile.tempdir = tempfile.mkdtemp(prefix='step-score-')
+    remove = lambda: shutil.rmtree(tempfile.tempdir, ignore_errors=True)
+    atexit.register(remove)
+
+    def stop(*_):
+        for child in list(RUNNING):
+            os.killpg(child, signal.SIGKILL)
+        remove()
+        os._exit(1)
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+
+
 def dies_with_us():
     """Has the system end this process when the script ends (Linux)."""
     if sys.platform == 'linux':
@@ -493,6 +512,7 @@ def limited(command, seconds, megabytes, log):
     with open(log, 'w') as out, open(f'{log}.err', 'w') as err:
         # A run that is stopped takes its programs with it: nothing would hold them to a limit.
         child = subprocess.Popen(command, stdout=out, stderr=err, start_new_session=True, preexec_fn=dies_with_us)
+        RUNNING.add(child.pid)
         end, said, why = time.monotonic() + seconds, 0, None
         while child.poll() is None and why is None:
             time.sleep(0.05)
@@ -508,6 +528,8 @@ def limited(command, seconds, megabytes, log):
                 pass
         if why:
             os.killpg(child.pid, signal.SIGKILL)
+        # Not a moment later: another program may get its number.
+        RUNNING.discard(child.pid)
         code = child.wait()
     if why or code == 0:
         return why
@@ -578,6 +600,8 @@ def near(a, b, share=CLOSE):
 def worded(text):
     """A refusal with its numbers and names taken out, so that one cause reads one way."""
     text = re.sub(r'^(run: )?line \d+ \([^)]*\): ', '', str(text))
+    # A refusal of the engine's as it writes them.
+    text = re.sub(r'^.*"detail":"([^"]*)".*$', r'\1', text)
     text = re.sub(r'(`[^`]*`|"[^"]*"|#\d+|Imported\d+[^,.;:]*)', 'X', text)
     return re.sub(r'-?\d+(\.\d+)?(e-?\d+)?', 'N', text).strip().rstrip('.')[:160]
 
@@ -826,6 +850,8 @@ def judge(facts):
              else 'a body is missing' + told if held[0] < said['solids'] else 'more bodies than the file declares')
     elif held[1] < loose:
         lose('opens', 'a loose surface is left out' + told)
+    elif not unread and sum(b.get('faces', 0) for b in bodies if not b['solid']) < source.get('loose_faces', 0):
+        lose('opens', 'a face of a loose surface is left out')
     if unread and not by['part-refused']:
         for item in ('shape', 'draws', 'tolerance'):
             lose(item, halted or 'a part was not reached')
@@ -870,6 +896,8 @@ def judge(facts):
                 lose('shape', 'the written STEP file does not hold the same solids')
             elif not all(s['valid'] for s in back['solids']):
                 lose('shape', 'the written STEP file is not valid in OpenCASCADE')
+            elif back['loose_faces'] < min(source['loose_faces'], sum(b.get('faces', 0) for b in part['bodies'] if not b['solid'])):
+                lose('shape', 'the written STEP file leaves a loose surface out')
             # Its reading of our file beside its reading of the source, so that both are off alike.
             elif any(not near(a['volume'], b and b['volume']) for a, b in pairs(back['solids'], known)):
                 lose('shape', 'the written STEP file has another volume')
@@ -1138,6 +1166,7 @@ def main():
     parser.add_argument('--python')
     parser.add_argument('--engine', default='')
     o = parser.parse_args()
+    own_folder()
     if o.command == 'planted':
         sys.exit(not planted(o.soliddraft.resolve(), o.python))
     if o.command == 'report':

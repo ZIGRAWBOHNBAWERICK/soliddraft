@@ -2,9 +2,9 @@
 
 Written by `ci/step_score.py report`; run it again rather than editing this page. [How it is scored and run](../step-score.md).
 
-Recorded on 29 Dec 2026. SolidDraft with the engine pinned at Catallax 016de28c7; what these numbers show of the engine is the limit of that version. All of it ran on GitHub machines. Of the census only the 305 files with an address of their own are here, so they are no fair sample of the 3,000. The whole census runs once SolidDraft has the next engine. Known causes are explained in [step-score.md](../step-score.md#known-causes).
+Recorded on 29 Dec 2026. SolidDraft with the engine pinned at Catallax 016de28c7; what these numbers show of the engine is the limit of that version. All of it ran on GitHub machines. Of the census only the 305 files with an address of their own are here, so they are no fair sample of the 3,000. The whole census runs once SolidDraft has the next engine. Known causes are explained in [step-score.md](../step-score.md#known-causes). The files that hold a loose surface, and a few beside them, ran again after SolidDraft learned to open such surfaces; that is the second program.
 
-Scored with program 79063ac1ded4 (744 files). A program is named by the start of its SHA-256.
+Scored with program 79063ac1ded4 (724 files), program ed8e043c0343 (20 files). A program is named by the start of its SHA-256.
 
 | | 3d-builds | census | assemblies |
 | --- | ---: | ---: | ---: |
@@ -12,16 +12,16 @@ Scored with program 79063ac1ded4 (744 files). A program is named by the start of
 | Run | 422 | 305 | 17 |
 | Not fetched | 0 | 0 | 0 |
 | Holds no body, not scored | 0 | 1 | 5 |
-| **Full marks** | **386 of 422** | **222 of 304** | **10 of 12** |
-| opens | 420 of 422 | 281 of 304 | 12 of 12 |
-| shape | 419 of 422 | 260 of 301 | 11 of 12 |
-| draws | 417 of 422 | 268 of 304 | 12 of 12 |
+| **Full marks** | **386 of 422** | **223 of 304** | **10 of 12** |
+| opens | 420 of 422 | 285 of 304 | 12 of 12 |
+| shape | 419 of 422 | 260 of 302 | 11 of 12 |
+| draws | 417 of 422 | 266 of 304 | 12 of 12 |
 | tolerance | 420 of 422 | 281 of 304 | 12 of 12 |
-| reopens | 420 of 422 | 283 of 304 | 12 of 12 |
-| hole | 380 of 415 | 226 of 301 | 11 of 12 |
+| reopens | 420 of 422 | 284 of 304 | 12 of 12 |
+| hole | 380 of 415 | 227 of 301 | 11 of 12 |
 | Not fully judged, so without full marks: OpenCASCADE gave no answer | 0 | 3 | 0 |
 | Opens and draws in 10 s and 2048 MB | 315 of 422 | 189 of 304 | 11 of 12 |
-| Bodies, and exact ones | 733, 357 | 1339, 152 | 18, 0 |
+| Bodies, and exact ones | 733, 357 | 1356, 151 | 18, 0 |
 | States a wider gap than the file allows itself | 0 | 2 | 4 |
 
 ## Files without full marks, by cause
@@ -38,11 +38,11 @@ census (9): 00000040, 00000113, 00000157, 00000165, 00000166, 00000574, 00000597
 
 census (13): 00000011, 00000013, 00000094, 00000192, 00000193, 00000204, 00000205, 00000207, 00000227, 00000229, 00000497, 00000546, 00000756
 
-### 11: hole, This hole could not be made, so try another size or place
+### 13: hole, This hole could not be made, so try another size or place
 
 3d-builds (1): nir-071
 
-census (10): 00000023, 00000064, 00000223, 00000236, 00000290, 00000489, 00000646, 00000916, 00000964, 00000987
+census (12): 00000023, 00000064, 00000081, 00000223, 00000236, 00000290, 00000341, 00000489, 00000646, 00000916, 00000964, 00000987
 
 ### 8: opens, opening takes over 4096 MB
 
@@ -52,17 +52,13 @@ census (8): 00000194, 00000217, 00000402, 00000414, 00000623, 00000773, 00000959
 
 census (5): 00000775, 00000776, 00000781, 00000788, 00000792
 
-### 5: opens, a loose surface is left out: This STEP body's faces do not form a consistently closed solid
+### 5: opens, opening takes over 300 s
 
-census (5): 00000454, 00000533, 00000662, 00000761, 00000810
+census (5): 00000286, 00000432, 00000533, 00000565, 00000569
 
-### 4: opens, a loose surface is left out: This STEP body is open surfaces, not a closed solid
+### 4: opens, a loose surface is left out: This STEP body's faces do not form a consistently closed solid
 
-census (4): 00000081, 00000087, 00000584, 00000677
-
-### 4: opens, opening takes over 300 s
-
-census (4): 00000286, 00000432, 00000565, 00000569
+census (4): 00000454, 00000662, 00000761, 00000810
 
 ### 3: draws, a drawn face is folded
 
@@ -134,9 +130,9 @@ census (1): 00000583
 
 census (1): 00000225
 
-### 1: opens, a loose surface is left out: This STEP body's surfaces or curves could not be read. Export it again as a STEP solid
+### 1: opens, a face of a loose surface is left out
 
-census (1): 00000341
+census (1): 00000584
 
 ### 1: opens, drawing takes over 300 s
 
@@ -167,26 +163,26 @@ census (1): 00000095
 OpenCASCADE gave no answer here, which says nothing about SolidDraft.
 
 - 2: OpenCASCADE does not read the file whole: census 00000085, census 00000803
-- 1: OpenCASCADE takes over 300 s: census 00000533
+- 1: OpenCASCADE takes over 300 s: census 00000899
 
 ## Over 10 s or 2048 MB to open and draw
 
 | Set | File | Seconds | MB |
 | --- | --- | ---: | ---: |
 | census | 00000449 | 384.97 | 2926 |
-| census | 00000677 | 297.7 | 1733 |
+| census | 00000482 | 293.94 | 1541 |
+| census | 00000677 | 286.64 | 1267 |
 | 3d-builds | az9-001 | 282.36 | 417 |
 | census | 00000084 | 263.05 | 2721 |
 | census | 00000964 | 237.86 | 2060 |
 | census | 00000086 | 228.56 | 554 |
 | census | 00000313 | 198.46 | 1148 |
-| census | 00000482 | 195.33 | 1541 |
 | census | 00000011 | 193.6 | 1038 |
 | census | 00000207 | 186.26 | 1027 |
 | census | 00000792 | 184.57 | 412 |
 | census | 00000781 | 174.48 | 760 |
+| census | 00000454 | 157.59 | 1114 |
 | 3d-builds | tur-001 | 147.19 | 2995 |
-| census | 00000533 | 146.22 | 1220 |
 | census | 00000788 | 140.61 | 352 |
 | census | 00000193 | 131.69 | 680 |
 | census | 00000205 | 131.12 | 1036 |
@@ -199,15 +195,15 @@ OpenCASCADE gave no answer here, which says nothing about SolidDraft.
 | census | 00000192 | 109.84 | 672 |
 | census | 00000227 | 104.22 | 670 |
 | census | 00000702 | 103.11 | 1017 |
-| census | 00000087 | 101.17 | 751 |
+| census | 00000087 | 100.38 | 766 |
 | census | 00000017 | 88.64 | 506 |
-| census | 00000454 | 88.12 | 1110 |
 | 3d-builds | nir-049 | 86.54 | 76 |
+| census | 00000899 | 85.2 | 744 |
 | census | 00000723 | 85.1 | 62 |
+| census | 00000547 | 84.37 | 409 |
 | census | 00000204 | 81.28 | 679 |
 | 3d-builds | gas-001 | 75.46 | 349 |
 | 3d-builds | nir-046 | 73.21 | 87 |
-| census | 00000899 | 69.14 | 756 |
 | 3d-builds | nir-216 | 69.04 | 782 |
 | census | 00000776 | 67.77 | 390 |
 | census | 00000085 | 67.26 | 1137 |
@@ -231,7 +227,6 @@ OpenCASCADE gave no answer here, which says nothing about SolidDraft.
 | census | 00000917 | 43.33 | 730 |
 | census | 00000735 | 42.0 | 401 |
 | 3d-builds | nir-127 | 41.95 | 135 |
-| census | 00000547 | 41.36 | 391 |
 | census | 00000033 | 40.44 | 579 |
 | census | 00000595 | 39.99 | 739 |
 | census | 00000803 | 39.42 | 1309 |
@@ -274,6 +269,7 @@ OpenCASCADE gave no answer here, which says nothing about SolidDraft.
 | census | 00000640 | 22.11 | 358 |
 | 3d-builds | nir-058 | 22.0 | 68 |
 | 3d-builds | nir-162 | 21.84 | 306 |
+| census | 00000341 | 21.33 | 421 |
 | 3d-builds | nir-220 | 21.21 | 365 |
 | 3d-builds | nir-150 | 21.16 | 432 |
 | census | 00000898 | 21.09 | 400 |
@@ -323,6 +319,7 @@ OpenCASCADE gave no answer here, which says nothing about SolidDraft.
 | 3d-builds | nir-141 | 14.69 | 181 |
 | census | 00000465 | 14.67 | 111 |
 | 3d-builds | nir-170 | 14.58 | 267 |
+| census | 00000761 | 14.57 | 153 |
 | 3d-builds | nir-118 | 14.53 | 105 |
 | 3d-builds | nir-191 | 14.42 | 183 |
 | 3d-builds | nir-023 | 14.38 | 114 |
@@ -342,7 +339,6 @@ OpenCASCADE gave no answer here, which says nothing about SolidDraft.
 | 3d-builds | nir-030 | 13.21 | 235 |
 | 3d-builds | nir-157 | 13.12 | 350 |
 | 3d-builds | nir-098 | 13.09 | 289 |
-| census | 00000761 | 12.79 | 154 |
 | census | 00000232 | 12.76 | 206 |
 | 3d-builds | nir-161 | 12.65 | 121 |
 | 3d-builds | nir-130 | 12.39 | 97 |
@@ -377,7 +373,6 @@ OpenCASCADE gave no answer here, which says nothing about SolidDraft.
 | 3d-builds | nir-047 | 10.47 | 68 |
 | 3d-builds | nir-056 | 10.39 | 97 |
 | 3d-builds | nir-032 | 10.34 | 86 |
-| census | 00000341 | 10.34 | 404 |
 | 3d-builds | nir-165 | 10.33 | 324 |
 | 3d-builds | nir-208 | 10.32 | 179 |
 | 3d-builds | fen-014 | 10.15 | 68 |

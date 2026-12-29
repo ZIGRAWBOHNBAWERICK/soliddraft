@@ -336,7 +336,9 @@ fn drawn(doc: &Document) -> Value {
         let empty: HashSet<FaceId> = missing.iter().filter(|face| face.empty).map(|face| face.face).collect();
         if let Ok(topology) = kernel.topology(body) {
             let left_out = topology.faces.iter().filter(|f| !faces.contains(&f.id) && !empty.contains(&f.id));
-            facts["left_out"] = left_out.count().into();
+            // Faces of the file the body could not take are none of its own.
+            let unread = missing.iter().filter(|face| !face.empty && topology.face(face.face).is_none());
+            facts["left_out"] = (left_out.count() + unread.count()).into();
             // Why, by the kind of surface: the same reason on many faces is one line.
             let mut why: BTreeMap<String, usize> = BTreeMap::new();
             for face in missing.iter().filter(|face| !face.empty) {

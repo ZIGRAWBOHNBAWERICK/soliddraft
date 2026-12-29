@@ -71,7 +71,7 @@ A dimension with no limits, with a fit class such as H7 in place of numbers, or 
 
 ## Saved views in a STEP file
 
-A STEP export writes the part's saved view names and cameras. It draws callouts for visible datums, position tolerances, surface finishes and diameters with fits when those items can be exported. Other exported items stay in the file as requirements on their faces, and the export report lists them under each view as not drawn. A view uses a square camera window as tall as the saved view and keeps its perspective or parallel projection.
+A STEP export writes the part's saved view names and cameras. It draws callouts for visible datums, position tolerances, surface finishes and diameters with fits when those items can be exported. A diameter with a design size is not drawn, since the drawing would show the measured one. Other exported items stay in the file as requirements on their faces, and the export report lists them under each view as not drawn. A view uses a square camera window as tall as the saved view and keeps its perspective or parallel projection.
 
 Importing a STEP file brings its views with its items, beside the part's own. A view from a file shows the items the file draws in it. A view whose name the part already has takes a number. The camera comes back level: a view rolled about its line of sight in another system loses the roll. A drawing in a file with no requirement behind it is listed under Not read from the file and is never taken for a requirement.
 

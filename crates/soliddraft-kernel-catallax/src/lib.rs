@@ -1276,6 +1276,10 @@ impl CatallaxKernel {
     /// stands, and so does an exact one that came from a file, since how well a file happens to
     /// open does not decide which steps its part takes. A refusal that judges the shape asked for
     /// stands: it is the answer a part made here gets, and no other construction changes it.
+    ///
+    /// A recipe with another way beside it gets a share of the work, so that a long exact proof
+    /// leaves some for that way, and ends where nothing else would end it. It gets the rest only
+    /// where the other way has no answer.
     fn either_way(
         &self,
         bodies: &[BodyId],
@@ -1299,15 +1303,24 @@ impl CatallaxKernel {
         } else {
             return run(Way::Recipe);
         };
+        let no_way = |refused: &KernelError| NO_CONSTRUCTION.get() || *refused == approximate::feature_after();
         NO_CONSTRUCTION.set(false);
-        match run(Way::Recipe) {
+        // A body of a file goes on within a tolerance as well as it would have opened, which got
+        // this much. One made here has more to lose.
+        let share = if within { EDIT_STOPGAP_WORK / 2 } else { catallax_app::DEFAULT_BUILD_WORK };
+        match request::within_share(share, || run(Way::Recipe)).0 {
             // The recipe's own reason stands, unless it is that it has no way on at all.
-            Err(refused)
-                if !approximate::stopped() && (NO_CONSTRUCTION.get() || refused == approximate::feature_after()) =>
-            {
+            Some(Err(refused)) if !approximate::stopped() && no_way(&refused) => {
                 run(next).map_err(|own| if refused == approximate::feature_after() { own } else { refused })
             }
-            answer => answer,
+            Some(answer) => answer,
+            None => run(next).or_else(|own| {
+                if approximate::stopped() {
+                    return Err(own);
+                }
+                NO_CONSTRUCTION.set(false);
+                run(Way::Recipe).map_err(|refused| if no_way(&refused) { own } else { refused })
+            }),
         }
     }
 

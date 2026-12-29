@@ -2,6 +2,7 @@
 
 use catallax_import::geometry_source::{AngleUnit, EntityId, ParsedStep, Topology as Source};
 use catallax_import::tolerant::admission::TolerantImport;
+use catallax_import::tolerant::edit::EditSolid;
 use catallax_import::tolerant::native::NativeSurface;
 use catallax_import::tolerant::opened::{self, BodyView, OpenedStep};
 use catallax_mesh::PreviewOptions;
@@ -233,8 +234,9 @@ pub(super) fn written_surfaces(body: &NumericalBody, dec: &mut Decider) -> Resul
 }
 
 /// Every face's surface of a checked model, as its STEP file holds it, by `key`. The writer
-/// keeps the body's face order. Where it writes a face in several pieces there is no telling
-/// whose each is, and there are no surfaces.
+/// keeps the body's face order, and gives each further piece of a face a copy of its surface. So
+/// the faces that follow each other on one surface are a group in the model and in the file.
+/// Where the groups differ there is no telling whose each piece is, and there are no surfaces.
 pub(crate) fn model_surfaces(
     model: &catallax_topology::Model,
     body: catallax_topology::BodyId,
@@ -245,6 +247,13 @@ pub(crate) fn model_surfaces(
     let mut bytes = Vec::new();
     catallax_step::write_step(model, &[body], &Default::default(), dec, &mut bytes)?;
     let source = ParsedStep::read(&bytes, dec).map_err(|_| unread())?;
+    let text = String::from_utf8_lossy(&bytes);
+    let says: BTreeMap<EntityId, &str> = super::statements(&text)
+        .filter_map(|statement| {
+            let (number, what) = statement.split_once('=')?;
+            Some((number.trim().strip_prefix('#')?.trim().parse().ok()?, what.trim()))
+        })
+        .collect();
     let mut written = Vec::new();
     for entity in source.entities() {
         if let Ok(Source::Face { surface: Some(surface), same_sense: Some(sense), .. }) = source.topology(entity, dec) {
@@ -252,18 +261,41 @@ pub(crate) fn model_surfaces(
         }
     }
     let faces = model.faces_of_body(body);
+    // The written face that has each face's surface.
+    let mut places: Vec<usize> = (0..faces.len()).collect();
     if faces.len() != written.len() {
-        return Err(unread());
+        let here = groups(faces.iter().map(|face| (model.face(*face).surface, model.face(*face).sense)));
+        let there = groups(written.iter().map(|(surface, sense)| (says.get(surface), *sense)));
+        if here.last() != there.last() {
+            return Err(unread());
+        }
+        places = here.iter().map(|group| there.partition_point(|other| other < group)).collect();
     }
     let millimetre = Rational::from_ratio(1, 1).expect("one");
     let mut surfaces = cover::Surfaces::new();
-    for (face, (surface, sense)) in faces.into_iter().zip(written) {
+    for (face, place) in faces.into_iter().zip(places) {
+        let (surface, sense) = written[place];
         let surface =
             NativeSurface::from_source(&source, surface, &millimetre, AngleUnit::Radians, dec).map_err(error)?;
         let along = sense != surface.faces_back();
         surfaces.insert(key(face), cover::Surface::new(cover::Source::Read(Box::new(surface)), along));
     }
     Ok(surfaces)
+}
+
+/// The group each item is in, counted from nothing: items that follow each other and are equal
+/// are one group.
+fn groups<T: PartialEq>(items: impl Iterator<Item = T>) -> Vec<usize> {
+    let (mut last, mut group) = (None, 0);
+    items
+        .map(|item| {
+            if last.as_ref().is_some_and(|last| *last != item) {
+                group += 1;
+            }
+            last = Some(item);
+            group
+        })
+        .collect()
 }
 
 /// Whether an edge is straight by the curve the body keeps for it, a line or a spline that is
@@ -329,13 +361,13 @@ pub(super) fn healed_mesh(
     Some((mesh, face_keys(model, body), stray))
 }
 
-/// The mass of a healed body whose model Catallax can measure within the work a weight's proof may
-/// take, and whether more work would give no other. The model is not proof of the file's own
-/// shape, so the numbers stay an estimate, with no error to state.
-pub(super) fn healed_mass(opened: &Opened) -> (Option<MassProperties>, bool) {
+/// The mass of a healed body whose model Catallax can measure within `work`, and whether all of
+/// that was there to spend. The model is not proof of the file's own shape, so the numbers stay an
+/// estimate, with no error to state.
+pub(super) fn healed_mass(opened: &Opened, work: u64) -> (Option<MassProperties>, bool) {
     let Some((model, body)) = opened.healed() else { return (None, true) };
     let accuracy = catallax_measure::Accuracy::default();
-    let (mass, share) = crate::request::within_share(crate::WEIGHT_WORK, || {
+    let (mass, share) = crate::request::within_share(work, || {
         let mut dec = Decider::default();
         let measured = catallax_measure::mass_properties(model, body, &accuracy, &mut dec).ok()?;
         convert::mass(&measured.value)
@@ -344,7 +376,7 @@ pub(super) fn healed_mass(opened: &Opened) -> (Option<MassProperties>, bool) {
         let volume = Amount::new(mass.volume.without_mark(), Some(MassEstimate::default()));
         MassProperties { volume, ..mass }
     });
-    let tried = mass.is_some() || share == crate::WEIGHT_WORK;
+    let tried = mass.is_some() || share == work;
     (mass, tried)
 }
 
@@ -502,11 +534,11 @@ fn topology_of(this: &Approximate, opened: &OpenedStep, index: usize) -> KernelR
         .collect();
     Ok(Topology {
         kind: BodyKind::Solid,
-        faces,
         edges,
         vertex_count: vertices.len(),
         vertices,
-        bbox: bounds(sample.positions.iter().copied().map(Vec3::from), chord),
+        bbox: around(&faces),
+        faces,
         display_chord_height: Some(chord),
         index: Default::default(),
     })
@@ -755,11 +787,11 @@ fn checked_topology(
         .collect();
     Ok(Topology {
         kind: this.kind(),
-        faces,
         edges,
         vertex_count: vertices.len(),
         vertices,
-        bbox: bounds(sample.positions.iter().copied().map(Vec3::from), chord),
+        bbox: around(&faces),
+        faces,
         display_chord_height: Some(chord),
         index: Default::default(),
     })
@@ -775,8 +807,17 @@ pub(super) fn export_step(opened: &Opened, options: &StepOptions) -> KernelResul
         let bytes = match only {
             Some(BodyView::Certified { model, body }) => {
                 let mut bytes = Vec::new();
-                catallax_step::write_step(model, &[body], &Default::default(), dec, &mut bytes)?;
-                bytes
+                let exact = catallax_numbers::refund_on_refusal(|| {
+                    catallax_step::write_step(model, &[body], &Default::default(), dec, &mut bytes)
+                });
+                match exact {
+                    Ok(_) => bytes,
+                    // It goes into the file as the next step on it would read it.
+                    Err(refusal) => match EditSolid::of_model(model, body, dec).and_then(|solid| solid.publish(dec)) {
+                        Ok(written) => written.bytes,
+                        Err(_) => return Err(refusal),
+                    },
+                }
             }
             Some(BodyView::Tolerant { import, body }) => import.export_body(body, dec).map_err(error)?.into_bytes(),
             Some(BodyView::Numerical(body)) => catallax_step::numerical::build(

@@ -1064,7 +1064,7 @@ fn topology_view(
     };
     let (bbox, display_chord_height) = match measured {
         Some(bbox) => (bbox, None),
-        None => (bounds(mesh.positions.iter().copied().map(Vec3::from), chord), Some(chord)),
+        None => (crate::approximate::around(&faces), Some(chord)),
     };
     Ok(Topology {
         kind: if app.is_surface() { BodyKind::Sheet } else { BodyKind::Solid },

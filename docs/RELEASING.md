@@ -107,7 +107,7 @@ The release branch sets these, and only it does. For 0.12.0 on Catallax 0.9.0:
 | `crates/soliddraft-kernel-catallax/Cargo.toml` | the `rev` of every `catallax-*` line: the commit of the Catallax `v0.9.0` tag, not a commit of its `main` |
 | `crates/soliddraft-kernel-catallax/src/lib.rs` | `CATALLAX_REVISION`, the same commit |
 | `docs/needs-catallax.md` | the same commit, and the gaps it closes |
-| `docs/evidence/release-0.12.0.md` | every line that starts with `TODO(0.12.0)` |
+| `docs/evidence/release-0.12.0.md` | every `TODO(0.12.0)` |
 
 Replace the pin as text and check it with `cargo metadata --locked`; `cargo update` moves unrelated packages.
 

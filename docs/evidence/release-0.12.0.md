@@ -2,7 +2,7 @@
 
 [GitHub prerelease and downloads](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/releases/tag/v0.12.0) · [Public browser app](https://soliddraft.zigrawbohnbawerick.org/app/)
 
-This is a draft written from main at `22d4d1f04` on 29 Dec 2026, before the freeze. Every line that starts with `TODO(0.12.0)` names what is missing and where it comes from. The links above work once the release is published.
+This is a draft written from main at `22d4d1f04` on 29 Dec 2026, before the freeze. Every `TODO(0.12.0)` names what is missing and where it comes from. The links above work once the release is published.
 
 | Source | Tag | Commit |
 | --- | --- | --- |
@@ -44,7 +44,7 @@ TODO(0.12.0): the two tag commits and the freeze date. Source: the pushed tags `
 - [Code mode](../code-mode.md): one TypeScript program builds or edits a part, on the desktop, in the browser and on the command line.
 - Sheet metal: base and edge flanges, the flat pattern, its DXF file and its drawing view.
 - Moulded plastic parts: a parting plane, ribs, bosses, lips, snap hooks and a draft check.
-- Standard parts: screws, nuts, washers, ball bearings, spur gears, splined shafts and hubs, and belt pulleys with their belts.
+- Standard part generators, sized by their inputs: gears (spur), pulleys (XL belt pulleys, with their belts), splines (shafts and hubs), fasteners (screws, nuts and washers) and bearings (ball).
 - Threads marked on shafts.
 - Freeform shapes, pulled from a box or a ring.
 - A drafted extrusion slopes its shape before it joins or cuts.
@@ -73,7 +73,7 @@ TODO(0.12.0): run the score again at the release commit and copy its figures. So
 - Some STEP files still do not open every body, draw, match the outside check of their shape, take a hole or reopen. The [score page](step-score.md) names each one and its cause.
 - Opening some large files takes minutes or gigabytes.
 - On a part known only within a tolerance, split, draft, thicken and extrude up to a face do not work yet.
-- A freeform shape cannot be hollowed.
+- A freeform shape cannot be hollowed. TODO(0.12.0): work on this is open. Drop the line if it lands before the freeze. Source: the merges before the freeze.
 - A drawing of an assembly with hidden lines takes 4 s for 201 parts and 18 s for 1,000.
 - A sub-assembly cannot be formed from parts inside another one, and a hole series does not write into parts inside sub-assemblies.
 - STEP assembly import leaves out mirrored or scaled copies and names them. It does not read assembly manufacturing information.

@@ -1047,7 +1047,7 @@ fn a_mirror_copies_the_features_it_names_or_the_whole_body() {
     refused(d, 0.0, &[], one, "fills Hole1");
     // The hole's image at X -71 misses the part.
     let (d, hole) = holed();
-    refused(d, -25.0, &[hole], one, "");
+    refused(d, -25.0, &[hole], one, "it misses the part");
     // A hole in the mirror plane is its own image.
     let (mut d, _) = holed();
     let middle = drilled(&mut d, (0.0, 10.0), 8.0);
@@ -1057,7 +1057,7 @@ fn a_mirror_copies_the_features_it_names_or_the_whole_body() {
     let plane = on_top(&d);
     let s = rect(&mut d, plane, (22.0, 14.0), (4.0, 4.0));
     let post = add(&mut d, boss(s, 5.0));
-    refused(d, -25.0, &[post], one + 80.0, "Boss");
+    refused(d, -25.0, &[post], one + 80.0, "does not touch the part");
     // The image of a pin through the block at (-21, -10) would fill the hole.
     let (mut d, _) = holed();
     let s = rect(&mut d, top(0.0), (-21.0, -10.0), (10.0, 10.0));

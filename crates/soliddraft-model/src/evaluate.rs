@@ -2958,14 +2958,14 @@ impl Document {
         }
         copied.sort_by_key(|found| found.index);
         copied.dedup_by_key(|found| found.index);
-        let mut made = None;
+        let mut made: Option<OpResult> = None;
         let mut faces = Vec::new();
         for (place, found) in copied.iter().enumerate() {
             let tag = OpTag::new(match place {
                 0 => format!("{}.mirror", f.id),
                 _ => format!("{}.mirror{place}", f.id),
             });
-            match self.mirror_feature(&tag, found, plane, made.unwrap_or(body)) {
+            match self.mirror_feature(&tag, found, plane, made.as_ref().map_or(body, |made| made.body)) {
                 Ok(step) => {
                     let mut roles: Vec<FaceRole> = step
                         .record
@@ -2984,33 +2984,20 @@ impl Document {
                     faces.extend(roles.into_iter().map(|role| {
                         (Origin { tag: step.record.tag.clone(), role }, Generator::Copy { instance: 1 }, place)
                     }));
-                    if let Some(previous) = made.replace(step.body) {
-                        let _ = self.kernel.release(previous);
+                    if let Some(previous) = made.replace(step) {
+                        let _ = self.kernel.release(previous.body);
                     }
                 }
                 Err(why) => {
                     if let Some(previous) = made {
-                        let _ = self.kernel.release(previous);
+                        let _ = self.kernel.release(previous.body);
                     }
                     return Built::failed(current, why);
                 }
             }
         }
-        Built {
-            body_key: 0,
-            consumed_tool: None,
-            status: FeatureStatus::Ok,
-            output: made,
-            owned: made,
-            names: number(faces).into(),
-            sketch: None,
-            plane: None,
-            version: 0,
-            work_used: None,
-            unfinished: false,
-            sheet: None,
-            import_record: None,
-        }
+        let Some(made) = made else { return Built::failed(current, "there is nothing to mirror") };
+        self.finish(Ok(made), current, |_| number(faces))
     }
 
     /// Adds to `body` the mirror image of what one feature did.
@@ -3108,7 +3095,7 @@ impl Document {
         let name = &feature.name;
         if !made.record.face_roles.iter().any(|o| matches!(o.role, FaceRole::FeatureCopy { .. })) {
             return Some(cannot(
-                format!("The mirror image of {name} changes nothing: it misses the part"),
+                format!("The mirror image of {name} changes nothing: it misses the part or lands on itself"),
                 "choose another plane",
             ));
         }

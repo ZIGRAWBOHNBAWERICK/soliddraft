@@ -621,9 +621,15 @@ fn zz_mirror_pictures() {
     {
         let state = &mut app.state_mut().state;
         for (name, input) in [
-            ("sketch", serde_json::json!({ "plane": "top", "shapes": [{ "shape": "rectangle", "center": [0, 0, 0], "width": 60, "height": 40 }] })),
+            (
+                "sketch",
+                serde_json::json!({ "plane": "top", "shapes": [{ "shape": "rectangle", "center": [0, 0, 0], "width": 60, "height": 40 }] }),
+            ),
             ("extrude", serde_json::json!({ "sketch": "Sketch1", "depth": 20, "flip": false })),
-            ("hole", serde_json::json!({ "face": "Boss-Extrude1 · End cap", "points": [[21, -10, 20]], "diameter": 8 })),
+            (
+                "hole",
+                serde_json::json!({ "face": "Boss-Extrude1 · End cap", "points": [[21, -10, 20]], "diameter": 8 }),
+            ),
         ] {
             let caller = soliddraft_assistant::Caller::Mcp { client: "test".into() };
             let out = call_checked(&mut AppTools { state }, name, input, &caller);

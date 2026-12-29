@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use soliddraft_document::reference::slashed;
 use soliddraft_document::resolve::Resolver;
 use soliddraft_document::{CacheOnlyStore, ContentHash, DocKind, DocRef, DocumentId};
 
@@ -425,8 +426,4 @@ impl AssemblyDocument {
         let file = named.map(|name| folder.join(name)).find(free).expect("some name is free");
         Ok(if on_disk { std::path::absolute(&file).unwrap_or(file) } else { file })
     }
-}
-
-fn slashed(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
 }

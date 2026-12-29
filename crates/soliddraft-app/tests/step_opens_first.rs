@@ -378,7 +378,9 @@ fn precision_says_a_part_made_here_is_exact_and_which_steps_two_methods_build() 
     app.run_steps(5);
     assert!(says(&app, "This report is of the part as it was."));
     app.state_mut().state.push(AppAction::Redo);
-    app.run_steps(5);
+    app.step();
+    // A part that is still building is not measured, and the report stays.
+    ribbon::until(&mut app, "the redone part", |app| app.state().state.doc.proof_state().current_proved_model());
     app.state_mut().state.push(AppAction::BringUpToDate(Shown::Precision));
     app.run_steps(4);
     ribbon::until(&mut app, "the new measurement", |app| says(app, "This part is exact."));

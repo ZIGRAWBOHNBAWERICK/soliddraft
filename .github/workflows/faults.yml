@@ -79,7 +79,7 @@ jobs:
       - uses: ./.github/actions/pinned-tool
         with:
           tool: cargo-nextest
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: planted-tests
           path: ${{ runner.temp }}

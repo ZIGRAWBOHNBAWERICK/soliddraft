@@ -51,6 +51,12 @@ fn add_to(d: &mut Document, body: u32, kind: FeatureKind) -> FeatureId {
     id
 }
 
+/// Adds a feature, built or not.
+fn try_add(d: &mut Document, kind: FeatureKind) -> FeatureId {
+    let command = Command::AddFeatureInBody { body: 0, via_assistant: false, kind, position: None };
+    d.execute(command).unwrap().created.unwrap()
+}
+
 /// Runs one case of a table and keeps what went wrong, so that every case gets its turn.
 fn every(failed: &mut Vec<String>, what: &str, case: impl FnOnce()) {
     if let Err(why) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(case)) {
@@ -261,6 +267,132 @@ fn an_extrusion_goes_the_way_and_the_distance_each_option_says() {
         let m = 30.0 * h * h - 32.0 / 3.0 * k * h.powi(3) + k * k * h.powi(4);
         let z = if reverse { -m / v } else { m / v };
         weighs(&d, v, [15.0, 8.0, z], &format!("taper {angle}, reversed {reverse}"));
+    }
+}
+
+/// A draft slopes the shape from where it starts, and only then does the shape meet the part. So
+/// what is added or taken never hangs on which faces the part leaves of it.
+#[test]
+fn a_draft_slopes_the_shape_from_its_start_before_it_meets_the_part() {
+    // The profile is 20 by 10, both 2kt less at a way t from the start: the integral of
+    // (20 - 2kt)(10 - 2kt) from one way to another.
+    let k = 10.0_f64.to_radians().tan();
+    let slab = |k: f64, near: f64, far: f64| {
+        let to = |t: f64| 200.0 * t - 30.0 * k * t * t + 4.0 / 3.0 * k * k * t.powi(3);
+        to(far) - to(near)
+    };
+    let sloped = |draft: f64| ExtrudeOptions { draft: Some(draft), ..Default::default() };
+    let from = |distance, reverse| Some(ExtrudeStart::Offset { distance, reverse });
+    let started = |distance, reverse| ExtrudeOptions { from: from(distance, reverse), ..sloped(10.0) };
+    let second = |end| ExtrudeOptions { direction2: Some(end), ..sloped(10.0) };
+    let both = |distance, end| ExtrudeOptions { from: from(distance, false), ..second(end) };
+    let (up, down, through) = (false, true, EndCondition::ThroughAll);
+    let (boss, cut) = (ExtrudeOp::Boss, ExtrudeOp::Cut);
+    // The block is 60 by 40 and its top is at 20. The last value is what is added or taken.
+    let cases = [
+        ("on the top", boss, 20.0, blind(5.0), up, sloped(10.0), slab(k, 0.0, 5.0)),
+        ("on the top, from below", boss, 0.0, blind(5.0), up, started(20.0, false), slab(k, 0.0, 5.0)),
+        ("sunk 3 deep", boss, 0.0, blind(8.0), up, started(17.0, false), slab(k, 3.0, 8.0)),
+        ("outward", boss, 20.0, blind(5.0), up, sloped(-10.0), slab(-k, 0.0, 5.0)),
+        ("down to the top", boss, 30.0, blind(12.0), down, sloped(10.0), slab(k, 0.0, 10.0)),
+        ("both ways", boss, 30.0, blind(5.0), up, second(blind(12.0)), slab(k, 0.0, 5.0) + slab(k, 0.0, 10.0)),
+        ("both ways, from below", boss, 0.0, blind(5.0), up, both(30.0, blind(12.0)), {
+            slab(k, 0.0, 5.0) + slab(k, 0.0, 10.0)
+        }),
+        ("a cut from the top", cut, 20.0, blind(5.0), down, sloped(10.0), slab(k, 0.0, 5.0)),
+        ("a cut from the air", cut, 25.0, blind(10.0), down, sloped(10.0), slab(k, 5.0, 10.0)),
+        ("a cut from the air, from below", cut, 0.0, blind(10.0), down, started(25.0, true), slab(k, 5.0, 10.0)),
+        ("a cut outward", cut, 20.0, blind(5.0), down, sloped(-10.0), slab(-k, 0.0, 5.0)),
+        ("a cut through", cut, 20.0, through.clone(), down, sloped(10.0), slab(k, 0.0, 20.0)),
+        ("a cut from inside, out at the top", cut, 0.0, through.clone(), up, started(17.0, false), slab(k, 0.0, 3.0)),
+        ("a cut both ways", cut, 12.0, through, up, second(blind(4.0)), slab(k, 0.0, 8.0) + slab(k, 0.0, 4.0)),
+    ];
+    let plate = || {
+        let mut d = part();
+        let s = rect(&mut d, top(0.0), (30.0, 20.0), (60.0, 40.0));
+        add(&mut d, extrusion(s, ExtrudeOp::Boss, blind(20.0), false, ExtrudeOptions::default()));
+        d
+    };
+    let mut wrong = Vec::new();
+    for (what, operation, height, end, reverse, options, want) in cases {
+        let mut d = plate();
+        let s = rect(&mut d, top(height), (30.0, 20.0), (20.0, 10.0));
+        let e = try_add(&mut d, extrusion(s, operation, end, reverse, options));
+        let changed = (volume(&d) - 48_000.0).abs();
+        if d.status(e) != Some(&FeatureStatus::Ok) || (changed - want).abs() > 1e-3 {
+            wrong.push(format!("{what}: {changed}, not {want}, {:?}", d.status(e)));
+        }
+    }
+    // Up to a face: down from 30 to the top.
+    let mut d = plate();
+    let s = rect(&mut d, top(30.0), (30.0, 20.0), (20.0, 10.0));
+    let end = EndCondition::UpToFace { face: face_ref(&d, Vec3::new(0.0, 0.0, 1.0), 20.0) };
+    let e = try_add(&mut d, extrusion(s, ExtrudeOp::Boss, end, true, sloped(10.0)));
+    let (added, want) = (volume(&d) - 48_000.0, slab(k, 0.0, 10.0));
+    if d.status(e) != Some(&FeatureStatus::Ok) || (added - want).abs() > 1e-3 {
+        wrong.push(format!("up to a face: {added}, not {want}, {:?}", d.status(e)));
+    }
+    // From a face that rises 1 in 10 along X: at a height t over it the shape is shorter by kt over
+    // 1 - k/10 at its low end and over 1 + k/10 at its high end. The slope of its long walls is
+    // measured straight across them, so each comes in by kt.
+    let mut d = part();
+    let wedge = draw(&mut d, on(DatumPlane::Front, -40.0), |s| {
+        let [a, b, c] = [P2::new(0.0, 0.0), P2::new(60.0, 0.0), P2::new(60.0, 6.0)];
+        for (from, to) in [(a, b), (b, c), (c, a)] {
+            s.add(EntityKind::Line { a: from, b: to }, false);
+        }
+    });
+    add(&mut d, extrusion(wedge, boss, blind(40.0), false, ExtrudeOptions::default()));
+    let before = volume(&d);
+    close(before, 7_200.0, "the wedge");
+    let t = d.kernel().topology(d.body().unwrap()).unwrap();
+    let rises = |n: Vec3| n.z > 0.9 && n.x < -0.05;
+    let slope = t.faces.iter().find(|f| f.normal.is_some_and(rises)).expect("the rising face").id;
+    let plane = PlaneRef::Face { face: d.face_ref(slope).unwrap() };
+    let s = rect(&mut d, top(0.0), (30.0, 20.0), (20.0, 10.0));
+    let options = ExtrudeOptions { from: Some(ExtrudeStart::Surface { plane }), ..sloped(10.0) };
+    let e = try_add(&mut d, extrusion(s, ExtrudeOp::Boss, blind(5.0), false, options));
+    let (short, narrow) = (k / (1.0 - k / 10.0) + k / (1.0 + k / 10.0), 2.0 * k);
+    let want = 200.0 * 5.0 - (10.0 * short + 20.0 * narrow) * 12.5 + short * narrow * 125.0 / 3.0;
+    let added = volume(&d) - before;
+    if d.status(e) != Some(&FeatureStatus::Ok) || (added - want).abs() > 1e-3 {
+        wrong.push(format!("from a rising face: {added}, not {want}, {:?}", d.status(e)));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+
+    // A sloped side keeps its name: a sketch on it follows a change of depth. One
+    // turned by many degrees is asked about, like any face that turns.
+    let mut d = plate();
+    let s = rect(&mut d, top(20.0), (30.0, 20.0), (20.0, 10.0));
+    let e = add(&mut d, extrusion(s, ExtrudeOp::Boss, blind(5.0), false, sloped(10.0)));
+    let out = Vec3::new(10.0_f64.to_radians().cos(), 0.0, 10.0_f64.to_radians().sin());
+    let t = d.kernel().topology(d.body().unwrap()).unwrap();
+    let side = t.faces.iter().find(|f| f.normal.is_some_and(|n| n.dot(out) > 1.0 - 1e-9)).expect("a sloped side").id;
+    let on_side = SketchPlane::Face { face: d.face_ref(side).unwrap() };
+    let follows = rect(&mut d, on_side, (0.0, 0.0), (1.0, 1.0));
+    for (depth, angle) in [(8.0, 10.0), (3.0, 10.0), (12.0, 10.0)] {
+        run(
+            &mut d,
+            Command::EditFeature { id: e, kind: extrusion(s, ExtrudeOp::Boss, blind(depth), false, sloped(angle)) },
+        );
+        assert_eq!(d.status(e), Some(&FeatureStatus::Ok), "{depth} at {angle}");
+        assert_eq!(d.status(follows), Some(&FeatureStatus::Ok), "{depth} at {angle}, the sketch on its side");
+    }
+
+    // What cannot be sloped is refused with the reason, and the part stays.
+    let thin = ThinFeature { thickness: 1.0, side: ThinSide::One { reverse: false } };
+    for (options, depth, why) in [
+        (ExtrudeOptions { taper: Some(5.0), ..sloped(10.0) }, 5.0, "either a draft or a sharp taper"),
+        (ExtrudeOptions { thin: Some(thin), ..sloped(10.0) }, 5.0, "thin feature cannot take a draft"),
+        (sloped(0.0), 5.0, "above 0°"),
+        (sloped(60.0), 5.0, "closes the shape"),
+    ] {
+        let mut d = plate();
+        let s = rect(&mut d, top(20.0), (30.0, 20.0), (20.0, 10.0));
+        let e = try_add(&mut d, extrusion(s, ExtrudeOp::Boss, blind(depth), false, options));
+        let Some(FeatureStatus::Failed(said)) = d.status(e) else { panic!("{why}: {:?}", d.status(e)) };
+        assert!(said.contains(why), "{said}");
+        close(volume(&d), 48_000.0, why);
     }
 }
 
@@ -620,7 +752,6 @@ fn edges_faces_and_walls_change_on_the_side_that_was_picked() {
                 pull: Some(PullRef::Axis { axis: DatumAxis::Z }),
                 angle,
                 reverse,
-                of: None,
             });
             add(&mut d, kind);
             let lean = sign * angle.abs().to_radians().tan();
@@ -723,6 +854,16 @@ fn copies_stand_in_every_place_but_the_skipped_ones() {
             add(&mut d, FeatureKind::Pattern(PatternFeature { layout, source: Some(post), skipped }));
             same_places(&tops(&d, 5.0), &want, what);
             close(volume(&d), 6000.0 + 18.0 * f64::from(u32::try_from(want.len()).unwrap()), what);
+        });
+    }
+
+    // A whole body goes in a row, and a second direction of one row changes nothing about it.
+    for (what, second) in [("a row of blocks", None), ("with one row", row(Vec3::Y, 9.0, 1))] {
+        every(&mut failed, what, || {
+            let mut d = block(10.0);
+            let layout = PatternSpec::Linear { direction: Vec3::X, spacing: 15.0, count: 3, second };
+            add(&mut d, FeatureKind::Pattern(PatternFeature { layout, source: None, skipped: vec![] }));
+            weighs(&d, 1_800.0, [30.0, 8.0, 5.0], what);
         });
     }
 

@@ -278,7 +278,8 @@ fn a_part_cut_in_two_goes_on_as_one_body() {
     assert_eq!(part.reopened().names(), part.names());
 }
 
-/// A wall goes round the outside, the floor and the bore, and every size grows with the part.
+/// A wall goes round the outside, the floor and the bore. A part grown by 1 mm has every point 1 mm
+/// further out, so it is round about each edge, each corner and each rim of the bore.
 #[test]
 fn an_opened_part_is_hollowed_and_grown() {
     let mut part = Part::opened("walls", BLOCK);
@@ -289,7 +290,9 @@ fn an_opened_part_is_hollowed_and_grown() {
     assert_eq!(part.reopened().names(), part.names());
     part.undo_to(depth);
     part.ok("offset", json!({ "distance": 1 }));
-    part.is("grown", 22.0 * 18.0 * 8.0 - 32.0 * PI);
+    let block = 1920.0 + 1072.0 + 168.0 * PI / 4.0 + 4.0 * PI / 3.0;
+    let bore = 4.0 * PI * 6.0 + 2.0 * PI * (29.0 / 3.0 - 1.5 * PI);
+    part.is("grown", block - bore);
 }
 
 /// What still needs an exact body, and a hole or a round with no room, says so in plain words

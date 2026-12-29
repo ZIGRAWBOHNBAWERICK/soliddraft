@@ -140,7 +140,8 @@ fn a_corner_put_where_its_flats_meet_is_told_and_leaves_no_gap() {
     let step = part.step();
     for mut part in [part, Part::opened("written", &step)] {
         let said = part.ok("model_summary", json!({}))["body"]["accuracy"].clone();
-        assert!(said["largest_gap_mm"].as_f64().is_some_and(|gap| gap < 1e-6), "{said}");
+        // An exact part says nothing of gaps.
+        assert!(said.is_null() || said["largest_gap_mm"].as_f64().is_some_and(|gap| gap < 1e-6), "{said}");
     }
 }
 

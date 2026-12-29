@@ -1,0 +1,4 @@
+# The one Rust version for every workflow, a release and a checkout. rustup reads it here, and
+# ci/install-rust-toolchain.py installs it. The minimum-version job in hosted.yml names its own.
+[toolchain]
+channel = "1.100.1"

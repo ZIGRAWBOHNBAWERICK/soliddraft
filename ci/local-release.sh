@@ -9,7 +9,7 @@ if [[ ${1:-} == --worker ]]; then
     echo 'Install the file package in the Linux build environment; AppImage packaging requires it.' >&2
     exit 1
   fi
-  export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_DEBUG=0 RUSTUP_TOOLCHAIN="${4:-stable}"
+  export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_DEBUG=0 RUSTUP_TOOLCHAIN="$4"
   : "${CARGO_TARGET_DIR:?Run through sd-offload}"
   results=$CARGO_TARGET_DIR/release-assets
   tools=$CARGO_TARGET_DIR/release-tools
@@ -170,12 +170,13 @@ lane=${SOLIDDRAFT_OFFLOAD_LANE:-soliddraft-release-$version-$$}
 # Keep the same pins as today's workflow, even when an old tag's rolling
 # upstream asset has since disappeared. The application source stays on the tag.
 tool_manifest=$(base64 -w0 "$root/ci/tools")
+rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$root/rust-toolchain.toml")
 # With SOLIDDRAFT_LINUX_GUARD the Linux build goes through that command's `ssh` and `run`
 # subcommands. Otherwise an SSH host runs bin/sd-offload directly.
 build() {
-  local platform=$1 host=$2 toolchain=stable wrapper='' guard=''
+  local platform=$1 host=$2 toolchain=$rust wrapper='' guard=''
   if [[ $platform == linux ]]; then
-    toolchain=${SOLIDDRAFT_LINUX_TOOLCHAIN:-stable}
+    toolchain=${SOLIDDRAFT_LINUX_TOOLCHAIN:-$rust}
     wrapper=${SOLIDDRAFT_LINUX_WRAPPER:-}
     guard=$linux_guard
   fi

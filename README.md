@@ -34,7 +34,7 @@ Start with a sketch on a plane or planar face, add dimensions with `D`, then ext
 
 ## Build from source
 
-Install Rust 1.98 or later and a C compiler, then run these commands from the repository root. There is no C++ kernel, submodule or separate kernel build; the C compiler builds the script engine.
+Install rustup and a C compiler (rustup fetches the Rust version in `rust-toolchain.toml`), then run these commands from the repository root. There is no C++ kernel, submodule or separate kernel build; the C compiler builds the script engine.
 
 ```sh
 cargo build --release --locked

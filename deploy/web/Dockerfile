@@ -2,9 +2,13 @@
 # root with `docker compose -f deploy/web/compose.yaml build`;
 # docs/web.md describes the setup.
 #
+# The image brings rustup and a C toolchain. The compiler is the one in rust-toolchain.toml.
 ARG RUST_VERSION=1.99.0
 
 FROM rust:${RUST_VERSION}-bookworm AS build
+
+WORKDIR /src
+COPY rust-toolchain.toml .
 
 # trunk builds the web app. It downloads the matching wasm-bindgen and wasm-opt itself.
 # clang and llvm compile the script engine, which is C, to WebAssembly.
@@ -13,6 +17,7 @@ ARG TRUNK_SHA256=a67f4054b249fe9acc5fabc25de1aebf19783aca3ad6ff64bf34d7da44d0ea2
 RUN apt-get update \
  && apt-get install -y --no-install-recommends brotli clang llvm \
  && rm -rf /var/lib/apt/lists/* \
+ && rustup toolchain install \
  && rustup target add wasm32-unknown-unknown \
  && curl -sSfL -o /tmp/trunk.tgz \
       "https://github.com/trunk-rs/trunk/releases/download/v${TRUNK_VERSION}/trunk-x86_64-unknown-linux-musl.tar.gz" \
@@ -20,7 +25,6 @@ RUN apt-get update \
  && tar xzf /tmp/trunk.tgz -C /usr/local/bin \
  && rm /tmp/trunk.tgz
 
-WORKDIR /src
 COPY . .
 ARG BUILD_JOBS=4
 ENV CARGO_BUILD_JOBS=${BUILD_JOBS}

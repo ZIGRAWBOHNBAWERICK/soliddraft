@@ -106,7 +106,7 @@ impl Part {
             let body = self.state.doc.display_body().unwrap();
             self.state.doc.kernel().topology(body).unwrap().faces.iter().map(|face| face.area).sum()
         };
-        let chord = self.state.doc.model().settings.export.chord_height;
+        let chord = self.state.doc.model().settings().export.chord_height;
         let (bytes, _) = self.export("stl");
         let stl = stl(&bytes);
         let (bytes, _) = self.export("3d_pdf");

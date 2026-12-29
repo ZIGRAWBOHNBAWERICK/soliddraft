@@ -220,7 +220,13 @@ it as they read any assembly. Every other configuration keeps its own state in i
   configurations kept part configurations leaves what each component shows as it is. A
   part or sub-assembly configuration that its file no longer has gives way to the one the
   file was saved in, and the change says so.
-- A mate on a suppressed part holds nothing until the part is back. Unsuppressing works
+- **Suppress** leaves the chosen components, or parts inside a sub-assembly, out of the active
+  configuration, and **Unsuppress** takes them back. They are on a part's right-click menu, in
+  the command palette and in the Configurations panel, which lists what the active one leaves
+  out. Tools use `assembly_set_suppressed` or `assembly_parts`, and scripts
+  `soliddraft asm suppress`.
+- A mate on a suppressed part holds nothing until the part is back, and the tree and the
+  message say which. Unsuppressing works
   out the same things again, and is refused when the mates cannot all hold.
 - A sub-assembly placed in a configuration that is not its saved one shows what activating
   that configuration in its own file would: the row's choices, with mates, followed patterns
@@ -1009,7 +1015,7 @@ one. Moving a part of a rigid sub-assembly moves the sub-assembly.
 | move by a rigid motion in the root's frame | `move_by(&paths, &delta)` |
 | hide, show | `set_hidden(&paths, bool)` |
 | colour, or remove the colour | `set_colour(&paths, Option<Appearance>)` |
-| suppress, unsuppress | `set_suppressed(&paths, bool)` |
+| suppress, unsuppress | `set_suppressed(&paths, bool)`, `suppressed()`, `waiting_mates()` |
 | insert a part or assembly | `insert(doc_ref, placement)` |
 | pattern components, or change a pattern | `put_pattern(id, seeds, rule, skipped)` |
 | delete a pattern | `delete_pattern(id)` |
@@ -1679,7 +1685,7 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
   [reports](#mass-properties) in the property area; the bill has **Export CSV**.
 - **Right-click** a part in the view or its row in the tree for one menu: Start sketch on
   the flat face under the pointer, Edit part, Open part, Mate, Move, Fix or Float, Hide,
-  Isolate, Colour, Replace, more under More part actions, and Delete. Mate starts with the
+  Isolate, Suppress, Colour, Replace, more under More part actions, and Delete. Mate starts with the
   face clicked. Move opens the placement fields with the keyboard in the first and puts a
   handle on the part (below). Isolate
   hides everything else and is one undo step; **Show all parts**, on the menu of empty

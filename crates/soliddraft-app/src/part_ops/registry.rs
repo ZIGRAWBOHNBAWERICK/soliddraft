@@ -105,7 +105,9 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
                   what stayed flat and why, and which meshes stayed as they are because they enclose no volume. \
                   fix holds the components in paths where they are, so no \
                   drag, mate or solve moves them; float lets them move. The first component of an assembly and \
-                  those of an opened STEP assembly start fixed. component_configuration shows one component in a \
+                  those of an opened STEP assembly start fixed. suppress leaves the components in paths, or parts \
+                  inside them, out of the assembly's active configuration with their mates, and unsuppress takes them \
+                  back. component_configuration shows one component in a \
                   configuration of its part or sub-assembly. add_configuration keeps the assembly's state now as \
                   a new assembly configuration; activate_configuration shows one. hole_series drills one line \
                   through parts (clearance, tapped or clearance in the last), cut removes a circle or rectangle from \

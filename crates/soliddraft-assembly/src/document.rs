@@ -34,7 +34,7 @@ use crate::file::{AssemblyPackage, FileError, RefCopy, display_entry, level_entr
 use crate::load::{self, LevelJob, LevelWorker, LoadError, LoadEvent, LoadHandle, Lookup, OpenOptions, Structure};
 use crate::mates::bodies::{self, Gathered, HeldBy, Scope};
 use crate::mates::command::Solved;
-use crate::mates::{MateEntry, MateRefusal, PartKey, Proofs, RefusalCode, SolverStatus};
+use crate::mates::{Mate, MateEntry, MateId, MateRefusal, PartKey, Proofs, RefusalCode, SolverStatus};
 use crate::mesh::{DisplayMesh, SharedMesh};
 use crate::occurrence::{Flags, OccurrenceIndex, OccurrenceTable, label_of};
 use crate::part_ops::Recheck;
@@ -1721,6 +1721,23 @@ impl AssemblyDocument {
             .filter(|r| self.table.flags(*r).has(Flags::HIDDEN_SELF) && !self.table.flags(*r).has(Flags::REMOVED))
             .map(|r| self.table.path(r))
             .collect()
+    }
+
+    /// Every occurrence suppressed by its own choice, at any depth.
+    pub fn suppressed(&self) -> Vec<OccurrencePath> {
+        (1..self.table.len())
+            .map(|r| OccurrenceIndex(r as u32))
+            .filter(|r| self.table.flags(*r).has(Flags::SUPPRESSED_SELF) && !self.table.flags(*r).has(Flags::REMOVED))
+            .map(|r| self.table.path(r))
+            .collect()
+    }
+
+    /// The assembly's own mates that hold nothing because a part of theirs is suppressed. They
+    /// hold again when it is back.
+    pub fn waiting_mates(&self) -> Vec<MateId> {
+        let scope = Scope::new(&self.assembly, &self.table, &self.store);
+        let left_out = |m: &&Mate| scope.left_out(&OccurrencePath::root(), m);
+        self.assembly.known_mates().filter(left_out).map(Mate::id).collect()
     }
 
     /// Hides each occurrence, or shows it, as its choice says. One undo step, or none

@@ -92,7 +92,7 @@ pub(crate) fn pattern_params() -> Vec<(&'static str, Value)> {
     ]
 }
 
-const ACTIONS: [&str; 11] = [
+const ACTIONS: [&str; 13] = [
     "replace",
     "mirror",
     "pattern",
@@ -100,6 +100,8 @@ const ACTIONS: [&str; 11] = [
     "to_solid",
     "fix",
     "float",
+    "suppress",
+    "unsuppress",
     "component_configuration",
     "add_configuration",
     "activate_configuration",
@@ -482,6 +484,10 @@ fn execute(state: &mut AppState, name: &str, input: &Value) -> Result<Value, Str
             crate::assembly::set_fixed(state, &fixed_paths(input)?, fixed)?;
             json!({ "fixed": fixed })
         }
+        "assembly_suppress" | "assembly_unsuppress" => {
+            let said = crate::assembly::set_suppressed(state, &fixed_paths(input)?, name == "assembly_suppress")?;
+            json!({ "said": said })
+        }
         "assembly_delete_pattern" => {
             let id = input["pattern_id"].as_u64().and_then(|n| u32::try_from(n).ok());
             let id = id.ok_or("pattern_id names the pattern")?;
@@ -516,10 +522,10 @@ pub(crate) fn run(state: &mut AppState, name: &str, input: &Value) -> Option<Res
     NAMES.contains(&name).then(|| execute(state, name, input))
 }
 
-/// The components a fix or float names.
+/// The components a fix, float, suppress or unsuppress names.
 fn fixed_paths(input: &Value) -> Result<Vec<OccurrencePath>, String> {
     let paths = input["paths"].as_array().filter(|paths| !paths.is_empty());
-    let paths = paths.ok_or("fix and float take the components in paths")?;
+    let paths = paths.ok_or("fix, float, suppress and unsuppress take the components in paths")?;
     paths.iter().map(|p| path(p.as_str().unwrap_or_default())).collect()
 }
 
@@ -616,6 +622,12 @@ fn card(state: &mut AppState, name: &str, input: &Value) -> Result<Card, String>
             let ids = fixed_paths(input)?.iter().map(|p| label_of(state, p)).collect::<Vec<_>>().join(", ");
             let verb = if name == "assembly_fix" { "Fix" } else { "Float" };
             Ok((format!("{verb} {ids}"), Vec::new()))
+        }
+        "assembly_suppress" | "assembly_unsuppress" => {
+            let verb = if name == "assembly_suppress" { "Suppress" } else { "Unsuppress" };
+            let truth = s.doc.assembly();
+            let here = truth.configurations.iter().find(|c| c.is_active()).map(|c| format!(" in {}", c.name));
+            Ok((format!("{verb} {}{}", labels_of(state, &fixed_paths(input)?), here.unwrap_or_default()), Vec::new()))
         }
         "assembly_add_configuration" | "assembly_activate_configuration" => {
             let what = if name == "assembly_add_configuration" { "Add" } else { "Activate" };

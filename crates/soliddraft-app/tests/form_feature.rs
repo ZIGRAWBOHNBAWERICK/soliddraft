@@ -381,7 +381,7 @@ fn the_planned_bottle_is_cut_hollowed_and_rounded() {
 }
 
 /// The box Freeform starts from, as far up as `height`: two faces each way, 60 across.
-fn start_cage(doc: &Document, height: i64) -> soliddraft_form::Cage {
+fn start_cage(doc: &Document, height: i32) -> soliddraft_form::Cage {
     use soliddraft_form::{Cage, Edit, Num, Selection};
     let sixty = Num::from(60);
     let cage = Cage::box_cage([sixty; 3], [2; 3]).unwrap();

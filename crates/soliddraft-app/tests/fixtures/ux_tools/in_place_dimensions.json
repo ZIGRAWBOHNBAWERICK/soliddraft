@@ -1,7 +1,7 @@
 {
   "scenario": "ux-in-place-dimensions",
   "author": "Codex test designer; expected results copied unchanged from the report of 31 October 2026",
-  "source": "firstmate data/sdc-d-ux-tools/report.md, Merge D manifest and hand-derived fixture results",
+  "source": "Merge D manifest and hand-derived fixture results",
   "tests": [
     "double_click_edit_rebuilds_the_existing_depth_in_place",
     "double_click_edit_rebuilds_the_existing_depth_in_place_small_dark",

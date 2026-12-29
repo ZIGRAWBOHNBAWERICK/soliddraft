@@ -365,3 +365,17 @@ fn the_planned_pod_is_cut_joined_and_rounded() {
 fn the_planned_joint_is_cut_drilled_and_rounded() {
     close(scripted("joint", include_str!("scripts/form-joint.ts")), 139_727.8);
 }
+
+#[test]
+fn the_planned_mouse_shell_is_cut_and_hollowed_open_below() {
+    let material = scripted("mouse", include_str!("scripts/form-mouse.ts"));
+    assert!((material / 21_459.5 - 1.0).abs() < 5e-4, "{material}");
+}
+
+/// Hollowed and then rounded at its base: the 714,270.4 mm³ inside the rounded outside are the
+/// material and the 648.6 ml the bottle holds.
+#[test]
+fn the_planned_bottle_is_cut_hollowed_and_rounded() {
+    let held = 714_270.4 - scripted("bottle", include_str!("scripts/form-bottle.ts"));
+    assert!((held / 648_600.0 - 1.0).abs() < 5e-4, "{held}");
+}

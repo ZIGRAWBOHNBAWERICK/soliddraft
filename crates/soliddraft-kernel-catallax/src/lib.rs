@@ -4946,3 +4946,135 @@ mod format_doc {
         );
     }
 }
+
+/// Temporary: why a hole in an exact body of a file is refused both ways, and its STEP export.
+#[cfg(test)]
+mod zz {
+    use super::*;
+    use std::time::Instant;
+
+    const ABC: &str = "https://concept-collection.github.io/abc-step-1000/step/";
+
+    fn fetched(url: &str) -> Vec<u8> {
+        let unpack = if url.ends_with(".gz") { "gunzip" } else { "cat" };
+        let line = format!("curl -sSfL -m 100 '{url}' | {unpack}");
+        std::process::Command::new("sh").args(["-c", &line]).output().unwrap().stdout
+    }
+
+    fn opened(k: &CatallaxKernel, source: &[u8], solid: &str, route: Option<ImportRoute>) -> KernelResult<BodyId> {
+        let request = ImportStepRequest {
+            source_solid: Some(solid),
+            name: "part.step",
+            source,
+            sha256: &catallax_import::sha256_hex(source),
+            options: &ImportOptions::default(),
+            decisions: &[],
+            route,
+            was_exact: false,
+            numbering: None,
+            pose: None,
+        };
+        let read = k.import_step(&OpTag::new(format!("{solid} {route:?}")), &request)?;
+        read.bodies.first().map(|body| body.result.body).ok_or_else(|| KernelError::InvalidInput("none".into()))
+    }
+
+    fn drilled(name: &str, url: &str, into: [f64; 3], point: [f64; 3], size: f64) {
+        let source = fetched(url);
+        let k = CatallaxKernel::new();
+        let (into, point) = (Vec3::from(into), Vec3::from(point));
+        for solid in k.source_solids(ImportFormat::Step, &source).unwrap() {
+            let Ok(body) = opened(&k, &source, &solid, None) else { continue };
+            let topology = k.topology(body).unwrap();
+            let on = |face: &&FaceInfo| {
+                face.normal.is_some_and(|n| n.distance(Vec3::new(-into.x, -into.y, -into.z)) < 1e-6)
+                    && (point - face.centroid).dot(into).abs() < 1e-4
+                    && face.bbox.min.distance(point) + face.bbox.max.distance(point)
+                        < 2.0 * face.bbox.min.distance(face.bbox.max) + 1.0
+            };
+            if !topology.faces.iter().any(|face| on(&face)) {
+                continue;
+            }
+            eprintln!("ZZ {name} {solid}: {:?}, {} faces", k.body_accuracy(body), topology.faces.len());
+            let hole = Hole {
+                placements: vec![HolePlacement { point, direction: into, on_face: None }],
+                diameter: size,
+                depth: HoleDepth::Blind { depth: size },
+                tip: HoleTip::Flat,
+                head: None,
+            };
+            let from = Instant::now();
+            if let Ok(exact) = k.solid(body) {
+                let standing = exact.standing();
+                eprintln!("ZZ {name} stands {:?} in {:.1}", standing.map(|_| ()), from.elapsed().as_secs_f64());
+                for way in [Way::Recipe, Way::Within] {
+                    let from = Instant::now();
+                    let step = k.state().unwrap().step(body).unwrap();
+                    let native =
+                        native::hole(step, native::Drilled::Exact(&exact), &BTreeMap::new(), body, &hole).unwrap();
+                    let tag = OpTag::new(format!("{way:?}"));
+                    let state = k.state().unwrap();
+                    let made = k.native(state, &tag, OpKind::Hole, body, &[body], native, None, &[], way);
+                    let made = made.map(|made| k.body_accuracy(made.body));
+                    eprintln!("ZZ {name} {way:?}: {made:?} in {:.1} s", from.elapsed().as_secs_f64());
+                }
+            }
+            let from = Instant::now();
+            let made = opened(&k, &source, &solid, Some(ImportRoute::Tolerant)).and_then(|body| {
+                eprintln!("ZZ {name} read within tolerance: {:?}", k.body_accuracy(body));
+                k.hole(&OpTag::new("read"), body, &hole)
+            });
+            let made = made.map(|made| k.body_accuracy(made.body));
+            eprintln!("ZZ {name} as read: {made:?} in {:.1} s", from.elapsed().as_secs_f64());
+        }
+    }
+
+    fn written(name: &str, url: &str) {
+        let source = fetched(url);
+        let k = CatallaxKernel::new();
+        for solid in k.source_solids(ImportFormat::Step, &source).unwrap() {
+            let Ok(body) = opened(&k, &source, &solid, None) else {
+                eprintln!("ZZ {name} {solid}: does not open");
+                continue;
+            };
+            let from = Instant::now();
+            let Err(refused) = k.export_step(body, &StepOptions::default()) else { continue };
+            let took = from.elapsed().as_secs_f64();
+            let faces = k.topology(body).unwrap().faces.len();
+            eprintln!("ZZ {name} {solid}: {:?}, {faces} faces, {refused:?} in {took:.1} s", k.body_accuracy(body));
+            let from = Instant::now();
+            let stands = k.solid(body).and_then(|exact| exact.standing().map(|_| ()));
+            eprintln!("ZZ {name} {solid} stands {stands:?} in {:.1} s", from.elapsed().as_secs_f64());
+        }
+        eprintln!("ZZ {name}: all asked");
+    }
+
+    #[test]
+    fn zz_174() {
+        let into = [0.7071067811753268, -0.7071067811977683, 0.0];
+        let at = [-12.677582075959881, 9.773058226472576, 4.566666603088379];
+        drilled("174", &format!("{ABC}00000174_b21aa794b6b64d87a57c245e_step_004.step.gz"), into, at, 4.7);
+    }
+
+    #[test]
+    fn zz_226() {
+        let into = [-0.6661647368111939, 0.0, 0.7458046281897646];
+        let at = [18.01122921306155, 3.0903332233428955, 12.858936533922714];
+        drilled("226", &format!("{ABC}00000226_000ace8ff6634150be81fe86_step_000.step.gz"), into, at, 11.0);
+    }
+
+    #[test]
+    fn zz_lou() {
+        let at = [-0.6874566674232483, -59.2, 30.377822875976562];
+        drilled("lou", "https://raw.githubusercontent.com/louzhang15/Turret/d1bf3b94b84645d7ae13fcfdd3b920af57571f76/Bubble-machine/Bubble-machine.step", [0.0, -1.0, 0.0], at, 2.1);
+    }
+
+    #[test]
+    fn zz_702() {
+        written("702", &format!("{ABC}00000702_8f22a06b9f7d45968243494a_step_000.step.gz"));
+    }
+
+    #[test]
+    fn zz_aut() {
+        written("aut", "https://raw.githubusercontent.com/YiannisBourkelis/autoptis/e80df6249f36489d956e4a683973fff606d60412/hardware/case/step/autoptis_assembly.step");
+    }
+}

@@ -57,6 +57,24 @@ impl PartialEq for SourceBytes {
 
 impl Eq for SourceBytes {}
 
+impl PartialEq<[u8]> for SourceBytes {
+    fn eq(&self, other: &[u8]) -> bool {
+        self.0.bytes == other
+    }
+}
+
+impl PartialEq<&[u8]> for SourceBytes {
+    fn eq(&self, other: &&[u8]) -> bool {
+        self.0.bytes == *other
+    }
+}
+
+impl PartialEq<Vec<u8>> for SourceBytes {
+    fn eq(&self, other: &Vec<u8>) -> bool {
+        self.0.bytes == *other
+    }
+}
+
 impl fmt::Debug for SourceBytes {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} bytes", self.len())

@@ -14,6 +14,8 @@ import tempfile
 import xml.etree.ElementTree as ET
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+# What nextest exits with when it ran the tests and some failed.
+TESTS_FAILED = 100
 
 
 def partition(items, timings, count):
@@ -65,6 +67,23 @@ def read_timings(root):
     return json.loads((root / 'ci' / name).read_text())['seconds']
 
 
+# Apple's shader compiler is a service outside the test's process. On GitHub's virtual Macs it
+# refuses a shader now and then that it compiles for every other process. A shader that is wrong
+# is refused again, so a second process tells the two apart.
+COMPILER_REFUSED = re.compile(r'code: 2, localizedDescription: \\*"Compilation failed\\*", domain: \\*"CompilerError')
+
+
+def refused_by_compiler(junit):
+    """The failed tests of a nextest report, if Metal's compiler service refused a shader in each; else none.
+
+    One test that failed for another reason keeps the run red, so there is nothing to ask again."""
+    failed = [case for case in ET.parse(junit).getroot().iter('testcase')
+              if case.find('failure') is not None or case.find('error') is not None]
+    if all(COMPILER_REFUSED.search(''.join(case.itertext())) for case in failed):
+        return [case.attrib['classname'] + '\t' + case.attrib['name'] for case in failed]
+    return []
+
+
 def run_shard(archive, shard, metadata=None):
     index, count = map(int, shard.split('/'))
     if not 1 <= index <= count:
@@ -93,12 +112,21 @@ def run_shard(archive, shard, metadata=None):
         # List extracts once; reuse the extracted binaries without another decompression.
         if metadata is not None:
             (ROOT / 'target/nextest/ci/junit.xml').unlink(missing_ok=True)
-        result = subprocess.run(['cargo', 'nextest', 'run', '--config-file', str(config),
-                               '--profile', 'ci', '--cargo-metadata', str(ROOT / 'target/nextest/cargo-metadata.json'),
-                               '--binaries-metadata', str(ROOT / 'target/nextest/binaries-metadata.json'),
-                               '--target-dir-remap', str(ROOT / 'target'),
-                               '--workspace-remap', str(ROOT), '--filter-expr', filters,
-                               '--no-tests', 'pass', '--no-fail-fast'], cwd=ROOT)
+        junit = ROOT / 'target/nextest/ci/junit.xml'
+        command = ['cargo', 'nextest', 'run', '--config-file', str(config),
+                   '--profile', 'ci', '--cargo-metadata', str(ROOT / 'target/nextest/cargo-metadata.json'),
+                   '--binaries-metadata', str(ROOT / 'target/nextest/binaries-metadata.json'),
+                   '--target-dir-remap', str(ROOT / 'target'),
+                   '--workspace-remap', str(ROOT), '--no-tests', 'pass', '--no-fail-fast', '--filter-expr']
+        result = subprocess.run([*command, filters], cwd=ROOT)
+        if result.returncode == TESTS_FAILED and (again := refused_by_compiler(junit)):
+            for item in again:
+                print(f'::warning::Metal\'s compiler service refused a shader in {item.replace(chr(9), " ")}; '
+                      'running it once more in a new process', flush=True)
+            report = junit.read_bytes()
+            result = subprocess.run([*command, filterset(again)], cwd=ROOT)
+            # The uploaded report stays the whole shard's.
+            junit.write_bytes(report)
         if metadata is not None:
             metadata.parent.mkdir(parents=True, exist_ok=True)
             metadata.write_text(json.dumps({

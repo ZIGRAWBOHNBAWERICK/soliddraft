@@ -2371,7 +2371,7 @@ impl Kernel for CatallaxKernel {
     }
 
     fn replace_import_file(&self, request: &FileReplacementRequest<'_>) -> KernelResult<FileReplacement> {
-        import::replace_file(request)
+        import::replace_file(self, request)
     }
 
     fn keep_builds(&self) -> KernelResult<()> {

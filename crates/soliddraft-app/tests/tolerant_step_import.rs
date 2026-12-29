@@ -210,7 +210,7 @@ fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() 
     let healed = include_str!("../../../ci/fixtures/import/healed-and-tolerant.step").to_owned();
     for (name, source, tier, body_count) in [
         ("certified", certified, Tier::Exact, 1),
-        ("certified-repaired", tolerant, Tier::Repaired, 1),
+        ("open-seam", tolerant, Tier::Tolerant, 1),
         ("native-tolerant", native, Tier::Tolerant, 1),
         ("healed-checked", healed, Tier::Tolerant, 2),
     ] {

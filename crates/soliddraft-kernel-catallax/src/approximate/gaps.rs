@@ -94,7 +94,9 @@ pub(super) fn closed_by_opening(opened: &OpenedStep, index: usize) -> Option<f64
         _ => Vec::new(),
     });
     let faces = outcome.moved().iter().map(|face| &face.deviation_upper_mm);
-    moved.chain(faces).filter_map(|mm| mm.parse::<f64>().ok()).filter(|mm| *mm > 0.0).max_by(f64::total_cmp)
+    // A distance is written as a whole number or a fraction.
+    let read = |mm: &String| Rational::parse(mm).ok().map(|mm| mm.to_f64_nearest());
+    moved.chain(faces).filter_map(read).filter(|mm| *mm > 0.0).max_by(f64::total_cmp)
 }
 
 impl Approximate {

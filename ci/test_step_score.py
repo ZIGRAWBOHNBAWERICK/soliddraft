@@ -178,6 +178,42 @@ class Judgement(unittest.TestCase):
             self.assertFalse({'opens', 'shape'} & self.lost(shell(taken)), taken)
         self.assertIn('shape', self.lost(shell(True, volume=900.0)))
 
+    def test_mirror_images_are_told_apart_by_how_their_material_is_spread(self):
+        leaning = lambda by: [[16e3, by, 0.0], [by, 17e3, 0.0], [0.0, 0.0, 18e3]]
+        solids = [SOLID | {'inertia': leaning(by), 'placed': PLACE | {'inertia': leaning(by)}} for by in (900.0, -900.0)]
+        bodies = [BODY | {'inertia': leaning(by)} for by in (-900.0, 900.0)]
+        for body, solid in score.pairs(bodies, solids):
+            self.assertEqual(body['inertia'], solid['inertia'])
+
+    def test_a_body_is_paired_by_its_place_before_its_size(self):
+        def at(x, volume, what=SOLID):
+            place = {'centre': [x, 5.0, 5.0], 'box': [[x - 5, 0.0, 0.0], [x + 5, 10.0, 10.0]]}
+            return what | place | {'volume': volume} | ({'placed': PLACE | place} if what is SOLID else {})
+        # The integral puts the first 0.7% up, so by size alone it is the other's.
+        solids = [at(5.0, 1007.0), at(55.0, 1001.0)]
+        paired = [(body['centre'][0], solid['centre'][0]) for body, solid in
+                  score.pairs([at(5.0, 1000.0, BODY), at(55.0, 1001.0, BODY)], solids)]
+        self.assertEqual(sorted(paired), [(5.0, 5.0), (55.0, 55.0)])
+
+    def test_the_mesh_is_the_witness_of_where_a_body_lies(self):
+        off = {'centre': [5.2, 5.0, 5.0]}
+        solid = SOLID | off | {'placed': PLACE | off}
+        mesh = {'volume': 1000.0, 'area': 600.0, 'centre': [5.0, 5.0, 5.0], 'inertia': PLACE['inertia']}
+
+        def judged(change, stopped=None):
+            facts = good()
+            facts['occ']['source']['solids'] = [solid | change]
+            facts['occ']['fine_stopped'] = stopped
+            points, why = score.judge(facts)
+            return points['shape'], why
+        # The integral alone puts it elsewhere, and so does a mesh that agrees with it.
+        self.assertEqual(judged({}), (False, {'shape': score.MOVED}))
+        self.assertEqual(judged({'meshed': mesh | off, 'settled': True}), (False, {'shape': score.MOVED}))
+        self.assertEqual(judged({'meshed': mesh, 'settled': True}), (True, {}))
+        # A mesh stopped short of its answer is no verdict.
+        self.assertEqual(judged({}, 'takes over 300 s'), (None, {'unjudged': score.NO_PLACE}))
+        self.assertEqual(judged({'meshed': mesh | off}, 'takes over 300 s'), (None, {'unjudged': score.NO_PLACE}))
+
     def test_a_body_with_no_edge_has_no_gap_to_state(self):
         facts = good()
         stage(facts, 'measured')['bodies'][0]['tolerance'] = {'exact': False, 'edges': 0, 'unmeasured': 0, 'widest_mm': None}
@@ -236,7 +272,7 @@ class Judgement(unittest.TestCase):
         said = score.heard([['reading', 'a.step'], ['source', {'solids': []}], ['whole', None], ['part', '0', {'solids': [1]}],
                             ['meshed', 0, 1], ['meshed', 0, 2]])
         self.assertEqual(said, {'source': {'solids': []}, 'whole': None, 'parts': {'0': {'part': {'solids': [1]}}},
-                                'meshed': {0: 2}, 'spread': {}})
+                                'meshed': {0: 2}, 'spread': {}, 'settled': {}})
 
     def test_an_assembly_has_its_parts_where_the_file_has_them(self):
         facts = good()
@@ -260,7 +296,7 @@ class Meshes(unittest.TestCase):
         def measures():
             for volume in volumes:
                 asked.append(volume)
-                yield [volume, 600.0, 5.0, 5.0, 5.0]
+                yield [volume, 600.0, 5.0, 5.0, 5.0] + [1.0] * 9
         return [answer['volume'] for answer in score.led(measures())], len(asked)
 
     def test_two_coarse_meshes_that_agree_are_followed_by_a_finer_one(self):

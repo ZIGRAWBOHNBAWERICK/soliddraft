@@ -200,6 +200,10 @@ pub(super) fn surfaces_of<'a>(
             }
         }
         Some(BodyView::Numerical(body)) => return written_surfaces(body, dec),
+        Some(BodyView::Certified { model, body }) => {
+            let keys = face_keys(model, body);
+            return model_surfaces(model, body, |face| keys[&face].clone(), dec);
+        }
         _ => {}
     }
     Ok(surfaces)
@@ -325,23 +329,23 @@ pub(super) fn healed_mesh(
     Some((mesh, face_keys(model, body), stray))
 }
 
-/// The mass of a healed body whose model Catallax can measure. The model is not proof of the
-/// file's own shape, so the numbers stay an estimate, with no error to state.
-pub(super) fn healed_mass(opened: &Opened) -> Option<MassProperties> {
-    let (model, body) = opened.healed()?;
+/// The mass of a healed body whose model Catallax can measure within the work a weight's proof may
+/// take, and whether more work would give no other. The model is not proof of the file's own
+/// shape, so the numbers stay an estimate, with no error to state.
+pub(super) fn healed_mass(opened: &Opened) -> (Option<MassProperties>, bool) {
+    let Some((model, body)) = opened.healed() else { return (None, true) };
     let accuracy = catallax_measure::Accuracy::default();
-    let measured = super::on_request_allowance(crate::RequestPolicy::Mass, "mass_properties", |dec| {
-        catallax_numbers::refund_on_refusal(|| catallax_measure::mass_properties(model, body, &accuracy, dec))
-            .map(|answer| answer.value)
-    })
-    .ok()?;
-    Some(MassProperties {
-        volume: Amount::new(convert::midpoint(&measured.volume), Some(MassEstimate::default())),
-        area: convert::midpoint(&measured.area),
-        centroid: Vec3::from(measured.centroid.as_ref()?.each_ref().map(convert::midpoint)),
-        inertia: measured.inertia.map(|tensor| tensor.map(|row| row.each_ref().map(convert::midpoint))),
-        inertia_enclosure: None,
-    })
+    let (mass, share) = crate::request::within_share(crate::WEIGHT_WORK, || {
+        let mut dec = Decider::default();
+        let measured = catallax_measure::mass_properties(model, body, &accuracy, &mut dec).ok()?;
+        convert::mass(&measured.value)
+    });
+    let mass = mass.flatten().map(|mass| {
+        let volume = Amount::new(mass.volume.without_mark(), Some(MassEstimate::default()));
+        MassProperties { volume, ..mass }
+    });
+    let tried = mass.is_some() || share == crate::WEIGHT_WORK;
+    (mass, tried)
 }
 
 /// The faces, edges and vertices of every body `opened` holds, as one.

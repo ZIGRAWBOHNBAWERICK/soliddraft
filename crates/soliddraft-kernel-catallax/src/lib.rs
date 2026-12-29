@@ -2191,7 +2191,7 @@ fn mass_proof(model: &catallax_topology::Model, body: catallax_topology::BodyId)
 }
 
 /// An exact body's mass properties, within the enclosures Catallax proves for them. `None`
-/// where it has no proof for the body's spline faces.
+/// where it has no proof for the body's spline faces, or only one too wide to show.
 fn proven_mass(solid: &Solid) -> KernelResult<Option<MassProperties>> {
     let built = solid.app.checkpoint.built();
     let accuracy = catallax_measure::Accuracy::default();
@@ -2230,22 +2230,22 @@ fn proven_mass(solid: &Solid) -> KernelResult<Option<MassProperties>> {
         }
         Err(refusal) => return Err(query_error("mass_properties", refusal)),
     };
-    let inertia_enclosure = if fitted {
-        mass.inertia.as_ref().map(|tensor| {
-            tensor
-                .each_ref()
-                .map(|row| row.each_ref().map(|entry| [-step::f64_up(&(-&entry.lo)), step::f64_up(&entry.hi)]))
-        })
-    } else {
-        None
+    let Some(centroid) = &mass.centroid else {
+        return Err(KernelError::cannot("An empty body has no mass properties", "pick a body with material"));
     };
+    if !fitted {
+        return Ok(convert::mass(&mass));
+    }
+    // The interval of a fitted body's inertia is shown with it, however wide.
+    let inertia_enclosure = mass.inertia.as_ref().map(|tensor| {
+        tensor
+            .each_ref()
+            .map(|row| row.each_ref().map(|entry| [-step::f64_up(&(-&entry.lo)), step::f64_up(&entry.hi)]))
+    });
     Ok(Some(MassProperties {
         volume: convert::midpoint(&mass.volume).into(),
         area: convert::midpoint(&mass.area),
-        centroid: mass
-            .centroid
-            .map(|c| Vec3::from(c.each_ref().map(convert::midpoint)))
-            .ok_or_else(|| KernelError::cannot("An empty body has no mass properties", "pick a body with material"))?,
+        centroid: Vec3::from(centroid.each_ref().map(convert::midpoint)),
         inertia: mass.inertia.map(|i| i.map(|row| row.each_ref().map(convert::midpoint))),
         inertia_enclosure,
     }))

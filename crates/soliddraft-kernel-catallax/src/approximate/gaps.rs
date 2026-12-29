@@ -59,12 +59,15 @@ pub(super) struct Reading {
     place: Place,
     /// The gap is known and not its place: Catallax keeps only how wide it is between stations.
     between: bool,
+    /// The gap is only what Catallax proved it stays under, which can be thousands of times as wide.
+    bound: bool,
 }
 
 impl Reading {
     /// An edge that is where its faces meet.
     fn closed(edge: EdgeId) -> Self {
-        Self { edge, faces: Vec::new(), gap: Some(0.0), cause: GapCause::Edge, place: Place::Unknown, between: false }
+        let (cause, place) = (GapCause::Edge, Place::Unknown);
+        Self { edge, faces: Vec::new(), gap: Some(0.0), cause, place, between: false, bound: false }
     }
 }
 
@@ -77,6 +80,8 @@ struct Found {
     corner: Option<(f64, Place)>,
     /// The largest distance found, where it was sought between the places above too.
     widest: f64,
+    /// One of the distances is a bound too wide to stand for the gap.
+    bound: bool,
 }
 
 impl Found {
@@ -135,7 +140,7 @@ impl Found {
         };
         let between = self.widest > 2.0 * gap + BETWEEN;
         let gap = Some(gap.max(self.widest)).filter(|gap| gap.is_finite());
-        Reading { edge, faces, gap, cause, place, between }
+        Reading { edge, faces, gap, cause, place, between, bound: self.bound }
     }
 }
 
@@ -163,7 +168,8 @@ impl Approximate {
         if let Some(fit) = self.fit.get() {
             return Some(fit.clone());
         }
-        let readings = self.readings.get().cloned().or_else(|| self.measured_by_catallax().map(Arc::new))?;
+        let known = || self.measured_by_catallax().filter(|readings| readings.iter().all(|own| !own.bound));
+        let readings = self.readings.get().cloned().or_else(|| known().map(Arc::new))?;
         let fit = self.summed(&readings);
         let _ = self.readings.set(readings);
         Some(self.fit.get_or_init(|| fit).clone())
@@ -243,17 +249,19 @@ impl Approximate {
         Ok(self.readings.get_or_init(|| Arc::new(readings)).clone())
     }
 
-    /// Follows the edges whose widest gap has no place yet, to find it and its cause.
+    /// Follows the edges whose widest gap has no place yet, to find it and its cause, and those
+    /// of which only a bound is known, to find the gap.
     fn placed(&self, mut readings: Vec<Reading>) -> KernelResult<Vec<Reading>> {
-        let hidden: BTreeSet<EdgeId> = readings.iter().filter(|own| own.between).map(|own| own.edge).collect();
+        let hidden: BTreeSet<EdgeId> = readings.iter().filter(|own| own.between || own.bound).map(|own| own.edge).collect();
         if hidden.is_empty() {
             return Ok(readings);
         }
         let mut found: HashMap<EdgeId, Reading> =
             self.measured_here(Some(&hidden))?.into_iter().map(|reading| (reading.edge, reading)).collect();
-        for own in readings.iter_mut().filter(|own| own.between) {
+        for own in readings.iter_mut().filter(|own| own.between || own.bound) {
             if let Some(found) = found.remove(&own.edge).filter(|found| found.gap.is_some()) {
-                let gap = own.gap.into_iter().chain(found.gap).max_by(f64::total_cmp);
+                let gaps = own.gap.into_iter().chain(found.gap);
+                let gap = if own.bound { gaps.min_by(f64::total_cmp) } else { gaps.max_by(f64::total_cmp) };
                 *own = Reading { gap, ..found };
             }
         }
@@ -382,10 +390,12 @@ impl Approximate {
                 }
                 NumericalCheck::Samples { name, samples, .. } if name.contains("edge-surface-") => {
                     let (face, edge) = uses.next()?;
-                    let over = if name.ends_with("derived-bound") { 1.0 } else { STORED_OVER_MEASURED };
+                    let derived = name.ends_with("derived-bound");
+                    let over = if derived { 1.0 } else { STORED_OVER_MEASURED };
                     let ends = &definition.edges[edge].parameters;
                     for sample in samples {
                         let gap = sample.distance_upper_mm.to_f64_nearest() / over;
+                        found[edge].bound |= derived && gap > BETWEEN;
                         let place = || curve_place(edge, &sample.parameters);
                         // The place kept is where the edge is farthest off. At its end that is the corner.
                         if sample.parameters.first().is_some_and(|at| ends.contains(at)) {
@@ -398,7 +408,9 @@ impl Approximate {
                 }
                 NumericalCheck::ProvedRange { range, upper_mm, .. } => {
                     let (face, edge) = uses.next()?;
-                    found[edge].face(*face?, upper_mm.to_f64_nearest(), || curve_place(edge, range));
+                    let upper = upper_mm.to_f64_nearest();
+                    found[edge].bound |= upper > BETWEEN;
+                    found[edge].face(*face?, upper, || curve_place(edge, range));
                 }
                 _ => {}
             }

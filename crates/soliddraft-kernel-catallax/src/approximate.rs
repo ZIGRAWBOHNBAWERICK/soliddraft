@@ -763,14 +763,23 @@ impl Approximate {
     /// strays from them gives no numbers.
     fn measure_faces(&self) -> KernelResult<cover::Measured> {
         if let Geometry::Opened(opened) = &self.geometry {
-            if let Some(mass) = imported::healed_mass(opened) {
+            let (mass, tried) = imported::healed_mass(opened);
+            if let Some(mass) = mass {
                 return Ok(shown(mass, true));
             }
-            // A healed body's display is Catallax's mesh of a checked model, which follows it.
             if opened.healed().is_some() {
-                return Ok(shown(self.display_mass()?, false));
+                return match self.walk_faces() {
+                    Ok(measured) => Ok(cover::Measured { settled: measured.settled && tried, ..measured }),
+                    Err(error) if stopped() => Err(error),
+                    // A healed body's display is Catallax's mesh of a checked model, which follows it.
+                    Err(_) => self.display_mass().map(|mass| shown(mass, false)),
+                };
             }
         }
+        self.walk_faces()
+    }
+
+    fn walk_faces(&self) -> KernelResult<cover::Measured> {
         self.on_faces(|sample, surfaces, chord, dec| cover::measure(sample, surfaces, chord, cover::WALK_WORK, dec))
     }
 

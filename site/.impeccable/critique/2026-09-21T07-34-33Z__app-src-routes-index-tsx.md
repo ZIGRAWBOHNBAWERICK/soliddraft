@@ -5,9 +5,9 @@ max_score: 24
 na_heuristics: 5,7,9,10
 p0_count: 0
 p1_count: 1
-target_identity: "file:/home/bohn/.treehouse/zigrawbohnbawerick-org-7ae114/2/zigrawbohnbawerick-org/app/src/routes/index.tsx"
+target_identity: "file:app/src/routes/index.tsx"
 target_fingerprint: "sha256:46dd1bdeabcb45a061c180c18bc791d61414beee9285c87d9de182d0a89d28ae"
-target_path: /home/bohn/.treehouse/zigrawbohnbawerick-org-7ae114/2/zigrawbohnbawerick-org/app/src/routes/index.tsx
+target_path: app/src/routes/index.tsx
 timestamp: 2026-09-21T07-34-33Z
 slug: app-src-routes-index-tsx
 ---
@@ -60,5 +60,5 @@ No product or identity choice is required for the selected correction. Questions
 
 ## Evidence
 
-Task evidence root: /home/bohn/labs/axi-sandbox/firstmate/data/zbb-site-impeccable-three-pass/.
+The task evidence is kept outside the repository.
 Assessment A: pass-2-assessment-a.md. Captures: pass-2-before-desktop-resolution.png, pass-2-before-mobile-resolution.png. Geometry: pass-2-before-desktop-mask.txt, pass-2-before-mobile-mask.txt. Detector: pass-2-detector.json, pass-2-browser-detector.txt, pass-2-overlay.png.

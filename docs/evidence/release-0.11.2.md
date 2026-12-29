@@ -34,7 +34,7 @@
   - Opening the bracket part through its association started SolidDraft with that part: 12 features, Rebuild OK, v0.11.2.
   - Uninstalling removed both associations and left nothing else behind.
 - `ci/deploy-pages.sh v0.11.2` deployed the tagged browser ZIP to [Pages](https://9ff61e38.soliddraft.pages.dev). The public site reported `0.11.2`, and both parts of the split application module returned HTTP 200.
-- `https://sd.zigrawbohnbawerick.org/version` reported `0.11.2` at the SolidDraft commit above.
+- The private deployment's `/version` reported `0.11.2` at the SolidDraft commit above.
 - The Linux and macOS packages carry no change from 0.11.1 other than the version; they were not opened by hand for this release.
 
 Unsigned builds trigger Windows SmartScreen and macOS Gatekeeper warnings. The [release notes](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/releases/tag/v0.11.2) give the SmartScreen steps and keep the Direct3D 12 GPU preview limitation.

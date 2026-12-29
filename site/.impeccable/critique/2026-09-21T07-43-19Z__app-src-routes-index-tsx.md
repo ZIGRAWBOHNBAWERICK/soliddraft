@@ -5,9 +5,9 @@ max_score: 24
 na_heuristics: 5,7,9,10
 p0_count: 0
 p1_count: 1
-target_identity: "file:/home/bohn/.treehouse/zigrawbohnbawerick-org-7ae114/2/zigrawbohnbawerick-org/app/src/routes/index.tsx"
+target_identity: "file:app/src/routes/index.tsx"
 target_fingerprint: "sha256:46dd1bdeabcb45a061c180c18bc791d61414beee9285c87d9de182d0a89d28ae"
-target_path: /home/bohn/.treehouse/zigrawbohnbawerick-org-7ae114/2/zigrawbohnbawerick-org/app/src/routes/index.tsx
+target_path: app/src/routes/index.tsx
 timestamp: 2026-09-21T07-43-19Z
 slug: app-src-routes-index-tsx
 ---
@@ -62,5 +62,5 @@ The closing product label remains because removing factual identification is out
 
 ## Evidence
 
-Task evidence root: /home/bohn/labs/axi-sandbox/firstmate/data/zbb-site-impeccable-three-pass/.
+The task evidence is kept outside the repository.
 Assessment A: pass-3-assessment-a.md. Captures: pass-3-before-desktop-product.png, pass-3-before-mobile-product.png, pass-3-before-small-product.png, pass-3-before-landscape-product.png, pass-3-before-mobile-ending.png. Geometry: pass-3-before-geometry.json. Detector: pass-3-detector.json, pass-3-browser-detector.txt, pass-3-overlay.png.

@@ -2,11 +2,18 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use crate::{CatallaxKernel, Outcome, build, numerical, query_error};
+use crate::approximate::on_request_allowance;
+use crate::{CatallaxKernel, Outcome, RequestPolicy, build, numerical, query_error, step_assembly};
 use catallax_iges::{IgesAppearance, IgesError};
+use catallax_import::tolerant::edit::write_iges;
+use catallax_import::tolerant::opened::{BodyView, OpenedStep, open_step};
 use catallax_numbers::{Answer, Rational, Refusal};
+use catallax_recipe::StepId;
 use serde_json::json;
-use soliddraft_kernel_api::{BodyId, IgesExport, IgesOptions, IgesReport, KernelError, KernelResult, OpKind};
+use soliddraft_kernel_api::{
+    BodyId, IgesExport, IgesOptions, IgesReport, Kernel, KernelError, KernelResult, NOT_ESTABLISHED, OpKind,
+    StepComponent, StepContent, StepDefinition, StepOptions, StepStructure,
+};
 
 pub(super) fn export(kernel: &CatallaxKernel, bodies: &[BodyId], options: &IgesOptions) -> KernelResult<IgesExport> {
     if !options.tolerance.is_finite() || options.tolerance < 0.0 {
@@ -17,10 +24,10 @@ pub(super) fn export(kernel: &CatallaxKernel, bodies: &[BodyId], options: &IgesO
     let settings = catallax_iges::IgesOptions { tolerance: tolerance.clone(), ..Default::default() };
     let (native_bodies, built, sources);
     let state = kernel.state()?;
-    let needs_step = || KernelError::cannot("An approximate body cannot be written as IGES", "export it as STEP");
     for body in bodies {
         if state.get(*body)?.approximate.is_some() {
-            return Err(needs_step());
+            drop(state);
+            return as_it_stands(kernel, bodies, &tolerance);
         }
     }
     let solid;
@@ -59,8 +66,9 @@ pub(super) fn export(kernel: &CatallaxKernel, bodies: &[BodyId], options: &IgesO
             &Default::default(),
             &[],
         )?;
+        // Every body is exact here, so their joined recipe builds exactly.
         let Outcome::Exact(combined) = outcome else {
-            return Err(needs_step());
+            return Err(KernelError::Unavailable("the exact bodies did not build together".into()));
         };
         app = combined;
         built = app.checkpoint.built();
@@ -98,8 +106,104 @@ pub(super) fn export(kernel: &CatallaxKernel, bodies: &[BodyId], options: &IgesO
             vertices: report.vertices,
             added_edges: report.added_edges,
             added_vertices: report.added_vertices,
+            approximate_mm: None,
         },
     })
+}
+
+/// IGES of a part that is not exact: its faces and edges as they stand, in binary64. The
+/// file states the part's tolerance as its resolution and says that no deviation is proven.
+fn as_it_stands(kernel: &CatallaxKernel, bodies: &[BodyId], requested: &Rational) -> KernelResult<IgesExport> {
+    let file = one_file(kernel, bodies)?;
+    let mut bytes = Vec::new();
+    let report = on_request_allowance(RequestPolicy::Export, "export_iges", |dec| {
+        write_iges(&file, &Default::default(), dec, &mut bytes).map_err(|e| writer_refusal(&e))
+    })
+    .map_err(|refusal| match refusal.code {
+        "tolerant.open" => {
+            KernelError::cannot("A surface body that closes nothing cannot be written as IGES", "export it as STEP")
+        }
+        _ => query_error("export_iges", refusal),
+    })?;
+    let text = String::from_utf8(bytes).map_err(|e| KernelError::QueryFailed {
+        query: "export_iges".into(),
+        code: 0,
+        message: e.to_string(),
+    })?;
+    Ok(IgesExport {
+        text,
+        report: IgesReport {
+            max_deviation: NOT_ESTABLISHED.into(),
+            max_deviation_mm: 0.0,
+            boundary_bound_mm: NOT_ESTABLISHED.into(),
+            trim_deviation_mm: NOT_ESTABLISHED.into(),
+            scale: "1".into(),
+            coordinate_bound_mm: NOT_ESTABLISHED.into(),
+            tolerance_mm: requested.to_string(),
+            units: "mm".into(),
+            within_tolerance: false,
+            solids: report.solids,
+            faces: report.faces,
+            edges: report.edges,
+            vertices: report.vertices,
+            added_edges: 0,
+            added_vertices: 0,
+            approximate_mm: Some(report.tolerance_mm),
+        },
+    })
+}
+
+/// One opened file that holds exactly these bodies. Where they are all of one file already,
+/// that file is taken as it is. Otherwise each is written as STEP, which every kind of body
+/// has, and the files are put together and opened once.
+fn one_file(kernel: &CatallaxKernel, bodies: &[BodyId]) -> KernelResult<Arc<OpenedStep>> {
+    let held: Vec<_> = {
+        let state = kernel.state()?;
+        bodies.iter().map(|&body| Ok(state.get(body)?.approximate.clone())).collect::<KernelResult<_>>()?
+    };
+    let files: Option<Vec<_>> = held.iter().map(|body| body.as_ref()?.opened_file()).collect();
+    if let Some(files) = files
+        && let Some(&(first, _)) = files.first()
+        && files.iter().all(|(file, _)| Arc::ptr_eq(file, first))
+    {
+        let mut places: Vec<usize> = files.iter().flat_map(|(_, places)| places.iter().copied()).collect();
+        places.sort_unstable();
+        // A healed body is its checked model, which the file it came from does not hold.
+        if places.iter().copied().eq(0..first.bodies().len())
+            && !places.iter().any(|&place| matches!(first.body(place), Some(BodyView::Certified { .. })))
+        {
+            return Ok(first.clone());
+        }
+    }
+    let written = |body: BodyId| Ok(kernel.export_step(body, &StepOptions::default())?.text.into_bytes());
+    let bytes: Vec<u8> = match bodies {
+        [body] => written(*body)?,
+        _ => {
+            let mut definitions = Vec::new();
+            let mut components = Vec::new();
+            for (place, &body) in bodies.iter().enumerate() {
+                let name = format!("body {}", place + 1);
+                components.push(StepComponent {
+                    name: name.clone(),
+                    definition: place,
+                    translation_mm: [0.0; 3],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                });
+                let content = StepContent::Part { step: written(body)?, colour: None };
+                definitions.push(StepDefinition { name: name.clone(), part_number: name, content });
+            }
+            let content = StepContent::Assembly(components);
+            definitions.push(StepDefinition { name: "part".into(), part_number: "part".into(), content });
+            step_assembly::write(&StepStructure { root: bodies.len(), definitions, problems: Vec::new() })?
+        }
+    };
+    let step = StepId::new("part").expect("a step name");
+    on_request_allowance(RequestPolicy::Export, "export_iges", |dec| {
+        open_step(&bytes, &catallax_import::sha256_hex(&bytes), &step, Default::default(), dec)
+            .map(Arc::new)
+            .map_err(|e| Refusal::new("iges.unwritten-body", e.to_string()))
+    })
+    .map_err(|refusal| query_error("export_iges", refusal))
 }
 
 /// Match imported appearance by source face identity, not face order after a rebuild.

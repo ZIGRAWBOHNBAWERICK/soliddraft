@@ -162,6 +162,12 @@ impl Report {
                 }
                 s
             }
+            Report::Iges(soliddraft_kernel_api::IgesReport { approximate_mm: Some(within), faces, edges, .. }) => {
+                format!(
+                    "{faces} faces, {edges} edges; approximate part, stated within {within} mm; \
+                 the file's distance from the part is not established"
+                )
+            }
             Report::Iges(r) => format!(
                 "{} faces, {} edges; within {} mm of the exact part",
                 r.faces,

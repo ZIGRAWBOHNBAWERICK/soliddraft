@@ -1,8 +1,9 @@
 use serde_json::{Value, json};
-use soliddraft_app::command_tools::{CommandTools, ProposalBook, Surface};
+use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::document::Document;
+use soliddraft_app::state::AppState;
 use soliddraft_assistant::{Caller, ToolHost};
-use soliddraft_kernel_api::Vec3;
+use soliddraft_kernel_api::{StepOptions, Vec3};
 
 const BLOCK: &str = include_str!("data/bored-block.step");
 
@@ -12,62 +13,86 @@ fn probe_dir() -> std::path::PathBuf {
     dir
 }
 
-fn call(doc: &mut Document, book: &mut ProposalBook, name: &str, input: Value) -> Result<String, String> {
-    let mut tools = CommandTools { doc, book, surface: Surface::Mcp, drawing: None };
+fn call(state: &mut AppState, name: &str, input: Value) -> Result<String, String> {
+    let mut tools = AppTools { state };
     let out = tools.call(name, input, &Caller::Mcp { client: "probe".into() });
     if out.is_error { Err(out.content) } else { Ok(out.content) }
 }
 
-fn open(name: &str, source: &str) -> (Document, ProposalBook) {
+fn open(name: &str, source: &str) -> AppState {
     let path = std::env::temp_dir().join(format!("probe-{name}.step"));
     std::fs::write(&path, source).unwrap();
-    let mut doc = Document::new(name, soliddraft_app::startup::kernel());
-    let mut book = ProposalBook::default();
+    let mut state = AppState::new(Document::new(name, soliddraft_app::startup::kernel()));
     let preview: Value =
-        serde_json::from_str(&call(&mut doc, &mut book, "preview_import", json!({ "path": path, "format": "step" })).unwrap()).unwrap();
-    call(&mut doc, &mut book, "import_step", json!({ "path": path, "preview_token": preview["token"], "decline": [] })).unwrap();
-    (doc, book)
+        serde_json::from_str(&call(&mut state, "preview_import", json!({ "path": path, "format": "step" })).unwrap())
+            .unwrap();
+    call(&mut state, "import_step", json!({ "path": path, "preview_token": preview["token"], "decline": [] })).unwrap();
+    state
 }
 
-fn top(doc: &Document) -> String {
-    let body = doc.display_body().unwrap();
-    let topology = doc.kernel().topology(body).unwrap();
-    let face = topology.faces.iter().filter(|f| f.normal.is_some_and(|n| n.distance(Vec3::Z) < 1e-6))
-        .max_by(|a, b| a.area.total_cmp(&b.area)).unwrap();
-    doc.any_face_ref(face.id).unwrap().label
+fn top(state: &AppState) -> String {
+    let body = state.doc.display_body().unwrap();
+    let topology = state.doc.kernel().topology(body).unwrap();
+    let face = topology
+        .faces
+        .iter()
+        .filter(|f| f.normal.is_some_and(|n| n.distance(Vec3::Z) < 1e-6))
+        .max_by(|a, b| a.area.total_cmp(&b.area))
+        .unwrap();
+    state.doc.any_face_ref(face.id).unwrap().label
 }
 
-fn probe(name: &str, doc: &mut Document, book: &mut ProposalBook) {
-    let body = doc.display_body().unwrap();
-    println!("== {name}: accuracy {:?} volume {:?}", doc.kernel().body_accuracy(body),
-        doc.kernel().mass_properties(body).map(|m| m.volume.without_mark()));
-    let dir = probe_dir();
-    let found = call(doc, book, "pmi_recognise", json!({}));
-    println!("{name} recognise: {found:?}");
-    for (tool, ext) in [("export_iges", "iges"), ("export_stl", "stl"), ("export_3d_pdf", "pdf"), ("export_step", "step")] {
-        let path = dir.join(format!("{name}.{ext}"));
-        println!("{name} {tool}: {:?}", call(doc, book, tool, json!({ "path": path })));
+fn dump(name: &str, path: &std::path::Path) {
+    if let Ok(bytes) = std::fs::read(path) {
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        println!("ZZFILE {name} {hex}");
+    }
+}
+
+fn probe(name: &str, state: &mut AppState) {
+    let body = state.doc.display_body().unwrap();
+    println!(
+        "== {name}: accuracy {:?} volume {:?}",
+        state.doc.kernel().body_accuracy(body),
+        state.doc.kernel().mass_properties(body).map(|m| m.volume.without_mark())
+    );
+    let found = call(state, "pmi_recognise", json!({}));
+    println!("{name} recognise: {:?}", found.map(|f| f.replace(['\n', ' '], "")));
+    for (tool, ext) in [("export_iges", "iges"), ("export_stl", "stl"), ("export_3d_pdf", "pdf")] {
+        let path = std::env::temp_dir().join(format!("probe-{name}.{ext}"));
+        let _ = std::fs::remove_file(&path);
+        println!("{name} {tool}: {:?}", call(state, tool, json!({ "path": path })).map(|f| f.replace(['\n', ' '], "")));
+        dump(&format!("{name}.{ext}"), &path);
     }
 }
 
 #[test]
 fn zz_probe() {
-    let (mut doc, mut book) = open("bored", BLOCK);
-    probe("bored", &mut doc, &mut book);
-    for (name, faces) in [("cup", true), ("closed", false)] {
-        let (mut doc, mut book) = open(name, BLOCK);
-        let open_faces = if faces { vec![top(&doc)] } else { vec![] };
-        match call(&mut doc, &mut book, "shell", json!({ "open_faces": open_faces, "thickness": 1 })) {
-            Ok(_) => probe(name, &mut doc, &mut book),
-            Err(why) => println!("{name}: shell refused {why}"),
+    let two = include_str!("../../../ci/fixtures/import/two-blocks-5um.step")
+        .replace("(0.,0.,10.)", "(0.,0.,10.003)")
+        .replace("(20.005,0.,10.)", "(20.005,0.,10.003)");
+    let mut state = open("two", &two);
+    probe("two", &mut state);
+    let body = state.doc.display_body().unwrap();
+    let bbox = state.doc.kernel().topology(body).unwrap().bbox;
+    let middle = (bbox.min + bbox.max) * 0.5;
+    let face = top(&state);
+    let drilled =
+        call(&mut state, "hole", json!({ "face": face, "points": [[middle.x, middle.y, bbox.max.z]], "diameter": 1 }));
+    println!("two hole: {:?}", drilled.map(|_| ()));
+    probe("two-drilled", &mut state);
+
+    probe("bored", &mut open("bored", BLOCK));
+    for (name, open_one) in [("cup", true), ("sealed", false)] {
+        let mut state = open(name, BLOCK);
+        let open_faces = if open_one { vec![top(&state)] } else { vec![] };
+        if let Err(why) = call(&mut state, "shell", json!({ "open_faces": open_faces, "thickness": 1 })) {
+            println!("{name}: shell refused {why}");
+            continue;
         }
-    }
-    for entry in std::fs::read_dir(probe_dir()).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_some_and(|e| e == "step") && path.file_stem().unwrap().to_str().unwrap().starts_with("in-") {
-            let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
-            let (mut doc, mut book) = open(&name, &std::fs::read_to_string(&path).unwrap());
-            probe(&name, &mut doc, &mut book);
-        }
+        probe(name, &mut state);
+        let body = state.doc.display_body().unwrap();
+        let step = state.doc.kernel().export_step(body, &StepOptions::default()).unwrap().text;
+        probe(&format!("{name}-file"), &mut open(&format!("{name}-file"), &step));
     }
 }

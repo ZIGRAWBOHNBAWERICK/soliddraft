@@ -1,0 +1,74 @@
+name: Robot export readers
+
+# The robot export read by programs that are not SolidDraft: MuJoCo, urdfdom, libsdformat and
+# NVIDIA's USD validator (ci/check-robot-files.py). It runs on a change to what writes the
+# files or reads them, every night, on release branches and by hand.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/robot-files.yml
+      - ci/check-robot-files.py
+      - ci/downloads.json
+      - crates/soliddraft-scene/**
+      - crates/soliddraft-assembly/**
+      - Cargo.lock
+  push:
+    branches: ['release/**']
+  schedule:
+    - cron: '41 23 * * *'
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+
+permissions:
+  contents: read
+
+concurrency:
+  group: robot-files-${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/tags/')) && github.run_id || github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/release/') && !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  robot-files:
+    name: Robot files in MuJoCo, URDF, SDF and USD readers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          channel: stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: native-dev
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Export the arm and gripper, and every other robot case
+        run: |
+          SD_ROBOT_PROOF="$RUNNER_TEMP/robot-files" cargo test --locked -p soliddraft-scene --test suite robot::
+      - uses: actions/upload-artifact@v4
+        with:
+          name: robot-files
+          path: ${{ runner.temp }}/robot-files
+      - uses: ./.github/actions/download
+        with:
+          set: robot-readers
+      - uses: ./.github/actions/download
+        with:
+          set: osrf-key
+      # libsdformat and its Python binding come from its makers' archive; urdfdom from Ubuntu's.
+      - name: Install the readers
+        run: |
+          sudo install -m 644 "$(python3 ci/fetch.py get osrf-key)" /usr/share/keyrings/osrf.gpg
+          echo "deb [signed-by=/usr/share/keyrings/osrf.gpg] http://packages.osrfoundation.org/gazebo/ubuntu-stable noble main" |
+            sudo tee /etc/apt/sources.list.d/osrf.list
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends liburdfdom-tools python3-sdformat14 python3-venv
+          /usr/bin/python3 -m venv --system-site-packages "$RUNNER_TEMP/readers"
+          python3 ci/fetch.py pip robot-readers "$RUNNER_TEMP/readers/bin/python"
+      - name: Read every file
+        run: '"$RUNNER_TEMP/readers/bin/python" ci/check-robot-files.py "$RUNNER_TEMP/robot-files"'

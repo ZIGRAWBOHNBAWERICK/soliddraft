@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""Reads the robot export with programs that are not SolidDraft.
+
+usage: check-robot-files.py FOLDER
+
+FOLDER is what `SD_ROBOT_PROOF` leaves (crates/soliddraft-scene/tests/robot.rs): the arm and
+gripper in all four formats, `expected.json`, and a folder for each other case. Every robot
+file under it is read:
+
+- MJCF by MuJoCo, which also steps it;
+- URDF by urdfdom's check_urdf and by MuJoCo;
+- SDF by libsdformat;
+- OpenUSD by NVIDIA's asset validator, with every rule it has on by default.
+
+The arm and gripper are then compared with `expected.json`: each link's mass and centre of
+mass, and each moving joint's place and axis.
+"""
+import json
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+
+import mujoco
+import numpy as np
+import sdformat14 as sdf
+from pxr import Gf, Usd, UsdGeom, UsdPhysics
+
+# kg, m and the difference of unit vectors. The files hold 17 digits and single-precision
+# USD attributes hold 7.
+MASS, LENGTH, AXIS = 1e-6, 1e-6, 1e-5
+# How far two shapes may reach into each other at the start: parts that touch.
+TOUCH = 1e-5
+
+
+class Findings(list):
+    def need(self, ok, what):
+        if not ok:
+            self.append(what)
+
+
+def compare(found, where, expected, links, joints):
+    """`links` is {name: (mass, com)} and `joints` {name: (at, axis)}, both in the world."""
+    for name, want in expected["links"].items():
+        if name not in links:
+            found.append(f"{where}: no link {name}")
+            continue
+        mass, com = links[name]
+        found.need(abs(mass - want["mass"]) <= MASS, f"{where}: {name} weighs {mass}, not {want['mass']}")
+        found.need(np.allclose(com, want["com"], atol=LENGTH), f"{where}: {name} has its centre at {com}, not {want['com']}")
+    for name, want in expected["joints"].items():
+        if name not in joints:
+            found.append(f"{where}: no joint {name}")
+            continue
+        at, axis = joints[name]
+        found.need(np.allclose(at, want["at"], atol=LENGTH), f"{where}: {name} is at {at}, not {want['at']}")
+        found.need(np.allclose(axis, want["axis"], atol=AXIS), f"{where}: {name} turns about {axis}, not {want['axis']}")
+
+
+def simulate(found, where, model, expected):
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    for contact in data.contact:
+        a, b = (model.body(model.geom_bodyid[g]).name for g in contact.geom)
+        found.need(contact.dist >= -TOUCH, f"{where}: {a} and {b} start {-contact.dist:.6f} m inside each other")
+    for kind, error in zip(data.efc_type, data.efc_pos):
+        if kind == mujoco.mjtConstraint.mjCNSTR_EQUALITY:
+            found.need(abs(error) <= LENGTH, f"{where}: a loop or coupling starts {error} apart")
+    if expected:
+        links = {model.body(i).name: (float(model.body_mass[i]), data.xipos[i].copy()) for i in range(1, model.nbody)}
+        joints = {model.joint(i).name: (data.xanchor[i].copy(), data.xaxis[i].copy()) for i in range(model.njnt)}
+        compare(found, where, expected, links, joints)
+    for _ in range(500):
+        mujoco.mj_step(model, data)
+    bad = [w.number for w in data.warning if w.number]
+    found.need(np.isfinite(data.qpos).all() and not bad, f"{where}: a second of simulation goes wrong: {bad}")
+
+
+def mjcf(found, path, expected):
+    simulate(found, path.name, mujoco.MjModel.from_xml_path(str(path)), expected)
+
+
+def urdf(found, path, expected):
+    read = subprocess.run(["check_urdf", str(path)], capture_output=True, text=True)
+    said = read.stdout + read.stderr
+    found.need(read.returncode == 0 and not re.search(r"^(Error|Warning)", said, re.M), f"{path.name}: check_urdf says {said}")
+    # MuJoCo finds a URDF's meshes by their file names. It merges a link fixed to the world
+    # into the world, and reads no loop or coupling: the loop's joint is not in the file.
+    text = path.read_text()
+    assets = {}
+    for name in re.findall(r'<mesh filename="([^"]+)"', text):
+        mesh = path.parent / name
+        found.need(mesh.is_file(), f"{path.name}: {name} is not there")
+        if mesh.suffix == ".stl" and mesh.is_file():
+            assets[mesh.name] = mesh.read_bytes()
+    if ".obj" not in text:
+        model = mujoco.MjModel.from_xml_string(text, assets)
+        # Its own contacts are all between links, so a URDF's tied links would touch.
+        data = mujoco.MjData(model)
+        mujoco.mj_forward(model, data)
+        if expected:
+            links = {model.body(i).name: (float(model.body_mass[i]), data.xipos[i].copy()) for i in range(1, model.nbody)}
+            joints = {model.joint(i).name: (data.xanchor[i].copy(), data.xaxis[i].copy()) for i in range(model.njnt)}
+            fused = {n: v for n, v in expected["links"].items() if n in links}
+            found.need(len(fused) >= len(expected["links"]) - 1, f"{path.name}: MuJoCo lost links: {list(links)}")
+            compare(found, f"{path.name} in MuJoCo", {"links": fused, "joints": expected["joints"]}, links, joints)
+
+
+def sdformat(found, path, expected):
+    root = sdf.Root()
+    root.load(str(path))
+    model = root.model()
+    links, joints = {}, {}
+    for i in range(model.link_count()):
+        link = model.link_by_index(i)
+        pose = link.semantic_pose().resolve("__model__")
+        inertial = link.inertial()
+        matrix = inertial.mass_matrix()
+        found.need(matrix.is_valid(), f"{path.name}: {link.name()} has an inertia no body can have")
+        com = (pose * inertial.pose()).pos()
+        links[link.name()] = (matrix.mass(), np.array([com.x(), com.y(), com.z()]))
+    for i in range(model.joint_count()):
+        joint = model.joint_by_index(i)
+        pose = joint.semantic_pose().resolve("__model__").pos()
+        axis = joint.axis(0)
+        along = None
+        if axis is not None:
+            v = axis.resolve_xyz("__model__")
+            along = np.array([v.x(), v.y(), v.z()])
+        joints[joint.name()] = (np.array([pose.x(), pose.y(), pose.z()]), along)
+    for uri in re.findall(r"<uri>([^<]+)</uri>", path.read_text()):
+        found.need((path.parent / uri).is_file(), f"{path.name}: {uri} is not there")
+    if expected:
+        compare(found, path.name, expected, links, joints)
+
+
+def openusd(found, path, expected):
+    with tempfile.TemporaryDirectory() as folder:
+        report = pathlib.Path(folder) / "report.json"
+        read = subprocess.run(
+            [str(pathlib.Path(sys.executable).parent / "usd-validate"), "--json-output", str(report), str(path)],
+            capture_output=True, text=True)
+        said = read.stdout + read.stderr
+        found.need(report.is_file(), f"{path.name}: the validator did not finish: {said}")
+        found.need(read.returncode == 0, f"{path.name}: the validator says {said}")
+    stage = Usd.Stage.Open(str(path))
+    found.need(UsdGeom.GetStageMetersPerUnit(stage) == 1 and UsdPhysics.GetStageKilogramsPerUnit(stage) == 1,
+               f"{path.name}: the units are not metres and kilograms")
+    cache = UsdGeom.XformCache()
+    world = lambda prim: cache.GetLocalToWorldTransform(prim)
+    links, joints = {}, {}
+    for prim in stage.Traverse():
+        if prim.HasAPI(UsdPhysics.MassAPI):
+            mass = UsdPhysics.MassAPI(prim)
+            com = world(prim).Transform(Gf.Vec3d(mass.GetCenterOfMassAttr().Get()))
+            links[prim.GetName()] = (mass.GetMassAttr().Get(), np.array(com))
+        joint = UsdPhysics.Joint(prim)
+        if not joint:
+            continue
+        bodies = joint.GetBody0Rel().GetTargets()
+        frame = world(stage.GetPrimAtPath(bodies[0])) if bodies else Gf.Matrix4d(1)
+        at = frame.Transform(Gf.Vec3d(joint.GetLocalPos0Attr().Get()))
+        turn = Gf.Rotation(Gf.Quatd(joint.GetLocalRot0Attr().Get()))
+        axis = frame.TransformDir(turn.TransformDir(Gf.Vec3d(1, 0, 0)))
+        joints[prim.GetName()] = (np.array(at), np.array(axis))
+    if expected:
+        compare(found, path.name, expected, links, joints)
+
+
+READERS = {".xml": mjcf, ".urdf": urdf, ".sdf": sdformat, ".usda": openusd}
+
+
+def main(folder):
+    folder = pathlib.Path(folder)
+    expected = json.loads((folder / "expected.json").read_text())
+    arm = {folder / f"arm{suffix}" for suffix in READERS}
+    files = sorted(path for path in folder.rglob("*") if path.suffix in READERS)
+    found = Findings(f"{path.name} was not written" for path in arm if path not in files)
+    for path in files:
+        try:
+            READERS[path.suffix](found, path, expected if path in arm else None)
+        except Exception as error:  # A reader that refuses a file is a finding like any other.
+            found.append(f"{path.relative_to(folder)}: {type(error).__name__}: {error}")
+        print(f"read {path.relative_to(folder)}", flush=True)
+    for line in found:
+        print(f"FAIL {line}")
+    print(f"{len(files)} files read by MuJoCo {mujoco.__version__}, check_urdf, libsdformat and usd-validate; "
+          f"{len(found)} findings")
+    return int(bool(found))
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1]))

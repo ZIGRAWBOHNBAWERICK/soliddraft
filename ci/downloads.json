@@ -53,7 +53,111 @@
    "sha256": "0dc87b5146cae6cc2f7dd73ba0c44d5937cdbb50b3937d6a5bb3b9a8f303876b"
   }
  ],
- "ocp-7.9": [
+ "osrf-key": [
+ {
+  "url": "https://packages.osrfoundation.org/gazebo.gpg",
+  "sha256": "15d0300460e0c9c0efb21fa9770c0bf228988a07d71c4fac985c2161954a25a4"
+ }
+],
+"robot-readers": [
+ {
+  "url": "https://files.pythonhosted.org/packages/47/c2/147f3302953496a8cd6e4ae53f51b8d1633e684f3bf2f298507a7e9cf5eb/docutils-0.23.2-py3-none-any.whl",
+  "sha256": "6a1fd7a2f948c0f79c004e7667a1e33a7bd201c3eacdcdede797bf5d5ac23d57"
+ },
+ {
+  "url": "https://files.pythonhosted.org/packages/94/29/2c1d7552a634295ce854f51ffd290de0975424579f797be697bc1ff88402/glfw-2.11.1-py2.py3-none-manylinux2014_x86_64.whl",
+  "sha256": "39618e598aabff473c73bc30519da489f0d1f7fd8f78dc8a898ee598045fc1f4"
+ },
+ {
+  "url": "https://files.pythonhosted.org/packages/62/a1/3d680cbfd5f4b8f15abc1d571870c5fc3e594bb582bc3b64ea099db13e56/jinja2-3.1.6-py3-none-any.whl",
+  "sha256": "85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67"
+ },
+ {
+  "url": "https://files.pythonhosted.org/packages/18/9e/fe8e0e95757f448e97099819bdfcd0efeea28b85abb4944c13fa9165fe16/markdown_it_py-4.4.0-py3-none-any.whl",
+  "sha256": "54aabf22be5c222fb6267aa11bed4c616658c7cee1ba0dc9bd87a1e3258395ad"
+ },
+ {
+  "url": "https://files.pythonhosted.org/packages/4f/a7/aeedb5140afa41fc74c225e9184ab96723a6e873b6ee1c9fede7283456d8/markupsafe-3.0.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+  "sha256": "8e124f974786f831d6043728e38296969d3579db8896fe004682f5758e613581"
+ },
+ {
+  "url": "https://files.pythonhosted.org/packages/ca/c1/2bb902d3cc157e51b4fd3775af69b38140b8bbcbf52abf6839425a9a84ce/materialx-1.39.6-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+  "sha256": "266a2906c35e8e853941ae15779907347bb708ce3c2ee740abd4068292a3b4ef"
+ },
+ {
+  "url": "https://files.pythonhosted.org/packages/b3/38/89ba8ad64ae25be8de66a6d463314cf1eb366222074cfda9ee839c56a4b4/mdurl-0.1.2-py3-none-any.whl",
+  "sha256": "84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8"
+ },
+ {
+  "url": "https://files.pythonhosted.org/packages/54/32/94457ea658ae61ec293d1e00adbdeac565d59718d757542c68319173561e/mujoco-4.2.0-py3-none-any.whl",
+  "sha256": "1324c504ca49193e66838f93bd2ddfe46da650b7dde03d38d596582dbb36997a"
+ },
+ {
+  "url": "https://files.pythonhosted.org/packages/e8/43/fb3ad13aff92a8915534c9e364eb9847a89a172ea64e8ac243aa03932f09/mujoco_core-4.2.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+  "sha256": "01a061366563c2222101f8a8cb72d8b6d121fcf050119eec2358b695f8cd1841"
+ },
+ {
+  "url": "https://files.pythonhosted.org/packages/c0/88/689860f1ef6182ecf90685d756a8118692e8cfdd81b0609700fb93c8d8ed/mujoco_studio-4.2.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+  "sha256": "5315c35aeeec5863dceeff7855966573763ac5ee88c61a3c89a7c4ab7b9a17ec"
+ },
+ {
+  "url": "https://files.pythonhosted.org/packages/2b/2e/e456e7f32e6e295e6f5fd465ed122fb3dd93a0c9152ddc540d1dfcdc1f00/mujoco_studio_wasm-4.2.0-py3-none-any.whl",
+  "sha256": "3a78bad4e8e8f80368f5293fd5e0a4760de12f9023e4f8c4976d6981e351cfe7"
+ },
+ {
+  "url": "https://files.pythonhosted.org/packages/5d/fe/d2987a3ed1ea262dd5aeaea3d2cfd3a9901d1abbb77b27ee024ce7135dd6/numpy-2.6.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+  "sha256": "9c1737987e8ec612b39a357447e3a6a4d5dbb385b05aa234ea913b2dacd3ecf4"
+ },
+ {
+  "url": "https://files.pythonhosted.org/packages/69/d1/1ec944dcf81f806448bde3c3a538b79046b7dfd526059c9fdb2deff0619f/physx_usd_schemas-25.11.1-py3-none-any.whl",
+  "sha256": "a00e4062b28f5a23cbacdfb9dcddb6f3cf59418f082e2df8f9c3d0359d88da37"
+ },
+ {
+  "url": "https://files.pythonhosted.org/packages/e6/99/fdf65cc539e266ab93546c261bdf98411fe165c6e4e13f9dbf597097192b/pillow-13.0.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+  "sha256": "42d63be3af4f9b951b199b0a9d23365d37ab14687e6d77b74940432c8515c4ca"
+ },
+ {
+  "url": "https://files.pythonhosted.org/packages/77/72/1cad445768bc91a4da0f7e52dfaf3acca1af279e7028beb7972cff4d1605/pyopengl-4.0.0-py3-none-any.whl",
+  "sha256": "0defe8fb3b230d6e29e19c0527825d2a49bef2837be0c5a0b41885e14b05624f"
+ },
+ {
+  "url": "https://files.pythonhosted.org/packages/d3/fe/914d44b64050dfa62b780465c919ae12cde10b43847b89c8ca463c0d1244/simready_foundation_tier_core-2026.10.0-py3-none-any.whl",
+  "sha256": "ec614bac2b96a784f8ea439263a19de43700aadac8274c214067ad27d3e6a463"
+ },
+ {
+  "url": "https://files.pythonhosted.org/packages/b1/88/e2d4d193a78977d4a7000d9f82e63cfdf2f6ba98d9d2e98ed2e5329ecd73/simready_foundation_tier_newton-2026.10.0-py3-none-any.whl",
+  "sha256": "a801c27477909b0556781c4fdcf2febdb5cfe53cbb32b158a94f427bbfaa8a74"
+ },
+ {
+  "url": "https://files.pythonhosted.org/packages/a0/a8/3a29964fc2efe1077ae6609fb3fc1494db14bad4c92ec827f1faf1584ff9/simready_validate-2026.10.0-py3-none-any.whl",
+  "sha256": "572fc50ca1e9c9a5e57be7f7a60715ef1147af71e7450264cb5f86f4656f16e6"
+ },
+ {
+  "url": "https://files.pythonhosted.org/packages/68/37/01c0d76d58fc95e24d786e8399cffe352eb147e8d41dea49a923fca9c961/usd_core-26.11-cp312-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+  "sha256": "c412fa1d2a5dd0c7bc65484ffe34add8f3fc7b03510867e7e019bcaf06b76177"
+ },
+ {
+  "url": "https://files.pythonhosted.org/packages/f9/ba/6f1aca2faf8323bf1c9fd9c1db9f520e40341abe1e13e1a2e059d80b0bdd/usd_profiles-1.24.0-py3-none-any.whl",
+  "sha256": "bb9cb55494616d3247c871b23828722d8e62e345a3d4ce0af83834f686c69905"
+ },
+ {
+  "url": "https://files.pythonhosted.org/packages/29/8e/6b459b539bfa7bc0a543eb1bb2dce04a68ab511c78c84436b6c8ad7eb668/usd_profiles_nvidia-1.24.0-py3-none-any.whl",
+  "sha256": "de126e432fdbff53a22f4ffe8e91dc4212465a6aab9a4a2568f3abaea866a4f1"
+ },
+ {
+  "url": "https://files.pythonhosted.org/packages/d0/a7/48dc1a5da039f15505e966cc5f100d412ede48e7193d7f28a548d8b4b6ad/usd_validate-1.24.0-py3-none-any.whl",
+  "sha256": "9e7ea2db44d13bf97bee45f5e0bba7a68a8327f88be31c1e9adddc9fe17eef01"
+ },
+ {
+  "url": "https://files.pythonhosted.org/packages/4a/1a/646e7686bd3ecb29118e4736c7a09bbecb5b9aa636b2bc45eae0e7de38c6/usd_validation_nvidia-1.24.0-py3-none-any.whl",
+  "sha256": "d0f167d736f7648fef4861c7354b850d8baf18775e7533dfb2742bfd2f486d41"
+ },
+ {
+  "url": "https://files.pythonhosted.org/packages/cb/18/6229d6583031ca81d092a0cd887a13a57b402fb555acc323d39b45967eb7/websockets-17.4-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+  "sha256": "9ae1429ee9e52b139167ed0169757806a27ed7307e942e8c62037a9184e9843b"
+ }
+],
+"ocp-7.9": [
   {
    "url": "https://files.pythonhosted.org/packages/8d/7c/b68493814c4287df8da22a64a676a0f643ab24cc0817df6801d8d8b5391e/cadquery_ocp-7.9.3.1.1-cp312-cp312-manylinux_2_31_x86_64.whl",
    "sha256": "10648a9edc7a9a915816f57b4b3b02fc89530db009e5b5d8d4bfad30fe6d9685"

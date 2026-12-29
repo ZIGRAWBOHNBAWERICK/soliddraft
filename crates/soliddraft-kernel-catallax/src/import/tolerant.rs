@@ -244,7 +244,7 @@ impl CatallaxKernel {
     }
 
     /// Every sample the admission of the file `sha256` took, where the read is still held.
-    pub(crate) fn admission_evidence(&self, sha256: &str, pose: Option<&ImportPose>) -> Option<Value> {
+    pub(crate) fn admission_evidence(&self, sha256: &str, pose: Option<&ImportPose>) -> Option<serde_json::Value> {
         let key = reading_key(sha256, pose);
         let opened = self.state().ok()?.tolerant_imports.get(&key)?.0.clone();
         opened.tolerant_admission().and_then(|import| serde_json::to_value(import.evidence()).ok())

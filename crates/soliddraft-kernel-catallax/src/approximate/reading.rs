@@ -166,7 +166,7 @@ impl Approximate {
     }
 
     fn read(&self) -> KernelResult<Reading> {
-        use catallax_import::tolerant::opened::BodyView;
+        use catallax_import::{direct::DirectSolid, tolerant::opened::BodyView};
 
         let Geometry::Opened(opened) = &self.geometry else {
             return Ok(Reading::of_definition(self.body()?.definition()));
@@ -177,11 +177,10 @@ impl Approximate {
                 // A healed body is its checked model, whose entities the interface ids are keyed by.
                 Some(BodyView::Certified { model, body }) => Reading::of_model(model, body),
                 Some(BodyView::Numerical(body)) => Reading::of_definition(body.definition()),
-                Some(BodyView::Tolerant { import, body }) => {
-                    let body = import.bodies()[body].definition().materialize(&mut Decider::default());
-                    Reading::of_tolerant(body.map_err(|_| crate::import::fixed_faces())?.as_ref())
+                _ => {
+                    let solid = DirectSolid::from_opened(opened.file.clone(), *index, &mut Decider::default());
+                    Reading::of_source(solid.map_err(|_| crate::import::fixed_faces())?.faces())
                 }
-                _ => return Err(crate::import::fixed_faces()),
             });
         }
         Ok(whole)
@@ -382,7 +381,7 @@ impl Reading {
     }
 
     /// Reads each face whose definition is none the rules read by the plane or the
-    /// cylinder its drawn points lie on, and each such edge by its line or circle.
+    /// cylinder its drawn points lie on, and the edges of such a face by their line or circle.
     fn read_drawn(
         &mut self,
         k: &crate::CatallaxKernel,
@@ -390,6 +389,7 @@ impl Reading {
         faces: &BTreeMap<String, FaceId>,
         edges: &BTreeMap<String, EdgeId>,
     ) {
+        let mut around = std::collections::BTreeSet::new();
         for face in self.faces.iter_mut().filter(|face| matches!(face.carrier, Carrier::Other)) {
             let form = faces.get(&face.key).and_then(|id| shapes::drawn_form(k, body, *id));
             let read = form.and_then(|(form, out)| match form {
@@ -404,9 +404,14 @@ impl Reading {
             });
             if let Some((carrier, out)) = read {
                 (face.carrier, face.same_sense) = (carrier, out);
+                around.extend(face.loops.iter().flatten().map(|(edge, _)| *edge));
             }
         }
-        for edge in self.edges.iter_mut().filter(|edge| matches!(edge.path, Path::Other)) {
+        for index in around {
+            let edge = &mut self.edges[index];
+            if !matches!(edge.path, Path::Other) {
+                continue;
+            }
             let drawn = edges.get(&edge.key).and_then(|id| shapes::drawn_path(k, body, *id));
             let Some((form, mut points)) = drawn else { continue };
             if let Some([start, end]) = edge.vertices {
@@ -520,40 +525,45 @@ impl Reading {
         reading
     }
 
-    /// The faces, edges and corners of an opened body by the statements admitted for it. That
-    /// is every shell it has, so the walls of a hollow are read like any other face.
-    fn of_tolerant(body: &catallax_import::tolerant::TolerantBody) -> Self {
+    fn of_source(faces: &[catallax_import::Face]) -> Self {
         use catallax_import::Curve as Source;
-        let mut reading = Self {
-            vertices: body.vertices().iter().map(|vertex| vertex.source.point.clone()).collect(),
-            ..Self::default()
-        };
-        let mut places = BTreeMap::new();
-        for face in body.shells().iter().flat_map(|shell| &shell.faces) {
+        let mut reading = Self::default();
+        let mut vertices: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut edges: BTreeMap<&str, usize> = BTreeMap::new();
+        for face in faces {
             let mut loops = Vec::new();
             for bound in &face.loops {
                 let mut uses = Vec::new();
                 for used in &bound.edges {
-                    let index = *places.entry(used.edge).or_insert_with(|| {
-                        let edge = &body.edges()[used.edge];
-                        reading.edges.push(ReadEdge {
-                            key: edge.name.clone(),
-                            path: match &edge.curve {
-                                Source::Line(point, direction) => {
-                                    Path::Line { point: point.clone(), direction: direction.clone() }
-                                }
-                                Source::Circle(at, radius) => Path::Circle {
-                                    center: at.origin.clone(),
-                                    normal: at.axis.clone(),
-                                    radius: radius.clone(),
+                    let index = match edges.get(used.edge.as_str()) {
+                        Some(index) => *index,
+                        None => {
+                            let ends = [&used.start, &used.end].map(|vertex| {
+                                *vertices.entry(&vertex.name).or_insert_with(|| {
+                                    reading.vertices.push(vertex.point.clone());
+                                    reading.vertices.len() - 1
+                                })
+                            });
+                            reading.edges.push(ReadEdge {
+                                key: used.edge.clone(),
+                                path: match &used.curve {
+                                    Source::Line(point, direction) => {
+                                        Path::Line { point: point.clone(), direction: direction.clone() }
+                                    }
+                                    Source::Circle(at, radius) => Path::Circle {
+                                        center: at.origin.clone(),
+                                        normal: at.axis.clone(),
+                                        radius: radius.clone(),
+                                    },
+                                    _ => Path::Other,
                                 },
-                                _ => Path::Other,
-                            },
-                            along: edge.curve_same_sense,
-                            vertices: Some(edge.vertices),
-                        });
-                        reading.edges.len() - 1
-                    });
+                                along: used.curve_same_sense,
+                                vertices: Some(ends),
+                            });
+                            edges.insert(&used.edge, reading.edges.len() - 1);
+                            reading.edges.len() - 1
+                        }
+                    };
                     uses.push((index, used.forward == bound.orientation));
                 }
                 if !bound.orientation {

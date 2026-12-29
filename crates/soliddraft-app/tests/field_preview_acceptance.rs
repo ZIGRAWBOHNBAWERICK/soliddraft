@@ -253,8 +253,8 @@ fn an_export_is_made_by_its_own_route_never_from_the_preview() {
         assert_eq!(routes_of(&kernel.take_routes_here(), body), [MeshRoute::Print]);
     });
 
-    // A lattice: only its certified field STL, marked as the field route, and every other
-    // format refused before any mesh is made.
+    // A lattice: only its certified field mesh, marked as the field route, in each mesh
+    // format, and the exact formats refused before any mesh is made.
     let (kernel, doc) = counted();
     let mut app = ribbon::app(doc);
     case.run(&mut app, |app| {
@@ -267,9 +267,9 @@ fn an_export_is_made_by_its_own_route_never_from_the_preview() {
         tool(app, "lattice", json!({"cell":"cubic","cell_size":100,"radius":1,"accuracy":0.5,"min_detail":0.1}));
         let (body, _) = shown(app);
         kernel.take_routes();
-        for format in [Format::Step, Format::Iges, Format::ThreeMf, Format::Obj] {
+        for format in [Format::Step, Format::Iges] {
             let error = app.state().state.export_part(format).unwrap_err();
-            assert_eq!(error, "field parts export as meshes; use labelled STL", "{format:?}");
+            assert_eq!(error, "field parts export as meshes; use STL, 3MF or OBJ", "{format:?}");
         }
         assert!(kernel.take_routes_here().is_empty(), "a refused format makes no mesh");
         let out = app.state().state.export_part(Format::Stl).unwrap();

@@ -441,8 +441,9 @@ impl Document {
             return Err("the current part has not been rebuilt; wait for its rebuild before exporting".into());
         }
         let field = self.active_field().is_some();
-        if field && format != soliddraft_exchange::Format::Stl {
-            return Err("field parts export as meshes; use labelled STL".into());
+        use soliddraft_exchange::Format;
+        if field && !matches!(format, Format::Stl | Format::ThreeMf | Format::Obj) {
+            return Err("field parts export as meshes; use STL, 3MF or OBJ".into());
         }
         if format == soliddraft_exchange::Format::Iges && live.len() > 1 {
             let bodies: Vec<_> = live.into_iter().map(|(_, body)| body).collect();
@@ -461,12 +462,7 @@ impl Document {
                 None => self.kernel.export_field_stl(body),
             }
             .map_err(|e| e.to_string())?;
-            return Ok(soliddraft_exchange::Export {
-                bytes: output.bytes,
-                report: soliddraft_exchange::Report::FieldMesh(output.report),
-                proof: None,
-                pmi: None,
-            });
+            return soliddraft_exchange::export_field(output, &self.name, format).map_err(|e| e.to_string());
         }
 
         let stated = !self.pmi.is_empty() || !self.thread_items().is_empty();

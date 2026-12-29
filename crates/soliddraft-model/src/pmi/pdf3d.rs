@@ -165,7 +165,7 @@ impl Document {
             return Err("the current part has not been rebuilt; wait for its rebuild before exporting".into());
         }
         if self.active_field().is_some() {
-            return Err("field parts export as meshes; use labelled STL".into());
+            return Err("field parts export as meshes; use STL, 3MF or OBJ".into());
         }
         let body = self.built_body()?;
         let tolerance = self.settings.export;

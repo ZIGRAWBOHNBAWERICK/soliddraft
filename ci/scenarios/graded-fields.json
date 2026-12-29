@@ -300,14 +300,6 @@
         {
           "format": "step",
           "refused": "field parts export as meshes"
-        },
-        {
-          "format": "obj",
-          "refused": "field parts export as meshes"
-        },
-        {
-          "format": "3mf",
-          "refused": "field parts export as meshes"
         }
       ]
     },
@@ -1870,14 +1862,6 @@
         },
         {
           "format": "step",
-          "refused": "field parts export as meshes"
-        },
-        {
-          "format": "obj",
-          "refused": "field parts export as meshes"
-        },
-        {
-          "format": "3mf",
           "refused": "field parts export as meshes"
         }
       ]

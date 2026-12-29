@@ -480,6 +480,40 @@ pub fn export(
     }
 }
 
+/// The certified mesh of a lattice or gyroid as STL, 3MF or OBJ. All three hold the triangles
+/// of `output`, whose bytes are the labelled STL, at its 32-bit coordinates.
+pub fn export_field(
+    output: soliddraft_kernel_api::FieldExport,
+    name: &str,
+    format: Format,
+) -> Result<Export, ExportError> {
+    use sha2::{Digest, Sha256};
+    let soliddraft_kernel_api::FieldExport { bytes, mut report } = output;
+    let bytes = match format {
+        Format::Stl => bytes,
+        Format::ThreeMf | Format::Obj => {
+            let mesh = stl::read_field(&bytes)
+                .ok_or_else(|| ExportError::Invalid("the field's mesh could not be read back".into()))?;
+            let bytes = if format == Format::Obj {
+                obj::write(&mesh, name, Some(report.deviation_bound_mm))
+            } else {
+                let welded = mesh::weld(&mesh);
+                if !welded.is_closed() {
+                    return Err(ExportError::NotClosed);
+                }
+                three_mf::write(&welded, name)?
+            };
+            report.label = format.name().into();
+            report.sha256 = format!("{:x}", Sha256::digest(&bytes));
+            bytes
+        }
+        Format::Step | Format::Iges | Format::StandIn => {
+            return Err(ExportError::Invalid("a lattice or gyroid exports as STL, 3MF or OBJ".into()));
+        }
+    };
+    Ok(Export { bytes, report: Report::FieldMesh(report), proof: None, pmi: None })
+}
+
 /// A proven bound for people: rounded up to the micrometre's thousandth, so the shown
 /// figure is never smaller than the proof. A bound below that reads as the smallest step.
 ///

@@ -255,10 +255,19 @@ fn a_field_part_writes_its_labelled_mesh_or_its_explicit_stand_in_and_nothing_el
     let mesh = d.export(Format::Stl).unwrap();
     let Report::FieldMesh(r) = &mesh.report else { panic!("labelled field mesh") };
     assert_eq!((r.label.as_str(), r.minimum_detail_mm.as_str()), ("catallax-print-stl/1", "1/10"));
-    for format in [Format::Step, Format::ThreeMf, Format::Obj] {
-        let refused = d.export(format).map(|_| ()).unwrap_err();
-        assert!(refused.contains("field parts export as meshes"), "{refused}");
+    // The same triangles in the other two mesh formats; only exact formats are refused.
+    let triangles = r.triangles;
+    for format in [Format::ThreeMf, Format::Obj] {
+        let out = d.export(format).unwrap();
+        let Report::FieldMesh(r) = &out.report else { panic!("field mesh") };
+        assert_eq!((r.triangles, r.label.as_str()), (triangles, format.name()));
+        if format == Format::Obj {
+            let text = String::from_utf8(out.bytes).unwrap();
+            assert_eq!(text.lines().filter(|l| l.starts_with("f ")).count(), triangles);
+        }
     }
+    let refused = d.export(Format::Step).map(|_| ()).unwrap_err();
+    assert!(refused.contains("field parts export as meshes"), "{refused}");
     let stand_in = d.export(Format::StandIn).unwrap();
     let Report::StandIn(r) = &stand_in.report else { panic!("stand-in") };
     assert_eq!(r.label, "mass stand-in — not field boundary geometry");

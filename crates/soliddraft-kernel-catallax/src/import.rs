@@ -224,7 +224,7 @@ pub(super) fn propose(
         Ok(proposals) => proposals,
         Err(_) if format == ImportFormat::Step => {
             let opened = kernel.opened_step(source)?;
-            tolerant::require_solids(&opened)?;
+            tolerant::require_bodies(&opened)?;
             return Ok(ProposalSet { source_sha256: catallax_import::sha256_hex(source), proposals: Vec::new() });
         }
         Err(error) => return Err(refusal(format, error)),

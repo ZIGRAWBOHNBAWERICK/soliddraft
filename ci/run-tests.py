@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Run a validated sub-job plan without interpreting its data as shell commands."""
+"""Builds the workspace tests, runs the documentation tests or runs a share of the scenarios.
+
+A plan of ci/full-test.py can name the only macOS tests to build. Its words come from a person
+who started the run, so they are checked and never reach a shell.
+"""
 import argparse
 import json
 import pathlib
@@ -10,57 +14,34 @@ import sys
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-KEYS = {'packages', 'test_targets', 'scenarios'}
 
 
-def read_plan(selection):
-    if selection is None:
-        return dict.fromkeys(KEYS)
-    plan = json.loads(selection.read_text())['work']
-    if not isinstance(plan, dict) or set(plan) != KEYS:
-        raise ValueError('missing or invalid work plan')
-    patterns = {'packages': r'soliddraft-[a-z0-9-]+', 'test_targets': r'[A-Za-z0-9_-]+',
-                'scenarios': r'ci/scenarios/[a-z0-9-]+\.json'}
-    for key, pattern in patterns.items():
-        values = plan[key]
-        if values is not None and (not isinstance(values, list) or not values
-                                   or any(not isinstance(v, str) or not re.fullmatch(pattern, v)
-                                          for v in values) or len(set(values)) != len(values)):
-            raise ValueError(f'invalid or empty {key} selection')
-    if plan['test_targets'] is not None and (plan['packages'] is None or len(plan['packages']) != 1):
-        raise ValueError('test targets require exactly one package')
-    return plan
+def named_tests(plan):
+    """The package and files of the only tests to build, or None for all."""
+    named = json.loads(plan.read_text())['macos_tests'] if plan else None
+    if named is not None and not (re.fullmatch(r'soliddraft-[a-z0-9-]+', named['package'])
+                                  and all(re.fullmatch(r'\w+', file) for file in named['files'])):
+        raise ValueError(f'not a package and its test files: {named}')
+    return named
 
 
-def cargo_args(plan, docs=False):
-    args = ['--workspace'] if plan['packages'] is None else [
-        arg for package in plan['packages'] for arg in ('-p', package)]
-    if not docs and plan['test_targets'] is not None:
+def cargo_args(named, docs=False):
+    args = ['-p', named['package']] if named else ['--workspace']
+    if named and named['files'] and not docs:
         # A crate's integration tests are one program, with a module for each file.
-        args += ['--test', 'suite', '-E', f"test(/^({'|'.join(plan['test_targets'])})::/)"]
+        args += ['--test', 'suite', '-E', f"test(/^({'|'.join(named['files'])})::/)"]
     return args + ['--all-features', '--locked']
 
 
-def doctest_packages(plan, metadata):
-    """Find selected library roots; Cargo still decides which doctests to execute."""
+def doctest_packages(named, metadata):
+    """The packages with a library: Cargo decides which of its documentation tests to run."""
     members = set(metadata['workspace_members'])
     packages = {p['name']: p for p in metadata['packages'] if p['id'] in members}
-    selected = set(packages) if plan['packages'] is None else set(plan['packages'])
-    missing = selected - packages.keys()
-    if missing:
-        raise ValueError(f'unknown selected workspace packages: {", ".join(sorted(missing))}')
-    library_kinds = {'lib', 'rlib', 'dylib', 'cdylib', 'staticlib', 'proc-macro'}
-    return sorted(name for name in selected if any(
-        library_kinds.intersection(target['kind'])
-        for target in packages[name]['targets']))
-
-
-def scenario_paths(plan, root):
-    all_paths = sorted(str(p.relative_to(root)) for p in (root / 'ci/scenarios').glob('*.json'))
-    paths = all_paths if plan['scenarios'] is None else plan['scenarios']
-    if not paths or not set(paths) <= set(all_paths):
-        raise ValueError('empty scenario inventory or missing selected scenario')
-    return paths
+    if named and named['package'] not in packages:
+        raise ValueError(f"no such package: {named['package']}")
+    library = {'lib', 'rlib', 'dylib', 'cdylib', 'staticlib', 'proc-macro'}
+    return sorted(name for name in ([named['package']] if named else packages)
+                  if any(library.intersection(target['kind']) for target in packages[name]['targets']))
 
 
 def show_free(path, stage):
@@ -70,10 +51,10 @@ def show_free(path, stage):
 
 
 def run(args):
-    plan = read_plan(args.selection)
+    named = named_tests(getattr(args, 'plan', None))
     if args.command == 'test-build':
-        # Listing compiles the same selection; archive reuses those build outputs.
-        listing = ['cargo', 'nextest', 'list', *cargo_args(plan), '--message-format', 'json']
+        # Listing compiles the same tests; archive reuses those build outputs.
+        listing = ['cargo', 'nextest', 'list', *cargo_args(named), '--message-format', 'json']
         print(json.dumps(listing), flush=True)
         result = subprocess.run(listing, cwd=ROOT, capture_output=True, text=True)
         if result.returncode:
@@ -83,9 +64,9 @@ def run(args):
         live = json.loads(result.stdout)
         count = live['test-count']
         if type(count) is not int or count <= 0:
-            raise ValueError('selected archive must contain at least one test')
-        print(f'Selected archive contains {count} tests', flush=True)
-        command = ['cargo', 'nextest', 'archive', *cargo_args(plan), '--archive-file', args.archive]
+            raise ValueError('the archive has no test')
+        print(f'The archive has {count} tests', flush=True)
+        command = ['cargo', 'nextest', 'archive', *cargo_args(named), '--archive-file', args.archive]
         print(json.dumps(command), flush=True)
         return subprocess.run(command, cwd=ROOT).returncode
     if args.command == 'test-doc':
@@ -96,16 +77,18 @@ def run(args):
             print(result.stderr, end='', file=sys.stderr)
         if result.returncode:
             return result.returncode
-        eligible = doctest_packages(plan, json.loads(result.stdout))
+        eligible = doctest_packages(named, json.loads(result.stdout))
         if not eligible:
-            print('No selected library doctest targets; documentation tests are not applicable.', flush=True)
+            print('This package has no library, so no documentation tests.', flush=True)
             return 0
-        print('Selected library doctest packages: ' + json.dumps(eligible), flush=True)
-        command = ['cargo', 'test', *cargo_args(plan, docs=True), '--doc', '--no-fail-fast']
+        print('Libraries with documentation tests: ' + json.dumps(eligible), flush=True)
+        command = ['cargo', 'test', *cargo_args(named, docs=True), '--doc', '--no-fail-fast']
         print(json.dumps(command), flush=True)
         return subprocess.run(command, cwd=ROOT).returncode
-    paths = scenario_paths(plan, ROOT)
-    if getattr(args, 'shard', None):
+    paths = sorted(str(path.relative_to(ROOT)) for path in (ROOT / 'ci/scenarios').glob('*.json'))
+    if not paths:
+        raise ValueError('there are no scenarios')
+    if args.shard:
         from balance import partition
         index, count = map(int, args.shard.split('/'))
         if not 1 <= index <= count:
@@ -128,8 +111,6 @@ def run(args):
             failed = True
         durations[path] = round(time.monotonic() - started, 3)
         (args.out / 'scenario-times.json').write_text(json.dumps({'seconds': durations}, indent=2) + '\n')
-    if not paths:
-        (args.out / 'scenario-times.json').write_text('{"seconds": {}}\n')
     return int(failed)
 
 
@@ -138,12 +119,13 @@ def main():
     sub = parser.add_subparsers(dest='command', required=True)
     for name in ('test-build', 'test-doc', 'scenarios'):
         command = sub.add_parser(name)
-        command.add_argument('--selection', type=pathlib.Path)
+        if name != 'scenarios':
+            command.add_argument('--plan', type=pathlib.Path)
         if name == 'test-build':
             command.add_argument('archive')
         if name == 'scenarios':
             command.add_argument('--out', type=pathlib.Path, required=True)
-            command.add_argument('--shard', help='duration-balanced K/N partition of selected scenarios')
+            command.add_argument('--shard', help='duration-balanced K/N share of the scenarios')
     return run(parser.parse_args())
 
 

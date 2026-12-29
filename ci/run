@@ -19,16 +19,16 @@ case "${1:-}" in
   test-build)
     [[ $# -eq 2 || $# -eq 3 ]]
     export CARGO_PROFILE_TEST_OPT_LEVEL=2
-    selection=()
-    if [[ $# -eq 3 ]]; then selection=(--selection "$3"); fi
-    python3 ci/run-selected.py "$1" "$2" ${selection[@]+"${selection[@]}"}
+    plan=()
+    if [[ $# -eq 3 ]]; then plan=(--plan "$3"); fi
+    python3 ci/run-tests.py "$1" "$2" ${plan[@]+"${plan[@]}"}
     ;;
   test-doc)
     export CARGO_PROFILE_TEST_OPT_LEVEL=2
     [[ $# -eq 1 || $# -eq 2 ]]
-    selection=()
-    if [[ $# -eq 2 ]]; then selection=(--selection "$2"); fi
-    python3 ci/run-selected.py test-doc ${selection[@]+"${selection[@]}"}
+    plan=()
+    if [[ $# -eq 2 ]]; then plan=(--plan "$2"); fi
+    python3 ci/run-tests.py test-doc ${plan[@]+"${plan[@]}"}
     ;;
   test-shard)
     [[ $# -eq 3 || $# -eq 4 ]]
@@ -37,7 +37,7 @@ case "${1:-}" in
     python3 ci/balance.py run "$2" "$3" ${metadata[@]+"${metadata[@]}"}
     ;;
   *)
-    echo "Usage: ci/run lint | test-build ARCHIVE [SELECTION] | test-doc [SELECTION] | test-shard ARCHIVE K/N [METADATA]" >&2
+    echo "Usage: ci/run lint | test-build ARCHIVE [PLAN] | test-doc [PLAN] | test-shard ARCHIVE K/N [METADATA]" >&2
     exit 2
     ;;
 esac

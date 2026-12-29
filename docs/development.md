@@ -49,7 +49,7 @@ cargo test --workspace
 
 The app's exit tests drive the real interface through `egui_kittest` on wgpu. They skip themselves when no GPU adapter is available. See [ci.md](ci.md) for the full checks.
 
-CI check consumers live in per-feature fragments under `ci/check-consumers/`. Add a new script to the matching feature fragment, or add a fragment for a new feature. Every tracked file under `ci/` needs exactly one entry. When adding or changing a check, update `ci/check-registry.json` as needed.
+A new script under `ci/`, a new scenario or a new test file needs no entry in any list. A new CI job goes into `ci/full-test.py` and into the gate's `needs` in `hosted.yml`; lint fails when one is missing.
 
 Register each new Rust module in its parent module before using it.
 

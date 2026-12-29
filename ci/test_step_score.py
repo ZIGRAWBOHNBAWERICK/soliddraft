@@ -214,6 +214,17 @@ class Judgement(unittest.TestCase):
         self.assertEqual(judged({}, 'takes over 300 s'), (None, {'unjudged': score.NO_PLACE}))
         self.assertEqual(judged({'meshed': mesh | off}, 'takes over 300 s'), (None, {'unjudged': score.NO_PLACE}))
 
+    def test_a_written_volume_is_held_to_any_reading_of_the_source(self):
+        def judged(shown, **source):
+            facts = good()
+            facts['occ']['source']['solids'] = [SOLID | source]
+            stage(facts, 'measured')['bodies'][0]['volume'] = shown
+            return score.judge(facts)[1].get('shape')
+        # The integral of the source is off, and its fine mesh holds what was written.
+        self.assertEqual(judged(1010.0, volume=1010.0), score.WRITTEN_VOLUME)
+        self.assertIsNone(judged(1010.0, volume=1010.0, meshed={'volume': 1000.0, 'area': 600.0}))
+        self.assertEqual(judged(-1000.0), 'a volume is below zero')
+
     def test_a_body_with_no_edge_has_no_gap_to_state(self):
         facts = good()
         stage(facts, 'measured')['bodies'][0]['tolerance'] = {'exact': False, 'edges': 0, 'unmeasured': 0, 'widest_mm': None}

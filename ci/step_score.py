@@ -209,6 +209,7 @@ def occ(request, say):
     from OCP.BRepAdaptor import BRepAdaptor_Surface
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut
     from OCP.BRepBndLib import BRepBndLib
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Sewing
     from OCP.BRepCheck import BRepCheck_Analyzer
     from OCP.BRepClass3d import BRepClass3d_SolidClassifier
     from OCP.BRepGProp import BRepGProp, BRepGProp_Domain, BRepGProp_Face, BRepGProp_Vinert
@@ -239,14 +240,28 @@ def occ(request, say):
             yield explorer.Current()
             explorer.Next()
 
+    def closed(shape):
+        """The closed shells that are in no solid. A reader can hand one over face by face, so the
+        faces of those that are open are sewn first."""
+        sewing, loose = BRepBuilderAPI_Sewing(), False
+        for one in each(shape, TopAbs_SHELL, TopAbs_SOLID):
+            if BRep_Tool.IsClosed_s(one):
+                yield one
+                continue
+            for face in each(one, TopAbs_FACE):
+                sewing.Add(face)
+                loose = True
+        if loose:
+            sewing.Perform()
+            yield from (one for one in each(sewing.SewedShape(), TopAbs_SHELL) if BRep_Tool.IsClosed_s(one))
+
     def bodies(shape, shells):
         """The solids, and with `shells` then the closed shells that are in none: a file can write
         one as a surface, and it bounds a volume all the same. Each with how it is marked."""
         for one in each(shape, TopAbs_SOLID):
             yield one, {}
-        for one in each(shape, TopAbs_SHELL, TopAbs_SOLID) if shells else ():
-            if BRep_Tool.IsClosed_s(one):
-                yield one, {'shell': True}
+        for one in closed(shape) if shells else ():
+            yield one, {'shell': True}
 
     def volume(shape):
         found = GProp_GProps()
@@ -632,7 +647,8 @@ def look(source, soliddraft, python, seconds, megabytes, truth=None):
         # takes too long, the two still disagree.
         try:
             why = judge(facts)[1]
-            fine = why.get('shape', '').startswith('volume') or why.get('shape') in (MOVED, WRITTEN_MOVED) or why.get('hole') == SIZE
+            fine = (why.get('shape', '').startswith('volume') or why.get('shape') in (MOVED, WRITTEN_MOVED, WRITTEN_VOLUME)
+                    or why.get('hole') == SIZE)
         except Exception:
             fine = False
         if fine:
@@ -651,6 +667,7 @@ def look(source, soliddraft, python, seconds, megabytes, truth=None):
 
 MOVED = 'a body is not where the file has it'
 WRITTEN_MOVED = 'the written STEP file has a body in another place'
+WRITTEN_VOLUME = 'the written STEP file has another volume'
 SIZE = 'the hole does not have the size OpenCASCADE drills'
 NOT_WHOLE = 'OpenCASCADE does not read the file whole'
 NO_PLACE = 'OpenCASCADE puts a body elsewhere, and its mesh, which could say otherwise, ran out of time'
@@ -959,6 +976,10 @@ def judge(facts):
             unjudged('shape', NO_PLACE)
         return False
 
+    def holds(volume, solid):
+        """Whether a body of the source holds this volume, by its integral or by a fine mesh."""
+        return solid is not None and any(near(volume, v) for v in (solid['volume'], (solid.get('meshed') or {}).get('volume')))
+
     # Shape, beside OpenCASCADE's own reading.
     known = source.get('solids') or []
     if not said['solids'] or points['shape'] is False:
@@ -971,7 +992,7 @@ def judge(facts):
         for body, solid in pairs(solids, known):
             mesh = (solid or {}).get('meshed')
             ours = body.get('volume')
-            same = solid is not None and any(near(ours, v) for v in (solid['volume'], mesh and mesh['volume']))
+            same = holds(ours, solid)
             # Where the two differ by less than its own answer moves, it has no volume to hold ours to.
             unsure = not same and solid is not None and ours is not None and abs(ours - solid['volume']) <= solid.get('spread', 0.0)
             if unsure:
@@ -979,7 +1000,7 @@ def judge(facts):
                     unjudged('shape', NO_VOLUME)
             elif not same:
                 lose('shape', worded(body['unmeasured']) if 'unmeasured' in body
-                     else 'volume differs from OpenCASCADE')
+                     else 'a volume is below zero' if (ours or 0) < 0 else 'volume differs from OpenCASCADE')
             # Where its own fine mesh contradicts its integral of the volume, that of the area is
             # no witness either.
             if (same or unsure) and not near(body.get('area'), (mesh if mesh and not near(solid['volume'], mesh['volume']) else solid)['area'], 5 * CLOSE):
@@ -1009,8 +1030,8 @@ def judge(facts):
             elif back['loose_faces'] < min(source['loose_faces'], sum(b.get('faces', 0) for b in part['bodies'] if not b['solid'])):
                 lose('shape', 'the written STEP file leaves a loose surface out')
             # Its reading of our file beside its reading of the source, so that both are off alike.
-            elif any(not near(a['volume'], b and b['volume']) for a, b in pairs(back['solids'], known)):
-                lose('shape', 'the written STEP file has another volume')
+            elif any(not holds(a['volume'], b) for a, b in pairs(back['solids'], known)):
+                lose('shape', WRITTEN_VOLUME)
             elif any([elsewhere(a, b) for a, b in pairs(back['solids'], known)]):
                 lose('shape', WRITTEN_MOVED)
         whole = by['whole'].get(None)

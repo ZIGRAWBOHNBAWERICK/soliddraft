@@ -91,7 +91,7 @@ def run_shard(archive, shard, metadata=None):
     reuse = ['--archive-file', archive, '--workspace-remap', str(ROOT),
              '--extract-to', str(ROOT), '--extract-overwrite']
     result = subprocess.run(['cargo', 'nextest', 'list', *reuse, '--message-format', 'json'],
-                            cwd=ROOT, capture_output=True, text=True, check=True)
+                            cwd=ROOT, stdout=subprocess.PIPE, text=True, check=True)
     listing = json.loads(result.stdout)
     items = inventory(listing)
     timings = read_timings(ROOT)

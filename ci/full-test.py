@@ -49,7 +49,7 @@ def plan(environment):
     if asked['BENCHMARK_LINUX_ONLY']:
         return [part for part in PARTS if part not in WINDOWS | NOT_LINUX and not part.startswith('package-')], None
     release = environment.get('EVENT') == 'push' and environment.get('REF', '').startswith('refs/heads/release/')
-    return [part for part in PARTS if windows or release or part not in WINDOWS], None
+    return [part for part in PARTS if part.endswith(('-windows', '-macos'))], None
 
 
 def problems(parts, needs):

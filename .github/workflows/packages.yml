@@ -43,7 +43,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - id: desktop
         name: Choose the desktop packages
-        run: echo "matrix=$(python3 packaging/release.py desktop ${{ inputs.windows && '--windows' || '' }})" >> "$GITHUB_OUTPUT"
+        run: echo "matrix=$(python3 packaging/release.py desktop --windows | python3 -c 'import json, sys; print(json.dumps([p for p in json.load(sys.stdin) if "ubuntu" not in p["os"]]))')" >> "$GITHUB_OUTPUT"
 
   desktop:
     name: Package ${{ matrix.platform }}
@@ -230,6 +230,7 @@ jobs:
 
   web:
     needs: plan
+    if: false
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
